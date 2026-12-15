@@ -28,7 +28,9 @@ partial def zeroHere(at: u64, nonzero: bool) : u64 :=
 partial def loadReg(rd: u64, slot: u64) : u64 :=
   if slot >= 4096 && slot < 8192 then emit(2432697312 + (slot - 4096) * 1024 + rd)
   else emit(4181722080 + (slot % 4096) * 128 + rd)
-partial def storeReg(rd: u64, slot: u64) : u64 := emit(4177527776 + slot * 128 + rd)
+-- 4095 cannot name an aligned slot. A final system result goes straight to x0.
+partial def storeReg(rd: u64, slot: u64) : u64 :=
+  if slot = 4095 then movReg(0, rd) else emit(4177527776 + slot * 128 + rd)
 partial def enterFrame(bytes: u64) : u64 :=
   let saved := emit(2847898621);
   let frame := emit(2432697341);

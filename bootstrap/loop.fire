@@ -100,14 +100,10 @@ partial def loopBinary(e: u64, r: u64) : u64 :=
     let sub := emit(3942645760 + y * 65536 + x * 32 + r);
     let clamp := emit(2594119680 + r * 33);
     r) else
-  let a := loopExpr(lhs, r);
+  let arg := leafImmediate(op, lhs, rhs);
+  let a := loopExpr(if arg > 4096 then cell(lhs + 2) else lhs, r);
   if a = 32 then 32 else
-  let n := loopSmall(rhs);
-  if (op = 10 || op = 11) && n < 4096 then (
-    let add := emit((if op = 10 then 2432696320 else 3506438144) + n * 1024 + a * 32 + r);
-    r) else
-  let shift := if op >= 12 && op <= 14 && cell(rhs) = 1 then scalarShift(n, 0) else 64;
-  if shift < 64 then (let reduced := scalarScale(op, shift, r, a); r) else
+  if arg != 4096 then (let reduced := leafApply(op, arg, r, a); r) else
   let next := loopFree(r, a);
   -- a + b * c. Preserve evaluation order; integer MADD is exact modulo 2^64.
   if op = 10 && cell(rhs) = 12 then (

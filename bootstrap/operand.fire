@@ -15,12 +15,9 @@ partial def operandEmit(e: u64, r: u64) : u64 :=
   if op < 10 then leafValue(e, r) else
   let a := cell(e + 2);
   let b := cell(e + 3);
-  let left := operandEmit(a, r);
-  let n := loopSmall(b);
-  if (op = 10 || op = 11) && n < 4096 then
-    emit((if op = 10 then 2432696320 else 3506438144) + n * 1024 + r * 33) else
-  let shift := if op >= 12 && op <= 14 && cell(b) = 1 then scalarShift(n, 0) else 64;
-  if shift < 64 then scalarScale(op, shift, r, r) else
+  let arg := leafImmediate(op, a, b);
+  let left := operandEmit(if arg > 4096 then cell(a + 2) else a, r);
+  if arg != 4096 then leafApply(op, arg, r, r) else
   let next := if r < 9 then 9 else loopNext(r);
   -- The fit check already reserved registers for both factors. MADD has
   -- the same low 64 bits as the separate multiply and add.

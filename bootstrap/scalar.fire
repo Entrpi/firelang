@@ -101,7 +101,7 @@ partial def scalarForward(p: u64, arg: u64) : bool :=
   arg != 0 && cell(p + 1) = 1 && cell(arg) = 5 && cell(arg + 7) = p &&
     scalarForward(cell(p + 2), cell(arg + 5))
 
-partial def scalarUnwrap(e: u64, d: u64) : u64 :=
+partial def scalarUnwrap(e: u64, d: u64, small: bool) : u64 :=
   if d = 0 || cell(d + 3) > 2 then d else
   let body := cell(d + 6);
   let op := cell(body);
@@ -109,7 +109,7 @@ partial def scalarUnwrap(e: u64, d: u64) : u64 :=
     let literalOp := put(e, op);
     let token := put(e + 1, cell(body + 1));
     put(e + 7, 0)) else
-  if foldCall(e, d) then 0 else
+  if foldCall(e, d) || (small && foldInline(e, d)) then 0 else
   if op = 6 && cell(body + 7) = 0 && scalarForward(cell(d + 2), cell(body + 2)) then (
     let intrinsic := put(e + 1, cell(body + 1));
     put(e + 7, 0)) else d
@@ -145,20 +145,24 @@ partial def scalarThunk(d: u64) : bool :=
 -- D[10] is zero until lowering. Use it as the mark, replacing it with the
 -- actual address as each live function is generated. No ordinary proof or
 -- #eval declarations are pruned. Unsupported AST forms disable pruning.
-partial def scalarLiveExpr(e: u64) : bool :=
+partial def scalarLiveBody(d: u64) : bool :=
+  let mark := put(d + 10, 1);
+  let body := cell(d + 6);
+  -- Each expansion replaces at least two nodes by at most five, and its
+  -- root is never an atom. Even stack fallback fits: at most 400 word
+  -- nodes plus the ABI slots. Leave larger callers and nat code alone.
+  scalarLiveExpr(body, foldRoom(body, 161, false) != 0)
+
+partial def scalarLiveExpr(e: u64, small: bool) : bool :=
   if e = 0 then true else
   let op := cell(e);
-  if op >= 30 || !scalarLiveExpr(cell(e + 2)) then false else
+  if op >= 30 || !scalarLiveExpr(cell(e + 2), small) then false else
   -- Fold inner calls before considering their parent. Only surviving calls
   -- need to mark a declaration as reachable.
-  let callee := if op = 6 then scalarUnwrap(e, cell(e + 7)) else 0;
-  let visit := callee != 0 && cell(callee + 10) = 0;
-  let mark := if visit then put(callee + 10, 1) else 0;
-  (!visit || scalarLiveExpr(cell(callee + 6))) && scalarLiveExpr(cell(e + 3)) &&
-    scalarLiveExpr(cell(e + 4)) && scalarLiveExpr(cell(e + 5))
+  let callee := if op = 6 then scalarUnwrap(e, cell(e + 7), small) else 0;
+  (callee = 0 || cell(callee + 10) != 0 || scalarLiveBody(callee)) && scalarLiveExpr(cell(e + 3), small) &&
+    scalarLiveExpr(cell(e + 4), small) && scalarLiveExpr(cell(e + 5), small)
 
 partial def scalarLive(d: u64) : bool :=
   if d = 0 then false else
-  if !isTok(cell(d + 1), "main") then scalarLive(cell(d + 7)) else
-  let mark := put(d + 10, 1);
-  scalarLiveExpr(cell(d + 6))
+  if isTok(cell(d + 1), "main") then scalarLiveBody(d) else scalarLive(cell(d + 7))

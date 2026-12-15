@@ -75,6 +75,7 @@ partial def cgInto(e: u64, tail: bool, dst: u64) : u64 :=
   let op := cell(e);
   let t := cell(e + 1);
   let code :=
+    if dst = 4095 && (op <= 5 || cgInline(e)) then cgOperand(e, 0) else
     if op = 1 then cgNumber(t, dst) else
     if op = 2 || op = 3 then (
       let v := imm(9, if op = 2 then 1 else 0);
@@ -126,16 +127,19 @@ partial def cgLabelStart(i: u64) : u64 :=
 
 partial def cgFunction(d: u64) : u64 :=
   let begin := cgStart(d);
-  let value := cgExpr(cell(d + 6), cell(d) = 2);
   let eval := cell(d) = 4;
   let natOut := cell(205);
+  -- System words require no GMP or owner cleanup that could clobber x0.
+  let direct := systemMode() && !eval && natOut = 0 && cell(201) = 0 && !cgHasOwner(cell(d + 2));
+  let body := cell(d + 6);
+  let value := cgInto(body, cell(d) = 2, if direct then 4095 else cgSlotOf(body));
   let save := if eval then cgPrint(d, value) else if natOut = 0 then 0 else (
     let p := loadReg(0, natOut);
     let srcValue := loadReg(1, value);
     external("__gmpz_set"));
   let owners := cgHeapDropParams(cell(d + 2));
   let cleanup := cgNats(cell(201), "__gmpz_clear");
-  let ret := if !eval && natOut = 0 then loadReg(0, value) else 0;
+  let ret := if !eval && !direct && natOut = 0 then loadReg(0, value) else 0;
   leaveFrame()
 
 partial def cgLayout(d: u64, maxArgs: u64) : u64 :=

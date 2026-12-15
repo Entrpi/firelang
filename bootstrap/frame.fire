@@ -65,6 +65,12 @@ partial def cgMove(dst: u64, srcSlot: u64) : u64 :=
 
 partial def cgSave(p: u64, i: u64) : u64 :=
   if p = 0 then 0 else
+  -- STP's signed imm7 counts words. Staging slots can break adjacency.
+  let next := cell(p + 2);
+  let slot := cell(p + 5);
+  if i < 7 && next != 0 && slot <= 504 && cell(next + 5) = slot + 8 then (
+    let pair := emit(2835349504 + slot * 4096 + (i + 1) * 1024 + 992 + i);
+    cgSave(cell(next + 2), i + 2)) else
   let stackArg := if i >= 8 then emit(4181722025 + (i - 6) * 1024) else 0; -- ldr x9, [fp, ...]
   let saved := storeReg(if i < 8 then i else 9, cell(p + 5));
   cgSave(cell(p + 2), i + 1)
@@ -125,6 +131,11 @@ partial def cgArgs(e: u64, staging: bool) : u64 :=
 
 partial def cgPass(e: u64, i: u64) : u64 :=
   if e = 0 then 0 else
+  let next := cell(e + 5);
+  let slot := cgSlotOf(e);
+  if i < 7 && cell(e) = 5 && next != 0 && cell(next) = 5 && slot <= 504 && cgSlotOf(next) = slot + 8 then (
+    let pair := emit(2839543808 + slot * 4096 + (i + 1) * 1024 + 992 + i);
+    cgPass(cell(next + 5), i + 2)) else
   let arg := cgOperand(e, if i < 8 then i else 9);
   let stack := if i >= 8 then storeReg(9, (i - 8) * 8) else 0;
   cgPass(cell(e + 5), i + 1)
