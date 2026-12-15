@@ -1,16 +1,10 @@
--- Sum logical bytes per regular file entry, not allocated disk blocks.
-partial def treeFile(path: u64, name: u64, size: u64, total: u64, fd: u64) : u64 :=
-  if size > 9223372036854775807 then treeError(path, "negative file size") else
-  let next := total + size;
-  if next < total then treeError(path, "byte count overflow") else next
-
 partial def main(argc: u64, argv: u64) : u64 :=
   let root := rtSetRoot(sys_calloc(1, 256));
   if root = 0 then sys_exit(2) else
   let private := argc = 3 && eq(ptr(argv, 1), "--workspace");
   if !private && argc > 2 then die("usage: fdu [DIR]") else
   let dir := if argc > 1 then ptr(argv, argc - 1) else ".";
-  let total := if private then treeWorkspace(dir, 0) else treeFold(dir, 0);
+  let total := if private then treeWorkspace(dir, 0) else duScan(dir);
   let text := num(total);
   let count := writeBytes(1, text, len(text));
   let sep := writeBytes(1, " ", 1);

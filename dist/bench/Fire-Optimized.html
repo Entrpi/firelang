@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fire vs Blood · CLI benchmarks</title>
+  <style>
+:root {
+  color-scheme: dark;
+  --page: #101011; --ink: #faf7f1; --quiet: #aba9a6; --rule: #323234;
+  --fire: #ff9148; --blood: #ff6586;
+  --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+}
+* {box-sizing: border-box}
+body {margin: 0; background: var(--page); color: var(--ink);
+  font: 16px/1.45 system-ui, sans-serif; font-variant-numeric: tabular-nums}
+main {max-width: 1160px; margin: auto; padding: 30px clamp(16px,4vw,48px) 42px}
+.mast, .summary, .caption {display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 8px 18px}
+.mast, .caption p, .meta, thead, .mobile {font: 13px/1.5 var(--mono); color: var(--quiet)}
+.mast {border-bottom: 1px solid var(--rule); padding-bottom: 18px}
+.brand {display: flex; align-items: center; gap: 10px; color: var(--ink)}
+.brand img {width: 24px; height: 27px}
+.summary {margin: 24px 0 32px}
+h1 {display: flex; align-items: center; gap: .27em; margin: 0;
+  font-size: clamp(29px,6vw,68px); letter-spacing: -.055em; line-height: 1.1}
+h1 i {width: .5em; height: 2px; background: var(--quiet)}
+.fire {color: var(--fire)} .blood {color: var(--blood)}
+p {margin: 0}
+.summary p {font-size: 15px; color: var(--quiet)}
+.summary strong {display: block; color: var(--ink); font-weight: 550}
+section + section {margin-top: 36px}
+h2 {font-size: 20px; letter-spacing: -.035em; margin: 0}
+.caption {margin-bottom: 10px}
+table {border-collapse: collapse; width: 100%; table-layout: fixed}
+tr {border-bottom: 1px solid var(--rule)}
+td, th {padding: 12px 6px; text-align: right; overflow-wrap: anywhere}
+th {font-weight: 500; text-align: left; padding-left: 0}
+thead {border-top: 1px solid var(--rule)}
+thead th {text-align: right; padding: 8px 6px}
+thead th:first-child {width: 24%; text-align: left; padding-left: 0}
+thead th:nth-child(4) {width: 22%; text-align: left; padding-left: 22px}
+thead th:last-child {width: 16%}
+td:last-child, th:last-child {padding-right: 0}
+td {font: 15px/1.45 var(--mono)}
+td small, th small {display: block; font: 12px/1.45 var(--mono); color: var(--quiet)}
+td small {margin-bottom: 2px}
+th small {margin-top: 5px}
+.winner {font-weight: bold}
+.bars {padding-left: 22px}
+.track {display: block; background: repeating-linear-gradient(135deg,#252527 0 2px,transparent 2px 6px);
+  height: 10px; outline: 1px solid var(--rule)}
+.track + .track {margin-top: 6px}
+.track i {display: block; height: 100%; background: currentColor}
+@media screen and (prefers-reduced-motion: no-preference) {
+  .track i {transform-origin: left; animation: grow .7s cubic-bezier(.2,.65,.25,1) both}
+  @keyframes grow {from {transform: scaleX(0)} to {transform: scaleX(1)}}
+}
+.context {font-size: 14px; color: #c2bfbd; margin: -12px 0 24px}
+footer {margin-top: 28px; color: var(--quiet); font-size: 14px}
+footer p + p {margin-top: 10px}
+.meta {overflow-wrap: anywhere}
+.mobile {display: none}
+@media (max-width: 800px) {
+  main {padding-top: 18px}
+  .mast {font-size: 12px}
+  .summary {margin: 18px 0 24px}
+  .summary p {font-size: 14px}
+  .caption {display: block}
+  .caption p {margin-top: 3px; font-size: 12px}
+  table, tbody {display: block}
+  thead {position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)}
+  tbody {border-top: 1px solid var(--rule)}
+  tr {display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); align-items: center;
+    gap: 10px 6px; padding: 16px 0}
+  th, td, .bars {padding: 0; text-align: left}
+  th {grid-column: 1 / 3}
+  td {font-size: 14px}
+  .bars {grid-area: 2 / 1 / 3 / -1}
+  .winner {grid-area: 1 / 3; text-align: right}
+  .mobile {display: block; font-size: 11px}
+  .track {height: 7px}
+  .track + .track {margin-top: 4px}
+}
+@media print {
+  :root {color-scheme: light; --page: white; --ink: black; --quiet: #555;
+    --fire: #ab4700; --blood: #b51c44; --rule: #ccc}
+  .track i {print-color-adjust: exact; -webkit-print-color-adjust: exact}
+  tr {break-inside: avoid}
+}
+</style>
+</head>
+<body>
+  <main>
+    <header class="mast"><span class="brand"><img alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxOCIgc2hhcGUtcmVuZGVyaW5nPSJjcmlzcEVkZ2VzIj4KICA8cGF0aCBmaWxsPSIjZmY0YzE0IiBkPSJNNyAwaDJ2MmgydjJoMXYzaDJWNWgxdjRoMXY1aC0ydjJoLTJ2MUg0di0xSDJ2LTJIMFY5aDFWN2gyVjVoMXY0aDJWNmgxVjRoMVYySDd6Ii8+CiAgPHBhdGggZmlsbD0iI2ZmOGExNCIgZD0iTTkgNWgxdjNoMXYyaDJ2M2gtMXYzaC0ydjJINnYtMUg0di0ySDN2LTRoMnYxaDJWOWgxVjdoMXoiLz4KICA8cGF0aCBmaWxsPSIjZmZkZjY4IiBkPSJNOCAxMGgxdjJoMXYyaDF2MmgtMXYySDZ2LTJINXYtMmgydi0yaDF6Ii8+Cjwvc3ZnPgo=">Fire / CLI benchmarks</span>
+      <span>Apple M4 Pro · macOS 27.2.1 · 2026-12-15 UTC</span></header>
+    <div class="summary">
+      <h1><span class="fire">Fire</span> 5 <i></i>
+        0 <span class="blood">Blood</span></h1>
+      <p><strong>Wins across 5 Fire workloads</strong>
+        30 measured runs · 3 warmups per tool</p>
+    </div>
+    <p class="context">“Was” gives the median for the original Fire tools on the same inputs. “Check” uses blocking waits over 18 more runs with the same binaries. Fire had a lower median than Blood on 14 of 14 workloads in that check.</p>
+
+    <section>
+      <div class="caption"><h2>Fire workloads</h2><p>Median time in ms · Shorter bars win</p></div>
+      <table aria-label="Fire workloads, median times in milliseconds">
+        <thead><tr>
+          <th scope="col">Workload</th>
+          <th scope="col" class="fire">Fire</th>
+          <th scope="col" class="blood">Blood</th>
+          <th scope="col">Time ↓</th>
+          <th scope="col">Winner</th>
+          <th scope="col">Reference</th>
+        </tr></thead>
+        <tbody>
+      <tr>
+        <th scope="row">Count matching lines in 262,144 lines</th>
+        <td class="fire"><span class="mobile">Fire</span><small>fgrep</small>2.283<small>Was 4.500</small><small>Check 2.597</small></td>
+        <td class="blood"><span class="mobile">Blood</span><small>bgrep</small>3.479<small>Check 3.828</small></td>
+        <td class="bars" aria-hidden="true"><span class="track fire"><i style="width:65.603%"></i></span><span class="track blood"><i style="width:100.000%"></i></span></td>
+        <td class="winner fire"><small>Fire</small>1.52×<small>30/30 runs</small></td>
+        <td class="reference"><span class="mobile">Reference</span><small>rg</small>4.047</td>
+      </tr>
+      <tr>
+        <th scope="row">List 1,200 matching files</th>
+        <td class="fire"><span class="mobile">Fire</span><small>ffd</small>3.055<small>Was 7.042</small><small>Check 3.128</small></td>
+        <td class="blood"><span class="mobile">Blood</span><small>bfd</small>3.897<small>Check 3.604</small></td>
+        <td class="bars" aria-hidden="true"><span class="track fire"><i style="width:78.397%"></i></span><span class="track blood"><i style="width:100.000%"></i></span></td>
+        <td class="winner fire"><small>Fire</small>1.28×<small>30/30 runs</small></td>
+        <td class="reference"><span class="mobile">Reference</span><small>fd</small>7.189</td>
+      </tr>
+      <tr>
+        <th scope="row">Sum logical sizes of 1,200 files<small>Logical bytes in regular files. The reference is a three-command pipeline.</small></th>
+        <td class="fire"><span class="mobile">Fire</span><small>fdu</small>3.087<small>Was 4.844</small><small>Check 2.843</small></td>
+        <td class="blood"><span class="mobile">Blood</span><small>bdu</small>4.094<small>Check 3.592</small></td>
+        <td class="bars" aria-hidden="true"><span class="track fire"><i style="width:75.411%"></i></span><span class="track blood"><i style="width:100.000%"></i></span></td>
+        <td class="winner fire"><small>Fire</small>1.33×<small>30/30 runs</small></td>
+        <td class="reference"><span class="mobile">Reference</span><small>find+stat+awk</small>12.062</td>
+      </tr>
+      <tr>
+        <th scope="row">Extract 12,000 JSON strings</th>
+        <td class="fire"><span class="mobile">Fire</span><small>fjq</small>2.658<small>Was 5.597</small><small>Check 2.557</small></td>
+        <td class="blood"><span class="mobile">Blood</span><small>bjq</small>3.733<small>Check 3.804</small></td>
+        <td class="bars" aria-hidden="true"><span class="track fire"><i style="width:71.207%"></i></span><span class="track blood"><i style="width:100.000%"></i></span></td>
+        <td class="winner fire"><small>Fire</small>1.40×<small>30/30 runs</small></td>
+        <td class="reference"><span class="mobile">Reference</span><small>jq</small>7.852</td>
+      </tr>
+      <tr>
+        <th scope="row">Sum a column of 200,000 rows</th>
+        <td class="fire"><span class="mobile">Fire</span><small>fawk</small>3.337<small>Was 11.026</small><small>Check 3.476</small></td>
+        <td class="blood"><span class="mobile">Blood</span><small>bawk</small>5.474<small>Check 5.646</small></td>
+        <td class="bars" aria-hidden="true"><span class="track fire"><i style="width:60.962%"></i></span><span class="track blood"><i style="width:100.000%"></i></span></td>
+        <td class="winner fire"><small>Fire</small>1.64×<small>30/30 runs</small></td>
+        <td class="reference"><span class="mobile">Reference</span><small>awk</small>43.795</td>
+      </tr></tbody>
+      </table>
+    </section>
+
+    <section>
+      <div class="caption"><h2>Extra workloads</h2><p>Median time in ms · Excluded from score</p></div>
+      <table aria-label="Extra workloads, median times in milliseconds">
+        <thead><tr>
+          <th scope="col">Workload</th>
+          <th scope="col" class="fire">Fire</th>
+          <th scope="col" class="blood">Blood</th>
+          <th scope="col">Time ↓</th>
+          <th scope="col">Winner</th>
+          <th scope="col">Reference</th>
+        </tr></thead>
+        <tbody>
+      <tr>
+        <th scope="row">Print literal matches in 2,530 files<small>Same explicit paths for all three tools. No directory traversal.</small></th>
+        <td class="fire"><span class="mobile">Fire</span><small>fgrep</small>32.719<small>Was 33.164</small><small>Check 36.328</small></td>
+        <td class="blood"><span class="mobile">Blood</span><small>bgrep</small>35.864<small>Check 40.948</small></td>
+        <td class="bars" aria-hidden="true"><span class="track fire"><i style="width:91.231%"></i></span><span class="track blood"><i style="width:100.000%"></i></span></td>
+        <td class="winner fire"><small>Fire</small>1.10×<small>28/30 runs</small></td>
+        <td class="reference"><span class="mobile">Reference</span><small>rg</small>34.742</td>
+      </tr>
+      <tr>
+        <th scope="row">List matching paths in 2,530 files<small>Same explicit paths for all three tools. No directory traversal.</small></th>
+        <td class="fire"><span class="mobile">Fire</span><small>fgrep</small>32.123<small>Was 32.216</small><small>Check 35.400</small></td>
+        <td class="blood"><span class="mobile">Blood</span><small>bgrep</small>36.590<small>Check 40.544</small></td>
+        <td class="bars" aria-hidden="true"><span class="track fire"><i style="width:87.792%"></i></span><span class="track blood"><i style="width:100.000%"></i></span></td>
+        <td class="winner fire"><small>Fire</small>1.14×<small>29/30 runs</small></td>
+        <td class="reference"><span class="mobile">Reference</span><small>rg</small>58.894</td>
+      </tr>
+      <tr>
+        <th scope="row">Count matches per file in 2,530 files<small>Same explicit paths for all three tools. No directory traversal.</small></th>
+        <td class="fire"><span class="mobile">Fire</span><small>fgrep</small>31.000<small>Was 33.600</small><small>Check 34.689</small></td>
+        <td class="blood"><span class="mobile">Blood</span><small>bgrep</small>36.945<small>Check 42.217</small></td>
+        <td class="bars" aria-hidden="true"><span class="track fire"><i style="width:83.908%"></i></span><span class="track blood"><i style="width:100.000%"></i></span></td>
+        <td class="winner fire"><small>Fire</small>1.19×<small>30/30 runs</small></td>
+        <td class="reference"><span class="mobile">Reference</span><small>rg</small>58.899</td>
+      </tr>
+      <tr>
+        <th scope="row">Count matching lines in 4,194,304 lines</th>
+        <td class="fire"><span class="mobile">Fire</span><small>fgrep</small>4.433<small>Was 26.276</small><small>Check 4.392</small></td>
+        <td class="blood"><span class="mobile">Blood</span><small>bgrep</small>8.759<small>Check 9.057</small></td>
+        <td class="bars" aria-hidden="true"><span class="track fire"><i style="width:50.613%"></i></span><span class="track blood"><i style="width:100.000%"></i></span></td>
+        <td class="winner fire"><small>Fire</small>1.98×<small>30/30 runs</small></td>
+        <td class="reference"><span class="mobile">Reference</span><small>rg</small>25.828</td>
+      </tr>
+      <tr>
+        <th scope="row">Find 2,000 JPGs in 12,000 files<small>Literal .jpg and extension filters select the same files on this tree.</small></th>
+        <td class="fire"><span class="mobile">Fire</span><small>ffd</small>8.408<small>Was 39.285</small><small>Check 8.771</small></td>
+        <td class="blood"><span class="mobile">Blood</span><small>bfd</small>14.919<small>Check 14.027</small></td>
+        <td class="bars" aria-hidden="true"><span class="track fire"><i style="width:56.359%"></i></span><span class="track blood"><i style="width:100.000%"></i></span></td>
+        <td class="winner fire"><small>Fire</small>1.77×<small>30/30 runs</small></td>
+        <td class="reference"><span class="mobile">Reference</span><small>fd</small>16.423</td>
+      </tr>
+      <tr>
+        <th scope="row">Sum logical sizes of 12,000 files<small>Logical bytes in regular files. The reference is a three-command pipeline.</small></th>
+        <td class="fire"><span class="mobile">Fire</span><small>fdu</small>7.994<small>Was 33.698</small><small>Check 7.504</small></td>
+        <td class="blood"><span class="mobile">Blood</span><small>bdu</small>13.596<small>Check 14.305</small></td>
+        <td class="bars" aria-hidden="true"><span class="track fire"><i style="width:58.797%"></i></span><span class="track blood"><i style="width:100.000%"></i></span></td>
+        <td class="winner fire"><small>Fire</small>1.70×<small>30/30 runs</small></td>
+        <td class="reference"><span class="mobile">Reference</span><small>find+stat+awk</small>59.279</td>
+      </tr>
+      <tr>
+        <th scope="row">Extract 20,000 nested names from one array</th>
+        <td class="fire"><span class="mobile">Fire</span><small>fjq</small>3.890<small>Was 11.215</small><small>Check 3.541</small></td>
+        <td class="blood"><span class="mobile">Blood</span><small>bjq</small>5.794<small>Check 5.366</small></td>
+        <td class="bars" aria-hidden="true"><span class="track fire"><i style="width:67.145%"></i></span><span class="track blood"><i style="width:100.000%"></i></span></td>
+        <td class="winner fire"><small>Fire</small>1.49×<small>30/30 runs</small></td>
+        <td class="reference"><span class="mobile">Reference</span><small>jq</small>20.265</td>
+      </tr>
+      <tr>
+        <th scope="row">Print first field of 1,000,000 rows</th>
+        <td class="fire"><span class="mobile">Fire</span><small>fawk</small>10.331<small>Was 75.187</small><small>Check 9.730</small></td>
+        <td class="blood"><span class="mobile">Blood</span><small>bawk</small>20.721<small>Check 20.549</small></td>
+        <td class="bars" aria-hidden="true"><span class="track fire"><i style="width:49.858%"></i></span><span class="track blood"><i style="width:100.000%"></i></span></td>
+        <td class="winner fire"><small>Fire</small>2.01×<small>30/30 runs</small></td>
+        <td class="reference"><span class="mobile">Reference</span><small>awk</small>305.413</td>
+      </tr>
+      <tr>
+        <th scope="row">Sum third field of 1,000,000 rows</th>
+        <td class="fire"><span class="mobile">Fire</span><small>fawk</small>8.022<small>Was 80.742</small><small>Check 8.026</small></td>
+        <td class="blood"><span class="mobile">Blood</span><small>bawk</small>17.502<small>Check 17.548</small></td>
+        <td class="bars" aria-hidden="true"><span class="track fire"><i style="width:45.833%"></i></span><span class="track blood"><i style="width:100.000%"></i></span></td>
+        <td class="winner fire"><small>Fire</small>2.18×<small>30/30 runs</small></td>
+        <td class="reference"><span class="mobile">Reference</span><small>awk</small>257.415</td>
+      </tr></tbody>
+      </table>
+    </section>
+    <footer>
+      <p>Each row compares Fire (top bar) with Blood (bottom bar).
+      The longer bar fills the row. The multiplier divides the slower median by the faster one.
+      The count shows how often the median winner finished first in paired runs.
+      Reference tools are outside the score.</p>
+      <p>All inputs were generated on one machine. The five scored cases come from Fire’s existing
+      utility suite. The extra cases use local data and the commands shared by both tools.
+      Timings include process startup and output capture. All six run orders were balanced.
+      Every result was checked after timing. The results apply only to these workloads and tool versions.</p>
+      <p class="meta">bgrep 0.1.7 · bfd 0.1.2 · bdu 0.1.1 · bjq 0.1.1 · bawk 0.1.1 · ripgrep 16.0.0 (rev 669cb4c755) · fd 10.4.2 · jq-1.7.1-apple · awk version 20200816 · Fire 0.1.0</p>
+    </footer>
+  </main>
+</body>
+</html>

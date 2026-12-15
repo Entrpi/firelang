@@ -1,7 +1,7 @@
 -- Native, byte-literal line search. Build after harness/base.fire.
 -- Root words: pattern, width, mode (0 lines, 1 numbered, 2 count, 3 list),
 -- optional filename prefix, next line number, input, capacity, stdout, tty,
--- and two stat records. Bytes 128..147 are scratch for digits().
+-- two stat records, buffered output length. Bytes 128..147 are scratch for digits().
 partial def fgUsage(fd: u64, code: u64) : u64 :=
   let usage := "usage: fgrep [-cln] [--] PATTERN [FILE ...]  (no FILE or - reads stdin)";
   let flags := "  -c count matching lines   -l list matching files   -n show line numbers";
@@ -30,10 +30,32 @@ partial def fgProblem(name: u64, why: u64) : u64 :=
 partial def fgError(name: u64) : u64 :=
   fgProblem(name, sys_strerror(at(sys___error(), 0)))
 
+-- Buffer writes by byte count, independent of the input buffer. Flush
+-- every line for a terminal and stream oversized matches directly.
+partial def fgSend(p: u64, n: u64) : u64 :=
+  if n = 0 then 0 else
+  let sent := sys_write(1, p, n);
+  if sent > n && rtHalf(sys___error()) = 4 then fgSend(p, n) else
+  if sent = 0 || sent > n then die("fgrep: write failed") else fgSend(p + sent, n - sent)
+
+partial def fgFlush() : u64 :=
+  let sent := fgSend(ptr(rtRoot(), 7), ptr(rtRoot(), 10));
+  store(rtRoot(), 10, 0)
+
 partial def fgWrite(p: u64, n: u64) : u64 :=
-  if sys_fwrite(p, 1, n, ptr(rtRoot(), 7)) != n then die("fgrep: write failed") else 0
+  let used := ptr(rtRoot(), 10);
+  let pos := if n > 65536 - used then fgFlush() else used;
+  if n > 65536 then fgSend(p, n) else
+  let copy := sys_memcpy(ptr(rtRoot(), 7) + pos, p, n);
+  store(rtRoot(), 10, pos + n)
+
 partial def fgEnd() : u64 :=
-  if sys_fputc(10, ptr(rtRoot(), 7)) != 10 then die("fgrep: write failed") else 0
+  let used := ptr(rtRoot(), 10);
+  let pos := if used = 65536 then fgFlush() else used;
+  let lf := rtSetByte(ptr(rtRoot(), 7) + pos, 10);
+  let next := store(rtRoot(), 10, pos + 1);
+  if ptr(rtRoot(), 8) = 1 then fgFlush() else 0
+
 partial def fgPrefix() : u64 :=
   let name := ptr(rtRoot(), 3);
   if name = 0 then 0 else
@@ -87,6 +109,14 @@ partial def fgScan(p: u64, stop: u64, mode: u64, number: u64, hits: u64) : u64 :
     fgLine(start, end - start, line));
   fgScan(if lf = 0 then stop else lf + 1, stop, mode, line + 1, hits + 1)
 
+-- Count matches on complete lines. Narrow literals can scan 64 starts at
+-- once while carrying one bit of "already matched" between vectors.
+partial def fgCount(p: u64, stop: u64, hits: u64) : u64 :=
+  let width := ptr(rtRoot(), 1);
+  if width > 0 && width <= 4 && stop - p >= 64 then
+    hits + sys_fire_count_lines(p, stop - p, ptr(rtRoot(), 0), width)
+  else fgScan(p, stop, 2, 0, hits)
+
 partial def fgFinish(name: u64, mode: u64, hits: u64) : u64 :=
   let summary := if mode = 2 then (
     let path := fgPrefix(); let count := fgNumber(hits); fgEnd()) else
@@ -112,12 +142,47 @@ partial def fgRead(fd: u64, name: u64, mode: u64, kept: u64, hits: u64) : u64 :=
     if at(sys___error(), 0) = 4 then fgRead(fd, name, mode, kept, hits) else fgError(name)) else
   let total := kept + got;
   let end := if got = 0 || mode = 3 then data + total else fgComplete(data, kept, total);
-  let count := fgScan(data, end, mode, ptr(rtRoot(), 4), hits);
+  let count := if mode = 2 then fgCount(data, end, hits) else fgScan(data, end, mode, ptr(rtRoot(), 4), hits);
   if got = 0 || (mode = 3 && count != 0) then fgFinish(name, mode, count) else
   let width := ptr(rtRoot(), 1);
   let rest := if mode != 3 then data + total - end else if width = 0 then 0 else if width > total then total else width - 1;
   let move := if rest = 0 || rest = total then 0 else sys_memmove(data, data + total - rest, rest);
   fgRead(fd, name, mode, rest, count)
+
+-- Set up disjoint whole-line ranges for a regular file. A failed split
+-- leaves the descriptor position untouched for the streaming fallback.
+partial def fgSplit(ctx: u64, slot: u64, left: u64, start: u64, size: u64, step: u64) : bool :=
+  let from := store(slot, 0, start);
+  let init := store(slot, 2, 18446744073709551615);
+  if left = 1 then (let last := store(slot, 1, size); true) else
+  let atByte := size - (left - 1) * step;
+  let data := ptr(ctx, 4);
+  if sys_pread(ptr(ctx, 0), data, 4096, atByte) != 4096 then false else
+  let lf := sys_memchr(data, 10, 4096);
+  if lf = 0 then false else
+  let until := store(slot, 1, atByte + (lf - data) + 1);
+  fgSplit(ctx, slot + 64, left - 1, until, size, step)
+
+partial def fgSum(slot: u64, left: u64, total: u64) : u64 :=
+  if left = 0 then total else
+  let hits := ptr(slot, 2);
+  if hits = 18446744073709551615 then hits else fgSum(slot + 64, left - 1, total + hits)
+
+partial def fgParallel(fd: u64, size: u64) : u64 :=
+  let n := if size < 8388608 then 4 else 8;
+  let cap := 262144;
+  let ctx := sys_malloc((n + 1) * 64 + n * cap);
+  if ctx = 0 then 18446744073709551615 else
+  let file := store(ctx, 0, fd);
+  let pattern := store(ctx, 1, ptr(rtRoot(), 0));
+  let width := store(ctx, 2, ptr(rtRoot(), 1));
+  let room := store(ctx, 3, cap);
+  let scratch := store(ctx, 4, ctx + (n + 1) * 64);
+  let hits := if fgSplit(ctx, ctx + 64, n, 0, size, size / n) then (
+    let run := sys_fire_parallel(n, ctx);
+    fgSum(ctx + 64, n, 0)) else 18446744073709551615;
+  let release := sys_free(ctx);
+  hits
 
 -- Do not follow our own appended output forever. Darwin arm64 stat:
 -- 144 bytes, dev at 0, mode at 4, inode at 8. Check open descriptors.
@@ -128,7 +193,19 @@ partial def fgSearch(fd: u64, name: u64) : u64 :=
   if regular && sys_fstat(fd, input) != 0 then fgError(name) else
   if regular && ptr(input, 0) % 4294967296 = ptr(out, 0) % 4294967296 && ptr(input, 1) = ptr(out, 1) then
     fgProblem(name, "input is also the output file") else
-  fgRead(fd, name, ptr(rtRoot(), 2), 0, 0)
+  let mode := ptr(rtRoot(), 2);
+  let width := ptr(rtRoot(), 1);
+  if mode != 2 || fd = 0 || ptr(rtRoot(), 3) != 0 || width = 0 || width > 4 then fgRead(fd, name, mode, 0, 0) else
+  if !regular && sys_fstat(fd, input) != 0 then fgRead(fd, name, mode, 0, 0) else
+  let size := ptr(input, 12);
+  if rtHalf(input + 4) / 4096 != 8 || size < 2097152 || size >= 9223372036854775808 then
+    fgRead(fd, name, mode, 0, 0) else
+  let seconds := ptr(input, 6);
+  let nanos := ptr(input, 7);
+  let hits := fgParallel(fd, size);
+  if hits > size || sys_fstat(fd, input) != 0 || ptr(input, 12) != size ||
+     ptr(input, 6) != seconds || ptr(input, 7) != nanos then fgRead(fd, name, mode, 0, 0)
+  else fgFinish(name, mode, hits)
 
 partial def fgFile(path: u64, many: bool) : u64 :=
   let stdin := eq(path, "-");
@@ -168,17 +245,22 @@ partial def fgArgs(argc: u64, argv: u64, mode: u64, options: bool) : u64 :=
   let size := store(rtRoot(), 1, width);
   let flags := store(rtRoot(), 2, mode);
   let capacity := if mode = 3 then 262144 + width else 262144;
-  let input := store(rtRoot(), 5, buf(capacity));
+  let input := store(rtRoot(), 5, sys_malloc(capacity));
+  if input = 0 then die("out of memory") else
   let cap := store(rtRoot(), 6, capacity);
-  let out := store(rtRoot(), 7, sys_fdopen(1, "w"));
-  if out = 0 then die("fgrep: cannot open stdout") else
+  let out := store(rtRoot(), 7, buf(65536));
   let tty := store(rtRoot(), 8, sys_isatty(1));
   let stats := store(rtRoot(), 9, buf(288));
   if sys_fstat(1, stats) != 0 then die("fgrep: cannot inspect stdout") else
   let status := if argc = 1 then fgFile("-", false) else fgFiles(argv + 8, argc - 1, argc > 2, 1);
+  let regular := rtHalf(stats + 4) / 4096 = 8;
   let freeStats := sys_free(stats);
   let free := sys_free(ptr(rtRoot(), 5));
-  if sys_fclose(out) != 0 then die("fgrep: write failed") else status
+  let sent := fgFlush();
+  let drop := sys_free(out);
+  -- Report delayed close errors on regular files. For pipes, exit closes
+  -- stdout after the last checked write, as in the other streaming tools.
+  if regular && sys_close(1) != 0 then die("fgrep: write failed") else status
 
 partial def main(argc: u64, argv: u64) : u64 :=
   let root := rtSetRoot(sys_calloc(1, 256));

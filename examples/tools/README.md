@@ -27,11 +27,27 @@ These are focused utilities, not drop-in replacements for the full tools below. 
 
 `fnav` and the agent-specific `--workspace` forms of `ffd` and `fdu` skip hidden names, dependency/output directories and links. The agent sends file snapshots to the other tools on stdin. See [Fire Code](../../README.md#fire-code--a-terminal-coding-agent-in-fire) for the ranking experiment and approval rules.
 
+## Optimized paths on Apple Silicon
+
+The tools keep the stream and workspace interfaces. The [three-way benchmark](../../bench/tools_blood.md) compares these implementations against the previous timings, the five Blood tools and the reference commands.
+
+- `fgrep -c` uses an ARM64 NEON helper to count lines containing literals of one to four bytes. A large, single regular file can be split at newlines for parallel reads. Pipes, longer patterns, failed partitions and detected file changes keep the streaming path.
+- `ffd` uses directory entry types where available and batches path output. `fdu` reads logical sizes in batches and can scan up to three subdirectories concurrently. Both tools retain the separate restricted walk for `--workspace`.
+- `fjq -r` collects simple ASCII string projections as it parses compact input. It only emits after validating the complete document. The existing parser handles escapes, non-ASCII text and more complex filters.
+- `fawk` checks the delimiter and line layout of every record in a block. When the layout is uniform it can process a column across the block. Otherwise it uses the row parser, which also handles overflows and reports line numbers.
+
+Run the checks from the repository root.
+
+```sh
+./examples/tools/build.sh
+for test in examples/tools/test_*.py; do python3 -B "$test" || exit 1; done
+```
+
 ## Reproduce the comparison
 
 Run `python3 -B bench/tools.py` with `rg`, `fd`, `jq`, BSD `stat`, `find` and `awk` on PATH. It builds the examples, generates local fixtures, warms each command twice, then alternates order over ten measured pairs. The clock includes startup and collecting stdout, not building, generating fixtures or checking answers. Every result must match its expected output (paths sorted for `ffd`).
 
-One Apple M4 Pro run, median wall time:
+Historical Apple M4 Pro medians from before the utility optimizations
 
 | Workload | Fire | Reference | Reference / Fire |
 |---|---:|---:|---:|
