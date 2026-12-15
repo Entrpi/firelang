@@ -1,6 +1,7 @@
 """Replay the portable checker's scalar obligations in Lean. Never execute Fire input."""
 from contextlib import ExitStack
 from pathlib import Path
+import os
 import re
 import subprocess
 
@@ -117,15 +118,12 @@ class Replay(Solver):
         # or missing witnesses before constructing any Lean source from them.
         facts = ' ∧ '.join(f'{expression(f)} = true' for f in self.assumptions())
         if self.params:
-            model = self.query(model=True)
-            values = dict(re.findall(r'\(arg_(\w+)\s+(#x[0-9a-f]+|[0-9]+|true|false)\)', model))
+            values = self.query(model=True)
             witnesses = []
             for key, ty in self.params:
-                v = values.get(key, '')
-                if ty == 'u64' and re.fullmatch(r'#x[0-9a-f]{16}', v):
+                v = values[key]
+                if ty == 'u64':
                     v = f'BitVec.ofNat 64 {int(v[2:], 16)}'
-                elif not ((ty == 'nat' and v.isdecimal()) or (ty == 'bool' and v in ('true', 'false'))):
-                    raise RuntimeError('missing or invalid Z3 witness')
                 witnesses.append(v)
             facts = f"∃ {binders(self.params)}, {facts} := by\n  refine ⟨{', '.join(witnesses)}, ?_⟩\n  decide"
         else:
@@ -161,19 +159,26 @@ def verify(declarations, source, prefix, fallback=False):
     Checker(solver).check(declarations)
     if not solver.outputs:
         raise RuntimeError('no proof obligations; add a theorem or a contract')
-    lean = '\n'.join([*solver.lean, 'end FireReplay\n'])
+    lean = '\n'.join([*solver.lean, 'end FireReplay\n', f'run_cmd FireReplay.audit {solver.outputs}\n'])
     if prefix:
         # Save even if Lean automation fails, so the user can finish the proof.
         with ExitStack() as rollback:
             for suffix, data in [('.lean', lean), ('.smt2', '\n'.join(solver.smt))]:
                 target = Path(f'{prefix}{suffix}')
-                with target.open('x', encoding='utf8') as out:
+                with open(target, 'x', encoding='utf8', opener=lambda p, f: os.open(p, f, 0o600)) as out:
                     rollback.callback(target.unlink)
                     out.write(data)
             rollback.pop_all()
         print(f'exported {prefix}.lean and {prefix}.smt2', flush=True)
-    result = subprocess.run(['lean', '-j2', '-M1024', '--stdin'], input=lean, text=True, timeout=60)
-    if result.returncode:
-        raise RuntimeError('Lean did not verify every obligation; no dual proof')
+    # Generated replays need only the toolchain, not project-local imports.
+    env = os.environ.copy()
+    env.pop('LEAN_PATH', None)
+    env.pop('LEAN_SRC_PATH', None)
+    result = subprocess.run(['lean', '-j2', '-M1024', '--stdin'], input=lean, encoding='utf8',
+                            capture_output=True, env=env, timeout=60)
+    receipt = f'FireReplay: audited {solver.outputs} obligations'
+    if result.returncode or result.stderr.strip() or result.stdout.strip() != receipt:
+        detail = (result.stderr or result.stdout).strip()[:2048]
+        raise RuntimeError(f'Lean did not confirm every obligation: {detail or "missing audit result"}')
     witnesses = solver.outputs - solver.proved - solver.deferred
     print(f'Verified: Z3 + Lean={solver.proved}, Lean only={solver.deferred}, witnesses={witnesses}')

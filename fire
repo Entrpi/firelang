@@ -173,7 +173,7 @@ def main():
         # Proof messages and Fire syntax include Unicode even on redirected pipes.
         for stream in (sys.stdout, sys.stderr):
             stream.reconfigure(encoding='utf8')
-    cli = argparse.ArgumentParser(description=__doc__)
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     cli.add_argument('action', choices=['check', 'verify', 'lint', 'run', 'build', 'emit-c', 'port', 'zig-lib', 'wasm'])
     cli.add_argument('files', type=Path, nargs='+', metavar='file')
     cli.add_argument('--native-check', action='store_true', help='port: check with the installed self-hosted compiler')
@@ -181,6 +181,8 @@ def main():
                      help='firec port: generate a checked parallel range sum (repeatable)')
     cli.add_argument('--lean-fallback', action='store_true',
                      help='verify: allow Lean alone to prove goals on which Z3 returns unknown')
+    cli.add_argument('--trust-lean', action='store_true',
+                     help='verify: permit a trusted native .lean file to execute code')
     cli.add_argument('--strict', action='store_true', help='lint: fail on warnings')
     cli.add_argument('--json', action='store_true', help='lint: print a JSON array of diagnostics')
     cli.add_argument('--ts', '--typescript', action='store_true',
@@ -192,6 +194,8 @@ def main():
     cli.add_argument('--target', choices=CROSS_TARGETS,
                      help='build: cross-compile a scalar program using Zig cc')
     args = cli.parse_args()
+    if args.trust_lean and (args.action != 'verify' or args.files[0].suffix != '.lean'):
+        cli.error('--trust-lean requires verify on a native Lean file')
     if args.ts and args.action != 'wasm':
         cli.error('--ts requires wasm')
     if args.ts and args.o and args.o.suffix != '.wasm':
@@ -226,8 +230,10 @@ def main():
     if args.action == 'verify' and args.files[0].suffix == '.lean':
         if args.o:
             cli.error('native Lean input has no SMT export; -o requires Fire input')
-        # Preserve Lean semantics (including imports, macros and elaborator IO).
-        return subprocess.run(['lean', str(args.files[0].resolve())]).returncode
+        if not args.trust_lean:
+            cli.error('native Lean can execute code; use --trust-lean only for trusted files and projects')
+        # This is native Lean, not an audited Fire replay or a sandbox.
+        return subprocess.run(['lean', str(args.files[0].resolve())], timeout=60).returncode
     try:
         parts = []
         size = 0

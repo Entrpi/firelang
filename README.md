@@ -25,16 +25,16 @@ theorem wraps(n: u64) :
 
 ```sh
 ./fire verify examples/ring.fire -o ring-proof
-lean ring-proof.lean          # independent replay, Std only
+lean ring-proof.lean          # independent replay and axiom audit with stock Lean 4
 z3 -smt2 ring-proof.smt2      # expect sat for witnesses, unsat for negated goals
-./fire verify proofs/Extract.lean  # trusted native Lean, not translated to SMT
+./fire verify proofs/Extract.lean --trust-lean  # trusted native code, not an SMT check
 ```
 
-Write one Fire theorem, as above. Z3 looks for counterexamples and supplies concrete witnesses for `requires`; [Fire's Lean tactics](proofs/Replay.lean) reconstruct proofs of the same obligations without accepting a solver verdict as an axiom. `-o` is optional. Its two standalone files include source line numbers; neither is overwritten. If Lean automation fails, the command fails and leaves the exported goals for manual proof. A false Fire goal stops at Z3 with a counterexample when available. Fire `#eval` expressions are checked, not executed.
+Write one Fire theorem, as above. Z3 looks for counterexamples and supplies concrete witnesses for `requires`; [Fire's Lean tactics](proofs/Replay.lean) reconstruct proofs of the same obligations without accepting a solver verdict as an axiom. Lean checks every generated theorem’s dependencies, including witness proofs, before Fire reports success. `-o` is optional. Its two standalone files include source line numbers; neither is overwritten. If Lean automation fails, the command fails and leaves the exported goals for manual proof. A false Fire goal stops at Z3 with a counterexample when available. Fire `#eval` expressions are checked, not executed.
 
 By default, an inconclusive Z3 result fails a required goal. `./fire verify FILE.fire --lean-fallback` can defer a Z3 `unknown` to Lean. The summary separates Lean-only goals from dual proofs. It never overrides a counterexample, inconsistent requirements, a missing witness, a failed process or a Lean error. This does not enable native compilation of a program rejected by `fire check`.
 
-Dual verification covers the portable `u64`, `bool` and `nat` fragment, including contracts, short-circuit guards and eligible modulo rewrites. Not every true statement is automated. Native-only arrays, owners, maps and trusted system code are outside this mode. For induction, dependent types or custom tactics, `.lean` files go directly to Lean in the current project environment (use `lake env` when needed). This is not a translation of arbitrary Lean to SMT. Only run trusted Lean files; see [the trust boundary](SECURITY.md#optional-dual-verification).
+Dual verification covers the portable `u64`, `bool` and `nat` fragment, including contracts, short-circuit guards and eligible modulo rewrites. Not every true statement is automated. Native-only arrays, owners, maps and trusted system code are outside this mode. For induction, dependent types or custom tactics, `--trust-lean` sends a `.lean` file directly to Lean in the current project environment (use `lake env` when needed). This is not a translation of arbitrary Lean to SMT. Only run trusted Lean files; see [the trust boundary](SECURITY.md#optional-dual-verification).
 
 ### Fire in your editor
 

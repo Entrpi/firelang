@@ -1,4 +1,6 @@
 import Std
+import Lean.Elab.Command
+import Lean.Util.CollectAxioms
 
 -- Generated from scalar Fire obligations. No solver verdicts are imported as axioms.
 set_option autoImplicit false
@@ -87,5 +89,16 @@ macro "fire_prove" : tactic => `(tactic|
       (try simp [-Nat.mod_mul_mod, -Nat.mul_mod_mod, BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_mul,
                  BitVec.toNat_udiv, BitVec.toNat_umod, BitVec.toNat_ofNat] at *) <;> fire_bound)
   | grind)
+
+-- Check the transitive dependencies of each generated theorem, including
+-- witness proofs. Missing declarations, sorryAx and native oracles fail here.
+def audit (count : Nat) : Lean.Elab.Command.CommandElabM Unit := do
+  for i in [1:count + 1] do
+    let name := Lean.Name.str `FireReplay s!"obligation_{i}"
+    let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"
+    for ax in ← Lean.collectAxioms name do
+      unless #[``propext, ``Classical.choice, ``Quot.sound].contains ax do
+        throwError "{name} depends on forbidden axiom {ax}"
+  Lean.logInfo m!"FireReplay: audited {count} obligations"
 
 end FireReplay
