@@ -106,7 +106,7 @@ partial def loopBinary(e: u64, r: u64) : u64 :=
   if (op = 10 || op = 11) && n < 4096 then (
     let add := emit((if op = 10 then 2432696320 else 3506438144) + n * 1024 + a * 32 + r);
     r) else
-  let shift := if (op = 13 || op = 14) && cell(rhs) = 1 then scalarShift(n, 0) else 64;
+  let shift := if op >= 12 && op <= 14 && cell(rhs) = 1 then scalarShift(n, 0) else 64;
   if shift < 64 then (let reduced := scalarScale(op, shift, r, a); r) else
   let next := loopFree(r, a);
   -- a + b * c. Preserve evaluation order; integer MADD is exact modulo 2^64.

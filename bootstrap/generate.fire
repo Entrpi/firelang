@@ -1,12 +1,14 @@
 -- Compile expressions to AArch64. Conditions are checked under the same
 -- path guards used by the proof pass; never evaluate a skipped operand.
--- Defer only pure scalar atoms until their destination register is known.
--- Calls and compound operands are still evaluated left to right.
+-- Only pure word trees may be deferred until the destination is known.
+-- x10 is the highest possible entry register (the RHS of a pair).
+partial def cgInline(e: u64) : bool := cell(e) >= 10 && cell(e) <= 20 && operandFits(e, 10)
 partial def cgPrepare(e: u64) : u64 :=
-  if cell(e) <= 5 && cell(e + 6) != 3 then 0 else cgExpr(e, false)
+  if (cell(e) <= 5 && cell(e + 6) != 3) || cgInline(e) then 0 else cgExpr(e, false)
 
 partial def cgOperand(e: u64, rd: u64) : u64 :=
   let op := cell(e);
+  if cgInline(e) then operandEmit(e, rd) else
   if cell(e + 6) = 3 || op >= 5 then loadReg(rd, cgSlotOf(e)) else
   if op = 4 then (
     let t := cell(e + 1);
@@ -24,12 +26,21 @@ partial def cgIf(e: u64, tail: bool, dst: u64) : u64 :=
   let cond := cell(e + 2);
   let op := cell(cond);
   let compare := op >= 15 && op <= 20 && cell(cell(cond + 2) + 6) != 3;
-  let test := if compare then (let pair := cgPair(cond); emit(3943301439)) else
-              (let value := cgPrepare(cond); cgOperand(cond, 9));
+  -- A literal RHS needs neither a temporary nor a second evaluation. CBZ
+  -- and CBNZ also avoid materializing flags for the common zero guard.
+  let rhs := if compare then loopSmall(cell(cond + 3)) else 4096;
+  let zero := rhs = 0 && (op = 15 || op = 16);
+  let test := if !compare then (let value := cgPrepare(cond); cgOperand(cond, 9)) else
+              if rhs < 4096 then (
+                let lhs := cell(cond + 2);
+                let value := cgPrepare(lhs);
+                let arg := cgOperand(lhs, 9);
+                if zero then 0 else emit(4043309375 + rhs * 1024)) else
+              (let pair := cgPair(cond); emit(3943301439));
   let whenFalse := emit(0);
   let yes := cgInto(cell(e + 3), tail, dst);
   let done := emit(0);
-  let otherwise := if !compare then zeroHere(whenFalse, false) else
+  let otherwise := if !compare || zero then zeroHere(whenFalse, zero && op = 15) else
     if pc() - whenFalse >= 262144 then fail(0, "conditional branch out of range") else
     patch(whenFalse, 1409286144 + (pc() - whenFalse) * 32 + armInverse(armCondition(op, false)));
   let no := cgInto(cell(e + 4), tail, dst);
@@ -51,8 +62,9 @@ partial def cgBinary(e: u64, dst: u64) : u64 :=
     let small := cgSmallNat(e);
     let b := if small then 0 else cgExpr(cell(e + 3), false);
     cgNatOp(cell(e), dst, a, cell(e + 3), small)) else
-  let pair := cgPair(e);
-  let op := wordOp(cell(e), cell(e + 8), 9, 9, 10);
+  let op := if operandFits(e, 9) then operandEmit(e, 9) else (
+    let pair := cgPair(e);
+    wordOp(cell(e), cell(e + 8), 9, 9, 10));
   storeReg(9, dst)
 
 partial def cgExpr(e: u64, tail: bool) : u64 := cgInto(e, tail, cgSlotOf(e))
@@ -143,7 +155,8 @@ partial def cgFunctions(d: u64, prune: bool) : u64 :=
               if kind <= 2 && cgHasOwner(cell(d + 2)) then cgFunction(d) else
               if kind <= 2 && leafFits(cell(d + 6)) then leafFunction(d) else
               if kind = 2 && loopFunction(d) then 0 else
-              if kind <= 2 && scalarFunction(d) then 0 else cgFunction(d);
+              if kind <= 2 && scalarFunction(d) then 0 else
+              if prune && kind <= 2 && scalarThunk(d) then 0 else cgFunction(d);
   cgFunctions(cell(d + 7), prune)
 
 partial def cgEvals(d: u64, count: u64) : u64 :=

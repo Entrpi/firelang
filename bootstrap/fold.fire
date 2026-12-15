@@ -1,0 +1,41 @@
+-- Constant calls in named ARM64 system exports, before reachability marking.
+-- Only evaluate closed word arithmetic. Never enter another function, inspect
+-- memory, or speculate across a branch. Parameter P[3] and expression E[13]
+-- are scratch until register assignment; a failed attempt changes no code.
+partial def foldArgs(p: u64, arg: u64) : bool :=
+  if p = 0 then arg = 0 else
+  if cell(p + 1) != 1 || cell(arg) != 1 then false else
+  let value := put(p + 3, wordValue(cell(arg + 1)));
+  foldArgs(cell(p + 2), cell(arg + 5))
+
+partial def foldWord(e: u64) : bool :=
+  let op := cell(e);
+  if cell(e + 6) != 1 then false else
+  if op = 1 || op = 5 then (
+    let value := put(e + 13, if op = 1 then wordValue(cell(e + 1)) else loopRef(e));
+    true) else
+  if op != 7 && (op < 10 || op > 14) then false else
+  let a := cell(e + 2);
+  let b := cell(e + 3);
+  if !foldWord(a) then false else
+  let x := cell(a + 13);
+  let bind := if op = 7 then put(e + 13, x) else 0;
+  if !foldWord(b) then false else
+  let y := cell(b + 13);
+  if op >= 13 && y = 0 then false else
+  let value := put(e + 13, if op = 7 then y else if op = 10 then x + y else
+    if op = 11 then x - y else if op = 12 then x * y else if op = 13 then x / y else x % y);
+  true
+
+partial def foldCall(e: u64, d: u64) : bool :=
+  if cell(d + 3) != 1 || !foldArgs(cell(d + 2), cell(e + 2)) || !foldWord(cell(d + 6)) then false else
+  -- A synthetic zero-length decimal token keeps the source position but
+  -- carries the computed u64 directly. Preserve the argument-list link.
+  let token := alloc(3);
+  let at := put(token, pos(cell(e + 1)));
+  let value := put(token + 2, cell(cell(d + 6) + 13));
+  let literalOp := put(e, 1);
+  let number := put(e + 1, token);
+  let args := put(e + 2, 0);
+  let callee := put(e + 7, 0);
+  true

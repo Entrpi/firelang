@@ -104,16 +104,18 @@ partial def cgStart(d: u64) : u64 :=
   let copies := if rebind then cgInitParams(cell(d + 2)) else 0;
   put(203, pc())
 
-partial def cgCall(d: u64) : u64 :=
-  let fix := alloc(3);
+partial def cgLink(d: u64, opcode: u64) : u64 :=
+  let fix := alloc(4);
   let at := put(fix, emit(0));
   let target := put(fix + 1, d);
   let next := put(fix + 2, cell(204));
+  let kind := put(fix + 3, opcode);
   put(204, fix)
+partial def cgCall(d: u64) : u64 := cgLink(d, 2483027968)
 
 partial def cgFixCalls(link: u64) : u64 :=
   if link = 0 then 0 else
-  let call := armCall(cell(link), cell(cell(link + 1) + 10));
+  let call := armBranch(cell(link), cell(cell(link + 1) + 10), cell(link + 3));
   cgFixCalls(cell(link + 2))
 
 partial def cgArgs(e: u64, staging: bool) : u64 :=
@@ -126,6 +128,16 @@ partial def cgPass(e: u64, i: u64) : u64 :=
   let arg := cgOperand(e, if i < 8 then i else 9);
   let stack := if i >= 8 then storeReg(9, (i - 8) * 8) else 0;
   cgPass(cell(e + 5), i + 1)
+
+-- Stage all changed word arguments before committing any of them. A direct
+-- reference to its own formal already occupies the correct slot. Unwinding
+-- saves only x0..x7; permutations and duplicate sources still read old values.
+partial def cgTailWords(p: u64, arg: u64, i: u64) : u64 :=
+  if p = 0 then 0 else
+  let sameSlot := cell(arg) = 5 && cell(arg + 7) = p;
+  let stage := if sameSlot then 0 else cgOperand(arg, i);
+  let rest := cgTailWords(cell(p + 2), cell(arg + 5), i + 1);
+  if sameSlot then 0 else storeReg(i, cell(p + 5))
 
 partial def cgSwap(p: u64, arg: u64, commit: bool) : u64 :=
   if p = 0 then 0 else
@@ -141,9 +153,8 @@ partial def cgInvoke(e: u64, tail: bool, dst: u64) : u64 :=
   let values := cgArgs(args, staging);
   if loop then
     let params := cell(target + 2);
-    -- All eight word arguments fit in registers: read before overwriting.
-    let stage := if staging then cgSwap(params, args, false) else cgPass(args, 0);
-    let commit := if staging then cgSwap(params, args, true) else cgSave(params, 0);
+    let stage := if staging then cgSwap(params, args, false) else cgTailWords(params, args, 0);
+    let commit := if staging then cgSwap(params, args, true) else 0;
     jumpTo(cell(203))
   else
     let out := if dst >= 4096 then loadReg(0, dst) else 0;

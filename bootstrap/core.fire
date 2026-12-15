@@ -71,7 +71,9 @@ partial def wordDigits(i: u64, end: u64, v: u64) : u64 :=
     fail(i, "literal does not fit in u64")
   else wordDigits(i + 1, end, v * 10 + ch - 48)
 
-partial def wordValue(t: u64) : u64 := wordDigits(pos(t), pos(t) + cell(t + 1), 0)
+partial def wordValue(t: u64) : u64 :=
+  -- A source decimal always has digits. foldCall stores a computed word in T[2].
+  if cell(t + 1) = 0 then cell(t + 2) else wordDigits(pos(t), pos(t) + cell(t + 1), 0)
 
 -- One context per compilation, never across inputs. Only declarations persist;
 -- smSolve brackets the assumptions and goal with push/pop.

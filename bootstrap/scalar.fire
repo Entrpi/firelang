@@ -7,6 +7,8 @@
 partial def scalarShift(n: u64, k: u64) : u64 :=
   if n = 1 then k else if n = 0 || n % 2 != 0 then 64 else scalarShift(n / 2, k + 1)
 partial def scalarScale(op: u64, shift: u64, rd: u64, a: u64) : u64 :=
+  -- LSL is UBFM with immr = -shift mod 64 and imms = 63 - shift.
+  if op = 12 then emit(3544186880 + (64 - shift) % 64 * 65536 + (63 - shift) * 1024 + a * 32 + rd) else
   if op = 13 then emit(3544251392 + shift * 65536 + a * 32 + rd) else
   if shift = 0 then imm(rd, 0) else emit(2453667840 + (shift - 1) * 1024 + a * 32 + rd)
 
@@ -107,9 +109,36 @@ partial def scalarUnwrap(e: u64, d: u64) : u64 :=
     let literalOp := put(e, op);
     let token := put(e + 1, cell(body + 1));
     put(e + 7, 0)) else
+  if foldCall(e, d) then 0 else
   if op = 6 && cell(body + 7) = 0 && scalarForward(cell(d + 2), cell(body + 2)) then (
     let intrinsic := put(e + 1, cell(body + 1));
     put(e + 7, 0)) else d
+
+-- Tail-only ABI wrappers need no frame. Fill argument registers from right
+-- to left; only read parameters that have not already been overwritten.
+-- Decline permutations, compound arguments and non-word ABIs before emitting.
+partial def scalarPass(arg: u64, i: u64) : bool :=
+  if arg = 0 then true else
+  if !leafAtom(arg) || (cell(arg) = 5 && loopRef(arg) > i) then false else
+  if !scalarPass(cell(arg + 5), i + 1) then false else
+  let value := leafValue(arg, i);
+  true
+
+partial def scalarThunk(d: u64) : bool :=
+  let e := cell(d + 6);
+  if cell(e) != 6 || cell(d + 3) > 2 || cgHasNat(cell(d + 2)) then false else
+  let target := cell(e + 7);
+  let t := cell(e + 1);
+  -- The Mach-O BRANCH26 relocation accepts both B and BL. Runtime memory
+  -- intrinsics are instructions, not external tail calls.
+  if target = 0 && (!targetMac() || cell(t + 1) <= 4 || !matchText(pos(t), 4, "sys_")) then false else
+  let bind := leafParams(cell(d + 2), 0);
+  let start := put(d + 10, pc());
+  if !scalarPass(cell(e + 2), 0) then false else
+  let jump := if target != 0 then cgLink(target, 335544320) else (
+    let at := emit(335544320);
+    xReloc(at * 4, tokenString(t) + 4));
+  true
 
 -- A named system object has exactly one external entry. Mark its transitive
 -- callees before emitting code so an unused widget cannot drag in its FFI.
@@ -119,12 +148,14 @@ partial def scalarUnwrap(e: u64, d: u64) : u64 :=
 partial def scalarLiveExpr(e: u64) : bool :=
   if e = 0 then true else
   let op := cell(e);
-  if op >= 30 then false else
+  if op >= 30 || !scalarLiveExpr(cell(e + 2)) then false else
+  -- Fold inner calls before considering their parent. Only surviving calls
+  -- need to mark a declaration as reachable.
   let callee := if op = 6 then scalarUnwrap(e, cell(e + 7)) else 0;
   let visit := callee != 0 && cell(callee + 10) = 0;
   let mark := if visit then put(callee + 10, 1) else 0;
-  (!visit || scalarLiveExpr(cell(callee + 6))) && scalarLiveExpr(cell(e + 2)) &&
-    scalarLiveExpr(cell(e + 3)) && scalarLiveExpr(cell(e + 4)) && scalarLiveExpr(cell(e + 5))
+  (!visit || scalarLiveExpr(cell(callee + 6))) && scalarLiveExpr(cell(e + 3)) &&
+    scalarLiveExpr(cell(e + 4)) && scalarLiveExpr(cell(e + 5))
 
 partial def scalarLive(d: u64) : bool :=
   if d = 0 then false else
