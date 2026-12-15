@@ -19,6 +19,17 @@ partial def fail(at: u64, msg: u64) : u64 :=
   let e := sys_write(2, rtRoot() + 8 * 40, 1);
   sys_exit(1)
 
+-- --editor is ordinary --check with a side channel on stderr. Offsets
+-- are UTF-8 bytes, as in fail(). Consumers discard all notes on failure.
+partial def proofNote(node: u64, message: u64) : u64 :=
+  if cell(7) = 0 then 0 else
+  let prefix := say("fire-proof ");
+  let offset := sayNumber(pos(cell(node + 1)));
+  let space := say(" ");
+  let text := say(message);
+  let newline := setByte(rtRoot() + 8 * 40, 0, 10);
+  sys_write(2, rtRoot() + 8 * 40, 1)
+
 partial def newBytes(n: u64) : u64 :=
   let buf := sys_calloc(1, n);
   if buf = 0 then fail(0, "out of memory") else buf
@@ -138,14 +149,15 @@ partial def libraryName(name: u64, i: u64) : u64 :=
 partial def compilerArgs(argc: u64, argv: u64) : u64 :=
   let exportName := if argc = 3 && sys_strcmp(rtLoad(argv + 8), "--system") = 0 then libraryName(rtLoad(argv + 16), 0) else 0;
   let packageName := if argc = 3 && sys_strcmp(rtLoad(argv + 8), "--package") = 0 then put(6, rtLoad(argv + 16)) else 0;
-  let mode := if packageName != 0 then 2 else if argc = 1 then 0 else
+  let editor := if argc = 2 && sys_strcmp(rtLoad(argv + 8), "--editor") = 0 then put(7, 1) else 0;
+  let mode := if packageName != 0 || editor != 0 then 2 else if argc = 1 then 0 else
               if exportName != 0 || (argc = 2 && sys_strcmp(rtLoad(argv + 8), "--system") = 0) then 1 else
               if argc = 2 && sys_strcmp(rtLoad(argv + 8), "--check") = 0 then 2 else
               if argc = 2 && sys_strcmp(rtLoad(argv + 8), "--system-scalar") = 0 then 3 else
               if argc = 2 && sys_strcmp(rtLoad(argv + 8), "--grid") = 0 then 4 else
               if argc = 2 && sys_strcmp(rtLoad(argv + 8), "--explain") = 0 then 5 else
               if argc = 2 && sys_strcmp(rtLoad(argv + 8), "--reference") = 0 then 6 else
-              fail(0, "expected --check, --explain, --reference, --system, --system-scalar, or no arguments");
+              fail(0, "expected --check, --editor, --explain, --reference, --system, --system-scalar, or no arguments");
   sys_exit(compileInput(mode))
 
 -- The host is encoded in the compiler itself, not inferred from its path.

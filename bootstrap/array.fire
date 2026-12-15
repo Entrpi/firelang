@@ -88,7 +88,8 @@ partial def smArrBounds(view: u64) : u64 :=
   let space := smChar(32);
   let limit := smArrLength(cell(view + 7));
   let close := smText("))");
-  smProve(mark, view, "cannot prove slice bounds: start <= end <= length")
+  let proved := smProve(mark, view, "cannot prove slice bounds: start <= end <= length");
+  proofNote(view, "Slice bounds proved: start <= end <= length")
 
 partial def smArrCheckLet(init: u64, body: u64) : u64 :=
   let mark := cell(151);
@@ -107,7 +108,8 @@ partial def smArrCheckGet(e: u64) : u64 :=
   let space := smChar(32);
   let limit := smArrLength(cell(e + 7));
   let close := smText(")");
-  smProve(mark, e, "cannot prove array index < length")
+  let proved := smProve(mark, e, "cannot prove array index < length");
+  proofNote(e, "Array index proved in bounds")
 
 partial def arrOwner(view: u64) : u64 :=
   if cell(view) = 30 then view else arrOwner(cell(view + 7))

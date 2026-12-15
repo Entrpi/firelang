@@ -17,6 +17,22 @@ theorem wraps(n: u64) :
 
 `i < n` implies `n` is nonzero and `i + 1` fits in 64 bits. Since `i + 1 ≤ n`, the only time `%` changes the value is when it equals `n`. Fire emits a comparison and reset instead of division. The proof of `wraps` involves every positive `u64` size, not just the two examples.
 
+### Fire in your editor
+
+[Fire Language for VS Code and Cursor](editor/README.md) includes the `.fire` grammar and `fire-lsp`. Open [ring.fire](examples/ring.fire), hover on `+` to inspect the compiler's overflow proof, then change `next(7, 8)` to `next(8, 8)` to see the failed precondition before saving. The server checks your current text without executing it. It also reports ownership and borrowing errors and completes names from verified `fire.lock` libraries.
+
+Build the private extension with `cd editor && npm ci --ignore-scripts && npm run package`. Select **Extensions: Install from VSIX…** and choose `editor/fire-vscode.vsix`. Use a current Fire kit or set `fire.compilerPath` in your user settings to the absolute path of `.fire-build/firec` (`firec.exe` on Windows).
+
+**Where Fire is written in Fire.** GitHub [doesn't recognize `.fire` yet](editor/linguist.md). This source snapshot counts tracked `.fire` files only, independently of GitHub's language bar:
+
+| Area | Files | Bytes |
+| --- | ---: | ---: |
+| [Self-hosted compiler](bootstrap/) | 32 | 188,079 |
+| [Agent harness](harness/) | 26 | 185,286 |
+| [Examples](examples/) and [benchmarks](bench/) | 34 | 60,868 |
+| Film and web | 4 | 6,178 |
+| **Total** | **96** | **440,411** |
+
 ### Packages: prove the upgrade before accepting it
 
 The native compiler understands `library.member`, including namespaced refinements and theorem names. Try this offline from a trusted checkout (Go bootstraps the package helper once; the six native kits ship it prebuilt):

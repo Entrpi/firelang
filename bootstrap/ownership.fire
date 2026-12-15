@@ -32,8 +32,12 @@ partial def ownAccess(e: u64, env: u64, take: bool) : u64 :=
   if ref = 0 then fail(at, "cannot transfer a proof result") else
   let link := ownFind(ref, env);
   if !ownLive(ref) then fail(at, "use of moved Buffer; ownership already transferred or dropped") else
-  if !take then (let loan := put(link + 1, cell(link + 1) + 1); link) else
+  if !take then (
+    let note := proofNote(e, "Shared read of a live owner");
+    let loan := put(link + 1, cell(link + 1) + 1);
+    link) else
   if cell(link + 1) != 0 then fail(at, "cannot move or write a Buffer while shared reads are live") else
+  let note := proofNote(e, "Ownership transferred with no outstanding loans");
   ownState(ref, false)
 
 -- A View is either a named loan (already held by its enclosing scope) or

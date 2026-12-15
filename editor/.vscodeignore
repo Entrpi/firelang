@@ -1,0 +1,9 @@
+test/**
+linguist.md
+*.vsix
+package-lock.json
+.gitignore
+**/*.ts
+**/*.map
+**/test/**
+**/tests/**

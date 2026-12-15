@@ -175,14 +175,10 @@ func loadLock(allowMissing bool) (lock, error) {
 	}
 	return l, nil
 }
-func compose(l lock) (string, error) {
-	if _, err := local("fire.toml", 65536); err != nil {
-		return "", err
-	}
-	src, err := local("src/main.fire", unitLimit)
-	if err != nil {
-		return "", err
-	}
+
+// Editors supply unsaved main source, but must admit exactly the same
+// pinned library bytes as a project build. Never execute examples here.
+func libraryPrefix(l lock) (string, error) {
 	var b strings.Builder
 	for _, p := range l.Libraries {
 		if err := prove(p.Source, "--package", p.Name); err != nil {
@@ -191,11 +187,24 @@ func compose(l lock) (string, error) {
 		b.WriteString(p.Source)
 		b.WriteString("\n\n")
 	}
-	b.Write(src)
-	if b.Len() > unitLimit {
+	return b.String(), nil
+}
+func compose(l lock) (string, error) {
+	if _, err := local("fire.toml", 65536); err != nil {
+		return "", err
+	}
+	src, err := local("src/main.fire", unitLimit)
+	if err != nil {
+		return "", err
+	}
+	prefix, err := libraryPrefix(l)
+	if err != nil {
+		return "", err
+	}
+	if len(prefix)+len(src) > unitLimit {
 		return "", errors.New("libraries and main exceed 256 KiB")
 	}
-	return b.String(), nil
+	return prefix + string(src), nil
 }
 func verify(l lock) error {
 	src, err := compose(l)
@@ -520,6 +529,20 @@ func dispatch(a []string, token string) error {
 			}
 		}
 		return add(spec, pin, replace)
+	case "editor-prefix":
+		if len(a) != 1 {
+			break
+		}
+		l, err := loadLock(false)
+		if err != nil {
+			return err
+		}
+		prefix, err := libraryPrefix(l)
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(os.Stdout, prefix)
+		return err
 	case "compose":
 		if len(a) != 2 {
 			break

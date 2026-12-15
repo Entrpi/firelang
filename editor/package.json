@@ -1,0 +1,49 @@
+{
+  "name": "fire-vscode",
+  "displayName": "Fire Language",
+  "description": "Fire contracts, native proof diagnostics, ownership checks and syntax highlighting.",
+  "version": "0.1.0",
+  "publisher": "firelang",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "bin": { "fire-lsp": "./fire-lsp.js" },
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": "limited", "description": "Only highlighting and local symbols are available. Fire does not run the compiler in Restricted Mode." },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "contributes": {
+    "languages": [{ "id": "fire", "aliases": ["Fire", "fire"], "extensions": [".fire"], "configuration": "./language-configuration.json" }],
+    "grammars": [{ "language": "fire", "scopeName": "source.fire", "path": "./syntaxes/fire.tmLanguage.json" }],
+    "configuration": {
+      "title": "Fire",
+      "properties": {
+        "fire.compilerPath": {
+          "type": "string", "default": "", "scope": "machine",
+          "description": "Absolute path to the trusted native .fire-build/firec (firec.exe on Windows), not the launcher. Empty: find the installed Fire kit on PATH."
+        },
+        "fire.checkOnChange": {
+          "type": "boolean", "default": true,
+          "description": "Check unsaved Fire edits after a short pause. When off, check on open and save."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "package": "vsce package --allow-missing-repository --skip-license --out fire-vscode.vsix"
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1",
+    "vscode-languageserver": "9.0.1",
+    "vscode-languageserver-textdocument": "1.0.16",
+    "vscode-uri": "3.2.0"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.4.1"
+  }
+}

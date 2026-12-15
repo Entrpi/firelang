@@ -56,9 +56,12 @@ partial def smHeapCheck(e: u64) : u64 :=
   let b := cell(a + 5);
   let args := smCheckArgs(a);
   let safe := if op = 36 || op = 37 || op = 40 then smHeapBounds(e, op, a, b) else 0;
+  if op = 36 || op = 37 then proofNote(e, "Buffer index proved in bounds") else
   if op != 40 && op != 41 then safe else
   let req := cell(cell(e + 7) + 4);
   let proof := smHeapRequirements(e, if op = 40 then b else a, req);
+  let requirements := if req = 0 then 0 else proofNote(e, "Callback requirements proved for every in-bounds element");
+  let note := proofNote(e, if op = 40 then "Equal lengths; exclusive destination and distinct shared source" else "Exclusive owner; disjoint parallel writes");
   let report := if req = 0 then 0 else explainLine("  proved callback requirements for every in-bounds element");
   if op = 40 then explainLine("  parMap: equal lengths proved; exclusive destination and shared source") else
   explainLine("  parMapInPlace: exclusive owner; disjoint element updates")

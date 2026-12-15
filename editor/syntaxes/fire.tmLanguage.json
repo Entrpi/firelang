@@ -1,0 +1,173 @@
+{
+  "name": "Fire",
+  "scopeName": "source.fire",
+  "fileTypes": ["fire"],
+  "patterns": [
+    {
+      "name": "comment.line.double-dash.fire",
+      "match": "--[^\\r\\n]*"
+    },
+    {
+      "comment": "Fire strings have no escapes and cannot span lines.",
+      "name": "string.quoted.double.fire",
+      "match": "\"[^\"\\r\\n]*\"?"
+    },
+    {
+      "name": "keyword.control.directive.fire",
+      "match": "#eval\\b"
+    },
+    {
+      "name": "storage.modifier.attribute.fire",
+      "match": "@\\s*(?:parallel|grid)\\b"
+    },
+    {
+      "name": "storage.modifier.fire",
+      "match": "\\bpartial\\b"
+    },
+    {
+      "match": "\\b(def|theorem)\\s+(?:([A-Za-z_][A-Za-z0-9_]*)(\\.))?([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.fire" },
+        "2": { "name": "entity.name.namespace.fire" },
+        "3": { "name": "punctuation.accessor.fire" },
+        "4": { "name": "entity.name.function.fire" }
+      }
+    },
+    {
+      "match": "\\b(type)\\s+(?:([A-Za-z_][A-Za-z0-9_]*)(\\.))?([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.fire" },
+        "2": { "name": "entity.name.namespace.fire" },
+        "3": { "name": "punctuation.accessor.fire" },
+        "4": { "name": "entity.name.type.fire" }
+      }
+    },
+    {
+      "match": "\\b(let)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.fire" },
+        "2": { "name": "variable.other.readwrite.fire" }
+      }
+    },
+    {
+      "name": "keyword.declaration.fire",
+      "match": "\\b(?:def|theorem|let)\\b"
+    },
+    {
+      "name": "variable.parameter.fire",
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*:(?!=))"
+    },
+    {
+      "match": "(:)\\s*(u64|nat|bool|Buffer|View|bytes)\\b(?!\\.)",
+      "captures": {
+        "1": { "name": "punctuation.separator.type.fire" },
+        "2": { "name": "storage.type.fire" }
+      }
+    },
+    {
+      "comment": "A colon can also introduce a theorem expression. Only match refinements at type boundaries.",
+      "match": "(:)\\s*(?!(?:if|let|true|false)\\b)(?:([A-Za-z_][A-Za-z0-9_]*)(\\.))?([A-Za-z_][A-Za-z0-9_]*)\\b(?=\\s*(?:[,)]|:=(?!\\s*by\\b)|(?:uses|requires|ensures)\\b|--|$))",
+      "captures": {
+        "1": { "name": "punctuation.separator.type.fire" },
+        "2": { "name": "entity.name.namespace.fire" },
+        "3": { "name": "punctuation.accessor.fire" },
+        "4": { "name": "entity.name.type.fire" }
+      }
+    },
+    {
+      "name": "storage.type.fire",
+      "match": "\\b(?:u64|nat|bool)\\b"
+    },
+    {
+      "name": "keyword.control.contract.fire",
+      "match": "\\b(?:requires|ensures|where|uses)\\b"
+    },
+    {
+      "name": "keyword.control.proof.fire",
+      "match": "\\b(?:by|decide)\\b"
+    },
+    {
+      "name": "keyword.control.conditional.fire",
+      "match": "\\b(?:if|then|else)\\b"
+    },
+    {
+      "name": "keyword.control.loop.fire",
+      "match": "\\b(?:for|from|through|do)\\b"
+    },
+    {
+      "name": "variable.language.fire",
+      "match": "\\b(?:self|result)\\b"
+    },
+    {
+      "name": "constant.language.boolean.fire",
+      "match": "\\b(?:true|false)\\b"
+    },
+    {
+      "name": "constant.numeric.decimal.fire",
+      "match": "\\b[0-9]+(?:_[0-9]+)*\\b"
+    },
+    {
+      "name": "support.constant.effect.fire",
+      "match": "\\bConsole\\s*\\.\\s*Write\\b"
+    },
+    {
+      "match": "(\\.)\\s*(pairs|orderedPairs|map|sum)\\b",
+      "captures": {
+        "1": { "name": "punctuation.accessor.fire" },
+        "2": { "name": "support.function.parallel.fire" }
+      }
+    },
+    {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(\\.)([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "entity.name.namespace.fire" },
+        "2": { "name": "punctuation.accessor.fire" },
+        "3": { "name": "variable.function.fire" }
+      }
+    },
+    {
+      "name": "support.function.system.fire",
+      "match": "\\b(?:sys_[A-Za-z0-9_]+|rt(?:Root|Target|SetRoot|Load|Store|Byte|SetByte|Half|SetHalf))(?=\\s*\\()"
+    },
+    {
+      "name": "support.function.builtin.fire",
+      "match": "\\b(?:buffer|len|get|set|drop|borrow|slice|parMap|parMapInPlace|all|printWord|range|matrix)(?=\\s*\\()"
+    },
+    {
+      "name": "support.function.parallel.fire",
+      "match": "\\blevenshtein\\b(?=\\s*\\))"
+    },
+    {
+      "name": "variable.function.fire",
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+    },
+    {
+      "name": "variable.other.readwrite.fire",
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+    },
+    {
+      "name": "keyword.operator.assignment.fire",
+      "match": ":="
+    },
+    {
+      "name": "keyword.operator.comparison.fire",
+      "match": "==|!=|<=|>=|[=<>≤≥≠]"
+    },
+    {
+      "name": "keyword.operator.logical.fire",
+      "match": "->|&&|\\|\\||[!→∧∨]"
+    },
+    {
+      "name": "keyword.operator.arithmetic.fire",
+      "match": "[-+*/%]"
+    },
+    { "name": "punctuation.section.group.begin.fire", "match": "\\(" },
+    { "name": "punctuation.section.group.end.fire", "match": "\\)" },
+    { "name": "punctuation.section.brackets.begin.fire", "match": "\\[" },
+    { "name": "punctuation.section.brackets.end.fire", "match": "\\]" },
+    { "name": "punctuation.separator.type.fire", "match": ":" },
+    { "name": "punctuation.separator.comma.fire", "match": "," },
+    { "name": "punctuation.terminator.statement.fire", "match": ";" },
+    { "name": "punctuation.accessor.fire", "match": "\\." }
+  ]
+}

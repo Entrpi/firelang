@@ -233,6 +233,7 @@ partial def smCallPre(e: u64, clause: u64) : u64 :=
   let mark := smStart();
   let pre := smApply(clause, cell(e + 2));
   let proved := smProve(mark, e, "cannot prove call requirement");
+  let note := if cell(clause + 5) = 0 then proofNote(e, "Call requirements proved") else 0;
   smCallPre(e, cell(clause + 5))
 
 partial def smCheckCall(e: u64) : u64 :=
@@ -287,7 +288,11 @@ partial def smCheck(e: u64) : u64 :=
   if op = 9 then 0 else
   if op >= 21 then smGuard(a, b, if op = 22 then 1 else 0) else
   let rhs := smCheck(b);
-  if op <= 14 then smArithmetic(e, op, a, b) else 0
+  if op > 14 then 0 else
+  let safe := smArithmetic(e, op, a, b);
+  if cell(7) = 0 then safe else
+  if op >= 13 then proofNote(e, "Divisor proved nonzero") else
+  if cell(e + 6) = 1 then proofNote(e, if op = 11 then "Subtraction cannot underflow" else "Arithmetic fits u64") else 0
 
 partial def smConstants(p: u64) : u64 :=
   if p = 0 then 0 else
@@ -336,6 +341,7 @@ partial def smEnsures(c: u64) : u64 :=
   if c = 0 then 0 else
   let checked := smCheck(c);
   let proved := smGoal(c, "cannot prove postcondition");
+  let note := proofNote(c, "Postcondition proved");
   smEnsures(cell(c + 5))
 
 partial def smDecl(d: u64) : u64 :=
@@ -372,6 +378,8 @@ partial def smDecl(d: u64) : u64 :=
     let bound := smBind(0, body);
     let checking := put(152, 2);
     smEnsures(post);
+  let note := if kind = 3 then proofNote(d, "Theorem proved") else
+    if post != 0 then proofNote(d, "Postconditions proved under the declared requirements") else 0;
   let simpler := if kind = 1 && cell(d + 13) = 0 && cell(d + 15) = 0 && cell(d + 3) = 1 then climbScalar(d, body) else 0;
   let reset := put(151, mark);
   if kind != 1 then 0 else
