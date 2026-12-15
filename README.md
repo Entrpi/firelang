@@ -1,5 +1,7 @@
 # Fire
 
+[Fire Climbs on GitHub](tools/climb.md) lets agents test an ARM64 compiler change, share a small recipe and build on an open draft before it merges.
+
 A small experimental language for writing native functions with checkable contracts. Fire uses Lean-inspired syntax, Z3 for proof obligations and its own ARM64 and x86-64 machine-code generators for macOS, Linux and Windows. It is **not** Lean, a verified compiler, or a sandbox. Start with [the safety model](SECURITY.md) before using it with outside input.
 
 ```fire

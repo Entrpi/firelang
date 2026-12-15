@@ -24,6 +24,8 @@ help() {
         check|test) echo "usage: fire $1 [FILE] [--json]" ;;
         explain) echo 'usage: fire explain [FILE]' ;;
         fmt) echo 'usage: fire fmt [FILE] [--check]' ;;
+        climb) echo 'usage: fire climb step [--from PR|best] [--bit 1|2|4] [--push [--fork OWNER]]
+       fire climb board | verify PR | verify-file FILE  (Apple Silicon source checkout)' ;;
         doctor) echo 'usage: fire doctor [--json]' ;;
         build) echo "usage: fire build [FILE] [-o PATH] [--target TARGET] [PROFILE]
 $profiles
@@ -50,7 +52,9 @@ $profiles" ;;
 Without FILE, use fire.toml and src/main.fire in the current directory.
 $profiles
 $targets
-checkout only: tune evolve port wasm lint emit-c zig-lib code
+checkout only: tune evolve climb port wasm lint emit-c zig-lib code
+  climb step [--from PR]      test one generation or continue a GitHub proposal
+  climb board                 independently rank shared compiler recipes
   evolve propose [--push]     test a compiler policy for private review
   evolve verify FILE          reproduce a proposal without installing or uploading it
 With Fire Code installed, no command starts the coding agent." ;;
@@ -122,7 +126,7 @@ if [ "${1:-}" = -C ]; then
 fi
 action=${1:-}
 case $action in
-    tune|evolve|port|wasm|lint|emit-c|zig-lib|code)
+    tune|evolve|climb|port|wasm|lint|emit-c|zig-lib|code)
         [ ! -f "$root/THIRD_PARTY_NOTICES.txt" ] || fail "$action requires a Fire source checkout" ;;
 esac
 case $action in
@@ -132,13 +136,14 @@ case $action in
     wasm|lint|emit-c|zig-lib) exec python3 "$root/fire" "$@" ;;
     code) ensure_compiler; shift; exec /bin/sh "$root/harness/launch.sh" "$@" ;;
     port) ensure_compiler; shift; exec "$root/fire" port --native-check "$@" ;;
-    pkg|pack|publish|search|add|init|ainit|worktree|check|explain|build|run|fmt|test|doctor|tune|evolve) ;;
+    pkg|pack|publish|search|add|init|ainit|worktree|check|explain|build|run|fmt|test|doctor|tune|evolve|climb) ;;
     *) usage ;;
 esac
 shift
 case ${1:-} in --help|-h) help "$action"; exit ;; esac
 case $action in
     init|ainit) [ $# -le 1 ] || usage; load_project; init_project "${1-.}"; exit ;;
+    climb) exec /usr/bin/python3 -ISB "$root/tools/climb.py" "$@" ;;
     worktree) load_project; project_worktree "$@"; exit ;;
     pkg|pack|publish|search|add)
         ensure_packages

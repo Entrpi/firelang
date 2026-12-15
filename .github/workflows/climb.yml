@@ -1,0 +1,46 @@
+name: Replay Fire Climb
+run-name: Replay Fire Climb PR ${{ github.event.pull_request.number }} at ${{ github.event.pull_request.head.sha }}
+on:
+  pull_request_target:
+    branches: [main]
+    paths: ['climbs/**']
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: replay-climb-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  reproduce:
+    if: github.repository_id == '1497229557'
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      # Never use the submitted ref for checkout, scripts, caches or actions.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Read one bounded data file and check the entire Git tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          ./fire climb fetch "$PR" --head "$HEAD_SHA" --base "$BASE_SHA" > "$RUNNER_TEMP/recipe.json"
+      - name: Install build dependencies
+        run: brew install z3 gmp pkgconf
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+      - name: Rebuild every step from the C seed
+        run: |
+          ./fire climb verify-file "$RUNNER_TEMP/recipe.json" | tee "$RUNNER_TEMP/result.json"
+          jq -er 'select(.status == "verified") |
+            "### Reproduced Fire Climb\n\nARM64 instructions across two functions: " +
+            (.totals | map(tostring) | join(" → ")) + "\n\n" +
+            (.checks_per_compiler | tostring) + " checks per compiler. Recipe " + .digest' \
+            "$RUNNER_TEMP/result.json" >> "$GITHUB_STEP_SUMMARY"
