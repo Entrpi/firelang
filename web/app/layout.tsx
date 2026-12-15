@@ -27,7 +27,7 @@ export const metadata: Metadata = {
     siteName: 'Fire', url: '/', type: 'website',
     images: [{ url: '/volcano.webp', width: 1656, height: 720, alt: 'Ember Peak at night' }],
   },
-  title: 'Fire — A programming language for agents',
+  title: 'Fire | A programming language for agents',
   description: 'Write functions with checkable contracts and build native executables for Linux, Windows and macOS. Read the Fire agent skill or try the browser playground.',
 };
 

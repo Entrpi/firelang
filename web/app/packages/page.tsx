@@ -10,10 +10,10 @@ import styles from './packages.module.css';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Packages — Fire',
+  title: 'Packages | Fire',
   description: 'Find Fire packages by name or contract, inspect their source and pin a release by checksum.',
   alternates: { canonical: '/packages' },
-  openGraph: { title: 'Packages — Fire', url: '/packages', images: ['/sunset.webp'] },
+  openGraph: { title: 'Packages | Fire', url: '/packages', images: ['/sunset.webp'] },
 };
 
 export default async function Packages({ searchParams }: { searchParams: Promise<{ error?: string }> }) {

@@ -13,7 +13,7 @@ export function motion(scene: number) {
     y: ((i * 3221) % 991) / 991,
   }));
 
-  function update(dt: number, targetX: number, targetY: number) {
+  function update(dt: number, targetX: number, targetY: number, zeroGlow = false) {
     const elapsed = BigInt(Math.min(50, Math.max(0, Math.round(dt))));
     time = advance(time, elapsed);
     x = follow(x, BigInt(targetX), elapsed);
@@ -31,7 +31,7 @@ export function motion(scene: number) {
       particles[j] = 0.07 + seed.x * 0.92 + drift - camera[1] * size * 3;
       particles[j + 1] = seed.y * 0.91 + 0.21 - life * 0.33 - camera[2] * size * 3;
       particles[j + 2] = size;
-      particles[j + 3] = Number(glow(age)) / 2048;
+      particles[j + 3] = zeroGlow ? 0 : Number(glow(age)) / 2048;
     }
   }
   return { camera, particles, count, update };
