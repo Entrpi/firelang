@@ -11,7 +11,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const sha = data => createHash('sha256').update(data).digest('hex');
 // Changing any compiler, generator, sandbox, test or bootstrap input requires
 // a new review. Do not derive this trust anchor from a submitted proposal.
-const inputs = '237dd62262113cc7e7d7577c8bb790009cc8f8b5c1a3cca21b1875231f77a352';
+const inputs = 'f47509b9b99df46079a56676221bf7cbd1c5c9d307c018160da8f512eb743095';
 const target = 'macos-arm64';
 const recipe = mask => Buffer.from(JSON.stringify({ format: 1, target, rule: 'select-leaf', inputs, mask }) + '\n');
 

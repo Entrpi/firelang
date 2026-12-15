@@ -1,0 +1,1 @@
+{"seed": 60695, "kernels": ["Fire scalar", "Fire NEON"], "batches_per_kernel": 66, "distances_per_kernel": 12681, "rejections_per_kernel": 9}

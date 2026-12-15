@@ -75,13 +75,13 @@ def build_fire(tmp, compiler, kernel='levenshtein', scalar=False):
     return _kernel(_link(fire), 'main')
 
 
-def build_grid(tmp, metal):
+def build_grid(tmp, metal, compiler=None):
     # This descriptor exports exactly the sweeps/shader used by .pairs.map.
     # --grid does not enter the compiler's system dialect.
     obj = tmp / 'grid.o'
     dylib = tmp / 'grid.dylib'
     with (ROOT / 'bench/grid.fire').open('rb') as src, obj.open('wb') as output:
-        subprocess.run([BUILD / 'firec', '--grid'], stdin=src, stdout=output, check=True)
+        subprocess.run([compiler or BUILD / 'firec', '--grid'], stdin=src, stdout=output, check=True)
     options = (['-fobjc-arc', '-framework', 'Foundation', '-framework', 'Metal',
                 ROOT / 'runtime/metal.m', ROOT / 'bench/levenshtein.m']
                if metal else ['-DFIRE_GRID_CPU_ONLY'])

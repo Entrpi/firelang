@@ -1,0 +1,40 @@
+-- Each leaf covers one [10^k, 10^(k+1)) interval, clipped at u64 max.
+def ilog(x: u64) : u64
+  requires x > 0
+:=
+  if x < 10000000000 then
+    (if x < 100000 then
+      (if x < 100 then
+        (if x < 10 then 0 else 1)
+      else
+        (if x < 1000 then
+          (2)
+        else
+          (if x < 10000 then 3 else 4)))
+    else
+      (if x < 10000000 then
+        (if x < 1000000 then 5 else 6)
+      else
+        (if x < 100000000 then
+          (7)
+        else
+          (if x < 1000000000 then 8 else 9))))
+  else
+    (if x < 1000000000000000 then
+      (if x < 1000000000000 then
+        (if x < 100000000000 then 10 else 11)
+      else
+        (if x < 10000000000000 then
+          (12)
+        else
+          (if x < 100000000000000 then 13 else 14)))
+    else
+      (if x < 100000000000000000 then
+        (if x < 10000000000000000 then 15 else 16)
+      else
+        (if x < 1000000000000000000 then
+          (17)
+        else
+          (if x < 10000000000000000000 then 18 else 19))))
+
+#eval ilog(100) = 2

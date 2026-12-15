@@ -1,0 +1,16 @@
+{
+  "clean_compiler_sha256": "248914ba5fc429ac7d61e676262e8b579b28341370aac2c925c27b55c1223963",
+  "benchmark_compiler_sha256": "3e3b33768a7ee93f7e2b8c81cc56f88d0cd832c7f552887c7e0b6607f7aa9489",
+  "identical_object_sha256": {
+    "bench/grid.fire": "e66516100af6623e1e4db09cfc578dd0125d3e18b3e84f0f5f1d74f47d7da270",
+    "bench/upstream_int/isqrt.fire": "22d07f81f742a4c61379910fef2be22d43dbd9ebd0fb2e55d7f5a97fdc1299ff",
+    "bench/upstream_int/ilog10.fire": "6f551b8e719785eae5bec60c6046ca6df7826619af4637c35f7363930070c34a",
+    "bench/upstream_adler/adler.fire": "e0ebab2a3b64e6a7165411996aa5a1132b6c14e5d59776fd2c74c7af9306adfb"
+  },
+  "identical_chart_sha256": {
+    "01-Zig-checksum.png": "a75ebf9cb8b0063333dffab8781bbae39458a93dd5185513cfb873f8f164d083",
+    "02-Rust-integers.png": "c09462baf1f67ec5794c1ae48b17b692fe658100549e3c425588a9f3a7bb5183",
+    "03-Edit-distance.png": "e083d0ea3aeb7371fde8fcaf7d6df5f75c9537a2867cfded62f627b70ffb2fb4",
+    "04-Fire-checks.png": "f13266eb1e3820af6ef4d3cd85342eb0bb5c564b15d5798535bbed2bd40355f4"
+  }
+}

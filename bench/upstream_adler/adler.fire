@@ -1,0 +1,25 @@
+-- Adler-32 on at most 64 KiB per call. Four byte lanes reduce the dependency chain.
+-- For each group, the last three lanes have one, two, three fewer contributions
+-- to the weighted sum. The plain sum fits in 24 bits and the weighted sum in 40.
+partial def stripes(p: u64, stop: u64, a: u64, b: u64, c: u64, d: u64, total: u64) : u64 :=
+  if p = stop then (a + b + c + d) + (total * 4 - b - c * 2 - d * 3) * 16777216
+  else
+    let x := a + rtByte(p);
+    let y := b + rtByte(p + 1);
+    let z := c + rtByte(p + 2);
+    let w := d + rtByte(p + 3);
+    stripes(p + 4, stop, x, y, z, w, total + ((x + y) + (z + w)))
+
+partial def finish(p: u64, stop: u64, a: u64, b: u64) : u64 :=
+  if p = stop then a % 65521 + (b % 65521) * 65536
+  else
+    let next := a + rtByte(p);
+    finish(p + 1, stop, next, b + next)
+
+partial def main(state: u64, p: u64, length: u64) : u64 :=
+  let n := if length > 65536 then 65536 else length;
+  let k := n - n % 4;
+  let duo := stripes(p, p + k, 0, 0, 0, 0, 0);
+  let a0 := state % 65536;
+  let out := finish(p + k, p + n, a0 + duo % 16777216, state / 65536 + k * a0 + duo / 16777216);
+  if n = length then out else main(out, p + n, length - n)

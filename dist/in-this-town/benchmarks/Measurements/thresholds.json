@@ -1,0 +1,22 @@
+{
+  "optimized": [
+    "decimal-0",
+    "decimal-1",
+    "decimal-2",
+    "decimal-3",
+    "constant-buckets",
+    "high-output"
+  ],
+  "fallback": [
+    "small",
+    "double",
+    "jump",
+    "decrease",
+    "wrapped",
+    "depth",
+    "comparison",
+    "expression"
+  ],
+  "cases": 4383,
+  "fallback_objects_checked": 8
+}

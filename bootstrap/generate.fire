@@ -157,6 +157,9 @@ partial def cgFunctions(d: u64, prune: bool) : u64 :=
               if kind = 4 && cell(d + 13) != 0 then (if targetMac() || cell(d + 13) = 4 then parEval(d) else
                 fail(pos(cell(d + 1)), "map evaluations require Apple Silicon")) else
               if kind <= 2 && cgHasOwner(cell(d + 2)) then cgFunction(d) else
+              if kind <= 2 && cell(4) = 0 && cell(d + 13) = 0 && cell(d + 15) = 0 &&
+                 cell(d + 8) = 1 && cell(cell(d + 2) + 1) = 1 && cell(d + 3) = 1 &&
+                 (rootFunction(d) || thresholdFunction(d)) then 0 else
               if kind <= 2 && leafFits(cell(d + 6)) then leafFunction(d) else
               if kind = 2 && loopFunction(d) then 0 else
               if kind <= 2 && scalarFunction(d) then 0 else

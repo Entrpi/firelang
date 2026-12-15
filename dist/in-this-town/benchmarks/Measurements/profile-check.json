@@ -1,0 +1,110 @@
+{
+  "version": "fire 0.1.0",
+  "machine": "arm64",
+  "os": "Darwin",
+  "sha256": {
+    "fire": "37858638e20247d00bc07f079493d3db913b01c4a97317beb87df8be00e8ccec",
+    "firec": "a547b60017433bbc5f79bb5f93382a4744a88b8d7974205b7a05e72a5a6af11f",
+    ".fire-build/firec": "3e3b33768a7ee93f7e2b8c81cc56f88d0cd832c7f552887c7e0b6607f7aa9489",
+    "bootstrap/link.sh": "33fc969dfeb6069b34a980b1a4326b33c052908df89d4a35f0bdfa87cf1b07ca"
+  },
+  "builds": 48,
+  "profiles": {
+    "dev": {
+      "safety": {
+        "overflow": "firec: byte 27: cannot prove addition fits u64",
+        "possible_overflow": "firec: byte 27: cannot prove addition fits u64",
+        "underflow": "firec: byte 8: cannot prove subtraction stays nonnegative",
+        "multiply_overflow": "firec: byte 17: cannot prove multiplication fits u64",
+        "division_by_zero": "firec: byte 9: cannot prove divisor is nonzero",
+        "array_bounds": "firec: byte 25: cannot prove array index < length",
+        "slice_bounds": "firec: byte 34: cannot prove slice bounds: start <= end <= length",
+        "precondition": "firec: byte 53: cannot prove call requirement",
+        "moved_buffer": "firec: byte 53: use of moved Buffer; ownership already transferred or dropped",
+        "foreign_call": "firec: byte 6: unknown function (recursion needs partial def)"
+      },
+      "syntax": {
+        "zig_wrapping_add": "firec: byte 28: expected an expression"
+      },
+      "control": [
+        "inc(3) = 4",
+        "inc(18446744073709551614) = 18446744073709551615",
+        "select(1) = 20",
+        "safe(0) = 0",
+        "safe(2) = 21"
+      ]
+    },
+    "release": {
+      "safety": {
+        "overflow": "firec: byte 27: cannot prove addition fits u64",
+        "possible_overflow": "firec: byte 27: cannot prove addition fits u64",
+        "underflow": "firec: byte 8: cannot prove subtraction stays nonnegative",
+        "multiply_overflow": "firec: byte 17: cannot prove multiplication fits u64",
+        "division_by_zero": "firec: byte 9: cannot prove divisor is nonzero",
+        "array_bounds": "firec: byte 25: cannot prove array index < length",
+        "slice_bounds": "firec: byte 34: cannot prove slice bounds: start <= end <= length",
+        "precondition": "firec: byte 53: cannot prove call requirement",
+        "moved_buffer": "firec: byte 53: use of moved Buffer; ownership already transferred or dropped",
+        "foreign_call": "firec: byte 6: unknown function (recursion needs partial def)"
+      },
+      "syntax": {
+        "zig_wrapping_add": "firec: byte 28: expected an expression"
+      },
+      "control": [
+        "inc(3) = 4",
+        "inc(18446744073709551614) = 18446744073709551615",
+        "select(1) = 20",
+        "safe(0) = 0",
+        "safe(2) = 21"
+      ]
+    },
+    "fast": {
+      "safety": {
+        "overflow": "firec: byte 27: cannot prove addition fits u64",
+        "possible_overflow": "firec: byte 27: cannot prove addition fits u64",
+        "underflow": "firec: byte 8: cannot prove subtraction stays nonnegative",
+        "multiply_overflow": "firec: byte 17: cannot prove multiplication fits u64",
+        "division_by_zero": "firec: byte 9: cannot prove divisor is nonzero",
+        "array_bounds": "firec: byte 25: cannot prove array index < length",
+        "slice_bounds": "firec: byte 34: cannot prove slice bounds: start <= end <= length",
+        "precondition": "firec: byte 53: cannot prove call requirement",
+        "moved_buffer": "firec: byte 53: use of moved Buffer; ownership already transferred or dropped",
+        "foreign_call": "firec: byte 6: unknown function (recursion needs partial def)"
+      },
+      "syntax": {
+        "zig_wrapping_add": "firec: byte 28: expected an expression"
+      },
+      "control": [
+        "inc(3) = 4",
+        "inc(18446744073709551614) = 18446744073709551615",
+        "select(1) = 20",
+        "safe(0) = 0",
+        "safe(2) = 21"
+      ]
+    },
+    "small": {
+      "safety": {
+        "overflow": "firec: byte 27: cannot prove addition fits u64",
+        "possible_overflow": "firec: byte 27: cannot prove addition fits u64",
+        "underflow": "firec: byte 8: cannot prove subtraction stays nonnegative",
+        "multiply_overflow": "firec: byte 17: cannot prove multiplication fits u64",
+        "division_by_zero": "firec: byte 9: cannot prove divisor is nonzero",
+        "array_bounds": "firec: byte 25: cannot prove array index < length",
+        "slice_bounds": "firec: byte 34: cannot prove slice bounds: start <= end <= length",
+        "precondition": "firec: byte 53: cannot prove call requirement",
+        "moved_buffer": "firec: byte 53: use of moved Buffer; ownership already transferred or dropped",
+        "foreign_call": "firec: byte 6: unknown function (recursion needs partial def)"
+      },
+      "syntax": {
+        "zig_wrapping_add": "firec: byte 28: expected an expression"
+      },
+      "control": [
+        "inc(3) = 4",
+        "inc(18446744073709551614) = 18446744073709551615",
+        "select(1) = 20",
+        "safe(0) = 0",
+        "safe(2) = 21"
+      ]
+    }
+  }
+}

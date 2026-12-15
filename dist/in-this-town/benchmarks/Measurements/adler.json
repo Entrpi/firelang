@@ -1,0 +1,281 @@
+{
+  "workload": "Zig std.hash Adler32 iterative via shared driver",
+  "seed": 0,
+  "mib": 128,
+  "update_bytes": 65536,
+  "updates": 2048,
+  "rounds": 24,
+  "warmups": 3,
+  "machine": {
+    "cpu": "Apple M4 Pro",
+    "macos": "27.2.1"
+  },
+  "versions": {
+    "zig": "0.17.0",
+    "rust": "rustc 1.94.1 (e408947bf 2026-03-25)",
+    "fire": "fire 0.1.0"
+  },
+  "commands": {
+    "fire": [
+      ".fire-build/firec",
+      "--system",
+      "fire_adler"
+    ],
+    "zig_fast": [
+      "zig",
+      "build-obj",
+      "-O",
+      "fast",
+      "-fllvm",
+      "-mcpu=native",
+      "bench/upstream_adler/stock.zig",
+      "-femit-bin=.fire-build/adler/fast.o"
+    ],
+    "zig_safe": [
+      "zig",
+      "build-obj",
+      "-O",
+      "safe",
+      "-fllvm",
+      "-mcpu=native",
+      "bench/upstream_adler/stock.zig",
+      "-femit-bin=.fire-build/adler/safe.o"
+    ],
+    "rust": [
+      "rustc",
+      "--crate-type",
+      "lib",
+      "--emit=obj",
+      "-C",
+      "opt-level=3",
+      "-C",
+      "target-cpu=native",
+      "-C",
+      "panic=abort",
+      "-o",
+      ".fire-build/adler/rust.o",
+      "bench/upstream_adler/adler.rs"
+    ],
+    "driver": [
+      "zig",
+      "build-exe",
+      "-O",
+      "fast",
+      "-fllvm",
+      "-mcpu=native",
+      "-lc",
+      "-lz",
+      "bench/upstream_adler/driver.zig",
+      ".fire-build/adler/fast.o",
+      ".fire-build/adler/safe.o",
+      ".fire-build/adler/fire.o",
+      ".fire-build/adler/rust.o",
+      "-femit-bin=.fire-build/adler/driver"
+    ]
+  },
+  "firec_sha256": "3e3b33768a7ee93f7e2b8c81cc56f88d0cd832c7f552887c7e0b6607f7aa9489",
+  "source_sha256": {
+    "bench/upstream_adler/driver.zig": "a98718dd4cc2d11732beaa908578c6ca7e36fd42be4b16d8f7e3dab9ae853563",
+    "bench/upstream_adler/stock.zig": "1756f5e80426bb25844abdc104ea5674d9a19c48489d96f245718bc18b0ff3c3",
+    "bench/upstream_adler/adler.fire": "6381c555857678dd4d11b70cd1ab018d6e82b3f3c850b569e6e0c033ca996922",
+    "bench/upstream_adler/adler.rs": "fd6614ab23d3af56c3cbefd99370ba67034dc06c86faae1774f0a88c5423719c",
+    "bench/upstream_adler/run.py": "a2f288b9f3aac63e780e6306be3944dd5336eca2ff58104f9ebc288adff4f9fa"
+  },
+  "zig_std_sha256": {
+    "hash/benchmark.zig": "5366a10d74d2675434cba892bc579b43cdc1835128e09aa518adf1af2212d538",
+    "hash/Adler32.zig": "4d91d75490da56d2c3313b335d7a904c1a05bf3eafe79c5be0e074c59e545a94",
+    "Random.zig": "e5826370969de17a92e59601fb86de4bcce62f7354c373b79f42da0d64059525",
+    "Random/Xoshiro256.zig": "b5a692770bcf618b464ebad8b461f57b4cf675b9cb808fd422de3368f892c526"
+  },
+  "notes": [
+    "Elapsed streaming time only. Allocation, random generation, validation and output excluded.",
+    "Fire uses a four-lane implementation and trusted --system pointer reads.",
+    "Zig uses the stock std.hash.Adler32 update in both modes.",
+    "Rust is a local scalar recurrence for this workload, not an upstream Rust benchmark."
+  ],
+  "started_utc": "2026-12-15T12:53:01.479535+00:00",
+  "order_key": {
+    "f": "fire",
+    "z": "zig_fast",
+    "s": "zig_safe",
+    "r": "rust"
+  },
+  "order_with_warmups": [
+    "fzsr",
+    "fzsr",
+    "fzsr",
+    "szfr",
+    "fzsr",
+    "srzf",
+    "zfrs",
+    "zfsr",
+    "zrsf",
+    "rsfz",
+    "rzsf",
+    "zrfs",
+    "frzs",
+    "fszr",
+    "rzfs",
+    "fsrz",
+    "rfsz",
+    "frsz",
+    "rfzs",
+    "zsrf",
+    "rszf",
+    "szrf",
+    "srfz",
+    "zsfr",
+    "fzrs",
+    "sfrz",
+    "sfzr"
+  ],
+  "correctness": {
+    "checksum": "0x99c7e300",
+    "zlib_all_samples_matched": true,
+    "upstream_128_mib_checksum": "0x99c7e300",
+    "upstream_fixture_checked": true,
+    "edge_cases_per_implementation": 80
+  },
+  "results": {
+    "fire": {
+      "samples_ms": [
+        18.77525,
+        18.412417,
+        19.441708,
+        19.088375,
+        18.638542,
+        19.955334,
+        19.788583,
+        19.744709,
+        21.407834,
+        20.972375,
+        21.171416,
+        21.390333,
+        21.062208,
+        21.198292,
+        21.016458,
+        21.028583,
+        19.978667,
+        20.491875,
+        20.17,
+        20.399209,
+        20.227,
+        20.155333,
+        19.284208,
+        19.173333
+      ],
+      "warmups_ms": [
+        20.532292,
+        17.886875,
+        19.011791
+      ],
+      "median_ms": 20.1626665,
+      "median_mib_s": 6348.366670648448
+    },
+    "zig_fast": {
+      "samples_ms": [
+        38.455167,
+        38.458959,
+        39.61125,
+        39.465875,
+        39.017917,
+        40.195209,
+        40.936709,
+        40.856458,
+        40.852416,
+        43.022833,
+        43.589833,
+        43.763709,
+        43.462125,
+        43.329791,
+        43.390541,
+        42.063708,
+        41.392542,
+        41.481542,
+        40.787417,
+        41.397334,
+        40.804959,
+        40.980791,
+        39.25075,
+        38.687833
+      ],
+      "warmups_ms": [
+        37.150334,
+        37.517209,
+        39.071292
+      ],
+      "median_ms": 40.896583500000006,
+      "median_mib_s": 3129.8457975102
+    },
+    "zig_safe": {
+      "samples_ms": [
+        39.058291,
+        37.771958,
+        39.365958,
+        38.042542,
+        38.666041,
+        40.967291,
+        40.366125,
+        40.736667,
+        43.483959,
+        42.974875,
+        43.74175,
+        42.974542,
+        42.8305,
+        43.503,
+        43.421542,
+        41.156541,
+        40.625667,
+        40.80125,
+        40.839209,
+        40.5565,
+        40.659542,
+        41.244125,
+        41.124416,
+        39.028459
+      ],
+      "warmups_ms": [
+        36.304375,
+        37.009209,
+        38.085375
+      ],
+      "median_ms": 40.820229499999996,
+      "median_mib_s": 3135.700155727934
+    },
+    "rust": {
+      "samples_ms": [
+        40.618291,
+        40.866584,
+        41.914959,
+        40.769,
+        41.70825,
+        42.568958,
+        43.170125,
+        43.1595,
+        45.696875,
+        46.215875,
+        47.594,
+        46.017166,
+        62.426667,
+        45.555458,
+        46.3075,
+        46.47475,
+        43.729208,
+        44.141541,
+        43.966166,
+        44.150208,
+        43.561167,
+        43.734042,
+        42.123125,
+        40.413625
+      ],
+      "warmups_ms": [
+        39.164375,
+        40.460333,
+        42.021917
+      ],
+      "median_ms": 43.731625,
+      "median_mib_s": 2926.943602027137
+    }
+  }
+}

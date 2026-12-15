@@ -1,0 +1,91 @@
+-- Checked ARM64 integer Newton iteration. Match bindings and operators after
+-- the proof pass. Do not specialize by function name or by observed inputs.
+partial def rootRef(e: u64, binder: u64) : bool :=
+  cell(e) = 5 && cell(e + 6) = 1 && cell(e + 7) = binder
+
+partial def rootNum(e: u64, value: u64) : bool :=
+  cell(e) = 1 && cell(e + 6) = 1 && wordValue(cell(e + 1)) = value
+
+partial def rootPair(e: u64, op: u64, a: u64, b: u64) : bool :=
+  cell(e) = op && rootRef(cell(e + 2), a) && rootRef(cell(e + 3), b)
+
+-- Propagate an inclusive range down the initial-guess tree. At every leaf,
+-- the guess must cover the entire interval. Avoid squaring 2^32 in a u64.
+partial def rootBound(e: u64, x: u64, low: u64, high: u64) : bool :=
+  if cell(e + 6) != 1 then false else
+  if cell(e) = 1 then (
+    let y := wordValue(cell(e + 1));
+    y = 4294967296 || (y <= 4294967295 && y * y >= high)) else
+  if cell(e) != 8 then false else
+  let guard := cell(e + 2);
+  if cell(guard) != 17 || !rootRef(cell(guard + 2), x) then false else
+  let right := cell(guard + 3);
+  if cell(right) != 1 || cell(right + 6) != 1 then false else
+  let split := wordValue(cell(right + 1));
+  split > low && split <= high &&
+    rootBound(cell(e + 3), x, low, split - 1) && rootBound(cell(e + 4), x, split, high)
+
+-- Both calls must pass (n, y, n/y) to the same pure helper.
+partial def rootCall(e: u64, fn: u64, n: u64, y: u64) : bool :=
+  if cell(e) != 6 || cell(e + 7) != fn then false else
+  let a := cell(e + 2);
+  let b := cell(a + 5);
+  let c := cell(b + 5);
+  rootRef(a, n) && rootRef(b, y) && rootPair(c, 13, n, y) && cell(c + 5) = 0
+
+partial def rootStep(fn: u64) : bool :=
+  if cell(fn) != 2 || cell(fn + 8) != 3 || cell(fn + 3) != 1 ||
+     cell(fn + 13) != 0 || cell(fn + 15) != 0 then false else
+  let n := cell(fn + 2);
+  let y := cell(n + 2);
+  let q := cell(y + 2);
+  if cell(n + 1) != 1 || cell(y + 1) != 1 || cell(q + 1) != 1 then false else
+  let branch := cell(fn + 6);
+  if cell(branch) != 8 || !rootPair(cell(branch + 2), 20, q, y) ||
+     !rootRef(cell(branch + 3), y) then false else
+  let half := cell(branch + 4);
+  if cell(half) != 7 then false else
+  let div := cell(half + 2);
+  if cell(div) != 13 || !rootPair(cell(div + 2), 10, q, y) ||
+     !rootNum(cell(div + 3), 2) then false else
+  let next := cell(half + 3);
+  if cell(next) != 7 then false else
+  let clamp := cell(next + 2);
+  if cell(clamp) != 8 || !rootRef(cell(clamp + 3), half) ||
+     !rootNum(cell(clamp + 4), 1) then false else
+  let guard := cell(clamp + 2);
+  cell(guard) = 19 && rootRef(cell(guard + 2), half) && rootNum(cell(guard + 3), 0) &&
+    rootCall(cell(next + 3), fn, n, next)
+
+-- For x >= 2, floor((y + floor(x/y))/2) stays at least floor(sqrt(x)).
+-- It decreases while y exceeds that root, then the helper returns y.
+partial def rootMatches(d: u64) : bool :=
+  let x := cell(d + 2);
+  let branch := cell(d + 6);
+  if cell(branch) != 8 || !rootRef(cell(branch + 3), x) then false else
+  let guard := cell(branch + 2);
+  if cell(guard) != 17 || !rootRef(cell(guard + 2), x) || !rootNum(cell(guard + 3), 2) then false else
+  let y := cell(branch + 4);
+  if cell(y) != 7 then false else
+  let call := cell(y + 3);
+  if cell(call) != 6 || cell(call + 7) = 0 then false else
+  let fn := cell(call + 7);
+  rootCall(call, fn, x, y) && rootStep(fn) &&
+    rootBound(cell(y + 2), x, 2, 18446744073709551615)
+
+-- ARM64 binary64 conversion and sqrt introduce less than 2^-18 absolute
+-- error in the root (root <= 2^32). Rounding to nearest integer therefore
+-- gives the floor or one above it. Check with integer arithmetic, treating
+-- 2^32 separately because its square would wrap. SBC subtracts !carry.
+partial def rootFunction(d: u64) : bool :=
+  if !rootMatches(d) then false else
+  let address := put(d + 10, pc());
+  let convert := emit(2657288192); -- ucvtf d0, x0
+  let root := emit(509722624);     -- fsqrt d0, d0
+  let round := emit(2657157121);   -- fcvtnu x1, d0
+  let square := emit(2600565794);  -- mul x2, x1, x1
+  let large := emit(4066377791);   -- tst x1, #0x100000000
+  let check := emit(4198629376);   -- ccmp x0, x2, #0, eq
+  let correct := emit(3659464736); -- sbc x0, x1, xzr
+  let done := emit(3596551104);
+  true
