@@ -28,15 +28,17 @@ for name in agent base codemode codetext context demo events execution files gra
     cp "harness/$name.fire" "$work/harness/"
 done
 for name in archive.py fixtures.py lab.py policy.py worker.js worker.sb; do cp "harness/lab/$name" "$work/harness/lab/"; done
-for name in arm array climb console core frame generate grid gridarm grideval gridmetal heap heap_proof heapcode ownership leaf loop mapcode matrix nat neon object parallel parse proof types wave x64 xfunction xgenerate xgrid xobject; do
+for name in arm array climb console core frame generate grid gridarm grideval gridmetal heap heap_proof heapcode ownership leaf loop mapcode matrix nat neon object parallel parse proof tool_eval types wave x64 xfunction xgenerate xgrid xobject; do
     cp "bootstrap/$name.fire" "$work/bootstrap/"
 done
-cp bootstrap/link.sh bootstrap/build-cache.sh bootstrap/console.tbd bootstrap/project.sh bootstrap/tune.py "$work/bootstrap/"
+mkdir "$work/runtime/tools"
+cp runtime/tools/*.fire "$work/runtime/tools/"
+cp bootstrap/tools-runtime.sh bootstrap/link.sh bootstrap/build-cache.sh bootstrap/console.tbd bootstrap/project.sh bootstrap/tune.py "$work/bootstrap/"
 cp runtime/heap.c runtime/distances.c runtime/grid.h runtime/cache.c runtime/http.c runtime/websocket.m runtime/metal.h runtime/metal.m runtime/parallel.m runtime/plan.h runtime/tune.m "$work/runtime/"
 cp bench/diagonal.fire bench/levenshtein.fire bench/metal.fire bench/pairs.fire bench/levenshtein.m "$work/bench/"
 cp examples/broken.fire examples/queens.fire examples/ring.fire "$work/examples/"
 cp examples/tools/parallel.s examples/tools/search.s examples/tools/sample.csv examples/tools/sample.json examples/tools/README.md "$work/examples/tools/"
-for name in fgrep ffd fdu fjq fawk fnav tree du_scan du_worker grep_worker; do cp "examples/tools/$name.fire" "$work/examples/tools/"; done
+for name in fgrep ffd fdu fjq fawk fnav tree du_scan du_worker grep_worker use million; do cp "examples/tools/$name.fire" "$work/examples/tools/"; done
 for name in index query rank proof climb; do cp "examples/tools/nav/$name.fire" "$work/examples/tools/nav/"; done
 cp "$(pkg-config --variable=libdir libcjson)/../LICENSE" "$work/lib/cjson-LICENSE"
 # Only the compiler needs the solver. Relocate the linked dylib and re-sign

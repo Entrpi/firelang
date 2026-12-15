@@ -1,0 +1,6 @@
+-- Run from the checkout root with ./fire run examples/tools/use.fire
+#eval tools.sumCsv("examples/tools/sample.csv", 2)
+#eval tools.countLines("examples/tools/sample.csv", "ring")
+#eval tools.selectJson("examples/tools/sample.json", ".items[].name")
+#eval tools.findFiles("examples/tools", "sample.")
+#eval tools.fileBytes("examples/tools/nav")

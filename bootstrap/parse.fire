@@ -342,6 +342,8 @@ partial def pDecl() : u64 :=
   let attribute := put(d + 13, attr);
   if kind = 4 then
     let label := put(d + 1, first);
+    let op := toolOp();
+    if op != 0 then toolParse(d, op) else
     if !systemMode() && pEat("[") then parList(d) else
     let parsed := pBody(d);
     if !systemMode() && isTok(cell(50), ".") then parRange(d) else parsed

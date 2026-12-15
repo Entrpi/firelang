@@ -1,0 +1,27 @@
+partial def field(o: u64, name: u64) : u64 := sys_cJSON_GetObjectItemCaseSensitive(o, name)
+
+-- The fallback uses stdio. Own a duplicate so flushing and closing it
+-- leaves the caller's stdout descriptor open for later evaluations.
+partial def toolVisit(doc: u64, steps: u64) : u64 :=
+  let checked := visit(doc, steps, true, false);
+  let fd := sys_dup(1) % 4294967296;
+  if fd >= 2147483648 then die("tools: cannot duplicate stdout") else
+  let stream := store(rtRoot(), 0, sys_fdopen(fd, "w"));
+  if stream = 0 then die("tools: cannot open stdout") else
+  let written := visit(doc, steps, true, true);
+  if sys_fclose(stream) != 0 then die("tools: write failed") else
+  sys_cJSON_Delete(doc)
+
+partial def main(path: u64, filter: u64) : u64 :=
+  let fd := toolInit(path, false);
+  if rtByte(filter) != 46 || len(filter) > 4096 then die("tools: expected a JSON filter beginning with '.'") else
+  let names := cat(filter, "");
+  let steps := buf(65 * 16);
+  let start := if at(filter, 1) = 0 || at(filter, 1) = 91 then 1 else 0;
+  let parsed := parseSteps(filter, names, start, steps, 0);
+  let doc := document(fd, steps, true);
+  if sys_close(fd) != 0 then die("tools: cannot close input") else
+  let shown := if doc = 0 then 0 else toolVisit(doc, steps);
+  let free := sys_free(steps);
+  let release := sys_free(names);
+  toolDone()

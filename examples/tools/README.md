@@ -27,6 +27,34 @@ These are focused utilities, not drop-in replacements for the full tools below. 
 
 `fnav` and the agent-specific `--workspace` forms of `ffd` and `fdu` skip hidden names, dependency/output directories and links. The agent sends file snapshots to the other tools on stdin. See [Fire Code](../../README.md#fire-code--a-terminal-coding-agent-in-fire) for the ranking experiment and approval rules.
 
+## Call the tools in a Fire program
+
+With the native compiler on Apple Silicon, run `./bootstrap/build.sh --seed` once after updating the checkout. Try `./fire run examples/tools/use.fire` from the repository root. Each top-level evaluation prints its result in source order. You can build a standalone executable with `./fire build examples/tools/use.fire -o /tmp/fire-tools-demo`. JSON selection needs cJSON at link time.
+
+```fire
+#eval tools.sumColumn("rows.txt", 3)
+#eval tools.sumCsv("examples/tools/sample.csv", 2)
+#eval tools.countLines("examples/tools/sample.csv", "ring")
+#eval tools.findFiles("examples/tools", "sample.")
+#eval tools.fileBytes("examples/tools/nav")
+#eval tools.selectJson("examples/tools/sample.json", ".items[].name")
+```
+
+The first line sums the third whitespace-separated field. To reproduce the film's [million-row example](million.fire) without writing into your project, run this from the checkout root.
+
+```sh
+demo=$(mktemp -d)
+./fire build examples/tools/million.fire -o "$demo/sum"
+(cd "$demo" && python3 -c 'open("rows.txt", "wb").write(b"north 11 21\nsouth 40 20\n" * 500000)' && ./sum)
+# 20500000
+```
+
+The two sums use one-based columns and unsigned integer fields. `sumCsv` splits on literal commas without CSV quoting. The other calls count lines containing a literal, list matching regular file names, total logical bytes, and print JSON selections with raw strings. The scanner and JSON limits below apply. File order is unspecified.
+
+The compiler checks literal arguments and links just the requested native routines. These are output operations for top-level `#eval` only. No file contents enter a proof. Checking and compiling do not open the named data files. The resulting program reads them at **run time** relative to its working directory. Run code you trust or isolate its input directory. Visible relative paths only, with `"."` allowed for directory walks. The runtime refuses links in input paths and skips links and hidden entries while walking. A missing file, invalid record or overflow exits with status 2.
+
+Run `python3 -B bench/test_tool_evals.py` to exercise the compiler and a standalone program with changing input data.
+
 ## Optimized paths on Apple Silicon
 
 The tools keep the stream and workspace interfaces. The [three-way benchmark](../../bench/tools_blood.md) compares these implementations against the previous timings, the five Blood tools and the reference commands.

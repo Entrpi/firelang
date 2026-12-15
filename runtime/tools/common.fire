@@ -1,0 +1,51 @@
+-- Only these trusted adapters use pointers. Checked source supplies literal
+-- strings. Open exactly one path component at a time beneath the working
+-- directory. No stat-then-open race and no re-opening by display path.
+partial def toolComponent(parent: u64, name: u64, directory: bool) : u64 :=
+  let slash := sys_strchr(name, 47);
+  let end := if slash = 0 then 0 else rtSetByte(slash, 0);
+  if rtByte(name) = 0 || rtByte(name) = 46 then die("tools: expected visible relative path components") else
+  -- Darwin O_NOFOLLOW | (O_DIRECTORY or O_NONBLOCK). A FIFO must not
+  -- block us before the regular file check below.
+  let flags := if directory || slash != 0 then 1048832 else 260;
+  let fd := sys_openat(parent, name, flags) % 4294967296;
+  if fd >= 2147483648 then die("tools: cannot open path or follow symbolic link") else
+  if parent != 0 - 2 && sys_close(parent) != 0 then die("tools: cannot close directory") else
+  if slash = 0 then fd else toolComponent(fd, slash + 1, directory)
+
+partial def toolOpen(path: u64, directory: bool) : u64 :=
+  if directory && eq(path, ".") then (
+    let cwd := sys_open(".", 1048832) % 4294967296;
+    if cwd >= 2147483648 then die("tools: cannot open working directory") else cwd) else
+  let copy := cat(path, "");
+  let fd := toolComponent(0 - 2, copy, directory);
+  let free := sys_free(copy);
+  if directory then fd else
+  let stat := buf(144);
+  if sys_fstat(fd, stat) != 0 || rtHalf(stat + 4) / 4096 != 8 then die("tools: expected regular file") else
+  let release := sys_free(stat);
+  fd
+
+-- Fire's system ABI dedicates x28 to rtRoot. Save its caller's value in
+-- the private last word, above the CLI scratch and newline buffer.
+partial def toolInit(path: u64, directory: bool) : u64 :=
+  let caller := rtRoot();
+  let root := rtSetRoot(sys_calloc(1, 256));
+  if root = 0 then sys_exit(2) else
+  let saved := store(root, 31, caller);
+  -- A preceding #eval might have buffered printf output before our write.
+  if sys_fflush(0) != 0 then die("tools: cannot flush output") else
+  toolOpen(path, directory)
+
+partial def toolDone() : u64 :=
+  let root := rtRoot();
+  let restore := rtSetRoot(ptr(root, 31));
+  let free := sys_free(root);
+  0
+
+partial def toolNumber(n: u64) : u64 :=
+  let text := rtRoot() + 128;
+  let size := digits(n, text);
+  let lf := rtSetByte(text + size, 10);
+  let sent := writeBytes(1, text, size + 1);
+  n

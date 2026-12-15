@@ -1,0 +1,13 @@
+-- The same row scanner handles both whitespace runs and comma fields.
+partial def main(path: u64, column: u64, sep: u64) : u64 :=
+  let fd := toolInit(path, false);
+  if sep != 0 && sep != 44 then die("tools: invalid field separator") else
+  let line := store(rtRoot(), 1, 1);
+  let kinds := store(rtRoot(), 2, fieldKinds(buf(256), sep, 0));
+  let shape := store(rtRoot(), 3, buf(131072));
+  let total := rows(fd, 0, sep, column, buf(131080), 131072, 0);
+  if sys_close(fd) != 0 then die("tools: error closing input") else
+  let freeKinds := sys_free(kinds);
+  let freeShape := sys_free(shape);
+  let shown := toolNumber(total);
+  toolDone()

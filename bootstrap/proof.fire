@@ -356,6 +356,7 @@ partial def smDecl(d: u64) : u64 :=
     let checked := matrixProof(d);
     let end := put(151, scope);
     put(159, 0)) else
+  if kind = 4 && cell(d + 13) = 9 then 0 else
   if kind = 4 && cell(d + 13) != 0 then (
     let scope := smScope();
     let checked := parProve(d);
