@@ -1,0 +1,104 @@
+1
+00:00:00,060 --> 00:00:02,410
+What if we could use natural selection
+
+2
+00:00:02,410 --> 00:00:04,630
+to build a programming language?
+
+3
+00:00:04,750 --> 00:00:06,170
+This is Fire.
+
+4
+00:00:06,170 --> 00:00:08,210
+A programming language for AI agents.
+
+5
+00:00:08,360 --> 00:00:11,500
+The code you write today could run faster tomorrow.
+
+6
+00:00:11,660 --> 00:00:13,255
+Without you changing a line.
+
+7
+00:00:13,552 --> 00:00:15,182
+Zig’s been great for us.
+
+8
+00:00:15,342 --> 00:00:17,292
+But we found it hard to hill-climb
+
+9
+00:00:17,292 --> 00:00:18,952
+a function nobody had written yet.
+
+10
+00:00:19,262 --> 00:00:22,072
+We needed a safe way to start with a rule,
+
+11
+00:00:22,072 --> 00:00:24,082
+let an agent write the first version,
+
+12
+00:00:24,082 --> 00:00:25,722
+and test every change.
+
+13
+00:00:26,390 --> 00:00:29,395
+Take these lights. At seven, both should be on.
+
+14
+00:00:29,500 --> 00:00:31,560
+Fire’s compiler turns that rule
+
+15
+00:00:31,560 --> 00:00:33,710
+into steps your computer follows.
+
+16
+00:00:33,790 --> 00:00:35,170
+In our experiment,
+
+17
+00:00:35,170 --> 00:00:37,880
+an AI agent suggested a change to the compiler.
+
+18
+00:00:37,990 --> 00:00:39,670
+Fire tested different versions.
+
+19
+00:00:39,820 --> 00:00:41,190
+Of those that passed,
+
+20
+00:00:41,190 --> 00:00:43,030
+the one with the fewest steps
+
+21
+00:00:43,030 --> 00:00:45,202
+became the starting point for the next round.
+
+22
+00:00:45,530 --> 00:00:47,870
+Seconds later, we rebuilt the same code.
+
+23
+00:00:48,080 --> 00:00:49,400
+We timed the lighting rule.
+
+24
+00:00:49,810 --> 00:00:52,630
+It took thirty-one percent less time to run.
+
+25
+00:00:52,860 --> 00:00:53,660
+Same code.
+
+26
+00:00:53,820 --> 00:00:57,657
+Now imagine our agents competing to make search faster.
+

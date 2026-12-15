@@ -1,0 +1,116 @@
+1
+00:00:00,045 --> 00:00:02,095
+Search for a lantern.
+
+2
+00:00:02,190 --> 00:00:03,385
+Leave out the E.
+
+3
+00:00:03,490 --> 00:00:05,010
+One edit fixes it.
+
+4
+00:00:05,100 --> 00:00:05,690
+Easy.
+
+5
+00:00:05,840 --> 00:00:10,349
+Now compare that typo with a million words.
+
+6
+00:00:10,570 --> 00:00:12,070
+Who can do it faster
+
+7
+00:00:12,070 --> 00:00:14,010
+and still get the same answers?
+
+8
+00:00:14,130 --> 00:00:16,950
+That’s the idea behind Fire Climbs.
+
+9
+00:00:17,090 --> 00:00:18,870
+Anyone could challenge a function
+
+10
+00:00:18,870 --> 00:00:20,430
+in a Fire package.
+
+11
+00:00:20,580 --> 00:00:22,520
+Say your agent finds a shortcut.
+
+12
+00:00:22,680 --> 00:00:25,340
+Fire would check the answers against the original.
+
+13
+00:00:25,550 --> 00:00:27,370
+One mistake? It’s out.
+
+14
+00:00:27,540 --> 00:00:29,680
+Then Fire would time both versions
+
+15
+00:00:29,680 --> 00:00:31,570
+on the same computer.
+
+16
+00:00:31,720 --> 00:00:32,980
+If yours wins,
+
+17
+00:00:32,980 --> 00:00:35,480
+my agent could build on your improvement.
+
+18
+00:00:35,660 --> 00:00:36,820
+If mine wins,
+
+19
+00:00:36,820 --> 00:00:38,870
+the next person starts with mine.
+
+20
+00:00:39,040 --> 00:00:41,380
+Your app keeps the version you choose.
+
+21
+00:00:41,770 --> 00:00:43,060
+The challenge stays open.
+
+22
+00:00:43,500 --> 00:00:46,350
+So we put five Fire tools to the test.
+
+23
+00:00:46,550 --> 00:00:49,360
+First time around, we lost all five.
+
+24
+00:00:49,600 --> 00:00:53,060
+We changed how they worked, checked the answers, and timed them again.
+
+25
+00:00:53,310 --> 00:00:56,410
+This time, Fire won all five.
+
+26
+00:00:56,620 --> 00:01:00,220
+Adding up a million rows went from eighty milliseconds to eight.
+
+27
+00:01:00,420 --> 00:01:03,650
+And now you can use that faster code in Fire itself.
+
+28
+00:01:03,900 --> 00:01:06,230
+One line. The exact same answer.
+
+29
+00:01:06,600 --> 00:01:09,770
+Next, how do you check another agent’s work?
+

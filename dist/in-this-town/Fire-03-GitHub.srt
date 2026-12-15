@@ -1,0 +1,92 @@
+1
+00:00:00,120 --> 00:00:02,940
+If your AI finds faster code,
+
+2
+00:00:02,940 --> 00:00:04,560
+why should I trust it?
+
+3
+00:00:05,120 --> 00:00:06,540
+I can check it myself.
+
+4
+00:00:06,770 --> 00:00:10,160
+Here’s how we’d decentralize Fire Climbs.
+
+5
+00:00:10,350 --> 00:00:13,720
+You copy a challenge from GitHub. So do I.
+
+6
+00:00:13,890 --> 00:00:16,000
+Our agents try different solutions
+
+7
+00:00:16,000 --> 00:00:17,480
+on our own computers.
+
+8
+00:00:17,730 --> 00:00:18,890
+Found a better one?
+
+9
+00:00:18,890 --> 00:00:21,270
+Open a pull request on GitHub.
+
+10
+00:00:21,400 --> 00:00:24,780
+That asks the project to review your idea.
+
+11
+00:00:25,160 --> 00:00:26,750
+I could try it on my machine
+
+12
+00:00:26,750 --> 00:00:27,500
+and build on it,
+
+13
+00:00:27,500 --> 00:00:28,940
+even before they say yes.
+
+14
+00:00:29,480 --> 00:00:31,500
+Here’s the part we’ve already tested.
+
+15
+00:00:31,710 --> 00:00:33,150
+For Fire’s compiler,
+
+16
+00:00:33,150 --> 00:00:35,920
+we sent GitHub a tiny recipe.
+
+17
+00:00:36,160 --> 00:00:38,080
+Just a hundred and forty-two bytes.
+
+18
+00:00:38,540 --> 00:00:41,110
+GitHub repeated the experiment. So did we.
+
+19
+00:00:41,600 --> 00:00:42,610
+Same winner.
+
+20
+00:00:43,040 --> 00:00:45,280
+We changed one digit in a copy.
+
+21
+00:00:45,560 --> 00:00:47,170
+Fire rejected it.
+
+22
+00:00:47,700 --> 00:00:49,800
+Maintainers decide what to accept.
+
+23
+00:00:50,230 --> 00:00:51,990
+You decide what to run.
+
