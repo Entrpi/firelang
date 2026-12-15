@@ -1,20 +1,14 @@
-import type { Metadata } from 'next';
+import { share } from '../share';
 import { ArrowRight } from 'lucide-react';
 import Navigation from '../navigation';
 import { manifesto as post } from './post';
 import styles from './blog.module.css';
 
-const title = 'Fire Blog';
-const description = 'Stories and experiments from the people building Fire and Fire Code.';
-
-export const metadata: Metadata = {
-  title, description, alternates: { canonical: '/blog' },
-  openGraph: {
-    title, description, siteName: 'Fire', type: 'website', url: '/blog',
-    images: [{ url: post.image, alt: post.alt, width: 1200, height: 630 }],
-  },
-  twitter: { card: 'summary_large_image', title, description, images: [{ url: post.image, alt: post.alt }] },
-};
+export const metadata = share({
+  title: 'Fire Blog',
+  description: 'Stories and experiments from the people building Fire and Fire Code.',
+  path: '/blog', image: post.image, alt: post.alt,
+});
 
 export default function Blog() {
   return <>

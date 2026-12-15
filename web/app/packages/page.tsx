@@ -1,4 +1,4 @@
-import type { Metadata } from 'next';
+import { share } from '../share';
 import { ArrowRight, LogIn } from 'lucide-react';
 import { identity, loginEnabled } from '../../lib/identity';
 import { catalog, storageEnabled } from '../../lib/registry';
@@ -9,12 +9,12 @@ import styles from './packages.module.css';
 
 export const dynamic = 'force-dynamic';
 
-export const metadata: Metadata = {
+export const metadata = share({
   title: 'Packages | Fire',
   description: 'Find Fire packages by name or contract, inspect their source and pin a release by checksum.',
-  alternates: { canonical: '/packages' },
-  openGraph: { title: 'Packages | Fire', url: '/packages', images: ['/sunset.webp'] },
-};
+  path: '/packages', image: '/share/packages.png',
+  alt: 'Fire. Find a package, inspect its source and pin a release. A pixel sunset over a lake.',
+});
 
 export default async function Packages({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
   const loginFailed = (await searchParams).error === 'login';

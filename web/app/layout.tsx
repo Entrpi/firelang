@@ -1,4 +1,5 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
+import { origin } from './share';
 import localFont from 'next/font/local';
 import './globals.css';
 
@@ -20,15 +21,16 @@ const nanosansMono = localFont({
   ],
 });
 
+export const viewport: Viewport = { themeColor: '#0b0b0c', colorScheme: 'dark' };
+
 export const metadata: Metadata = {
-  metadataBase: new URL('https://firelang.si'),
-  alternates: { canonical: '/', types: { 'text/markdown': '/skill.md' } },
-  openGraph: {
-    siteName: 'Fire', url: '/', type: 'website',
-    images: [{ url: '/volcano.webp', width: 1656, height: 720, alt: 'Ember Peak at night' }],
-  },
-  title: 'Fire | A programming language for agents',
-  description: 'Write functions with checkable contracts and build native executables for Linux, Windows and macOS. Read the Fire agent skill or try the browser playground.',
+  metadataBase: new URL(origin),
+  applicationName: 'Fire',
+  category: 'Technology',
+  authors: [{ name: 'Fire', url: origin }],
+  creator: 'Fire',
+  publisher: 'Fire',
+  keywords: ['Fire', 'Firelang', 'Fire Code', 'programming language', 'AI agents', 'evolutionary search', 'formal verification', 'WebAssembly'],
 };
 
 export default function Layout({ children }: { children: React.ReactNode }) {

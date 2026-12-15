@@ -3,22 +3,21 @@ import { ArrowUpRight } from 'lucide-react';
 import Sparks from './sparks';
 import styles from './manifesto.module.css';
 import { manifesto as post } from '../post';
+import { origin } from '../../share';
 import LogExample from './log-example';
 
 const headline = post.title;
 const title = headline + ' | The Fire Manifesto';
 const description = post.description;
-const url = 'https://firelang.si' + post.href;
-const image = 'https://firelang.si' + post.image;
-const video = 'https://firelang.si/manifesto/preview.mp4';
+const url = origin + post.href;
+const image = origin + post.image;
+const video = origin + '/manifesto/preview.mp4';
 const alt = post.alt;
 const repository = 'https://github.com/justrach/firelang';
 const keywords = ['Fire', 'Fire Code', 'programming languages', 'evolutionary search', 'AI agents', 'verification', 'WebGPU'];
 
 export const metadata: Metadata = {
-  title, description, keywords, category: 'Technology',
-  authors: [{ name: 'Fire', url: 'https://firelang.si' }],
-  publisher: 'Fire', creator: 'Fire',
+  title, description, keywords,
   alternates: { canonical: url },
   openGraph: {
     title, description, type: 'article', siteName: 'Fire', url, locale: 'en_US',
@@ -29,10 +28,12 @@ export const metadata: Metadata = {
   twitter: { card: 'summary_large_image', title, description, images: [{ url: image, alt }] },
 };
 
+const publisher = { '@type': 'Organization', name: 'Fire', url: origin };
 const article = {
   '@context': 'https://schema.org', '@type': 'BlogPosting',
   headline, description, url, datePublished: post.published, mainEntityOfPage: url, inLanguage: 'en', keywords,
-  author: { '@type': 'Organization', name: 'Fire', url: 'https://firelang.si' },
+  author: publisher, publisher, articleSection: 'Manifesto',
+  isPartOf: { '@type': 'Blog', name: 'Fire Blog', url: origin + '/blog' },
   image: { '@type': 'ImageObject', url: image, width: 1200, height: 630 },
 };
 

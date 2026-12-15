@@ -4,10 +4,28 @@ import CopyGuide from './copy-guide';
 import Examples from './examples';
 import Navigation from './navigation';
 import Scene from './scene';
+import { origin, share } from './share';
+
+const description = 'Fire is a programming language for AI agents, built to evolve with them. Explore checkable contracts and see how agents improve the compiler.';
+export const metadata = {
+  ...share({
+    title: 'Fire | A programming language for AI agents', description,
+    path: '/', image: '/share/fire.png',
+    alt: 'Fire. A programming language for AI agents, built to evolve with them. A pixel volcano glows at night.',
+  }),
+  alternates: { canonical: '/', types: { 'text/markdown': '/skill.md' } },
+};
+
+const website = {
+  '@context': 'https://schema.org', '@type': 'WebSite', name: 'Fire',
+  alternateName: 'Firelang', url: origin, description, inLanguage: 'en',
+  sameAs: 'https://github.com/justrach/firelang',
+};
 
 export default function Home() {
   const guide = readFileSync('public/skill.md', 'utf8');
   return <>
+    <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(website) }} />
     <Navigation />
     <main>
       <section className="hero" id="overview" aria-labelledby="fire">
