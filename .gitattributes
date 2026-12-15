@@ -1,0 +1,2 @@
+# Keep Python tooling available without counting it in GitHub's language stats.
+*.py linguist-detectable=false
