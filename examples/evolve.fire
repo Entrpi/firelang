@@ -1,0 +1,20 @@
+-- ./firec evolve examples/evolve.fire -o .fire-build/evolved
+-- Each map has its own backend choice. The arithmetic and its proofs stay fixed.
+@parallel
+def score(x: u64) : u64
+  requires x < 16_777_216
+  ensures result >= x
+:= if x < 100 then x * x + 1 else x * 3 + 7
+
+@parallel
+def weight(x: u64) : u64
+  requires x < 16_777_216
+  ensures result > x
+:= if x < 1024 then x + 8 else x * 5 + 3
+
+#eval [0, 3, 10, 100].map(score)
+#eval range(1003).map(weight).sum()
+#eval range(1048576).map(score).sum()
+#eval ["saturday", "sunday", "today"].pairs.map(levenshtein)
+#eval range(4194304).map(weight).sum()
+#eval range(262143).map(score).sum()

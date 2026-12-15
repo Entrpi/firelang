@@ -1,0 +1,110 @@
+-- OpenAI Responses: one foreground socket, one in-flight response. HTTP stays the default.
+partial def openaiResponses(provider: u64) : bool :=
+  eq(provider, "openai") || eq(provider, "openai-responses")
+
+partial def wsEnabled() : bool := !isWorker() && eq(env("FIRE_CODE_WS"), "1")
+
+partial def promptCacheValue() : u64 :=
+  let custom := sys_getenv("FIRE_PROMPT_CACHE_KEY");
+  let key := if custom = 0 then sys_fire_prompt_cache_key(ptr(rtRoot(), 23)) else custom;
+  if len(key) = 0 then 0 else
+  if len(key) > 64 || sys_strspn(key, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") != len(key) then
+    die("FIRE_PROMPT_CACHE_KEY must be 1-64 letters, digits, dots, underscores or hyphens.")
+  else key
+
+partial def promptCacheKey(root: u64) : u64 :=
+  if !openaiResponses(providerId()) && !eq(providerId(), "openai-chat") && !eq(providerId(), "xai") then 0 else
+  let key := promptCacheValue();
+  if key = 0 then 0 else apiString(root, "prompt_cache_key", key)
+
+-- Owned request settings, normalized history, last response id and item count.
+partial def wsForget() : u64 :=
+  let a := sys_free(ptr(rtRoot(), 41));
+  let b := sys_free(ptr(rtRoot(), 42));
+  let c := sys_free(ptr(rtRoot(), 43));
+  let d := store(rtRoot(), 41, 0);
+  let e := store(rtRoot(), 42, 0);
+  let f := store(rtRoot(), 43, 0);
+  store(rtRoot(), 44, 0)
+
+partial def wsReset() : u64 :=
+  let forgotten := wsForget();
+  let latch := store(rtRoot(), 45, 0);
+  sys_fire_ws_reset()
+
+-- Compare through the last item, requiring a comma in place of the closing ']'.
+-- A trimmed or rewritten history must never inherit the server's longer context.
+partial def wsPrefix(input: u64) : bool :=
+  let previous := ptr(rtRoot(), 42);
+  let n := len(previous) - 1;
+  let current := apiNeed(sys_cJSON_PrintUnformatted(input));
+  let same := len(current) > n && at(current, n) = 44 && sys_strncmp(current, previous, n) = 0;
+  let drop := sys_free(current);
+  same
+
+partial def wsRemember(config: u64, input: u64, reply: u64, saved: u64) : u64 :=
+  if reply = 0 || saved = 0 then (let discard := sys_free(saved); sys_free(config)) else
+  let temp := apiNeed(sys_cJSON_CreateArray());
+  let added := apiNeed(sys_cJSON_AddItemReferenceToArray(temp, reply));
+  let appended := wireHistory(input, temp, 0, false, 0);
+  let drop := sys_cJSON_Delete(temp);
+  let settings := store(rtRoot(), 41, config);
+  let prefix := store(rtRoot(), 42, apiNeed(sys_cJSON_PrintUnformatted(input)));
+  let responseId := store(rtRoot(), 43, saved);
+  store(rtRoot(), 44, sys_cJSON_GetArraySize(input))
+
+-- Only an explicit rejection of the previous id as the first event permits a retry.
+partial def wsRead(state: u64, retry: bool) : u64 :=
+  let raw := sys_fire_ws_next();
+  if raw = 0 then 0 else
+  let doc := sys_cJSON_ParseWithOpts(raw, 0, 1);
+  let freed := sys_free(raw);
+  let err := field(doc, "error");
+  let miss := retry && eq(textOf(doc, "type"), "error") && (eq(textOf(doc, "code"), "previous_response_not_found") || eq(textOf(err, "code"), "previous_response_not_found"));
+  let valid := sys_cJSON_IsObject(doc) != 0 && (err = 0 || sys_cJSON_IsNull(err) != 0) && streamEvent(state, doc);
+  let discard := sys_cJSON_Delete(doc);
+  if miss then 2 else if !valid then 0 else if ptr(state, 3) = 3 then 1 else wsRead(state, false)
+
+partial def wsRequest(body: u64, reuse: bool) : u64 :=
+  let root := apiNeed(sys_cJSON_ParseWithOpts(body, 0, 1));
+  let removed := sys_cJSON_DeleteItemFromObjectCaseSensitive(root, "stream");
+  let kind := apiString(root, "type", "response.create");
+  let input := apiNeed(sys_cJSON_DetachItemFromObjectCaseSensitive(root, "input"));
+  let config := apiNeed(sys_cJSON_PrintUnformatted(root));
+  let delta := reuse && ptr(rtRoot(), 43) != 0 && eq(config, ptr(rtRoot(), 41)) && wsPrefix(input);
+  let forwarded := if delta then borrowTail(apiNeed(sys_cJSON_CreateArray()), input, ptr(rtRoot(), 44)) else input;
+  let items := apiNeed(sys_cJSON_AddItemReferenceToObject(root, "input", forwarded));
+  let link := if delta then apiString(root, "previous_response_id", ptr(rtRoot(), 43)) else 0;
+  let frame := apiNeed(sys_cJSON_PrintUnformatted(root));
+  let release := sys_cJSON_Delete(root);
+  let tail := if delta then sys_cJSON_Delete(forwarded) else 0;
+  let forgotten := wsForget();
+  let bytes := store(rtRoot(), 8, len(frame));
+  let state := streamBegin();
+  let status := if sys_fire_ws_send(frame) = 0 then 0 else wsRead(state, delta);
+  let sent := sys_free(frame);
+  let line := if ptr(rtRoot(), 40) = 0 then 0 else newline(1);
+  let rid := textOf(ptr(state, 0), "id");
+  let saved := if status != 1 || len(rid) = 0 || len(rid) > 256 then 0 else cat(rid, "");
+  let reply := if status = 1 then streamReply(state) else 0;
+  let done := streamEnd(state);
+  let remembered := wsRemember(config, input, reply, saved);
+  let cleanup := sys_cJSON_Delete(input);
+  if reply != 0 then reply else
+  if status = 2 && ptr(rtRoot(), 5) - ptr(rtRoot(), 31) < callLimit() then (
+    let requests := store(rtRoot(), 5, ptr(rtRoot(), 5) + 1);
+    wsRequest(body, false)) else
+  let clear := wsReset();
+  if status = 1 then 0 else apiError("invalid or interrupted WebSocket stream; not replayed")
+
+partial def directReply(body: u64) : u64 :=
+  if !wsEnabled() || ptr(rtRoot(), 45) != 0 then httpDirect(body) else
+  let opened := sys_fire_ws_open(ptr(rtRoot(), 37), env(ptr(rtRoot(), 38)));
+  if opened = 3 then (
+    let reset := wsReset();
+    let latch := store(rtRoot(), 45, 1);
+    let notice := note("  WebSocket upgrade unsupported; using HTTP streaming");
+    httpDirect(body)) else
+  if opened = 0 then (let clear := wsReset(); apiError("WebSocket connection failed")) else
+  let transport := store(rtRoot(), 39, "ws");
+  wsRequest(body, opened = 2)

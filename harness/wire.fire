@@ -1,0 +1,173 @@
+-- The in-memory transcript is Chat Completions shaped. Only adapters touch
+-- provider-specific blocks; reconstruct replies without arbitrary extra keys.
+partial def chatReply(response: u64) : u64 :=
+  let choice := sys_cJSON_GetArrayItem(field(response, "choices"), 0);
+  let stop := textOf(choice, "finish_reason");
+  let msg := field(choice, "message");
+  if !eq(textOf(msg, "role"), "assistant") then 0 else
+  if len(stop) != 0 && !eq(stop, "stop") && !eq(stop, "tool_calls") then 0 else
+  let calls := field(msg, "tool_calls");
+  let n := sys_cJSON_GetArraySize(calls);
+  if len(stop) != 0 && ((eq(stop, "stop") && n != 0) || (eq(stop, "tool_calls") && n = 0)) then 0 else
+  let normalized := message("assistant", textOf(msg, "content"));
+  let copy := if calls = 0 || sys_cJSON_IsNull(calls) != 0 || (sys_cJSON_IsArray(calls) != 0 && n = 0) then 0 else apiNeed(sys_cJSON_AddItemToObject(normalized, "tool_calls", sys_cJSON_Duplicate(calls, 1)));
+  normalized
+
+partial def blockObject(array: u64, kind: u64) : u64 :=
+  let item := apiNeed(sys_cJSON_CreateObject());
+  let added := apiNeed(sys_cJSON_AddItemToArray(array, item));
+  let ty := if len(kind) = 0 then 0 else apiString(item, "type", kind);
+  item
+
+-- Use the same mode-dependent schemas, not separate lists with different
+-- permissions. References are valid until the request has been serialized.
+partial def wireTools(tools: u64, schemas: u64, i: u64, messages: bool) : u64 :=
+  let entry := sys_cJSON_GetArrayItem(schemas, i);
+  if entry = 0 then 0 else
+  let fn := field(entry, "function");
+  let tool := blockObject(tools, if messages then "" else "function");
+  let name := apiString(tool, "name", textOf(fn, "name"));
+  let desc := apiString(tool, "description", textOf(fn, "description"));
+  let params := apiNeed(sys_cJSON_AddItemReferenceToObject(tool, if messages then "input_schema" else "parameters", field(fn, "parameters")));
+  let strict := if messages || interactions() then 0 else apiNeed(sys_cJSON_AddFalseToObject(tool, "strict"));
+  wireTools(tools, schemas, i + 1, messages)
+
+partial def wireCalls(dst: u64, calls: u64, i: u64, messages: bool) : u64 :=
+  let call := sys_cJSON_GetArrayItem(calls, i);
+  if call = 0 then 0 else
+  let fn := field(call, "function");
+  let item := blockObject(dst, if messages then "tool_use" else "function_call");
+  let id := apiString(item, if messages then "id" else "call_id", textOf(call, "id"));
+  let name := apiString(item, "name", textOf(fn, "name"));
+  let args := textOf(fn, "arguments");
+  let input := if messages then apiNeed(sys_cJSON_AddItemToObject(item, "input", sys_cJSON_ParseWithOpts(args, 0, 1))) else apiString(item, "arguments", args);
+  wireCalls(dst, calls, i + 1, messages)
+
+partial def markAnthropicCache(item: u64) : u64 :=
+  let policy := apiNeed(sys_cJSON_AddObjectToObject(item, "cache_control"));
+  apiString(policy, "type", "ephemeral")
+
+-- Messages expects all results of a parallel batch in one user message.
+partial def wireHistory(dst: u64, history: u64, i: u64, messages: bool, group: u64) : u64 :=
+  let item := sys_cJSON_GetArrayItem(history, i);
+  if item = 0 then 0 else
+  let role := textOf(item, "role");
+  let text := textOf(item, "content");
+  let caching := messages && eq(providerId(), "anthropic") && !eq(env("FIRE_ANTHROPIC_CACHE"), "off");
+  let mark := caching && i + 1 = sys_cJSON_GetArraySize(history);
+  if eq(role, "tool") then (
+    let results := if !messages then dst else if group != 0 then group else (
+      let user := blockObject(dst, "");
+      let kind := apiString(user, "role", "user");
+      apiNeed(sys_cJSON_AddArrayToObject(user, "content")));
+    let normalized := blockObject(results, if messages then "tool_result" else "function_call_output");
+    let id := apiString(normalized, if messages then "tool_use_id" else "call_id", textOf(item, "tool_call_id"));
+    let body := apiString(normalized, if messages then "content" else "output", text);
+    let tagged := if mark then markAnthropicCache(normalized) else 0;
+    wireHistory(dst, history, i + 1, messages, results)) else
+  let calls := field(item, "tool_calls");
+  let blocks := if (caching && eq(role, "user")) || (messages && sys_cJSON_GetArraySize(calls) != 0) then (
+    let entry := blockObject(dst, "");
+    let kind := apiString(entry, "role", role);
+    apiNeed(sys_cJSON_AddArrayToObject(entry, "content"))) else 0;
+  let content := if len(text) = 0 then 0 else if blocks != 0 then (
+    let part := blockObject(blocks, "text");
+    let taggedText := if mark then markAnthropicCache(part) else 0;
+    apiString(part, "text", text))
+                 else apiNeed(sys_cJSON_AddItemToArray(dst, message(role, text)));
+  let proposals := wireCalls(if blocks = 0 then dst else blocks, calls, 0, messages);
+  wireHistory(dst, history, i + 1, messages, 0)
+
+-- Mark the stable instructions and tools before any user or tool history. Keeping
+-- the marker in the full input lets wsRequest omit it on delta continuations.
+partial def promptCacheAnchor(root: u64, dst: u64) : u64 :=
+  let ttl := env("FIRE_OPENAI_CACHE_TTL");
+  if eq(ttl, "off") then 0 else
+  if len(ttl) != 0 && !eq(ttl, "30m") && !eq(ttl, "12h") then
+    die("FIRE_OPENAI_CACHE_TTL must be 30m, 12h or off.") else
+  let options := apiNeed(sys_cJSON_AddObjectToObject(root, "prompt_cache_options"));
+  let policy := apiString(options, "mode", if isWorker() then "explicit" else "implicit");
+  let duration := apiString(options, "ttl", "30m");
+  let marker := blockObject(dst, "message");
+  let role := apiString(marker, "role", "developer");
+  let parts := apiNeed(sys_cJSON_AddArrayToObject(marker, "content"));
+  let part := blockObject(parts, "input_text");
+  let text := apiString(part, "text", "The preceding instructions and available tools are the stable operating context for this session.");
+  let point := apiNeed(sys_cJSON_AddObjectToObject(part, "prompt_cache_breakpoint"));
+  let explicitMode := apiString(point, "mode", "explicit");
+  if eq(ttl, "12h") then apiString(point, "ttl", "12h") else explicitMode
+
+partial def blockBody(model: u64, history: u64, messages: bool) : u64 :=
+  let root := apiNeed(sys_cJSON_CreateObject());
+  let name := apiString(root, "model", model);
+  let streaming := streamRequest(root);
+  let cache := promptCacheKey(root);
+  let mode := if messages then eventNumber(root, "max_tokens", 4096) else
+    if interactionStore() then apiNeed(sys_cJSON_AddTrueToObject(root, "store")) else apiNeed(sys_cJSON_AddFalseToObject(root, "store"));
+  let system := textOf(sys_cJSON_GetArrayItem(history, 0), "content");
+  let second := sys_cJSON_GetArrayItem(history, 1);
+  let adviser := eq(textOf(second, "role"), "system");
+  let combined := if !adviser then 0 else (
+    let line := apiLine("", system);
+    let joined := cat(line, textOf(second, "content"));
+    let release := sys_free(line);
+    joined);
+  let instructions := apiString(root, if messages then "system" else if interactions() then "system_instruction" else "instructions", if adviser then combined else system);
+  let free := sys_free(combined);
+  let dst := apiNeed(sys_cJSON_AddArrayToObject(root, if messages then "messages" else "input"));
+  let anchor := if cache != 0 && openaiResponses(providerId()) && gpt56OrLater(model) then promptCacheAnchor(root, dst) else 0;
+  let first := if adviser then 2 else 1;
+  let items := if interactions() then interactionInput(root, dst, history, first) else wireHistory(dst, history, first, messages, 0);
+  let schemas := apiNeed(sys_cJSON_CreateObject());
+  let tools := if isWorker() || toolLimit() = 0 then 0 else (
+    let generated := apiTools(schemas);
+    wireTools(apiNeed(sys_cJSON_AddArrayToObject(root, "tools")), field(schemas, "tools"), 0, messages));
+  let body := apiNeed(sys_cJSON_PrintUnformatted(root));
+  let drop := sys_cJSON_Delete(root);
+  let release := sys_cJSON_Delete(schemas);
+  body
+
+-- Normalize complete text and function-call outputs only. A tool proposal in
+-- an incomplete provider response must never reach the executor.
+partial def collectBlocks(items: u64, i: u64, calls: u64, text: u64, messages: bool, inner: bool) : bool :=
+  let item := sys_cJSON_GetArrayItem(items, i);
+  if item = 0 then true else if i >= 256 then false else
+  let kind := textOf(item, "type");
+  let status := textOf(item, "status");
+  if len(status) != 0 && !eq(status, "completed") then false else
+  let ok := if (messages && eq(kind, "text")) || (inner && eq(kind, "output_text")) then (
+    let value := textOf(item, "text");
+    let added := sys_strcat(text, value);
+    sys_cJSON_IsString(field(item, "text")) != 0)
+  else if inner then false
+  else if !messages && eq(kind, "message") then (
+    let content := field(item, "content");
+    eq(textOf(item, "role"), "assistant") && sys_cJSON_IsArray(content) != 0 && collectBlocks(content, 0, calls, text, false, true))
+  else if eq(kind, if messages then "tool_use" else "function_call") then (
+    let input := field(item, "input");
+    if sys_cJSON_GetArraySize(calls) >= 8 || (messages && sys_cJSON_IsObject(input) = 0) then false else
+    let args := if messages then apiNeed(sys_cJSON_PrintUnformatted(input)) else textOf(item, "arguments");
+    let id := textOf(item, if messages then "id" else "call_id");
+    let call := addProposal(calls, id, textOf(item, "name"), args);
+    let free := if messages then sys_free(args) else 0;
+    true)
+  else !messages && eq(kind, "reasoning");
+  ok && collectBlocks(items, i + 1, calls, text, messages, inner)
+
+partial def blockReply(response: u64, messages: bool) : u64 :=
+  let stop := textOf(response, "stop_reason");
+  if messages && (!eq(textOf(response, "role"), "assistant") ||
+     !(eq(stop, "end_turn") || eq(stop, "stop_sequence") || eq(stop, "tool_use"))) then 0 else
+  if !messages && !eq(textOf(response, "status"), "completed") then 0 else
+  let items := field(response, if messages then "content" else "output");
+  if sys_cJSON_IsArray(items) = 0 then 0 else
+  -- All text is a disjoint subset of the bounded 1 MiB response body.
+  let text := buf(1048577);
+  let calls := apiNeed(sys_cJSON_CreateArray());
+  let ok := collectBlocks(items, 0, calls, text, messages, false);
+  let n := sys_cJSON_GetArraySize(calls);
+  let valid := ok && (n > 0 || len(text) > 0) && (!messages || (if n > 0 then eq(stop, "tool_use") else !eq(stop, "tool_use")));
+  let normalized := if valid then apiNeed(message("assistant", text)) else 0;
+  let drop := sys_free(text);
+  let batch := if valid && n > 0 then apiNeed(sys_cJSON_AddItemToObject(normalized, "tool_calls", calls)) else sys_cJSON_Delete(calls);
+  normalized

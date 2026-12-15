@@ -1,0 +1,89 @@
+-- Function entry points and evaluated expressions on x86-64.
+partial def xPrint(d: u64, slot: u64) : u64 :=
+  let ty := cell(d + 3);
+  let token := cell(d + 1);
+  let start := cgLabelStart(pos(token) + cell(token + 1));
+  let label := xLiteral(xArgReg(1), source() + start, cell(d + 9) - start);
+  let arg := if ty != 2 then xPass(2, slot) else (
+    let val := xLoad(0, slot);
+    let test := xThree(72, 133, 192);
+    let no := xBranch(132);
+    let yes := xString(xArgReg(2), "true");
+    let skip := xBranch(233);
+    let other := xHere(no);
+    let alt := xString(xArgReg(2), "false");
+    xHere(skip));
+  xPrintf(if ty = 1 then "%s = %llu" else if ty = 2 then "%s = %s" else "%s = %Zd", ty = 3)
+
+partial def xNats(link: u64, fn: u64) : u64 :=
+  if link = 0 then 0 else
+  let arg := xPass(0, cell(link));
+  let call := xExternal(fn);
+  xNats(cell(link + 1), fn)
+partial def xInitParams(p: u64) : u64 :=
+  if p = 0 then 0 else
+  let init := if cell(p + 1) = 3 then xMove(cell(p + 3), cell(p + 5)) else 0;
+  xInitParams(cell(p + 2))
+
+partial def xBinaryIO(fd: u64) : u64 :=
+  let descriptor := xByte(185); -- mov ecx, fd
+  let number := xDword(fd);
+  let mode := xByte(186); -- mov edx, _O_BINARY
+  let flag := xDword(32768);
+  xExternal("_setmode")
+
+partial def xFunction(d: u64) : u64 :=
+  let start := put(d + 10, xPc());
+  let eval := cell(d) = 4;
+  let mainEntry := systemMode() && !eval && isTok(cell(d + 1), "main");
+  let exported := if mainEntry then entry(start) else 0;
+  -- Up to eight arguments plus a hidden nat result pointer.
+  let reset := put(200, if xWindows() then 72 else 24);
+  let list := put(201, 0);
+  let cur := put(202, d);
+  let natOut := !eval && cell(d + 3) = 3;
+  let out := if natOut then cgSlot(1) else 0;
+  let rebind := cell(d) = 2 && cgRebinds(cell(d + 6), d);
+  let params := cgParams(cell(d + 2), rebind);
+  let layout := cgPlan(cell(d + 6));
+  let frame := xEnter(cell(200));
+  let output := if natOut then xStore(xArgReg(0), out) else 0;
+  let incoming := xSave(cell(d + 2), if natOut then 1 else 0);
+  -- The Windows CRT otherwise translates CRLF and stops reading at ^Z.
+  let binary := if mainEntry && xWindows() && cell(258) = 0 then (let input := xBinaryIO(0); xBinaryIO(1)) else 0;
+  let init := xNats(cell(201), "__gmpz_init");
+  let copies := if rebind then xInitParams(cell(d + 2)) else 0;
+  let loop := put(203, xPc());
+  let value := xExpr(cell(d + 6), cell(d) = 2);
+  let save := if eval then xPrint(d, value) else if !natOut then 0 else (
+    let addr := xPass(0, out);
+    let srcValue := xPass(1, value);
+    xExternal("__gmpz_set"));
+  let owners := cgHeapDropParams(cell(d + 2));
+  let clear := xNats(cell(201), "__gmpz_clear");
+  let ret := if !eval && !natOut then xLoad(0, value) else 0;
+  xLeave()
+
+partial def xFunctions(d: u64) : u64 :=
+  if d = 0 then 0 else
+  let code := if cell(d) = 3 then 0 else
+              if cell(d) = 4 && cell(d + 13) = 4 then xGridEval(d) else
+              if cell(d) = 4 && cell(d + 13) != 0 then fail(pos(cell(d + 1)), "map evaluations require the Apple backend") else
+              xFunction(d);
+  xFunctions(cell(d + 7))
+partial def xEvals(d: u64, count: u64) : u64 :=
+  if d = 0 then count else if cell(d) != 4 then xEvals(cell(d + 7), count) else
+  let call := xCall(d);
+  xEvals(cell(d + 7), count + 1)
+partial def xMain(first: u64) : u64 :=
+  let start := entry(xPc());
+  let enter := xEnter(32);
+  let count := xEvals(first, 0);
+  if count = 0 then fail(0, "add #eval to build an executable") else
+  let zero := xTwo(49, 192);
+  xLeave()
+partial def xGenerate(first: u64) : u64 :=
+  let code := objText();
+  let functions := xFunctions(first);
+  let evals := if systemMode() then 0 else xMain(first);
+  xFix(cell(204))

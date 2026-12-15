@@ -1,0 +1,103 @@
+-- Darwin arm64. Use unlinked files instead of pipes: a background writer
+-- cannot keep the parent waiting for EOF or change the offset used by pread.
+partial def procInterrupted() : bool := at(sys___error(), 0) = 4
+
+partial def procWrite(fd: u64, data: u64, left: u64) : u64 :=
+  if left = 0 then 0 else
+  let n := sys_write(fd, data, left);
+  if n > left && procInterrupted() then procWrite(fd, data, left) else
+  if n = 0 || n > left then die("cannot write subprocess input") else
+  procWrite(fd, data + n, left - n)
+
+-- Keep any low-numbered placeholders open until we have a safe source fd.
+-- This also works if the caller started with a standard descriptor closed.
+partial def procFile(data: u64, lowest: u64) : u64 :=
+  let file := sys_tmpfile();
+  if file = 0 then die("cannot create subprocess file") else
+  let fd := sys_fileno(file) % 4294967296;
+  if fd >= 2147483648 then die("invalid subprocess descriptor") else
+  if fd < lowest then (
+    let higher := procFile(data, lowest);
+    if sys_fclose(file) != 0 then die("cannot release subprocess file") else higher)
+  else if data = 0 then file else
+  let written := procWrite(fd, data, len(data));
+  if sys_lseek(fd, 0, 0) != 0 then die("cannot rewind subprocess input") else file
+
+-- Darwin lacks closefrom. PROC_PIDLISTFDS returns pairs of int32 fd and
+-- uint32 type. Refuse to exec if the snapshot could be incomplete.
+partial def procClose(fds: u64, left: u64, first: u64) : u64 :=
+  if left = 0 then 0 else
+  let fd := ptr(fds, 0) % 4294967296;
+  if fd >= first && sys_close(fd) != 0 then sys__exit(126) else
+  procClose(fds + 8, left - 8, first)
+
+partial def procFork(argv: u64, cfg: u64, input: u64, output: u64, auth: u64) : u64 :=
+  let pid := sys_fork() % 4294967296;
+  if pid >= 2147483648 then die("cannot fork subprocess") else
+  if pid != 0 then pid else
+  -- Either input or output may be fd 3: remap both before installing auth.
+  if sys_dup2(input, 0) != 0 || sys_dup2(output, 1) != 1 then sys__exit(126) else
+  if auth = 0 && sys_dup2(output, 2) != 2 then sys__exit(126) else
+  if auth != 0 && sys_dup2(auth, 3) != 3 then sys__exit(126) else
+  if sys_setrlimit(1, cfg + 32) != 0 then sys__exit(126) else
+  let n := sys_proc_pidinfo(sys_getpid(), 1, 0, cfg + 48, 81920);
+  if n = 0 || n >= 81920 || n % 8 != 0 then sys__exit(126) else
+  let closed := procClose(cfg + 48, n, if auth = 0 then 3 else 4);
+  let failed := sys_execve(ptr(argv, 0), argv, cfg);
+  sys__exit(127)
+
+partial def procWait(pid: u64, status: u64) : u64 :=
+  let got := sys_waitpid(pid, status, 0) % 4294967296;
+  if got = 4294967295 && procInterrupted() then procWait(pid, status) else
+  if got != pid then die("cannot wait for subprocess") else
+  let word := ptr(status, 0);
+  let sig := word % 128;
+  if sig = 127 then procWait(pid, status) else
+  if sig = 0 then word / 256 % 256 else 128 + sig
+
+partial def procRead(fd: u64, text: u64, offset: u64, left: u64) : u64 :=
+  if left = 0 then offset else
+  let n := sys_pread(fd, text + offset, left, offset);
+  if n > left && procInterrupted() then procRead(fd, text, offset, left) else
+  if n > left then die("cannot read subprocess output") else
+  if n = 0 then offset else procRead(fd, text, offset + n, left - n)
+
+-- cfg: PATH and optional tool transcript envp, RLIMIT_FSIZE, fd scratch.
+-- Never raise an inherited soft limit. Tools get at most 8 MiB per file.
+partial def procConfig(ceiling: u64, tool: bool) : u64 :=
+  let cfg := buf(48 + 81920);
+  let path := store(cfg, 0, "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+  let context := if tool then store(cfg, 1, ptr(rtRoot(), 11)) else 0;
+  if sys_getrlimit(1, cfg + 32) != 0 then die("cannot read file size limit") else
+  let inherited := ptr(cfg, 4);
+  let cap := if inherited < ceiling then inherited else ceiling;
+  let soft := store(cfg, 4, cap);
+  let hard := store(cfg, 5, cap);
+  cfg
+
+-- Nonzero body selects provider mode (stdin JSON, fd 3 header, stderr inherited).
+-- Otherwise stdin is empty and stdout and stderr share the capture file.
+-- Caller owns both the three-word record and its NUL-terminated text.
+partial def capture(argv: u64, body: u64, header: u64, limit: u64) : u64 :=
+  if argv = 0 || ptr(argv, 0) = 0 || at(ptr(argv, 0), 0) != 47 then die("expected an absolute executable path") else
+  if limit >= 2147483647 then die("subprocess output limit too large") else
+  let cfg := procConfig(if body != 0 && limit >= 8388608 then limit + 1 else 8388608, body = 0);
+  let rec := buf(24);
+  let text := buf(limit + 1);
+  let input := procFile(body, 3);
+  let output := procFile(0, 3);
+  let auth := if body = 0 then 0 else procFile(header, 4);
+  let fd := sys_fileno(output);
+  let pid := procFork(argv, cfg, sys_fileno(input), fd, if auth = 0 then 0 else sys_fileno(auth));
+  let code := procWait(pid, rec);
+  let n := procRead(fd, text, 0, limit + 1);
+  if sys_fclose(input) != 0 || sys_fclose(output) != 0 || (auth != 0 && sys_fclose(auth) != 0) then
+    die("cannot close subprocess file") else
+  let end := sys_memset(text + limit, 0, 1);
+  -- Provider output is text, including any curl status trailer. Never let an
+  -- embedded NUL hide a suffix or turn a partial response into a complete one.
+  let exitCode := store(rec, 0, if body != 0 && code = 0 && n <= limit && len(text) != n then 1 else code);
+  let content := store(rec, 1, text);
+  let truncated := store(rec, 2, if n > limit || (code = 153 && n = ptr(cfg, 4)) then 1 else 0);
+  let released := sys_free(cfg);
+  rec

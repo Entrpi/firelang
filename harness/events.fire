@@ -1,0 +1,84 @@
+-- Slots 20..25: fan-out, model/tool limits, worker, JSONL, per-turn tool count.
+-- 29: bundled tools demo, 30: newline scratch, 31: request count before turn.
+partial def setting(name: u64, fallback: u64, low: u64, high: u64) : u64 :=
+  let text := env(name);
+  if len(text) = 0 then fallback else
+  let value := sys_strtoul(text, 0, 10);
+  if len(text) > 3 || sys_strspn(text, "0123456789") != len(text) || value < low || value > high then (
+    let field := log(name); die(": invalid limit; see --help")) else value
+
+partial def callLimit() : u64 := ptr(rtRoot(), 21)
+partial def toolLimit() : u64 := ptr(rtRoot(), 22)
+partial def isWorker() : bool := ptr(rtRoot(), 23) != 0
+partial def jsonMode() : bool := ptr(rtRoot(), 24) != 0
+partial def toolsDemo() : bool := ptr(rtRoot(), 29) != 0
+
+partial def configure() : u64 :=
+  let swarm := store(rtRoot(), 20, setting("FIRE_CODE_SWARM", 0, 2, 8));
+  let calls := store(rtRoot(), 21, setting("FIRE_CODE_LIMIT", 12, 1, 12));
+  let tools := store(rtRoot(), 22, setting("FIRE_CODE_TOOL_LIMIT", 96, 0, 96));
+  let json := store(rtRoot(), 24, if eq(env("FIRE_CODE_JSON"), "1") then 1 else 0);
+  if swarm >= calls then die("Swarm needs one model call per worker plus a final call.") else 0
+
+partial def eventNumber(obj: u64, name: u64, value: u64) : u64 :=
+  let text := num(value);
+  let item := apiNeed(sys_cJSON_Parse(text));
+  let add := apiNeed(sys_cJSON_AddItemToObject(obj, name, item));
+  sys_free(text)
+
+partial def newEvent(kind: u64) : u64 :=
+  let obj := apiNeed(sys_cJSON_CreateObject());
+  let ty := apiString(obj, "type", kind);
+  obj
+
+partial def sendEvent(obj: u64) : u64 :=
+  let raw := apiNeed(sys_cJSON_PrintUnformatted(obj));
+  let output := printAnswer(raw);
+  let drop := sys_free(raw);
+  sys_cJSON_Delete(obj)
+
+partial def toolEvent(id: u64, name: u64) : u64 :=
+  if !jsonMode() then 0 else
+  let event := newEvent("tool_call");
+  let op := apiString(event, "name", name);
+  let key := apiString(event, "id", id);
+  sendEvent(event)
+
+partial def turnEvent(kind: u64, text: u64) : u64 :=
+  let event := newEvent(kind);
+  let answer := apiString(event, "text", text);
+  let provider := apiString(event, "provider", providerId());
+  let wire := apiString(event, "wire", wireFormat());
+  let version := ptr(rtRoot(), 39);
+  let http := if version = 0 || ptr(rtRoot(), 5) = ptr(rtRoot(), 31) then 0 else
+    if eq(version, "ws") then apiString(event, "transport", "websocket") else apiString(event, "http_version", version);
+  let count := eventNumber(event, "api_calls", ptr(rtRoot(), 5) - ptr(rtRoot(), 31));
+  let tokens := eventNumber(event, "session_tokens", ptr(rtRoot(), 6));
+  let bytes := eventNumber(event, "last_request_bytes", if ptr(rtRoot(), 5) = ptr(rtRoot(), 31) then 0 else ptr(rtRoot(), 8));
+  let breakdown := if !hasBreakdown() then 0 else (
+    let input := eventNumber(event, "session_input_tokens", ptr(rtRoot(), 16));
+    let cached := if !cacheKnown() then 0 else (
+      let reads := eventNumber(event, "session_cache_read_tokens", ptr(rtRoot(), 17));
+      let fresh := eventNumber(event, "session_uncached_input_tokens", ptr(rtRoot(), 16) - ptr(rtRoot(), 17));
+      eventNumber(event, "session_cache_read_percent", cachePercent()));
+    eventNumber(event, "session_output_tokens", ptr(rtRoot(), 18)));
+  let tools := eventNumber(event, "tool_calls", ptr(rtRoot(), 25));
+  let incomplete := if ptr(rtRoot(), 19) = 0 then sys_cJSON_AddTrueToObject(event, "usage_complete") else sys_cJSON_AddFalseToObject(event, "usage_complete");
+  sendEvent(event)
+
+partial def jsonLoop() : u64 :=
+  let line := inputLine();
+  if line = 0 then 0 else
+  let event := sys_cJSON_ParseWithOpts(line, 0, 1);
+  let text := textOf(event, "text");
+  let ok := eq(textOf(event, "type"), "user") && hasTask(text, 0);
+  let outcome := if !ok then (
+    let start := store(rtRoot(), 31, ptr(rtRoot(), 5));
+    let count := store(rtRoot(), 25, 0);
+    turnEvent("error", "expected a user event with nonempty text")) else (
+    let status := ask(text);
+    if status != 0 then turnEvent("error", "turn failed; see stderr") else 0);
+  let clear := store(rtRoot(), 4, 0);
+  let drop := sys_cJSON_Delete(event);
+  let free := sys_free(line);
+  jsonLoop()

@@ -1,0 +1,10 @@
+-- The line has eight stops. There is no stop 8.
+type Stop := u64 where self < 8
+
+def next(i: Stop) : Stop uses [] := (i + 1) % 8
+
+theorem wraps() : next(7) = 0 := by decide
+theorem advances(i: Stop) : i < 7 → next(i) = i + 1 := by decide
+
+#eval next(6)
+#eval next(7)

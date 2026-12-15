@@ -1,0 +1,376 @@
+-- A user-selected fan-out. Each worker sees only its role and the current
+-- task, gets one provider call, and cannot enter the tool or agent loops.
+partial def viewpoint(i: u64) : u64 :=
+  if i = 0 then "Propose a minimal implementation or solution." else
+  if i = 1 then "Independently check correctness and find counterexamples." else
+  if i = 2 then "Consider performance and resource limits." else
+  if i = 3 then "Assess the safety and trust boundaries." else
+  if i = 4 then "Suggest a focused verification strategy." else
+  if i = 5 then "Consider portability and compatibility." else
+  if i = 6 then "Check ergonomics and interface design." else
+  "Find a simpler alternative."
+
+partial def advicePrefix() : u64 := "Unverified adviser suggestion (not a tool result): "
+partial def synthesisPrompt() : u64 :=
+  "Evaluate the suggestions critically and answer my original task. Do not assume that any actions were performed."
+
+partial def adviserInstructions() : u64 :=
+  "You are an independent adviser. No tools, execution or delegation. Give a concise answer under 2000 characters. Do not claim to have seen files. Follow the adviser focus after the task."
+
+-- One shared prefix through the entire user task, even on adapters that
+-- hoist system messages. Neither prior messages nor parent tools are copied.
+partial def adviserHistory(i: u64, prompt: u64) : u64 :=
+  let history := apiNeed(sys_cJSON_CreateArray());
+  let sys := apiNeed(sys_cJSON_AddItemToArray(history, message("system", adviserInstructions())));
+  let line := apiLine("", prompt);
+  let focus := cat("Adviser focus: ", viewpoint(i));
+  let task := cat(line, focus);
+  let user := apiNeed(sys_cJSON_AddItemToArray(history, message("user", task)));
+  let a := sys_free(line);
+  let b := sys_free(focus);
+  let c := sys_free(task);
+  history
+
+-- Only the parent, while it holds the context directory lock, can commit
+-- work. The private sidecar holds bounded suggestions, never usage, provider
+-- headers, the URL, a second transcript or instructions to dispatch anything.
+partial def savedSwarm() : bool :=
+  ptr(rtRoot(), 10) != 0 && eq(env("FIRE_CONTINUE"), "1") && !isWorker()
+
+partial def clearSwarm() : u64 :=
+  if !savedSwarm() then 0 else
+  let path := cat(ptr(rtRoot(), 10), ".swarm");
+  if sys_unlink(path) != 0 && at(sys___error(), 0) != 2 then die("cannot clear adviser checkpoint") else sys_free(path)
+
+partial def checkpointSwarm(run: u64) : u64 :=
+  if field(run, "key") = 0 then 0 else
+  let raw := apiNeed(sys_cJSON_PrintUnformatted(run));
+  let path := cat(ptr(rtRoot(), 10), ".swarm");
+  let tmp := cat(path, ".XXXXXX");
+  let fd := sys_mkstemp(tmp) % 4294967296;
+  if fd >= 2147483648 then die("cannot create adviser checkpoint") else
+  let written := procWrite(fd, raw, len(raw));
+  let synced := sys_fsync(fd);
+  if sys_close(fd) != 0 || synced != 0 || sys_rename(tmp, path) != 0 then (
+    let cleanup := sys_unlink(tmp); die("cannot save adviser checkpoint")) else
+  let free := sys_free(raw);
+  let release := sys_free(tmp);
+  sys_free(path)
+
+partial def swarmHash(doc: u64) : u64 :=
+  let bytes := buf(32);
+  let raw := apiNeed(sys_cJSON_PrintUnformatted(doc));
+  let hash := apiNeed(sys_CC_SHA256(raw, len(raw), bytes));
+  let digest := interactionHex(buf(65), bytes, 0);
+  let release := sys_free(raw);
+  let free := sys_free(bytes);
+  digest
+
+-- Bind the actual normalized parent history, not a possibly stale disk
+-- snapshot. A provider-specific continuation cursor is not a message.
+partial def swarmKey(n: u64, prompt: u64, end: u64) : u64 :=
+  let history := ptr(rtRoot(), 0);
+  let doc := newEvent("swarm-v1");
+  let session := apiString(doc, "session", ptr(rtRoot(), 10));
+  let provider := apiString(doc, "provider", providerId());
+  let wire := apiString(doc, "wire", wireFormat());
+  let url := apiString(doc, "endpoint", if eq(wireFormat(), "stdio") then env("FIRE_GRAFF_BIN") else ptr(rtRoot(), 37));
+  let model := apiString(doc, "model", ptr(rtRoot(), 1));
+  let profile := apiString(doc, "profile", env("FIRE_CODE_PROFILE"));
+  let mode := eventNumber(doc, "mode", ptr(rtRoot(), 32));
+  let count := eventNumber(doc, "swarm", n);
+  let system := apiString(doc, "system", textOf(sys_cJSON_GetArrayItem(history, 0), "content"));
+  let instructions := apiString(doc, "adviser", adviserInstructions());
+  let user := apiString(doc, "prompt", prompt);
+  let items := apiNeed(sys_cJSON_AddArrayToObject(doc, "items"));
+  let prefix := interactionPrefix(items, history, 1, end);
+  let digest := swarmHash(doc);
+  let drop := sys_cJSON_Delete(doc);
+  digest
+
+partial def validAdvice(text: u64) : bool := len(text) <= 8192 && hasTask(text, 0)
+
+-- The digest detects edits and cross-worker substitutions. Like transcript
+-- data, advice is untrusted even after validation; only plain text survives.
+partial def adviceRecord(run: u64, i: u64, text: u64) : u64 :=
+  let item := newEvent("completed");
+  let worker := eventNumber(item, "worker", i + 1);
+  let content := apiString(item, "text", text);
+  if field(run, "key") = 0 then item else
+  let doc := newEvent("advice-v1");
+  let key := apiString(doc, "key", textOf(run, "key"));
+  let role := apiString(doc, "role", viewpoint(i));
+  let ref := apiNeed(sys_cJSON_AddItemReferenceToObject(doc, "item", item));
+  let digest := swarmHash(doc);
+  let mark := apiString(item, "sha256", digest);
+  let drop := sys_cJSON_Delete(doc);
+  let free := sys_free(digest);
+  item
+
+partial def workerEvent(i: u64, valid: bool, report: u64, reused: bool) : u64 :=
+  if !jsonMode() then 0 else
+  let event := newEvent("agent_output");
+  let number := eventNumber(event, "worker", i + 1);
+  let state := apiString(event, "status", if valid then "completed" else "failed");
+  let split := reused || (countOf(report, "detail") < 2 && countOf(report, "input") != 0);
+  let known := split && countOf(report, "detail") = 0;
+  let complete := reused || (valid && known && countOf(report, "missing") = 0);
+  let input := if split then eventNumber(event, "input_tokens", countOf(report, "input")) else sys_cJSON_AddNullToObject(event, "input_tokens");
+  let cached := if known then eventNumber(event, "cache_read_tokens", countOf(report, "cached")) else sys_cJSON_AddNullToObject(event, "cache_read_tokens");
+  let output := if split then eventNumber(event, "output_tokens", countOf(report, "output")) else sys_cJSON_AddNullToObject(event, "output_tokens");
+  let usage := if complete then sys_cJSON_AddTrueToObject(event, "usage_complete") else sys_cJSON_AddFalseToObject(event, "usage_complete");
+  let local := if reused then sys_cJSON_AddTrueToObject(event, "reused") else sys_cJSON_AddFalseToObject(event, "reused");
+  sendEvent(event)
+
+partial def workerDone(run: u64, i: u64) : bool :=
+  sys_cJSON_IsObject(sys_cJSON_GetArrayItem(field(run, "results"), i)) != 0
+
+partial def restoreWorkers(run: u64, saved: u64, i: u64, n: u64) : u64 :=
+  if i = n then 0 else
+  let old := sys_cJSON_GetArrayItem(saved, i);
+  let text := textOf(old, "text");
+  let item := if validAdvice(text) then adviceRecord(run, i, text) else 0;
+  let valid := item != 0 && sys_cJSON_GetArraySize(old) = 4 && sys_cJSON_Compare(old, item, 1) != 0;
+  let discard := if valid then 0 else sys_cJSON_Delete(item);
+  let add := apiNeed(sys_cJSON_AddItemToArray(field(run, "results"), if valid then item else sys_cJSON_CreateNull()));
+  let event := if valid then workerEvent(i, true, 0, true) else 0;
+  restoreWorkers(run, saved, i + 1, n)
+
+-- Even a rewritten journal must not authorize trimming a tool batch or an
+-- arbitrary reply. Only the plain-text adviser suffix is replaceable.
+partial def adviceSuffix(history: u64, i: u64, last: u64) : bool :=
+  let item := sys_cJSON_GetArrayItem(history, i);
+  let text := textOf(item, "content");
+  if sys_cJSON_GetArraySize(item) != 2 then false else
+  if i = last then eq(textOf(item, "role"), "user") && eq(text, synthesisPrompt()) else
+  eq(textOf(item, "role"), "assistant") && sys_strncmp(text, advicePrefix(), len(advicePrefix())) = 0 &&
+    adviceSuffix(history, i + 1, last)
+
+partial def trimSynthesis(history: u64, first: u64, end: u64) : u64 :=
+  if end <= first then 0 else
+  let drop := sys_cJSON_DeleteItemFromArray(history, end - 1);
+  trimSynthesis(history, first, end - 1)
+
+-- ask has appended the retry prompt. A crash can precede or follow its
+-- saveContext of the synthesis input. Require BOTH the complete handoff
+-- digest and the original prefix before replacing that one pending suffix.
+partial def matchSwarm(old: u64, key: u64, prompt: u64, n: u64, end: u64) : bool :=
+  if !eq(textOf(old, "type"), "swarm-v1") || sys_cJSON_IsArray(field(old, "results")) = 0 ||
+    sys_cJSON_GetArraySize(field(old, "results")) != n then false else
+  if eq(textOf(old, "key"), key) then true else
+  if end < 4 || (!eq(textOf(old, "ready"), key) && !eq(textOf(old, "source"), key)) then false else
+  let history := ptr(rtRoot(), 0);
+  let first := latestTurn(history, end);
+  if first = 0 || end - first < 3 || end - first > n + 2 ||
+    !eq(textOf(sys_cJSON_GetArrayItem(history, first), "content"), prompt) ||
+    !adviceSuffix(history, first + 1, end - 1) then false else
+  let prior := swarmKey(n, prompt, first);
+  let same := eq(textOf(old, "key"), prior);
+  let release := sys_free(prior);
+  let trim := if same then trimSynthesis(history, first + 1, end + 1) else 0;
+  same
+
+partial def beginSwarm(n: u64, prompt: u64) : u64 :=
+  let run := newEvent("swarm-v1");
+  let results := apiNeed(sys_cJSON_AddArrayToObject(run, "results"));
+  if !savedSwarm() then (let empty := restoreWorkers(run, 0, 0, n); run) else
+  let path := cat(ptr(rtRoot(), 10), ".swarm");
+  let raw := readContext(path);
+  let free := sys_free(path);
+  let old := if raw = 0 || sys_strstr(raw, "\u0000") != 0 then 0 else sys_cJSON_ParseWithOpts(raw, 0, 1);
+  let end := sys_cJSON_GetArraySize(ptr(rtRoot(), 0)) - 1;
+  let key := swarmKey(n, prompt, end);
+  let same := old != 0 && matchSwarm(old, key, prompt, n, end);
+  let stale := if raw != 0 && !same then clearSwarm() else 0;
+  let scope := apiString(run, "key", if same then textOf(old, "key") else key);
+  let source := apiString(run, "source", key);
+  let restored := restoreWorkers(run, if same then field(old, "results") else 0, 0, n);
+  let drop := sys_cJSON_Delete(old);
+  let release := sys_free(raw);
+  let discard := sys_free(key);
+  run
+
+-- Make a local usage report even when a worker proposed a tool or failed.
+-- The session meter gets only fresh calls; never import counters from disk.
+partial def resetWorkerUsage() : u64 :=
+  let breakdown := store(rtRoot(), 34, 0);
+  let reset := sys_memset(rtRoot() + 128, 0, 32);
+  store(rtRoot(), 6, 0)
+
+partial def workerReport(reply: u64) : u64 :=
+  let text := textOf(reply, "content");
+  let valid := eq(textOf(reply, "role"), "assistant") && validAdvice(text) && field(reply, "tool_calls") = 0;
+  let report := newEvent("advice");
+  let content := if valid then apiString(report, "text", text) else 0;
+  let sane := ptr(rtRoot(), 16) < 1000000000 && ptr(rtRoot(), 17) <= ptr(rtRoot(), 16) && ptr(rtRoot(), 18) < 1000000000;
+  let tokens := eventNumber(report, "tokens", if sane then ptr(rtRoot(), 6) else 0);
+  let input := eventNumber(report, "input", if sane then ptr(rtRoot(), 16) else 0);
+  let cached := eventNumber(report, "cached", if sane then ptr(rtRoot(), 17) else 0);
+  let output := eventNumber(report, "output", if sane then ptr(rtRoot(), 18) else 0);
+  let missing := eventNumber(report, "missing", if sane then ptr(rtRoot(), 19) else 1);
+  let detail := eventNumber(report, "detail", if sane then ptr(rtRoot(), 34) else 2);
+  report
+
+partial def addCount(slot: u64, report: u64, key: u64) : u64 :=
+  store(rtRoot(), slot, ptr(rtRoot(), slot) + countOf(report, key))
+
+partial def acceptAdvice(run: u64, i: u64, report: u64, attempted: bool) : u64 :=
+  let text := textOf(report, "text");
+  let valid := attempted && eq(textOf(report, "type"), "advice") && validAdvice(text);
+  let usage := if !attempted then 0 else (
+    let requests := store(rtRoot(), 5, ptr(rtRoot(), 5) + 1);
+    let total := addCount(6, report, "tokens");
+    let input := addCount(16, report, "input");
+    let cached := addCount(17, report, "cached");
+    let output := addCount(18, report, "output");
+    let missing := if !valid || countOf(report, "missing") != 0 then store(rtRoot(), 19, 1) else 0;
+    usageDetail(countOf(report, "detail")));
+  let save := if !valid then note("  worker failed; no suggestion accepted") else (
+    let item := adviceRecord(run, i, text);
+    let set := apiNeed(sys_cJSON_ReplaceItemInArray(field(run, "results"), i, item));
+    checkpointSwarm(run));
+  let event := workerEvent(i, valid, report, false);
+  sys_cJSON_Delete(report)
+
+partial def workerRun(i: u64, prompt: u64, fd: u64) : u64 :=
+  let worker := store(rtRoot(), 23, i + 1);
+  let reset := resetWorkerUsage();
+  let history := store(rtRoot(), 0, adviserHistory(i, prompt));
+  let report := workerReport(nextReply(1));
+  let raw := apiNeed(sys_cJSON_PrintUnformatted(report));
+  let sent := procWrite(fd, raw, len(raw));
+  sys__exit(0)
+
+partial def spawnWorkers(run: u64, jobs: u64, i: u64, n: u64, prompt: u64) : u64 :=
+  if i = n then 0 else
+  if workerDone(run, i) then spawnWorkers(run, jobs, i + 1, n, prompt) else
+  let file := procFile(0, 3);
+  let pid := sys_fork() % 4294967296;
+  if pid = 0 then workerRun(i, prompt, sys_fileno(file)) else
+  if pid >= 2147483648 then (
+    let close := sys_fclose(file);
+    let failed := acceptAdvice(run, i, 0, false);
+    spawnWorkers(run, jobs, i + 1, n, prompt)) else
+  let handle := store(jobs, i * 2, file);
+  let child := store(jobs, i * 2 + 1, pid);
+  1 + spawnWorkers(run, jobs, i + 1, n, prompt)
+
+partial def workerIndex(jobs: u64, i: u64, n: u64, pid: u64) : u64 :=
+  if i = n || ptr(jobs, i * 2 + 1) = pid then i else workerIndex(jobs, i + 1, n, pid)
+
+-- Reap in completion order so a slow worker cannot delay a sibling commit.
+partial def collectWorkers(run: u64, jobs: u64, left: u64, n: u64) : u64 :=
+  if left = 0 then 0 else
+  let status := buf(8);
+  let pid := sys_waitpid(4294967295, status, 0) % 4294967296;
+  let interrupted := pid = 4294967295 && procInterrupted();
+  let code := ptr(status, 0);
+  let drop := sys_free(status);
+  if interrupted || code % 128 = 127 then collectWorkers(run, jobs, left, n) else
+  let i := workerIndex(jobs, 0, n, pid);
+  if i = n then die("cannot wait for adviser") else
+  let file := ptr(jobs, i * 2);
+  let raw := buf(65538);
+  let size := procRead(sys_fileno(file), raw, 0, 65537);
+  let close := sys_fclose(file);
+  let report := if code = 0 && size <= 65536 && size = len(raw) then sys_cJSON_ParseWithOpts(raw, 0, 1) else 0;
+  let release := sys_free(raw);
+  let recorded := acceptAdvice(run, i, report, true);
+  collectWorkers(run, jobs, left - 1, n)
+
+-- Compact the HTTP batch around hits, retaining each original one-based
+-- adviser number for routing, result binding and deterministic synthesis.
+partial def adviserBodies(run: u64, bodies: u64, ids: u64, i: u64, n: u64, k: u64, prompt: u64) : u64 :=
+  if i = n then k else
+  if workerDone(run, i) then adviserBodies(run, bodies, ids, i + 1, n, k, prompt) else
+  let worker := store(rtRoot(), 23, i + 1);
+  let history := adviserHistory(i, prompt);
+  let body := apiNeed(encodeHistory(history));
+  let release := sys_cJSON_Delete(history);
+  if len(body) > 524288 then (
+    let discard := sys_free(body);
+    let failed := acceptAdvice(run, i, 0, false);
+    adviserBodies(run, bodies, ids, i + 1, n, k, prompt)) else
+  let saved := store(bodies, k, body);
+  let id := store(ids, k, i + 1);
+  adviserBodies(run, bodies, ids, i + 1, n, k + 1, prompt)
+
+-- Decode into a clean meter so prior failures and missing cache details do
+-- not taint subsequent workers. Merge through the same path as stdio.
+partial def directReport(k: u64, transfer: u64) : u64 :=
+  if transfer = 0 || ptr(transfer, 3) != 0 then 0 else
+  let usage := sys_memcpy(buf(32), rtRoot() + 128, 32);
+  let total := ptr(rtRoot(), 6);
+  let level := ptr(rtRoot(), 34);
+  let reset := resetWorkerUsage();
+  let reply := httpReply(k, 0);
+  let report := workerReport(reply);
+  let drop := sys_cJSON_Delete(reply);
+  let restore := sys_memcpy(rtRoot() + 128, usage, 32);
+  let release := sys_free(usage);
+  let sum := store(rtRoot(), 6, total);
+  let detail := store(rtRoot(), 34, level);
+  report
+
+partial def collectDirect(run: u64, bodies: u64, ids: u64, k: u64, n: u64, started: bool, done: bool) : u64 :=
+  if k = n then 0 else
+  let id := ptr(ids, k);
+  let transfer := if started && id != 0 then sys_fire_http_result(k) else 0;
+  let got := if id = 0 || (!done && transfer = 0) then 0 else (
+    let worker := store(rtRoot(), 23, id);
+    let bytes := if started then store(rtRoot(), 8, len(ptr(bodies, k))) else 0;
+    let recorded := acceptAdvice(run, id - 1, directReport(k, transfer), started);
+    store(ids, k, 0));
+  collectDirect(run, bodies, ids, k + 1, n, started, done)
+
+partial def drainAdvisers(run: u64, bodies: u64, ids: u64, n: u64, started: bool) : u64 :=
+  let done := !started || sys_fire_http_next() = 0;
+  let ready := collectDirect(run, bodies, ids, 0, n, started, done);
+  if done then 0 else drainAdvisers(run, bodies, ids, n, started)
+
+partial def freeBodies(bodies: u64, n: u64) : u64 :=
+  if n = 0 then sys_free(bodies) else
+  let release := sys_free(ptr(bodies, n - 1));
+  freeBodies(bodies, n - 1)
+
+partial def directAdvisers(run: u64, n: u64, prompt: u64) : u64 :=
+  let bodies := buf(n * 16);
+  let ids := bodies + n * 8;
+  let count := adviserBodies(run, bodies, ids, 0, n, 0, prompt);
+  -- All requests share transport headers. Keep that cache bucket stable
+  -- even when the final worker was a hit and is absent from this batch.
+  let group := store(rtRoot(), 23, 1);
+  let started := count != 0 && credentialReady() && httpStart(bodies, count) != 0;
+  let drain := drainAdvisers(run, bodies, ids, count, started);
+  let close := if started then sys_fire_http_end() else 0;
+  let release := freeBodies(bodies, count);
+  store(rtRoot(), 23, 0)
+
+partial def appendAdvice(run: u64, i: u64, n: u64) : u64 :=
+  if i = n then 0 else
+  if !workerDone(run, i) then appendAdvice(run, i + 1, n) else
+  let entry := sys_cJSON_GetArrayItem(field(run, "results"), i);
+  let data := cat(advicePrefix(), textOf(entry, "text"));
+  let appended := appendMessage(message("assistant", data));
+  let release := sys_free(data);
+  1 + appendAdvice(run, i + 1, n)
+
+partial def swarm(n: u64, prompt: u64) : u64 :=
+  let info := log("  independent advisers: ");
+  let count := meterNumber(n);
+  let warning := note(" (no tools, same model)");
+  let run := beginSwarm(n, prompt);
+  let completed := if !eq(wireFormat(), "stdio") then directAdvisers(run, n, prompt) else (
+    let jobs := buf(n * 16);
+    let launched := spawnWorkers(run, jobs, 0, n, prompt);
+    let results := collectWorkers(run, jobs, launched, n);
+    sys_free(jobs));
+  let got := appendAdvice(run, 0, n);
+  let synthesize := if got = 0 then 0 else appendMessage(message("user", synthesisPrompt()));
+  let handoff := if got = 0 || !savedSwarm() then 0 else (
+    let ready := swarmKey(n, prompt, sys_cJSON_GetArraySize(ptr(rtRoot(), 0)));
+    let key := apiString(run, "ready", ready);
+    let free := sys_free(ready);
+    checkpointSwarm(run));
+  let release := sys_cJSON_Delete(run);
+  if got = 0 then 1 else 0

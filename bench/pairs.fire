@@ -1,0 +1,21 @@
+-- Shared CPU benchmark driver. Link with either Fire distance implementation.
+partial def pairs(words: u64, count: u64, ordered: u64, i: u64, j: u64, out: u64) : u64 :=
+  if i = count then 1 else
+  if j = count then pairs(words, count, ordered, i + 1, if ordered = 0 then i + 2 else 0, out) else
+  if i = j then pairs(words, count, ordered, i, j + 1, out) else
+  let a := words + i * 16;
+  let b := words + j * 16;
+  let value := distance(rtLoad(a), rtLoad(a + 8), rtLoad(b), rtLoad(b + 8));
+  if value > 750 then 0 else
+  let saved := rtStore(out, value);
+  pairs(words, count, ordered, i, j + 1, out + 8)
+
+-- The self-hosted compiler exports main. Called as a function in a private
+-- dylib, not a process entry point. The caller owns the returned buffer.
+partial def main(words: u64, count: u64, ordered: u64) : u64 :=
+  let total := count * (count - 1);
+  let out := sys_malloc(if ordered = 0 then total * 4 else total * 8);
+  if out = 0 then 0 else
+  if pairs(words, count, ordered, 0, if ordered = 0 then 1 else 0, out) != 0 then out else
+  let release := sys_free(out);
+  0

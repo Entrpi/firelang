@@ -1,0 +1,18 @@
+-- Trusted Fire driver. The result buffer doubles as the job list; the Metal
+-- bridge copies all pair indices before writing back any distances.
+partial def jobs(count: u64, ordered: u64, i: u64, j: u64, dst: u64) : u64 :=
+  if i = count then 0 else
+  if j = count then jobs(count, ordered, i + 1, if ordered = 0 then i + 2 else 0, dst) else
+  if i = j then jobs(count, ordered, i, j + 1, dst) else
+  let saved := rtStore(dst, i * count + j);
+  jobs(count, ordered, i, j + 1, dst + 8)
+
+partial def main(words: u64, count: u64, ordered: u64) : u64 :=
+  if count < 2 || count > 88 then 0 else
+  let total := count * (count - 1) / (if ordered = 0 then 2 else 1);
+  let out := sys_malloc(total * 8);
+  if out = 0 then 0 else
+  let prepared := jobs(count, ordered, 0, if ordered = 0 then 1 else 0, out);
+  if sys_fire_metal_run(words, count, out, total) != 0 then out else
+  let release := sys_free(out);
+  0

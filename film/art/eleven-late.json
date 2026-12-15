@@ -1,0 +1,136 @@
+{
+  "model": "gemini-3.8-flash-tts",
+  "takes": {
+    "Gacrux": [
+      "take-d8c646932555a2a0.wav",
+      "b69e143eda8953b927085b72ea6d2efb7319105397886c66caa649c37b5baeaa"
+    ],
+    "Algenib": [
+      "take-32b977b2a222941e.wav",
+      "3aa8ada876233eb9cea79ae00f36ae3345865732b8e329af1b42e616938566bd"
+    ]
+  },
+  "cues": [
+    {
+      "speaker": "Gacrux",
+      "text": "My father became a postman because the letter that could have saved my sister arrived eleven minutes late.",
+      "start": 0.18,
+      "end": 5.16,
+      "source": [
+        0,
+        4.98
+      ]
+    },
+    {
+      "speaker": "Gacrux",
+      "text": "In this town, the dead get to write one letter.",
+      "start": 5.52,
+      "end": 8.28,
+      "source": [
+        5.43,
+        8.19
+      ]
+    },
+    {
+      "speaker": "Gacrux",
+      "text": "To themselves.",
+      "start": 8.6,
+      "end": 9.54,
+      "source": [
+        8.32,
+        9.26
+      ]
+    },
+    {
+      "speaker": "Gacrux",
+      "text": "Before it happens.",
+      "start": 9.86,
+      "end": 11.13,
+      "source": [
+        9.52,
+        10.79
+      ]
+    },
+    {
+      "speaker": "Gacrux",
+      "text": "For thirty-seven years, he's been finding shorter ways through town.",
+      "start": 11.67,
+      "end": 15.71,
+      "source": [
+        11.19,
+        15.23
+      ]
+    },
+    {
+      "speaker": "Gacrux",
+      "text": "Every second matters to somebody.",
+      "start": 16.22,
+      "end": 18.16,
+      "source": [
+        15.38,
+        17.32
+      ]
+    },
+    {
+      "speaker": "Gacrux",
+      "text": "This morning, I was his first stop.",
+      "start": 19.16,
+      "end": 21.34,
+      "source": [
+        17.92,
+        20.1
+      ]
+    },
+    {
+      "speaker": "Gacrux",
+      "text": "I recognised my handwriting.",
+      "start": 22.65,
+      "end": 24.28,
+      "source": [
+        20.61,
+        22.24
+      ]
+    },
+    {
+      "speaker": "Algenib",
+      "text": "Sweetheart? It's cold out here.",
+      "start": 28.09,
+      "end": 30.78,
+      "source": [
+        0,
+        3.38
+      ]
+    },
+    {
+      "speaker": "Gacrux",
+      "text": "What if you could give an agent a problem to solve, and rules it had to follow?",
+      "start": 31.19,
+      "end": 34.71,
+      "source": [
+        22.67,
+        26.19
+      ]
+    },
+    {
+      "speaker": "Gacrux",
+      "text": "Introducing Fire.",
+      "start": 34.94,
+      "end": 36.45,
+      "source": [
+        26.81,
+        28.32
+      ]
+    },
+    {
+      "speaker": "Gacrux",
+      "text": "A programming language built by agents, for agents.",
+      "start": 36.57,
+      "end": 39.4,
+      "source": [
+        28.66,
+        31.49
+      ]
+    }
+  ],
+  "sha256": "a45f9ea3788a450e2905c9060a6e307bc6742776c52a388073144ca3dab81a9a"
+}

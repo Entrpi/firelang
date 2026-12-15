@@ -1,0 +1,22 @@
+-- The caller transfers storage to initialize and gets ownership back.
+def initialize(words: Buffer) : Buffer
+  requires len(words) > 0
+  ensures len(result) = len(words)
+  ensures get(result, 0) = 41
+:= set(words, 0, 41)
+
+def bump(x: u64) : u64 := if x < 18446744073709551615 then x + 1 else x
+
+def first(values: View) : u64
+  requires len(values) > 0
+:= get(values, 0)
+
+def demo(n: u64) : u64
+  requires n > 0
+  ensures result = 42
+:= let input := initialize(buffer(n));
+   let output := parMap(buffer(n), input, bump);
+   first(borrow(output))
+
+theorem mapped() : demo(16384) = 42 := by decide
+#eval demo(16384)

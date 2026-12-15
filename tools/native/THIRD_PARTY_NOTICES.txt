@@ -1,0 +1,24 @@
+Fire native compiler — third-party notices
+
+This distribution includes the Z3 theorem prover shared library, copyright
+Microsoft Corporation, under the MIT License (see LICENSE-Z3.txt). Source:
+https://github.com/Z3Prover/z3
+
+The compiler links against Z3 dynamically. The macOS copy has a relocated
+install name and an ad-hoc signature. Only Fire's compiler uses this library;
+it is not linked into ordinary programs built with Fire.
+
+Linux and Windows compiler executables use Zig's GNU target startup code
+(glibc or MinGW-w64). System libraries, the Microsoft Visual C++ runtime,
+Zig and external linkers are not distributed here.
+
+Runtime and linker requirements
+-------------------------------
+macOS: the OS version must support the bundled dylib. Install the Xcode
+Command Line Tools for build/run.
+Linux: glibc, libgcc and libstdc++ matching the target. Install a C linker
+(cc and binutils, including nm) for build/run.
+Windows: use 64-bit PowerShell and install the Microsoft Visual C++ v14
+Redistributable for the target architecture. Install Zig for build/run.
+Cross-linking needs Zig. Programs using GMP require its development files
+(and pkg-config on macOS). Optional checkout-only features are not included.

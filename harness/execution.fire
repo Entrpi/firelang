@@ -1,0 +1,140 @@
+-- One execution path for the terminal, JSONL, headless runs and advisers.
+-- Adapters only propose a normalized reply. Neither a protocol nor a saved
+-- transcript may dispatch work or decide permissions.
+partial def encodeHistory(history: u64) : u64 :=
+  let model := ptr(rtRoot(), 1);
+  let wire := wireFormat();
+  if eq(wire, "stdio") then graffBody(history) else
+  if eq(wire, "chat") then requestBody(model, history) else
+  blockBody(model, history, eq(wire, "messages"))
+
+partial def modelBody() : u64 := encodeHistory(ptr(rtRoot(), 0))
+
+-- Block formats group or expand canonical messages. Measure complete candidate
+-- turns without mutating the live transcript, rather than guessing their size.
+partial def borrowTail(dst: u64, history: u64, i: u64) : u64 :=
+  let item := sys_cJSON_GetArrayItem(history, i);
+  if item = 0 then dst else
+  let added := apiNeed(sys_cJSON_AddItemReferenceToArray(dst, item));
+  borrowTail(dst, history, i + 1)
+
+partial def fitBlocks(history: u64, low: u64, high: u64, best: u64) : u64 :=
+  if low > high then best else
+  let mid := (low + high) / 2;
+  let first := fitTurn(history, mid, mid, 0, false);
+  if first = 0 || first > high then fitBlocks(history, low, mid - 1, best) else
+  let tmp := apiNeed(sys_cJSON_CreateArray());
+  let sys := apiNeed(sys_cJSON_AddItemReferenceToArray(tmp, sys_cJSON_GetArrayItem(history, 0)));
+  let body := apiNeed(encodeHistory(borrowTail(tmp, history, first)));
+  let fits := len(body) <= 524288;
+  let release := sys_free(body);
+  let drop := sys_cJSON_Delete(tmp);
+  if fits then fitBlocks(history, low, mid - 1, first) else fitBlocks(history, first + 1, high, best)
+
+partial def boundedBody() : u64 :=
+  let body := apiNeed(modelBody());
+  let size := len(body);
+  if size <= 524288 then body else
+  let free := sys_free(body);
+  let history := ptr(rtRoot(), 0);
+  let wire := wireFormat();
+  let first := if eq(wire, "chat") || eq(wire, "stdio") then fitTurn(history, 1, 2, size - 524288, eq(wire, "stdio"))
+               else fitBlocks(history, 2, sys_cJSON_GetArraySize(history) - 1, 0);
+  if !pruneContext(batchStart(history, first)) then apiError("current turn exceeds 512 KiB; shorten it or start a new turn") else
+  let checkpoint := saveContext();
+  let smaller := apiNeed(modelBody());
+  if len(smaller) <= 524288 then smaller else (
+    let release := sys_free(smaller); apiError("compacted request still exceeds 512 KiB"))
+
+partial def credentialReady() : bool :=
+  if ptr(rtRoot(), 2) = 3 || eq(wireFormat(), "stdio") then true else
+  let variable := ptr(rtRoot(), 38);
+  let key := env(variable);
+  if len(key) = 0 then (
+    if eq(variable, "FIRE_API_KEY") then true else
+    let msg := log("fire: set "); let name := log(variable); let end := note(" for this provider"); false) else
+  if apiBearer(key) && sys_strstr(ptr(rtRoot(), 37), key) = 0 then true else
+  let problem := apiError("expected a valid API token outside the URL"); false
+
+partial def decodeReply(response: u64) : u64 :=
+  if response = 0 then 0 else
+  let usage := httpUsage(field(response, "usage"));
+  let wire := wireFormat();
+  let reply := if eq(wire, "chat") then chatReply(response) else if interactions() then interactionReply(response) else blockReply(response, eq(wire, "messages"));
+  let drop := sys_cJSON_Delete(response);
+  if reply != 0 then reply else apiError("provider returned an incomplete or invalid assistant message")
+
+partial def nextReply(round: u64) : u64 :=
+  let clear := store(rtRoot(), 39, 0);
+  let streamed := store(rtRoot(), 40, 0);
+  if !credentialReady() then 0 else
+  let body := boundedBody();
+  if body = 0 then 0 else
+  let bytes := store(rtRoot(), 8, len(body));
+  let requests := store(rtRoot(), 5, ptr(rtRoot(), 5) + 1);
+  let reply := if ptr(rtRoot(), 2) = 3 then demoReply(round)
+               else if eq(wireFormat(), "stdio") then graffReply(ptr(rtRoot(), 1), body)
+               else directReply(body);
+  let free := sys_free(body);
+  reply
+
+-- Only a rejected, linked Google request can reach this path. Discard the
+-- stale id durably even without a remaining call. Re-enter boundedBody and
+-- normal accounting; without a cursor the replay cannot itself be retried.
+partial def interactionRetry() : u64 :=
+  let clear := interactionForget(ptr(rtRoot(), 0));
+  let checkpoint := saveContext();
+  if ptr(rtRoot(), 5) - ptr(rtRoot(), 31) >= callLimit() then apiError("turn stopped: model call limit") else
+  let notice := note("  previous interaction rejected; retrying once with full history");
+  nextReply(ptr(rtRoot(), 9))
+
+partial def freshCallId(calls: u64, id: u64, i: u64) : bool :=
+  if i = 0 then true else
+  !eq(id, textOf(sys_cJSON_GetArrayItem(calls, i - 1), "id")) && freshCallId(calls, id, i - 1)
+
+-- Check the whole batch before the first effect, including 'remember'.
+partial def validCalls(calls: u64, i: u64) : bool :=
+  let item := sys_cJSON_GetArrayItem(calls, i);
+  if item = 0 then true else
+  let id := textOf(item, "id");
+  let fn := field(item, "function");
+  if !hasTask(id, 0) || !freshCallId(calls, id, i) || !eq(textOf(item, "type"), "function") || !hasTask(textOf(fn, "name"), 0) then false else
+  let args := sys_cJSON_ParseWithOpts(textOf(fn, "arguments"), 0, 1);
+  let valid := sys_cJSON_IsObject(args) != 0;
+  let drop := sys_cJSON_Delete(args);
+  valid && validCalls(calls, i + 1)
+
+-- A private, payload-free marker spans dispatch through the result checkpoint.
+-- A crash can leave effects without results: warn, never replay that batch.
+partial def recoverExecution() : u64 :=
+  if !eq(env("FIRE_CONTINUE"), "1") then 0 else
+  let path := cat(ptr(rtRoot(), 10), ".pending");
+  let pending := readContext(path);
+  let warning := if pending = 0 then 0 else (
+    let notice := note("  interrupted tool batch: check local changes; Fire did not replay it");
+    let event := if jsonMode() then sendEvent(newEvent("execution_interrupted")) else 0;
+    if ptr(rtRoot(), 2) = 2 then die("Review this session without --allow-shell before resuming unattended.") else
+    if sys_unlink(path) != 0 then die("cannot clear interruption marker") else sys_free(pending));
+  sys_free(path)
+
+partial def beginBatch() : u64 :=
+  if !eq(env("FIRE_CONTINUE"), "1") then 0 else
+  let path := cat(ptr(rtRoot(), 10), ".pending");
+  let tmp := cat(path, ".XXXXXX");
+  let fd := sys_mkstemp(tmp) % 4294967296;
+  if fd >= 2147483648 then die("cannot create execution marker") else
+  if sys_close(fd) != 0 || sys_rename(tmp, path) != 0 then (
+    let cleanup := sys_unlink(tmp); die("cannot mark tool batch pending")) else
+  let release := sys_free(tmp);
+  path
+
+partial def executeBatch(reply: u64, calls: u64) : u64 :=
+  let first := sys_cJSON_GetArrayItem(calls, 0);
+  let prune := if hasKit() || eq(textOf(field(first, "function"), "name"), "bash") then remember(calls) else 0;
+  let save := appendMessage(reply);
+  let marker := beginBatch();
+  let tools := dispatch(calls, 0);
+  let edited := loadContext(true);
+  let checkpoint := saveContext();
+  if marker = 0 then 0 else
+  if checkpoint != 0 && sys_unlink(marker) != 0 then die("cannot finish execution checkpoint") else sys_free(marker)

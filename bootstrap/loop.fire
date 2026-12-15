@@ -1,0 +1,200 @@
+-- Frame-free scalar loops: if guard then answer else let ...; self(...).
+-- x0..x7 keep parameters. Lexical temporaries use x8..x17 except x11
+-- (wordOp scratch). x18 and all callee-saved registers are off limits.
+-- Return 32 on an unsupported expression or register exhaustion. No calls,
+-- literals, relocations or fixup lists are emitted, so rollback only rewinds pc.
+-- bench/climb.py varies: 1 fused add, 2 rotation, 4 in-place bump, 8 offset, 16 CCMP.
+partial def loopPolicy() : u64 := 31
+partial def loopOn(bit: u64) : bool := loopPolicy() / bit % 2 = 1
+partial def loopNext(r: u64) : u64 := if r = 10 then 12 else r + 1
+partial def loopFree(r: u64, used: u64) : u64 := if r = used then loopNext(r) else r
+
+partial def loopRef(e: u64) : u64 :=
+  let ref := cell(e + 7);
+  if cell(ref) = 7 then cell(ref + 13) else cell(ref + 3)
+
+partial def loopSmall(e: u64) : u64 :=
+  if cell(e) = 1 && cell(e + 6) != 3 then wordValue(cell(e + 1)) else 4096
+
+-- Leave only NZCV live after the comparison. Arguments are evaluated in
+-- source order and no operation can clobber the enclosing expression.
+partial def loopCompare(e: u64, r: u64) : u64 :=
+  -- CCMP for left && (a op b). Only compare existing registers on the
+  -- right: never speculate a load, arithmetic or other guarded work.
+  if loopOn(16) && cell(e) = 21 then (
+    let rhs := cell(e + 3);
+    if cell(rhs) < 15 || cell(rhs) > 20 || cell(cell(rhs + 2)) != 5 || cell(cell(rhs + 3)) != 5 then 32 else
+    let left := loopCompare(cell(e + 2), r);
+    if left = 32 then 32 else
+    let cond := armCondition(cell(rhs), false);
+    let a := loopRef(cell(rhs + 2));
+    let b := loopRef(cell(rhs + 3));
+    -- False left: make the final condition false. NE needs Z; LO and
+    -- LS need C without Z. EQ, HI and HS all fail with NZCV = 0.
+    let nzcv := if cond = 1 then 4 else if cond = 3 || cond = 9 then 2 else 0;
+    let cmp := emit(4198498304 + b * 65536 + left * 4096 + a * 32 + nzcv);
+    cond) else
+  if cell(e) < 15 || cell(e) > 20 then 32 else
+  let a := loopExpr(cell(e + 2), r);
+  if a = 32 then 32 else
+  let b := loopExpr(cell(e + 3), loopFree(r, a));
+  if b = 32 then 32 else
+  let flags := emit(3942645791 + b * 65536 + a * 32);
+  armCondition(cell(e), false)
+
+-- A conditional increment can select its unmodified alternative directly.
+-- No guarded load, call, or other effect can be speculated by this rule.
+partial def loopInc(e: u64) : bool :=
+  cell(e) = 10 && cell(cell(e + 2)) = 5 && loopSmall(cell(e + 3)) = 1 && cell(e + 6) = 1
+
+partial def loopChoice(yes: u64, no: u64, r: u64, cond: u64) : u64 :=
+  if loopInc(no) && leafAtom(yes) then (
+    let a := loopExpr(yes, r);
+    let b := loopRef(cell(no + 2));
+    let inc := emit(2592080896 + b * 65536 + cond * 4096 + a * 32 + r);
+    r) else
+  if !leafAtom(yes) || !leafAtom(no) then 32 else
+  let x := loopSmall(yes);
+  let y := loopSmall(no);
+  if x <= 1 && y <= 1 && x != y then (
+    let flag := armSet(r, if x = 0 then armInverse(cond) else cond);
+    r) else
+  let a := loopExpr(yes, r);
+  let b := loopExpr(no, loopFree(r, a));
+  if a = 32 || b = 32 then 32 else
+  let choose := emit(2592079872 + b * 65536 + cond * 4096 + a * 32 + r);
+  r
+
+partial def loopSelect(e: u64, r: u64) : u64 :=
+  let cond := loopCompare(cell(e + 2), r);
+  if cond = 32 then 32 else
+  let yes := cell(e + 3);
+  let no := cell(e + 4);
+  if loopInc(yes) then loopChoice(no, yes, r, armInverse(cond)) else loopChoice(yes, no, r, cond)
+
+partial def loopBinary(e: u64, r: u64) : u64 :=
+  let op := cell(e);
+  let a := loopExpr(cell(e + 2), r);
+  if a = 32 then 32 else
+  let rhs := cell(e + 3);
+  let n := loopSmall(rhs);
+  if (op = 10 || op = 11) && n < 4096 then (
+    let add := emit((if op = 10 then 2432696320 else 3506438144) + n * 1024 + a * 32 + r);
+    r) else
+  let next := loopFree(r, a);
+  if loopOn(1) && op = 10 && cell(rhs) = 8 && loopSmall(cell(rhs + 3)) <= 1 &&
+     loopSmall(cell(rhs + 4)) <= 1 && loopSmall(cell(rhs + 3)) != loopSmall(cell(rhs + 4)) then (
+    -- The addend stays live during the comparison. Its destination may
+    -- alias it after the flags have been produced.
+    let cond := loopCompare(cell(rhs + 2), next);
+    if cond = 32 then 32 else
+    let flag := if loopSmall(cell(rhs + 3)) = 0 then cond else armInverse(cond);
+    let inc := emit(2592080896 + a * 65568 + flag * 4096 + r);
+    r) else
+  let b := loopExpr(rhs, next);
+  if b = 32 then 32 else
+  let value := wordOp(op, cell(e + 8), r, a, b);
+  r
+
+-- Inline only trusted memory intrinsics, never generic calls. ARM64 unsigned
+-- address offsets are scaled by the access width.
+partial def loopMemory(e: u64, r: u64) : u64 :=
+  let t := cell(e + 1);
+  let load := isTok(t, "rtLoad") || isTok(t, "rtByte") || isTok(t, "rtHalf");
+  if !load && !isTok(t, "rtStore") && !isTok(t, "rtSetByte") && !isTok(t, "rtSetHalf") then 32 else
+  let word := isTok(t, "rtLoad") || isTok(t, "rtStore");
+  let width := if word then 8 else if isTok(t, "rtHalf") || isTok(t, "rtSetHalf") then 2 else 1;
+  let addr := cell(e + 2);
+  let offset := if loopOn(8) && cell(addr) = 10 && cell(cell(addr + 3)) = 1 then loopSmall(cell(addr + 3)) else 0;
+  let fold := offset != 0 && offset % width = 0 && offset / width < 4096;
+  let a := loopExpr(if fold then cell(addr + 2) else addr, r);
+  if a = 32 then 32 else
+  let mode := a * 32 + (if fold then offset / width * 1024 else 0);
+  if load then (
+    let read := emit((if word then 4181721088 else if width = 2 then 2034237440 else 960495616) + mode + r);
+    r) else
+  let b := loopExpr(cell(addr + 5), loopFree(r, a));
+  if b = 32 then 32 else
+  let write := emit((if word then 4177526784 else if width = 2 then 2030043136 else 956301312) + mode + b);
+  if b <= r then b else (let move := movReg(r, b); r)
+
+partial def loopExpr(e: u64, r: u64) : u64 :=
+  let op := cell(e);
+  if cell(e + 6) = 3 then 32 else
+  if op = 5 then loopRef(e) else
+  if r >= 18 then 32 else
+  if op <= 3 then (let value := leafValue(e, r); r) else
+  if op = 6 && cell(e + 7) = 0 && systemMode() then loopMemory(e, r) else
+  if op = 8 then loopSelect(e, r) else
+  if op >= 10 && op <= 20 then loopBinary(e, r) else 32
+
+-- Stage arguments before writing any parameter. A forwarded parameter
+-- changing position must be copied first, including through a let alias.
+-- Only self-updates by a literal may be deferred to the commit pass.
+partial def loopStage(e: u64, i: u64, r: u64) : bool :=
+  if e = 0 then true else
+  let bump := loopOn(4) && (cell(e) = 10 || cell(e) = 11) && cell(cell(e + 2)) = 5 &&
+              loopRef(cell(e + 2)) = i && loopSmall(cell(e + 3)) < 4096;
+  let v := if bump then i else loopExpr(e, r);
+  if v = 32 then false else
+  let copy := v < 8 && v != i;
+  if copy && r >= 18 then false else
+  let save := if copy then movReg(r, v) else 0;
+  let reg := if copy then r else v;
+  let bind := put(e + 13, if bump then 32 else reg);
+  loopStage(cell(e + 5), i + 1, loopFree(r, reg))
+
+partial def loopCommit(e: u64, i: u64) : u64 :=
+  if e = 0 then 0 else
+  let reg := cell(e + 13);
+  let move := if reg != 32 then movReg(i, reg) else
+    emit((if cell(e) = 10 then 2432696320 else 3506438144) + loopSmall(cell(e + 3)) * 1024 + i * 33);
+  loopCommit(cell(e + 5), i + 1)
+
+partial def loopBody(e: u64, d: u64, r: u64) : bool :=
+  if cell(e) = 7 then (
+    let v := loopExpr(cell(e + 2), r);
+    if v = 32 then false else
+    let bind := put(e + 13, v);
+    loopBody(cell(e + 3), d, loopFree(r, v))) else
+  if cell(e) != 6 || cell(e + 7) != d then false else
+  let args := cell(e + 2);
+  if !loopStage(args, 0, r) then false else
+  let commit := loopCommit(args, 0);
+  true
+
+-- Rotated loops enter at the guard, so zero iterations and effects in the
+-- guard have identical semantics to the top-tested form.
+partial def loopEmit(d: u64, e: u64) : bool :=
+  let guard := cell(e + 2);
+  let start := pc();
+  if loopOn(2) then (
+    let entryJump := emit(0);
+    if !loopBody(cell(e + 4), d, 8) then false else
+    let target := jumpHere(entryJump);
+    let cond := loopCompare(guard, 8);
+    if cond = 32 || pc() - start > 262144 then false else
+    let back := emit(1409286144 + (start + 1 - pc()) % 524288 * 32 + armInverse(cond));
+    true)
+  else
+    let cond := loopCompare(guard, 8);
+    if cond = 32 then false else
+    let exit := emit(0);
+    if !loopBody(cell(e + 4), d, 8) then false else
+    let back := jumpTo(start);
+    if pc() - exit >= 262144 then false else
+    let done := patch(exit, 1409286144 + (pc() - exit) * 32 + cond);
+    true
+
+partial def loopFunction(d: u64) : bool :=
+  let e := cell(d + 6);
+  if cell(e) != 8 || cell(d + 3) = 3 || cgHasNat(cell(d + 2)) then false else
+  let bind := leafParams(cell(d + 2), 0);
+  let start := put(d + 10, pc());
+  -- The original scalar loop handles short counts, aliasing and the tail.
+  let vector := if systemMode() && cell(4) = 1 && !neonMap(d, e) then put(250, start) else 0;
+  let answer := if loopEmit(d, e) then loopExpr(cell(e + 3), 8) else 32;
+  if answer = 32 then (let undo := put(250, start); false) else
+  let move := movReg(0, answer);
+  let ret := emit(3596551104);
+  true

@@ -1,0 +1,10 @@
+-- Total helpers can have proofs, even when used in partial programs.
+def pred(n: nat) : nat := n - 1
+
+theorem smaller(n: nat) : n > 0 → pred(n) < n := by decide
+
+partial def factorial(n: nat) : nat :=
+  if n = 0 then 1 else n * factorial(pred(n))
+
+#eval factorial(5)
+#eval factorial(50)

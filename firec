@@ -1,0 +1,299 @@
+#!/bin/sh
+# Native actions always use the Fire-written compiler.
+set -eu
+launcher=$0
+case $launcher in /*) ;; *) launcher=$PWD/$launcher ;; esac
+while [ -L "$launcher" ]; do
+    link=$(readlink "$launcher")
+    case $link in /*) launcher=$link ;; *) launcher=${launcher%/*}/$link ;; esac
+done
+root=${launcher%/*}
+compiler=$root/.fire-build/firec
+use_driver_link=no
+previous=
+
+help() {
+    profiles='profiles: --release (-r), --fast, --small, or --profile dev|release|fast|small'
+    targets='targets: linux-x64 linux-arm64 windows-x64 windows-arm64 macos-x64 macos-arm64'
+    case ${1:-} in
+        init|ainit) echo "usage: fire $1 [DIR]  (default: .; ainit adds AGENTS.md)" ;;
+        pkg|pack|publish|search|add) echo 'usage: fire pkg init NAME | pkg verify | pack | publish (--dry-run | --yes)
+       fire search [TERM] | add NAME@VERSION --sha256 HASH | add PATH.firepkg
+       add accepts --replace for upgrades. Append --json for agents.' ;;
+        worktree) echo 'usage: fire worktree add NAME | list [--porcelain]' ;;
+        check|test) echo "usage: fire $1 [FILE] [--json]" ;;
+        explain) echo 'usage: fire explain [FILE]' ;;
+        fmt) echo 'usage: fire fmt [FILE] [--check]' ;;
+        doctor) echo 'usage: fire doctor [--json]' ;;
+        build) echo "usage: fire build [FILE] [-o PATH] [--target TARGET] [PROFILE]
+$profiles
+$targets" ;;
+        run) echo "usage: fire run [FILE] [PROFILE]
+$profiles" ;;
+        tune|evolve) echo "usage: firec $1 FILE [--map NAME:COUNT ...] [-o PATH]" ;;
+        *) echo "usage: fire [-C DIR] <command> [options]  (firec also works)
+  worktree add NAME           create sibling checkout on agent/NAME from HEAD
+  worktree list [--porcelain] list Git worktrees
+  init [DIR] / ainit [DIR]   create a project, optionally with AGENTS.md
+  search [TERM] [--json]      search packages by name or contract
+  add NAME@VERSION --sha256 HASH | add PATH.firepkg
+  pkg init NAME | pkg verify | pack | publish (--dry-run | --yes)
+  check [FILE] [--json]       prove without running
+  explain [FILE]              show proof-guided rewrites and loop plans
+  build [FILE] [-o PATH] [--target TARGET] [PROFILE]
+  run [FILE] [PROFILE]        build and execute
+  fmt [FILE] [--check]        normalize whitespace
+  test [FILE] [--json]        prove tests and run examples
+  doctor [--json]             check the native toolchain
+  --version, -V               print version
+Without FILE, use fire.toml and src/main.fire in the current directory.
+$profiles
+$targets
+checkout only: tune evolve port wasm lint emit-c zig-lib code
+With Fire Code installed, no command starts the coding agent." ;;
+    esac
+}
+usage() { help "$action" >&2; exit 2; }
+fail() { printf 'fire: %s\n' "$1" >&2; exit 2; }
+ensure_compiler() { [ -x "$compiler" ] || /bin/sh "$root/bootstrap/build.sh" --seed >&2; }
+load_project() {
+    # shellcheck source=bootstrap/project.sh
+    . "$root/bootstrap/project.sh"
+}
+pkgwork=
+ensure_packages() {
+    ensure_compiler
+    helper=$root/.fire-build/firepkg
+    if [ ! -x "$helper" ] || [ "$root/bootstrap/packages.go" -nt "$helper" ]; then
+        [ -f "$root/bootstrap/packages.go" ] && command -v go >/dev/null || fail 'install the native kit with firepkg, or Go to bootstrap packages from source'
+        (cd "$root" && CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o "$helper" bootstrap/packages.go)
+    fi
+}
+new_work() {
+    work=$(mktemp -d "$1/firec.XXXXXX")
+    trap 'rm -rf "$work"; if [ -n "$pkgwork" ]; then rm -rf "$pkgwork"; fi' EXIT
+    trap 'exit 1' INT TERM HUP
+}
+native_program() {
+    if [ "$2" = evolve ]; then
+        cat < "$1" > "$work/source.fire"
+        "$compiler" --reference < "$work/source.fire" > "$work/reference.o"
+        "$compiler" < "$work/source.fire" > "$work/main.o"
+    elif [ "$use_driver_link" = cold ]; then
+        # Without an existing executable there is nothing to look up. Prove
+        # the source while discovering the compiler, SDK and cache settings.
+        "$compiler" < "$1" > "$work/main.o" &
+        proof_pid=$!
+        trap 'kill "$proof_pid" 2>/dev/null || :; wait "$proof_pid" || :; exit 1' INT TERM HUP
+        cache_setup "$1"
+        wait "$proof_pid"
+        trap 'exit 1' INT TERM HUP
+    else
+        "$compiler" < "$1" > "$work/main.o"
+    fi
+    if [ "$use_driver_link" != no ]; then
+        if [ -n "$cache" ] && cache_link_hit; then printf 'built %s\n' "$out"; exit; fi
+        # Reuse the selected toolchain and cache in a subshell. The linker's
+        # exec, positional arguments and cleanup traps stay local to it.
+        (
+            set -- "$2" "$work/main.o" "$work/program" --prepared
+            export FIRE_PROFILE="$optimization"
+            # The linker is checked separately: assignments don't escape here.
+            # shellcheck source=/dev/null
+            . "$root/bootstrap/link.sh"
+        )
+    else
+        FIRE_PROFILE=$optimization /bin/sh "$root/bootstrap/link.sh" "$2" "$work/main.o" "$work/program"
+    fi
+}
+
+if [ "$#" -eq 0 ] && [ -f "$root/harness/launch.sh" ] && [ ! -f "$root/THIRD_PARTY_NOTICES.txt" ]; then
+    set -- code
+fi
+
+if [ "${1:-}" = -C ]; then
+    [ $# -ge 3 ] && [ -n "$2" ] || fail 'usage: fire -C DIR <command> [options]'
+    case $2 in /*) path=$2 ;; *) path=./$2 ;; esac
+    CDPATH='' cd -P "$path" || fail "not a directory: $2"
+    shift 2
+fi
+action=${1:-}
+case $action in
+    tune|evolve|port|wasm|lint|emit-c|zig-lib|code)
+        [ ! -f "$root/THIRD_PARTY_NOTICES.txt" ] || fail "$action requires a Fire source checkout" ;;
+esac
+case $action in
+    --version|-V) IFS= read -r version < "$root/VERSION"; printf 'fire %s\n' "$version"; exit ;;
+    --help|-h) help; exit ;;
+    help) help "${2:-}"; exit ;;
+    wasm|lint|emit-c|zig-lib) exec python3 "$root/fire" "$@" ;;
+    code) ensure_compiler; shift; exec /bin/sh "$root/harness/launch.sh" "$@" ;;
+    port) ensure_compiler; shift; exec "$root/fire" port --native-check "$@" ;;
+    pkg|pack|publish|search|add|init|ainit|worktree|check|explain|build|run|fmt|test|doctor|tune|evolve) ;;
+    *) usage ;;
+esac
+shift
+case ${1:-} in --help|-h) help "$action"; exit ;; esac
+case $action in
+    init|ainit) [ $# -le 1 ] || usage; load_project; init_project "${1-.}"; exit ;;
+    worktree) load_project; project_worktree "$@"; exit ;;
+    pkg|pack|publish|search|add)
+        ensure_packages
+        exec "$helper" "$action" "$@" ;;
+    check|test|doctor)
+        for arg do
+            if [ "$arg" = --json ]; then load_project; json_report "$@"; fi
+        done ;;
+esac
+case "$action:${1:-}" in
+    evolve:*.zig|tune:*.zig)
+        ensure_compiler
+        input=$1
+        shift
+        [ $# -ge 4 ] && [ "$1" = --map ] || usage
+        # Keep the original Zig path off the tuner's command line and never
+        # forward arbitrary compiler flags or allow replacing the source.
+        out=; maps=''
+        while [ $# -ge 2 ]; do
+            case $1 in
+                --map) case $2 in ''|*[!a-zA-Z0-9_:]*) usage ;; esac; maps="$maps --map $2" ;;
+                -o) [ -z "$out" ] || usage; out=$2 ;;
+                *) usage ;;
+            esac
+            shift 2
+        done
+        [ $# = 0 ] && [ -n "$out" ] && [ ! -e "$out" ] && [ ! -L "$out" ] || { echo 'Use a fresh output path.' >&2; exit 2; }
+        stage=$(mktemp -d "$root/.fire-build/zig.XXXXXXXX")
+        trap 'rm -rf "$stage"' EXIT
+        trap 'exit 1' INT TERM HUP
+        # The allowlist above excludes spaces and glob characters in each map.
+        # shellcheck disable=SC2086
+        "$root/fire" port --native-check $maps -o "$stage/maps.fire" -- "$input"
+        "$root/firec" "$action" "$stage/maps.fire" -o "$out"
+        exit ;;
+esac
+target=; triple=; out=; suffix=; profile=; input=; fmt_check=no
+while [ $# -gt 0 ]; do
+    case $1 in
+        -h|--help) help "$action"; exit ;;
+        --check) [ "$action" = fmt ] || usage; fmt_check=yes ;;
+        --profile|--profile=*|--release|-r|--small|--fast)
+            case $action in build|run) ;; *) usage ;; esac
+            [ -z "$profile" ] || usage
+            case $1 in
+                --profile) [ $# -ge 2 ] || usage; shift; profile=$1 ;;
+                --profile=*) profile=${1#--profile=} ;;
+                -r) profile=release ;;
+                *) profile=${1#--} ;;
+            esac
+            case $profile in dev|release|fast|small) ;; *) usage ;; esac ;;
+        -o)
+            case $action in build|tune|evolve) ;; *) usage ;; esac
+            [ $# -ge 2 ] && [ -z "$out" ] && [ -n "$2" ] || usage; out=$2; shift ;;
+        --target|--target=*)
+            [ "$action" = build ] && [ -z "$target" ] || usage
+            if [ "$1" = --target ]; then [ $# -ge 2 ] || usage; shift; target=$1
+            else target=${1#--target=}; fi
+            # Only literal targets may become flags to the trusted compiler.
+            case $target in
+                linux-x64) triple=x86_64-linux-musl ;;
+                linux-arm64) triple=aarch64-linux-musl ;;
+                windows-x64) triple=x86_64-windows-gnu; suffix=.exe ;;
+                windows-arm64) triple=aarch64-windows-gnu; suffix=.exe ;;
+                macos-x64) triple=x86_64-macos ;;
+                macos-arm64) triple=aarch64-macos ;;
+                *) echo "unsupported Fire target: $target" >&2; usage ;;
+            esac ;;
+        --backend|--backend=native)
+            case $action in check|build|run|tune|evolve) ;; *) usage ;; esac
+            if [ "$1" = --backend ]; then [ $# -ge 2 ] && [ "$2" = native ] || usage; shift; fi ;;
+        -*|'') usage ;;
+        *) [ -z "$input" ] || usage; input=$1 ;;
+    esac
+    shift
+done
+profile=${profile:-dev}
+optimization=$profile
+# Keep explicit-file builds independent of the manifest and project tools.
+case $action in
+    doctor) [ -z "$input" ] || usage; load_project; doctor; exit ;;
+    tune|evolve) [ -n "$input" ] || usage ;;
+    *) if [ -z "$input" ] || [ "$action" = fmt ] || [ "$action" = test ]; then
+           load_project
+           project_inputs
+       fi ;;
+esac
+[ "$action" = fmt ] || ensure_compiler
+original_input=$input
+if [ "${project:-no}" = yes ] && [ "$action" != fmt ] && { [ -e fire.lock ] || [ -L fire.lock ]; }; then
+    ensure_packages
+    new_work "${TMPDIR:-/tmp}"
+    pkgwork=$work
+    input=$pkgwork/main.fire
+    "$helper" compose "$input"
+fi
+case $action in
+    check|explain) "$compiler" "--$action" < "$input"; printf 'checked %s\n' "$original_input"; exit ;;
+    test|fmt) project_files; exit ;;
+    run) dir=${TMPDIR:-/tmp} ;;
+    build|tune|evolve)
+        if [ -n "$suffix" ]; then
+            out=${out:-a.exe}
+            case $out in *.[Ee][Xx][Ee]) ;; *) out=$out.exe ;; esac
+        else out=${out:-a.out}; fi
+        case "$out" in /*) ;; *) out=$PWD/$out ;; esac
+        [ ! -d "$out" ] && [ ! -L "$out" ] && [ ! "$out" -ef "$original_input" ] && [ ! "$out" -ef fire.lock ] && [ ! "$out" -ef "$root/.fire-build/firepkg" ] && [ ! "$out" -ef "$compiler" ] || fail 'invalid output path'
+        dir=${out%/*} ;;
+    *) usage ;;
+esac
+cache=
+# shellcheck disable=SC3028
+case $action:$target:${OSTYPE:-} in
+    build::darwin*)
+        if [ -f "$input" ] && [ -r "$root/bootstrap/build-cache.sh" ]; then
+            # shellcheck source=bootstrap/build-cache.sh
+            . "$root/bootstrap/build-cache.sh"
+            use_driver_link=cold
+            if [ -f "$out" ] && [ -x "$out" ]; then
+                case $input in /*) cache_setup "$input" ;; *) cache_setup "$PWD/$input" ;; esac
+                use_driver_link=yes
+                if [ -n "$cache" ] && cache_hit; then printf 'built %s\n' "$out"; exit; fi
+            fi
+        fi ;;
+esac
+new_work "$dir"
+if [ "$use_driver_link" != no ]; then
+    # Hash exactly what was proved, even if the source changes mid-build.
+    # One byte past the source limit lets the compiler reject oversized files.
+    /usr/bin/head -c 262145 < "$input" > "$work/source.fire"
+    input=$work/source.fire
+fi
+if [ -n "$target" ]; then
+    "$compiler" "--$target" < "$input" > "$work/main.o"
+    command -v zig >/dev/null || { echo 'Install Zig for cross-linking.' >&2; exit 1; }
+    case $optimization in
+        fast) set -- -O3 ;;
+        small) set -- -Oz ;;
+        release) set -- -O2 ;;
+        dev) set -- ;;
+    esac
+    # The host nm need not support the target's object format.
+    imports=$(LC_ALL=C grep -aoE 'fire_distances|fire_heap_' "$work/main.o" || :)
+    case $imports in *fire_distances*) set -- "$@" -DFIRE_GRID_CPU_ONLY "$root/runtime/distances.c" ;; esac
+    case $imports in *fire_heap_*)
+        set -- "$@" "$root/runtime/heap.c"
+        case $target in linux-*) set -- "$@" -pthread ;; esac ;;
+    esac
+    zig cc -target "$triple" -s "$@" "$work/main.o" -o "$work/program$suffix"
+else
+    kind=program
+    case $action in tune|evolve) kind=$action ;; esac
+    native_program "$input" "$kind"
+fi
+if [ "$action" != run ]; then
+    if [ -n "$cache" ]; then cache_save || :; fi
+    mv -f "$work/program$suffix" "$out"
+    printf 'built %s\n' "$out"
+else
+    "$work/program"
+fi

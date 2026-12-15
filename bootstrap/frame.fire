@@ -1,0 +1,160 @@
+-- Stack layout and call ABI. Reserve the bottom of the frame for outgoing
+-- arguments. All nat temporaries are initialized once, even across tail jumps.
+-- Globals: 200 size, 201 nat slots, 202 declaration, 203 loop head,
+-- 204 pending BLs, 205 incoming nat result pointer, 206 outgoing space.
+partial def cgSlot(ty: u64) : u64 :=
+  let addr := cell(200);
+  let top := put(200, addr + (if ty = 3 then 16 else 8));
+  if ty != 3 then addr else
+  let link := alloc(2);
+  let value := put(link, 4096 + addr);
+  let next := put(link + 1, cell(201));
+  let head := put(201, link);
+  value
+
+partial def cgPlanArgs(e: u64) : u64 :=
+  if e = 0 then 0 else
+  let arg := cgPlan(e);
+  cgPlanArgs(cell(e + 5))
+
+partial def cgSlotOf(e: u64) : u64 := cell(e + 9)
+
+partial def cgPlan(e: u64) : u64 :=
+  if e = 0 then 0 else
+  let op := cell(e);
+  if op = 30 then arrPlan(e) else
+  let a := if op = 6 || (op >= 34 && op <= 41) then cgPlanArgs(cell(e + 2)) else cgPlan(cell(e + 2));
+  let b := if !targetX64() && cgSmallNat(e) then 0 else cgPlan(cell(e + 3));
+  let c := cgPlan(cell(e + 4));
+  let ref := cell(e + 7);
+  let use := if op = 5 && cell(ref) = 7 then put(ref + 12, 1) else 0;
+  -- An unused owner still needs its slot for the automatic drop.
+  let drop := if op = 7 && cell(e + 12) = 0 && cell(cell(e + 2)) = 6 && cell(cell(e + 2) + 6) != 4
+              then put(cell(e + 2) + 12, 1) else 0;
+  let slot := if op = 7 then b else
+              if op = 5 then (if cell(ref) = 7 then cgSlotOf(cell(ref + 2)) else cell(ref + 3))
+              else cgSlot(cell(e + 6));
+  put(e + 9, slot)
+
+-- Nat arguments are immutable borrows unless the self-tail loop rebinds them.
+partial def cgRebinds(e: u64, d: u64) : bool :=
+  let op := cell(e);
+  if op = 7 then cgRebinds(cell(e + 3), d) else
+  if op = 8 then cgRebinds(cell(e + 3), d) || cgRebinds(cell(e + 4), d) else
+  op = 6 && cell(e + 7) = d
+
+partial def cgHasNat(p: u64) : bool :=
+  if p = 0 then false else cell(p + 1) = 3 || cgHasNat(cell(p + 2))
+
+partial def cgParams(p: u64, rebind: bool) : u64 :=
+  if p = 0 then 0 else
+  let ty := cell(p + 1);
+  let incoming := put(p + 5, cgSlot(1));
+  let location := put(p + 3, if ty != 3 then incoming else if rebind then cgSlot(3) else 8192 + incoming);
+  let staging := if rebind then put(p + 4, cgSlot(ty)) else 0;
+  cgParams(cell(p + 2), rebind)
+
+partial def cgMove(dst: u64, srcSlot: u64) : u64 :=
+  if dst >= 4096 then
+    let dest := loadReg(0, dst);
+    let value := loadReg(1, srcSlot);
+    external("__gmpz_set")
+  else
+    let value := loadReg(9, srcSlot);
+    storeReg(9, dst)
+
+partial def cgSave(p: u64, i: u64) : u64 :=
+  if p = 0 then 0 else
+  let stackArg := if i >= 8 then emit(4181722025 + (i - 6) * 1024) else 0; -- ldr x9, [fp, ...]
+  let saved := storeReg(if i < 8 then i else 9, cell(p + 5));
+  cgSave(cell(p + 2), i + 1)
+
+partial def cgInitParams(p: u64) : u64 :=
+  if p = 0 then 0 else
+  let set := if cell(p + 1) = 3 then cgMove(cell(p + 3), cell(p + 5)) else 0;
+  cgInitParams(cell(p + 2))
+
+partial def cgNats(link: u64, fn: u64) : u64 :=
+  if link = 0 then 0 else
+  let arg := loadReg(0, cell(link));
+  let call := external(fn);
+  cgNats(cell(link + 1), fn)
+
+partial def cgBinaryIO(fd: u64) : u64 :=
+  let descriptor := imm(0, fd);
+  let mode := imm(1, 32768); -- _O_BINARY
+  external("_setmode")
+
+partial def cgStart(d: u64) : u64 :=
+  let start := put(d + 10, pc());
+  let reset := put(200, cell(206));
+  let list := put(201, 0);
+  let cur := put(202, d);
+  let natOut := cell(d) != 4 && cell(d + 3) = 3;
+  let out := put(205, if natOut then cgSlot(1) else 0);
+  let rebind := cell(d) = 2 && cgHasNat(cell(d + 2)) && cgRebinds(cell(d + 6), d);
+  let params := cgParams(cell(d + 2), rebind);
+  let layout := cgPlan(cell(d + 6));
+  let frame := enterFrame(cell(200));
+  let output := if natOut then storeReg(0, out) else 0;
+  let incoming := cgSave(cell(d + 2), if natOut then 1 else 0);
+  let binary := if targetWindows() && systemMode() && cell(258) = 0 && cell(d) != 4 && isTok(cell(d + 1), "main")
+                then (let input := cgBinaryIO(0); cgBinaryIO(1)) else 0;
+  let init := cgNats(cell(201), "__gmpz_init");
+  let copies := if rebind then cgInitParams(cell(d + 2)) else 0;
+  put(203, pc())
+
+partial def cgCall(d: u64) : u64 :=
+  let fix := alloc(3);
+  let at := put(fix, emit(0));
+  let target := put(fix + 1, d);
+  let next := put(fix + 2, cell(204));
+  put(204, fix)
+
+partial def cgFixCalls(link: u64) : u64 :=
+  if link = 0 then 0 else
+  let call := armCall(cell(link), cell(cell(link + 1) + 10));
+  cgFixCalls(cell(link + 2))
+
+partial def cgArgs(e: u64, staging: bool) : u64 :=
+  if e = 0 then 0 else
+  let arg := if staging then cgExpr(e, false) else cgPrepare(e);
+  cgArgs(cell(e + 5), staging)
+
+partial def cgPass(e: u64, i: u64) : u64 :=
+  if e = 0 then 0 else
+  let arg := cgOperand(e, if i < 8 then i else 9);
+  let stack := if i >= 8 then storeReg(9, (i - 8) * 8) else 0;
+  cgPass(cell(e + 5), i + 1)
+
+partial def cgSwap(p: u64, arg: u64, commit: bool) : u64 :=
+  if p = 0 then 0 else
+  let copy := if commit then cgMove(cell(p + 3), cell(p + 4))
+              else cgMove(cell(p + 4), cgSlotOf(arg));
+  cgSwap(cell(p + 2), cell(arg + 5), commit)
+
+partial def cgInvoke(e: u64, tail: bool, dst: u64) : u64 :=
+  let args := cell(e + 2);
+  let target := cell(e + 7);
+  let loop := tail && target = cell(202);
+  let staging := loop && cgHasNat(cell(target + 2));
+  let values := cgArgs(args, staging);
+  if loop then
+    let params := cell(target + 2);
+    -- All eight word arguments fit in registers: read before overwriting.
+    let stage := if staging then cgSwap(params, args, false) else cgPass(args, 0);
+    let commit := if staging then cgSwap(params, args, true) else cgSave(params, 0);
+    jumpTo(cell(203))
+  else
+    let out := if dst >= 4096 then loadReg(0, dst) else 0;
+    let pass := cgPass(args, if dst >= 4096 then 1 else 0);
+    if target = 0 && !systemMode() then (
+      -- The only checked intrinsic prints a decimal word and returns it.
+      let value := storeReg(0, dst);
+      let arg := if targetMac() then storeReg(0, 0) else movReg(1, 0);
+      let fmt := cString(0, "%llu");
+      let printed := external("printf");
+      let nl := imm(0, 10);
+      external("putchar")) else
+    let invoke := if target = 0 then cgIntrinsic(cell(e + 1)) else cgCall(target);
+    if dst >= 4096 || cell(e + 12) != 0 then 0 else storeReg(0, dst)

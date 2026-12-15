@@ -1,0 +1,105 @@
+-- Short-lived workspace index. Never compile the indexed sources.
+-- tree.fire owns slots 0..19; 20..26 hold rows, limits, buckets and query count.
+-- Row: name, path, line, signature, calls, BFS parent, queue link, hash link.
+partial def navRow(i: u64) : u64 := ptr(rtRoot(), 20) + i * 64
+partial def navCount() : u64 := ptr(rtRoot(), 21)
+partial def navInit() : u64 :=
+  let rows := store(rtRoot(), 20, buf(4096 * 64));
+  store(rtRoot(), 25, buf(8192 * 8))
+
+partial def navBucket(s: u64, h: u64) : u64 :=
+  if rtByte(s) = 0 then ptr(rtRoot(), 25) + h * 8 else
+  navBucket(s + 1, (h * 33 + rtByte(s)) % 8192)
+
+-- A duplicate name is ambiguous, not an arbitrary edge between two modules.
+partial def navUnique(row: u64, name: u64, found: u64) : u64 :=
+  if row = 0 then found else
+  if !eq(ptr(row, 0), name) then navUnique(ptr(row, 7), name, found) else
+  if found != 0 then 0 else navUnique(ptr(row, 7), name, row)
+
+partial def navFind(name: u64) : u64 := navUnique(ptr(navBucket(name, 0), 0), name, 0)
+partial def navSpace(p: u64) : u64 :=
+  if rtByte(p) = 32 || rtByte(p) = 9 then navSpace(p + 1) else p
+partial def navWord(p: u64) : u64 :=
+  sys_strspn(p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+partial def navCopy(s: u64, n: u64) : u64 :=
+  let data := buf(n + 1);
+  sys_memcpy(data, s, n)
+
+partial def navAdd(name: u64, path: u64, line: u64, text: u64) : u64 :=
+  let i := navCount();
+  if i = 4096 then die("fnav: over 4096 definitions; narrow the path") else
+  let row := navRow(i);
+  let bucket := navBucket(name, 0);
+  let link := store(row, 7, ptr(bucket, 0));
+  let head := store(bucket, 0, row);
+  let key := store(row, 0, name);
+  let file := store(row, 1, path);
+  let loc := store(row, 2, line);
+  let body := store(row, 3, text);
+  let count := store(rtRoot(), 21, i + 1);
+  row
+
+partial def navCall(row: u64, name: u64, line: u64) : u64 :=
+  let n := store(rtRoot(), 23, ptr(rtRoot(), 23) + 1);
+  if n > 65536 then die("fnav: too many calls; narrow the path") else
+  let call := buf(24);
+  let symbol := store(call, 0, name);
+  let loc := store(call, 1, line);
+  let tail := store(call, 2, ptr(row, 4));
+  store(row, 4, call)
+
+-- Track Fire identifiers followed by '(' outside -- comments and strings.
+partial def navCalls(row: u64, p: u64, line: u64, quoted: bool) : u64 :=
+  let c := rtByte(p);
+  if c = 0 || row = 0 then 0 else
+  if c = 34 then navCalls(row, p + 1, line, !quoted) else
+  if quoted then navCalls(row, p + 1, line, true) else
+  if c = 45 && at(p, 1) = 45 then 0 else
+  let width := navWord(p);
+  if width = 0 then navCalls(row, p + 1, line, false) else
+  let next := navSpace(p + width);
+  let edge := if width = 0 || width > 128 || rtByte(next) != 40 then 0 else
+    let name := navCopy(p, width);
+    if eq(name, "if") || eq(name, "then") || eq(name, "else") || eq(name, "requires") || eq(name, "ensures") then sys_free(name)
+    else navCall(row, name, line);
+  navCalls(row, next, line, false)
+
+partial def navDecl(p: u64) : u64 :=
+  if sys_strncmp(p, "partial ", 8) = 0 then navDecl(navSpace(p + 8)) else
+  if sys_strncmp(p, "@parallel ", 10) = 0 then navDecl(navSpace(p + 10)) else
+  if sys_strncmp(p, "def ", 4) = 0 then navSpace(p + 4) else
+  if sys_strncmp(p, "theorem ", 8) = 0 then navSpace(p + 8) else 0
+
+partial def navLines(path: u64, p: u64, line: u64, owner: u64) : u64 :=
+  if rtByte(p) = 0 then 0 else
+  let lf := sys_strchr(p, 10);
+  let split := if lf = 0 then 0 else rtSetByte(lf, 0);
+  let text := navSpace(p);
+  let name := navDecl(text);
+  let width := if name = 0 then 0 else navWord(name);
+  let row := if name = 0 then (if rtByte(text) = 35 then 0 else owner) else
+    if width = 0 || width > 128 then 0 else navAdd(navCopy(name, width), path, line, text);
+  let calls := navCalls(row, if name = 0 then text else name + width, line, false);
+  if lf = 0 then 0 else navLines(path, lf + 1, line + 1, row)
+
+partial def navRead(fd: u64, p: u64, left: u64) : u64 :=
+  let n := sys_read(fd, p, left);
+  if n > left || n = left then die("fnav: read failed or source changed") else
+  if n = 0 then p else navRead(fd, p + n, left - n)
+
+partial def treeFile(path: u64, name: u64, size: u64, acc: u64, parent: u64) : u64 :=
+  let n := len(name);
+  if n < 6 || !eq(name + n - 5, ".fire") then acc else
+  if size > 262144 || ptr(rtRoot(), 22) + size > 8388608 then die("fnav: limit 256 KiB/source, 8 MiB total") else
+  let fd := sys_openat(parent, name, 260) % 4294967296;
+  if fd >= 2147483648 || sys_fstat(fd, rtRoot()) != 0 || rtHalf(rtRoot() + 4) / 4096 != 8 ||
+    rtHalf(rtRoot() + 6) != 1 || ptr(rtRoot(), 12) != size then die("fnav: source changed during scan") else
+  let data := buf(size + 1);
+  let end := navRead(fd, data, size + 1);
+  let closed := sys_close(fd);
+  if end != data + size || sys_memchr(data, 0, size) != 0 then die("fnav: expected stable text source") else
+  let bytes := store(rtRoot(), 22, ptr(rtRoot(), 22) + size);
+  let files := store(rtRoot(), 24, ptr(rtRoot(), 24) + 1);
+  let indexed := navLines(cat(path, ""), data, 1, 0);
+  acc

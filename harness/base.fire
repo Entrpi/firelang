@@ -1,0 +1,83 @@
+-- Fire system dialect. Pointers here are owned by this local CLI, never
+-- compiled from the model's output. Keep all strings NUL terminated.
+-- Shared by the agent and standalone fnav. One point per matching feature.
+def navDefaultPolicy() : u64 := 85
+
+partial def len(s: u64) : u64 := sys_strlen(s)
+partial def at(p: u64, i: u64) : u64 := rtByte(p + i)
+partial def ptr(p: u64, i: u64) : u64 := rtLoad(p + i * 8)
+partial def store(p: u64, i: u64, v: u64) : u64 := rtStore(p + i * 8, v)
+partial def eq(a: u64, b: u64) : bool := sys_strcmp(a, b) = 0
+partial def env(name: u64) : u64 :=
+  let v := sys_getenv(name);
+  if v = 0 then "" else v
+
+partial def writeBytes(fd: u64, p: u64, n: u64) : u64 :=
+  if n = 0 then 0 else
+  let sent := sys_write(fd, p, n);
+  if sent = 0 || sent > n then sys_exit(2) else writeBytes(fd, p + sent, n - sent)
+partial def log(s: u64) : u64 := writeBytes(2, s, len(s))
+partial def newline(fd: u64) : u64 :=
+  let c := rtSetByte(rtRoot() + 240, 10);
+  writeBytes(fd, rtRoot() + 240, 1)
+partial def note(s: u64) : u64 := let w := log(s); newline(2)
+partial def die(s: u64) : u64 := let w := note(s); sys_exit(2)
+
+partial def buf(n: u64) : u64 :=
+  let p := sys_calloc(1, n);
+  if p = 0 then die("out of memory") else p
+partial def cat(a: u64, b: u64) : u64 :=
+  let n := len(a);
+  let dst := buf(n + len(b) + 1);
+  let x := sys_memcpy(dst, a, n);
+  let y := sys_memcpy(dst + n, b, len(b));
+  dst
+partial def digits(n: u64, p: u64) : u64 :=
+  let i := if n >= 10 then digits(n / 10, p) else 0;
+  let c := rtSetByte(p + i, n % 10 + 48);
+  i + 1
+partial def num(n: u64) : u64 := let p := buf(21); let end := digits(n, p); p
+partial def meterNumber(n: u64) : u64 :=
+  let text := num(n);
+  let shown := log(text);
+  sys_free(text)
+
+-- Limit live terminal input to one line. EOF never authorizes an action.
+partial def readChars(p: u64, n: u64) : u64 :=
+  if n = 16384 then die("input exceeds 16 KiB") else
+  let got := sys_read(0, p + n, 1);
+  if got != 1 then (if n = 0 then 0 else p) else
+  if at(p, n) = 10 then (let stop := rtSetByte(p + n, 0); p) else
+  if at(p, n) = 0 then die("unexpected NUL in input") else readChars(p, n + 1)
+partial def inputLine() : u64 := readChars(buf(16385), 0)
+
+-- Render untrusted output as text. Strip terminal control bytes, including ESC.
+partial def cleanBytes(p: u64, i: u64) : u64 :=
+  let c := at(p, i);
+  if c = 0 then p else
+  let safe := if (c < 32 && c != 10 && c != 9) || c = 127 then rtSetByte(p + i, 63) else 0;
+  cleanBytes(p, i + 1)
+partial def printAnswer(s: u64) : u64 :=
+  let text := cleanBytes(s, 0);
+  let written := writeBytes(1, text, len(text));
+  newline(1)
+
+-- Use cJSON for ownership and serialization, never interpolate model strings.
+partial def field(o: u64, name: u64) : u64 := sys_cJSON_GetObjectItemCaseSensitive(o, name)
+partial def textOf(o: u64, name: u64) : u64 :=
+  let value := sys_cJSON_GetStringValue(field(o, name));
+  if value = 0 then "" else value
+partial def countOf(o: u64, name: u64) : u64 :=
+  let item := field(o, name);
+  if sys_cJSON_IsNumber(item) = 0 then 0 else
+  let text := sys_cJSON_PrintUnformatted(item);
+  let n := sys_strtoull(text, 0, 10);
+  let free := sys_free(text);
+  n
+partial def message(role: u64, content: u64) : u64 :=
+  let msg := sys_cJSON_CreateObject();
+  let key := sys_cJSON_AddStringToObject(msg, "role", role);
+  let body := sys_cJSON_AddStringToObject(msg, "content", content);
+  msg
+partial def appendMessage(msg: u64) : u64 :=
+  if sys_cJSON_AddItemToArray(ptr(rtRoot(), 0), msg) = 0 then die("could not append message") else 0

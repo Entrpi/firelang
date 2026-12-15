@@ -1,0 +1,67 @@
+-- @grid def step(diagonal, above, left, columnByte, rowByte). The map owns
+-- the matrix and offers only values, never raw storage or unchecked indices.
+-- Keep the old shorthand, but parse and prove it like a user declaration.
+partial def gridNamed(d: u64) : bool :=
+  d != 0 && ((cell(d) != 4 && isTok(cell(d + 1), "levenshtein")) || gridNamed(cell(d + 7)))
+
+partial def gridDefault(first: u64) : u64 :=
+  if gridNamed(first) then first else
+  let text := "@grid def levenshtein(d:u64,u:u64,l:u64,x:u64,y:u64):u64 requires d <= 1498 := d + (if x != y && u >= d && l >= d then 1 else 0)";
+  let end := size() + 1;
+  let buf := newBytes(end + length(text) + 3);
+  let original := sys_memcpy(buf, source(), end);
+  let append := sys_memcpy(buf + end, text, length(text));
+  let base := put(2, buf);
+  let sizeNow := put(3, end + length(text));
+  let look := put(50, lexNext(end));
+  let d := pDecl();
+  let next := put(d + 7, first);
+  d
+
+partial def gridGuard(e: u64, depth: u64) : bool :=
+  if depth > 8 then false else
+  let a := cell(e + 2);
+  let b := cell(e + 3);
+  if cell(e) = 21 then gridGuard(a, depth + 1) && cell(b) != 21 && gridGuard(b, depth + 1) else
+  cell(e) >= 15 && cell(e) <= 20 && cell(a) = 5 && cell(b) = 5
+
+-- Restrict both lowerings to pure, lane-local terms. Comparisons never
+-- consume truncated intermediate results, and neither arm has effects.
+partial def gridTerm(e: u64, depth: u64) : bool :=
+  if cell(e) = 5 then true else
+  if cell(e) = 1 then loopSmall(e) <= 255 else
+  if cell(e) = 10 && depth < 4 then gridTerm(cell(e + 2), depth + 1) && gridTerm(cell(e + 3), depth + 1) else
+  cell(e) = 8 && loopSmall(cell(e + 3)) = 1 && loopSmall(cell(e + 4)) = 0 && gridGuard(cell(e + 2), 0)
+
+-- At diagonal k = row + column, edges equal their nonzero coordinate.
+-- Inductively the northwest neighbor is <= k-2, the other two <= k-1.
+partial def gridBounds(p: u64, i: u64) : u64 :=
+  if p = 0 then 0 else
+  if cell(p + 1) != 1 then fail(pos(cell(p)), "@grid parameters must be u64") else
+  -- None of these inputs can exceed k <= 1500. Expose the known
+  -- zero bits to Z3 without changing the width of any arithmetic.
+  let fresh := smName("(declare-const w", p);
+  let alias := smName(" (_ BitVec 11)) (define-fun v", p);
+  let extend := smName(" () (_ BitVec 64) ((_ zero_extend 53) w", p);
+  let lhs := smName(")) (assert (bvule v", p);
+  let limit := smText(if i = 0 then " (bvsub k (_ bv2 64)))) " else if i < 3 then " (bvsub k (_ bv1 64)))) " else " (_ bv127 64))) ");
+  gridBounds(cell(p + 2), i + 1)
+
+partial def gridDomain(d: u64) : u64 :=
+  let k := smText("(declare-const wk (_ BitVec 11)) (define-fun k () (_ BitVec 64) ((_ zero_extend 53) wk)) (assert (and (bvuge k (_ bv2 64)) (bvule k (_ bv1500 64)))) ");
+  gridBounds(cell(d + 2), 0)
+
+partial def gridProof(d: u64) : u64 :=
+  let body := cell(d + 6);
+  let at := pos(cell(d + 1));
+  if cell(d + 8) != 5 || cell(d + 3) != 1 || cell(d + 15) != 0 then fail(at, "@grid expects five u64 inputs and a pure u64 result") else
+  if !gridTerm(body, 0) then fail(at, "unsupported @grid expression: use addition and conditional 1/0 increments") else
+  let mark := cell(151);
+  let domain := gridDomain(d);
+  let pre := parPre(cell(d + 4), "cannot prove @grid requirement for every cell");
+  let goal := smStart();
+  let lower := smText("(bvule ");
+  let term := smTerm(body);
+  let upper := smText(" k)");
+  let proof := smProve(goal, body, "cannot prove @grid cell <= row + column");
+  put(151, mark)

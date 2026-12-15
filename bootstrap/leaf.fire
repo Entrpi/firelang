@@ -1,0 +1,41 @@
+-- Straight-line scalar expressions need neither a frame nor spill slots.
+-- Use parameter registers directly and leave x0..x7 intact until the final
+-- instruction. Intermediate values use x9; right-hand constants use x10.
+partial def leafAtom(e: u64) : bool :=
+  let op := cell(e);
+  cell(e + 6) != 3 && (op = 1 || op = 2 || op = 3 || op = 5)
+
+partial def leafFits(e: u64) : bool :=
+  let op := cell(e);
+  if op < 10 || op > 20 then leafAtom(e) else
+  leafAtom(cell(e + 3)) && leafFits(cell(e + 2))
+
+partial def leafParams(p: u64, reg: u64) : u64 :=
+  if p = 0 then 0 else
+  let bind := put(p + 3, reg);
+  leafParams(cell(p + 2), reg + 1)
+
+partial def leafValue(e: u64, reg: u64) : u64 :=
+  let op := cell(e);
+  if op = 5 then movReg(reg, cell(cell(e + 7) + 3)) else
+  if op = 1 then imm(reg, wordValue(cell(e + 1))) else
+  imm(reg, if op = 2 then 1 else 0)
+
+partial def leafExpr(e: u64, rd: u64) : u64 :=
+  let op := cell(e);
+  if op < 10 then leafValue(e, rd) else
+  let a := cell(e + 2);
+  let b := cell(e + 3);
+  let left := if cell(a) = 5 then cell(cell(a + 7) + 3) else (let value := leafExpr(a, 9); 9);
+  let rhs := if cell(b) = 1 then wordValue(cell(b + 1)) else 4096;
+  if (op = 10 || op = 11) && rhs < 4096 then
+    emit((if op = 10 then 2432696320 else 3506438144) + rhs * 1024 + left * 32 + rd)
+  else
+    let right := if cell(b) = 5 then cell(cell(b + 7) + 3) else (let value := leafValue(b, 10); 10);
+    wordOp(op, cell(e + 8), rd, left, right)
+
+partial def leafFunction(d: u64) : u64 :=
+  let address := put(d + 10, pc());
+  let bind := leafParams(cell(d + 2), 0);
+  let value := leafExpr(cell(d + 6), 0);
+  emit(3596551104) -- ret

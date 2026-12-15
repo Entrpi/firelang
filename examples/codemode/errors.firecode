@@ -1,0 +1,6 @@
+let errors := grep(input, "error:");
+let n := line_count(errors);
+let summary := cat("Error lines: ", n);
+print(summary);
+let first := lines(errors, 0, 5);
+emit(first)

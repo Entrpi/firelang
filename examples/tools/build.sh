@@ -1,0 +1,32 @@
+#!/bin/sh
+# Only the bundled sources go through the trusted systems profile.
+set -eu
+cd "$(dirname "$0")/../.."
+[ -x .fire-build/firec ] || { echo 'Run ./bootstrap/build.sh first.' >&2; exit 1; }
+pkg-config --exists libcjson || { echo 'Install cJSON first (brew install cjson).' >&2; exit 1; }
+out=.fire-build/tools
+mkdir -p "$out"
+work=$(mktemp -d .fire-build/tools.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+sdk=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)
+version=$(/usr/bin/xcrun --sdk macosx --show-sdk-version)
+host=$(/usr/bin/sw_vers -productVersion)
+lib=$(pkg-config --variable=libdir libcjson)
+for name in fgrep ffd fdu fjq fawk fnav; do
+    set -- harness/base.fire
+    case "$name" in ffd|fdu|fnav) set -- "$@" examples/tools/tree.fire ;; esac
+    if [ "$name" = fnav ]; then
+        nav=examples/tools/nav
+        cat "$nav/rank.fire" "$nav/proof.fire" | .fire-build/firec --check
+        set -- "$@" "$nav/rank.fire" "$nav/index.fire" "$nav/query.fire" "$nav/climb.fire"
+    fi
+    set -- "$@" "examples/tools/$name.fire"
+    cat "$@" > "$work/source.fire"
+    .fire-build/firec --system < "$work/source.fire" > "$work/tool.o"
+    /usr/bin/ld -arch arm64 -platform_version macos "${host%%.*}.0" "$version" \
+        -syslibroot "$sdk" "$work/tool.o" -o "$work/$name" -lSystem -dead_strip -dead_strip_dylibs \
+        "$lib/libcjson.a"
+    mv -f "$work/$name" "$out/$name"
+done
+echo "Built fgrep ffd fdu fjq fawk fnav in $out/"

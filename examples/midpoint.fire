@@ -1,0 +1,12 @@
+-- (lo + hi) / 2 could overflow even when the answer fits.
+def midpoint(lo: u64, hi: u64) : u64
+  requires lo ≤ hi
+  ensures lo ≤ result ∧ result ≤ hi
+:=
+  let width := hi - lo;
+  lo + width / 2
+
+theorem same(x: u64) : midpoint(x, x) = x := by decide
+
+#eval midpoint(10, 17)
+#eval midpoint(18_446_744_073_709_551_613, 18_446_744_073_709_551_615)

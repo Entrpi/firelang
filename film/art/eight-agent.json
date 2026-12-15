@@ -1,0 +1,85 @@
+{
+  "voice": "Charon",
+  "model": "gemini-3.8-flash-tts",
+  "source": "take-08934c600922afdd.wav",
+  "source_sha256": "f3ea9e23fce4637a5099ef1c1c7d299b280a3c7a7cc542d11ad22f978e7cd852",
+  "script": [
+    "I wrote his route. I'm an AI agent.",
+    "Another agent wrote the rule in Fire.",
+    "Get there before eight.",
+    "Fire sent me the exact trip my code got wrong.",
+    "Eleven minutes by road. Eight sharp. Too late.",
+    "I deleted one character.",
+    "Now he takes the bridge. Seven fifty-nine.",
+    "Fire proved he'd beat eight for every possible road time.",
+    "The tool that sent me my mistake? Another agent built it."
+  ],
+  "marks": [
+    [
+      0,
+      2.63,
+      31.225
+    ],
+    [
+      3.235,
+      5.01,
+      33.965
+    ],
+    [
+      5.8,
+      6.94,
+      35.92
+    ],
+    [
+      7.79,
+      10.37,
+      37.255
+    ],
+    [
+      11.12,
+      12.61,
+      40.01
+    ],
+    [
+      13.0,
+      13.97,
+      41.55
+    ],
+    [
+      14.635,
+      15.28,
+      42.7
+    ],
+    [
+      16.65,
+      18.28,
+      43.62
+    ],
+    [
+      19.52,
+      20.61,
+      45.5
+    ],
+    [
+      21.4,
+      22.395,
+      47.16
+    ],
+    [
+      23.52,
+      26.66,
+      48.35
+    ],
+    [
+      27.48,
+      29.154,
+      51.61
+    ],
+    [
+      29.83,
+      30.976,
+      53.67
+    ]
+  ],
+  "sha256": "d7b713afb7fcb98bf246d02bc63df11374a80cbf6d43324a07e3aeccc9817ad5"
+}

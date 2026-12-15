@@ -1,0 +1,129 @@
+#!/bin/sh
+# Link only the runtimes imported by a native .o. Heap maps don't need Metal.
+set -eu
+kind=$1
+obj=$2
+out=$3
+prepared=${4-}
+# /bin/sh on Apple Silicon already knows the architecture. Use uname on
+# other shells and on Intel where HOSTTYPE may be i386 even in 64-bit mode.
+# shellcheck disable=SC3028
+case ${OSTYPE-}:${HOSTTYPE-} in
+    darwin*:arm64) host='Darwin arm64' ;;
+    *) host=$(uname -sm) ;;
+esac
+profile=${FIRE_PROFILE:-dev}
+if [ "${host%% *}" = Linux ]; then
+    case $kind in
+        compiler) set -- -lz3 ;;
+        program)
+            set --
+            imports=$(nm -u "$obj")
+            case $imports in *__gmp*) set -- -lgmp ;; esac
+            case $imports in *fire_heap_*) set -- -O3 -pthread "${0%/*}/../runtime/heap.c" "$@" ;; esac
+            case $imports in *fire_distances*) set -- -O3 -DFIRE_GRID_CPU_ONLY "${0%/*}/../runtime/distances.c" "$@" ;; esac
+            case $profile in
+                release|fast) set -- "$@" -Wl,-O1 -s ;;
+                small) set -- "$@" -Wl,--gc-sections -Wl,-O1 -s ;;
+            esac ;;
+        *) echo 'tune and evolve require Apple Silicon' >&2; exit 1 ;;
+    esac
+    exec "${CC:-cc}" "$obj" -o "$out" "$@"
+fi
+arch=${host#* }
+os=$(/usr/sbin/sysctl -n kern.osproductversion)
+minimum=${MACOSX_DEPLOYMENT_TARGET:-${os%%.*}.0}
+set -- -arch "$arch" "$obj" -o "$out"
+if [ "$prepared" != --prepared ]; then
+    link_tools=/usr/bin
+    root=$(CDPATH='' cd "${0%/*}/.." && pwd)
+    cache=
+    if [ "$kind" != compiler ] && [ -r "$root/bootstrap/build-cache.sh" ]; then
+        # shellcheck source=bootstrap/build-cache.sh
+        . "$root/bootstrap/build-cache.sh"
+        cache_setup
+    fi
+fi
+if [ "$kind" != compiler ]; then imports=$("$link_tools/nm" -uj "$obj"); fi
+if [ "$kind" = program ]; then
+    case $profile in
+        fast|release) set -- "$@" -dead_strip -no_exported_symbols ;;
+        small) set -- "$@" -dead_strip -no_exported_symbols -no_function_starts -no_data_in_code_info ;;
+    esac
+    # With no imports the loader only needs the libSystem install name.
+    # Leave all symbol binding (including stdio) to the selected SDK.
+    stub=$root/bootstrap/console.tbd
+    if [ -z "$imports" ] && [ -f "$stub" ]; then
+        exec "$link_tools/ld" "$@" -platform_version macos "$minimum" "$os" "$stub" -x
+    fi
+fi
+sdk=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)
+version=$(/usr/bin/xcrun --sdk macosx --show-sdk-version)
+set -- "$@" -platform_version macos "$minimum" "$version" -syslibroot "$sdk" -lSystem -dead_strip_dylibs
+if [ "$kind" = compiler ]; then
+    set -- "$@" "-L$(pkg-config --variable=libdir z3)" -lz3
+fi
+if [ "$kind" = program ] || [ "$kind" = tune ] || [ "$kind" = evolve ]; then
+    case "$imports" in *__gmp*)
+        # External libraries resolved by pkg-config aren't in build receipts.
+        if [ "$prepared" = --prepared ]; then : > "$work/external"; fi
+        set -- "$@" "-L$(pkg-config --variable=libdir gmp)" -lgmp ;;
+    esac
+    heap=no; maps=no
+    case $imports in *_fire_heap_*) heap=yes ;; esac
+    case $imports in *_fire_parallel*|*_fire_distances*) maps=yes ;; esac
+    if [ "$maps" = no ]; then
+        if [ "$kind" != program ]; then echo "firec $kind requires a checked map" >&2; exit 1; fi
+        if [ "$heap" = no ]; then exec "$link_tools/ld" "$@"; fi
+    fi
+    if [ -n "$cache" ]; then
+        hashes=$(cache_hashes) && runtime_key=$(cache_key "$arch" "$hashes") || cache=
+    fi
+    bridge=$(mktemp -d "${TMPDIR:-/tmp}/fire-map.XXXXXX")
+    pids=; fresh=
+    trap 'for pid in $pids; do kill "$pid" 2>/dev/null || :; done; wait; rm -rf "$bridge"' EXIT
+    trap 'exit 1' INT TERM HUP
+    runtime_object() {
+        part=$1; shift
+        if [ -n "$cache" ] && cache_restore_object "$part"; then return; fi
+        /usr/bin/xcrun clang -arch "$arch" "$@" -o "$bridge/$part.o" &
+        pids="$pids $!"
+        fresh="$fresh $part"
+    }
+    if [ "$heap" = yes ]; then
+        runtime_object heap -O3 -c "$root/runtime/heap.c"
+        set -- "$@" "$bridge/heap.o"
+    fi
+    if [ "$maps" = yes ] && [ "$arch" = x86_64 ]; then
+        runtime_object pairs -O3 -DFIRE_GRID_CPU_ONLY -c "$root/runtime/distances.c"
+        set -- "$@" "$bridge/pairs.o"
+    elif [ "$maps" = yes ]; then
+        runtime_object resources -O2 -fobjc-arc -c "$root/runtime/metal.m"
+        case "$imports" in *_fire_parallel*)
+            runtime_object map -O2 -fobjc-arc -c "$root/runtime/parallel.m"
+            set -- "$@" "$bridge/map.o" ;;
+        esac
+        case "$imports" in *_fire_distances*)
+            runtime_object metal -O2 -fobjc-arc -c "$root/bench/levenshtein.m"
+            runtime_object pairs -O3 -c "$root/runtime/distances.c"
+            set -- "$@" "$bridge/metal.o" "$bridge/pairs.o" ;;
+        esac
+        set -- "$@" -framework Foundation -framework Metal -lobjc
+    fi
+    failed=0
+    for pid in $pids; do wait "$pid" || failed=1; done
+    pids=
+    [ "$failed" = 0 ] || exit 1
+    if [ -n "$cache" ]; then
+        for part in $fresh; do cache_save_object "$part" || :; done
+    fi
+    if [ "$maps" = no ] || [ "$arch" = x86_64 ]; then "$link_tools/ld" "$@"; exit 0; fi
+    "$link_tools/ld" "$@" "$bridge/resources.o"
+    if [ "$kind" != program ]; then
+        xcrun clang -O2 -arch arm64 -fobjc-arc -DFIRE_TUNED -c "$root/runtime/metal.m" -o "$bridge/profile.o"
+        xcrun clang -O2 -arch arm64 -fobjc-arc -c "$root/runtime/tune.m" -o "$bridge/tune.o"
+        python3 -I -B "$root/bootstrap/tune.py" "$kind" "$bridge" "$out" "$obj" "$@" "$bridge/profile.o" "$bridge/tune.o"
+    fi
+else
+    exec "$link_tools/ld" "$@"
+fi

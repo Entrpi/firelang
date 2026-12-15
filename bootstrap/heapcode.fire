@@ -1,0 +1,39 @@
+-- Checked Buffer and View values each occupy one word. Only the checker
+-- decides when ownership moves; lowering never infers liveness from slots.
+partial def cgHasOwner(p: u64) : bool :=
+  if p = 0 then false else cell(p + 1) = 4 || cgHasOwner(cell(p + 2))
+
+partial def cgHeapCall(op: u64) : u64 :=
+  let name := if op = 34 then "fire_heap_new" else if op = 35 then "fire_heap_len" else
+              if op = 36 then "fire_heap_get" else if op = 37 then "fire_heap_set" else
+              if op = 38 then "fire_heap_drop" else if op = 40 then "fire_heap_map" else
+              if op = 41 then "fire_heap_map_in_place" else fail(0, "invalid heap operation");
+  if targetX64() then xExternal(name) else external(name)
+
+partial def cgHeapEmit(e: u64, dst: u64) : u64 :=
+  let op := cell(e);
+  let args := cell(e + 2);
+  let x64 := targetX64();
+  -- A borrow is the same pointer, without a runtime call.
+  if op = 39 then (if x64 then xMove(dst, xExpr(args, false)) else cgInto(args, false, dst)) else
+  let values := if x64 then xArgs(args) else cgArgs(args, false);
+  let pass := if x64 then xPassArgs(args, 0) else cgPass(args, 0);
+  -- Both maps pass a prior function after the buffer arguments. Its entry
+  -- is already known, including when it starts at offset zero.
+  let fn := if op != 40 && op != 41 then 0 else (
+    let index := if op = 41 then 1 else 2;
+    let target := cell(cell(e + 7) + 10);
+    if x64 then gridPointer(index, target) else parAddress(index, target));
+  let call := cgHeapCall(op);
+  if x64 then xStore(0, dst) else storeReg(0, dst)
+
+-- Automatic drops run only after the body has written its result. Ignore
+-- the runtime's zero return; the body slot (including a nat) stays live.
+partial def cgHeapDrop(slot: u64) : u64 :=
+  let arg := if targetX64() then xPass(0, slot) else loadReg(0, slot);
+  cgHeapCall(38)
+
+partial def cgHeapDropParams(p: u64) : u64 :=
+  if p = 0 then 0 else
+  let drop := if cell(p + 1) = 4 && cell(p + 6) = 0 then cgHeapDrop(cell(p + 3)) else 0;
+  cgHeapDropParams(cell(p + 2))

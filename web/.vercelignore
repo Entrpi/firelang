@@ -1,0 +1,9 @@
+.env*
+.next/
+node_modules/
+*.tsbuildinfo
+next-env.d.ts
+README.md
+scripts/
+renderer/*.fire
+renderer/*.wasm

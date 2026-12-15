@@ -1,0 +1,5 @@
+-- A tempting simplification. Can you find where it breaks?
+def midpoint(lo: u64, hi: u64) : u64
+  requires lo ≤ hi
+  ensures lo ≤ result ∧ result ≤ hi
+:= (lo + hi) / 2

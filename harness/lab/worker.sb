@@ -1,0 +1,11 @@
+;; Extra host guard for the trusted Node runner on macOS. The actual guest
+;; boundary is import-free, memory-free Wasm, not Node permissions alone.
+(version 1)
+(allow default)
+(deny network*)
+(deny process-fork)
+(deny file-write*)
+(deny file-read* (subpath (param "PROJECT")) (subpath "/Users")
+                 (subpath "/Volumes") (subpath "/private/tmp")
+                 (subpath "/private/var/folders"))
+(allow file-read* (literal (param "NODE")))

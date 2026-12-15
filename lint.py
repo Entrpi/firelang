@@ -1,0 +1,89 @@
+"""Fire-specific diagnostics over a successfully checked syntax tree."""
+from dataclasses import dataclass
+
+from syntax import Def, Eval, Theorem
+
+
+@dataclass(frozen=True)
+class Finding:
+    pos: int
+    code: str
+    message: str
+
+
+class Rules:
+    def __init__(self, checked):
+        self.checked = checked
+        self.findings = []
+        self.shapes = {}
+
+    def warn(self, pos, code, message):
+        self.findings.append(Finding(pos, code, message))
+
+    def declaration(self, d):
+        self.current = d
+        self.calls_partial = False
+        used = set()
+        if isinstance(d, Def):
+            for kind, clauses in [('requires', d.requires), ('ensures', d.ensures)]:
+                seen = set()
+                for clause in clauses:
+                    key, names = self.visit(clause)
+                    used.update(names)
+                    if key in seen:
+                        self.warn(clause.pos, 'F101', f'duplicate {kind} clause')
+                    elif clause.op == 'bool':
+                        self.warn(clause.pos, 'F102', f'{kind} true imposes no constraint')
+                    elif kind == 'ensures' and 'result' not in names:
+                        self.warn(clause.pos, 'F103', "postcondition does not constrain 'result'")
+                    seen.add(key)
+
+        _, body_names = self.visit(d.body, tail=True)
+        used.update(body_names)
+        if isinstance(d, Eval):
+            return
+        if isinstance(d, Theorem) and d.body.op == 'bool':
+            self.warn(d.body.pos, 'F102', 'this theorem only proves true')
+        if isinstance(d, Def) and d.partial and not self.calls_partial:
+            self.warn(d.pos, 'F302', "no partial calls; consider using 'def' instead")
+        for (name, _), pos in zip(d.params, d.param_positions):
+            if name not in used and not name.startswith('_'):
+                self.warn(pos, 'F001', f"unused parameter '{name}'; prefix with _ if intentional")
+
+    def visit(self, e, tail=False):
+        """Return a position-independent expression ID and its free variables."""
+        children = []
+        names = {e.value} if e.op == 'var' else set()
+        for index, arg in enumerate(e.args):
+            # Match the backend's tail positions: only if arms and let bodies.
+            in_tail = tail and e.op in ('if', 'let') and index != 0
+            key, refs = self.visit(arg, in_tail)
+            children.append(key)
+            if e.op == 'let' and index == 1:
+                if e.value not in refs and not e.value.startswith('_'):
+                    self.warn(e.pos, 'F002', f"unused binding '{e.value}'; prefix with _ if intentional")
+                refs.discard(e.value)
+            names.update(refs)
+
+        if e.op == 'if':
+            if e.args[0].op == 'bool':
+                self.warn(e.args[0].pos, 'F201', 'literal condition makes one branch unreachable')
+            if children[1] == children[2]:
+                self.warn(e.pos, 'F202', 'both branches have the same expression')
+        elif e.op in ('==', '!=', '<', '<=', '>', '>=') and children[0] == children[1]:
+            self.warn(e.pos, 'F203', 'both sides of this comparison are identical')
+        elif e.op == 'call' and e.value != 'printWord' and self.checked.functions[e.value].partial:
+            self.calls_partial = True
+            if isinstance(self.current, Def) and e.value == self.current.name and not tail:
+                self.warn(e.pos, 'F301', 'non-tail recursion can exhaust the stack; consider an accumulator')
+
+        # Intern small keys so comparing large branches never rebuilds subtrees.
+        shape = (e.op, e.value, self.checked.types[e.pos], tuple(children))
+        return self.shapes.setdefault(shape, len(self.shapes)), names
+
+
+def lint(declarations, checked):
+    rules = Rules(checked)
+    for declaration in declarations:
+        rules.declaration(declaration)
+    return sorted(rules.findings, key=lambda item: (item.pos, item.code))

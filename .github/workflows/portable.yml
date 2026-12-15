@@ -1,0 +1,77 @@
+name: Portable Fire
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tools/package_fire.py dist/fire.pyz > dist.sha256
+      - run: mv dist.sha256 dist/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fire-portable
+          path: dist/
+
+  smoke:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: fire-portable
+          path: dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install proof solver and Windows C toolchain
+        shell: python
+        run: |
+          import os, subprocess, sys
+          from pathlib import Path
+          tools = Path(os.environ['RUNNER_TEMP']) / 'fire-tools'
+          packages = ['z3-solver==4.15.4.0']
+          if sys.platform == 'win32':
+              packages.append('ziglang==0.15.2')
+          subprocess.run([sys.executable, '-m', 'pip', 'install', '--only-binary=:all:',
+                          '--target', str(tools), *packages], check=True)
+          with open(os.environ['GITHUB_PATH'], 'a', encoding='utf8') as paths:
+              for exe in (['z3.exe', 'zig.exe', 'libz3.dll'] if sys.platform == 'win32' else ['z3']):
+                  path = next(p for p in tools.rglob(exe) if p.is_file())
+                  print(path.parent, file=paths)
+      - run: z3 --version
+      - run: python -I dist/fire.pyz check examples/typescript/queue.fire
+      - run: python -I dist/fire.pyz lint --strict examples/typescript/queue.fire
+      - run: python -I dist/fire.pyz run examples/typescript/queue.fire
+      - run: python -I dist/fire.pyz build examples/typescript/queue.fire -o dist/queue
+      - name: Execute the built program and compare its result
+        shell: python
+        run: |
+          import subprocess, sys
+          program = 'dist/queue.exe' if sys.platform == 'win32' else 'dist/queue'
+          output = subprocess.check_output([program], text=True)
+          if output.splitlines() != ['canPush(2, 8, false) = true', 'next(7, 8) = 0']:
+              sys.exit('unexpected native result')
+      - run: python -I dist/fire.pyz wasm examples/typescript/queue.fire --ts
+      - run: npx --yes --package typescript@5.9.3 tsc --strict --target ES2022 --module NodeNext --noEmitOnError examples/typescript/demo.mts
+      - run: node examples/typescript/demo.mjs
+      - run: python -I dist/fire.pyz wasm examples/ring.fire -o dist/ring.wasm
+      - run: node examples/wasm.mjs dist/ring.wasm

@@ -1,0 +1,52 @@
+-- Are We Fast Yet? Bounce. See bounce.md for the source, license and timing.
+-- Velocity v stores v_actual + 150. After reflection +150 is possible too.
+-- Thus p + v is a trial position with walls at 150 and 650, inclusive.
+type Position := u64 where self <= 500
+type Velocity := u64 where self <= 300
+
+def outside(trial: u64) : bool := trial < 150 || trial > 650
+
+def clamp(trial: u64) : Position :=
+  if trial < 150 then 0 else if trial > 650 then 500 else trial - 150
+
+def reflect(trial: u64, v: Velocity) : Velocity :=
+  if outside(trial) then 300 - v else v
+
+-- Crossing a wall implies motion towards it, so negation suffices for abs.
+theorem pointsInward(p: Position, v: Velocity) :
+  (p + v < 150 -> reflect(p + v, v) > 150) &&
+  (p + v > 650 -> reflect(p + v, v) < 150) := by decide
+
+theorem exactContact() : !outside(150) && !outside(650) := by decide
+
+def random(seed: u64) : u64
+  requires seed <= 74755
+  ensures result < 65536
+:= (seed * 1309 + 13849) % 65536
+
+-- Balls are independent. Finish one trajectory before drawing the next ball.
+-- 'left' counts unstarted balls; 'steps' belongs to the current one only.
+partial def simulate(left: u64, seed: u64, steps: u64, hits: u64,
+                     x: Position, y: Position, vx: Velocity, vy: Velocity) : u64
+  requires left <= 100
+  requires seed <= 74755
+  requires steps <= 50
+  requires hits <= 5000
+  requires hits + steps + 50 * left <= 5000
+:= if steps = 0 then
+     if left = 0 then hits else
+     let a := random(seed);
+     let b := random(a);
+     let c := random(b);
+     let d := random(c);
+     simulate(left - 1, d, 50, hits, a % 500, b % 500, c % 300, d % 300)
+   else
+     let tx := x + vx;
+     let ty := y + vy;
+     let hit := if outside(tx) || outside(ty) then 1 else 0;
+     simulate(left, seed, steps - 1, hits + hit,
+              clamp(tx), clamp(ty), reflect(tx, vx), reflect(ty, vy))
+
+partial def bounce() : u64 := simulate(100, 74755, 0, 0, 0, 0, 0, 0)
+
+#eval bounce()

@@ -1,0 +1,37 @@
+-- A preview is data, never executable code. The launcher passes a built-in
+-- table or rechecks an archived policy on all eight inputs before launch.
+partial def previewSetup(policy: u64) : u64 :=
+  let table := env("FIRE_CODE_PREVIEW");
+  if len(table) = 0 then 0 else
+  if len(table) != 8 || sys_strspn(table, "1234567") != 8 then die("Invalid preview policy.") else
+  if policy = 2 then die("Preview mode cannot auto-approve shell commands.") else
+  note("Fire Code: command previews enabled (4 KiB plus omission marker).")
+
+-- Move a cut out of a UTF-8 continuation sequence without including extra bytes.
+partial def previewCut(data: u64, pos: u64, end: u64, back: bool) : u64 :=
+  if pos = 0 || pos = end then pos else
+  let byte := at(data, pos);
+  if byte < 128 || byte >= 192 then pos else
+  previewCut(data, if back then pos - 1 else pos + 1, end, back)
+
+partial def commandPreview(data: u64, failed: bool) : u64 :=
+  let table := env("FIRE_CODE_PREVIEW");
+  if len(table) = 0 then data else
+  let n := len(data);
+  if n <= 4096 then data else
+  let early := if sys_memmem(data, 4096, "error:", 6) = 0 then 0 else 2;
+  let late := if sys_memmem(data + n - 4096, 4096, "error:", 6) = 0 then 0 else 1;
+  let digit := at(table, (if failed then 4 else 0) + early + late);
+  if digit < 49 || digit > 55 then die("Invalid preview split.") else
+  let split := (digit - 48) * 512;
+  let prefix := previewCut(data, split, n, true);
+  let suffix := previewCut(data, n - 4096 + split, n, false);
+  let marker := "[... Fire Code preview omitted bytes ...]";
+  let size := len(marker);
+  let text := buf(4096 + size + 3);
+  let head := sys_memcpy(text, data, prefix);
+  let before := rtSetByte(text + prefix, 10);
+  let label := sys_memcpy(text + prefix + 1, marker, size);
+  let after := rtSetByte(text + prefix + size + 1, 10);
+  let tail := sys_memcpy(text + prefix + size + 2, data + suffix, n - suffix);
+  text

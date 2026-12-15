@@ -1,0 +1,110 @@
+{
+  "voice": "Charon",
+  "model": "gemini-3.8-flash-tts",
+  "takes": [
+    [
+      "take-319fece0c6a36b5d.wav",
+      "c229068fa906c7cd66a1870195ac9efc0820b741cde4aaabe68ee2d05a7837bf"
+    ],
+    [
+      "take-e9a72d128a80202b.wav",
+      "1c0c40604f5d0f9f8eea4f73ee7dd131726ae062759bf99b7dd91b6040f5396e"
+    ]
+  ],
+  "sha256": "c150ac42c3f57396bc1f5dd5d2122b085cb9fbcd981db91c893047a82c13595c",
+  "edits": [
+    [
+      0,
+      0,
+      3.38,
+      0.155
+    ],
+    [
+      0,
+      3.68,
+      6.22,
+      3.74
+    ],
+    [
+      0,
+      6.43,
+      10.56,
+      6.49
+    ],
+    [
+      1,
+      0,
+      3.21,
+      10.79
+    ],
+    [
+      0,
+      13.34,
+      16.22,
+      14.21
+    ],
+    [
+      0,
+      16.86,
+      19.68,
+      17.38
+    ],
+    [
+      1,
+      3.5,
+      7.1,
+      20.42
+    ],
+    [
+      1,
+      7.4,
+      10.7,
+      24.21
+    ],
+    [
+      0,
+      24.09,
+      26.94,
+      27.82
+    ],
+    [
+      0,
+      27.39,
+      29.74,
+      31.06
+    ],
+    [
+      0,
+      29.95,
+      34.04,
+      33.66
+    ],
+    [
+      0,
+      34.45,
+      36.7,
+      38.0
+    ],
+    [
+      0,
+      37.16,
+      40.07,
+      40.68
+    ]
+  ],
+  "lines": [
+    "Fire is a programming language for AI agents.",
+    "We asked one to improve the compiler itself.",
+    "A compiler turns the code you write into instructions your computer runs.",
+    "Should Arthur take the road, or cross the bridge?",
+    "Fire used seventeen instructions for that decision.",
+    "Now, Fire's compiler is written in Fire, too.",
+    "The old version saved the answer to memory, then read it straight back.",
+    "An agent taught the compiler to pick the answer directly.",
+    "We rebuilt the compiler and ran the exact same code.",
+    "Same bridge. Four instructions.",
+    "Then we tried a different program. How many stamps does this letter need?",
+    "Seventeen instructions became five.",
+    "One change to the compiler. Two programs got the benefit."
+  ]
+}

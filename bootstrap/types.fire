@@ -1,0 +1,214 @@
+-- Global 100 points to the declaration hash table. D[12] chains collisions.
+-- Ordinary definitions enter scope only when checked (just before the body for
+-- partial definitions). Trusted builds index all declarations up front.
+partial def tyHash(i: u64, end: u64, h: u64) : u64 :=
+  if i = end then cell(100) + h
+  else tyHash(i + 1, end, (h * 31 + src(i)) % 509)
+
+partial def tyBucket(t: u64) : u64 :=
+  tyHash(pos(t), pos(t) + cell(t + 1), 0)
+
+partial def tyFind(t: u64, d: u64) : u64 :=
+  if d = 0 || same(t, cell(d + 1)) then d
+  else tyFind(t, cell(d + 12))
+
+partial def tyRegister(d: u64) : u64 :=
+  if cell(d) = 4 then 0 else
+  let t := cell(d + 1);
+  if !systemMode() && isTok(t, "printWord") then fail(pos(t), "reserved console operation") else
+  let bucket := tyBucket(t);
+  let head := cell(bucket);
+  if tyFind(t, head) != 0 then fail(pos(t), "duplicate declaration") else
+  let link := put(d + 12, head);
+  put(bucket, d)
+
+partial def tyIndex(d: u64) : u64 :=
+  if d = 0 then 0 else
+  let added := tyRegister(d);
+  tyIndex(cell(d + 7))
+
+-- Scope is a linked stack of the actual binding records. A let starts with
+-- op 7; a parameter starts with a token index (always at least 1024).
+partial def tyLocal(t: u64, env: u64) : u64 :=
+  if env = 0 then 0
+  else if cell(env) = 7 then
+    if same(t, cell(env + 1)) then env else tyLocal(t, cell(env + 11))
+  else if same(t, cell(env)) then env else tyLocal(t, cell(env + 5))
+
+partial def tyBind(t: u64, env: u64, link: u64) : u64 :=
+  if isTok(t, "result") || tyLocal(t, env) != 0 then
+    fail(pos(t), "reserved or duplicate binding")
+  else put(link, env)
+
+partial def tyParams(p: u64, env: u64) : u64 :=
+  if p = 0 then env else
+  let prev := tyBind(cell(p), env, p + 5);
+  tyParams(cell(p + 2), p)
+
+-- Global 101 permits partial calls; 102 holds the type of result only in
+-- postconditions. A let variable has the type of its value, not its body.
+partial def tyVariable(e: u64, env: u64) : u64 :=
+  -- Only the loop parser creates these references. They are never in
+  -- lexical scope as scalar variables under the source's spelling.
+  if cell(e + 8) = 2 then cell(cell(e + 7) + 1) else
+  if cell(e + 8) = 1 && cell(102) != 0 then cell(102) else
+  let t := cell(e + 1);
+  let ref := put(e + 7, tyLocal(t, env));
+  if ref = 0 then
+    if cell(102) != 0 && isTok(t, "result") then cell(102)
+    else fail(pos(t), "unknown variable")
+  else if cell(ref) = 7 && arrLocal(cell(ref + 2)) then
+    fail(pos(t), "local arrays and slices can only be used with len, get or slice")
+  else if cell(ref) = 7 then cell(cell(ref + 2) + 6)
+  else cell(ref + 1)
+
+partial def tyCallee(e: u64) : u64 :=
+  let t := cell(e + 1);
+  let d := tyFind(t, cell(tyBucket(t)));
+  if d = 0 && systemMode() then 0
+  else if !systemMode() && isTok(t, "printWord") then
+    if cell(103) = 1 then (let stdio := put(104, 1); 0)
+    else fail(pos(t), "printWord requires uses [Console.Write]")
+  else if d = 0 || cell(d) = 3 then
+    fail(pos(t), "unknown function (recursion needs partial def)")
+  else if cell(d + 13) = 6 then fail(pos(t), "use a byte-pair function with .pairs.map or .orderedPairs.map")
+  else if cell(d + 15) != 0 && cell(103) = 0 then fail(pos(t), "call requires uses [Console.Write]")
+  else if cell(d) = 2 && cell(101) = 0 then
+    fail(pos(t), "partial function not allowed in proofs or total definitions")
+  else put(e + 7, d)
+
+-- Nine denotes a variadic external with at most eight word arguments.
+partial def tyIntrinsic(t: u64) : u64 :=
+  if cell(t + 1) > 4 && matchText(pos(t), 4, "sys_") then 9
+  else if isTok(t, "rtRoot") || isTok(t, "rtTarget") then 0
+  else if isTok(t, "rtSetRoot") || isTok(t, "rtLoad") || isTok(t, "rtByte") || isTok(t, "rtHalf") then 1
+  else if isTok(t, "rtStore") || isTok(t, "rtSetByte") || isTok(t, "rtSetHalf") then 2
+  else fail(pos(t), "unknown function")
+
+partial def tyArgs(t: u64, a: u64, p: u64, env: u64, arity: u64, n: u64) : u64 :=
+  if a = 0 then
+    if n = arity || arity = 9 then 0 else fail(pos(t), "too few arguments")
+  else if n = arity || n = 8 then fail(pos(t), "too many arguments")
+  else
+    let checked := tyExpr(a, env, if p = 0 then 1 else cell(p + 1));
+    let next := if p = 0 then 0 else cell(p + 2);
+    tyArgs(t, cell(a + 5), next, env, arity, n + 1)
+
+partial def tyCall(e: u64, env: u64) : u64 :=
+  let t := cell(e + 1);
+  let d := tyCallee(e);
+  let arity := if d != 0 then cell(d + 8) else if systemMode() then tyIntrinsic(t) else 1;
+  let params := if d = 0 then 0 else cell(d + 2);
+  let args := tyArgs(t, cell(e + 2), params, env, arity, 0);
+  if d = 0 then 1 else cell(d + 3)
+
+-- A variable or function can supply a numeric context to a nearby literal.
+-- Cache hints (including no hint) in E[11] on arithmetic and if nodes only.
+partial def tyHint(e: u64, env: u64) : u64 :=
+  let op := cell(e);
+  if op = 5 then tyVariable(e, env)
+  else if op = 6 then
+    let heap := heapOp(e, env);
+    if heap != 0 then heapResult(heap) else
+    if arrOp(e, env) != 0 then 1 else
+    let d := tyCallee(e);
+    if d = 0 then 1 else cell(d + 3)
+  else if op = 8 || (op >= 10 && op <= 14) then
+    if cell(e + 11) != 0 then cell(e + 11) - 1 else
+    let i := if op = 8 then 3 else 2;
+    let left := tyHint(cell(e + i), env);
+    let hint := if left != 0 then left else tyHint(cell(e + i + 1), env);
+    put(e + 11, hint + 1) - 1
+  else 0
+
+partial def tyInfer(e: u64, env: u64, want: u64) : u64 :=
+  let op := cell(e);
+  let t := cell(e + 1);
+  let a := cell(e + 2);
+  let b := cell(e + 3);
+  if op = 1 then
+    if want = 3 then 3 else let word := wordValue(t); 1
+  else if op = 2 || op = 3 then 2
+  else if op = 4 then
+    if systemMode() then 1 else fail(pos(t), "strings require system mode")
+  else if op = 5 then tyVariable(e, env)
+  else if op = 6 then
+    let heap := heapOp(e, env);
+    if heap != 0 then heapCall(e, env, heap) else
+    let kind := arrOp(e, env);
+    if kind = 31 then fail(pos(t), "slice must be bound directly by let") else
+    if kind = 0 then tyCall(e, env) else arrTypeCall(e, env, kind)
+  else if op = 7 then
+    let prev := tyBind(t, env, e + 11);
+    let value := arrTypeInit(a, env);
+    tyExpr(b, e, want)
+  else if op = 8 then
+    let cond := tyExpr(a, env, 2);
+    let yes := tyExpr(b, env, if want != 0 then want else tyHint(e, env));
+    tyExpr(cell(e + 4), env, yes)
+  else if op = 9 then tyExpr(a, env, 2)
+  else if op >= 21 then
+    let lhs := tyExpr(a, env, 2);
+    tyExpr(b, env, 2)
+  else
+    let hint := if op <= 14 && want != 0 then want else tyHint(b, env);
+    let left := tyExpr(a, env, hint);
+    let right := tyExpr(b, env, left);
+    if left >= 4 then fail(pos(t), "buffers are not scalar operands") else
+    if op = 15 || op = 16 then 2
+    else if left = 2 then fail(pos(t), "operator requires numbers")
+    else if op >= 17 then 2 else left
+
+partial def tyExpr(e: u64, env: u64, want: u64) : u64 :=
+  let actual := tyInfer(e, env, want);
+  if want = 0 || want = actual then put(e + 6, actual)
+  else fail(pos(cell(e + 1)), if want = 1 then "expected u64" else if want = 2 then "expected bool" else
+            if want = 4 then "expected owned Buffer, not a shared view" else if want = 5 then "expected View; use borrow(owner)" else "expected nat")
+
+partial def tyClauses(e: u64, env: u64) : u64 :=
+  if e = 0 then 0 else
+  let clause := tyExpr(e, env, 2);
+  tyClauses(cell(e + 5), env)
+
+partial def tyDecl(d: u64) : u64 :=
+  let kind := cell(d);
+  let at := pos(cell(d + 1));
+  if kind = 4 && cell(d + 13) != 0 then parResolve(d)
+  else if cell(d + 13) = 1 && cell(d + 15) != 0 then fail(at, "@parallel requires a pure definition")
+  else if cell(d + 13) = 1 && (cell(d + 8) != 1 || cell(cell(d + 2) + 1) != 1 || cell(d + 3) != 1) then
+    fail(at, "@parallel expects one u64 input and a u64 result")
+  else if kind <= 2 && cell(d + 8) > 8 then fail(at, "at most eight parameters supported")
+  else if kind = 2 && cell(d + 5) != 0 then fail(at, "partial definitions cannot promise postconditions")
+  else if systemMode() && (kind = 3 || cell(d + 4) != 0 || cell(d + 5) != 0) then
+    fail(at, "contracts and theorems require checked mode")
+  else
+    let env := if cell(d + 13) = 6 then 0 else tyParams(cell(d + 2), 0);
+    -- all(buffer, predicate) is a proposition, never a runtime scan.
+    let contract := put(107, 1);
+    let pre := tyClauses(cell(d + 4), env);
+    let self := if kind = 2 && !systemMode() then tyRegister(d) else 0;
+    let allow := put(101, if systemMode() || kind = 2 || kind = 4 then 1 else 0);
+    -- Console authority exists only in an annotated body or an evaluation.
+    let effects := put(103, if kind = 4 then 1 else cell(d + 15));
+    let ghost := put(107, if kind = 3 then 1 else 0);
+    let body := tyExpr(cell(d + 6), env, cell(d + 3));
+    let pure := put(103, 0);
+    let checked := put(d + 3, body);
+    let total := put(101, 0);
+    let ret := put(102, body);
+    let proof := put(107, 1);
+    let post := tyClauses(cell(d + 5), env);
+    let endProof := put(107, 0);
+    let clear := put(102, 0);
+    let owners := if systemMode() then 0 else ownDecl(d);
+    if !systemMode() && (kind = 1 || kind = 3) then tyRegister(d) else 0
+
+partial def tyDecls(d: u64) : u64 :=
+  if d = 0 then 0 else
+  let checked := tyDecl(d);
+  tyDecls(cell(d + 7))
+
+partial def typeAll(first: u64) : u64 :=
+  let table := put(100, alloc(509));
+  let indexed := if systemMode() then tyIndex(first) else 0;
+  tyDecls(first)

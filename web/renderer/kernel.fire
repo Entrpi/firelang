@@ -1,0 +1,30 @@
+-- Fixed-point motion for the pixel renderer. Times are in milliseconds.
+-- Keep a one-minute loop and never integrate an entire hidden-tab interval.
+def advance(clock: u64, elapsed: u64) : u64
+  requires clock < 60_000
+  ensures result < 60_000
+:= (clock + (if elapsed > 50 then 50 else elapsed)) % 60_000
+
+-- Pointer samples are biased into [0, 2048]. Round toward the target so that
+-- even the final subpixel step settles. Same response at 60 and 120 Hz.
+def follow(pos: u64, goal: u64, dt: u64) : u64
+  requires pos <= 2048 && goal <= 2048 && dt <= 50
+  ensures result <= 2048
+:= if pos < goal then pos + ((goal - pos) * dt + 119) / 120
+   else pos - ((pos - goal) * dt + 119) / 120
+
+-- Each particle travels an integer number of cycles per minute. Stagger
+-- births with a coprime offset. The output is normalized to 12 bits.
+def phase(clock: u64, particle: u64) : u64
+  requires clock < 60_000 && particle < 256
+  ensures result < 4096
+:= ((clock * (3 + particle % 6) + particle * 23209) % 60_000) * 4096 / 60_000
+
+-- A triangular envelope fades each ember in and out across the wrap.
+def glow(age: u64) : u64
+  requires age < 4096
+  ensures result <= 2048
+:= if age < 2048 then age else 4096 - age
+
+theorem rollover(dt: u64) :
+  dt > 0 && dt <= 50 → advance(60_000 - dt, dt) = 0 := by decide

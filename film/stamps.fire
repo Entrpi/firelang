@@ -1,0 +1,6 @@
+-- The town post office charges a second stamp above twenty grams.
+def stamps(grams: u64) : u64
+  ensures result = 1 || result = 2
+:= if grams > 20 then 2 else 1
+
+#eval stamps(25)

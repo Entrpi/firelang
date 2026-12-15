@@ -1,0 +1,15 @@
+-- Unit-cost insertion, deletion and substitution. No backend annotations.
+def edit(columns: bytes, rows: bytes) : u64
+  ensures result <= len(columns) + len(rows)
+:= let scores := matrix(len(rows) + 1, len(columns) + 1);
+   for r from 0 through len(rows) do
+     for c from 0 through len(columns) do
+       scores[r, c] :=
+         if r = 0 then c else if c = 0 then r else
+         let diagonal := scores[r - 1, c - 1];
+         let replacement := diagonal + (if columns[c - 1] != rows[r - 1] then 1 else 0);
+         let deletion := scores[r - 1, c] + 1;
+         let insertion := scores[r, c - 1] + 1;
+         let best := if replacement <= deletion then replacement else deletion;
+         if best <= insertion then best else insertion;
+   scores[len(rows), len(columns)]

@@ -1,0 +1,130 @@
+-- Compile a checked, lane-safe expression into a four-lane NEON callback.
+-- v0 is immutable input, v1..v7 are scratch. No calls or effects in a lane.
+partial def parVector(e: u64, r: u64) : bool :=
+  if r >= 8 then false else
+  let op := cell(e);
+  if op = 5 then (let copy := neonOp(1319115776, r, 0, 0); true) else
+  if op = 1 then (
+    let n := imm(9, wordValue(cell(e + 1)) % 4294967296);
+    let splat := emit(1308888352 + r); -- dup.4s vr, w9
+    true) else
+  if !parVector(cell(e + 2), r) || !parVector(cell(e + 3), r + 1) then false else
+  if op = 8 then (
+    if !parVector(cell(e + 4), r + 2) then false else
+    let select := neonOp(1851792384, r, r + 1, r + 2); -- bsl.16b
+    true) else
+  let code := if op = 10 then 1319142400 else if op = 11 then 1856013312 else
+              if op = 12 then 1319148544 else if op <= 16 then 1856015360 else
+              if op = 17 || op = 19 then 1855992832 else 1855994880;
+  let calc := if op = 17 || op = 18 then neonOp(code, r, r + 1, r) else neonOp(code, r, r, r + 1);
+  let flip := if op = 16 then emit(1847613440 + r * 33) else 0;
+  true
+
+-- Runtime only calls this with a nonzero multiple of four, separate buffers.
+partial def parCallback(body: u64) : bool :=
+  let start := emit(1019282432); -- ldr q0, [x0], #16
+  if !parVector(body, 1) then (let undo := put(250, start); false) else
+  let store := emit(1015088161); -- str q1, [x1], #16
+  let dec := emit(4043313218); -- subs x2, x2, #4
+  let next := emit(1409286145 + (start - pc()) % 524288 * 32);
+  let ret := emit(3596551104);
+  true
+
+-- Emit only fixed syntax and normalized integer constants. Never splice a
+-- user-supplied identifier, comment, literal spelling or other raw text.
+partial def parSymbol(op: u64) : u64 :=
+  if op = 10 then "+" else if op = 11 then "-" else if op = 12 then "*" else
+  if op = 15 then "==" else if op = 16 then "!=" else if op = 17 then "<" else
+  if op = 18 then "<=" else if op = 19 then ">" else if op = 20 then ">=" else
+  fail(0, "unsupported map operator")
+
+partial def parMetal(e: u64) : u64 :=
+  let op := cell(e);
+  if op = 5 then smText("x") else
+  if op = 1 then (
+    let n := smNumber(wordValue(cell(e + 1)) % 4294967296);
+    smText("u")) else
+  let open := smChar(40);
+  let a := parMetal(cell(e + 2));
+  let symbol := smText(if op = 8 then "?" else parSymbol(op));
+  let b := parMetal(cell(e + 3));
+  let other := if op != 8 then 0 else (let colon := smChar(58); parMetal(cell(e + 4)));
+  smChar(41)
+
+-- The bounded proof text buffer is free after proveAll completes.
+partial def parShader(body: u64) : u64 :=
+  let reset := put(151, 0);
+  let head := smText("#include <metal_stdlib>");
+  let newline := smChar(10);
+  let name := smText("using namespace metal; kernel void fire_map(");
+  let args := smText("device const uint *src [[buffer(0)]], device uint *dst [[buffer(1)]], constant uint &n [[buffer(2)]], uint i [[thread_position_in_grid]]) {");
+  let guard := smText("if (i >= n) return; uint x = src[i]; dst[i] = ");
+  let expr := parMetal(body);
+  let end := smText("; }");
+  literal(6, cell(150), cell(151))
+
+partial def parData(item: u64) : u64 :=
+  if item = 0 then 0 else
+  let val := emit(wordValue(cell(item + 1)));
+  parData(cell(item + 5))
+
+-- A relative address also works in a relocated PIE. Large source files can
+-- place the scalar function outside ADR's direct +/-1 MiB reach.
+partial def parAddress(r: u64, target: u64) : u64 :=
+  let here := emit(268435456 + r); -- adr xr, .
+  let offset := imm(9, (here - target) * 4);
+  emit(3405774848 + 9 * 65536 + r * 33)
+
+partial def parWordsData(item: u64) : u64 :=
+  if item = 0 then 0 else
+  let token := cell(item + 1);
+  let n := cell(token + 1) - 2;
+  let lengthWord := emit(n);
+  let bytes := inlineBytes(source() + pos(token) + 1, n, 0);
+  parWordsData(cell(item + 5))
+
+partial def parWordEval(d: u64) : u64 :=
+  let fn := cell(d + 14);
+  let rows := cell(fn + 13) = 6 && cell(fn + 11) = 0;
+  let scalar := if rows then cell(fn + 10) else gridSweep(fn, false);
+  let vector := if rows then 0 else gridSweep(fn, true);
+  let entryPoint := put(d + 10, pc());
+  let frame := enterFrame(16);
+  let addr := emit(268435520); -- adr x0, pc+8
+  let skip := emit(0);
+  let data := parWordsData(cell(d + 6));
+  let done := jumpHere(skip);
+  let count := imm(1, cell(d + 15));
+  let sum := imm(2, cell(d + 11));
+  let ordered := imm(3, cell(d + 4));
+  let s := parAddress(4, scalar);
+  let v := if rows then 0 else parAddress(5, vector);
+  let shader := if rows then 0 else if targetMac() then gridShader(fn) else imm(6, 0);
+  let label := cString(if rows then 5 else 7, tokenString(cell(fn + 1)));
+  let run := external(if rows then "fire_distances_cell" else "fire_distances");
+  leaveFrame()
+
+partial def parEval(d: u64) : u64 :=
+  if cell(d + 13) = 4 then parWordEval(d) else
+  let fn := cell(d + 14);
+  let body := cell(fn + 6);
+  let callback := pc();
+  let fast := cell(d + 4) = 1 && parCallback(body);
+  let start := put(d + 10, pc());
+  let frame := enterFrame(16);
+  let scalar := parAddress(4, cell(fn + 10));
+  let vec := if fast then parAddress(5, callback) else imm(5, 0);
+  let shader := if fast then parShader(body) else imm(6, 0);
+  let width := imm(7, if fast then start - callback - 5 else 0);
+  let token := cell(d + 1);
+  let label := cgLabelStart(pos(token) + cell(token + 1));
+  let text := literal(0, source() + label, cell(d + 9) - label);
+  let input := if cell(d + 13) = 2 then imm(1, 0) else (
+    let addr := emit(268435521); -- adr x1, pc+8
+    let skip := emit(0);
+    let values := parData(cell(d + 6));
+    jumpHere(skip));
+  let count := imm(2, cell(d + 15));
+  let sum := imm(3, cell(d + 11));
+  let run := external("fire_parallel");
+  leaveFrame()

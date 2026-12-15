@@ -1,0 +1,165 @@
+{
+  "model": "gemini-3.8-flash-tts",
+  "voice": "Gacrux",
+  "sources": [
+    "8ba5c9768e4ef833520012eca219b3918c2f76122f7034a887ddc152f7d23b1a",
+    "ed1a22dba5f5a28312fb50a6c72296efafe0e3d0e78667c87fe0e258f17b6d67"
+  ],
+  "lines": [
+    {
+      "start": 0.32,
+      "end": 4.5,
+      "line": "In this town, the postman's been dead for thirty-seven years.",
+      "take": 0,
+      "trim": [
+        0,
+        4.18
+      ],
+      "speed": 1
+    },
+    {
+      "start": 5.3,
+      "end": 8.55,
+      "line": "This morning, he was eleven minutes early.",
+      "take": 0,
+      "trim": [
+        4.88,
+        8.13
+      ],
+      "speed": 1
+    },
+    {
+      "start": 9.5,
+      "end": 11.39,
+      "line": "We buried Arthur with his satchel.",
+      "take": 0,
+      "trim": [
+        8.81,
+        10.7
+      ],
+      "speed": 1
+    },
+    {
+      "start": 12.92,
+      "end": 14.0,
+      "line": "We kept his map.",
+      "take": 0,
+      "trim": [
+        11.17,
+        12.25
+      ],
+      "speed": 1
+    },
+    {
+      "start": 15.3,
+      "end": 17.8979,
+      "line": "Every night, the ink moves.",
+      "take": 0,
+      "trim": [
+        12.94,
+        16.04
+      ],
+      "speed": 1.0713
+    },
+    {
+      "start": 18.68,
+      "end": 20.18,
+      "line": "It tries a different route.",
+      "take": 0,
+      "trim": [
+        16.45,
+        17.95
+      ],
+      "speed": 1
+    },
+    {
+      "start": 21.82,
+      "end": 23.01,
+      "line": "Keeps the shorter one.",
+      "take": 0,
+      "trim": [
+        18.26,
+        19.45
+      ],
+      "speed": 1
+    },
+    {
+      "start": 24.16,
+      "end": 25.45,
+      "line": "When it gets stuck…",
+      "take": 0,
+      "trim": [
+        20.47,
+        21.76
+      ],
+      "speed": 1
+    },
+    {
+      "start": 26.14,
+      "end": 28.62,
+      "line": "it goes back to an old one and starts again.",
+      "take": 0,
+      "trim": [
+        22.55,
+        25.03
+      ],
+      "speed": 1
+    },
+    {
+      "start": 30.18,
+      "end": 31.7487,
+      "line": "A hundred houses.",
+      "take": 0,
+      "trim": [
+        26.17,
+        27.8
+      ],
+      "speed": 1.0482
+    },
+    {
+      "start": 31.94,
+      "end": 33.2473,
+      "line": "One letter each.",
+      "take": 0,
+      "trim": [
+        28.55,
+        30.16
+      ],
+      "speed": 1.2432
+    },
+    {
+      "start": 33.58,
+      "end": 34.8323,
+      "line": "That was the rule.",
+      "take": 1,
+      "trim": [
+        0,
+        1.19
+      ],
+      "speed": 0.94
+    },
+    {
+      "start": 35.61,
+      "end": 39.2342,
+      "line": "This morning, mine came in my own handwriting.",
+      "take": 1,
+      "trim": [
+        2.37,
+        6.43
+      ],
+      "speed": 1.0207
+    },
+    {
+      "start": 40.17,
+      "end": 41.5916,
+      "line": "I haven't written it yet.",
+      "take": 1,
+      "trim": [
+        7.845,
+        9.09
+      ],
+      "speed": 0.87
+    }
+  ],
+  "sha256": "d163722fa552b7ba5c218d4ac4d83f262ad9c3128f7a443afd071ce8f61a3487"
+}

@@ -1,0 +1,192 @@
+-- Chat Completions. cJSON owns the request tree except for the message array.
+partial def apiNeed(value: u64) : u64 :=
+  if value = 0 then die("cannot build model request") else value
+
+partial def apiString(obj: u64, name: u64, text: u64) : u64 :=
+  apiNeed(sys_cJSON_AddStringToObject(obj, name, text))
+
+partial def apiProperty(props: u64, name: u64, kind: u64, text: u64) : u64 :=
+  let prop := apiNeed(sys_cJSON_AddObjectToObject(props, name));
+  let ty := apiString(prop, "type", kind);
+  let desc := if text = 0 then 0 else apiString(prop, "description", text);
+  prop
+
+partial def apiBashTool(tools: u64) : u64 :=
+  let tool := apiNeed(sys_cJSON_CreateObject());
+  let added := apiNeed(sys_cJSON_AddItemToArray(tools, tool));
+  let kind := apiString(tool, "type", "function");
+  let fn := apiNeed(sys_cJSON_AddObjectToObject(tool, "function"));
+  let name := apiString(fn, "name", "bash");
+  let desc := apiString(fn, "description", "Run a non-interactive Bash command in the workspace.");
+  let params := apiNeed(sys_cJSON_AddObjectToObject(fn, "parameters"));
+  let ty := apiString(params, "type", "object");
+  let props := apiNeed(sys_cJSON_AddObjectToObject(params, "properties"));
+  let command := apiProperty(props, "command", "string", "Bash command to execute.");
+  let timeout := apiProperty(props, "timeout_seconds", "integer", "Time limit in seconds, from 1 to 60.");
+  -- Fire passes words, not C doubles. Parse the numeric constants as JSON numbers.
+  let low := apiNeed(sys_cJSON_AddItemToObject(timeout, "minimum", sys_cJSON_Parse("1")));
+  let high := apiNeed(sys_cJSON_AddItemToObject(timeout, "maximum", sys_cJSON_Parse("60")));
+  let remember := apiProperty(props, "remember", "string", "Optional summary to replace earlier history. Preserve important context, decisions and next steps. The current request is kept.");
+  let required := apiNeed(sys_cJSON_AddArrayToObject(params, "required"));
+  let field := apiNeed(sys_cJSON_AddItemToArray(required, sys_cJSON_CreateString("command")));
+  apiNeed(sys_cJSON_AddFalseToObject(params, "additionalProperties"))
+
+-- All HTTP adapters derive their tool definitions from this schema.
+partial def apiTool(tools: u64, name: u64, desc: u64, keys: u64) : u64 :=
+  let entry := apiNeed(sys_cJSON_CreateObject());
+  let added := apiNeed(sys_cJSON_AddItemToArray(tools, entry));
+  let kind := apiString(entry, "type", "function");
+  let fn := apiNeed(sys_cJSON_AddObjectToObject(entry, "function"));
+  let key := apiString(fn, "name", name);
+  let info := apiString(fn, "description", desc);
+  let params := apiNeed(sys_cJSON_AddObjectToObject(fn, "parameters"));
+  let ty := apiString(params, "type", "object");
+  let props := apiNeed(sys_cJSON_AddObjectToObject(params, "properties"));
+  let required := apiNeed(sys_cJSON_AddArrayToObject(params, "required"));
+  let args := apiFields(props, required, keys);
+  apiNeed(sys_cJSON_AddFalseToObject(params, "additionalProperties"))
+
+partial def apiFields(props: u64, required: u64, keys: u64) : u64 :=
+  if len(keys) = 0 then 0 else
+  let n := sys_strcspn(keys, " ");
+  let key := apiNeed(sys_strndup(keys, n));
+  let prop := apiProperty(props, key, "string", 0);
+  let add := apiNeed(sys_cJSON_AddItemToArray(required, sys_cJSON_CreateString(key)));
+  let drop := sys_free(key);
+  if at(keys, n) = 0 then 0 else apiFields(props, required, keys + n + 1)
+
+partial def apiTools(root: u64) : u64 :=
+  let tools := apiNeed(sys_cJSON_AddArrayToObject(root, "tools"));
+  if !hasKit() then apiBashTool(tools) else
+  let kit := kitSchemas(tools);
+  let bash := if planMode() then 0 else apiBashTool(tools);
+  let read := apiTool(tools, "read_file", "Read a relative workspace text file (16 KiB max).", "path");
+  let edit := if planMode() then 0 else apiTool(tools, "edit_file", "Replace one unique span in the last file read.", "path old_string new_string");
+  let write := if planMode() then 0 else apiTool(tools, "write_file", "Create a new workspace text file without overwriting.", "path content");
+  let plan := apiTool(tools, "todo_write", "Replace the session checklist with short text.", "text");
+  apiTool(tools, "todo_read", "Read the session checklist.", "")
+
+partial def requestBody(model: u64, messages: u64) : u64 :=
+  let root := apiNeed(sys_cJSON_CreateObject());
+  let name := apiString(root, "model", model);
+  let cache := promptCacheKey(root);
+  let streaming := streamRequest(root);
+  let borrowed := apiNeed(sys_cJSON_AddItemReferenceToObject(root, "messages", messages));
+  let tools := if isWorker() || toolLimit() = 0 then 0 else apiTools(root);
+  let body := apiNeed(sys_cJSON_PrintUnformatted(root));
+  let drop := sys_cJSON_Delete(root);
+  body
+
+-- Only an exact loopback host plus an optional decimal port may use HTTP.
+-- n covers the entire authority, not just a prefix of the URL.
+partial def apiLoopback(host: u64, n: u64) : bool :=
+  let size := if sys_strncmp(host, "localhost", 9) = 0 || sys_strncmp(host, "127.0.0.1", 9) = 0 then 9
+              else if sys_strncmp(host, "[::1]", 5) = 0 then 5 else 0;
+  if size = 0 then false else if n = size then true else
+  if at(host, size) != 58 then false else
+  let port := host + size + 1;
+  let digits := sys_strspn(port, "0123456789");
+  if digits = 0 || digits > 5 || size + 1 + digits != n then false else
+  let value := sys_strtoul(port, 0, 10);
+  value > 0 && value <= 65535
+
+partial def apiProtocol(url: u64) : u64 :=
+  let tls := sys_strncmp(url, "https://", 8) = 0;
+  if !tls && sys_strncmp(url, "http://", 7) != 0 then 0 else
+  let host := url + (if tls then 8 else 7);
+  let n := sys_strcspn(host, "/?");
+  -- Reject userinfo, escaped authority bytes, fragments, whitespace and controls.
+  let authority := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-_:[]";
+  let suffix := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?[]@!$&'()*+,;=%";
+  if n = 0 || at(host, 0) = 58 || sys_strspn(host, authority) != n then 0 else
+  if sys_strspn(host + n, suffix) != len(host + n) then 0 else
+  if tls then "=https" else if apiLoopback(host, n) then "=http" else 0
+
+-- RFC 6750 bearer token, with padding allowed only at the end.
+partial def apiBearer(key: u64) : bool :=
+  let n := sys_strspn(key, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~+/");
+  n > 0 && n + sys_strspn(key + n, "=") = len(key)
+
+partial def apiLine(prefix: u64, text: u64) : u64 :=
+  let a := len(prefix);
+  let b := len(text);
+  let line := buf(a + b + 2);
+  let first := sys_memcpy(line, prefix, a);
+  let second := sys_memcpy(line + a, text, b);
+  let lf := sys_memset(line + a + b, 10, 1);
+  line
+
+partial def apiError(message: u64) : u64 :=
+  let line := apiLine("fire: ", message);
+  let written := log(line);
+  let drop := sys_free(line);
+  0
+
+-- Session slot 34: least detailed HTTP usage across requests and advisers.
+-- 0 = full split; 1 = cache unknown; 2 = totals only. Never infer cache hits.
+partial def usageDetail(level: u64) : u64 :=
+  if level > ptr(rtRoot(), 34) then store(rtRoot(), 34, level) else ptr(rtRoot(), 34)
+
+partial def hasBreakdown() : bool :=
+  usesGraff(ptr(rtRoot(), 1)) || (ptr(rtRoot(), 34) < 2 && ptr(rtRoot(), 16) != 0)
+
+-- Per-request counts must be nonnegative integers; reserve a sentinel for
+-- unknowns rather than casting a negative or fractional JSON number to u64.
+partial def tokenField(obj: u64, name: u64) : u64 :=
+  let item := field(obj, name);
+  if sys_cJSON_IsNumber(item) = 0 then 1000000000 else
+  let raw := apiNeed(sys_cJSON_PrintUnformatted(item));
+  let n := if len(raw) > 9 || sys_strspn(raw, "0123456789") != len(raw) then 1000000000 else sys_strtoul(raw, 0, 10);
+  let drop := sys_free(raw);
+  n
+
+-- Interactions can report only the new suffix in its flat counters. The
+-- per-invocation modality totals include the provider's cached prefix.
+partial def invocationTokens(items: u64, key: u64, i: u64, acc: u64) : u64 :=
+  if items = 0 || i >= sys_cJSON_GetArraySize(items) then acc else
+  if i >= 256 || acc >= 1000000000 then 1000000000 else
+  let item := sys_cJSON_GetArrayItem(items, i);
+  let n := if key = 0 then tokenField(item, "tokens") else invocationTokens(field(item, key), 0, 0, 0);
+  if n >= 1000000000 then 1000000000 else invocationTokens(items, key, i + 1, acc + n)
+
+partial def interactionCount(usage: u64, flat: u64, key: u64) : u64 :=
+  let invoked := invocationTokens(field(usage, "model_invocation_token_counts"), key, 0, 0);
+  let raw := if eq(key, "prompt_tokens_details") && field(usage, "raw_prompt_token") != 0 then tokenField(usage, "raw_prompt_token") else 0;
+  let expanded := if raw > invoked then raw else invoked;
+  if expanded >= 1000000000 then 1000000000 else
+  if expanded > 0 && (flat >= 1000000000 || expanded > flat) then expanded else flat
+
+partial def httpUsage(usage: u64) : u64 :=
+  let chat := eq(wireFormat(), "chat");
+  let messages := eq(wireFormat(), "messages");
+  let google := interactions();
+  let total := tokenField(usage, "total_tokens");
+  let base := tokenField(usage, if google then "total_input_tokens" else if chat then "prompt_tokens" else "input_tokens");
+  let thoughts := if google && field(usage, "total_thought_tokens") != 0 then tokenField(usage, "total_thought_tokens") else 0;
+  let output := thoughts + tokenField(usage, if google then "total_output_tokens" else if chat then "completion_tokens" else "output_tokens");
+  let details := field(usage, if chat then "prompt_tokens_details" else "input_tokens_details");
+  let cacheCount := if google then interactionCount(usage, tokenField(usage, "total_cached_tokens"), "cache_tokens_details") else if messages then tokenField(usage, "cache_read_input_tokens") else tokenField(details, "cached_tokens");
+  -- Messages reports cache reads and cache creation OUTSIDE input_tokens.
+  let created := if messages && field(usage, "cache_creation_input_tokens") != 0 then tokenField(usage, "cache_creation_input_tokens") else 0;
+  let reads := if messages && field(usage, "cache_read_input_tokens") != 0 then cacheCount else 0;
+  let input := if google then interactionCount(usage, base, "prompt_tokens_details") else base + created + reads;
+  let cached := if google && cacheCount < 1000000000 && cacheCount > input then input else cacheCount;
+  let split := input > 0 && input < 1000000000 && output < 1000000000;
+  let reported := total > 0 && total < 1000000000;
+  let suffixTotal := google && split && reported && input > base && total = base + output;
+  let tokens := if reported && !suffixTotal then total else if split then input + output else 0;
+  let sum := store(rtRoot(), 6, ptr(rtRoot(), 6) + tokens);
+  let mismatch := split && reported && tokens != input + output;
+  let missing := if tokens = 0 || mismatch || (!reported && field(usage, "total_tokens") != 0) then store(rtRoot(), 19, 1) else 0;
+  if !split || mismatch then usageDetail(2) else
+  let a := store(rtRoot(), 16, ptr(rtRoot(), 16) + input);
+  let b := store(rtRoot(), 18, ptr(rtRoot(), 18) + output);
+  if cached > input then usageDetail(1) else store(rtRoot(), 17, ptr(rtRoot(), 17) + cached)
+
+partial def apiDecode(raw: u64) : u64 :=
+  let doc := sys_cJSON_ParseWithOpts(raw, 0, 1);
+  if doc = 0 then apiError("invalid JSON from model endpoint") else
+  let error := sys_cJSON_GetObjectItemCaseSensitive(doc, "error");
+  if sys_cJSON_IsObject(doc) != 0 && (error = 0 || sys_cJSON_IsNull(error) != 0) then doc else
+  let discard := sys_cJSON_Delete(doc);
+  apiError("model endpoint returned an error or invalid response")

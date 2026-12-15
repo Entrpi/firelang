@@ -1,0 +1,77 @@
+-- Known-item retrieval benchmark: for every unique declaration, ask for
+-- its name and (for names over 5 bytes) its first and last five characters.
+-- Keep ambiguous fragments: a collision really can lose the top slot.
+partial def navHit(list: u64, row: u64, query: u64, policy: u64) : u64 :=
+  let clear := sys_memset(list, 0, 128);
+  if navCollect(list, query, policy, 0) = row then 1 else 0
+
+partial def navScore(list: u64, policy: u64, i: u64, hits: u64, total: u64) : u64 :=
+  if i = navCount() then (let count := store(rtRoot(), 26, total); hits) else
+  let row := navRow(i);
+  let name := ptr(row, 0);
+  if navFind(name) != row then navScore(list, policy, i + 1, hits, total) else
+  let exact := navHit(list, row, name, policy);
+  let n := len(name);
+  if n <= 5 then navScore(list, policy, i + 1, hits + exact, total + 1) else
+  let prefix := navCopy(name, 5);
+  let first := navHit(list, row, prefix, policy);
+  let last := navHit(list, row, name + n - 5, policy);
+  let free := sys_free(prefix);
+  navScore(list, policy, i + 1, hits + exact + first + last, total + 3)
+
+partial def navFitness(policy: u64) : u64 :=
+  let list := buf(128);
+  let score := navScore(list, policy, 0, 0, 0);
+  let free := sys_free(list);
+  score
+
+partial def navReport(label: u64, policy: u64, hits: u64) : u64 :=
+  let a := log(label);
+  let b := log(" policy="); let c := meterNumber(policy);
+  let d := log(" first="); let e := meterNumber(hits);
+  let f := log("/"); let g := meterNumber(ptr(rtRoot(), 26));
+  newline(2)
+
+-- Steepest ascent: all legal single-coordinate +/-1 moves. Ties stay put.
+partial def navNeighbors(policy: u64, step: u64, best: u64, score: u64) : u64 :=
+  if step = 8 then best else
+  let stride := if step < 2 then 1 else if step < 4 then 4 else if step < 6 then 16 else 64;
+  let gene := (policy / stride) % 4;
+  let up := step % 2 = 0;
+  if (up && gene = 3) || (!up && gene = 0) then navNeighbors(policy, step + 1, best, score) else
+  let trial := if up then policy + stride else policy - stride;
+  let hits := navFitness(trial);
+  if hits > score then navNeighbors(policy, step + 1, trial, hits) else navNeighbors(policy, step + 1, best, score)
+
+partial def navAscend(policy: u64, score: u64, left: u64) : u64 :=
+  if left = 0 then policy else
+  let best := navNeighbors(policy, 0, policy, score);
+  if best = policy then policy else
+  let hits := navFitness(best);
+  let step := navReport("train accepted", best, hits);
+  navAscend(best, hits, left - 1)
+
+partial def navCorpus(path: u64) : u64 :=
+  -- A short-lived, single-purpose child owns both arenas until exit. Clear
+  -- all pointers before indexing the holdout, including the symbol buckets.
+  let clear := sys_memset(rtRoot(), 0, 256);
+  let init := navInit();
+  let scan := treeWorkspace(path, 0);
+  if navCount() = 0 || navCount() > 512 then die("fnav: expected the bundled Fire corpus") else navCount()
+
+partial def navClimb(base: u64) : u64 :=
+  if rtByte(base) != 47 || sys_chdir(base) != 0 then die("fnav: cannot access the bundled corpus") else
+  let train := navCorpus("harness");
+  let seed := 65;
+  let initial := navFitness(seed);
+  let before := navReport("train baseline", seed, initial);
+  let winner := navAscend(seed, initial, 8);
+  if winner = seed then die("fnav: no training gain") else
+  let held := navCorpus("bootstrap");
+  let baseline := navFitness(seed);
+  let old := navReport("holdout baseline", seed, baseline);
+  let score := navFitness(winner);
+  let next := navReport("holdout candidate", winner, score);
+  if score <= baseline then die("fnav: no held-out gain") else
+  let show := navNumber(winner);
+  0

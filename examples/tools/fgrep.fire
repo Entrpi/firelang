@@ -1,0 +1,185 @@
+-- Native, byte-literal line search. Build after harness/base.fire.
+-- Root words: pattern, width, mode (0 lines, 1 numbered, 2 count, 3 list),
+-- optional filename prefix, next line number, input, capacity, stdout, tty,
+-- and two stat records. Bytes 128..147 are scratch for digits().
+partial def fgUsage(fd: u64, code: u64) : u64 :=
+  let usage := "usage: fgrep [-cln] [--] PATTERN [FILE ...]  (no FILE or - reads stdin)";
+  let flags := "  -c count matching lines   -l list matching files   -n show line numbers";
+  let a := writeBytes(fd, usage, len(usage));
+  let b := newline(fd);
+  let c := writeBytes(fd, flags, len(flags));
+  let d := newline(fd);
+  code
+
+-- Preserve arbitrary bytes in pipes and files, but not terminal controls.
+partial def fgClean(p: u64, n: u64) : u64 :=
+  if n = 0 then 0 else
+  let byte := rtByte(p);
+  let clean := if (byte < 32 && byte != 9) || byte = 127 then rtSetByte(p, 63) else 0;
+  fgClean(p + 1, n - 1)
+
+partial def fgProblem(name: u64, why: u64) : u64 :=
+  let copy := cat(name, "");
+  let safe := fgClean(copy, len(copy));
+  let a := log("fgrep: ");
+  let b := log(copy);
+  let c := log(": ");
+  let d := note(why);
+  let free := sys_free(copy);
+  2
+partial def fgError(name: u64) : u64 :=
+  fgProblem(name, sys_strerror(at(sys___error(), 0)))
+
+partial def fgWrite(p: u64, n: u64) : u64 :=
+  if sys_fwrite(p, 1, n, ptr(rtRoot(), 7)) != n then die("fgrep: write failed") else 0
+partial def fgEnd() : u64 :=
+  if sys_fputc(10, ptr(rtRoot(), 7)) != 10 then die("fgrep: write failed") else 0
+partial def fgPrefix() : u64 :=
+  let name := ptr(rtRoot(), 3);
+  if name = 0 then 0 else
+  let path := fgWrite(name, len(name));
+  fgWrite(":", 1)
+partial def fgNumber(n: u64) : u64 :=
+  let p := rtRoot() + 128;
+  fgWrite(p, digits(n, p))
+partial def fgLine(p: u64, n: u64, number: u64) : u64 :=
+  let prefix := fgPrefix();
+  let index := if number = 0 then 0 else (let w := fgNumber(number); fgWrite(":", 1));
+  let safe := if ptr(rtRoot(), 8) = 1 then fgClean(p, n) else 0;
+  let line := fgWrite(p, n);
+  fgEnd()
+
+-- Find the start of the line containing p. Also splits a fresh block at
+-- its last LF. Never walk back into a previously scanned partial line.
+partial def fgStart(first: u64, p: u64) : u64 :=
+  if p = first then first else
+  if rtByte(p - 1) = 10 then p else fgStart(first, p - 1)
+partial def fgComplete(data: u64, kept: u64, total: u64) : u64 :=
+  let boundary := fgStart(data + kept, data + total);
+  if boundary = data + kept then data else boundary
+partial def fgAdvance(p: u64, stop: u64, number: u64) : u64 :=
+  let lf := sys_memchr(p, 10, stop - p);
+  if lf = 0 then number else fgAdvance(lf + 1, stop, number + 1)
+
+-- Try the first candidate using libc's byte search. On a false positive,
+-- let memmem handle the rest instead of retrying each byte in Fire.
+partial def fgFind(p: u64, n: u64, pattern: u64, width: u64) : u64 :=
+  if n = 0 || n < width then 0 else if width = 0 then p else
+  let first := sys_memchr(p, rtByte(pattern), n - width + 1);
+  if first = 0 || width = 1 then first else
+  if sys_memcmp(first, pattern, width) = 0 then first else
+  sys_memmem(first + 1, p + n - first - 1, pattern, width)
+
+-- Search whole blocks, not individual lines. Skip the rest of each hit
+-- so repeated occurrences count once. Only -n visits every skipped LF.
+partial def fgScan(p: u64, stop: u64, mode: u64, number: u64, hits: u64) : u64 :=
+  let width := ptr(rtRoot(), 1);
+  let hit := fgFind(p, stop - p, ptr(rtRoot(), 0), width);
+  if hit = 0 then (
+    let next := if mode = 1 then store(rtRoot(), 4, fgAdvance(p, stop, number)) else 0;
+    hits) else
+  if mode = 3 then 1 else
+  let lf := sys_memchr(hit, 10, stop - hit);
+  let end := if lf = 0 then stop else lf;
+  let line := if mode = 1 then fgAdvance(p, hit, number) else 0;
+  let print := if mode = 2 then 0 else (
+    let start := fgStart(p, hit);
+    fgLine(start, end - start, line));
+  fgScan(if lf = 0 then stop else lf + 1, stop, mode, line + 1, hits + 1)
+
+partial def fgFinish(name: u64, mode: u64, hits: u64) : u64 :=
+  let summary := if mode = 2 then (
+    let path := fgPrefix(); let count := fgNumber(hits); fgEnd()) else
+    if mode = 3 && hits != 0 then (let path := fgWrite(name, len(name)); fgEnd()) else 0;
+  if hits = 0 then 1 else 0
+
+-- Carry only the unfinished line between reads. Grow geometrically for
+-- long lines. In -l mode a matching fragment is already conclusive, so
+-- only a possible split literal (width - 1 bytes) needs to survive.
+partial def fgRead(fd: u64, name: u64, mode: u64, kept: u64, hits: u64) : u64 :=
+  let cap := ptr(rtRoot(), 6);
+  let data := ptr(rtRoot(), 5);
+  if kept = cap then (
+    if cap >= 9223372036854775808 then die("fgrep: line too long") else
+    let grown := sys_realloc(data, cap * 2);
+    if grown = 0 then die("fgrep: out of memory") else
+    let save := store(rtRoot(), 5, grown);
+    let size := store(rtRoot(), 6, cap * 2);
+    fgRead(fd, name, mode, kept, hits)) else
+  let room := if cap - kept > 262144 then 262144 else cap - kept;
+  let got := sys_read(fd, data + kept, room);
+  if got > room then (
+    if at(sys___error(), 0) = 4 then fgRead(fd, name, mode, kept, hits) else fgError(name)) else
+  let total := kept + got;
+  let end := if got = 0 || mode = 3 then data + total else fgComplete(data, kept, total);
+  let count := fgScan(data, end, mode, ptr(rtRoot(), 4), hits);
+  if got = 0 || (mode = 3 && count != 0) then fgFinish(name, mode, count) else
+  let width := ptr(rtRoot(), 1);
+  let rest := if mode != 3 then data + total - end else if width = 0 then 0 else if width > total then total else width - 1;
+  let move := if rest = 0 || rest = total then 0 else sys_memmove(data, data + total - rest, rest);
+  fgRead(fd, name, mode, rest, count)
+
+-- Do not follow our own appended output forever. Darwin arm64 stat:
+-- 144 bytes, dev at 0, mode at 4, inode at 8. Check open descriptors.
+partial def fgSearch(fd: u64, name: u64) : u64 :=
+  let out := ptr(rtRoot(), 9);
+  let input := out + 144;
+  let regular := rtHalf(out + 4) / 4096 = 8;
+  if regular && sys_fstat(fd, input) != 0 then fgError(name) else
+  if regular && ptr(input, 0) % 4294967296 = ptr(out, 0) % 4294967296 && ptr(input, 1) = ptr(out, 1) then
+    fgProblem(name, "input is also the output file") else
+  fgRead(fd, name, ptr(rtRoot(), 2), 0, 0)
+
+partial def fgFile(path: u64, many: bool) : u64 :=
+  let stdin := eq(path, "-");
+  let fd := if stdin then 0 else sys_open(path, 0) % 4294967296;
+  if fd >= 2147483648 then fgError(path) else
+  let name := if stdin then "(standard input)" else path;
+  let label := if ptr(rtRoot(), 8) = 1 then cat(name, "") else name;
+  let safe := if label != name then fgClean(label, len(label)) else 0;
+  let prefix := store(rtRoot(), 3, if many then label else 0);
+  let first := store(rtRoot(), 4, 1);
+  let status := fgSearch(fd, label);
+  let free := if label != name then sys_free(label) else 0;
+  if !stdin && sys_close(fd) != 0 then fgError(path) else status
+
+partial def fgFiles(files: u64, left: u64, many: bool, status: u64) : u64 :=
+  if left = 0 then status else
+  let code := fgFile(ptr(files, 0), many);
+  let combined := if status = 2 || code = 2 then 2 else if code = 0 then 0 else status;
+  fgFiles(files + 8, left - 1, many, combined)
+
+-- Accept grouped switches. Listing takes precedence over counting and
+-- counting takes precedence over numbering, independent of flag order.
+partial def fgFlags(p: u64, mode: u64) : u64 :=
+  let flag := rtByte(p);
+  if flag = 0 then mode else
+  let next := if flag = 110 then 1 else if flag = 99 then 2 else if flag = 108 then 3 else 4;
+  if next = 4 then 4 else fgFlags(p + 1, if next > mode then next else mode)
+partial def fgArgs(argc: u64, argv: u64, mode: u64, options: bool) : u64 :=
+  if argc = 0 || mode = 4 then fgUsage(2, 2) else
+  let arg := ptr(argv, 0);
+  if options && eq(arg, "--help") then fgUsage(1, 0) else
+  if options && eq(arg, "--") then fgArgs(argc - 1, argv + 8, mode, false) else
+  if options && rtByte(arg) = 45 && at(arg, 1) != 0 then fgArgs(argc - 1, argv + 8, fgFlags(arg + 1, mode), true) else
+  let width := len(arg);
+  if sys_memchr(arg, 10, width) != 0 then die("fgrep: expected one literal without a newline") else
+  let pattern := store(rtRoot(), 0, arg);
+  let size := store(rtRoot(), 1, width);
+  let flags := store(rtRoot(), 2, mode);
+  let capacity := if mode = 3 then 262144 + width else 262144;
+  let input := store(rtRoot(), 5, buf(capacity));
+  let cap := store(rtRoot(), 6, capacity);
+  let out := store(rtRoot(), 7, sys_fdopen(1, "w"));
+  if out = 0 then die("fgrep: cannot open stdout") else
+  let tty := store(rtRoot(), 8, sys_isatty(1));
+  let stats := store(rtRoot(), 9, buf(288));
+  if sys_fstat(1, stats) != 0 then die("fgrep: cannot inspect stdout") else
+  let status := if argc = 1 then fgFile("-", false) else fgFiles(argv + 8, argc - 1, argc > 2, 1);
+  let freeStats := sys_free(stats);
+  let free := sys_free(ptr(rtRoot(), 5));
+  if sys_fclose(out) != 0 then die("fgrep: write failed") else status
+
+partial def main(argc: u64, argv: u64) : u64 :=
+  let root := rtSetRoot(sys_calloc(1, 256));
+  if root = 0 then sys_exit(2) else sys_exit(fgArgs(argc - 1, argv + 8, 0, true))

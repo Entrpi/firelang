@@ -1,0 +1,82 @@
+-- Session words 26..28: checklist and the last approved read's name and bytes.
+partial def replaceOwned(slot: u64, text: u64) : u64 :=
+  let old := ptr(rtRoot(), slot);
+  let saved := store(rtRoot(), slot, text);
+  sys_free(old)
+
+partial def clearRead() : u64 :=
+  let path := replaceOwned(27, 0);
+  replaceOwned(28, 0)
+
+partial def clearTools() : u64 :=
+  let bindings := codeClear();
+  let todo := replaceOwned(26, 0);
+  clearRead()
+
+partial def checklist() : u64 :=
+  let list := ptr(rtRoot(), 26);
+  if list = 0 then "No tasks yet." else list
+
+partial def showChecklist() : u64 :=
+  let text := cat(checklist(), "");
+  let shown := note(cleanBytes(text, 0));
+  sys_free(text)
+
+partial def fileApproval(name: u64, args: u64) : bool :=
+  let policy := ptr(rtRoot(), 2);
+  if policy != 1 then false else
+  let data := apiNeed(sys_cJSON_PrintUnformatted(args));
+  let label := log("  ");
+  let op := log(name);
+  let sep := log(" ");
+  let shown := note(cleanBytes(data, 0));
+  let free := sys_free(data);
+  confirm("  Allow this file operation and share its result? [y/N] ")
+
+partial def fileRead(id: u64, path: u64) : u64 :=
+  let data := workspaceFile(path, 0, 0);
+  if data = 0 then toolFailure(id, "Cannot read: expected relative regular text file <=16 KiB without links or hidden components.") else
+  let location := replaceOwned(27, cat(path, ""));
+  let snapshot := replaceOwned(28, data);
+  toolResponse(id, data)
+
+partial def saveFile(id: u64, path: u64, before: u64, after: u64) : u64 :=
+  if workspaceFile(path, before, after) = 0 then toolFailure(id, "Write refused: invalid path, existing destination, changed file or size limit.") else
+  let clear := clearRead();
+  toolResponse(id, if before = 0 then "Created file." else "Edited one exact span.")
+
+partial def fileEdit(id: u64, path: u64, args: u64) : u64 :=
+  let before := ptr(rtRoot(), 28);
+  let old := textOf(args, "old_string");
+  let new := textOf(args, "new_string");
+  if before = 0 || !eq(path, ptr(rtRoot(), 27)) then toolFailure(id, "Read this file first.") else
+  if len(old) = 0 || sys_cJSON_IsString(field(args, "new_string")) = 0 then toolFailure(id, "Expected old_string and new_string.") else
+  let atMatch := sys_strstr(before, old);
+  if atMatch = 0 || sys_strstr(atMatch + 1, old) != 0 then toolFailure(id, "Expected exactly one matching span.") else
+  let prefix := atMatch - before;
+  let suffix := atMatch + len(old);
+  let n := prefix + len(new) + len(suffix);
+  if n > 16384 then toolFailure(id, "File would exceed 16 KiB.") else
+  let data := buf(n + 1);
+  let a := sys_memcpy(data, before, prefix);
+  let b := sys_memcpy(data + prefix, new, len(new));
+  let c := sys_memcpy(data + prefix + len(new), suffix, len(suffix));
+  let outcome := saveFile(id, path, before, data);
+  let drop := sys_free(data);
+  outcome
+
+partial def namedTool(id: u64, name: u64, args: u64) : u64 :=
+  if eq(name, "todo_read") then toolResponse(id, checklist()) else
+  if eq(name, "todo_write") then (
+    let text := textOf(args, "text");
+    if len(text) = 0 || len(text) > 4096 then toolFailure(id, "Expected 1..4096 bytes of checklist text.") else
+    let list := replaceOwned(26, cat(text, ""));
+    toolResponse(id, "Checklist updated.")) else
+  if !eq(name, "read_file") && !eq(name, "write_file") && !eq(name, "edit_file") then toolFailure(id, "Unknown tool.") else
+  let path := textOf(args, "path");
+  if len(path) = 0 || len(path) >= 1024 || !visibleCommand(path, 0) then toolFailure(id, "Expected a relative path.") else
+  if !fileApproval(name, args) then toolFailure(id, "Denied. No file approval; operation did not run.") else
+  if eq(name, "read_file") then fileRead(id, path) else
+  if eq(name, "edit_file") then fileEdit(id, path, args) else
+  if sys_cJSON_IsString(field(args, "content")) = 0 then toolFailure(id, "Expected content.") else
+  saveFile(id, path, 0, textOf(args, "content"))

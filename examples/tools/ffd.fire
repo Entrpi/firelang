@@ -1,0 +1,15 @@
+-- Match a literal, case-sensitive substring in the basename only.
+partial def treeFile(path: u64, name: u64, size: u64, pattern: u64, fd: u64) : u64 :=
+  let shown := if sys_strstr(name, pattern) != 0 then treePrint(path) else 0;
+  pattern
+
+partial def main(argc: u64, argv: u64) : u64 :=
+  let root := rtSetRoot(sys_calloc(1, 256));
+  if root = 0 then sys_exit(2) else
+  if argc = 4 && eq(ptr(argv, 1), "--workspace") then (
+    let walked := treeWorkspace(ptr(argv, 3), ptr(argv, 2)); sys_exit(0)) else
+  if argc > 3 then die("usage: ffd [NAME_SUBSTRING] [DIR]") else
+  let pattern := if argc > 1 then ptr(argv, 1) else "";
+  let dir := if argc > 2 then ptr(argv, 2) else ".";
+  let walked := treeFold(dir, pattern);
+  sys_exit(0)

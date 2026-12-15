@@ -1,0 +1,29 @@
+-- Count N-queens solutions for n ≤ 9. Each decimal digit is a one-based
+-- column, newest row on the right. Zero represents the empty board.
+def push(board: nat, col: nat) : nat := board * 10 + col
+def last(board: nat) : nat := board % 10
+def pop(board: nat) : nat := board / 10
+
+theorem pop_push(board: nat, col: nat) : col < 10 → pop(push(board, col)) = board := by decide
+
+-- Walk back through earlier rows, checking the column and both diagonals.
+partial def safe(board: nat, col: nat, distance: nat) : nat :=
+  if board = 0 then 1
+  else
+    let c := last(board);
+    if c = col || c + distance = col || col + distance = c then 0
+    else safe(pop(board), col, distance + 1)
+
+-- Count completions with a queen here, then try later columns in this row.
+partial def search(n: nat, remaining: nat, board: nat, col: nat) : nat :=
+  if remaining = 0 then 1
+  else if col > n then 0
+  else if safe(board, col, 1) = 1 then
+    search(n, remaining - 1, push(board, col), 1) +
+    search(n, remaining, board, col + 1)
+  else search(n, remaining, board, col + 1)
+
+partial def queens(n: nat) : nat := search(n, n, 0, 1)
+
+#eval queens(8)
+#eval queens(4)

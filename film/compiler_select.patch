@@ -1,0 +1,43 @@
+--- a/bootstrap/generate.fire
++++ b/bootstrap/generate.fire
+@@ -138,3 +138,4 @@
+               if kind <= 2 && leafFits(cell(d + 6)) then leafFunction(d) else
++              if kind = 1 && selectLeaf(d) then 0 else
+               if kind = 2 && loopFunction(d) then 0 else cgFunction(d);
+   cgFunctions(cell(d + 7))
+--- a/bootstrap/leaf.fire
++++ b/bootstrap/leaf.fire
+@@ -39,3 +39,33 @@
+   let bind := leafParams(cell(d + 2), 0);
+   let value := leafExpr(cell(d + 6), 0);
+   emit(3596551104) -- ret
++
++-- Checked scalar leaves only. Both arms are constants or parameters,
++-- so neither can perform work or trigger an effect on a skipped path.
++-- Keep x0..x7 live through cmp. Literals use distinct caller-saved slots.
++partial def selectSource(e: u64, scratch: u64) : u64 :=
++  if cell(e) = 5 then cell(cell(e + 7) + 3) else
++  let load := leafValue(e, scratch);
++  scratch
++
++partial def selectLeaf(d: u64) : bool :=
++  let e := cell(d + 6);
++  if systemMode() || cell(e) != 8 || cell(d + 13) != 0 || cell(d + 15) != 0 ||
++     cell(d + 3) = 3 || cgHasNat(cell(d + 2)) then false else
++  let cond := cell(e + 2);
++  let op := cell(cond);
++  if op < 15 || op > 20 then false else
++  let arg := cell(cond + 2);
++  let limit := loopSmall(cell(cond + 3));
++  let yes := cell(e + 3);
++  let no := cell(e + 4);
++  if cell(arg) != 5 || cell(arg + 6) != 1 || limit >= 4096 ||
++     !leafAtom(yes) || !leafAtom(no) then false else
++  let bind := leafParams(cell(d + 2), 0);
++  let address := put(d + 10, pc());
++  let a := selectSource(yes, 9);
++  let b := selectSource(no, 10);
++  let flags := emit(4043309087 + limit * 1024 + cell(cell(arg + 7) + 3) * 32);
++  let choose := emit(2592079872 + b * 65536 + armCondition(op, false) * 4096 + a * 32);
++  let ret := emit(3596551104);
++  true

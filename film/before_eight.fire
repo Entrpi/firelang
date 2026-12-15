@@ -1,0 +1,9 @@
+-- Leave at 7:49. Arrive before 8:00. The bridge takes 10 minutes.
+def route(road: u64) : u64
+  ensures result < 11
+  ensures result = road || result = 10
+:= if road < 11 then road else 10
+
+theorem onTime(road: u64) : route(road) < 11 := by decide
+
+#eval route(11)

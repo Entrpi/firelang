@@ -1,0 +1,11 @@
+-- Advance a variable-size batch through a circular buffer, without division.
+def advance(i: u64, stride: u64, n: u64) : u64
+  requires i < n
+  requires stride < n
+  requires n <= 9223372036854775808
+  ensures result < n
+:= (i + stride) % n
+
+#eval advance(994, 32, 1009)
+#eval advance(0, 0, 1)
+#eval advance(9223372036854775807, 9223372036854775807, 9223372036854775808)

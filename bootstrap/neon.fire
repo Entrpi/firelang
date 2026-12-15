@@ -1,0 +1,125 @@
+-- Vectorize counted, unit-stride maps in trusted Fire. Parameters are the
+-- destination, 1..6 sources, and a remaining count. Only the source loads
+-- may precede the single store; this rules out carried state and effects.
+partial def neonParam(e: u64, i: u64) : bool :=
+  cell(e) = 5 && cell(cell(e + 7)) != 7 && loopRef(e) = i
+
+partial def neonStep(e: u64, i: u64, op: u64, step: u64) : bool :=
+  cell(e) = op && neonParam(cell(e + 2), i) && loopSmall(cell(e + 3)) = step
+
+partial def neonTail(e: u64) : u64 :=
+  if cell(e) = 7 then neonTail(cell(e + 3)) else e
+
+-- All let-bound inputs are zero-extended lanes. Comparisons must use those
+-- inputs directly, not arithmetic whose high bits would be lost at 16 bits.
+partial def neonInput(e: u64) : u64 :=
+  if cell(e) = 5 && (!systemMode() || cell(cell(e + 7)) = 7) then loopRef(e) else 32
+
+partial def neonOp(op: u64, r: u64, a: u64, b: u64) : u64 :=
+  emit(op + b * 65536 + a * 32 + r)
+
+-- v0..v7 and v16..v31 are caller-saved. Never spill into v8..v15.
+partial def neonScratch(r: u64) : bool := r < 8 || (r >= 16 && r < 32)
+
+-- A true lane is all ones. No loads or guarded work are speculated here.
+partial def neonMask(e: u64, r: u64) : bool :=
+  let op := cell(e);
+  if !neonScratch(r) then false else
+  if op = 21 then (
+    if !neonMask(cell(e + 2), r) || !neonMask(cell(e + 3), r + 1) then false else
+    let both := neonOp(1310727168, r, r, r + 1); -- and.16b
+    true) else
+  if op < 15 || op > 20 then false else
+  let a := neonInput(cell(e + 2));
+  let b := neonInput(cell(e + 3));
+  if a = 32 || b = 32 then false else
+  let code := if op <= 16 then 1851821056 else if op = 17 || op = 19 then 1851798528 else 1851800576;
+  let compare := if op = 17 || op = 18 then neonOp(code, r, b, a) else neonOp(code, r, a, b);
+  let invert := if op = 16 then emit(1847613440 + r * 33) else 0;
+  true
+
+-- At a halfword store, wrapping additions and subtractions commute with
+-- truncation. Return 32 to abandon the whole prefix.
+partial def neonValue(e: u64, r: u64) : u64 :=
+  let op := cell(e);
+  if op = 5 then neonInput(e) else
+  if !neonScratch(r) then 32 else
+  if op = 1 then (
+    let n := loopSmall(e);
+    if n > 255 then 32 else
+    let splat := emit(1325433856 + n / 32 * 65536 + n % 32 * 32 + r);
+    r) else
+  if op = 8 && loopSmall(cell(e + 3)) = 1 && loopSmall(cell(e + 4)) = 0 then (
+    if !neonMask(cell(e + 2), r) then 32 else
+    let one := emit(1851832320 + r * 33); -- neg.8h
+    r) else
+  if op != 10 && op != 11 then 32 else
+  let a := neonValue(cell(e + 2), r);
+  if a = 32 then 32 else
+  let b := neonValue(cell(e + 3), if a = r then r + 1 else r);
+  if b = 32 then 32 else
+  let arithmetic := neonOp(if op = 10 then 1314948096 else 1851819008, r, a, b);
+  r
+
+-- Match all the inputs and their exact pointer bumps before committing.
+-- Post-indexed loads advance the same parameters the scalar tail will use.
+partial def neonBody(body: u64, arg: u64, i: u64, count: u64) : bool :=
+  if cell(body) != 7 then false else
+  let call := cell(body + 2);
+  if cell(call) != 6 || cell(call + 7) != 0 then false else
+  let name := cell(call + 1);
+  let ptr := cell(call + 2);
+  if i = count then (
+    if cell(cell(body + 3)) != 6 || !isTok(name, "rtSetHalf") || !neonParam(ptr, 0) ||
+       !neonStep(arg, i, 11, 1) then false else
+    let value := neonValue(cell(ptr + 5), i - 1);
+    if value = 32 then false else
+    let store := emit(1015088128 + value); -- str qV, [x0], #16
+    true) else
+  let narrow := isTok(name, "rtByte");
+  if (!narrow && !isTok(name, "rtHalf")) || !neonParam(ptr, i) ||
+     !neonStep(arg, i, 10, if narrow then 1 else 2) then false else
+  let r := put(body + 13, i - 1);
+  let load := emit((if narrow then 4232086528 else 1019282432) + i * 32 + r);
+  let widen := if narrow then emit(789095424 + r * 33) else 0; -- ushll.8h
+  neonBody(cell(body + 3), cell(arg + 5), i + 1, count)
+
+partial def neonExit(at: u64) : u64 := patch(at, 1409286147 + (pc() - at) * 32) -- b.lo
+
+-- Require destination disjoint from every input; inputs may overlap each
+-- other. Conservatively assume two bytes per lane even for byte sources.
+-- Ignore top-byte tags. For n < 2^54 the scaled range fits in 63 bits.
+partial def neonGuard(body: u64, args: u64, i: u64, count: u64) : bool :=
+  if i < count then (
+    let diff := emit(3405774856 + i * 32); -- sub x8, xi, x0
+    let shift := emit(3943179240); -- negs x8, x8, lsl #8
+    let magnitude := emit(3666367752); -- cneg x8, x8, mi
+    let test := emit(3942655263 + count * 65536); -- cmp x8, xn, lsl #9
+    let overlap := emit(0);
+    let ok := neonGuard(body, args, i + 1, count);
+    let slow := neonExit(overlap);
+    ok) else
+  let start := pc();
+  if !neonBody(body, args, 1, count) then false else
+  let dec := emit(3506446336 + count * 33); -- sub xn, xn, #8
+  let more := emit(4043317279 + count * 32);
+  let back := emit(1409286146 + (start - pc()) % 524288 * 32); -- b.hs
+  true
+
+partial def neonMap(d: u64, e: u64) : bool :=
+  let arity := cell(d + 8);
+  let guard := cell(e + 2);
+  if arity < 3 || arity > 8 || cell(guard) != 15 then false else
+  let count := arity - 1;
+  if !neonParam(cell(guard + 2), count) || loopSmall(cell(guard + 3)) != 0 then false else
+  let body := cell(e + 4);
+  let tail := neonTail(body);
+  if cell(tail) != 6 || cell(tail + 7) != d || !neonStep(cell(tail + 2), 0, 10, 2) then false else
+  let minCount := emit(4043317279 + count * 32); -- cmp xn, #8
+  let short := emit(0);
+  let high := emit(3547790345 + count * 32); -- lsr x9, xn, #54
+  let huge := emit(0);
+  let ok := neonGuard(body, cell(cell(tail + 2) + 5), 1, count);
+  let skip := zeroHere(huge, true);
+  let small := neonExit(short);
+  ok

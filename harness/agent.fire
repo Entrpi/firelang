@@ -1,0 +1,91 @@
+-- Session words: messages, model, policy, tool requests, latest user input,
+-- model requests, total tokens reported, start time, last request bytes, turn round.
+partial def resetHistory() : u64 :=
+  let advisers := clearSwarm();
+  let socket := wsReset();
+  let old := ptr(rtRoot(), 0);
+  let release := sys_cJSON_Delete(old);
+  let fresh := store(rtRoot(), 0, sys_cJSON_CreateArray());
+  appendMessage(systemMessage())
+
+partial def remember(calls: u64) : u64 :=
+  let first := sys_cJSON_GetArrayItem(calls, 0);
+  let args := sys_cJSON_ParseWithOpts(textOf(field(first, "function"), "arguments"), 0, 1);
+  let summary := textOf(args, "remember");
+  let update := if len(summary) = 0 || len(summary) > 8192 then 0 else (
+    let fresh := resetHistory();
+    let memory := appendMessage(message("assistant", summary));
+    let user := appendMessage(message("user", ptr(rtRoot(), 4)));
+    let checkpoint := saveContext();
+    note("  memory: replaced prior context with model summary"));
+  sys_cJSON_Delete(args)
+
+partial def meter() : u64 :=
+  let a := log("  [requests ");
+  let requests := meterNumber(ptr(rtRoot(), 5));
+  let b := log(" | tools ");
+  let tools := meterNumber(ptr(rtRoot(), 3));
+  let c := log(" | request bytes ");
+  let bytes := meterNumber(ptr(rtRoot(), 8));
+  let d := log(" | reported tokens ");
+  let tokens := meterNumber(ptr(rtRoot(), 6));
+  let e := log(" | elapsed ");
+  let clock := meterNumber(sys_time(0) - ptr(rtRoot(), 7));
+  let seconds := log("s | ");
+  let adapter := log(providerId());
+  let http := if ptr(rtRoot(), 39) = 0 then 0 else if eq(ptr(rtRoot(), 39), "ws") then log(" WebSocket") else (let prefix := log(" HTTP/"); log(ptr(rtRoot(), 39)));
+  let end := note(if ptr(rtRoot(), 19) = 0 then "]" else " | incomplete]");
+  if hasBreakdown() then usageMeter() else 0
+
+partial def agentLoop(round: u64) : u64 :=
+  if ptr(rtRoot(), 5) - ptr(rtRoot(), 31) >= callLimit() then (let limit := note("turn stopped: model call limit"); 1) else
+  let current := store(rtRoot(), 9, round);
+  let before := ptr(rtRoot(), 5);
+  let reply := nextReply(round);
+  if reply = 0 then (
+    let missing := if ptr(rtRoot(), 5) = before then 0 else store(rtRoot(), 19, 1);
+    1) else
+  let calls := field(reply, "tool_calls");
+  let n := sys_cJSON_GetArraySize(calls);
+  if calls != 0 && sys_cJSON_IsNull(calls) = 0 && (sys_cJSON_IsArray(calls) = 0 || n > 8 || !validCalls(calls, 0)) then (
+    let discard := sys_cJSON_Delete(reply);
+    let error := note("invalid tool batch (maximum eight unique, well-formed calls)"); 1)
+  else if n = 0 then (
+    let content := textOf(reply, "content");
+    if len(content) = 0 then (
+      let discard := sys_cJSON_Delete(reply);
+      let error := note("empty model response"); 1)
+    else
+    let cursor := interactionAccept(reply);
+    let save := appendMessage(reply);
+    let checkpoint := saveContext();
+    let settled := if round = 1 then clearSwarm() else 0;
+    -- Terminal sanitization is in-place. Do not mutate a signed reply or
+    -- invalidate its just-checkpointed prefix when rendering control bytes.
+    let answer := if jsonMode() then turnEvent("turn", content) else if ptr(rtRoot(), 40) != 0 then 0 else (
+      let display := cat(content, "");
+      let printed := printAnswer(display);
+      sys_free(display));
+    let status := meter();
+    0)
+  else if n + ptr(rtRoot(), 25) > toolLimit() then (
+    let discard := sys_cJSON_Delete(reply);
+    let error := note("turn stopped: tool call limit"); 1)
+  else
+    let cursor := interactionAccept(reply);
+    let consumed := if round = 1 then clearSwarm() else 0;
+    let executed := executeBatch(reply, calls);
+    let status := meter();
+    agentLoop(round + 1)
+
+partial def ask(prompt: u64) : u64 :=
+  let start := store(rtRoot(), 31, ptr(rtRoot(), 5));
+  let count := store(rtRoot(), 25, 0);
+  let edited := loadContext(false);
+  let latest := store(rtRoot(), 4, prompt);
+  let user := appendMessage(message("user", prompt));
+  let n := ptr(rtRoot(), 20);
+  let stale := if n = 0 then clearSwarm() else 0;
+  if n != 0 && swarm(n, prompt) != 0 then 1 else
+  let checkpoint := saveContext();
+  agentLoop(1)

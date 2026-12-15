@@ -1,0 +1,66 @@
+-- Only the foreground turn can emit live text. Advisers share connections,
+-- never tools, histories or stream state. Headers exist only in memory.
+partial def streaming() : bool := !isWorker() && eq(env("FIRE_CODE_STREAM"), "1")
+partial def directOptions() : bool := streaming() || len(env("FIRE_CODE_HTTP")) != 0
+
+partial def streamRequest(root: u64) : u64 :=
+  if !streaming() then 0 else
+  let enabled := apiNeed(sys_cJSON_AddTrueToObject(root, "stream"));
+  if !eq(wireFormat(), "chat") then 0 else
+  let options := apiNeed(sys_cJSON_AddObjectToObject(root, "stream_options"));
+  apiNeed(sys_cJSON_AddTrueToObject(options, "include_usage"))
+
+partial def httpStart(bodies: u64, n: u64) : u64 :=
+  let key := env(ptr(rtRoot(), 38));
+  let prefix := if interactions() then "x-goog-api-key: " else
+                if eq(providerId(), "anthropic") || eq(providerId(), "kimi-messages") then "x-api-key: " else "Authorization: Bearer ";
+  let header := if len(key) = 0 then 0 else cat(prefix, key);
+  let fields := buf(5 * 8);
+  let content := store(fields, 0, "Content-Type: application/json");
+  let accept := store(fields, 1, if streaming() then "Accept: text/event-stream" else "Accept: application/json");
+  let messages := eq(wireFormat(), "messages");
+  let affinity := if eq(providerId(), "xai-chat") then promptCacheValue() else 0;
+  let conversation := if affinity != 0 then cat("x-grok-conv-id: ", affinity) else 0;
+  let version := if messages then store(fields, 2, "anthropic-version: 2023-06-01") else store(fields, 2, conversation);
+  let auth := store(fields, if messages || conversation != 0 then 3 else 2, header);
+  let started := sys_fire_http_start(ptr(rtRoot(), 37), env("FIRE_CODE_HTTP"), fields, bodies, n);
+  let clear := if header = 0 then 0 else sys_memset(header, 0, len(header));
+  let release := sys_free(header);
+  let releasedId := sys_free(conversation);
+  let drop := sys_free(fields);
+  if started != 0 then started else apiError("could not start HTTP request")
+
+partial def httpReply(i: u64, state: u64) : u64 :=
+  let transfer := sys_fire_http_result(i);
+  if transfer = 0 then apiError("HTTP transport failed") else
+  let version := store(rtRoot(), 39, ptr(transfer, 1));
+  if ptr(transfer, 2) != 0 then apiError(ptr(transfer, 2)) else
+  if ptr(transfer, 3) != 0 then streamReply(state) else decodeReply(interactionDecode(ptr(transfer, 0)))
+
+-- The fifth transfer word is the HTTP status, not the provider's JSON code.
+-- Never replay on a transport failure, partial stream, or unrelated 4xx.
+partial def interactionRejected(transfer: u64) : bool :=
+  if transfer = 0 || ptr(transfer, 2) = 0 || ptr(transfer, 3) != 0 || !interactionStore() then false else
+  let status := ptr(transfer, 4);
+  if (status != 400 && status != 404) || !eq(ptr(transfer, 2), "model endpoint did not return HTTP 2xx") then false else
+  let cursor := interactionLink(ptr(rtRoot(), 0));
+  if cursor = 0 then false else
+  let raw := ptr(transfer, 0);
+  sys_strcasestr(raw, "previous_interaction") != 0 || sys_strcasestr(raw, "previousInteraction") != 0 ||
+    sys_strcasestr(raw, "previous interaction") != 0 || sys_strcasestr(raw, "interaction not found") != 0 ||
+    (sys_strcasestr(raw, "interaction") != 0 && sys_strstr(raw, textOf(cursor, "id")) != 0)
+
+partial def httpDirect(body: u64) : u64 :=
+  let bodies := buf(8);
+  let one := store(bodies, 0, body);
+  let started := httpStart(bodies, 1);
+  let release := sys_free(bodies);
+  if started = 0 then 0 else
+  let state := if streaming() then streamBegin() else 0;
+  let valid := streamRead(state);
+  let line := if ptr(rtRoot(), 40) = 0 then 0 else newline(1);
+  let retry := valid && interactions() && interactionRejected(sys_fire_http_result(0));
+  let reply := if retry then 0 else if valid then httpReply(0, state) else apiError("invalid provider stream");
+  let free := streamEnd(state);
+  let close := sys_fire_http_end();
+  if retry then interactionRetry() else reply

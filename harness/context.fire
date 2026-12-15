@@ -1,0 +1,239 @@
+-- Editable history, not instructions, credentials, counters or authorization.
+-- Session slots 10..13: path, tool env string, last snapshot, first unsaved item.
+partial def showContext() : u64 :=
+  let history := ptr(rtRoot(), 0);
+  let body := modelBody();
+  let labelSize := log("  context: ");
+  let n := meterNumber(sys_cJSON_GetArraySize(history) - 1);
+  let labelBytes := log(" messages | ");
+  let bytes := meterNumber(len(body));
+  let limit := note(" / 524288 request bytes");
+  let free := sys_free(body);
+  let path := ptr(rtRoot(), 10);
+  if path = 0 then note("  memory only") else
+  let label := log("  editable context: ");
+  let display := cat(path, "");
+  let shown := note(cleanBytes(display, 0));
+  sys_free(display)
+
+-- Darwin arm64 struct stat: mode at 4, links at 6, owner at 16. Refuse
+-- symlinks, pipes and shared files before reading any conversation bytes.
+partial def privateTranscript(fd: u64) : bool :=
+  let st := buf(144);
+  let ok := sys_fstat(fd, st) = 0 && rtHalf(st + 4) / 4096 = 8 &&
+    rtHalf(st + 4) % 64 = 0 && rtHalf(st + 6) = 1 && ptr(st, 2) % 4294967296 = sys_geteuid();
+  let release := sys_free(st);
+  ok
+
+partial def readContext(path: u64) : u64 :=
+  -- O_RDONLY | O_NOFOLLOW | O_NONBLOCK
+  let fd := sys_open(path, 260) % 4294967296;
+  if fd >= 2147483648 then (
+    if at(sys___error(), 0) = 2 then 0 else die("cannot open private transcript")) else
+  if !privateTranscript(fd) then die("expected a private, owned transcript file (mode 600)") else
+  let text := buf(524290);
+  let size := procRead(fd, text, 0, 524289);
+  let close := sys_close(fd);
+  if size > 524288 || size != len(text) then (let bad := rtSetByte(text, 0); text) else text
+
+-- Keep a user turn indivisible, including its adviser reports, synthesis prompt,
+-- and every assistant tool batch and result. A worker has two system messages.
+partial def turnStart(history: u64, i: u64) : bool :=
+  let item := sys_cJSON_GetArrayItem(history, i);
+  if !eq(textOf(item, "role"), "user") then false else
+  if i < 2 || !eq(textOf(item, "content"), synthesisPrompt()) then true else
+  let prev := sys_cJSON_GetArrayItem(history, i - 1);
+  !eq(textOf(prev, "role"), "assistant") || sys_strncmp(textOf(prev, "content"), advicePrefix(), len(advicePrefix())) != 0
+
+partial def latestTurn(history: u64, n: u64) : u64 :=
+  if n <= 1 then 0 else if turnStart(history, n - 1) then n - 1 else latestTurn(history, n - 1)
+
+-- Size of removing one message and its comma. Graff quotes the entire
+-- transcript inside another JSON string. Don't estimate bytes from tokens.
+partial def itemBytes(item: u64, quoted: bool) : u64 :=
+  let raw := apiNeed(sys_cJSON_PrintUnformatted(item));
+  let size := if !quoted then len(raw) + 1 else (
+    let str := apiNeed(sys_cJSON_CreateString(raw));
+    let wire := apiNeed(sys_cJSON_PrintUnformatted(str));
+    let n := len(wire) - 1;
+    let drop := sys_cJSON_Delete(str);
+    let free := sys_free(wire);
+    n);
+  let release := sys_free(raw);
+  size
+
+-- Find the smallest removable prefix before touching live or saved history.
+partial def fitTurn(history: u64, i: u64, earliest: u64, excess: u64, quoted: bool) : u64 :=
+  let item := sys_cJSON_GetArrayItem(history, i);
+  if item = 0 then 0 else
+  if excess = 0 && i >= earliest && turnStart(history, i) then i else
+  let size := if excess = 0 then 0 else itemBytes(item, quoted);
+  fitTurn(history, i + 1, earliest, if size >= excess then 0 else excess - size, quoted)
+
+-- Leave some headroom after overflow so the next few Graff requests can
+-- reuse the same prefix. Stop at whole turns and at 1/16 of either cap.
+partial def batchEnd(history: u64, i: u64, best: u64, left: u64, remaining: u64) : u64 :=
+  let item := sys_cJSON_GetArrayItem(history, i);
+  if item = 0 then best else
+  let boundary := if turnStart(history, i) then i else best;
+  if remaining = 0 then boundary else
+  let size := itemBytes(item, true);
+  if size > left then boundary else batchEnd(history, i + 1, boundary, left - size, remaining - 1)
+
+partial def batchStart(history: u64, first: u64) : u64 :=
+  if first <= 1 || eq(env("FIRE_CONTINUE"), "1") || !eq(wireFormat(), "stdio") then first else
+  batchEnd(history, first, first, 32768, 256)
+
+partial def dropPrefix(history: u64, n: u64) : u64 :=
+  if n = 0 then 0 else
+  let delete := sys_cJSON_DeleteItemFromArray(history, 1);
+  dropPrefix(history, n - 1)
+
+partial def pruneContext(first: u64) : bool :=
+  if first <= 1 || isWorker() then false else
+  let history := ptr(rtRoot(), 0);
+  let removed := first - 1;
+  let clear := if interactions() then interactionForget(history) else 0;
+  let trim := dropPrefix(history, removed);
+  let label := log("  compacted: dropped ");
+  let old := meterNumber(removed);
+  let suffix := note(" older messages; kept the latest turn");
+  let report := if !jsonMode() then 0 else (
+    let event := newEvent("context_compacted");
+    let dropped := eventNumber(event, "dropped_messages", removed);
+    let retained := eventNumber(event, "retained_messages", sys_cJSON_GetArraySize(history) - 1);
+    sendEvent(event));
+  true
+
+partial def compactContext() : u64 :=
+  let edited := loadContext(false);
+  let history := ptr(rtRoot(), 0);
+  let saved := if pruneContext(latestTurn(history, sys_cJSON_GetArraySize(history))) then saveContext()
+               else note("  no earlier messages to compact");
+  showContext()
+
+partial def saveContext() : u64 :=
+  let path := ptr(rtRoot(), 10);
+  if path = 0 then 0 else
+  let history := ptr(rtRoot(), 0);
+  let copy := apiNeed(sys_cJSON_Duplicate(history, 1));
+  let system := sys_cJSON_DeleteItemFromArray(copy, 0);
+  let doc := apiNeed(sys_cJSON_CreateObject());
+  let items := apiNeed(sys_cJSON_AddItemToObject(doc, "items", copy));
+  -- One atomic snapshot binds the cursor and its signed prefix. The optional
+  -- metadata must never push a whole turn out of an otherwise valid checkpoint.
+  let cursor := if eq(env("FIRE_CONTINUE"), "1") then interactionCursor(history) else 0;
+  let link := if cursor = 0 then 0 else apiNeed(sys_cJSON_AddItemReferenceToObject(doc, "google_continuation", cursor));
+  let raw := apiNeed(sys_cJSON_PrintUnformatted(doc));
+  let text := if link = 0 || len(raw) <= 524288 then raw else (
+    let discard := sys_free(raw);
+    let remove := sys_cJSON_DeleteItemFromObjectCaseSensitive(doc, "google_continuation");
+    apiNeed(sys_cJSON_PrintUnformatted(doc)));
+  let drop := sys_cJSON_Delete(doc);
+  let n := sys_cJSON_GetArraySize(history) - 1;
+  if len(text) > 524288 || n > 4096 then (
+    let excess := if len(text) > 524288 then len(text) - 524288 else 0;
+    let release := sys_free(text);
+    let first := fitTurn(history, 1, if n > 4096 then n - 4096 + 1 else 2, excess, false);
+    if pruneContext(batchStart(history, first)) then saveContext() else
+    let warning := note("  current turn too large to save; previous checkpoint retained"); 0) else
+  let tmp := cat(path, ".XXXXXX");
+  let fd := sys_mkstemp(tmp) % 4294967296;
+  if fd >= 2147483648 then die("cannot create transcript checkpoint") else
+  let written := procWrite(fd, text, len(text));
+  let synced := !eq(env("FIRE_CONTINUE"), "1") || sys_fsync(fd) = 0;
+  if sys_close(fd) != 0 || !synced || sys_rename(tmp, path) != 0 then (
+    let cleanup := sys_unlink(tmp);
+    die("cannot save transcript checkpoint")) else
+  let release := sys_free(tmp);
+  let previous := sys_free(ptr(rtRoot(), 12));
+  let saved := store(rtRoot(), 12, text);
+  store(rtRoot(), 13, sys_cJSON_GetArraySize(history))
+
+-- Rebuild messages rather than forwarding arbitrary keys. A historical call
+-- must have its matching results, and is never sent to the local dispatcher.
+partial def contextItems(items: u64, i: u64, dst: u64, calls: u64, pending: u64) : bool :=
+  let item := sys_cJSON_GetArrayItem(items, i);
+  if item = 0 then calls = 0 else
+  let role := textOf(item, "role");
+  let text := textOf(item, "content");
+  let tools := field(item, "tool_calls");
+  let hasText := sys_cJSON_IsString(field(item, "content")) != 0;
+  if calls != 0 then (
+    let id := textOf(sys_cJSON_GetArrayItem(calls, pending), "id");
+    if !eq(role, "tool") || !hasText || tools != 0 || !eq(id, textOf(item, "tool_call_id")) then false else
+    let msg := message("tool", text);
+    let key := apiString(msg, "tool_call_id", id);
+    let add := apiNeed(sys_cJSON_AddItemToArray(dst, msg));
+    let more := pending + 1 < sys_cJSON_GetArraySize(calls);
+    contextItems(items, i + 1, dst, if more then calls else 0, if more then pending + 1 else 0)) else
+  if !eq(role, "assistant") && !eq(role, "user") then false else
+  if tools = 0 && !hasText then false else
+  if tools != 0 && (!eq(role, "assistant") || sys_cJSON_IsArray(tools) = 0 ||
+      sys_cJSON_GetArraySize(tools) = 0 || sys_cJSON_GetArraySize(tools) > 8 || !validCalls(tools, 0)) then false else
+  let order := field(item, "google_order");
+  let google := interactions() && eq(role, "assistant") && order != 0;
+  if google && (sys_cJSON_IsArray(order) = 0 || !interactionOrder(0, order, 0, text, tools, 0)) then false else
+  let msg := message(role, text);
+  -- Match the normalized reply's canonical field order across restarts.
+  let batch := if tools = 0 then 0 else apiNeed(sys_cJSON_AddItemToObject(msg, "tool_calls", sys_cJSON_Duplicate(tools, 1)));
+  let meta := if google then apiNeed(sys_cJSON_AddItemToObject(msg, "google_order", sys_cJSON_Duplicate(order, 1))) else 0;
+  let add := apiNeed(sys_cJSON_AddItemToArray(dst, msg));
+  contextItems(items, i + 1, dst, tools, 0)
+
+partial def keepTail(history: u64, i: u64) : u64 :=
+  let item := sys_cJSON_GetArrayItem(history, i);
+  if item = 0 then 0 else
+  let saved := appendMessage(apiNeed(sys_cJSON_Duplicate(item, 1)));
+  keepTail(history, i + 1)
+
+partial def adoptContext(raw: u64, active: bool) : bool :=
+  let doc := sys_cJSON_ParseWithOpts(raw, 0, 1);
+  let items := field(doc, "items");
+  let fresh := apiNeed(sys_cJSON_CreateArray());
+  let old := ptr(rtRoot(), 0);
+  let system := apiNeed(message("system", textOf(sys_cJSON_GetArrayItem(old, 0), "content")));
+  let add := apiNeed(sys_cJSON_AddItemToArray(fresh, system));
+  let valid := sys_cJSON_IsObject(doc) != 0 && sys_cJSON_IsArray(items) != 0 &&
+    sys_cJSON_GetArraySize(items) <= 4096 && contextItems(items, 0, fresh, 0, 0);
+  -- A live edit (including a tool editing FIRE_TRANSCRIPT) always resets
+  -- the cursor. Only a verified startup checkpoint can supply a previous id.
+  let cursor := field(doc, "google_continuation");
+  let resume := if valid && cursor != 0 && !active && ptr(rtRoot(), 12) = 0 && interactionStore() &&
+    eq(env("FIRE_CONTINUE"), "1") && sys_cJSON_GetArraySize(doc) = 2 && !interactionNul(raw) && interactionMatch(fresh, cursor) then
+    interactionSet(system, tokenField(cursor, "count"), textOf(cursor, "id"), textOf(cursor, "sha256")) else 0;
+  let drop := sys_cJSON_Delete(doc);
+  if !valid then (let cleanup := sys_cJSON_Delete(fresh); false) else
+  let socket := wsReset();
+  let change := store(rtRoot(), 0, fresh);
+  let prompt := ptr(rtRoot(), 4);
+  let last := if active then latestTurn(fresh, sys_cJSON_GetArraySize(fresh)) else 0;
+  let restore := if active && (last = 0 || !eq(textOf(sys_cJSON_GetArrayItem(fresh, last), "content"), prompt)) then
+    appendMessage(message("user", prompt)) else 0;
+  let tail := if active then keepTail(old, ptr(rtRoot(), 13)) else 0;
+  let release := sys_cJSON_Delete(old);
+  true
+
+partial def loadContext(active: bool) : u64 :=
+  let path := ptr(rtRoot(), 10);
+  if path = 0 then 0 else
+  let raw := readContext(path);
+  let saved := ptr(rtRoot(), 12);
+  if raw = 0 then 0 else
+  let update := if saved != 0 && eq(raw, saved) then 0 else
+    if adoptContext(raw, active) then note(if saved = 0 then "  resumed saved context" else "  loaded edited context") else
+    if saved = 0 then die("invalid saved transcript; original file left unchanged") else
+    note("  invalid transcript edit; retaining previous context");
+  sys_free(raw)
+
+partial def openContext() : u64 :=
+  let dir := env("FIRE_CONTEXT_DIR");
+  if len(dir) = 0 || ptr(rtRoot(), 2) = 3 then 0 else
+  -- Lock the directory, not the file replaced on each atomic save.
+  let fd := sys_open(dir, 1048832) % 4294967296;
+  if fd >= 2147483648 || sys_flock(fd, 6) != 0 then die("cannot open session or another Fire Code is using it") else
+  let path := store(rtRoot(), 10, cat(dir, "/transcript.json"));
+  let toolEnv := store(rtRoot(), 11, cat("FIRE_TRANSCRIPT=", path));
+  let resume := if eq(env("FIRE_CONTINUE"), "1") then loadContext(false) else 0;
+  let recovery := recoverExecution();
+  saveContext()

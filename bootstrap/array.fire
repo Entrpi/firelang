@@ -1,0 +1,204 @@
+-- Checked local u64 storage. Only a direct let initializer can be an owner
+-- (30) or a slice (31); neither has a scalar type or can flow out of scope.
+-- len (32) and get (33) return u64. E[7] points to the source initializer,
+-- never a run-time pointer. E[2] lists elements, bounds, or the index via
+-- E[5]. Slices also keep their upper bound in E[3] for the frame planner.
+partial def arrItems(link: u64, n: u64) : u64 :=
+  if n >= 256 then fail(pos(cell(50)), "array exceeds 256 elements") else
+  let item := put(link, pExpr(1));
+  if pEat(",") then arrItems(item + 5, n + 1) else
+  let close := pNeed("]", "expected ']' after array elements");
+  n + 1
+
+partial def arrLiteral() : u64 :=
+  let e := pNode(30, pTake(), 0, 0, 0);
+  let count := put(e + 8, if pEat("]") then 0 else arrItems(e + 2, 0));
+  e
+
+partial def arrLocal(e: u64) : bool := cell(e) = 30 || cell(e) = 31
+
+partial def arrSource(e: u64, env: u64) : u64 :=
+  let arg := cell(e + 2);
+  if cell(arg) != 5 then 0 else
+  let ref := tyLocal(cell(arg + 1), env);
+  if cell(ref) = 7 && arrLocal(cell(ref + 2)) then cell(ref + 2) else 0
+
+-- Preserve ordinary scalar functions with these names, and all system calls.
+partial def arrOp(e: u64, env: u64) : u64 :=
+  if cell(e) != 6 || systemMode() then 0 else
+  let name := cell(e + 1);
+  let op := if isTok(name, "slice") then 31 else if isTok(name, "len") then 32 else if isTok(name, "get") then 33 else 0;
+  if op = 0 || arrSource(e, env) != 0 || tyFind(name, cell(tyBucket(name))) = 0 then op else 0
+
+partial def arrTypeItems(item: u64, env: u64) : u64 :=
+  if item = 0 then 0 else
+  let word := tyExpr(item, env, 1);
+  arrTypeItems(cell(item + 5), env)
+
+partial def arrTypeCall(e: u64, env: u64, op: u64) : u64 :=
+  let sourceView := arrSource(e, env);
+  let name := cell(e + 1);
+  if sourceView = 0 then fail(pos(name), "expected a local array or slice name") else
+  let args := cell(cell(e + 2) + 5);
+  let checked := tyArgs(name, args, 0, env, if op = 31 then 2 else if op = 32 then 0 else 1, 0);
+  let kind := put(e, op);
+  let view := put(e + 7, sourceView);
+  let first := put(e + 2, args);
+  let high := if op = 31 then put(e + 3, cell(args + 5)) else 0;
+  1
+
+partial def arrTypeInit(e: u64, env: u64) : u64 :=
+  if cell(e) = 30 then arrTypeItems(cell(e + 2), env) else
+  if arrOp(e, env) = 31 then arrTypeCall(e, env, 31) else tyExpr(e, env, 0)
+
+-- The proof term and the safety check bind each initializer once. Use the
+-- spare symbol v(item+1) so a nested let at item keeps its own symbol.
+partial def smArrWord(n: u64) : u64 :=
+  let head := smText("(_ bv");
+  let value := smNumber(n);
+  smText(" 64)")
+
+partial def smArrLength(view: u64) : u64 :=
+  if cell(view) = 30 then smArrWord(cell(view + 8)) else
+  let high := smName("(bvsub v", cell(view + 3) + 1);
+  let low := smName(" v", cell(view + 2) + 1);
+  smText(")")
+
+partial def smArrBindings(item: u64, local: bool) : u64 :=
+  if item = 0 then 0 else
+  let bind := if !local then smBind(item + 1, item) else (
+    let name := smName("(v", item + 1);
+    let value := smArg(item);
+    smText(")"));
+  smArrBindings(cell(item + 5), local)
+
+partial def smArrLet(init: u64, body: u64) : u64 :=
+  if cell(init + 2) = 0 then smTerm(body) else
+  let head := smText("(let (");
+  let vars := smArrBindings(cell(init + 2), true);
+  let close := smText(") ");
+  let term := smTerm(body);
+  smText(")")
+
+partial def smArrBounds(view: u64) : u64 :=
+  let mark := smStart();
+  let low := smName("(and (bvule v", cell(view + 2) + 1);
+  let high := smName(" v", cell(view + 3) + 1);
+  let upper := smName(") (bvule v", cell(view + 3) + 1);
+  let space := smChar(32);
+  let limit := smArrLength(cell(view + 7));
+  let close := smText("))");
+  smProve(mark, view, "cannot prove slice bounds: start <= end <= length")
+
+partial def smArrCheckLet(init: u64, body: u64) : u64 :=
+  let mark := cell(151);
+  let checked := smCheckArgs(cell(init + 2));
+  let defs := smArrBindings(cell(init + 2), false);
+  let safe := if cell(init) = 31 then smArrBounds(init) else 0;
+  let rest := smCheck(body);
+  put(151, mark)
+
+partial def smArrCheckGet(e: u64) : u64 :=
+  let index := cell(e + 2);
+  let checked := smCheck(index);
+  let mark := smStart();
+  let head := smText("(bvult ");
+  let value := smTerm(index);
+  let space := smChar(32);
+  let limit := smArrLength(cell(e + 7));
+  let close := smText(")");
+  smProve(mark, e, "cannot prove array index < length")
+
+partial def arrOwner(view: u64) : u64 :=
+  if cell(view) = 30 then view else arrOwner(cell(view + 7))
+
+-- Each slice lies inside its parent. Thus every intermediate offset plus
+-- the relative index is within the owner, and no addition can wrap.
+partial def smArrIndex(view: u64, index: u64) : u64 :=
+  if cell(view) = 30 then smTerm(index) else
+  let low := smName("(bvadd v", cell(view + 2) + 1);
+  let space := smChar(32);
+  let rest := smArrIndex(cell(view + 7), index);
+  smText(")")
+
+partial def smArrSelect(e: u64, item: u64, i: u64) : u64 :=
+  if item = 0 then smArrWord(0) else
+  if cell(item + 5) = 0 then smName("v", item + 1) else
+  let test := smName("(ite (= i", e);
+  let space := smChar(32);
+  let key := smArrWord(i);
+  let value := smName(") v", item + 1);
+  let sep := smChar(32);
+  let rest := smArrSelect(e, cell(item + 5), i + 1);
+  smText(")")
+
+partial def smArrGet(e: u64) : u64 :=
+  let view := cell(e + 7);
+  let name := smName("(let ((i", e);
+  let space := smChar(32);
+  let index := smArrIndex(view, cell(e + 2));
+  let close := smText(")) ");
+  let value := smArrSelect(e, cell(arrOwner(view) + 2), 0);
+  smText(")")
+
+-- Reserve contiguous words separately from expression temporaries. Literals
+-- can initialize their final slots directly on both native backends.
+partial def arrPlanItems(item: u64, slot: u64) : u64 :=
+  if item = 0 then 0 else
+  let plan := if cell(item) = 1 then put(item + 9, slot) else cgPlan(item);
+  arrPlanItems(cell(item + 5), slot + 8)
+
+partial def arrPlan(e: u64) : u64 :=
+  let base := put(e + 9, cell(200));
+  let top := put(200, base + 8 * cell(e + 8));
+  let items := arrPlanItems(cell(e + 2), base);
+  base
+
+partial def arrEval(e: u64) : u64 :=
+  if targetX64() then xExpr(e, false) else cgExpr(e, false)
+
+partial def arrInit(item: u64, slot: u64) : u64 :=
+  if item = 0 then 0 else
+  let value := arrEval(item);
+  let copy := if value = slot then 0 else if targetX64() then xMove(slot, value) else cgMove(slot, value);
+  arrInit(cell(item + 5), slot + 8)
+
+-- Slice slots store absolute starting indices, not addresses. The original
+-- lo/hi slots are immutable and remain live for len. Only get emits a load.
+partial def arrAccess(e: u64, dst: u64) : u64 :=
+  let view := cell(e + 7);
+  let index := arrEval(cell(e + 2));
+  let upper := if cell(e) = 31 then arrEval(cell(e + 3)) else 0;
+  let owner := arrOwner(view);
+  let base := cgSlotOf(owner);
+  if targetX64() then (
+    let relative := xLoad(0, index);
+    let absolute := if view = owner then 0 else (let start := xLoad(1, cgSlotOf(view)); xWordOp(10, 0));
+    let read := if cell(e) = 31 then 0 else if cell(owner + 8) = 0 then xImm(0) else (
+      let load := xThree(72, 139, 132); -- mov rax, [rsp + rax*8 + base]
+      let scale := xByte(196);
+      xDword(base));
+    xStore(0, dst)) else
+  let relative := loadReg(9, index);
+  let absolute := if view = owner then 0 else (let start := loadReg(10, cgSlotOf(view)); wordOp(10, 0, 9, 9, 10));
+  let read := if cell(e) = 31 then 0 else if cell(owner + 8) = 0 then imm(9, 0) else (
+    let address := emit(2432697322 + base * 1024); -- add x10, sp, #base
+    emit(4167661897)); -- ldr x9, [x10, x9, lsl #3]
+  storeReg(9, dst)
+
+partial def arrLength(view: u64, dst: u64) : u64 :=
+  if targetX64() then (
+    let value := if cell(view) = 30 then xImm(cell(view + 8)) else (
+      let hi := xLoad(0, cgSlotOf(cell(view + 3)));
+      let lo := xLoad(1, cgSlotOf(cell(view + 2)));
+      xWordOp(11, 0));
+    xStore(0, dst)) else
+  let value := if cell(view) = 30 then imm(9, cell(view + 8)) else (
+    let hi := loadReg(9, cgSlotOf(cell(view + 3)));
+    let lo := loadReg(10, cgSlotOf(cell(view + 2)));
+    wordOp(11, 0, 9, 9, 10));
+  storeReg(9, dst)
+
+partial def arrEmit(e: u64, dst: u64) : u64 :=
+  if cell(e) = 30 then arrInit(cell(e + 2), dst) else
+  if cell(e) = 32 then arrLength(cell(e + 7), dst) else arrAccess(e, dst)

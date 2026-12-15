@@ -1,0 +1,59 @@
+-- Local controls never enter model history and are not provider tools.
+partial def showPolicy() : u64 :=
+  let label := log("fnav policy: ");
+  let value := meterNumber(ptr(rtRoot(), 33));
+  newline(2)
+
+partial def climbPolicy() : u64 :=
+  let run := kitExec("fnav", "", "--climb", env("FIRE_CODE_BASE"), 0, 0);
+  let text := ptr(run, 1);
+  let value := sys_strtoul(text, 0, 10);
+  let valid := ptr(run, 0) = 0 && ptr(run, 2) = 0 && len(text) > 0 && len(text) <= 3 &&
+    sys_strspn(text, "0123456789") = len(text) && value > 0 && value <= 255;
+  let release := sys_free(text);
+  let free := sys_free(run);
+  if !valid then (let msg := note("No validated improvement. Current policy unchanged."); 1) else
+  let set := store(rtRoot(), 33, value);
+  let shown := showPolicy();
+  0
+
+partial def policyCommand(line: u64) : u64 :=
+  if !hasKit() then note("Use --plan or --build to enable fnav.") else
+  if eq(line, "/policy") then showPolicy() else
+  if eq(line, "/policy climb") then climbPolicy() else
+  if eq(line, "/policy baseline") then (let original := store(rtRoot(), 33, 65); showPolicy()) else
+  if eq(line, "/policy reset") then (let reset := store(rtRoot(), 33, navDefaultPolicy()); showPolicy()) else
+  note("/policy [climb|baseline|reset]")
+
+partial def localCodeTool(op: u64, args: u64) : u64 :=
+  if kitName(op) then (
+    let run := kitRun(op, args);
+    if run = 0 then toolFailure(0, "codemode: invalid tool arguments or workspace path") else returnOutput(0, run, false)) else
+  if !eq(op, "read_file") then toolFailure(0, "codemode: local programs only allow read_file and the six read-only tools") else
+  let data := workspaceFile(textOf(args, "path"), 0, 0);
+  if data = 0 then toolFailure(0, "codemode: expected a readable workspace file up to 16 KiB") else
+  let save := store(rtRoot(), 47, data);
+  0
+
+partial def localTool(line: u64) : u64 :=
+  let sep := sys_strchr(line, 32);
+  if sep = 0 then note("/tool NAME JSON") else
+  let split := rtSetByte(sep, 0);
+  kitLocal(line, sep + 1)
+
+partial def localLoop(status: u64) : u64 :=
+  let prompt := if sys_isatty(0) = 1 then log("local> ") else 0;
+  let line := inputLine();
+  if line = 0 || eq(line, "/quit") then status else
+  let code := if eq(line, "/tools") then note("fnav  fgrep  ffd  fdu  fjq  fawk") else
+    if sys_strncmp(line, "/policy", 7) = 0 then policyCommand(line) else
+    if sys_strncmp(line, "/tool ", 6) = 0 then localTool(line + 6) else
+    if sys_strncmp(line, "/code ", 6) = 0 then codeWithTools(0, line + 6, true) else
+    note("/tools  /tool NAME JSON  /code PROGRAM  /policy [climb|baseline|reset]  /quit");
+  let free := sys_free(line);
+  localLoop(if code = 0 then status else code)
+
+partial def localSession() : u64 :=
+  let mode := store(rtRoot(), 32, 1);
+  let intro := note("Fire Code local | no provider | /tool NAME JSON  /code PROGRAM  /policy [climb|baseline|reset]  /quit");
+  localLoop(0)

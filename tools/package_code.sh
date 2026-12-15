@@ -1,0 +1,63 @@
+#!/bin/sh
+# Build a relocatable Apple Silicon kit from the installed, trusted compiler.
+# Copy an explicit file list, never .fire-build state, sessions or profiles.
+set -eu
+[ "$#" = 1 ] && [ -n "$1" ] || { echo 'usage: ./firec code package NEW_DIRECTORY' >&2; exit 2; }
+case $1 in /*) out=$1 ;; *) out=$PWD/$1 ;; esac
+[ ! -e "$out" ] && [ ! -L "$out" ] || { echo 'Choose a new directory.' >&2; exit 2; }
+cd "$(dirname "$0")/.."
+mkdir -p "$(dirname "$out")"
+work=$(mktemp -d "$(dirname "$out")/.fire-kit.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+mkdir "$work/bin" "$work/.fire-build" "$work/lib" "$work/harness" "$work/harness/lab" \
+      "$work/bootstrap" "$work/examples" "$work/examples/tools" "$work/examples/tools/nav" "$work/bench" "$work/runtime"
+cp .fire-build/code "$work/bin/"
+for name in fgrep ffd fdu fjq fawk fnav; do cp ".fire-build/tools/$name" "$work/bin/"; done
+cp .fire-build/firec "$work/.fire-build/"
+CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o "$work/.fire-build/firepkg" bootstrap/packages.go
+goroot=$(go env GOROOT)
+if [ ! -f "$goroot/LICENSE" ]; then goroot=$goroot/..; fi
+cp "$goroot/LICENSE" "$work/lib/go-LICENSE"
+cp firec VERSION README.md SECURITY.md "$work/"
+# Optional portable driver and preview lab; not on the native agent path.
+cp fire syntax.py check.py proof.py lint.py backend.py native.py leaf.py arm64.py macho.py darwin.py \
+   zig_port.py zig_bindings.py wasm.py wasm_bindings.py "$work/"
+cp harness/launch.sh harness/graff.sh "$work/harness/"
+for name in agent base codemode codetext context demo events execution files graff http interactions local main models preview process provider routes stream swarm tool toolbox websocket wire workspace; do
+    cp "harness/$name.fire" "$work/harness/"
+done
+for name in archive.py fixtures.py lab.py policy.py worker.js worker.sb; do cp "harness/lab/$name" "$work/harness/lab/"; done
+for name in arm array climb console core frame generate grid gridarm grideval gridmetal heap heap_proof heapcode ownership leaf loop mapcode matrix nat neon object parallel parse proof types wave x64 xfunction xgenerate xgrid xobject; do
+    cp "bootstrap/$name.fire" "$work/bootstrap/"
+done
+cp bootstrap/link.sh bootstrap/build-cache.sh bootstrap/console.tbd bootstrap/project.sh bootstrap/tune.py "$work/bootstrap/"
+cp runtime/heap.c runtime/distances.c runtime/grid.h runtime/cache.c runtime/http.c runtime/websocket.m runtime/metal.h runtime/metal.m runtime/parallel.m runtime/plan.h runtime/tune.m "$work/runtime/"
+cp bench/diagonal.fire bench/levenshtein.fire bench/metal.fire bench/pairs.fire bench/levenshtein.m "$work/bench/"
+cp examples/broken.fire examples/queens.fire examples/ring.fire "$work/examples/"
+cp examples/tools/sample.csv examples/tools/sample.json examples/tools/README.md "$work/examples/tools/"
+for name in fgrep ffd fdu fjq fawk fnav tree; do cp "examples/tools/$name.fire" "$work/examples/tools/"; done
+for name in index query rank proof climb; do cp "examples/tools/nav/$name.fire" "$work/examples/tools/nav/"; done
+cp "$(pkg-config --variable=libdir libcjson)/../LICENSE" "$work/lib/cjson-LICENSE"
+# Only the compiler needs the solver. Relocate the linked dylib and re-sign
+# the copies, never the developer's installed compiler or package manager files.
+solver=$(/usr/bin/otool -L .fire-build/firec | sed -n 's/^[[:space:]]*\(\/.*\/libz3[^ ]*\.dylib\) .*/\1/p')
+[ -f "$solver" ] || { echo 'Expected a local Z3 dylib.' >&2; exit 1; }
+cp -L "$solver" "$work/lib/libz3.dylib"
+cp "$(dirname "$solver")/../LICENSE.txt" "$work/lib/z3-LICENSE"
+cd "$work"
+chmod u+w .fire-build/firec lib/libz3.dylib
+/usr/bin/install_name_tool -id @loader_path/libz3.dylib lib/libz3.dylib
+/usr/bin/install_name_tool -change "$solver" @loader_path/../lib/libz3.dylib .fire-build/firec
+/usr/bin/codesign -f -s - lib/libz3.dylib
+/usr/bin/codesign -f -s - .fire-build/firec
+printf '%s\n' '#!/bin/sh' 'exec "$(dirname "$0")/firec" code "$@"' > fire-code
+chmod 755 fire-code
+# All paths in this fixed allowlist are whitespace-free and relative.
+/usr/bin/find . -type f ! -name SHA256SUMS -print | LC_ALL=C sort | /usr/bin/xargs /usr/bin/shasum -a 256 > SHA256SUMS
+/usr/bin/shasum -a 256 -c SHA256SUMS > /dev/null
+cd /
+[ ! -e "$out" ] && [ ! -L "$out" ] || exit 2
+mv "$work" "$out"
+trap - EXIT INT TERM HUP
+echo "Packaged Fire Code in $out"

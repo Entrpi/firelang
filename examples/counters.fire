@@ -1,0 +1,12 @@
+-- A two-counter machine. Label 0 decrements A or jumps to halt.
+-- Label 1 increments B and jumps back. Label 2 halts, returning B.
+partial def machine(pc: nat, a: nat, b: nat) : nat :=
+  if pc = 0 then
+    if a = 0 then machine(2, a, b)
+    else machine(1, a - 1, b)
+  else if pc = 1 then machine(0, a, b + 1)
+  else b
+
+#eval machine(0, 5, 37)
+#eval machine(0, 1, 18_446_744_073_709_551_615)
+#eval machine(0, 1_000_000, 0)

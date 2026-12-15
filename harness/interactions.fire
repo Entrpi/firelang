@@ -1,0 +1,241 @@
+-- Google Interactions. Keep the full, signed history even when the provider
+-- holds a prefix. Advisers have neither retention nor a continuation cursor.
+partial def interactions() : bool := eq(wireFormat(), "interactions")
+
+partial def interactionStore() : bool :=
+  if !interactions() || isWorker() then false else
+  let choice := sys_getenv("FIRE_INTERACTIONS_STORE");
+  if choice = 0 then eq(env("FIRE_CONTINUE"), "1") else
+  if eq(choice, "0") || eq(choice, "1") then eq(choice, "1") else
+  let invalid := die("FIRE_INTERACTIONS_STORE must be 0 or 1."); false
+
+partial def interactionId(id: u64) : bool :=
+  if id = 0 || len(id) = 0 || len(id) > 256 then false else
+  let n := sys_strspn(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-");
+  n > sys_strspn(id, "._-") && len(id) - n <= 2 && n + sys_strspn(id + n, "=") = len(id)
+
+-- cJSON exposes NUL-terminated strings. Never interpret the first half of an
+-- id containing an escaped NUL as the whole id. Skip escaped backslashes.
+partial def interactionNul(raw: u64) : bool :=
+  let slash := sys_strchr(raw, 92);
+  if slash = 0 || at(slash, 1) = 0 then false else
+  if sys_strncmp(slash + 1, "u0000", 5) = 0 then true else interactionNul(slash + 2)
+
+partial def interactionDecode(raw: u64) : u64 :=
+  if interactions() && interactionNul(raw) then apiError("invalid NUL in interaction response") else apiDecode(raw)
+
+-- Keep the live cursor on the runtime-owned system item, not in any message
+-- sent to the model. Replacing the system or history also drops the cursor.
+partial def interactionForget(history: u64) : u64 :=
+  sys_cJSON_DeleteItemFromObjectCaseSensitive(sys_cJSON_GetArrayItem(history, 0), "google_continuation")
+
+partial def interactionHex(dst: u64, bytes: u64, i: u64) : u64 :=
+  if i = 32 then dst else
+  let alphabet := "0123456789abcdef";
+  let b := at(bytes, i);
+  let hi := rtSetByte(dst + 2 * i, at(alphabet, b / 16));
+  let lo := rtSetByte(dst + 2 * i + 1, at(alphabet, b % 16));
+  interactionHex(dst, bytes, i + 1)
+
+partial def interactionPrefix(items: u64, history: u64, i: u64, n: u64) : u64 :=
+  if i >= n then 0 else
+  let ref := apiNeed(sys_cJSON_AddItemReferenceToArray(items, sys_cJSON_GetArrayItem(history, i)));
+  interactionPrefix(items, history, i + 1, n)
+
+-- Bind the opaque id to this exact route, tool configuration and canonical
+-- prefix (including thought order). Never persist the endpoint, instructions,
+-- credentials or a second copy of the conversation. This detects stale edits;
+-- the editable transcript is not an authentication or authorization source.
+partial def interactionDigest(history: u64, n: u64, id: u64, reply: u64) : u64 :=
+  let doc := apiNeed(sys_cJSON_CreateObject());
+  let provider := apiString(doc, "provider", providerId());
+  let model := apiString(doc, "model", ptr(rtRoot(), 1));
+  let url := apiString(doc, "endpoint", ptr(rtRoot(), 37));
+  let session := apiString(doc, "session", env("FIRE_CONTEXT_DIR"));
+  let key := apiString(doc, "id", id);
+  let system := apiString(doc, "system", textOf(sys_cJSON_GetArrayItem(history, 0), "content"));
+  let tools := if toolLimit() = 0 then 0 else apiTools(doc);
+  let items := apiNeed(sys_cJSON_AddArrayToObject(doc, "items"));
+  let prefix := interactionPrefix(items, history, 1, n);
+  let last := if reply = 0 then 0 else apiNeed(sys_cJSON_AddItemReferenceToArray(items, reply));
+  let raw := apiNeed(sys_cJSON_PrintUnformatted(doc));
+  let drop := sys_cJSON_Delete(doc);
+  let bytes := buf(32);
+  let hash := apiNeed(sys_CC_SHA256(raw, len(raw), bytes));
+  let digest := interactionHex(buf(65), bytes, 0);
+  let release := sys_free(raw);
+  let free := sys_free(bytes);
+  digest
+
+partial def interactionMatch(history: u64, cursor: u64) : bool :=
+  if sys_cJSON_IsObject(cursor) = 0 || sys_cJSON_GetArraySize(cursor) != 3 then false else
+  let n := tokenField(cursor, "count");
+  let id := textOf(cursor, "id");
+  if n < 3 || n > sys_cJSON_GetArraySize(history) || !interactionId(id) then false else
+  let last := sys_cJSON_GetArrayItem(history, n - 1);
+  if !eq(textOf(last, "role"), "assistant") || field(last, "google_order") = 0 then false else
+  let digest := interactionDigest(history, n, id, 0);
+  let same := eq(textOf(cursor, "sha256"), digest);
+  let free := sys_free(digest);
+  same
+
+partial def interactionCursor(history: u64) : u64 :=
+  if !interactionStore() || history != ptr(rtRoot(), 0) then 0 else
+  let cursor := field(sys_cJSON_GetArrayItem(history, 0), "google_continuation");
+  if cursor != 0 && interactionMatch(history, cursor) then cursor else 0
+
+partial def interactionSet(dst: u64, n: u64, id: u64, digest: u64) : u64 :=
+  let cursor := apiNeed(sys_cJSON_AddObjectToObject(dst, "google_continuation"));
+  let key := apiString(cursor, "id", id);
+  let count := eventNumber(cursor, "count", n);
+  apiString(cursor, "sha256", digest)
+
+partial def interactionLink(history: u64) : u64 :=
+  let cursor := interactionCursor(history);
+  if cursor != 0 && tokenField(cursor, "count") < sys_cJSON_GetArraySize(history) then cursor else 0
+
+-- A delta beginning with results still needs the original calls for the
+-- corresponding function names. Full replay always goes through the same encoder.
+partial def interactionInput(root: u64, dst: u64, history: u64, first: u64) : u64 :=
+  let cursor := if first = 1 then interactionLink(history) else 0;
+  if cursor = 0 then interactionHistory(dst, history, first, 0, 0) else
+  let link := apiString(root, "previous_interaction_id", textOf(cursor, "id"));
+  let start := tokenField(cursor, "count");
+  let batch := field(sys_cJSON_GetArrayItem(history, start - 1), "tool_calls");
+  interactionHistory(dst, history, start, batch, 0)
+
+-- Missing ids are allowed (full replay). A malformed, duplicate, conflicting
+-- or wrong-model id poisons this response's cursor, not the answer itself.
+partial def interactionObserve(dst: u64, src: u64, key: u64) : u64 :=
+  if src = 0 || !interactionStore() then 0 else
+  let item := sys_cJSON_DetachItemFromObjectCaseSensitive(src, "id");
+  let id := sys_cJSON_GetStringValue(item);
+  let parent := field(src, "previous_interaction_id");
+  let wrong := (field(src, "model") != 0 && !eq(textOf(src, "model"), ptr(rtRoot(), 1))) ||
+    (parent != 0 && sys_cJSON_IsNull(parent) = 0 && (!interactionId(sys_cJSON_GetStringValue(parent)) ||
+      !eq(textOf(src, "previous_interaction_id"), textOf(interactionLink(ptr(rtRoot(), 0)), "id"))));
+  if item = 0 && !wrong then 0 else
+  let valid := !wrong && interactionId(id) && field(src, "id") = 0 && (field(dst, key) = 0 || eq(textOf(dst, key), id));
+  let old := sys_cJSON_DeleteItemFromObjectCaseSensitive(dst, key);
+  let copy := apiString(dst, key, if valid then id else "");
+  sys_cJSON_Delete(item)
+
+-- Run only after the executor has accepted the whole reply, before a tool can
+-- replace the history. The temporary id never becomes a transcript message.
+partial def interactionAccept(reply: u64) : u64 :=
+  if !interactionStore() then 0 else
+  let history := ptr(rtRoot(), 0);
+  let clear := interactionForget(history);
+  let item := sys_cJSON_DetachItemFromObjectCaseSensitive(reply, "google_id");
+  let id := sys_cJSON_GetStringValue(item);
+  let save := if !interactionId(id) then 0 else (
+    let n := sys_cJSON_GetArraySize(history);
+    let digest := interactionDigest(history, n, id, reply);
+    let cursor := interactionSet(sys_cJSON_GetArrayItem(history, 0), n + 1, id, digest);
+    sys_free(digest));
+  sys_cJSON_Delete(item)
+
+partial def interactionText(item: u64, key: u64, text: u64) : u64 :=
+  let parts := apiNeed(sys_cJSON_AddArrayToObject(item, key));
+  apiString(blockObject(parts, "text"), "text", text)
+
+partial def interactionCall(dst: u64, call: u64) : u64 :=
+  let fn := field(call, "function");
+  let step := blockObject(dst, "function_call");
+  let id := apiString(step, "id", textOf(call, "id"));
+  let name := apiString(step, "name", textOf(fn, "name"));
+  apiNeed(sys_cJSON_AddItemToObject(step, "arguments", sys_cJSON_ParseWithOpts(textOf(fn, "arguments"), 0, 1)))
+
+-- The order vector holds byte lengths, signature strings and call markers.
+-- Validate saved metadata against canonical text/calls before replaying it.
+partial def interactionOrder(dst: u64, order: u64, i: u64, text: u64, calls: u64, j: u64) : bool :=
+  let mark := sys_cJSON_GetArrayItem(order, i);
+  if mark = 0 then len(text) = 0 && sys_cJSON_GetArraySize(calls) = j else
+  if i >= 256 then false else
+  if eq(textOf(mark, "type"), "thought") then (
+    let sig := textOf(mark, "signature");
+    let copy := if dst = 0 then 0 else apiString(blockObject(dst, "thought"), "signature", sig);
+    len(sig) != 0 && interactionOrder(dst, order, i + 1, text, calls, j)) else
+  if eq(textOf(mark, "type"), "function_call") then (
+    let call := sys_cJSON_GetArrayItem(calls, j);
+    if call = 0 then false else
+    let copy := if dst = 0 then 0 else interactionCall(dst, call);
+    interactionOrder(dst, order, i + 1, text, calls, j + 1)) else
+  let size := tokenField(mark, "bytes");
+  if !eq(textOf(mark, "type"), "model_output") || size > len(text) || (at(text, size) >= 128 && at(text, size) < 192) then false else
+  let copy := if dst = 0 then 0 else (
+    let span := apiNeed(sys_strndup(text, size));
+    let part := interactionText(blockObject(dst, "model_output"), "content", span);
+    sys_free(span));
+  interactionOrder(dst, order, i + 1, text + size, calls, j)
+
+partial def interactionHistory(dst: u64, history: u64, i: u64, batch: u64, j: u64) : u64 :=
+  let item := sys_cJSON_GetArrayItem(history, i);
+  if item = 0 then 0 else
+  let role := textOf(item, "role");
+  let text := textOf(item, "content");
+  if eq(role, "tool") then (
+    let step := blockObject(dst, "function_result");
+    let id := apiString(step, "call_id", textOf(item, "tool_call_id"));
+    let name := apiString(step, "name", textOf(field(sys_cJSON_GetArrayItem(batch, j), "function"), "name"));
+    let output := interactionText(step, "result", if len(text) = 0 then "(no output)" else text);
+    interactionHistory(dst, history, i + 1, batch, j + 1)) else
+  let calls := field(item, "tool_calls");
+  let order := field(item, "google_order");
+  let emit := if eq(role, "user") then apiString(blockObject(dst, "user_input"), "content", text) else
+    if order != 0 then (if interactionOrder(dst, order, 0, text, calls, 0) then 0 else die("invalid interaction history")) else (
+      let output := if len(text) = 0 then 0 else interactionText(blockObject(dst, "model_output"), "content", text);
+      interactionCalls(dst, calls, 0));
+  interactionHistory(dst, history, i + 1, calls, 0)
+
+partial def interactionCalls(dst: u64, calls: u64, i: u64) : u64 :=
+  let call := sys_cJSON_GetArrayItem(calls, i);
+  if call = 0 then 0 else
+  let step := interactionCall(dst, call);
+  interactionCalls(dst, calls, i + 1)
+
+partial def interactionParts(parts: u64, i: u64, text: u64) : bool :=
+  let part := sys_cJSON_GetArrayItem(parts, i);
+  if part = 0 then true else
+  if i >= 256 || !eq(textOf(part, "type"), "text") || sys_cJSON_IsString(field(part, "text")) = 0 then false else
+  let append := sys_strcat(text, textOf(part, "text"));
+  interactionParts(parts, i + 1, text)
+
+partial def interactionSteps(steps: u64, i: u64, text: u64, calls: u64, order: u64) : bool :=
+  let step := sys_cJSON_GetArrayItem(steps, i);
+  if step = 0 then true else if i >= 256 then false else
+  let kind := textOf(step, "type");
+  let ok := if eq(kind, "thought") then (
+    let sig := textOf(step, "signature");
+    let copy := if len(sig) = 0 then 0 else apiString(blockObject(order, kind), "signature", sig);
+    true) else if eq(kind, "model_output") then (
+    let parts := field(step, "content");
+    let start := len(text);
+    if sys_cJSON_IsArray(parts) = 0 || !interactionParts(parts, 0, text) then false else
+    let mark := eventNumber(blockObject(order, kind), "bytes", len(text) - start);
+    true) else if eq(kind, "function_call") then (
+    let args := field(step, "arguments");
+    if sys_cJSON_IsObject(args) = 0 || sys_cJSON_GetArraySize(calls) >= 8 then false else
+    let raw := apiNeed(sys_cJSON_PrintUnformatted(args));
+    let proposal := addProposal(calls, textOf(step, "id"), textOf(step, "name"), raw);
+    let free := sys_free(raw);
+    let mark := blockObject(order, kind);
+    true) else false;
+  ok && interactionSteps(steps, i + 1, text, calls, order)
+
+partial def interactionReply(response: u64) : u64 :=
+  let status := textOf(response, "status");
+  let steps := field(response, "steps");
+  if !(eq(status, "completed") || eq(status, "requires_action")) || sys_cJSON_IsArray(steps) = 0 then 0 else
+  let text := buf(1048577);
+  let calls := apiNeed(sys_cJSON_CreateArray());
+  let order := apiNeed(sys_cJSON_CreateArray());
+  let ok := interactionSteps(steps, 0, text, calls, order);
+  let n := sys_cJSON_GetArraySize(calls);
+  let valid := ok && (n != 0 || (eq(status, "completed") && len(text) != 0));
+  let reply := if valid then apiNeed(message("assistant", text)) else 0;
+  let release := sys_free(text);
+  let batch := if valid && n > 0 then apiNeed(sys_cJSON_AddItemToObject(reply, "tool_calls", calls)) else sys_cJSON_Delete(calls);
+  let meta := if valid then apiNeed(sys_cJSON_AddItemToObject(reply, "google_order", order)) else sys_cJSON_Delete(order);
+  let candidate := if valid then interactionObserve(reply, response, "google_id") else 0;
+  reply

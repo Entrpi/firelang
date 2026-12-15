@@ -1,0 +1,17 @@
+/.fire-build/
+/.graff/
+/.harness/
+/.mcp.json
+.env
+.env.*
+.DS_Store
+*.o
+*.obj
+*.pdb
+/target/
+/dist/
+/examples/typescript/queue.wasm
+/examples/typescript/queue.mjs
+/examples/typescript/queue.d.mts
+/examples/typescript/demo.mjs
+__pycache__/

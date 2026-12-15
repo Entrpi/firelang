@@ -1,0 +1,58 @@
+-- The scheduler supplies disjoint destination and five immutable slices
+-- of equal length. Advance exactly one or eight elements per iteration.
+partial def gridLoads(i: u64, vector: bool) : u64 :=
+  if i = 5 then 0 else
+  let narrow := i >= 3;
+  let op := if vector then (if narrow then 4232086528 else 1019282432) else
+            (if narrow then 943723520 else 2017469440);
+  let r := if vector then i else i + 7;
+  let load := emit(op + (i + 1) * 32 + r);
+  let widen := if vector && narrow then emit(789095424 + r * 33) else 0;
+  gridLoads(i + 1, vector)
+
+partial def gridSweep(fn: u64, vector: bool) : u64 :=
+  let body := cell(fn + 6);
+  let start := pc();
+  let packed := if !vector then 0 else (
+    let lanes := leafParams(cell(fn + 2), 0);
+    let compare := emit(4043317471); -- cmp x6, #8
+    let short := emit(0);
+    let loop := pc();
+    let loads := gridLoads(0, true);
+    let value := neonValue(body, 16); -- keep scratch separate from the five input lanes
+    if value = 32 then fail(pos(cell(fn + 1)), "@grid exceeds vector register limit") else
+    let store := emit(1015088128 + value);
+    let dec := emit(3506446534);
+    let more := emit(4043317471);
+    let again := emit(1409286146 + (loop - pc()) % 524288 * 32);
+    neonExit(short));
+  let params := leafParams(cell(fn + 2), 7);
+  let empty := emit(0);
+  let loop := pc();
+  let loads := gridLoads(0, false);
+  let value := loopExpr(body, 12);
+  if value = 32 then fail(pos(cell(fn + 1)), "@grid exceeds scalar register limit") else
+  let store := emit(2013275136 + value); -- strh wV, [x0], #2
+  let dec := emit(4043310278);
+  let more := emit(1409286145 + (loop - pc()) % 524288 * 32);
+  let skip := patch(empty, 3019898886 + (pc() - empty) * 32); -- cbz x6, done
+  let ret := emit(3596551104);
+  start
+
+-- The native benchmark requests a descriptor, not an unchecked ABI for
+-- scalar Fire functions. The normal map and this export use identical code.
+partial def gridExport(fn: u64) : u64 :=
+  if cell(5) != 0 || fn = 0 || cell(fn + 7) != 0 ||
+     (cell(fn + 13) != 5 && !(cell(fn + 13) = 6 && cell(fn + 11) = 1)) then
+    fail(0, "--grid expects one vectorizable checked matrix or @grid def on Apple Silicon") else
+  let name := put(258, "_fire_grid_descriptor");
+  let scalar := gridSweep(fn, false);
+  let vector := gridSweep(fn, true);
+  let start := entry(pc());
+  let s := parAddress(4, scalar);
+  let v := parAddress(5, vector);
+  let shader := gridShader(fn);
+  let save := emit(4177526788);
+  let simd := emit(4177527813);
+  let metal := emit(4177528838);
+  emit(3596551104)

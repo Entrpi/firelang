@@ -1,0 +1,10 @@
+-- One checked definition, three possible execution paths.
+@parallel
+def score(x: u64) : u64
+  requires x < 16_777_216
+  ensures result >= x
+:= if x < 100 then x * x + 1 else x * 3 + 7
+
+#eval [0, 3, 10, 100].map(score)
+#eval range(1003).map(score).sum()
+#eval range(4194304).map(score).sum()

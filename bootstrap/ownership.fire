@@ -1,0 +1,123 @@
+-- Affine ownership is a separate pass over resolved names, never a side
+-- effect of inference. Live owners form [binding, shared loans, next] lists.
+-- On exit E[10] = 1 / P[6] = 0 asks both backends to drop the owner.
+partial def ownLive(ref: u64) : bool :=
+  if cell(ref) = 7 then cell(ref + 10) = 1 else cell(ref + 6) = 0
+
+partial def ownState(ref: u64, live: bool) : u64 :=
+  if cell(ref) = 7 then put(ref + 10, if live then 1 else 0) else
+  put(ref + 6, if live then 0 else 1)
+
+partial def ownPush(ref: u64, env: u64) : u64 :=
+  let link := alloc(3);
+  let name := put(link, ref);
+  let next := put(link + 2, env);
+  let live := ownState(ref, true);
+  link
+
+partial def ownParams(p: u64, env: u64) : u64 :=
+  if p = 0 then env else
+  if cell(p + 1) >= 4 && cell(105) != 0 then fail(pos(cell(p)), "heap parameters require a total definition") else
+  let heap := if cell(p + 1) >= 4 then put(106, 1) else 0;
+  let next := if cell(p + 1) = 4 then ownPush(p, env) else env;
+  ownParams(cell(p + 2), next)
+
+partial def ownFind(ref: u64, env: u64) : u64 :=
+  if env = 0 then fail(0, "missing owner in checked scope") else
+  if cell(env) = ref then env else ownFind(ref, cell(env + 2))
+
+partial def ownAccess(e: u64, env: u64, take: bool) : u64 :=
+  let ref := cell(e + 7);
+  let at := pos(cell(e + 1));
+  if ref = 0 then fail(at, "cannot transfer a proof result") else
+  let link := ownFind(ref, env);
+  if !ownLive(ref) then fail(at, "use of moved Buffer; ownership already transferred or dropped") else
+  if !take then (let loan := put(link + 1, cell(link + 1) + 1); link) else
+  if cell(link + 1) != 0 then fail(at, "cannot move or write a Buffer while shared reads are live") else
+  ownState(ref, false)
+
+-- A View is either a named loan (already held by its enclosing scope) or
+-- a fresh borrow. Never let a temporary owner die behind a returned View.
+partial def ownBorrow(e: u64, env: u64) : u64 :=
+  let a := if cell(e) = 39 then cell(e + 2) else e;
+  if cell(a) != 5 then fail(pos(cell(a + 1)), "a View cannot escape an expression; borrow a named owner") else
+  if cell(a + 6) = 5 || cell(a + 7) = 0 then 0 else ownAccess(a, env, false)
+
+partial def ownRelease(link: u64) : u64 :=
+  if link = 0 then 0 else put(link + 1, cell(link + 1) - 1)
+
+-- A loan passed in an argument must remain active while evaluating all
+-- later arguments, not just until the end of the borrow expression.
+partial def ownArgs(a: u64, env: u64) : u64 :=
+  if a = 0 then 0 else
+  let loan := if cell(a + 6) = 5 then ownBorrow(a, env) else (let value := ownExpr(a, env); 0);
+  let rest := ownArgs(cell(a + 5), env);
+  ownRelease(loan)
+
+partial def ownLet(e: u64, env: u64) : u64 :=
+  let a := cell(e + 2);
+  let ty := cell(a + 6);
+  let loan := if ty = 5 then ownBorrow(a, env) else (let init := ownExpr(a, env); 0);
+  let inner := if ty = 4 then ownPush(e, env) else env;
+  let body := ownExpr(cell(e + 3), inner);
+  ownRelease(loan)
+
+-- Both arms start with the same owners. Compare their exit states rather
+-- than inventing a runtime drop flag. A short-circuit has an empty arm.
+partial def ownSnapshot(env: u64) : u64 :=
+  if env = 0 then 0 else
+  let state := alloc(3);
+  let start := put(state, if ownLive(cell(env)) then 1 else 0);
+  let next := put(state + 2, ownSnapshot(cell(env + 2)));
+  state
+
+partial def ownMerge(env: u64, state: u64, at: u64, restore: bool) : u64 :=
+  if env = 0 then 0 else
+  let live := if ownLive(cell(env)) then 1 else 0;
+  let check := if restore then (
+    let yes := put(state + 1, live);
+    ownState(cell(env), cell(state) = 1)) else
+    if live != cell(state + 1) then fail(at, "both branches must transfer the same Buffer owners") else 0;
+  ownMerge(cell(env + 2), cell(state + 2), at, restore)
+
+partial def ownExpr(e: u64, env: u64) : u64 :=
+  if e = 0 then 0 else
+  let op := cell(e);
+  let a := cell(e + 2);
+  let b := cell(e + 3);
+  let at := pos(cell(e + 1));
+  if cell(105) != 0 && (op >= 34 || cell(e + 6) >= 4) then fail(at, "heap operations require a total definition") else
+  if op = 5 && cell(e + 6) = 4 then ownAccess(e, env, true) else
+  if op <= 5 || op = 32 then 0 else
+  if op = 7 then ownLet(e, env) else
+  if op = 35 || op = 36 || op = 39 || op = 42 then (
+    let loan := ownBorrow(a, env);
+    let rest := ownArgs(cell(a + 5), env);
+    ownRelease(loan)) else
+  -- In-place mapping has no separate source loan: move the unique owner.
+  if op = 41 then ownExpr(a, env) else
+  if op = 40 then (
+    let source := cell(a + 5);
+    if cell(a) = 5 && cell(a + 7) = cell(source + 7) then fail(at, "parMap cannot read and write the same Buffer") else
+    let dst := ownExpr(a, env);
+    ownRelease(ownBorrow(source, env))) else
+  if op = 6 || op >= 30 then ownArgs(a, env) else
+  let first := ownExpr(a, env);
+  if op != 8 && op < 21 then ownExpr(b, env) else
+  let state := ownSnapshot(env);
+  let yes := ownExpr(b, env);
+  let restore := ownMerge(env, state, at, true);
+  let no := if op = 8 then ownExpr(cell(e + 4), env) else 0;
+  ownMerge(env, state, at, false)
+
+-- Proof-only clauses use immutable snapshots and never transfer storage.
+partial def ownDecl(d: u64) : u64 :=
+  if cell(d + 13) = 6 then 0 else
+  let kind := cell(d);
+  let ty := cell(d + 3);
+  let at := pos(cell(d + 1));
+  if ty = 5 then fail(at, "a borrowed View cannot escape its scope") else
+  if ty = 4 && kind != 1 then fail(at, "only a total definition can return a Buffer") else
+  let mode := put(105, if kind = 2 then 1 else 0);
+  let env := ownParams(cell(d + 2), 0);
+  if cell(106) = 0 then 0 else ownExpr(cell(d + 6), env)

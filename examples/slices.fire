@@ -1,0 +1,11 @@
+-- Own a fixed array in this frame. The two views borrow it without copying.
+def middle(i: u64) : u64
+  requires i < 2
+  ensures result = if i = 0 then 20 else 30
+:= let values := [10, 20, 30, 40];
+   let tail := slice(values, 1, len(values));
+   let window := slice(tail, 0, 2);
+   get(window, i)
+
+#eval middle(0)
+#eval middle(1)

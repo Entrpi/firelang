@@ -1,0 +1,50 @@
+-- Benchmark-only system Fire. The driver supplies 2..88 (pointer, length)
+-- records with at most 750 ASCII bytes per word. Rows and results use u64.
+-- Store only columns 1..m. Column zero is the row index.
+partial def initialize(row: u64, m: u64, j: u64) : u64 :=
+  if j = m then 0 else
+  let saved := rtStore(row + j * 8, j + 1);
+  initialize(row, m, j + 1)
+
+-- Finish any rows left over after processing full blocks. Save the old
+-- cell as the next diagonal before overwriting it in place.
+partial def columns(p: u64, end: u64, ch: u64, row: u64, d: u64, left: u64) : u64 :=
+  if p = end then left else
+  let above := rtLoad(row);
+  let value := d + (if rtByte(p) != ch && above >= d && left >= d then 1 else 0);
+  let saved := rtStore(row, value);
+  columns(p + 1, end, ch, row + 8, above, value)
+
+-- Stream three rows through one buffer. Each neighbor of the
+-- diagonal d differs from it by at most one. Thus min(d + mismatch,
+-- above + 1, left + 1) is d or d+1; increment only on the three tests below.
+-- For the next row, the old left becomes its diagonal, the new cell its above.
+partial def block(p: u64, end: u64, chars: u64, row: u64, d: u64, left0: u64, left1: u64, left2: u64) : u64 :=
+  if p = end then left2 else
+  let x := rtByte(p);
+  let above := rtLoad(row);
+  let v0 := d + (if x != rtByte(chars) && above >= d && left0 >= d then 1 else 0);
+  let v1 := left0 + (if x != rtByte(chars + 1) && v0 >= left0 && left1 >= left0 then 1 else 0);
+  let v2 := left1 + (if x != rtByte(chars + 2) && v1 >= left1 && left2 >= left1 then 1 else 0);
+  let saved := rtStore(row, v2);
+  block(p + 1, end, chars, row + 8, above, v0, v1, v2)
+
+partial def rows(a: u64, m: u64, b: u64, n: u64, row: u64, i: u64) : u64 :=
+  if i = n then rtLoad(row + (m - 1) * 8) else
+  if i + 3 > n then (
+    let last := columns(a, a + m, rtByte(b + i), row, i, i + 1);
+    rows(a, m, b, n, row, i + 1)) else
+  let filled := block(a, a + m, b + i, row, i, i + 1, i + 2, i + 3);
+  rows(a, m, b, n, row, i + 3)
+
+-- Use the shorter word for columns. Allocation failure is outside the
+-- valid distance range; the caller releases the result buffer and returns null.
+partial def distance(a: u64, m: u64, b: u64, n: u64) : u64 :=
+  if m > n then distance(b, n, a, m) else
+  if m = 0 then n else
+  let buf := sys_malloc(m * 8);
+  if buf = 0 then 751 else
+  let init := initialize(buf, m, 0);
+  let answer := rows(a, m, b, n, buf, 0);
+  let release := sys_free(buf);
+  answer

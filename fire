@@ -1,0 +1,302 @@
+#!/bin/sh
+""":"
+# Direct invocation uses the native driver. Explicit `python3 fire` and
+# the portable zipapp below still work without a native installation.
+case ${1:-} in
+    port|wasm|lint|emit-c|zig-lib) exec python3 "$0" "$@" ;;
+esac
+launcher=$0
+case $launcher in /*) ;; *) launcher=$PWD/$launcher ;; esac
+while [ -L "$launcher" ]; do
+    link=$(readlink "$launcher") || exit 1
+    case $link in /*) launcher=$link ;; *) launcher=${launcher%/*}/$link ;; esac
+done
+# shellcheck source=firec
+. "${launcher%/*}/firec"
+exit $?
+":"""
+"""Fire: port scalar Zig, check proofs, build native programs or export a library."""
+import argparse
+from bisect import bisect_right
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+import darwin
+from backend import emit, uses_gmp
+from check import Checker
+from lint import Finding, lint
+from syntax import Eval, FireError, parse
+from zig_bindings import bindings, exportable
+from zig_port import port
+
+
+CROSS_TARGETS = {
+    'linux-x64': 'x86_64-linux-musl', 'linux-arm64': 'aarch64-linux-musl',
+    'windows-x64': 'x86_64-windows-gnu', 'windows-arm64': 'aarch64-windows-gnu',
+    'macos-x64': 'x86_64-macos', 'macos-arm64': 'aarch64-macos',
+}
+
+
+def compile_c(program, gmp, target, library, cross):
+    if cross and gmp:
+        raise RuntimeError('--target supports scalar programs only; build nat locally with GMP')
+    if cross or (sys.platform == 'win32' and shutil.which('zig')):
+        compiler = ['zig', 'cc']
+        if cross:
+            compiler.extend(['-target', CROSS_TARGETS[cross]])
+    else:
+        compiler = next(([cc] for cc in ('clang', 'gcc', 'cc') if shutil.which(cc)), ['zig', 'cc'])
+    if not shutil.which(compiler[0]):
+        raise RuntimeError('install Zig for --target' if cross else 'install Clang, GCC or Zig for native builds')
+    flags = ['-c'] if library else []
+    if gmp:
+        opts = ['--cflags'] if library else ['--cflags', '--libs']
+        out = subprocess.check_output(['pkg-config', *opts, 'gmp'], text=True)
+        flags.extend(shlex.split(out))
+    # Use a fresh file: some compiler drivers add a suffix to extensionless
+    # Windows targets. Replace the requested destination only after success.
+    target = target.absolute()
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix='.fire-') as tmp:
+        out = Path(tmp) / ('program.o' if library else 'program.exe' if target.suffix.lower() == '.exe' else 'program')
+        subprocess.run([*compiler, '-std=c11', '-O3', '-x', 'c', '-', '-o', str(out), *flags],
+                       input=program.encode('utf8'), check=True, timeout=240 if compiler[0] == 'zig' else 30)
+        out.replace(target)
+
+
+def compile_program(declarations, checked, target, backend, library=False, cross=None):
+    if backend == 'c':
+        gmp = uses_gmp(checked)
+        compile_c(emit(declarations, checked, executable=not library), gmp, target, library, cross)
+        return gmp
+
+    from native import emit_object
+    try:
+        obj, gmp = emit_object(declarations, checked, executable=not library)
+    except ValueError as exc:
+        raise RuntimeError(f'native code generation failed: {exc}') from exc
+    if library:
+        with target.open('xb') as out:
+            out.write(obj)
+    else:
+        darwin.link(obj, target, gmp)
+    return gmp
+
+
+def zig_lib(declarations, checked, prefix, backend):
+    if not any(exportable(d) for d in declarations):
+        raise RuntimeError('no total u64/bool functions to export')
+    wrapper = Path(f'{prefix}.zig')
+    obj = Path(f'{prefix}.o')
+    if wrapper.exists() or obj.exists() or wrapper.is_symlink() or obj.is_symlink():
+        raise RuntimeError('output already exists; use -o with a fresh prefix')
+    zig = bindings(declarations)
+    gmp = compile_program(declarations, checked, obj, backend, library=True)
+    with wrapper.open('x', encoding='utf8') as out:
+        out.write(zig)
+    print(f'built {wrapper} and {obj}' + (' (link with GMP)' if gmp else ''))
+
+
+def wasm_lib(declarations, checked, target, typescript):
+    from wasm import emit_wasm
+    module = emit_wasm(declarations, checked)
+    outputs = [(target, module)]
+    if typescript:
+        from wasm_bindings import bindings as ts_bindings
+        js, types = ts_bindings(declarations, module)
+        outputs.extend([(target.with_suffix('.mjs'), js.encode('utf8')),
+                        (target.with_suffix('.d.mts'), types.encode('utf8'))])
+    # Reserve the entire set before writing. Never replace an existing sibling.
+    with ExitStack() as rollback:
+        with ExitStack() as handles:
+            files = []
+            for path, data in outputs:
+                stream = handles.enter_context(path.open('xb'))
+                rollback.callback(path.unlink, missing_ok=True)
+                files.append((stream, data))
+            for stream, data in files:
+                stream.write(data)
+        rollback.pop_all()
+    for path, data in outputs:
+        print(f'built {path} ({len(data)} bytes)')
+
+
+def read_source(path):
+    with path.open(encoding='utf8') as handle:
+        source = handle.read(262145)
+    if len(source) > 262144:
+        raise RuntimeError('source exceeds 256 Ki characters')
+    return source
+
+
+def lint_files(paths, strict, as_json):
+    diagnostics = []
+    errors = 0
+    for path in paths:
+        source = ''
+        severity = 'warning'
+        try:
+            source = read_source(path)
+            declarations = parse(source)
+            findings = lint(declarations, Checker().check(declarations))
+        except FireError as exc:
+            severity = 'error'
+            findings = [Finding(exc.pos, 'E001', str(exc))]
+        except (OSError, RuntimeError, UnicodeError, subprocess.SubprocessError) as exc:
+            severity = 'error'
+            findings = [Finding(0, 'E002', str(exc))]
+        starts = [0] + [i + 1 for i, ch in enumerate(source) if ch == '\n']
+        for item in findings:
+            line = bisect_right(starts, item.pos)
+            column = item.pos - starts[line - 1] + 1
+            errors += int(severity == 'error')
+            diagnostics.append(dict(path=str(path), line=line, column=column,
+                                    severity=severity, code=item.code, message=item.message))
+            if not as_json:
+                print(f'{path}:{line}:{column}: {severity}[{item.code}]: {item.message}')
+    warnings = len(diagnostics) - errors
+    if as_json:
+        print(json.dumps(diagnostics, ensure_ascii=False))
+    else:
+        print(f'{len(paths)} file(s), {errors} error(s), {warnings} warning(s)')
+    return int(errors > 0 or (strict and warnings > 0))
+
+
+def main():
+    if sys.platform == 'win32':
+        # Proof messages and Fire syntax include Unicode even on redirected pipes.
+        for stream in (sys.stdout, sys.stderr):
+            stream.reconfigure(encoding='utf8')
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('action', choices=['check', 'lint', 'run', 'build', 'emit-c', 'port', 'zig-lib', 'wasm'])
+    cli.add_argument('files', type=Path, nargs='+', metavar='file')
+    cli.add_argument('--native-check', action='store_true', help='port: check with the installed self-hosted compiler')
+    cli.add_argument('--map', action='append', default=[], metavar='NAME:COUNT',
+                     help='firec port: generate a checked parallel range sum (repeatable)')
+    cli.add_argument('--strict', action='store_true', help='lint: fail on warnings')
+    cli.add_argument('--json', action='store_true', help='lint: print a JSON array of diagnostics')
+    cli.add_argument('--ts', '--typescript', action='store_true',
+                     help='wasm: also emit a self-contained ES module and TypeScript declarations')
+    cli.add_argument('-o', type=Path, help='build target, port destination, wasm file or zig-lib output prefix')
+    default_backend = 'native' if darwin.supported() else 'c'
+    cli.add_argument('--backend', choices=['native', 'c'],
+                     help=f'build/run/zig-lib: direct Darwin ARM64 or C11 (default: {default_backend})')
+    cli.add_argument('--target', choices=CROSS_TARGETS,
+                     help='build: cross-compile a scalar program using Zig cc')
+    args = cli.parse_args()
+    if args.ts and args.action != 'wasm':
+        cli.error('--ts requires wasm')
+    if args.ts and args.o and args.o.suffix != '.wasm':
+        cli.error('wasm --ts expects an output ending in .wasm')
+    if args.backend and args.action not in ('build', 'run', 'zig-lib'):
+        cli.error('--backend requires build, run or zig-lib')
+    if args.backend == 'native' and not darwin.supported():
+        cli.error('native code generation requires arm64 macOS; use --backend c on this host')
+    if args.target and (args.action != 'build' or args.backend == 'native'):
+        cli.error('--target requires build with the C backend')
+    backend = 'c' if args.target else args.backend or default_backend
+    if args.o and args.action not in ('build', 'port', 'zig-lib', 'wasm'):
+        cli.error('-o requires build, port, wasm or zig-lib')
+    maps = []
+    if args.map and (not args.native_check or len(args.files) != 1 or len(args.map) > 64):
+        cli.error('--map requires firec port with one input and up to 64 maps')
+    for spec in args.map:
+        name, _, count = spec.partition(':')
+        if not count.isascii() or not count.isdecimal() or len(count) > 8:
+            cli.error('expected --map NAME:COUNT, e.g. --map expose:65536')
+        maps.append((name, int(count)))
+    if args.native_check and args.action != 'port':
+        cli.error('--native-check requires port')
+    if args.action == 'lint':
+        return lint_files(args.files, args.strict, args.json)
+    if args.strict or args.json:
+        cli.error('only lint accepts --strict or --json')
+    if args.action != 'port' and len(args.files) != 1:
+        cli.error('only lint and port accept multiple files')
+    try:
+        parts = []
+        size = 0
+        for path in args.files:
+            label = str(path)
+            source = read_source(path)
+            if args.action == 'port':
+                translated = port(source, maps)
+                size += len(translated.encode('utf8')) + bool(parts)
+                if size > 262144:
+                    raise RuntimeError('translated Fire exceeds 256 KiB; split the input')
+                parts.append(translated)
+        if parts:
+            source = '\n'.join(parts)
+            label = ', '.join(map(str, args.files)) + ' (translated Fire)'
+        if args.native_check:
+            compiler = Path(__file__).resolve().parent / '.fire-build/firec'
+            result = subprocess.run([compiler, '--check'], input=source.encode('utf8'), timeout=30)
+            if result.returncode:
+                return 1
+        else:
+            declarations = parse(source)
+            checked = Checker().check(declarations)
+    except FireError as error:
+        start = source.rfind('\n', 0, error.pos) + 1
+        line = source.count('\n', 0, start) + 1
+        col = error.pos - start
+        text = source[start:].split('\n', 1)[0]
+        print(f'{label}:{line}:{col + 1}: {error}', file=sys.stderr)
+        print('  ' + text.expandtabs(4), file=sys.stderr)
+        print('  ' + ' ' * len(text[:col].expandtabs(4)) + '^', file=sys.stderr)
+        return 1
+
+    if args.action == 'port':
+        if args.o:
+            with args.o.open('x', encoding='utf8') as out:
+                out.write(source)
+            print(f'ported and checked {args.o}')
+        else:
+            sys.stdout.write(source)
+    elif args.action == 'wasm':
+        wasm_lib(declarations, checked, args.o or path.with_suffix('.wasm'), args.ts)
+    elif args.action == 'zig-lib':
+        zig_lib(declarations, checked, args.o or Path('bridge'), backend)
+    elif args.action == 'check':
+        for note in checked.report:
+            print(note)
+        for pos in sorted(checked.fast_mod):
+            line = source.count('\n', 0, pos) + 1
+            if checked.fast_mod[pos] == 'reset':
+                print(f'line {line}: proved dividend ≤ divisor; % becomes compare/reset')
+            else:
+                print(f'line {line}: proved dividend < 2 × divisor; % becomes conditional subtraction')
+        print(f'{checked.solver.proved} proof obligations discharged')
+    elif args.action == 'emit-c':
+        sys.stdout.write(emit(declarations, checked))
+    else:
+        if not any(isinstance(d, Eval) for d in declarations):
+            cli.error('add a #eval expression to run or build a program')
+        if args.action == 'build':
+            windows = args.target.startswith('windows-') if args.target else sys.platform == 'win32'
+            target = args.o or Path('a.exe' if windows else 'a.out')
+            if windows and target.suffix.lower() != '.exe':
+                target = Path(str(target) + '.exe')
+            if target.resolve() == path.resolve():
+                cli.error('output would replace the source file')
+            compile_program(declarations, checked, target, backend, cross=args.target)
+            print(f'built {target}')
+        else:
+            with tempfile.TemporaryDirectory(prefix='fire-') as tmp:
+                binary = Path(tmp) / ('demo.exe' if sys.platform == 'win32' else 'demo')
+                compile_program(declarations, checked, binary, backend)
+                return subprocess.run([str(binary)], timeout=10).returncode
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, UnicodeError, subprocess.SubprocessError) as exc:
+        sys.exit(f'fire: {exc}')

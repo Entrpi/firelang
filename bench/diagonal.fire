@@ -1,0 +1,44 @@
+-- Same full edit-distance matrix as levenshtein.fire, traversed by i+j.
+-- The system compiler can pack eight independent cells of this ordinary
+-- counted loop. The scalar and NEON benchmarks use exactly this source.
+partial def sweep(dst: u64, diag: u64, up: u64, side: u64, a: u64, b: u64, n: u64) : u64 :=
+  if n = 0 then 0 else
+  let d := rtHalf(diag);
+  let u := rtHalf(up);
+  let l := rtHalf(side);
+  let x := rtByte(a);
+  let y := rtByte(b);
+  let saved := rtSetHalf(dst, d + (if x != y && u >= d && l >= d then 1 else 0));
+  sweep(dst + 2, diag + 2, up + 2, side + 2, a + 1, b + 1, n - 1)
+
+partial def reverse(src: u64, dst: u64, n: u64) : u64 :=
+  if n = 0 then 0 else
+  let saved := rtSetByte(dst, rtByte(src - 1));
+  reverse(src - 1, dst + 1, n - 1)
+
+-- On diagonal k, j is the column and i = k-j the row. The reversed word
+-- lets both characters advance in memory as j increases. Only the previous
+-- two diagonals are read; their boundary cells are initialized as needed.
+partial def diagonals(a: u64, m: u64, rev: u64, n: u64, past: u64, prev: u64, curr: u64, k: u64) : u64 :=
+  if k > m + n then rtHalf(prev + m * 2) else
+  let first := if k > n then k - n else 1;
+  let last := if k > m then m else k - 1;
+  let left := if k <= n + 1 then rtSetHalf(prev, k - 1) else 0;
+  let top := if k <= m + 1 then rtSetHalf(prev + (k - 1) * 2, k - 1) else 0;
+  let offset := first * 2;
+  let filled := sweep(curr + offset, past + offset - 2, prev + offset, prev + offset - 2,
+                      a + first - 1, rev + n - (k - first), last - first + 1);
+  diagonals(a, m, rev, n, prev, curr, past, k + 1)
+
+partial def distance(a: u64, m: u64, b: u64, n: u64) : u64 :=
+  if m > n then distance(b, n, a, m) else
+  if m = 0 then n else
+  let width := (m + 1) * 2;
+  let buf := sys_malloc(width * 3 + n);
+  if buf = 0 then 751 else
+  let rev := buf + width * 3;
+  let copied := reverse(b + n, rev, n);
+  let zero := rtSetHalf(buf, 0);
+  let answer := diagonals(a, m, rev, n, buf, buf + width, buf + width * 2, 2);
+  let release := sys_free(buf);
+  answer

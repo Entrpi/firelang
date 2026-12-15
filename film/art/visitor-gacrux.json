@@ -1,0 +1,217 @@
+{
+  "model": "gemini-3.8-flash-tts",
+  "voice": "Gacrux",
+  "sources": [
+    "de495e727236a15c9ac4fd7b4b7ce45fe31beccd8d987f58bc679cb1051bea19",
+    "328e68589cf52d1f0acfa2ab4900b40145c7e062432d3b80fc3d4b4c5dc5693c"
+  ],
+  "cues": [
+    {
+      "take": 0,
+      "in_point": 0.085,
+      "out_point": 4.04,
+      "start": 0.26,
+      "end": 4.0176,
+      "speed": 1.055,
+      "words": "Our postman died thirty-seven years ago."
+    },
+    {
+      "take": 0,
+      "in_point": 4.79,
+      "out_point": 8.03,
+      "start": 4.22,
+      "end": 7.46,
+      "speed": 1.0,
+      "words": "Every night, he finds a shorter way to my door."
+    },
+    {
+      "take": 0,
+      "in_point": 8.85,
+      "out_point": 10.32,
+      "start": 9.6,
+      "end": 11.1146,
+      "speed": 0.96,
+      "words": "Introducing Fire."
+    },
+    {
+      "take": 1,
+      "in_point": 57.55,
+      "out_point": 61.45,
+      "start": 11.32,
+      "end": 15.0841,
+      "speed": 1.04,
+      "words": "A programming language built by agents, for agents."
+    },
+    {
+      "take": 1,
+      "in_point": 61.79,
+      "out_point": 62.96,
+      "start": 15.32,
+      "end": 16.49,
+      "speed": 1.0,
+      "words": "You set the rule."
+    },
+    {
+      "take": 1,
+      "in_point": 63.41,
+      "out_point": 66.25,
+      "start": 16.76,
+      "end": 19.6,
+      "speed": 1.0,
+      "words": "After the last house, go back to the first."
+    },
+    {
+      "take": 1,
+      "in_point": 66.7,
+      "out_point": 68.51,
+      "start": 20.02,
+      "end": 21.83,
+      "speed": 1.0,
+      "words": "An agent tries a shortcut."
+    },
+    {
+      "take": 1,
+      "in_point": 68.84,
+      "out_point": 71.09,
+      "start": 22.11,
+      "end": 24.36,
+      "speed": 1.0,
+      "words": "Fire catches the mistake."
+    },
+    {
+      "take": 1,
+      "in_point": 71.71,
+      "out_point": 73.07,
+      "start": 24.64,
+      "end": 26.0897,
+      "speed": 0.93,
+      "words": "The agent tries again."
+    },
+    {
+      "take": 1,
+      "in_point": 73.42,
+      "out_point": 77.04,
+      "start": 26.7,
+      "end": 30.2325,
+      "speed": 1.025,
+      "words": "This time, Fire proves the rule still holds."
+    },
+    {
+      "take": 0,
+      "in_point": 20.32,
+      "out_point": 22.71,
+      "start": 30.49,
+      "end": 32.88,
+      "speed": 1.0,
+      "words": "Every house, exactly once."
+    },
+    {
+      "take": 0,
+      "in_point": 23.25,
+      "out_point": 24.49,
+      "start": 33.37,
+      "end": 34.645,
+      "speed": 0.96,
+      "words": "Even yours."
+    }
+  ],
+  "marks": [
+    [
+      0,
+      0.085,
+      4.04,
+      0.26,
+      4.06,
+      1.055
+    ],
+    [
+      0,
+      4.79,
+      8.03,
+      4.22,
+      7.54,
+      1.0
+    ],
+    [
+      0,
+      8.85,
+      10.32,
+      9.6,
+      11.17,
+      0.96
+    ],
+    [
+      1,
+      57.55,
+      61.45,
+      11.32,
+      15.15,
+      1.04
+    ],
+    [
+      1,
+      61.79,
+      62.96,
+      15.32,
+      16.57,
+      1.0
+    ],
+    [
+      1,
+      63.41,
+      66.25,
+      16.76,
+      19.73,
+      1.0
+    ],
+    [
+      1,
+      66.7,
+      68.51,
+      20.02,
+      21.92,
+      1.0
+    ],
+    [
+      1,
+      68.84,
+      71.09,
+      22.11,
+      24.41,
+      1.0
+    ],
+    [
+      1,
+      71.71,
+      73.07,
+      24.64,
+      26.33,
+      0.93
+    ],
+    [
+      1,
+      73.42,
+      77.04,
+      26.7,
+      30.3,
+      1.025
+    ],
+    [
+      0,
+      20.32,
+      22.71,
+      30.49,
+      32.97,
+      1.0
+    ],
+    [
+      0,
+      23.25,
+      24.49,
+      33.37,
+      34.78,
+      0.96
+    ]
+  ],
+  "sha256": "1fa5dc1f7911df11fde009f76b71ca58e72df9ddcd5cb6124ea93c257672eaf0"
+}

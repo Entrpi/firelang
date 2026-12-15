@@ -1,0 +1,158 @@
+-- Process-local compiler storage. Only the trusted compiler has access to rt*.
+partial def byte(p: u64, i: u64) : u64 := rtByte(p + i)
+partial def setByte(p: u64, i: u64, v: u64) : u64 := rtSetByte(p + i, v)
+partial def length(p: u64) : u64 := sys_strlen(p)
+partial def minWord(x: u64, y: u64) : u64 := if x < y then x else y
+partial def digit(c: u64) : bool := 48 <= c && c <= 57
+partial def say(s: u64) : u64 := sys_write(2, s, length(s))
+
+partial def sayNumber(n: u64) : u64 :=
+  let hi := if n >= 10 then sayNumber(n / 10) else 0;
+  sys_write(2, "0123456789" + n % 10, 1)
+
+partial def fail(at: u64, msg: u64) : u64 :=
+  let a := say("firec: byte ");
+  let b := sayNumber(at);
+  let c := say(": ");
+  let d := say(msg);
+  let newline := setByte(rtRoot() + 8 * 40, 0, 10);
+  let e := sys_write(2, rtRoot() + 8 * 40, 1);
+  sys_exit(1)
+
+partial def newBytes(n: u64) : u64 :=
+  let buf := sys_calloc(1, n);
+  if buf = 0 then fail(0, "out of memory") else buf
+
+-- Word indices, not pointers, are shared between compiler passes.
+partial def cell(i: u64) : u64 :=
+  if i >= 8388608 then fail(0, "invalid arena read") else rtLoad(rtRoot() + i * 8)
+
+partial def put(i: u64, v: u64) : u64 :=
+  if i = 0 || i >= 8388608 then fail(0, "invalid arena write") else rtStore(rtRoot() + i * 8, v)
+
+partial def alloc(n: u64) : u64 :=
+  let base := cell(1);
+  if n > 8388608 - base then fail(0, "compiler arena exhausted") else
+  let end := put(1, base + n);
+  base
+
+partial def source() : u64 := cell(2)
+partial def size() : u64 := cell(3)
+partial def systemMode() : bool := cell(4) = 1 || cell(4) = 3
+partial def src(i: u64) : u64 := if i >= size() then 0 else byte(source(), i)
+partial def pos(t: u64) : u64 := cell(t)
+partial def matchText(start: u64, len: u64, s: u64) : bool :=
+  len = length(s) && sys_memcmp(source() + start, s, len) = 0
+partial def isTok(t: u64, s: u64) : bool := matchText(pos(t), cell(t + 1), s)
+partial def same(t: u64, u: u64) : bool :=
+  cell(t + 1) = cell(u + 1) && sys_memcmp(source() + pos(t), source() + pos(u), cell(t + 1)) = 0
+
+partial def tokenString(t: u64) : u64 :=
+  let len := cell(t + 1);
+  let p := newBytes(len + 1);
+  sys_memcpy(p, source() + pos(t), len)
+
+partial def wordDigits(i: u64, end: u64, v: u64) : u64 :=
+  if i = end then v else
+  let ch := src(i);
+  if ch = 95 then wordDigits(i + 1, end, v) else
+  if v > 1844674407370955161 || (v = 1844674407370955161 && ch > 53) then
+    fail(i, "literal does not fit in u64")
+  else wordDigits(i + 1, end, v * 10 + ch - 48)
+
+partial def wordValue(t: u64) : u64 := wordDigits(pos(t), pos(t) + cell(t + 1), 0)
+
+-- One context per compilation, never across inputs. Only declarations persist;
+-- smSolve brackets the assumptions and goal with push/pop.
+partial def newSolver() : u64 :=
+  let cfg := sys_Z3_mk_config();
+  let ctx := sys_Z3_mk_context(cfg);
+  let freeCfg := sys_Z3_del_config(cfg);
+  put(154, ctx)
+
+partial def solve(p: u64) : u64 :=
+  let ctx := if cell(154) = 0 then newSolver() else cell(154);
+  let reply := sys_Z3_eval_smtlib2_string(ctx, p);
+  if sys_strncmp(reply, "unsat", 5) = 0 && byte(reply, 5) = 10 && byte(reply, 6) = 0 then 1
+  else if sys_strncmp(reply, "sat", 3) = 0 && byte(reply, 3) = 10 && byte(reply, 4) = 0 then 2 else 0
+
+partial def readSource(p: u64, n: u64) : u64 :=
+  if n > 262144 then fail(n, "source exceeds 256 KiB") else
+  let got := sys_read(0, p + n, 262145 - n);
+  if got = 0 then n else if got > 262145 then fail(n, "cannot read input")
+  else readSource(p, n + got)
+
+-- These IDs are also embedded by rtTarget in a newly built compiler.
+partial def targetId(flag: u64) : u64 :=
+  if flag = 0 then 6 else
+  if sys_strcmp(flag, "--macos-arm64") = 0 then 0 else
+  if sys_strcmp(flag, "--linux-x64") = 0 then 1 else
+  if sys_strcmp(flag, "--windows-x64") = 0 then 2 else
+  if sys_strcmp(flag, "--macos-x64") = 0 then 3 else
+  if sys_strcmp(flag, "--linux-arm64") = 0 then 4 else
+  if sys_strcmp(flag, "--windows-arm64") = 0 then 5 else 6
+
+partial def targetX64() : bool := cell(5) >= 1 && cell(5) <= 3
+partial def targetWindows() : bool := cell(5) = 2 || cell(5) = 5
+partial def targetMac() : bool := cell(5) = 0 || cell(5) = 3
+
+-- Library admission is an AST check, not a source-text filter. Every
+-- declaration must belong to this namespace; no top-level runs or effects.
+partial def packageDecls(d: u64, moduleName: u64, hasDef: bool, hasProof: bool) : u64 :=
+  if d = 0 then (
+    if hasDef && hasProof then 0 else fail(0, "a package needs a definition and a theorem")) else
+  let t := cell(d + 1);
+  let n := length(moduleName);
+  if (cell(d) != 1 && cell(d) != 3) || cell(d + 15) != 0 then
+    fail(pos(t), "packages allow only pure total definitions, refinements and theorems") else
+  if n = 0 || n + 1 >= cell(t + 1) || src(pos(t) + n) != 46 ||
+     sys_memcmp(source() + pos(t), moduleName, n) != 0 then
+    fail(pos(t), "expected a qualified declaration in the package namespace") else
+  packageDecls(cell(d + 7), moduleName, hasDef || cell(d) = 1, hasProof || cell(d) = 3)
+
+partial def compileInput(mode: u64) : u64 :=
+  let init := put(1, 1024);
+  let buf := put(2, newBytes(262146));
+  let n := put(3, readSource(buf, 0));
+  let kind := put(4, mode);
+  let decls := parseAll();
+  let library := if cell(6) = 0 then 0 else packageDecls(decls, cell(6), false, false);
+  let types := typeAll(decls);
+  let obligations := if systemMode() then 0 else proveAll(decls);
+  if mode = 2 || mode = 5 then 0 else
+  let native := if mode = 4 then gridExport(decls) else if targetX64() then xGenerate(decls) else generate(decls);
+  let obj := if targetMac() then writeObject() else xWriteObject();
+  0
+
+-- Trusted library objects may give their single main entry a C link name.
+partial def libraryName(name: u64, i: u64) : u64 :=
+  let c := byte(name, i);
+  if i > 127 then fail(0, "export name too long") else
+  if i > 0 && c = 0 then (
+    let symbol := newBytes(i + 2);
+    let prefix := setByte(symbol, 0, 95);
+    let copy := sys_memcpy(symbol + 1, name, i);
+    put(258, symbol)) else
+  if lexLetter(c) || (i > 0 && digit(c)) then libraryName(name, i + 1) else fail(0, "invalid export name")
+
+partial def compilerArgs(argc: u64, argv: u64) : u64 :=
+  let exportName := if argc = 3 && sys_strcmp(rtLoad(argv + 8), "--system") = 0 then libraryName(rtLoad(argv + 16), 0) else 0;
+  let packageName := if argc = 3 && sys_strcmp(rtLoad(argv + 8), "--package") = 0 then put(6, rtLoad(argv + 16)) else 0;
+  let mode := if packageName != 0 then 2 else if argc = 1 then 0 else
+              if exportName != 0 || (argc = 2 && sys_strcmp(rtLoad(argv + 8), "--system") = 0) then 1 else
+              if argc = 2 && sys_strcmp(rtLoad(argv + 8), "--check") = 0 then 2 else
+              if argc = 2 && sys_strcmp(rtLoad(argv + 8), "--system-scalar") = 0 then 3 else
+              if argc = 2 && sys_strcmp(rtLoad(argv + 8), "--grid") = 0 then 4 else
+              if argc = 2 && sys_strcmp(rtLoad(argv + 8), "--explain") = 0 then 5 else
+              if argc = 2 && sys_strcmp(rtLoad(argv + 8), "--reference") = 0 then 6 else
+              fail(0, "expected --check, --explain, --reference, --system, --system-scalar, or no arguments");
+  sys_exit(compileInput(mode))
+
+-- The host is encoded in the compiler itself, not inferred from its path.
+-- A target override changes only object generation, never proof checking.
+partial def main(argc: u64, argv: u64) : u64 :=
+  let arena := rtSetRoot(newBytes(67108864));
+  let flag := if argc > 1 then rtLoad(argv + 8) else 0;
+  let target := targetId(flag);
+  let selected := put(5, if target = 6 then rtTarget() else target);
+  if target = 6 then compilerArgs(argc, argv) else compilerArgs(argc - 1, argv + 8)

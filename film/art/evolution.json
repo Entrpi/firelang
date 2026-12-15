@@ -1,0 +1,159 @@
+{
+  "sha256": "76a0a3d30f81afa1289cec6d168e1941a0caa9dacda3e5d00ad8ff27a9769979",
+  "edits": [
+    [
+      0,
+      0,
+      2.29,
+      0.1,
+      "We made three copies of a compiler."
+    ],
+    [
+      0,
+      2.32,
+      4.47,
+      2.44,
+      "Only one got to have children."
+    ],
+    [
+      0,
+      4.81,
+      8.27,
+      4.75,
+      "This is Fire. A programming language for AI agents."
+    ],
+    [
+      0,
+      8.32,
+      11.89,
+      8.32,
+      "You write the rules. Fire checks the code your agent writes."
+    ],
+    [
+      1,
+      0,
+      3.72,
+      12.0,
+      "The compiler turns that code into instructions your computer runs."
+    ],
+    [
+      1,
+      3.79,
+      7.68,
+      15.79,
+      "And the compiler itself? That's written in Fire, too."
+    ],
+    [
+      0,
+      15.15,
+      17.73,
+      19.76,
+      "So we tried Darwinian evolution."
+    ],
+    [
+      0,
+      17.87,
+      21.45,
+      22.42,
+      "We gave it two tiny programs. Pick a route. Count the stamps."
+    ],
+    [
+      2,
+      0,
+      2.59,
+      26.09,
+      "Think of the tests as their environment."
+    ],
+    [
+      2,
+      3.11,
+      7.23,
+      28.77,
+      "An agent changed one rule in the compiler, three different ways."
+    ],
+    [
+      1,
+      8.08,
+      10.86,
+      33.05,
+      "When can the processor skip a trip to memory?"
+    ],
+    [
+      2,
+      10.21,
+      14.74,
+      36.01,
+      "Every child had to pass the same three hundred and fifty-two tests."
+    ],
+    [
+      2,
+      15.03,
+      18.57,
+      40.74,
+      "Of the ones that passed, we kept the one that produced the smallest code."
+    ],
+    [
+      2,
+      19.11,
+      20.66,
+      44.49,
+      "That one improved the route."
+    ],
+    [
+      2,
+      21.24,
+      25.67,
+      46.46,
+      "Its children inherited that trick. One learned to handle postage, too."
+    ],
+    [
+      2,
+      28.22,
+      30.85,
+      51.31,
+      "While they evolved, we kept using Fire."
+    ],
+    [
+      2,
+      31.49,
+      34.82,
+      54.17,
+      "In the very same session, we were building a third program."
+    ],
+    [
+      2,
+      35.15,
+      38.08,
+      57.78,
+      "At seven in the evening, two lanterns should come on."
+    ],
+    [
+      2,
+      41.21,
+      43.37,
+      61.31,
+      "The winner took over on the next build."
+    ],
+    [
+      2,
+      43.89,
+      46.34,
+      63.84,
+      "Same two lights. Less code."
+    ],
+    [
+      2,
+      47.0,
+      49.53,
+      66.86,
+      "Imagine building a language this way."
+    ],
+    [
+      2,
+      49.9,
+      54.08,
+      69.73,
+      "You set the rules. Agents evolve the compiler while you work."
+    ]
+  ]
+}

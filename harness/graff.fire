@@ -1,0 +1,112 @@
+-- Graff's --json stdio protocol, one fresh process per Fire request. Send
+-- history as data, never as CLI arguments or a series of protocol messages.
+partial def graffBody(history: u64) : u64 :=
+  let messages := apiNeed(sys_cJSON_PrintUnformatted(history));
+  let event := apiNeed(sys_cJSON_CreateObject());
+  let kind := apiString(event, "type", "user");
+  let task := cat("Select one Fire Code step. Transcript: ", messages);
+  let text := apiString(event, "text", task);
+  let drop := sys_free(task);
+  let raw := apiNeed(sys_cJSON_PrintUnformatted(event));
+  let input := apiLine("", raw);
+  let a := sys_free(messages);
+  let b := sys_cJSON_Delete(event);
+  let c := sys_free(raw);
+  input
+
+-- Session slots 16..19: input, cache reads (included in input), output,
+-- incomplete accounting. Count only terminal events, never streaming deltas.
+partial def graffUsage(event: u64) : u64 :=
+  let input := countOf(event, "input_tokens");
+  let output := countOf(event, "output_tokens");
+  let cached := countOf(event, "cache_read_tokens");
+  let a := store(rtRoot(), 16, ptr(rtRoot(), 16) + input);
+  let b := store(rtRoot(), 17, ptr(rtRoot(), 17) + cached);
+  let c := store(rtRoot(), 18, ptr(rtRoot(), 18) + output);
+  let total := store(rtRoot(), 6, a + c);
+  if sys_cJSON_IsTrue(field(event, "usage_complete")) = 0 || input = 0 || cached > input ||
+    sys_cJSON_IsNumber(field(event, "cache_read_tokens")) = 0 || sys_cJSON_IsNumber(field(event, "output_tokens")) = 0 ||
+    countOf(event, "unreported_failed_attempts") != 0 then store(rtRoot(), 19, 1) else 0
+
+partial def cacheKnown() : bool :=
+  ptr(rtRoot(), 19) = 0 && ptr(rtRoot(), 34) = 0 && ptr(rtRoot(), 16) > 0 && ptr(rtRoot(), 17) <= ptr(rtRoot(), 16)
+
+partial def cachePercent() : u64 := ptr(rtRoot(), 17) * 100 / ptr(rtRoot(), 16)
+
+partial def usageMeter() : u64 :=
+  let a := log("  [input ");
+  let input := meterNumber(ptr(rtRoot(), 16));
+  let b := log(" | cached ");
+  let cached := if !cacheKnown() then log("unknown") else (
+    let reads := meterNumber(ptr(rtRoot(), 17));
+    let open := log(" (");
+    let share := meterNumber(cachePercent());
+    let label := log("%) | uncached ");
+    meterNumber(ptr(rtRoot(), 16) - ptr(rtRoot(), 17)));
+  let c := log(" | output ");
+  let output := meterNumber(ptr(rtRoot(), 18));
+  note(if ptr(rtRoot(), 19) = 0 then "]" else " | incomplete]")
+
+partial def graffTurn(event: u64) : u64 :=
+  let usage := graffUsage(event);
+  let raw := textOf(event, "text");
+  let obj := sys_cJSON_ParseWithOpts(raw, 0, 1);
+  let answer := textOf(obj, "answer");
+  let cmd := textOf(obj, "command");
+  let op := textOf(obj, "tool");
+  let reply := if len(answer) != 0 && field(obj, "command") = 0 && field(obj, "tool") = 0 then message("assistant", answer)
+    else if (len(cmd) != 0 || len(op) != 0) && field(obj, "answer") = 0 then (
+      let id := num(ptr(rtRoot(), 5));
+      let proposal := proposalMessage(id, if len(op) = 0 then "bash" else op, raw);
+      let release := sys_free(id);
+      proposal)
+    else apiError("expected one JSON answer or tool proposal from Graff");
+  let discard := sys_cJSON_Delete(obj);
+  reply
+
+-- Ignore deltas and progress. Only the terminal turn can propose a tool.
+partial def graffEvents(line: u64) : u64 :=
+  if at(line, 0) = 0 then apiError("no Graff turn; check graff route and the selected provider login") else
+  let end := sys_strchr(line, 10);
+  let stop := if end = 0 then 0 else rtSetByte(end, 0);
+  let event := sys_cJSON_ParseWithOpts(line, 0, 1);
+  let kind := textOf(event, "type");
+  let done := eq(kind, "turn");
+  let failed := event = 0 || eq(kind, "error") || eq(kind, "tool_rejected") || eq(kind, "tool_call");
+  let reply := if done then graffTurn(event) else 0;
+  let release := sys_cJSON_Delete(event);
+  if done then reply else if failed || end = 0 then apiError("Graff request failed; check graff route and the selected provider login")
+  else graffEvents(end + 1)
+
+-- The catalog and requests use the same isolated driver and login.
+partial def graffRun(model: u64, body: u64) : u64 :=
+  let bin := env("FIRE_GRAFF_BIN");
+  let driver := env("FIRE_GRAFF_DRIVER");
+  let home := env("HOME");
+  if at(bin, 0) != 47 || at(driver, 0) != 47 || at(home, 0) != 47 then
+    apiError("Graff models require graff on PATH, HOME and the ./firec code launcher") else
+  let argv := buf(7 * 8);
+  let a := store(argv, 0, "/bin/sh");
+  let b := store(argv, 1, driver);
+  let c := store(argv, 2, bin);
+  let d := store(argv, 3, model);
+  let e := store(argv, 4, home);
+  let mode := store(argv, 5, if isWorker() || toolLimit() = 0 then "answer" else if hasKit() then "tools" else "basic");
+  let run := capture(argv, body, 0, 1048576);
+  let release := sys_free(argv);
+  let raw := ptr(run, 1);
+  let code := ptr(run, 0);
+  let overflow := ptr(run, 2);
+  let discard := sys_free(run);
+  if code = 0 && overflow = 0 then raw else
+  let free := sys_free(raw);
+  if overflow != 0 then apiError("Graff response exceeded 1 MiB")
+  else if code = 124 then apiError("Graff timed out")
+  else apiError("Graff failed; check CLI version, login and model")
+
+partial def graffReply(model: u64, body: u64) : u64 :=
+  let raw := graffRun(graffRoute(model), body);
+  if raw = 0 then 0 else
+  let reply := graffEvents(raw);
+  let free := sys_free(raw);
+  reply

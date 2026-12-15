@@ -1,0 +1,164 @@
+-- Compile expressions to AArch64. Conditions are checked under the same
+-- path guards used by the proof pass; never evaluate a skipped operand.
+-- Defer only pure scalar atoms until their destination register is known.
+-- Calls and compound operands are still evaluated left to right.
+partial def cgPrepare(e: u64) : u64 :=
+  if cell(e) <= 5 && cell(e + 6) != 3 then 0 else cgExpr(e, false)
+
+partial def cgOperand(e: u64, rd: u64) : u64 :=
+  let op := cell(e);
+  if cell(e + 6) = 3 || op >= 5 then loadReg(rd, cgSlotOf(e)) else
+  if op = 4 then (
+    let t := cell(e + 1);
+    literal(rd, source() + pos(t) + 1, cell(t + 1) - 2)) else leafValue(e, rd)
+
+partial def cgPair(e: u64) : u64 :=
+  let a := cell(e + 2);
+  let b := cell(e + 3);
+  let left := cgPrepare(a);
+  let right := cgPrepare(b);
+  let x := cgOperand(a, 9);
+  cgOperand(b, 10)
+
+partial def cgIf(e: u64, tail: bool, dst: u64) : u64 :=
+  let cond := cell(e + 2);
+  let op := cell(cond);
+  let compare := op >= 15 && op <= 20 && cell(cell(cond + 2) + 6) != 3;
+  let test := if compare then (let pair := cgPair(cond); emit(3943301439)) else
+              (let value := cgPrepare(cond); cgOperand(cond, 9));
+  let whenFalse := emit(0);
+  let yes := cgInto(cell(e + 3), tail, dst);
+  let done := emit(0);
+  let otherwise := if !compare then zeroHere(whenFalse, false) else
+    if pc() - whenFalse >= 262144 then fail(0, "conditional branch out of range") else
+    patch(whenFalse, 1409286144 + (pc() - whenFalse) * 32 + armInverse(armCondition(op, false)));
+  let no := cgInto(cell(e + 4), tail, dst);
+  jumpHere(done)
+
+partial def cgLogical(e: u64, dst: u64) : u64 :=
+  let a := cell(e + 2);
+  let left := cgPrepare(a);
+  let test := cgOperand(a, 9);
+  -- Implication is !a || b. Keep the original guard in x9 for CBZ.
+  let store := if cell(e) = 23 then (let yes := imm(10, 1); storeReg(10, dst)) else storeReg(9, dst);
+  let done := emit(0);
+  let right := cgInto(cell(e + 3), false, dst);
+  zeroHere(done, cell(e) = 22)
+
+partial def cgBinary(e: u64, dst: u64) : u64 :=
+  if cell(cell(e + 2) + 6) = 3 then (
+    let a := cgExpr(cell(e + 2), false);
+    let small := cgSmallNat(e);
+    let b := if small then 0 else cgExpr(cell(e + 3), false);
+    cgNatOp(cell(e), dst, a, cell(e + 3), small)) else
+  let pair := cgPair(e);
+  let op := wordOp(cell(e), cell(e + 8), 9, 9, 10);
+  storeReg(9, dst)
+
+partial def cgExpr(e: u64, tail: bool) : u64 := cgInto(e, tail, cgSlotOf(e))
+
+-- Exclusive branches write the same result slot. Only a reference to an
+-- existing value needs a copy; calls and arithmetic write directly to dst.
+partial def cgInto(e: u64, tail: bool, dst: u64) : u64 :=
+  let op := cell(e);
+  let t := cell(e + 1);
+  let code :=
+    if op = 1 then cgNumber(t, dst) else
+    if op = 2 || op = 3 then (
+      let v := imm(9, if op = 2 then 1 else 0);
+      storeReg(9, dst)) else
+    if op = 4 then (
+      let s := literal(9, source() + pos(t) + 1, cell(t + 1) - 2);
+      storeReg(9, dst)) else
+    if op = 5 then (if dst = cgSlotOf(e) then 0 else cgMove(dst, cgSlotOf(e))) else
+    if op = 6 then cgInvoke(e, tail, dst) else
+    if op = 7 then (
+      let binding := cgExpr(cell(e + 2), false);
+      let body := cgInto(cell(e + 3), tail, dst);
+      if cell(e + 10) = 1 then cgHeapDrop(binding) else 0) else
+    if op = 8 then cgIf(e, tail, dst) else
+    if op = 9 then (
+      let child := cgExpr(cell(e + 2), false);
+      let x := loadReg(9, child);
+      let cmp := emit(3944677695); -- cmp x9, xzr
+      let flag := armSet(9, 0);
+      storeReg(9, dst)) else
+    if op >= 30 && op <= 33 then arrEmit(e, dst) else
+    if op >= 34 && op <= 41 then cgHeapEmit(e, dst) else
+    if op >= 21 then cgLogical(e, dst) else cgBinary(e, dst);
+  dst
+
+-- Anonymous variadic arguments live on the stack on Darwin, not in x1/x2.
+partial def cgPrint(d: u64, value: u64) : u64 :=
+  let ty := cell(d + 3);
+  let token := cell(d + 1);
+  let start := cgLabelStart(pos(token) + cell(token + 1));
+  if cell(207) != 0 then consolePrint(value, start, cell(d + 9) - start) else
+  let label := literal(9, source() + start, cell(d + 9) - start);
+  let labelArg := if targetMac() then storeReg(9, 0) else movReg(1, 9);
+  let raw := loadReg(9, value);
+  let choose := if ty != 2 then 0 else (
+    let yes := cString(10, "true");
+    let no := cString(11, "false");
+    let flags := emit(3944677695);
+    emit(2592805193)); -- csel x9, x10, x11, ne
+  let dataArg := if targetMac() then storeReg(9, 8) else movReg(2, 9);
+  let fmt := if ty = 1 then "%s = %llu" else if ty = 2 then "%s = %s" else "%s = %Zd";
+  let format := cString(0, fmt);
+  let print := external(if ty = 3 then "__gmp_printf" else "printf");
+  let nl := imm(0, 10);
+  external("putchar")
+
+partial def cgLabelStart(i: u64) : u64 :=
+  if i < size() && src(i) <= 32 then cgLabelStart(i + 1) else i
+
+partial def cgFunction(d: u64) : u64 :=
+  let begin := cgStart(d);
+  let value := cgExpr(cell(d + 6), cell(d) = 2);
+  let eval := cell(d) = 4;
+  let natOut := cell(205);
+  let save := if eval then cgPrint(d, value) else if natOut = 0 then 0 else (
+    let p := loadReg(0, natOut);
+    let srcValue := loadReg(1, value);
+    external("__gmpz_set"));
+  let owners := cgHeapDropParams(cell(d + 2));
+  let cleanup := cgNats(cell(201), "__gmpz_clear");
+  let ret := if !eval && natOut = 0 then loadReg(0, value) else 0;
+  leaveFrame()
+
+partial def cgLayout(d: u64, maxArgs: u64) : u64 :=
+  if d = 0 then put(206, if maxArgs > 10 then (maxArgs - 8) * 8 else 16) else
+  let arity := cell(d + 8) + (if cell(d + 3) = 3 then 1 else 0);
+  cgLayout(cell(d + 7), if arity > maxArgs then arity else maxArgs)
+
+partial def cgFunctions(d: u64) : u64 :=
+  if d = 0 then 0 else
+  let kind := cell(d);
+  let mainEntry := if systemMode() && kind != 4 && isTok(cell(d + 1), "main") then entry(pc()) else 0;
+  let code := if kind = 3 then 0 else
+              if kind = 4 && cell(d + 13) != 0 then (if targetMac() || cell(d + 13) = 4 then parEval(d) else
+                fail(pos(cell(d + 1)), "map evaluations require Apple Silicon")) else
+              if kind <= 2 && cgHasOwner(cell(d + 2)) then cgFunction(d) else
+              if kind <= 2 && leafFits(cell(d + 6)) then leafFunction(d) else
+              if kind = 2 && loopFunction(d) then 0 else cgFunction(d);
+  cgFunctions(cell(d + 7))
+
+partial def cgEvals(d: u64, count: u64) : u64 :=
+  if d = 0 then count else if cell(d) != 4 then cgEvals(cell(d + 7), count) else
+  let call := cgCall(d);
+  cgEvals(cell(d + 7), count + 1)
+
+partial def cgMain(first: u64) : u64 :=
+  let mainEntry := entry(pc());
+  let start := enterFrame(16);
+  let count := cgEvals(first, 0);
+  if count = 0 then fail(0, "add #eval to build an executable") else
+  let exitCode := imm(0, 0);
+  leaveFrame()
+
+partial def generate(first: u64) : u64 :=
+  let layout := cgLayout(first, 0);
+  let console := if !systemMode() && targetMac() && cell(104) = 0 && wordConsole(first) then consoleRoutine() else 0;
+  let defs := cgFunctions(first);
+  let evals := if systemMode() then 0 else cgMain(first);
+  cgFixCalls(cell(204))

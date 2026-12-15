@@ -1,0 +1,59 @@
+-- Deterministic, offline provider. Use exactly the same tool dispatcher,
+-- context update and terminal rendering as the network provider.
+partial def demoFirst() : u64 := "./firec check examples/broken.fire"
+partial def demoSecond() : u64 := "./firec run examples/queens.fire"
+
+partial def demoCall(first: bool) : u64 :=
+  let args := sys_cJSON_CreateObject();
+  let cmd := sys_cJSON_AddStringToObject(args, "command", if first then demoFirst() else demoSecond());
+  let summary := if first then 0 else sys_cJSON_AddStringToObject(args, "remember", "The unsafe midpoint failed its overflow proof. Count queens next.");
+  let json := sys_cJSON_PrintUnformatted(args);
+  let msg := bashMessage(if first then "proof" else "queens", json);
+  let release := sys_free(json);
+  let freeArgs := sys_cJSON_Delete(args);
+  msg
+
+-- Generate all demo arguments here, both for the proposal and execution.
+partial def demoTool(round: u64) : u64 :=
+  if round = 1 then "ffd" else if round = 2 then "fgrep" else if round = 3 then "fdu" else
+  if round = 4 then "fjq" else if round = 5 then "fawk" else "fnav"
+
+partial def demoArgs(round: u64) : u64 :=
+  let args := apiNeed(sys_cJSON_CreateObject());
+  let path := apiString(args, "path", if round = 1 || round = 6 then "examples" else
+    if round = 2 then "examples/ring.fire" else if round = 3 then "examples/tools" else
+    if round = 4 then "examples/tools/sample.json" else "examples/tools/sample.csv");
+  let keys := if round = 1 then apiString(args, "pattern", "ring.fire") else
+    if round = 2 then apiString(args, "pattern", "requires") else
+    if round = 4 then apiString(args, "filter", ".items[0].name") else
+    if round = 5 then (let sep := apiString(args, "separator", ","); apiString(args, "expression", "sum($2)")) else
+    if round = 6 then (let action := apiString(args, "action", "around"); apiString(args, "query", "next")) else 0;
+  args
+
+partial def demoToolsReply(round: u64, text: u64) : u64 :=
+  let expected := if round = 2 then "examples/ring.fire" else if round = 3 then "requires i < n" else
+    if round = 4 then " examples/tools" else if round = 5 then "exit=0: ring" else
+    if round = 6 then "exit=0: 42" else "def next(";
+  if round > 1 && (sys_strncmp(text, "exit=0: ", 8) != 0 || sys_strstr(text, expected) = 0) then die("tools demo: unexpected result") else
+  if round = 7 then message("assistant", "Five Fire utilities and fnav ran: located ring.fire, found its requirement, measured the tools folder, selected ring, summed 42 and resolved next.") else
+  let args := demoArgs(round);
+  let raw := apiNeed(sys_cJSON_PrintUnformatted(args));
+  let id := num(round);
+  let msg := proposalMessage(id, demoTool(round), raw);
+  let drop := sys_cJSON_Delete(args);
+  let free := sys_free(raw);
+  let release := sys_free(id);
+  msg
+
+partial def demoReply(round: u64) : u64 :=
+  let history := ptr(rtRoot(), 0);
+  let last := sys_cJSON_GetArrayItem(history, sys_cJSON_GetArraySize(history) - 1);
+  let text := textOf(last, "content");
+  if toolsDemo() then demoToolsReply(round, text) else
+  if round = 1 then demoCall(true) else
+  if round = 2 then
+    if sys_strstr(text, "cannot prove addition fits u64") = 0 then die("demo: expected proof rejection")
+    else demoCall(false)
+  else if sys_strncmp(text, "exit=0:", 7) != 0 || sys_strstr(text, "queens(8) = 92") = 0 || sys_strstr(text, "queens(4) = 2") = 0 then
+    die("demo: unexpected search output")
+  else message("assistant", "The compiler rejected the unsafe midpoint. The search found 92 solutions on an 8x8 board and 2 on a 4x4 board.")

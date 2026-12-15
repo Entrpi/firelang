@@ -1,0 +1,3 @@
+-- Unordered pairs in input order: (0,1), (0,2), (1,2).
+#eval ["kitten", "sitting", "kit"].pairs.map(levenshtein)
+#eval ["kitten", "sitting", "kit"].pairs.map(levenshtein).sum()

@@ -1,0 +1,124 @@
+#!/bin/sh
+# On a bootstrapped Mac: /bin/sh tools/package_native.sh [NEW_DIRECTORY]
+# Uses the local SDK, Zig and six local Z3 inputs; never downloads anything.
+set -eu
+export LC_ALL=C TZ=UTC COPYFILE_DISABLE=1
+umask 022
+die() { echo "package_native: $*" >&2; exit 1; }
+[ "$#" -le 1 ] || die 'usage: tools/package_native.sh [NEW_DIRECTORY]'
+case ${1-} in /*) out=$1 ;; '') out= ;; *) out=$PWD/$1 ;; esac
+cd "$(dirname "$0")/.."
+out=${out:-$PWD/dist/native}
+[ ! -e "$out" ] && [ ! -L "$out" ] || die "choose a new directory: $out"
+[ "$(uname -s)" = Darwin ] || die 'packaging requires a Mac with Xcode Command Line Tools'
+[ -x .fire-build/firec ] || die 'bootstrap .fire-build/firec first'
+version=$(cat VERSION)
+case $version in ''|*[!0-9.]*) die 'expected a numeric release in VERSION' ;; esac
+sdk=$(xcrun --sdk macosx --show-sdk-path)
+sdk_version=$(xcrun --sdk macosx --show-sdk-version)
+z3dir=$(pkg-config --variable=libdir z3)
+mkdir -p "$(dirname "$out")"
+work=$(mktemp -d "$(dirname "$out")/.fire-package.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+release=$work/native
+mkdir "$release"
+
+# Only these drivers, release metadata and the two target binaries are shipped.
+# In particular, never recurse through the checkout or copy a build directory.
+drivers='firec firec.cmd bootstrap/driver.ps1 bootstrap/windows.ps1 bootstrap/link.sh bootstrap/build-cache.sh bootstrap/console.tbd bootstrap/project.sh bootstrap/project.ps1 VERSION runtime/heap.c runtime/distances.c runtime/grid.h runtime/metal.m runtime/metal.h runtime/plan.h runtime/parallel.m bench/levenshtein.m'
+# Refuse a mixed release if the compiler or CLI is rebuilt while packaging.
+# shellcheck disable=SC2086
+shasum -a 256 .fire-build/firec bootstrap/*.fire bootstrap/packages.go $drivers > "$work/inputs"
+cp VERSION tools/install.sh tools/install.ps1 "$release/"
+chmod 755 "$release/install.sh"
+cat bootstrap/*.fire > "$work/compiler.fire"
+for target in macos-arm64 macos-x64 linux-arm64 linux-x64 windows-arm64 windows-x64; do
+    echo "Packaging Fire $version for $target"
+    name=fire-$version-$target
+    kit=$work/$name
+    bin=$kit/.fire-build
+    compiler=$bin/firec
+    obj=$work/$target.o
+    mkdir -p "$kit/bootstrap" "$kit/runtime" "$kit/bench" "$bin"
+    for file in $drivers; do cp "$file" "$kit/$file"; done
+    cp "$kit/firec" "$kit/fire"
+    cp "$z3dir/../LICENSE.txt" "$kit/LICENSE-Z3.txt"
+    cp tools/native/THIRD_PARTY_NOTICES.txt "$kit/"
+    files="$drivers fire LICENSE-Z3.txt THIRD_PARTY_NOTICES.txt"
+    .fire-build/firec "--$target" --system < "$work/compiler.fire" > "$obj"
+    case $target in
+        macos-arm64) arch=arm64; source=$z3dir/libz3.dylib ;;
+        macos-x64) arch=x86_64; source=.fire-build/matrix/macos-x64/libz3.dylib ;;
+        linux-arm64) arch=aarch64; source=.fire-build/arm-lab/libz3.so ;;
+        linux-x64) arch=x86_64; source=.fire-build/x64/linux/libz3.so ;;
+        windows-arm64) arch=aarch64; source=.fire-build/matrix/windows-arm64/libz3.dll ;;
+        windows-x64) arch=x86_64; source=.fire-build/x64/windows/libz3.dll ;;
+    esac
+    [ -f "$source" ] || die "missing $source"
+    case $target in
+        macos-*)
+            # Change only the staged copy. Linking against its new ID keeps both
+            # Homebrew and build paths out of the compiler's load commands.
+            solver=$bin/libz3.dylib
+            cp -L "$source" "$solver"
+            chmod u+w "$solver"
+            minimum=$(otool -l "$solver" | awk '$1 == "minos" {print $2}')
+            [ -n "$minimum" ] || die "cannot determine deployment target of $source"
+            printf '\nMinimum macOS version: %s.\n' "$minimum" >> "$kit/THIRD_PARTY_NOTICES.txt"
+            /usr/bin/strip -x "$solver"
+            install_name_tool -id @loader_path/libz3.dylib "$solver"
+            codesign -f -s - "$solver"
+            /usr/bin/ld -arch "$arch" -platform_version macos "$minimum" "$sdk_version" \
+                -syslibroot "$sdk" "$obj" -lSystem -dead_strip_dylibs "$solver" -o "$compiler"
+            codesign -f -s - "$compiler"
+            codesign --verify --strict "$solver" "$compiler"
+            ;;
+        linux-*)
+            # A real file named by DT_SONAME, not a symlink back to the sysroot.
+            soname=$(objdump -p "$source" | awk '$1 == "SONAME" {print $2}')
+            case $soname in libz3.so.4|libz3.so.4.13) ;; *) die "unexpected Z3 SONAME: $soname" ;; esac
+            solver=$bin/$soname
+            if command -v llvm-strip >/dev/null; then llvm-strip -o "$solver" "$source"
+            else cp -L "$source" "$solver"; fi
+            # shellcheck disable=SC2016
+            zig cc -target "$arch-linux-gnu" -s "$obj" "$solver" '-Wl,-rpath,$ORIGIN' -o "$compiler"
+            ;;
+        windows-*)
+            solver=$bin/libz3.dll
+            compiler=$bin/firec.exe
+            cp "$source" "$solver"
+            zig cc -target "$arch-windows-gnu" -s "$obj" "$solver" -o "$compiler"
+            cp "$kit/firec.cmd" "$kit/fire.cmd"
+            files="$files fire.cmd"
+            ;;
+    esac
+    os=${target%-*}; cpu=${target#*-}; helper=$bin/firepkg
+    case $os in macos) os=darwin ;; windows) helper=$helper.exe ;; esac
+    if [ "$cpu" = x64 ]; then cpu=amd64; fi
+    GOOS=$os GOARCH=$cpu CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o "$helper" bootstrap/packages.go
+    goroot=$(go env GOROOT)
+    if [ ! -f "$goroot/LICENSE" ]; then goroot=$goroot/..; fi
+    cp "$goroot/LICENSE" "$kit/LICENSE-Go.txt"
+    files="$files LICENSE-Go.txt .fire-build/${helper##*/} .fire-build/${compiler##*/} .fire-build/${solver##*/}"
+    # One explicit list for both formats; no AppleDouble entries, owner names,
+    # arbitrary hidden files, linker side products or adjacent Windows DLLs.
+    set --
+    for file in $files; do
+        chmod 644 "$kit/$file"
+        touch -t 200001010000 "$kit/$file"
+        set -- "$@" "$name/$file"
+    done
+    chmod 755 "$kit/fire" "$kit/firec" "$kit/bootstrap/link.sh" "$compiler" "$helper"
+    case $target in
+        windows-*) (cd "$work" && zip -X -q "$release/$name.zip" "$@") ;;
+        *) (cd "$work" && /usr/bin/tar --format=ustar --uid 0 --gid 0 --uname root --gname root \
+               -cf archive.tar "$@" && gzip -nc archive.tar > "$release/$name.tar.gz") ;;
+    esac
+done
+shasum -a 256 -c "$work/inputs" >/dev/null || die 'compiler or driver changed; rerun packaging'
+(cd "$release" && shasum -a 256 VERSION install.sh install.ps1 fire-*.tar.gz fire-*.zip > SHA256SUMS &&
+    shasum -a 256 -c SHA256SUMS)
+[ ! -e "$out" ] && [ ! -L "$out" ] || die "destination exists: $out"
+mv "$release" "$out"
+echo "Packaged Fire in $out"

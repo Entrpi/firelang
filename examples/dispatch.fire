@@ -1,0 +1,9 @@
+-- Only the dispatcher and its callers need permission to print.
+type Stop := u64 where self < 8
+
+def next(i: Stop) : Stop uses [] := (i + 1) % 8
+
+def announce(i: Stop) : Stop uses [Console.Write] := printWord(i)
+def dispatch(i: Stop) : Stop uses [Console.Write] := announce(next(i))
+
+#eval dispatch(7)

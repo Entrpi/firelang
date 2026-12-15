@@ -1,0 +1,66 @@
+-- Darwin arm64. Keep the directory descriptor pinned while reading, checking
+-- or replacing the leaf. Never resolve a user-supplied multi-component path.
+partial def workspaceFill(fd: u64, p: u64, left: u64) : bool :=
+  let got := sys_read(fd, p, left);
+  if got > left then procInterrupted() && workspaceFill(fd, p, left) else
+  if got = 0 then true else
+  got < left && sys_memchr(p, 0, got) = 0 && workspaceFill(fd, p + got, left - got)
+
+partial def workspaceLoad(dir: u64, name: u64, st: u64) : u64 :=
+  -- O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
+  let fd := sys_openat(dir, name, 16777476) % 4294967296;
+  if fd >= 2147483648 then 0 else
+  let regular := sys_fstat(fd, st) = 0 && rtHalf(st + 4) / 4096 = 8 && rtHalf(st + 6) = 1 && ptr(st, 12) <= 16384;
+  let data := if regular then buf(16385) else 0;
+  let valid := regular && workspaceFill(fd, data, 16385);
+  let close := sys_close(fd);
+  if valid then data else (let free := sys_free(data); 0)
+
+partial def workspaceWrite(fd: u64, p: u64, left: u64) : bool :=
+  if left = 0 then true else
+  let n := sys_write(fd, p, left);
+  if n > left then procInterrupted() && workspaceWrite(fd, p, left) else
+  n != 0 && workspaceWrite(fd, p + n, left - n)
+
+partial def workspaceMatch(dir: u64, name: u64, st: u64, fd: u64, before: u64) : bool :=
+  if before = 0 then true else
+  let data := workspaceLoad(dir, name, st);
+  let ok := data != 0 && eq(data, before) && ptr(st, 2) % 4294967296 = sys_geteuid() && sys_fchmod(fd, rtHalf(st + 4) % 512) = 0;
+  let free := sys_free(data);
+  ok
+
+partial def workspaceSave(dir: u64, name: u64, st: u64, before: u64, after: u64) : u64 :=
+  if len(after) > 16384 then 0 else
+  let tmp := cat(".fire-", "XXXXXXXX");
+  let fd := sys_mkostempsat_np(dir, tmp, 0, 16777216) % 4294967296;
+  if fd >= 2147483648 then (let free := sys_free(tmp); 0) else
+  let ready := workspaceWrite(fd, after, len(after)) && workspaceMatch(dir, name, st, fd, before);
+  let close := sys_close(fd);
+  -- RENAME_EXCL on create. The snapshot check on edit is not a writer lock.
+  let ok := ready && close = 0 && sys_renameatx_np(dir, tmp, dir, name, if before = 0 then 4 else 0) = 0;
+  let cleanup := if ok then 0 else sys_unlinkat(dir, tmp, 0);
+  let free := sys_free(tmp);
+  if ok then 1 else 0
+
+partial def workspaceAt(dir: u64, name: u64, before: u64, after: u64) : u64 :=
+  if rtByte(name) = 0 || rtByte(name) = 46 || rtByte(name) = 47 then 0 else
+  let slash := sys_strchr(name, 47);
+  if slash = 0 then (
+    let st := buf(144);
+    let value := if after = 0 then workspaceLoad(dir, name, st) else workspaceSave(dir, name, st, before, after);
+    let free := sys_free(st);
+    value) else
+  let split := rtSetByte(slash, 0);
+  -- O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
+  let next := sys_openat(dir, name, 17826048) % 4294967296;
+  if next >= 2147483648 then 0 else
+  let value := workspaceAt(next, slash + 1, before, after);
+  let close := sys_close(next);
+  value
+
+partial def workspaceFile(path: u64, before: u64, after: u64) : u64 :=
+  if len(path) >= 1024 then 0 else
+  let name := cat(path, "");
+  let value := workspaceAt(0 - 2, name, before, after);
+  let free := sys_free(name);
+  value

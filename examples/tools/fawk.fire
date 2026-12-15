@@ -1,0 +1,100 @@
+-- Native field projection and reduction. The program argument selects one
+-- of two operations; neither it nor the input is evaluated as code.
+partial def usage(status: u64) : u64 :=
+  let a := note("usage: fawk [-F CHAR] '{print $N}' [FILE]");
+  let b := note("       fawk [-F CHAR] 'sum($N)' [FILE]");
+  let c := note("Read stdin by default or with FILE '-'. $1 is the first field; $0 is the whole line.");
+  let d := note("Split on whitespace runs or one literal separator byte. Empty/missing fields print blank and add zero.");
+  let e := note("sum accepts unsigned decimal integers and checks for u64 overflow.");
+  status
+
+partial def badNumber(line: u64, reason: u64) : u64 :=
+  if line = 0 then die("fawk: expected a decimal u64 field number after '$'") else
+  let label := log("fawk: line ");
+  let number := meterNumber(line);
+  let colon := log(": ");
+  die(reason)
+
+-- System Fire words wrap, so check before both multiplication and addition.
+partial def decimal(p: u64, end: u64, n: u64, line: u64) : u64 :=
+  if p = end then n else
+  let c := rtByte(p);
+  if c < 48 || c > 57 then badNumber(line, "expected unsigned decimal digits") else
+  if n > 1844674407370955161 || (n = 1844674407370955161 && c > 53) then
+    badNumber(line, "u64 field overflow") else
+  decimal(p + 1, end, n * 10 + (c - 48), line)
+
+partial def addField(p: u64, end: u64, line: u64, total: u64) : u64 :=
+  let value := decimal(p, end, 0, line);
+  if value > 18446744073709551615 - total then badNumber(line, "u64 sum overflow") else total + value
+
+partial def skipRun(p: u64, end: u64, spaces: bool) : u64 :=
+  if p = end then end else
+  let c := rtByte(p);
+  let white := c = 32 || (c >= 9 && c <= 13);
+  if white = spaces then skipRun(p + 1, end, spaces) else p
+
+partial def fieldEnd(p: u64, end: u64, sep: u64) : u64 :=
+  if sep = 0 then skipRun(p, end, false) else
+  let found := sys_memchr(p, sep, end - p);
+  if found = 0 then end else found
+
+partial def fieldStart(p: u64, end: u64, sep: u64, column: u64) : u64 :=
+  if column = 0 then p else
+  let start := if sep = 0 then skipRun(p, end, true) else p;
+  if column = 1 || start = end then start else
+  let stop := fieldEnd(start, end, sep);
+  if stop = end then end else fieldStart(stop + 1, end, sep, column - 1)
+
+partial def printField(out: u64, p: u64, end: u64) : u64 :=
+  if sys_fwrite(p, 1, end - p, out) != end - p || sys_fputc(10, out) != 10 then
+    die("fawk: write error") else 0
+
+-- BSD fgetln lends us one length-delimited line until the next read. Work
+-- directly on that span, without copying, tokenizing or assuming a final LF.
+partial def rows(file: u64, out: u64, sep: u64, column: u64, line: u64, total: u64) : u64 :=
+  let p := sys_fgetln(file, rtRoot());
+  if p = 0 then (
+    if sys_ferror(file) != 0 || sys_feof(file) = 0 then die("fawk: read error") else total) else
+  let size := ptr(rtRoot(), 0);
+  if sys_memchr(p, 0, size) != 0 then die("fawk: unexpected NUL in text input") else
+  let limit := p + size;
+  let lf := if limit > p && rtByte(limit - 1) = 10 then limit - 1 else limit;
+  let end := if lf > p && rtByte(lf - 1) = 13 then lf - 1 else lf;
+  let start := fieldStart(p, end, sep, column);
+  let stop := if column = 0 then end else fieldEnd(start, end, sep);
+  let next := if out = 0 then addField(start, stop, line, total) else printField(out, start, stop);
+  rows(file, out, sep, column, line + 1, next)
+
+partial def run(program: u64, path: u64, sep: u64) : u64 :=
+  let sum := sys_strncmp(program, "sum($", 5) = 0;
+  if !sum && sys_strncmp(program, "{print $", 8) != 0 then usage(2) else
+  let start := program + (if sum then 5 else 8);
+  let end := program + len(program) - 1;
+  if end <= start || rtByte(end) != (if sum then 41 else 125) then usage(2) else
+  let column := decimal(start, end, 0, 0);
+  let file := if eq(path, "-") then sys_fdopen(0, "r") else sys_fopen(path, "r");
+  if file = 0 then die("fawk: cannot open input") else
+  let out := if sum then 0 else sys_fdopen(1, "w");
+  if !sum && out = 0 then die("fawk: cannot open stdout") else
+  let total := rows(file, out, sep, column, 1, 0);
+  if sys_fclose(file) != 0 then die("fawk: error closing input") else
+  if !sum then (if sys_fclose(out) != 0 then die("fawk: write error") else 0) else
+  let n := digits(total, rtRoot());
+  let lf := rtSetByte(rtRoot() + n, 10);
+  writeBytes(1, rtRoot(), n + 1)
+
+partial def cli(argc: u64, argv: u64) : u64 :=
+  if argc < 2 then usage(2) else
+  let first := ptr(argv, 1);
+  if argc = 2 && (eq(first, "--help") || eq(first, "-h")) then usage(0) else
+  let arg := if eq(first, "-F") then 3 else if sys_strncmp(first, "-F", 2) = 0 then 2 else 1;
+  if argc <= arg || argc > arg + 2 then usage(2) else
+  let separator := if arg = 3 then ptr(argv, 2) else if arg = 2 then first + 2 else "";
+  if arg != 1 && (len(separator) != 1 || rtByte(separator) = 10) then die("fawk: -F needs one non-newline byte") else
+  let path := if argc = arg + 2 then ptr(argv, arg + 1) else "-";
+  run(ptr(argv, arg), path, rtByte(separator))
+
+partial def main(argc: u64, argv: u64) : u64 :=
+  let root := rtSetRoot(sys_calloc(1, 256));
+  if root = 0 then sys_exit(2) else sys_exit(cli(argc, argv))

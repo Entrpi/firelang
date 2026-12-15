@@ -1,0 +1,24 @@
+-- A byte is a refinement, not a cast. Fire proves the subtraction safe.
+type Byte := u64 where self <= 255
+
+def invert(x: Byte) : Byte := 255 - x
+
+-- Invert every word without allocating another buffer. The input in the
+-- postcondition denotes its value before ownership moved.
+def negative(pixels: Buffer) : Buffer
+  requires all(pixels, Byte)
+  ensures len(result) = len(pixels)
+  ensures all(result, Byte)
+:= parMapInPlace(pixels, invert)
+
+-- Every valid index, not just the example below, survives a double inversion.
+def roundTrip(n: u64, i: u64, shade: Byte) : u64
+  requires i < n
+  ensures result = shade
+:= let original := set(buffer(n), i, shade);
+   let flipped := negative(original);
+   let restored := parMap(buffer(n), flipped, invert);
+   get(restored, i)
+
+theorem empty() : let words := buffer(0); all(words, Byte) := by decide
+#eval roundTrip(65537, 32768, 42)
