@@ -1,0 +1,267 @@
+{
+  "scope": "Two local agents on one Mac in separate clean checkouts. Independent GitHub replays.",
+  "metric": "Static ARM64 instructions in two functions, including returns.",
+  "rounds": [
+    {
+      "agent": {
+        "status": "improved",
+        "rule": "select-leaf",
+        "inputs": "875caa63dfc1ffb71fad40e64f4958ff6f8aa7c260a7ae56d839172740c6003e",
+        "target": "macos-arm64",
+        "steps": [
+          2
+        ],
+        "totals": [
+          34,
+          21
+        ],
+        "checks_per_compiler": 352,
+        "digest": "3b21df270c9afae31c636e0f574cd8b180c81ca5491cb087f985294f3649ac4d",
+        "parent": 0,
+        "candidates": [
+          1,
+          2,
+          4
+        ],
+        "scores": {
+          "0": {
+            "passed": 352,
+            "route": 17,
+            "stamps": 17,
+            "total": 34
+          },
+          "1": {
+            "passed": 352,
+            "route": 17,
+            "stamps": 17,
+            "total": 34
+          },
+          "2": {
+            "passed": 352,
+            "route": 4,
+            "stamps": 17,
+            "total": 21
+          },
+          "4": {
+            "passed": 352,
+            "route": 17,
+            "stamps": 5,
+            "total": 22
+          }
+        },
+        "pr": 2,
+        "url": "https://github.com/justrach/firelang/pull/2",
+        "head": "d94d567e54f8b6b04897a387b96a131006b04e6d",
+        "base": "6634ce1ce4bba33c0c3556bdb410553f12035f41",
+        "state": "open"
+      },
+      "replay": {
+        "status": "verified",
+        "rule": "select-leaf",
+        "inputs": "875caa63dfc1ffb71fad40e64f4958ff6f8aa7c260a7ae56d839172740c6003e",
+        "target": "macos-arm64",
+        "steps": [
+          2
+        ],
+        "totals": [
+          34,
+          21
+        ],
+        "checks_per_compiler": 352,
+        "digest": "3b21df270c9afae31c636e0f574cd8b180c81ca5491cb087f985294f3649ac4d",
+        "scores": {
+          "0": {
+            "passed": 352,
+            "route": 17,
+            "stamps": 17,
+            "total": 34
+          },
+          "2": {
+            "passed": 352,
+            "route": 4,
+            "stamps": 17,
+            "total": 21
+          }
+        }
+      },
+      "run": "https://github.com/justrach/firelang/actions/runs/49530463446",
+      "created": "2026-12-15T11:33:30Z",
+      "replayed": "2026-12-15T11:34:07Z",
+      "draft": true
+    },
+    {
+      "agent": {
+        "status": "improved",
+        "rule": "select-leaf",
+        "inputs": "875caa63dfc1ffb71fad40e64f4958ff6f8aa7c260a7ae56d839172740c6003e",
+        "target": "macos-arm64",
+        "steps": [
+          2,
+          6
+        ],
+        "totals": [
+          34,
+          21,
+          9
+        ],
+        "checks_per_compiler": 352,
+        "digest": "6678d2d07696ebc42754325469f23f1ddf2ced19b02618c74af5029ec6b26d6f",
+        "parent": 2,
+        "candidates": [
+          3,
+          0,
+          6
+        ],
+        "scores": {
+          "0": {
+            "passed": 352,
+            "route": 17,
+            "stamps": 17,
+            "total": 34
+          },
+          "2": {
+            "passed": 352,
+            "route": 4,
+            "stamps": 17,
+            "total": 21
+          },
+          "3": {
+            "passed": 352,
+            "route": 4,
+            "stamps": 17,
+            "total": 21
+          },
+          "6": {
+            "passed": 352,
+            "route": 4,
+            "stamps": 5,
+            "total": 9
+          }
+        },
+        "parent_pr": 2,
+        "parent_head": "d94d567e54f8b6b04897a387b96a131006b04e6d",
+        "pr": 3,
+        "url": "https://github.com/justrach/firelang/pull/3",
+        "head": "f269fa07e3a39cd0e68e32a1b005d4dbe968c92f",
+        "base": "6634ce1ce4bba33c0c3556bdb410553f12035f41",
+        "state": "open"
+      },
+      "replay": {
+        "status": "verified",
+        "rule": "select-leaf",
+        "inputs": "875caa63dfc1ffb71fad40e64f4958ff6f8aa7c260a7ae56d839172740c6003e",
+        "target": "macos-arm64",
+        "steps": [
+          2,
+          6
+        ],
+        "totals": [
+          34,
+          21,
+          9
+        ],
+        "checks_per_compiler": 352,
+        "digest": "6678d2d07696ebc42754325469f23f1ddf2ced19b02618c74af5029ec6b26d6f",
+        "scores": {
+          "0": {
+            "passed": 352,
+            "route": 17,
+            "stamps": 17,
+            "total": 34
+          },
+          "2": {
+            "passed": 352,
+            "route": 4,
+            "stamps": 17,
+            "total": 21
+          },
+          "6": {
+            "passed": 352,
+            "route": 4,
+            "stamps": 5,
+            "total": 9
+          }
+        }
+      },
+      "run": "https://github.com/justrach/firelang/actions/runs/49530594075",
+      "created": "2026-12-15T11:34:16Z",
+      "replayed": "2026-12-15T11:34:45Z",
+      "draft": true
+    }
+  ],
+  "next_round": {
+    "status": "no improvement",
+    "rule": "select-leaf",
+    "inputs": "875caa63dfc1ffb71fad40e64f4958ff6f8aa7c260a7ae56d839172740c6003e",
+    "target": "macos-arm64",
+    "steps": [
+      2,
+      6
+    ],
+    "totals": [
+      34,
+      21,
+      9
+    ],
+    "checks_per_compiler": 352,
+    "digest": "6678d2d07696ebc42754325469f23f1ddf2ced19b02618c74af5029ec6b26d6f",
+    "parent": 6,
+    "candidates": [
+      7,
+      4,
+      2
+    ],
+    "scores": {
+      "0": {
+        "passed": 352,
+        "route": 17,
+        "stamps": 17,
+        "total": 34
+      },
+      "1": {
+        "passed": 352,
+        "route": 17,
+        "stamps": 17,
+        "total": 34
+      },
+      "2": {
+        "passed": 352,
+        "route": 4,
+        "stamps": 17,
+        "total": 21
+      },
+      "3": {
+        "passed": 352,
+        "route": 4,
+        "stamps": 17,
+        "total": 21
+      },
+      "4": {
+        "passed": 352,
+        "route": 17,
+        "stamps": 5,
+        "total": 22
+      },
+      "5": {
+        "passed": 352,
+        "route": 17,
+        "stamps": 5,
+        "total": 22
+      },
+      "6": {
+        "passed": 352,
+        "route": 4,
+        "stamps": 5,
+        "total": 9
+      },
+      "7": {
+        "passed": 352,
+        "route": 4,
+        "stamps": 5,
+        "total": 9
+      }
+    },
+    "parent_pr": 3,
+    "parent_head": "f269fa07e3a39cd0e68e32a1b005d4dbe968c92f"
+  }
+}

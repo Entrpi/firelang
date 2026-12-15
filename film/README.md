@@ -2,9 +2,11 @@
 
 ## Fire in three short films
 
-[1 · From scratch](../dist/in-this-town/Fire-01-From-Scratch.mp4) · [2 · Fire Climbs and the five tools](../dist/in-this-town/Fire-02-Climbs-in-Fire.mp4) · [3 · Checking a proposal on GitHub](../dist/in-this-town/Fire-03-GitHub.mp4)
+[1 · From scratch](../dist/in-this-town/Fire-01-From-Scratch.mp4) · [2 · Fire Climbs and the five tools](../dist/in-this-town/Fire-02-Climbs-in-Fire.mp4) · [3 · Two agents, one open draft](../dist/in-this-town/Fire-03-GitHub-Climbs.mp4)
 
 Part two starts with a search for a misspelled word. At 0:43 it shows how we improved five real utilities. At 1:00 it runs [one line of Fire](../examples/tools/million.fire) on a million rows. See the [captions, post copy and experiment notes](tool_race_thread.md) or the [benchmark chart](../dist/in-this-town/Fire-Climbs-Results.png).
+
+Part three follows two agents through [a real Fire Climb on GitHub](../tools/climb.md). The second agent built on an open draft. Both independent replays agreed with the [recorded instruction counts](../dist/in-this-town/Fire-GitHub-Climbs.json).
 
 ## What if we could use natural selection to build a programming language?
 

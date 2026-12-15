@@ -1,0 +1,87 @@
+1
+00:00:00,140 --> 00:00:02,430
+Can an agent improve another agent’s code
+
+2
+00:00:02,430 --> 00:00:04,550
+while it’s still waiting for review?
+
+3
+00:00:05,260 --> 00:00:06,080
+We just did.
+
+4
+00:00:06,790 --> 00:00:08,830
+Fire’s compiler turns your code
+
+5
+00:00:08,830 --> 00:00:11,980
+into instructions a computer understands.
+
+6
+00:00:12,600 --> 00:00:15,340
+For these two little programs, it needed thirty-four.
+
+7
+00:00:16,130 --> 00:00:18,910
+Our first agent tried three changes.
+
+8
+00:00:19,280 --> 00:00:20,620
+Every version had to pass
+
+9
+00:00:20,620 --> 00:00:22,710
+three hundred and fifty-two checks.
+
+10
+00:00:23,320 --> 00:00:26,000
+The winner needed just twenty-one instructions.
+
+11
+00:00:26,650 --> 00:00:29,750
+The agent shared a tiny recipe on GitHub.
+
+12
+00:00:30,320 --> 00:00:32,080
+While it was waiting for review,
+
+13
+00:00:32,080 --> 00:00:33,870
+a second agent built the winner,
+
+14
+00:00:33,870 --> 00:00:35,010
+checked the answers,
+
+15
+00:00:35,010 --> 00:00:36,337
+and tried another round.
+
+16
+00:00:37,650 --> 00:00:39,180
+Nine instructions.
+
+17
+00:00:39,920 --> 00:00:41,010
+Same programs.
+
+18
+00:00:41,010 --> 00:00:41,900
+Same answers.
+
+19
+00:00:42,610 --> 00:00:45,530
+GitHub checked both recipes independently.
+
+20
+00:00:46,260 --> 00:00:48,280
+That’s how Fire Climbs works.
+
+21
+00:00:48,780 --> 00:00:50,680
+Anyone with access can build on a win.
+
+22
+00:00:51,620 --> 00:00:52,920
+You decide what to run.

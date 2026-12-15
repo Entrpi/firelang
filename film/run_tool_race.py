@@ -23,8 +23,8 @@ from tool_race_data import archived,REPORT,verify_demo
 from tool_race_sound import CAPS,WORK,FPS,SECONDS,HZ,STEM,TRACK,mix
 from tool_race_picture import MOVIE,TABLE,ROWS,HERO,BAR,Y,SAMPLES,board,frame
 
-BUNDLE=OUT/'Fire-Three-Posts-Updated.zip'
-MOVIES=[OUT/'Fire-01-From-Scratch.mp4',MOVIE,OUT/'Fire-03-GitHub.mp4']
+BUNDLE=OUT/'Fire-Three-Posts-Climbs.zip'
+MOVIES=[OUT/'Fire-01-From-Scratch.mp4',MOVIE,OUT/'Fire-03-GitHub-Climbs.mp4']
 
 
 def render():
@@ -139,10 +139,10 @@ def pack():
                 f=movie.with_suffix(ext)
                 assert f.name in section
                 z.write(f,f.name)
-        for f in (TABLE,REPORT):
+        for f in (TABLE,REPORT,OUT/'Fire-GitHub-Climbs.json'):
             z.write(f,'benchmark/'+f.name)
     with zipfile.ZipFile(tmp) as z:
-        assert z.testzip() is None and len(z.infolist())==14
+        assert z.testzip() is None and len(z.infolist())==15
         for movie in MOVIES:
             assert z.read(movie.name)==movie.read_bytes()
     tmp.replace(BUNDLE)

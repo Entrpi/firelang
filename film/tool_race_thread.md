@@ -29,13 +29,13 @@
 
 ## 3 · GitHub
 
-[54-second film](../dist/in-this-town/Fire-03-GitHub.mp4) · [Cover](../dist/in-this-town/Fire-03-GitHub.png) · [Captions](../dist/in-this-town/Fire-03-GitHub.srt)
+[54-second film](../dist/in-this-town/Fire-03-GitHub-Climbs.mp4) · [Cover](../dist/in-this-town/Fire-03-GitHub-Climbs.png) · [Captions](../dist/in-this-town/Fire-03-GitHub-Climbs.srt)
 
-> If your AI finds faster code, why should I trust it?
+> An agent improved our compiler while another agent’s draft was still open.
 >
-> We’d each run the challenge locally and share proposals on GitHub.
+> Two small programs. 34 instructions → 21 → 9.
 >
-> We tested one piece with Fire’s compiler. GitHub and our Mac picked the same winner. We changed one digit. Fire rejected the copy.
+> The agents shared recipes on GitHub. Each compiler passed 352 checks. GitHub rebuilt both changes. Neither draft had to merge.
 >
 > https://firelang.si
 
@@ -43,7 +43,7 @@
 
 The opener describes a difficulty we encountered using Zig. The goal is to start from a rule, try implementations and check each change. The [31% result](../dist/in-this-town/Fire-Same-Code.json) measures one unchanged Fire function after an experimental compiler change. It makes no performance comparison with Zig.
 
-The second film proposes a way for contributors to improve each other's work. The third film shows how the search could happen on independent computers. GitHub would host the shared challenge, forks, proposals and review. Anyone with access could try an idea in their own copy while review was pending. The public competition and package adoption flow remain proposals.
+The second film imagines a competition to improve search in a Fire package. The third shows the part that now works for the compiler. Independent agents share recipes on GitHub and can use an open draft as a starting point. The public competition and automatic package adoption remain proposals.
 
 At 0:43 in part two the film switches from a proposed competition to real [tool benchmarks](../bench/tools_blood.md). We compared the five Fire utilities with their Blood counterparts on one Apple M4 Pro. Fire went from zero wins to five on the five core workloads. Both rounds used the same generated inputs. The changes were in the utilities and their native helpers. Fire Climbs did not automatically discover or install them.
 
@@ -51,9 +51,9 @@ The [chart](../dist/in-this-town/Fire-Climbs-Results.png) and [numbers](../dist/
 
 At 0:56 we zoom in on one of those extra cases. The Fire command-line tool summed the third column of a million uniform rows in 8.022 ms, down from 80.742 ms with the previous Fire tool. The 10.07× compares those two Fire builds. At 1:00 we show [the same scanner in a Fire program](../examples/tools/README.md#call-the-tools-in-a-fire-program). We compile the line on screen, run it on the same data and check the output against the benchmark. The new top-level calls ship in the Apple Silicon native compiler. The program demonstrates the answer. The preceding times measure the command-line tools.
 
-The third film changes from illustration to a recorded experiment at 29 seconds. A private draft pull request submitted one 142-byte data file for an ARM64 compiler rule. The automated check recreated the expected change from the base revision. A local replay agreed. A local copy pointing to setting 7 failed because the replay chose 6. Both passed the correctness cases and tied on size. The trial kept the earlier winner. A maintainer still decides whether to accept a proposal. Accepting the data file does not install it.
+The third film reconstructs a [real two-step climb](../dist/in-this-town/Fire-GitHub-Climbs.json). We used two agents in separate clean checkouts on the same Apple Silicon Mac. Both used the same GitHub account. Agent A tried three edits and opened [draft #2](https://github.com/justrach/firelang/pull/2) with the 21-instruction winner. Agent B got that recipe from GitHub, reproduced it from the C seed and opened [draft #3](https://github.com/justrach/firelang/pull/3) with the 9-instruction result before #2 merged.
 
-See the [workflow](../.github/workflows/evolution.yml). The figures and animated reconstruction omit private repository details.
+GitHub Actions ran independent replays of [the first recipe](https://github.com/justrach/firelang/actions/runs/49530463446) and [both steps together](https://github.com/justrach/firelang/actions/runs/49530594075). The [workflow](../.github/workflows/climb.yml) used the trusted base and read one JSON file per draft. The [next local search](../tools/climb.md) found no strictly smaller neighbor. The counts measure static ARM64 instructions in two functions. The checks cover these cases. Neither draft installs code or merges itself.
 
 ## Checking or rebuilding part two
 
@@ -76,3 +76,23 @@ python3 -B film/evo_moth.py
 python3 -B film/compiler_press.py --site-brand
 python3 -B film/run_tool_race.py --pack
 ```
+
+## Checking or rebuilding part three
+
+Use the same film environment as part two. The exported video, narration and [recorded results](../dist/in-this-town/Fire-GitHub-Climbs.json) allow offline checks. The numbers in the film come directly from those results.
+
+~~~sh
+python3 -B film/climb_github_data.py
+python3 -B film/run_github_climb.py --check-only --pack
+~~~
+
+To render again, use the same FILM_WORK and NANORENDER settings. Prepare the moth, press and village scenes once if needed. The first two are shared with part two.
+
+~~~sh
+python3 -B film/evo_moth.py
+python3 -B film/compiler_press.py --site-brand
+python3 -B film/fork_village.py
+python3 -B film/run_github_climb.py --pack
+~~~
+
+The video is an animated reconstruction. To repeat the independent compiler checks yourself, use `./fire climb verify 2` and `./fire climb verify 3` from a trusted checkout with GitHub access. [Fire Climbs](../tools/climb.md) describes the requirements and scope.
