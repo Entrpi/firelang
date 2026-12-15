@@ -1,0 +1,140 @@
+1
+00:00:00,060 --> 00:00:02,410
+What if we could use natural selection
+
+2
+00:00:02,410 --> 00:00:04,630
+to build a programming language?
+
+3
+00:00:04,750 --> 00:00:06,170
+This is Fire.
+
+4
+00:00:06,170 --> 00:00:08,210
+A programming language for AI agents.
+
+5
+00:00:08,320 --> 00:00:09,610
+You write the rules.
+
+6
+00:00:09,610 --> 00:00:11,890
+Fire checks the code your agent writes.
+
+7
+00:00:12,000 --> 00:00:13,780
+The compiler turns that code
+
+8
+00:00:13,780 --> 00:00:15,720
+into instructions your computer runs.
+
+9
+00:00:15,790 --> 00:00:17,690
+And the compiler itself?
+
+10
+00:00:17,690 --> 00:00:19,680
+That's written in Fire, too.
+
+11
+00:00:19,760 --> 00:00:22,340
+So we tried Darwinian evolution.
+
+12
+00:00:22,420 --> 00:00:24,280
+We gave it two tiny programs.
+
+13
+00:00:24,280 --> 00:00:26,000
+Pick a route. Count the stamps.
+
+14
+00:00:26,090 --> 00:00:28,680
+Think of the tests as their environment.
+
+15
+00:00:28,770 --> 00:00:31,650
+An agent changed one rule in the compiler,
+
+16
+00:00:31,650 --> 00:00:32,890
+three different ways.
+
+17
+00:00:33,050 --> 00:00:35,830
+When can the processor skip a trip to memory?
+
+18
+00:00:36,010 --> 00:00:38,020
+Every child had to pass the same
+
+19
+00:00:38,020 --> 00:00:40,540
+three hundred and fifty-two tests.
+
+20
+00:00:40,740 --> 00:00:42,010
+Of the ones that passed,
+
+21
+00:00:42,010 --> 00:00:44,280
+we kept the one that produced the smallest code.
+
+22
+00:00:44,490 --> 00:00:46,040
+That one improved the route.
+
+23
+00:00:46,460 --> 00:00:48,840
+Its children inherited that trick.
+
+24
+00:00:48,840 --> 00:00:50,890
+One learned to handle postage, too.
+
+25
+00:00:51,310 --> 00:00:53,940
+While they evolved, we kept using Fire.
+
+26
+00:00:54,170 --> 00:00:55,590
+In the very same session,
+
+27
+00:00:55,590 --> 00:00:57,500
+we were building a third program.
+
+28
+00:00:57,780 --> 00:00:59,260
+At seven in the evening,
+
+29
+00:00:59,260 --> 00:01:00,710
+two lanterns should come on.
+
+30
+00:01:01,310 --> 00:01:03,470
+The winner took over on the next build.
+
+31
+00:01:03,840 --> 00:01:05,100
+Same two lights.
+
+32
+00:01:05,100 --> 00:01:06,290
+Less code.
+
+33
+00:01:06,860 --> 00:01:09,390
+Imagine building a language this way.
+
+34
+00:01:09,730 --> 00:01:11,130
+You set the rules.
+
+35
+00:01:11,130 --> 00:01:13,910
+Agents evolve the compiler while you work.
+

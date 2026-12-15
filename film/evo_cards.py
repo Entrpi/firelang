@@ -1,6 +1,6 @@
 """Cover and reply card derived from the measured family tree."""
 import cv2 as cv
-from evo_cut import black,gen,live,moth,branch,logo,typeset,OUT,IVORY,GOLD,FAINT
+from evo_cut import black,gen,live,moth,branch,question,logo,typeset,OUT,IVORY,GOLD,FAINT
 from stage import text,pt
 
 
@@ -16,7 +16,7 @@ def cover():
     moth(im,56,132,208,155,.87,1)
     moth(im,81,588,208,163,.92,2)
     moth(im,31,360,186,310)
-    text(im,'A compiler with a family tree',360,320,39,'serif',IVORY)
+    question(im,2,top=292)
     text(im,'firelang.si',360,375,15,'mono',GOLD)
     save(im,'Cover')
 

@@ -14,11 +14,12 @@ FPS,SECONDS,RATE=24,75,24000
 FILE=Path(__file__).parent/'art'/'evolution.flac'
 TAKES=[('take-2ed90ad0b30a6a2e.wav','17dc41841acf197869f41a8467751a5d86cf4788257fdb7fe23ddbd76d7c878a'),
        ('take-66aa22c434f6de8e.wav','6213f98a66349fa60d3a1c64fd6ddeec3b55958f69438184ad3d61f0d009cdc6'),
-       ('take-45591f6bed8d8008.wav','6753074bc4451438497f363d45b657c8af0720099da292838d6da33bea7de25d')]
+       ('take-45591f6bed8d8008.wav','6753074bc4451438497f363d45b657c8af0720099da292838d6da33bea7de25d'),
+       ('take-be8ee08c1ac33207.wav','9f9b4b8e2106b02e7f561b31cbfb1ad40f0b69af594a047066527eab1fbb15fe')]
 # Performance, first and last second in the take, position in the master, transcript.
 EDITS=[
-    (0,0,2.29,.10,WORDS[0]),
-    (0,2.32,4.47,2.44,WORDS[1]),
+    (3,0,2.35,.06,WORDS[0]),
+    (3,2.35,4.57,2.41,WORDS[1]),
     (0,4.81,8.27,4.75,WORDS[2]),
     (0,8.32,11.89,8.32,WORDS[3]),
     (1,0,3.72,12.,PICKUPS[0]),

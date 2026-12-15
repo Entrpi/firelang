@@ -1,10 +1,12 @@
 # Fire films
 
-## A compiler with a family tree
+## What if we could use natural selection to build a programming language?
 
-[Watch the 75-second film](../dist/in-this-town/Fire-Evolution.mp4) · [Try the live experiment](evolution.md) · [Read the launch thread](../dist/in-this-town/Fire-Launch.md)
+[![Three copper moths beneath the Fire logo](../dist/in-this-town/Fire-Cover.png)](../dist/in-this-town/Fire-Evolution.mp4)
 
-Three versions of the Fire compiler compete. The winner passes its change to the next generation. A third program keeps running through the experiment. Watch what happens to its two lanterns.
+[Watch the 75-second film](../dist/in-this-town/Fire-Evolution.mp4) · [Captions](../dist/in-this-town/Fire-Evolution.srt) · [Try the live experiment](evolution.md) · [Read the launch thread](../dist/in-this-town/Fire-Launch.md)
+
+Fire's compiler is written in Fire. In this experiment an agent changes one compiler rule three ways. Each version has to pass 352 tests. The version that produces the smallest correct code becomes the starting point for the next round. Meanwhile we keep building a program that switches on two lanterns.
 
 ## One compiler change, two smaller functions
 

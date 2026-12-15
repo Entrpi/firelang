@@ -1,0 +1,465 @@
+{
+  "target": "macos-arm64",
+  "measure": "Sum of static ARM64 instructions in route and stamps, including returns",
+  "policy": "Toggle one operand shape per child. Keep the smallest valid total. Parent wins ties.",
+  "genes": [
+    {
+      "bit": 1,
+      "enables": "two parameters"
+    },
+    {
+      "bit": 2,
+      "enables": "mixed"
+    },
+    {
+      "bit": 4,
+      "enables": "two literals"
+    }
+  ],
+  "installed_sha256": "81b861fa1867005badb65284f2bccaa2fbed940debdf9dcf55ac63b2eb0659ca",
+  "rule_patch_sha256": "1bb29648219aad42501fa73b9136796bf7562f9d020fdc1bcc552d933e5afafa",
+  "sources": {
+    "route": "1ba31c323c1a26dd538eac1a7d600c9b8d58348b2069404c511956ca55e6e23b",
+    "stamps": "14eeaf0630fac8898e70d8b538e09ffe2dc4ae6a44dc0a0cd7cf715b33989ea5"
+  },
+  "tests": {
+    "registers": 334,
+    "flags": 7,
+    "fallback": 8,
+    "nat": 3
+  },
+  "cases_per_compiler": 352,
+  "generations": [
+    {
+      "generation": 0,
+      "parent": null,
+      "candidates": [],
+      "winner": {
+        "mask": 0,
+        "route": 17,
+        "stamps": 17,
+        "total": 34,
+        "passed": 352
+      }
+    },
+    {
+      "generation": 1,
+      "parent": 0,
+      "candidates": [
+        {
+          "mask": 1,
+          "route": 17,
+          "stamps": 17,
+          "total": 34,
+          "passed": 352,
+          "mutation": "enable two parameters"
+        },
+        {
+          "mask": 2,
+          "route": 4,
+          "stamps": 17,
+          "total": 21,
+          "passed": 352,
+          "mutation": "enable mixed"
+        },
+        {
+          "mask": 4,
+          "route": 17,
+          "stamps": 5,
+          "total": 22,
+          "passed": 352,
+          "mutation": "enable two literals"
+        }
+      ],
+      "winner": {
+        "mask": 2,
+        "route": 4,
+        "stamps": 17,
+        "total": 21,
+        "passed": 352
+      }
+    },
+    {
+      "generation": 2,
+      "parent": 2,
+      "candidates": [
+        {
+          "mask": 3,
+          "route": 4,
+          "stamps": 17,
+          "total": 21,
+          "passed": 352,
+          "mutation": "enable two parameters"
+        },
+        {
+          "mask": 0,
+          "route": 17,
+          "stamps": 17,
+          "total": 34,
+          "passed": 352,
+          "mutation": "disable mixed"
+        },
+        {
+          "mask": 6,
+          "route": 4,
+          "stamps": 5,
+          "total": 9,
+          "passed": 352,
+          "mutation": "enable two literals"
+        }
+      ],
+      "winner": {
+        "mask": 6,
+        "route": 4,
+        "stamps": 5,
+        "total": 9,
+        "passed": 352
+      }
+    },
+    {
+      "generation": 3,
+      "parent": 6,
+      "candidates": [
+        {
+          "mask": 7,
+          "route": 4,
+          "stamps": 5,
+          "total": 9,
+          "passed": 352,
+          "mutation": "enable two parameters"
+        },
+        {
+          "mask": 4,
+          "route": 17,
+          "stamps": 5,
+          "total": 22,
+          "passed": 352,
+          "mutation": "disable mixed"
+        },
+        {
+          "mask": 2,
+          "route": 4,
+          "stamps": 17,
+          "total": 21,
+          "passed": 352,
+          "mutation": "disable two literals"
+        }
+      ],
+      "winner": {
+        "mask": 6,
+        "route": 4,
+        "stamps": 5,
+        "total": 9,
+        "passed": 352
+      }
+    }
+  ],
+  "distinct_builds": 7,
+  "builds": {
+    "0": {
+      "mask": 0,
+      "source_sha256": "e1f92eafa77e1c6fdc27a290a430af1cd58df0dc0c637a3ab4a8c765f08d4648",
+      "object_sha256": "05a078d667b603024fc9dfb0e23bfd31d56ba0990745f02605eb61564078cc78",
+      "self_rebuild_identical": true,
+      "deadline_rejected": true,
+      "passed": 352,
+      "instructions": {
+        "route": [
+          "stp x29, x30, [sp, #-0x10]!",
+          "mov x29, sp",
+          "sub sp, sp, #0x40",
+          "str x0, [sp, #0x10]",
+          "ldr x9, [sp, #0x10]",
+          "mov x10, #0xb",
+          "cmp x9, x10",
+          "b.hs 0xb8",
+          "ldr x9, [sp, #0x10]",
+          "str x9, [sp, #0x30]",
+          "b 0xc0",
+          "mov x9, #0xa",
+          "str x9, [sp, #0x30]",
+          "ldr x0, [sp, #0x30]",
+          "mov sp, x29",
+          "ldp x29, x30, [sp], #0x10",
+          "ret"
+        ],
+        "stamps": [
+          "stp x29, x30, [sp, #-0x10]!",
+          "mov x29, sp",
+          "sub sp, sp, #0x40",
+          "str x0, [sp, #0x10]",
+          "ldr x9, [sp, #0x10]",
+          "mov x10, #0x14",
+          "cmp x9, x10",
+          "b.ls 0xb8",
+          "mov x9, #0x2",
+          "str x9, [sp, #0x38]",
+          "b 0xc0",
+          "mov x9, #0x1",
+          "str x9, [sp, #0x38]",
+          "ldr x0, [sp, #0x38]",
+          "mov sp, x29",
+          "ldp x29, x30, [sp], #0x10",
+          "ret"
+        ]
+      },
+      "answers": {
+        "route": "route(11) = 10",
+        "stamps": "stamps(25) = 2"
+      },
+      "route": 17,
+      "stamps": 17,
+      "total": 34
+    },
+    "1": {
+      "mask": 1,
+      "source_sha256": "59b4028115e528f1b5892ec3df790f340a701e0e0f96c4a36403160046c9afe5",
+      "object_sha256": "90b4f60260b731ecfdf39647244572e318f9db897eb9a5f220f956c845e4baeb",
+      "self_rebuild_identical": true,
+      "deadline_rejected": true,
+      "passed": 352,
+      "instructions": {
+        "route": [
+          "stp x29, x30, [sp, #-0x10]!",
+          "mov x29, sp",
+          "sub sp, sp, #0x40",
+          "str x0, [sp, #0x10]",
+          "ldr x9, [sp, #0x10]",
+          "mov x10, #0xb",
+          "cmp x9, x10",
+          "b.hs 0xb8",
+          "ldr x9, [sp, #0x10]",
+          "str x9, [sp, #0x30]",
+          "b 0xc0",
+          "mov x9, #0xa",
+          "str x9, [sp, #0x30]",
+          "ldr x0, [sp, #0x30]",
+          "mov sp, x29",
+          "ldp x29, x30, [sp], #0x10",
+          "ret"
+        ],
+        "stamps": [
+          "stp x29, x30, [sp, #-0x10]!",
+          "mov x29, sp",
+          "sub sp, sp, #0x40",
+          "str x0, [sp, #0x10]",
+          "ldr x9, [sp, #0x10]",
+          "mov x10, #0x14",
+          "cmp x9, x10",
+          "b.ls 0xb8",
+          "mov x9, #0x2",
+          "str x9, [sp, #0x38]",
+          "b 0xc0",
+          "mov x9, #0x1",
+          "str x9, [sp, #0x38]",
+          "ldr x0, [sp, #0x38]",
+          "mov sp, x29",
+          "ldp x29, x30, [sp], #0x10",
+          "ret"
+        ]
+      },
+      "answers": {
+        "route": "route(11) = 10",
+        "stamps": "stamps(25) = 2"
+      },
+      "route": 17,
+      "stamps": 17,
+      "total": 34
+    },
+    "2": {
+      "mask": 2,
+      "source_sha256": "1c89b23a8773f1c652e1976f95adffc5179f783a538cea6676f057979b97baac",
+      "object_sha256": "4f34b2e00a8c0015b18fc2054e01d2709a9ed2c9ba7b3f9fde3146b881d0f0e4",
+      "self_rebuild_identical": true,
+      "deadline_rejected": true,
+      "passed": 352,
+      "instructions": {
+        "route": [
+          "mov x10, #0xa",
+          "cmp x0, #0xb",
+          "csel x0, x0, x10, lo",
+          "ret"
+        ],
+        "stamps": [
+          "stp x29, x30, [sp, #-0x10]!",
+          "mov x29, sp",
+          "sub sp, sp, #0x40",
+          "str x0, [sp, #0x10]",
+          "ldr x9, [sp, #0x10]",
+          "mov x10, #0x14",
+          "cmp x9, x10",
+          "b.ls 0xb8",
+          "mov x9, #0x2",
+          "str x9, [sp, #0x38]",
+          "b 0xc0",
+          "mov x9, #0x1",
+          "str x9, [sp, #0x38]",
+          "ldr x0, [sp, #0x38]",
+          "mov sp, x29",
+          "ldp x29, x30, [sp], #0x10",
+          "ret"
+        ]
+      },
+      "answers": {
+        "route": "route(11) = 10",
+        "stamps": "stamps(25) = 2"
+      },
+      "route": 4,
+      "stamps": 17,
+      "total": 21
+    },
+    "4": {
+      "mask": 4,
+      "source_sha256": "926dd9a69e257beee2e709cec7f325478ccb4dcef3f019beb2a16899a548a372",
+      "object_sha256": "cae3f9a61e09661919b4f312b2f4ee2b599abe5ff31a36d395b6af43fa65d5f2",
+      "self_rebuild_identical": true,
+      "deadline_rejected": true,
+      "passed": 352,
+      "instructions": {
+        "route": [
+          "stp x29, x30, [sp, #-0x10]!",
+          "mov x29, sp",
+          "sub sp, sp, #0x40",
+          "str x0, [sp, #0x10]",
+          "ldr x9, [sp, #0x10]",
+          "mov x10, #0xb",
+          "cmp x9, x10",
+          "b.hs 0xb8",
+          "ldr x9, [sp, #0x10]",
+          "str x9, [sp, #0x30]",
+          "b 0xc0",
+          "mov x9, #0xa",
+          "str x9, [sp, #0x30]",
+          "ldr x0, [sp, #0x30]",
+          "mov sp, x29",
+          "ldp x29, x30, [sp], #0x10",
+          "ret"
+        ],
+        "stamps": [
+          "mov x9, #0x2",
+          "mov x10, #0x1",
+          "cmp x0, #0x14",
+          "csel x0, x9, x10, hi",
+          "ret"
+        ]
+      },
+      "answers": {
+        "route": "route(11) = 10",
+        "stamps": "stamps(25) = 2"
+      },
+      "route": 17,
+      "stamps": 5,
+      "total": 22
+    },
+    "3": {
+      "mask": 3,
+      "source_sha256": "617e06726ec08b2569adf44f2555b8034effb1593b6b1385c63c4e26664c8f76",
+      "object_sha256": "de46a5c4bb6979a11d23332edabc5c756bb6b083fcbc77d632fa0c7b088c3f15",
+      "self_rebuild_identical": true,
+      "deadline_rejected": true,
+      "passed": 352,
+      "instructions": {
+        "route": [
+          "mov x10, #0xa",
+          "cmp x0, #0xb",
+          "csel x0, x0, x10, lo",
+          "ret"
+        ],
+        "stamps": [
+          "stp x29, x30, [sp, #-0x10]!",
+          "mov x29, sp",
+          "sub sp, sp, #0x40",
+          "str x0, [sp, #0x10]",
+          "ldr x9, [sp, #0x10]",
+          "mov x10, #0x14",
+          "cmp x9, x10",
+          "b.ls 0xb8",
+          "mov x9, #0x2",
+          "str x9, [sp, #0x38]",
+          "b 0xc0",
+          "mov x9, #0x1",
+          "str x9, [sp, #0x38]",
+          "ldr x0, [sp, #0x38]",
+          "mov sp, x29",
+          "ldp x29, x30, [sp], #0x10",
+          "ret"
+        ]
+      },
+      "answers": {
+        "route": "route(11) = 10",
+        "stamps": "stamps(25) = 2"
+      },
+      "route": 4,
+      "stamps": 17,
+      "total": 21
+    },
+    "6": {
+      "mask": 6,
+      "source_sha256": "5ea943dffabbf53480ab6d13343e70e9e5cdd5a30137e9338605a2875d282226",
+      "object_sha256": "0c67bb9e074cc4bfa0375831ae49245a848b5e1cdec8fe0b604c17e1f616bab2",
+      "self_rebuild_identical": true,
+      "deadline_rejected": true,
+      "passed": 352,
+      "instructions": {
+        "route": [
+          "mov x10, #0xa",
+          "cmp x0, #0xb",
+          "csel x0, x0, x10, lo",
+          "ret"
+        ],
+        "stamps": [
+          "mov x9, #0x2",
+          "mov x10, #0x1",
+          "cmp x0, #0x14",
+          "csel x0, x9, x10, hi",
+          "ret"
+        ]
+      },
+      "answers": {
+        "route": "route(11) = 10",
+        "stamps": "stamps(25) = 2"
+      },
+      "route": 4,
+      "stamps": 5,
+      "total": 9
+    },
+    "7": {
+      "mask": 7,
+      "source_sha256": "841f7d97b7d4e1ad2c38790efe316c2e78d0bd9e2ddb4af501a29be728dcd540",
+      "object_sha256": "fc0a77cfd25db418597ea0e7015db2ef1d6ffecfd946b513c7965b493cfc42d7",
+      "self_rebuild_identical": true,
+      "deadline_rejected": true,
+      "passed": 352,
+      "instructions": {
+        "route": [
+          "mov x10, #0xa",
+          "cmp x0, #0xb",
+          "csel x0, x0, x10, lo",
+          "ret"
+        ],
+        "stamps": [
+          "mov x9, #0x2",
+          "mov x10, #0x1",
+          "cmp x0, #0x14",
+          "csel x0, x9, x10, hi",
+          "ret"
+        ]
+      },
+      "answers": {
+        "route": "route(11) = 10",
+        "stamps": "stamps(25) = 2"
+      },
+      "route": 4,
+      "stamps": 5,
+      "total": 9
+    }
+  },
+  "winner": {
+    "mask": 6,
+    "route": 4,
+    "stamps": 5,
+    "total": 9,
+    "passed": 352
+  },
+  "winning_patch": "--- a/bootstrap/generate.fire\n+++ b/bootstrap/generate.fire\n@@ -140,6 +140,7 @@\n                 fail(pos(cell(d + 1)), \"map evaluations require Apple Silicon\")) else\n               if kind <= 2 && cgHasOwner(cell(d + 2)) then cgFunction(d) else\n               if kind <= 2 && leafFits(cell(d + 6)) then leafFunction(d) else\n+              if kind = 1 && selectLeaf(d) then 0 else\n               if kind = 2 && loopFunction(d) then 0 else cgFunction(d);\n   cgFunctions(cell(d + 7))\n \n--- a/bootstrap/leaf.fire\n+++ b/bootstrap/leaf.fire\n@@ -39,3 +39,34 @@\n   let bind := leafParams(cell(d + 2), 0);\n   let value := leafExpr(cell(d + 6), 0);\n   emit(3596551104) -- ret\n+\n+-- Checked scalar leaves only. Both arms are constants or parameters,\n+-- so neither can perform work or trigger an effect on a skipped path.\n+-- Keep x0..x7 live through cmp. Literals use distinct caller-saved slots.\n+partial def selectSource(e: u64, scratch: u64) : u64 :=\n+  if cell(e) = 5 then cell(cell(e + 7) + 3) else\n+  let load := leafValue(e, scratch);\n+  scratch\n+\n+partial def selectLeaf(d: u64) : bool :=\n+  let e := cell(d + 6);\n+  if systemMode() || cell(e) != 8 || cell(d + 13) != 0 || cell(d + 15) != 0 ||\n+     cell(d + 3) = 3 || cgHasNat(cell(d + 2)) then false else\n+  let cond := cell(e + 2);\n+  let op := cell(cond);\n+  if op < 15 || op > 20 then false else\n+  let arg := cell(cond + 2);\n+  let limit := loopSmall(cell(cond + 3));\n+  let yes := cell(e + 3);\n+  let no := cell(e + 4);\n+  if cell(arg) != 5 || cell(arg + 6) != 1 || limit >= 4096 ||\n+     !leafAtom(yes) || !leafAtom(no) then false else\n+  if cell(yes) = 5 && cell(no) = 5 then false else\n+  let bind := leafParams(cell(d + 2), 0);\n+  let address := put(d + 10, pc());\n+  let a := selectSource(yes, 9);\n+  let b := selectSource(no, 10);\n+  let flags := emit(4043309087 + limit * 1024 + cell(cell(arg + 7) + 3) * 32);\n+  let choose := emit(2592079872 + b * 65536 + armCondition(op, false) * 4096 + a * 32);\n+  let ret := emit(3596551104);\n+  true\n"
+}

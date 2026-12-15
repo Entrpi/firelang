@@ -5,6 +5,7 @@ from math import pi,sin,cos
 import cv2 as cv
 import numpy as np
 
+import stage
 from stage import OUT,BUILD,H,W,S,pt,text,caption,nr,gain,ease,u,light,soft,trace,dust
 from compiler_picture import plate,beam,dial,source,decision,instruction_row
 from visitor_picture import background,ash,IVORY
@@ -72,22 +73,62 @@ def glint(im,x,y,r=18,strength=.8):
     bead(im,(x,y),r,strength)
 
 
+def question(im,t,top=321):
+    # Keep the complete thought on screen through selection, even on muted playback.
+    first,second=(c[3] for c in CAPS[:2])
+    accent='natural selection'
+    before=first.removesuffix(accent)
+    size=28
+    face=stage.font('sans',size)
+    x=360-face.getlength(first)/(2*S)
+    reveal=ease(.63,1.04,t)
+    y=top+20*(1-reveal)
+    text(im,before.rstrip(),x,y,size,'sans',IVORY,align=0)
+    text(im,accent,x+face.getlength(before)/S,y,size,'sans',GOLD,align=0)
+    text(im,second,360,y+39,size,'sans',IVORY,reveal)
+
+
 def opening(t):
     im=black(t)
     n=round(t*FPS)
-    open_=ease(.29,1.41,t)
-    close=ease(2.81,4.53,t)
-    expand=ease(2.6,3.47,t)
-    for i in [-1,1]:
-        alpha=open_*(1-expand)
-        x=360+i*(229*open_+24*expand)
-        moth(im,n+8*i,x,177+6*sin(5*t+i),203,alpha,1 if i<0 else 2)
-        text(im,'A' if i<0 else 'C',x,278,19,'italic',GOLD,alpha)
-    m=1-open_
-    moth(im,n+8,360,178+4*sin(t*4),212+280*m+231*close,1.09)
-    text(im,'B',360,278,19,'italic',GOLD,open_*(1-expand))
-    text(im,'Three Fire compilers',360,55,25,'serif',IVORY,ease(.69,1.41,t)*(1-expand))
-    return gain(im,(1-.89*ease(4.30,4.67,t)))
+    # Start inside the wings. Pull back to reveal successive mutations.
+    pull=ease(.08,1.07,t)
+    rise=ease(1.19,1.82,t)
+    root_y=146-70*pull-21*rise
+    narrow=ease(2.5,3.48,t)
+    first_y=188-39*rise
+    for i in (-1,0,1):
+        x=360+216*i
+        spread=ease(.72+.065*i,1.19+.065*i,t)
+        branch(im,360,root_y+24,x,first_y-8,spread,.84*(1-narrow))
+        for j in (-1,0,1):
+            col=3*i+j
+            xx=360+72*col
+            start=1.24+.043*abs(col)
+            fork=ease(start,start+.42,t)
+            branch(im,x,first_y+11,xx,237,fork,.72*(1-narrow))
+    moth(im,n+7,360,root_y,577-388*pull-34*rise,1.08*(1-narrow))
+    for i in (-1,0,1):
+        x=360+216*i
+        birth=ease(.97+.065*i,1.36+.065*i,t)
+        moth(im,n+9*i+4,x,first_y+3*sin(5*t+i),birth*(181-47*rise),
+             birth*(1-narrow),[1,0,2][i+1])
+    # The fainter variations fall away. Track one surviving moth into the title.
+    for col in range(-4,5):
+        if not col: continue
+        delay=abs(col)*.043
+        birth=ease(1.51+delay,1.94+delay,t)
+        loss=ease(2.36-delay,3.41-delay,t)
+        x=360+72*col+29*col*loss
+        y=249+4*sin(6*t+col)-37*loss
+        moth(im,n+7*col,x,y,70*birth,1.19*birth*(1-loss),col%3)
+    born=ease(1.51,1.94,t)
+    focus=ease(2.45,3.88,t)
+    y=249-105*ease(2.42,3.51,t)+3*sin(6*t)
+    moth(im,n+7,360,y,73*born+405*focus+51*ease(3.61,4.6,t),1.18)
+    glint(im,360,y,33,.54*ease(2.06,2.4,t)*(1-ease(2.42,2.92,t)))
+    question(im,t)
+    return gain(im,1-.99*ease(4.33,4.67,t))
 
 
 def title(t,final=False):
@@ -372,7 +413,7 @@ def close(t):
 
 
 def frame(t):
-    if t<4.67: im=opening(t)
+    if t<4.67: return opening(t)
     elif t<8.29: im=title(t)
     elif t<12: im=rules(t)
     elif t<15.75: im=press(t)

@@ -1,19 +1,19 @@
 {
-  "sha256": "76a0a3d30f81afa1289cec6d168e1941a0caa9dacda3e5d00ad8ff27a9769979",
+  "sha256": "15934783dd7bad758aaf59ef49fd319d2d24d4c91b8a321b321bee91ea9bda4e",
   "edits": [
     [
+      3,
       0,
-      0,
-      2.29,
-      0.1,
-      "We made three copies of a compiler."
+      2.35,
+      0.06,
+      "What if we could use natural selection"
     ],
     [
-      0,
-      2.32,
-      4.47,
-      2.44,
-      "Only one got to have children."
+      3,
+      2.35,
+      4.57,
+      2.41,
+      "to build a programming language?"
     ],
     [
       0,
