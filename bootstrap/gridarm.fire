@@ -1,5 +1,5 @@
 -- The scheduler supplies disjoint destination and five immutable slices
--- of equal length. Advance exactly one or eight elements per iteration.
+-- of equal length. Advance exactly one, eight or sixteen elements per iteration.
 partial def gridLoads(i: u64, vector: bool) : u64 :=
   if i = 5 then 0 else
   let narrow := i >= 3;
@@ -10,11 +10,62 @@ partial def gridLoads(i: u64, vector: bool) : u64 :=
   let widen := if vector && narrow then emit(789095424 + r * 33) else 0;
   gridLoads(i + 1, vector)
 
+-- Match the checked expression d + (if x != y && u >= d && l >= d then 1 else 0).
+-- The five resolved argument positions matter, not the function name or inputs.
+partial def gridInputs(e: u64, op: u64, a: u64, b: u64) : bool :=
+  cell(e) = op && neonInput(cell(e + 2)) = a && neonInput(cell(e + 3)) = b
+
+partial def gridPairable(body: u64) : bool :=
+  if cell(body) != 10 || neonInput(cell(body + 2)) != 0 then false else
+  let rhs := cell(body + 3);
+  if cell(rhs) != 8 || loopSmall(cell(rhs + 3)) != 1 || loopSmall(cell(rhs + 4)) != 0 then false else
+  let guard := cell(rhs + 2);
+  if cell(guard) != 21 || !gridInputs(cell(guard + 3), 20, 2, 0) then false else
+  let first := cell(guard + 2);
+  cell(first) = 21 && gridInputs(cell(first + 2), 16, 3, 4) && gridInputs(cell(first + 3), 20, 1, 0)
+
+-- v0:1 hold diagonal, v2:3 above, v4:5 left. Sign extend each equality
+-- byte in v6 to a mask. Both neighbours >= d iff min(above,left) >= d.
+-- Clear the equal lanes then subtract the all-ones increment mask from d.
+partial def gridPackedHalf(i: u64) : u64 :=
+  let minimum := neonOp(1851812864, i + 2, i + 2, i + 4); -- umin.8h
+  let mask := emit(if i = 0 then 252224708 else 1325966533); -- sshll / sshll2
+  let both := neonOp(1851800576, i + 2, i + 2, i); -- cmhs.8h
+  let different := neonOp(1314921472, i + 2, i + 2, i + 4); -- bic.16b
+  neonOp(1851819008, i, i, i + 2) -- sub.8h
+
+partial def gridPackedBlock(pair: bool) : u64 :=
+  let x := emit(if pair then 1019282566 else 4232086662); -- ldr q6 or d6, [x4], #16 or #8
+  let y := emit(if pair then 1019282599 else 4232086695); -- ldr q7 or d7, [x5], #16 or #8
+  let u := emit(if pair then 2898332738 else 1019282498); -- ldp q2,q3 or ldr q2
+  let l := emit(if pair then 2898334820 else 1019282532); -- ldp q4,q5 or ldr q4
+  let d := emit(if pair then 2898330656 else 1019282464); -- ldp q0,q1 or ldr q0
+  let equal := emit(if pair then 1848085702 else 774343878); -- cmeq v6, v6, v7
+  let lo := gridPackedHalf(0);
+  let hi := if pair then gridPackedHalf(1) else 0;
+  emit(if pair then 2894136320 else 1015088128) -- stp q0,q1 or str q0
+
+partial def gridPacked() : u64 :=
+  let compare := emit(4043325663); -- cmp x6, #16
+  let short := emit(0);
+  let loop := pc();
+  let pair := gridPackedBlock(true);
+  let dec := emit(3506454726); -- sub x6, x6, #16
+  let more := emit(4043325663);
+  let again := emit(1409286146 + (loop - pc()) % 524288 * 32);
+  let exit := neonExit(short);
+  let compare8 := emit(4043317471); -- cmp x6, #8
+  let short8 := emit(0);
+  let last := gridPackedBlock(false);
+  let dec8 := emit(3506446534);
+  neonExit(short8)
+
 partial def gridSweep(fn: u64, vector: bool) : u64 :=
   let body := cell(fn + 6);
   let start := pc();
   let packed := if !vector then 0 else (
     let lanes := leafParams(cell(fn + 2), 0);
+    if gridPairable(body) then gridPacked() else
     let compare := emit(4043317471); -- cmp x6, #8
     let short := emit(0);
     let loop := pc();

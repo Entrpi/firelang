@@ -1,0 +1,4 @@
+pairs: n=2556 cells=44238515 requested=neon used=neon ns=4760792
+pairs: n=7656 cells=455965030 requested=neon used=neon ns=40991709
+pairs.map(edit).sum() = 554324
+orderedPairs.map(edit).sum() = 2908328

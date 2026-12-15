@@ -1,0 +1,19 @@
+{
+  "matched": [
+    "matrix",
+    "renamed"
+  ],
+  "fallback": [
+    "equal_bytes",
+    "strict_above",
+    "reverse_left",
+    "mixed_width",
+    "same_operand",
+    "different_addend",
+    "other_addend",
+    "repeated_above"
+  ],
+  "widths_per_case": 751,
+  "sweep_calls": 7510,
+  "baseline_objects_checked": 8
+}

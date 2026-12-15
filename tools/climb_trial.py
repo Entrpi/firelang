@@ -17,7 +17,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 # Reviewed compiler, seed, build scripts, fixtures, mutation, tests and sandbox.
 # A change to these inputs requires a separately reviewed challenge revision.
-INPUTS = '875caa63dfc1ffb71fad40e64f4958ff6f8aa7c260a7ae56d839172740c6003e'
+INPUTS = 'f47509b9b99df46079a56676221bf7cbd1c5c9d307c018160da8f512eb743095'
 FIXED = (
     'bootstrap/build.sh', 'bootstrap/link.sh', 'bootstrap/seed.c',
     'bootstrap/console.tbd', 'bootstrap/build-cache.sh',
@@ -49,7 +49,7 @@ def committed():
         if mode not in (b'100644', b'100755') or kind != b'blob':
             raise ValueError('expected regular committed trial inputs')
         objects[name] = oid
-    if len(objects) != 44:
+    if len(objects) != 46:
         raise ValueError('unexpected committed trial inputs')
     queries = b''.join(oid + b'\n' for oid in objects.values())
     blobs = io.BytesIO(git('cat-file', '--batch', data=queries))
@@ -70,7 +70,7 @@ def archived():
         if not stat.S_ISDIR((ROOT/directory).lstat().st_mode):
             raise ValueError('expected real trial input directories')
     names = [*FIXED, *(f'bootstrap/{p.name}' for p in (ROOT/'bootstrap').glob('*.fire'))]
-    if len(names) != 44:
+    if len(names) != 46:
         raise ValueError('unexpected compiler source set')
     content = {}
     for name in names:

@@ -1,0 +1,19 @@
+[package]
+name = "edit_compare"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "entry.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+num = "=0.4.3"
+
+[profile.release]
+lto = true
+strip = true
+opt-level = 3
+panic = "abort"
+codegen-units = 1

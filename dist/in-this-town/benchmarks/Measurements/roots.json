@@ -1,0 +1,23 @@
+{
+  "samples": 370103,
+  "matched": [
+    "original",
+    "renamed",
+    "looser upper bound"
+  ],
+  "fallback": [
+    "base case",
+    "too small seed",
+    "short interval",
+    "helper predicate",
+    "other exit",
+    "different average",
+    "clamp",
+    "recursive argument",
+    "different dividend",
+    "initial quotient",
+    "initial argument"
+  ],
+  "unchanged_objects": 11,
+  "reference_preserved": true
+}

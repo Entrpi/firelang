@@ -9,7 +9,7 @@ FACE=HERE.parent/'web/app/fonts/Nanosans-SemiBold.woff2'
 
 
 @lru_cache(12)
-def lockup(height):
+def lockup(height, ink='#f8f7f6'):
     # /icon.svg has a 16 by 18 pixel view box. Keep its contour on whole pixels.
     h=round(height)
     face=ImageFont.truetype(str(FACE),round(h*26/30))
@@ -26,7 +26,7 @@ def lockup(height):
     out.alpha_composite(icon)
     draw=ImageDraw.Draw(out)
     for c,left in zip('Fire',offsets):
-        draw.text((left,round((h-t-b)/2)),c,fill='#f8f7f6',font=face)
+        draw.text((left,round((h-t-b)/2)),c,fill=ink,font=face)
     return out
 
 
