@@ -28,6 +28,8 @@ partial def leafExpr(e: u64, rd: u64) : u64 :=
   let b := cell(e + 3);
   let left := if cell(a) = 5 then cell(cell(a + 7) + 3) else (let value := leafExpr(a, 9); 9);
   let rhs := if cell(b) = 1 then wordValue(cell(b + 1)) else 4096;
+  let shift := if (op = 13 || op = 14) && cell(b) = 1 then scalarShift(rhs, 0) else 64;
+  if shift < 64 then scalarScale(op, shift, rd, left) else
   if (op = 10 || op = 11) && rhs < 4096 then
     emit((if op = 10 then 2432696320 else 3506438144) + rhs * 1024 + left * 32 + rd)
   else

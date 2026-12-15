@@ -131,8 +131,9 @@ partial def cgLayout(d: u64, maxArgs: u64) : u64 :=
   let arity := cell(d + 8) + (if cell(d + 3) = 3 then 1 else 0);
   cgLayout(cell(d + 7), if arity > maxArgs then arity else maxArgs)
 
-partial def cgFunctions(d: u64) : u64 :=
+partial def cgFunctions(d: u64, prune: bool) : u64 :=
   if d = 0 then 0 else
+  if prune && cell(d + 10) = 0 then cgFunctions(cell(d + 7), prune) else
   let kind := cell(d);
   let mainEntry := if systemMode() && kind != 4 && isTok(cell(d + 1), "main") then entry(pc()) else 0;
   let code := if kind = 3 then 0 else
@@ -140,8 +141,9 @@ partial def cgFunctions(d: u64) : u64 :=
                 fail(pos(cell(d + 1)), "map evaluations require Apple Silicon")) else
               if kind <= 2 && cgHasOwner(cell(d + 2)) then cgFunction(d) else
               if kind <= 2 && leafFits(cell(d + 6)) then leafFunction(d) else
-              if kind = 2 && loopFunction(d) then 0 else cgFunction(d);
-  cgFunctions(cell(d + 7))
+              if kind = 2 && loopFunction(d) then 0 else
+              if kind <= 2 && scalarFunction(d) then 0 else cgFunction(d);
+  cgFunctions(cell(d + 7), prune)
 
 partial def cgEvals(d: u64, count: u64) : u64 :=
   if d = 0 then count else if cell(d) != 4 then cgEvals(cell(d + 7), count) else
@@ -159,6 +161,7 @@ partial def cgMain(first: u64) : u64 :=
 partial def generate(first: u64) : u64 :=
   let layout := cgLayout(first, 0);
   let console := if !systemMode() && targetMac() && cell(104) = 0 && wordConsole(first) then consoleRoutine() else 0;
-  let defs := cgFunctions(first);
+  let prune := systemMode() && cell(258) != 0 && scalarLive(first);
+  let defs := cgFunctions(first, prune);
   let evals := if systemMode() then 0 else cgMain(first);
   cgFixCalls(cell(204))
