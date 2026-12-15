@@ -91,6 +91,26 @@ partial def scalarFunction(d: u64) : bool :=
   let start := put(d + 10, pc());
   if scalarReturn(cell(d + 6), 8) then true else (let undo := put(250, start); false)
 
+-- In a named system object simple ABI wrappers need no separate frame.
+-- Only erase a wrapper when every argument is forwarded once, in order,
+-- with no conversions or owners. Keep the actual arguments and their links.
+partial def scalarForward(p: u64, arg: u64) : bool :=
+  if p = 0 then arg = 0 else
+  arg != 0 && cell(p + 1) = 1 && cell(arg) = 5 && cell(arg + 7) = p &&
+    scalarForward(cell(p + 2), cell(arg + 5))
+
+partial def scalarUnwrap(e: u64, d: u64) : u64 :=
+  if d = 0 || cell(d + 3) > 2 then d else
+  let body := cell(d + 6);
+  let op := cell(body);
+  if cell(d + 2) = 0 && op >= 1 && op <= 3 then (
+    let literalOp := put(e, op);
+    let token := put(e + 1, cell(body + 1));
+    put(e + 7, 0)) else
+  if op = 6 && cell(body + 7) = 0 && scalarForward(cell(d + 2), cell(body + 2)) then (
+    let intrinsic := put(e + 1, cell(body + 1));
+    put(e + 7, 0)) else d
+
 -- A named system object has exactly one external entry. Mark its transitive
 -- callees before emitting code so an unused widget cannot drag in its FFI.
 -- D[10] is zero until lowering. Use it as the mark, replacing it with the
@@ -100,7 +120,7 @@ partial def scalarLiveExpr(e: u64) : bool :=
   if e = 0 then true else
   let op := cell(e);
   if op >= 30 then false else
-  let callee := if op = 6 then cell(e + 7) else 0;
+  let callee := if op = 6 then scalarUnwrap(e, cell(e + 7)) else 0;
   let visit := callee != 0 && cell(callee + 10) = 0;
   let mark := if visit then put(callee + 10, 1) else 0;
   (!visit || scalarLiveExpr(cell(callee + 6))) && scalarLiveExpr(cell(e + 2)) &&
