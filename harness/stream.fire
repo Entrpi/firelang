@@ -1,9 +1,9 @@
 -- SSE data is provisional. Rebuild a single provider document and feed the
 -- normal decoder only after a terminal event AND a clean HTTP completion.
 -- Slots: document, items, open block, phase (0 new, 1 open, 2 finishing,
--- 3 complete, 4 DONE), chat choice, then 9 buffers and their byte counts.
+-- 3 complete, 4 DONE), chat choice, 9 buffers and counts, WS lane bytes.
 partial def streamBegin() : u64 :=
-  let state := buf(23 * 8);
+  let state := buf(24 * 8);
   let root := apiNeed(sys_cJSON_CreateObject());
   let own := store(state, 0, root);
   let chat := eq(wireFormat(), "chat");
@@ -45,15 +45,15 @@ partial def streamShow(text: u64) : u64 :=
     let event := newEvent("delta");
     let data := apiString(event, "text", text);
     sendEvent(event)) else
-  let shown := store(rtRoot(), 40, 1);
   let copy := cat(text, "");
-  let printed := writeBytes(1, cleanBytes(copy, 0), len(text));
+  let printed := if terminal() then uiAnswer(copy, true) else writeBytes(1, cleanBytes(copy, 0), len(text));
+  let shown := store(rtRoot(), 40, 1);
   sys_free(copy)
 
 partial def streamText(state: u64, obj: u64, key: u64) : bool :=
   let text := textOf(obj, key);
   if sys_cJSON_IsString(field(obj, key)) = 0 || !streamAppend(state, 0, text) then false else
-  let shown := streamShow(text); true
+  let shown := if streaming() then streamShow(text) else 0; true
 
 partial def streamCopy(dst: u64, src: u64, key: u64) : u64 :=
   let item := field(src, key);
@@ -137,11 +137,19 @@ partial def streamOpen(state: u64, block: u64, google: bool) : bool :=
   let kind := textOf(block, "type");
   let text := eq(kind, if google then "model_output" else "text");
   let tool := eq(kind, if google then "function_call" else "tool_use");
-  if !text && !tool && !(google && eq(kind, "thought")) then false else
+  if !text && !tool && !(google && eq(kind, "thought")) && !(anthropic() && anthropicPrivate(kind)) then false else
   let item := blockObject(ptr(state, 1), kind);
   let open := store(state, 2, item);
   let reset := store(state, 14, 0);
   let empty := if ptr(state, 5) = 0 then 0 else rtSetByte(ptr(state, 5), 0);
+  -- Messages blocks are sequential. Slot 1 can accumulate a fragmented
+  -- signature independently of slot 0; neither goes through streamText.
+  if eq(kind, "thinking") then (
+    let clear := store(state, 15, 0);
+    let blank := if ptr(state, 6) = 0 then 0 else rtSetByte(ptr(state, 6), 0);
+    sys_cJSON_IsString(field(block, "thinking")) != 0 && streamAppend(state, 0, textOf(block, "thinking")) &&
+      (field(block, "signature") = 0 || (sys_cJSON_IsString(field(block, "signature")) != 0 && streamAppend(state, 1, textOf(block, "signature"))))) else
+  if eq(kind, "redacted_thinking") then len(textOf(block, "data")) != 0 && apiString(item, "data", textOf(block, "data")) != 0 else
   if tool then (
     let id := apiString(item, "id", textOf(block, "id"));
     let name := apiString(item, "name", textOf(block, "name"));
@@ -155,6 +163,10 @@ partial def streamDelta(state: u64, delta: u64, google: bool) : bool :=
   let item := ptr(state, 2);
   let kind := textOf(item, "type");
   let ty := textOf(delta, "type");
+  if eq(kind, "redacted_thinking") then false else
+  if eq(kind, "thinking") then (
+    if eq(ty, "signature_delta") then sys_cJSON_IsString(field(delta, "signature")) != 0 && streamAppend(state, 1, textOf(delta, "signature")) else
+    eq(ty, "thinking_delta") && ptr(state, 15) = 0 && sys_cJSON_IsString(field(delta, "thinking")) != 0 && streamAppend(state, 0, textOf(delta, "thinking"))) else
   if eq(kind, "thought") then (
     if eq(ty, "thought_signature") then streamCopy(item, delta, "signature") != 0 else eq(ty, "thought_summary") || eq(ty, "text")) else
   if eq(kind, if google then "model_output" else "text") then
@@ -168,16 +180,31 @@ partial def streamClose(state: u64, google: bool) : bool :=
   let closed := store(state, 2, 0);
   let kind := textOf(item, "type");
   let value := streamBuffer(state, 0);
-  if eq(kind, "thought") then true else
+  if eq(kind, "thought") || eq(kind, "redacted_thinking") then true else
+  if eq(kind, "thinking") then (
+    let summary := apiString(item, "thinking", value);
+    ptr(state, 15) > 0 && apiString(item, "signature", streamBuffer(state, 1)) != 0) else
   if eq(kind, "model_output") then interactionText(item, "content", value) != 0 else
   if eq(kind, "text") then apiString(item, "text", value) != 0 else
   let key := if google then "arguments" else "input";
   if len(value) = 0 then sys_cJSON_IsObject(field(item, key)) != 0 else
-  if sys_cJSON_GetArraySize(field(item, key)) != 0 then false else
+  if sys_cJSON_GetArraySize(field(item, key)) != 0 || interactionNul(value) then false else
   let parsed := sys_cJSON_ParseWithOpts(value, 0, 1);
   if sys_cJSON_IsObject(parsed) = 0 then (let drop := sys_cJSON_Delete(parsed); false) else
   let clear := sys_cJSON_DeleteItemFromObjectCaseSensitive(item, key);
   sys_cJSON_AddItemToObject(item, key, parsed) != 0
+
+-- message_delta counters are cumulative. Replace only the supplied fields
+-- so a final output count cannot erase message_start input/cache counts.
+partial def streamMessageUsage(root: u64, doc: u64) : u64 :=
+  let base := field(root, "usage");
+  if base = 0 then streamCopy(root, doc, "usage") else
+  let update := field(doc, "usage");
+  let inputs := streamCopy(base, update, "input_tokens");
+  let reads := streamCopy(base, update, "cache_read_input_tokens");
+  let writes := streamCopy(base, update, "cache_creation_input_tokens");
+  let total := streamCopy(base, update, "total_tokens");
+  streamCopy(base, update, "output_tokens")
 
 partial def streamBlocks(state: u64, doc: u64, kind: u64, google: bool) : bool :=
   let root := ptr(state, 0);
@@ -206,8 +233,7 @@ partial def streamBlocks(state: u64, doc: u64, kind: u64, google: bool) : bool :
     item = 0 && status != 0 && (failure = 0 || sys_cJSON_IsNull(failure) != 0) && streamPhase(state, 3)) else
   if !google && eq(kind, "message_delta") then (
     let stop := streamCopy(root, field(doc, "delta"), "stop_reason");
-    let update := field(doc, "usage");
-    let meter := if field(root, "usage") = 0 then streamCopy(root, doc, "usage") else streamCopy(field(root, "usage"), update, "output_tokens");
+    let meter := streamMessageUsage(root, doc);
     item = 0 && stop != 0 && streamPhase(state, 2)) else
   let index := tokenField(doc, "index");
   let n := sys_cJSON_GetArraySize(ptr(state, 1));
@@ -224,14 +250,21 @@ partial def streamEvent(state: u64, doc: u64) : bool :=
   let kind := textOf(doc, if google then "event_type" else "type");
   if eq(wireFormat(), "responses") then streamResponses(state, doc, kind) else streamBlocks(state, doc, kind, google)
 
+partial def streamRecord(state: u64, raw: u64) : bool :=
+  if state = 0 then false else
+  if eq(raw, "[DONE]") then ptr(state, 3) = 3 && streamPhase(state, 4) else
+  if anthropic() && interactionNul(raw) then false else
+  let doc := interactionDecode(raw);
+  let ok := streamEvent(state, doc);
+  let drop := sys_cJSON_Delete(doc); ok
+
+partial def bufferedEvents(k: u64, state: u64) : bool :=
+  let raw := sys_fire_http_frame(k);
+  raw = 0 || (streamRecord(state, raw) && bufferedEvents(k, state))
+
 partial def streamRead(state: u64) : bool :=
   let raw := sys_fire_http_next();
-  if raw = 0 then true else if state = 0 then false else
-  let valid := if eq(raw, "[DONE]") then ptr(state, 3) = 3 && streamPhase(state, 4) else (
-    let doc := interactionDecode(raw);
-    let ok := streamEvent(state, doc);
-    let drop := sys_cJSON_Delete(doc); ok);
-  if valid then streamRead(state) else false
+  raw = 0 || (streamRecord(state, raw) && streamRead(state))
 
 partial def streamReply(state: u64) : u64 :=
   let chat := eq(wireFormat(), "chat");

@@ -58,6 +58,7 @@ partial def apiFields(props: u64, required: u64, keys: u64) : u64 :=
 partial def apiTools(root: u64) : u64 :=
   let tools := apiNeed(sys_cJSON_AddArrayToObject(root, "tools"));
   if !hasKit() then apiBashTool(tools) else
+  let swarm := if swarmAuto() then swarmSchema(tools) else 0;
   let kit := kitSchemas(tools);
   let bash := if planMode() then 0 else apiBashTool(tools);
   let read := apiTool(tools, "read_file", "Read a relative workspace text file (16 KiB max).", "path");
@@ -127,8 +128,21 @@ partial def apiError(message: u64) : u64 :=
 partial def usageDetail(level: u64) : u64 :=
   if level > ptr(rtRoot(), 34) then store(rtRoot(), 34, level) else ptr(rtRoot(), 34)
 
+-- Slot 49 is the denominator for reported cache reads, not all input.
+-- Slots 50..52 hold this turn's input, reads and number of valid reports.
+-- Workers contribute only when their reports are merged by the parent.
+partial def addCacheReport(input: u64, reads: u64) : u64 :=
+  let covered := store(rtRoot(), 49, ptr(rtRoot(), 49) + input);
+  let tokens := store(rtRoot(), 50, ptr(rtRoot(), 50) + input);
+  let reused := store(rtRoot(), 51, ptr(rtRoot(), 51) + reads);
+  store(rtRoot(), 52, ptr(rtRoot(), 52) + 1)
+
+partial def recordCache(input: u64, reads: u64) : u64 :=
+  let cached := store(rtRoot(), 17, ptr(rtRoot(), 17) + reads);
+  if isWorker() then 0 else addCacheReport(input, reads)
+
 partial def hasBreakdown() : bool :=
-  usesGraff(ptr(rtRoot(), 1)) || (ptr(rtRoot(), 34) < 2 && ptr(rtRoot(), 16) != 0)
+  ptr(rtRoot(), 34) < 2 && ptr(rtRoot(), 16) != 0
 
 -- Per-request counts must be nonnegative integers; reserve a sentinel for
 -- unknowns rather than casting a negative or fractional JSON number to u64.
@@ -173,7 +187,10 @@ partial def httpUsage(usage: u64) : u64 :=
   let cached := if google && cacheCount < 1000000000 && cacheCount > input then input else cacheCount;
   let split := input > 0 && input < 1000000000 && output < 1000000000;
   let reported := total > 0 && total < 1000000000;
-  let suffixTotal := google && split && reported && input > base && total = base + output;
+  -- On a continuation even total_tokens can cover just the suffix. Use
+  -- the full invocation plus billed thinking as a floor, including when
+  -- the provider omitted the flat prompt counter altogether.
+  let suffixTotal := google && split && reported && total < input + output;
   let tokens := if reported && !suffixTotal then total else if split then input + output else 0;
   let sum := store(rtRoot(), 6, ptr(rtRoot(), 6) + tokens);
   let mismatch := split && reported && tokens != input + output;
@@ -181,7 +198,7 @@ partial def httpUsage(usage: u64) : u64 :=
   if !split || mismatch then usageDetail(2) else
   let a := store(rtRoot(), 16, ptr(rtRoot(), 16) + input);
   let b := store(rtRoot(), 18, ptr(rtRoot(), 18) + output);
-  if cached > input then usageDetail(1) else store(rtRoot(), 17, ptr(rtRoot(), 17) + cached)
+  if cached > input then usageDetail(1) else recordCache(input, cached)
 
 partial def apiDecode(raw: u64) : u64 :=
   let doc := sys_cJSON_ParseWithOpts(raw, 0, 1);
@@ -190,3 +207,22 @@ partial def apiDecode(raw: u64) : u64 :=
   if sys_cJSON_IsObject(doc) != 0 && (error = 0 || sys_cJSON_IsNull(error) != 0) then doc else
   let discard := sys_cJSON_Delete(doc);
   apiError("model endpoint returned an error or invalid response")
+
+partial def cacheKnown() : bool :=
+  ptr(rtRoot(), 19) = 0 && ptr(rtRoot(), 34) = 0 && ptr(rtRoot(), 16) > 0 && ptr(rtRoot(), 17) <= ptr(rtRoot(), 16)
+
+partial def cachePercent() : u64 := ptr(rtRoot(), 17) * 100 / ptr(rtRoot(), 16)
+
+partial def usageMeter() : u64 :=
+  let a := log("  [input ");
+  let input := meterNumber(ptr(rtRoot(), 16));
+  let b := log(" | cached ");
+  let cached := if !cacheKnown() then log("unknown") else (
+    let reads := meterNumber(ptr(rtRoot(), 17));
+    let open := log(" (");
+    let share := meterNumber(cachePercent());
+    let label := log("%) | uncached ");
+    meterNumber(ptr(rtRoot(), 16) - ptr(rtRoot(), 17)));
+  let c := log(" | output ");
+  let output := meterNumber(ptr(rtRoot(), 18));
+  note(if ptr(rtRoot(), 19) = 0 then "]" else " | incomplete]")

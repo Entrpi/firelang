@@ -1,0 +1,50 @@
+-- Add emphasis only to paired, single-line spans in complete answers.
+-- Skip unmatched markers, code fences and streamed fragments. The caller
+-- supplies a private display copy, never a pointer into provider history.
+partial def uiInline(start: u64, scan: u64) : u64 :=
+  let mark := sys_strpbrk(scan, "`*");
+  if mark = 0 then writeBytes(1, start, len(start)) else
+  let code := rtByte(mark) = 96;
+  if !code && at(mark, 1) != 42 then uiInline(start, mark + 1) else
+  let width := if code then 1 else 2;
+  let text := mark + width;
+  let end := sys_strstr(text, if code then "`" else "**");
+  if end = 0 then writeBytes(1, start, len(start)) else
+  if end = text || (!code && (rtByte(text) <= 32 || rtByte(end - 1) <= 32)) then uiInline(start, end + width) else
+  let plain := writeBytes(1, start, mark - start);
+  let style := uiStyle(1, if code then "[33m" else "[1m");
+  let span := writeBytes(1, text, end - text);
+  let reset := uiStyle(1, "[0m");
+  uiInline(end + width, end + width)
+
+-- Break prose only at spaces, never in a UTF-8 sequence. Leave long
+-- unbroken strings and literal code to the terminal's own soft wrap.
+partial def uiBreak(s: u64, i: u64) : u64 :=
+  if i = 0 || at(s, i) = 32 then i else uiBreak(s, i - 1)
+
+partial def uiProse(s: u64, n: u64, width: u64) : u64 :=
+  let split := if n <= width then 0 else uiBreak(s, width);
+  let stop := if split = 0 then 0 else rtSetByte(s + split, 0);
+  let line := if color() then uiInline(s, s) else writeBytes(1, s, len(s));
+  if split = 0 then 0 else
+  let next := newline(1);
+  let pad := writeBytes(1, "    ", 4);
+  uiProse(s + split + 1, n - split - 1, width)
+
+partial def uiLines(s: u64, live: bool, fence: u64, width: u64) : u64 :=
+  let lf := sys_strchr(s, 10);
+  let stop := if lf = 0 then 0 else rtSetByte(lf, 0);
+  let p := s + sys_strspn(s, " ");
+  let border := sys_strncmp(p, "```", 3) = 0 || sys_strncmp(p, "~~~", 3) = 0;
+  let line := if live || fence != 0 || border || p - s >= 4 then writeBytes(1, s, len(s)) else uiProse(s, len(s), width);
+  if lf = 0 then (if live then 0 else newline(1)) else
+  let next := newline(1);
+  if !live && at(lf, 1) = 0 then 0 else
+  let indent := if at(lf, 1) = 10 then 0 else writeBytes(1, "    ", 4);
+  let block := if !border then fence else if fence = rtByte(p) then 0 else if fence = 0 then rtByte(p) else fence;
+  uiLines(lf + 1, live, block, width)
+
+partial def uiAnswer(copy: u64, live: bool) : u64 :=
+  let text := cleanBytes(copy, 0);
+  let lead := if live && ptr(rtRoot(), 40) != 0 then 0 else uiLead(false);
+  uiLines(text, live, 0, uiColumns() - 4)

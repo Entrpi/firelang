@@ -1,0 +1,90 @@
+-- One opt-in parent tool. The schema is stable between rounds; authorization
+-- and remaining budgets are checked again at dispatch, not inferred from it.
+partial def swarmAuto() : bool := eq(env("FIRE_CODE_SWARM"), "auto")
+
+partial def swarmNames(props: u64, key: u64, desc: u64) : u64 :=
+  let list := apiProperty(props, key, "array", desc);
+  let items := apiNeed(sys_cJSON_AddObjectToObject(list, "items"));
+  apiString(items, "type", "string")
+
+partial def swarmSchema(tools: u64) : u64 :=
+  let entry := blockObject(tools, "function");
+  let fn := apiNeed(sys_cJSON_AddObjectToObject(entry, "function"));
+  let name := apiString(fn, "name", "swarm");
+  let desc := apiString(fn, "description", if patchesEnabled() then
+    "Delegate independent implementations in parallel, once per turn. For file changes use one edit job per permitted file, no code. Fire reads the file and applies the worker's exact patch with approval. Check outcomes; verified means bytes only, not tested." else
+    "Parallel read-only reviews, once per turn. Skip simple tasks. Workers get the user request, task and code output, no tools. Synthesize unverified reports yourself.");
+  let params := apiNeed(sys_cJSON_AddObjectToObject(fn, "parameters"));
+  let ty := apiString(params, "type", "object");
+  let strict := apiNeed(sys_cJSON_AddFalseToObject(params, "additionalProperties"));
+  let props := apiNeed(sys_cJSON_AddObjectToObject(params, "properties"));
+  let required := apiNeed(sys_cJSON_AddArrayToObject(params, "required"));
+  let key := apiNeed(sys_cJSON_AddItemToArray(required, sys_cJSON_CreateString("jobs")));
+  let jobs := apiProperty(props, "jobs", "array", "2-8 jobs. Prefer two. One model request per job.");
+  let items := apiNeed(sys_cJSON_AddObjectToObject(jobs, "items"));
+  let obj := apiString(items, "type", "object");
+  let closed := apiNeed(sys_cJSON_AddFalseToObject(items, "additionalProperties"));
+  let fields := apiNeed(sys_cJSON_AddObjectToObject(items, "properties"));
+  let need := apiNeed(sys_cJSON_AddArrayToObject(items, "required"));
+  let base := apiFields(fields, need, "name task");
+  let code := apiProperty(fields, "code", "string", "Read-only Code Mode. Send only needed lines or values, never whole files. let s := read_file(path); print(grep(s,needle)). For key=value use print(lookup(s,key)), or print(lookup(s,cat(lookup(s,key),suffix))) for references. JSON literals. 1-4096 bytes.");
+  let edits := if patchesEnabled() then patchSchema(fields) else 0;
+  let after := swarmNames(fields, "after", "Earlier names to wait for and receive reports from.");
+  swarmNames(fields, "depends_on", "Earlier names to wait for without seeing reports.")
+
+-- Produce a single tool response. Never append simulated assistant messages
+-- in the middle of a provider tool batch, or include trace details as advice.
+partial def collectSuggestions(dst: u64, i: u64, n: u64) : u64 :=
+  if i = n then dst else
+  let row := viewJob(i);
+  let job := blockObject(dst, "");
+  let name := apiString(job, "name", textOf(row, "name"));
+  let status := apiString(job, "status", textOf(row, "status"));
+  let text := if field(row, "report") = 0 then 0 else apiString(job, "report", textOf(row, "report"));
+  let reason := if field(row, "reason") = 0 then 0 else apiString(job, "reason", textOf(row, "reason"));
+  let patch := if field(row, "patch") = 0 then 0 else (
+    let verified := apiNeed(sys_cJSON_AddTrueToObject(job, "verified"));
+    apiNeed(sys_cJSON_AddItemReferenceToObject(job, "patch", field(row, "patch"))));
+  collectSuggestions(dst, i + 1, n)
+
+partial def automaticRun(id: u64, n: u64) : u64 :=
+  let invalid := validateJobs(0, n);
+  if invalid != 0 then toolFailure(id, invalid) else
+  let writers := patchCount(n);
+  if ptr(rtRoot(), 25) + 2 * writers > toolLimit() then toolFailure(id, "Insufficient tool budget for worker reads and edits.") else
+  let intro := log("  automatic advisers: ");
+  let size := meterNumber(n);
+  let end := note(if writers = 0 then " (read-only, same model)" else " (scoped edits, same model)");
+  let view := startSwarmView(n);
+  let reserved := store(rtRoot(), 55, 2 * writers);
+  -- Tool-batch recovery belongs to executeBatch. Never use or publish the
+  -- separate explicit-plan checkpoint for a provider-proposed assignment.
+  let run := apiNeed(sys_cJSON_CreateObject());
+  let results := apiNeed(sys_cJSON_AddArrayToObject(run, "results"));
+  let empty := restoreWorkers(run, 0, 0, n);
+  let completed := directAdvisers(run, n, ptr(rtRoot(), 4), 1);
+  let unused := store(rtRoot(), 55, 0);
+  let summary := finishSwarmView();
+  let drop := sys_cJSON_Delete(run);
+  let out := collectSuggestions(apiNeed(sys_cJSON_CreateArray()), 0, n);
+  let raw := apiNeed(sys_cJSON_PrintUnformatted(out));
+  let free := sys_cJSON_Delete(out);
+  let sent := toolResponse(id, raw);
+  let release := sys_free(raw);
+  sent
+
+partial def delegateJobs(id: u64, args: u64) : u64 :=
+  if id = 0 || isWorker() || !swarmAuto() || swarmPlan() != 0 then toolFailure(id, "Swarm disabled; use --swarm auto in Normal.") else
+  if swarmView() != 0 then toolFailure(id, "Only one swarm per turn; synthesize existing reports.") else
+  let jobs := field(args, "jobs");
+  let n := sys_cJSON_GetArraySize(jobs);
+  if sys_cJSON_GetArraySize(args) != 1 || sys_cJSON_IsArray(jobs) = 0 || n < 2 || n > 8 then toolFailure(id, "swarm: expected jobs array with 2..8 entries") else
+  if ptr(rtRoot(), 5) - ptr(rtRoot(), 31) + n >= callLimit() then toolFailure(id, "Insufficient model budget for swarm and synthesis.") else
+  let raw := apiNeed(sys_cJSON_PrintUnformatted(jobs));
+  let size := len(raw);
+  let release := sys_free(raw);
+  if size > 16384 then toolFailure(id, "swarm: jobs exceed 16 KiB") else
+  let borrow := store(rtRoot(), 53, jobs);
+  let status := automaticRun(id, n);
+  let clear := store(rtRoot(), 53, 0);
+  status

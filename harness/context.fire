@@ -48,41 +48,20 @@ partial def turnStart(history: u64, i: u64) : bool :=
 partial def latestTurn(history: u64, n: u64) : u64 :=
   if n <= 1 then 0 else if turnStart(history, n - 1) then n - 1 else latestTurn(history, n - 1)
 
--- Size of removing one message and its comma. Graff quotes the entire
--- transcript inside another JSON string. Don't estimate bytes from tokens.
-partial def itemBytes(item: u64, quoted: bool) : u64 :=
+-- Size of removing a message and its separator from the JSON array.
+partial def itemBytes(item: u64) : u64 :=
   let raw := apiNeed(sys_cJSON_PrintUnformatted(item));
-  let size := if !quoted then len(raw) + 1 else (
-    let str := apiNeed(sys_cJSON_CreateString(raw));
-    let wire := apiNeed(sys_cJSON_PrintUnformatted(str));
-    let n := len(wire) - 1;
-    let drop := sys_cJSON_Delete(str);
-    let free := sys_free(wire);
-    n);
+  let size := len(raw) + 1;
   let release := sys_free(raw);
   size
 
 -- Find the smallest removable prefix before touching live or saved history.
-partial def fitTurn(history: u64, i: u64, earliest: u64, excess: u64, quoted: bool) : u64 :=
+partial def fitTurn(history: u64, i: u64, earliest: u64, excess: u64) : u64 :=
   let item := sys_cJSON_GetArrayItem(history, i);
   if item = 0 then 0 else
   if excess = 0 && i >= earliest && turnStart(history, i) then i else
-  let size := if excess = 0 then 0 else itemBytes(item, quoted);
-  fitTurn(history, i + 1, earliest, if size >= excess then 0 else excess - size, quoted)
-
--- Leave some headroom after overflow so the next few Graff requests can
--- reuse the same prefix. Stop at whole turns and at 1/16 of either cap.
-partial def batchEnd(history: u64, i: u64, best: u64, left: u64, remaining: u64) : u64 :=
-  let item := sys_cJSON_GetArrayItem(history, i);
-  if item = 0 then best else
-  let boundary := if turnStart(history, i) then i else best;
-  if remaining = 0 then boundary else
-  let size := itemBytes(item, true);
-  if size > left then boundary else batchEnd(history, i + 1, boundary, left - size, remaining - 1)
-
-partial def batchStart(history: u64, first: u64) : u64 :=
-  if first <= 1 || eq(env("FIRE_CONTINUE"), "1") || !eq(wireFormat(), "stdio") then first else
-  batchEnd(history, first, first, 32768, 256)
+  let size := if excess = 0 then 0 else itemBytes(item);
+  fitTurn(history, i + 1, earliest, if size >= excess then 0 else excess - size)
 
 partial def dropPrefix(history: u64, n: u64) : u64 :=
   if n = 0 then 0 else
@@ -134,8 +113,8 @@ partial def saveContext() : u64 :=
   if len(text) > 524288 || n > 4096 then (
     let excess := if len(text) > 524288 then len(text) - 524288 else 0;
     let release := sys_free(text);
-    let first := fitTurn(history, 1, if n > 4096 then n - 4096 + 1 else 2, excess, false);
-    if pruneContext(batchStart(history, first)) then saveContext() else
+    let first := fitTurn(history, 1, if n > 4096 then n - 4096 + 1 else 2, excess);
+    if pruneContext(first) then saveContext() else
     let warning := note("  current turn too large to save; previous checkpoint retained"); 0) else
   let tmp := cat(path, ".XXXXXX");
   let fd := sys_mkstemp(tmp) % 4294967296;
@@ -179,7 +158,7 @@ partial def contextItems(items: u64, i: u64, dst: u64, calls: u64, pending: u64)
   let batch := if tools = 0 then 0 else apiNeed(sys_cJSON_AddItemToObject(msg, "tool_calls", sys_cJSON_Duplicate(tools, 1)));
   let meta := if google then apiNeed(sys_cJSON_AddItemToObject(msg, "google_order", sys_cJSON_Duplicate(order, 1))) else 0;
   let add := apiNeed(sys_cJSON_AddItemToArray(dst, msg));
-  contextItems(items, i + 1, dst, tools, 0)
+  anthropicRestore(item, msg) && contextItems(items, i + 1, dst, tools, 0)
 
 partial def keepTail(history: u64, i: u64) : u64 :=
   let item := sys_cJSON_GetArrayItem(history, i);

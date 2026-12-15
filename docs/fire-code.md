@@ -21,13 +21,16 @@ The offline demo checks an intentionally broken proof, replaces the earlier exch
 ./firec code                 # Normal by default; the packaged command is fire-code
 ./firec code normal          # full tool kit, starts in Build
 ./firec code normal --plan   # reads, navigation and checklist only
+./firec code normal --yolo   # auto-approve enabled tools for this invocation only
 ./firec code base            # direct answers and a single Bash tool
 export FIRE_CODE_PROFILE=base  # optional shell default; 'normal' overrides it per run
 ```
 
-Both profiles use the same provider, budget and approval logic. Choose the profile before other options (`--base` and `--normal` are also accepted). `/tools` lists what's enabled. Normal has 12 tools in Build and 9 in Plan. `/plan` removes shell, edits and writes at dispatch; `/build` restores them with approval. `--plan` and `--build` select Normal even if your shell default is Base; combining either with explicit Base is an error. Base does not build the navigation utilities or let `/build` silently expand the tool set. It is not a sandbox. `-c` uses a separate saved history for Base; Normal retains existing sessions.
+Both profiles use the same provider, budget and approval logic. Choose the profile before other options (`--base` and `--normal` are also accepted). `/tools` lists what's enabled. Normal has 12 tools in Build and 9 in Plan. `/plan` removes shell, edits and writes at dispatch; `/build` restores them under the launch approval policy. `--plan` and `--build` select Normal even if your shell default is Base; combining either with explicit Base is an error. Base does not build the navigation utilities or let `/build` silently expand the tool set. It is not a sandbox. `-c` uses a separate saved history for Base; Normal retains existing sessions.
 
-Interactive file operations require a `y` for each operation. The same operations work locally **without a model**:
+In an interactive terminal, `/help` lists session commands. The short line under each answer covers **that turn**, including its tool rounds and advisers. `/cache` shows reused and uncached input tokens for the **last turn** and the **session**, without calling the model. `/meter` shows all session totals. `0% cached` means the provider reported zero reads; `cache unknown` means there was no usable report. If a request fails or lacks cache counts, `(partial)` covers only requests with a valid cache breakdown. Neither a miss nor a missing report means Fire forgot the conversation. ChatGPT requests use a project cache key, not the OpenAI API cache TTL setting.
+
+Set `NO_COLOR=1` to keep the compact layout without styling. Redirection, `TERM=dumb`, `-p` and `--json` keep the plain output formats. By default, interactive file operations require a `y` for each operation. The same operations work locally **without a model**:
 
 ```sh
 ./firec code tool fnav '{"path":"harness","action":"callpath","query":"agentLoop procWait"}'
@@ -57,7 +60,7 @@ The local, ad-hoc-signed macOS kit includes `firec`, its Z3 library, the native 
 
 ## Direct providers, HTTP/2 and WebSockets
 
-`./firec code --providers` prints the [registry](../harness/routes.fire) offline. A direct route needs **no Graff installation**. Set the named key in your environment and pass the provider's model ID. For example:
+`./firec code --providers` prints the [registry](../harness/routes.fire) offline. Set the named key in your environment and pass the provider's model ID. For example:
 
 ```sh
 ./firec code --provider openai --model gpt-4.1 --http2 -p 'What is an invariant?'
@@ -72,7 +75,7 @@ The local, ad-hoc-signed macOS kit includes `firec`, its Z3 library, the native 
 | `anthropic` | Messages | `ANTHROPIC_API_KEY` |
 | `google` | Interactions | `GEMINI_API_KEY` |
 | `xai` / `xai-chat` | Responses / Chat Completions | `XAI_API_KEY` |
-| `codegraff` | Messages for Claude, Responses for GPT-5.6+ and `grok-4.6`, otherwise Chat | `CODEGRAFF_API_KEY` |
+| `chatgpt` (`chatgpt-new` alias) | Responses over HTTPS or WSS | ChatGPT file login |
 | `minimax` | Messages (bearer) | `MINIMAX_API_KEY` |
 | `kimi` / `kimi-messages` | Chat Completions / Messages | `KIMI_API_KEY` |
 | `deepseek` | Chat Completions | `DEEPSEEK_API_KEY` |
@@ -82,13 +85,32 @@ The local, ad-hoc-signed macOS kit includes `firec`, its Z3 library, the native 
 
 `FIRE_API_URL` is the **full** endpoint, not a base URL. It overrides a direct route's destination, not its format. Only `FIRE_API_KEY` is read for a different destination; unset `FIRE_API_URL` to use built-in endpoints. Prompts, retained messages and tool results go to that destination. Never put keys in URLs. Without `--provider` or `--model`, an ordinary `FIRE_MODEL` still selects the gateway or your configured Chat Completions endpoint.
 
-Direct HTTPS uses system libcurl to negotiate HTTP/2 via ALPN with HTTP/1.1 fallback. `--http1.1` pins the client to HTTP/1.1. Plain HTTP is loopback only and defaults to HTTP/1.1; use `--http2` for an h2c server that accepts HTTP/2 directly. No redirect following or application-level resends. `/meter` and JSONL report the actual response protocol. The session reuses connections until you switch routes or exit. Direct `--swarm N` requests can multiplex on one HTTP/2 connection when the server permits it. Advisers are non-streaming and have no tools.
+Direct HTTPS uses system libcurl to negotiate HTTP/2 via ALPN with HTTP/1.1 fallback. `--http1.1` pins the client to HTTP/1.1. Plain HTTP is loopback only and defaults to HTTP/1.1; use `--http2` for an h2c server that accepts HTTP/2 directly. Fire does not follow redirects or automatically resend interrupted generations. `/meter` and JSONL report the actual response protocol. The session reuses connections until you switch routes or exit. Direct `--swarm N` requests can multiplex on one HTTP/2 connection when the server permits it. Advisers have no tools and never stream text to the terminal.
 
-`--stream` requests server-sent events on direct routes. Public text appears as it arrives (`delta` events with `--json`); the final `turn` contains the complete answer. Do not append it to the deltas. Only a complete response may propose tools. A truncated stream can leave partial text on screen but cannot dispatch that batch. A provider that returns ordinary JSON instead is decoded normally. The [adapters](../harness/wire.fire) follow [CodeGraff's provider formats](https://github.com/justrach/codegraff/blob/c83c9f462288b415bd680ba10cdecc24604ad644/src/provider.zig) for text and function tools, not hosted tools or multimodal input. Use `openai-chat` or `xai-chat` for the previous Chat Completions behavior. Responses uses `store: false`; Messages caps output at 4,096 tokens. Use a model supporting the selected format.
+`--stream` requests server-sent events on direct routes. Public text appears as it arrives (`delta` events with `--json`); the final `turn` contains the complete answer. Do not append it to the deltas. Only a complete response may propose tools. A truncated stream can leave partial text on screen but cannot dispatch that batch. A provider that returns ordinary JSON instead is decoded normally. The [adapters](../harness/wire.fire) support text and function tools, not hosted tools or multimodal input. Use `openai-chat` or `xai-chat` for the previous Chat Completions behavior. Responses uses `store: false`. Use a model supporting the selected format.
 
-`--ws` (alias `--websocket`) opts into [OpenAI Responses WebSocket mode](https://developers.openai.com/api/docs/guides/websocket-mode/) for `openai` or `openai-responses` in either profile. Use it instead of an HTTP version flag. Fire streams one response at a time and reuses the socket for follow-ups and tool results. It sends `previous_response_id` and just the new input items when settings and prior history match exactly. Otherwise it sends the full bounded input. Resetting or restarting never resumes a connection. An unsupported upgrade (404, 405, 426 or 501) falls back to HTTP streaming. An immediate `previous_response_not_found` permits one full request within the call budget. Interrupted generations are not replayed. Advisers still use HTTP.
+**Google Interactions** sends validated tool selection when tools are enabled and defaults to low thinking (`FIRE_INTERACTIONS_THINKING=low|medium|high`). `-c` enables provider storage and `previous_interaction_id`; set `FIRE_INTERACTIONS_STORE=0` to disable storage or `1` to enable it without `-c`. Fire keeps signed steps for full replay after cursor expiry or history changes. Advisers never use storage.
 
-**Prompt caching is separate from transport.** Both profiles send a `prompt_cache_key` by default on direct OpenAI Responses and Chat Completions requests. Like [CodeGraff](https://github.com/justrach/codegraff/blob/c83c9f462288b415bd680ba10cdecc24604ad644/src/cache_affinity.zig), Fire hashes the canonical Git project root locally. Subdirectories and verified linked worktrees share a key across sessions. Outside Git, Fire uses a shared scratch key. Swarm advisers use four separate routing buckets. Set `FIRE_PROMPT_CACHE_KEY` to override the key (1–64 non-secret ASCII letters, digits, `.`, `_`, `-`) or set it to an empty string to omit all Fire cache hints.
+**Anthropic Messages** preserves signed thinking and grouped tool results across turns. Supported Claude models use adaptive thinking and model-specific token limits. Set `FIRE_ANTHROPIC_EFFORT=low|medium|high|xhigh|max` according to model support. Ephemeral cache markers cover the stable system prefix and the last two user or tool-result boundaries. Set `FIRE_ANTHROPIC_CACHE=off` to disable them or `1h` for longer, potentially more expensive writes.
+
+**[Responses WebSockets](https://developers.openai.com/api/docs/guides/websocket-mode/)**: add `--ws` instead of an HTTP version flag on `openai`, `openai-responses` or `chatgpt`. Fire sends `previous_response_id` and only new inputs when settings and history still match on the same connection. A reset, reconnect or changed prefix requires full input. An unsupported upgrade (404, 405, 426 or 501) falls back to HTTP. An immediate `previous_response_not_found` allows one full retry within the call budget. Lost or interrupted generations are not replayed.
+
+`--stream-id NAME` selects a foreground lane (1–256 ASCII letters, digits, `_`, `-`, `.`); omit it for the default lane. `--ws --swarm N` uses one socket for 2–8 independent adviser lanes and then synthesizes in the foreground. `--ws-fork` spends one extra call to warm just the shared task with `generate: false` and forks each focus from that response. The parent history and tools stay out of adviser requests. Named lanes and forks require the direct OpenAI API. The ChatGPT endpoint rejects `stream_id`, so use `--ws` without `--stream-id` or `--ws-fork` there. ChatGPT advisers run over parallel HTTP while the foreground uses the socket.
+
+```sh
+./firec code normal --model chatgpt-new/gpt-6.3-astra --ws
+./firec code eval                 # all offline provider suites, Python 3.9+
+./firec code eval codemode        # or responses / interactions / anthropic
+python3 bench/code_walkthrough.py ./firec --ws  # live ChatGPT, 7 model calls
+```
+
+`code eval` runs the native CLI with synthetic credentials and temporary workspaces against loopback servers. It checks wire behavior, tool dispatch, replay and usage accounting, not live model quality, latency or cache hit rates.
+
+**Live Code Mode benchmark** (opt in; may incur provider charges). `python3 -I -B bench/climb_codemode.py ./firec --verbose` lets Astra choose its tools on a synthetic rendering walkthrough and a separate lookup with a follow-up. Only read-only operations on the fixture are approved on the first turn, never shell commands or changes. Follow-ups can use saved bindings but cannot reread files. Each case uses a private temporary session with Google storage off. Results are JSON lines; missing provider counters are null. Pass `--model google/MODEL --model anthropic/MODEL` with actual model IDs to compare routes; missing keys are reported as skips with a nonzero exit. Only the selected route's credential is used.
+
+Add `--case render --climb` to try up to five preview sizes. `--repeat N` repeats each case with fresh data. Only correct runs that use Code Mode without denied operations qualify; fewer model calls win, then fewer bytes in tool results. The command reports a recommendation, never edits settings. Try it with `FIRE_CODE_PEEK_LINES=N` on your next agent session.
+
+**Prompt caching is separate from transport.** Both profiles send a `prompt_cache_key` by default on ChatGPT and direct OpenAI Responses and Chat Completions requests. ChatGPT also needs the `session-id` header for consistent cache routing across requests. Fire hashes the canonical Git project root locally. Subdirectories and verified linked worktrees share a key across sessions. Outside Git, Fire uses a shared scratch key. Swarm advisers use four routing buckets, or one shared bucket for a warmed fork. Set `FIRE_PROMPT_CACHE_KEY` to override the key (1–64 non-secret ASCII letters, digits, `.`, `_`, `-`) or set it to an empty string to omit all Fire cache hints.
 
 For direct OpenAI Responses on GPT-5.6 and later, Fire also requests a 30-minute cache window and marks the end of the stable instructions and tools before conversation history. WebSocket continuations omit the marker; a full resend includes it. Advisers request explicit caching only. `FIRE_OPENAI_CACHE_TTL=12h` requests an experimental longer lifetime for the stable prefix only. Use `FIRE_OPENAI_CACHE_TTL=off` to keep just the routing key if an endpoint rejects these options.
 
@@ -96,28 +118,20 @@ A routing key does not guarantee [cache hits](https://developers.openai.com/api/
 
 Inside a temporary session, `/providers` lists routes and `/provider ID MODEL` changes routes with fresh history, checklist and meter. `-c` sessions are bound to a provider, model, endpoint and workspace. For compatibility, implicit HTTP routes keep their original slot, separate from explicit `--provider` selections.
 
-## Graff login and model catalog
-
-**Select a [Graff](https://github.com/justrach/codegraff) model** with a recent `graff` CLI on PATH. Fire reads the installed CLI's catalog, not a hard-coded provider list.
+## Direct ChatGPT access
 
 ```sh
-./firec code --models                   # exact provider/model IDs
-./firec code --models deepseek          # filter by provider
-graff route deepseek/deepseek-chat      # check authentication and billing first
-./firec code --model deepseek/deepseek-chat -p 'Explain unsigned overflow.'
-./firec code login chatgpt                     # sign in with ChatGPT via Graff if needed
+./firec code login chatgpt                    # only if you need to sign in
 ./firec code normal --model chatgpt-new/gpt-6.3-astra
 ```
 
-Fire delegates ChatGPT sign-in to `graff login chatgpt` and reuses Graff’s saved login. To select Astra for this shell, run `export FIRE_MODEL=chatgpt-new/gpt-6.3-astra`. No API key is needed for this route.
+Fire sends native Responses requests directly to ChatGPT over HTTPS. The `chatgpt-new` prefix is an alias for `--provider chatgpt`; `FIRE_MODEL=chatgpt-new/gpt-6.3-astra` works too. Model availability depends on the account. Fire owns the tool loop, approval policy, transcript and cache key. It requires no other agent process during inference.
 
-Use `graff login` or `graff key set` to configure other providers. Catalog membership does not guarantee access, valid credentials, or replies in the required JSON format. Run `graff models refresh` and restart Fire to refresh the list. Fire gives the Graff subprocess `HOME` for saved credentials, not arbitrary environment keys. `FIRE_MODEL=graff/provider/model` is equivalent to `--model provider/model`; the original `FIRE_MODEL=chatgpt-new/...` still works. Other `FIRE_MODEL` IDs keep their HTTP meaning.
+`login chatgpt` uses the OpenAI Codex CLI for device sign-in only. If you have an existing file-based ChatGPT login, skip that step. Fire reads the login from `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`), requiring an owned, private file. Fire does not refresh or rewrite credentials. Repeat device sign-in if the login expires. Unset `FIRE_API_URL` for this route. For API-key access, use `--provider openai --model MODEL` instead.
 
-In a session, `/models [provider]` lists IDs, `/model` shows the current route and `/model provider/model` switches to a Graff route. A switch clears temporary history and the meter **before** the next prompt. Saved sessions cannot switch: restart with `--model provider/model -c` to use that model's own slot. Fire keeps its own agent loop and approvals. Each request sends retained messages on `graff --json` stdin, with Graff tool dispatch disabled, and accepts one JSON answer or tool proposal.
+`--model provider/model` selects a native provider. With explicit `--provider ID`, the model argument is the provider's own ID, including any slashes. `/providers` lists routes, `/models` shows an offline example, `/model` shows the current selection and `/model provider/model` starts a fresh temporary context. Saved sessions are route-specific; switch with a new invocation and `-c`.
 
-`--model provider/model` without `--provider` still means Graff. `--provider graff` makes that explicit. Graff manages its own transport, so direct HTTP flags do not apply.
-
-To measure prompt reuse, run `python3 bench/code_cache.py dist/fire-code/fire-code --model provider/model` with your packaged binary and Graff model. This makes ten live requests with synthetic inputs and reports cached input tokens separately for follow-ups and for all requests. For a direct provider, pass `--provider anthropic`, `--provider google` or `--provider xai` and use the bare model ID. Add `--swarm 2 --restart --turns 2` to measure two advisers and the coordinator separately, restarting Fire Code between turns (12 requests across two workloads).
+To measure prompt reuse, run `python3 bench/code_cache.py dist/fire-code/fire-code --model chatgpt-new/gpt-6.3-astra` (ten live synthetic prompts). Add `--swarm 2 --restart --turns 2` to measure advisers and the coordinator across restarts.
 
 To resume an interrupted `-c --swarm 2` turn, resubmit the same prompt with the same settings in the same workspace. In a packaged test against a local mock API, stopping Fire Code after one adviser finished left only two requests on resume: the unfinished adviser and the coordinator. The restored adviser’s `agent_output` reported `reused: true` and zero new tokens. This is a local checkpoint hit, not a provider prompt-cache hit. Requests still in flight at interruption may be repeated.
 
@@ -143,7 +157,7 @@ let n := len(s);
 print(n)
 ```
 
-This returns the byte count, not the file. A later `print(s)` can reuse the same snapshot without another read. Bindings stay in memory and are not restored by `-c`. Run a read-only program without a model using `./fire code --local 'print(line_count(ffd("harness", ".fire")))'` or `/code PROGRAM` in a local session. The six native tools and `read_file` can feed each other or the text helpers. For example, if a single `target.json` under `config` names a symbol in `src`:
+This returns the byte count, not the file. For a lookup, `print(grep(s,"target"))` sends just matching lines. For exploration, batch `let a := peek("src/a.fire"); let b := peek("src/b.fire")`. Each `peek` uses one normal `read_file` approval and tool slot, saves the complete file under its name and automatically emits a labeled preview (first 8 lines, up to 768 bytes; `FIRE_CODE_PEEK_LINES` sets the line limit from 1 to 32). `[... more]` marks omitted text. Use `print(lines(a,20,30))` later without rereading. Snapshots do not track edits; refresh them when files change. Bindings stay in memory and are not restored by `-c`. Run a read-only program without a model using `./fire code --local 'print(line_count(ffd("harness", ".fire")))'` or `/code PROGRAM` in a local session. The six native tools and `read_file` can feed each other or the text helpers. For example, if a single `target.json` under `config` names a symbol in `src`:
 
 ```sh
 ./fire code --local 'let path := trim(ffd("config", "target.json")); emit(fnav("src", "around", trim(fjq(path, ".symbol"))))'
@@ -172,17 +186,24 @@ Both modes share the same [text helpers](../harness/codetext.fire). Nest calls f
 
 Offline scripts allow 16 KiB of source, 64 calls, 32 bindings (including `input`) and up to 4 MiB of input text. For full Fire programs, use `./fire run` instead.
 
-Normal's direct Build tools are `bash`, `read_file`, `edit_file`, `write_file`, `todo_write`, `todo_read` and the six native operations above. `/todo` shows the in-memory checklist, cleared on reset, model switch or exit. Interactive file operations require individual approval and are limited to non-hidden, workspace-relative text files up to 16 KiB. An edit replaces one unique span in the last file read and checks for intervening changes; a write creates a new file only. Bash does not have those file restrictions.
+Normal's direct Build tools are `bash`, `read_file`, `edit_file`, `write_file`, `todo_write`, `todo_read` and the six native operations above. `/todo` shows the in-memory checklist, cleared on reset, model switch or exit. Interactive file operations require individual approval by default and are limited to non-hidden, workspace-relative text files up to 16 KiB. An edit replaces one unique span in the last file read and checks for intervening changes; a write creates a new file only. Bash does not have those file restrictions.
 
 Approved commands run in fresh shells in the launch directory. `-p -` reads a multiline task (up to 16 KiB). Final text goes to stdout; activity goes to stderr. In the terminal `/meter` reports requests, tools, last request bytes, reported tokens and elapsed time. Direct provider usage includes prompt and completion tokens when the provider supplies both, even without a total. Cache reads are part of the prompt, never added twice. Missing cache counts display as unknown; totals-only replies still count toward the session total. Tool results also tell the model its current step and requests left. Monetary cost is unknown, not estimated.
 
 `/context` shows the message count, serialized request size and path to the [editable transcript](../harness/context.fire), also available to Bash as `$FIRE_TRANSCRIPT`. It contains a JSON object with an `items` array of messages. The model can prune, shorten or reorder messages itself using an approved command. Keep assistant tool calls and matching results together. Fire reads edits between turns and after each tool batch, preserving the active user request and fresh tool exchange. Invalid edits during a session keep the prior context. The first call of a batch can instead use `remember` to summarize. `/reset` clears context; `/quit` exits.
 
-`/compact` drops earlier history and keeps the latest user turn, including its adviser messages and tool calls with their results. It makes no model call and does not summarize dropped instructions. At the 512 KiB request or checkpoint limit (or 4,096 saved messages), Fire removes old turns and reports the count. With `-c`, Fire drops only the minimum needed to fit, including from the saved transcript. For Graff sessions without `-c`, Fire can drop up to 32 KiB and 256 messages of additional complete turns on overflow so subsequent requests can reuse the same prompt prefix. An oversized active turn is never split: a request that still cannot fit stops locally, and an oversized checkpoint leaves the last saved file in place. These are byte limits, not a provider's token window. Use `/compact` sooner if needed.
+`/compact` drops earlier history and keeps the latest user turn, including its adviser messages and tool calls with their results. It makes no model call and does not summarize dropped instructions. At the 512 KiB request or checkpoint limit (or 4,096 saved messages), Fire removes old turns and reports the count. With `-c`, Fire drops only the minimum needed to fit, including from the saved transcript. An oversized active turn is never split: a request that still cannot fit stops locally, and an oversized checkpoint leaves the last saved file in place. These are byte limits, not a provider's token window. Use `/compact` sooner if needed.
 
-By default the transcript is temporary. Use `-c` or `--continue` **from the first invocation** for a saved history. Only one process can use that slot at a time. A separate pending marker covers tool execution through the result checkpoint. On interruption Fire warns before continuing, never automatically replays historical calls, and blocks `--allow-shell` until you resume without it. Check local changes before asking the model to continue; this is not rollback or an exactly-once guarantee. This is terminal-loop compatibility, not a port of FreeHand’s desktop/web UI, snapshots, or provider integrations. Fire retains explicit shell approval and bounded commands.
+By default the transcript is temporary. Use `-c` or `--continue` **from the first invocation** for a saved history. Only one process can use that slot at a time. A separate pending marker covers tool execution through the result checkpoint. On interruption Fire warns before continuing, never automatically replays historical calls, and blocks both `--allow-shell` and `--yolo` until you resume without auto-approval. Check local changes before asking the model to continue; this is not rollback or an exactly-once guarantee. This is terminal-loop compatibility, not a port of FreeHand’s desktop/web UI, snapshots, or provider integrations. Fire retains bounded commands and asks before running them by default.
 
-**There is no shell sandbox.** Only in an isolated, disposable environment, `./firec code --allow-shell -p 'Run the example and explain it'` permits unattended shell execution. See [security limits](../SECURITY.md#fire-code).
+**YOLO mode** skips approval prompts for all enabled tools, including Bash, file reads and changes, and operations inside Code Mode. For example, in a disposable environment:
+
+```sh
+./firec code normal --model chatgpt-new/gpt-6.3-astra --yolo
+./firec code normal --yolo -p 'Run the example and explain it'  # with FIRE_MODEL set
+```
+
+**There is no sandbox.** Commands run with your user permissions and results go to the provider. `--yolo` applies only to this launch, including when using `-c`. It doesn't grant extra tools to Base or advisers, override tool limits, or permit writes or Bash in `/plan`. It can't be combined with `--plan`, `--json`, `--preview` or `--allow-shell`. For shell approval alone, use `--allow-shell -p 'task'`. See [security limits](../SECURITY.md#fire-code).
 
 ## Evolving Fire Code in an offline lab
 
@@ -225,11 +246,46 @@ printf '%s\n' '{"type":"user","text":"Give only the decimal value of (9 XOR 7)."
 
 `--swarm N` starts 2–8 independent advisers on the selected model. Each gets the current prompt and a different role, not prior history, files or tools. Fire passes their suggestions to the main agent for synthesis. Each adviser costs one request; leave at least one more for the answer. Set `--max-model-calls` (1–12) and `--max-run-tool-calls` (0–96) before `-c` or `-p`. Limits apply per user input; a tool batch over budget is rejected as a whole.
 
-`--json` reads one user event per line. Stdout carries `agent_output` statuses, `tool_call` proposals (not approval), `context_compacted` counts, `execution_interrupted` warnings and `turn` or `error` results. Results include `provider`, `wire` and, when known, `http_version` for the last direct response. `api_calls` and `tool_calls` are per input; `last_request_bytes` reports serialized bytes. `session_tokens` and `usage_complete` cover this process's session. Graff and HTTP routes expose `session_input_tokens`, `session_cache_read_tokens` and `session_output_tokens` when available. HTTP omits unavailable breakdowns instead of reporting them as zero. File and shell access are denied in JSONL mode. This is a subset of Graff's interface, not protocol parity: no MCP catalog, LSP integration, worktree isolation or autonomous editing workers.
+For **automatic delegation**, start Normal with the optional parent `swarm` tool:
 
-## Compare live token usage
+```sh
+./firec code normal --model chatgpt-new/gpt-6.3-astra --ws --swarm auto --swarm-trace
+```
 
-`python3 -B bench/code_tokens.py --model chatgpt-new/gpt-6.3-astra` sends four synthetic tasks through Fire Code and the same four directly to Graff. This uses live inference; check the route first. Both use fresh directories, `--lean`, no tools and one model call, alternating order. The benchmark checks the answers and requires complete usage. Fire sets `--max-run-tool-calls 0 --max-model-calls 1` and uses a compact answer-only prompt plus its transcript and JSON protocol. Direct Graff uses its normal prompt under the same limits. On one run both scored 4/4. Fire used 6,330 input + 36 output = 6,366 total, versus Graff's 7,344 + 20 = 7,364. Fire used 13.6% fewer total tokens, but Graff reported 5,376 cached input tokens versus zero for Fire. That leaves 1,968 uncached input tokens for Graff versus 6,330 for Fire. On a second run before the direct adapters, both again scored 4/4 with the same token totals but **zero** reported cache reads on either side. Median wall time was 2.96 s for Fire via Graff and 2.47 s for direct Graff. This measures short-prompt overhead, not cost, direct HTTP speed or long-session coding quality.
+Ask for two independent reviews, then try a simple follow-up. The model can answer directly or propose one batch per turn, including short read-only Code Mode programs. Fire validates the jobs, checks the remaining budget, and reserves a final parent request. Two workers require at least four model calls overall (parent, two workers, synthesis); the swarm tool and each nested read count toward `--max-run-tool-calls`. No recursive delegation. Workers are read-only by default. Auto uses ordinary tool results, not manual-plan recovery. Prefer solo for quick lookups: parallel reviews can cost more time and tokens.
+
+`--swarm-trace` shows dispatches, dependency waves, evidence size, reads, timing and outcomes live for any swarm mode. `A <- ["B"]` means A receives B's report; `waits` means order only. Type `/swarm` for the latest turn or `/swarm reports` to see assignments and unverified answers, without another model request. The view clears on the next user turn or reset. With `--json`, tracing adds `agent_start`, elapsed milliseconds on `agent_output`, `swarm_end` totals (reused included in completed), or `swarm_skipped` for a direct auto turn. Trace events include worker names, not raw code, assignments or reports. Worker timing measures dispatch to completion, including any patch approval wait; swarm time also includes preparation.
+
+**Parallel implementation.** In Build mode, specify each existing file a worker may edit:
+
+```sh
+./firec code normal --model chatgpt-new/gpt-6.3-astra --ws --swarm auto --swarm-trace \
+  --swarm-edit src/parser.py --swarm-edit tests/test_parser.py
+```
+
+Ask the parent to delegate one edit per file. The `edit` job field replaces `code` and selects one literal path. Fire rejects duplicate or out-of-scope assignments before reads. Each writer gets its own approved snapshot (visible regular text, ≤16 KiB) and returns one exact replacement. Fire collects proposals in parallel, then applies them in declaration order within each wave using the normal edit approval policy. Each writer costs one model call and reserves two tools (read and edit), in addition to the parent swarm call. A conflict or denial blocks dependents, not unrelated work. There is no batch rollback. `/swarm reports` shows applied patches; `verified` means the file matched on read-back, not that project tests passed. Run `./firec code eval swarm_edit` offline, or `python3 -I -B bench/climb_swarm_edit.py ./firec` for a billable two-file trial on synthetic inputs.
+
+Run `./firec code eval auto_swarm` offline or `python3 -I -B bench/climb_swarm.py ./firec --variant all --seed 42` for a **live, billable** Astra comparison. The benchmark checks exact answers and routing separately on synthetic files and a greeting. Code Mode's `lookup(text,key)` extracts one unique nonempty `key=value` from plain text, trimming whitespace (no section or comment syntax). It can be nested to resolve references locally instead of sending whole files.
+
+For named jobs, use `./firec code normal --model chatgpt-new/gpt-6.3-astra --ws --swarm-plan review.json --max-model-calls 4` and enter a task. Example `review.json`:
+
+```json
+[
+  {"name":"parser", "task":"Explain how precedence is handled.", "code":"let s := read_file(\"parser.py\"); print(grep(s,\"precedence\"))"},
+  {"name":"tests", "task":"List the covered cases.", "code":"let s := read_file(\"tests.py\"); print(grep(s,\"def test_\"))"},
+  {"name":"review", "task":"Identify one missing precedence test.", "after":["parser","tests"]}
+]
+```
+
+The plan replaces `--swarm N` and cannot use `--ws-fork`. Give 2–8 jobs unique names and reference only earlier jobs. Use `"depends_on":["parser"]` to wait for success **without** sharing the report; `"after":["parser"]` waits and explicitly passes its report. Each turn, Fire runs independent requests in parallel batches. A job sees the current prompt, its assignment, its own optional Code Mode output, and only the direct `after` reports. A failure blocks its dependents before any reads or requests. The parent gets unverified suggestions in declaration order, including gaps, and remains the only agent that can edit. If no adviser succeeds, the turn stops without synthesis.
+
+Use a trusted, visible workspace file (≤16 KiB). `code` is a **user-supplied** read-only program, not model-generated code. It needs Normal with tools enabled, has private bindings, and must produce 1–4096 bytes of nonblank output. Reads require the usual approvals and count against the turn’s tool budget. Headless `--json` denies reads; omit `code` or use pure expressions there. On a `-c` retry, Fire checks the plan and recomputes approved inputs before reusing matching reports. `agent_output` events identify each job by `name`, `wave` and `status` (`completed`, `failed`, `blocked`). Run `./firec code eval swarm` offline to exercise this path.
+
+`--json` reads one user event per line. Stdout carries `agent_output` statuses, `tool_call` proposals (not approval), `context_compacted` counts, `execution_interrupted` warnings and `turn` or `error` results. Results include `provider`, `wire` and, when known, `http_version` for the last direct response. `api_calls` and `tool_calls` are per input; `last_request_bytes` reports serialized bytes. `session_tokens` and `usage_complete` cover this process's session. Native routes expose `session_input_tokens`, `session_cache_read_tokens` and `session_output_tokens` when available. HTTP omits unavailable breakdowns instead of reporting them as zero. File and shell access are denied in JSONL mode.
+
+## Measure live token usage
+
+`python3 -B bench/code_tokens.py` checks four fresh no-tool requests. `python3 -B bench/code_walkthrough.py ./firec` exercises one direct ChatGPT session in a disposable project, approving only four exact Bash reads and checking greeting and recall from earlier tool results. Both use live inference.
 
 ## Compare the offline harness with Zig
 

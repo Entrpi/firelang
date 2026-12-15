@@ -4,7 +4,7 @@ partial def previewSetup(policy: u64) : u64 :=
   let table := env("FIRE_CODE_PREVIEW");
   if len(table) = 0 then 0 else
   if len(table) != 8 || sys_strspn(table, "1234567") != 8 then die("Invalid preview policy.") else
-  if policy = 2 then die("Preview mode cannot auto-approve shell commands.") else
+  if autoShell(policy) then die("Preview mode cannot auto-approve shell commands.") else
   note("Fire Code: command previews enabled (4 KiB plus omission marker).")
 
 -- Move a cut out of a UTF-8 continuation sequence without including extra bytes.

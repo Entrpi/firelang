@@ -1,0 +1,132 @@
+-- Slot 53 owns the explicit plan, or borrows a validated tool argument
+-- during --swarm auto. No job is dispatched from transcript or checkpoint.
+-- Earlier references make the graph acyclic; zero means invalid depth.
+partial def swarmPlan() : u64 := ptr(rtRoot(), 53)
+partial def swarmJob(i: u64) : u64 := sys_cJSON_GetArrayItem(swarmPlan(), i)
+partial def jobName(i: u64) : u64 := textOf(swarmJob(i), "name")
+partial def jobWave(i: u64) : u64 := if swarmPlan() = 0 then 1 else countOf(swarmJob(i), "wave")
+
+partial def hasWave(n: u64, wave: u64) : bool :=
+  n != 0 && swarmPlan() != 0 && (jobWave(n - 1) = wave || hasWave(n - 1, wave))
+
+partial def earlierJob(name: u64, end: u64) : u64 :=
+  if end = 0 then 8 else
+  if eq(name, jobName(end - 1)) then end - 1 else earlierJob(name, end - 1)
+
+partial def uniqueName(name: u64, items: u64, n: u64, jobs: bool) : bool :=
+  if n = 0 then true else
+  let other := if jobs then jobName(n - 1) else sys_cJSON_GetStringValue(sys_cJSON_GetArrayItem(items, n - 1));
+  !eq(name, other) && uniqueName(name, items, n - 1, jobs)
+
+partial def prerequisiteWave(after: u64, j: u64, i: u64, wave: u64, other: u64) : u64 :=
+  if after != 0 && (sys_cJSON_IsArray(after) = 0 || sys_cJSON_GetArraySize(after) > i) then 0 else
+  let item := sys_cJSON_GetArrayItem(after, j);
+  if item = 0 then wave else
+  let name := sys_cJSON_GetStringValue(item);
+  if name = 0 || !uniqueName(name, after, j, false) || !uniqueName(name, other, sys_cJSON_GetArraySize(other), false) then
+    0 else
+  let prior := earlierJob(name, i);
+  if prior = 8 then 0 else
+  let depth := jobWave(prior) + 1;
+  prerequisiteWave(after, j + 1, i, if depth > wave then depth else wave, other)
+
+partial def validateJobs(i: u64, n: u64) : u64 :=
+  if i = n then 0 else
+  let job := swarmJob(i);
+  let name := jobName(i);
+  let task := textOf(job, "task");
+  let code := field(job, "code");
+  let after := field(job, "after");
+  let waits := field(job, "depends_on");
+  let edit := field(job, "edit");
+  let keys := 2 + (if edit = 0 then 0 else 1) + (if code = 0 then 0 else 1) + (if after = 0 then 0 else 1) + (if waits = 0 then 0 else 1);
+  if sys_cJSON_IsObject(job) = 0 || sys_cJSON_GetArraySize(job) != keys || !hasTask(task, 0) || len(task) > 2048 then
+    "swarm: expected name, task (1..2048 bytes), optional depends_on, after and code" else
+  if len(name) = 0 || len(name) > 48 || sys_strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.") != len(name) || !uniqueName(name, swarmPlan(), i, true) then
+    "swarm: use unique 1..48 character names (letters, digits, dash, underscore, dot)" else
+  if code != 0 && (!hasTask(textOf(job, "code"), 0) || toolLimit() = 0 || eq(env("FIRE_CODE_PROFILE"), "base")) then
+    "swarm: code requires a nonempty program and Normal with tools enabled" else
+  if edit != 0 && (code != 0 || !patchAllowed(i)) then
+    "swarm: edit needs one distinct --swarm-edit path, Build mode and no code" else
+  let earliest := prerequisiteWave(waits, 0, i, 1, 0);
+  let depth := if earliest = 0 then 0 else prerequisiteWave(after, 0, i, earliest, waits);
+  if depth = 0 then "swarm: after and depends_on must list distinct earlier jobs" else
+  let wave := eventNumber(job, "wave", depth);
+  validateJobs(i + 1, n)
+
+partial def loadSwarmPlan(path: u64) : u64 :=
+  if len(path) = 0 then 0 else
+  let raw := workspaceFile(path, 0, 0);
+  if raw = 0 || interactionNul(raw) then die("--swarm-plan: expected a visible relative workspace JSON file up to 16 KiB") else
+  let plan := sys_cJSON_ParseWithOpts(raw, 0, 1);
+  let free := sys_free(raw);
+  let n := sys_cJSON_GetArraySize(plan);
+  if sys_cJSON_IsArray(plan) = 0 || n < 2 || n > 8 then die("--swarm-plan: expected an array of 2..8 jobs") else
+  let saved := store(rtRoot(), 53, plan);
+  let error := validateJobs(0, n);
+  if error != 0 then die(error) else plan
+
+-- The caller supplies the program, not the worker. Require the same local
+-- approval as a foreground read but never publish a worker's edit snapshot.
+partial def adviserRead(tool: u64, args: u64) : u64 :=
+  if !kitArg(textOf(args, "path")) || !fileApproval(tool, args) then toolFailure(0, "worker read denied") else
+  localCodeTool(tool, args)
+
+partial def jobEvidence(i: u64) : u64 :=
+  if patchJob(i) then patchSnapshot(i) else
+  let source := textOf(swarmJob(i), "code");
+  if len(source) = 0 then cat("", "") else
+  let vars := ptr(rtRoot(), 46);
+  let init := store(rtRoot(), 46, apiNeed(sys_cJSON_CreateObject()));
+  let calls := buf(16);
+  let mode := store(calls, 1, 2);
+  let out := buf(65538);
+  let error := codeProgram(source, out, calls);
+  let ok := error = 0 && len(out) <= 4096 && hasTask(out, 0);
+  let clear := codeClear();
+  let restore := store(rtRoot(), 46, vars);
+  let drop := sys_free(calls);
+  let release := sys_free(ptr(rtRoot(), 47));
+  let reset := store(rtRoot(), 47, 0);
+  if ok then out else (let discard := sys_free(out); 0)
+
+-- Forward only direct prerequisite reports. A failed or missing prerequisite
+-- blocks the job before any reads or model calls. Never splice text into code.
+partial def jobInputs(run: u64, i: u64, j: u64, dst: u64) : bool :=
+  -- A scheduling prerequisite by itself never grants access to a report.
+  let list := field(swarmJob(i), if dst = 0 then "depends_on" else "after");
+  let dep := sys_cJSON_GetArrayItem(list, j);
+  if dep = 0 then true else
+  let name := sys_cJSON_GetStringValue(dep);
+  let source := earlierJob(name, i);
+  if !workerDone(run, source) then false else
+  let entry := sys_cJSON_GetArrayItem(field(run, "results"), source);
+  let value := if dst = 0 then 0 else apiString(dst, name, textOf(entry, "text"));
+  jobInputs(run, i, j + 1, dst)
+
+partial def jobFocus(run: u64, i: u64) : u64 :=
+  if swarmPlan() = 0 then cat("Adviser focus: ", viewpoint(i)) else
+  let doc := apiNeed(sys_cJSON_CreateObject());
+  let id := apiString(doc, "name", jobName(i));
+  let task := apiString(doc, "task", textOf(swarmJob(i), "task"));
+  let edit := if !patchJob(i) then 0 else apiString(doc, "edit", textOf(swarmJob(i), "edit"));
+  let inputs := apiNeed(sys_cJSON_AddObjectToObject(doc, "reports"));
+  if !jobInputs(run, i, 0, 0) || !jobInputs(run, i, 0, inputs) then (
+    let drop := sys_cJSON_Delete(doc);
+    let blocked := jobSkipped(i, "blocked", "prerequisite"); 0) else
+  let before := ptr(rtRoot(), 25);
+  let evidence := jobEvidence(i);
+  let measured := viewEvidence(i, ptr(rtRoot(), 25) - before, if evidence = 0 then 0 else len(evidence));
+  if evidence = 0 then (
+    let drop := sys_cJSON_Delete(doc);
+    let failed := jobSkipped(i, "failed", "evidence"); 0) else
+  let data := if len(evidence) = 0 then 0 else apiString(doc, "evidence", evidence);
+  let free := sys_free(evidence);
+  -- Bind a resumed report to what this job actually sees, after approval.
+  let stamp := if field(run, "key") = 0 then 0 else (
+    let digest := swarmHash(doc);
+    let add := apiString(field(run, "proofs"), jobName(i), digest);
+    sys_free(digest));
+  let focus := apiNeed(sys_cJSON_PrintUnformatted(doc));
+  let drop := sys_cJSON_Delete(doc);
+  focus

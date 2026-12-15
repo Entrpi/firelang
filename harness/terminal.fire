@@ -1,0 +1,306 @@
+-- Slot 48 is set only in the interactive REPL: 0 plain, 1 monochrome,
+-- 2 styled. A pipe on ANY standard descriptor keeps the original transcript.
+partial def terminal() : bool := ptr(rtRoot(), 48) != 0
+partial def color() : bool := ptr(rtRoot(), 48) = 2
+partial def uiColumns() : u64 :=
+  let width := sys_strtoul(env("FIRE_CODE_COLUMNS"), 0, 10);
+  if width < 24 || width > 4096 then 80 else width
+
+-- Fire literals are ASCII. Use the newline scratch word for ESC and the
+-- three-byte UTF-8 marks. Only trusted UI constants reach these helpers.
+partial def uiStyle(fd: u64, code: u64) : u64 :=
+  if !color() then 0 else
+  let scratch := rtRoot() + 240;
+  let esc := rtSetByte(scratch, 27);
+  let start := writeBytes(fd, scratch, 1);
+  writeBytes(fd, code, len(code))
+
+partial def uiClearLine() : u64 :=
+  let home := rtSetByte(rtRoot() + 240, 13);
+  let start := writeBytes(2, rtRoot() + 240, 1);
+  uiStyle(2, "[2K")
+
+partial def uiMark(c: u64) : u64 :=
+  let p := rtRoot() + 240;
+  let a := rtSetByte(p, 224 + c / 4096);
+  let b := rtSetByte(p + 1, 128 + c / 64 % 64);
+  let d := rtSetByte(p + 2, 128 + c % 64);
+  writeBytes(2, p, 3)
+
+partial def uiLead(prompt: bool) : u64 :=
+  let gap := newline(2);
+  let pad := log("  ");
+  let accent := uiStyle(2, "[1;38;5;208m");
+  let mark := uiMark(if prompt then 10095 else 10022); -- chevron or spark
+  let reset := uiStyle(2, "[0m");
+  log(" ")
+
+partial def uiWelcome() : u64 :=
+  if sys_isatty(0) != 1 || sys_isatty(1) != 1 || sys_isatty(2) != 1 || eq(env("TERM"), "dumb") then
+    note(if hasKit() then "Fire Code Normal | /help for commands | tool output goes to your provider" else "Fire Code Base | /help for commands | tool output goes to your provider") else
+  let mode := store(rtRoot(), 48, if len(env("NO_COLOR")) = 0 then 2 else 1);
+  let mark := uiLead(false);
+  let bold := uiStyle(2, "[1m");
+  let title := log("Fire Code");
+  let reset := uiStyle(2, "[0m");
+  let profile := log(if !hasKit() then "   Base" else if planMode() then "   Normal / Plan" else "   Normal / Build");
+  let badge := if !yolo() then newline(2) else (
+    let accent := uiStyle(2, "[1;38;5;208m"); let label := log("   YOLO"); let plain := uiStyle(2, "[0m"); newline(2));
+  let pad := log("    ");
+  let model := cat(ptr(rtRoot(), 1), "");
+  let route := note(cleanBytes(model, 0));
+  let free := sys_free(model);
+  let keys := note(if uiColumns() < 44 then "    /help /trace /cache /meter /quit" else "    /help   /trace   /cache   /meter   /quit");
+  let dim := uiStyle(2, "[2m");
+  let warning := note("    Tool output goes to your provider.");
+  uiStyle(2, "[0m")
+
+partial def uiHelp() : u64 :=
+  let title := uiStyle(2, "[1m");
+  let heading := note("    Session commands");
+  let reset := uiStyle(2, "[0m");
+  let cache := note("    /cache     Prompt reuse for the last turn and session");
+  let usage := note("    /meter     Session totals and cache reads");
+  let swarm := note("    /swarm     Latest worker summary; /swarm reports for assignments and replies");
+  let trace := note("    /trace     Last turn's retained messages and tool requests");
+  let model := note("    /model     Show model or switch with /model provider/model");
+  let routes := note("    /models [provider]    /providers    /provider ID MODEL");
+  let tools := note("    /tools     List active tools");
+  let kit := if !hasKit() then 0 else (
+    let mode := note(if yolo() then "    /plan      Read only     /build   YOLO: auto-approve tools" else "    /plan      Read only     /build   Ask before edits and shell");
+    note("    /todo      Checklist     /policy  Navigation ranking"));
+  let context := note("    /context   Show transcript location and size");
+  let compact := note("    /compact   Keep the latest turn");
+  note("    /reset     Clear context     /quit   Exit")
+
+partial def uiSeparator() : u64 :=
+  if !terminal() then log("  |  ") else
+  let space := log("  ");
+  let dot := uiMark(8901);
+  log("  ")
+
+partial def uiSplit() : u64 :=
+  if uiColumns() >= 64 then uiSeparator() else (let row := newline(2); log("    "))
+
+partial def uiNumber(n: u64) : u64 :=
+  if n < 1000 then meterNumber(n) else
+  let head := uiNumber(n / 1000);
+  let pad := log(if n % 1000 < 10 then ",00" else if n % 1000 < 100 then ",0" else ",");
+  meterNumber(n % 1000)
+
+partial def uiCache(input: u64, reads: u64, limited: bool) : u64 :=
+  if input = 0 || reads > input then log("cache unknown") else
+  let percent := if reads > 0 && reads * 100 < input then log("<1") else meterNumber(reads * 100 / input);
+  log(if limited then "% cached (partial)" else "% cached")
+
+partial def uiCacheRow(label: u64, input: u64, reads: u64, limited: bool) : u64 :=
+  let prefix := log(label);
+  let rate := uiCache(input, reads, limited);
+  if input = 0 || reads > input then newline(2) else
+  let space := if limited && uiColumns() < 80 then note("") else uiSplit();
+  let indent := if limited && uiColumns() < 80 then log("    ") else 0;
+  let cached := uiNumber(reads);
+  let reused := log(" reused");
+  let mid := uiSeparator();
+  let fresh := uiNumber(input - reads);
+  note(" uncached")
+
+partial def uiCachePartial() : bool :=
+  ptr(rtRoot(), 52) < ptr(rtRoot(), 5) - ptr(rtRoot(), 31)
+
+partial def uiPromptCache() : u64 :=
+  if ptr(rtRoot(), 5) = 0 then note("    Prompt cache: no requests yet.") else
+  let bold := uiStyle(2, "[1m");
+  let title := note("    Prompt cache (input tokens)");
+  let reset := uiStyle(2, "[0m");
+  let last := uiCacheRow("    Last turn   ", ptr(rtRoot(), 50), ptr(rtRoot(), 51), uiCachePartial());
+  let session := uiCacheRow("    Session     ", ptr(rtRoot(), 49), ptr(rtRoot(), 17), !cacheKnown());
+  if cacheKnown() then 0 else note("    Only reported cache counts are included.")
+
+-- Snapshot before ask, not before the last provider call: include all tool
+-- rounds and advisers, without counting time spent waiting at the prompt.
+partial def uiAsk(line: u64) : u64 :=
+  let start := sys_time(0);
+  let tokens := ptr(rtRoot(), 6);
+  -- Missing-usage flags are sticky over the session. Collect them for
+  -- this turn separately, then merge even if the turn failed.
+  let incomplete := ptr(rtRoot(), 19);
+  let detail := ptr(rtRoot(), 34);
+  let fresh := store(rtRoot(), 19, 0);
+  let full := store(rtRoot(), 34, 0);
+  let status := ask(line);
+  let shown := if ptr(rtRoot(), 5) = ptr(rtRoot(), 31) then 0 else uiSummary(start, tokens);
+  let restore := if incomplete = 0 then 0 else store(rtRoot(), 19, 1);
+  let merged := usageDetail(detail);
+  status
+
+partial def uiSummary(start: u64, tokens: u64) : u64 :=
+  let dim := uiStyle(2, "[2m");
+  let pad := log("    ");
+  let now := sys_time(0);
+  let elapsed := if now <= start then log("<1") else meterNumber(now - start);
+  let unit := log("s");
+  let count := ptr(rtRoot(), 25);
+  let tools := if count = 0 then 0 else (
+    let sep := uiSeparator(); let n := meterNumber(count); log(if count = 1 then " tool" else " tools"));
+  let sep := uiSeparator();
+  let total := if ptr(rtRoot(), 19) != 0 then log("usage incomplete") else (
+    let n := uiNumber(ptr(rtRoot(), 6) - tokens); log(" tokens"));
+  let gap := if count = 0 && uiColumns() >= 39 && ptr(rtRoot(), 19) = 0 then uiSeparator() else uiSplit();
+  let cached := uiCache(ptr(rtRoot(), 50), ptr(rtRoot(), 51), uiCachePartial());
+  let reset := uiStyle(2, "[0m");
+  newline(2)
+
+partial def uiMeter() : u64 :=
+  let bold := uiStyle(2, "[1m");
+  let title := log("    Session");
+  let reset := uiStyle(2, "[0m");
+  let gap := uiSeparator();
+  let route := meterRoute();
+  let clock := if ptr(rtRoot(), 39) != 0 then uiSplit() else uiSeparator();
+  let seconds := meterNumber(sys_time(0) - ptr(rtRoot(), 7));
+  let elapsed := note("s elapsed");
+  let pad := log("    ");
+  let calls := uiNumber(ptr(rtRoot(), 5));
+  let request := log(if ptr(rtRoot(), 5) = 1 then " request" else " requests");
+  let sep := uiSeparator();
+  let count := uiNumber(ptr(rtRoot(), 3));
+  let tools := log(if ptr(rtRoot(), 3) = 1 then " tool" else " tools");
+  let last := uiSplit();
+  let label := log("last request: ");
+  let bytes := uiNumber(ptr(rtRoot(), 8));
+  let end := note(" bytes");
+  if ptr(rtRoot(), 5) = 0 then 0 else
+  let indent := log("    ");
+  let tokens := uiNumber(ptr(rtRoot(), 6));
+  let total := log(if ptr(rtRoot(), 19) = 0 then " tokens" else " reported tokens (incomplete)");
+  let split := if !hasBreakdown() then 0 else (
+    let left := uiSplit(); let input := uiNumber(ptr(rtRoot(), 16)); let unit := log(" in");
+    let right := uiSeparator(); let output := uiNumber(ptr(rtRoot(), 18)); log(" out"));
+  let row := newline(2);
+  let cache := uiCacheRow("    ", ptr(rtRoot(), 49), ptr(rtRoot(), 17), !cacheKnown());
+  if !cacheKnown() || ptr(rtRoot(), 17) != 0 then 0 else
+  note("    No cache reads reported.")
+
+-- Fixed labels only: both draft proposals and editable history are untrusted.
+partial def uiToolLabel(name: u64) : u64 :=
+  if eq(name, "bash") || eq(name, "shell") then "Bash" else
+  if eq(name, "swarm") then "Parallel advisers" else
+  if eq(name, "codemode") then "Code Mode" else
+  if eq(name, "read_file") then "Read file" else
+  if eq(name, "write_file") then "Create file" else
+  if eq(name, "edit_file") then "Edit file" else
+  if eq(name, "todo_read") then "Read checklist" else
+  if eq(name, "todo_write") then "Update checklist" else
+  if eq(name, "ffd") then "Find files" else
+  if eq(name, "fgrep") then "Search text" else
+  if eq(name, "fnav") then "Navigate code" else
+  if eq(name, "fdu") then "Measure size" else
+  if eq(name, "fjq") then "Query JSON" else
+  if eq(name, "fawk") then "Extract fields" else 0
+
+-- Announce requests at the shared dispatch boundary, including the calls
+-- inside Code Mode. A request is not an approval or a successful result.
+partial def uiToolStart(id: u64, name: u64) : u64 :=
+  let label := uiToolLabel(name);
+  let gap := if id = 0 then 0 else newline(2);
+  let pad := log(if id = 0 then "    " else "  ");
+  let accent := uiStyle(2, "[38;5;208m");
+  let mark := uiMark(if id = 0 then 8627 else 9679);
+  let bold := uiStyle(2, "[0;1m");
+  let space := log(" ");
+  let title := log(if label = 0 then "Unknown tool" else label);
+  let reset := uiStyle(2, "[0m");
+  let detail := if !kitName(name) then 0 else (let sep := log("  "); log(name));
+  newline(2)
+
+-- Show the actual fields consumed by the tool. Quote values to make
+-- whitespace and controls visible, without clipping edit or write data.
+partial def uiArgument(args: u64, key: u64, title: u64) : u64 :=
+  let item := field(args, key);
+  if item = 0 then 0 else
+  let data := apiNeed(sys_cJSON_PrintUnformatted(item));
+  let pad := log("      ");
+  let dim := uiStyle(2, "[2m");
+  let label := log(title);
+  let reset := uiStyle(2, "[0m");
+  let shown := note(cleanBytes(data, 0));
+  sys_free(data)
+
+partial def uiFileDetails(name: u64, args: u64) : u64 :=
+  let path := uiArgument(args, "path", "Path  ");
+  if eq(name, "ffd") || eq(name, "fgrep") then uiArgument(args, "pattern", "Pattern  ") else
+  if eq(name, "fjq") then uiArgument(args, "filter", "Filter  ") else
+  if eq(name, "fawk") then (let sep := uiArgument(args, "separator", "Separator  "); uiArgument(args, "expression", "Expression  ")) else
+  if eq(name, "fnav") then (let action := uiArgument(args, "action", "Action  "); uiArgument(args, "query", "Query  ")) else
+  -- Only show full write payloads for manual review, not unattended runs.
+  if yolo() then 0 else
+  if eq(name, "edit_file") then (let old := uiArgument(args, "old_string", "Replace  "); uiArgument(args, "new_string", "With  ")) else
+  if eq(name, "write_file") then uiArgument(args, "content", "Content  ") else 0
+
+partial def uiOutcome(id: u64, ok: bool) : u64 :=
+  let pad := log(if id = 0 then "      " else "    ");
+  let color := uiStyle(2, if ok then "[32m" else "[31m");
+  let mark := uiMark(if ok then 10003 else 10007);
+  let reset := uiStyle(2, "[0m");
+  log(" ")
+
+partial def uiToolNote(id: u64, ok: bool, text: u64) : u64 :=
+  if !terminal() then 0 else
+  let mark := uiOutcome(id, ok);
+  note(text)
+
+-- Only report counts from the captured bytes. Never echo file contents,
+-- shell output, or an untrusted error payload into the transcript.
+partial def uiToolOutput(id: u64, data: u64, shell: bool, code: u64, truncated: bool) : u64 :=
+  if !terminal() then 0 else
+  let mark := uiOutcome(id, code = 0 && !(id = 0 && truncated));
+  let status := if !shell && code = 0 then 0 else (
+    let title := log("Exit "); let exit := meterNumber(code); uiSeparator());
+  let count := codeLineCount(data, 0);
+  let lines := uiNumber(count);
+  let unit := log(if count = 1 then " line" else " lines");
+  let gap := if uiColumns() < 42 && shell then (let row := newline(2); log("      ")) else uiSeparator();
+  let bytes := uiNumber(len(data));
+  let size := log(if len(data) = 1 then " byte" else " bytes");
+  if truncated then note(" (truncated)") else newline(2)
+
+partial def uiCodeDone(id: u64, count: u64, ok: bool) : u64 :=
+  if !terminal() then 0 else
+  let mark := uiOutcome(id, ok);
+  let label := log(if ok then "Code Mode complete" else "Code Mode stopped");
+  if count = 0 then newline(2) else
+  let sep := uiSeparator();
+  let calls := meterNumber(count);
+  note(if count = 1 then " operation" else " operations")
+
+-- Local-only timeline. Never print arguments or message bodies.
+partial def uiRequested(name: u64) : u64 :=
+  let dim := uiStyle(2, "[2m");
+  let label := log("    Requested: ");
+  let shown := log(if uiToolLabel(name) != 0 then name else "unknown tool");
+  let reset := uiStyle(2, "[0m");
+  newline(2)
+
+partial def uiTraceCalls(calls: u64, i: u64) : u64 :=
+  let call := sys_cJSON_GetArrayItem(calls, i);
+  if call = 0 then 0 else
+  let shown := uiRequested(textOf(field(call, "function"), "name"));
+  uiTraceCalls(calls, i + 1)
+
+partial def uiTraceItems(history: u64, i: u64) : u64 :=
+  let item := sys_cJSON_GetArrayItem(history, i);
+  if item = 0 then 0 else
+  let role := textOf(item, "role");
+  let calls := field(item, "tool_calls");
+  let shown := if eq(role, "tool") then note("    Tool result recorded") else
+    if eq(role, "user") then note("    User message") else
+    if sys_cJSON_GetArraySize(calls) != 0 then uiTraceCalls(calls, 0) else note("    Assistant message");
+  uiTraceItems(history, i + 1)
+
+partial def uiTrace() : u64 :=
+  let history := ptr(rtRoot(), 0);
+  let first := latestTurn(history, sys_cJSON_GetArraySize(history));
+  if first = 0 then note("    No turn in context yet.") else
+  let title := note("    Last turn in context");
+  uiTraceItems(history, first)

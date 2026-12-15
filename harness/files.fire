@@ -9,6 +9,7 @@ partial def clearRead() : u64 :=
   replaceOwned(28, 0)
 
 partial def clearTools() : u64 :=
+  let view := clearSwarmView();
   let bindings := codeClear();
   let todo := replaceOwned(26, 0);
   clearRead()
@@ -24,7 +25,13 @@ partial def showChecklist() : u64 :=
 
 partial def fileApproval(name: u64, args: u64) : bool :=
   let policy := ptr(rtRoot(), 2);
+  if yolo() then (
+    let activity := if terminal() then uiFileDetails(name, args) else note(uiToolLabel(name));
+    true) else
   if policy != 1 then false else
+  if terminal() then (
+    let details := uiFileDetails(name, args);
+    confirm("      Allow and share result? [y/N] ")) else
   let data := apiNeed(sys_cJSON_PrintUnformatted(args));
   let label := log("  ");
   let op := log(name);
@@ -38,12 +45,15 @@ partial def fileRead(id: u64, path: u64) : u64 :=
   if data = 0 then toolFailure(id, "Cannot read: expected relative regular text file <=16 KiB without links or hidden components.") else
   let location := replaceOwned(27, cat(path, ""));
   let snapshot := replaceOwned(28, data);
+  let shown := uiToolOutput(id, data, false, 0, false);
   toolResponse(id, data)
 
 partial def saveFile(id: u64, path: u64, before: u64, after: u64) : u64 :=
   if workspaceFile(path, before, after) = 0 then toolFailure(id, "Write refused: invalid path, existing destination, changed file or size limit.") else
   let clear := clearRead();
-  toolResponse(id, if before = 0 then "Created file." else "Edited one exact span.")
+  let status := if before = 0 then "Created file." else "Edited one exact span.";
+  let shown := uiToolNote(id, true, status);
+  toolResponse(id, status)
 
 partial def fileEdit(id: u64, path: u64, args: u64) : u64 :=
   let before := ptr(rtRoot(), 28);
@@ -51,26 +61,33 @@ partial def fileEdit(id: u64, path: u64, args: u64) : u64 :=
   let new := textOf(args, "new_string");
   if before = 0 || !eq(path, ptr(rtRoot(), 27)) then toolFailure(id, "Read this file first.") else
   if len(old) = 0 || sys_cJSON_IsString(field(args, "new_string")) = 0 then toolFailure(id, "Expected old_string and new_string.") else
-  let atMatch := sys_strstr(before, old);
-  if atMatch = 0 || sys_strstr(atMatch + 1, old) != 0 then toolFailure(id, "Expected exactly one matching span.") else
-  let prefix := atMatch - before;
-  let suffix := atMatch + len(old);
-  let n := prefix + len(new) + len(suffix);
-  if n > 16384 then toolFailure(id, "File would exceed 16 KiB.") else
-  let data := buf(n + 1);
-  let a := sys_memcpy(data, before, prefix);
-  let b := sys_memcpy(data + prefix, new, len(new));
-  let c := sys_memcpy(data + prefix + len(new), suffix, len(suffix));
+  let data := replaceSpan(before, old, new);
+  if data = 0 then toolFailure(id, "Expected one unique span and a result up to 16 KiB.") else
   let outcome := saveFile(id, path, before, data);
   let drop := sys_free(data);
   outcome
 
+-- Shared by the foreground tool and scoped worker patch validation.
+partial def replaceSpan(before: u64, old: u64, new: u64) : u64 :=
+  let atMatch := sys_strstr(before, old);
+  if len(old) = 0 || atMatch = 0 || sys_strstr(atMatch + 1, old) != 0 then 0 else
+  let prefix := atMatch - before;
+  let suffix := atMatch + len(old);
+  let n := prefix + len(new) + len(suffix);
+  if n > 16384 then 0 else
+  let data := buf(n + 1);
+  let a := sys_memcpy(data, before, prefix);
+  let b := sys_memcpy(data + prefix, new, len(new));
+  let c := sys_memcpy(data + prefix + len(new), suffix, len(suffix));
+  data
+
 partial def namedTool(id: u64, name: u64, args: u64) : u64 :=
-  if eq(name, "todo_read") then toolResponse(id, checklist()) else
+  if eq(name, "todo_read") then (let shown := uiToolNote(id, true, "Checklist read."); toolResponse(id, checklist())) else
   if eq(name, "todo_write") then (
     let text := textOf(args, "text");
     if len(text) = 0 || len(text) > 4096 then toolFailure(id, "Expected 1..4096 bytes of checklist text.") else
     let list := replaceOwned(26, cat(text, ""));
+    let shown := uiToolNote(id, true, "Checklist updated.");
     toolResponse(id, "Checklist updated.")) else
   if !eq(name, "read_file") && !eq(name, "write_file") && !eq(name, "edit_file") then toolFailure(id, "Unknown tool.") else
   let path := textOf(args, "path");

@@ -14,10 +14,16 @@ partial def jsonMode() : bool := ptr(rtRoot(), 24) != 0
 partial def toolsDemo() : bool := ptr(rtRoot(), 29) != 0
 
 partial def configure() : u64 :=
-  let swarm := store(rtRoot(), 20, setting("FIRE_CODE_SWARM", 0, 2, 8));
-  let calls := store(rtRoot(), 21, setting("FIRE_CODE_LIMIT", 12, 1, 12));
   let tools := store(rtRoot(), 22, setting("FIRE_CODE_TOOL_LIMIT", 96, 0, 96));
+  let plan := loadSwarmPlan(env("FIRE_SWARM_PLAN"));
+  if swarmAuto() && (tools = 0 || eq(env("FIRE_CODE_PROFILE"), "base")) then die("--swarm auto requires Normal with tools enabled") else
+  let swarm := store(rtRoot(), 20, if swarmAuto() then 0 else if plan = 0 then setting("FIRE_CODE_SWARM", 0, 2, 8) else sys_cJSON_GetArraySize(plan));
+  let calls := store(rtRoot(), 21, setting("FIRE_CODE_LIMIT", 12, 1, 12));
   let json := store(rtRoot(), 24, if eq(env("FIRE_CODE_JSON"), "1") then 1 else 0);
+  let lane := env("FIRE_WS_LANE");
+  if len(lane) > 256 || sys_strspn(lane, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") != len(lane) then die("Invalid --stream-id: use 1-256 ASCII letters, digits, dots, underscores or hyphens.") else
+  if (swarm != 0 || swarmAuto()) && (eq(lane, "fire.seed") || sys_strncmp(lane, "fire.adviser.", 13) = 0) then die("Reserved adviser stream id.") else
+  if wsFork() && (swarm = 0 || swarm + 1 >= calls) then die("--ws-fork requires --swarm and room for a warmup, each adviser and synthesis.") else
   if swarm >= calls then die("Swarm needs one model call per worker plus a final call.") else 0
 
 partial def eventNumber(obj: u64, name: u64, value: u64) : u64 :=

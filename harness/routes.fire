@@ -1,6 +1,7 @@
 -- Resolve once, before opening a session or forking advisers. Slots 35..39:
 -- provider, wire format, endpoint, credential variable NAME, negotiated transport.
 partial def providerId() : u64 := ptr(rtRoot(), 35)
+partial def chatgpt() : bool := eq(providerId(), "chatgpt")
 partial def wireFormat() : u64 := ptr(rtRoot(), 36)
 partial def gatewayUrl() : u64 := "https://ai-gateway.vercel.sh/v1/chat/completions"
 
@@ -10,11 +11,11 @@ partial def routeRow(target: u64, id: u64, wire: u64, endpoint: u64, key: u64) :
     let b := writeBytes(1, "  ", 2);
     let c := writeBytes(1, wire, len(wire));
     let d := writeBytes(1, "  ", 2);
-    let e := printAnswer(if len(key) = 0 then "Graff login" else key);
+    let e := printAnswer(if eq(id, "chatgpt") then "ChatGPT login" else key);
     false) else
   if !eq(target, id) then false else
   let custom := env("FIRE_API_URL");
-  let override := !eq(wire, "stdio") && !eq(id, "offline") && len(custom) != 0 && !eq(custom, endpoint);
+  let override := !eq(id, "chatgpt") && !eq(id, "offline") && len(custom) != 0 && !eq(custom, endpoint);
   let provider := store(rtRoot(), 35, id);
   let kind := store(rtRoot(), 36, wire);
   let url := store(rtRoot(), 37, if override then custom else endpoint);
@@ -27,18 +28,9 @@ partial def gpt56OrLater(model: u64) : bool :=
   sys_strncmp(model, "gpt-", 4) = 0 && (sys_strtoul(model + 4, 0, 10) >= 6 ||
     (sys_strncmp(model, "gpt-5.", 6) = 0 && sys_strtoul(model + 6, 0, 10) >= 6))
 
--- The CodeGraff gateway selects the endpoint by model, not by login.
-partial def graffGateway(target: u64, model: u64) : bool :=
-  let key := "CODEGRAFF_API_KEY";
-  if len(target) = 0 then routeRow(target, "codegraff", "chat/responses/messages", "", key) else
-  if !eq(target, "codegraff") then false else
-  if sys_strncmp(model, "claude-", 7) = 0 then routeRow(target, target, "messages", "https://gateway.codegraff.com/v1/messages", key) else
-  if gpt56OrLater(model) || eq(model, "grok-4.6") then routeRow(target, target, "responses", "https://gateway.codegraff.com/v1/responses", key) else
-  routeRow(target, target, "chat", "https://gateway.codegraff.com/v1/chat/completions", key)
-
 -- An empty target lists the registry offline, without looking up any keys.
 partial def routes(target: u64, model: u64) : bool :=
-  graffGateway(target, model) ||
+  routeRow(target, "chatgpt", "responses", "https://chatgpt.com/backend-api/codex/responses", "") ||
   routeRow(target, "openai", "responses", "https://api.openai.com/v1/responses", "OPENAI_API_KEY") ||
   routeRow(target, "openai-chat", "chat", "https://api.openai.com/v1/chat/completions", "OPENAI_API_KEY") ||
   routeRow(target, "openai-responses", "responses", "https://api.openai.com/v1/responses", "OPENAI_API_KEY") ||
@@ -67,8 +59,7 @@ partial def routes(target: u64, model: u64) : bool :=
   routeRow(target, "deepseek", "chat", "https://api.deepseek.com/chat/completions", "DEEPSEEK_API_KEY") ||
   routeRow(target, "openrouter", "chat", "https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY") ||
   routeRow(target, "gateway", "chat", gatewayUrl(), "AI_GATEWAY_API_KEY") ||
-  routeRow(target, "compatible", "chat", "", "FIRE_API_KEY") ||
-  routeRow(target, "graff", "stdio", "", "")
+  routeRow(target, "compatible", "chat", "", "FIRE_API_KEY")
 
 partial def listProviders() : u64 :=
   let header := printAnswer("PROVIDER  FORMAT  CREDENTIAL");
@@ -79,13 +70,11 @@ partial def resolveRoute(model: u64, policy: u64) : u64 :=
   if policy = 3 then (let demo := routeRow("offline", "offline", "chat", "", ""); 0) else
   let provider := env("FIRE_CODE_PROVIDER");
   let url := env("FIRE_API_URL");
-  let target := if len(provider) != 0 then provider else if usesGraff(model) then "graff"
+  let target := if len(provider) != 0 then provider
                 else if len(url) = 0 || eq(url, gatewayUrl()) then "gateway" else "compatible";
   if !routes(target, model) then die("Unknown provider; see --providers.") else
-  if wsEnabled() && !openaiResponses(target) then die("--ws requires --provider openai or openai-responses.") else
-  if eq(target, "graff") then (
-    if directOptions() then die("HTTP and streaming flags apply only to direct providers; Graff manages its own transport.") else
-    if !knownModel(graffRoute(model)) then sys_exit(2) else 0) else
-  if usesGraff(model) then die("Use a direct model ID, not a Graff route, with this provider.") else
+  if wsEnabled() && !openaiResponses(target) && !chatgpt() then die("--ws requires --provider openai, openai-responses or chatgpt.") else
+  if chatgpt() && wsNamed() then die("ChatGPT supports --ws but not --stream-id or --ws-fork. Use --provider openai for named streams.") else
+  if chatgpt() && len(url) != 0 then die("ChatGPT uses a fixed endpoint. Unset FIRE_API_URL.") else
   if len(ptr(rtRoot(), 37)) = 0 then die("Set FIRE_API_URL for the compatible provider.") else
   if apiProtocol(ptr(rtRoot(), 37)) = 0 then die("FIRE_API_URL must be HTTPS or loopback HTTP without credentials") else 0

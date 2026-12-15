@@ -4,7 +4,6 @@
 partial def encodeHistory(history: u64) : u64 :=
   let model := ptr(rtRoot(), 1);
   let wire := wireFormat();
-  if eq(wire, "stdio") then graffBody(history) else
   if eq(wire, "chat") then requestBody(model, history) else
   blockBody(model, history, eq(wire, "messages"))
 
@@ -21,7 +20,7 @@ partial def borrowTail(dst: u64, history: u64, i: u64) : u64 :=
 partial def fitBlocks(history: u64, low: u64, high: u64, best: u64) : u64 :=
   if low > high then best else
   let mid := (low + high) / 2;
-  let first := fitTurn(history, mid, mid, 0, false);
+  let first := fitTurn(history, mid, mid, 0);
   if first = 0 || first > high then fitBlocks(history, low, mid - 1, best) else
   let tmp := apiNeed(sys_cJSON_CreateArray());
   let sys := apiNeed(sys_cJSON_AddItemReferenceToArray(tmp, sys_cJSON_GetArrayItem(history, 0)));
@@ -38,16 +37,16 @@ partial def boundedBody() : u64 :=
   let free := sys_free(body);
   let history := ptr(rtRoot(), 0);
   let wire := wireFormat();
-  let first := if eq(wire, "chat") || eq(wire, "stdio") then fitTurn(history, 1, 2, size - 524288, eq(wire, "stdio"))
+  let first := if eq(wire, "chat") then fitTurn(history, 1, 2, size - 524288)
                else fitBlocks(history, 2, sys_cJSON_GetArraySize(history) - 1, 0);
-  if !pruneContext(batchStart(history, first)) then apiError("current turn exceeds 512 KiB; shorten it or start a new turn") else
+  if !pruneContext(first) then apiError("current turn exceeds 512 KiB; shorten it or start a new turn") else
   let checkpoint := saveContext();
   let smaller := apiNeed(modelBody());
   if len(smaller) <= 524288 then smaller else (
     let release := sys_free(smaller); apiError("compacted request still exceeds 512 KiB"))
 
 partial def credentialReady() : bool :=
-  if ptr(rtRoot(), 2) = 3 || eq(wireFormat(), "stdio") then true else
+  if ptr(rtRoot(), 2) = 3 || chatgpt() then true else
   let variable := ptr(rtRoot(), 38);
   let key := env(variable);
   if len(key) = 0 then (
@@ -72,9 +71,7 @@ partial def nextReply(round: u64) : u64 :=
   if body = 0 then 0 else
   let bytes := store(rtRoot(), 8, len(body));
   let requests := store(rtRoot(), 5, ptr(rtRoot(), 5) + 1);
-  let reply := if ptr(rtRoot(), 2) = 3 then demoReply(round)
-               else if eq(wireFormat(), "stdio") then graffReply(ptr(rtRoot(), 1), body)
-               else directReply(body);
+  let reply := if ptr(rtRoot(), 2) = 3 then demoReply(round) else directReply(body);
   let free := sys_free(body);
   reply
 
@@ -113,7 +110,7 @@ partial def recoverExecution() : u64 :=
   let warning := if pending = 0 then 0 else (
     let notice := note("  interrupted tool batch: check local changes; Fire did not replay it");
     let event := if jsonMode() then sendEvent(newEvent("execution_interrupted")) else 0;
-    if ptr(rtRoot(), 2) = 2 then die("Review this session without --allow-shell before resuming unattended.") else
+    if autoShell(ptr(rtRoot(), 2)) then die("Review this session without --allow-shell or --yolo before resuming unattended.") else
     if sys_unlink(path) != 0 then die("cannot clear interruption marker") else sys_free(pending));
   sys_free(path)
 

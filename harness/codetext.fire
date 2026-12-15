@@ -48,12 +48,36 @@ partial def codeTrim(s: u64) : u64 :=
   let first := codeSkip(s);
   codeSpan(first, codeTrimEnd(first, s + len(s)))
 
+-- Project one unambiguous, literal key=value without sending a whole
+-- configuration to a worker. No interpolation, section or comment rules.
+partial def codePadding(p: u64) : u64 :=
+  let c := rtByte(p);
+  if c = 32 || c = 9 || c = 13 then codePadding(p + 1) else p
+
+partial def codeLookupLine(p: u64, key: u64, size: u64, found: u64) : u64 :=
+  if rtByte(p) = 0 then found else
+  let next := codeSkipLines(p, 1);
+  let first := codePadding(p);
+  if first >= next || next - first <= size || sys_strncmp(first, key, size) != 0 then codeLookupLine(next, key, size, found) else
+  let sep := codePadding(first + size);
+  if sep >= next || rtByte(sep) != 61 then codeLookupLine(next, key, size, found) else
+  if found != 0 then (let drop := sys_free(found); 0) else
+  let start := codePadding(sep + 1);
+  if start >= next || rtByte(start) = 10 then 0 else codeLookupLine(next, key, size, codeSpan(start, codeTrimEnd(start, next)))
+
+partial def codeLookup(s: u64, key: u64) : u64 :=
+  if len(key) = 0 || sys_strchr(key, 61) != 0 || sys_strchr(key, 10) != 0 || sys_strchr(key, 13) != 0 then 0 else
+  codeLookupLine(s, key, len(key), 0)
+
 partial def codeLines(s: u64, start: u64, stop: u64) : u64 :=
   if start >= stop then buf(1) else
   let first := codeSkipLines(s, start);
   codeSpan(first, codeSkipLines(first, stop - start))
 
 partial def codeContinuation(c: u64) : bool := c >= 128 && c < 192
+
+partial def codeBoundary(s: u64, n: u64) : u64 :=
+  if n = 0 || !codeContinuation(at(s, n)) then n else codeBoundary(s, n - 1)
 
 partial def codeSlice(s: u64, start: u64, stop: u64) : u64 :=
   let n := len(s);
