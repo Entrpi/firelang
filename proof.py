@@ -13,6 +13,10 @@ def apply(name, terms):
     return f"({name} {' '.join(terms)})" if terms else name
 
 
+class Inconclusive(FireError):
+    """Z3 returned unknown on a required universal obligation, not a counterexample."""
+
+
 class Solver:
     def __init__(self):
         self.definitions = []
@@ -29,21 +33,26 @@ class Solver:
         args = " ".join(SORT[t] for _, t in self.params)
         self.definitions.append(f"(declare-fun {name} ({args}) {SORT[ty]})")
 
-    def query(self, extra=(), model=False):
+    def assumptions(self):
+        return [f'(>= arg_{k} 0)' for k, ty in self.params if ty == 'nat'] + self.facts
+
+    def script(self, extra=(), model=False):
         lines = ["(set-logic ALL)", "(set-option :timeout 3000)", *self.definitions]
         for k, t in self.params:
             lines.append(f"(declare-const arg_{k} {SORT[t]})")
-            if t == "nat":
-                lines.append(f"(assert (>= arg_{k} 0))")
-        lines.extend(f"(assert {fact})" for fact in [*self.facts, *extra])
+        lines.extend(f"(assert {fact})" for fact in [*self.assumptions(), *extra])
         lines.append("(check-sat)")
         if model:
             names = " ".join(f"arg_{k}" for k, _ in self.params)
             lines.append(f"(get-value ({names}))")
+        return '\n'.join(lines)
+
+    def query(self, extra=(), model=False):
+        script = self.script(extra, model)
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise RuntimeError('proof time budget exhausted')
-        p = subprocess.run(["z3", "-in", "-smt2", "-memory:512"], input="\n".join(lines),
+        p = subprocess.run(["z3", "-in", "-smt2", "-memory:512"], input=script,
                            capture_output=True, text=True, timeout=min(8, remaining))
         output = p.stdout.strip()
         if p.returncode or not output or output.splitlines()[0] not in ("sat", "unsat", "unknown"):
@@ -67,7 +76,7 @@ class Solver:
         if optional:
             return False
         if status == "unknown":
-            raise FireError(pos, f"could not prove {description} (solver inconclusive)")
+            raise Inconclusive(pos, f"could not prove {description} (solver inconclusive)")
         message = f"cannot prove {description}"
         if self.params:
             model = self.query(negation, model=True)

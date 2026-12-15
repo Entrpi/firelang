@@ -22,6 +22,7 @@ help() {
        add accepts --replace for upgrades. Append --json for agents.' ;;
         worktree) echo 'usage: fire worktree add NAME | list [--porcelain]' ;;
         check|test) echo "usage: fire $1 [FILE] [--json]" ;;
+        verify) echo 'usage: fire verify FILE.fire [-o PREFIX] [--lean-fallback] | fire verify FILE.lean' ;;
         explain) echo 'usage: fire explain [FILE]' ;;
         fmt) echo 'usage: fire fmt [FILE] [--check]' ;;
         doctor) echo 'usage: fire doctor [--json]' ;;
@@ -50,7 +51,8 @@ $profiles" ;;
 Without FILE, use fire.toml and src/main.fire in the current directory.
 $profiles
 $targets
-checkout only: tune evolve port wasm lint emit-c zig-lib code
+checkout only: tune evolve verify port wasm lint emit-c zig-lib code
+  verify FILE [-o PREFIX]     check scalar Fire with Z3 and Lean, or run Lean on .lean
   evolve propose [--push]     test a compiler policy for private review
   evolve verify FILE          reproduce a proposal without installing or uploading it
 With Fire Code installed, no command starts the coding agent." ;;
@@ -122,14 +124,14 @@ if [ "${1:-}" = -C ]; then
 fi
 action=${1:-}
 case $action in
-    tune|evolve|port|wasm|lint|emit-c|zig-lib|code)
+    tune|evolve|verify|port|wasm|lint|emit-c|zig-lib|code)
         [ ! -f "$root/THIRD_PARTY_NOTICES.txt" ] || fail "$action requires a Fire source checkout" ;;
 esac
 case $action in
     --version|-V) IFS= read -r version < "$root/VERSION"; printf 'fire %s\n' "$version"; exit ;;
     --help|-h) help; exit ;;
     help) help "${2:-}"; exit ;;
-    wasm|lint|emit-c|zig-lib) exec python3 "$root/fire" "$@" ;;
+    verify|wasm|lint|emit-c|zig-lib) exec python3 "$root/fire" "$@" ;;
     code) ensure_compiler; shift; exec /bin/sh "$root/harness/launch.sh" "$@" ;;
     port) ensure_compiler; shift; exec "$root/fire" port --native-check "$@" ;;
     pkg|pack|publish|search|add|init|ainit|worktree|check|explain|build|run|fmt|test|doctor|tune|evolve) ;;

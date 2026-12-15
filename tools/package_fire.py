@@ -6,7 +6,8 @@ from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = ('fire', 'syntax.py', 'check.py', 'proof.py', 'lint.py', 'backend.py',
+SOURCES = ('fire', 'syntax.py', 'check.py', 'proof.py', 'verify.py', 'proofs/Replay.lean',
+           'lint.py', 'backend.py',
            'native.py', 'leaf.py', 'arm64.py', 'macho.py', 'darwin.py',
            'zig_port.py', 'zig_bindings.py', 'wasm.py', 'wasm_bindings.py')
 

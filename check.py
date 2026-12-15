@@ -12,8 +12,8 @@ class Term:
 
 
 class Checker:
-    def __init__(self):
-        self.solver = Solver()
+    def __init__(self, solver=None):
+        self.solver = Solver() if solver is None else solver
         self.functions = {}
         self.names = set()
         self.types = {}           # Source offset -> checked expression type
