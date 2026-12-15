@@ -1,0 +1,95 @@
+{
+  "commit": "9c550c426922706c6cd7b36d5c04d5009b69676e",
+  "source_sha256": {
+    "Fire-vs-Blood.json": "2ab8e0b60e514b367880540c99084bc8a4fc9f6892959b1aba029532952df4ee",
+    "Fire-Optimized.json": "af92d3f868d615b48f4552b78895424bffcf35fdd84a64d5fe8205cf4f350315",
+    "Fire-Blocking-Wait.json": "18c69b5dc6a032bf4619018dde486995e3fbec33e3a56b41600e03f0225f4ac6"
+  },
+  "hardware": "Apple M4 Pro",
+  "os": "macOS 27.2.1",
+  "clock": "Wall time including startup and pipe capture. Every output checked outside timing.",
+  "warmups": 3,
+  "timed_runs": 30,
+  "blocking_recheck_runs": 18,
+  "scope": "Five core CLI comparisons and one separate example on warm synthetic tuning inputs.",
+  "ratio": "Blood time divided by Fire time in the optimized run.",
+  "gain": "Previous Fire time divided by optimized Fire time on the same fixture.",
+  "rows": [
+    {
+      "task": "Count matching lines",
+      "tool": "fgrep",
+      "other": "bgrep",
+      "workload": "Count matching lines in 262,144 lines",
+      "before_ms": 4.4999585,
+      "before_other_ms": 3.4612505000000002,
+      "fire_ms": 2.2825005000000003,
+      "other_ms": 3.47925,
+      "ratio": 1.5243151096790557,
+      "gain": 1.9715038397581948
+    },
+    {
+      "task": "Find files",
+      "tool": "ffd",
+      "other": "bfd",
+      "workload": "List 1,200 matching files",
+      "before_ms": 7.042021500000001,
+      "before_other_ms": 3.6071045,
+      "fire_ms": 3.0550414999999997,
+      "other_ms": 3.896875,
+      "ratio": 1.2755555039105035,
+      "gain": 2.305049374943025
+    },
+    {
+      "task": "Total file sizes",
+      "tool": "fdu",
+      "other": "bdu",
+      "workload": "Sum logical sizes of 1,200 files",
+      "before_ms": 4.8440835,
+      "before_other_ms": 3.5639585,
+      "fire_ms": 3.087146,
+      "other_ms": 4.093771,
+      "ratio": 1.3260697744777863,
+      "gain": 1.569113835238113
+    },
+    {
+      "task": "Read JSON names",
+      "tool": "fjq",
+      "other": "bjq",
+      "workload": "Extract 12,000 JSON strings",
+      "before_ms": 5.596562499999999,
+      "before_other_ms": 3.3895005,
+      "fire_ms": 2.658375,
+      "other_ms": 3.733313,
+      "ratio": 1.404359053933324,
+      "gain": 2.105256970893873
+    },
+    {
+      "task": "Sum a column",
+      "tool": "fawk",
+      "other": "bawk",
+      "workload": "Sum a column of 200,000 rows",
+      "before_ms": 11.026292,
+      "before_other_ms": 4.9613335,
+      "fire_ms": 3.337229,
+      "other_ms": 5.4742915,
+      "ratio": 1.6403703491729216,
+      "gain": 3.3040261845980603
+    }
+  ],
+  "million": {
+    "task": "Sum a column",
+    "tool": "fawk",
+    "other": "bawk",
+    "workload": "Sum third field of 1,000,000 rows",
+    "before_ms": 80.7415,
+    "before_other_ms": 17.111271000000002,
+    "fire_ms": 8.021563,
+    "other_ms": 17.5016665,
+    "ratio": 2.181827469284976,
+    "gain": 10.065557049168596
+  },
+  "demo": {
+    "source": "#eval tools.sumColumn(\"rows.txt\", 3)",
+    "stdout": "20500000\n"
+  }
+}

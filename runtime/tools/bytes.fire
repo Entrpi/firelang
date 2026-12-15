@@ -1,0 +1,13 @@
+-- Use the normal bulk size scanner, with the pinned descriptor as parent.
+-- Each parallel lane finishes before its directory's batch is released.
+partial def main(path: u64, unused: u64) : u64 :=
+  let fd := toolInit(path, true);
+  let label := cat(path, "");
+  let init := duInit();
+  let jobs := store(rtRoot(), 20, buf(8 * (8 + 65536 / 40)));
+  let total := duWalk(fd, ".", label, 0, 0);
+  if sys_close(fd) != 0 then treeFailure(label) else
+  let freeJobs := sys_free(jobs);
+  let freeLabel := sys_free(label);
+  let shown := toolNumber(total);
+  toolDone()

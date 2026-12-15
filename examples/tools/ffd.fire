@@ -1,6 +1,29 @@
+partial def sendPaths() : u64 :=
+  let r := rtRoot();
+  let sent := writeBytes(1, ptr(r, 28), ptr(r, 29));
+  store(r, 29, 0)
+
+partial def outputPath(prefix: u64, name: u64) : u64 :=
+  let r := rtRoot();
+  let a := len(prefix);
+  let b := len(name);
+  let n := a + b + 1;
+  if ptr(r, 28) = 0 || n > 65536 then (
+    let sent := sendPaths();
+    let joined := cat(prefix, name);
+    let shown := treePrint(joined);
+    sys_free(joined)) else
+  let offset := if ptr(r, 29) + n > 65536 then sendPaths() else ptr(r, 29);
+  let p := ptr(r, 28) + offset;
+  let front := sys_memcpy(p, prefix, a);
+  let base := sys_memcpy(p + a, name, b);
+  let lf := rtSetByte(p + n - 1, 10);
+  store(r, 29, offset + n)
+
 -- Match a literal, case-sensitive substring in the basename only.
 partial def treeFile(path: u64, name: u64, size: u64, pattern: u64, fd: u64) : u64 :=
-  let shown := if sys_strstr(name, pattern) != 0 then treePrint(path) else 0;
+  let shown := if sys_strstr(name, pattern) = 0 then 0 else
+    if treePrivate() then treePrint(path) else outputPath(path, name);
   pattern
 
 partial def main(argc: u64, argv: u64) : u64 :=
@@ -11,5 +34,8 @@ partial def main(argc: u64, argv: u64) : u64 :=
   if argc > 3 then die("usage: ffd [NAME_SUBSTRING] [DIR]") else
   let pattern := if argc > 1 then ptr(argv, 1) else "";
   let dir := if argc > 2 then ptr(argv, 2) else ".";
+  let mode := store(root, 27, 1);
+  let save := store(root, 28, if sys_isatty(1) = 1 then 0 else buf(65536));
   let walked := treeFold(dir, pattern);
+  let flushed := sendPaths();
   sys_exit(0)

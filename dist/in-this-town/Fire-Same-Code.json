@@ -1,0 +1,80 @@
+{
+  "commit": "3fe3a6509299a8d152c954a250e70dfe4cccf774",
+  "cpu": "Apple M4 Pro",
+  "macOS": "27.2.1",
+  "source": "def lanterns(hour: u64) : u64\n  ensures result = 1 || result = 2\n:= if hour > 17 then 2 else 1\n\n#eval lanterns(19)\n",
+  "source_sha256": "b57e71e0c33b9787dcd0f47ad6024224f03dc9e7bbf30a479227b853cdee1826",
+  "scope": "One held-out function, original and selected experimental Fire compilers.",
+  "candidates": 7,
+  "checks_per_candidate": 352,
+  "scores": [
+    34,
+    21,
+    9,
+    9
+  ],
+  "selection": "The search scored code size on two other programs. Runtime measured afterwards.",
+  "method": "Wall time from mach_absolute_time, including the loop, calls and sum. Excludes startup and compilation.",
+  "hours": "0 to 23, in order, repeated",
+  "calls_per_sample": 120000000,
+  "verified_hours": 24,
+  "checksum_per_sample": 150000000,
+  "warmups_per_variant": 1,
+  "rounds": 16,
+  "order": "Alternating AB and BA, beginning with original",
+  "results": {
+    "before": {
+      "mask": 0,
+      "compiler_object_sha256": "25115c24142b0494815dd6b6a88a4b2f75b0846a6046f423cf633c29a0e3cb37",
+      "object_sha256": "9fd4871ba78a64a5f674a820e3a365cd6844dbfd85c3af0d4fade88f99c33003",
+      "function_sha256": "e5252ed67e80c0bfcef97afe849474719a1237c5e0db9559cc5c8a72394444ba",
+      "instructions": 17,
+      "times_ms": [
+        125.199792,
+        125.314917,
+        125.226458,
+        124.09525,
+        123.87275,
+        123.729625,
+        123.086792,
+        124.741917,
+        124.638458,
+        124.512625,
+        128.126458,
+        124.903333,
+        125.361458,
+        124.784708,
+        124.842375,
+        123.374708
+      ],
+      "median_ms": 124.7633125
+    },
+    "after": {
+      "mask": 6,
+      "compiler_object_sha256": "6757eb9caa6088aa12c024e8cf5a1ed25df8b43e1218f6f4caf2e4b94dd882ac",
+      "object_sha256": "1e7300633b4316d44ee4c71eb9e4f38a33867a4d7a9879b41dc89620ccc1970e",
+      "function_sha256": "2d1ca776c156dab84b216185f840534f396ebc7aec928043be1a0e9cf6c75b5c",
+      "instructions": 5,
+      "times_ms": [
+        84.878417,
+        85.045,
+        89.560083,
+        86.238375,
+        84.8335,
+        87.716458,
+        84.108125,
+        84.22025,
+        84.629667,
+        84.389917,
+        86.77025,
+        86.12375,
+        90.527792,
+        88.148583,
+        85.286167,
+        87.619708
+      ],
+      "median_ms": 85.7049585
+    }
+  },
+  "less_time_percent": 31.306
+}

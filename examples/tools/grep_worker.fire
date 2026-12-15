@@ -1,0 +1,23 @@
+-- A worker reads its own half-open range with pread. Except at EOF,
+-- every range and scan ends immediately after an LF. Short reads or
+-- lines longer than the scratch buffer ask the caller to stream instead.
+partial def grepEnd(data: u64, n: u64) : u64 :=
+  if n = 0 then 0 else
+  if rtByte(data + n - 1) = 10 then n else grepEnd(data, n - 1)
+
+partial def grepRange(ctx: u64, data: u64, start: u64, stop: u64, hits: u64) : u64 :=
+  if start = stop then hits else
+  let cap := ptr(ctx, 3);
+  let room := if stop - start > cap then cap else stop - start;
+  let got := sys_pread(ptr(ctx, 0), data, room, start);
+  if got != room then 18446744073709551615 else
+  let n := if start + got = stop then got else grepEnd(data, got);
+  if n = 0 then 18446744073709551615 else
+  let more := sys_fire_count_lines(data, n, ptr(ctx, 1), ptr(ctx, 2));
+  grepRange(ctx, data, start + n, stop, hits + more)
+
+partial def main(ctx: u64, index: u64) : u64 :=
+  let slot := ctx + (index + 1) * 64;
+  let data := ptr(ctx, 4) + index * ptr(ctx, 3);
+  let hits := grepRange(ctx, data, ptr(slot, 0), ptr(slot, 1), 0);
+  store(slot, 2, hits)

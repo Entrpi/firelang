@@ -137,6 +137,7 @@ partial def cgFunctions(d: u64, prune: bool) : u64 :=
   let kind := cell(d);
   let mainEntry := if systemMode() && kind != 4 && isTok(cell(d + 1), "main") then entry(pc()) else 0;
   let code := if kind = 3 then 0 else
+              if kind = 4 && cell(d + 13) = 9 then toolEmit(d) else
               if kind = 4 && cell(d + 13) != 0 then (if targetMac() || cell(d + 13) = 4 then parEval(d) else
                 fail(pos(cell(d + 1)), "map evaluations require Apple Silicon")) else
               if kind <= 2 && cgHasOwner(cell(d + 2)) then cgFunction(d) else

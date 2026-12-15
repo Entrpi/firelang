@@ -1,5 +1,7 @@
 -- Shared directory fold for ffd and fdu. Each tool supplies treeFile,
 -- which receives one regular file and returns the next accumulator.
+-- Slots 0..19 are reserved for stat and workspace state. Standalone ffd
+-- sets slot 27 to receive a directory prefix instead of a complete path.
 partial def treeError(path: u64, message: u64) : u64 :=
   let label := log(cleanBytes(path, 0));
   let sep := log(": ");
@@ -28,13 +30,14 @@ partial def treeAllowed(name: u64) : bool :=
 
 -- Darwin arm64: reuse the first 144 bytes of rtRoot for struct stat.
 -- st_mode at 4, st_size at 96. No stat fields live across recursion.
-partial def treeEntry(fd: u64, name: u64, path: u64, depth: u64, acc: u64) : u64 :=
+partial def treeEntry(fd: u64, name: u64, path: u64, prefix: u64, depth: u64, acc: u64) : u64 :=
   -- AT_SYMLINK_NOFOLLOW: never count links, devices, sockets or pipes.
   if sys_fstatat(fd, name, rtRoot(), 32) != 0 then treeFailure(path) else
   let kind := rtHalf(rtRoot() + 4) / 4096;
   if kind = 4 then treeWalk(fd, name, path, depth + 1, acc) else
   if kind != 8 || (treePrivate() && rtHalf(rtRoot() + 6) != 1) then acc else
-  treeFile(path, name, ptr(rtRoot(), 12), acc, fd)
+  let display := if ptr(rtRoot(), 27) = 1 then prefix else path;
+  treeFile(display, name, ptr(rtRoot(), 12), acc, fd)
 
 partial def treeRead(dir: u64, fd: u64, prefix: u64, depth: u64, acc: u64) : u64 :=
   -- Clear errno so a failed readdir is distinguishable from end of stream.
@@ -47,9 +50,14 @@ partial def treeRead(dir: u64, fd: u64, prefix: u64, depth: u64, acc: u64) : u64
   let seen := if treePrivate() then store(rtRoot(), 19, ptr(rtRoot(), 19) + 1) else 0;
   if seen > 4096 then die("workspace exceeds 4096 entries; choose a narrower directory") else
   if treePrivate() && !treeAllowed(name) then treeRead(dir, fd, prefix, depth, acc) else
+  -- Only standalone name searches can consume d_type directly. Workspace
+  -- mode and unknown types still go through a no-follow metadata lookup.
+  if ptr(rtRoot(), 27) = 1 && rtByte(entry + 20) = 8 then (
+    let found := treeFile(prefix, name, 0, acc, fd);
+    treeRead(dir, fd, prefix, depth, found)) else
   let path := cat(prefix, name);
   if treePrivate() && len(path) >= 1024 then die("workspace path too long") else
-  let next := treeEntry(fd, name, path, depth, acc);
+  let next := treeEntry(fd, name, path, prefix, depth, acc);
   let release := sys_free(path);
   treeRead(dir, fd, prefix, depth, next)
 

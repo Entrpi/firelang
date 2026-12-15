@@ -1,0 +1,9 @@
+-- Each lane owns the stat scratch space and attribute request. The caller
+-- holds the parent directory descriptor and batch until every lane joins.
+partial def main(jobs: u64, lane: u64) : u64 :=
+  let root := rtSetRoot(sys_calloc(1, 256));
+  if root = 0 then sys_exit(2) else
+  let init := duInit();
+  let bytes := duLane(jobs, lane, 0);
+  let saved := store(jobs, lane + 4, bytes);
+  sys_free(root)

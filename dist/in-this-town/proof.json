@@ -1,0 +1,49 @@
+{
+  "attempts": [
+    {
+      "id": 0,
+      "parent": null,
+      "body": "let j := i + 1; if j = 8 then 0 else j",
+      "bytes": 88
+    },
+    {
+      "id": 1,
+      "parent": 0,
+      "body": "i + 1",
+      "rejected": "4:21: cannot prove postcondition of 'next'"
+    },
+    {
+      "id": 2,
+      "parent": 0,
+      "body": "if (i + 1) = 8 then 0 else (i + 1)",
+      "bytes": 85
+    },
+    {
+      "id": 3,
+      "parent": 2,
+      "body": "0",
+      "rejected": "7:25: cannot prove theorem 'advances'"
+    },
+    {
+      "id": 4,
+      "parent": 2,
+      "body": "(i + 1) % 8",
+      "bytes": 74
+    },
+    {
+      "id": 5,
+      "parent": 4,
+      "body": "i",
+      "rejected": "6:27: cannot prove theorem 'wraps'"
+    },
+    {
+      "id": 6,
+      "parent": 4,
+      "body": "(i + 1) % 7",
+      "rejected": "6:27: cannot prove theorem 'wraps'"
+    }
+  ],
+  "winner": 4,
+  "check": "checked Stop\nchecked next\nproved wraps\nproved advances\n#eval next(6) : u64\n#eval next(7) : u64\nline 4: proved dividend \u2264 divisor; % becomes compare/reset\n11 proof obligations discharged\n",
+  "native": "next(6) = 7\nnext(7) = 0\n"
+}

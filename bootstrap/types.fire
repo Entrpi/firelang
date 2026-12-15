@@ -173,6 +173,7 @@ partial def tyClauses(e: u64, env: u64) : u64 :=
 partial def tyDecl(d: u64) : u64 :=
   let kind := cell(d);
   let at := pos(cell(d + 1));
+  if kind = 4 && cell(d + 13) = 9 then toolCheck(d) else
   if kind = 4 && cell(d + 13) != 0 then parResolve(d)
   else if cell(d + 13) = 1 && cell(d + 15) != 0 then fail(at, "@parallel requires a pure definition")
   else if cell(d + 13) = 1 && (cell(d + 8) != 1 || cell(cell(d + 2) + 1) != 1 || cell(d + 3) != 1) then
