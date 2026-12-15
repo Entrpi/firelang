@@ -1,0 +1,11 @@
+;; Native compiler and test programs in proposal review. Stdin/stdout/stderr
+;; are pipes. No network, child processes, file writes or checkout access.
+(version 1)
+(deny default)
+(allow process-exec (literal (param "EXE")))
+(allow file-read* file-map-executable
+    (literal (param "EXE")) (literal "/") (subpath "/System") (subpath "/usr/lib")
+    (subpath "/opt/homebrew/Cellar/z3") (subpath "/opt/homebrew/opt/z3")
+    (subpath "/opt/homebrew/Cellar/gmp") (subpath "/opt/homebrew/opt/gmp"))
+(allow sysctl-read)
+(allow file-read* (literal "/dev/urandom") (literal "/dev/random") (literal "/dev/null"))

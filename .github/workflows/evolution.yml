@@ -1,0 +1,37 @@
+name: Fire compiler proposal
+on:
+  pull_request:
+    branches: [main]
+    paths: ['proposals/**']
+permissions:
+  contents: read
+
+jobs:
+  reproduce:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Get the submitted tree ID without checking out the proposal
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/git/commits/$HEAD_SHA" |
+            jq -er --arg base "$(git rev-parse HEAD)" 'select([.parents[].sha] == [$base]) | .tree.sha' > "$RUNNER_TEMP/submitted-tree"
+      - run: brew install z3 gmp pkgconf
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+      - name: Rebuild and require exactly the expected data-only tree
+        run: |
+          file="$RUNNER_TEMP/recipe.json"
+          ./fire evolve propose > "$file"
+          digest=$(shasum -a 256 "$file" | cut -d' ' -f1)
+          path="proposals/$digest.json"
+          test -z "$(git ls-tree HEAD -- "$path")"
+          blob=$(git hash-object -w --stdin < "$file")
+          git update-index --add --cacheinfo "100644,$blob,$path"
+          test "$(git write-tree)" = "$(cat "$RUNNER_TEMP/submitted-tree")"

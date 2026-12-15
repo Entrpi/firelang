@@ -25,6 +25,17 @@ def digest(raw):
 
 
 def call(*args, data=None, cwd=ROOT):
+    # Proposal review: only fixed host tools run outside the native sandbox.
+    # Neither a generated compiler nor its programs need the source tree.
+    if os.environ.get('FIRE_TRIAL_SANDBOX') == '1' and str(args[0]) not in (
+            '/bin/sh', '/usr/bin/patch', '/usr/bin/otool'):
+        exe = Path(args[0]).resolve(strict=True)
+        if ROOT / '.fire-build' not in exe.parents:
+            raise RuntimeError('Unexpected trial executable')
+        args = ('/usr/bin/sandbox-exec', '-D', 'EXE='+str(exe), '-f',
+                ROOT/'native.sb', exe, *args[1:])
+        return subprocess.run(args, cwd=cwd, input=data if data is not None else b'',
+                              capture_output=True, env={}, timeout=10)
     return subprocess.run(args, cwd=cwd, input=data, capture_output=True,
                           env=dict(os.environ, FIRE_CACHE='0', LC_ALL='C'),
                           timeout=60)

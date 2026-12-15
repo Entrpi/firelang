@@ -30,7 +30,8 @@ $profiles
 $targets" ;;
         run) echo "usage: fire run [FILE] [PROFILE]
 $profiles" ;;
-        tune|evolve) echo "usage: firec $1 FILE [--map NAME:COUNT ...] [-o PATH]" ;;
+        tune|evolve) echo "usage: firec $1 FILE [--map NAME:COUNT ...] [-o PATH]"
+            if [ "$1" = evolve ]; then echo '       fire evolve propose [--push] | verify FILE  (macOS ARM64 checkout)'; fi ;;
         *) echo "usage: fire [-C DIR] <command> [options]  (firec also works)
   worktree add NAME           create sibling checkout on agent/NAME from HEAD
   worktree list [--porcelain] list Git worktrees
@@ -50,6 +51,8 @@ Without FILE, use fire.toml and src/main.fire in the current directory.
 $profiles
 $targets
 checkout only: tune evolve port wasm lint emit-c zig-lib code
+  evolve propose [--push]     test a compiler policy for private review
+  evolve verify FILE          reproduce a proposal without installing or uploading it
 With Fire Code installed, no command starts the coding agent." ;;
     esac
 }
@@ -146,6 +149,8 @@ case $action in
         done ;;
 esac
 case "$action:${1:-}" in
+    evolve:propose|evolve:verify)
+        exec node "$root/tools/evolution.mjs" "$@" ;;
     evolve:*.zig|tune:*.zig)
         ensure_compiler
         input=$1
