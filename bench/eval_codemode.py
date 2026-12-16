@@ -113,6 +113,7 @@ class CodeMode(unittest.TestCase):
                 finally:
                     if proc.poll() is None:
                         os.killpg(proc.pid, signal.SIGKILL)
+                        tty.tcflush(slave, tty.TCIOFLUSH)  # On macOS, unread output keeps a killed child from exiting.
         finally:
             os.close(slave)
             os.close(master)

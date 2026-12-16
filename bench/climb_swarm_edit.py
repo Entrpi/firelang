@@ -139,6 +139,7 @@ def trial(firec):
                 finally:
                     if proc.poll() is None:
                         os.killpg(proc.pid, signal.SIGKILL)
+                        tty.tcflush(slave, tty.TCIOFLUSH)  # On macOS, unread output keeps a killed child from exiting.
         finally:
             os.close(master)
             os.close(slave)

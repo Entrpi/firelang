@@ -142,6 +142,7 @@ def run(command, root, expected):
                         proc.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         os.killpg(proc.pid, signal.SIGKILL)
+                        tty.tcflush(slave, tty.TCIOFLUSH)  # On macOS, unread output keeps a killed child from exiting.
                         proc.wait()
     finally:
         os.close(master)

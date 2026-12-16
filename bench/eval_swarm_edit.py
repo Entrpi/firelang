@@ -123,6 +123,7 @@ class SwarmEdit(unittest.TestCase):
             finally:
                 if proc.poll() is None:
                     os.killpg(proc.pid, signal.SIGKILL)
+                    tty.tcflush(slave, tty.TCIOFLUSH)  # On macOS, unread output keeps a killed child from exiting.
                     proc.wait()
 
     def fire(self, case, jobs=PAIR, *, reject=False):
