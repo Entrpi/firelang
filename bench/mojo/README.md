@@ -37,8 +37,8 @@ with `target-cpu=native` only.
 - Scalar code: the Mojo ports were 1.8 to 13 times faster than Fire (1.8 to 9 times with the
   baseline build). The x86-64 code Fire emitted for the integer kernels keeps intermediate values
   on the stack.
-- SIMD edit distance: at the same CPU baseline Fire's sweep was 2 to 4% faster than Mojo's. Mojo
-  led by 16 to 21% only when built for this CPU.
+- SIMD edit distance: at the same CPU baseline Fire's 8-lane sweep was 2 to 4% faster than Mojo's,
+  compared within that run. Mojo took 14 to 21% less time only when built for this CPU.
 - The square root and log10 rewrites described in the main README are for ARM64. Nothing here says
   how Fire and Mojo compare there.
 
