@@ -15,7 +15,15 @@ mkdir "$work/bin" "$work/.fire-build" "$work/lib" "$work/harness" "$work/harness
 cp .fire-build/code "$work/bin/"
 for name in fgrep ffd fdu fjq fawk fnav; do cp ".fire-build/tools/$name" "$work/bin/"; done
 cp .fire-build/firec "$work/.fire-build/"
+export GOOS=darwin GOARCH=arm64
 CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o "$work/.fire-build/firepkg" bootstrap/packages.go
+CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o "$work/bin/fire-acp" harness/acp/*.go
+build_launcher() {
+    /usr/bin/xcrun --sdk macosx clang -arch arm64 -std=c11 -Os -Wall -Wextra -Werror \
+        -DFIRE_CODE="$2" tools/launchers/macos.c -o "$work/$1"
+}
+build_launcher firelang 0
+build_launcher firecode 1
 goroot=$(go env GOROOT)
 if [ ! -f "$goroot/LICENSE" ]; then goroot=$goroot/..; fi
 cp "$goroot/LICENSE" "$work/lib/go-LICENSE"
@@ -34,7 +42,7 @@ for name in arm array climb console core frame generate grid gridarm grideval gr
     cp "bootstrap/$name.fire" "$work/bootstrap/"
 done
 mkdir "$work/runtime/tools"
-cp runtime/tools/*.fire "$work/runtime/tools/"
+for name in bytes common count find select sum; do cp "runtime/tools/$name.fire" "$work/runtime/tools/"; done
 cp bootstrap/tools-runtime.sh bootstrap/link.sh bootstrap/build-cache.sh bootstrap/console.tbd bootstrap/project.sh bootstrap/tune.py "$work/bootstrap/"
 cp runtime/heap.c runtime/distances.c runtime/grid.h runtime/cache.c runtime/http.c runtime/chatgpt.c runtime/websocket.m runtime/metal.h runtime/metal.m runtime/parallel.m runtime/plan.h runtime/tune.m "$work/runtime/"
 cp bench/eval_providers.py bench/eval_responses.py bench/eval_interactions.py bench/eval_anthropic.py bench/eval_codemode.py bench/eval_swarm.py bench/eval_auto_swarm.py bench/eval_swarm_edit.py "$work/bench/"
@@ -57,10 +65,15 @@ chmod u+w .fire-build/firec lib/libz3.dylib
 /usr/bin/install_name_tool -change "$solver" @loader_path/../lib/libz3.dylib .fire-build/firec
 /usr/bin/codesign -f -s - lib/libz3.dylib
 /usr/bin/codesign -f -s - .fire-build/firec
-printf '%s\n' '#!/bin/sh' 'exec "$(dirname "$0")/firec" code "$@"' > fire-code
+/usr/bin/codesign --verify --strict firelang firecode .fire-build/firec .fire-build/firepkg lib/libz3.dylib bin/*
+cat > fire-code <<'EOF'
+#!/bin/sh
+exec "$(dirname "$0")/firec" code "$@"
+EOF
 chmod 755 fire-code
 # All paths in this fixed allowlist are whitespace-free and relative.
-/usr/bin/find . -type f ! -name SHA256SUMS -print | LC_ALL=C sort | /usr/bin/xargs /usr/bin/shasum -a 256 > SHA256SUMS
+files=$(/usr/bin/find . -type f -print | LC_ALL=C sort)
+printf '%s\n' "$files" | /usr/bin/xargs /usr/bin/shasum -a 256 > SHA256SUMS
 /usr/bin/shasum -a 256 -c SHA256SUMS > /dev/null
 cd /
 [ ! -e "$out" ] && [ ! -L "$out" ] || exit 2

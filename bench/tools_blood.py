@@ -196,14 +196,19 @@ def run(root, args):
     names = ['rg', 'fd', 'jq', 'awk', '/bin/sh', 'stat', 'find', '/bin/bash']
     paths = {tool: str(Path(shutil.which(tool)).resolve()) for tool in names}
     paths.update({p.name: str(p) for p in (root / 'bin').iterdir()})
-    py = Path(sys.executable).resolve()
     versions = {k:v for k,(v,_) in RELEASES.items()}
     for t, flag in [('rg','--version'),('fd','--version'),('jq','--version'),('awk','--version')]:
         versions[t] = sp.check_output([paths[t],flag]).decode().splitlines()[0]
     versions['Fire'] = (ROOT / 'VERSION').read_text().strip()
     plan = dict(cases=cases, paths=paths, rounds=args.rounds)
+    rows = sandbox(root, plan, __file__)
+    return report(cases, rows, versions, hashes, args.rounds)
+
+
+def sandbox(root, plan, worker_script):
+    py = Path(sys.executable).resolve()
     (root / 'plan.json').write_text(json.dumps(plan))
-    shutil.copyfile(__file__, root / 'worker.py')
+    shutil.copyfile(worker_script, root / 'worker.py')
     # Pay sandbox startup once, outside the stopwatch. All commands inherit the
     # same clean environment and read-only access to the same fixtures.
     rules = r'''
@@ -216,14 +221,28 @@ def run(root, args):
  (literal "/private/etc/localtime") (literal "/private/var/select/sh"))
 (allow sysctl-read process-fork)
 '''
-    for path in [str(py), *paths.values()]:
+    # Python's realpath checks each parent of its framework and script.
+    # Allow metadata on those exact ancestors, not their contents.
+    for parent in set(py.parents) | set(root.parents):
+        rules += f'(allow file-read-metadata (literal {json.dumps(str(parent))}))\n'
+    for path in [str(py), *plan['paths'].values()]:
         rules += f'(allow file-read* process-exec (literal {json.dumps(path)}))\n'
+    # Homebrew ripgrep can link PCRE2 dynamically instead of statically.
+    for line in sp.check_output(['/usr/bin/otool', '-L', plan['paths']['rg']], text=True).splitlines()[1:]:
+        lib = Path(line.strip().split(' (', 1)[0])
+        if lib.is_absolute() and lib.name.startswith('libpcre2-'):
+            # dyld reads the Homebrew opt symlink as well as its target.
+            for path in {lib, lib.resolve(), *(p for p in lib.parents if p.is_symlink())}:
+                rules += f'(allow file-read* (literal {json.dumps(str(path))}))\n'
     (root / 'timing.sb').write_text(rules)
     cmd = ['/usr/bin/sandbox-exec', '-D', f'ROOT={root}', '-D', f'PY={sys.base_prefix}',
            '-f', 'timing.sb', py, '-I', '-S', '-B', root / 'worker.py', '--worker']
     output = sp.check_output(cmd, cwd=root, stdin=sp.DEVNULL,
                              env=dict(HOME=str(root), PATH='/usr/bin:/bin', LC_ALL='C'))
-    rows = output.decode().splitlines()
+    return output.decode().splitlines()
+
+
+def report(cases, rows, versions, hashes, rounds):
     if len(rows) != len(cases):
         raise SystemExit('Incomplete timing record')
     for case, row in zip(cases, rows):
@@ -245,7 +264,7 @@ def run(root, args):
                 fixture_sha256=digest(Path(__file__).with_name('tools.py').read_bytes()),
                 chip=sp.check_output(['sysctl','-n','machdep.cpu.brand_string']).decode().strip(),
                 os='macOS '+platform.mac_ver()[0],utc=datetime.now(timezone.utc).isoformat(),
-                versions=versions,rounds=args.rounds,warmups=WARMUPS,orders=ORDERS,cases=cases,
+                versions=versions,rounds=rounds,warmups=WARMUPS,orders=ORDERS,cases=cases,
                 binary_sha256=hashes,archive_sha256={k:v[1] for k,v in RELEASES.items()},
                 timing='Wall time including startup and pipe capture. Every output checked outside timing.')
 

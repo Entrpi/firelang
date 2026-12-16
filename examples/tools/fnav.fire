@@ -7,7 +7,7 @@ partial def main(argc: u64, argv: u64) : u64 :=
   if argc != 4 && argc != 5 then die("usage: fnav context|around|callpath|status DIR QUERY [POLICY]") else
   let digits := if argc = 5 then ptr(argv, 4) else num(navDefaultPolicy());
   let policy := sys_strtoul(digits, 0, 10);
-  if len(digits) = 0 || len(digits) > 3 || sys_strspn(digits, "0123456789") != len(digits) || policy > 255 then die("invalid rank policy") else
+  if len(digits) = 0 || len(digits) > 4 || sys_strspn(digits, "0123456789") != len(digits) || policy > 4095 then die("invalid rank policy") else
   let init := navInit();
   let index := treeWorkspace(ptr(argv, 2), 0);
   sys_exit(navQuery(ptr(argv, 1), ptr(argv, 3), policy))

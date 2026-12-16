@@ -28,6 +28,14 @@ partial def fileApproval(name: u64, args: u64) : bool :=
   if yolo() then (
     let activity := if terminal() then uiFileDetails(name, args) else note(uiToolLabel(name));
     true) else
+  -- Only the dedicated Plan worker can request an ACP decision. Its stdin
+  -- is a private pipe; the adapter serializes prompts and single-use replies.
+  if policy = 5 && planMode() && jsonMode() && (eq(name, "read_file") || kitName(name)) then (
+    let event := newEvent("permission");
+    let op := apiString(event, "name", name);
+    let data := apiNeed(sys_cJSON_AddItemToObject(event, "arguments", apiNeed(sys_cJSON_Duplicate(args, 1))));
+    let send := sendEvent(event);
+    confirm("")) else
   if policy != 1 then false else
   if terminal() then (
     let details := uiFileDetails(name, args);

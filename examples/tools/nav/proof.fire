@@ -1,3 +1,4 @@
 -- Check the very same scoring function that is linked into the indexer.
-theorem bounded(policy: u64, mask: u64) : navRank(policy, mask) <= 12 := by decide
+theorem bounded(policy: u64, mask: u64) : navRank(policy, mask) <= 102 := by decide
+theorem tiesOnly(policy: u64, mask: u64) : navRank(policy, mask) / 8 = navCaseRank(policy, mask) := by decide
 theorem baseline(mask: u64) : navRank(0, mask) = 0 := by decide

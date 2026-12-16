@@ -1,7 +1,13 @@
 -- Each weight occupies two bits. A zero policy preserves path:line order.
 -- Mask: name contains query, starts with query, ends with query, exact name.
-def navRank(policy: u64, mask: u64) : u64 :=
+def navCaseRank(policy: u64, mask: u64) : u64 :=
   (if mask % 2 = 1 then policy % 4 else 0) +
   (if (mask / 2) % 2 = 1 then (policy / 4) % 4 else 0) +
   (if (mask / 4) % 2 = 1 then (policy / 16) % 4 else 0) +
   (if (mask / 8) % 2 = 1 then (policy / 64) % 4 else 0)
+
+-- Case-insensitive prefix and suffix can only break ties in the old score.
+def navRank(policy: u64, mask: u64) : u64 :=
+  8 * navCaseRank(policy, mask) +
+  (if (mask / 16) % 2 = 1 then (policy / 256) % 4 else 0) +
+  (if (mask / 32) % 2 = 1 then (policy / 1024) % 4 else 0)

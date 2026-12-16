@@ -78,9 +78,13 @@ esac
 # No repository-supplied context path. The offline demo and help need no files.
 unset FIRE_CONTEXT_DIR FIRE_CONTINUE FIRE_CODE_JSON FIRE_CODE_SWARM FIRE_SWARM_PLAN FIRE_SWARM_TRACE FIRE_SWARM_EDITS FIRE_CODE_LIMIT FIRE_CODE_TOOL_LIMIT FIRE_CODE_PREVIEW
 profile=
-case ${1:-} in base|normal) profile=$1; shift ;; esac
-if [ "$#" -eq 1 ] && [ "$1" = --demo ]; then cd "$root"; exec "$bin" "$@"; fi
-if [ "$#" -eq 1 ] && [ "$1" = --demo-tools ]; then
+acp=
+case ${1:-} in
+    acp|--acp) acp=1; export FIRE_CODE_JSON=1 FIRE_CODE_MODE=plan; shift ;;
+    base|normal) profile=$1; shift ;;
+esac
+if [ -z "$acp" ] && [ "$#" -eq 1 ] && [ "$1" = --demo ]; then cd "$root"; exec "$bin" "$@"; fi
+if [ -z "$acp" ] && [ "$#" -eq 1 ] && [ "$1" = --demo-tools ]; then
     cd "$root"
     build_tools
     exec "$bin" "$@"
@@ -207,6 +211,23 @@ case $profile in
     *) echo 'Fire Code: FIRE_CODE_PROFILE must be base or normal.' >&2; exit 2 ;;
 esac
 export FIRE_CODE_PROFILE=$profile
+if [ -n "$acp" ]; then
+    if [ "$FIRE_CODE_MODE" != plan ] || [ -n "$continuing${FIRE_CODE_SWARM:-}${FIRE_SWARM_PLAN:-}${FIRE_CODE_PREVIEW:-}" ]; then
+        echo 'ACP requires Plan mode with private sessions, no swarm or preview.' >&2; exit 2
+    fi
+    if [ "$bin" = "$root/.fire-build/code" ]; then
+        adapter=$root/.fire-build/fire-acp
+        for src in "$root"/harness/acp/*.go; do
+            if [ ! -x "$adapter" ] || [ "$src" -nt "$adapter" ]; then
+                (cd "$root" && CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o "$adapter" harness/acp/*.go)
+                break
+            fi
+        done
+    else
+        adapter=$root/bin/fire-acp
+    fi
+    exec "$adapter" "$bin" "$(cat "$root/VERSION")"
+fi
 # Ask the terminal, not the project, for the initial prose width. stty
 # can fail on a pseudo-terminal that has no configured window size.
 if [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && [ -z "${FIRE_CODE_JSON:-}" ]; then

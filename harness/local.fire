@@ -8,8 +8,8 @@ partial def climbPolicy() : u64 :=
   let run := kitExec("fnav", "", "--climb", env("FIRE_CODE_BASE"), 0, 0);
   let text := ptr(run, 1);
   let value := sys_strtoul(text, 0, 10);
-  let valid := ptr(run, 0) = 0 && ptr(run, 2) = 0 && len(text) > 0 && len(text) <= 3 &&
-    sys_strspn(text, "0123456789") = len(text) && value > 0 && value <= 255;
+  let valid := ptr(run, 0) = 0 && ptr(run, 2) = 0 && len(text) > 0 && len(text) <= 4 &&
+    sys_strspn(text, "0123456789") = len(text) && value > 0 && value <= 4095;
   let release := sys_free(text);
   let free := sys_free(run);
   if !valid then (let msg := note("No validated improvement. Current policy unchanged."); 1) else

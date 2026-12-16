@@ -20,16 +20,19 @@ partial def navRef(call: u64, name: u64, partialMatch: bool) : u64 :=
   if (if partialMatch then sys_strcasestr(ptr(call, 0), name) != 0 else eq(ptr(call, 0), name)) then ptr(call, 1) else
   navRef(ptr(call, 2), name, partialMatch)
 
--- 16 means unrelated: a candidate must name or call a matching symbol.
-partial def navFeatures(row: u64, query: u64) : u64 :=
+-- Mask zero is reserved for callers, 64 means unrelated.
+partial def navFeatures(row: u64, query: u64, callers: bool) : u64 :=
   let name := ptr(row, 0);
   let hit := sys_strcasestr(name, query);
-  if hit = 0 then (if navRef(ptr(row, 4), query, true) != 0 then 0 else 16) else
+  if hit = 0 then (if callers && navRef(ptr(row, 4), query, true) != 0 then 0 else 64) else
   -- Keep case-insensitive hits, but reward the typed spelling at either edge.
   let size := len(query);
   let prefix := if sys_strncmp(name, query, size) = 0 then 2 else 0;
-  let suffix := if eq(name + (len(name) - size), query) then 4 else 0;
-  1 + prefix + suffix + (if eq(name, query) then 8 else 0)
+  let tail := name + (len(name) - size);
+  let suffix := if eq(tail, query) then 4 else 0;
+  let foldedPrefix := if hit = name then 16 else 0;
+  let foldedSuffix := if sys_strcasestr(tail, query) != 0 then 32 else 0;
+  1 + prefix + suffix + (if eq(name, query) then 8 else 0) + foldedPrefix + foldedSuffix
 
 partial def navEarlier(a: u64, b: u64) : bool :=
   let cmp := sys_strcmp(ptr(a, 1), ptr(b, 1)) % 4294967296;
@@ -46,12 +49,12 @@ partial def navInsert(list: u64, row: u64, score: u64, left: u64) : u64 :=
   let weight := store(list, 1, score);
   if old = 0 then 0 else navInsert(list + 16, old, value, left - 1)
 
-partial def navCollect(list: u64, query: u64, policy: u64, i: u64) : u64 :=
+partial def navCollect(list: u64, query: u64, policy: u64, callers: bool, i: u64) : u64 :=
   if i = navCount() then ptr(list, 0) else
   let row := navRow(i);
-  let mask := navFeatures(row, query);
-  let add := if mask = 16 then 0 else navInsert(list, row, navRank(policy, mask), 8);
-  navCollect(list, query, policy, i + 1)
+  let mask := navFeatures(row, query, callers);
+  let add := if mask = 64 then 0 else navInsert(list, row, navRank(policy, mask), 8);
+  navCollect(list, query, policy, callers, i + 1)
 
 partial def navPrint(list: u64, n: u64) : u64 :=
   if n = 8 || ptr(list, 0) = 0 then (if n = 0 then 1 else 0) else
@@ -106,5 +109,5 @@ partial def navQuery(action: u64, query: u64, policy: u64) : u64 :=
   if eq(action, "around") then navAround(query, false, 0, 0) else
   if !eq(action, "context") then die("fnav: use context, around, callpath or status") else
   let list := buf(128);
-  let top := navCollect(list, query, policy, 0);
+  let top := navCollect(list, query, policy, true, 0);
   navPrint(list, 0)

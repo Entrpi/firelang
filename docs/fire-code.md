@@ -37,17 +37,21 @@ Set `NO_COLOR=1` to keep the compact layout without styling. Redirection, `TERM=
 ./firec code tool fgrep '{"path":"examples/ring.fire","pattern":"requires"}'
 ./firec code --local <<'END'
 /policy baseline
-/tool fnav {"path":"harness","action":"context","query":"Tools"}
+/tool fnav {"path":"harness","action":"context","query":"codeword"}
 /policy climb
-/tool fnav {"path":"harness","action":"context","query":"Tools"}
+/tool fnav {"path":"harness","action":"context","query":"codeword"}
 /policy reset
 /quit
 END
 ```
 
-`fnav` indexes Fire declarations and references locally per query, without a daemon, external index or repository cache. Normal and standalone `fnav` start with **policy 85**, with no training at startup. `context` finds substrings regardless of case and gives extra weight to prefixes and suffixes with matching case. `/policy` shows the active setting, `/policy baseline` selects the original 65, and `/policy reset` restores 85. `./firec code climb` runs a standalone experiment from 65; `/policy climb` applies its validated winner to the current session. Nothing modifies executable memory or persists automatically.
+`fnav` indexes Fire declarations and references locally per query, without a daemon, external index or repository cache. Normal and standalone `fnav` start with **policy 1365**, with no training at startup. `context` finds substrings regardless of case. When the old scores tie, it now favors case-insensitive prefixes and suffixes. For example, `codeword` ranks `codeWord` ahead of `codeWordSize`. `/policy` shows the active setting, `/policy baseline` selects the original 65, and `/policy reset` restores 1365. `./firec code climb` replays the experiment from the previous winner, 85. `/policy climb` applies a validated winner to the current session only.
 
-The [Fire hill climber](../examples/tools/nav/climb.fire) varies four two-bit weights: name, prefix, suffix and exact match. It scores the same top-eight retrieval used by `context`. Each unique declaration is a target for its exact name and, when longer than five bytes, its first and last five bytes. Ambiguous fragments count. Each of at most eight rounds tries all legal single-weight ±1 changes and requires a strict gain in first-place hits. Only the selected candidate faces the separate `bootstrap/` compiler corpus; it too must improve. On a fixed snapshot of 249 harness declarations, training went **538 → 559 → 569 of 703** (policies 65 → 81 → 85), and the compiler holdout went **632 → 640 of 706**. Counts change as the sources change. This measures identifier retrieval, not coding success or latency. The build proves the score is bounded by 12, not the correctness of the indexer.
+The [Fire hill climber](../examples/tools/nav/climb.fire) scores first place in `context` for each uniquely named declaration. The original queries are its name and, for names longer than five bytes, its first and last five bytes. Ambiguous fragments count. A second suite lowercases those queries, counting only spellings that change.
+
+Each of at most eight rounds tries all legal ±1 changes to one of six two-bit weights: name, prefix, suffix, exact match, lowercase prefix and lowercase suffix. A step must improve lowercase first-place hits without falling below 85’s original-query score. Only the final winner faces the separate compiler holdout, with the same two requirements. The [build proofs](../examples/tools/nav/proof.fire) bound the score by 102 and show the two new weights can only break ties.
+
+Compare the reported first-place hits on `harness/` (training) and `bootstrap/` (holdout) for both original and lowercase queries. Counts change with the sources. This measures identifier retrieval, not coding success or latency.
 
 ```sh
 ./firec code package dist/fire-code    # new destination, built from the source checkout
@@ -57,6 +61,21 @@ dist/fire-code/firec check examples/ring.fire
 ```
 
 The local, ad-hoc-signed macOS kit includes `firec`, its Z3 library, the native agent, all six tools, example inputs and the training/holdout sources. The native navigation, ranking and offline demo need neither Python nor a model login. Building programs still needs Apple developer tools (and GMP for `nat`). Optional portable compiler, tuning, preview-lab and provider routes retain their normal dependencies. The manifest checks integrity, not publisher identity.
+
+## Agent Client Protocol v2
+
+Use the [ACP v2](https://agentclientprotocol.com/protocol/v2/overview) stdio agent with a trusted editor. Point its command at the unpacked `firecode` executable and give it these arguments (substitute a model available on your account):
+
+```json
+["acp", "--model", "YOUR_MODEL", "--ws"]
+```
+
+From a checkout with `FIRE_MODEL` set, `./firec code acp --model "$FIRE_MODEL" --ws` also works. The first source build needs Go; the kit includes the adapter. Configure the provider or sign in **before** connecting. The adapter supports v2 only. It reads newline-delimited JSON-RPC on stdin and reserves stdout for protocol messages. Diagnostics go to stderr.
+
+- Initialize with `protocolVersion: 2`, `info` and `capabilities`. Create a session with an absolute `cwd` and no MCP servers. Each session runs its own native Fire Code worker in **Plan** mode. No shell, edits, writes, swarm, custom system prompts or client authentication commands. `resource_link` content is passed as text, not fetched.
+- `session/prompt` accepts text and resource links. The returned `messageId` confirms insertion, not completion. Watch `session/update` for messages, tool calls and an idle `state_update`. A complete `agent_message` replaces prior chunks with the same ID. `session/request_permission` requires an explicit allow-once choice for each file or directory operation, including reads inside Code Mode. Rejecting or cancelling never grants permission.
+- Prompts queue in order. `idempotencyKey` deduplicates retries per session. `session/cancel` cancels active work and held prompts. `session/close` stops the worker. On the **same connection**, `session/list` and `session/resume` can reopen a closed session in the same directory. Include `replayFrom: {"type":"start"}` for history followed by `replay_complete` and the current state. Only the transcript survives worker restart, not bindings, checklists or permissions.
+- Sessions are temporary, not `-c` histories. Normal adapter exit removes all private checkpoints. Limits: 32 sessions per connection, 16 queued prompts per session, 1 MiB per input frame, and under 16 KiB per encoded Fire user event. Model calls use the configured provider and may cost money.
 
 ## Direct providers, HTTP/2 and WebSockets
 
@@ -109,6 +128,8 @@ python3 bench/code_walkthrough.py ./firec --ws  # live ChatGPT, 7 model calls
 **Live Code Mode benchmark** (opt in; may incur provider charges). `python3 -I -B bench/climb_codemode.py ./firec --verbose` lets Astra choose its tools on a synthetic rendering walkthrough and a separate lookup with a follow-up. Only read-only operations on the fixture are approved on the first turn, never shell commands or changes. Follow-ups can use saved bindings but cannot reread files. Each case uses a private temporary session with Google storage off. Results are JSON lines; missing provider counters are null. Pass `--model google/MODEL --model anthropic/MODEL` with actual model IDs to compare routes; missing keys are reported as skips with a nonzero exit. Only the selected route's credential is used.
 
 Add `--case render --climb` to try up to five preview sizes. `--repeat N` repeats each case with fresh data. Only correct runs that use Code Mode without denied operations qualify; fewer model calls win, then fewer bytes in tool results. The command reports a recommendation, never edits settings. Try it with `FIRE_CODE_PEEK_LINES=N` on your next agent session.
+
+Compare candidates against the eight-line default. Repeat before changing it: both the fixture and the model response can vary.
 
 **Prompt caching is separate from transport.** Both profiles send a `prompt_cache_key` by default on ChatGPT and direct OpenAI Responses and Chat Completions requests. ChatGPT also needs the `session-id` header for consistent cache routing across requests. Fire hashes the canonical Git project root locally. Subdirectories and verified linked worktrees share a key across sessions. Outside Git, Fire uses a shared scratch key. Swarm advisers use four routing buckets, or one shared bucket for a warmed fork. Set `FIRE_PROMPT_CACHE_KEY` to override the key (1–64 non-secret ASCII letters, digits, `.`, `_`, `-`) or set it to an empty string to omit all Fire cache hints.
 

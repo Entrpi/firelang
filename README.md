@@ -86,6 +86,26 @@ Integer times are medians per call in a loop. Edit distance measures the whole b
 
 **Build times** matter when an agent makes hundreds of edits. Changing one of 32 functions took a median of **64.51 ms** to rebuild in Fire, **96.99 ms** with Rust via Cargo and **1,051.02 ms** with Zig. That’s 30 warm development rebuilds per tool on the same Mac. The build profiles differ. [Inspect all 30 samples](film/art/fire-rebuilds.txt) · [Run the benchmark](bench/builds.py)
 
+## Downloads
+
+[Release assets](https://github.com/justrach/firelang/releases) · [Build downloads](https://github.com/justrach/firelang/actions/workflows/downloads.yml)
+
+The Apple Silicon `fire-executables` archive includes two executables: **`firelang`** for the language and **`firecode`** for the coding agent, including [ACP v2](docs/fire-code.md#agent-client-protocol-v2). Verify `SHA256SUMS`, unpack the archive and keep the directory together, including `.fire-build`. Add that directory to `PATH` or symlink the two launchers. The separate `fire-tools` archives contain [five standalone utilities](examples/tools/README.md) for macOS, Linux and Windows on x64 and ARM64.
+
+```sh
+firelang --version
+firelang check examples/ring.fire   # inside the unpacked kit
+firecode --demo-tools
+firecode acp --model "$FIRE_MODEL" --ws  # set FIRE_MODEL to a supported model first
+```
+
+Maintainers: run **Fire downloads** to produce a downloadable workflow artifact. To attach the files to an existing GitHub release, run it from that release’s tag and select **Attach**. Existing assets are never overwritten. Build locally on Apple Silicon with Go, `cjson` and the compiler dependencies below:
+
+```sh
+sh tools/package_executables.sh dist/agent
+sh tools/package_tools.sh dist/utilities
+```
+
 ## Build from a checkout
 
 Fire’s [self-hosted compiler](bootstrap/DESIGN.md) emits native code for ARM64 and x86-64. The first native command builds the compiler from a C11 seed. The compiler then rebuilds itself.

@@ -1,55 +1,72 @@
--- Known-item retrieval benchmark: for every unique declaration, ask for
--- its name and (for names over 5 bytes) its first and last five characters.
--- Keep ambiguous fragments: a collision really can lose the top slot.
-partial def navHit(list: u64, row: u64, query: u64, policy: u64) : u64 :=
-  let clear := sys_memset(list, 0, 128);
-  if navCollect(list, query, policy, 0) = row then 1 else 0
+-- Fire identifiers are ASCII. Scratch follows the top eight entries; the
+-- index caps names at 128 bytes. Never change an indexed name in place.
+partial def navLower(dst: u64, src: u64) : u64 :=
+  let c := rtByte(src);
+  let put := rtSetByte(dst, if c >= 65 && c <= 90 then c + 32 else c);
+  if c = 0 then 0 else navLower(dst + 1, src + 1)
 
-partial def navScore(list: u64, policy: u64, i: u64, hits: u64, total: u64) : u64 :=
-  if i = navCount() then (let count := store(rtRoot(), 26, total); hits) else
+-- The second suite includes only spellings that actually change. Keep
+-- ambiguous fragments: a collision really can lose the top slot.
+partial def navHit(list: u64, row: u64, query: u64, policy: u64, folded: bool) : u64 :=
+  let lower := list + 128;
+  let copy := if folded then navLower(lower, query) else 0;
+  if folded && eq(lower, query) then 0 else
+  let count := store(rtRoot(), 26, ptr(rtRoot(), 26) + 1);
+  let clear := sys_memset(list, 0, 128);
+  -- Every probe names at least one declaration. Caller-only hits score
+  -- zero, so they can tie for first only when the name weight is zero.
+  if navCollect(list, if folded then lower else query, policy, policy % 4 = 0, 0) = row then 1 else 0
+
+partial def navScore(list: u64, policy: u64, i: u64, hits: u64, folded: bool) : u64 :=
+  if i = navCount() then hits else
   let row := navRow(i);
   let name := ptr(row, 0);
-  if navFind(name) != row then navScore(list, policy, i + 1, hits, total) else
-  let exact := navHit(list, row, name, policy);
+  if navFind(name) != row then navScore(list, policy, i + 1, hits, folded) else
+  let exact := navHit(list, row, name, policy, folded);
   let n := len(name);
-  if n <= 5 then navScore(list, policy, i + 1, hits + exact, total + 1) else
+  if n <= 5 then navScore(list, policy, i + 1, hits + exact, folded) else
   let prefix := navCopy(name, 5);
-  let first := navHit(list, row, prefix, policy);
-  let last := navHit(list, row, name + n - 5, policy);
+  let first := navHit(list, row, prefix, policy, folded);
+  let last := navHit(list, row, name + n - 5, policy, folded);
   let free := sys_free(prefix);
-  navScore(list, policy, i + 1, hits + exact + first + last, total + 3)
+  navScore(list, policy, i + 1, hits + exact + first + last, folded)
 
-partial def navFitness(policy: u64) : u64 :=
-  let list := buf(128);
-  let score := navScore(list, policy, 0, 0, 0);
+partial def navFitness(policy: u64, folded: bool) : u64 :=
+  let list := buf(128 + 129);
+  let reset := store(rtRoot(), 26, 0);
+  let score := navScore(list, policy, 0, 0, folded);
   let free := sys_free(list);
   score
 
-partial def navReport(label: u64, policy: u64, hits: u64) : u64 :=
+partial def navMeasure(label: u64, policy: u64, folded: bool) : u64 :=
+  let hits := navFitness(policy, folded);
   let a := log(label);
   let b := log(" policy="); let c := meterNumber(policy);
   let d := log(" first="); let e := meterNumber(hits);
   let f := log("/"); let g := meterNumber(ptr(rtRoot(), 26));
-  newline(2)
+  let end := newline(2);
+  hits
 
--- Steepest ascent: all legal single-coordinate +/-1 moves. Ties stay put.
-partial def navNeighbors(policy: u64, step: u64, best: u64, score: u64) : u64 :=
-  if step = 8 then best else
-  let stride := if step < 2 then 1 else if step < 4 then 4 else if step < 6 then 16 else 64;
+-- Steepest ascent over six weights. Require a strict lowercase gain
+-- and protect the original suite against regression from the seed.
+partial def navNeighbors(policy: u64, step: u64, best: u64, score: u64, floor: u64) : u64 :=
+  if step = 12 then best else
+  let stride := if step < 2 then 1 else if step < 4 then 4 else if step < 6 then 16 else
+    if step < 8 then 64 else if step < 10 then 256 else 1024;
   let gene := (policy / stride) % 4;
   let up := step % 2 = 0;
-  if (up && gene = 3) || (!up && gene = 0) then navNeighbors(policy, step + 1, best, score) else
+  if (up && gene = 3) || (!up && gene = 0) then navNeighbors(policy, step + 1, best, score, floor) else
   let trial := if up then policy + stride else policy - stride;
-  let hits := navFitness(trial);
-  if hits > score then navNeighbors(policy, step + 1, trial, hits) else navNeighbors(policy, step + 1, best, score)
+  let hits := navFitness(trial, true);
+  if hits > score && navFitness(trial, false) >= floor then navNeighbors(policy, step + 1, trial, hits, floor)
+  else navNeighbors(policy, step + 1, best, score, floor)
 
-partial def navAscend(policy: u64, score: u64, left: u64) : u64 :=
+partial def navAscend(policy: u64, score: u64, floor: u64, left: u64) : u64 :=
   if left = 0 then policy else
-  let best := navNeighbors(policy, 0, policy, score);
+  let best := navNeighbors(policy, 0, policy, score, floor);
   if best = policy then policy else
-  let hits := navFitness(best);
-  let step := navReport("train accepted", best, hits);
-  navAscend(best, hits, left - 1)
+  let hits := navMeasure("train lowercase accepted", best, true);
+  navAscend(best, hits, floor, left - 1)
 
 partial def navCorpus(path: u64) : u64 :=
   -- A short-lived, single-purpose child owns both arenas until exit. Clear
@@ -62,16 +79,17 @@ partial def navCorpus(path: u64) : u64 :=
 partial def navClimb(base: u64) : u64 :=
   if rtByte(base) != 47 || sys_chdir(base) != 0 then die("fnav: cannot access the bundled corpus") else
   let train := navCorpus("harness");
-  let seed := 65;
-  let initial := navFitness(seed);
-  let before := navReport("train baseline", seed, initial);
-  let winner := navAscend(seed, initial, 8);
+  let seed := 85;
+  let floor := navMeasure("train original baseline", seed, false);
+  let initial := navMeasure("train lowercase baseline", seed, true);
+  let winner := navAscend(seed, initial, floor, 8);
   if winner = seed then die("fnav: no training gain") else
+  let trained := navMeasure("train original candidate", winner, false);
   let held := navCorpus("bootstrap");
-  let baseline := navFitness(seed);
-  let old := navReport("holdout baseline", seed, baseline);
-  let score := navFitness(winner);
-  let next := navReport("holdout candidate", winner, score);
-  if score <= baseline then die("fnav: no held-out gain") else
+  let original := navMeasure("holdout original baseline", seed, false);
+  let next := navMeasure("holdout original candidate", winner, false);
+  let baseline := navMeasure("holdout lowercase baseline", seed, true);
+  let score := navMeasure("holdout lowercase candidate", winner, true);
+  if next < original || score <= baseline then die("fnav: failed held-out validation") else
   let show := navNumber(winner);
   0

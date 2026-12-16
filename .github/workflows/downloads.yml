@@ -1,0 +1,91 @@
+name: Fire downloads
+on:
+  workflow_dispatch:
+    inputs:
+      attach:
+        type: boolean
+        description: Attach archives to an existing release (run from its tag)
+        default: false
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - run: brew install pkg-config z3 cjson
+      - run: /bin/sh tools/package_executables.sh dist/agent
+      - run: /bin/sh tools/package_tools.sh dist/utilities
+      - name: Stage release files and verify checksums
+        run: |
+          mkdir downloads
+          cp dist/agent/*.tar.gz downloads/
+          find dist/utilities -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec cp {} downloads/ \;
+          cd downloads
+          shasum -a 256 fire-* > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fire-downloads
+          path: downloads/
+          if-no-files-found: error
+  smoke:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: fire-downloads
+          path: downloads
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Exercise the matching archive on this host
+        shell: python
+        run: |
+          import os, pathlib, shutil, subprocess, sys
+          host = os.environ['RUNNER_OS'].lower()
+          arch = os.environ['RUNNER_ARCH'].lower()
+          archive, = pathlib.Path('downloads').glob(f'fire-tools-*-{host}-{arch}.*')
+          shutil.unpack_archive(archive, 'kit')
+          kit, = pathlib.Path('kit').iterdir()
+          subprocess.run([sys.executable, '-I', 'tools/portable/smoke.py', kit], check=True)
+          if (host, arch) == ('macos', 'arm64'):
+              bundle, = pathlib.Path('downloads').glob('fire-executables-*.tar.gz')
+              shutil.unpack_archive(bundle, 'agent')
+              root, = pathlib.Path('agent').iterdir()
+              subprocess.run([root / 'firelang', 'check', 'examples/ring.fire'], check=True)
+              subprocess.run([root / 'firecode', '--demo-tools'], check=True)
+  attach:
+    if: inputs.attach && github.ref_type == 'tag'
+    needs: smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fire-downloads
+          path: downloads
+      - name: Attach without replacing published files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd downloads
+          sha256sum -c SHA256SUMS
+          gh release upload "$GITHUB_REF_NAME" fire-* SHA256SUMS --repo "$GITHUB_REPOSITORY"
