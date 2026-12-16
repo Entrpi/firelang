@@ -1,0 +1,38 @@
+name: Fire vs Mojo and Rust
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install benchmark dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libz3-dev
+          python -m pip install --only-binary=:all: 'mojo==1.2.0'
+          mojo --version
+          rustc --version
+          gcc -dumpfullversion
+      - name: Bootstrap Fire and compare on one logical CPU
+        run: |
+          sh bootstrap/build.sh --seed
+          cpu=$(python -c 'import os; print(min(os.sched_getaffinity(0)))')
+          MOJO_TARGET_CPU=x86-64 taskset -c "$cpu" sh bench/mojo/run.sh | tee baseline.txt
+          taskset -c "$cpu" sh bench/mojo/run.sh | tee native.txt
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mojo-linux-x64
+          path: |
+            baseline.txt
+            native.txt
+          if-no-files-found: error

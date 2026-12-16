@@ -84,6 +84,8 @@ We lost these three runtime tests on the first try. We changed the compiler, kep
 
 These historical medians use predictable integer inputs (time per call) and one edit-distance batch. The ARM64 backend recognizes a bounded Newton iteration, ordered threshold trees and a specific grid recurrence. The ratios describe those optimized paths, not general language performance. [Original methods and raw results](dist/in-this-town/benchmarks/Results.md) · [Repeat with mixed magnitudes and equivalent spellings](bench/upstream_int/README.md#mixed-inputs-and-equivalent-spellings).
 
+**Linux x86-64:** [Fire vs. Mojo and Rust](bench/mojo/README.md) measures predictable and mixed-magnitude integers, Adler-32, and scalar and SIMD edit distance. Run both CPU targets with the [benchmark workflow](https://github.com/justrach/firelang/actions/workflows/mojo.yml).
+
 **Build times** matter when an agent makes hundreds of edits. Changing one of 32 functions took a median of **64.51 ms** to rebuild in Fire, **96.99 ms** with Rust via Cargo and **1,051.02 ms** with Zig. That’s 30 warm development rebuilds per tool on the same Mac. The build profiles differ. [Inspect all 30 samples](film/art/fire-rebuilds.txt) · [Run the benchmark](bench/builds.py)
 
 ## Downloads
