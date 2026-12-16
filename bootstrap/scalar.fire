@@ -21,6 +21,16 @@ partial def scalarSaturates(choice: u64, rhs: u64) : bool :=
   cell(cond) = 19 && cell(yes) = 5 && cell(no) = 5 && cell(a) = 5 && cell(b) = 5 &&
     cell(a + 7) = cell(yes + 7) && cell(b + 7) = cell(no + 7) && cell(b + 7) = cell(rhs + 7)
 
+partial def scalarDifference(test: u64, yes: u64, no: u64, r: u64) : bool :=
+  let kind := wordDifference(test, yes, no);
+  if kind = 0 then false else
+  let x := loopRef(cell(test + (if kind = 3 then 3 else 2)));
+  let y := loopRef(cell(test + (if kind = 3 then 2 else 3)));
+  let sub := emit(3942645760 + y * 65536 + x * 32 + r); -- subs
+  let select := if kind = 1 then emit(3665830912 + r * 65569) -- cneg lo
+                else emit(2594119680 + r * 33); -- csel hs, zero on borrow
+  true
+
 partial def scalarLet(e: u64, r: u64) : u64 :=
   let value := loopExpr(cell(e + 2), r);
   if value = 32 then 32 else
@@ -52,7 +62,7 @@ partial def scalarFinish(start: u64, reg: u64) : u64 :=
   let addr := cell(251) + 4 * (pc() - 1);
   let ins := rtHalf(addr) + rtHalf(addr + 2) * 65536;
   let top := ins / 16777216;
-  if ins % 32 = reg && (top = 139 || top = 145 || top = 154 || top = 155 || top = 203 || top = 209 || top = 211)
+  if ins % 32 = reg && (top = 139 || top = 145 || top = 154 || top = 155 || top = 203 || top = 209 || top = 211 || top = 218)
   then patch(pc() - 1, ins - reg) else movReg(0, reg)
 
 partial def scalarReturn(e: u64, r: u64) : bool :=
@@ -100,6 +110,17 @@ partial def scalarForward(p: u64, arg: u64) : bool :=
   if p = 0 then arg = 0 else
   arg != 0 && cell(p + 1) = 1 && cell(arg) = 5 && cell(arg + 7) = p &&
     scalarForward(cell(p + 2), cell(arg + 5))
+
+-- Resolve an identity wrapper after layout, when even forward callees have
+-- an address. Only change the external symbol, never internal call targets.
+-- Unnamed main may initialize the CRT and must keep its original entry.
+partial def scalarExport(d: u64) : u64 :=
+  if cell(258) = 0 || d = 0 then 0 else
+  if !isTok(cell(d + 1), "main") then scalarExport(cell(d + 7)) else
+  let body := cell(d + 6);
+  if cell(d + 3) != 1 || cell(body) != 6 || cell(body + 7) = 0 ||
+     !scalarForward(cell(d + 2), cell(body + 2)) then 0 else
+  entry(cell(cell(body + 7) + 10))
 
 partial def scalarUnwrap(e: u64, d: u64, small: bool) : u64 :=
   if d = 0 || cell(d + 3) > 2 then d else

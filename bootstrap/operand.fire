@@ -13,12 +13,17 @@ partial def operandEmit(e: u64, r: u64) : u64 :=
   let op := cell(e);
   if op = 5 then loadReg(r, cgSlotOf(e)) else
   if op < 10 then leafValue(e, r) else
-  let a := cell(e + 2);
-  let b := cell(e + 3);
+  let a := leafBase(e);
+  let b := cell(e + (if leafFlip(e) then 2 else 3));
   let arg := leafImmediate(op, a, b);
-  let left := operandEmit(if arg > 4096 then cell(a + 2) else a, r);
+  let ls := if op = 10 && arg = 4096 then leafShift(a) else 0;
+  let left := operandEmit(if arg > 4096 then cell(a + 2) else if ls != 0 then leafBase(a) else a, r);
   if arg != 4096 then leafApply(op, arg, r, r) else
   let next := if r < 9 then 9 else loopNext(r);
+  let rs := if op <= 11 && ls = 0 then leafShift(b) else 0;
+  if ls != 0 || rs != 0 then (
+    let right := operandEmit(if rs != 0 then leafBase(b) else b, next);
+    if ls != 0 then leafShifted(op, ls, r, next, r) else leafShifted(op, rs, r, r, next)) else
   -- The fit check already reserved registers for both factors. MADD has
   -- the same low 64 bits as the separate multiply and add.
   if op = 10 && cell(b) = 12 then (

@@ -1,0 +1,58 @@
+-- Baseline x64, SysV and Win64. Use BSR rather than assuming LZCNT.
+-- (bit index xor 63) = leading zeros. BSR's destination is undefined for
+-- zero, so select 127 instead: 127 xor 63 = 64, the singleton bucket.
+partial def xThreshold(e: u64, p: u64) : bool :=
+  let arg := xArgReg(0);
+  let zero := xImm(127);
+  let bsr := xThree(72, 15, 189);
+  let index := xByte(208 + arg); -- bsr rdx,arg
+  let select := xThree(15, 69, 194); -- cmovnz eax,edx
+  let clz := xThree(131, 240, 63);
+  let twice := xTwo(1, 192);
+  let lea := xThree(72, 141, 21); -- lea rdx,[rip+table]
+  let table := xSpace(4);
+  let cmp := xThree(72, 59, 4 + arg * 8);
+  let cut := xByte(194); -- cmp arg,[rdx+rax*8]
+  let load := xThree(72, 139, 68);
+  let upper := xTwo(194, 8); -- mov rax,[rdx+rax*8+8]
+  let borrow := xThree(72, 131, 216);
+  let ret := xTwo(0, 195); -- sbb rax,0; ret
+  let align := xSpace((16 - xPc() % 16) % 16);
+  let base := xHere(table);
+  thresholdTable(e, p, 9223372036854775808, 18446744073709551615, true)
+
+-- SSE2 converts signed words. Double ((x >> 1) | (x & 1)) instead:
+-- the reconstructed input differs by at most one before rounding. For x>=1
+-- the root changes by at most sqrt(2)-1 (zero is exact). With binary64
+-- error the total is still < 0.5. Truncating sqrt + 0.5 thus gives the
+-- floor or its successor. Subtract the high half of the square (one only
+-- for 2^32) plus the low-half borrow; these cannot both be nonzero.
+partial def xRoot() : bool :=
+  let arg := xArgReg(0);
+  let copy := xThree(72, 137, 192 + arg * 8);
+  let low := xTwo(137, 194 + arg * 8);
+  let half := xThree(72, 209, 232); -- shr rax,1
+  let odd := xThree(131, 226, 1); -- and edx,1
+  let sticky := xThree(72, 9, 208); -- or rax,rdx
+  let convert := xThree(242, 72, 15);
+  let integer := xTwo(42, 192); -- cvtsi2sd xmm0,rax
+  let twice := xThree(242, 15, 88);
+  let sourceReg := xByte(192); -- addsd xmm0,xmm0
+  let root := xThree(242, 15, 81);
+  let destReg := xByte(192); -- sqrtsd xmm0,xmm0
+  let round := xThree(242, 15, 88);
+  let rip := xByte(5);
+  let fix := xSpace(4); -- addsd xmm0,[rip+0.5]
+  let truncate := xThree(242, 72, 15);
+  let candidate := xTwo(44, 192); -- cvttsd2si rax,xmm0
+  let saved := xThree(73, 137, 192); -- mov r8,rax
+  let square := xThree(72, 247, 224); -- mul rax
+  let compare := xThree(72, 57, 192 + arg);
+  let correction := xThree(72, 131, 210);
+  let carry := xByte(0); -- adc rdx,0
+  let restore := xThree(76, 137, 192);
+  let subtract := xThree(72, 41, 208);
+  let ret := xByte(195);
+  let constant := xHere(fix);
+  let fraction := thresholdWord(4602678819172646912);
+  true

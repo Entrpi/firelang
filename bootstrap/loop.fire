@@ -19,36 +19,42 @@ partial def loopSmall(e: u64) : u64 :=
 -- Leave only NZCV live after the comparison. Arguments are evaluated in
 -- source order and no operation can clobber the enclosing expression.
 partial def loopCompare(e: u64, r: u64) : u64 :=
-  -- CCMP for && and ||. Only compare existing registers on the right:
-  -- never speculate a load, arithmetic or other guarded work.
+  -- CCMP accepts a register or a five-bit unsigned immediate. Never
+  -- speculate a load, arithmetic or other guarded work.
   if loopOn(16) && (cell(e) = 21 || cell(e) = 22) then (
     let rhs := cell(e + 3);
-    if cell(rhs) < 15 || cell(rhs) > 20 || cell(cell(rhs + 2)) != 5 || cell(cell(rhs + 3)) != 5 then 32 else
-    if cell(cell(rhs + 2) + 6) > 2 then 32 else
+    if cell(rhs) < 15 || cell(rhs) > 20 then 32 else
+    let swap := cell(cell(rhs + 2)) = 1;
+    let x := cell(rhs + (if swap then 3 else 2));
+    let y := cell(rhs + (if swap then 2 else 3));
+    if cell(x) != 5 || cell(x + 6) > 2 || (cell(y) != 5 && loopSmall(y) >= 32) then 32 else
     let left := loopCompare(cell(e + 2), r);
     if left = 32 then 32 else
-    let cond := armCondition(cell(rhs), false);
-    let a := loopRef(cell(rhs + 2));
-    let b := loopRef(cell(rhs + 3));
+    let cond := armCondition(splitRelation(rhs), false);
+    let a := loopRef(x);
+    let b := if cell(y) = 5 then loopRef(y) else loopSmall(y);
     -- Short-circuit: synthesize flags that fail cond for AND or fail
     -- its inverse for OR. NE needs Z; LO and LS need C without Z.
     let either := cell(e) = 22;
     let failCond := if either then armInverse(cond) else cond;
     let guard := if either then armInverse(left) else left;
     let nzcv := if failCond = 1 then 4 else if failCond = 3 || failCond = 9 then 2 else 0;
-    let cmp := emit(4198498304 + b * 65536 + guard * 4096 + a * 32 + nzcv);
+    let form := if cell(y) = 5 then 4198498304 else 4198500352;
+    let cmp := emit(form + b * 65536 + guard * 4096 + a * 32 + nzcv);
     cond) else
   if cell(e) < 15 || cell(e) > 20 then 32 else
-  let a := loopExpr(cell(e + 2), r);
+  let swap := cell(cell(e + 2)) = 1;
+  let a := loopExpr(cell(e + (if swap then 3 else 2)), r);
   if a = 32 then 32 else
-  let n := loopSmall(cell(e + 3));
+  let rhs := cell(e + (if swap then 2 else 3));
+  let n := loopSmall(rhs);
   if n < 4096 then (
     let cmp := emit(4043309087 + n * 1024 + a * 32);
-    armCondition(cell(e), false)) else
-  let b := loopExpr(cell(e + 3), loopFree(r, a));
+    armCondition(splitRelation(e), false)) else
+  let b := loopExpr(rhs, loopFree(r, a));
   if b = 32 then 32 else
   let flags := emit(3942645791 + b * 65536 + a * 32);
-  armCondition(cell(e), false)
+  armCondition(splitRelation(e), false)
 
 -- A conditional increment can select its unmodified alternative directly.
 -- No guarded load, call, or other effect can be speculated by this rule.
@@ -74,24 +80,26 @@ partial def loopChoice(yes: u64, no: u64, r: u64, cond: u64) : u64 :=
   r
 
 partial def loopSelect(e: u64, r: u64) : u64 :=
-  let cond := loopCompare(cell(e + 2), r);
-  if cond = 32 then 32 else
   let yes := cell(e + 3);
   let no := cell(e + 4);
-  -- Select the base before a common decrement. Only immutable references
-  -- can move across the guard; the subtraction still executes exactly once.
-  if cell(yes) = 11 && cell(no) = 11 && cell(cell(yes + 2)) = 5 && cell(cell(no + 2)) = 5 &&
-     loopSmall(cell(yes + 3)) = 1 && loopSmall(cell(no + 3)) = 1 && cell(yes + 6) = 1 then (
+  if scalarDifference(cell(e + 2), yes, no, r) then r else
+  let cond := loopCompare(cell(e + 2), r);
+  if cond = 32 then 32 else
+  -- Select the base before a common immediate operation. Neither arm
+  -- needs to evaluate the arithmetic outside its original guard.
+  if wordCommon(yes, no) then (
+    let arg := leafImmediate(cell(yes), cell(yes + 2), cell(yes + 3));
+    if arg = 4096 then 32 else
     let choose := loopChoice(cell(yes + 2), cell(no + 2), r, cond);
     if choose = 32 then 32 else
-    let dec := emit(3506439168 + r * 33);
+    let apply := leafApply(cell(yes), arg, r, r);
     r) else
   if loopInc(yes) then loopChoice(no, yes, r, armInverse(cond)) else loopChoice(yes, no, r, cond)
 
 partial def loopBinary(e: u64, r: u64) : u64 :=
   let op := cell(e);
-  let lhs := cell(e + 2);
-  let rhs := cell(e + 3);
+  let lhs := leafBase(e);
+  let rhs := cell(e + (if leafFlip(e) then 2 else 3));
   -- max(x, y) - y is unsigned saturating subtraction. Match binding
   -- identity, never expression spelling or repeated effectful operands.
   if op = 11 && cell(lhs) = 8 && cell(rhs) = 5 && scalarSaturates(lhs, rhs) then (
@@ -101,10 +109,17 @@ partial def loopBinary(e: u64, r: u64) : u64 :=
     let clamp := emit(2594119680 + r * 33);
     r) else
   let arg := leafImmediate(op, lhs, rhs);
-  let a := loopExpr(if arg > 4096 then cell(lhs + 2) else lhs, r);
+  let ls := if op = 10 && arg = 4096 then leafShift(lhs) else 0;
+  let a := loopExpr(if arg > 4096 then cell(lhs + 2) else if ls != 0 then leafBase(lhs) else lhs, r);
   if a = 32 then 32 else
   if arg != 4096 then (let reduced := leafApply(op, arg, r, a); r) else
   let next := loopFree(r, a);
+  let rs := if op <= 11 && ls = 0 then leafShift(rhs) else 0;
+  if ls != 0 || rs != 0 then (
+    let b := loopExpr(if rs != 0 then leafBase(rhs) else rhs, next);
+    if b = 32 then 32 else
+    let shifted := if ls != 0 then leafShifted(op, ls, r, b, a) else leafShifted(op, rs, r, a, b);
+    r) else
   -- a + b * c. Preserve evaluation order; integer MADD is exact modulo 2^64.
   if op = 10 && cell(rhs) = 12 then (
     let b := loopExpr(cell(rhs + 2), next);
@@ -158,6 +173,11 @@ partial def loopExpr(e: u64, r: u64) : u64 :=
   if op = 6 && cell(e + 7) = 0 && systemMode() then loopMemory(e, r) else
   if op = 7 then scalarLet(e, r) else
   if op = 8 then loopSelect(e, r) else
+  if op = 21 || op = 22 then (
+    let cond := loopCompare(e, r);
+    if cond = 32 then 32 else
+    let flag := armSet(r, cond);
+    r) else
   if op >= 10 && op <= 20 then loopBinary(e, r) else 32
 
 -- Stage arguments before writing any parameter. A forwarded parameter
@@ -204,6 +224,12 @@ partial def loopEmit(d: u64, e: u64) : bool :=
     let entryJump := emit(0);
     if !loopBody(cell(e + 4), d, 8) then false else
     let target := jumpHere(entryJump);
+    if pc() - start > 262144 then false else
+    if (cell(guard) = 15 || cell(guard) = 16) && cell(cell(guard + 2)) = 5 &&
+       loopSmall(cell(guard + 3)) = 0 then (
+      let op := if cell(guard) = 15 then 3036676096 else 3019898880;
+      let back := emit(op + (start + 1 - pc()) % 524288 * 32 + loopRef(cell(guard + 2)));
+      true) else
     let cond := loopCompare(guard, 8);
     if cond = 32 || pc() - start > 262144 then false else
     let back := emit(1409286144 + (start + 1 - pc()) % 524288 * 32 + armInverse(cond));

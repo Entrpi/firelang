@@ -37,6 +37,8 @@ partial def xFunction(d: u64) : u64 :=
   let eval := cell(d) = 4;
   let mainEntry := systemMode() && !eval && isTok(cell(d + 1), "main");
   let exported := if mainEntry then entry(start) else 0;
+  let needsIO := mainEntry && xWindows() && cell(258) = 0;
+  if !eval && !needsIO && (wordIntervals(d) || xScalarFunction(d)) then 0 else
   -- Up to eight arguments plus a hidden nat result pointer.
   let reset := put(200, if xWindows() then 72 else 24);
   let list := put(201, 0);
@@ -50,7 +52,7 @@ partial def xFunction(d: u64) : u64 :=
   let output := if natOut then xStore(xArgReg(0), out) else 0;
   let incoming := xSave(cell(d + 2), if natOut then 1 else 0);
   -- The Windows CRT otherwise translates CRLF and stops reading at ^Z.
-  let binary := if mainEntry && xWindows() && cell(258) = 0 then (let input := xBinaryIO(0); xBinaryIO(1)) else 0;
+  let binary := if needsIO then (let input := xBinaryIO(0); xBinaryIO(1)) else 0;
   let init := xNats(cell(201), "__gmpz_init");
   let copies := if rebind then xInitParams(cell(d + 2)) else 0;
   let loop := put(203, xPc());
@@ -85,5 +87,5 @@ partial def xMain(first: u64) : u64 :=
 partial def xGenerate(first: u64) : u64 :=
   let code := objText();
   let functions := xFunctions(first);
-  let evals := if systemMode() then 0 else xMain(first);
+  let evals := if systemMode() then scalarExport(first) else xMain(first);
   xFix(cell(204))

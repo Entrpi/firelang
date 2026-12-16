@@ -62,6 +62,18 @@ partial def cgBinary(e: u64, dst: u64) : u64 :=
     let small := cgSmallNat(e);
     let b := if small then 0 else cgExpr(cell(e + 3), false);
     cgNatOp(cell(e), dst, a, cell(e + 3), small)) else
+  -- A word call leaves its result in x0. A pure right operand uses only
+  -- x10 and above, so consume x0 before spilling anything to the frame.
+  let lhs := cell(e + 2);
+  let rhs := cell(e + 3);
+  if cell(lhs) = 6 && cell(lhs + 7) != 0 && cell(lhs + 6) <= 2 && operandFits(rhs, 10) then (
+    let call := cgInvoke(lhs, false, 4095);
+    let arg := leafImmediate(cell(e), lhs, rhs);
+    let rd := if dst = 4095 then 0 else 9;
+    let value := if arg != 4096 then leafApply(cell(e), arg, rd, 0) else (
+      let right := cgOperand(rhs, 10);
+      wordOp(cell(e), cell(e + 8), rd, 0, 10));
+    if dst = 4095 then 0 else storeReg(rd, dst)) else
   let op := if operandFits(e, 9) then operandEmit(e, 9) else (
     let pair := cgPair(e);
     wordOp(cell(e), cell(e + 8), 9, 9, 10));
@@ -157,9 +169,7 @@ partial def cgFunctions(d: u64, prune: bool) : u64 :=
               if kind = 4 && cell(d + 13) != 0 then (if targetMac() || cell(d + 13) = 4 then parEval(d) else
                 fail(pos(cell(d + 1)), "map evaluations require Apple Silicon")) else
               if kind <= 2 && cgHasOwner(cell(d + 2)) then cgFunction(d) else
-              if kind <= 2 && cell(4) = 0 && cell(d + 13) = 0 && cell(d + 15) = 0 &&
-                 cell(d + 8) = 1 && cell(cell(d + 2) + 1) = 1 && cell(d + 3) = 1 &&
-                 (rootFunction(d) || thresholdFunction(d)) then 0 else
+              if kind <= 2 && wordIntervals(d) then 0 else
               if kind <= 2 && leafFits(cell(d + 6)) then leafFunction(d) else
               if kind = 2 && loopFunction(d) then 0 else
               if kind <= 2 && scalarFunction(d) then 0 else
@@ -184,5 +194,5 @@ partial def generate(first: u64) : u64 :=
   let console := if !systemMode() && targetMac() && cell(104) = 0 && wordConsole(first) then consoleRoutine() else 0;
   let prune := systemMode() && cell(258) != 0 && scalarLive(first);
   let defs := cgFunctions(first, prune);
-  let evals := if systemMode() then 0 else cgMain(first);
+  let evals := if systemMode() then scalarExport(first) else cgMain(first);
   cgFixCalls(cell(204))

@@ -78,6 +78,37 @@ partial def gridPacked() : u64 :=
   let dec8 := emit(3506446534);
   neonExit(short8)
 
+-- The four cells are independent. Visit 1,2,3 at fixed offsets, then 0
+-- with post-indexing to advance the halfword streams once per block.
+partial def gridScalarCell(body: u64, i: u64) : bool :=
+  let load := if i = 0 then 2017494016 else 2034237440 + i * 1024; -- ldrh
+  let d := emit(load + 39); -- w7, [x1]
+  let u := emit(load + 72); -- w8, [x2]
+  let l := emit(load + 105); -- w9, [x3]
+  -- UBFX selects the matching zero-extended byte of each little-endian word.
+  let shift := i * 8;
+  let byte := 1392508928 + shift * 65536 + (shift + 7) * 1024;
+  let x := emit(byte + 394); -- w10, w12
+  let y := emit(byte + 427); -- w11, w13
+  let value := loopExpr(body, 14); -- keep w12 and w13 live across cells
+  if value = 32 then false else
+  let store := emit((if i = 0 then 2013299712 else 2030043136 + i * 1024) + value); -- strh
+  if i = 0 then true else gridScalarCell(body, (i + 1) % 4)
+
+partial def gridScalarBlock(body: u64) : bool :=
+  let start := pc();
+  let compare := emit(4043313375); -- cmp x6, #4
+  let short := emit(0);
+  let loop := pc();
+  let columns := emit(3091219596); -- ldr w12, [x4], #4
+  let rows := emit(3091219629); -- ldr w13, [x5], #4
+  if !gridScalarCell(body, 1) then false else
+  let dec := emit(3506442438); -- sub x6, x6, #4
+  let more := emit(4043313375);
+  let again := emit(1409286146 + (loop - pc()) % 524288 * 32);
+  let tail := neonExit(short);
+  pc() - start <= 64 -- cap unrolled code growth in instruction words
+
 partial def gridSweep(fn: u64, vector: bool) : u64 :=
   let body := cell(fn + 6);
   let start := pc();
@@ -96,6 +127,8 @@ partial def gridSweep(fn: u64, vector: bool) : u64 :=
     let again := emit(1409286146 + (loop - pc()) % 524288 * 32);
     neonExit(short));
   let params := leafParams(cell(fn + 2), 7);
+  -- Fall back to the one-cell loop for large or register-heavy bodies.
+  let prefix := if !vector && !gridScalarBlock(body) then put(250, start) else 0;
   let empty := emit(0);
   let loop := pc();
   let loads := gridLoads(0, false);

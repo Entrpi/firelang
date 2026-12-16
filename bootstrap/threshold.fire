@@ -1,4 +1,4 @@
--- A checked u64 decision tree can return an integer constant on each
+-- A typed u64 decision tree can return an integer constant on each
 -- interval. Recognize ordered splits of the same parameter and no effects.
 -- Reject redundant splits, unsupported arms and deep trees before emission.
 partial def thresholdLeaves(e: u64, p: u64, lo: u64, hi: u64, depth: u64) : u64 :=
@@ -21,6 +21,7 @@ partial def thresholdAt(e: u64, p: u64, x: u64, bound: u64, limit: bool) : u64 :
   thresholdAt(splitArm(e, lower), p, x, if lower then k else bound, limit)
 
 partial def thresholdWord(x: u64) : u64 :=
+  if targetX64() then (let low := xDword(x); xDword(x / 4294967296)) else
   let low := emit(x % 4294967296);
   emit(x / 4294967296)
 
@@ -45,11 +46,10 @@ partial def thresholdAlign() : u64 :=
 partial def thresholdFunction(d: u64) : bool :=
   let e := cell(d + 6);
   let p := cell(d + 2);
-  if systemMode() || cell(d) != 1 || cell(d + 8) != 1 || cell(p + 1) != 1 ||
-     cell(d + 3) != 1 || cell(d + 13) != 0 then false else
   -- The table occupies 1040 bytes. Keep short trees on the normal path.
   if thresholdLeaves(e, p, 0, 18446744073709551615, 0) < 16 then false else
   if !thresholdTable(e, p, 9223372036854775808, 18446744073709551615, false) then false else
+  if targetX64() then xThreshold(e, p) else
   let address := put(d + 10, pc());
   let pad := (5 - pc() % 4) % 4;
   let count := emit(3670020105); -- clz x9,x0

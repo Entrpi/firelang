@@ -137,6 +137,9 @@ partial def xExpr(e: u64, tail: bool) : u64 :=
     if op >= 30 && op <= 33 then arrEmit(e, dst) else
     if op >= 34 && op <= 41 then cgHeapEmit(e, dst) else
     if op >= 21 then xLogic(e, dst) else
+    -- Arguments already live in slots. Use their volatile registers until
+    -- the next call, but only inside a pure, straight-line word subtree.
+    if xScalarFits(e, 8, false) then (let value := xScalar(e, 8, false); xStore(0, dst)) else
     let a := xExpr(cell(e + 2), false);
     if op = 9 then (
       let load := xLoad(0, a);

@@ -20,8 +20,8 @@ to most significant, shift 1 through 100 into that position.
 
 Rust and Zig use their standard libraries. Fire's checked source still uses
 a balanced comparison tree for decimal intervals and integer Newton iteration
-for square root. The ARM64 compiler can replace both after checking their
-structure. The different algorithms affect the results. These workloads say
+for square root. ARM64 and x86-64 can replace both after checking their
+structure, including in trusted `--system` exports with no contracts. The different algorithms affect the results. These workloads say
 little about unrelated programs, random inputs or code that can be inlined.
 
 * For a large tree of ordered thresholds on one u64, the compiler partitions

@@ -1,6 +1,6 @@
 -- Shared x86-64 encoder: Linux/macOS SysV or Windows x64.
--- Code offsets are bytes. Scratch registers: rax, rcx, rdx. r15 holds
--- the arena across trusted calls; the compiler exits rather than returning.
+-- Code offsets are bytes. Framed code uses rax, rcx, rdx for scratch.
+-- r15 holds the arena across trusted calls; the compiler exits rather than returning.
 partial def xWindows() : bool := targetWindows()
 partial def xPc() : u64 := cell(250)
 partial def xSpace(n: u64) : u64 :=
@@ -13,10 +13,14 @@ partial def xByte(v: u64) : u64 := setByte(cell(251), xSpace(1), v)
 partial def xTwo(a: u64, b: u64) : u64 := let first := xByte(a); xByte(b)
 partial def xThree(a: u64, b: u64, c: u64) : u64 := let first := xTwo(a, b); xByte(c)
 partial def xDword(v: u64) : u64 := obj32(cell(251) + xSpace(4), v % 4294967296)
-partial def xImm(v: u64) : u64 :=
-  let mov := xTwo(72, 184); -- movabs rax, imm64
+partial def xImmReg(reg: u64, v: u64) : u64 :=
+  -- A 32-bit write zero-extends. Keep MOVABS for full-width words.
+  let wide := v >= 4294967296;
+  let rex := if wide then xByte(72 + reg / 8) else if reg >= 8 then xByte(65) else 0;
+  let mov := xByte(184 + reg % 8);
   let lo := xDword(v);
-  xDword(v / 4294967296)
+  if wide then xDword(v / 4294967296) else 0
+partial def xImm(v: u64) : u64 := xImmReg(0, v)
 
 partial def xBranch(op: u64) : u64 :=
   let prefix := if op < 160 then xByte(15) else 0;
@@ -43,13 +47,15 @@ partial def xEnter(n: u64) : u64 :=
   if n > 4080 then fail(0, "function frame exceeds 4080 bytes") else
   let push := xByte(85);
   let fp := xThree(72, 137, 229);
-  let sub := xThree(72, 129, 236);
-  xDword((n + 15) / 16 * 16)
+  let size := (n + 15) / 16 * 16;
+  let sub := xThree(72, if size < 128 then 131 else 129, 236);
+  if size < 128 then xByte(size) else xDword(size)
 partial def xLeave() : u64 := xTwo(201, 195)
 partial def xStack(op: u64, reg: u64, off: u64) : u64 :=
-  let instruction := xThree(72 + reg / 8 * 4, op, 132 + reg % 8 * 8);
+  -- Both the displacement and the short SUB above sign-extend imm8.
+  let instruction := xThree(72 + reg / 8 * 4, op, (if off < 128 then 68 else 132) + reg % 8 * 8);
   let sib := xByte(36);
-  xDword(off)
+  if off < 128 then xByte(off) else xDword(off)
 partial def xStore(reg: u64, slot: u64) : u64 := xStack(137, reg, slot)
 partial def xLoad(reg: u64, slot: u64) : u64 :=
   xStack(if slot >= 4096 && slot < 8192 then 141 else 139, reg, slot % 4096)
@@ -99,17 +105,21 @@ partial def xSet(op: u64, signed: bool) : u64 :=
   let flag := xThree(15, 144 + cc, 192);
   xThree(15, 182, 192)
 
-partial def xWordOp(op: u64, mode: u64) : u64 :=
-  if op = 10 then xThree(72, 1, 200) else
-  if op = 11 then xThree(72, 41, 200) else
-  if op = 12 then (let prefix := xByte(72); xThree(15, 175, 193)) else
-  if op >= 15 then (let cmp := xThree(72, 57, 200); xSet(op, false)) else
+-- RAX is the accumulator. RDX is scratch, never an input register.
+partial def xWordReg(op: u64, mode: u64, rhs: u64) : u64 :=
+  let rex := 72 + rhs / 8;
+  let rm := 192 + rhs % 8;
+  if op = 10 then xThree(rex, 3, rm) else
+  if op = 11 then xThree(rex, 43, rm) else
+  if op = 12 then (let prefix := xByte(rex); xThree(15, 175, rm)) else
+  if op >= 15 then (let cmp := xThree(rex, 59, rm); xSet(op, false)) else
   if op = 14 && mode != 0 then (
     -- Proof guarantees a < 2*b. Keep a on borrow, otherwise use a-b.
     let copy := xThree(72, 137, 194);
-    let sub := xThree(72, 41, 202);
+    let sub := xThree(rex, 43, rm + 16);
     let prefix := xByte(72);
     xThree(15, 67, 194)) else
   let high := xTwo(49, 210);
-  let divide := xThree(72, 247, 241);
+  let divide := xThree(rex, 247, rm + 48);
   if op = 14 then xThree(72, 137, 208) else 0
+partial def xWordOp(op: u64, mode: u64) : u64 := xWordReg(op, mode, 1)

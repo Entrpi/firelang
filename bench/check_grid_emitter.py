@@ -82,11 +82,12 @@ def run_widths(name, scalar, vector, paired):
     reference = bytes(expected)
     guard = b'\xa5' * ct.sizeof(out)
     for width in range(MAX_WIDTH + 1):
-        ct.memset(out, 0xa5, ct.sizeof(out))
-        vector(dst, *args, width)
         want = guard[:prefix] + reference[:2 * width] + guard[prefix + 2 * width:]
-        if bytes(out) != want:
-            raise AssertionError(f'{name} width {width}: result or destination sentinel mismatch')
+        for path, sweep in [('scalar', scalar), ('vector', vector)]:
+            ct.memset(out, 0xa5, ct.sizeof(out))
+            sweep(dst, *args, width)
+            if bytes(out) != want:
+                raise AssertionError(f'{name} {path} width {width}: result or destination sentinel mismatch')
     if [bytes(buf) for buf in buffers] != saved:
         raise AssertionError(f'{name}: modified input')
 
@@ -121,7 +122,7 @@ def check(compiler=COMPILER, baseline=None):
             run_widths(name, SWEEP(descriptor[0]), SWEEP(descriptor[1]), paired)
             (matched if paired else fallback).append(name)
     return dict(matched=matched, fallback=fallback, widths_per_case=MAX_WIDTH + 1,
-                sweep_calls=(len(matched) + len(fallback)) * (MAX_WIDTH + 1),
+                sweep_calls=2 * (len(matched) + len(fallback)) * (MAX_WIDTH + 1),
                 baseline_objects_checked=len(fallback) if baseline is not None else 0)
 
 
