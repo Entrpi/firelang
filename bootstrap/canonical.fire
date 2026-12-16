@@ -1,0 +1,38 @@
+-- Read-only normal forms for checked word optimizations. Inspect resolved
+-- values, never move source expressions across a call or a short circuit.
+-- Zero means that exchanging the operands is not a valid transformation.
+partial def wordExchange(op: u64) : u64 :=
+  if op = 10 || op = 12 || op = 15 || op = 16 then op else
+  if op = 17 || op = 18 then op + 2 else
+  if op = 19 || op = 20 then op - 2 else 0
+
+-- Compare identities (binders or lanes), not spellings. Only the operator
+-- decides whether an exchange preserves the requested relation.
+partial def wordPairIs(op: u64, x: u64, y: u64, want: u64, a: u64, b: u64) : bool :=
+  (op = want && x = a && y = b) ||
+  (x = b && y = a && wordExchange(op) = want)
+
+-- View an unsigned comparison with one literal as `variable < cut`.
+-- First put the literal on the right. For >= and > the lower interval
+-- is the else arm. Never turn an inclusive MAX into a wrapped boundary.
+partial def splitRelation(guard: u64) : u64 :=
+  if cell(cell(guard + 2)) = 1 then wordExchange(cell(guard)) else cell(guard)
+
+partial def splitCut(guard: u64, binder: u64) : u64 :=
+  if cell(guard) < 17 || cell(guard) > 20 then 0 else
+  let lhs := cell(guard + 2);
+  let rhs := cell(guard + 3);
+  let x := if cell(lhs) = 1 then rhs else lhs;
+  let k := if cell(lhs) = 1 then lhs else rhs;
+  if cell(x) != 5 || cell(x + 6) != 1 || cell(x + 7) != binder ||
+     cell(k) != 1 || cell(k + 6) != 1 then 0 else
+  let value := wordValue(cell(k + 1));
+  let op := splitRelation(guard);
+  if op = 17 || op = 20 then value else
+  if value = 18446744073709551615 then 0 else value + 1
+
+-- Call only for a validated split. Keep the two subtrees attached to
+-- their original intervals even when the predicate has reversed polarity.
+partial def splitArm(branch: u64, lower: bool) : u64 :=
+  let below := splitRelation(cell(branch + 2)) <= 18;
+  if below = lower then cell(branch + 3) else cell(branch + 4)

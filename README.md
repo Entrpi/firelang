@@ -82,7 +82,7 @@ We lost these three runtime tests on the first try. We changed the compiler, kep
 | Integer log10 | 2.06 ns | **0.92 ns** | Rust 1.84 ns | **1.99×** |
 | Edit distance, 2,556 pairs | 6.94 ms | **5.29 ms** | Tuned Zig SIMD 6.24 ms | **1.18×** |
 
-Integer times are medians per call in a loop. Edit distance measures the whole batch. Ratios use unrounded medians for these workloads. [See the methods and raw results](dist/in-this-town/benchmarks/Results.md).
+These historical medians use predictable integer inputs (time per call) and one edit-distance batch. The ARM64 backend recognizes a bounded Newton iteration, ordered threshold trees and a specific grid recurrence. The ratios describe those optimized paths, not general language performance. [Original methods and raw results](dist/in-this-town/benchmarks/Results.md) · [Repeat with mixed magnitudes and equivalent spellings](bench/upstream_int/README.md#mixed-inputs-and-equivalent-spellings).
 
 **Build times** matter when an agent makes hundreds of edits. Changing one of 32 functions took a median of **64.51 ms** to rebuild in Fire, **96.99 ms** with Rust via Cargo and **1,051.02 ms** with Zig. That’s 30 warm development rebuilds per tool on the same Mac. The build profiles differ. [Inspect all 30 samples](film/art/fire-rebuilds.txt) · [Run the benchmark](bench/builds.py)
 

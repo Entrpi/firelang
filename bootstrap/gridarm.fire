@@ -1,5 +1,5 @@
 -- The scheduler supplies disjoint destination and five immutable slices
--- of equal length. Advance exactly one, eight or sixteen elements per iteration.
+-- of equal length. All loads and stores stay within those slices.
 partial def gridLoads(i: u64, vector: bool) : u64 :=
   if i = 5 then 0 else
   let narrow := i >= 3;
@@ -13,7 +13,8 @@ partial def gridLoads(i: u64, vector: bool) : u64 :=
 -- Match the checked expression d + (if x != y && u >= d && l >= d then 1 else 0).
 -- The five resolved argument positions matter, not the function name or inputs.
 partial def gridInputs(e: u64, op: u64, a: u64, b: u64) : bool :=
-  cell(e) = op && neonInput(cell(e + 2)) = a && neonInput(cell(e + 3)) = b
+  cell(e) >= 15 && cell(e) <= 20 &&
+    wordPairIs(cell(e), neonInput(cell(e + 2)), neonInput(cell(e + 3)), op, a, b)
 
 partial def gridPairable(body: u64) : bool :=
   if cell(body) != 10 || neonInput(cell(body + 2)) != 0 then false else
@@ -45,6 +46,15 @@ partial def gridPackedBlock(pair: bool) : u64 :=
   let hi := if pair then gridPackedHalf(1) else 0;
   emit(if pair then 2894136320 else 1015088128) -- stp q0,q1 or str q0
 
+-- After at least one full vector, the final 1..15 cells can use the same
+-- loop at [length-16, length). Recomputing the overlap is safe: every lane
+-- reads only immutable inputs, and only the destination is written.
+partial def gridTailPointers(i: u64) : u64 :=
+  if i = 6 then 0 else
+  let shift := if i < 4 then 1024 else 0; -- halfwords then bytes
+  let move := emit(2332491776 + shift + i * 33); -- add xi, xi, x7, lsl #shift
+  gridTailPointers(i + 1)
+
 partial def gridPacked() : u64 :=
   let compare := emit(4043325663); -- cmp x6, #16
   let short := emit(0);
@@ -53,6 +63,14 @@ partial def gridPacked() : u64 :=
   let dec := emit(3506454726); -- sub x6, x6, #16
   let more := emit(4043325663);
   let again := emit(1409286146 + (loop - pc()) % 524288 * 32);
+  let tail := emit(0);
+  let done := emit(3596551104); -- exact multiple of 16
+  let partialBlock := patch(tail, 3036676102 + (pc() - tail) * 32); -- cbnz x6
+  let offset := emit(3506454727); -- sub x7, x6, #16
+  let pointers := gridTailPointers(0);
+  let full := imm(6, 16);
+  let finish := jumpTo(loop);
+  -- A sweep shorter than 16 must never move the pointers backwards.
   let exit := neonExit(short);
   let compare8 := emit(4043317471); -- cmp x6, #8
   let short8 := emit(0);

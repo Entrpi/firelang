@@ -55,3 +55,39 @@ the instruction bytes are unchanged. This private adapter relies on the
 current ARM64 object layout and the driver's input guarantees. It provides
 no public library ABI or sandbox. Zig ReleaseSafe retains safety checks
 with a trap on panic. Rust uses release optimization with panic abort.
+
+## Mixed inputs and equivalent spellings
+
+```sh
+python3 -B bench/upstream_int/run.py --mixed --rounds 18 --out .fire-build/upstream-int/mixed.json
+python3 -B bench/check_root.py
+python3 -B bench/check_threshold.py
+python3 -B bench/check_grid_emitter.py
+python3 -B bench/compare_edit.py --rounds 12 --out .fire-build/edit-comparison.json
+```
+
+The optional mixed run adds Apple Clang and Swift. It uses a separate workload,
+not Rust's predictable one. Python's `Random(42)` selects a bit width from 1
+through 64 for each of 65,536 inputs, draws that many random bits and replaces
+zero with one. Every implementation sees the same array. The harness validates
+each result, then times 48 passes per sample. Eighteen rounds rotate all nine
+implementations through every position twice. Interpret small differences in
+these throughput measurements cautiously; the indirect call and loop count too.
+
+| Fire expression | Variant A | Variant B |
+|---|---|---|
+| Square root | `y + q` instead of `q + y` | `x <= 1` instead of `x < 2` |
+| Log10 | `x <= 9` instead of `x < 10` | `10 > x` instead of `x < 10` |
+
+The driver compiles each variant independently. Rust and Zig use their standard
+libraries. The additional C11, C++20 and Swift controls use a bit-length estimate
+corrected against powers of ten, and a floating square root corrected with a
+full-width integer square. C and C++ compile the same source with Clang `-O3
+-mcpu=native -fno-math-errno`; Swift uses `-O`. These are implementation
+comparisons, not independent compiler families or a ranking of languages.
+
+The grid check exercises both byte operand orders and verifies that the paired
+instruction survives, rather than inferring that from noisy timings. The edit
+comparison times the checked recurrence against community Rust and Zig kernels
+and a tuned Zig SIMD implementation. All three optimizations still have
+eligibility conditions; they do not recognize arbitrary equivalent algorithms.

@@ -24,8 +24,13 @@ RENAMED = """@grid def independent(a:u64,b:u64,c:u64,h:u64,j:u64) : u64
 
 
 def cases():
-    yield 'matrix', (ROOT / 'bench/grid.fire').read_bytes(), True
+    matrix = (ROOT / 'bench/grid.fire').read_bytes()
+    yield 'matrix', matrix, True
+    yield 'swapped_matrix', matrix.replace(b'columns[c - 1] != rows[r - 1]',
+                                           b'rows[r - 1] != columns[c - 1]'), True
     yield 'renamed', RENAMED.encode(), True
+    yield 'mirrored', (RENAMED.replace('h != j', 'j != h').replace('b >= a', 'a <= b')
+                       .replace('c >= a', 'a <= c')).encode(), True
     for name, before, after in [
         ('equal_bytes', 'h != j', 'h = j'),
         ('strict_above', 'b >= a', 'b > a'),
