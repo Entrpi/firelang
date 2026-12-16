@@ -19,7 +19,7 @@ CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o "$work/.fire-bui
 goroot=$(go env GOROOT)
 if [ ! -f "$goroot/LICENSE" ]; then goroot=$goroot/..; fi
 cp "$goroot/LICENSE" "$work/lib/go-LICENSE"
-cp firec VERSION README.md SECURITY.md "$work/"
+cp firec VERSION LICENSE README.md SECURITY.md "$work/"
 mkdir "$work/docs"
 cp docs/fire-code.md "$work/docs/"
 # Optional portable driver and preview lab; not on the native agent path.

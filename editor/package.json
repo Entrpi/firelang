@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "publisher": "firelang",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "engines": { "vscode": "^1.85.0" },
   "categories": ["Programming Languages"],
   "main": "./extension.js",
@@ -33,7 +33,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.js",
-    "package": "vsce package --allow-missing-repository --skip-license --out fire-vscode.vsix"
+    "package": "vsce package --allow-missing-repository --out fire-vscode.vsix"
   },
   "dependencies": {
     "vscode-languageclient": "9.0.1",

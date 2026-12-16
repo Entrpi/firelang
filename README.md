@@ -133,3 +133,7 @@ The lab prints the winning recipe. You choose whether to use it. [Inspect the se
 A good first contribution is a small program that fails on your machine. Tell us what should happen, what happened instead, and which device you used. A test that catches a wrong answer can change what every future agent learns to optimize.
 
 [Open an issue](https://github.com/justrach/firelang/issues/new) · [Browse pull requests](https://github.com/justrach/firelang/pulls) · [Read the manifesto](https://firelang.si/blog/manifesto)
+
+## License
+
+Fire is available under the [MIT License](LICENSE).
