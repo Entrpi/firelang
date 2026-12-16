@@ -19,12 +19,14 @@ CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o "$work/.fire-bui
 goroot=$(go env GOROOT)
 if [ ! -f "$goroot/LICENSE" ]; then goroot=$goroot/..; fi
 cp "$goroot/LICENSE" "$work/lib/go-LICENSE"
-cp firec VERSION README.md SECURITY.md "$work/"
+cp firec VERSION LICENSE README.md SECURITY.md "$work/"
+mkdir "$work/docs"
+cp docs/fire-code.md "$work/docs/"
 # Optional portable driver and preview lab; not on the native agent path.
 cp fire syntax.py check.py proof.py lint.py backend.py native.py leaf.py arm64.py macho.py darwin.py \
    zig_port.py zig_bindings.py wasm.py wasm_bindings.py "$work/"
-cp harness/launch.sh harness/graff.sh "$work/harness/"
-for name in agent base codemode codetext context demo events execution files graff http interactions local main models preview process provider routes stream swarm tool toolbox websocket wire workspace; do
+cp harness/launch.sh "$work/harness/"
+for name in agent answer anthropic base codemode codetext context demo events execution files http interactions local main models preview process provider routes stream swarm swarmpatch swarmplan swarmtool swarmview terminal tool toolbox websocket wire workspace wsadvisers; do
     cp "harness/$name.fire" "$work/harness/"
 done
 for name in archive.py fixtures.py lab.py policy.py worker.js worker.sb; do cp "harness/lab/$name" "$work/harness/lab/"; done
@@ -34,7 +36,9 @@ done
 mkdir "$work/runtime/tools"
 cp runtime/tools/*.fire "$work/runtime/tools/"
 cp bootstrap/tools-runtime.sh bootstrap/link.sh bootstrap/build-cache.sh bootstrap/console.tbd bootstrap/project.sh bootstrap/tune.py "$work/bootstrap/"
-cp runtime/heap.c runtime/distances.c runtime/grid.h runtime/cache.c runtime/http.c runtime/websocket.m runtime/metal.h runtime/metal.m runtime/parallel.m runtime/plan.h runtime/tune.m "$work/runtime/"
+cp runtime/heap.c runtime/distances.c runtime/grid.h runtime/cache.c runtime/http.c runtime/chatgpt.c runtime/websocket.m runtime/metal.h runtime/metal.m runtime/parallel.m runtime/plan.h runtime/tune.m "$work/runtime/"
+cp bench/eval_providers.py bench/eval_responses.py bench/eval_interactions.py bench/eval_anthropic.py bench/eval_codemode.py bench/eval_swarm.py bench/eval_auto_swarm.py bench/eval_swarm_edit.py "$work/bench/"
+cp bench/climb_codemode.py bench/climb_swarm.py bench/climb_swarm_edit.py bench/code_walkthrough.py "$work/bench/"
 cp bench/diagonal.fire bench/levenshtein.fire bench/metal.fire bench/pairs.fire bench/levenshtein.m "$work/bench/"
 cp examples/broken.fire examples/queens.fire examples/ring.fire "$work/examples/"
 cp examples/tools/parallel.s examples/tools/search.s examples/tools/sample.csv examples/tools/sample.json examples/tools/README.md "$work/examples/tools/"

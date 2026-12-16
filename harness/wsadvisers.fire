@@ -1,0 +1,104 @@
+-- Only advisers share this prefix. Never fork the parent's tools or history.
+-- The seed lane stays idle until all advisers finish, so no child can race
+-- an advance of its source. The last input item is always the worker focus.
+partial def wsSeed(body: u64) : u64 :=
+  let root := wsRoot(body, "fire.seed");
+  let items := field(root, "input");
+  let trim := sys_cJSON_DeleteItemFromArray(items, sys_cJSON_GetArraySize(items) - 1);
+  let warm := apiNeed(sys_cJSON_AddFalseToObject(root, "generate"));
+  let frame := apiNeed(sys_cJSON_PrintUnformatted(root));
+  let drop := sys_cJSON_Delete(root);
+  let requests := store(rtRoot(), 5, ptr(rtRoot(), 5) + 1);
+  let state := streamBegin();
+  let status := if sys_fire_ws_send(frame) = 0 then 0 else wsRead(state, "fire.seed");
+  let free := sys_free(frame);
+  let response := ptr(state, 0);
+  let id := textOf(response, "id");
+  let usage := field(response, "usage");
+  let parent := store(rtRoot(), 23, 0);
+  let counts := if status = 1 && sys_cJSON_IsObject(usage) != 0 then httpUsage(usage) else 0;
+  let worker := store(rtRoot(), 23, 1);
+  let seed := if status = 1 && len(id) > 0 && len(id) <= 256 && sys_cJSON_GetArraySize(field(response, "output")) = 0 then cat(id, "") else 0;
+  let end := streamEnd(state);
+  seed
+
+-- Each slot owns its name and provisional decoder, and borrows the original
+-- body for one possible rejected-fork recovery. No replay on transport loss.
+partial def wsSendAdvice(slot: u64, seed: u64) : bool :=
+  let root := wsRoot(ptr(slot, 2), ptr(slot, 0));
+  let link := if seed = 0 then 0 else (
+    let input := apiNeed(sys_cJSON_DetachItemFromObjectCaseSensitive(root, "input"));
+    let focus := apiNeed(sys_cJSON_DetachItemFromArray(input, sys_cJSON_GetArraySize(input) - 1));
+    let release := sys_cJSON_Delete(input);
+    let only := apiNeed(sys_cJSON_AddItemToArray(apiNeed(sys_cJSON_AddArrayToObject(root, "input")), focus));
+    apiString(root, "previous_response_id", seed));
+  let frame := apiNeed(sys_cJSON_PrintUnformatted(root));
+  let drop := sys_cJSON_Delete(root);
+  let linked := store(slot, 4, seed);
+  let bytes := store(rtRoot(), 8, len(frame));
+  let sent := sys_fire_ws_send(frame);
+  let free := sys_free(frame);
+  sent != 0
+
+partial def wsLaunch(slots: u64, bodies: u64, ids: u64, i: u64, n: u64, seed: u64) : bool :=
+  if i = n then true else
+  let slot := slots + 40 * i;
+  let number := num(ptr(ids, i));
+  let lane := store(slot, 0, cat("fire.adviser.", number));
+  let free := sys_free(number);
+  let id := store(slot, 1, ptr(ids, i));
+  let body := store(slot, 2, ptr(bodies, i));
+  let decoder := store(slot, 3, streamBegin());
+  wsSendAdvice(slot, seed) && wsLaunch(slots, bodies, ids, i + 1, n, seed)
+
+partial def wsFind(slots: u64, n: u64, lane: u64) : u64 :=
+  if n = 0 then 0 else
+  let slot := slots + 40 * (n - 1);
+  if ptr(slot, 3) != 0 && eq(ptr(slot, 0), lane) then slot else wsFind(slots, n - 1, lane)
+
+partial def wsFinishAdvice(run: u64, slot: u64, ok: bool) : u64 :=
+  let id := ptr(slot, 1);
+  let worker := store(rtRoot(), 23, id);
+  let state := ptr(slot, 3);
+  let clear := store(slot, 3, 0);
+  let report := if ok then directReport(0, 0, state) else (let drop := streamEnd(state); 0);
+  acceptAdvice(run, id - 1, report, true)
+
+partial def wsDrain(run: u64, slots: u64, n: u64, pending: u64) : bool :=
+  if pending = 0 then true else
+  let packet := wsNext(1048576);
+  if packet = 0 then false else
+  let doc := ptr(packet, 0);
+  let slot := wsFind(slots, n, textOf(doc, "stream_id"));
+  let status := if slot = 0 then 0 else wsEvent(ptr(slot, 3), doc, ptr(packet, 1));
+  let free := sys_free(packet);
+  let drop := sys_cJSON_Delete(doc);
+  if status = 0 || status = 5 then false else
+  if status = 3 then wsDrain(run, slots, n, pending) else
+  -- acceptAdvice charges each completed worker. Reserve all outstanding
+  -- requests plus the final synthesis before allowing a full-input retry.
+  if status = 2 && ptr(slot, 4) != 0 && ptr(rtRoot(), 5) - ptr(rtRoot(), 31) + pending + 1 < callLimit() then (
+    let charge := store(rtRoot(), 5, ptr(rtRoot(), 5) + 1);
+    let end := streamEnd(ptr(slot, 3));
+    let fresh := store(slot, 3, streamBegin());
+    wsSendAdvice(slot, 0) && wsDrain(run, slots, n, pending)) else
+  let done := wsFinishAdvice(run, slot, status = 1);
+  wsDrain(run, slots, n, pending - 1)
+
+partial def wsDispose(run: u64, slots: u64, ids: u64, n: u64) : u64 :=
+  if n = 0 then sys_free(slots) else
+  let slot := slots + 40 * (n - 1);
+  let failed := if ptr(slot, 0) = 0 then acceptAdvice(run, ptr(ids, n - 1) - 1, 0, false) else
+    if ptr(slot, 3) = 0 then 0 else wsFinishAdvice(run, slot, false);
+  let free := sys_free(ptr(slot, 0));
+  wsDispose(run, slots, ids, n - 1)
+
+partial def wsAdvisers(run: u64, bodies: u64, ids: u64, n: u64) : u64 :=
+  let slots := buf(40 * n);
+  let seed := if wsFork() then wsSeed(ptr(bodies, 0)) else 0;
+  let ok := (!wsFork() || seed != 0) && wsLaunch(slots, bodies, ids, 0, n, seed) && wsDrain(run, slots, n, n);
+  let reset := if ok then 0 else (
+    let err := apiError("interrupted adviser stream; outstanding requests not replayed");
+    wsReset());
+  let free := sys_free(seed);
+  wsDispose(run, slots, ids, n)

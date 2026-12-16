@@ -1,0 +1,152 @@
+-- Slot 54 owns only the latest turn's view, never a continuation or an
+-- authorization. Trace events exclude tasks, code, evidence and report text.
+partial def swarmView() : u64 := ptr(rtRoot(), 54)
+partial def swarmTrace() : bool := eq(env("FIRE_SWARM_TRACE"), "1")
+partial def viewNow() : u64 := sys_clock_gettime_nsec_np(6) / 1000000
+partial def viewJob(i: u64) : u64 := sys_cJSON_GetArrayItem(field(swarmView(), "jobs"), i)
+
+partial def clearSwarmView() : u64 :=
+  let drop := sys_cJSON_Delete(swarmView());
+  store(rtRoot(), 54, 0)
+
+partial def viewEdges(dst: u64, src: u64, key: u64) : u64 :=
+  let list := field(src, key);
+  apiNeed(sys_cJSON_AddItemToObject(dst, key, if list = 0 then sys_cJSON_CreateArray() else sys_cJSON_Duplicate(list, 1)))
+
+partial def viewJobs(jobs: u64, i: u64, n: u64) : u64 :=
+  if i = n then 0 else
+  let row := blockObject(jobs, "");
+  let index := eventNumber(row, "worker", i + 1);
+  let wave := eventNumber(row, "wave", jobWave(i));
+  let name := if swarmPlan() != 0 then apiString(row, "name", jobName(i)) else (
+    let number := num(i + 1);
+    let label := cat("adviser-", number);
+    let key := apiString(row, "name", label);
+    let drop := sys_free(number);
+    sys_free(label));
+  let task := apiString(row, "task", if swarmPlan() = 0 then viewpoint(i) else textOf(swarmJob(i), "task"));
+  let edges := viewEdges(row, swarmJob(i), "after");
+  let waits := viewEdges(row, swarmJob(i), "depends_on");
+  viewJobs(jobs, i + 1, n)
+
+partial def startSwarmView(n: u64) : u64 :=
+  let view := store(rtRoot(), 54, apiNeed(sys_cJSON_CreateObject()));
+  let clock := eventNumber(view, "start", viewNow());
+  let jobs := apiNeed(sys_cJSON_AddArrayToObject(view, "jobs"));
+  viewJobs(jobs, 0, n)
+
+partial def viewEvidence(i: u64, reads: u64, size: u64) : u64 :=
+  let row := viewJob(i);
+  let count := eventNumber(row, "reads", reads);
+  eventNumber(row, "evidence_bytes", size)
+
+partial def viewList(row: u64, key: u64, label: u64) : u64 :=
+  let list := field(row, key);
+  if sys_cJSON_GetArraySize(list) = 0 then 0 else
+  let prefix := log(label);
+  let names := apiNeed(sys_cJSON_PrintUnformatted(list));
+  let shown := log(names);
+  sys_free(names)
+
+partial def viewNumber(row: u64, key: u64, unit: u64) : u64 :=
+  let number := meterNumber(countOf(row, key));
+  log(unit)
+
+partial def viewLine(row: u64, starting: bool) : u64 :=
+  let indent := log("  wave ");
+  let wave := viewNumber(row, "wave", " | ");
+  let label := log(textOf(row, "name"));
+  let handoff := viewList(row, "after", " <- ");
+  let wait := viewList(row, "depends_on", " waits ");
+  let sep := log(" | ");
+  let status := log(if starting then "dispatch" else textOf(row, "status"));
+  let why := if field(row, "reason") = 0 then 0 else (let space := log(": "); log(textOf(row, "reason")));
+  let verified := if field(row, "patch") = 0 then 0 else log(" (patch verified)");
+  let bar := log(" | ");
+  let reads := viewNumber(row, "reads", if countOf(row, "reads") = 1 then " read, " else " reads, ");
+  let evidence := viewNumber(row, "evidence_bytes", " B");
+  let cost := if field(row, "input") = 0 then 0 else (
+    let separator := log(" | ");
+    let input := viewNumber(row, "input", " in, ");
+    viewNumber(row, "output", " out"));
+  let duration := if starting then 0 else (let divider := log(" | "); viewNumber(row, "elapsed_ms", " ms"));
+  newline(2)
+
+partial def viewStart(ids: u64, k: u64, n: u64) : u64 :=
+  if k = n then 0 else
+  let i := ptr(ids, k) - 1;
+  let row := viewJob(i);
+  let clock := eventNumber(row, "start", viewNow());
+  let shown := if !swarmTrace() then 0 else if !jsonMode() then viewLine(row, true) else (
+    let event := newEvent("agent_start");
+    let key := apiString(event, "name", textOf(row, "name"));
+    let number := eventNumber(event, "worker", i + 1);
+    let wave := eventNumber(event, "wave", jobWave(i));
+    let reads := eventNumber(event, "reads", countOf(row, "reads"));
+    let size := eventNumber(event, "evidence_bytes", countOf(row, "evidence_bytes"));
+    let after := viewEdges(event, row, "after");
+    let waits := viewEdges(event, row, "depends_on");
+    sendEvent(event));
+  viewStart(ids, k + 1, n)
+
+partial def viewFinish(i: u64, status: u64, reason: u64, report: u64, text: u64) : u64 :=
+  let row := viewJob(i);
+  let state := apiString(row, "status", status);
+  let why := if reason = 0 then 0 else apiString(row, "reason", reason);
+  let start := countOf(row, "start");
+  let duration := eventNumber(row, "elapsed_ms", if start = 0 then 0 else viewNow() - start);
+  let input := if countOf(report, "input") = 0 then 0 else (
+    let tokens := eventNumber(row, "input", countOf(report, "input"));
+    eventNumber(row, "output", countOf(report, "output")));
+  let answer := if text = 0 then 0 else apiString(row, "report", text);
+  if swarmTrace() && !jsonMode() then viewLine(row, false) else 0
+
+partial def viewCount(n: u64, state: u64) : u64 :=
+  if n = 0 then 0 else
+  let row := viewJob(n - 1);
+  let hits := if eq(state, "reused") then eq(textOf(row, "reason"), state) else eq(textOf(row, "status"), state);
+  (if hits then 1 else 0) + viewCount(n - 1, state)
+
+partial def viewSummary(summary: u64) : u64 :=
+  let title := log("  swarm | ");
+  let ok := viewNumber(summary, "completed", " completed (");
+  let reuse := viewNumber(summary, "reused", " reused), ");
+  let fail := viewNumber(summary, "failed", " failed, ");
+  let skip := viewNumber(summary, "blocked", " blocked | ");
+  let duration := viewNumber(summary, "elapsed_ms", " ms");
+  newline(2)
+
+partial def finishSwarmView() : u64 :=
+  let view := swarmView();
+  let n := sys_cJSON_GetArraySize(field(view, "jobs"));
+  let summary := newEvent("swarm_end");
+  let ok := eventNumber(summary, "completed", viewCount(n, "completed"));
+  let reuse := eventNumber(summary, "reused", viewCount(n, "reused"));
+  let failed := eventNumber(summary, "failed", viewCount(n, "failed"));
+  let blocked := eventNumber(summary, "blocked", viewCount(n, "blocked"));
+  let duration := eventNumber(summary, "elapsed_ms", viewNow() - countOf(view, "start"));
+  let keep := apiNeed(sys_cJSON_AddItemToObject(view, "summary", summary));
+  if !swarmTrace() then 0 else if jsonMode() then sendEvent(apiNeed(sys_cJSON_Duplicate(summary, 1))) else viewSummary(summary)
+
+partial def traceSolo() : u64 :=
+  if jsonMode() then sendEvent(newEvent("swarm_skipped")) else note("  swarm | no workers requested")
+
+partial def viewDetail(row: u64, key: u64, title: u64) : u64 :=
+  if field(row, key) = 0 then 0 else
+  let label := log(title);
+  let text := apiNeed(sys_cJSON_PrintUnformatted(field(row, key)));
+  let shown := note(cleanBytes(text, 0));
+  sys_free(text)
+
+partial def viewRows(i: u64, reports: bool) : u64 :=
+  let row := viewJob(i);
+  if row = 0 then 0 else
+  let line := viewLine(row, false);
+  let task := if !reports then 0 else viewDetail(row, "task", "    assignment: ");
+  let report := if !reports then 0 else if field(row, "patch") != 0 then viewDetail(row, "patch", "    applied patch: ") else viewDetail(row, "report", "    unverified: ");
+  viewRows(i + 1, reports)
+
+partial def showSwarm(reports: bool) : u64 :=
+  if swarmView() = 0 then note("  No swarm on the latest turn. Use --swarm auto, --swarm N or --swarm-plan PATH.") else
+  let rows := viewRows(0, reports);
+  viewSummary(field(swarmView(), "summary"))

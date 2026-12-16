@@ -55,7 +55,7 @@ static void primary_checkout(char *root, const char *marker) {
 static const char *project_root(char *root) {
     char marker[PATH_MAX];
     struct stat st;
-    if (!realpath(".", root)) return "graff-scratch";
+    if (!realpath(".", root)) return "fire-scratch";
     while (root[1]) {
         int n = snprintf(marker, sizeof marker, "%s/.git", root);
         if (n >= 0 && (size_t)n < sizeof marker && lstat(marker, &st) == 0) {
@@ -66,7 +66,7 @@ static const char *project_root(char *root) {
         if (slash == root) break;
         *slash = 0;
     }
-    return "graff-scratch";
+    return "fire-scratch";
 }
 
 // Requests are encoded serially. The returned strings live for the process;
@@ -75,9 +75,9 @@ const char *fire_prompt_cache_key(uint64_t adviser) {
     static uuid_string_t key;
     static char children[4][48];
     if (!key[0]) {
-        char root[PATH_MAX], material[PATH_MAX + sizeof "graff-kimi-project-cache-v1"];
+        char root[PATH_MAX], material[PATH_MAX + sizeof "fire-project-cache-v1"];
         unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-        int n = snprintf(material, sizeof material, "graff-kimi-project-cache-v1%s", project_root(root));
+        int n = snprintf(material, sizeof material, "fire-project-cache-v1%s", project_root(root));
         CC_SHA256(material, (CC_LONG)n, digest);
         digest[6] = (digest[6] & 0x0f) | 0x50;
         digest[8] = (digest[8] & 0x3f) | 0x80;

@@ -9,22 +9,19 @@ if [ -x "$root/bin/code" ] && [ -f "$root/SHA256SUMS" ]; then
     bin="$root/bin/code"
     export FIRE_CODE_TOOLS="$root/bin"
 fi
-# Sign in outside the model loop; credentials stay with Graff.
+# Device sign-in is explicit and separate from inference. No browser launch.
 if [ "${1:-}" = login ]; then
     if [ "$#" -ne 2 ] || [ "$2" != chatgpt ]; then
-        echo 'Usage: fire code login chatgpt' >&2
-        exit 2
+        echo 'Usage: fire code login chatgpt' >&2; exit 2
     fi
-    graff=$(command -v graff || :)
-    case $graff in /*) ;; *) echo 'Fire Code: put graff on PATH to sign in with ChatGPT.' >&2; exit 2 ;; esac
-    case ${HOME:-} in /*) ;; *) echo 'Fire Code: ChatGPT sign-in requires an absolute HOME.' >&2; exit 2 ;; esac
-    exec /bin/sh "$root/harness/graff.sh" "$graff" --login "$HOME" chatgpt
+    command -v codex >/dev/null || { echo 'Install the OpenAI Codex CLI for device sign-in.' >&2; exit 2; }
+    exec codex login --device-auth -c 'cli_auth_credentials_store="file"'
 fi
 if [ "${1:-}" = lab ]; then
     shift
     exec python3 -I -B "$root/harness/lab/lab.py" "$@"
 fi
-for source in "$root"/harness/*.fire "$root/runtime/cache.c" "$root/runtime/http.c" "$root/runtime/websocket.m" "$root/.fire-build/firec" "$0"; do
+for source in "$root"/harness/*.fire "$root/runtime/cache.c" "$root/runtime/http.c" "$root/runtime/chatgpt.c" "$root/runtime/websocket.m" "$root/.fire-build/firec" "$0"; do
     [ "$bin" = "$root/.fire-build/code" ] || break
     if [ ! -x "$bin" ] || [ "$source" -nt "$bin" ]; then
         pkg-config --exists libcjson || { echo 'Code Mode needs cJSON (brew install cjson)' >&2; exit 1; }
@@ -40,10 +37,12 @@ for source in "$root"/harness/*.fire "$root/runtime/cache.c" "$root/runtime/http
             -c "$root/runtime/http.c" -o "$tmp/http.o"
         /usr/bin/xcrun --sdk macosx clang -arch arm64 -std=c11 -Os -Wall -Wextra -Werror \
             -c "$root/runtime/cache.c" -o "$tmp/cache.o"
+        /usr/bin/xcrun --sdk macosx clang -arch arm64 -std=c11 -Os -Wall -Wextra -Werror \
+            $(pkg-config --cflags libcjson) -c "$root/runtime/chatgpt.c" -o "$tmp/chatgpt.o"
         /usr/bin/xcrun --sdk macosx clang -arch arm64 -fobjc-arc -fblocks -Os -Wall -Wextra -Werror \
             -c "$root/runtime/websocket.m" -o "$tmp/websocket.o"
         /usr/bin/ld -arch arm64 -platform_version macos "${host%%.*}.0" "$version" \
-            -syslibroot "$sdk" "$tmp/code.o" "$tmp/http.o" "$tmp/cache.o" "$tmp/websocket.o" -o "$tmp/code" -lSystem -lcurl -framework Foundation -lobjc \
+            -syslibroot "$sdk" "$tmp/code.o" "$tmp/http.o" "$tmp/chatgpt.o" "$tmp/cache.o" "$tmp/websocket.o" -o "$tmp/code" -lSystem -lcurl -framework Foundation -lobjc \
             "$(pkg-config --variable=libdir libcjson)/libcjson.a"
         mv -f "$tmp/code" "$bin"
         rm -rf "$tmp"
@@ -63,18 +62,21 @@ build_tools() {
         done
     done
 }
-unset FIRE_CODE_MODE FIRE_CODE_PROVIDER FIRE_CODE_HTTP FIRE_CODE_STREAM FIRE_CODE_WS
+unset FIRE_CODE_MODE FIRE_CODE_PROVIDER FIRE_CODE_HTTP FIRE_CODE_STREAM FIRE_CODE_WS FIRE_WS_LANE FIRE_WS_FORK
 case ${1:-} in
     package)
         [ "$bin" = "$root/.fire-build/code" ] || { echo 'Package from the source checkout.' >&2; exit 2; }
         build_tools
         shift
         exec /bin/sh "$root/tools/package_code.sh" "$@" ;;
+    eval)
+        shift
+        exec python3 -I -B "$root/bench/eval_providers.py" "$root/firec" "$@" ;;
     --eval|--script) exec "$bin" "$@" ;;
     tool|climb|--local) build_tools; exec "$bin" "$@" ;;
 esac
 # No repository-supplied context path. The offline demo and help need no files.
-unset FIRE_CONTEXT_DIR FIRE_CONTINUE FIRE_CODE_JSON FIRE_CODE_SWARM FIRE_CODE_LIMIT FIRE_CODE_TOOL_LIMIT FIRE_CODE_PREVIEW
+unset FIRE_CONTEXT_DIR FIRE_CONTINUE FIRE_CODE_JSON FIRE_CODE_SWARM FIRE_SWARM_PLAN FIRE_SWARM_TRACE FIRE_SWARM_EDITS FIRE_CODE_LIMIT FIRE_CODE_TOOL_LIMIT FIRE_CODE_PREVIEW
 profile=
 case ${1:-} in base|normal) profile=$1; shift ;; esac
 if [ "$#" -eq 1 ] && [ "$1" = --demo ]; then cd "$root"; exec "$bin" "$@"; fi
@@ -84,21 +86,37 @@ if [ "$#" -eq 1 ] && [ "$1" = --demo-tools ]; then
     exec "$bin" "$@"
 fi
 if [ "$#" -eq 1 ] && { [ "$1" = --help ] || [ "$1" = --providers ]; }; then exec "$bin" "$@"; fi
-FIRE_GRAFF_BIN=$(command -v graff || :)
-export FIRE_GRAFF_BIN FIRE_GRAFF_DRIVER="$root/harness/graff.sh"
 if [ "${1:-}" = --models ]; then exec "$bin" "$@"; fi
-# A bare --model still names a Graff route. Resolve after parsing so the
-# provider and model options can appear in either order.
 selected_model=
+yolo=
+continuing=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --base|--normal)
             [ -z "$profile" ] || { echo 'Fire Code: choose one profile, base or normal.' >&2; exit 2; }
             profile=${1#--}; shift ;;
         --plan|--build) export FIRE_CODE_MODE=${1#--}; shift ;;
+        --yolo) yolo=1; shift ;;
+        -c|--continue) continuing=1; shift ;;
         --json) export FIRE_CODE_JSON=1; shift; continue ;;
         --stream) export FIRE_CODE_STREAM=1; shift ;;
+        --no-stream) export FIRE_CODE_STREAM=0; shift ;;
         --ws|--websocket) export FIRE_CODE_WS=1 FIRE_CODE_STREAM=1; shift ;;
+        --stream-id)
+            [ -n "${2:-}" ] || { echo 'Fire Code: --stream-id needs a name.' >&2; exit 2; }
+            export FIRE_WS_LANE="$2"; shift 2 ;;
+        --ws-fork) export FIRE_WS_FORK=1; shift ;;
+        --swarm-trace) export FIRE_SWARM_TRACE=1; shift ;;
+        --swarm-edit)
+            # Literal paths only. Colons delimit entries; no shell expansion.
+            case ${2:-} in ''|/*|.*|*/.*|*//*|*/|*[!a-zA-Z0-9_./-]*)
+                echo '--swarm-edit needs one visible relative file path.' >&2; exit 2 ;;
+            esac
+            [ "${#2}" -lt 1024 ] || { echo 'Swarm path too long.' >&2; exit 2; }
+            export FIRE_SWARM_EDITS="${FIRE_SWARM_EDITS:-}$2:"; shift 2 ;;
+        --swarm-plan)
+            [ -n "${2:-}" ] && [ -z "${FIRE_SWARM_PLAN:-}" ] || { echo 'Use one --swarm-plan PATH.' >&2; exit 2; }
+            export FIRE_SWARM_PLAN="$2"; shift 2 ;;
         --preview)
             [ -z "${FIRE_CODE_PREVIEW:-}" ] && [ -n "${2:-}" ] || { echo 'Use --preview balanced, tuned or one policy ID.' >&2; exit 2; }
             if [ "$2" = balanced ]; then
@@ -130,21 +148,52 @@ while [ "$#" -gt 0 ]; do
         *) break ;;
     esac
 done
+if [ -n "${FIRE_CODE_WS:-}" ] && [ "${FIRE_CODE_STREAM:-}" = 0 ]; then
+    echo 'Fire Code: --ws requires streaming.' >&2; exit 2
+fi
+if [ -n "${FIRE_SWARM_EDITS:-}" ] && { [ "${FIRE_CODE_SWARM:-}" != auto ] || [ "${FIRE_CODE_MODE:-}" = plan ]; }; then
+    echo '--swarm-edit requires --swarm auto in Normal build mode.' >&2; exit 2
+fi
+if [ -n "${FIRE_SWARM_PLAN:-}" ] && [ -n "${FIRE_CODE_SWARM:-}${FIRE_WS_FORK:-}" ]; then
+    echo 'Use --swarm-plan instead of --swarm or --ws-fork.' >&2; exit 2
+fi
+if [ -n "${FIRE_WS_LANE:-}${FIRE_WS_FORK:-}" ] && [ -z "${FIRE_CODE_WS:-}" ]; then
+    echo 'Fire Code: --stream-id and --ws-fork require --ws.' >&2; exit 2
+fi
 if [ -n "${FIRE_CODE_WS:-}" ] && [ -n "${FIRE_CODE_HTTP:-}" ]; then
     echo 'Fire Code: choose --ws or an explicit HTTP version, not both.' >&2
     exit 2
 fi
-case ${FIRE_CODE_PROVIDER:-} in
-    ''|graff)
-        if [ -n "$selected_model" ]; then export FIRE_MODEL="graff/$selected_model";
-        elif [ "${FIRE_CODE_PROVIDER:-}" = graff ]; then
-            case ${FIRE_MODEL:-} in ''|graff/*|chatgpt-new/*) ;; *) export FIRE_MODEL="graff/$FIRE_MODEL" ;; esac
-        fi ;;
-    *)
-        if [ -n "$selected_model" ]; then export FIRE_MODEL="$selected_model"; fi ;;
-esac
+# Normalize provider/model once, before computing a continuation key. With
+# an explicit provider the model is opaque (some IDs contain slashes).
+if [ -n "$selected_model" ]; then
+    if [ -z "${FIRE_CODE_PROVIDER:-}" ]; then
+        case $selected_model in
+            ?*/*) export FIRE_CODE_PROVIDER="${selected_model%%/*}"; selected_model=${selected_model#*/} ;;
+            *) echo 'Use --model provider/model or --provider ID --model MODEL.' >&2; exit 2 ;;
+        esac
+    fi
+    export FIRE_MODEL="$selected_model"
+elif [ -z "${FIRE_CODE_PROVIDER:-}" ]; then
+    case ${FIRE_MODEL:-} in
+        chatgpt-new/*|chatgpt/*) export FIRE_CODE_PROVIDER=chatgpt FIRE_MODEL="${FIRE_MODEL#*/}" ;;
+        graff/*) echo 'Retired route. Set FIRE_MODEL=chatgpt-new/MODEL or choose --provider.' >&2; exit 2 ;;
+    esac
+fi
+if [ "${FIRE_CODE_PROVIDER:-}" = chatgpt-new ]; then export FIRE_CODE_PROVIDER=chatgpt; fi
+if [ "${FIRE_CODE_PROVIDER:-}" = chatgpt ] && [ -n "${FIRE_API_URL:-}" ]; then
+    echo 'ChatGPT uses a fixed endpoint. Unset FIRE_API_URL.' >&2; exit 2
+fi
 case ${1:-} in --demo|--demo-tools|--local|tool|climb|package) echo 'Use local operations alone.' >&2; exit 2 ;; esac
-if [ "${FIRE_CODE_JSON:-}" = 1 ] && [ "$#" != 0 ] && [ "$1" != -c ] && [ "$1" != --continue ]; then
+# Pass authorization only in argv. Never inherit it from the environment
+# or write it to a continuation slot.
+if [ -n "$yolo" ]; then
+    if [ -n "${FIRE_CODE_JSON:-}${FIRE_CODE_PREVIEW:-}" ] || [ "${FIRE_CODE_MODE:-}" = plan ] || [ "${1:-}" = --allow-shell ]; then
+        echo 'Fire Code: --yolo cannot be combined with --plan, --json, --preview or --allow-shell.' >&2; exit 2
+    fi
+    set -- --yolo "$@"
+fi
+if [ "${FIRE_CODE_JSON:-}" = 1 ] && [ "$#" != 0 ]; then
     echo 'Fire Code: --json reads JSON lines from stdin, not prompt arguments' >&2; exit 2
 fi
 if [ -n "${FIRE_CODE_MODE:-}" ]; then
@@ -158,18 +207,19 @@ case $profile in
     *) echo 'Fire Code: FIRE_CODE_PROFILE must be base or normal.' >&2; exit 2 ;;
 esac
 export FIRE_CODE_PROFILE=$profile
-case ${FIRE_MODEL:-} in
-    graff/chatgpt-new/*) export FIRE_MODEL="${FIRE_MODEL#graff/}" ;;  # same continuation as before
-esac
-if [ "${1:-}" = -c ] || [ "${1:-}" = --continue ]; then
-    shift
+# Ask the terminal, not the project, for the initial prose width. stty
+# can fail on a pseudo-terminal that has no configured window size.
+if [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && [ -z "${FIRE_CODE_JSON:-}" ]; then
+    size=$(/bin/stty size 2>/dev/null || :)
+    export FIRE_CODE_COLUMNS="${size##* }"
+fi
+if [ -n "$continuing" ]; then
     # Separate Base from existing Normal sessions. Never hash credentials.
     case ${HOME:-} in /*) ;; *) echo 'Fire Code: -c requires an absolute HOME' >&2; exit 2 ;; esac
     workspace=$(pwd -P && printf .)
-    # Preserve pre-provider continuation slots for implicit and Graff routes.
     key=$({
         printf '%s\0%s\0%s\0' "$workspace" "${FIRE_MODEL:-}" "${FIRE_API_URL:-}"
-        if [ -n "${FIRE_CODE_PROVIDER:-}" ] && [ "$FIRE_CODE_PROVIDER" != graff ]; then
+        if [ -n "${FIRE_CODE_PROVIDER:-}" ]; then
             printf '%s\0' "$FIRE_CODE_PROVIDER"
         fi
         if [ "$profile" = base ]; then printf 'profile:base\0'; fi
@@ -183,7 +233,7 @@ if [ "${1:-}" = -c ] || [ "${1:-}" = --continue ]; then
             echo 'Fire Code: continuation needs private, owned directories' >&2; exit 2
         fi
     done
-    case ${1:-} in ''|-p|--allow-shell) ;; *) echo 'Use -c with a live session only' >&2; exit 2 ;; esac
+    case ${1:-} in ''|-p|--allow-shell|--yolo) ;; *) echo 'Use -c with a live session only' >&2; exit 2 ;; esac
     export FIRE_CONTEXT_DIR="$dir" FIRE_CONTINUE=1
     exec "$bin" "$@"
 fi

@@ -125,6 +125,7 @@ def measure(command, name, prefix, questions, restart=False, swarm=0):
             home = Path(work).resolve() / 'home'
             home.mkdir(mode=0o700)
             env = dict(os.environ, HOME=str(home))
+            env.setdefault('CODEX_HOME', str(Path.home() / '.codex'))
             command = [*command, '-c']  # Must follow all launcher options.
         try:
             batches = [[line] for line in lines] if restart else [lines]
@@ -172,10 +173,10 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__ + ' Live calls: 2 × turns × (1 + workers); default 10.',
         epilog='--restart and --swarm use a temporary HOME for private checkpoints. '
-               'Use a direct provider if Graff requires a saved login.')
+               'ChatGPT sign-in stays in the original CODEX_HOME.')
     parser.add_argument('binary', type=Path, help='packaged fire-code executable')
-    parser.add_argument('--provider', help='direct Fire Code provider ID (default: Graff)')
-    parser.add_argument('--model', required=True, help='direct model ID or Graff provider/model route')
+    parser.add_argument('--provider', help='native Fire Code provider ID')
+    parser.add_argument('--model', required=True, help='provider/model, or a model ID with --provider')
     parser.add_argument('--restart', action='store_true', help='start a fresh -c process per prompt')
     parser.add_argument('--swarm', type=int, choices=range(2, 9), default=0, help='advisers per prompt')
     parser.add_argument('--turns', type=int, choices=range(1, 6), default=5, help='turns per workload (default: 5)')

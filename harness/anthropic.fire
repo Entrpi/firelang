@@ -1,0 +1,117 @@
+-- Native Messages options. Do not send Claude-specific fields to other
+-- providers that happen to use the same message format.
+partial def anthropic() : bool := eq(providerId(), "anthropic")
+
+-- Encode major.minor as major * 100 + minor. A dated release like
+-- claude-sonnet-4-20250514 is 4.0, not a newer minor release.
+partial def claudeVersion(model: u64, prefix: u64) : u64 :=
+  if sys_strncmp(model, prefix, len(prefix)) != 0 then 0 else
+  let s := model + len(prefix);
+  let n := sys_strspn(s, "0123456789");
+  if n = 0 || n > 3 || (at(s, n) != 45 && at(s, n) != 0 && !eq(s + n, "[1m]")) then 0 else
+  let major := sys_strtoul(s, 0, 10) * 100;
+  if at(s, n) != 45 then major else
+  let minor := s + n + 1;
+  let digits := sys_strspn(minor, "0123456789");
+  if digits = 0 || digits > 2 then major else major + sys_strtoul(minor, 0, 10)
+
+partial def claudeBinding(model: u64) : bool :=
+  anthropic() && (claudeVersion(model, "claude-opus-") >= 505 || claudeVersion(model, "claude-sonnet-") >= 505 ||
+    claudeVersion(model, "claude-haiku-") >= 505 || claudeVersion(model, "claude-fable-") >= 501 ||
+    claudeVersion(model, "claude-mythos-") >= 501)
+
+partial def anthropicOptions(root: u64, model: u64) : u64 :=
+  if !anthropic() then eventNumber(root, "max_tokens", 4096) else
+  let opus := claudeVersion(model, "claude-opus-");
+  let sonnet := claudeVersion(model, "claude-sonnet-");
+  let bound := claudeBinding(model);
+  let always := bound || opus >= 500 || sonnet >= 500 || claudeVersion(model, "claude-fable-") > 0 || claudeVersion(model, "claude-mythos-") > 0;
+  let adaptive := always || opus >= 406 || sonnet >= 406 || eq(model, "claude");
+  let setting := env("FIRE_ANTHROPIC_EFFORT");
+  let effort := if len(setting) = 0 then "medium" else setting;
+  let top := eq(effort, "xhigh") || eq(effort, "max");
+  if !top && !eq(effort, "low") && !eq(effort, "medium") && !eq(effort, "high") then
+    die("FIRE_ANTHROPIC_EFFORT must be low, medium, high, xhigh or max.") else
+  -- The large thinking-inclusive budgets require streaming. Keep legacy
+  -- models' original limits when adaptive thinking is not available.
+  let limit := if !adaptive then 4096 else if !always || !streamTransport() then 16000 else if top then 128000 else 64000;
+  let max := eventNumber(root, "max_tokens", limit);
+  let config := if !bound && (eq(effort, "medium") || !(always || opus >= 405 || sonnet >= 406)) then 0 else
+    apiString(apiNeed(sys_cJSON_AddObjectToObject(root, "output_config")), "effort", effort);
+  if !adaptive then 0 else
+  let thinking := apiNeed(sys_cJSON_AddObjectToObject(root, "thinking"));
+  let mode := apiString(thinking, "type", "adaptive");
+  let display := apiString(thinking, "display", "summarized");
+  if !bound then 0 else
+  apiString(apiNeed(sys_cJSON_AddObjectToObject(thinking, "block_binding")), "prefix_mismatch_behavior", "drop_block")
+
+partial def anthropicCache() : bool := anthropic() && !eq(env("FIRE_ANTHROPIC_CACHE"), "off")
+
+partial def markAnthropicCache(item: u64) : u64 :=
+  let policy := apiNeed(sys_cJSON_AddObjectToObject(item, "cache_control"));
+  let ty := apiString(policy, "type", "ephemeral");
+  if eq(env("FIRE_ANTHROPIC_CACHE"), "1h") then apiString(policy, "ttl", "1h") else 0
+
+partial def anthropicSystem(root: u64, system: u64, tail: u64) : u64 :=
+  let blocks := apiNeed(sys_cJSON_AddArrayToObject(root, "system"));
+  let stable := blockObject(blocks, "text");
+  let head := apiString(stable, "text", system);
+  let anchor := markAnthropicCache(stable);
+  if tail = 0 then 0 else apiString(blockObject(blocks, "text"), "text", tail)
+
+-- Work on the emitted messages, after parallel results have been grouped.
+-- Mark the previous request's endpoint explicitly: one tool round can span
+-- more than the provider's 20-block lookback. Never mark assistant blocks.
+partial def anthropicBreakpoints(items: u64, n: u64, left: u64) : u64 :=
+  if n = 0 || left = 0 then 0 else
+  let item := sys_cJSON_GetArrayItem(items, n - 1);
+  if !eq(textOf(item, "role"), "user") then anthropicBreakpoints(items, n - 1, left) else
+  let blocks := field(item, "content");
+  let size := sys_cJSON_GetArraySize(blocks);
+  if size = 0 then anthropicBreakpoints(items, n - 1, left) else
+  let marked := markAnthropicCache(sys_cJSON_GetArrayItem(blocks, size - 1));
+  anthropicBreakpoints(items, n - 1, left - 1)
+
+partial def anthropicPrivate(kind: u64) : bool := eq(kind, "thinking") || eq(kind, "redacted_thinking")
+
+-- Thinking is opaque, not answer text. Retain only the signed fields the
+-- provider requires and never forward arbitrary response or transcript keys.
+partial def anthropicThought(dst: u64, item: u64) : bool :=
+  let kind := textOf(item, "type");
+  let redacted := eq(kind, "redacted_thinking");
+  let key := if redacted then "data" else "thinking";
+  if sys_cJSON_IsString(field(item, key)) = 0 || len(textOf(item, if redacted then "data" else "signature")) = 0 then false else
+  if dst = 0 then true else
+  let block := blockObject(dst, kind);
+  let value := apiString(block, key, textOf(item, key));
+  let sig := if redacted then 0 else apiString(block, "signature", textOf(item, "signature"));
+  true
+
+-- The transcript keeps one copy of public text and calls. An order vector
+-- stores only their boundaries and private blocks. A null dst validates a
+-- restored vector without constructing a request or executing a call.
+partial def anthropicOrder(dst: u64, order: u64, i: u64, text: u64, calls: u64, j: u64) : bool :=
+  let mark := sys_cJSON_GetArrayItem(order, i);
+  if mark = 0 then len(text) = 0 && j = sys_cJSON_GetArraySize(calls) else
+  if i >= 256 then false else
+  let kind := textOf(mark, "type");
+  if anthropicPrivate(kind) then anthropicThought(dst, mark) && anthropicOrder(dst, order, i + 1, text, calls, j) else
+  if eq(kind, "tool_use") then (
+    let call := sys_cJSON_GetArrayItem(calls, j);
+    if call = 0 then false else
+    let copy := if dst = 0 then 0 else wireCall(dst, call, true);
+    anthropicOrder(dst, order, i + 1, text, calls, j + 1)) else
+  let size := tokenField(mark, "bytes");
+  if !eq(kind, "text") || size > len(text) || (at(text, size) >= 128 && at(text, size) < 192) then false else
+  let copy := if dst = 0 then 0 else (
+    let span := apiNeed(sys_strndup(text, size));
+    let part := apiString(blockObject(dst, "text"), "text", span);
+    sys_free(span));
+  anthropicOrder(dst, order, i + 1, text + size, calls, j)
+
+partial def anthropicRestore(item: u64, msg: u64) : bool :=
+  let order := field(item, "anthropic_order");
+  if !anthropic() || order = 0 then true else
+  if !eq(textOf(msg, "role"), "assistant") || sys_cJSON_IsArray(order) = 0 ||
+     !anthropicOrder(0, order, 0, textOf(msg, "content"), field(msg, "tool_calls"), 0) then false else
+  apiNeed(sys_cJSON_AddItemToObject(msg, "anthropic_order", sys_cJSON_Duplicate(order, 1))) != 0

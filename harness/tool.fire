@@ -16,6 +16,11 @@ partial def addProposal(calls: u64, id: u64, op: u64, args: u64) : u64 :=
   let name := apiString(fn, "name", op);
   apiString(fn, "arguments", args)
 
+-- Policy is chosen at launch: deny, confirm, Bash only, fixed demo, or YOLO.
+-- It is never read from provider input, history, or a saved session.
+partial def yolo() : bool := ptr(rtRoot(), 2) = 4
+partial def autoShell(policy: u64) : bool := policy = 2 || policy = 4
+
 -- All model tool requests cross this boundary. Only a human can grant access.
 partial def visibleCommand(s: u64, i: u64) : bool :=
   let c := at(s, i);
@@ -24,13 +29,13 @@ partial def visibleCommand(s: u64, i: u64) : bool :=
 
 partial def permit(command: u64, seconds: u64) : bool :=
   let policy := ptr(rtRoot(), 2);
-  let arrow := log("  bash [");
+  let arrow := log(if terminal() then "    Timeout  " else "  bash [");
   let clock := meterNumber(seconds);
-  let suffix := log("s] ");
+  let suffix := if terminal() then (let row := note("s"); log("    $ ")) else log("s] ");
   let shown := note(command);
   if policy = 3 then !toolsDemo() && (eq(command, demoFirst()) || eq(command, demoSecond())) else
-  if policy = 2 then true else if policy = 0 then false else
-  confirm("  Run this command locally and share its output? [y/N] ")
+  if autoShell(policy) then true else if policy != 1 then false else
+  confirm(if terminal() then "    Run and share output? [y/N] " else "  Run this command locally and share its output? [y/N] ")
 
 partial def confirm(question: u64) : bool :=
   let prompt := log(question);
@@ -51,7 +56,9 @@ partial def bash(command: u64, seconds: u64) : u64 :=
   let g := store(argv, 6, "--norc");
   let h := store(argv, 7, "-c");
   let i := store(argv, 8, command);
-  let run := capture(argv, 0, 0, 16384);
+  let running := if color() then log("    Running Bash...") else 0;
+  let run := capture(argv, 0, 16384);
+  let done := if color() then uiClearLine() else 0;
   let release := sys_free(argv);
   let clean := sys_free(duration);
   run
@@ -78,7 +85,9 @@ partial def toolResponse(id: u64, body: u64) : u64 :=
   let key := sys_cJSON_AddStringToObject(msg, "tool_call_id", id);
   appendMessage(msg)
 
+-- Only fixed, local diagnostics go through this path, never process output.
 partial def toolFailure(id: u64, body: u64) : u64 :=
+  let shown := uiToolNote(id, false, body);
   let sent := toolResponse(id, body);
   if id = 0 then 1 else sent
 
@@ -86,6 +95,7 @@ partial def returnOutput(id: u64, run: u64, shell: bool) : u64 :=
   let code := ptr(run, 0);
   let data := ptr(run, 1);
   let truncated := ptr(run, 2) != 0;
+  let summary := uiToolOutput(id, data, shell, code, truncated);
   -- Code Mode consumes the payload, never a display prefix or a partial value.
   if id = 0 && !shell && code = 0 then (
     let save := store(rtRoot(), 47, if truncated then cat("codemode: tool output exceeds 16 KiB", "") else data);
@@ -98,7 +108,7 @@ partial def returnOutput(id: u64, run: u64, shell: bool) : u64 :=
   let preview := if shell then commandPreview(data, code != 0) else data;
   let content := cat(separator, preview);
   let freePreview := if preview = data then 0 else sys_free(preview);
-  let shown := if id = 0 then cleanBytes(content, 0) else note(if ptr(rtRoot(), 2) = 3 then cleanBytes(content, 0) else prefix);
+  let shown := if id = 0 then cleanBytes(content, 0) else if terminal() then 0 else note(if ptr(rtRoot(), 2) = 3 then cleanBytes(content, 0) else prefix);
   let sent := toolResponse(id, content);
   let release := sys_free(run);
   let a := sys_free(data);
@@ -109,6 +119,7 @@ partial def returnOutput(id: u64, run: u64, shell: bool) : u64 :=
   if id = 0 then code else sent
 
 partial def runTool(id: u64, name: u64, args: u64) : u64 :=
+  let shown := if terminal() then uiToolStart(id, name) else 0;
   if toolsDemo() then (
     let round := ptr(rtRoot(), 9);
     if ptr(rtRoot(), 2) != 3 || round < 1 || round > 6 || !eq(name, demoTool(round)) then die("unexpected demo operation") else
@@ -117,6 +128,7 @@ partial def runTool(id: u64, name: u64, args: u64) : u64 :=
     let drop := sys_cJSON_Delete(fixed);
     returnOutput(id, run, false)) else
   if !hasKit() && !eq(name, "bash") then toolFailure(id, "Denied. Fire Code Base only supports bash.") else
+  if eq(name, "swarm") then delegateJobs(id, args) else
   if eq(name, "codemode") then codeMode(id, textOf(args, "code")) else
   if kitName(name) then kitDispatch(id, name, args) else
   if planMode() && !(eq(name, "read_file") || eq(name, "todo_write") || eq(name, "todo_read")) then
@@ -126,9 +138,9 @@ partial def runTool(id: u64, name: u64, args: u64) : u64 :=
   let seconds := if timeout = 0 then 15 else if timeout > 60 then 60 else timeout;
   if !eq(name, "bash") && !eq(name, "shell") then namedTool(id, name, args) else
   if len(cmd) = 0 || len(cmd) > 16384 || !visibleCommand(cmd, 0) then
-    toolResponse(id, "Expected a nonempty, printable ASCII bash command up to 16 KiB.") else
+    toolFailure(id, "Expected a nonempty, printable ASCII bash command up to 16 KiB.") else
   if !permit(cmd, seconds) then
-    let notice := note("  denied: no shell approval");
+    let notice := if terminal() then 0 else note("  denied: no shell approval");
     toolFailure(id, "Denied. No shell approval; command did not run.")
   else let stale := clearRead(); returnOutput(id, bash(cmd, seconds), true)
 
@@ -140,7 +152,8 @@ partial def dispatch(calls: u64, i: u64) : u64 :=
   let args := sys_cJSON_ParseWithOpts(textOf(fn, "arguments"), 0, 1);
   let n := store(rtRoot(), 3, ptr(rtRoot(), 3) + 1);
   let reserve := if i = 0 then store(rtRoot(), 25, ptr(rtRoot(), 25) + sys_cJSON_GetArraySize(calls)) else 0;
-  let status := toolEvent(id, textOf(fn, "name"));
-  let event := runTool(id, textOf(fn, "name"), args);
+  let name := textOf(fn, "name");
+  let status := toolEvent(id, name);
+  let event := runTool(id, name, args);
   let release := sys_cJSON_Delete(args);
   dispatch(calls, i + 1)

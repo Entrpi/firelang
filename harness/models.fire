@@ -1,61 +1,19 @@
--- Select an exact provider/model pair from the installed Graff catalog.
--- Existing HTTP IDs stay opaque; only graff/ and the old ChatGPT route opt in.
--- Session slots 14,15: catalog snapshot and owned model name after a switch.
-partial def usesGraff(model: u64) : bool :=
-  sys_strncmp(model, "graff/", 6) = 0 || sys_strncmp(model, "chatgpt-new/", 12) = 0
-
-partial def graffRoute(model: u64) : u64 :=
-  if sys_strncmp(model, "graff/", 6) = 0 then model + 6 else model
-
-partial def modelCatalog() : u64 :=
-  let cached := ptr(rtRoot(), 14);
-  if cached != 0 then cached else
-  let raw := graffRun("--schema", "");
-  if raw = 0 then 0 else
-  let doc := sys_cJSON_ParseWithOpts(raw, 0, 1);
-  let free := sys_free(raw);
-  if sys_cJSON_IsArray(field(doc, "models")) = 0 then (
-    let drop := sys_cJSON_Delete(doc);
-    apiError("Graff CLI did not provide a model catalog")) else
-  let saved := store(rtRoot(), 14, doc);
-  doc
-
+-- Slot 15 owns the model name after an interactive switch.
 partial def validRoutePart(s: u64) : bool :=
   len(s) > 0 && at(s, 0) != 45 && sys_strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-:/") = len(s)
 
--- A nonempty target selects one route; otherwise print all matching IDs.
-partial def scanModels(items: u64, i: u64, provider: u64, target: u64, found: bool) : bool :=
-  let item := sys_cJSON_GetArrayItem(items, i);
-  if item = 0 then found else
-  let p := textOf(item, "provider");
-  let name := textOf(item, "name");
-  if (len(provider) != 0 && !eq(p, provider)) || !validRoutePart(p) || sys_strchr(p, 47) != 0 || !validRoutePart(name) then
-    scanModels(items, i + 1, provider, target, found) else
-  let prefix := cat(p, "/");
-  let id := cat(prefix, name);
-  let match := eq(target, id);
-  let shown := if len(target) = 0 then printAnswer(id) else 0;
-  let drop := sys_free(prefix);
-  let free := sys_free(id);
-  if match then true else scanModels(items, i + 1, provider, target, len(target) = 0 || found)
-
+-- Offline usage hints, not a remote entitlement check.
 partial def listModels(provider: u64) : u64 :=
-  let doc := modelCatalog();
-  if doc = 0 then 2 else
-  if scanModels(field(doc, "models"), 0, provider, "", false) then 0 else
-  let msg := note("No matching Graff provider. Use --models to see available IDs."); 2
-
-partial def knownModel(route: u64) : bool :=
-  let doc := modelCatalog();
-  if doc = 0 then false else
-  if len(route) != 0 && scanModels(field(doc, "models"), 0, "", route, false) then true else
-  let msg := note("Unknown Graff provider/model. See --models or run graff models refresh."); false
+  if len(provider) != 0 && !eq(provider, "chatgpt") && !eq(provider, "chatgpt-new") then (
+    let help := note("Use --provider ID --model MODEL with the provider's model ID. See --providers."); 2) else
+  let example := printAnswer("chatgpt-new/gpt-6.3-astra");
+  note("Example only. Use --providers for native routes; model availability depends on your account.")
 
 partial def showModel() : u64 :=
   let model := ptr(rtRoot(), 1);
   let label := log(providerId());
   let space := log(": ");
-  let text := cat(graffRoute(model), "");
+  let text := cat(model, "");
   let shown := note(cleanBytes(text, 0));
   sys_free(text)
 
@@ -65,22 +23,25 @@ partial def switchProvider(args: u64) : u64 :=
   let stop := rtSetByte(space, 0);
   changeRoute(args, space + 1)
 
-partial def switchModel(route: u64) : u64 := changeRoute("graff", route)
+partial def switchModel(route: u64) : u64 :=
+  let slash := sys_strchr(route, 47);
+  if slash = 0 || slash = route || !validRoutePart(slash + 1) then note("Use /model provider/model.") else
+  let split := rtSetByte(slash, 0);
+  changeRoute(route, slash + 1)
 
-partial def changeRoute(provider: u64, route: u64) : u64 :=
+partial def changeRoute(id: u64, route: u64) : u64 :=
+  let provider := if eq(id, "chatgpt-new") then "chatgpt" else id;
   if eq(env("FIRE_CONTINUE"), "1") then note("Saved sessions are route-specific; restart with the new provider and model and -c.") else
-  if wsEnabled() && !openaiResponses(provider) then note("--ws requires openai or openai-responses.") else
-  let graff := eq(provider, "graff");
-  if graff && !knownModel(route) then 0 else
-  if !graff && usesGraff(route) then note("Use a direct model ID, not a Graff route.") else
+  if wsEnabled() && !openaiResponses(provider) && !eq(provider, "chatgpt") then note("--ws requires openai, openai-responses or chatgpt.") else
   let url := env("FIRE_API_URL");
-  if !graff && ((eq(provider, "compatible") && len(url) = 0) || (len(url) != 0 && apiProtocol(url) = 0)) then note("Set a valid FIRE_API_URL.") else
-  if eq(provider, providerId()) && eq(graffRoute(ptr(rtRoot(), 1)), route) then showModel() else
-  if graff && directOptions() then note("HTTP and streaming options apply only to direct providers.") else
+  if eq(provider, "chatgpt") && wsNamed() then note("ChatGPT does not support --stream-id or --ws-fork.") else
+  if eq(provider, "chatgpt") && len(url) != 0 then note("ChatGPT requires FIRE_API_URL to be unset.") else
+  if (eq(provider, "compatible") && len(url) = 0) || (len(url) != 0 && apiProtocol(url) = 0) then note("Set a valid FIRE_API_URL.") else
+  if eq(provider, providerId()) && eq(ptr(rtRoot(), 1), route) then showModel() else
   if !routes(provider, route) then note("Unknown provider; see /providers.") else
   let close := sys_fire_http_reset();
   -- Never send the previous provider's history to a new route.
-  let name := cat(if graff then "graff/" else "", route);
+  let name := cat(route, "");
   let free := sys_free(ptr(rtRoot(), 15));
   let owned := store(rtRoot(), 15, name);
   let selected := store(rtRoot(), 1, name);
@@ -92,6 +53,7 @@ partial def changeRoute(provider: u64, route: u64) : u64 :=
   let counters := sys_memset(rtRoot() + 40, 0, 40);
   let clock := store(rtRoot(), 7, sys_time(0));
   let usage := sys_memset(rtRoot() + 128, 0, 32);
+  let cache := sys_memset(rtRoot() + 392, 0, 32);
   let detail := store(rtRoot(), 34, 0);
   let msg := note("  new model: context and meter cleared");
   showModel()

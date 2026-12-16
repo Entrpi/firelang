@@ -19,7 +19,7 @@ struct transfer {
 static CURLM *pool;
 static struct curl_slist *headers, *pin;
 static struct transfer jobs[MAX_BATCH];
-static int running, started;
+static int running, started, buffered;
 
 static size_t receive(char *data, size_t size, size_t count, void *ctx) {
     struct transfer *t = ctx;
@@ -46,7 +46,7 @@ uint64_t fire_http_end(void) {
     curl_slist_free_all(headers);
     curl_slist_free_all(pin);
     headers = pin = NULL;
-    running = started = 0;
+    running = started = buffered = 0;
     return 0;
 }
 
@@ -130,15 +130,37 @@ static char *frame(struct transfer *t) {
             }
         }
     }
-    if (!running && (t->pending || t->cursor != t->used)) t->error = "truncated event stream";
+    if (t->complete && (t->pending || t->cursor != t->used)) t->error = "truncated event stream";
     return NULL;
+}
+
+// Advisers may require SSE even for one remaining worker. Drain each
+// completed response separately; never interleave their event streams.
+uint64_t fire_http_buffer_batch(void) {
+    buffered = 1;
+    return 0;
+}
+
+char *fire_http_frame(uint64_t i) {
+    if (!buffered || i >= MAX_BATCH || !jobs[i].complete || jobs[i].error) return NULL;
+    return frame(&jobs[i]);
+}
+
+static int event_stream(struct transfer *t, long status) {
+    if (status < 200 || status >= 300) return 0;
+    char *mime = NULL;
+    curl_easy_getinfo(t->easy, CURLINFO_CONTENT_TYPE, &mime);
+    if (mime) return !strncasecmp(mime, "text/event-stream", 17);
+    // ChatGPT may omit Content-Type. Only recognize an actual SSE prefix;
+    // the normal decoder still requires a completed event and clean EOF.
+    return !strncmp(t->body, "event:", 6) || !strncmp(t->body, "data:", 5);
 }
 
 // Drain the batch, yielding complete SSE data records to Fire as they arrive.
 char *fire_http_next(void) {
     struct transfer *first = &jobs[0];
     for (;;) {
-        if (first->sse && !first->error) {
+        if (!buffered && first->sse && !first->error) {
             char *event = frame(first);
             if (event) return event;
         }
@@ -148,12 +170,10 @@ char *fire_http_next(void) {
             return NULL;
         }
         started = 1;
-        if (first->used && !first->sse && !jobs[1].easy) {
-            char *mime = NULL;
+        if (!buffered && first->used && !first->sse) {
             long status = 0;
-            curl_easy_getinfo(first->easy, CURLINFO_CONTENT_TYPE, &mime);
             curl_easy_getinfo(first->easy, CURLINFO_RESPONSE_CODE, &status);
-            first->sse = status >= 200 && status < 300 && mime && !strncasecmp(mime, "text/event-stream", 17);
+            first->sse = event_stream(first, status);
         }
         int left, completed = 0;
         CURLMsg *msg;
@@ -164,6 +184,7 @@ char *fire_http_next(void) {
             curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, &t);
             curl_easy_getinfo(msg->easy_handle, CURLINFO_RESPONSE_CODE, &status);
             curl_easy_getinfo(msg->easy_handle, CURLINFO_HTTP_VERSION, &version);
+            if (buffered) t->sse = event_stream(t, status);
             t->status = status;
             t->complete = completed = 1;
             t->version = version == CURL_HTTP_VERSION_2_0 ? "2" : version == CURL_HTTP_VERSION_1_1 ? "1.1" :

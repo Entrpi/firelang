@@ -63,13 +63,14 @@ export function mount(host: HTMLDivElement, image: HTMLImageElement, scene: numb
   };
   const state = motion(scene);
   let stopped = false, visible = false, paused = true, fallback = false;
+  let zeroGlow = false;
   let previous = 0, pending = 0, targetX = 1024, targetY = 1024;
   let painter: Painter | undefined;
   function render(now: number) {
     pending = 0;
     if (!painter || stopped || !visible || paused || document.hidden) return;
     if (!previous || now - previous >= 15) {
-      state.update(previous ? now - previous : 0, targetX, targetY);
+      state.update(previous ? now - previous : 0, targetX, targetY, zeroGlow);
       painter.paint();
       previous = now;
     }
@@ -96,7 +97,7 @@ export function mount(host: HTMLDivElement, image: HTMLImageElement, scene: numb
     if (stopped || (fallback && backend === 'WebGPU')) return next.close();
     painter?.close();
     painter = next;
-    state.update(0, targetX, targetY);
+    state.update(0, targetX, targetY, zeroGlow);
     painter.paint();
     host.replaceChildren(element);
     ready(backend);
@@ -112,6 +113,12 @@ export function mount(host: HTMLDivElement, image: HTMLImageElement, scene: numb
   webGPU(main, image, state, useFallback).then(p => install(main, p, 'WebGPU')).catch(useFallback);
   return {
     pause(value: boolean) { paused = value; sync(); },
+    setZeroGlow(value: boolean) {
+      if (zeroGlow === value || stopped) return;
+      zeroGlow = value;
+      state.update(0, targetX, targetY, zeroGlow);
+      painter?.paint();
+    },
     dispose() {
       stopped = true;
       cancelAnimationFrame(pending);

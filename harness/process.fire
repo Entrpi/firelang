@@ -31,18 +31,16 @@ partial def procClose(fds: u64, left: u64, first: u64) : u64 :=
   if fd >= first && sys_close(fd) != 0 then sys__exit(126) else
   procClose(fds + 8, left - 8, first)
 
-partial def procFork(argv: u64, cfg: u64, input: u64, output: u64, auth: u64) : u64 :=
+partial def procFork(argv: u64, cfg: u64, input: u64, output: u64, separate: bool) : u64 :=
   let pid := sys_fork() % 4294967296;
   if pid >= 2147483648 then die("cannot fork subprocess") else
   if pid != 0 then pid else
-  -- Either input or output may be fd 3: remap both before installing auth.
   if sys_dup2(input, 0) != 0 || sys_dup2(output, 1) != 1 then sys__exit(126) else
-  if auth = 0 && sys_dup2(output, 2) != 2 then sys__exit(126) else
-  if auth != 0 && sys_dup2(auth, 3) != 3 then sys__exit(126) else
+  if !separate && sys_dup2(output, 2) != 2 then sys__exit(126) else
   if sys_setrlimit(1, cfg + 32) != 0 then sys__exit(126) else
   let n := sys_proc_pidinfo(sys_getpid(), 1, 0, cfg + 48, 81920);
   if n = 0 || n >= 81920 || n % 8 != 0 then sys__exit(126) else
-  let closed := procClose(cfg + 48, n, if auth = 0 then 3 else 4);
+  let closed := procClose(cfg + 48, n, 3);
   let failed := sys_execve(ptr(argv, 0), argv, cfg);
   sys__exit(127)
 
@@ -75,10 +73,10 @@ partial def procConfig(ceiling: u64, tool: bool) : u64 :=
   let hard := store(cfg, 5, cap);
   cfg
 
--- Nonzero body selects provider mode (stdin JSON, fd 3 header, stderr inherited).
--- Otherwise stdin is empty and stdout and stderr share the capture file.
+-- Built-in tools with stdin keep diagnostics separate. Bash gets an empty
+-- stdin, a transcript path, and combined stdout/stderr. No credential fd.
 -- Caller owns both the three-word record and its NUL-terminated text.
-partial def capture(argv: u64, body: u64, header: u64, limit: u64) : u64 :=
+partial def capture(argv: u64, body: u64, limit: u64) : u64 :=
   if argv = 0 || ptr(argv, 0) = 0 || at(ptr(argv, 0), 0) != 47 then die("expected an absolute executable path") else
   if limit >= 2147483647 then die("subprocess output limit too large") else
   let cfg := procConfig(if body != 0 && limit >= 8388608 then limit + 1 else 8388608, body = 0);
@@ -86,16 +84,14 @@ partial def capture(argv: u64, body: u64, header: u64, limit: u64) : u64 :=
   let text := buf(limit + 1);
   let input := procFile(body, 3);
   let output := procFile(0, 3);
-  let auth := if body = 0 then 0 else procFile(header, 4);
   let fd := sys_fileno(output);
-  let pid := procFork(argv, cfg, sys_fileno(input), fd, if auth = 0 then 0 else sys_fileno(auth));
+  let pid := procFork(argv, cfg, sys_fileno(input), fd, body != 0);
   let code := procWait(pid, rec);
   let n := procRead(fd, text, 0, limit + 1);
-  if sys_fclose(input) != 0 || sys_fclose(output) != 0 || (auth != 0 && sys_fclose(auth) != 0) then
+  if sys_fclose(input) != 0 || sys_fclose(output) != 0 then
     die("cannot close subprocess file") else
   let end := sys_memset(text + limit, 0, 1);
-  -- Provider output is text, including any curl status trailer. Never let an
-  -- embedded NUL hide a suffix or turn a partial response into a complete one.
+  -- An embedded NUL must not hide a suffix of a text response.
   let exitCode := store(rec, 0, if body != 0 && code = 0 && n <= limit && len(text) != n then 1 else code);
   let content := store(rec, 1, text);
   let truncated := store(rec, 2, if n > limit || (code = 153 && n = ptr(cfg, 4)) then 1 else 0);

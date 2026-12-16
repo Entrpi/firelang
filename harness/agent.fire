@@ -20,7 +20,13 @@ partial def remember(calls: u64) : u64 :=
     note("  memory: replaced prior context with model summary"));
   sys_cJSON_Delete(args)
 
+partial def meterRoute() : u64 :=
+  let adapter := log(providerId());
+  let version := ptr(rtRoot(), 39);
+  if version = 0 then 0 else if eq(version, "ws") then log(" WebSocket") else (let prefix := log(" HTTP/"); log(version))
+
 partial def meter() : u64 :=
+  if terminal() then 0 else
   let a := log("  [requests ");
   let requests := meterNumber(ptr(rtRoot(), 5));
   let b := log(" | tools ");
@@ -32,8 +38,7 @@ partial def meter() : u64 :=
   let e := log(" | elapsed ");
   let clock := meterNumber(sys_time(0) - ptr(rtRoot(), 7));
   let seconds := log("s | ");
-  let adapter := log(providerId());
-  let http := if ptr(rtRoot(), 39) = 0 then 0 else if eq(ptr(rtRoot(), 39), "ws") then log(" WebSocket") else (let prefix := log(" HTTP/"); log(ptr(rtRoot(), 39)));
+  let route := meterRoute();
   let end := note(if ptr(rtRoot(), 19) = 0 then "]" else " | incomplete]");
   if hasBreakdown() then usageMeter() else 0
 
@@ -62,9 +67,10 @@ partial def agentLoop(round: u64) : u64 :=
     let settled := if round = 1 then clearSwarm() else 0;
     -- Terminal sanitization is in-place. Do not mutate a signed reply or
     -- invalidate its just-checkpointed prefix when rendering control bytes.
+    let solo := if swarmAuto() && swarmView() = 0 && swarmTrace() then traceSolo() else 0;
     let answer := if jsonMode() then turnEvent("turn", content) else if ptr(rtRoot(), 40) != 0 then 0 else (
       let display := cat(content, "");
-      let printed := printAnswer(display);
+      let printed := if terminal() then uiAnswer(display, false) else printAnswer(display);
       sys_free(display));
     let status := meter();
     0)
@@ -80,8 +86,10 @@ partial def agentLoop(round: u64) : u64 :=
 
 partial def ask(prompt: u64) : u64 :=
   let start := store(rtRoot(), 31, ptr(rtRoot(), 5));
+  let cache := sys_memset(rtRoot() + 400, 0, 24);
   let count := store(rtRoot(), 25, 0);
   let edited := loadContext(false);
+  let clean := clearSwarmView();
   let latest := store(rtRoot(), 4, prompt);
   let user := appendMessage(message("user", prompt));
   let n := ptr(rtRoot(), 20);

@@ -1,0 +1,53 @@
+Fire warm development builds on Apple M4 Pro, macOS 27.2.1 (26B131)
+
+Each round times an untouched build and a build after changing one helper.
+We run all three programs after every build to check their output. Tool order rotates.
+The headline uses the 30 edit samples per tool for 32 helpers from the two runs below.
+Each run started in a fresh project with one untimed build per tool and workload.
+The 1-helper and untouched measurements are separate controls.
+
+$ python3 -B bench/builds.py --functions 1 32 --rounds 18
+Darwin | arm64 | fire 0.1.0 | cargo 1.94.1 (29ea6fb6a 2026-03-24) | rustc 1.94.1 (e408947bf 2026-03-25) | zig 0.17.0
+Fire/Cargo dev, Zig debug
+Warm CLI wall time including linking when needed; excludes writes and output checks.
+Profiles differ in proofs, optimization, debug info and libraries. Zig uses its build cache, not a daemon.
+
+1 helpers, one changed per round, 18 rounds
+tool   case    median ms   samples (ms)
+Fire   no-op      19.53   25.17 17.56 20.20 31.02 18.90 19.59 23.25 17.60 18.72 33.69 17.37 19.12 22.30 18.62 19.67 26.49 17.95 19.48
+Fire   edit       59.30   49.83 61.06 59.15 52.14 61.36 60.59 52.03 59.55 60.70 50.62 56.32 60.79 57.61 59.45 76.54 58.67 58.19 60.45
+Cargo  no-op      23.07   23.34 28.03 21.42 24.07 29.01 23.16 22.98 28.14 21.01 24.37 26.53 19.84 21.89 28.15 20.01 22.88 21.95 19.47
+Cargo  edit      103.96   119.13 85.70 89.29 111.83 92.03 109.20 114.34 88.10 102.41 95.00 87.37 112.95 111.76 86.36 105.51 108.29 87.18 107.51
+Zig    no-op      50.47   44.43 49.72 59.39 52.47 48.64 51.23 48.25 47.84 64.06 54.17 46.42 65.29 44.31 52.01 58.36 43.60 42.95 61.41
+Zig    edit     1046.35   1044.35 1052.02 1027.02 1048.76 1049.84 1029.26 1031.64 1047.58 1022.46 1043.28 1045.13 1035.67 1053.20 1058.89 1165.21 1067.54 1058.34 1035.66
+
+32 helpers, one changed per round, 18 rounds
+tool   case    median ms   samples (ms)
+Fire   no-op      18.94   24.81 18.71 19.32 20.80 19.87 18.55 24.59 17.43 18.92 31.96 18.41 18.96 35.08 17.69 18.77 26.83 18.47 18.67
+Fire   edit       63.59   55.89 66.48 62.21 57.89 63.46 65.24 54.87 63.64 65.13 56.97 66.60 65.75 57.95 67.69 65.98 58.57 63.54 67.44
+Cargo  no-op      22.78   22.29 27.82 19.59 26.42 27.57 22.10 21.98 28.51 19.59 23.27 25.33 19.25 24.15 29.38 19.29 22.13 23.50 19.17
+Cargo  edit      110.65   117.32 95.02 110.79 101.01 91.37 98.61 115.22 88.46 111.09 121.76 91.04 112.96 110.50 92.91 111.61 124.15 91.75 113.37
+Zig    no-op      48.51   50.41 47.89 56.77 48.07 48.98 60.04 45.69 48.42 60.77 47.57 48.17 63.39 47.69 48.59 64.40 45.14 46.14 63.47
+Zig    edit     1047.63   1039.97 1052.96 1026.19 1042.75 1049.19 1032.92 1050.49 1072.80 1045.84 1046.07 1061.44 1032.63 1049.68 1070.14 1027.27 1082.26 1051.27 1041.79
+
+$ python3 -B bench/builds.py --functions 32 --rounds 12
+Darwin | arm64 | fire 0.1.0 | cargo 1.94.1 (29ea6fb6a 2026-03-24) | rustc 1.94.1 (e408947bf 2026-03-25) | zig 0.17.0
+Fire/Cargo dev, Zig debug
+Warm CLI wall time including linking when needed; excludes writes and output checks.
+Profiles differ in proofs, optimization, debug info and libraries. Zig uses its build cache, not a daemon.
+
+32 helpers, one changed per round, 12 rounds
+tool   case    median ms   samples (ms)
+Fire   no-op      18.57   19.89 18.09 18.61 27.84 18.66 18.49 34.09 18.53 18.20 22.86 17.56 18.46
+Fire   edit       66.15   66.29 68.08 69.64 57.99 63.89 66.01 57.15 69.46 67.09 60.66 67.09 63.89
+Cargo  no-op      22.59   20.63 28.09 21.42 22.80 26.83 20.25 22.39 25.94 20.98 25.77 28.56 19.89
+Cargo  edit       91.87   98.26 94.13 92.17 90.12 89.56 91.57 97.40 89.97 90.21 90.70 96.58 101.54
+Zig    no-op      46.42   47.53 47.65 43.56 45.03 54.91 45.24 46.30 48.22 44.78 46.54 47.76 44.00
+Zig    edit     1058.46   1066.13 1050.76 1037.30 1053.26 1052.99 1038.18 1063.59 1069.43 1060.34 1077.37 1063.34 1056.58
+
+SHA-256 of the local benchmark and Fire toolchain
+4ca4e232c6c8baf72efef5110f411ad86980fbad9e14c87dd4990a203b892fee  bench/builds.py
+3e3b33768a7ee93f7e2b8c81cc56f88d0cd832c7f552887c7e0b6607f7aa9489  .fire-build/firec
+37858638e20247d00bc07f079493d3db913b01c4a97317beb87df8be00e8ccec  ./fire
+a547b60017433bbc5f79bb5f93382a4744a88b8d7974205b7a05e72a5a6af11f  ./firec
+a04937b2da6fa0a6e991c5a6ba982d583698bae093b13a618c7a5afb13b70cbb  bootstrap/build-cache.sh

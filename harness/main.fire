@@ -19,7 +19,11 @@ partial def usage() : u64 :=
   let basic := note("  ./firec code base                      answer or ask to run Bash");
   let profile := note("  FIRE_CODE_PROFILE=normal|base          default profile; command line takes precedence");
   let direct := note("  ./firec code --provider ID --model MODEL [--stream] [--http2|--http1.1|--ws] [-c] [-p 'task']");
-  let ws := note("  --ws streams OpenAI Responses on a reusable WebSocket. /meter shows prompt cache reads.");
+  let live := note("  ChatGPT streams in interactive terminals. --stream enables headless deltas; --no-stream waits for the final answer.");
+  let ws := note("  --ws [--stream-id NAME] reuses a Responses WebSocket. /cache shows prompt cache reads.");
+  let fork := note("  OpenAI API: --ws --swarm N multiplexes advisers; --ws-fork warms their shared task for one extra call.");
+  let lanes := note("  ChatGPT supports --ws on the default lane only. Its advisers use parallel HTTP.");
+  let evals := note("  ./firec code eval   run offline provider protocol checks (Python 3)");
   let cacheHint := note("  Direct OpenAI and xAI use project cache keys. Set FIRE_PROMPT_CACHE_KEY='' to omit them.");
   let cacheModes := note("  FIRE_ANTHROPIC_CACHE=off disables ephemeral caching. FIRE_INTERACTIONS_STORE=0 disables Google storage with -c.");
   let b := note("  ./firec code --demo                    offline, two fixed local commands");
@@ -36,32 +40,41 @@ partial def usage() : u64 :=
   let preview := note("  ./firec code --preview balanced|tuned|ID  opt in to 4 KiB command previews for this run");
   let json := note("  ./firec code --json                    user JSONL in, events out, no file or shell access");
   let swarm := note("  ./firec code --swarm N -p 'task'       2..8 parallel advisers then synthesis");
+  let auto := note("  ./firec code normal --swarm auto       let the model delegate read-only jobs when useful");
+  let edits := note("  --swarm-edit FILE                     allow a scoped patch job in --swarm auto; repeat per file");
+  let trace := note("  --swarm-trace shows live steps; /swarm summarizes, /swarm reports shows untrusted output");
+  let jobs := note("  ./firec code --swarm-plan PATH         JSON jobs: name, task, optional depends_on, after and read-only code");
   let caps := note("  --max-model-calls 1..12  --max-run-tool-calls 0..96  (per turn, before -c/-p)");
   let d := note("  ./firec code -p 'task'                 one turn, no command execution");
   let stdin := note("  ./firec code -p -                      read a multiline task from stdin");
   let resume := note("  ./firec code -c [-p 'task']            start or continue a private saved session here");
   let e := note("  ./firec code --allow-shell -p 'task'   auto-approve local bash (not sandboxed)");
+  let yoloFlag := note("  ./firec code --yolo [-c] [-p 'task']   auto-approve enabled tools, including Bash and file changes; NO sandbox");
   let providers := note("  ./firec code --providers               list provider formats and credential variables offline");
   let http := note("  Direct HTTPS prefers HTTP/2 with 1.1 fallback; --http2 on loopback HTTP selects h2c.");
-  let models := note("  ./firec code --models [provider]       list Graff routes (not a login check)");
-  let auth := note("  ./firec code login chatgpt             sign in with ChatGPT via Graff");
-  let f := note("  ./firec code --model provider/model [-c] [-p 'task']  use your Graff login or saved key");
+  let models := note("  ./firec code --models [provider]       show an example ChatGPT route offline");
+  let auth := note("  ./firec code login chatgpt             ChatGPT device sign-in via Codex");
+  let f := note("  ./firec code --model provider/model [-c] [-p 'task']  use the native provider adapter");
   let g := note("HTTP: set FIRE_MODEL and AI_GATEWAY_API_KEY, or FIRE_MODEL, FIRE_API_URL and optional FIRE_API_KEY.");
-  note("Session: /providers  /provider ID MODEL  /models [provider]  /model [provider/model] (fresh context)  /tools  /plan  /build  /policy [climb|baseline|reset]  /todo  /context  /compact (keep last turn)  /meter  /reset  /quit")
+  note("Session: /providers  /provider ID MODEL  /models [provider]  /model [provider/model] (fresh context)  /tools  /plan  /build  /policy [climb|baseline|reset]  /todo  /context  /compact (keep last turn)  /trace  /cache  /meter  /reset  /quit")
 
 partial def repl() : u64 :=
-  let prompt := log("fire> ");
+  let prompt := if terminal() then uiLead(true) else log("fire> ");
   let line := inputLine();
   if line = 0 || eq(line, "/quit") || eq(line, "/exit") then 0 else
   let turn := if eq(line, "") then 0 else
-              if eq(line, "/help") then usage() else
+              if eq(line, "/help") then (if terminal() then uiHelp() else usage()) else
               if eq(line, "/providers") then listProviders() else
               if sys_strncmp(line, "/provider ", 10) = 0 then switchProvider(line + 10) else
               if eq(line, "/models") then listModels("") else
               if sys_strncmp(line, "/models ", 8) = 0 then listModels(line + 8) else
               if eq(line, "/model") then showModel() else
               if sys_strncmp(line, "/model ", 7) = 0 then switchModel(line + 7) else
-              if eq(line, "/meter") then meter() else
+              if sys_strncmp(line, "/cache", 6) = 0 && (at(line, 6) = 0 || at(line, 6) = 32 || at(line, 6) = 9 || at(line, 6) = 13) then uiPromptCache() else
+              if eq(line, "/meter") then (if terminal() then uiMeter() else meter()) else
+              if eq(line, "/trace") then uiTrace() else
+              if eq(line, "/swarm") then showSwarm(false) else
+              if eq(line, "/swarm reports") then showSwarm(true) else
               if eq(line, "/tools") then listTools() else
               if eq(line, "/plan") then kitMode(1) else
               if eq(line, "/build") then kitMode(2) else
@@ -70,7 +83,7 @@ partial def repl() : u64 :=
               if eq(line, "/context") then showContext() else
               if eq(line, "/compact") then compactContext() else
               if eq(line, "/reset") then (let cleared := clearTools(); let fresh := resetHistory(); let saved := saveContext(); note("  context cleared")) else
-              ask(line);
+              if terminal() then uiAsk(line) else ask(line);
   let free := sys_free(line);
   repl()
 
@@ -80,7 +93,7 @@ partial def start(model: u64, policy: u64, prompt: u64) : u64 :=
   let limits := configure();
   let mode := env("FIRE_CODE_MODE");
   let tools := store(rtRoot(), 32, if eq(mode, "plan") then 1 else if eq(mode, "build") then 2 else 0);
-  if planMode() && policy = 2 then die("--plan cannot auto-approve shell commands") else
+  if planMode() && autoShell(policy) then die("--plan cannot auto-approve shell commands") else
   let preview := previewSetup(policy);
   if jsonMode() && (prompt != 0 || policy != 0) then die("--json accepts only user events on stdin") else
   let configured := store(rtRoot(), 1, model);
@@ -88,10 +101,11 @@ partial def start(model: u64, policy: u64, prompt: u64) : u64 :=
   let clock := store(rtRoot(), 7, sys_time(0));
   let fresh := resetHistory();
   let session := openContext();
-  let warning := if policy = 2 then note("Auto-approving shell commands with your user permissions. No sandbox.") else 0;
+  let warning := if yolo() then note("YOLO: auto-approving enabled tools with your user permissions. No sandbox. Results go to your provider.") else
+    if policy = 2 then note("Auto-approving shell commands with your user permissions. No sandbox.") else 0;
   if jsonMode() then jsonLoop() else
   if prompt != 0 then ask(prompt) else
-  let greeting := note(if hasKit() then "Fire Code Normal | /help for commands | tool output goes to your provider" else "Fire Code Base | /help for commands | tool output goes to your provider");
+  let greeting := uiWelcome();
   repl()
 
 partial def cli(argc: u64, argv: u64) : u64 :=
@@ -113,14 +127,20 @@ partial def cli(argc: u64, argv: u64) : u64 :=
   if argc = 1 then start(env("FIRE_MODEL"), if len(env("FIRE_CODE_JSON")) = 0 && sys_isatty(0) = 1 && sys_isatty(2) = 1 then 1 else 0, 0) else
   if argc = 3 && eq(mode, "-p") then start(env("FIRE_MODEL"), 0, taskArg(ptr(argv, 2))) else
   if argc = 4 && eq(mode, "--allow-shell") && eq(ptr(argv, 2), "-p") then start(env("FIRE_MODEL"), 2, taskArg(ptr(argv, 3))) else
+  if eq(mode, "--yolo") then (
+    if argc = 4 && eq(ptr(argv, 2), "-p") then start(env("FIRE_MODEL"), 4, taskArg(ptr(argv, 3))) else
+    if argc != 2 || sys_isatty(0) != 1 || sys_isatty(2) != 1 then die("--yolo needs an interactive terminal or -p 'task'.") else
+    start(env("FIRE_MODEL"), 4, 0)) else
   let help := usage();
   2
 
 partial def main(argc: u64, argv: u64) : u64 :=
-  let root := rtSetRoot(sys_calloc(48, 8));
+  let root := rtSetRoot(sys_calloc(56, 8));
   if root = 0 then sys_exit(2) else
   let policy := store(root, 33, navDefaultPolicy());
   let status := cli(argc, argv);
   let socket := wsReset();
   let close := sys_fire_http_reset();
+  let view := clearSwarmView();
+  let plan := sys_cJSON_Delete(swarmPlan());
   sys_exit(status)

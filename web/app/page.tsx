@@ -4,17 +4,35 @@ import CopyGuide from './copy-guide';
 import Examples from './examples';
 import Navigation from './navigation';
 import Scene from './scene';
+import { origin, share } from './share';
+
+const description = 'Fire is a programming language for AI agents, built to evolve with them. Explore checkable contracts and see how agents improve the compiler.';
+export const metadata = {
+  ...share({
+    title: 'Fire | A programming language for AI agents', description,
+    path: '/', image: '/share/fire.png',
+    alt: 'Fire. A programming language for AI agents, built to evolve with them. A pixel volcano glows at night.',
+  }),
+  alternates: { canonical: '/', types: { 'text/markdown': '/skill.md' } },
+};
+
+const website = {
+  '@context': 'https://schema.org', '@type': 'WebSite', name: 'Fire',
+  alternateName: 'Firelang', url: origin, description, inLanguage: 'en',
+  sameAs: 'https://github.com/justrach/firelang',
+};
 
 export default function Home() {
   const guide = readFileSync('public/skill.md', 'utf8');
   return <>
+    <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(website) }} />
     <Navigation />
     <main>
       <section className="hero" id="overview" aria-labelledby="fire">
         <Scene />
         <div className="wrap headline">
           <h1 id="fire">Fire</h1>
-          <p>The first programming language made for agents, not humans.</p>
+          <p>A programming language for AI agents, built to evolve with them.</p>
           <div className="ctas">
             <a className="primary" href="#docs">Get started <ArrowRight size={18} /></a>
             <CopyGuide guide={guide} />
@@ -28,7 +46,7 @@ export default function Home() {
             <span className="eyebrow">Documentation</span>
             <h2>Get started</h2>
             <p>Fire compiles to native executables for Linux, Windows and macOS. The compiled program runs without Python, JavaScript or Zig.</p>
-            <p>Run these commands from a Fire checkout. On Windows, use <code>.\firec.cmd</code> instead of <code>./firec</code>.</p>
+            <p>Run these commands from a <a href="https://github.com/justrach/firelang"><u>Fire checkout</u></a>. On Windows, use <code>.\firec.cmd</code> instead of <code>./firec</code>.</p>
             <a className="text-link" href="/skill.md" type="text/markdown">Read the agent guide <ArrowRight size={16} /></a>
           </div>
           <div className="instructions">
@@ -82,6 +100,6 @@ export default function Home() {
         </ol>
       </section>
     </main>
-    <footer><div className="wrap"><a className="brand" href="#overview"><img src="/icon.svg" width="21" height="24" alt="" />Fire</a><span>firelang.si</span></div></footer>
+    <footer><div className="wrap"><a className="brand" href="#overview"><img src="/icon.svg" width="21" height="24" alt="" />Fire</a><a className="text-link" href="/blog/manifesto">Read the manifesto <ArrowRight size={16} /></a></div></footer>
   </>;
 }
