@@ -35,6 +35,16 @@ def cases(root, case):
             ('Say hi again. Reply with only hi. No tools.', lambda s: s.lower() == 'hi'),
             ('From the earlier results, what were the four STAGE_ID strings in order scene, tiles, shade, frame? '
              'Reply with only those exact strings separated by single spaces. Do not read files again.', lambda s: s == tags)]
+    if case == 'project':
+        # Exercise two native projections, not just read_file and peek. Both
+        # inputs fit the workspace limit but full reads waste most of a turn.
+        tag = secrets.token_hex(6)
+        counts = [secrets.randbelow(1000) for _ in range(320)]
+        (root / 'build.json').write_text(json.dumps({'history': list(range(1500)), 'release': {'tag': tag}}))
+        (root / 'jobs.csv').write_text(''.join(f'job-{i},{n}\n' for i, n in enumerate(counts)))
+        return [('Read only. Get release.tag from build.json and the sum of column 2 in jobs.csv '
+                 '(comma-separated, no header). Reply with only the tag and the sum separated by one space.',
+                 lambda s: s == f'{tag} {sum(counts)}')]
     # Evidence away from the head, followed by a question that requires a
     # different region of the same snapshot. Blind truncation cannot pass.
     first, last = secrets.token_hex(5), secrets.token_hex(5)
@@ -50,7 +60,8 @@ def approve(block, paths):
     # multiline shell proposal as a file permission request.
     if not block.endswith(FILE_QUESTION):
         return False
-    match = re.fullmatch(rb'(?:  \[(?:requests|input) [^\n]*\]\n)*  (read_file|fgrep|ffd|fdu|fjq|fawk) (\{[^\n]*\})\n',
+    # Direct native calls in one batch log an exit code before the next prompt.
+    match = re.fullmatch(rb'(?:  \[(?:requests|input) [^\n]*\]\n|exit=0\n)*  (read_file|fgrep|ffd|fdu|fjq|fawk) (\{[^\n]*\})\n',
                          block[:-len(FILE_QUESTION)])
     return bool(match and json.loads(match[2]).get('path') in paths)
 
@@ -85,13 +96,14 @@ def drive(master, home, root, tasks, verbose):
     if verbose:
         for call in calls:
             print(json.dumps(call), file=sys.stderr)
-    meters = re.findall(rb'  \[requests (\d+) \| tools (\d+) [^\n]+\]', log)
+    meters = re.findall(rb'  \[requests (\d+) \| tools (\d+) \| request bytes (\d+) [^\n]+\]', log)
     usage = USAGE.findall(log)
     inputs, cached, outputs = usage[-1] if usage and len(usage) == len(meters) else (None, None, None)
     return dict(checks=checks, seconds=round(time.monotonic() - start, 2),
                 requests=int(meters[-1][0]) if meters else None, reads=reads, denied=denied,
                 codemode=sum(c['name'] == 'codemode' for c in calls),
                 tool_bytes=sum(len(s.encode()) for s in results),
+                request_bytes=sum(int(m[2]) for m in meters) if meters and int(meters[-1][0]) == len(meters) else None,
                 input_tokens=int(inputs) if inputs else None, output_tokens=int(outputs) if outputs else None,
                 uncached=int(inputs) - int(cached) if cached else None,
                 websocket=b' WebSocket]' in log)
@@ -135,12 +147,14 @@ def trial(firec, model, key, case, verbose, lines):
 
 def evaluate(args, firec, model, key, lines):
     rows = []
-    for case in (['render', 'lookup'] if args.case == 'both' else [args.case]):
+    selected = {'both': ['render', 'lookup'], 'all': ['render', 'lookup', 'project']}
+    for case in selected.get(args.case, [args.case]):
         for run in range(args.repeat):
             row = trial(firec, model, key, case, args.verbose, lines)
             print(json.dumps(dict(model=model, case=case, run=run + 1, lines=lines, **row)), flush=True)
-            rows.append(row)
-    if any(not all(r['checks']) or r['denied'] or not r['codemode'] for r in rows):
+            rows.append(dict(case=case, **row))
+    if any(not all(r['checks']) or r['denied'] or not r['reads'] or
+           (r['case'] != 'project' and not r['codemode']) for r in rows):
         return None
     # Prefer fewer round trips, then less tool traffic. Cache warmth and
     # token accounting vary across routes, so keep them out of the ranking.
@@ -171,7 +185,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('firec', type=Path)
     parser.add_argument('--model', action='append', help='repeat provider/model for each live route; default Astra')
-    parser.add_argument('--case', choices=['render', 'lookup', 'both'], default='both')
+    parser.add_argument('--case', choices=['render', 'lookup', 'project', 'both', 'all'], default='both')
     parser.add_argument('--repeat', type=int, choices=range(1, 11), default=1)
     parser.add_argument('--verbose', action='store_true', help='show model tool choices on stderr')
     parser.add_argument('--climb', action='store_true', help='test up to five preview sizes; report a recommendation only')
@@ -191,7 +205,7 @@ def main():
             failed = True
             continue
         if args.climb:
-            if args.case == 'lookup':
+            if args.case in ('lookup', 'project'):
                 parser.error('--climb needs the render case')
             failed |= not climb(args, firec, model, key)
         else:

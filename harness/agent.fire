@@ -80,9 +80,11 @@ partial def agentLoop(round: u64) : u64 :=
   else
     let cursor := interactionAccept(reply);
     let consumed := if round = 1 then clearSwarm() else 0;
-    let executed := executeBatch(reply, calls);
+    let exact := executeBatch(reply, calls);
+    let answer := if exact = 0 then 0 else if jsonMode() then turnEvent("turn", exact) else
+      if terminal() then uiAnswer(exact, false) else printAnswer(exact);
     let status := meter();
-    agentLoop(round + 1)
+    if exact = 0 then agentLoop(round + 1) else (let drop := sys_free(exact); 0)
 
 partial def ask(prompt: u64) : u64 :=
   let start := store(rtRoot(), 31, ptr(rtRoot(), 5));

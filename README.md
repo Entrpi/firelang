@@ -96,7 +96,9 @@ The Apple Silicon `fire-executables` archive includes two executables: **`firela
 firelang --version
 firelang check examples/ring.fire   # inside the unpacked kit
 firecode --demo-tools
-firecode acp --model "$FIRE_MODEL" --ws  # set FIRE_MODEL to a supported model first
+firecode login                       # approve the matching code on codegraff.com
+firecode                             # default: codegraff/mimo-v2.6-pro
+firecode acp                         # for an ACP v2 editor after sign-in
 ```
 
 Maintainers: run **Fire downloads** to produce a downloadable workflow artifact. To attach the files to an existing GitHub release, run it from that release’s tag and select **Attach**. Existing assets are never overwritten. Build locally on Apple Silicon with Go, `cjson` and the compiler dependencies below:

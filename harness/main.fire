@@ -53,7 +53,8 @@ partial def usage() : u64 :=
   let yoloFlag := note("  ./firec code --yolo [-c] [-p 'task']   auto-approve enabled tools, including Bash and file changes; NO sandbox");
   let providers := note("  ./firec code --providers               list provider formats and credential variables offline");
   let http := note("  Direct HTTPS prefers HTTP/2 with 1.1 fallback; --http2 on loopback HTTP selects h2c.");
-  let models := note("  ./firec code --models [provider]       show an example ChatGPT route offline");
+  let models := note("  ./firec code --models [provider]       show example routes offline");
+  let login := note("  ./firec code login [codegraff]         sign in at codegraff.com (default: codegraff/mimo-v2.6-pro)");
   let auth := note("  ./firec code login chatgpt             ChatGPT device sign-in via Codex");
   let f := note("  ./firec code --model provider/model [-c] [-p 'task']  use the native provider adapter");
   let g := note("HTTP: set FIRE_MODEL and AI_GATEWAY_API_KEY, or FIRE_MODEL, FIRE_API_URL and optional FIRE_API_KEY.");
@@ -98,6 +99,7 @@ partial def start(model: u64, policy: u64, prompt: u64) : u64 :=
   let preview := previewSetup(policy);
   if policy = 5 && (!jsonMode() || !planMode()) then die("ACP worker requires JSON and Plan mode") else
   if jsonMode() && (prompt != 0 || (policy != 0 && policy != 5)) then die("--json accepts only user events on stdin") else
+  let signin := if codegraff() then graffSetup(policy) else 0;
   let configured := store(rtRoot(), 1, model);
   let auth := store(rtRoot(), 2, policy);
   let clock := store(rtRoot(), 7, sys_time(0));
@@ -114,6 +116,8 @@ partial def cli(argc: u64, argv: u64) : u64 :=
   let mode := if argc > 1 then ptr(argv, 1) else "";
   if eq(mode, "--eval") || eq(mode, "--script") then codeOffline(argc, argv) else
   if argc = 2 && eq(mode, "--help") then usage() else
+  if eq(mode, "login") then (
+    if argc = 2 || (argc = 3 && eq(ptr(argv, 2), "codegraff")) then graffLogin() else die("Usage: firecode login [codegraff|chatgpt]")) else
   if argc = 2 && eq(mode, "--acp-worker") then start(env("FIRE_MODEL"), 5, 0) else
   if argc = 2 && eq(mode, "--providers") then listProviders() else
   if argc = 4 && eq(mode, "tool") then kitLocal(ptr(argv, 2), ptr(argv, 3)) else

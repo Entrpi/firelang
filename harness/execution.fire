@@ -46,7 +46,7 @@ partial def boundedBody() : u64 :=
     let release := sys_free(smaller); apiError("compacted request still exceeds 512 KiB"))
 
 partial def credentialReady() : bool :=
-  if ptr(rtRoot(), 2) = 3 || chatgpt() then true else
+  if ptr(rtRoot(), 2) = 3 || chatgpt() || codegraff() then true else
   let variable := ptr(rtRoot(), 38);
   let key := env(variable);
   if len(key) = 0 then (
@@ -130,8 +130,17 @@ partial def executeBatch(reply: u64, calls: u64) : u64 :=
   let prune := if hasKit() || eq(textOf(field(first, "function"), "name"), "bash") then remember(calls) else 0;
   let save := appendMessage(reply);
   let marker := beginBatch();
-  let tools := dispatch(calls, 0);
+  -- Never skip a sibling call, overwrite streamed text, or interpret replayed
+  -- tool data as an answer. Only the active interpreter receives this slot.
+  let direct := sys_cJSON_GetArraySize(calls) = 1 && eq(textOf(field(first, "function"), "name"), "codemode") &&
+    len(textOf(reply, "content")) = 0 && ptr(rtRoot(), 40) = 0;
+  let slot := if direct then buf(8) else 0;
+  let tools := dispatch(calls, 0, slot);
+  let exact := if slot = 0 then 0 else ptr(slot, 0);
+  let release := sys_free(slot);
   let edited := loadContext(true);
+  let final := if exact = 0 then 0 else appendMessage(message("assistant", exact));
   let checkpoint := saveContext();
-  if marker = 0 then 0 else
-  if checkpoint != 0 && sys_unlink(marker) != 0 then die("cannot finish execution checkpoint") else sys_free(marker)
+  let cleanup := if marker = 0 then 0 else
+    if checkpoint != 0 && sys_unlink(marker) != 0 then die("cannot finish execution checkpoint") else sys_free(marker);
+  exact

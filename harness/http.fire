@@ -17,10 +17,12 @@ partial def httpStart(bodies: u64, n: u64) : u64 :=
   if chatgpt() then (
     let status := sys_fire_chatgpt_start(env("FIRE_CODE_HTTP"), bodies, n, promptCacheValue());
     if status = 1 then status else apiError(if status = 0 then "ChatGPT file login unavailable. Run firec code login chatgpt." else "could not start ChatGPT request")) else
-  let key := env(ptr(rtRoot(), 38));
+  let key := if codegraff() then graffKey() else env(ptr(rtRoot(), 38));
+  if key = 0 then apiError("CodeGraff login unavailable. Run firecode login or set CODEGRAFF_API_KEY.") else
   let prefix := if interactions() then "x-goog-api-key: " else
                 if eq(providerId(), "anthropic") || eq(providerId(), "kimi-messages") then "x-api-key: " else "Authorization: Bearer ";
   let header := if len(key) = 0 then 0 else cat(prefix, key);
+  let wipe := if codegraff() then dropSecret(key) else 0;
   let fields := buf(6 * 8);
   let content := store(fields, 0, "Content-Type: application/json");
   let accept := store(fields, 1, if streaming() then "Accept: text/event-stream" else "Accept: application/json");
@@ -42,6 +44,9 @@ partial def httpReply(i: u64, state: u64) : u64 :=
   let transfer := sys_fire_http_result(i);
   if transfer = 0 then apiError("HTTP transport failed") else
   let version := store(rtRoot(), 39, ptr(transfer, 1));
+  if codegraff() && ptr(transfer, 4) = 401 then apiError("CodeGraff rejected the key. Check CODEGRAFF_API_KEY or run firecode login.") else
+  if codegraff() && ptr(transfer, 4) = 403 then apiError("CodeGraff denied access to this model or account.") else
+  if codegraff() && ptr(transfer, 4) = 429 then apiError("CodeGraff rate or usage limit reached.") else
   if chatgpt() && ptr(transfer, 4) = 401 then apiError("ChatGPT login expired. Run firec code login chatgpt.") else
   if chatgpt() && ptr(transfer, 4) = 403 then apiError("ChatGPT denied access to this model or account.") else
   if chatgpt() && ptr(transfer, 4) = 429 then apiError("ChatGPT rate or usage limit reached.") else

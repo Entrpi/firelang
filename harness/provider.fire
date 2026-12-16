@@ -21,12 +21,12 @@ partial def apiBashTool(tools: u64) : u64 :=
   let params := apiNeed(sys_cJSON_AddObjectToObject(fn, "parameters"));
   let ty := apiString(params, "type", "object");
   let props := apiNeed(sys_cJSON_AddObjectToObject(params, "properties"));
-  let command := apiProperty(props, "command", "string", "Bash command to execute.");
-  let timeout := apiProperty(props, "timeout_seconds", "integer", "Time limit in seconds, from 1 to 60.");
+  let command := apiProperty(props, "command", "string", 0);
+  let timeout := apiProperty(props, "timeout_seconds", "integer", 0);
   -- Fire passes words, not C doubles. Parse the numeric constants as JSON numbers.
   let low := apiNeed(sys_cJSON_AddItemToObject(timeout, "minimum", sys_cJSON_Parse("1")));
   let high := apiNeed(sys_cJSON_AddItemToObject(timeout, "maximum", sys_cJSON_Parse("60")));
-  let remember := apiProperty(props, "remember", "string", "Optional summary to replace earlier history. Preserve important context, decisions and next steps. The current request is kept.");
+  let remember := apiProperty(props, "remember", "string", "Summary replacing earlier history; current request kept.");
   let required := apiNeed(sys_cJSON_AddArrayToObject(params, "required"));
   let field := apiNeed(sys_cJSON_AddItemToArray(required, sys_cJSON_CreateString("command")));
   apiNeed(sys_cJSON_AddFalseToObject(params, "additionalProperties"))
@@ -59,13 +59,14 @@ partial def apiTools(root: u64) : u64 :=
   let tools := apiNeed(sys_cJSON_AddArrayToObject(root, "tools"));
   if !hasKit() then apiBashTool(tools) else
   let swarm := if swarmAuto() then swarmSchema(tools) else 0;
-  let kit := kitSchemas(tools);
+  -- Native queries and checklists share the Code Mode schema. Their normal
+  -- approval and budget checks still run for each nested operation.
+  let kit := apiTool(tools, "codemode", codeHelp(), "code");
   let bash := if planMode() then 0 else apiBashTool(tools);
   let read := apiTool(tools, "read_file", "Read a relative workspace text file (16 KiB max).", "path");
-  let edit := if planMode() then 0 else apiTool(tools, "edit_file", "Replace one unique span in the last file read.", "path old_string new_string");
-  let write := if planMode() then 0 else apiTool(tools, "write_file", "Create a new workspace text file without overwriting.", "path content");
-  let plan := apiTool(tools, "todo_write", "Replace the session checklist with short text.", "text");
-  apiTool(tools, "todo_read", "Read the session checklist.", "")
+  if planMode() then 0 else
+  let edit := apiTool(tools, "edit_file", "Replace one unique span in the last file read.", "path old_string new_string");
+  apiTool(tools, "write_file", "Create a new workspace text file without overwriting.", "path content")
 
 partial def requestBody(model: u64, messages: u64) : u64 :=
   let root := apiNeed(sys_cJSON_CreateObject());

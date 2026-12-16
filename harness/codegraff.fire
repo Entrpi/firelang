@@ -1,0 +1,103 @@
+-- Fire Code owns this credential. Do not import or update another CLI's login.
+partial def graffPath() : u64 :=
+  let home := env("HOME");
+  if at(home, 0) != 47 then 0 else cat(home, "/.fire-codegraff")
+
+partial def dropSecret(text: u64) : u64 :=
+  if text = 0 then 0 else
+  let clear := sys_memset(text, 0, len(text));
+  sys_free(text)
+
+-- Return an owned token. A malformed explicit override must not silently
+-- fall back to billing the account saved on disk.
+partial def graffKey() : u64 :=
+  let key := env("CODEGRAFF_API_KEY");
+  if len(key) != 0 then (if len(key) <= 4096 && apiBearer(key) then cat(key, "") else 0) else
+  let path := graffPath();
+  if path = 0 then 0 else
+  -- O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
+  let fd := sys_open(path, 16777476) % 4294967296;
+  let release := sys_free(path);
+  if fd >= 2147483648 then 0 else
+  let text := buf(4097);
+  let ok := privateTranscript(fd) && workspaceFill(fd, text, 4097) && apiBearer(text);
+  let close := sys_close(fd);
+  if ok then text else (let wipe := dropSecret(text); 0)
+
+partial def graffSave(path: u64, key: u64) : u64 :=
+  if len(key) > 4096 || !apiBearer(key) then die("CodeGraff returned an invalid key.") else
+  let tmp := cat(path, ".XXXXXXXX");
+  let fd := sys_mkstemp(tmp) % 4294967296;
+  if fd >= 2147483648 then die("Cannot create a private CodeGraff login file.") else
+  let ready := sys_fchmod(fd, 384) = 0 && privateTranscript(fd) && workspaceWrite(fd, key, len(key)) && sys_fsync(fd) = 0;
+  if sys_close(fd) != 0 || !ready || sys_rename(tmp, path) != 0 then (
+    let remove := sys_unlink(tmp); die("Cannot save the CodeGraff login.")) else
+  let free := sys_free(tmp);
+  note("Signed in to CodeGraff. Run firecode or ./firec code to start.")
+
+-- This exchange has no model, transcript, provider key or URL override.
+partial def graffPost(url: u64, name: u64, value: u64) : u64 :=
+  let request := apiNeed(sys_cJSON_CreateObject());
+  let arg := apiString(request, name, value);
+  let body := apiNeed(sys_cJSON_PrintUnformatted(request));
+  let drop := sys_cJSON_Delete(request);
+  let headers := buf(16);
+  let content := store(headers, 0, "Content-Type: application/json");
+  let bodies := buf(8);
+  let one := store(bodies, 0, body);
+  let started := sys_fire_http_start(url, "", headers, bodies, 1);
+  let done := started != 0 && sys_fire_http_next() = 0;
+  let response := if done then sys_fire_http_result(0) else 0;
+  let doc := if response = 0 || ptr(response, 2) != 0 || ptr(response, 3) != 0 then 0 else
+    sys_cJSON_ParseWithOpts(ptr(response, 0), 0, 1);
+  let close := sys_fire_http_end();
+  let wipe := dropSecret(body);
+  let free := sys_free(bodies);
+  let clear := sys_free(headers);
+  if doc = 0 then die("CodeGraff device sign-in failed. Retry with firecode login.") else doc
+
+partial def graffPoll(path: u64, device: u64, interval: u64, deadline: u64) : u64 :=
+  if viewNow() + interval * 1000 >= deadline then die("CodeGraff sign-in expired. Run firecode login again.") else
+  let wait := sys_sleep(interval);
+  let reply := graffPost("https://gateway.codegraff.com/v1/device/poll", "device_code", device);
+  let status := textOf(reply, "status");
+  if eq(status, "denied") then die("CodeGraff sign-in denied.") else
+  if eq(status, "expired") || viewNow() >= deadline then die("CodeGraff sign-in expired. Run firecode login again.") else
+  let pending := eq(status, "pending");
+  let outcome := if pending then 0 else if eq(status, "ok") then graffSave(path, textOf(reply, "api_key")) else die("Unexpected CodeGraff login response.");
+  let drop := sys_cJSON_Delete(reply);
+  if pending then graffPoll(path, device, interval, deadline) else outcome
+
+partial def graffLogin() : u64 :=
+  let path := graffPath();
+  if path = 0 then die("CodeGraff login requires an absolute HOME.") else
+  if len(env("CODEGRAFF_API_KEY")) != 0 then die("Unset CODEGRAFF_API_KEY to use device sign-in.") else
+  let reply := graffPost("https://gateway.codegraff.com/v1/device/start", "device_label", "firecode");
+  let device := textOf(reply, "device_code");
+  let code := textOf(reply, "user_code");
+  let interval := if field(reply, "interval") = 0 then 2 else tokenField(reply, "interval");
+  let expires := if field(reply, "expires_in") = 0 then 600 else tokenField(reply, "expires_in");
+  -- Only the short public code goes to the terminal, never a server-supplied URL.
+  if len(device) = 0 || len(device) > 4096 || len(code) = 0 || len(code) > 64 || eq(device, code) ||
+    sys_strspn(code, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != len(code) ||
+    interval > 60 || expires = 0 || expires > 3600 then die("Invalid CodeGraff device challenge.") else
+  let link := log("Open https://codegraff.com/cli/auth?code=");
+  let suffix := note(code);
+  let compare := log("Approve only if the page shows this code: ");
+  let shown := note(code);
+  let outcome := graffPoll(path, device, if interval = 0 then 1 else interval, viewNow() + expires * 1000);
+  let drop := sys_cJSON_Delete(reply);
+  let free := sys_free(path);
+  outcome
+
+partial def graffSetup(policy: u64) : u64 :=
+  let key := graffKey();
+  if key != 0 then dropSecret(key) else
+  if len(env("CODEGRAFF_API_KEY")) != 0 then die("Invalid CODEGRAFF_API_KEY. Unset it to use device sign-in.") else
+  let hint := "Sign in at codegraff.com with firecode login (./firec code login), or set CODEGRAFF_API_KEY.";
+  if policy != 1 then die(hint) else
+  let prompt := log("Fire Code uses CodeGraff by default. Sign in at codegraff.com now? [y/N] ");
+  let answer := inputLine();
+  if answer = 0 || (!eq(answer, "y") && !eq(answer, "Y")) then die(hint) else
+  let free := sys_free(answer);
+  graffLogin()

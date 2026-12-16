@@ -70,14 +70,12 @@ partial def stampNumber(stamp: u64, label: u64, value: u64) : u64 :=
 partial def toolResponse(id: u64, body: u64) : u64 :=
   -- Internal calls have no provider ID. Only the program emits a wire result.
   if id = 0 then (let save := store(rtRoot(), 47, cat(body, "")); 0) else
-  let stamp := buf(320);
+  -- Keep detailed usage in the local meter, not every replayed tool result.
+  let stamp := buf(96);
   let start := rtSetByte(stamp, 10);
   let round := stampNumber(stamp, "[runtime: step=", ptr(rtRoot(), 9));
   let remaining := stampNumber(stamp, ", requests left=", callLimit() - (ptr(rtRoot(), 5) - ptr(rtRoot(), 31)));
-  let bytes := stampNumber(stamp, ", last request bytes=", ptr(rtRoot(), 8));
-  let tokens := stampNumber(stamp, ", session tokens reported=", ptr(rtRoot(), 6));
-  let elapsed := stampNumber(stamp, ", elapsed seconds=", sys_time(0) - ptr(rtRoot(), 7));
-  let end := sys_strcat(stamp, ", cost=unknown]");
+  let end := sys_strcat(stamp, "]");
   let text := cat(body, stamp);
   let msg := message("tool", text);
   let release := sys_free(text);
@@ -119,7 +117,7 @@ partial def returnOutput(id: u64, run: u64, shell: bool) : u64 :=
   let drop := sys_free(content);
   if id = 0 then code else sent
 
-partial def runTool(id: u64, name: u64, args: u64) : u64 :=
+partial def runTool(id: u64, name: u64, args: u64, slot: u64) : u64 :=
   let shown := if terminal() then uiToolStart(id, name) else 0;
   if toolsDemo() then (
     let round := ptr(rtRoot(), 9);
@@ -130,7 +128,7 @@ partial def runTool(id: u64, name: u64, args: u64) : u64 :=
     returnOutput(id, run, false)) else
   if !hasKit() && !eq(name, "bash") then toolFailure(id, "Denied. Fire Code Base only supports bash.") else
   if eq(name, "swarm") then delegateJobs(id, args) else
-  if eq(name, "codemode") then codeMode(id, textOf(args, "code")) else
+  if eq(name, "codemode") then codeMode(id, textOf(args, "code"), false, slot) else
   if kitName(name) then kitDispatch(id, name, args) else
   if planMode() && !(eq(name, "read_file") || eq(name, "todo_write") || eq(name, "todo_read")) then
     toolFailure(id, "Denied. Plan mode is read only.") else
@@ -145,7 +143,7 @@ partial def runTool(id: u64, name: u64, args: u64) : u64 :=
     toolFailure(id, "Denied. No shell approval; command did not run.")
   else let stale := clearRead(); returnOutput(id, bash(cmd, seconds), true)
 
-partial def dispatch(calls: u64, i: u64) : u64 :=
+partial def dispatch(calls: u64, i: u64, slot: u64) : u64 :=
   let call := sys_cJSON_GetArrayItem(calls, i);
   if call = 0 then 0 else
   let id := textOf(call, "id");
@@ -155,7 +153,7 @@ partial def dispatch(calls: u64, i: u64) : u64 :=
   let reserve := if i = 0 then store(rtRoot(), 25, ptr(rtRoot(), 25) + sys_cJSON_GetArraySize(calls)) else 0;
   let name := textOf(fn, "name");
   let status := toolEvent(id, name);
-  let event := runTool(id, name, args);
+  let event := runTool(id, name, args, slot);
   let done := if ptr(rtRoot(), 2) = 5 then sendEvent(newEvent("tool_done")) else 0;
   let release := sys_cJSON_Delete(args);
-  dispatch(calls, i + 1)
+  dispatch(calls, i + 1, 0)

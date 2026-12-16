@@ -4,10 +4,11 @@ partial def validRoutePart(s: u64) : bool :=
 
 -- Offline usage hints, not a remote entitlement check.
 partial def listModels(provider: u64) : u64 :=
-  if len(provider) != 0 && !eq(provider, "chatgpt") && !eq(provider, "chatgpt-new") then (
+  if len(provider) != 0 && !eq(provider, "codegraff") && !eq(provider, "chatgpt") && !eq(provider, "chatgpt-new") then (
     let help := note("Use --provider ID --model MODEL with the provider's model ID. See --providers."); 2) else
-  let example := printAnswer("chatgpt-new/gpt-6.3-astra");
-  note("Example only. Use --providers for native routes; model availability depends on your account.")
+  let first := if len(provider) = 0 || eq(provider, "codegraff") then printAnswer("codegraff/mimo-v2.6-pro") else 0;
+  let example := if eq(provider, "codegraff") then 0 else printAnswer("chatgpt-new/gpt-6.3-astra");
+  note("Examples only. Use --providers for native routes; model availability depends on your account.")
 
 partial def showModel() : u64 :=
   let model := ptr(rtRoot(), 1);
@@ -36,6 +37,7 @@ partial def changeRoute(id: u64, route: u64) : u64 :=
   let url := env("FIRE_API_URL");
   if eq(provider, "chatgpt") && wsNamed() then note("ChatGPT does not support --stream-id or --ws-fork.") else
   if eq(provider, "chatgpt") && len(url) != 0 then note("ChatGPT requires FIRE_API_URL to be unset.") else
+  if eq(provider, "codegraff") && len(url) != 0 then note("CodeGraff requires FIRE_API_URL to be unset.") else
   if (eq(provider, "compatible") && len(url) = 0) || (len(url) != 0 && apiProtocol(url) = 0) then note("Set a valid FIRE_API_URL.") else
   if eq(provider, providerId()) && eq(ptr(rtRoot(), 1), route) then showModel() else
   if !routes(provider, route) then note("Unknown provider; see /providers.") else

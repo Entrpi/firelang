@@ -10,8 +10,8 @@ if [ -x "$root/bin/code" ] && [ -f "$root/SHA256SUMS" ]; then
     export FIRE_CODE_TOOLS="$root/bin"
 fi
 # Device sign-in is explicit and separate from inference. No browser launch.
-if [ "${1:-}" = login ]; then
-    if [ "$#" -ne 2 ] || [ "$2" != chatgpt ]; then
+if [ "${1:-}" = login ] && [ "${2:-}" = chatgpt ]; then
+    if [ "$#" -ne 2 ]; then
         echo 'Usage: fire code login chatgpt' >&2; exit 2
     fi
     command -v codex >/dev/null || { echo 'Install the OpenAI Codex CLI for device sign-in.' >&2; exit 2; }
@@ -28,7 +28,8 @@ for source in "$root"/harness/*.fire "$root/runtime/cache.c" "$root/runtime/http
         tmp=$(mktemp -d "$root/.fire-build/code.XXXXXX")
         trap 'rm -rf "$tmp"' EXIT
         trap 'exit 1' INT TERM HUP
-        cat "$root"/harness/*.fire > "$tmp/code.fire"
+        # Keep the combined bootstrap input under 256 KiB without stripping inline text.
+        LC_ALL=C sed '/^[[:blank:]]*--/d' "$root"/harness/*.fire > "$tmp/code.fire"
         "$root/.fire-build/firec" --system < "$tmp/code.fire" > "$tmp/code.o"
         sdk=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)
         version=$(/usr/bin/xcrun --sdk macosx --show-sdk-version)
@@ -72,7 +73,7 @@ case ${1:-} in
     eval)
         shift
         exec python3 -I -B "$root/bench/eval_providers.py" "$root/firec" "$@" ;;
-    --eval|--script) exec "$bin" "$@" ;;
+    login|--eval|--script) exec "$bin" "$@" ;;
     tool|climb|--local) build_tools; exec "$bin" "$@" ;;
 esac
 # No repository-supplied context path. The offline demo and help need no files.
@@ -173,16 +174,24 @@ fi
 if [ -n "$selected_model" ]; then
     if [ -z "${FIRE_CODE_PROVIDER:-}" ]; then
         case $selected_model in
-            ?*/*) export FIRE_CODE_PROVIDER="${selected_model%%/*}"; selected_model=${selected_model#*/} ;;
-            *) echo 'Use --model provider/model or --provider ID --model MODEL.' >&2; exit 2 ;;
+            ?*/?*) export FIRE_CODE_PROVIDER="${selected_model%%/*}"; selected_model=${selected_model#*/} ;;
+            */*) echo 'Use --model provider/model or --provider ID --model MODEL.' >&2; exit 2 ;;
+            *) export FIRE_CODE_PROVIDER=codegraff ;;
         esac
     fi
     export FIRE_MODEL="$selected_model"
 elif [ -z "${FIRE_CODE_PROVIDER:-}" ]; then
     case ${FIRE_MODEL:-} in
+        codegraff/) echo 'Set FIRE_MODEL=codegraff/MODEL.' >&2; exit 2 ;;
+        codegraff/*) export FIRE_CODE_PROVIDER=codegraff FIRE_MODEL="${FIRE_MODEL#*/}" ;;
         chatgpt-new/*|chatgpt/*) export FIRE_CODE_PROVIDER=chatgpt FIRE_MODEL="${FIRE_MODEL#*/}" ;;
+        '') if [ -z "${FIRE_API_URL:-}" ]; then export FIRE_CODE_PROVIDER=codegraff; fi ;;
         graff/*) echo 'Retired route. Set FIRE_MODEL=chatgpt-new/MODEL or choose --provider.' >&2; exit 2 ;;
     esac
+fi
+if [ "${FIRE_CODE_PROVIDER:-}" = codegraff ]; then
+    [ -z "${FIRE_API_URL:-}" ] || { echo 'CodeGraff uses a fixed endpoint. Unset FIRE_API_URL.' >&2; exit 2; }
+    export FIRE_MODEL="${FIRE_MODEL:-mimo-v2.6-pro}"
 fi
 if [ "${FIRE_CODE_PROVIDER:-}" = chatgpt-new ]; then export FIRE_CODE_PROVIDER=chatgpt; fi
 if [ "${FIRE_CODE_PROVIDER:-}" = chatgpt ] && [ -n "${FIRE_API_URL:-}" ]; then

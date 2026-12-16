@@ -14,11 +14,24 @@ The offline demo checks an intentionally broken proof, replaces the earlier exch
 
 `--demo-tools` uses six fixed **named operations**. `ffd` finds `ring.fire`, `fgrep` locates its requirement, `fdu` measures logical bytes, `fjq` selects `ring`, `fawk` sums a column to 42 and `fnav` locates `next` and its callers. See [examples/tools](../examples/tools/README.md) for standalone usage and limits.
 
+## Sign in with CodeGraff
+
+```sh
+firecode login         # from a checkout: ./firec code login
+firecode               # from a checkout: ./firec code
+```
+
+Open the codegraff.com link printed in the terminal and approve only if the code matches. Fire Code waits for approval without opening a browser. No other CLI is required. First interactive launch also offers sign-in if no credential is available. Headless and ACP sessions never prompt for login. The offline commands above need no account.
+
+With no model, provider or URL configured, the default is `codegraff/mimo-v2.6-pro`. Select another gateway model with `--model codegraff/MODEL` (or `--model MODEL`), or set `FIRE_MODEL=codegraff/MODEL`. The gateway uses HTTPS, not `--ws`. Prompts, history and approved tool results go to the selected service; usage may incur charges.
+
+Fire Code saves its own key in `~/.fire-codegraff` (mode `0600`). `CODEGRAFF_API_KEY` overrides it for automation. Unset the variable before running `login` again. Delete the file to remove the local login; this does not revoke the key on the service. Explicit provider routes and existing `FIRE_MODEL` configurations still work as described below.
+
 ## Choose a profile
 
 ```sh
-./fire                       # no arguments opens Fire Code (also ./firec); set FIRE_MODEL first
-./firec code                 # Normal by default; the packaged command is fire-code
+./fire                       # no arguments opens Fire Code (also ./firec)
+./firec code                 # Normal by default; the packaged command is firecode
 ./firec code normal          # full tool kit, starts in Build
 ./firec code normal --plan   # reads, navigation and checklist only
 ./firec code normal --yolo   # auto-approve enabled tools for this invocation only
@@ -26,7 +39,7 @@ The offline demo checks an intentionally broken proof, replaces the earlier exch
 export FIRE_CODE_PROFILE=base  # optional shell default; 'normal' overrides it per run
 ```
 
-Both profiles use the same provider, budget and approval logic. Choose the profile before other options (`--base` and `--normal` are also accepted). `/tools` lists what's enabled. Normal has 12 tools in Build and 9 in Plan. `/plan` removes shell, edits and writes at dispatch; `/build` restores them under the launch approval policy. `--plan` and `--build` select Normal even if your shell default is Base; combining either with explicit Base is an error. Base does not build the navigation utilities or let `/build` silently expand the tool set. It is not a sandbox. `-c` uses a separate saved history for Base; Normal retains existing sessions.
+Both profiles use the same provider, budget and approval logic. Choose the profile before other options (`--base` and `--normal` are also accepted). `/tools` lists what's enabled. Normal advertises five tools in Build (`codemode`, `read_file`, `edit_file`, `write_file`, `bash`) and two in Plan (`codemode`, `read_file`). The six native utilities and both checklist operations are available inside Code Mode in either mode, without eight extra tool definitions on every request. `--swarm auto` adds one tool. `/plan` removes shell, edits and writes at dispatch; `/build` restores them under the launch approval policy. `--plan` and `--build` select Normal even if your shell default is Base; combining either with explicit Base is an error. Base does not build the navigation utilities or let `/build` silently expand the tool set. It is not a sandbox. `-c` uses a separate saved history for Base; Normal retains existing sessions.
 
 In an interactive terminal, `/help` lists session commands. The short line under each answer covers **that turn**, including its tool rounds and advisers. `/cache` shows reused and uncached input tokens for the **last turn** and the **session**, without calling the model. `/meter` shows all session totals. `0% cached` means the provider reported zero reads; `cache unknown` means there was no usable report. If a request fails or lacks cache counts, `(partial)` covers only requests with a valid cache breakdown. Neither a miss nor a missing report means Fire forgot the conversation. ChatGPT requests use a project cache key, not the OpenAI API cache TTL setting.
 
@@ -64,13 +77,13 @@ The local, ad-hoc-signed macOS kit includes `firec`, its Z3 library, the native 
 
 ## Agent Client Protocol v2
 
-Use the [ACP v2](https://agentclientprotocol.com/protocol/v2/overview) stdio agent with a trusted editor. Point its command at the unpacked `firecode` executable and give it these arguments (substitute a model available on your account):
+Use the [ACP v2](https://agentclientprotocol.com/protocol/v2/overview) stdio agent with a trusted editor. After `firecode login`, point its command at the unpacked `firecode` executable with these arguments for the default route:
 
 ```json
-["acp", "--model", "YOUR_MODEL", "--ws"]
+["acp"]
 ```
 
-From a checkout with `FIRE_MODEL` set, `./firec code acp --model "$FIRE_MODEL" --ws` also works. The first source build needs Go; the kit includes the adapter. Configure the provider or sign in **before** connecting. The adapter supports v2 only. It reads newline-delimited JSON-RPC on stdin and reserves stdout for protocol messages. Diagnostics go to stderr.
+From a checkout use `./firec code acp`. To select another route, append `--model provider/model` and optionally `--ws` on supported routes. The first source build needs Go; the kit includes the adapter. Configure the provider or sign in **before** connecting. The adapter supports v2 only. It reads newline-delimited JSON-RPC on stdin and reserves stdout for protocol messages. Diagnostics go to stderr.
 
 - Initialize with `protocolVersion: 2`, `info` and `capabilities`. Create a session with an absolute `cwd` and no MCP servers. Each session runs its own native Fire Code worker in **Plan** mode. No shell, edits, writes, swarm, custom system prompts or client authentication commands. `resource_link` content is passed as text, not fetched.
 - `session/prompt` accepts text and resource links. The returned `messageId` confirms insertion, not completion. Watch `session/update` for messages, tool calls and an idle `state_update`. A complete `agent_message` replaces prior chunks with the same ID. `session/request_permission` requires an explicit allow-once choice for each file or directory operation, including reads inside Code Mode. Rejecting or cancelling never grants permission.
@@ -90,6 +103,7 @@ From a checkout with `FIRE_MODEL` set, `./firec code acp --model "$FIRE_MODEL" -
 
 | Provider ID | Request format | Key at the built-in endpoint |
 |---|---|---|
+| `codegraff` (default) | Chat Completions; Responses for GPT-5.6+ and Grok 4.6; Messages for Claude | `firecode login` or `CODEGRAFF_API_KEY` |
 | `openai` (`openai-responses` alias) / `openai-chat` | Responses / Chat Completions | `OPENAI_API_KEY` |
 | `anthropic` | Messages | `ANTHROPIC_API_KEY` |
 | `google` | Interactions | `GEMINI_API_KEY` |
@@ -102,7 +116,7 @@ From a checkout with `FIRE_MODEL` set, `./firec code acp --model "$FIRE_MODEL" -
 | `gateway` | Vercel AI Gateway, Chat Completions | `AI_GATEWAY_API_KEY` |
 | `compatible` | Chat Completions at `FIRE_API_URL` | `FIRE_API_KEY` if required |
 
-`FIRE_API_URL` is the **full** endpoint, not a base URL. It overrides a direct route's destination, not its format. Only `FIRE_API_KEY` is read for a different destination; unset `FIRE_API_URL` to use built-in endpoints. Prompts, retained messages and tool results go to that destination. Never put keys in URLs. Without `--provider` or `--model`, an ordinary `FIRE_MODEL` still selects the gateway or your configured Chat Completions endpoint.
+`FIRE_API_URL` is the **full** endpoint, not a base URL. CodeGraff and ChatGPT reject overrides. For other providers it overrides the destination, not the format. Only `FIRE_API_KEY` is read for a different destination; unset `FIRE_API_URL` to use built-in endpoints. Prompts, retained messages and tool results go to that destination. Never put keys in URLs. Without `--provider` or `--model`, an ordinary `FIRE_MODEL` still selects the gateway or your configured Chat Completions endpoint.
 
 Direct HTTPS uses system libcurl to negotiate HTTP/2 via ALPN with HTTP/1.1 fallback. `--http1.1` pins the client to HTTP/1.1. Plain HTTP is loopback only and defaults to HTTP/1.1; use `--http2` for an h2c server that accepts HTTP/2 directly. Fire does not follow redirects or automatically resend interrupted generations. `/meter` and JSONL report the actual response protocol. The session reuses connections until you switch routes or exit. Direct `--swarm N` requests can multiplex on one HTTP/2 connection when the server permits it. Advisers have no tools and never stream text to the terminal.
 
@@ -127,7 +141,9 @@ python3 bench/code_walkthrough.py ./firec --ws  # live ChatGPT, 7 model calls
 
 **Live Code Mode benchmark** (opt in; may incur provider charges). `python3 -I -B bench/climb_codemode.py ./firec --verbose` lets Astra choose its tools on a synthetic rendering walkthrough and a separate lookup with a follow-up. Only read-only operations on the fixture are approved on the first turn, never shell commands or changes. Follow-ups can use saved bindings but cannot reread files. Each case uses a private temporary session with Google storage off. Results are JSON lines; missing provider counters are null. Pass `--model google/MODEL --model anthropic/MODEL` with actual model IDs to compare routes; missing keys are reported as skips with a nonzero exit. Only the selected route's credential is used.
 
-Add `--case render --climb` to try up to five preview sizes. `--repeat N` repeats each case with fresh data. Only correct runs that use Code Mode without denied operations qualify; fewer model calls win, then fewer bytes in tool results. The command reports a recommendation, never edits settings. Try it with `FIRE_CODE_PEEK_LINES=N` on your next agent session.
+Add `--case all --repeat 2` to include a third task: project a JSON tag and sum a CSV column in one answer. `request_bytes` sums the serialized requests reported by the meter, excluding transport headers; it is null if a request is missing. `tool_bytes` counts the retained tool result bodies, not the schemas. Compare input and uncached tokens separately: a smaller prompt can change cache hits.
+
+Add `--case render --climb` to try up to five preview sizes. `--repeat N` repeats each case with fresh data. Only correct runs with approved reads and no denials qualify. Render and lookup must use Code Mode; the projection task also accepts direct utility calls for comparison with older builds. Fewer model calls win, then fewer bytes in tool results. The command reports a recommendation, never edits settings. Try it with `FIRE_CODE_PEEK_LINES=N` on your next agent session.
 
 Compare candidates against the eight-line default. Repeat before changing it: both the fixture and the model response can vary.
 
@@ -186,7 +202,9 @@ This returns the byte count, not the file. For a lookup, `print(grep(s,"target")
 
 `trim` removes surrounding whitespace, including the trailing newline on a path or symbol. The program passes tool output directly, without an exit-status prefix, and stops on failure or truncated tool output. Local programs cannot write files or run shell commands. The individual `./fire code tool NAME JSON` commands still work.
 
-Model and local programs accept up to eight calls in total, including nested calls. Arguments can be JSON strings, decimal digits, bound names or results of other calls. They stop on error without rolling back earlier actions. The usual workspace, approval, Plan and tool-budget rules still apply; `bash` stays a separate tool.
+Model and local programs accept up to eight calls in total, including nested calls. Code Mode accepts both `let x := f(...)` and `let x = f(...)`; this alias does not change the Fire language. Arguments can be JSON strings, decimal digits, bound names or results of other calls. They stop on error without rolling back earlier actions. The usual workspace, approval, Plan and tool-budget rules still apply; `bash` stays a separate tool.
+
+For exact values the model can finish a read-only program with `answer(lookup(s,"version"))` or `answer(fjq("build.json",".tag"), fawk("jobs.csv",",","sum($2)"))`. It accepts one to three nonempty IDs or numbers (ASCII letters, digits, `._+-`), trims each, and joins them with spaces (128 bytes total). When this is the only output of a single tool call with no accompanying assistant text, Fire records the tool result and returns the value without another model request. Reads still need approval. Denials, errors and other batches follow the normal model loop. Use `print` for exploration, local scripts and workers.
 
 **Offline Code Mode.** Run a snippet with `--eval` or save it as a [script](../examples/codemode/errors.firecode) and run it with `--script`. Add `--stdin` to bind piped text to `input`. Neither command calls a model or gives the script access to workspace tools.
 

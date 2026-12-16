@@ -34,11 +34,11 @@ cp docs/fire-code.md "$work/docs/"
 cp fire syntax.py check.py proof.py lint.py backend.py native.py leaf.py arm64.py macho.py darwin.py \
    zig_port.py zig_bindings.py wasm.py wasm_bindings.py "$work/"
 cp harness/launch.sh "$work/harness/"
-for name in agent answer anthropic base codemode codetext context demo events execution files http interactions local main models preview process provider routes stream swarm swarmpatch swarmplan swarmtool swarmview terminal tool toolbox websocket wire workspace wsadvisers; do
+for name in agent answer anthropic base codegraff codemode codetext context demo events execution files http interactions local main models preview process provider routes stream swarm swarmpatch swarmplan swarmtool swarmview terminal tool toolbox websocket wire workspace wsadvisers; do
     cp "harness/$name.fire" "$work/harness/"
 done
 for name in archive.py fixtures.py lab.py policy.py worker.js worker.sb; do cp "harness/lab/$name" "$work/harness/lab/"; done
-for name in arm array climb console core frame generate grid gridarm grideval gridmetal heap heap_proof heapcode ownership leaf loop mapcode matrix nat neon object parallel parse proof tool_eval types wave x64 xfunction xgenerate xgrid xobject; do
+for name in arm array canonical climb console core fold frame generate grid gridarm grideval gridmetal heap heap_proof heapcode leaf loop mapcode matrix nat neon object operand ownership parallel parse proof rootarm scalar threshold tool_eval types wave x64 xfunction xgenerate xgrid xinterval xobject xscalar; do
     cp "bootstrap/$name.fire" "$work/bootstrap/"
 done
 mkdir "$work/runtime/tools"
