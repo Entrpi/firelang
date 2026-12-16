@@ -3,7 +3,7 @@
 # Direct invocation uses the native driver. Explicit `python3 fire` and
 # the portable zipapp below still work without a native installation.
 case ${1:-} in
-    port|wasm|lint|emit-c|zig-lib) exec python3 "$0" "$@" ;;
+    port|verify|wasm|lint|emit-c|zig-lib) exec python3 "$0" "$@" ;;
 esac
 launcher=$0
 case $launcher in /*) ;; *) launcher=$PWD/$launcher ;; esac
@@ -173,23 +173,29 @@ def main():
         # Proof messages and Fire syntax include Unicode even on redirected pipes.
         for stream in (sys.stdout, sys.stderr):
             stream.reconfigure(encoding='utf8')
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument('action', choices=['check', 'lint', 'run', 'build', 'emit-c', 'port', 'zig-lib', 'wasm'])
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    cli.add_argument('action', choices=['check', 'verify', 'lint', 'run', 'build', 'emit-c', 'port', 'zig-lib', 'wasm'])
     cli.add_argument('files', type=Path, nargs='+', metavar='file')
     cli.add_argument('--native-check', action='store_true', help='port: check with the installed self-hosted compiler')
     cli.add_argument('--map', action='append', default=[], metavar='NAME:COUNT',
                      help='firec port: generate a checked parallel range sum (repeatable)')
+    cli.add_argument('--lean-fallback', action='store_true',
+                     help='verify: allow Lean alone to prove goals on which Z3 returns unknown')
+    cli.add_argument('--trust-lean', action='store_true',
+                     help='verify: permit a trusted native .lean file to execute code')
     cli.add_argument('--strict', action='store_true', help='lint: fail on warnings')
     cli.add_argument('--json', action='store_true', help='lint: print a JSON array of diagnostics')
     cli.add_argument('--ts', '--typescript', action='store_true',
                      help='wasm: also emit a self-contained ES module and TypeScript declarations')
-    cli.add_argument('-o', type=Path, help='build target, port destination, wasm file or zig-lib output prefix')
+    cli.add_argument('-o', type=Path, help='build target, port destination, wasm file or zig-lib/verify output prefix')
     default_backend = 'native' if darwin.supported() else 'c'
     cli.add_argument('--backend', choices=['native', 'c'],
                      help=f'build/run/zig-lib: direct Darwin ARM64 or C11 (default: {default_backend})')
     cli.add_argument('--target', choices=CROSS_TARGETS,
                      help='build: cross-compile a scalar program using Zig cc')
     args = cli.parse_args()
+    if args.trust_lean and (args.action != 'verify' or args.files[0].suffix != '.lean'):
+        cli.error('--trust-lean requires verify on a native Lean file')
     if args.ts and args.action != 'wasm':
         cli.error('--ts requires wasm')
     if args.ts and args.o and args.o.suffix != '.wasm':
@@ -201,8 +207,8 @@ def main():
     if args.target and (args.action != 'build' or args.backend == 'native'):
         cli.error('--target requires build with the C backend')
     backend = 'c' if args.target else args.backend or default_backend
-    if args.o and args.action not in ('build', 'port', 'zig-lib', 'wasm'):
-        cli.error('-o requires build, port, wasm or zig-lib')
+    if args.o and args.action not in ('build', 'port', 'zig-lib', 'wasm', 'verify'):
+        cli.error('-o requires build, port, wasm, zig-lib or verify')
     maps = []
     if args.map and (not args.native_check or len(args.files) != 1 or len(args.map) > 64):
         cli.error('--map requires firec port with one input and up to 64 maps')
@@ -219,6 +225,15 @@ def main():
         cli.error('only lint accepts --strict or --json')
     if args.action != 'port' and len(args.files) != 1:
         cli.error('only lint and port accept multiple files')
+    if args.lean_fallback and (args.action != 'verify' or args.files[0].suffix == '.lean'):
+        cli.error('--lean-fallback requires verify on a Fire source')
+    if args.action == 'verify' and args.files[0].suffix == '.lean':
+        if args.o:
+            cli.error('native Lean input has no SMT export; -o requires Fire input')
+        if not args.trust_lean:
+            cli.error('native Lean can execute code; use --trust-lean only for trusted files and projects')
+        # This is native Lean, not an audited Fire replay or a sandbox.
+        return subprocess.run(['lean', str(args.files[0].resolve())], timeout=60).returncode
     try:
         parts = []
         size = 0
@@ -241,6 +256,10 @@ def main():
                 return 1
         else:
             declarations = parse(source)
+            if args.action == 'verify':
+                from verify import verify
+                verify(declarations, source, args.o, args.lean_fallback)
+                return 0
             checked = Checker().check(declarations)
     except FireError as error:
         start = source.rfind('\n', 0, error.pos) + 1

@@ -8,9 +8,12 @@ partial def immRest(rd: u64, v: u64, shift: u64) : u64 :=
   let op := if part = 0 then 0 else emit(4068474880 + shift * 2097152 + part * 32 + rd);
   immRest(rd, v / 65536, shift + 1)
 
-partial def imm(rd: u64, v: u64) : u64 :=
-  let first := emit(3531603968 + (v % 65536) * 32 + rd);
-  immRest(rd, v / 65536, 1)
+-- Start MOVZ at the first nonzero halfword, including shifted powers of two.
+partial def immStart(rd: u64, v: u64, shift: u64) : u64 :=
+  if v != 0 && v % 65536 = 0 then immStart(rd, v / 65536, shift + 1) else
+  let first := emit(3531603968 + shift * 2097152 + (v % 65536) * 32 + rd);
+  immRest(rd, v / 65536, shift + 1)
+partial def imm(rd: u64, v: u64) : u64 := immStart(rd, v, 0)
 
 partial def armBranch(at: u64, target: u64, op: u64) : u64 :=
   patch(at, op + (target - at) % 67108864)
@@ -25,7 +28,9 @@ partial def zeroHere(at: u64, nonzero: bool) : u64 :=
 partial def loadReg(rd: u64, slot: u64) : u64 :=
   if slot >= 4096 && slot < 8192 then emit(2432697312 + (slot - 4096) * 1024 + rd)
   else emit(4181722080 + (slot % 4096) * 128 + rd)
-partial def storeReg(rd: u64, slot: u64) : u64 := emit(4177527776 + slot * 128 + rd)
+-- 4095 cannot name an aligned slot. A final system result goes straight to x0.
+partial def storeReg(rd: u64, slot: u64) : u64 :=
+  if slot = 4095 then movReg(0, rd) else emit(4177527776 + slot * 128 + rd)
 partial def enterFrame(bytes: u64) : u64 :=
   let saved := emit(2847898621);
   let frame := emit(2432697341);

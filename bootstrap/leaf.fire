@@ -21,18 +21,37 @@ partial def leafValue(e: u64, reg: u64) : u64 :=
   if op = 1 then imm(reg, wordValue(cell(e + 1))) else
   imm(reg, if op = 2 then 1 else 0)
 
+-- Shared by all three word emitters. Return an immediate or shift, 4096
+-- for no match, or a UBFX opcode (>4096) that consumes the dividend directly.
+partial def leafImmediate(op: u64, lhs: u64, rhs: u64) : u64 :=
+  if op > 14 || cell(rhs) != 1 || cell(rhs + 6) != 1 then 4096 else
+  let value := wordValue(cell(rhs + 1));
+  if op <= 11 then (if value < 4096 then value else 4096) else
+  let n := scalarShift(value, 0);
+  if n = 64 then 4096 else
+  if op != 14 || n = 0 || cell(lhs) != 13 then n else
+  let divisor := cell(lhs + 3);
+  if cell(divisor) != 1 then n else
+  let k := scalarShift(wordValue(cell(divisor + 1)), 0);
+  -- UBFM immr=k, imms=k+n-1. Positive n also rules out k=64 (no match).
+  if k + n > 64 then n else 3544186880 + k * 65536 + (k + n - 1) * 1024
+
+partial def leafApply(op: u64, arg: u64, rd: u64, a: u64) : u64 :=
+  if arg > 4096 then emit(arg + a * 32 + rd) else
+  if op <= 11 then emit((if op = 10 then 2432696320 else 3506438144) + arg * 1024 + a * 32 + rd) else
+  scalarScale(op, arg, rd, a)
+
 partial def leafExpr(e: u64, rd: u64) : u64 :=
   let op := cell(e);
   if op < 10 then leafValue(e, rd) else
-  let a := cell(e + 2);
+  let lhs := cell(e + 2);
   let b := cell(e + 3);
+  let arg := leafImmediate(op, lhs, b);
+  let a := if arg > 4096 then cell(lhs + 2) else lhs;
   let left := if cell(a) = 5 then cell(cell(a + 7) + 3) else (let value := leafExpr(a, 9); 9);
-  let rhs := if cell(b) = 1 then wordValue(cell(b + 1)) else 4096;
-  if (op = 10 || op = 11) && rhs < 4096 then
-    emit((if op = 10 then 2432696320 else 3506438144) + rhs * 1024 + left * 32 + rd)
-  else
-    let right := if cell(b) = 5 then cell(cell(b + 7) + 3) else (let value := leafValue(b, 10); 10);
-    wordOp(op, cell(e + 8), rd, left, right)
+  if arg != 4096 then leafApply(op, arg, rd, left) else
+  let right := if cell(b) = 5 then cell(cell(b + 7) + 3) else (let value := leafValue(b, 10); 10);
+  wordOp(op, cell(e + 8), rd, left, right)
 
 partial def leafFunction(d: u64) : u64 :=
   let address := put(d + 10, pc());

@@ -1,0 +1,30 @@
+-- Straight-line word trees inside otherwise stack-based ARM64 functions.
+-- Restrict deferred arguments to immutable values. A call, branch, owner,
+-- nat or exhausted register file uses normal ordered stack lowering.
+partial def operandFits(e: u64, r: u64) : bool :=
+  let op := cell(e);
+  if r >= 18 || cell(e + 6) > 2 then false else
+  if op < 10 then leafAtom(e) else
+  op <= 20 && operandFits(cell(e + 2), r) && operandFits(cell(e + 3), loopNext(r))
+
+-- Write the left spine directly to its destination. Only the right subtree
+-- needs fresh registers, never argument registers or x11 (wordOp scratch).
+partial def operandEmit(e: u64, r: u64) : u64 :=
+  let op := cell(e);
+  if op = 5 then loadReg(r, cgSlotOf(e)) else
+  if op < 10 then leafValue(e, r) else
+  let a := cell(e + 2);
+  let b := cell(e + 3);
+  let arg := leafImmediate(op, a, b);
+  let left := operandEmit(if arg > 4096 then cell(a + 2) else a, r);
+  if arg != 4096 then leafApply(op, arg, r, r) else
+  let next := if r < 9 then 9 else loopNext(r);
+  -- The fit check already reserved registers for both factors. MADD has
+  -- the same low 64 bits as the separate multiply and add.
+  if op = 10 && cell(b) = 12 then (
+    let factor := loopNext(next);
+    let x := operandEmit(cell(b + 2), next);
+    let y := operandEmit(cell(b + 3), factor);
+    emit(2600468480 + factor * 65536 + r * 1024 + next * 32 + r)) else
+  let right := operandEmit(b, next);
+  wordOp(op, cell(e + 8), r, r, next)

@@ -1,0 +1,75 @@
+-- Constant calls in named ARM64 system exports, before reachability marking.
+-- Only evaluate closed word arithmetic. Never enter another function, inspect
+-- memory, or speculate across a branch. Parameter P[3] and expression E[13]
+-- are scratch until register assignment; a failed attempt changes no code.
+partial def foldArgs(p: u64, arg: u64, atoms: bool) : bool :=
+  if p = 0 then arg = 0 else
+  if arg = 0 || cell(p + 1) != 1 || (cell(arg) != 1 && (!atoms || cell(arg) != 5)) then false else
+  let value := put(p + 3, if atoms then arg else wordValue(cell(arg + 1)));
+  foldArgs(cell(p + 2), cell(arg + 5), atoms)
+
+partial def foldWord(e: u64) : bool :=
+  let op := cell(e);
+  if cell(e + 6) != 1 then false else
+  if op = 1 || op = 5 then (
+    let value := put(e + 13, if op = 1 then wordValue(cell(e + 1)) else loopRef(e));
+    true) else
+  if op != 7 && (op < 10 || op > 14) then false else
+  let a := cell(e + 2);
+  let b := cell(e + 3);
+  if !foldWord(a) then false else
+  let x := cell(a + 13);
+  let bind := if op = 7 then put(e + 13, x) else 0;
+  if !foldWord(b) then false else
+  let y := cell(b + 13);
+  if op >= 13 && y = 0 then false else
+  let value := put(e + 13, if op = 7 then y else if op = 10 then x + y else
+    if op = 11 then x - y else if op = 12 then x * y else if op = 13 then x / y else x % y);
+  true
+
+partial def foldCall(e: u64, d: u64) : bool :=
+  if cell(d + 3) != 1 || !foldArgs(cell(d + 2), cell(e + 2), false) || !foldWord(cell(d + 6)) then false else
+  -- A synthetic zero-length decimal token keeps the source position but
+  -- carries the computed u64 directly. Preserve the argument-list link.
+  let token := alloc(3);
+  let at := put(token, pos(cell(e + 1)));
+  let value := put(token + 2, cell(cell(d + 6) + 13));
+  let literalOp := put(e, 1);
+  let number := put(e + 1, token);
+  let args := put(e + 2, 0);
+  let callee := put(e + 7, 0);
+  true
+
+-- Count down a node budget, rejecting non-word trees. In a candidate
+-- helper also exclude bindings, calls, strings, branches and memory.
+partial def foldRoom(e: u64, n: u64, helper: bool) : u64 :=
+  if e = 0 || n = 0 then n else
+  let op := cell(e);
+  if op >= 30 || cell(e + 6) > 2 || (helper && op != 1 && op != 5 && (op < 10 || op > 20)) then 0 else
+  let a := foldRoom(cell(e + 2), n - 1, helper);
+  let b := foldRoom(cell(e + 3), a, helper);
+  let c := foldRoom(cell(e + 4), b, helper);
+  foldRoom(cell(e + 5), c, helper)
+
+-- No local bindings in the helper: E[7] identifies the exact parameter
+-- whose P[3] holds the caller's atom. Clone every use with its own scratch
+-- slots, never the atom's sibling link. Only the call keeps its E[5].
+partial def foldCopy(srcNode: u64, dst: u64) : u64 :=
+  if srcNode = 0 then 0 else
+  let from := if cell(srcNode) = 5 then loopRef(srcNode) else srcNode;
+  let e := if dst = 0 then alloc(14) else dst;
+  let op := put(e, cell(from));
+  let token := put(e + 1, cell(from + 1));
+  let left := put(e + 2, foldCopy(cell(from + 2), 0));
+  let right := put(e + 3, foldCopy(cell(from + 3), 0));
+  let ty := put(e + 6, cell(from + 6));
+  let ref := put(e + 7, cell(from + 7));
+  let mode := put(e + 8, cell(from + 8));
+  e
+
+partial def foldInline(e: u64, d: u64) : bool :=
+  let body := cell(d + 6);
+  if cell(d + 2) = 0 || cell(body) < 10 || foldRoom(body, 6, true) = 0 ||
+     !foldArgs(cell(d + 2), cell(e + 2), true) then false else
+  let copy := foldCopy(body, e);
+  true
