@@ -15,14 +15,23 @@ DECIMAL = [10**i for i in range(1, 20)]
 CLZ_X9_X0 = struct.pack('<I', 0xdac01009)
 
 
-def tree(cuts, results=None, *, deep=False):
+def tree(cuts, results=None, *, deep=False, rng=None):
     values = list(range(len(cuts) + 1)) if results is None else results
 
     def make(i, j):
         if i == j:
             return str(values[i])
         mid = i if deep else (i + j) // 2
-        return f'(if x < {cuts[mid]} then {make(i, mid)} else {make(mid+1, j)})'
+        k = cuts[mid]
+        low, high = make(i, mid), make(mid+1, j)
+        test = f'x < {k}'
+        if rng:
+            if rng.randrange(2):
+                low, high = high, low
+                test = rng.choice([f'x >= {k}', f'{k} <= x', f'x > {k-1}', f'{k-1} < x'])
+            else:
+                test = rng.choice([test, f'{k} > x', f'x <= {k-1}', f'{k-1} >= x'])
+        return f'(if {test} then {low} else {high})'
 
     return f'def bucket(x: u64) : u64 := {make(0, len(cuts))}\n'
 
@@ -49,7 +58,18 @@ def programs():
     yield 'wrapped', tree(DECIMAL, wrapped), DECIMAL, wrapped, False
     yield 'depth', tree(DECIMAL, deep=True), DECIMAL, None, False
     source = tree(DECIMAL)
-    yield 'comparison', source.replace('x < 10 then', 'x <= 9 then'), DECIMAL, None, False
+    yield 'comparison', source.replace('x < 10 then', 'x <= 9 then'), DECIMAL, None, True
+    mixed = random.Random(947)
+    for i in range(4):
+        cuts = [mixed.randrange(1 << bit, 1 << (bit+1)) for bit in range(63)] + [MAX]
+        yield f'mixed-{i}', tree(cuts, rng=mixed), cuts, None, True
+    for name, test in [('all', f'x <= {MAX}'), ('none', '0 > x')]:
+        # An otherwise eligible subtree makes a bad split observable even
+        # when the compiler requires a minimum of sixteen leaves.
+        body = source.split(':= ', 1)[1].strip()
+        yes, no = (body, '99') if name == 'all' else ('99', body)
+        guarded = f'def bucket(x: u64) : u64 := if {test} then {yes} else {no}\n'
+        yield name, guarded, DECIMAL, None, False
     yield 'expression', source.replace('then 0 else', 'then (x - x) else'), DECIMAL, None, False
 
 

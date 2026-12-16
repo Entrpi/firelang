@@ -24,10 +24,19 @@ def uses_root(obj):
 def variants(source):
     yield 'original', source, True
     yield 'renamed', source.replace('refine', 'advance').replace('isqrt', 'root'), True
+    yield 'exchanged average', source.replace('q + y', 'y + q'), True
+    yield 'inclusive base', source.replace('x < 2 then', 'x <= 1 then'), True
+    yield 'mirrored guards', (source.replace('q >= y', 'y <= q')
+                              .replace('half > 0 then half else 1', 'half < 1 then 1 else half')
+                              .replace('x < 4 then 2 else 4', '3 < x then 4 else 2')
+                              .replace('x < 2 then', '1 >= x then')), True
     yield 'looser upper bound', source.replace('then 2 else 4', 'then 3 else 4'), True
     for name, old, new in [
         ('base case', 'x < 2 then x', 'x < 3 then x'),
         ('too small seed', 'then 2 else 4', 'then 1 else 4'),
+        ('reversed bounds', 'x < 4 then 2', 'x >= 4 then 2'),
+        ('wrapped bound', 'x < 4 then 2', f'x <= {MAX} then 2'),
+        ('wrong operand', 'q + y', 'y + y'),
         ('short interval', 'x < 4 then 2', 'x < 7 then 2'),
         ('helper predicate', 'q >= y', 'q > y'),
         ('other exit', 'then y else', 'then q else'),
