@@ -39,6 +39,7 @@ partial def usage() : u64 :=
   let inspect := note("  ./firec code lab show ID               recheck a candidate and inspect its source");
   let preview := note("  ./firec code --preview balanced|tuned|ID  opt in to 4 KiB command previews for this run");
   let json := note("  ./firec code --json                    user JSONL in, events out, no file or shell access");
+  let acp := note("  ./firec code acp --model provider/id    ACP v2 stdio, Plan mode, per-operation approval");
   let swarm := note("  ./firec code --swarm N -p 'task'       2..8 parallel advisers then synthesis");
   let auto := note("  ./firec code normal --swarm auto       let the model delegate read-only jobs when useful");
   let edits := note("  --swarm-edit FILE                     allow a scoped patch job in --swarm auto; repeat per file");
@@ -95,7 +96,8 @@ partial def start(model: u64, policy: u64, prompt: u64) : u64 :=
   let tools := store(rtRoot(), 32, if eq(mode, "plan") then 1 else if eq(mode, "build") then 2 else 0);
   if planMode() && autoShell(policy) then die("--plan cannot auto-approve shell commands") else
   let preview := previewSetup(policy);
-  if jsonMode() && (prompt != 0 || policy != 0) then die("--json accepts only user events on stdin") else
+  if policy = 5 && (!jsonMode() || !planMode()) then die("ACP worker requires JSON and Plan mode") else
+  if jsonMode() && (prompt != 0 || (policy != 0 && policy != 5)) then die("--json accepts only user events on stdin") else
   let configured := store(rtRoot(), 1, model);
   let auth := store(rtRoot(), 2, policy);
   let clock := store(rtRoot(), 7, sys_time(0));
@@ -112,6 +114,7 @@ partial def cli(argc: u64, argv: u64) : u64 :=
   let mode := if argc > 1 then ptr(argv, 1) else "";
   if eq(mode, "--eval") || eq(mode, "--script") then codeOffline(argc, argv) else
   if argc = 2 && eq(mode, "--help") then usage() else
+  if argc = 2 && eq(mode, "--acp-worker") then start(env("FIRE_MODEL"), 5, 0) else
   if argc = 2 && eq(mode, "--providers") then listProviders() else
   if argc = 4 && eq(mode, "tool") then kitLocal(ptr(argv, 2), ptr(argv, 3)) else
   if argc = 2 && eq(mode, "climb") then climbPolicy() else

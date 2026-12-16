@@ -1,5 +1,58 @@
 # Five Fire utilities and a source navigator
 
+## Download the five standalone tools
+
+Choose a `fire-tools` archive from the [release assets](https://github.com/justrach/firelang/releases) or the [Fire downloads workflow](../../.github/workflows/downloads.yml). Each contains **`fgrep`, `ffd`, `fdu`, `fjq` and `fawk`**. Pick `x64` for Intel/AMD x86-64 or `arm64` for Apple Silicon and other 64-bit ARM machines.
+
+| OS | Archive (replace `VERSION` and `CPU`) |
+|---|---|
+| Linux | `fire-tools-VERSION-linux-CPU.tar.gz` |
+| macOS | `fire-tools-VERSION-macos-CPU.tar.gz` |
+| Windows | `fire-tools-VERSION-windows-CPU.zip` |
+
+Compare the archive's SHA-256 with the entry in a trusted release `SHA256SUMS` before extracting it. Use `sha256sum FILE` on Linux, `shasum -a 256 FILE` on macOS or `Get-FileHash FILE -Algorithm SHA256` in PowerShell. Each archive unpacks to one directory named after the archive without its extension, containing five independent binaries (`.exe` on Windows), `VERSION`, `LICENSE`, `LICENSE-Go.txt` and a second `SHA256SUMS` for the contents. Run the tools in place or copy just the commands you need. Use explicit paths if your system already has an `fgrep`.
+
+```sh
+# Linux x64 example, from the directory containing the verified download
+tar -xzf fire-tools-0.1.0-linux-x64.tar.gz
+printf 'ring,17\nstride,25\n' | ./fire-tools-0.1.0-linux-x64/fawk -F , 'sum($2)'  # 42
+```
+
+```powershell
+# Windows x64 example
+Expand-Archive .\fire-tools-0.1.0-windows-x64.zip -DestinationPath .
+'{"items":[{"name":"ring"}]}' | .\fire-tools-0.1.0-windows-x64\fjq.exe -r '.items[].name'
+```
+
+These downloads use [portable Go implementations](../../tools/portable) of the five command-line interfaces, including the restricted directory walks. You don't need to install Fire, Go, cJSON or any external commands. Windows paths use native separators; the walkers skip reparse points, including junctions. `fjq` uses double precision and can differ from cJSON in number formatting and equivalent string escapes. The optimized Fire binaries, `fnav`, the compiler's `tools.*` operations and the benchmarks below are separate from this distribution.
+
+### Build or test the portable archives
+
+With a local Go 1.24+ toolchain and Python 3.9+ (standard libraries only), run from the repository root:
+
+```sh
+./tools/package_tools.sh dist/portable-tools
+(cd dist/portable-tools && shasum -a 256 -c SHA256SUMS)  # or sha256sum -c SHA256SUMS
+```
+
+On Windows, use `py -3 -I tools/portable/package.py dist/portable-tools`. The packager requires a **new** output directory. It cross-builds all six targets offline with cgo disabled and writes six archives, `VERSION` and `SHA256SUMS`. After extracting the archive for your machine, run `python3 -I tools/portable/smoke.py EXTRACTED_DIR` (or `py -3 -I` on Windows) to check its manifest and exercise all five tools. On Unix, the `examples/tools/test_*.py` suites also accept the extracted directory as their first argument.
+
+For x64 Linux or Windows guest checks, [the Daytona runner](../../tools/daytona_tools.py) takes the archives in `dist/portable-tools`, verifies the checksums, and sends only the five executables and synthetic fixtures to private, network-blocked sandboxes. It checks for sandbox destruction and writes a sanitized report to `.fire-build/portable-tools/daytona.json`. This is optional and may incur compute charges. Use the hidden terminal prompt or `DAYTONA_API_KEY`, never a key in the command line. Omit `--os windows` to run both guests.
+
+```sh
+uv run --no-project --python 3.13 --with 'daytona[v0-sdk]==2.12.0' python -I -B tools/daytona_tools.py --os windows
+```
+
+### Measure the portable tools
+
+See the [head-to-head benchmark and reproduction commands](../../bench/tool_arena.md) for the standalone binaries, native Fire, Blood, standard CLI tools and indexed FSearch. The newer portable `fgrep -c` uses up to ten workers on a single large regular file, splits only after newlines and falls back to streaming if it cannot read stable, complete sections.
+
+On a POSIX host, compare two or more **extracted** kits of the same architecture with `python3 -B bench/climb_tools.py OLD_DIR CANDIDATE_DIR --rounds 12`. The [runner](../../bench/climb_tools.py) alternates launch order, discards two warmups, checks output and requires a 3% reduction in median time to replace the incumbent per tool. Only the final choice is compared against the baseline on separate workloads. No system reference programs or downloads are required.
+
+`fdu` uses up to four lanes for unrestricted top-level batches; workspace walks remain serial. On Unix, `ffd` uses the faster directory-entry path only with Go 1.26.3 or newer.
+
+## Native Fire build and command reference
+
 Build on Apple Silicon with the bootstrapped compiler, macOS Command Line Tools and cJSON (`brew install cjson`). From the repository root:
 
 ```sh
@@ -19,11 +72,10 @@ t=.fire-build/tools
 These are focused utilities, not drop-in replacements for the full tools below. The build uses the trusted `--system` profile, [shared Fire helpers](../../harness/base.fire), Darwin APIs and statically linked cJSON. The executables implement the operations rather than calling the reference commands.
 
 - `fgrep [-cln] [--] PATTERN [FILE ...]` searches for one byte literal, not a regular expression. No file or `-` reads stdin. List matching files (`-l`), count matching lines (`-c`) or number lines (`-n`). Exit status: 0 match, 1 no match, 2 error.
-- `ffd LITERAL [DIR]` matches substrings of regular file names, not the whole path. `fdu [DIR]` sums logical bytes per regular file entry, not allocated blocks. Both include hidden entries, skip symlink entries and limit recursion depth to 64. Use a trusted root path.
-- `fjq [-r] FILTER [FILE|-]` selects from **one** JSON value using `.key`, `[0]` and array iteration `[]`. `-r` emits unquoted strings. Missing keys and invalid indexes are errors. Input is limited to 1 MiB and 64 nested containers. Numbers use cJSON's double precision. Don't use it for lossless large integers.
-- `fawk` supports field printing and unsigned decimal sums. Use whitespace or a literal delimiter with `-F`; no CSV quoting, regex or general awk expressions. Invalid or overflowing sums fail.
-
-- `fnav ACTION DIR QUERY` builds a fresh in-memory index of `.fire` declarations and same-line calls, ignoring strings and `--` comments. `around` shows matching declarations and callers, one location per caller (32 results). `callpath` finds a shortest path between unambiguous names. `context` ranks up to eight matching declarations and their callers by identifier fragment. `status` accepts an empty query. This is lexical navigation, not type resolution. Duplicate names are left out of the graph, so choose a narrower directory when needed.
+- `ffd [LITERAL] [DIR]` matches substrings of regular file names, not the whole path. Run `ffd` without arguments to list all regular files under `.`. `fdu [DIR]` sums logical bytes per regular file entry, not allocated blocks. Both include hidden entries, skip symlink entries and limit recursion depth to 64. Use a trusted root path.
+- `fjq [-r] FILTER [FILE|-]` selects from **one** JSON value using `.key`, `[0]` and array iteration `[]`. `-r` emits unquoted strings. Missing keys and invalid indexes are errors. Input is limited to 1 MiB and 64 nested containers. Numbers use double precision. Don't use it for lossless large integers.
+- `fawk [-F CHAR] '{print $N}' [FILE|-]` prints a field. Use `'sum($N)'` to add unsigned decimal integers instead. `$1` is the first field; `$0` is the entire line. Missing or empty fields print blank and add zero. Split on whitespace runs or a literal byte with `-F`; no CSV quoting, regex or general awk expressions. Invalid or overflowing sums fail.
+- `fnav ACTION DIR QUERY` (native build only) builds a fresh in-memory index of `.fire` declarations and same-line calls, ignoring strings and `--` comments. `around` shows matching declarations and callers, one location per caller (32 results). `callpath` finds a shortest path between unambiguous names. `context` ranks up to eight matching declarations and their callers by identifier fragment. `status` accepts an empty query. This is lexical navigation, not type resolution. Duplicate names are left out of the graph, so choose a narrower directory when needed.
 
 `fnav` and the agent-specific `--workspace` forms of `ffd` and `fdu` skip hidden names, dependency/output directories and links. The agent sends file snapshots to the other tools on stdin. See [Fire Code](../../README.md#fire-code--a-terminal-coding-agent-in-fire) for the ranking experiment and approval rules.
 

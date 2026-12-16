@@ -16,7 +16,7 @@ partial def addProposal(calls: u64, id: u64, op: u64, args: u64) : u64 :=
   let name := apiString(fn, "name", op);
   apiString(fn, "arguments", args)
 
--- Policy is chosen at launch: deny, confirm, Bash only, fixed demo, or YOLO.
+-- Policy is chosen at launch: deny, confirm, Bash only, fixed demo, YOLO or ACP Plan.
 -- It is never read from provider input, history, or a saved session.
 partial def yolo() : bool := ptr(rtRoot(), 2) = 4
 partial def autoShell(policy: u64) : bool := policy = 2 || policy = 4
@@ -87,6 +87,7 @@ partial def toolResponse(id: u64, body: u64) : u64 :=
 
 -- Only fixed, local diagnostics go through this path, never process output.
 partial def toolFailure(id: u64, body: u64) : u64 :=
+  let failed := if ptr(rtRoot(), 2) = 5 then sendEvent(newEvent("tool_failed")) else 0;
   let shown := uiToolNote(id, false, body);
   let sent := toolResponse(id, body);
   if id = 0 then 1 else sent
@@ -155,5 +156,6 @@ partial def dispatch(calls: u64, i: u64) : u64 :=
   let name := textOf(fn, "name");
   let status := toolEvent(id, name);
   let event := runTool(id, name, args);
+  let done := if ptr(rtRoot(), 2) = 5 then sendEvent(newEvent("tool_done")) else 0;
   let release := sys_cJSON_Delete(args);
   dispatch(calls, i + 1)

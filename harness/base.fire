@@ -1,7 +1,8 @@
 -- Fire system dialect. Pointers here are owned by this local CLI, never
 -- compiled from the model's output. Keep all strings NUL terminated.
--- Shared by the agent and standalone fnav. One point per matching feature.
-def navDefaultPolicy() : u64 := 85
+-- Shared by the agent and standalone fnav. Six weights of one;
+-- case-insensitive edge matches break ties in the original four features.
+def navDefaultPolicy() : u64 := 1365
 
 partial def len(s: u64) : u64 := sys_strlen(s)
 partial def at(p: u64, i: u64) : u64 := rtByte(p + i)
