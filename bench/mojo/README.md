@@ -13,24 +13,39 @@ and checked against their SHA-256.
 
 ## Results
 
-AMD Ryzen 9 3900X, WSL2, pinned to one core with `taskset`, 2026-12-16, Fire 106d21d. Medians,
-lower is better. "Same algorithm" is a direct port of the Fire source. "Rewritten" uses a bit
-count and table (log10), the hardware square root (isqrt) or a hand-written SIMD sweep.
-Mojo columns give the build for this CPU first, then the baseline x86-64 build. Rust is built
-with `target-cpu=native` only.
+AMD Ryzen 9 3900X, WSL2, pinned to one core with `taskset`, 2026-12-16, Fire 106d21d. Medians;
+lower is better, **bold** is the faster one. Rust is built with `target-cpu=native` only.
+
+### Same CPU target: Fire and Mojo both on baseline x86-64
+
+| Workload | Fire | Mojo | Faster |
+| :-- | --: | --: | :-- |
+| log10, predictable inputs (ns/call) | 6.47 | **2.39** | Mojo 2.7× |
+| log10, random inputs (ns/call) | 18.23 | **5.01** | Mojo 3.6× |
+| isqrt, predictable inputs (ns/call) | 43.12 | **23.61** | Mojo 1.8× |
+| isqrt, random inputs (ns/call) | 54.76 | **27.07** | Mojo 2.0× |
+| Adler-32, 128 MiB (ms) | 304.60 | **35.20** | Mojo 8.7× |
+| Levenshtein scalar, 2,556 pairs (ms) | 268.87 | **41.48** | Mojo 6.5× |
+| Levenshtein scalar, 7,656 pairs (ms) | 2929.45 | **439.51** | Mojo 6.7× |
+| Levenshtein SIMD 8 lanes, 2,556 pairs (ms) | **10.02** | 10.19 | Fire 1.02× |
+| Levenshtein SIMD 8 lanes, 7,656 pairs (ms) | **88.33** | 91.61 | Fire 1.04× |
+
+### Mojo built for this CPU, with rewrites and Rust
 
 | Workload | Fire | Mojo, same algorithm | Mojo, rewritten | Rust std |
-| --- | ---: | ---: | ---: | ---: |
-| log10, predictable inputs (ns/call) | 6.48 | 2.44 / 2.39 | 2.93 / 4.15 | 2.27 |
-| log10, random inputs (ns/call) | 18.43 | 5.22 / 5.01 | 3.01 / 4.14 | 5.48 |
-| isqrt, predictable inputs (ns/call) | 43.62 | 23.71 / 23.61 | 2.57 / 2.63 | 9.08 |
-| isqrt, random inputs (ns/call) | 54.80 | 28.30 / 27.07 | 2.59 / 2.61 | 12.10 |
-| Adler-32, 128 MiB (ms) | 305 | 24.4 / 35.2 | | |
-| Levenshtein scalar, 2,556 pairs (ms) | 272.5 | 41.6 / 41.5 | | |
-| Levenshtein scalar, 7,656 pairs (ms) | 2882 | 436 / 440 | | |
-| Levenshtein SIMD 8 lanes, 2,556 pairs (ms) | 9.90 | | 8.52 / 10.19 | |
-| Levenshtein SIMD 8 lanes, 7,656 pairs (ms) | 85.8 | | 72.2 / 91.6 | |
-| Levenshtein SIMD 16 lanes, 7,656 pairs (ms) | | | 67.6 / 91.8 | |
+| :-- | --: | --: | --: | --: |
+| log10, predictable inputs (ns/call) | 6.48 | 2.44 | 2.93 | **2.27** |
+| log10, random inputs (ns/call) | 18.43 | 5.22 | **3.01** | 5.48 |
+| isqrt, predictable inputs (ns/call) | 43.62 | 23.71 | **2.57** | 9.08 |
+| isqrt, random inputs (ns/call) | 54.80 | 28.30 | **2.59** | 12.10 |
+| Adler-32, 128 MiB (ms) | 305.38 | **24.38** | | |
+| Levenshtein scalar, 2,556 pairs (ms) | 272.54 | **41.57** | | |
+| Levenshtein scalar, 7,656 pairs (ms) | 2881.92 | **436.08** | | |
+| Levenshtein SIMD, 2,556 pairs, 8 lanes (ms) | 9.90 | | **8.52** | |
+| Levenshtein SIMD, 7,656 pairs, 8 lanes (ms) | 85.80 | | **72.19** | |
+| Levenshtein SIMD, 7,656 pairs, 16 lanes (ms) | | | **67.60** | |
+
+"Rewritten" means a bit count and table (log10), the hardware square root (isqrt) or a hand-written SIMD sweep.
 
 ## Reading them
 
