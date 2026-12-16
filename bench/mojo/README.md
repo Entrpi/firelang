@@ -14,6 +14,42 @@ and checked against their SHA-256.
 
 The [manual Linux workflow](https://github.com/justrach/firelang/actions/workflows/mojo.yml) builds Fire from the C seed, pins both runs to the same logical CPU, and saves `baseline.txt` and `native.txt`. Only Mojo’s CPU target changes between the two runs. Rust and the C driver use the host CPU in both.
 
+## Linux x86-64 results with Fire v0.1.0
+
+The benchmark at `2a53682` used the `v0.1.0` compiler sources, Mojo 1.2.0, rustc 1.100.1 and GCC 13.3.0 on an Ubuntu 24.04 GitHub-hosted runner. Both runs passed the integer reference checks, Adler-32 checksum and full edit-distance comparisons. Medians below are in ns/call for integers and ms for batches (20, 12 and 10 rounds respectively). Lower is better. Compare within each run, not against the different machine in the original submission.
+
+Fire was fastest for log10. Mojo’s hardware square root beat Fire, while Fire beat Mojo’s Newton implementation. Mojo also led on Adler-32 and edit distance. Fire’s integer lowering can change the algorithm, so the Mojo source port and the alternative Mojo implementations are shown separately.
+
+### Mojo targeting baseline x86-64
+
+| Workload | Fire | Mojo source port | Mojo bit trick / hardware sqrt | Rust std |
+| :-- | --: | --: | --: | --: |
+| log10, predictable inputs | 1.38 | 1.95 | 2.24 | 1.88 |
+| log10, random inputs | 1.48 | 4.89 | 2.26 | 5.12 |
+| isqrt, predictable inputs | 6.96 | 10.38 | 2.10 | 6.37 |
+| isqrt, random inputs | 6.99 | 22.29 | 2.10 | 12.25 |
+| Adler-32, 128 MiB | 151.36 | 79.71 | — | — |
+
+| Edit distance | Fire scalar | Mojo scalar | Fire SIMD 8 | Mojo SIMD 8 | Mojo SIMD 16 |
+| :-- | --: | --: | --: | --: | --: |
+| 2,556 pairs | 169.60 | 40.15 | 8.89 | 8.18 | 9.56 |
+| 7,656 pairs | 1789.23 | 414.38 | 70.66 | 67.14 | 73.07 |
+
+### Mojo targeting the host CPU
+
+| Workload | Fire | Mojo source port | Mojo bit trick / hardware sqrt | Rust std |
+| :-- | --: | --: | --: | --: |
+| log10, predictable inputs | 1.36 | 1.93 | 2.95 | 1.87 |
+| log10, random inputs | 1.48 | 4.84 | 2.98 | 5.13 |
+| isqrt, predictable inputs | 6.94 | 10.36 | 1.49 | 6.36 |
+| isqrt, random inputs | 7.09 | 22.42 | 1.50 | 12.34 |
+| Adler-32, 128 MiB | 151.14 | 81.00 | — | — |
+
+| Edit distance | Fire scalar | Mojo scalar | Fire SIMD 8 | Mojo SIMD 8 | Mojo SIMD 16 |
+| :-- | --: | --: | --: | --: | --: |
+| 2,556 pairs | 170.44 | 34.75 | 8.89 | 8.41 | 8.06 |
+| 7,656 pairs | 1818.02 | 354.30 | 70.58 | 66.20 | 54.09 |
+
 ## Original results from [PR #7](https://github.com/justrach/firelang/pull/7)
 
 AMD Ryzen 9 3900X, WSL2, pinned to one core with `taskset`, 2026-12-16, Fire 106d21d. Medians;
