@@ -35,7 +35,16 @@ function Invoke-FireCompiler {
     $dest = $null
     try {
         $dest = if ($Object) { [IO.File]::Create($Object) } else { [IO.Stream]::Null }
-        if (!$proc.Start()) { throw 'Could not start firec' }
+        # Windows PowerShell's Process.Start creates an auto-flushing writer
+        # before we get BaseStream. On UTF-8 consoles its preamble would
+        # precede our raw source bytes, even if we never use the writer.
+        $encoding = [Console]::InputEncoding
+        if ($encoding.GetPreamble().Length) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }
+        try {
+            if (!$proc.Start()) { throw 'Could not start firec' }
+        } finally {
+            if ($encoding.GetPreamble().Length) { [Console]::InputEncoding = $encoding }
+        }
         $copy = $proc.StandardOutput.BaseStream.CopyToAsync($dest)
         $errors = $proc.StandardError.ReadToEndAsync()
         $stdin = $proc.StandardInput.BaseStream
