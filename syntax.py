@@ -123,8 +123,8 @@ class _Parser:
             arg = Expr('var', value=binding, pos=pos)
             clauses.append(Expr('call', (arg,), token.text, token.pos))
             return 'u64'
-        if token.text not in ('u64', 'nat', 'bool'):
-            self.expected("'u64', 'nat', 'bool' or an earlier refinement")
+        if token.text not in ('u64', 'nat', 'bool', 'Words', 'MutWords'):
+            self.expected("'u64', 'nat', 'bool', 'Words', 'MutWords' or an earlier refinement")
         return self.advance().text
 
     def effects(self):

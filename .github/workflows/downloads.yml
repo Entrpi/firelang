@@ -53,6 +53,7 @@ jobs:
       - run: python -B bench/check_neon_word.py
       - run: python -B bench/check_frame_fold.py
       - run: python -B bench/check_neon_safety.py
+      - run: python -B bench/check_checked_slices.py
       - run: python -I tools/release_solvers.py .fire-build/solvers
       - run: FIRE_Z3_DIR=.fire-build/solvers /bin/sh tools/package_native.sh dist/native
       - run: /bin/sh tools/package_executables.sh dist/agent
@@ -143,7 +144,11 @@ jobs:
               gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
             fi
             gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Fire $version" --notes-file - <<'NOTES'
-          Fire 0.0.2.2 folds ARM64 frame binary immediates and `[xReg, #offset]` memory accesses (#15), widens ARM64 NEON search/argmax to 32 lanes with 4-lane word accept (#16), adds NEON safety checks (dual guard-page tests, AAPCS64 callee-saved register canaries, and differential fuzzing vs scalar, #17), and lowers 32-float NEON `fcmgt.4s` threshold scan loops (`#18`).
+          Fire 0.0.3 promotes borrowed `Words`/`MutWords` slices, checked `--lib` C ABI defenses, and checked ARM64 NEON lowering into default checked Fire (#19, #20):
+
+          - **Default checked slices**: zero-copy `Words` (read-only) and `MutWords` (exclusive writable) slices with Z3 bounds (`wordLen`/`wordGet`/`wordSet`) and `MutWords` non-aliasing proofs.
+          - **Checked `--lib` ABI & `fire zig-lib --symbol`**: `firec build --lib` and `fire zig-lib --symbol` emit `FireResult { value, ok }` entry points enforcing non-null descriptors/buffers, length limits, non-wraparound, pairwise `(MutWords, slice)` disjointness, and runtime `requires` contracts, with ergonomic Zig `Words.fromSlice`/`Words.fromF32`/`MutWords.fromSlice` bindings.
+          - **Checked ARM64 NEON lowering**: enables NEON search, argmax, word accept, and NaN-safe FP32 threshold scan directly on checked `Words` loops (`--reference`/`--lib-reference` stay scalar).
 
           Download the `fire-VERSION-OS-ARCH` kit for the native CLI. Extract it with `.fire-build` intact and add the extracted directory to `PATH`.
 

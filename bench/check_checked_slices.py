@@ -106,7 +106,7 @@ partial def acceptLoop(proposed: Words, afterEach: Words, eosEnc: u64, limit: u6
   requires limit <= wordLen(afterEach)
   requires idx <= limit
   requires limit <= budget
-  requires budget <= 255
+  requires limit <= 255
   requires expected <= 4294967295
 :=
   if idx >= limit then (
@@ -124,7 +124,7 @@ partial def main(proposed: Words, afterEach: Words, eosEnc: u64, limit: u64, bud
   requires limit <= wordLen(proposed)
   requires limit <= wordLen(afterEach)
   requires limit <= budget
-  requires budget <= 255
+  requires limit <= 255
   requires expected <= 4294967295
 := acceptLoop(proposed, afterEach, eosEnc, limit, budget, 0, expected)
 '''
@@ -340,7 +340,7 @@ int main(void) {
     uint32_t prop[8] = { 10, 20, 30, 40, 50, 60, 70, 80 };
     uint32_t aft[8]  = { 20, 30, 40, 99, 50, 60, 70, 80 };
     Words wp = { prop, 8 }, wa = { aft, 8 };
-    r = c_waccept(&wp, &wa, 999, 8, 8, 10);
+    r = c_waccept(&wp, &wa, 999, 8, 1000, 10);
     /* Matches idx 0..3 -> mismatch at idx 4 (prop[4]=50 vs expected=aft[3]=99) */
     assert(r.ok == 1 && (r.value & 0xffffffffULL) == 99 && ((r.value >> 32) & 0xffULL) == 4 && ((r.value >> 40) & 1ULL) == 1);
     r = c_waccept(&wp, &wa, 999, 9, 9, 10); /* violates limit <= len */
@@ -360,6 +360,137 @@ int main(void) {
             assert out == 'C_HARNESS_OK', f'{tag} failed: {out}'
 
 
+def check_cli_and_zig_bindings():
+    examples = [
+        ('f32_greedy', ROOT / 'examples/f32_greedy.fire', 'fire_greedy_f32'),
+        ('f32_next_ge', ROOT / 'examples/f32_next_ge.fire', 'fire_next_ge_f32'),
+        ('f32_filter_ge', ROOT / 'examples/f32_filter_ge.fire', 'fire_filter_ge_f32'),
+        ('word_search', ROOT / 'examples/word_search.fire', 'fire_word_search'),
+        ('word_accept', ROOT / 'examples/word_accept.fire', 'fire_word_accept'),
+    ]
+    with tempfile.TemporaryDirectory(prefix='fire-zig-bindings-') as td:
+        d = Path(td)
+        bool_fire = d / 'has_target.fire'
+        bool_fire.write_text(
+            'def main(words: Words, target: u64) : bool\n'
+            '  requires wordLen(words) > 0\n'
+            ':= wordGet(words, 0) = target\n'
+        )
+        objs = []
+        for name, src_path, sym in examples:
+            subprocess.run([str(ROOT / 'firec'), 'check', str(src_path)], check=True, capture_output=True)
+            subprocess.run([str(ROOT / 'fire'), 'check', str(src_path)], check=True, capture_output=True)
+            cli_o = d / f'{name}_cli.o'
+            subprocess.run([str(ROOT / 'firec'), 'build', '--lib', sym, str(src_path), '-o', str(cli_o)],
+                           check=True, capture_output=True)
+            assert cli_o.is_file() and cli_o.stat().st_size > 0
+            no_out = subprocess.run([str(ROOT / 'firec'), 'build', '--lib', sym, str(src_path)],
+                                    capture_output=True)
+            assert no_out.returncode != 0, f'{name}: expected firec build --lib without -o to fail'
+
+            prefix = d / name
+            subprocess.run([str(ROOT / 'fire'), 'zig-lib', '--symbol', sym, '--compiler', str(FIREC),
+                            str(src_path), '-o', str(prefix)], check=True, capture_output=True)
+            assert Path(f'{prefix}.o').is_file() and Path(f'{prefix}.zig').is_file()
+            objs.append(f'{prefix}.o')
+
+        subprocess.run([sys.executable, str(ROOT / 'fire'), 'check', '--compiler', str(FIREC), str(bool_fire)],
+                       check=True, capture_output=True)
+        bool_prefix = d / 'has_target'
+        subprocess.run([str(ROOT / 'fire'), 'zig-lib', '--symbol', 'fire_has_target',
+                        '--compiler', str(FIREC), str(bool_fire), '-o', str(bool_prefix)],
+                       check=True, capture_output=True)
+        objs.append(f'{bool_prefix}.o')
+
+        zig_test = d / 'test_bindings.zig'
+        zig_test.write_text(r'''
+const std = @import("std");
+const greedy = @import("f32_greedy.zig");
+const next_ge = @import("f32_next_ge.zig");
+const filter_ge = @import("f32_filter_ge.zig");
+const wsearch = @import("word_search.zig");
+const waccept = @import("word_accept.zig");
+const has_target = @import("has_target.zig");
+
+test "checked Fire zig-lib bindings across all examples and ABI defenses" {
+    const empty_f32: []const f32 = &.{};
+    try std.testing.expectEqual(@as(u64, std.math.maxInt(u64) - 1), try greedy.call(greedy.Words.fromF32(empty_f32)));
+
+    var logits = [_]f32{ -5.0, -0.0, 0.0, 3.25, 3.25, -1.0 };
+    try std.testing.expectEqual(@as(u64, 3), try greedy.call(greedy.Words.fromF32(&logits)));
+
+    const raw_null_greedy = greedy.callRaw(null);
+    try std.testing.expectEqual(@as(u64, 0), raw_null_greedy.ok);
+    try std.testing.expectEqual(@as(u64, 0), raw_null_greedy.value);
+
+    var bad_logits = logits;
+    bad_logits[2] = std.math.nan(f32);
+    try std.testing.expectEqual(@as(u64, std.math.maxInt(u64)), try greedy.call(greedy.Words.fromF32(&bad_logits)));
+    bad_logits[2] = std.math.inf(f32);
+    try std.testing.expectEqual(@as(u64, std.math.maxInt(u64)), try greedy.call(greedy.Words.fromF32(&bad_logits)));
+
+    var scan_buf = [_]f32{ -2.0, std.math.nan(f32), -0.0, 0.0, 2.5, std.math.inf(f32) };
+    const wscan = next_ge.Words.fromF32(&scan_buf);
+    const zero_bits: u64 = @as(u32, @bitCast(@as(f32, 0.0)));
+    const nan_bits: u64 = @as(u32, @bitCast(std.math.nan(f32)));
+    const inf_bits: u64 = @as(u32, @bitCast(std.math.inf(f32)));
+    const neg_inf_bits: u64 = @as(u32, @bitCast(-std.math.inf(f32)));
+    try std.testing.expectEqual(@as(u64, 2), try next_ge.call(wscan, 0, zero_bits, false));
+    try std.testing.expectEqual(@as(u64, 4), try next_ge.call(wscan, 0, zero_bits, true));
+    try std.testing.expectEqual(@as(u64, 6), try next_ge.call(wscan, 0, nan_bits, false));
+    try std.testing.expectEqual(@as(u64, 5), try next_ge.call(wscan, 0, inf_bits, false));
+    try std.testing.expectEqual(@as(u64, 6), try next_ge.call(wscan, 0, inf_bits, true));
+    try std.testing.expectEqual(@as(u64, 0), try next_ge.call(wscan, 0, neg_inf_bits, true));
+    try std.testing.expectEqual(@as(u64, 6), try next_ge.call(wscan, 99, zero_bits, false));
+
+    var out_idx: [4]u32 = undefined;
+    try std.testing.expectEqual(
+        @as(u64, 4),
+        try filter_ge.call(filter_ge.Words.fromF32(&scan_buf), zero_bits, filter_ge.MutWords.fromSlice(&out_idx)),
+    );
+    try std.testing.expectEqualSlices(u32, &.{ 2, 3, 4, 5 }, &out_idx);
+
+    var small_out: [2]u32 = undefined;
+    try std.testing.expectEqual(
+        @as(u64, 3),
+        try filter_ge.call(filter_ge.Words.fromF32(&scan_buf), zero_bits, filter_ge.MutWords.fromSlice(&small_out)),
+    );
+    var cap0: [0]u32 = .{};
+    try std.testing.expectEqual(
+        @as(u64, 1),
+        try filter_ge.call(filter_ge.Words.fromF32(&scan_buf), zero_bits, filter_ge.MutWords.fromSlice(&cap0)),
+    );
+
+    const alias_words: [*]u32 = @ptrCast(&scan_buf);
+    try std.testing.expectError(
+        error.InvalidInput,
+        filter_ge.call(filter_ge.Words.fromF32(&scan_buf), zero_bits, filter_ge.MutWords.fromSlice(alias_words[0..scan_buf.len])),
+    );
+
+    const hist = [_]u32{ 11, 22, 99, 33, 99, 44 };
+    try std.testing.expectEqual(@as(u64, 5), try wsearch.call(wsearch.Words.fromSlice(&hist), 6, 0, 99));
+    try std.testing.expectEqual(@as(u64, 3), try wsearch.call(wsearch.Words.fromSlice(&hist), 4, 0, 99));
+
+    const prop = [_]u32{ 10, 20, 30, 40 };
+    const aft = [_]u32{ 20, 30, 99, 50 };
+    const acc = try waccept.call(waccept.Words.fromSlice(&prop), waccept.Words.fromSlice(&aft), 999, 4, 1000, 10);
+    try std.testing.expectEqual(@as(u64, 99), acc & 0xffffffff);
+    try std.testing.expectEqual(@as(u64, 3), (acc >> 32) & 0xff);
+    try std.testing.expectEqual(@as(u64, 1), (acc >> 40) & 1);
+    try std.testing.expectError(
+        error.InvalidInput,
+        waccept.call(waccept.Words.fromSlice(&prop), waccept.Words.fromSlice(&aft), 999, 5, 1000, 10),
+    );
+
+    try std.testing.expectEqual(true, try has_target.call(has_target.Words.fromSlice(&hist), 11));
+    try std.testing.expectEqual(false, try has_target.call(has_target.Words.fromSlice(&hist), 12));
+    const empty_u32: []const u32 = &.{};
+    try std.testing.expectError(error.InvalidInput, has_target.call(has_target.Words.fromSlice(empty_u32), 11));
+}
+''')
+        subprocess.run(['zig', 'test', str(zig_test), *objs], check=True)
+
+
 def check_cross_targets():
     with tempfile.TemporaryDirectory(prefix='fire-cross-') as td:
         d = Path(td)
@@ -374,8 +505,9 @@ def main():
     if platform.system() == 'Darwin' and platform.machine() == 'arm64':
         rosetta = subprocess.run(['arch', '-x86_64', '/usr/bin/true'], capture_output=True).returncode == 0
         check_runtime_and_kernels(arch_target='macos-x64', use_rosetta=rosetta)
+    check_cli_and_zig_bindings()
     check_cross_targets()
-    print('PASS: checked Words/MutWords slices, Z3 proofs, runtime ABI defenses, checked NEON kernels, and cross targets verified')
+    print('PASS: checked Words/MutWords slices, Z3 proofs, runtime ABI defenses, checked NEON kernels, zig-lib bindings, and cross targets verified')
 
 
 if __name__ == '__main__':

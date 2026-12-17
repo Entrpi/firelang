@@ -1,0 +1,24 @@
+-- Checked default-Fire FP32 threshold filter writing matching indices into an exclusive MutWords slice.
+
+def f32Key(bits: u64) : u64
+  requires bits <= 4294967295
+:= if bits < 2147483648 then bits + 2147483648 else 4294967296 - bits
+
+partial def nextGeScan(logits: Words, i: u64, threshKey: u64) : u64 :=
+  if i >= wordLen(logits) then wordLen(logits) else
+  let bits := wordGet(logits, i);
+  let key := if bits % 2147483648 > 2139095040 then 0
+             else if bits < 2147483648 then bits + 2147483648 else 4294967296 - bits;
+  if key >= threshKey then i else nextGeScan(logits, i + 1, threshKey)
+
+partial def collectGe(logits: Words, i: u64, threshKey: u64, out: MutWords, count: u64) : u64 :=
+  if i >= wordLen(logits) then count else
+  let hit := nextGeScan(logits, i, threshKey);
+  if hit >= wordLen(logits) then count else
+  if count >= wordLen(out) then wordLen(out) + 1 else
+  let w := wordSet(out, count, hit);
+  collectGe(logits, hit + 1, threshKey, out, count + 1)
+
+partial def main(logits: Words, threshBits: u64, out: MutWords) : u64 :=
+  if wordLen(logits) = 0 || threshBits > 4294967295 || (threshBits % 2147483648 > 2139095040) then 0 else
+  collectGe(logits, 0, f32Key(threshBits), out, 0)

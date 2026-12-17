@@ -21,6 +21,7 @@ from bisect import bisect_right
 from contextlib import ExitStack
 import json
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -32,8 +33,8 @@ import darwin
 from backend import emit, uses_gmp
 from check import Checker
 from lint import Finding, RULES, lint
-from syntax import Eval, FireError, parse
-from zig_bindings import bindings, exportable
+from syntax import Def, Eval, FireError, parse
+from zig_bindings import bindings, exportable, slice_bindings, uses_slices
 from zig_port import port
 
 
@@ -89,13 +90,65 @@ def compile_program(declarations, checked, target, backend, library=False, cross
     return gmp
 
 
-def zig_lib(declarations, checked, prefix, backend):
+def find_native_compiler(override=None):
+    if override is not None:
+        if not override.is_file():
+            raise RuntimeError(f'native compiler not found: {override}')
+        return override
+    exe_name = 'firec.exe' if sys.platform == 'win32' else 'firec'
+    driver = Path(__file__).resolve()
+    if driver.is_file():
+        firec = driver.parent / '.fire-build' / exe_name
+    elif driver.parent.suffix == '.pyz':
+        firec = driver.parent.parent / '.fire-build' / exe_name
+    else:
+        firec = Path('')
+    if not firec.is_file():
+        firec = Path(shutil.which('firec') or '')
+    if not firec.is_file():
+        raise RuntimeError('native .fire-build/firec not found; bootstrap compiler first')
+    return firec
+
+
+def zig_lib(declarations, source, path, prefix, backend, symbol=None, target=None, compiler=None):
+    if symbol is not None or uses_slices(declarations):
+        if symbol is None:
+            symbol = f'fire_{path.stem}'
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', symbol) or len(symbol) > 127:
+            raise RuntimeError(f'invalid --symbol name: {symbol!r}')
+        main_decl = next((d for d in declarations if isinstance(d, Def) and d.name == 'main'), None)
+        if main_decl is None:
+            raise RuntimeError("zig-lib --symbol requires a 'main' definition")
+        wrapper = Path(f'{prefix}.zig')
+        obj = Path(f'{prefix}.o')
+        if wrapper.exists() or obj.exists() or wrapper.is_symlink() or obj.is_symlink():
+            raise RuntimeError('output already exists; use -o with a fresh prefix')
+        firec = find_native_compiler(compiler)
+        cmd = [str(firec)]
+        if target:
+            cmd.append(f'--{target}')
+        cmd.extend(['--lib', symbol])
+        res = subprocess.run(cmd, input=source.encode('utf8'), capture_output=True)
+        if res.returncode != 0:
+            raise RuntimeError(res.stderr.decode('utf8', 'replace').strip() or 'checked --lib build failed')
+        zig = slice_bindings(main_decl, symbol)
+        with obj.open('xb') as out:
+            out.write(res.stdout)
+        try:
+            with wrapper.open('x', encoding='utf8') as out:
+                out.write(zig)
+        except Exception:
+            obj.unlink(missing_ok=True)
+            raise
+        print(f'built {wrapper} and {obj} (checked --lib {symbol})')
+        return
     if not any(exportable(d) for d in declarations):
         raise RuntimeError('no total u64/bool functions to export')
     wrapper = Path(f'{prefix}.zig')
     obj = Path(f'{prefix}.o')
     if wrapper.exists() or obj.exists() or wrapper.is_symlink() or obj.is_symlink():
         raise RuntimeError('output already exists; use -o with a fresh prefix')
+    checked = Checker().check(declarations)
     zig = bindings(declarations)
     gmp = compile_program(declarations, checked, obj, backend, library=True)
     with wrapper.open('x', encoding='utf8') as out:
@@ -318,14 +371,20 @@ def main():
     cli.add_argument('--ts', '--typescript', action='store_true',
                      help='wasm: also emit a self-contained ES module and TypeScript declarations')
     cli.add_argument('-o', type=Path, help='build target, wasm file or zig-lib/verify output prefix')
+    cli.add_argument('--symbol', help='zig-lib: export def/partial def main under this checked C ABI symbol')
+    cli.add_argument('--compiler', type=Path, help='zig-lib/check: explicit native firec binary')
     default_backend = 'native' if darwin.supported() else 'c'
     cli.add_argument('--backend', choices=['native', 'c'],
                      help=f'build/run/zig-lib: direct Darwin ARM64 or C11 (default: {default_backend})')
     cli.add_argument('--target', choices=CROSS_TARGETS,
-                     help='build: cross-compile a scalar program using Zig cc')
+                     help='build/zig-lib: cross-compile target')
     args = cli.parse_args()
     if args.trust_lean and (args.action != 'verify' or args.files[0].suffix != '.lean'):
         cli.error('--trust-lean requires verify on a native Lean file')
+    if args.symbol and args.action != 'zig-lib':
+        cli.error('--symbol requires zig-lib')
+    if args.compiler and args.action not in ('zig-lib', 'check'):
+        cli.error('--compiler requires zig-lib or check')
     if args.ts and args.action != 'wasm':
         cli.error('--ts requires wasm')
     if args.ts and args.o and args.o.suffix != '.wasm':
@@ -334,8 +393,10 @@ def main():
         cli.error('--backend requires build, run or zig-lib')
     if args.backend == 'native' and not darwin.supported():
         cli.error('native code generation requires arm64 macOS; use --backend c on this host')
-    if args.target and (args.action != 'build' or args.backend == 'native'):
+    if args.target and args.action == 'build' and args.backend == 'native':
         cli.error('--target requires build with the C backend')
+    if args.target and args.action not in ('build', 'zig-lib'):
+        cli.error('--target requires build or zig-lib')
     backend = 'c' if args.target else args.backend or default_backend
     if args.action in ('lint', 'rules', 'port', 'transpile'):
         cli.error('place the command before its options')
@@ -360,6 +421,17 @@ def main():
             from verify import verify
             verify(declarations, source, args.o, args.lean_fallback)
             return 0
+        if args.action == 'zig-lib' and (args.symbol is not None or uses_slices(declarations)):
+            zig_lib(declarations, source, path, args.o or Path('bridge'), backend,
+                    symbol=args.symbol, target=args.target, compiler=args.compiler)
+            return 0
+        if args.action == 'check' and uses_slices(declarations):
+            firec = find_native_compiler(args.compiler)
+            res = subprocess.run([str(firec), '--check'], input=source.encode('utf8'), capture_output=True)
+            if res.returncode != 0:
+                raise RuntimeError(res.stderr.decode('utf8', 'replace').strip() or 'native slice check failed')
+            print(f'checked {path}')
+            return 0
         checked = Checker().check(declarations)
     except FireError as error:
         return report_error(path, source, error)
@@ -367,7 +439,7 @@ def main():
     if args.action == 'wasm':
         wasm_lib(declarations, checked, args.o or path.with_suffix('.wasm'), args.ts)
     elif args.action == 'zig-lib':
-        zig_lib(declarations, checked, args.o or Path('bridge'), backend)
+        zig_lib(declarations, source, path, args.o or Path('bridge'), backend)
     elif args.action == 'check':
         for note in checked.report:
             print(note)

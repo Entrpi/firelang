@@ -1,0 +1,11 @@
+-- Checked default-Fire reverse word search over borrowed Words history.
+
+partial def findPrevWord(history: Words, cur: u64, stop: u64, target: u64) : u64
+  requires cur <= wordLen(history)
+:=
+  if cur <= stop then stop else
+  let w := wordGet(history, cur - 1);
+  if w = target then cur else findPrevWord(history, cur - 1, stop, target)
+
+partial def main(history: Words, cur: u64, stop: u64, target: u64) : u64 :=
+  if stop >= cur || cur > wordLen(history) then stop else findPrevWord(history, cur, stop, target)

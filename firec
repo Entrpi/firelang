@@ -34,7 +34,7 @@ help() {
         climb) echo 'usage: fire climb step [--from PR|best] [--bit 1|2|4] [--push [--fork OWNER]]
        fire climb board | verify PR | verify-file FILE  (Apple Silicon source checkout)' ;;
         doctor) echo 'usage: fire doctor [--json]' ;;
-        build) echo "usage: fire build [FILE] [-o PATH] [--target TARGET] [PROFILE]
+        build) echo "usage: fire build [FILE] [-o PATH] [--lib SYMBOL] [--target TARGET] [PROFILE]
 $profiles
 $targets" ;;
         run) echo "usage: fire run [FILE] [PROFILE]
@@ -222,11 +222,16 @@ case "$action:${1:-}" in
         "$root/firec" "$action" "$stage/maps.fire" -o "$out"
         exit ;;
 esac
-target=; triple=; out=; suffix=; profile=; input=; fmt_check=no
+target=; triple=; out=; suffix=; profile=; input=; fmt_check=no; lib_sym=
 while [ $# -gt 0 ]; do
     case $1 in
         -h|--help) help "$action"; exit ;;
         --check) [ "$action" = fmt ] || usage; fmt_check=yes ;;
+        --lib|--lib=*)
+            [ "$action" = build ] && [ -z "$lib_sym" ] || usage
+            if [ "$1" = --lib ]; then [ $# -ge 2 ] || usage; shift; lib_sym=$1
+            else lib_sym=${1#--lib=}; fi
+            case $lib_sym in [A-Za-z_]*[!A-Za-z0-9_]*|''|[!A-Za-z_]*) fail "invalid export symbol: $lib_sym" ;; esac ;;
         --profile|--profile=*|--release|-r|--small|--fast)
             case $action in build|run) ;; *) usage ;; esac
             [ -z "$profile" ] || usage
@@ -287,6 +292,7 @@ case $action in
     test|fmt) project_files; exit ;;
     run) dir=${TMPDIR:-/tmp} ;;
     build|tune|evolve)
+        if [ -n "$lib_sym" ] && [ -z "$out" ]; then fail '--lib requires -o OUT.o'; fi
         if [ -n "$suffix" ]; then
             out=${out:-a.exe}
             case $out in *.[Ee][Xx][Ee]) ;; *) out=$out.exe ;; esac
@@ -298,7 +304,7 @@ case $action in
 esac
 cache=
 # shellcheck disable=SC3028
-case $action:$target:${OSTYPE:-} in
+case ${lib_sym:+lib}:$action:$target:${OSTYPE:-} in
     build::darwin*)
         if [ -f "$input" ] && [ -r "$root/bootstrap/build-cache.sh" ]; then
             # shellcheck source=bootstrap/build-cache.sh
@@ -317,6 +323,17 @@ if [ "$use_driver_link" != no ]; then
     # One byte past the source limit lets the compiler reject oversized files.
     /usr/bin/head -c 262145 < "$input" > "$work/source.fire"
     input=$work/source.fire
+fi
+if [ -n "$lib_sym" ]; then
+    [ -n "$out" ] || fail '--lib requires -o OUT.o'
+    if [ -n "$target" ]; then
+        "$compiler" "--$target" --lib "$lib_sym" < "$input" > "$work/main.o"
+    else
+        "$compiler" --lib "$lib_sym" < "$input" > "$work/main.o"
+    fi
+    mv -f "$work/main.o" "$out"
+    printf 'built %s\n' "$out"
+    exit
 fi
 if [ -n "$target" ]; then
     "$compiler" "--$target" < "$input" > "$work/main.o"
