@@ -46,19 +46,41 @@ partial def cgRebinds(e: u64, d: u64) : bool :=
 partial def cgHasNat(p: u64) : bool :=
   if p = 0 then false else cell(p + 1) = 3 || cgHasNat(cell(p + 2))
 
-partial def cgParams(p: u64, rebind: bool) : u64 :=
-  if p = 0 then 0 else
+partial def cgIsRealCall(e: u64) : bool :=
+  let op := cell(e);
+  let t := cell(e + 1);
+  (op = 6 && (cell(e + 7) != 0 || (systemMode() && cell(t + 1) > 4 && matchText(pos(t), 4, "sys_")) || !systemMode())) ||
+  (op >= 34 && op <= 41 && op != 39)
+
+partial def cgCallCount(e: u64, n: u64) : u64 :=
+  if e = 0 || n >= 2 then n else
+  let op := cell(e);
+  if op <= 5 then cgCallCount(cell(e + 5), n) else
+  let selfCall := if cgIsRealCall(e) then 1 else 0;
+  let n1 := cgCallCount(cell(e + 2), n + selfCall);
+  let n2 := if op = 7 || (op >= 8 && op <= 23) || op = 31 then cgCallCount(cell(e + 3), n1) else n1;
+  let n3 := if op = 8 then cgCallCount(cell(e + 4), n2) else n2;
+  cgCallCount(cell(e + 5), n3)
+
+partial def cgRegParams(p: u64, rebind: bool, useRegs: bool, regIdx: u64) : u64 :=
+  if p = 0 then (regIdx + 1) / 2 else
   let ty := cell(p + 1);
-  let incoming := put(p + 5, cgSlot(1));
+  let useReg := useRegs && ty != 3 && regIdx < 8;
+  let incoming := put(p + 5, if useReg then 16384 + 19 + regIdx else cgSlot(1));
   let location := put(p + 3, if ty != 3 then incoming else if rebind then cgSlot(3) else 8192 + incoming);
   let staging := if rebind then put(p + 4, cgSlot(ty)) else 0;
-  cgParams(cell(p + 2), rebind)
+  cgRegParams(cell(p + 2), rebind, useRegs, if useReg then regIdx + 1 else regIdx)
+
+partial def cgParams(p: u64, rebind: bool) : u64 := cgRegParams(p, rebind, false, 0)
 
 partial def cgMove(dst: u64, srcSlot: u64) : u64 :=
-  if dst >= 4096 then
+  if dst >= 4096 && dst < 16384 then
     let dest := loadReg(0, dst);
     let value := loadReg(1, srcSlot);
     external("__gmpz_set")
+  else if dst >= 16384 && srcSlot >= 16384 then movReg(dst - 16384, srcSlot - 16384)
+  else if dst >= 16384 then loadReg(dst - 16384, srcSlot)
+  else if srcSlot >= 16384 then storeReg(srcSlot - 16384, dst)
   else
     let value := loadReg(9, srcSlot);
     storeReg(9, dst)
@@ -99,9 +121,10 @@ partial def cgStart(d: u64) : u64 :=
   let natOut := cell(d) != 4 && cell(d + 3) = 3;
   let out := put(205, if natOut then cgSlot(1) else 0);
   let rebind := cell(d) = 2 && cgHasNat(cell(d + 2)) && cgRebinds(cell(d + 6), d);
-  let params := cgParams(cell(d + 2), rebind);
+  let useRegs := !targetX64() && ((cell(d) = 2 && cgRebinds(cell(d + 6), d)) || cgCallCount(cell(d + 6), 0) >= 2);
+  let pairs := put(208, cgRegParams(cell(d + 2), rebind, useRegs, 0));
   let layout := cgPlan(cell(d + 6));
-  let frame := enterFrame(cell(200));
+  let frame := enterFrameSaved(cell(200), pairs);
   let output := if natOut then storeReg(0, out) else 0;
   let incoming := cgSave(cell(d + 2), if natOut then 1 else 0);
   let binary := if targetWindows() && systemMode() && cell(258) = 0 && cell(d) != 4 && isTok(cell(d + 1), "main")
@@ -168,8 +191,9 @@ partial def cgInvoke(e: u64, tail: bool, dst: u64) : u64 :=
     let commit := if staging then cgSwap(params, args, true) else 0;
     jumpTo(cell(203))
   else
-    let out := if dst >= 4096 then loadReg(0, dst) else 0;
-    let pass := cgPass(args, if dst >= 4096 then 1 else 0);
+    let natDst := dst >= 4096 && dst < 16384;
+    let out := if natDst then loadReg(0, dst) else 0;
+    let pass := cgPass(args, if natDst then 1 else 0);
     if target = 0 && !systemMode() then (
       -- The only checked intrinsic prints a decimal word and returns it.
       let value := storeReg(0, dst);
@@ -179,4 +203,4 @@ partial def cgInvoke(e: u64, tail: bool, dst: u64) : u64 :=
       let nl := imm(0, 10);
       external("putchar")) else
     let invoke := if target = 0 then cgIntrinsic(cell(e + 1)) else cgCall(target);
-    if dst >= 4096 || cell(e + 12) != 0 then 0 else storeReg(0, dst)
+    if natDst || cell(e + 12) != 0 then 0 else storeReg(0, dst)

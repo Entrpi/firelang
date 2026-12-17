@@ -25,22 +25,38 @@ partial def zeroHere(at: u64, nonzero: bool) : u64 :=
   let mark := put(209, pc());
   patch(at, (if nonzero then 3036676105 else 3019898889) + (pc() - at) * 32)
 
--- SP offsets: word, local mpz_t (+4096), or borrowed mpz_t pointer (+8192).
+-- SP offsets: word, local mpz_t (+4096), borrowed mpz_t (+8192), or callee reg (16384+r).
 partial def loadReg(rd: u64, slot: u64) : u64 :=
+  if slot >= 16384 then movReg(rd, slot - 16384) else
   if slot >= 4096 && slot < 8192 then emit(2432697312 + (slot - 4096) * 1024 + rd)
   else emit(4181722080 + (slot % 4096) * 128 + rd)
 -- 4095 cannot name an aligned slot. A final system result goes straight to x0.
 partial def storeReg(rd: u64, slot: u64) : u64 :=
-  if slot = 4095 then movReg(0, rd) else emit(4177527776 + slot * 128 + rd)
-partial def enterFrame(bytes: u64) : u64 :=
+  if slot = 4095 then movReg(0, rd) else
+  if slot >= 16384 then movReg(slot - 16384, rd) else emit(4177527776 + slot * 128 + rd)
+
+partial def cgCalleePairs(k: u64, pairs: u64, restore: bool) : u64 :=
+  if k >= pairs then 0 else
+  let op := emit((if restore then 2843694003 else 2839499699) - k * 63486);
+  cgCalleePairs(k + 1, pairs, restore)
+
+partial def enterFrameSaved(bytes: u64, pairs: u64) : u64 :=
   let saved := emit(2847898621);
   let frame := emit(2432697341);
-  if bytes > 4080 then fail(0, "function frame exceeds 4080 bytes")
-  else emit(3506439167 + ((bytes + 15) / 16) * 16384)
-partial def leaveFrame() : u64 :=
+  let total := ((bytes + 15) / 16) * 16 + pairs * 16;
+  let space := if total > 4080 then fail(0, "function frame exceeds 4080 bytes")
+               else emit(3506439167 + (total / 16) * 16384);
+  cgCalleePairs(0, pairs, false)
+
+partial def enterFrame(bytes: u64) : u64 := enterFrameSaved(bytes, 0)
+
+partial def leaveFrameSaved(pairs: u64) : u64 :=
+  let restore := cgCalleePairs(0, pairs, true);
   let frame := emit(2432697279);
-  let restore := emit(2831252477);
+  let lr := emit(2831252477);
   emit(3596551104)
+
+partial def leaveFrame() : u64 := leaveFrameSaved(0)
 
 -- Branch around embedded read-only strings. The whole section stays intact.
 partial def inlineBytes(p: u64, n: u64, i: u64) : u64 :=
