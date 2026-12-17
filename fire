@@ -3,7 +3,7 @@
 # Direct invocation uses the native driver. Explicit `python3 fire` and
 # the portable zipapp below still work without a native installation.
 case ${1:-} in
-    port|verify|wasm|emit-c|zig-lib) exec python3 "$0" "$@" ;;
+    verify|wasm|emit-c|zig-lib) exec python3 "$0" "$@" ;;
     '') set -- --help ;;
 esac
 launcher=$0
@@ -16,7 +16,6 @@ done
 . "${launcher%/*}/firec"
 exit $?
 ":"""
-"""Fire: port scalar Zig, check proofs, build native programs or export a library."""
 import argparse
 from bisect import bisect_right
 from contextlib import ExitStack
@@ -191,6 +190,83 @@ def lint_files(paths, strict, as_json):
     return int(errors > 0 or (strict and warnings > 0))
 
 
+def report_error(label, source, error):
+    start = source.rfind('\n', 0, error.pos) + 1
+    line = source.count('\n', 0, start) + 1
+    col = error.pos - start
+    text = source[start:].split('\n', 1)[0]
+    print(f'{label}:{line}:{col + 1}: {error}', file=sys.stderr)
+    print('  ' + text.expandtabs(4), file=sys.stderr)
+    print('  ' + ' ' * len(text[:col].expandtabs(4)) + '^', file=sys.stderr)
+    return 1
+
+
+def port_files(command, argv):
+    cli = argparse.ArgumentParser(prog=f'fire {command}', allow_abbrev=False,
+        description='Translate scalar Zig (.zig) and Rust (.rs) to checked Fire without running the input.')
+    cli.add_argument('files', type=Path, nargs='+', metavar='FILE', help='list dependencies first; languages may be mixed')
+    cli.add_argument('--from', dest='language', choices=['zig', 'rust'], help='override the extension for all files')
+    cli.add_argument('-o', type=Path, metavar='OUT.fire', help='write a new file instead of stdout')
+    cli.add_argument('--native-check', action='store_true', help='use the installed native checker (default for firec on Unix)')
+    cli.add_argument('--map', action='append', default=[], metavar='NAME:COUNT',
+                     help='firec: generate a checked parallel range sum (repeatable)')
+    # On Python 3.9 parse_intermixed_args loses a leading -- before dash-prefixed files.
+    args = cli.parse_args(argv) if '--' in argv else cli.parse_intermixed_args(argv)
+    maps = []
+    if args.map and (not args.native_check or len(args.files) != 1 or len(args.map) > 64):
+        cli.error('--map requires firec port with one input and up to 64 maps')
+    for spec in args.map:
+        name, _, count = spec.partition(':')
+        if not count.isascii() or not count.isdecimal() or len(count) > 8:
+            cli.error('expected --map NAME:COUNT, e.g. --map expose:65536')
+        maps.append((name, int(count)))
+
+    parts = []
+    input_size = output_size = 0
+    try:
+        for path in args.files:
+            language = args.language or {'.zig': 'zig', '.rs': 'rust'}.get(path.suffix.lower())
+            if not language:
+                cli.error(f'{path}: expected .zig or .rs; use --from zig or --from rust')
+            label = str(path)
+            source = read_source(path)
+            input_size += len(source.encode('utf8'))
+            if input_size > 262144:
+                raise RuntimeError('combined input exceeds 256 KiB; split the input')
+            translated = port(source, maps, language=language)
+            output_size += len(translated.encode('utf8')) + bool(parts)
+            if output_size > 262144:
+                raise RuntimeError('translated Fire exceeds 256 KiB; split the input')
+            parts.append(translated)
+        source = '\n'.join(parts)
+        label = ', '.join(map(str, args.files)) + ' (translated Fire)'
+        if args.native_check:
+            driver = Path(__file__).resolve()
+            # A standalone zipapp must not run an arbitrary neighboring firec.
+            if driver.is_file():
+                bindir = driver.parent / '.fire-build'
+            elif driver.parent.parent.name == '.fire-build':
+                bindir = driver.parent.parent
+            else:
+                cli.error('--native-check requires a Fire kit or source checkout')
+            compiler = bindir / ('firec.exe' if sys.platform == 'win32' else 'firec')
+            result = subprocess.run([compiler, '--check'], input=source.encode('utf8'), timeout=30)
+            if result.returncode:
+                return 1
+        else:
+            Checker().check(parse(source))
+    except FireError as error:
+        return report_error(label, source, error)
+
+    if args.o:
+        with args.o.open('x', encoding='utf8') as out:
+            out.write(source)
+        print(f'ported and checked {args.o}')
+    else:
+        sys.stdout.write(source)
+    return 0
+
+
 def main():
     if sys.platform == 'win32':
         # Proof messages and Fire syntax include Unicode even on redirected pipes.
@@ -205,6 +281,10 @@ def main():
             version = Path(__file__).resolve().with_name('VERSION').read_text()
         print('fire', version.strip())
         return 0
+    if sys.argv[1:2] in (['port'], ['transpile']):
+        return port_files(sys.argv[1], sys.argv[2:])
+    if sys.argv[1:] in (['help', 'port'], ['help', 'transpile']):
+        return port_files(sys.argv[2], ['--help'])
     if sys.argv[1:2] == ['rules']:
         cli = argparse.ArgumentParser(prog='fire rules', description='List lint rules or explain one warning.', allow_abbrev=False)
         cli.add_argument('code', nargs='?', type=str.upper, metavar='CODE')
@@ -227,19 +307,17 @@ def main():
         cli.add_argument('--json', action='store_true', help='print a JSON array of diagnostics')
         args = cli.parse_intermixed_args(sys.argv[2:])
         return lint_files(args.files, args.strict, args.json)
-    cli = argparse.ArgumentParser(prog='fire', description=__doc__, allow_abbrev=False)
-    cli.add_argument('action', choices=['check', 'verify', 'lint', 'rules', 'run', 'build', 'emit-c', 'port', 'zig-lib', 'wasm'])
+    cli = argparse.ArgumentParser(prog='fire', allow_abbrev=False,
+        description='Check proofs, build programs or translate scalar Zig and Rust (fire port --help).')
+    cli.add_argument('action', choices=['check', 'verify', 'lint', 'rules', 'run', 'build', 'emit-c', 'port', 'transpile', 'zig-lib', 'wasm'])
     cli.add_argument('files', type=Path, nargs='+', metavar='file')
-    cli.add_argument('--native-check', action='store_true', help='port: check with the installed self-hosted compiler')
-    cli.add_argument('--map', action='append', default=[], metavar='NAME:COUNT',
-                     help='firec port: generate a checked parallel range sum (repeatable)')
     cli.add_argument('--lean-fallback', action='store_true',
                      help='verify: allow Lean alone to prove goals on which Z3 returns unknown')
     cli.add_argument('--trust-lean', action='store_true',
                      help='verify: permit a trusted native .lean file to execute code')
     cli.add_argument('--ts', '--typescript', action='store_true',
                      help='wasm: also emit a self-contained ES module and TypeScript declarations')
-    cli.add_argument('-o', type=Path, help='build target, port destination, wasm file or zig-lib/verify output prefix')
+    cli.add_argument('-o', type=Path, help='build target, wasm file or zig-lib/verify output prefix')
     default_backend = 'native' if darwin.supported() else 'c'
     cli.add_argument('--backend', choices=['native', 'c'],
                      help=f'build/run/zig-lib: direct Darwin ARM64 or C11 (default: {default_backend})')
@@ -259,21 +337,11 @@ def main():
     if args.target and (args.action != 'build' or args.backend == 'native'):
         cli.error('--target requires build with the C backend')
     backend = 'c' if args.target else args.backend or default_backend
-    if args.o and args.action not in ('build', 'port', 'zig-lib', 'wasm', 'verify'):
-        cli.error('-o requires build, port, wasm, zig-lib or verify')
-    maps = []
-    if args.map and (not args.native_check or len(args.files) != 1 or len(args.map) > 64):
-        cli.error('--map requires firec port with one input and up to 64 maps')
-    for spec in args.map:
-        name, _, count = spec.partition(':')
-        if not count.isascii() or not count.isdecimal() or len(count) > 8:
-            cli.error('expected --map NAME:COUNT, e.g. --map expose:65536')
-        maps.append((name, int(count)))
-    if args.native_check and args.action != 'port':
-        cli.error('--native-check requires port')
-    if args.action in ('lint', 'rules'):
+    if args.action in ('lint', 'rules', 'port', 'transpile'):
         cli.error('place the command before its options')
-    if args.action != 'port' and len(args.files) != 1:
+    if args.o and args.action not in ('build', 'zig-lib', 'wasm', 'verify'):
+        cli.error('-o requires build, port, wasm, zig-lib or verify')
+    if len(args.files) != 1:
         cli.error('only lint and port accept multiple files')
     if args.lean_fallback and (args.action != 'verify' or args.files[0].suffix == '.lean'):
         cli.error('--lean-fallback requires verify on a Fire source')
@@ -284,51 +352,19 @@ def main():
             cli.error('native Lean can execute code; use --trust-lean only for trusted files and projects')
         # This is native Lean, not an audited Fire replay or a sandbox.
         return subprocess.run(['lean', str(args.files[0].resolve())], timeout=60).returncode
+    path = args.files[0]
+    source = read_source(path)
     try:
-        parts = []
-        size = 0
-        for path in args.files:
-            label = str(path)
-            source = read_source(path)
-            if args.action == 'port':
-                translated = port(source, maps)
-                size += len(translated.encode('utf8')) + bool(parts)
-                if size > 262144:
-                    raise RuntimeError('translated Fire exceeds 256 KiB; split the input')
-                parts.append(translated)
-        if parts:
-            source = '\n'.join(parts)
-            label = ', '.join(map(str, args.files)) + ' (translated Fire)'
-        if args.native_check:
-            compiler = Path(__file__).resolve().parent / '.fire-build/firec'
-            result = subprocess.run([compiler, '--check'], input=source.encode('utf8'), timeout=30)
-            if result.returncode:
-                return 1
-        else:
-            declarations = parse(source)
-            if args.action == 'verify':
-                from verify import verify
-                verify(declarations, source, args.o, args.lean_fallback)
-                return 0
-            checked = Checker().check(declarations)
+        declarations = parse(source)
+        if args.action == 'verify':
+            from verify import verify
+            verify(declarations, source, args.o, args.lean_fallback)
+            return 0
+        checked = Checker().check(declarations)
     except FireError as error:
-        start = source.rfind('\n', 0, error.pos) + 1
-        line = source.count('\n', 0, start) + 1
-        col = error.pos - start
-        text = source[start:].split('\n', 1)[0]
-        print(f'{label}:{line}:{col + 1}: {error}', file=sys.stderr)
-        print('  ' + text.expandtabs(4), file=sys.stderr)
-        print('  ' + ' ' * len(text[:col].expandtabs(4)) + '^', file=sys.stderr)
-        return 1
+        return report_error(path, source, error)
 
-    if args.action == 'port':
-        if args.o:
-            with args.o.open('x', encoding='utf8') as out:
-                out.write(source)
-            print(f'ported and checked {args.o}')
-        else:
-            sys.stdout.write(source)
-    elif args.action == 'wasm':
+    if args.action == 'wasm':
         wasm_lib(declarations, checked, args.o or path.with_suffix('.wasm'), args.ts)
     elif args.action == 'zig-lib':
         zig_lib(declarations, checked, args.o or Path('bridge'), backend)

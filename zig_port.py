@@ -1,11 +1,11 @@
-"""Translate a small, pure Zig subset to Fire without invoking Zig."""
+"""Translate pure Zig and Rust functions to Fire without executing the input."""
 import re
 from collections.abc import Iterable
 
 from syntax import FireError, _Parser, _Token
 
 
-_TOKEN = re.compile(r'//[^\n]*|\s+|@?\w+|==|!=|<=|>=|[+*-][%|]|.', re.ASCII)
+_TOKEN = re.compile(r'//[^\n]*|\s+|@?\w+|==|!=|<=|>=|->|::|&&|\|\||[+*-][%|]|.', re.ASCII)
 _RESERVED = set('''
     _ addrspace align allowzero and anyframe anytype asm async await break callconv
     catch comptime const continue defer enum errdefer error export extern fn for
@@ -16,6 +16,13 @@ _RESERVED = set('''
 '''.split())
 _PRECEDENCE = {'or': 1, 'and': 2, '==': 3, '!=': 3, '<': 3, '>': 3, '<=': 3,
                '>=': 3, '+': 4, '-': 4, '*': 5, '/': 5, '%': 5}
+_RUST_RESERVED = set('''
+    _ as async await break const continue crate dyn enum extern fn for impl in loop
+    match mod move mut pub ref return self Self static struct super trait unsafe use
+    where while yield usize isize
+'''.split())
+_RUST_PRECEDENCE = {op: level for op, level in _PRECEDENCE.items() if level >= 3}
+_RUST_PRECEDENCE.update({'||': 1, '&&': 2})
 _OPERATORS = {'and': '&&', 'or': '||', '==': '='}
 _BUILTINS = {'@min': '<', '@max': '>', '@divTrunc': '/', '@divFloor': '/', '@mod': '%', '@rem': '%'}
 
@@ -53,28 +60,43 @@ def _contract(token):
     return kind, payload.strip()
 
 
-class _Zig(_Parser):
-    """Reuse Fire's token cursor, identifier checks and parameter lists."""
+class _Scalar(_Parser):
+    """Reuse Fire's token cursor and identifier checks, not its refinement grammar."""
+
+    reserved = _RESERVED
+    precedence = {**_PRECEDENCE, '+|': 4, '-|': 4}
+    modifier = 'export'
+    result_arrow = False
 
     def __init__(self, source):
         self.source = source
         self.tokens = _tokens(source)
         self.current = next(self.tokens)
         self.temporary = 0
+        # Zig reserves these integer type names, but Rust may bind them.
+        self.occupied = set(re.findall(r'\bi[0-9]+\b', source, re.ASCII))
 
     def identifier(self):
         name = self.current.text
-        if not name.isascii() or name in _RESERVED or re.fullmatch(r'[uif][0-9]+', name):
+        if not name.isascii() or name in self.reserved or self.is_primitive(name):
             self.expected('an identifier')
         return super().identifier()
+
+    def is_primitive(self, name):
+        return re.fullmatch(r'[uif][0-9]+', name)
 
     def type_name(self):
         if self.current.text not in ('u64', 'bool'):
             self.expected("'u64' or 'bool'")
         return self.advance().text
 
+    def parameter(self):
+        name = self.identifier()
+        self.expect(':')
+        return name, self.type_name()
+
     def parens(self, item):
-        # Zig permits a trailing comma in both parameters and calls.
+        # Both languages permit a trailing comma in parameters and calls.
         self.expect('(')
         items = []
         while not self.accept(')'):
@@ -96,11 +118,13 @@ class _Zig(_Parser):
             contracts.append(clause)
 
         self.accept('pub')
-        self.accept('export')
+        self.accept(self.modifier)
         self.expect('fn')
         pos = self.current.pos
         name = self.identifier()
         params = self.parens(self.parameter)
+        if self.result_arrow:
+            self.expect('->')
         result = self.type_name()
         signature = ', '.join(f'{n}: {t}' for n, t in params)
         header = f'def {name}({signature}) : {result}'
@@ -114,16 +138,24 @@ class _Zig(_Parser):
         else:
             header += ' '
 
+        body = self.body()
+        return header + (':= ' if len(body) == 1 else ':=\n  ') + '\n  '.join(body)
+
+    def local(self):
+        name = self.identifier()
+        if self.accept(':'):
+            self.type_name()  # Fire infers the local's type.
+        self.expect('=')
+        value = self.expr()
+        self.expect(';')
+        return f'let {name} := {value};'
+
+    def body(self):
         self.expect('{')
         body = []
         while self.current.text in ('const', 'if'):
             if self.accept('const'):
-                local = self.identifier()
-                if self.accept(':'):
-                    self.type_name()  # Fire infers the local's type.
-                self.expect('=')
-                body.append(f'let {local} := {self.expr()};')
-                self.expect(';')
+                body.append(self.local())
             else:
                 self.expect('if')
                 cond = self.group()
@@ -140,7 +172,7 @@ class _Zig(_Parser):
             body.append(self.expr())
             self.expect(';')
         self.expect('}')
-        return header + (':= ' if len(body) == 1 else ':=\n  ') + '\n  '.join(body)
+        return body
 
     def remainder_loop(self):
         # Only a terminal, single-update loop. The divisor must be invariant:
@@ -180,15 +212,18 @@ class _Zig(_Parser):
         return value
 
     def expr(self, minimum=1):
-        # Both languages agree on precedence except that Zig forbids chaining
-        # comparisons. Preserve explicit parentheses, including around ifs.
+        # Preserve explicit parentheses and reject chained comparisons.
         left = self.prefix()
-        while _PRECEDENCE.get(self.current.text, 0) >= minimum:
+        while self.precedence.get(self.current.text, 0) >= minimum:
             op = self.advance().text
-            level = _PRECEDENCE[op]
+            level = self.precedence[op]
             right = self.expr(level + 1)
-            left = f'{left} {_OPERATORS.get(op, op)} {right}'
-            if level == 3 and _PRECEDENCE.get(self.current.text) == 3:
+            if op in ('+|', '-|'):
+                method = 'saturating_add' if op == '+|' else 'saturating_sub'
+                left = self.binary_builtin(method, [left, right])
+            else:
+                left = f'{left} {_OPERATORS.get(op, op)} {right}'
+            if level == 3 and self.precedence.get(self.current.text) == 3:
                 self.expected('a boolean operator between comparisons')
         return left
 
@@ -197,7 +232,9 @@ class _Zig(_Parser):
         args = self.parens(self.expr)
         if len(args) != 2:
             raise FireError(token.pos, f'{token.text} expects two u64 arguments')
-        op = _BUILTINS[token.text]
+        return self.binary_builtin(_BUILTINS[token.text], args)
+
+    def binary_builtin(self, op, args):
         if op in ('/', '%'):
             # For unsigned operands these coincide; Fire still proves a nonzero divisor.
             return f'(({args[0]}) {op} ({args[1]}))'
@@ -207,12 +244,20 @@ class _Zig(_Parser):
         bindings = ''
         for i, arg in enumerate(args):
             if not re.fullmatch(r'\w+', arg, re.ASCII):
-                # i0, i1, ... are integer types, never identifiers in this subset.
+                while f'i{self.temporary}' in self.occupied:
+                    self.temporary += 1
                 name = f'i{self.temporary}'
                 self.temporary += 1
                 bindings += f'let {name} := {arg}; '
                 args[i] = name
         a, b = args
+        if op == 'saturating_sub':
+            return f'({bindings}if {a} < {b} then 0 else {a} - {b})'
+        if op == 'saturating_add':
+            top = 2**64 - 1
+            return f'({bindings}if {a} > {top} - {b} then {top} else {a} + {b})'
+        if op == 'abs_diff':
+            return f'({bindings}if {a} < {b} then {b} - {a} else {a} - {b})'
         return f'({bindings}if {a} {op} {b} then {a} else {b})'
 
     def prefix(self):
@@ -226,6 +271,9 @@ class _Zig(_Parser):
         text = self.current.text
         if text in _BUILTINS:
             return self.builtin()
+        return self.atom(text)
+
+    def atom(self, text):
         if text == '(':
             return f'({self.group()})'
         if re.fullmatch(r'0(?:x[0-9a-fA-F](?:_?[0-9a-fA-F])*|b[01](?:_?[01])*|o[0-7](?:_?[0-7])*)', text):
@@ -235,15 +283,96 @@ class _Zig(_Parser):
             self.advance()
             return str(value)
         if text in ('true', 'false') or re.fullmatch(r'0|[1-9][0-9]*(?:_[0-9]+)*', text):
-            return self.advance().text
+            if len(text.replace('_', '')) > 20 or (text[0].isdigit() and int(text) >= 2**64):
+                raise FireError(self.current.pos, 'integer does not fit u64')
+            self.advance()
+            return text
         name = self.identifier()
         if self.current.text == '(':
             name += '(' + ', '.join(self.parens(self.expr)) + ')'
         return name
 
 
-def port(source: str, maps: Iterable[tuple[str, int]] = ()) -> str:
-    """Translate Zig, optionally requesting ordered range sums for the self-hosted checker."""
+class _Rust(_Scalar):
+    reserved = _RUST_RESERVED
+    precedence = _RUST_PRECEDENCE
+    modifier = 'const'
+    result_arrow = True
+    methods = {'min': '<', 'max': '>', 'abs_diff': 'abs_diff',
+               'saturating_sub': 'saturating_sub', 'saturating_add': 'saturating_add'}
+
+    def is_primitive(self, name):
+        return re.fullmatch(r'[ui](?:8|16|32|64|128)|f(?:32|64)', name)
+
+    def body(self):
+        return self.block(tail=True)[0]
+
+    def block(self, tail):
+        # Only a tail block may return from the function. In an initializer
+        # or argument, treating `return` as a block value would lose control flow.
+        self.expect('{')
+        lines = []
+        while True:
+            if self.accept('let'):
+                lines.append(self.local())
+                continue
+            if tail and self.accept('if'):
+                cond = self.expr()
+                yes, exits = self.block(tail=True)
+                lines.append(f'if {cond} then {" ".join(yes)} else')
+                if not self.accept('else'):
+                    if not exits:
+                        self.expected("'else' or an early return in the preceding branch")
+                    self.accept(';')
+                    continue
+                if self.current.text == 'if':
+                    continue
+                no, exits_no = self.block(tail=True)
+                lines.extend(no)
+                exits = exits and exits_no
+            else:
+                exits = tail and self.accept('return')
+                lines.append(self.expr())
+            if exits:
+                self.accept(';')
+            self.expect('}')
+            return lines, exits
+
+    def conditional(self):
+        cond = self.expr()
+        yes = ' '.join(self.block(tail=False)[0])
+        self.expect('else')
+        no = self.conditional() if self.accept('if') else ' '.join(self.block(tail=False)[0])
+        return f'(if {cond} then {yes} else {no})'
+
+    def prefix(self):
+        if self.accept('!'):
+            return '!' + self.prefix()
+        if self.accept('if'):
+            value = self.conditional()
+        elif self.accept('u64'):
+            self.expect('::')
+            self.expect('MAX')
+            value = str(2**64 - 1)
+        else:
+            text = self.current.text
+            if text[:1].isdigit() and text.endswith('u64'):
+                text = text[:-3].rstrip('_')
+            value = self.atom(text)
+        while self.accept('.'):
+            method = self.current
+            if method.text not in self.methods:
+                self.expected('a supported u64 method (' + ', '.join(self.methods) + ')')
+            self.advance()
+            args = self.parens(self.expr)
+            if len(args) != 1:
+                raise FireError(method.pos, f'{method.text} expects one argument')
+            value = self.binary_builtin(self.methods[method.text], [value, args[0]])
+        return value
+
+
+def port(source: str, maps: Iterable[tuple[str, int]] = (), *, language='zig') -> str:
+    """Translate one source, optionally requesting checked parallel range sums."""
     pending = set()
     evals = []
     for request in maps:
@@ -258,7 +387,11 @@ def port(source: str, maps: Iterable[tuple[str, int]] = ()) -> str:
         pending.add(name)
         evals.append(f'#eval range({count}).map({name}).sum()')
 
-    parser = _Zig(source)
+    if language not in ('zig', 'rust'):
+        raise FireError(0, 'expected zig or rust')
+    parser = (_Rust if language == 'rust' else _Scalar)(source)
+    if not parser.current.text:
+        raise FireError(0, 'expected at least one function')
     functions = []
     while parser.current.text:
         functions.append(parser.function(pending))

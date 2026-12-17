@@ -49,9 +49,29 @@ Explicit `--backend native` never falls back to C. The initial native backend li
 
 Warnings are advisory unless `--strict` is set. Errors always fail the command. `--json` prints an array of diagnostics, with one-based `line` and `column` values, for editors and CI.
 
-## Convert Zig functions to checked Fire
+## Port Rust and Zig functions to checked Fire
 
-Start with pure arithmetic. In existing Zig, add the input assumptions as comments directly above a function. Keep the original implementation around for comparison.
+`fire port` (alias `fire transpile`) translates pure `u64` and `bool` functions without invoking Rust or Zig. Start with well-typed input: this isn't a source-language compiler. The examples below run from a checkout; the portable zipapp and native kits also include the translator. It infers the language from `.rs` or `.zig`; use `--from rust` or `--from zig` to override it. Pass files in dependency order, with unique function names. By default you get one checked Fire module on stdout. `-o` writes a new file and refuses to overwrite one.
+
+`./fire port` uses the portable Python checker and Z3. Select `--native-check` in a checkout or native kit to use the native compiler (the default for `./firec port` on Unix). Put `// fire: requires ...` and `// fire: ensures ...` comments directly above a function, using Fire expressions. Fire checks the generated code for safety and the stated contracts, **not** equivalence to the original. Compare both implementations before switching callers.
+
+### Rust: move a list selection
+
+[selection.rs](../examples/selection.rs) moves one row at a time and stops at either end. `index < count` guarantees both that `count - 1` is safe and that `index + 1` fits. The visibility test uses `&&` to skip subtraction when the selection is above the viewport.
+
+```sh
+./fire port examples/selection.rs                 # preview checked Fire
+if ./fire transpile examples/selection.rs -o selection.fire; then
+    printf '\n#eval move_selection(2, 3, true)\n#eval move_selection(1, 3, false)\n' >> selection.fire
+    ./fire run selection.fire                    # 2, then 0
+fi
+```
+
+The Rust subset accepts `fn`, `pub fn` and `const fn` with explicit `-> u64` or `-> bool` results, immutable `let`, early `if ... { return ...; }`, and explicit or tail returns including `if`/`else` expressions. Use arithmetic, comparisons, short-circuit boolean operators, `u64::MAX` and `u64` methods `.min()`, `.max()`, `.abs_diff()`, `.saturating_add()` and `.saturating_sub()`. Signed types, references, structs, macros, casts, mutation, wrapping arithmetic and `unsafe` are unsupported.
+
+### Convert Zig functions to checked Fire
+
+Start with pure arithmetic. In existing Zig, add the input assumptions as comments directly above a function.
 
 ```zig
 // fire: requires i < n
@@ -82,9 +102,9 @@ const next = try ring.zig_mod(7, 8); // 0
 // ring.zig_mod(8, 8) returns error.PreconditionFailed
 ```
 
-`port` reads a subset of well-typed Zig **without running Zig or using a model**: pure `u64`/`bool` functions, `const`, arithmetic, comparisons, boolean operators, integer literals in decimal/hex/binary/octal, calls to earlier functions, conditional expressions and chains of early returns with optional braces. Files share a single namespace; use unique names, dependencies first. Both drivers refuse existing output files. `./firec port` uses the same translator with Fire's native checker; `./fire port` uses the Python checker and Z3. Add a `#eval` to run an imported library as a program.
+`port` reads a subset of well-typed Zig **without running Zig or using a model**: pure `u64`/`bool` functions, `const`, arithmetic, comparisons, boolean operators, integer literals in decimal/hex/binary/octal, calls to earlier functions, conditional expressions and chains of early returns with optional braces.
 
-The translator also accepts two-operand `u64` calls to `@min`, `@max`, `@divFloor`, `@divTrunc`, `@rem` and `@mod`. For a pure unary `u64 → u64` function, add `--map NAME:COUNT` to a single input to generate a checked `@parallel` map and a `range(COUNT).map(NAME).sum()` evaluation. Repeat up to 64 times, with 1–16,777,216 inputs per map. The native checker must prove the requirements over every range.
+The translator also accepts `u64` saturating `+|` and `-|` (not narrower types), and two-operand `u64` calls to `@min`, `@max`, `@divFloor`, `@divTrunc`, `@rem` and `@mod`. For a pure unary `u64 → u64` function, use `./firec port` with one input and `--map NAME:COUNT` to generate a checked `@parallel` map and a `range(COUNT).map(NAME).sum()` evaluation. `--map` requires native checking (`--native-check`); the portable checker does not support it. Repeat up to 64 times, with 1–16,777,216 inputs per map. The native checker must prove the requirements over every range.
 
 ```sh
 ./firec port examples/pixels.zig --map expose:8192  # inspect the generated Fire
@@ -95,7 +115,7 @@ The translator also accepts two-operand `u64` calls to `@min`, `@max`, `@divFloo
 
 `tune` and `evolve` accept these Zig maps directly with a fresh `-o` path. They run the checked translation repeatedly and select among execution plans, not changes to the algorithm. On one M4 Pro run of `pixels`, 13 plans passed validation. The challenger (10.90 ms) missed the 3% improvement threshold over the CPU incumbent (11.12 ms), so Fire retained the CPU plan. This is not a comparison with Zig's optimizer.
 
-One terminal loop is recognized: `var r = x; while (r >= n) { r -= n; } return r;` becomes `x % n`. Fire must prove the invariant divisor is nonzero, for example after `if (n == 0) return x;`. If the dividend is provably below twice the divisor, the compiler can replace division with one conditional subtraction. Other loops, general mutation, pointers, imports, casts and wrapping arithmetic are unsupported. Local types are inferred. Contracts use Fire expressions; the checker validates Fire's safety, **not** equivalence to Zig. Compare on real inputs before switching callers.
+One terminal loop is recognized: `var r = x; while (r >= n) { r -= n; } return r;` becomes `x % n`. Fire must prove the invariant divisor is nonzero, for example after `if (n == 0) return x;`. If the dividend is provably below twice the divisor, the compiler can replace division with one conditional subtraction. Other loops, general mutation, pointers, imports, casts and wrapping arithmetic are unsupported. Local types are inferred.
 
 On one M4 Pro run with the four functions above, in-process translation took 0.26 ms median. Including startup and proofs, `./firec port` took 513 ms versus 606 ms for `./fire port` (nine alternating rounds, identical output).
 

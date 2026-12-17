@@ -183,6 +183,7 @@ The lab prints the winning recipe. You choose whether to use it. [Inspect the se
 | I want to… | Start here |
 | :-- | :-- |
 | Write a checked program | [Language guide](docs/language.md) · [Examples](examples/) |
+| Port pure Rust or Zig functions to Fire | [From a checkout](docs/tools.md#port-rust-and-zig-functions-to-checked-fire): `./fire port examples/selection.rs` or `./fire port bench/ring.zig` |
 | Give an agent the essentials | [Agent instructions](web/public/skill.md) · [Fire Code guide](docs/fire-code.md) |
 | Use a library | [Package registry](https://firelang.si/packages) · [Check an upgrade](docs/language.md#packages-and-upgrades) |
 | Run Fire on the web | [TypeScript and Wasm](docs/language.md#webassembly-for-checked-functions) · [How the sparks work](web/renderer/kernel.fire) |

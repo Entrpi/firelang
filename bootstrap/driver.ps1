@@ -9,15 +9,26 @@ if ($args[0] -ceq '-C') {
     $args = $args[2..($args.Count - 1)]
 }
 $action = $args[0]
-if ($action -cin 'lint','rules') {
-    if (!(Get-Command python -CommandType Application -ErrorAction SilentlyContinue)) { throw 'Install Python 3.9+ for lint and rules' }
+if ($action -cin 'lint','rules','port','transpile') {
+    if (!(Get-Command python -CommandType Application -ErrorAction SilentlyContinue)) { throw "Install Python 3.9+ for $action" }
+    # Both .cmd launchers call this same script. Use native checking on request or for maps.
+    if ($action -cin 'port','transpile') {
+        foreach ($arg in $args) {
+            if ($arg -ceq '--') { break }
+            if ($arg -cmatch '^--(native-check$|map(=|$))') {
+                if (![IO.File]::Exists("$root/.fire-build/firec.exe")) { & "$PSScriptRoot/build.ps1" -Seed | Out-Null }
+                if ($arg -cne '--native-check') { $args = @($action, '--native-check') + $args[1..($args.Count - 1)] }
+                break
+            }
+        }
+    }
     if ([IO.File]::Exists("$root/THIRD_PARTY_NOTICES.txt")) {
         $env:PATH = "$root/.fire-build;" + $env:PATH
         & python -I "$root/.fire-build/fire.pyz" @args
     } else { & python -E -s "$root/fire" @args }
     exit $LASTEXITCODE
 }
-if ($action -cin 'wasm','emit-c','port','zig-lib') {
+if ($action -cin 'wasm','emit-c','zig-lib') {
     if ([IO.File]::Exists("$root/THIRD_PARTY_NOTICES.txt")) {
         [Console]::Error.WriteLine("$action requires a Fire source checkout")
         exit 2
@@ -36,6 +47,8 @@ $commands = [ordered]@{
     pack = '[--json]'
     publish = '--dry-run | --yes'
     check = '[FILE] [--json]  prove without running'
+    port = '[--from zig|rust] FILE ... [-o OUT.fire]  translate scalar Zig or Rust to checked Fire'
+    transpile = 'alias for port'
     explain = '[FILE]  show proof-guided rewrites and loop plans'
     build = '[FILE] [-o PATH] [--target TARGET] [PROFILE]'
     run = '[FILE] [PROFILE]  build and execute'
@@ -48,12 +61,15 @@ $commands = [ordered]@{
 function Show-FireHelp([string]$Command) {
     if ($Command) {
         if ($Command -cnotin $commands.Keys) { throw "Unknown command: $Command" }
-        Write-Output "usage: fire $Command $($commands[$Command])"
+        if ($Command -cin 'port','transpile') {
+            Write-Output "usage: fire $Command $($commands.port)"
+            Write-Output '  List .zig and .rs files dependencies first; --native-check or --map NAME:COUNT uses the native checker.'
+        } else { Write-Output "usage: fire $Command $($commands[$Command])" }
     } else {
         Write-Output 'usage: fire [-C DIR] <command> [options]'
         foreach ($key in $commands.Keys) { Write-Output "  $key $($commands[$key])" }
         Write-Output '  --version, -V' 'Without FILE, use fire.toml and src/main.fire in the current directory.'
-        Write-Output 'Checkout-only Python tools: wasm, emit-c, port, zig-lib'
+        Write-Output 'Checkout-only Python tools: wasm, emit-c, zig-lib'
     }
     if (!$Command -or $Command -cin 'build','run') {
         Write-Output 'profiles: --release (-r), --fast, --small, or --profile dev|release|fast|small'
