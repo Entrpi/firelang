@@ -66,7 +66,7 @@ partial def cgBinary(e: u64, dst: u64) : u64 :=
   -- x10 and above, so consume x0 before spilling anything to the frame.
   let lhs := cell(e + 2);
   let rhs := cell(e + 3);
-  if cell(lhs) = 6 && cell(lhs + 7) != 0 && cell(lhs + 6) <= 2 && operandFits(rhs, 10) then (
+  if cell(lhs) = 6 && (cell(lhs + 7) != 0 || systemMode()) && cell(lhs + 6) <= 2 && operandFits(rhs, 10) then (
     let call := cgInvoke(lhs, false, 4095);
     let arg := leafImmediate(cell(e), lhs, rhs);
     let rd := if dst = 4095 then 0 else 9;
@@ -75,8 +75,15 @@ partial def cgBinary(e: u64, dst: u64) : u64 :=
       wordOp(cell(e), cell(e + 8), rd, 0, 10));
     if dst = 4095 then 0 else storeReg(rd, dst)) else
   let op := if operandFits(e, 9) then operandEmit(e, 9) else (
-    let pair := cgPair(e);
-    wordOp(cell(e), cell(e + 8), 9, 9, 10));
+    let a := leafBase(e);
+    let b := cell(e + (if leafFlip(e) then 2 else 3));
+    let arg := leafImmediate(cell(e), a, b);
+    if arg < 4096 then (
+      let left := cgPrepare(a);
+      let x := cgOperand(a, 9);
+      leafApply(cell(e), arg, 9, 9)) else (
+      let pair := cgPair(e);
+      wordOp(cell(e), cell(e + 8), 9, 9, 10)));
   storeReg(9, dst)
 
 partial def cgExpr(e: u64, tail: bool) : u64 := cgInto(e, tail, cgSlotOf(e))
