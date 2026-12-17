@@ -1,25 +1,38 @@
--- Baseline x64, SysV and Win64. Use BSR rather than assuming LZCNT.
--- (bit index xor 63) = leading zeros. BSR's destination is undefined for
--- zero, so select 127 instead: 127 xor 63 = 64, the singleton bucket.
+-- thresholdTable already checked every bucket. Store the cuts and upper
+-- values separately so BSR indexes both directly at the x64 scale of 8.
+-- Doubling wraps after bit 63, placing the singleton zero at index 64.
+partial def xThresholdColumn(e: u64, p: u64, lo: u64, cuts: bool) : bool :=
+  let hi := if lo = 0 then 0 else lo * 2 - 1;
+  let v := thresholdAt(e, p, if cuts then lo else hi, 0, cuts);
+  let word := thresholdWord(if cuts && v > hi then 0 else v);
+  if lo = 0 then true else xThresholdColumn(e, p, lo * 2, cuts)
+
+-- Baseline x64, SysV and Win64. BSR is undefined at zero. If zero and
+-- one agree, setting bit zero before BSR is safe (bucket 1 has no cut).
 partial def xThreshold(e: u64, p: u64) : bool :=
   let arg := xArgReg(0);
-  let zero := xImm(127);
-  let bsr := xThree(72, 15, 189);
-  let index := xByte(208 + arg); -- bsr rdx,arg
-  let select := xThree(15, 69, 194); -- cmovnz eax,edx
-  let clz := xThree(131, 240, 63);
-  let twice := xTwo(1, 192);
+  let index := if thresholdAt(e, p, 0, 0, false) = thresholdAt(e, p, 1, 0, false) then (
+    let copy := xlMove(0, arg);
+    let force := xThree(72, 131, 200);
+    let bit := xByte(1);
+    let bsr := xThree(72, 15, 189);
+    xByte(192)) else (
+    let zero := xImm(64);
+    let bsr := xThree(72, 15, 189);
+    let scan := xByte(208 + arg); -- bsr rdx,arg
+    xThree(15, 69, 194)); -- cmovnz eax,edx
   let lea := xThree(72, 141, 21); -- lea rdx,[rip+table]
   let table := xSpace(4);
   let cmp := xThree(72, 59, 4 + arg * 8);
   let cut := xByte(194); -- cmp arg,[rdx+rax*8]
-  let load := xThree(72, 139, 68);
-  let upper := xTwo(194, 8); -- mov rax,[rdx+rax*8+8]
+  let load := xThree(72, 139, 132);
+  let upper := xByte(194);
+  let offset := xDword(65 * 8); -- mov rax,[rdx+rax*8+520]
   let borrow := xThree(72, 131, 216);
   let ret := xTwo(0, 195); -- sbb rax,0; ret
   let align := xSpace((16 - xPc() % 16) % 16);
   let base := xHere(table);
-  thresholdTable(e, p, 9223372036854775808, 18446744073709551615, true)
+  xThresholdColumn(e, p, 1, true) && xThresholdColumn(e, p, 1, false)
 
 -- SSE2 converts signed words. Double ((x >> 1) | (x & 1)) instead:
 -- the reconstructed input differs by at most one before rounding. For x>=1

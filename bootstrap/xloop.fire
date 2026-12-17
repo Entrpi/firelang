@@ -231,6 +231,8 @@ partial def xlParams(p: u64, i: u64) : bool :=
 partial def xlEmit(d: u64, e: u64, i: u64) : bool :=
   let save := if i = 0 then xlPreserve(0, false) else 0;
   if !xlParams(cell(d + 2), 0) then false else
+  let lanes := if xWindows() then 0 else byteReduction(d, e);
+  let vector := if lanes = 0 then 0 else xByteLoop(lanes, cell(d + 8) = lanes + 3);
   let entryJump := xBranch(233);
   let body := xPc();
   if !xlBody(cell(e + 4), d, i) then false else
@@ -245,7 +247,7 @@ partial def xlEmit(d: u64, e: u64, i: u64) : bool :=
   let ret := xByte(195);
   true
 
--- No calls, relocations or literals: rewind the text on any unsupported
+-- No calls or relocations: rewind the text on any unsupported
 -- expression or register exhaustion. The frame planner rebinds all slots.
 partial def xWordLoop(d: u64) : bool :=
   let e := cell(d + 6);
