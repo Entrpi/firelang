@@ -73,3 +73,23 @@ partial def foldInline(e: u64, d: u64) : bool :=
      !foldArgs(cell(d + 2), cell(e + 2), true) then false else
   let copy := foldCopy(body, e);
   true
+
+-- Checked inlining (PR #9), after proofs and before either backend binds
+-- registers. The call discharged the helper's requirements, so E[8] still
+-- holds after atom substitution. Leave the original definition available.
+partial def foldChecked(e: u64) : u64 :=
+  if e = 0 then 0 else
+  let callee := if cell(e) = 6 then cell(e + 7) else 0;
+  let copied := callee != 0 && cell(callee) <= 2 && cell(callee + 13) = 0 && cell(callee + 15) = 0 && foldInline(e, callee);
+  let left := if copied then 0 else foldChecked(cell(e + 2));
+  let right := if copied then 0 else foldChecked(cell(e + 3));
+  let alt := foldChecked(cell(e + 4));
+  foldChecked(cell(e + 5))
+
+-- Reserve room for frame fallback. Skip maps, grids and non-word trees.
+partial def foldCheckedAll(d: u64) : u64 :=
+  if d = 0 then 0 else
+  let body := cell(d + 6);
+  let small := cell(d) <= 2 && cell(d + 13) = 0 && cell(d + 15) = 0 && foldRoom(body, 161, false) != 0;
+  let copied := if small then foldChecked(body) else 0;
+  foldCheckedAll(cell(d + 7))

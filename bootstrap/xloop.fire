@@ -17,12 +17,14 @@ partial def xlMove(dst: u64, reg: u64) : u64 :=
   if dst = reg then 0 else xlReg(139, dst, reg)
 
 -- LEA computes base + index * 2^k without altering either source.
-partial def xlSum(dst: u64, base: u64, index: u64, k: u64) : u64 :=
+partial def xlLea(dst: u64, base: u64, index: u64, k: u64, wide: bool) : u64 :=
   let disp := base % 8 = 5;
-  let ins := xThree(72 + dst / 8 * 4 + index / 8 * 2 + base / 8, 141, (if disp then 64 else 0) + dst % 8 * 8 + 4);
+  let ins := xThree((if wide then 72 else 64) + dst / 8 * 4 + index / 8 * 2 + base / 8, 141, (if disp then 64 else 0) + dst % 8 * 8 + 4);
   let sib := xByte(k * 64 + index % 8 * 8 + base % 8);
   let delta := if disp then xByte(0) else 0;
   dst
+
+partial def xlSum(dst: u64, base: u64, index: u64, k: u64) : u64 := xlLea(dst, base, index, k, true)
 
 partial def xlScale(e: u64) : u64 :=
   if cell(e) != 12 then 0 else
@@ -86,6 +88,46 @@ partial def xlGuards(e: u64, i: u64, base: u64, dst: u64) : bool :=
   let restore := xlReg(64 + (if cc % 2 = 0 then cc + 1 else cc - 1), dst, base);
   true
 
+-- Avoid DIV (which clobbers live RDX:RAX) for power-of-two divisors
+-- and when the proof bounds the dividend below twice the divisor.
+partial def xlRemainder(e: u64, i: u64) : u64 :=
+  let lhs := cell(e + 2);
+  let rhs := cell(e + 3);
+  let k := if cell(rhs) = 1 then scalarShift(loopSmall(rhs), 0) else 64;
+  let dst := xlTemp(i);
+  let tmp := xlTemp(i + 1);
+  let wrap := loopWrap(e);
+  if wrap != 0 && tmp != 32 then (
+    let x := loopRef(wrap);
+    let base := xlMove(tmp, loopRef(rhs));
+    let dec := xlImm(11, tmp, 1);
+    let start := xlMove(dst, x);
+    let inc := xlImm(10, dst, 1);
+    let cmp := xlReg(59, x, tmp);
+    let zero := xImmReg(tmp, 0); -- MOV preserves the comparison flags.
+    let reset := xlReg(68, dst, tmp);
+    dst) else
+  if k = 32 && cell(lhs) = 10 then (
+    let a := xlExpr(loopLow(cell(lhs + 2)), i);
+    if a = 32 then 32 else
+    let b := xlExpr(loopLow(cell(lhs + 3)), xlNext(i, a));
+    if b = 32 then 32 else xlLea(dst, a, b, 0, false)) else
+  let a := xlExpr(lhs, i);
+  if a = 32 then 32 else
+  if k = 32 then (
+    let trunc := xThree(64 + dst / 8 * 4 + a / 8, 139, 192 + dst % 8 * 8 + a % 8);
+    dst) else
+  let copy := xlMove(dst, a);
+  if k < 32 then (
+    let mask := xThree(72 + dst / 8, 129, 224 + dst % 8);
+    let imm := xDword(loopSmall(rhs) - 1);
+    dst) else
+  if cell(e + 8) = 0 || cell(rhs) != 5 || tmp = 32 then 32 else
+  let save := xlMove(tmp, dst);
+  let sub := xlReg(43, tmp, loopRef(rhs));
+  let choose := xlReg(67, dst, tmp);
+  dst
+
 partial def xlExpr(e: u64, i: u64) : u64 :=
   let op := cell(e);
   if cell(e + 6) > 2 then 32 else
@@ -94,6 +136,7 @@ partial def xlExpr(e: u64, i: u64) : u64 :=
   if dst = 32 then 32 else
   if op = 1 then (let v := xImmReg(dst, wordValue(cell(e + 1))); dst) else
   if op = 6 && cell(e + 7) = 0 && systemMode() then xlMemory(e, i) else
+  if op = 14 && cell(4) = 0 then xlRemainder(e, i) else
   if op < 10 || op > 12 then 32 else
   let lhs := leafBase(e);
   let other := cell(e + (if leafFlip(e) then 2 else 3));

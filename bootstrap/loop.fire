@@ -96,6 +96,17 @@ partial def loopSelect(e: u64, r: u64) : u64 :=
     r) else
   if loopInc(yes) then loopChoice(no, yes, r, armInverse(cond)) else loopChoice(yes, no, r, cond)
 
+-- A proof of x+1 <= y lets either backend test x = y-1 in parallel
+-- with incrementing x. A one-subtraction bound alone is not enough.
+partial def loopWrap(e: u64) : u64 :=
+  let lhs := cell(e + 2);
+  if cell(e + 8) != 1 || cell(lhs) != 10 || cell(cell(e + 3)) != 5 ||
+     cell(leafBase(lhs)) != 5 || loopSmall(cell(lhs + (if leafFlip(lhs) then 2 else 3))) != 1 then 0 else leafBase(lhs)
+
+-- In a low-word sum, reducing either operand to 32 bits first is redundant.
+partial def loopLow(e: u64) : u64 :=
+  if cell(e) = 14 && loopSmall(cell(e + 3)) = 4294967296 then cell(e + 2) else e
+
 partial def loopBinary(e: u64, r: u64) : u64 :=
   let op := cell(e);
   let lhs := leafBase(e);
@@ -107,6 +118,21 @@ partial def loopBinary(e: u64, r: u64) : u64 :=
     let y := loopRef(rhs);
     let sub := emit(3942645760 + y * 65536 + x * 32 + r);
     let clamp := emit(2594119680 + r * 33);
+    r) else
+  let checkedMod := op = 14 && cell(4) = 0;
+  let wrap := if checkedMod then loopWrap(e) else 0;
+  if wrap != 0 then (
+    let x := loopRef(wrap);
+    let limit := emit(3506439168 + loopRef(rhs) * 32 + r);
+    let cmp := emit(3942645791 + r * 65536 + x * 32);
+    let inc := emit(2592080896 + x * 65536 + 31 * 32 + r);
+    r) else
+  if checkedMod && loopSmall(rhs) = 4294967296 && cell(lhs) = 10 then (
+    let a := loopExpr(loopLow(cell(lhs + 2)), r);
+    if a = 32 then 32 else
+    let b := loopExpr(loopLow(cell(lhs + 3)), loopFree(r, a));
+    if b = 32 then 32 else
+    let sum := emit(184549376 + b * 65536 + a * 32 + r);
     r) else
   let arg := leafImmediate(op, lhs, rhs);
   let ls := if op = 10 && arg = 4096 then leafShift(lhs) else 0;
