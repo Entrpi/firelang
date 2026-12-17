@@ -43,6 +43,7 @@ partial def tyBind(t: u64, env: u64, link: u64) : u64 :=
 partial def tyParams(p: u64, env: u64) : u64 :=
   if p = 0 then env else
   let prev := tyBind(cell(p), env, p + 5);
+  let sliceMark := if cell(p + 1) >= 6 then put(108, 1) else 0;
   tyParams(cell(p + 2), p)
 
 -- Global 101 permits partial calls; 102 holds the type of result only in
@@ -110,6 +111,7 @@ partial def tyHint(e: u64, env: u64) : u64 :=
   else if op = 6 then
     let heap := heapOp(e, env);
     if heap != 0 then heapResult(heap) else
+    if sliceOp(e, env) != 0 then 1 else
     if arrOp(e, env) != 0 then 1 else
     let d := tyCallee(e);
     if d = 0 then 1 else cell(d + 3)
@@ -135,6 +137,8 @@ partial def tyInfer(e: u64, env: u64, want: u64) : u64 :=
   else if op = 6 then
     let heap := heapOp(e, env);
     if heap != 0 then heapCall(e, env, heap) else
+    let slOp := sliceOp(e, env);
+    if slOp != 0 then sliceCall(e, env, slOp) else
     let kind := arrOp(e, env);
     if kind = 31 then fail(pos(t), "slice must be bound directly by let") else
     if kind = 0 then tyCall(e, env) else arrTypeCall(e, env, kind)
@@ -163,7 +167,8 @@ partial def tyExpr(e: u64, env: u64, want: u64) : u64 :=
   let actual := tyInfer(e, env, want);
   if want = 0 || want = actual then put(e + 6, actual)
   else fail(pos(cell(e + 1)), if want = 1 then "expected u64" else if want = 2 then "expected bool" else
-            if want = 4 then "expected owned Buffer, not a shared view" else if want = 5 then "expected View; use borrow(owner)" else "expected nat")
+            if want = 4 then "expected owned Buffer, not a shared view" else if want = 5 then "expected View; use borrow(owner)" else
+            if want = 6 then "expected Words" else if want = 7 then "expected MutWords" else "expected nat")
 
 partial def tyClauses(e: u64, env: u64) : u64 :=
   if e = 0 then 0 else

@@ -23,7 +23,7 @@ partial def cgPlan(e: u64) : u64 :=
   if e = 0 then 0 else
   let op := cell(e);
   if op = 30 then arrPlan(e) else
-  let a := if op = 6 || (op >= 34 && op <= 41) then cgPlanArgs(cell(e + 2)) else cgPlan(cell(e + 2));
+  let a := if op = 6 || (op >= 34 && op <= 41) || (op >= 43 && op <= 45) then cgPlanArgs(cell(e + 2)) else cgPlan(cell(e + 2));
   let b := if !targetX64() && cgSmallNat(e) then 0 else cgPlan(cell(e + 3));
   let c := cgPlan(cell(e + 4));
   let ref := cell(e + 7);

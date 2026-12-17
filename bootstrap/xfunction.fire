@@ -87,5 +87,5 @@ partial def xMain(first: u64) : u64 :=
 partial def xGenerate(first: u64) : u64 :=
   let code := objText();
   let functions := xFunctions(first);
-  let evals := if systemMode() then scalarExport(first) else xMain(first);
+  let evals := if systemMode() then scalarExport(first) else if cell(258) != 0 then xCheckedEntry(first) else xMain(first);
   xFix(cell(204))

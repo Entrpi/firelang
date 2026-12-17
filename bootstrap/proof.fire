@@ -30,6 +30,7 @@ partial def smSort(ty: u64) : u64 :=
   if ty = 1 then smText("(_ BitVec 64)") else
   if ty = 2 then smText("Bool") else
   if ty = 4 || ty = 5 then smText("Heap") else
+  if ty = 6 || ty = 7 then smText("Words") else
   if ty = 3 then smText("Int") else fail(cell(153), "unsupported proof type")
 
 -- Natural literals need not fit a machine word. Omit separators and leading zeros.
@@ -98,6 +99,7 @@ partial def smTerm(e: u64) : u64 :=
   if op = 6 && cell(e + 7) = 0 then smTerm(a) else -- printWord returns its input
   if op = 6 then smCallTerm(cell(e + 7), a) else
   if op >= 34 && op <= 42 then smHeapTerm(e) else
+  if op >= 43 && op <= 45 then smSliceTerm(e) else
   if op = 32 then smArrLength(cell(e + 7)) else
   if op = 33 then smArrGet(e) else
   if op = 7 && arrLocal(a) then smArrLet(a, b) else
@@ -139,7 +141,7 @@ partial def smSolve(command: u64) : u64 :=
 partial def smQuery(mark: u64) : u64 :=
   -- The integer BV tactic can report spurious counterexamples for arrays
   -- inside datatype-valued branches. Use the general solver for heap terms.
-  let fast := if cell(106) != 0 || cell(151) > 4194190 then 0 else
+  let fast := if cell(106) != 0 || cell(108) != 0 || cell(151) > 4194190 then 0 else
     -- Matrix cells have small bounded inputs and no user calls. Bit-blast
     -- those goals directly; keep the regular solver as the fallback.
     if cell(159) = 1 then smSolve("(check-sat-using (try-for (then simplify solve-eqs bit-blast sat) 50))") else
@@ -272,6 +274,7 @@ partial def smCheck(e: u64) : u64 :=
   if op = 5 && (cell(e + 7) != 0 || cell(152) = 2) then 0 else
   if op = 6 then smCheckCall(e) else
   if op >= 34 && op <= 42 then smHeapCheck(e) else
+  if op >= 43 && op <= 45 then smSliceCheck(e) else
   if op = 32 then 0 else
   if op = 33 then smArrCheckGet(e) else
   if op = 7 && arrLocal(a) then smArrCheckLet(a, b) else
@@ -300,6 +303,7 @@ partial def smConstants(p: u64) : u64 :=
   let space := smChar(32);
   let sort := smSort(cell(p + 1));
   let close := smText(") ");
+  let sliceBound := if cell(p + 1) < 6 then 0 else smSliceBound(p);
   let bound := if cell(p + 1) != 3 then 0 else
     let natvar := smName("(assert (>= v", p);
     smText(" 0)) ");
@@ -408,5 +412,6 @@ partial def proveAll(first: u64) : u64 :=
   let rem := smText("(define-fun fastmod ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64) (ite (= a b) (_ bv0 64) a)) ");
   let wrap := smText("(define-fun wrapmod ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64) (ite (bvuge a b) (bvsub a b) a)) ");
   let heap := if cell(106) = 0 then 0 else smHeapPrelude();
+  let slices := if cell(108) = 0 then 0 else smSlicePrelude();
   let done := smDecls(first);
   if cell(154) = 0 then 0 else sys_Z3_del_context(cell(154))
