@@ -5,8 +5,9 @@ Microsoft Corporation, under the MIT License (see LICENSE-Z3.txt). Source:
 https://github.com/Z3Prover/z3
 
 The compiler links against Z3 dynamically. The macOS copy has a relocated
-install name and an ad-hoc signature. Only Fire's compiler uses this library;
-it is not linked into ordinary programs built with Fire.
+install name and an ad-hoc signature. Ordinary programs built with Fire do not
+link this library. Release kits also include the Z3 command-line solver for
+optional scalar linting, which requires Python 3.9 or later.
 
 Linux and Windows compiler executables use Zig's GNU target startup code
 (glibc or MinGW-w64). System libraries, the Microsoft Visual C++ runtime,

@@ -31,7 +31,10 @@ cp firec VERSION LICENSE README.md SECURITY.md "$work/"
 mkdir "$work/docs"
 cp docs/fire-code.md "$work/docs/"
 # Optional portable driver and preview lab; not on the native agent path.
-cp fire syntax.py check.py proof.py lint.py backend.py native.py leaf.py arm64.py macho.py darwin.py \
+mkdir "$work/proofs"
+cp proofs/Replay.lean "$work/proofs/"
+cp "$(command -v z3)" "$work/lib/z3"
+cp fire syntax.py check.py proof.py verify.py lint.py backend.py native.py leaf.py arm64.py macho.py darwin.py \
    zig_port.py zig_bindings.py wasm.py wasm_bindings.py "$work/"
 cp harness/launch.sh "$work/harness/"
 for name in agent answer anthropic base codegraff codemode codetext context demo events execution files http interactions local main models preview process provider routes stream swarm swarmpatch swarmplan swarmtool swarmview terminal tool toolbox websocket wire workspace wsadvisers; do

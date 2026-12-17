@@ -5,7 +5,7 @@ description: Write, check, and build Fire language functions. Use for .fire file
 
 # Fire for coding agents
 
-Use an installed Fire 0.1.0 toolchain or a trusted checkout. The website playground runs precompiled examples, not a compiler.
+Use an installed Fire 0.2.0 toolchain or a trusted checkout. The website playground runs precompiled examples, not a compiler.
 
 ## Start a project
 
@@ -13,13 +13,14 @@ With `fire` on PATH, run `fire doctor --json` to verify the host compiler and li
 
 ```sh
 fire fmt --check
+fire lint --strict --json  # standalone scalar projects, Python 3.9+
 fire check --json
 fire test --json
 fire run
 fire build --release
 ```
 
-Edit `src/main.fire`. The starter prints `main() = 42`. Each `tests/*.fire` is checked alongside main in isolation. Use theorems for assertions. `test` and `run` execute examples; only use them with trusted code. JSON commands report `ok` and `output` or `diagnostic`; preserve nonzero exit status. `fmt` normalizes whitespace. Release binaries go in `target/release/`.
+Edit `src/main.fire`. The starter prints `main() = 42`. Each `tests/*.fire` is checked alongside main in isolation. Use theorems for assertions. `test` and `run` execute examples; only use them with trusted code. JSON commands report `ok` and `output` or `diagnostic`; preserve nonzero exit status. `fmt` normalizes whitespace. `fire lint` returns a JSON array with `--json`; use `fire rules CODE` for a warning’s meaning. Lint does not replace `fire check`. Release binaries go in `target/release/`.
 
 ## Add a library without trusting the publisher
 

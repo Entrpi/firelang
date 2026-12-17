@@ -3,13 +3,21 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/windows.ps1"
 $root = Split-Path $PSScriptRoot
 if ($args[0] -ceq '-C') {
-    if ($args.Count -lt 3 -or !$args[1]) { throw 'usage: firec -C DIR <command> [options]' }
+    if ($args.Count -lt 3 -or !$args[1]) { throw 'usage: fire -C DIR <command> [options]' }
     Set-Location -LiteralPath $args[1]
     if ($PWD.Provider.Name -ne 'FileSystem') { throw 'Expected a filesystem directory' }
     $args = $args[2..($args.Count - 1)]
 }
 $action = $args[0]
-if ($action -cin 'lint','wasm','emit-c','port','zig-lib') {
+if ($action -cin 'lint','rules') {
+    if (!(Get-Command python -CommandType Application -ErrorAction SilentlyContinue)) { throw 'Install Python 3.9+ for lint and rules' }
+    if ([IO.File]::Exists("$root/THIRD_PARTY_NOTICES.txt")) {
+        $env:PATH = "$root/.fire-build;" + $env:PATH
+        & python -I "$root/.fire-build/fire.pyz" @args
+    } else { & python -E -s "$root/fire" @args }
+    exit $LASTEXITCODE
+}
+if ($action -cin 'wasm','emit-c','port','zig-lib') {
     if ([IO.File]::Exists("$root/THIRD_PARTY_NOTICES.txt")) {
         [Console]::Error.WriteLine("$action requires a Fire source checkout")
         exit 2
@@ -32,18 +40,20 @@ $commands = [ordered]@{
     build = '[FILE] [-o PATH] [--target TARGET] [PROFILE]'
     run = '[FILE] [PROFILE]  build and execute'
     fmt = '[FILE] [--check]  normalize whitespace'
+    lint = '[FILE ...] [--strict] [--json]  check scalar code (Python 3.9+ and Z3)'
+    rules = '[CODE] [--json]  list lint rules or explain one warning'
     test = '[FILE] [--json]  prove tests and run examples'
     doctor = '[--json]  check the native toolchain'
 }
 function Show-FireHelp([string]$Command) {
     if ($Command) {
         if ($Command -cnotin $commands.Keys) { throw "Unknown command: $Command" }
-        Write-Output "usage: firec $Command $($commands[$Command])"
+        Write-Output "usage: fire $Command $($commands[$Command])"
     } else {
-        Write-Output 'usage: firec [-C DIR] <command> [options]'
+        Write-Output 'usage: fire [-C DIR] <command> [options]'
         foreach ($key in $commands.Keys) { Write-Output "  $key $($commands[$key])" }
         Write-Output '  --version, -V' 'Without FILE, use fire.toml and src/main.fire in the current directory.'
-        Write-Output 'Checkout-only Python tools: lint, wasm, emit-c, port, zig-lib'
+        Write-Output 'Checkout-only Python tools: wasm, emit-c, port, zig-lib'
     }
     if (!$Command -or $Command -cin 'build','run') {
         Write-Output 'profiles: --release (-r), --fast, --small, or --profile dev|release|fast|small'
@@ -71,16 +81,16 @@ function Invoke-FireCommand {
         Write-Output "fire $version"
         return
     }
-    if ($action -cin '-h','--help') { Show-FireHelp; return }
+    if (!$action -or $action -cin '-h','--help') { Show-FireHelp; return }
     if ($action -ceq 'help') { Show-FireHelp $args[1]; return }
-    if ($action -cnotin $commands.Keys) { throw 'usage: firec <command> [options] (see firec --help)' }
+    if ($action -cnotin $commands.Keys) { throw 'usage: fire <command> [options] (see fire --help)' }
     if ($args -ccontains '-h' -or $args -ccontains '--help') { Show-FireHelp $action; return }
     if ($action -cin 'pkg','add','search','pack','publish') {
         if (![IO.File]::Exists("$root/.fire-build/firec.exe")) { & "$PSScriptRoot/build.ps1" -Seed | Out-Null }
         & (Get-FirePackageTool) @args
         exit $LASTEXITCODE
     }
-    $usage = "usage: firec $action $($commands[$action])"
+    $usage = "usage: fire $action $($commands[$action])"
     if ($action -ceq 'worktree') {
         if ($env:GIT_DIR -or $env:GIT_WORK_TREE -or $env:GIT_COMMON_DIR -or $env:GIT_INDEX_FILE) {
             throw 'Unset Git path overrides before using worktree'

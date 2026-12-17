@@ -75,7 +75,7 @@ Definitions are pure by default (`uses []`). The one checked service today, `Con
 
 ## Native quickstart for macOS, Linux and Windows
 
-With Fire 0.1.0 on your `PATH`, start a project in a new directory:
+With Fire 0.2.0 on your `PATH`, start a project in a new directory:
 
 ```sh
 fire --version
@@ -89,6 +89,12 @@ fire build --release   # target/release/hello or hello.exe
 ```
 
 `fire init [DIR]` creates `fire.toml`, `src/main.fire` and `tests/main.fire`. `fire ainit [DIR]` also writes `AGENTS.md`. Both default to the current directory and refuse to overwrite scaffold files. In a checkout without an installation, use `./fire ainit hello`, then `cd hello` and use `../fire` in place of `fire` (`..\firec.cmd` on Windows).
+
+### Lint and rules
+
+`fire lint` checks `src/main.fire` and each `tests/*.fire` with main in scope. Explicit files (`fire lint a.fire b.fire`) are checked independently. Use `fire -C hello lint --strict --json` for a JSON diagnostic array and a failing exit status on warnings. Without `--strict` only errors fail. Lint uses the portable scalar checker, not the full native language or dependency resolver. Use `fire check` for native-only constructs and projects with `fire.lock`.
+
+`fire rules` lists all ten warnings. `fire rules F301` explains one, and `fire rules --json` exposes the catalog to editors. The rules cover unused parameters and bindings, incomplete or redundant contracts, suspicious conditions and recursion. No source is executed. These two commands require Python 3.9+; release kits bundle the Z3 executable for lint. A checkout or standalone `fire.pyz` needs `z3` on `PATH`.
 
 ### Owned buffers and parallel updates
 
@@ -140,16 +146,16 @@ On PowerShell use `$worker = firec.cmd worktree add parser` and `firec.cmd -C $w
 Use a **trusted** release directory with the installer, `VERSION`, `SHA256SUMS` and the archive for your OS and CPU. The installer verifies the archive before extracting it, refuses to replace an installation and does not change shell startup files. Checksums detect corruption, not a malicious replacement of the release. Example from this checkout with a local `dist/native` build:
 
 ```sh
-/bin/sh dist/native/install.sh --prefix "$HOME/.local/fire-0.1.0"
-export PATH="$HOME/.local/fire-0.1.0/bin:$PATH"
+/bin/sh dist/native/install.sh --prefix "$HOME/.local/fire-0.2.0"
+export PATH="$HOME/.local/fire-0.2.0/bin:$PATH"
 ```
 
 ```powershell
-.\dist\native\install.ps1 -Prefix "$HOME\fire-0.1.0"
-$env:Path = "$HOME\fire-0.1.0\bin;$env:Path"
+.\dist\native\install.ps1 -Prefix "$HOME\fire-0.2.0"
+$env:Path = "$HOME\fire-0.2.0\bin;$env:Path"
 ```
 
-Kits include the native compiler and Z3, not a linker or the optional checkout tools. For `build`, `run`, `test` with examples and `doctor`, install Xcode Command Line Tools on macOS, `cc` and binutils on Linux, or Zig on Windows. Linux also needs compatible glibc and libstdc++; Windows needs the corresponding Visual C++ v14 Redistributable and 64-bit PowerShell. These are local developer builds, not notarized public releases. The bundled libraries currently require macOS 26+ on ARM64 or 13+ on Intel; the Linux ARM64 library needs glibc 2.38 and GLIBCXX 3.4.32. Build from source with your system libraries for older hosts.
+Kits include the native compiler, Z3 and the portable linter, not a linker. For `build`, `run`, `test` with examples and `doctor`, install Xcode Command Line Tools on macOS, `cc` and binutils on Linux, or Zig on Windows. Linux also needs compatible glibc and libstdc++; Windows needs the corresponding Visual C++ v14 Redistributable and 64-bit PowerShell. macOS kits are ad-hoc signed, not notarized. Release builds use pinned Z3 4.15.4 archives; Linux x64 targets glibc 2.39 and ARM64 targets glibc 2.34. Build from source with your system libraries for older hosts.
 
 ### Build from a checkout
 

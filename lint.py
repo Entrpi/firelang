@@ -4,6 +4,21 @@ from dataclasses import dataclass
 from syntax import Def, Eval, Theorem
 
 
+# Public rule IDs are also used in JSON diagnostics and editor integrations.
+RULES = {
+    'F001': 'Unused parameter. Remove it or prefix its name with _ if intentional.',
+    'F002': 'Unused let binding. Use the value or prefix its name with _.',
+    'F101': 'Duplicate contract clause. Keep only one copy.',
+    'F102': 'Vacuous contract or theorem. Replace true with a meaningful property.',
+    'F103': 'Postcondition ignores result. State what the returned value guarantees.',
+    'F201': 'Literal condition. Remove the unreachable branch.',
+    'F202': 'Identical branches. Check for a missing case or simplify the expression.',
+    'F203': 'Identical comparison operands. Check that both sides are intended.',
+    'F301': 'Non-tail recursion. Consider an accumulator to avoid stack exhaustion.',
+    'F302': 'Unnecessary partial definition. Use def if all calls are total.',
+}
+
+
 @dataclass(frozen=True)
 class Finding:
     pos: int

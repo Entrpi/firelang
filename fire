@@ -3,7 +3,8 @@
 # Direct invocation uses the native driver. Explicit `python3 fire` and
 # the portable zipapp below still work without a native installation.
 case ${1:-} in
-    port|verify|wasm|lint|emit-c|zig-lib) exec python3 "$0" "$@" ;;
+    port|verify|wasm|emit-c|zig-lib) exec python3 "$0" "$@" ;;
+    '') set -- --help ;;
 esac
 launcher=$0
 case $launcher in /*) ;; *) launcher=$PWD/$launcher ;; esac
@@ -31,7 +32,7 @@ sys.dont_write_bytecode = True
 import darwin
 from backend import emit, uses_gmp
 from check import Checker
-from lint import Finding, lint
+from lint import Finding, RULES, lint
 from syntax import Eval, FireError, parse
 from zig_bindings import bindings, exportable
 from zig_port import port
@@ -136,6 +137,19 @@ def read_source(path):
 
 
 def lint_files(paths, strict, as_json):
+    project = not paths
+    if project:
+        manifest = Path('fire.toml')
+        if not manifest.is_file():
+            raise RuntimeError('no fire.toml here; pass a file or run fire init')
+        if Path('fire.lock').exists():
+            raise RuntimeError('portable lint cannot resolve fire.lock; lint standalone files or use fire check')
+        if any(p.is_symlink() for p in [manifest, Path('src'), Path('tests')]):
+            raise RuntimeError('refusing linked project inputs')
+        paths = [Path('src/main.fire'), *sorted(Path('tests').glob('*.fire'))]
+        if any(p.is_symlink() or not p.is_file() for p in paths):
+            raise RuntimeError('expected regular project files in src/main.fire and tests/')
+    prefix = ''
     diagnostics = []
     errors = 0
     for path in paths:
@@ -143,23 +157,32 @@ def lint_files(paths, strict, as_json):
         severity = 'warning'
         try:
             source = read_source(path)
-            declarations = parse(source)
-            findings = lint(declarations, Checker().check(declarations))
+            # Each project test sees main, never its sibling tests. Only emit
+            # findings from the new file, with positions relative to that file.
+            declarations = parse(prefix + source)
+            checked = Checker().check(declarations)
+            findings = lint([d for d in declarations if d.pos >= len(prefix)], checked)
         except FireError as exc:
             severity = 'error'
             findings = [Finding(exc.pos, 'E001', str(exc))]
         except (OSError, RuntimeError, UnicodeError, subprocess.SubprocessError) as exc:
             severity = 'error'
-            findings = [Finding(0, 'E002', str(exc))]
+            findings = [Finding(len(prefix), 'E002', str(exc))]
         starts = [0] + [i + 1 for i, ch in enumerate(source) if ch == '\n']
         for item in findings:
-            line = bisect_right(starts, item.pos)
-            column = item.pos - starts[line - 1] + 1
+            pos = max(0, item.pos - len(prefix))
+            line = bisect_right(starts, pos)
+            column = pos - starts[line - 1] + 1
             errors += int(severity == 'error')
             diagnostics.append(dict(path=str(path), line=line, column=column,
                                     severity=severity, code=item.code, message=item.message))
             if not as_json:
                 print(f'{path}:{line}:{column}: {severity}[{item.code}]: {item.message}')
+        if project and path == paths[0]:
+            if errors:
+                paths = paths[:1]
+                break
+            prefix = source + '\n'
     warnings = len(diagnostics) - errors
     if as_json:
         print(json.dumps(diagnostics, ensure_ascii=False))
@@ -173,8 +196,39 @@ def main():
         # Proof messages and Fire syntax include Unicode even on redirected pipes.
         for stream in (sys.stdout, sys.stderr):
             stream.reconfigure(encoding='utf8')
-    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    cli.add_argument('action', choices=['check', 'verify', 'lint', 'run', 'build', 'emit-c', 'port', 'zig-lib', 'wasm'])
+    if sys.argv[1:] in (['--version'], ['-V']):
+        from zipfile import ZipFile
+        if not Path(__file__).is_file():
+            with ZipFile(sys.argv[0]) as app:
+                version = app.read('VERSION').decode('ascii')
+        else:
+            version = Path(__file__).resolve().with_name('VERSION').read_text()
+        print('fire', version.strip())
+        return 0
+    if sys.argv[1:2] == ['rules']:
+        cli = argparse.ArgumentParser(prog='fire rules', description='List lint rules or explain one warning.', allow_abbrev=False)
+        cli.add_argument('code', nargs='?', type=str.upper, metavar='CODE')
+        cli.add_argument('--json', action='store_true')
+        args = cli.parse_args(sys.argv[2:])
+        if args.code is not None and args.code not in RULES:
+            cli.error(f'unknown rule: {args.code}; run fire rules')
+        rules = [dict(code=k, description=v) for k, v in RULES.items() if not args.code or k == args.code]
+        if args.json:
+            print(json.dumps(rules))
+        else:
+            for rule in rules:
+                print('{code}  {description}'.format(**rule))
+        return 0
+    if sys.argv[1:2] == ['lint']:
+        cli = argparse.ArgumentParser(prog='fire lint', allow_abbrev=False,
+            description='Check scalar files, or src/main.fire and tests/*.fire in a project. See fire rules.')
+        cli.add_argument('files', type=Path, nargs='*', metavar='FILE')
+        cli.add_argument('--strict', action='store_true', help='fail on warnings')
+        cli.add_argument('--json', action='store_true', help='print a JSON array of diagnostics')
+        args = cli.parse_intermixed_args(sys.argv[2:])
+        return lint_files(args.files, args.strict, args.json)
+    cli = argparse.ArgumentParser(prog='fire', description=__doc__, allow_abbrev=False)
+    cli.add_argument('action', choices=['check', 'verify', 'lint', 'rules', 'run', 'build', 'emit-c', 'port', 'zig-lib', 'wasm'])
     cli.add_argument('files', type=Path, nargs='+', metavar='file')
     cli.add_argument('--native-check', action='store_true', help='port: check with the installed self-hosted compiler')
     cli.add_argument('--map', action='append', default=[], metavar='NAME:COUNT',
@@ -183,8 +237,6 @@ def main():
                      help='verify: allow Lean alone to prove goals on which Z3 returns unknown')
     cli.add_argument('--trust-lean', action='store_true',
                      help='verify: permit a trusted native .lean file to execute code')
-    cli.add_argument('--strict', action='store_true', help='lint: fail on warnings')
-    cli.add_argument('--json', action='store_true', help='lint: print a JSON array of diagnostics')
     cli.add_argument('--ts', '--typescript', action='store_true',
                      help='wasm: also emit a self-contained ES module and TypeScript declarations')
     cli.add_argument('-o', type=Path, help='build target, port destination, wasm file or zig-lib/verify output prefix')
@@ -219,10 +271,8 @@ def main():
         maps.append((name, int(count)))
     if args.native_check and args.action != 'port':
         cli.error('--native-check requires port')
-    if args.action == 'lint':
-        return lint_files(args.files, args.strict, args.json)
-    if args.strict or args.json:
-        cli.error('only lint accepts --strict or --json')
+    if args.action in ('lint', 'rules'):
+        cli.error('place the command before its options')
     if args.action != 'port' and len(args.files) != 1:
         cli.error('only lint and port accept multiple files')
     if args.lean_fallback and (args.action != 'verify' or args.files[0].suffix == '.lean'):

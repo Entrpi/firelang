@@ -17,6 +17,8 @@ case $version in ''|*[!0-9.]*) die 'expected a numeric release in VERSION' ;; es
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 sdk_version=$(xcrun --sdk macosx --show-sdk-version)
 z3dir=$(pkg-config --variable=libdir z3)
+# Release builds supply verified Z3 archives, including the CLI for lint.
+solvers=${FIRE_Z3_DIR:-}
 mkdir -p "$(dirname "$out")"
 work=$(mktemp -d "$(dirname "$out")/.fire-package.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -34,6 +36,7 @@ tool_inputs='bootstrap/tools-runtime.sh harness/base.fire examples/tools/tree.fi
 # shellcheck disable=SC2086
 shasum -a 256 .fire-build/firec bootstrap/*.fire bootstrap/packages.go $drivers $tool_inputs runtime/tools/*.fire > "$work/inputs"
 cp VERSION tools/install.sh tools/install.ps1 "$release/"
+python3 -I tools/package_fire.py "$release/fire.pyz" >/dev/null
 chmod 755 "$release/install.sh"
 cat bootstrap/*.fire > "$work/compiler.fire"
 for target in macos-arm64 macos-x64 linux-arm64 linux-x64 windows-arm64 windows-x64; do
@@ -46,9 +49,9 @@ for target in macos-arm64 macos-x64 linux-arm64 linux-x64 windows-arm64 windows-
     mkdir -p "$kit/bootstrap" "$kit/runtime" "$kit/bench" "$bin"
     for file in $drivers; do cp "$file" "$kit/$file"; done
     cp "$kit/firec" "$kit/fire"
-    cp "$z3dir/../LICENSE.txt" "$kit/LICENSE-Z3.txt"
+    cp "$release/fire.pyz" "$bin/"
     cp tools/native/THIRD_PARTY_NOTICES.txt "$kit/"
-    files="$drivers fire LICENSE-Z3.txt THIRD_PARTY_NOTICES.txt"
+    files="$drivers fire LICENSE-Z3.txt THIRD_PARTY_NOTICES.txt .fire-build/fire.pyz"
     .fire-build/firec "--$target" --system < "$work/compiler.fire" > "$obj"
     case $target in
         macos-arm64)
@@ -65,6 +68,16 @@ for target in macos-arm64 macos-x64 linux-arm64 linux-x64 windows-arm64 windows-
         windows-arm64) arch=aarch64; source=.fire-build/matrix/windows-arm64/libz3.dll ;;
         windows-x64) arch=x86_64; source=.fire-build/x64/windows/libz3.dll ;;
     esac
+    if [ -n "$solvers" ]; then
+        source=$solvers/$target/${source##*/}
+        tool=z3
+        case $target in windows-*) tool=z3.exe ;; esac
+        cp "$solvers/$target/LICENSE.txt" "$kit/LICENSE-Z3.txt"
+        cp "$solvers/$target/$tool" "$bin/$tool"
+        files="$files .fire-build/$tool"
+    else
+        cp "$z3dir/../LICENSE.txt" "$kit/LICENSE-Z3.txt"
+    fi
     [ -f "$source" ] || die "missing $source"
     case $target in
         macos-*)
@@ -87,7 +100,7 @@ for target in macos-arm64 macos-x64 linux-arm64 linux-x64 windows-arm64 windows-
         linux-*)
             # A real file named by DT_SONAME, not a symlink back to the sysroot.
             soname=$(objdump -p "$source" | awk '$1 == "SONAME" {print $2}')
-            case $soname in libz3.so.4|libz3.so.4.13) ;; *) die "unexpected Z3 SONAME: $soname" ;; esac
+            case $soname in libz3.so|libz3.so.4|libz3.so.4.13) ;; *) die "unexpected Z3 SONAME: $soname" ;; esac
             solver=$bin/$soname
             if command -v llvm-strip >/dev/null; then llvm-strip -o "$solver" "$source"
             else cp -L "$source" "$solver"; fi
@@ -120,6 +133,7 @@ for target in macos-arm64 macos-x64 linux-arm64 linux-x64 windows-arm64 windows-
         set -- "$@" "$name/$file"
     done
     chmod 755 "$kit/fire" "$kit/firec" "$kit/bootstrap/link.sh" "$compiler" "$helper"
+    if [ -n "$solvers" ]; then chmod 755 "$bin/$tool"; fi
     case $target in
         windows-*) (cd "$work" && zip -X -q "$release/$name.zip" "$@") ;;
         *) (cd "$work" && /usr/bin/tar --format=ustar --uid 0 --gid 0 --uname root --gname root \
@@ -127,7 +141,7 @@ for target in macos-arm64 macos-x64 linux-arm64 linux-x64 windows-arm64 windows-
     esac
 done
 shasum -a 256 -c "$work/inputs" >/dev/null || die 'compiler or driver changed; rerun packaging'
-(cd "$release" && shasum -a 256 VERSION install.sh install.ps1 fire-*.tar.gz fire-*.zip > SHA256SUMS &&
+(cd "$release" && shasum -a 256 VERSION install.sh install.ps1 fire.pyz fire-*.tar.gz fire-*.zip > SHA256SUMS &&
     shasum -a 256 -c SHA256SUMS)
 [ ! -e "$out" ] && [ ! -L "$out" ] || die "destination exists: $out"
 mv "$release" "$out"

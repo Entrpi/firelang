@@ -25,6 +25,9 @@ help() {
         verify) echo 'usage: fire verify FILE.fire [-o PREFIX] [--lean-fallback] | fire verify FILE.lean --trust-lean' ;;
         explain) echo 'usage: fire explain [FILE]' ;;
         fmt) echo 'usage: fire fmt [FILE] [--check]' ;;
+        lint) echo 'usage: fire lint [FILE ...] [--strict] [--json]
+  Check scalar files or the current project. See fire rules.' ;;
+        rules) echo 'usage: fire rules [CODE] [--json]  (example: fire rules F001)' ;;
         climb) echo 'usage: fire climb step [--from PR|best] [--bit 1|2|4] [--push [--fork OWNER]]
        fire climb board | verify PR | verify-file FILE  (Apple Silicon source checkout)' ;;
         doctor) echo 'usage: fire doctor [--json]' ;;
@@ -33,7 +36,7 @@ $profiles
 $targets" ;;
         run) echo "usage: fire run [FILE] [PROFILE]
 $profiles" ;;
-        tune|evolve) echo "usage: firec $1 FILE [--map NAME:COUNT ...] [-o PATH]"
+        tune|evolve) echo "usage: fire $1 FILE [--map NAME:COUNT ...] [-o PATH]"
             if [ "$1" = evolve ]; then echo '       fire evolve propose [--push] | verify FILE  (macOS ARM64 checkout)'; fi ;;
         *) echo "usage: fire [-C DIR] <command> [options]  (firec also works)
   worktree add NAME           create sibling checkout on agent/NAME from HEAD
@@ -47,20 +50,25 @@ $profiles" ;;
   build [FILE] [-o PATH] [--target TARGET] [PROFILE]
   run [FILE] [PROFILE]        build and execute
   fmt [FILE] [--check]        normalize whitespace
+  lint [FILE ...] [--strict] [--json]  check scalar code (Python 3.9+ and Z3)
+  rules [CODE] [--json]       list lint rules or explain one warning
   test [FILE] [--json]        prove tests and run examples
   doctor [--json]             check the native toolchain
   --version, -V               print version
 Without FILE, use fire.toml and src/main.fire in the current directory.
 $profiles
 $targets
-checkout only: tune evolve climb verify port wasm lint emit-c zig-lib code
+Run fire help <command> for details."
+            if [ -f "$root/harness/launch.sh" ]; then echo '  code [options]              open Fire Code'; fi
+            if [ ! -f "$root/THIRD_PARTY_NOTICES.txt" ]; then echo "
+Source tools: tune evolve climb verify port wasm emit-c zig-lib
   verify FILE [-o PREFIX]     check scalar Fire with Z3 and Lean
   verify FILE.lean --trust-lean   run trusted Lean code (not dual verification)
   climb step [--from PR]      test one generation or continue a GitHub proposal
   climb board                 independently rank shared compiler recipes
   evolve propose [--push]     test a compiler policy for private review
   evolve verify FILE          reproduce a proposal without installing or uploading it
-With Fire Code installed, no command starts the coding agent." ;;
+"; fi ;;
     esac
 }
 usage() { help "$action" >&2; exit 2; }
@@ -75,7 +83,9 @@ ensure_packages() {
     ensure_compiler
     helper=$root/.fire-build/firepkg
     if [ ! -x "$helper" ] || [ "$root/bootstrap/packages.go" -nt "$helper" ]; then
-        [ -f "$root/bootstrap/packages.go" ] && command -v go >/dev/null || fail 'install the native kit with firepkg, or Go to bootstrap packages from source'
+        if [ ! -f "$root/bootstrap/packages.go" ] || ! command -v go >/dev/null; then
+            fail 'install the native kit with firepkg, or Go to bootstrap packages from source'
+        fi
         (cd "$root" && CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o "$helper" bootstrap/packages.go)
     fi
 }
@@ -117,8 +127,9 @@ native_program() {
     fi
 }
 
-if [ "$#" -eq 0 ] && [ -f "$root/harness/launch.sh" ] && [ ! -f "$root/THIRD_PARTY_NOTICES.txt" ]; then
-    set -- code
+if [ "$#" -eq 0 ]; then
+    if [ "${0##*/}" = firec ] && [ -f "$root/harness/launch.sh" ]; then set -- code
+    else set -- --help; fi
 fi
 
 if [ "${1:-}" = -C ]; then
@@ -129,14 +140,21 @@ if [ "${1:-}" = -C ]; then
 fi
 action=${1:-}
 case $action in
-    tune|evolve|climb|verify|port|wasm|lint|emit-c|zig-lib|code)
+    tune|evolve|climb|verify|port|wasm|emit-c|zig-lib|code)
         [ ! -f "$root/THIRD_PARTY_NOTICES.txt" ] || fail "$action requires a Fire source checkout" ;;
 esac
 case $action in
     --version|-V) IFS= read -r version < "$root/VERSION"; printf 'fire %s\n' "$version"; exit ;;
     --help|-h) help; exit ;;
     help) help "${2:-}"; exit ;;
-    verify|wasm|lint|emit-c|zig-lib) exec python3 "$root/fire" "$@" ;;
+    lint|rules)
+        command -v python3 >/dev/null || fail "$action requires Python 3.9+"
+        if [ -f "$root/.fire-build/fire.pyz" ] && [ -f "$root/THIRD_PARTY_NOTICES.txt" ]; then
+            PATH=$root/.fire-build:$PATH exec python3 -I "$root/.fire-build/fire.pyz" "$@"
+        fi
+        if [ -x "$root/lib/z3" ]; then PATH=$root/lib:$PATH; fi
+        exec python3 -E -s "$root/fire" "$@" ;;
+    verify|wasm|emit-c|zig-lib) exec python3 "$root/fire" "$@" ;;
     code) ensure_compiler; shift; exec /bin/sh "$root/harness/launch.sh" "$@" ;;
     port) ensure_compiler; shift; exec "$root/fire" port --native-check "$@" ;;
     pkg|pack|publish|search|add|init|ainit|worktree|check|explain|build|run|fmt|test|doctor|tune|evolve|climb) ;;

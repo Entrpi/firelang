@@ -30,7 +30,7 @@ Fire Code saves its own key in `~/.fire-codegraff` (mode `0600`). `CODEGRAFF_API
 ## Choose a profile
 
 ```sh
-./fire                       # no arguments opens Fire Code (also ./firec)
+./fire code                  # ./fire alone shows language help; ./firec still opens the agent
 ./firec code                 # Normal by default; the packaged command is firecode
 ./firec code normal          # full tool kit, starts in Build
 ./firec code normal --plan   # reads, navigation and checklist only

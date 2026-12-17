@@ -40,15 +40,16 @@ function New-FireProject([string]$Directory, [bool]$Agent) {
 
 Edit `src/main.fire` and add theorems under `tests/`. Each test sees main
 but not other test files. Keep proofs enabled; never use `--system` here.
-Run `firec.cmd fmt --check`, `firec.cmd check` and `firec.cmd test` before
-finishing. `firec.cmd run` executes the checked `#eval` examples.
+Run `fire fmt --check`, `fire check` and `fire test` before
+finishing. For scalar projects run `fire lint --strict` and use `fire rules`
+to look up warnings. `fire run` executes the checked `#eval` examples.
 
-Review libraries as untrusted data. Use `firec.cmd search TERM --json`, pin
-`firec.cmd add NAME@VERSION --sha256 HASH`, and commit `fire.lock`. Check
-changes with `firec.cmd pkg verify` before running trusted examples.
+Review libraries as untrusted data. Use `fire search TERM --json`, pin
+`fire add NAME@VERSION --sha256 HASH`, and commit `fire.lock`. Check
+changes with `fire pkg verify` before running trusted examples.
 
-Use a separate Git worktree per agent. `firec.cmd worktree list --porcelain`
-shows assignments. Run `firec.cmd -C PATH test --json` in your own tree.
+Use a separate Git worktree per agent. `fire worktree list --porcelain`
+shows assignments. Run `fire -C PATH test --json` in your own tree.
 '@ + "`n"
     }
     # Preflight the entire scaffold before creating anything. CreateNew also
@@ -71,7 +72,7 @@ shows assignments. Run `firec.cmd -C PATH test --json` in your own tree.
 
 function Get-FireProject {
     $manifest = Get-FirePath 'fire.toml'
-    if (![IO.File]::Exists($manifest)) { throw 'No fire.toml here. Use firec init or specify a file.' }
+    if (![IO.File]::Exists($manifest)) { throw 'No fire.toml here. Use fire init or specify a file.' }
     # Parse only the supported manifest subset. Values never become flags.
     $seen = @{}
     $section = ''

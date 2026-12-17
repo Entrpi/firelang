@@ -95,7 +95,22 @@ These historical medians use predictable integer inputs (time per call) and one 
 
 [Release assets](https://github.com/justrach/firelang/releases) · [Build downloads](https://github.com/justrach/firelang/actions/workflows/downloads.yml)
 
-The Apple Silicon `fire-executables` archive includes two executables: **`firelang`** for the language and **`firecode`** for the coding agent, including [ACP v2](docs/fire-code.md#agent-client-protocol-v2). Verify `SHA256SUMS`, unpack the archive and keep the directory together, including `.fire-build`. Add that directory to `PATH` or symlink the two launchers. The separate `fire-tools` archives contain [five standalone utilities](examples/tools/README.md) for macOS, Linux and Windows on x64 and ARM64.
+For the **`fire` CLI**, download `fire-0.2.0-<os>-<arch>` for macOS, Linux or Windows on x64 or ARM64. Verify `SHA256SUMS`, extract the archive including `.fire-build`, then add its directory to `PATH` or use the [offline installer](docs/language.md#install-a-local-native-kit). The compiler and Z3 are included. Building and running programs needs a system linker (Zig on Windows). Linting and rule lookup use Python 3.9+.
+
+```sh
+fire --help
+fire init hello
+cd hello
+fire fmt --check
+fire lint --strict
+fire rules F001
+fire check
+fire test
+fire run                  # main() = 42
+fire build --release
+```
+
+For the coding agent, the Apple Silicon `fire-executables` archive includes `fire`, `firelang` and **`firecode`**, including [ACP v2](docs/fire-code.md#agent-client-protocol-v2). Keep that directory together too. The separate `fire-tools` archives contain [five standalone utilities](examples/tools/README.md) and need no Fire installation.
 
 ```sh
 firelang --version
@@ -106,11 +121,13 @@ firecode                             # default: codegraff/mimo-v2.6-pro
 firecode acp                         # for an ACP v2 editor after sign-in
 ```
 
-Maintainers: run **Fire downloads** to produce a downloadable workflow artifact. To attach the files to an existing GitHub release, run it from that release’s tag and select **Attach**. Existing assets are never overwritten. Build locally on Apple Silicon with Go, `cjson` and the compiler dependencies below:
+Maintainers: run **Fire downloads** on `main` for a dry run, or select **Publish** to create the `VERSION` tag and release after all six smoke jobs pass. A matching `vX.Y.Z` tag push also triggers publication. Existing assets are never overwritten. Build locally on Apple Silicon with Go, Zig, Python, `cjson` and the compiler dependencies below:
 
 ```sh
 sh tools/package_executables.sh dist/agent
 sh tools/package_tools.sh dist/utilities
+python3 -I tools/release_solvers.py .fire-build/solvers
+FIRE_Z3_DIR=.fire-build/solvers sh tools/package_native.sh dist/native
 ```
 
 ## Build from a checkout

@@ -59,6 +59,7 @@ jobs:
                   print(path.parent, file=paths)
       - run: z3 --version
       - run: python -I dist/fire.pyz check examples/typescript/queue.fire
+      - run: python -I dist/fire.pyz rules F001 --json
       - run: python -I dist/fire.pyz lint --strict examples/typescript/queue.fire
       - run: python -I dist/fire.pyz run examples/typescript/queue.fire
       - run: python -I dist/fire.pyz build examples/typescript/queue.fire -o dist/queue

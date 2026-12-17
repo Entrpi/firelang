@@ -75,7 +75,8 @@ each file is checked separately with the main source. Use `#eval` for examples.
 Keep proofs enabled. Never use the trusted system compiler flags on project code.
 
 Run `fire doctor` to check the toolchain. Before submitting, run `fire fmt`,
-`fire check` and `fire test`. Use `fire run` locally or `fire build --release`
+`fire check` and `fire test`. For scalar projects also run `fire lint --strict`;
+use `fire rules` to look up warnings. Use `fire run` locally or `fire build --release`
 for a binary in `target/release/`.
 
 Review libraries as untrusted data. Use `fire search TERM --json`, pin
