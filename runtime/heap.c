@@ -1,6 +1,6 @@
 // A checked owner and its read-only views share one pointer. Fire controls
 // their lifetimes; the runtime checks allocation sizes, indices and map shapes.
-#include <stdint.h>
+#include "heap.h"
 #include <stdio.h>
 #include <stdlib.h>
 #ifdef _WIN32
@@ -9,11 +9,6 @@
 #include <pthread.h>
 #include <unistd.h>
 #endif
-
-typedef struct FireBuffer {
-    uint64_t length;
-    uint64_t words[];
-} FireBuffer;
 
 static void fatal(const char *reason) {
     fprintf(stderr, "Fire heap: %s\n", reason);
@@ -27,6 +22,21 @@ FireBuffer *fire_heap_new(uint64_t n) {
     FireBuffer *buf = calloc(1, sizeof(*buf) + (size_t)n * sizeof(uint64_t));
     if (!buf) fatal("cannot allocate buffer");
     buf->length = n;
+    return buf;
+}
+
+FireBuffer *fire_heap_failure(uint64_t error) {
+    FireBuffer *buf = fire_heap_new(0);
+    buf->error = error;
+    return buf;
+}
+
+uint64_t fire_heap_status(const FireBuffer *buf) {
+    return buf->error;
+}
+
+FireBuffer *fire_heap_success(FireBuffer *buf) {
+    buf->error = 0;
     return buf;
 }
 

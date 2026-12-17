@@ -21,7 +21,10 @@ help() {
        fire search [TERM] | add NAME@VERSION --sha256 HASH | add PATH.firepkg
        add accepts --replace for upgrades. Append --json for agents.' ;;
         worktree) echo 'usage: fire worktree add NAME | list [--porcelain]' ;;
-        check|test) echo "usage: fire $1 [FILE] [--json]" ;;
+        check|test) echo "usage: fire $1 [FILE] [--json]"
+            if [ "$1" = check ] && [ -f "$root/bootstrap/proofcache.c" ]; then
+                echo '  --incremental  reuse eligible proofs (native SQLite helper)'
+            fi ;;
         port|transpile) echo "usage: fire $1 [--from zig|rust] FILE ... [-o OUT.fire]
   Translate scalar .zig and .rs files to checked Fire, dependencies first.
   Use firec $1 for native checking and --map NAME:COUNT (one file)." ;;
@@ -66,6 +69,7 @@ Run fire help <command> for details."
             if [ -f "$root/harness/launch.sh" ]; then echo '  code [options]              open Fire Code'; fi
             if [ ! -f "$root/THIRD_PARTY_NOTICES.txt" ]; then echo "
 Source tools: tune evolve climb verify wasm emit-c zig-lib
+  check --incremental [FILE] [--json]  reuse eligible proofs (native SQLite helper)
   verify FILE [-o PREFIX]     check scalar Fire with Z3 and Lean
   verify FILE.lean --trust-lean   run trusted Lean code (not dual verification)
   climb step [--from PR]      test one generation or continue a GitHub proposal
@@ -189,9 +193,28 @@ case $action in
         ensure_packages
         exec "$helper" "$action" "$@" ;;
     check|test|doctor)
+        json=no; incremental=no
         for arg do
-            if [ "$arg" = --json ]; then load_project; json_report "$@"; fi
-        done ;;
+            case $arg in --json) json=yes ;; --incremental) incremental=yes ;; esac
+        done
+        if [ "$json" = yes ]; then
+            load_project
+            if [ "$action:$incremental" != check:yes ]; then json_report "$@"; fi
+            # json_report captures both normal streams, including any errors
+            # before the compiler starts. Only the helper writes stats to fd 3.
+            export FIRE_INTERNAL_CHECK_STATS=3
+            status=0
+            report=$(json_report "$@" 3>&1) || status=$?
+            nl='
+'
+            case $report in
+                *"$nl"*)
+                    stats=${report%%"$nl"*}; report=${report#*"$nl"}
+                    printf '%s,"cache":%s}\n' "${report%\}}" "$stats" ;;
+                *) printf '%s\n' "$report" ;;
+            esac
+            exit "$status"
+        fi ;;
 esac
 case "$action:${1:-}" in
     evolve:propose|evolve:verify)
@@ -222,11 +245,15 @@ case "$action:${1:-}" in
         "$root/firec" "$action" "$stage/maps.fire" -o "$out"
         exit ;;
 esac
-target=; triple=; out=; suffix=; profile=; input=; fmt_check=no; lib_sym=
+target=; triple=; out=; suffix=; profile=; input=; fmt_check=no; lib_sym=; incremental=no
 while [ $# -gt 0 ]; do
     case $1 in
         -h|--help) help "$action"; exit ;;
         --check) [ "$action" = fmt ] || usage; fmt_check=yes ;;
+        --incremental)
+            [ "$action:$incremental" = check:no ] || usage
+            [ -f "$root/bootstrap/proofcache.c" ] || fail '--incremental requires a Fire source checkout'
+            incremental=yes ;;
         --lib|--lib=*)
             [ "$action" = build ] && [ -z "$lib_sym" ] || usage
             if [ "$1" = --lib ]; then [ $# -ge 2 ] || usage; shift; lib_sym=$1
@@ -288,7 +315,24 @@ if [ "${project:-no}" = yes ] && [ "$action" != fmt ] && { [ -e fire.lock ] || [
     "$helper" compose "$input"
 fi
 case $action in
-    check|explain) "$compiler" "--$action" < "$input"; printf 'checked %s\n' "$original_input"; exit ;;
+    check|explain)
+        if [ "$incremental" = yes ]; then
+            helper=$root/.fire-build/fireproof
+            if [ ! -x "$helper" ] || [ "$root/bootstrap/proofcache.c" -nt "$helper" ]; then
+                (
+                    temp=$(mktemp -d "$root/.fire-build/proof.XXXXXXXX")
+                    trap 'rm -rf "$temp"' EXIT
+                    set -- -lsqlite3
+                    if [ "$(uname -s)" != Darwin ]; then set -- "$@" -lcrypto; fi
+                    "${CC:-cc}" -std=c11 -O2 "$root/bootstrap/proofcache.c" -o "$temp/fireproof" "$@"
+                    mv -f "$temp/fireproof" "$helper"
+                )
+            fi
+            "$helper" "$root/.fire-build" < "$input"
+        else
+            "$compiler" "--$action" < "$input"
+        fi
+        printf 'checked %s\n' "$original_input"; exit ;;
     test|fmt) project_files; exit ;;
     run) dir=${TMPDIR:-/tmp} ;;
     build|tune|evolve)
@@ -345,7 +389,8 @@ if [ -n "$target" ]; then
         dev) set -- ;;
     esac
     # The host nm need not support the target's object format.
-    imports=$(LC_ALL=C grep -aoE 'fire_distances|fire_heap_' "$work/main.o" || :)
+    imports=$(LC_ALL=C grep -aoE 'fire_distances|fire_heap_|fire_disk_' "$work/main.o" || :)
+    case $imports in *fire_disk_*) set -- "$@" -pthread "$root/runtime/disk.c" ;; esac
     case $imports in *fire_distances*) set -- "$@" -DFIRE_GRID_CPU_ONLY "$root/runtime/distances.c" ;; esac
     case $imports in *fire_heap_*)
         set -- "$@" "$root/runtime/heap.c"

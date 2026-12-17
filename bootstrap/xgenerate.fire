@@ -52,6 +52,10 @@ partial def xInvoke(e: u64, tail: bool, dst: u64) : u64 :=
     let stage := xSwap(params, args, false);
     let commit := xSwap(params, args, true);
     xPatch(xBranch(233), cell(203))) else
+  if target = 0 && !systemMode() && serviceCall(e) != 0 then (
+    let pass := xPassArgs(args, 0);
+    let op := xExternal(serviceSymbol(serviceCall(e)));
+    xStore(0, dst)) else
   if target = 0 && !systemMode() then (
     let save := xMove(dst, cgSlotOf(args));
     let pass := xPass(1, dst);
@@ -65,8 +69,8 @@ partial def xInvoke(e: u64, tail: bool, dst: u64) : u64 :=
 -- Always use decimal strings for nat literals: Windows unsigned long is
 -- only 32 bits. mpz_t arguments are addresses, never copied by value.
 partial def xNatLiteral(t: u64, dst: u64) : u64 :=
-  let digits := newBytes(cell(t + 1) + 1);
-  let n := cgDigits(digits, pos(t), pos(t) + cell(t + 1), 0);
+  let digits := newBytes(cell(t + 1) + 21);
+  let n := cgNatText(digits, t);
   let out := xPass(0, dst);
   let str := xLiteral(xArgReg(1), digits, n);
   let base := xImm(10);

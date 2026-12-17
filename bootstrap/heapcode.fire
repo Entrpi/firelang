@@ -4,7 +4,8 @@ partial def cgHasOwner(p: u64) : bool :=
   if p = 0 then false else cell(p + 1) = 4 || cgHasOwner(cell(p + 2))
 
 partial def cgHeapCall(op: u64) : u64 :=
-  let name := if op = 34 then "fire_heap_new" else if op = 35 then "fire_heap_len" else
+  let name := if op = 60 then "fire_heap_failure" else if op = 61 then "fire_heap_status" else
+              if op = 62 then "fire_heap_success" else if op = 34 then "fire_heap_new" else if op = 35 then "fire_heap_len" else
               if op = 36 then "fire_heap_get" else if op = 37 then "fire_heap_set" else
               if op = 38 then "fire_heap_drop" else if op = 40 then "fire_heap_map" else
               if op = 41 then "fire_heap_map_in_place" else fail(0, "invalid heap operation");
@@ -24,7 +25,7 @@ partial def cgHeapEmit(e: u64, dst: u64) : u64 :=
     let index := if op = 41 then 1 else 2;
     let target := cell(cell(e + 7) + 10);
     if x64 then gridPointer(index, target) else parAddress(index, target));
-  let call := cgHeapCall(op);
+  let call := cgHeapCall(if cell(e + 8) >= 60 then cell(e + 8) else op);
   if x64 then xStore(0, dst) else storeReg(0, dst)
 
 -- Automatic drops run only after the body has written its result. Ignore

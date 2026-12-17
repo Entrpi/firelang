@@ -71,11 +71,42 @@ def announce(i: Stop) : Stop uses [Console.Write] := printWord(next(i))
 
 `Stop` is a reusable, total predicate on `u64`, also callable as `Stop(i)`. Declare it before use. A refined parameter adds a requirement; a refined return adds a postcondition. Theorems can quantify over refined inputs. These are structural constraints, not nominal types. `next(8)` and returning `i + 1` without wrapping both fail before code generation. Foreign callers still get runtime guards.
 
-Definitions are pure by default (`uses []`). The one checked service today, `Console.Write`, permits `printWord(x)` to print a decimal `u64` and return `x`. Callers must declare the effect too. `#eval` is a console-enabled root; proofs, predicates, contracts and `@parallel` bodies are pure. This is not a general effect-handler system. See [the line](../examples/town.fire), [the dispatcher](../examples/dispatch.fire) and [the film](../film/README.md).
+Definitions are pure by default (`uses []`). `Console.Write` permits `printWord(x)` to print a decimal `u64` and return `x`. Checked native programs can also use `Disk.Read`, `Disk.Write`, `Disk.Test` and `Lock` on POSIX. List multiple capabilities with commas. Callers must declare every effect too. `#eval` is a service root; proofs, predicates, contracts and `@parallel` bodies are pure. See [the line](../examples/town.fire), [the dispatcher](../examples/dispatch.fire) and [the film](../film/README.md).
+
+### Checked errors and scoped cleanup
+
+```fire
+def divide(a: u64, b: u64) : u64 throws [Zero]
+  ensures result <= a
+:= if b = 0 then throw Zero else a / b
+
+def half(a: u64) : u64 := divide(a, 2)
+def safe(a: u64, b: u64) : u64 := try divide(a, b) catch Zero then 0
+```
+
+The native compiler checks a closed list of up to 32 distinct error names per total definition returning `u64`, `bool`, `nat` or an owned `Buffer`. Borrowed views and slices still cannot escape. Put `throws` after `uses`, before contracts. `throw` is a return expression; `ensures` constrains successes only. A bare call must be proved unable to fail on that path, as in `half`. Otherwise use `try f(...)` with one `catch Name then expression` per handled case. At a return or `let x := try f(...); rest`, uncaught errors propagate only if declared by the caller. In the `let` form a handler replaces the whole continuation, not the value bound to `x`. A nested call cannot implicitly return from an arbitrary subexpression. Unknown or duplicate cases and unused error declarations are rejected. An inconclusive proof never excuses a missing case.
+
+`defer cleanup; body` evaluates `body` once and then evaluates `cleanup` on success **or** a returned error, innermost first. For instance `let h := acquire(); defer release(h); use(borrow(h))` with an owned `Buffer` lets the checker reject transfers that would leave cleanup without its owner. `with lock(slot) do body` evaluates the key once and releases the slot mutex on either exit. It needs `uses [Lock]`. Neither construct unwinds a process crash or a fatal runtime error.
+
+The implementation uses an internal owned two-word result (`value`, `error`) for `u64` and `bool`, not a reserved scalar value. `nat` uses a disjoint range below the encoded successes without bounding the payload. A `Buffer` carries a private status: the success arm takes the owner and a handled error drops the failed owner. Both arms must still consume the same surrounding owners. These are not C scalar exports. Run `./fire run examples/error_payloads.fire` to exercise the payloads (GMP required for `nat`). Error syntax and services are native features, not part of the portable lint, WebAssembly or Lean frontends. Run `./fire run examples/errors.fire` and, with `FIRE_DISK_DIR` unset, `./fire run examples/crash_recovery.fire`. See [storage, fault points and recovery](disk.md).
+
+### Named files and recovery
+
+`bytes("draft.txt")` constructs an owned `Buffer` with one word per ASCII byte (up to 64 literal bytes, no escapes). Use `buffer` and `set` for longer or binary data. Pass borrowed views to `Disk.write(name, data)`, `Disk.load(name)` and `Disk.remove(name)`; `load` returns an owned buffer. See [the round trip](../examples/files.fire) and [storage constraints](disk.md). By default `./fire run examples/files.fire` only touches memory. If `FIRE_DISK_DIR` is set, the example writes and removes the named file in the configured store.
+
+Compare the checked single-slot model with real writer exits on macOS or Linux:
+
+```sh
+./fire build examples/crash_recovery.fire --lib fire_recover -o .fire-build/recovery-oracle.o
+cc -std=c11 -O2 -pthread bench/check_disk_recovery.c runtime/heap.c .fire-build/recovery-oracle.o -o .fire-build/real-recovery
+.fire-build/real-recovery
+```
+
+The harness uses a disposable directory and exits inside the POSIX writer at each byte and durability boundary. The parent compares the published word with the model and retries. A process exit cannot simulate loss of a visible rename after a power cut; that case runs only in the memory simulator.
 
 ## Native quickstart for macOS, Linux and Windows
 
-With Fire 0.0.2.1 on your `PATH`, start a project in a new directory:
+With Fire 0.0.3.2 on your `PATH`, start a project in a new directory:
 
 ```sh
 fire --version
@@ -146,13 +177,13 @@ On PowerShell use `$worker = firec.cmd worktree add parser` and `firec.cmd -C $w
 Use a **trusted** release directory with the installer, `VERSION`, `SHA256SUMS` and the archive for your OS and CPU. The installer verifies the archive before extracting it, refuses to replace an installation and does not change shell startup files. Checksums detect corruption, not a malicious replacement of the release. Example from this checkout with a local `dist/native` build:
 
 ```sh
-/bin/sh dist/native/install.sh --prefix "$HOME/.local/fire-0.0.2.1"
-export PATH="$HOME/.local/fire-0.0.2.1/bin:$PATH"
+/bin/sh dist/native/install.sh --prefix "$HOME/.local/fire-0.0.3.2"
+export PATH="$HOME/.local/fire-0.0.3.2/bin:$PATH"
 ```
 
 ```powershell
-.\dist\native\install.ps1 -Prefix "$HOME\fire-0.0.2.1"
-$env:Path = "$HOME\fire-0.0.2.1\bin;$env:Path"
+.\dist\native\install.ps1 -Prefix "$HOME\fire-0.0.3.2"
+$env:Path = "$HOME\fire-0.0.3.2\bin;$env:Path"
 ```
 
 Kits include the native compiler, Z3 and the portable linter, not a linker. For `build`, `run`, `test` with examples and `doctor`, install Xcode Command Line Tools on macOS, `cc` and binutils on Linux, or Zig on Windows. Linux also needs compatible glibc and libstdc++; Windows needs the corresponding Visual C++ v14 Redistributable and 64-bit PowerShell. macOS kits are ad-hoc signed, not notarized. Release builds use pinned Z3 4.15.4 archives; Linux x64 targets glibc 2.39 and ARM64 targets glibc 2.34. Build from source with your system libraries for older hosts.
@@ -167,7 +198,7 @@ Run `./fire run examples/ring.fire` from a trusted checkout (`.\firec.cmd run ex
 
 `nat` programs also need GMP for the target. `parMap` and `parMapInPlace` on owned buffers use native CPU threads on macOS, Linux and Windows. Numeric `#eval` list and range maps, Metal, tuning and evolution are Apple Silicon features. `tune` and `evolve` also use Python at build time.
 
-On macOS, native `fire build` can skip an unchanged build. It checks SHA-256 fingerprints of the source, existing executable, compiler, driver and runtime files, plus the profile and toolchain metadata. Build records are scoped to the output path and profile. Editing the source runs the proofs again, even if its timestamp is unchanged. An identical checked object can skip relinking if the binary and all other fingerprints still match. Map builds compile independent runtime files in parallel and reuse matching objects from the compiler's private `.fire-build/cache`. Set `FIRE_CACHE=0` to bypass both caches. `fire check` always checks the source, and `fire run` never launches a previously built executable.
+On macOS, native `fire build` can skip an unchanged build. It checks SHA-256 fingerprints of the source, existing executable, compiler, driver and runtime files, plus the profile and toolchain metadata. Build records are scoped to the output path and profile. Editing the source runs the proofs again, even if its timestamp is unchanged. An identical checked object can skip relinking if the binary and all other fingerprints still match. Map builds compile independent runtime files in parallel and reuse matching objects from the compiler's private `.fire-build/cache`. Set `FIRE_CACHE=0` to bypass both caches. By default `fire check` always checks the source, and `fire run` never launches a previously built executable. For eligible declarations, including throwing functions, buffers and service wrappers, opt into [incremental checking](proof-cache.md) with `fire check --incremental --json`.
 
 To compare warm builds with Cargo and Zig 0.17, run `python3 bench/builds.py --functions 1 32 --rounds 6` on macOS. It times no-ops separately from changing one function's result and runs each output outside the timer. These are small, single-file programs; the timings do not measure per-function compilation or equivalent compiler guarantees.
 

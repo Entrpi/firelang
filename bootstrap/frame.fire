@@ -240,8 +240,10 @@ partial def cgInvoke(e: u64, tail: bool, dst: u64) : u64 :=
     let natDst := dst >= 4096 && dst < 16384;
     let out := if natDst then loadReg(0, dst) else 0;
     let pass := cgPass(args, if natDst then 1 else 0);
+    if target = 0 && !systemMode() && serviceCall(e) != 0 then (
+      let op := external(serviceSymbol(serviceCall(e)));
+      storeReg(0, dst)) else
     if target = 0 && !systemMode() then (
-      -- The only checked intrinsic prints a decimal word and returns it.
       let value := storeReg(0, dst);
       let arg := if targetMac() then storeReg(0, 0) else movReg(1, 0);
       let fmt := cString(0, "%llu");

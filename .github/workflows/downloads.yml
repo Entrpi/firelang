@@ -144,11 +144,12 @@ jobs:
               gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
             fi
             gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Fire $version" --notes-file - <<'NOTES'
-          Fire 0.0.3 promotes borrowed `Words`/`MutWords` slices, checked `--lib` C ABI defenses, and checked ARM64 NEON lowering into default checked Fire (#19, #20):
+          Fire 0.0.3.2 improves x64 code generation (#22) while retaining the checked errors, storage and incremental proof caching introduced in 0.0.3.1.
 
-          - **Default checked slices**: zero-copy `Words` (read-only) and `MutWords` (exclusive writable) slices with Z3 bounds (`wordLen`/`wordGet`/`wordSet`) and `MutWords` non-aliasing proofs.
-          - **Checked `--lib` ABI & `fire zig-lib --symbol`**: `firec build --lib` and `fire zig-lib --symbol` emit `FireResult { value, ok }` entry points enforcing non-null descriptors/buffers, length limits, non-wraparound, pairwise `(MutWords, slice)` disjointness, and runtime `requires` contracts, with ergonomic Zig `Words.fromSlice`/`Words.fromF32`/`MutWords.fromSlice` bindings.
-          - **Checked ARM64 NEON lowering**: enables NEON search, argmax, word accept, and NaN-safe FP32 threshold scan directly on checked `Words` loops (`--reference`/`--lib-reference` stay scalar).
+          - **Faster byte sums on Linux and macOS x64:** In `--system` builds, Fire uses SSE2 to process 16 bytes at a time for eligible loops with one, two or four interleaved sums, including running totals. Short tails and unsupported ranges keep the scalar path. No AVX2 is required.
+          - **Faster integer threshold lookups on x64:** Fire uses the highest set bit to index validated threshold tables directly, preserving the result for zero. This also benefits checked code on Windows x64.
+
+          Thanks to the contributor behind #21 for the Mojo comparisons that motivated this work.
 
           Download the `fire-VERSION-OS-ARCH` kit for the native CLI. Extract it with `.fire-build` intact and add the extracted directory to `PATH`.
 
