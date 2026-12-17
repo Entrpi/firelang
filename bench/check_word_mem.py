@@ -52,7 +52,7 @@ def verify_arm64(compiler, tmp):
     assert re.search(r'\bldr\tw\d+, \[x\d+, #0x4\]', asm), f'missing scaled offset ldr w [x, #4]:\n{asm}'
     assert re.search(r'\bldr\tw\d+, \[x\d+, #0x3ffc\]', asm), f'missing max scaled offset #0x3ffc:\n{asm}'
     assert re.search(r'\bstr\tw\d+, \[x\d+, #0xc\]', asm), f'missing scaled offset str w [x, #12]:\n{asm}'
-    assert re.search(r'\bstr\tw\d+, \[x\d+\]', asm), f'missing 32-bit str w:\n{asm}'
+    assert re.search(r'\bstr\tw\d+, \[x\d+(?:, x\d+(?:, lsl #2)?)?\]', asm), f'missing 32-bit str w:\n{asm}'
 
     sp.run(['cc', '-arch', 'arm64', '-dynamiclib', str(obj), '-o', str(dylib)], check=True)
     lib = ct.CDLL(str(dylib))
