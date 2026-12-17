@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 [ -x .fire-build/firec ] || { echo 'Run ./bootstrap/build.sh first.' >&2; exit 1; }
 pkg-config --exists libcjson || { echo 'Install cJSON first (brew install cjson).' >&2; exit 1; }
-out=.fire-build/tools
+out=${1:-.fire-build/tools}
 mkdir -p "$out"
 work=$(mktemp -d .fire-build/tools.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT

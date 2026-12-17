@@ -5,6 +5,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import platform
 import re
 import subprocess
 import tarfile
@@ -46,7 +47,7 @@ def package(release, stem, files, binaries, windows):
     return path
 
 
-def build(work, release):
+def build(work, release, native):
     version = (ROOT / 'VERSION').read_text().strip()
     if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)*', version):
         raise SystemExit('expected a numeric release in VERSION')
@@ -56,8 +57,8 @@ def build(work, release):
     if not license_go.is_file():  # Homebrew
         license_go = goroot.parent / 'LICENSE'
     metadata = {'VERSION': (version + '\n').encode('ascii'),
-                'LICENSE': (ROOT / 'LICENSE').read_bytes(),
-                'LICENSE-Go.txt': license_go.read_bytes()}
+                'LICENSE': (ROOT / 'LICENSE').read_bytes()}
+    go_notice = {'LICENSE-Go.txt': license_go.read_bytes()}
     (release / 'VERSION').write_bytes(metadata['VERSION'])
     manifest = checksums({'VERSION': metadata['VERSION']})
     for system, goos in [('linux', 'linux'), ('windows', 'windows'), ('macos', 'darwin')]:
@@ -66,13 +67,21 @@ def build(work, release):
             print('Packaging', stem, flush=True)
             dest = work / stem
             dest.mkdir()
-            subprocess.run(['go', 'build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w',
-                            '-o', str(dest), *(f'./{name}' for name in TOOLS)],
-                           cwd=SOURCE, env=dict(ENV, GOOS=goos, GOARCH=goarch), check=True)
+            if native and (system, cpu) == ('macos', 'arm64'):
+                subprocess.run(['/bin/sh', 'examples/tools/build.sh', dest], cwd=ROOT, check=True)
+                lib = subprocess.check_output(['pkg-config', '--variable=libdir', 'libcjson'],
+                                              text=True).strip()
+                notice = {'LICENSE-cJSON.txt': (Path(lib).parent / 'LICENSE').read_bytes()}
+            else:
+                subprocess.run(['go', 'build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w',
+                                '-o', str(dest), *(f'./{name}' for name in TOOLS)],
+                               cwd=SOURCE, env=dict(ENV, GOOS=goos, GOARCH=goarch), check=True)
+                notice = go_notice
             windows = system == 'windows'
             binaries = [name + ('.exe' if windows else '') for name in TOOLS]
             files = {name: (dest / name).read_bytes() for name in binaries}
             files.update(metadata)
+            files.update(notice)
             files['SHA256SUMS'] = checksums(files)
             path = package(release, stem, files, binaries, windows)
             manifest += checksums({path.name: path.read_bytes()})
@@ -82,14 +91,20 @@ def build(work, release):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', metavar='NEW_DIR')
-    out = Path(parser.parse_args().output).absolute()
+    apple = (platform.system(), platform.machine()) == ('Darwin', 'arm64')
+    parser.add_argument('--macos-arm64', choices=('fire', 'go'), default='fire' if apple else 'go',
+                        help='Apple Silicon implementation (default: Fire on Apple Silicon, Go elsewhere)')
+    args = parser.parse_args()
+    if args.macos_arm64 == 'fire' and not apple:
+        parser.error('building the native Fire tools requires Apple Silicon macOS')
+    out = Path(args.output).absolute()
     if out.exists() or out.is_symlink():
         parser.error(f'choose a fresh directory: {out}')
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix='.fire-tools-') as temp:
         release = Path(temp) / 'release'
         release.mkdir()
-        build(Path(temp), release)
+        build(Path(temp), release, args.macos_arm64 == 'fire')
         if out.exists() or out.is_symlink():
             parser.error(f'destination exists: {out}')
         release.rename(out)

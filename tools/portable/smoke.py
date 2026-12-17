@@ -10,7 +10,10 @@ import tempfile
 def check(kit, work):
     suffix = '.exe' if os.name == 'nt' else ''
     names = {'fgrep', 'ffd', 'fdu', 'fjq', 'fawk'}
-    expected = {n + suffix for n in names} | {'LICENSE', 'LICENSE-Go.txt', 'VERSION'}
+    notice = 'LICENSE-cJSON.txt' if (kit / 'LICENSE-cJSON.txt').is_file() else 'LICENSE-Go.txt'
+    expected = {n + suffix for n in names} | {'LICENSE', notice, 'VERSION'}
+    if {p.name for p in kit.iterdir()} != expected | {'SHA256SUMS'}:
+        raise AssertionError('unexpected kit contents')
     actual = {name: sha256((kit / name).read_bytes()).hexdigest() for name in expected}
     manifest = (kit / 'SHA256SUMS').read_text().splitlines()
     if sorted(manifest) != sorted(f'{digest}  {name}' for name, digest in actual.items()):

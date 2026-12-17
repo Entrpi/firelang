@@ -10,7 +10,7 @@ Choose a `fire-tools` archive from the [release assets](https://github.com/justr
 | macOS | `fire-tools-VERSION-macos-CPU.tar.gz` |
 | Windows | `fire-tools-VERSION-windows-CPU.zip` |
 
-Compare the archive's SHA-256 with the entry in a trusted release `SHA256SUMS` before extracting it. Use `sha256sum FILE` on Linux, `shasum -a 256 FILE` on macOS or `Get-FileHash FILE -Algorithm SHA256` in PowerShell. Each archive unpacks to one directory named after the archive without its extension, containing five independent binaries (`.exe` on Windows), `VERSION`, `LICENSE`, `LICENSE-Go.txt` and a second `SHA256SUMS` for the contents. Run the tools in place or copy just the commands you need. Use explicit paths if your system already has an `fgrep`.
+Compare the archive's SHA-256 with the entry in a trusted release `SHA256SUMS` before extracting it. Use `sha256sum FILE` on Linux, `shasum -a 256 FILE` on macOS or `Get-FileHash FILE -Algorithm SHA256` in PowerShell. Each archive unpacks to one directory named after the archive without its extension, containing five independent binaries (`.exe` on Windows), `VERSION`, `LICENSE`, a dependency notice (`LICENSE-cJSON.txt` or `LICENSE-Go.txt`) and a second `SHA256SUMS` for the contents. Run the tools in place or copy just the commands you need. Use explicit paths if your system already has an `fgrep`.
 
 ```sh
 # Linux x64 example, from the directory containing the verified download
@@ -24,18 +24,24 @@ Expand-Archive .\fire-tools-0.1.0-windows-x64.zip -DestinationPath .
 '{"items":[{"name":"ring"}]}' | .\fire-tools-0.1.0-windows-x64\fjq.exe -r '.items[].name'
 ```
 
-These downloads use [portable Go implementations](../../tools/portable) of the five command-line interfaces, including the restricted directory walks. You don't need to install Fire, Go, cJSON or any external commands. Windows paths use native separators; the walkers skip reparse points, including junctions. `fjq` uses double precision and can differ from cJSON in number formatting and equivalent string escapes. The optimized Fire binaries, `fnav`, the compiler's `tools.*` operations and the benchmarks below are separate from this distribution.
+The release workflow builds the Apple Silicon macOS kit from these Fire sources, with ARM64 helpers and statically linked cJSON. The other five targets use [portable Go implementations](../../tools/portable). Releases through 0.0.3.2 used Go for all six. No Fire, Go or cJSON installation is needed to run either kit. Windows paths use native separators; the walkers skip reparse points, including junctions. The Go `fjq` uses double precision and can differ from cJSON in number formatting and equivalent string escapes. `fnav` and the compiler's `tools.*` operations are not part of the kit.
 
-### Build or test the portable archives
+### Build or test the archives
 
 With a local Go 1.24+ toolchain and Python 3.9+ (standard libraries only), run from the repository root:
 
 ```sh
-./tools/package_tools.sh dist/portable-tools
+./tools/package_tools.sh dist/portable-tools --macos-arm64 go
 (cd dist/portable-tools && shasum -a 256 -c SHA256SUMS)  # or sha256sum -c SHA256SUMS
 ```
 
-On Windows, use `py -3 -I tools/portable/package.py dist/portable-tools`. The packager requires a **new** output directory. It cross-builds all six targets offline with cgo disabled and writes six archives, `VERSION` and `SHA256SUMS`. After extracting the archive for your machine, run `python3 -I tools/portable/smoke.py EXTRACTED_DIR` (or `py -3 -I` on Windows) to check its manifest and exercise all five tools. On Unix, the `examples/tools/test_*.py` suites also accept the extracted directory as their first argument.
+On Windows, use `py -3 -I tools/portable/package.py dist/portable-tools`. Go builds run offline with cgo disabled. The packager requires a **new** output directory and writes six archives, `VERSION` and `SHA256SUMS`.
+
+On Apple Silicon, the default is `--macos-arm64 fire`. Install the compiler dependencies, Xcode command line tools, `pkg-config` and Homebrew `cjson`, then run `sh bootstrap/build.sh --seed` and `sh tools/package_tools.sh dist/utilities --macos-arm64 fire`. The native binaries target the build host's macOS major version. Other hosts default to Go and cannot request the Fire build.
+
+To compare extracted kits, run `python3 bench/scale_tools.py OLD_DIR NEW_DIR`. It checks the answers on 100 MB and 1 GB inputs, a 100,000-file tree and a JSON document just under the 1 MiB limit. Use `--quick` for smaller fixtures. With limited disk space, `--stream-largest` pipes ten copies of the smaller text file through `cat` for the larger run. The reported pipe times include the producer and are not regular-file read times.
+
+After extracting the archive for your machine, run `python3 -I tools/portable/smoke.py EXTRACTED_DIR` (or `py -3 -I` on Windows) to check its manifest and exercise all five tools. On Unix, the `examples/tools/test_*.py` suites also accept the extracted directory as their first argument.
 
 For x64 Linux or Windows guest checks, [the Daytona runner](../../tools/daytona_tools.py) takes the archives in `dist/portable-tools`, verifies the checksums, and sends only the five executables and synthetic fixtures to private, network-blocked sandboxes. It checks for sandbox destruction and writes a sanitized report to `.fire-build/portable-tools/daytona.json`. This is optional and may incur compute charges. Use the hidden terminal prompt or `DAYTONA_API_KEY`, never a key in the command line. Omit `--os windows` to run both guests.
 
