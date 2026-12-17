@@ -15,11 +15,14 @@ def next(i: u64, n: u64) : u64
 theorem wraps(n: u64) :
   n > 0 → next(n - 1, n) = 0 := by decide
 
+theorem advances(i: u64, n: u64) :
+  i < n → i + 1 < n → next(i, n) = i + 1 := by decide
+
 #eval next(6, 8)
 #eval next(7, 8)
 ```
 
-`i < n` implies `n` is nonzero and `i + 1` fits in 64 bits. Since `i + 1 ≤ n`, the only time `%` changes the value is when it equals `n`. Fire emits a comparison and reset instead of division. The proof of `wraps` involves every positive `u64` size, not just the two examples.
+`i < n` implies `n` is nonzero and `i + 1` fits in 64 bits. Since `i + 1 ≤ n`, the only time `%` changes the value is when it equals `n`. Fire emits a comparison and reset instead of division. `wraps` proves the reset at the last slot for every positive `u64` size. `advances` proves forward progress everywhere else, ruling out a function that always returns zero.
 
 ## Fire in your editor
 

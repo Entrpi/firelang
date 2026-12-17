@@ -48,11 +48,14 @@ def next(i: u64, n: u64) : u64
 theorem wraps(n: u64) :
   n > 0 → next(n - 1, n) = 0 := by decide
 
+theorem advances(i: u64, n: u64) :
+  i < n → i + 1 < n → next(i, n) = i + 1 := by decide
+
 #eval next(6, 8)
 #eval next(7, 8)
 ```
 
-`i < n` implies `n` is positive and `i + 1` fits. The two evaluations should return 7 and 0. The theorem covers every positive capacity.
+`i < n` implies `n` is positive and `i + 1` fits. The two evaluations should return 7 and 0. Together the theorems cover wrapping and forward progress at every positive capacity.
 
 ## Check before executing
 

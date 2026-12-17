@@ -33,11 +33,14 @@ def next(i: u64, n: u64) : u64
 theorem wraps(n: u64) :
   n > 0 → next(n - 1, n) = 0 := by decide
 
+theorem advances(i: u64, n: u64) :
+  i < n → i + 1 < n → next(i, n) = i + 1 := by decide
+
 #eval next(6, 8)
 #eval next(7, 8)
 ```
 
-Fire uses Z3 to check the contract. The examples return `7` and `0`. The theorem covers **every positive 64-bit size**. Replace the function body with `i + 1` and Fire rejects it before the program runs. At the last slot, the result would be out of bounds.
+Fire uses Z3 to check the contract. The examples return `7` and `0`. The two theorems cover **every valid cursor position**. `wraps` checks the last slot; `advances` checks every earlier slot. Fire rejects both `i + 1` (out of bounds at the end) and `0` (no forward progress).
 
 The compiler can use the same reasoning to remove the division. Since `i + 1` can never exceed `n`, a comparison and a reset are enough.
 
@@ -54,7 +57,7 @@ z3 -smt2 ring-proof.smt2      # expect sat for witnesses, unsat for negated goal
 ./fire verify proofs/Extract.lean --trust-lean  # trusted native code, not an SMT check
 ```
 
-Write one Fire theorem, as above. Z3 looks for counterexamples and supplies concrete witnesses for `requires`; [Fire's Lean tactics](proofs/Replay.lean) reconstruct proofs of the same obligations without accepting a solver verdict as an axiom. Lean checks every generated theorem’s dependencies, including witness proofs, before Fire reports success. `-o` is optional. Its two standalone files include source line numbers; neither is overwritten. If Lean automation fails, the command fails and leaves the exported goals for manual proof. A false Fire goal stops at Z3 with a counterexample when available. Fire `#eval` expressions are checked, not executed.
+Z3 looks for counterexamples and supplies concrete witnesses for `requires`; [Fire's Lean tactics](proofs/Replay.lean) reconstruct proofs of the same obligations without accepting a solver verdict as an axiom. Lean checks every generated theorem’s dependencies, including witness proofs, before Fire reports success. `-o` is optional. Its two standalone files include source line numbers; neither is overwritten. If Lean automation fails, the command fails and leaves the exported goals for manual proof. A false Fire goal stops at Z3 with a counterexample when available. Fire `#eval` expressions are checked, not executed.
 
 By default, an inconclusive Z3 result fails a required goal. `./fire verify FILE.fire --lean-fallback` can defer a Z3 `unknown` to Lean. The summary separates Lean-only goals from dual proofs. It never overrides a counterexample, inconsistent requirements, a missing witness, a failed process or a Lean error. This does not enable native compilation of a program rejected by `fire check`.
 
