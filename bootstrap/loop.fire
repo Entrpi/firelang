@@ -168,6 +168,11 @@ partial def loopBinary(e: u64, r: u64) : u64 :=
   let value := wordOp(op, cell(e + 8), r, a, b);
   r
 
+partial def loopScaledIndex(e: u64, width: u64) : u64 :=
+  if width <= 1 || cell(e) != 12 || cell(e + 6) > 2 then 0 else
+  let k := cell(e + (if leafFlip(e) then 2 else 3));
+  if cell(k) = 1 && cell(k + 6) != 3 && wordValue(cell(k + 1)) = width then leafBase(e) else 0
+
 -- Inline only trusted memory intrinsics, never generic calls. ARM64 unsigned
 -- address offsets are scaled by the access width.
 partial def loopMemory(e: u64, r: u64) : u64 :=
@@ -179,6 +184,30 @@ partial def loopMemory(e: u64, r: u64) : u64 :=
   let addr := cell(e + 2);
   let offset := if loopOn(8) && cell(addr) = 10 && cell(cell(addr + 3)) = 1 then loopSmall(cell(addr + 3)) else 0;
   let fold := offset != 0 && offset % width = 0 && offset / width < 4096;
+  let indexed := !fold && loopOn(8) && cell(addr) = 10;
+  if indexed then (
+    let left := cell(addr + 2);
+    let right := cell(addr + 3);
+    let scaleLeft := loopScaledIndex(left, width);
+    let scaleRight := if scaleLeft != 0 then 0 else loopScaledIndex(right, width);
+    let a := loopExpr(if scaleLeft != 0 then scaleLeft else left, r);
+    if a = 32 then 32 else
+    let r1 := loopFree(r, a);
+    let m := loopExpr(if scaleRight != 0 then scaleRight else right, r1);
+    if m = 32 then 32 else
+    let rn := if scaleLeft != 0 then m else a;
+    let rm := if scaleLeft != 0 then a else m;
+    let scaled := if scaleLeft != 0 || scaleRight != 0 then 4096 else 0;
+    let idxMode := scaled + rm * 65536 + rn * 32;
+    if load then (
+      let readOp := if word then 4167067648 else if width = 2 then 2019584000 else 945842176;
+      let read := emit(readOp + idxMode + r);
+      r) else
+    let b := loopExpr(cell(addr + 5), loopFree(r1, m));
+    if b = 32 then 32 else
+    let writeOp := if word then 4162873344 else if width = 2 then 2015389696 else 941647872;
+    let write := emit(writeOp + idxMode + b);
+    if b <= r then b else (let move := movReg(r, b); r)) else
   let a := loopExpr(if fold then cell(addr + 2) else addr, r);
   if a = 32 then 32 else
   let mode := a * 32 + (if fold then offset / width * 1024 else 0);
