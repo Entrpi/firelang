@@ -152,7 +152,7 @@ partial def cgFunction(d: u64) : u64 :=
   let owners := cgHeapDropParams(cell(d + 2));
   let cleanup := cgNats(cell(201), "__gmpz_clear");
   let ret := if !eval && !direct && natOut = 0 then loadReg(0, value) else 0;
-  leaveFrame()
+  leaveFrameSaved(cell(208))
 
 partial def cgLayout(d: u64, maxArgs: u64) : u64 :=
   if d = 0 then put(206, if maxArgs > 10 then (maxArgs - 8) * 8 else 16) else
