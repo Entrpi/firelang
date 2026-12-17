@@ -97,11 +97,15 @@ partial def xIntrinsic(t: u64, args: u64) : u64 :=
               if isTok(t, "rtSetByte") then xTwo(136, 8) else fail(pos(t), "unknown runtime function");
   xThree(72, 137, 200)
 
--- SETcc al; MOVZX eax, al. Ordering comparisons are unsigned except GMP.
+-- Ordering comparisons are unsigned except GMP.
+partial def xCondition(op: u64, signed: bool) : u64 :=
+  if op = 15 then 4 else if op = 16 then 5 else
+  if op = 17 then (if signed then 12 else 2) else if op = 18 then (if signed then 14 else 6) else
+  if op = 19 then (if signed then 15 else 7) else (if signed then 13 else 3)
+
+-- SETcc al; MOVZX eax, al.
 partial def xSet(op: u64, signed: bool) : u64 :=
-  let cc := if op = 15 then 4 else if op = 16 then 5 else
-            if op = 17 then (if signed then 12 else 2) else if op = 18 then (if signed then 14 else 6) else
-            if op = 19 then (if signed then 15 else 7) else (if signed then 13 else 3);
+  let cc := xCondition(op, signed);
   let flag := xThree(15, 144 + cc, 192);
   xThree(15, 182, 192)
 
