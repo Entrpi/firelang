@@ -123,3 +123,342 @@ partial def neonMap(d: u64, e: u64) : bool :=
   let skip := zeroHere(huge, true);
   let small := neonExit(short);
   ok
+
+-- Shared AST matchers for 32-bit word scans and FP32 argmax. Only caller-saved
+-- vector registers (v0..v7, v16..v19) are touched; v8..v15 stay intact.
+partial def neonIsParam(e: u64) : bool :=
+  cell(e) = 5 && cell(cell(e + 7)) != 7
+
+partial def neonIsParamReg(e: u64, reg: u64) : bool :=
+  neonIsParam(e) && loopRef(e) = reg
+
+partial def neonIsLetRef(e: u64, node: u64) : bool :=
+  cell(e) = 5 && cell(e + 7) = node
+
+partial def neonConst(e: u64, val: u64) : bool :=
+  cell(e) = 1 && cell(e + 6) != 3 && wordValue(cell(e + 1)) = val
+
+partial def neonIsStep(e: u64, reg: u64, op: u64, val: u64) : bool :=
+  cell(e) = op &&
+  ((neonIsParamReg(cell(e + 2), reg) && neonConst(cell(e + 3), val)) ||
+   (op = 10 && neonIsParamReg(cell(e + 3), reg) && neonConst(cell(e + 2), val)))
+
+partial def neonMatchPtr4(addr: u64, iReg: u64, sub1: bool) : u64 :=
+  if cell(addr) != 10 then 32 else
+  let lhs := cell(addr + 2);
+  let rhs := cell(addr + 3);
+  let mul := if neonIsParam(lhs) then rhs else if neonIsParam(rhs) then lhs else 0;
+  let ptr := if neonIsParam(lhs) then lhs else rhs;
+  if mul = 0 || ptr = 0 || loopRef(ptr) = iReg || cell(mul) != 12 then 32 else
+  let f := cell(mul + (if leafFlip(mul) then 2 else 3));
+  let idx := leafBase(mul);
+  if !neonConst(f, 4) then 32 else
+  if sub1 then (if neonIsStep(idx, iReg, 11, 1) then loopRef(ptr) else 32)
+  else (if neonIsParamReg(idx, iReg) then loopRef(ptr) else 32)
+
+partial def neonArgsKeep(p: u64, arg: u64, iReg: u64, forward: bool) : bool :=
+  if p = 0 then arg = 0 else
+  if arg = 0 then false else
+  let reg := cell(p + 3);
+  let ok := if reg = iReg then neonIsStep(arg, iReg, if forward then 10 else 11, 1)
+            else neonIsParamReg(arg, reg);
+  ok && neonArgsKeep(cell(p + 2), cell(arg + 5), iReg, forward)
+
+-- Recognize 16-lane backward or forward rtWord search falling into scalar tail.
+partial def neonSearchMatch(e: u64, d: u64, pReg: u64, iReg: u64, tReg: u64, forward: bool) : bool :=
+  if pReg >= 8 || iReg >= 8 || tReg >= 8 || pReg = iReg || pReg = tReg || iReg = tReg then false else
+  let op := cell(e);
+  if op = 7 then (
+    let ld := cell(e + 2);
+    let body := cell(e + 3);
+    if cell(ld) != 6 || cell(ld + 7) != 0 || !isTok(cell(ld + 1), "rtWord") then false else
+    if neonMatchPtr4(cell(ld + 2), iReg, !forward) != pReg || cell(body) != 8 then false else
+    let cond := cell(body + 2);
+    if cell(cond) != 15 then false else
+    let cl := cell(cond + 2);
+    let cr := cell(cond + 3);
+    let cmpOk := (neonIsLetRef(cl, e) && neonIsParamReg(cr, tReg)) ||
+                 (neonIsLetRef(cr, e) && neonIsParamReg(cl, tReg));
+    if !cmpOk || loopHasSelf(cell(body + 3), d) then false else
+    let tail := cell(body + 4);
+    cell(tail) = 6 && cell(tail + 7) = d && neonArgsKeep(cell(d + 2), cell(tail + 2), iReg, forward)) else
+  if op != 8 then false else
+  let cond := cell(e + 2);
+  if cell(cond) != 15 || loopHasSelf(cell(e + 3), d) then false else
+  let cl := cell(cond + 2);
+  let cr := cell(cond + 3);
+  let ld := if neonIsParamReg(cl, tReg) then cr else if neonIsParamReg(cr, tReg) then cl else 0;
+  if ld = 0 || cell(ld) != 6 || cell(ld + 7) != 0 || !isTok(cell(ld + 1), "rtWord") then false else
+  if neonMatchPtr4(cell(ld + 2), iReg, !forward) != pReg then false else
+  let tail := cell(e + 4);
+  cell(tail) = 6 && cell(tail + 7) = d && neonArgsKeep(cell(d + 2), cell(tail + 2), iReg, forward)
+
+partial def neonSearchInfo(body: u64, d: u64, iReg: u64, forward: bool) : u64 :=
+  -- Pack tReg + pReg * 32 + 1024 on match, or 0 on mismatch.
+  let cond := if cell(body) = 7 then cell(cell(body + 3) + 2) else cell(body + 2);
+  if cell(cond) != 15 then 0 else
+  let cl := cell(cond + 2);
+  let cr := cell(cond + 3);
+  let tNode := if neonIsParam(cl) then cl else if neonIsParam(cr) then cr else 0;
+  let ptrExpr := if cell(body) = 7 then cell(cell(body + 2) + 2)
+                 else cell((if tNode = cl then cr else cl) + 2);
+  if tNode = 0 || cell(cond) != 15 then 0 else
+  let tReg := loopRef(tNode);
+  let pReg := neonMatchPtr4(ptrExpr, iReg, !forward);
+  if pReg = 32 || !neonSearchMatch(body, d, pReg, iReg, tReg, forward) then 0 else
+  1024 + pReg * 32 + tReg
+
+partial def neonQuad(op: u64, dst: u64, a: u64, b: u64, dd: u64, da: u64, db: u64, k: u64) : u64 :=
+  if k = 4 then 0 else
+  let x := emit(op + (b + db * k) * 65536 + (a + da * k) * 32 + (dst + dd * k));
+  neonQuad(op, dst, a, b, dd, da, db, k + 1)
+
+partial def neonEmitWordSearch(pReg: u64, iReg: u64, boundReg: u64, tReg: u64, forward: bool) : bool :=
+  let count := if boundReg = 31 then movReg(8, iReg)
+               else if !forward then emit(3942645768 + boundReg * 65536 + iReg * 32)
+               else emit(3942645768 + iReg * 65536 + boundReg * 32);
+  let skipLs := if boundReg = 31 then 0 else emit(0);
+  let cmp16 := emit(4043325727);
+  let skipLo := emit(0);
+  let dupT := emit(1308888064 + tReg * 32);
+  let base := emit(2332035072 + iReg * 65536 + pReg * 32 + 9);
+  let loopTop := pc();
+  let stepPtr0 := if !forward then emit(3506503977) else 0;
+  let l0 := emit(2906655009);
+  let l1 := emit(2906722595);
+  let eqs := neonQuad(1856015360, 1, 1, 0, 1, 1, 0, 0);
+  let o0 := emit(1319115776 + 2 * 65536 + 1 * 32 + 5);
+  let o1 := emit(1319115776 + 4 * 65536 + 3 * 32 + 6);
+  let o2 := emit(1319115776 + 6 * 65536 + 5 * 32 + 5);
+  let xtn := emit(241248256 + 5 * 32 + 16);
+  let mv := emit(2657484800 + 16 * 32 + 10);
+  let hitJump := emit(0);
+  let stepPtr1 := if forward then emit(2432762153) else 0;
+  let updI := emit((if forward then 2432696320 else 3506438144) + 16 * 1024 + iReg * 33);
+  let subRem := emit(3506454792);
+  let cmpRem := emit(4043325727);
+  let back := emit(1409286144 + (loopTop - pc()) % 524288 * 32 + 2);
+  let tail := pc();
+  let p0 := if skipLs != 0 then patch(skipLs, 1409286144 + (tail - skipLs) * 32 + 9) else 0;
+  let p1 := patch(skipLo, 1409286144 + (tail - skipLo) * 32 + 3);
+  let p2 := patch(hitJump, 3036676106 + (tail - hitJump) * 32);
+  true
+
+partial def neonWordSearch(d: u64, e: u64) : bool :=
+  let arity := cell(d + 8);
+  if arity < 3 || arity > 8 then false else
+  let guard := cell(e + 2);
+  let gop := cell(guard);
+  if gop != 15 && gop != 18 && gop != 19 && gop != 20 then false else
+  let gl := cell(guard + 2);
+  let gr := cell(guard + 3);
+  let varBoth := neonIsParam(gl) && neonIsParam(gr);
+  let constZero := (neonIsParam(gl) && neonConst(gr, 0)) || (neonIsParam(gr) && neonConst(gl, 0));
+  if !varBoth && !constZero then false else
+  -- Determine candidate (iReg, boundReg, forward). For `i <= lo` (gop 18), check body direction too.
+  let bwdInfo := if varBoth then (
+    let iR := loopRef(if gop = 18 then gl else gr);
+    let bR := loopRef(if gop = 18 then gr else gl);
+    if (gop = 18 || gop = 19) && iR != bR then neonSearchInfo(cell(e + 4), d, iR, false) else 0)
+    else if (gop = 15 || gop = 18 || gop = 19) then (
+      let iR := loopRef(if neonIsParam(gl) then gl else gr);
+      if (gop = 15) || (gop = 18 && neonIsParam(gl)) || (gop = 19 && neonIsParam(gr))
+      then neonSearchInfo(cell(e + 4), d, iR, false) else 0)
+    else 0;
+  if bwdInfo != 0 then (
+    let iR := if varBoth then loopRef(if gop = 18 then gl else gr) else loopRef(if neonIsParam(gl) then gl else gr);
+    let bR := if varBoth then loopRef(if gop = 18 then gr else gl) else 31;
+    if bR != 31 && (bR = iR || bR = (bwdInfo / 32) % 32 || bR = bwdInfo % 32) then false else
+    neonEmitWordSearch((bwdInfo / 32) % 32, iR, bR, bwdInfo % 32, false)) else
+  if !varBoth then false else
+  let fwdI := loopRef(if gop = 20 then gl else gr);
+  let fwdB := loopRef(if gop = 20 then gr else gl);
+  if (gop != 20 && gop != 18) || fwdI = fwdB then false else
+  let fwdInfo := neonSearchInfo(cell(e + 4), d, fwdI, true);
+  if fwdInfo = 0 then false else
+  let pReg := (fwdInfo / 32) % 32;
+  let tReg := fwdInfo % 32;
+  if fwdB = pReg || fwdB = tReg then false else
+  neonEmitWordSearch(pReg, fwdI, fwdB, tReg, true)
+
+-- Recognize greedy FP32 argmax scan:
+-- (p, i, n, bestKey, bestIdx):
+--   if i >= n then bestIdx else
+--   let bits := rtWord(p + i * 4);
+--   if (bits / 8388608) % 256 = 255 then 18446744073709551615 else ...
+partial def neonCheckFiniteExpr(e: u64, bitsLet: u64) : bool :=
+  if cell(e) != 15 then false else
+  let l := cell(e + 2);
+  let r := cell(e + 3);
+  let rem := if neonConst(r, 255) then l else if neonConst(l, 255) then r else 0;
+  if rem = 0 || cell(rem) != 14 || !neonConst(cell(rem + 3), 256) then false else
+  let d := cell(rem + 2);
+  cell(d) = 13 && neonIsLetRef(cell(d + 2), bitsLet) && neonConst(cell(d + 3), 8388608)
+
+partial def neonIsKeyTransform(e: u64, bitsLet: u64) : bool :=
+  if cell(e) != 8 then false else
+  let c := cell(e + 2);
+  if cell(c) != 17 || !neonIsLetRef(cell(c + 2), bitsLet) || !neonConst(cell(c + 3), 2147483648) then false else
+  let y := cell(e + 3);
+  let n := cell(e + 4);
+  cell(y) = 10 &&
+  ((neonIsLetRef(cell(y + 2), bitsLet) && neonConst(cell(y + 3), 2147483648)) ||
+   (neonIsLetRef(cell(y + 3), bitsLet) && neonConst(cell(y + 2), 2147483648))) &&
+  cell(n) = 11 && neonConst(cell(n + 2), 4294967296) && neonIsLetRef(cell(n + 3), bitsLet)
+
+partial def neonIsGt(e: u64, keyNode: u64, bestKeyReg: u64) : bool :=
+  (cell(e) = 19 && neonIsLetRef(cell(e + 2), keyNode) && neonIsParamReg(cell(e + 3), bestKeyReg)) ||
+  (cell(e) = 17 && neonIsParamReg(cell(e + 2), bestKeyReg) && neonIsLetRef(cell(e + 3), keyNode))
+
+partial def neonMatchWinCond(c: u64, keyLet: u64, winLet: u64, keyReg: u64) : bool :=
+  if winLet != 0 && neonIsLetRef(c, winLet) then true else
+  neonIsGt(c, keyLet, keyReg)
+
+partial def neonMatchArgmaxArgs(p: u64, a: u64, regs: u64, keyLet: u64, winLet: u64) : bool :=
+  if p = 0 then a = 0 else
+  if a = 0 then false else
+  let pReg := regs % 8;
+  let iReg := (regs / 8) % 8;
+  let nReg := (regs / 64) % 8;
+  let keyReg := (regs / 512) % 8;
+  let idxReg := (regs / 4096) % 8;
+  let r := cell(p + 3);
+  let ok :=
+    if r = pReg then neonIsParamReg(a, pReg) else
+    if r = iReg then neonIsStep(a, iReg, 10, 1) else
+    if r = nReg then neonIsParamReg(a, nReg) else
+    if r = keyReg then (
+      cell(a) = 8 && neonMatchWinCond(cell(a + 2), keyLet, winLet, keyReg) &&
+      neonIsLetRef(cell(a + 3), keyLet) && neonIsParamReg(cell(a + 4), keyReg)) else
+    if r = idxReg then (
+      cell(a) = 8 && neonMatchWinCond(cell(a + 2), keyLet, winLet, keyReg) &&
+      neonIsParamReg(cell(a + 3), iReg) && neonIsParamReg(cell(a + 4), idxReg)) else false;
+  ok && neonMatchArgmaxArgs(cell(p + 2), cell(a + 5), regs, keyLet, winLet)
+
+partial def neonMatchArgmaxCall(e: u64, d: u64, regs: u64, keyLet: u64, winLet: u64) : bool :=
+  if cell(e) != 6 || cell(e + 7) != d then false else
+  neonMatchArgmaxArgs(cell(d + 2), cell(e + 2), regs, keyLet, winLet)
+
+partial def neonEmitArgmax(pReg: u64, iReg: u64, nReg: u64, keyReg: u64, idxReg: u64) : bool :=
+  let subRem0 := emit(3942645768 + iReg * 65536 + nReg * 32); -- subs x8, xn, xi
+  let skipLs := emit(0);
+  let cmp16 := emit(4043325727); -- cmp x8, #16
+  let skipLo := emit(0);
+  let c13 := imm(13, 2147483648);
+  let c14 := imm(14, 4294967296);
+  let brZeroKey := emit(0); -- cbz x(keyReg), .init_neginf
+  let cLow := imm(12, 8388609);
+  let cmpLow := emit(3942645791 + 12 * 65536 + keyReg * 32);
+  let brBadLow := emit(0); -- b.lo .scalar_tail
+  let cHigh := imm(12, 4286578687);
+  let cmpHigh := emit(3942645791 + 12 * 65536 + keyReg * 32);
+  let brBadHigh := emit(0); -- b.hi .scalar_tail
+  let invPos := emit(3405774860 + 13 * 65536 + keyReg * 32); -- sub x12, key, x13
+  let invNeg := emit(3405774863 + keyReg * 65536 + 14 * 32); -- sub x15, x14, key
+  let cmpSign := emit(3942645791 + 13 * 65536 + keyReg * 32);
+  let selBits := emit(2592079884 + 15 * 65536 + 2 * 4096 + 12 * 32); -- csel x12, x12, x15, hs
+  let brReady := emit(0);
+  let negInfAt := pc();
+  let pZero := patch(brZeroKey, 3019898880 + (negInfAt - brZeroKey) * 32 + keyReg);
+  let loadNegInf := imm(12, 4286578688); -- 0xFF800000 = -Inf
+  let readyAt := jumpHere(brReady);
+  let dupBest := emit(1308888064 + 12 * 32); -- dup.4s v0, w12
+  let initMax := emit(1325401093); -- movi.4s v5, #0
+  let initMin := emit(1325401094); -- movi.4s v6, #0
+  let base := emit(2332035072 + iReg * 65536 + pReg * 32 + 9); -- add x9, xp, xi, lsl #2
+  let loopTop := pc();
+  let l0 := emit(2906655009);
+  let l1 := emit(2906722595);
+  let mxs := neonQuad(1310782464, 5, 5, 1, 0, 0, 1, 0);
+  let mns := neonQuad(1319171072, 6, 6, 1, 0, 0, 1, 0);
+  let gts := neonQuad(1856037888, 16, 1, 0, 1, 1, 0, 0);
+  let o1 := emit(1319115776 + 17 * 65536 + 16 * 32 + 16); -- orr v16, v16, v17
+  let o2 := emit(1319115776 + 19 * 65536 + 18 * 32 + 18); -- orr v18, v18, v19
+  let o3 := emit(1319115776 + 18 * 65536 + 16 * 32 + 16); -- orr v16, v16, v18
+  let xtn := emit(241248256 + 16 * 32 + 17); -- xtn.4h v17, v16
+  let fmv := emit(2657484800 + 17 * 32 + 10); -- fmov x10, d17
+  let brSlow := emit(0);
+  let adv := pc();
+  let stepPtr := emit(2432762153); -- add x9, x9, #64
+  let updI := emit(2432696320 + 16 * 1024 + iReg * 33); -- add xi, xi, #16
+  let subR := emit(3506454792); -- sub x8, x8, #16
+  let cmpR := emit(4043325727); -- cmp x8, #16
+  let back := emit(1409286144 + (loopTop - pc()) % 524288 * 32 + 2); -- b.hs loopTop
+  let fs0 := emit(1319162880 + 5 * 65536 + 5 * 32 + 5); -- fsub.4s v5, v5, v5
+  let fs1 := emit(1319162880 + 6 * 65536 + 6 * 32 + 6); -- fsub.4s v6, v6, v6
+  let eq0 := emit(1319163904 + 5 * 32 + 5); -- fcmeq.4s v5, v5, #0.0
+  let eq1 := emit(1319163904 + 6 * 32 + 6); -- fcmeq.4s v6, v6, #0.0
+  let ok0 := emit(1310727168 + 6 * 65536 + 5 * 32 + 5); -- and.16b v5, v5, v6
+  let umn := emit(1857136640 + 5 * 32 + 5); -- uminv.4s s5, v5
+  let chk := emit(505806848 + 5 * 32 + 10); -- fmov w10, s5
+  let brDone := emit(0); -- cbnz w10, .scalar_tail
+  let badRet := emit(2457862144); -- mov x0, #-1
+  let badDone := emit(3596551104); -- ret
+  let slowAt := pc();
+  let pSlow := patch(brSlow, 3036676106 + (slowAt - brSlow) * 32); -- cbnz x10, slowAt
+  let kInit := imm(10, 0);
+  let laneTop := pc();
+  let ldW := emit(3093985580); -- ldr w12, [x9, x10, lsl #2]
+  let mvS := emit(505872775); -- fmov s7, w12
+  let fcm := emit(505422048); -- fcmp s7, s0
+  let brSkipLane := emit(0);
+  let setS0 := emit(505872768); -- fmov s0, w12
+  let setIdx := emit(2332033024 + 10 * 65536 + iReg * 32 + idxReg); -- add x(idx), x(i), x10
+  let addPos := emit(2332033024 + 13 * 65536 + 12 * 32 + keyReg); -- add x(key), x12, x13
+  let subNeg := emit(3405774848 + 12 * 65536 + 14 * 32 + 15); -- sub x15, x14, x12
+  let cmpW := emit(3942645791 + 13 * 65536 + 12 * 32); -- cmp x12, x13
+  let selKey := emit(2592079872 + 15 * 65536 + 3 * 4096 + keyReg * 32 + keyReg); -- csel x(key), x(key), x15, lo
+  let laneSkipAt := pc();
+  let pLane := patch(brSkipLane, 1409286144 + (laneSkipAt - brSkipLane) * 32 + 13); -- b.le
+  let incK := emit(2432696320 + 1 * 1024 + 10 * 33); -- add x10, x10, #1
+  let cmpK := emit(4043309087 + 16 * 1024 + 10 * 32); -- cmp x10, #16
+  let backLane := emit(1409286144 + (laneTop - pc()) % 524288 * 32 + 3); -- b.lo laneTop
+  let bcast := emit(1308886016); -- dup.4s v0, v0[0]
+  let jmpAdv := jumpTo(adv);
+  let tail := pc();
+  let p0 := patch(skipLs, 1409286144 + (tail - skipLs) * 32 + 9);
+  let p1 := patch(skipLo, 1409286144 + (tail - skipLo) * 32 + 3);
+  let p2 := patch(brBadLow, 1409286144 + (tail - brBadLow) * 32 + 3);
+  let p3 := patch(brBadHigh, 1409286144 + (tail - brBadHigh) * 32 + 8);
+  let p4 := patch(brDone, 889192458 + (tail - brDone) * 32); -- cbnz w10, tail
+  true
+
+partial def neonF32Argmax(d: u64, e: u64) : bool :=
+  if cell(d + 8) != 5 then false else
+  let guard := cell(e + 2);
+  let gop := cell(guard);
+  if (gop != 20 && gop != 18) || !neonIsParam(cell(guard + 2)) || !neonIsParam(cell(guard + 3)) ||
+     !neonIsParam(cell(e + 3)) then false else
+  let iReg := loopRef(if gop = 20 then cell(guard + 2) else cell(guard + 3));
+  let nReg := loopRef(if gop = 20 then cell(guard + 3) else cell(guard + 2));
+  let idxReg := loopRef(cell(e + 3));
+  if iReg = nReg || iReg = idxReg || nReg = idxReg then false else
+  let b0 := cell(e + 4); -- let bits := rtWord(p + i * 4)
+  if cell(b0) != 7 then false else
+  let ld := cell(b0 + 2);
+  if cell(ld) != 6 || cell(ld + 7) != 0 || !isTok(cell(ld + 1), "rtWord") then false else
+  let pReg := neonMatchPtr4(cell(ld + 2), iReg, false);
+  if pReg >= 5 || iReg >= 5 || nReg >= 5 || idxReg >= 5 || pReg = nReg || pReg = idxReg then false else
+  let b1 := cell(b0 + 3); -- if finiteCheck then UINT64_MAX else cont
+  if cell(b1) != 8 || !neonCheckFiniteExpr(cell(b1 + 2), b0) || !neonConst(cell(b1 + 3), 18446744073709551615) then false else
+  let b2 := cell(b1 + 4); -- let key := ...
+  if cell(b2) != 7 || !neonIsKeyTransform(cell(b2 + 2), b0) then false else
+  let b3 := cell(b2 + 3);
+  let hasWin := cell(b3) = 7;
+  let call := if hasWin then cell(b3 + 3) else b3;
+  -- Discover keyReg = the remaining fifth param (0+1+2+3+4 = 10 -> 10 - others)
+  let keyReg := 10 - pReg - iReg - nReg - idxReg;
+  if keyReg >= 5 || keyReg = pReg || keyReg = iReg || keyReg = nReg || keyReg = idxReg then false else
+  let regs := pReg + iReg * 8 + nReg * 64 + keyReg * 512 + idxReg * 4096;
+  let winOk := if !hasWin then true else neonIsGt(cell(b3 + 2), b2, keyReg);
+  if !winOk || !neonMatchArgmaxCall(call, d, regs, b2, if hasWin then b3 else 0) then false else
+  neonEmitArgmax(pReg, iReg, nReg, keyReg, idxReg)
+
+partial def neonTry(d: u64, e: u64, start: u64) : bool :=
+  if neonMap(d, e) then true else
+  let r0 := put(250, start);
+  if neonWordSearch(d, e) then true else
+  let r1 := put(250, start);
+  if neonF32Argmax(d, e) then true else
+  let r2 := put(250, start);
+  false

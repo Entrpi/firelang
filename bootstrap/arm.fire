@@ -18,10 +18,11 @@ partial def imm(rd: u64, v: u64) : u64 := immStart(rd, v, 0)
 partial def armBranch(at: u64, target: u64, op: u64) : u64 :=
   patch(at, op + (target - at) % 67108864)
 partial def jumpTo(target: u64) : u64 := armBranch(emit(0), target, 335544320)
-partial def jumpHere(at: u64) : u64 := armBranch(at, pc(), 335544320)
+partial def jumpHere(at: u64) : u64 := let mark := put(209, pc()); armBranch(at, pc(), 335544320)
 partial def armCall(at: u64, target: u64) : u64 := armBranch(at, target, 2483027968)
 partial def zeroHere(at: u64, nonzero: bool) : u64 :=
   if pc() - at >= 262144 then fail(0, "conditional branch out of range") else
+  let mark := put(209, pc());
   patch(at, (if nonzero then 3036676105 else 3019898889) + (pc() - at) * 32)
 
 -- SP offsets: word, local mpz_t (+4096), or borrowed mpz_t pointer (+8192).

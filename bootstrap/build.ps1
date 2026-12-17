@@ -19,13 +19,12 @@ try {
     $source = "$work/compiler.fire"
     $files = [IO.Directory]::GetFiles($PSScriptRoot, '*.fire')
     [Array]::Sort($files, [StringComparer]::Ordinal)
-    $stream = [IO.File]::Create($source)
-    try {
-        foreach ($file in $files) {
-            $bytes = [IO.File]::ReadAllBytes($file)
-            $stream.Write($bytes, 0, $bytes.Length)
-        }
-    } finally { $stream.Dispose() }
+    # Keep the combined bootstrap input under 256 KiB without stripping inline text.
+    $lines = foreach ($file in $files) {
+        [IO.File]::ReadAllLines($file, [Text.Encoding]::UTF8) | Where-Object { $_ -notmatch '^[ \t]*--' }
+    }
+    $text = ($lines -join "`n") + "`n"
+    [IO.File]::WriteAllText($source, $text, [Text.UTF8Encoding]::new($false))
     $previous = "$work/1.exe"
     if ($Seed -or ![IO.File]::Exists($installed)) {
         & zig cc -target $triple -std=c11 "$PSScriptRoot/seed.c" -o "$work/seed.exe"

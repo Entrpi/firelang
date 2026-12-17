@@ -79,9 +79,29 @@ partial def loopChoice(yes: u64, no: u64, r: u64, cond: u64) : u64 :=
   let choose := emit(2592079872 + b * 65536 + cond * 4096 + a * 32 + r);
   r
 
+partial def loopSelectBranch(condOp: u64, e: u64, r: u64) : u64 :=
+  let skip := emit(0);
+  let yv := loopExpr(cell(e + 3), r);
+  if yv = 32 then 32 else
+  let my := movReg(r, yv);
+  let done := emit(0);
+  if pc() - skip >= 262144 then 32 else
+  let p0 := patch(skip, condOp + (pc() - skip) * 32);
+  let nv := loopExpr(cell(e + 4), r);
+  if nv = 32 then 32 else
+  let mn := movReg(r, nv);
+  let p1 := jumpHere(done);
+  r
+
 partial def loopSelect(e: u64, r: u64) : u64 :=
   let yes := cell(e + 3);
   let no := cell(e + 4);
+  if cell(cell(e + 2)) = 5 then (
+    let cnode := cell(e + 2);
+    if leafAtom(yes) && leafAtom(no) then (
+      let cmpf := emit(4043309087 + loopRef(cnode) * 32);
+      loopChoice(yes, no, r, 1))
+    else loopSelectBranch(3019898880 + loopRef(cnode), e, r)) else
   if scalarDifference(cell(e + 2), yes, no, r) then r else
   let cond := loopCompare(cell(e + 2), r);
   if cond = 32 then 32 else
@@ -94,7 +114,8 @@ partial def loopSelect(e: u64, r: u64) : u64 :=
     if choose = 32 then 32 else
     let apply := leafApply(cell(yes), arg, r, r);
     r) else
-  if loopInc(yes) then loopChoice(no, yes, r, armInverse(cond)) else loopChoice(yes, no, r, cond)
+  let chosen := if loopInc(yes) then loopChoice(no, yes, r, armInverse(cond)) else loopChoice(yes, no, r, cond);
+  if chosen != 32 then chosen else if e = cell(210) then 32 else loopSelectBranch(1409286144 + armInverse(cond), e, r)
 
 -- A proof of x+1 <= y lets either backend test x = y-1 in parallel
 -- with incrementing x. A one-subtraction bound alone is not enough.
@@ -231,12 +252,43 @@ partial def loopCommit(e: u64, i: u64) : u64 :=
     emit((if cell(e) = 10 then 2432696320 else 3506438144) + loopSmall(cell(e + 3)) * 1024 + i * 33);
   loopCommit(cell(e + 5), i + 1)
 
+partial def loopHasSelf(e: u64, d: u64) : bool :=
+  if e = 0 then false else
+  let op := cell(e);
+  if op = 7 then loopHasSelf(cell(e + 3), d) else
+  if op = 8 then loopHasSelf(cell(e + 3), d) || loopHasSelf(cell(e + 4), d) else
+  op = 6 && cell(e + 7) = d
+
+partial def loopBodyIf(e: u64, d: u64, r: u64) : bool :=
+  let yes := cell(e + 3);
+  let no := cell(e + 4);
+  let yesSelf := loopHasSelf(yes, d);
+  let noSelf := loopHasSelf(no, d);
+  if yesSelf = noSelf then false else
+  let cond := cell(e + 2);
+  let flag := cell(cond) = 5;
+  let negFlag := cell(cond) = 9 && cell(cell(cond + 2)) = 5;
+  let cc := if flag || negFlag then 0 else loopCompare(cond, r);
+  if cc = 32 then false else
+  let skip := emit(0);
+  let ans := loopExpr(if noSelf then yes else no, r);
+  if ans = 32 || pc() - skip >= 262144 then false else
+  let move := movReg(0, ans);
+  let ret := emit(3596551104);
+  let takeSkip := if noSelf then (if flag then false else if negFlag then true else false)
+                  else (if flag then true else if negFlag then false else true);
+  let op := if flag || negFlag then (if takeSkip then 3036676096 else 3019898880) + loopRef(if flag then cond else cell(cond + 2))
+            else 1409286144 + (if noSelf then armInverse(cc) else cc);
+  let patched := patch(skip, op + (pc() - skip) * 32);
+  loopBody(if noSelf then no else yes, d, r)
+
 partial def loopBody(e: u64, d: u64, r: u64) : bool :=
   if cell(e) = 7 then (
     let v := loopExpr(cell(e + 2), r);
     if v = 32 then false else
     let bind := put(e + 13, v);
     loopBody(cell(e + 3), d, loopFree(r, v))) else
+  if cell(e) = 8 then loopBodyIf(e, d, r) else
   if cell(e) != 6 || cell(e + 7) != d then false else
   let args := cell(e + 2);
   if !loopStage(args, 0, r) then false else
@@ -278,7 +330,7 @@ partial def loopFunction(d: u64) : bool :=
   let bind := leafParams(cell(d + 2), 0);
   let start := put(d + 10, pc());
   -- The original scalar loop handles short counts, aliasing and the tail.
-  let vector := if systemMode() && cell(4) = 1 && !neonMap(d, e) then put(250, start) else 0;
+  let vector := if systemMode() && cell(4) = 1 then neonTry(d, e, start) else false;
   let answer := if loopEmit(d, e) then loopExpr(cell(e + 3), 8) else 32;
   if answer = 32 then (let undo := put(250, start); false) else
   let move := movReg(0, answer);

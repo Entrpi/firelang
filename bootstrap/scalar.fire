@@ -58,7 +58,7 @@ partial def scalarLet(e: u64, r: u64) : u64 :=
 -- Only retarget an actual destination field, never a compare, a store or
 -- a MOVK (which reads the old destination). No relocations on this path.
 partial def scalarFinish(start: u64, reg: u64) : u64 :=
-  if reg < 8 || pc() = start then movReg(0, reg) else
+  if reg < 8 || pc() = start || pc() = cell(209) then movReg(0, reg) else
   let addr := cell(251) + 4 * (pc() - 1);
   let ins := rtHalf(addr) + rtHalf(addr + 2) * 65536;
   let top := ins / 16777216;
@@ -76,7 +76,9 @@ partial def scalarReturn(e: u64, r: u64) : bool :=
     let done := emit(3596551104);
     true) else
   let start := pc();
+  let topIf := put(210, if cell(e) = 8 then e else 0);
   let answer := loopExpr(e, r);
+  let clrIf := put(210, 0);
   if answer != 32 then (
     let move := scalarFinish(start, answer);
     let ret := emit(3596551104);
