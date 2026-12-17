@@ -1,0 +1,19 @@
+-- Checked default-Fire FP32 threshold scan (next >= / next >) with IEEE-754 NaN / +-Inf / -0.0 semantics.
+
+def f32Key(bits: u64) : u64
+  requires bits <= 4294967295
+:= if bits < 2147483648 then bits + 2147483648 else 4294967296 - bits
+
+partial def nextGeScan(logits: Words, i: u64, threshKey: u64) : u64 :=
+  if i >= wordLen(logits) then wordLen(logits) else
+  let bits := wordGet(logits, i);
+  let key := if bits % 2147483648 > 2139095040 then 0
+             else if bits < 2147483648 then bits + 2147483648 else 4294967296 - bits;
+  if key >= threshKey then i else nextGeScan(logits, i + 1, threshKey)
+
+partial def main(logits: Words, start: u64, threshBits: u64, strict: bool) : u64 :=
+  let n := wordLen(logits);
+  if start >= n || threshBits > 4294967295 || (threshBits % 2147483648 > 2139095040) then n else
+  let bk := f32Key(threshBits);
+  if strict then (if bk >= 4286578688 then n else nextGeScan(logits, start, bk + 1))
+  else nextGeScan(logits, start, bk)
