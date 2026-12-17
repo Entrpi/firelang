@@ -29,27 +29,43 @@ runs, package admission, tests, the editor and `explain` never use this cache.
 
 ## What changes trigger rechecking?
 
-Every invocation still parses and type-checks the complete input and checks
-ownership. For a pure, total scalar definition, refinement or theorem, the
-native compiler sends the exact parsed bytes from the start of the declaration
-through the body or theorem claim, and the callees resolved in its typed tree.
-This includes `requires`, `ensures`, implicit refinement predicates and calls
-nested in arguments. There is no second source-file read or Python parser.
+Every invocation still parses and type-checks the complete input, lowers error
+handling and scoped cleanup, and checks ownership and service permissions.
+Total definitions, refinements and theorems can reuse proofs. This includes
+`Buffer` and `View`, local arrays and slices, `Words` and `MutWords`, and
+definitions with `uses` or `throws`. For example, run this twice to see hits
+for a throwing definition, its wrappers and theorems:
 
-The SHA-256 key includes the compiler binary (including proof settings), helper,
-loaded Z3 version, length-framed source and the ordered digests of those
-callees. If `a` calls `b` and a theorem calls `a`, changing `b` invalidates all
-three. Moving an unrelated definition or changing a comment between declarations
-does not. Formatting *inside* a declaration can cause a miss. On a hit the
-compiler still emits the preconditions and original defining equation for
-later callers; it does not import assumptions or optimized code from SQLite.
+```sh
+./fire check --incremental examples/errors.fire
+```
 
-`#eval`, partial, effectful, throwing, attributed and non-scalar declarations,
-local arrays and lowered operations are not cached. Ineligible dependencies
-also exclude their transitive callers. Independent scalar proofs in the same
-file can still hit. The key tracks heap, word-slice and service preludes;
-implicit-grid mode disables reuse for the input. Small checks may be faster
-without the helper: it has a startup cost and a hit does not avoid the frontend.
+The compiler sends the exact parsed bytes from the start of the declaration
+through the body or theorem claim, plus the resolved types, operations,
+generated literals and callees. There is no second source-file read or Python
+parser. Dependencies include `requires`, `ensures`, implicit refinements,
+arguments, array elements and slice bounds, error handlers, cleanup and the
+callbacks of `all`, `parMap` and `parMapInPlace`.
+
+The SHA-256 key covers this length-framed input, the ordered digests of the
+callees, compiler and helper binaries, loaded Z3 version and which heap,
+word-slice and service preludes are active. If `a` calls `b` and a theorem
+calls `a`, changing `b` invalidates all three. Comments between declarations
+normally have no effect. Formatting *inside* a declaration can cause a miss.
+Moving even an unrelated declaration can renumber an internal error tag;
+proofs using that tag and their callers then miss conservatively.
+
+On a hit the compiler still emits the preconditions and original defining
+equation for later callers. It recreates fresh symbols for opaque I/O results,
+including calls through wrappers. No service is executed and no results,
+assumptions or optimized code are imported from SQLite.
+
+`#eval`, partial or attributed declarations, unsupported lowered operations
+and declarations exceeding the 256 KiB combined source and lowering-data
+budget bypass the cache. So do their transitive callers. Independent proofs
+in the same file can still hit. Implicit-grid mode disables reuse for the
+input. Small checks may be faster without the helper: it has a startup cost
+and a hit does not avoid the frontend.
 
 ## Storage and trust
 

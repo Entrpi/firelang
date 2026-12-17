@@ -54,7 +54,7 @@ cache_key() {
 cache_hashes() {
     exec /usr/bin/openssl dgst -sha256 -r "$@" "$root/bootstrap/link.sh" "$root/bootstrap/build-cache.sh" \
         "$root/runtime/metal.m" "$root/runtime/metal.h" "$root/runtime/plan.h" "$root/runtime/parallel.m" \
-        "$root/runtime/heap.c" "$root/runtime/disk.c" "$root/runtime/distances.c" "$root/runtime/grid.h" "$root/bench/levenshtein.m"
+        "$root/runtime/heap.c" "$root/runtime/heap.h" "$root/runtime/disk.c" "$root/runtime/distances.c" "$root/runtime/grid.h" "$root/bench/levenshtein.m"
 }
 
 # Copy first, then verify the exact bytes the linker will see. A missing or

@@ -15,24 +15,31 @@ partial def serviceAllows(needed: u64, have: u64) : bool :=
 
 partial def serviceOp(t: u64) : u64 :=
   if isTok(t, "Disk.save") then 51 else if isTok(t, "Disk.read") then 52 else
-  if isTok(t, "Disk.fault") then 53 else 0
+  if isTok(t, "Disk.fault") then 53 else if isTok(t, "Disk.write") then 56 else
+  if isTok(t, "Disk.load") then 57 else if isTok(t, "Disk.remove") then 58 else 0
 
 partial def serviceCall(e: u64) : u64 :=
   if cell(e + 8) >= 51 then cell(e + 8) else serviceOp(cell(e + 1))
 
 partial def serviceCheck(e: u64) : u64 :=
   let op := serviceCall(e);
-  let needed := if op = 51 then 4 else if op = 52 then 2 else if op = 53 then 8 else 16;
+  let needed := if op = 51 || op = 56 || op = 58 then 4 else if op = 52 || op = 57 then 2 else if op = 53 then 8 else 16;
   let at := pos(cell(e + 1));
-  if cell(103) / needed % 2 = 0 then fail(at, if op = 51 then "Disk.save requires uses [Disk.Write]" else
-    if op = 52 then "Disk.read requires uses [Disk.Read]" else if op = 53 then "Disk.fault requires uses [Disk.Test]" else
+  if cell(103) / needed % 2 = 0 then fail(at, if needed = 4 then "operation requires uses [Disk.Write]" else
+    if needed = 2 then "operation requires uses [Disk.Read]" else if op = 53 then "Disk.fault requires uses [Disk.Test]" else
     "with lock requires uses [Lock]") else
-  if op = 51 && cell(e + 8) != 51 then fail(at, "Disk.save requires error handling") else 0
+  if (op = 51 || op >= 56) && cell(e + 8) != op then fail(at, "disk operation requires error handling") else 0
+
+partial def serviceViews(t: u64, a: u64, env: u64, arity: u64) : u64 :=
+  if a = 0 || arity = 0 then (if a = 0 && arity = 0 then 0 else fail(pos(t), "wrong number of file arguments")) else
+  let view := tyExpr(a, env, 5);
+  serviceViews(t, cell(a + 5), env, arity - 1)
 
 partial def serviceSymbol(op: u64) : u64 :=
   if targetWindows() then fail(0, "disk and lock services require POSIX") else
   if op = 51 then "fire_disk_save" else if op = 52 then "fire_disk_read" else
-  if op = 53 then "fire_disk_fault" else if op = 54 then "fire_disk_lock" else "fire_disk_unlock"
+  if op = 53 then "fire_disk_fault" else if op = 54 then "fire_disk_lock" else if op = 55 then "fire_disk_unlock" else
+  if op = 56 then "fire_disk_write" else if op = 57 then "fire_disk_load" else if op = 58 then "fire_disk_remove" else fail(0, "unknown service operation")
 
 -- Calls with identical arguments can return different values. Never encode
 -- them as applications of the same mathematical function. Each call site
@@ -47,7 +54,9 @@ partial def serviceRecord(e: u64) : u64 :=
   let next := put(link + 1, cell(112));
   put(112, link)
 
-partial def servicePair(e: u64) : bool := cell(e + 7) != 0 && cell(cell(e + 7) + 16) != 0
+partial def servicePair(e: u64) : bool :=
+  let d := cell(e + 7);
+  d != 0 && cell(d + 16) != 0 && cell(d + 18) <= 2
 
 partial def servicePrelude(link: u64) : u64 :=
   if link = 0 then 0 else
@@ -59,6 +68,7 @@ partial def servicePrelude(link: u64) : u64 :=
   servicePrelude(cell(link + 1))
 
 partial def serviceTerm(e: u64) : u64 :=
+  if cell(e + 6) = 3 then (let value := smName("(nsub io", e); smText(" 0)")) else
   if !servicePair(e) then smName("io", e) else
   let value := smName("(heap (_ bv2 64) io", e);
   smText(")")

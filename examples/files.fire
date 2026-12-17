@@ -1,0 +1,20 @@
+-- Swap the backend without changing the program. Use a disposable private
+-- directory if setting FIRE_DISK_DIR: this replaces and removes draft.txt.
+def write(name: View, data: View) : u64 uses [Disk.Write]
+  throws [Disk.Full, Disk.Interrupted, Disk.Failure] :=
+  try Disk.write(name, data)
+
+def load(name: View) : Buffer uses [Disk.Read]
+  throws [Disk.Missing, Disk.Interrupted, Disk.Failure] :=
+  try Disk.load(name)
+
+def roundTrip() : bool uses [Disk.Read, Disk.Write]
+  throws [Disk.Full, Disk.Interrupted, Disk.Failure, Disk.Missing] :=
+  let name := bytes("draft.txt");
+  let message := bytes("hello, world");
+  let written := try write(borrow(name), borrow(message));
+  let data := try load(borrow(name));
+  let removed := try Disk.remove(borrow(name));
+  len(data) = 12 && get(data, 0) = 104 && get(data, 11) = 100
+
+#eval try roundTrip() catch Disk.Full then false catch Disk.Interrupted then false catch Disk.Failure then false catch Disk.Missing then false

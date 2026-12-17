@@ -44,6 +44,7 @@ partial def smDigits(i: u64, end: u64, started: u64) : u64 :=
 
 partial def smLiteral(e: u64) : u64 :=
   let t := cell(e + 1);
+  if cell(e + 6) = 3 && cell(t + 1) = 0 then smNumber(wordValue(t)) else
   if cell(e + 6) = 3 then smDigits(pos(t), pos(t) + cell(t + 1), 0) else
   let head := smText("(_ bv");
   let number := smNumber(wordValue(t));
@@ -411,7 +412,7 @@ partial def smReuse(d: u64) : u64 :=
 partial def smDecls(d: u64) : u64 :=
   if d = 0 then 0 else
   let hit := cell(8) != 0 && (cell(d) = 1 || cell(d) = 3) && cell(d + 13) = 0 &&
-    cell(d + 15) = 0 && cell(d + 16) = 0 && proofReuse(d);
+    proofReuse(d);
   let checked := if hit then smReuse(d) else smDecl(d);
   let grid := if cell(d + 13) = 5 then (
     let scope := smScope();

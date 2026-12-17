@@ -15,6 +15,16 @@ theorem atomic(old: u64, new: u64, torn: u64, point: u64) :
 theorem durable(old: u64, new: u64, torn: u64) :
   recover(old, new, torn, 14) = new := by decide
 
+-- The POSIX replay harness calls this same checked model as its oracle.
+-- A process exit preserves an already-visible rename. Cut 12 (loss of
+-- that rename on power failure) belongs to the memory simulation only.
+def main(old: u64, new: u64, point: u64) : u64
+  requires point >= 1 && point <= 14
+  ensures result = old || result = new
+  ensures point <= 12 -> result = old
+  ensures point >= 13 -> result = new
+:= recover(old, new, 0, point)
+
 def save(value: u64) : u64 uses [Disk.Write, Lock]
   throws [Disk.Full, Disk.Interrupted, Disk.Failure] :=
   with lock(0) do try Disk.save(0, value)

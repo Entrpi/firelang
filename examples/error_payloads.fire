@@ -1,0 +1,27 @@
+-- Error payloads preserve the native success type across calls and proofs.
+def positive(n: u64) : bool throws [Missing]
+  ensures result = (n > 0)
+:= if n = 0 then throw Missing else n > 0
+
+def predecessor(n: nat) : nat throws [Underflow]
+  ensures result + 1 = n
+:= if n = 0 then throw Underflow else n - 1
+
+def make(n: u64) : Buffer throws [Empty]
+  ensures len(result) = n
+:= if n = 0 then throw Empty else set(buffer(n), 0, 42)
+
+def firstOrZero(n: u64) : u64 :=
+  let buf := try make(n) catch Empty then 0;
+  get(buf, 0)
+
+theorem yes(n: u64) : n > 0 -> positive(n) := by decide
+theorem inverse(n: nat) : predecessor(n + 1) = n := by decide
+theorem live(n: u64) : n > 0 -> firstOrZero(n) = 42 := by decide
+
+#eval try positive(0) catch Missing then false
+#eval positive(2)
+#eval try predecessor(0) catch Underflow then 42
+#eval predecessor(184467440737095516170)
+#eval firstOrZero(0)
+#eval firstOrZero(1)

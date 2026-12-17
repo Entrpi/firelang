@@ -1,5 +1,5 @@
 -- Named, closed error sets. D[16] lists [id, next, handler, used], D[17]
--- records the start of the declaration. IDs 1..3 are the storage ABI; all
+-- records the start, D[18] the success type. IDs 1..4 are the storage ABI; all
 -- other names are interned per compilation in 110. 111 is the current def.
 partial def errIntern(t: u64, link: u64) : u64 :=
   let id := cell(link);
@@ -10,11 +10,11 @@ partial def errIntern(t: u64, link: u64) : u64 :=
 
 partial def errId(t: u64) : u64 :=
   if isTok(t, "Disk.Full") then 1 else if isTok(t, "Disk.Interrupted") then 2 else
-  if isTok(t, "Disk.Failure") then 3 else errIntern(t, 110)
+  if isTok(t, "Disk.Failure") then 3 else if isTok(t, "Disk.Missing") then 4 else errIntern(t, 110)
 
 partial def errName(id: u64) : u64 :=
   if id = 1 then "Disk.Full" else if id = 2 then "Disk.Interrupted" else
-  if id = 3 then "Disk.Failure" else tokenString(cell(id))
+  if id = 3 then "Disk.Failure" else if id = 4 then "Disk.Missing" else tokenString(cell(id))
 
 partial def errFind(list: u64, id: u64) : u64 :=
   if list = 0 || cell(list) = id then list else errFind(cell(list + 1), id)
@@ -38,8 +38,9 @@ partial def errList(list: u64, handlers: bool, count: u64) : u64 :=
 partial def errSignature(d: u64) : u64 :=
   let open := pNeed("[", "expected '[' after throws");
   if pEat("]") then 0 else
-  if cell(d) != 1 || cell(d + 13) != 0 || cell(d + 3) != 1 then
-    fail(pos(open), "throws requires a total scalar u64 definition") else
+  if cell(d) != 1 || cell(d + 13) != 0 || cell(d + 3) > 4 then
+    fail(pos(open), "throws requires a total u64, bool, nat or Buffer definition") else
+  let payload := put(d + 18, cell(d + 3));
   let list := put(d + 16, errList(0, false, 0));
   pNeed("]", "expected ']' after throws")
 
@@ -82,12 +83,23 @@ partial def errIntrinsic(t: u64, op: u64, arg: u64) : u64 :=
   let tag := put(call + 8, op);
   call
 
--- A throwing function returns one owned [value, error] pair. Zero is success.
--- Both words retain their full range; no sentinel is stolen from the value.
+-- The arena bounds all error IDs below 2^23. Nat is unbounded, so shifting
+-- success by this amount is injective and leaves every error distinguishable.
+partial def errNat(t: u64, n: u64) : u64 :=
+  let e := errWord(t, n);
+  let typed := put(e + 8, 3);
+  e
+
+-- Buffers carry a private status; ownership never leaves the checked tree.
+-- Scalars use one owned [value, error] pair, without stealing a word value.
 partial def errPair(t: u64, value: u64, id: u64) : u64 :=
+  let ty := cell(cell(111) + 18);
+  if ty = 3 then (if id != 0 then errNat(t, id) else pNode(10, t, value, errNat(t, 8388608), 0)) else
+  if ty = 4 then (if id != 0 then errIntrinsic(t, 60, errWord(t, id)) else errIntrinsic(t, 62, value)) else
   let owner := errIntrinsic(t, 34, errWord(t, 2));
   let index := put(owner + 5, errWord(t, if id = 0 then 0 else 1));
-  let word := put(index + 5, if id = 0 then value else errWord(t, id));
+  let word := put(index + 5, if id != 0 then errWord(t, id) else if ty = 2 then
+    pNode(8, t, value, errWord(t, 1), errWord(t, 0)) else value);
   errIntrinsic(t, 37, owner)
 
 partial def errGet(name: u64, index: u64) : u64 :=
@@ -115,6 +127,22 @@ partial def errCheckHandlers(list: u64, cases: u64, t: u64) : u64 :=
   if errFind(cases, cell(list)) = 0 then fail(pos(t), "catch names an error not thrown by this call") else
   errCheckHandlers(cell(list + 1), cases, t)
 
+partial def errPayload(call: u64) : u64 :=
+  let t := cell(call + 1);
+  let op := cell(call + 8);
+  if op = 57 then 4 else if op != 50 then 0 else
+  cell(tyFind(t, cell(tyBucket(t))) + 18)
+
+partial def errUnpack(name: u64, ty: u64, post: bool) : u64 :=
+  if ty = 0 then errWord(name, 0) else
+  if ty = 4 then errRef(name) else
+  if ty = 3 then (
+    let ref := errRef(name);
+    let flag := if post then put(ref + 8, 1) else 0;
+    pNode(11, name, ref, errNat(name, 8388608), 0)) else
+  let value := if post then errResultWord(name, 0) else errGet(name, 0);
+  if ty = 2 then pNode(16, name, value, errWord(name, 0), 0) else value
+
 -- A missing case is an obligation, not a default handler. Prove the tag
 -- impossible under the path guards, or fail with the name of the error.
 partial def errDispatch(call: u64, name: u64, cases: u64, handlers: u64, success: u64, tail: bool, propagate: bool) : u64 :=
@@ -123,18 +151,25 @@ partial def errDispatch(call: u64, name: u64, cases: u64, handlers: u64, success
   let id := cell(cases);
   let handler := errFind(handlers, id);
   let rest := errDispatch(call, name, cell(cases + 1), handlers, success, tail, propagate);
-  let status := if cell(call + 8) = 51 then errRef(name) else errGet(name, 1);
-  let code := errWord(t, id);
+  let ty := errPayload(call);
+  let status := if ty = 4 then errIntrinsic(name, 61, errRef(name)) else
+    if ty = 0 || ty = 3 then errRef(name) else errGet(name, 1);
+  let code := if ty = 3 then errNat(t, id) else errWord(t, id);
   if handler = 0 && (!propagate || !tail || errFind(cell(cell(111) + 16), id) = 0) then (
     let guard := pNode(16, t, status, code, 0);
     let obligation := put(guard + 8, id);
     pNode(7, errToken(t), guard, rest, 0)) else
   let failed := if handler != 0 then errLower(cell(handler + 2), tail) else errRaise(t, id, true);
-  pNode(8, t, pNode(15, t, status, code, 0), failed, rest)
+  -- The success branch moves the owner. Consume the failed owner as well.
+  let handled := if ty != 4 then failed else
+    pNode(7, errToken(t), errIntrinsic(t, 38, errRef(name)), failed, 0);
+  pNode(8, t, pNode(15, t, status, code, 0), handled, rest)
 
 partial def errCallCases(e: u64) : u64 :=
   let t := cell(e + 1);
-  if isTok(t, "Disk.save") then errCons(1, errCons(2, errCons(3, 0, 0), 0), 0) else
+  let op := serviceOp(t);
+  if op = 51 || op = 56 || op = 57 || op = 58 then
+    errCons(if op >= 57 then 4 else 1, errCons(2, errCons(3, 0, 0), 0), 0) else
   let fn := tyFind(t, cell(tyBucket(t)));
   if fn = 0 then 0 else cell(fn + 16)
 
@@ -143,10 +178,10 @@ partial def errUnwrap(call: u64, cases: u64, handlers: u64, bind: u64, tail: boo
   if cases = 0 then fail(pos(t), "try requires a throwing call") else
   let valid := errCheckHandlers(handlers, cases, t);
   let args := errArgs(call + 2);
-  let disk := isTok(t, "Disk.save");
-  let raw := put(call + 8, if disk then 51 else 50);
+  let service := serviceOp(t);
+  let raw := put(call + 8, if service = 0 then 50 else service);
   let name := errToken(t);
-  let value := if disk then errWord(t, 0) else errGet(name, 0);
+  let value := errUnpack(name, errPayload(call), false);
   let success := if bind = 0 then errReturn(t, value, tail) else
     pNode(7, cell(bind + 1), value, errLower(cell(bind + 3), tail), 0);
   let branches := errDispatch(call, name, cases, handlers, success, tail, propagate);
@@ -201,16 +236,16 @@ partial def errDecl(d: u64) : u64 :=
   if list = 0 then 0 else
   let used := errCheckUsed(list, cell(d + 1));
   let post := errPost(d + 5);
-  put(d + 3, 4)
+  put(d + 3, if cell(d + 18) = 3 then 3 else 4)
 
--- In ensures, result is the success word. Failure has no postcondition.
+-- In ensures, result is the success payload. Failure has no postcondition.
 partial def errResult(link: u64) : u64 :=
   let e := cell(link);
   if e = 0 then 0 else
   if cell(e) > 23 && cell(e) != 30 then fail(pos(cell(e + 1)), "invalid expression in postcondition") else
   let next := errResult(e + 5);
   if cell(e) = 5 && (cell(e + 8) = 1 || isTok(cell(e + 1), "result")) then (
-    let value := put(link, errResultWord(cell(e + 1), 0));
+    let value := put(link, errUnpack(cell(e + 1), cell(cell(111) + 18), true));
     put(value + 5, cell(e + 5))) else
   let lhs := errResult(e + 2);
   let rhs := errResult(e + 3);
@@ -228,7 +263,11 @@ partial def errPost(link: u64) : u64 :=
   let next := cell(post + 5);
   let detach := put(post + 5, 0);
   let rewrite := errResult(link);
-  let ok := pNode(15, t, errResultWord(t, 1), errWord(t, 0), 0);
+  let ty := cell(cell(111) + 18);
+  let raw := errRef(t);
+  let flag := put(raw + 8, 1);
+  let ok := if ty = 3 then pNode(19, t, raw, errNat(t, 8388607), 0) else
+    pNode(15, t, if ty = 4 then errIntrinsic(t, 61, raw) else errResultWord(t, 1), errWord(t, 0), 0);
   let claim := put(link, pNode(23, t, ok, cell(link), 0));
   let tail := put(claim + 5, next);
   errPost(claim + 5)

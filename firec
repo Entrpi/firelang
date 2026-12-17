@@ -23,7 +23,7 @@ help() {
         worktree) echo 'usage: fire worktree add NAME | list [--porcelain]' ;;
         check|test) echo "usage: fire $1 [FILE] [--json]"
             if [ "$1" = check ] && [ -f "$root/bootstrap/proofcache.c" ]; then
-                echo '  --incremental  reuse scalar proofs (native SQLite helper)'
+                echo '  --incremental  reuse eligible proofs (native SQLite helper)'
             fi ;;
         port|transpile) echo "usage: fire $1 [--from zig|rust] FILE ... [-o OUT.fire]
   Translate scalar .zig and .rs files to checked Fire, dependencies first.
@@ -69,7 +69,7 @@ Run fire help <command> for details."
             if [ -f "$root/harness/launch.sh" ]; then echo '  code [options]              open Fire Code'; fi
             if [ ! -f "$root/THIRD_PARTY_NOTICES.txt" ]; then echo "
 Source tools: tune evolve climb verify wasm emit-c zig-lib
-  check --incremental [FILE] [--json]  reuse scalar proofs (native SQLite helper)
+  check --incremental [FILE] [--json]  reuse eligible proofs (native SQLite helper)
   verify FILE [-o PREFIX]     check scalar Fire with Z3 and Lean
   verify FILE.lean --trust-lean   run trusted Lean code (not dual verification)
   climb step [--from PR]      test one generation or continue a GitHub proposal
@@ -389,7 +389,8 @@ if [ -n "$target" ]; then
         dev) set -- ;;
     esac
     # The host nm need not support the target's object format.
-    imports=$(LC_ALL=C grep -aoE 'fire_distances|fire_heap_' "$work/main.o" || :)
+    imports=$(LC_ALL=C grep -aoE 'fire_distances|fire_heap_|fire_disk_' "$work/main.o" || :)
+    case $imports in *fire_disk_*) set -- "$@" -pthread "$root/runtime/disk.c" ;; esac
     case $imports in *fire_distances*) set -- "$@" -DFIRE_GRID_CPU_ONLY "$root/runtime/distances.c" ;; esac
     case $imports in *fire_heap_*)
         set -- "$@" "$root/runtime/heap.c"
