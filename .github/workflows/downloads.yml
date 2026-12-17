@@ -144,11 +144,11 @@ jobs:
               gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
             fi
             gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Fire $version" --notes-file - <<'NOTES'
-          Fire 0.0.3 promotes borrowed `Words`/`MutWords` slices, checked `--lib` C ABI defenses, and checked ARM64 NEON lowering into default checked Fire (#19, #20):
+          Fire 0.0.3.1 adds checked errors, deterministic storage tests and incremental proof checks.
 
-          - **Default checked slices**: zero-copy `Words` (read-only) and `MutWords` (exclusive writable) slices with Z3 bounds (`wordLen`/`wordGet`/`wordSet`) and `MutWords` non-aliasing proofs.
-          - **Checked `--lib` ABI & `fire zig-lib --symbol`**: `firec build --lib` and `fire zig-lib --symbol` emit `FireResult { value, ok }` entry points enforcing non-null descriptors/buffers, length limits, non-wraparound, pairwise `(MutWords, slice)` disjointness, and runtime `requires` contracts, with ergonomic Zig `Words.fromSlice`/`Words.fromF32`/`MutWords.fromSlice` bindings.
-          - **Checked ARM64 NEON lowering**: enables NEON search, argmax, word accept, and NaN-safe FP32 threshold scan directly on checked `Words` loops (`--reference`/`--lib-reference` stay scalar).
+          - **Checked errors:** Native functions returning `u64`, `bool`, `nat` or `Buffer` can declare `throws`. Catch errors, propagate them with `try`, or let Z3 prove them unreachable. `defer` runs cleanup on success and checked-error returns.
+          - **Storage and crash testing (macOS and Linux):** Use `with lock` and `Disk` operations on word slots or named byte files. The default in-memory store supports deterministic faults at individual byte offsets. Set `FIRE_DISK_DIR` only to a dedicated private directory to use persistent files.
+          - **Incremental checks (macOS and Linux):** `fire check --incremental --json` reuses eligible proofs and reports cache hits and misses. The first run needs a C compiler and SQLite development files, plus OpenSSL development files on Linux. Builds still check proofs independently.
 
           Download the `fire-VERSION-OS-ARCH` kit for the native CLI. Extract it with `.fire-build` intact and add the extracted directory to `PATH`.
 
