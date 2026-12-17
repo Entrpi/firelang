@@ -207,6 +207,11 @@ def run(root, args):
 
 def sandbox(root, plan, worker_script):
     py = Path(sys.executable).resolve()
+    prefix = Path(sys.base_prefix).resolve()
+    # Framework builds (Xcode, Homebrew) hand over to this app. Start it directly.
+    app = prefix / 'Resources/Python.app/Contents/MacOS/Python'
+    if app.is_file():
+        py = app
     (root / 'plan.json').write_text(json.dumps(plan))
     shutil.copyfile(worker_script, root / 'worker.py')
     # Pay sandbox startup once, outside the stopwatch. All commands inherit the
@@ -235,7 +240,7 @@ def sandbox(root, plan, worker_script):
             for path in {lib, lib.resolve(), *(p for p in lib.parents if p.is_symlink())}:
                 rules += f'(allow file-read* (literal {json.dumps(str(path))}))\n'
     (root / 'timing.sb').write_text(rules)
-    cmd = ['/usr/bin/sandbox-exec', '-D', f'ROOT={root}', '-D', f'PY={sys.base_prefix}',
+    cmd = ['/usr/bin/sandbox-exec', '-D', f'ROOT={root}', '-D', f'PY={prefix}',
            '-f', 'timing.sb', py, '-I', '-S', '-B', root / 'worker.py', '--worker']
     output = sp.check_output(cmd, cwd=root, stdin=sp.DEVNULL,
                              env=dict(HOME=str(root), PATH='/usr/bin:/bin', LC_ALL='C'))
