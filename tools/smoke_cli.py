@@ -31,6 +31,12 @@ def smoke(dist, work):
     assert json.loads(run('doctor', '--json'))['ok']
     assert 'F001' in run('rules', 'F001')
     assert len(json.loads(run('rules', '--json'))) == 10
+    (work / 'low.zig').write_text('pub fn low(x: u64) u64 { return @min(x, 50); }\n')
+    (work / 'high.rs').write_text('pub fn high(x: u64) -> u64 { x.saturating_add(1) }\n')
+    module = run('transpile', 'low.zig', 'high.rs')
+    assert module == run('port', '--native-check', 'low.zig', 'high.rs')
+    (work / 'ported.fire').write_text(module + '\n#eval high(low(41))\n')
+    assert run('run', 'ported.fire') == 'high(low(41)) = 42'
     run('ainit', 'hello')
     project = work / 'hello'
     assert 'fire lint' in (project / 'AGENTS.md').read_text()

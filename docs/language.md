@@ -75,7 +75,7 @@ Definitions are pure by default (`uses []`). The one checked service today, `Con
 
 ## Native quickstart for macOS, Linux and Windows
 
-With Fire 0.2.0 on your `PATH`, start a project in a new directory:
+With Fire 0.0.2.1 on your `PATH`, start a project in a new directory:
 
 ```sh
 fire --version
@@ -146,13 +146,13 @@ On PowerShell use `$worker = firec.cmd worktree add parser` and `firec.cmd -C $w
 Use a **trusted** release directory with the installer, `VERSION`, `SHA256SUMS` and the archive for your OS and CPU. The installer verifies the archive before extracting it, refuses to replace an installation and does not change shell startup files. Checksums detect corruption, not a malicious replacement of the release. Example from this checkout with a local `dist/native` build:
 
 ```sh
-/bin/sh dist/native/install.sh --prefix "$HOME/.local/fire-0.2.0"
-export PATH="$HOME/.local/fire-0.2.0/bin:$PATH"
+/bin/sh dist/native/install.sh --prefix "$HOME/.local/fire-0.0.2.1"
+export PATH="$HOME/.local/fire-0.0.2.1/bin:$PATH"
 ```
 
 ```powershell
-.\dist\native\install.ps1 -Prefix "$HOME\fire-0.2.0"
-$env:Path = "$HOME\fire-0.2.0\bin;$env:Path"
+.\dist\native\install.ps1 -Prefix "$HOME\fire-0.0.2.1"
+$env:Path = "$HOME\fire-0.0.2.1\bin;$env:Path"
 ```
 
 Kits include the native compiler, Z3 and the portable linter, not a linker. For `build`, `run`, `test` with examples and `doctor`, install Xcode Command Line Tools on macOS, `cc` and binutils on Linux, or Zig on Windows. Linux also needs compatible glibc and libstdc++; Windows needs the corresponding Visual C++ v14 Redistributable and 64-bit PowerShell. macOS kits are ad-hoc signed, not notarized. Release builds use pinned Z3 4.15.4 archives; Linux x64 targets glibc 2.39 and ARM64 targets glibc 2.34. Build from source with your system libraries for older hosts.
@@ -195,7 +195,7 @@ On Windows:
 
 Both bootstrap paths first produce the current compiler from source, using either the installed compiler or the C11 seed. The driver then compares the stage 2 and 3 objects byte for byte before installing `.fire-build/firec` (`firec.exe` on Windows). This checks reproducibility before linking and signing, not correctness. `./bootstrap/build.sh` automatically selects an installed compiler or the seed.
 
-The compiler itself uses a trusted systems dialect with memory primitives, foreign calls and wrapping words. **Only use `--system` and `--system-scalar` on trusted sources.** Ordinary `./firec` programs go through proof checking. See [SECURITY.md](../SECURITY.md) for this distinction and runtime limits. This first implementation accepts up to eight function arguments, 256 KiB of source and 4,080 bytes per generated frame. Errors identify source byte offsets. `./firec port` uses the Python Zig importer with the self-hosted checker. Linting, Wasm, Zig library export, C output and counterexample models still use the optional Python tooling.
+The compiler itself uses a trusted systems dialect with memory primitives, foreign calls and wrapping words. **Only use `--system` and `--system-scalar` on trusted sources.** Ordinary `./firec` programs go through proof checking. See [SECURITY.md](../SECURITY.md) for this distinction and runtime limits. This first implementation accepts up to eight function arguments, 256 KiB of checked source (512 KiB in trusted system mode) and 4,080 bytes per generated frame. Errors identify source byte offsets. `./firec port` uses the [Zig and Rust translator](tools.md#port-rust-and-zig-functions-to-checked-fire) with the self-hosted checker on Unix; on Windows, pass `--native-check`. Linting, Wasm, Zig library export, C output and counterexample models still use the optional Python tooling.
 
 ### Native build flags and verification
 

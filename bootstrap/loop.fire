@@ -221,12 +221,12 @@ partial def loopMemory(e: u64, r: u64) : u64 :=
     let scaled := if scaleLeft != 0 || scaleRight != 0 then 4096 else 0;
     let idxMode := scaled + rm * 65536 + rn * 32;
     if load then (
-      let readOp := if word then 4167067648 else if width = 2 then 2019584000 else 945842176;
+      let readOp := if word then 4167067648 else if width = 4 then 3093325824 else if width = 2 then 2019584000 else 945842176;
       let read := emit(readOp + idxMode + r);
       r) else
     let b := loopExpr(cell(addr + 5), loopFree(r1, m));
     if b = 32 then 32 else
-    let writeOp := if word then 4162873344 else if width = 2 then 2015389696 else 941647872;
+    let writeOp := if word then 4162873344 else if width = 4 then 3089131520 else if width = 2 then 2015389696 else 941647872;
     let write := emit(writeOp + idxMode + b);
     if b <= r then b else (let move := movReg(r, b); r)) else
   let a := loopExpr(if fold then cell(addr + 2) else addr, r);

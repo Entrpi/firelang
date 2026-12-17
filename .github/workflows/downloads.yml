@@ -1,7 +1,7 @@
 name: Fire downloads
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
     inputs:
       publish:
@@ -35,11 +35,11 @@ jobs:
           ATTACH: ${{ inputs.attach }}
         run: |
           version=$(cat VERSION)
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           if [[ $GITHUB_REF_TYPE == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           if [[ $PUBLISH == true ]]; then test "$GITHUB_REF" = refs/heads/main; fi
           if [[ $ATTACH == true ]]; then test "$GITHUB_REF_TYPE" = tag; fi
-      - run: brew install pkg-config z3 cjson shellcheck
+      - run: brew install pkg-config z3 gmp cjson shellcheck
       - run: shellcheck -x firec bootstrap/project.sh tools/package_native.sh tools/package_code.sh
       - name: Install Zig for cross-linking
         run: |
@@ -47,6 +47,10 @@ jobs:
           python -c 'import ziglang; print(next(iter(ziglang.__path__)))' >> "$GITHUB_PATH"
       - run: /bin/sh bootstrap/build.sh --seed
       - run: python -B bench/check_inline.py
+      - run: python -B bench/check_word_mem.py --arm64-only
+      - run: python -B bench/check_indexed_mem.py
+      - run: python -B bench/check_call_loop.py
+      - run: python -B bench/check_neon_word.py
       - run: python -I tools/release_solvers.py .fire-build/solvers
       - run: FIRE_Z3_DIR=.fire-build/solvers /bin/sh tools/package_native.sh dist/native
       - run: /bin/sh tools/package_executables.sh dist/agent
@@ -136,7 +140,9 @@ jobs:
               test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
               gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
             fi
-            gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Fire $version" --notes-file - <<'NOTES'
+            gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Fire $version" --notes-file - <<'NOTES'
+          Fire adds 32-bit `rtWord` and `rtSetWord` memory operations on ARM64 and x64 (#11). On ARM64, the compiler folds indexed addresses (#12), keeps parameters in registers across calls (#13), and uses NEON for eligible word searches and FP32 argmax loops (#14).
+
           Download the `fire-VERSION-OS-ARCH` kit for the native CLI. Extract it with `.fire-build` intact and add the extracted directory to `PATH`.
 
           ```sh
@@ -147,6 +153,8 @@ jobs:
           fire -C hello run
           ```
 
-          Lint and rules need Python 3.9+. Build and run need a system linker (Zig on Windows). The Apple Silicon `fire-executables` kit also includes Fire Code. The five `fire-tools` utilities run independently.
+          Use `fire transpile file.zig file.rs -o module.fire` to translate pure scalar functions. Fire checks the resulting module before writing it. This is not a full Rust or Zig compiler.
+
+          Lint, rules and transpilation need Python 3.9+. Build and run need a system linker (Zig on Windows). The Apple Silicon `fire-executables` kit also includes Fire Code. The five `fire-tools` utilities run independently.
           NOTES
           fi

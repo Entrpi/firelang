@@ -139,17 +139,21 @@ int main(void) {
     sp.run([str(exe)], check=True, timeout=30)
 
 
-def check(compiler=FIREC):
+def check(compiler=FIREC, *, arm64_only=False):
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         raise RuntimeError('check_word_mem.py requires macOS arm64')
     with tempfile.TemporaryDirectory(prefix='fire-word-') as scratch:
         tmp = Path(scratch)
         verify_arm64(compiler, tmp)
-        verify_x64(compiler, tmp)
-    print('PASS: rtWord and rtSetWord verified on ARM64 and x64')
+        if not arm64_only:
+            verify_x64(compiler, tmp)
+    targets = 'ARM64' if arm64_only else 'ARM64 and x64'
+    print(f'PASS: rtWord and rtSetWord verified on {targets}')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('compiler', nargs='?', type=Path, default=FIREC)
-    check(parser.parse_args().compiler)
+    parser.add_argument('--arm64-only', action='store_true', help='run without Rosetta')
+    args = parser.parse_args()
+    check(args.compiler, arm64_only=args.arm64_only)
