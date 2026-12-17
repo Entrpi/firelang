@@ -51,6 +51,8 @@ jobs:
       - run: python -B bench/check_indexed_mem.py
       - run: python -B bench/check_call_loop.py
       - run: python -B bench/check_neon_word.py
+      - run: python -B bench/check_frame_fold.py
+      - run: python -B bench/check_neon_safety.py
       - run: python -I tools/release_solvers.py .fire-build/solvers
       - run: FIRE_Z3_DIR=.fire-build/solvers /bin/sh tools/package_native.sh dist/native
       - run: /bin/sh tools/package_executables.sh dist/agent
@@ -141,7 +143,7 @@ jobs:
               gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
             fi
             gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Fire $version" --notes-file - <<'NOTES'
-          Fire adds 32-bit `rtWord` and `rtSetWord` memory operations on ARM64 and x64 (#11). On ARM64, the compiler folds indexed addresses (#12), keeps parameters in registers across calls (#13), and uses NEON for eligible word searches and FP32 argmax loops (#14).
+          Fire 0.0.2.2 folds ARM64 frame binary immediates and `[xReg, #offset]` memory accesses (#15), widens ARM64 NEON search/argmax to 32 lanes with 4-lane word accept (#16), adds NEON safety checks (dual guard-page tests, AAPCS64 callee-saved register canaries, and differential fuzzing vs scalar, #17), and lowers 32-float NEON `fcmgt.4s` threshold scan loops (`#18`).
 
           Download the `fire-VERSION-OS-ARCH` kit for the native CLI. Extract it with `.fire-build` intact and add the extracted directory to `PATH`.
 
