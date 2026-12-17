@@ -193,6 +193,8 @@ partial def generate(first: u64) : u64 :=
   let layout := cgLayout(first, 0);
   let console := if !systemMode() && targetMac() && cell(104) = 0 && wordConsole(first) then consoleRoutine() else 0;
   let prune := systemMode() && cell(258) != 0 && scalarLive(first);
+  -- Mode 0 only: --check, --explain and --reference keep the source tree.
+  let inlined := if cell(4) = 0 then foldCheckedAll(first) else 0;
   let defs := cgFunctions(first, prune);
   let evals := if systemMode() then scalarExport(first) else cgMain(first);
   cgFixCalls(cell(204))

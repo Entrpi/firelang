@@ -73,3 +73,25 @@ partial def foldInline(e: u64, d: u64) : bool :=
      !foldArgs(cell(d + 2), cell(e + 2), true) then false else
   let copy := foldCopy(body, e);
   true
+
+-- Ordinary checked ARM64 builds, after every proof has passed: copy the same
+-- very small pure word helpers into small callers. A helper call otherwise
+-- forces a self-tail loop off the register path. Arguments are atoms, so
+-- nothing is duplicated or reordered, and each copied node keeps the E[8]
+-- remainder lowering proved under the helper's requirements, which the call
+-- site has already discharged. The helper itself is still emitted.
+partial def foldChecked(e: u64) : bool :=
+  if e = 0 then true else
+  let inner := foldChecked(cell(e + 2));
+  let callee := if cell(e) = 6 then cell(e + 7) else 0;
+  let copied := callee != 0 && cell(callee) <= 2 && foldInline(e, callee);
+  foldChecked(cell(e + 3)) && foldChecked(cell(e + 4)) && foldChecked(cell(e + 5))
+
+-- Callers keep the 161-node budget of system exports, so stack fallback
+-- still fits one frame. Map, grid and matrix declarations keep their trees.
+partial def foldCheckedAll(d: u64) : u64 :=
+  if d = 0 then 0 else
+  let body := cell(d + 6);
+  let small := cell(d) <= 2 && cell(d + 13) = 0 && cell(d + 15) = 0 && foldRoom(body, 161, false) != 0;
+  let copied := small && foldChecked(body);
+  foldCheckedAll(cell(d + 7))
