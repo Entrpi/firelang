@@ -136,6 +136,35 @@ partial def xExpr(e: u64, tail: bool) : u64 :=
     if op = 8 then xIf(e, tail, dst) else
     if op >= 30 && op <= 33 then arrEmit(e, dst) else
     if op >= 34 && op <= 41 then cgHeapEmit(e, dst) else
+    if op = 43 then (
+      let s := xExpr(cell(e + 2), false);
+      let ls := xLoad(0, s);
+      let ld := xThree(72, 139, 64);
+      let off := xByte(8);
+      xStore(0, dst)
+    ) else if op = 44 then (
+      let a := cell(e + 2);
+      let s := xExpr(a, false);
+      let iv := xExpr(cell(a + 5), false);
+      let ls := xLoad(0, s);
+      let li := xLoad(1, iv);
+      let ptr := xThree(72, 139, 0);
+      let ld := xThree(139, 4, 136);
+      xStore(0, dst)
+    ) else if op = 45 then (
+      let a := cell(e + 2);
+      let idx := cell(a + 5);
+      let s := xExpr(a, false);
+      let iv := xExpr(idx, false);
+      let vv := xExpr(cell(idx + 5), false);
+      let ls := xLoad(0, s);
+      let li := xLoad(1, iv);
+      let lv := xLoad(2, vv);
+      let ptr := xThree(72, 139, 0);
+      let st := xThree(137, 20, 136);
+      let mv := xTwo(137, 208);
+      xStore(0, dst)
+    ) else
     if op >= 21 then xLogic(e, dst) else
     -- Arguments already live in slots. Use their volatile registers until
     -- the next call, but only inside a pure, straight-line word subtree.

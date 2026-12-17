@@ -117,6 +117,36 @@ partial def cgInto(e: u64, tail: bool, dst: u64) : u64 :=
       storeReg(9, dst)) else
     if op >= 30 && op <= 33 then arrEmit(e, dst) else
     if op >= 34 && op <= 41 then cgHeapEmit(e, dst) else
+    if op = 43 then (
+      let s := cgExpr(cell(e + 2), false);
+      let lr := loadReg(9, s);
+      let ld := emit(4181722112 + 9 * 32 + 9);
+      storeReg(9, dst)
+    ) else if op = 44 then (
+      let a := cell(e + 2);
+      let idx := cell(a + 5);
+      let sr := cgExpr(a, false);
+      let ir := cgExpr(idx, false);
+      let ls := loadReg(9, sr);
+      let li := loadReg(10, ir);
+      let ptr := emit(4181721088 + 9 * 32 + 9);
+      let ld := emit(3093329920 + 10 * 65536 + 9 * 32 + 9);
+      storeReg(9, dst)
+    ) else if op = 45 then (
+      let a := cell(e + 2);
+      let idx := cell(a + 5);
+      let val := cell(idx + 5);
+      let sr := cgExpr(a, false);
+      let ir := cgExpr(idx, false);
+      let vr := cgExpr(val, false);
+      let ls := loadReg(9, sr);
+      let li := loadReg(10, ir);
+      let lv := loadReg(12, vr);
+      let ptr := emit(4181721088 + 9 * 32 + 9);
+      let st := emit(3089135616 + 10 * 65536 + 9 * 32 + 12);
+      let mv := emit(704644064 + 12 * 65536 + 9);
+      storeReg(9, dst)
+    ) else
     if op >= 21 then cgLogical(e, dst) else cgBinary(e, dst);
   dst
 
@@ -201,5 +231,5 @@ partial def generate(first: u64) : u64 :=
   let console := if !systemMode() && targetMac() && cell(104) = 0 && wordConsole(first) then consoleRoutine() else 0;
   let prune := systemMode() && cell(258) != 0 && scalarLive(first);
   let defs := cgFunctions(first, prune);
-  let evals := if systemMode() then scalarExport(first) else cgMain(first);
+  let evals := if systemMode() then scalarExport(first) else if cell(258) != 0 then cgCheckedEntry(first) else cgMain(first);
   cgFixCalls(cell(204))

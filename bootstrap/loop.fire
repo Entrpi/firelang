@@ -249,6 +249,34 @@ partial def loopExpr(e: u64, r: u64) : u64 :=
   if r >= 18 then 32 else
   if op <= 3 then (let value := leafValue(e, r); r) else
   if op = 6 && cell(e + 7) = 0 && systemMode() then loopMemory(e, r) else
+  if op = 43 then (
+    let sr := loopExpr(cell(e + 2), r);
+    if sr = 32 then 32 else
+    let ld := emit(4181722112 + sr * 32 + r);
+    r
+  ) else if op = 44 then (
+    let a := cell(e + 2);
+    let sr := loopExpr(a, r);
+    if sr = 32 then 32 else
+    let ir := loopExpr(cell(a + 5), loopFree(r, sr));
+    if ir = 32 then 32 else
+    let ptr := emit(4181721088 + sr * 32 + 11);
+    let ld := emit(3093329920 + ir * 65536 + 11 * 32 + r);
+    r
+  ) else if op = 45 then (
+    let a := cell(e + 2);
+    let idx := cell(a + 5);
+    let sr := loopExpr(a, r);
+    if sr = 32 then 32 else
+    let ir := loopExpr(idx, loopFree(r, sr));
+    if ir = 32 then 32 else
+    let vr := loopExpr(cell(idx + 5), loopFree(loopFree(r, sr), ir));
+    if vr = 32 then 32 else
+    let ptr := emit(4181721088 + sr * 32 + 11);
+    let st := emit(3089135616 + ir * 65536 + 11 * 32 + vr);
+    let mv := emit(704644064 + vr * 65536 + r);
+    r
+  ) else
   if op = 7 then scalarLet(e, r) else
   if op = 8 then loopSelect(e, r) else
   if op = 21 || op = 22 then (
@@ -359,7 +387,7 @@ partial def loopFunction(d: u64) : bool :=
   let bind := leafParams(cell(d + 2), 0);
   let start := put(d + 10, pc());
   -- The original scalar loop handles short counts, aliasing and the tail.
-  let vector := if systemMode() && cell(4) = 1 then neonTry(d, e, start) else false;
+  let vector := if cell(4) <= 1 then neonTry(d, e, start) else false;
   let answer := if loopEmit(d, e) then loopExpr(cell(e + 3), 8) else 32;
   if answer = 32 then (let undo := put(250, start); false) else
   let move := movReg(0, answer);

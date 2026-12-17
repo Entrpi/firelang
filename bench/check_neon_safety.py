@@ -12,6 +12,13 @@ FIREC = ROOT / '.fire-build/firec'
 if str(ROOT / 'bench') not in sys.path:
     sys.path.insert(0, str(ROOT / 'bench'))
 
+from check_checked_slices import (  # noqa: E402
+    FILTER_GE_FIRE,
+    GREEDY_FIRE,
+    NEXT_GE_FIRE,
+    WORD_ACCEPT_FIRE,
+    WORD_SEARCH_FIRE,
+)
 from check_neon_word import ACCEPT_PROGRAM, PROGRAM  # noqa: E402
 
 TRAMPOLINE_ASM = r'''
@@ -158,6 +165,36 @@ _tramp_neon_acc:
     FILL_AND_SAVE
     bl _neon_acc
     CHECK_AND_RESTORE 1
+
+.globl _tramp_lib_greedy
+_tramp_lib_greedy:
+    FILL_AND_SAVE
+    bl _lib_greedy
+    CHECK_AND_RESTORE 2
+
+.globl _tramp_lib_nextge
+_tramp_lib_nextge:
+    FILL_AND_SAVE
+    bl _lib_nextge
+    CHECK_AND_RESTORE 3
+
+.globl _tramp_lib_filterge
+_tramp_lib_filterge:
+    FILL_AND_SAVE
+    bl _lib_filterge
+    CHECK_AND_RESTORE 4
+
+.globl _tramp_lib_wsearch
+_tramp_lib_wsearch:
+    FILL_AND_SAVE
+    bl _lib_wsearch
+    CHECK_AND_RESTORE 5
+
+.globl _tramp_lib_waccept
+_tramp_lib_waccept:
+    FILL_AND_SAVE
+    bl _lib_waccept
+    CHECK_AND_RESTORE 6
 '''
 
 HARNESS_C = r'''
@@ -170,14 +207,33 @@ HARNESS_C = r'''
 #include <sys/mman.h>
 #include <unistd.h>
 
+typedef struct { uint64_t value; uint64_t ok; } FireResult;
+typedef struct { const uint32_t *ptr; uint64_t len; } Words;
+typedef struct { uint32_t *ptr; uint64_t len; } MutWords;
+
 extern uint64_t tramp_neon_op(uint64_t op, uint64_t p, uint64_t a, uint64_t b, uint64_t c);
 extern uint64_t tramp_neon_acc(uint64_t p, uint64_t q, uint64_t s, uint64_t lim, uint64_t bud, uint64_t idx, uint64_t exp);
+extern FireResult tramp_lib_greedy(const Words *w);
+extern FireResult tramp_lib_nextge(const Words *w, uint64_t start, uint64_t threshBits, uint64_t strict);
+extern FireResult tramp_lib_filterge(const Words *w, uint64_t threshBits, MutWords *out);
+extern FireResult tramp_lib_wsearch(const Words *h, uint64_t cur, uint64_t stop, uint64_t target);
+extern FireResult tramp_lib_waccept(const Words *p, const Words *a, uint64_t eos, uint64_t lim, uint64_t bud, uint64_t exp0);
 
 typedef uint64_t (*op_fn_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 typedef uint64_t (*acc_fn_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+typedef FireResult (*lib_greedy_t)(const Words *);
+typedef FireResult (*lib_nextge_t)(const Words *, uint64_t, uint64_t, uint64_t);
+typedef FireResult (*lib_filterge_t)(const Words *, uint64_t, MutWords *);
+typedef FireResult (*lib_wsearch_t)(const Words *, uint64_t, uint64_t, uint64_t);
+typedef FireResult (*lib_waccept_t)(const Words *, const Words *, uint64_t, uint64_t, uint64_t, uint64_t);
 
 static op_fn_t scalar_op = NULL;
 static acc_fn_t scalar_acc = NULL;
+static lib_greedy_t ref_lib_greedy = NULL;
+static lib_nextge_t ref_lib_nextge = NULL;
+static lib_filterge_t ref_lib_filterge = NULL;
+static lib_wsearch_t ref_lib_wsearch = NULL;
+static lib_waccept_t ref_lib_waccept = NULL;
 
 __attribute__((noreturn))
 void canary_abort(uint64_t reg_id, uint64_t expected, uint64_t got) {
@@ -346,16 +402,26 @@ static void check_accept_eq(const char *tag, uint32_t *prop, uint32_t *aft, uint
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
-        fprintf(stderr, "usage: %s scalar_op.dylib scalar_acc.dylib\n", argv[0]);
+    if (argc != 4) {
+        fprintf(stderr, "usage: %s scalar_op.dylib scalar_acc.dylib ref_lib.dylib\n", argv[0]);
         return 2;
     }
     void *h1 = dlopen(argv[1], RTLD_NOW);
     void *h2 = dlopen(argv[2], RTLD_NOW);
-    if (!h1 || !h2) { fprintf(stderr, "dlopen failed: %s\n", dlerror()); return 2; }
+    void *h3 = dlopen(argv[3], RTLD_NOW);
+    if (!h1 || !h2 || !h3) { fprintf(stderr, "dlopen failed: %s\n", dlerror()); return 2; }
     scalar_op = (op_fn_t)dlsym(h1, "main");
     scalar_acc = (acc_fn_t)dlsym(h2, "main");
-    if (!scalar_op || !scalar_acc) { fprintf(stderr, "dlsym main failed\n"); return 2; }
+    ref_lib_greedy = (lib_greedy_t)dlsym(h3, "ref_greedy");
+    ref_lib_nextge = (lib_nextge_t)dlsym(h3, "ref_nextge");
+    ref_lib_filterge = (lib_filterge_t)dlsym(h3, "ref_filterge");
+    ref_lib_wsearch = (lib_wsearch_t)dlsym(h3, "ref_wsearch");
+    ref_lib_waccept = (lib_waccept_t)dlsym(h3, "ref_waccept");
+    if (!scalar_op || !scalar_acc || !ref_lib_greedy || !ref_lib_nextge ||
+        !ref_lib_filterge || !ref_lib_wsearch || !ref_lib_waccept) {
+        fprintf(stderr, "dlsym failed\n");
+        return 2;
+    }
 
     GuardBuf g1 = make_guard_buf();
     GuardBuf g2 = make_guard_buf();
@@ -570,6 +636,101 @@ int main(int argc, char **argv) {
         check_accept_eq("fuzz_acc", p, q, eos, lim, bud, idx, exp0, &fuzz_cases);
     }
 
+    /* 4. Checked --lib kernels: guard pages, AAPCS64 canaries, IEEE-754 edge cases & differential fuzzing. */
+    uint32_t *out_a = (uint32_t *)malloc(2048 * sizeof(uint32_t));
+    uint32_t *out_b = (uint32_t *)malloc(2048 * sizeof(uint32_t));
+    for (size_t li = 0; li < n_lens; li++) {
+        size_t len = lens[li];
+        uint32_t *buf = (li & 1) ? pin_end(&g1, len) : pin_start(&g1, (li % 16) * 4);
+        if (!(li & 1) && (li % 16) * 4 + len * 4 > g1.page_sz) buf = pin_start(&g1, 0);
+        for (size_t k = 0; k < len; k++) buf[k] = (k % 37 == 0) ? 0x41200000u : (uint32_t)(0xBF800000u + (uint32_t)(k * 97));
+        if (len > 19) buf[19] = 0x7FC00000u; /* qNaN */
+        Words wl = { buf, len };
+
+        FireResult r1 = tramp_lib_greedy(&wl);
+        FireResult r0 = ref_lib_greedy(&wl);
+        assert(r1.ok == 1 && r0.ok == 1 && r1.value == r0.value);
+        guard_cases++;
+
+        uint64_t tbits = 0x40000000u;
+        for (uint64_t st = 0; st < 2; st++) {
+            FireResult n1 = tramp_lib_nextge(&wl, 0, tbits, st);
+            FireResult n0 = ref_lib_nextge(&wl, 0, tbits, st);
+            assert(n1.ok == 1 && n0.ok == 1 && n1.value == n0.value);
+            guard_cases++;
+        }
+
+        size_t cap = (len > 64) ? 16 : (len + 1);
+        if (cap > 0) {
+            uint32_t *optr = pin_end(&g2, cap);
+            MutWords mo1 = { optr, cap };
+            MutWords mo0 = { out_b, cap };
+            FireResult f1 = tramp_lib_filterge(&wl, tbits, &mo1);
+            FireResult f0 = ref_lib_filterge(&wl, tbits, &mo0);
+            assert(f1.ok == 1 && f0.ok == 1 && f1.value == f0.value);
+            size_t wr = (f1.value > cap) ? cap : (size_t)f1.value;
+            assert(memcmp(optr, out_b, wr * 4) == 0);
+            guard_cases++;
+        }
+    }
+
+    for (int iter = 0; iter < 1500; iter++) {
+        size_t len = (size_t)(xorshift64(&rng) % 200);
+        uint32_t *buf = (iter & 1) ? pin_end(&g1, len) : pin_start(&g1, 0);
+        for (size_t k = 0; k < len; k++) {
+            uint32_t w = (uint32_t)xorshift64(&rng);
+            if ((iter % 6 != 0) && ((w & 0x7F800000u) == 0x7F800000u)) w ^= 0x00800000u;
+            buf[k] = w;
+        }
+        if (iter % 11 == 0 && len > 0) buf[xorshift64(&rng) % len] = special_bad[iter % 6];
+        Words wl = { buf, len };
+
+        FireResult g_opt = tramp_lib_greedy(&wl);
+        FireResult g_ref = ref_lib_greedy(&wl);
+        assert(g_opt.ok == 1 && g_ref.ok == 1 && g_opt.value == g_ref.value);
+        uint64_t g_c = (len == 0) ? (UINT64_MAX - 1) : ref_greedy(buf, 0, len, 0, 0);
+        assert(g_opt.value == g_c);
+        fuzz_cases++;
+
+        uint32_t tb = (iter % 8 == 0) ? special_bad[iter % 6]
+                    : (iter % 8 == 1) ? special_fin[iter % 10]
+                    : (uint32_t)xorshift64(&rng);
+        uint64_t start = (len > 0 && (iter % 5 == 0)) ? (uint64_t)(xorshift64(&rng) % (len + 3)) : 0;
+        uint64_t strict = (uint64_t)(iter & 1);
+        FireResult ng_opt = tramp_lib_nextge(&wl, start, (uint64_t)tb, strict);
+        FireResult ng_ref = ref_lib_nextge(&wl, start, (uint64_t)tb, strict);
+        assert(ng_opt.ok == 1 && ng_ref.ok == 1 && ng_opt.value == ng_ref.value);
+        fuzz_cases++;
+
+        size_t cap = (iter % 19 == 0) ? 0 : (size_t)(xorshift64(&rng) % 64);
+        MutWords mo1 = { out_a, cap }, mo0 = { out_b, cap };
+        FireResult fg_opt = tramp_lib_filterge(&wl, (uint64_t)tb, &mo1);
+        FireResult fg_ref = ref_lib_filterge(&wl, (uint64_t)tb, &mo0);
+        assert(fg_opt.ok == 1 && fg_ref.ok == 1 && fg_opt.value == fg_ref.value);
+        size_t wr = (fg_opt.value > cap) ? cap : (size_t)fg_opt.value;
+        if (wr > 0) assert(memcmp(out_a, out_b, wr * 4) == 0);
+        fuzz_cases++;
+
+        uint64_t target = (len > 0 && (iter % 3 == 0)) ? (uint64_t)buf[xorshift64(&rng) % len] : 999999ULL;
+        FireResult ws_opt = tramp_lib_wsearch(&wl, len, 0, target);
+        FireResult ws_ref = ref_lib_wsearch(&wl, len, 0, target);
+        assert(ws_opt.ok == 1 && ws_ref.ok == 1 && ws_opt.value == ws_ref.value);
+        fuzz_cases++;
+
+        size_t alen = len % 48;
+        uint32_t *pa = pin_end(&g2, alen);
+        for (size_t k = 0; k < alen; k++) pa[k] = (iter % 2 == 0 && k + 1 < len) ? buf[k + 1] : (uint32_t)(xorshift64(&rng) % 50);
+        Words wa = { pa, alen };
+        uint64_t lim = (len < alen) ? len : alen;
+        uint64_t bud = lim + (xorshift64(&rng) % 3);
+        FireResult acc_opt = tramp_lib_waccept(&wl, &wa, 999, lim, bud, lim > 0 ? buf[0] : 0);
+        FireResult acc_ref = ref_lib_waccept(&wl, &wa, 999, lim, bud, lim > 0 ? buf[0] : 0);
+        assert(acc_opt.ok == 1 && acc_ref.ok == 1 && acc_opt.value == acc_ref.value);
+        fuzz_cases++;
+    }
+    free(out_a);
+    free(out_b);
+
     free_guard_buf(&g1);
     free_guard_buf(&g2);
     printf("PASS: ARM64 NEON safety verified (%zu guard-page checks, %zu differential/fuzz checks, AAPCS64 canaries clean)\n",
@@ -598,6 +759,24 @@ def check(compiler=FIREC):
         scalar_acc_o.write_bytes(sp.check_output(
             [compiler, '--macos-arm64', '--system-scalar'], input=ACCEPT_PROGRAM.encode(), timeout=30))
 
+        lib_specs = [
+            ('greedy', GREEDY_FIRE),
+            ('nextge', NEXT_GE_FIRE),
+            ('filterge', FILTER_GE_FIRE),
+            ('wsearch', WORD_SEARCH_FIRE),
+            ('waccept', WORD_ACCEPT_FIRE),
+        ]
+        lib_objs, ref_objs = [], []
+        for name, src in lib_specs:
+            lo = tmp / f'lib_{name}.o'
+            ro = tmp / f'ref_{name}.o'
+            lo.write_bytes(sp.check_output(
+                [compiler, '--macos-arm64', '--lib', f'lib_{name}'], input=src.encode(), timeout=30))
+            ro.write_bytes(sp.check_output(
+                [compiler, '--macos-arm64', '--lib-reference', f'ref_{name}'], input=src.encode(), timeout=30))
+            lib_objs.append(str(lo))
+            ref_objs.append(str(ro))
+
         tramp_s = tmp / 'tramp.s'
         harness_c = tmp / 'harness.c'
         tramp_s.write_text(TRAMPOLINE_ASM)
@@ -605,14 +784,16 @@ def check(compiler=FIREC):
 
         scalar_op_so = tmp / 'scalar_op.dylib'
         scalar_acc_so = tmp / 'scalar_acc.dylib'
+        ref_lib_so = tmp / 'ref_lib.dylib'
         harness_bin = tmp / 'harness'
 
         sp.run(['cc', '-arch', 'arm64', '-dynamiclib', str(scalar_op_o), '-o', str(scalar_op_so)], check=True)
         sp.run(['cc', '-arch', 'arm64', '-dynamiclib', str(scalar_acc_o), '-o', str(scalar_acc_so)], check=True)
+        sp.run(['cc', '-arch', 'arm64', '-dynamiclib', *ref_objs, '-o', str(ref_lib_so)], check=True)
         sp.run(['cc', '-arch', 'arm64', '-O2', str(harness_c), str(tramp_s), str(neon_op_o), str(neon_acc_o),
-                '-o', str(harness_bin)], check=True)
+                *lib_objs, '-o', str(harness_bin)], check=True)
 
-        out = sp.check_output([str(harness_bin), str(scalar_op_so), str(scalar_acc_so)], text=True)
+        out = sp.check_output([str(harness_bin), str(scalar_op_so), str(scalar_acc_so), str(ref_lib_so)], text=True)
         print(out.strip())
 
 

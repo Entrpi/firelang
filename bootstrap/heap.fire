@@ -10,7 +10,7 @@ partial def heapOp(e: u64, env: u64) : u64 :=
   if isTok(name, "len") || isTok(name, "get") then (
     if cell(a) != 5 then 0 else
     let ty := if isTok(cell(a + 1), "result") then cell(102) else heapType(tyLocal(cell(a + 1), env));
-    if ty < 4 then 0 else
+    if ty < 4 || ty > 5 then 0 else
     if isTok(name, "len") then 35 else 36) else
   let op := if isTok(name, "buffer") then 34 else if isTok(name, "set") then 37 else
             if isTok(name, "drop") then 38 else if isTok(name, "borrow") then 39 else

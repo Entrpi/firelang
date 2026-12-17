@@ -156,6 +156,26 @@ partial def neonMatchPtr4(addr: u64, iReg: u64, sub1: bool) : u64 :=
   if sub1 then (if neonIsStep(idx, iReg, 11, 1) then loopRef(ptr) else 32)
   else (if neonIsParamReg(idx, iReg) then loopRef(ptr) else 32)
 
+partial def neonMatchWordLoad(ld: u64, iReg: u64, sub1: bool) : u64 :=
+  if cell(ld) = 6 && cell(ld + 7) = 0 && isTok(cell(ld + 1), "rtWord") then
+    neonMatchPtr4(cell(ld + 2), iReg, sub1)
+  else if cell(ld) = 44 then (
+    let sl := cell(ld + 2);
+    if !neonIsParam(sl) then 32 else
+    let sr := loopRef(sl);
+    if sr >= 8 || sr = iReg then 32 else
+    let ix := cell(sl + 5);
+    if sub1 then (if neonIsStep(ix, iReg, 11, 1) then 64 + sr else 32)
+    else (if neonIsParamReg(ix, iReg) then 64 + sr else 32)
+  ) else 32
+
+partial def neonMatchBound(e: u64, sReg: u64) : u64 :=
+  if neonIsParam(e) then loopRef(e)
+  else if cell(e) = 43 && neonIsParam(cell(e + 2)) then (
+    let sr := loopRef(cell(e + 2));
+    if sr < 8 && (sReg = 32 || sr = sReg) then 64 + sr else 32
+  ) else 32
+
 partial def neonArgsKeep(p: u64, arg: u64, iReg: u64, forward: bool) : bool :=
   if p = 0 then arg = 0 else
   if arg = 0 then false else
@@ -164,15 +184,15 @@ partial def neonArgsKeep(p: u64, arg: u64, iReg: u64, forward: bool) : bool :=
             else neonIsParamReg(arg, reg);
   ok && neonArgsKeep(cell(p + 2), cell(arg + 5), iReg, forward)
 
--- Recognize 16-lane backward or forward rtWord search falling into scalar tail.
-partial def neonSearchMatch(e: u64, d: u64, pReg: u64, iReg: u64, tReg: u64, forward: bool) : bool :=
+-- Recognize 16/32-lane backward or forward rtWord / wordGet search falling into scalar tail.
+partial def neonSearchMatch(e: u64, d: u64, pEnc: u64, iReg: u64, tReg: u64, forward: bool) : bool :=
+  let pReg := pEnc % 64;
   if pReg >= 8 || iReg >= 8 || tReg >= 8 || pReg = iReg || pReg = tReg || iReg = tReg then false else
   let op := cell(e);
   if op = 7 then (
     let ld := cell(e + 2);
     let body := cell(e + 3);
-    if cell(ld) != 6 || cell(ld + 7) != 0 || !isTok(cell(ld + 1), "rtWord") then false else
-    if neonMatchPtr4(cell(ld + 2), iReg, !forward) != pReg || cell(body) != 8 then false else
+    if neonMatchWordLoad(ld, iReg, !forward) != pEnc || cell(body) != 8 then false else
     let cond := cell(body + 2);
     if cell(cond) != 15 then false else
     let cl := cell(cond + 2);
@@ -188,25 +208,24 @@ partial def neonSearchMatch(e: u64, d: u64, pReg: u64, iReg: u64, tReg: u64, for
   let cl := cell(cond + 2);
   let cr := cell(cond + 3);
   let ld := if neonIsParamReg(cl, tReg) then cr else if neonIsParamReg(cr, tReg) then cl else 0;
-  if ld = 0 || cell(ld) != 6 || cell(ld + 7) != 0 || !isTok(cell(ld + 1), "rtWord") then false else
-  if neonMatchPtr4(cell(ld + 2), iReg, !forward) != pReg then false else
+  if ld = 0 || neonMatchWordLoad(ld, iReg, !forward) != pEnc then false else
   let tail := cell(e + 4);
   cell(tail) = 6 && cell(tail + 7) = d && neonArgsKeep(cell(d + 2), cell(tail + 2), iReg, forward)
 
 partial def neonSearchInfo(body: u64, d: u64, iReg: u64, forward: bool) : u64 :=
-  -- Pack tReg + pReg * 32 + 1024 on match, or 0 on mismatch.
+  -- Pack sliceFlag*32768 + pReg*32 + tReg + 1024 on match, or 0 on mismatch.
   let cond := if cell(body) = 7 then cell(cell(body + 3) + 2) else cell(body + 2);
   if cell(cond) != 15 then 0 else
   let cl := cell(cond + 2);
   let cr := cell(cond + 3);
   let tNode := if neonIsParam(cl) then cl else if neonIsParam(cr) then cr else 0;
-  let ptrExpr := if cell(body) = 7 then cell(cell(body + 2) + 2)
-                 else cell((if tNode = cl then cr else cl) + 2);
+  let ld := if cell(body) = 7 then cell(body + 2) else if tNode = cl then cr else cl;
   if tNode = 0 || cell(cond) != 15 then 0 else
   let tReg := loopRef(tNode);
-  let pReg := neonMatchPtr4(ptrExpr, iReg, !forward);
-  if pReg = 32 || !neonSearchMatch(body, d, pReg, iReg, tReg, forward) then 0 else
-  1024 + pReg * 32 + tReg
+  let pEnc := neonMatchWordLoad(ld, iReg, !forward);
+  let pReg := pEnc % 64;
+  if pEnc = 32 || pReg >= 8 || !neonSearchMatch(body, d, pEnc, iReg, tReg, forward) then 0 else
+  (if pEnc >= 64 then 32768 else 0) + 1024 + pReg * 32 + tReg
 
 partial def neonLd32() : u64 :=
   let a := emit(2906655009);
@@ -296,40 +315,45 @@ partial def neonEmitWordSearch(pReg: u64, iReg: u64, boundReg: u64, tReg: u64, f
 
 partial def neonWordSearch(d: u64, e: u64) : bool :=
   let arity := cell(d + 8);
-  if arity < 3 || arity > 8 then false else
+  if arity < 2 || arity > 8 then false else
   let guard := cell(e + 2);
   let gop := cell(guard);
   if gop != 15 && gop != 18 && gop != 19 && gop != 20 then false else
   let gl := cell(guard + 2);
   let gr := cell(guard + 3);
-  let varBoth := neonIsParam(gl) && neonIsParam(gr);
   let constZero := (neonIsParam(gl) && neonConst(gr, 0)) || (neonIsParam(gr) && neonConst(gl, 0));
-  if !varBoth && !constZero then false else
-  -- Determine candidate (iReg, boundReg, forward). For `i <= lo` (gop 18), check body direction too.
-  let bwdInfo := if varBoth then (
+  let bwdInfo := if !constZero && neonIsParam(gl) && neonIsParam(gr) then (
     let iR := loopRef(if gop = 18 then gl else gr);
     let bR := loopRef(if gop = 18 then gr else gl);
     if (gop = 18 || gop = 19) && iR != bR then neonSearchInfo(cell(e + 4), d, iR, false) else 0)
-    else if (gop = 15 || gop = 18 || gop = 19) then (
+    else if constZero && (gop = 15 || gop = 18 || gop = 19) then (
       let iR := loopRef(if neonIsParam(gl) then gl else gr);
       if (gop = 15) || (gop = 18 && neonIsParam(gl)) || (gop = 19 && neonIsParam(gr))
       then neonSearchInfo(cell(e + 4), d, iR, false) else 0)
     else 0;
   if bwdInfo != 0 then (
-    let iR := if varBoth then loopRef(if gop = 18 then gl else gr) else loopRef(if neonIsParam(gl) then gl else gr);
-    let bR := if varBoth then loopRef(if gop = 18 then gr else gl) else 31;
-    if bR != 31 && (bR = iR || bR = (bwdInfo / 32) % 32 || bR = bwdInfo % 32) then false else
-    neonEmitWordSearch((bwdInfo / 32) % 32, iR, bR, bwdInfo % 32, false)) else
-  if !varBoth then false else
-  let fwdI := loopRef(if gop = 20 then gl else gr);
-  let fwdB := loopRef(if gop = 20 then gr else gl);
-  if (gop != 20 && gop != 18) || fwdI = fwdB then false else
+    let iR := if !constZero then loopRef(if gop = 18 then gl else gr) else loopRef(if neonIsParam(gl) then gl else gr);
+    let bR := if !constZero then loopRef(if gop = 18 then gr else gl) else 31;
+    let pRaw := (bwdInfo / 32) % 32;
+    let tRaw := bwdInfo % 32;
+    if bR != 31 && (bR = iR || bR = pRaw || bR = tRaw) then false else
+    let pAct := if bwdInfo >= 32768 then (let ldP := emit(4181721104 + pRaw * 32); 16) else pRaw;
+    neonEmitWordSearch(pAct, iR, bR, tRaw, false)) else
+  let fwdI := if gop = 20 && neonIsParam(gl) then loopRef(gl)
+              else if gop = 18 && neonIsParam(gr) then loopRef(gr) else 32;
+  let bNode := if gop = 20 then gr else gl;
+  let bEnc := if fwdI = 32 then 32 else neonMatchBound(bNode, 32);
+  let bRaw := bEnc % 64;
+  if fwdI = 32 || bEnc = 32 || (bEnc < 64 && bRaw = fwdI) then false else
   let fwdInfo := neonSearchInfo(cell(e + 4), d, fwdI, true);
   if fwdInfo = 0 then false else
-  let pReg := (fwdInfo / 32) % 32;
-  let tReg := fwdInfo % 32;
-  if fwdB = pReg || fwdB = tReg then false else
-  neonEmitWordSearch(pReg, fwdI, fwdB, tReg, true)
+  let pRaw := (fwdInfo / 32) % 32;
+  let tRaw := fwdInfo % 32;
+  if bRaw = pRaw && bEnc < 64 then false else
+  if bRaw = tRaw then false else
+  let pAct := if fwdInfo >= 32768 then (let ldP := emit(4181721104 + pRaw * 32); 16) else pRaw;
+  let bAct := if bEnc >= 64 then (let ldB := emit(4181722129 + bRaw * 32); 17) else bRaw;
+  neonEmitWordSearch(pAct, fwdI, bAct, tRaw, true)
 
 -- Recognize greedy FP32 argmax scan:
 -- (p, i, n, bestKey, bestIdx):
@@ -496,21 +520,28 @@ partial def neonEmitArgmax(pReg: u64, iReg: u64, nReg: u64, keyReg: u64, idxReg:
   true
 
 partial def neonF32Argmax(d: u64, e: u64) : bool :=
-  if cell(d + 8) != 5 then false else
+  let arity := cell(d + 8);
+  if arity != 4 && arity != 5 then false else
   let guard := cell(e + 2);
   let gop := cell(guard);
-  if (gop != 20 && gop != 18) || !neonIsParam(cell(guard + 2)) || !neonIsParam(cell(guard + 3)) ||
-     !neonIsParam(cell(e + 3)) then false else
-  let iReg := loopRef(if gop = 20 then cell(guard + 2) else cell(guard + 3));
-  let nReg := loopRef(if gop = 20 then cell(guard + 3) else cell(guard + 2));
+  let gl := cell(guard + 2);
+  let gr := cell(guard + 3);
+  if (gop != 20 && gop != 18) || !neonIsParam(cell(e + 3)) then false else
+  let iNode := if gop = 20 then gl else gr;
+  let nNode := if gop = 20 then gr else gl;
+  if !neonIsParam(iNode) then false else
+  let nEnc := neonMatchBound(nNode, 32);
+  if (arity = 5 && nEnc >= 5) || (arity = 4 && nEnc < 64) then false else
+  let iReg := loopRef(iNode);
+  let nReg := nEnc % 64;
   let idxReg := loopRef(cell(e + 3));
-  if iReg = nReg || iReg = idxReg || nReg = idxReg then false else
-  let b0 := cell(e + 4); -- let bits := rtWord(p + i * 4)
+  if iReg >= arity || idxReg >= arity || iReg = idxReg || (arity = 5 && (iReg = nReg || nReg = idxReg)) then false else
+  let b0 := cell(e + 4); -- let bits := rtWord(...) / wordGet(...)
   if cell(b0) != 7 then false else
-  let ld := cell(b0 + 2);
-  if cell(ld) != 6 || cell(ld + 7) != 0 || !isTok(cell(ld + 1), "rtWord") then false else
-  let pReg := neonMatchPtr4(cell(ld + 2), iReg, false);
-  if pReg >= 5 || iReg >= 5 || nReg >= 5 || idxReg >= 5 || pReg = nReg || pReg = idxReg then false else
+  let pEnc := neonMatchWordLoad(cell(b0 + 2), iReg, false);
+  let pReg := pEnc % 64;
+  if arity = 4 && (pEnc < 64 || pReg != nReg) then false else
+  if pReg >= arity || (arity = 5 && (pEnc >= 64 || pReg = nReg)) || pReg = idxReg then false else
   let b1 := cell(b0 + 3); -- if finiteCheck then UINT64_MAX else cont
   if cell(b1) != 8 || !neonCheckFiniteExpr(cell(b1 + 2), b0) || !neonConst(cell(b1 + 3), 18446744073709551615) then false else
   let b2 := cell(b1 + 4); -- let key := ...
@@ -518,15 +549,17 @@ partial def neonF32Argmax(d: u64, e: u64) : bool :=
   let b3 := cell(b2 + 3);
   let hasWin := cell(b3) = 7;
   let call := if hasWin then cell(b3 + 3) else b3;
-  -- Discover keyReg = the remaining fifth param (0+1+2+3+4 = 10 -> 10 - others)
-  let keyReg := 10 - pReg - iReg - nReg - idxReg;
-  if keyReg >= 5 || keyReg = pReg || keyReg = iReg || keyReg = nReg || keyReg = idxReg then false else
-  let regs := pReg + iReg * 8 + nReg * 64 + keyReg * 512 + idxReg * 4096;
+  -- Discover keyReg: sum 0..4 = 10 (--system), sum 0..3 = 6 (checked).
+  let keyReg := if arity = 5 then 10 - pReg - iReg - nReg - idxReg else 6 - pReg - iReg - idxReg;
+  if keyReg >= arity || keyReg = pReg || keyReg = iReg || keyReg = idxReg || (arity = 5 && keyReg = nReg) then false else
+  let regs := pReg + iReg * 8 + (if arity = 5 then nReg else 7) * 64 + keyReg * 512 + idxReg * 4096;
   let winOk := if !hasWin then true else neonIsGt(cell(b3 + 2), b2, keyReg);
   if !winOk || !neonMatchArgmaxCall(call, d, regs, b2, if hasWin then b3 else 0) then false else
-  neonEmitArgmax(pReg, iReg, nReg, keyReg, idxReg)
+  let pAct := if arity = 4 then (let ldp := emit(2839561232 + pReg * 32); 16) else pReg;
+  let nAct := if arity = 4 then 17 else nReg;
+  neonEmitArgmax(pAct, iReg, nAct, keyReg, idxReg)
 
-partial def neonMatchAcceptArgs(p: u64, a: u64, iReg: u64, eReg: u64, qReg: u64, nextLet: u64) : bool :=
+partial def neonMatchAcceptArgs(p: u64, a: u64, iReg: u64, eReg: u64, qEnc: u64, nextLet: u64) : bool :=
   if p = 0 then a = 0 else
   if a = 0 then false else
   let r := cell(p + 3);
@@ -534,15 +567,13 @@ partial def neonMatchAcceptArgs(p: u64, a: u64, iReg: u64, eReg: u64, qReg: u64,
     if r = iReg then neonIsStep(a, iReg, 10, 1) else
     if r = eReg then (
       if nextLet != 0 then neonIsLetRef(a, nextLet)
-      else cell(a) = 6 && cell(a + 7) = 0 && isTok(cell(a + 1), "rtWord") && neonMatchPtr4(cell(a + 2), iReg, false) = qReg) else
+      else neonMatchWordLoad(a, iReg, false) = qEnc) else
     neonIsParamReg(a, r);
-  ok && neonMatchAcceptArgs(cell(p + 2), cell(a + 5), iReg, eReg, qReg, nextLet)
+  ok && neonMatchAcceptArgs(cell(p + 2), cell(a + 5), iReg, eReg, qEnc, nextLet)
 
 partial def neonAcceptNextReg(p: u64, a: u64, iReg: u64, eReg: u64) : u64 :=
   if p = 0 || a = 0 then 32 else
-  if cell(p + 3) = eReg then (
-    if cell(a) = 6 && cell(a + 7) = 0 && isTok(cell(a + 1), "rtWord")
-    then neonMatchPtr4(cell(a + 2), iReg, false) else 32)
+  if cell(p + 3) = eReg then neonMatchWordLoad(a, iReg, false)
   else neonAcceptNextReg(cell(p + 2), cell(a + 5), iReg, eReg)
 
 partial def neonEmitWordAccept(pReg: u64, qReg: u64, sReg: u64, nReg: u64, iReg: u64, eReg: u64) : bool :=
@@ -616,10 +647,9 @@ partial def neonWordAccept(d: u64, e: u64) : bool :=
   if iReg >= 8 || nReg >= 8 || iReg = nReg then false else
   let b0 := cell(e + 4); -- let tok := rtWord(p + i * 4)
   if cell(b0) != 7 then false else
-  let ld := cell(b0 + 2);
-  if cell(ld) != 6 || cell(ld + 7) != 0 || !isTok(cell(ld + 1), "rtWord") then false else
-  let pReg := neonMatchPtr4(cell(ld + 2), iReg, false);
-  if pReg >= 8 || pReg = nReg then false else
+  let pEnc := neonMatchWordLoad(cell(b0 + 2), iReg, false);
+  let pReg := pEnc % 64;
+  if pEnc = 32 || pReg >= 8 || pReg = nReg then false else
   let b1 := cell(b0 + 3); -- if tok != expected
   if cell(b1) != 8 || loopHasSelf(cell(b1 + 3), d) then false else
   let c1 := cell(b1 + 2);
@@ -642,14 +672,14 @@ partial def neonWordAccept(d: u64, e: u64) : bool :=
   let nextLet := if cell(b3) = 7 then b3 else 0;
   let tail := if nextLet != 0 then cell(b3 + 3) else b3;
   if cell(tail) != 6 || cell(tail + 7) != d then false else
-  let qReg := if nextLet = 0 then neonAcceptNextReg(cell(d + 2), cell(tail + 2), iReg, eReg)
-              else (
-                let nld := cell(nextLet + 2);
-                if cell(nld) = 6 && cell(nld + 7) = 0 && isTok(cell(nld + 1), "rtWord")
-                then neonMatchPtr4(cell(nld + 2), iReg, false) else 32);
-  if qReg >= 8 || qReg = iReg || qReg = nReg || qReg = eReg || qReg = sReg then false else
-  if !neonMatchAcceptArgs(cell(d + 2), cell(tail + 2), iReg, eReg, qReg, nextLet) then false else
-  neonEmitWordAccept(pReg, qReg, sReg, nReg, iReg, eReg)
+  let qEnc := if nextLet = 0 then neonAcceptNextReg(cell(d + 2), cell(tail + 2), iReg, eReg)
+              else neonMatchWordLoad(cell(nextLet + 2), iReg, false);
+  let qReg := qEnc % 64;
+  if qEnc = 32 || qReg >= 8 || qReg = iReg || qReg = nReg || qReg = eReg || qReg = sReg then false else
+  if !neonMatchAcceptArgs(cell(d + 2), cell(tail + 2), iReg, eReg, qEnc, nextLet) then false else
+  let pAct := if pEnc >= 64 then (let ldp0 := emit(4181721104 + pReg * 32); 16) else pReg;
+  let qAct := if qEnc >= 64 then (let ldp1 := emit(4181721105 + qReg * 32); 17) else qReg;
+  neonEmitWordAccept(pAct, qAct, sReg, nReg, iReg, eReg)
 
 partial def neonEmitF32GeScan(pR: u64, iR: u64, nR: u64, tR: u64) : bool :=
   let a := emit(3942645768 + iR * 65536 + nR * 32);
@@ -725,23 +755,43 @@ partial def neonEmitF32GeScan(pR: u64, iR: u64, nR: u64, tR: u64) : bool :=
   let p5 := jumpHere(sk);
   true
 
+partial def neonMatchNaNMask(e: u64, bitsLet: u64) : bool :=
+  let op := cell(e);
+  if op != 19 && op != 17 then false else
+  let rm := cell(e + (if op = 19 then 2 else 3));
+  let th := cell(e + (if op = 19 then 3 else 2));
+  cell(rm) = 14 && neonIsLetRef(cell(rm + 2), bitsLet) && neonConst(cell(rm + 3), 2147483648) &&
+    neonConst(th, 2139095040)
+
+partial def neonMatchGeKey(e: u64, bitsLet: u64) : bool :=
+  neonIsKeyTransform(e, bitsLet) ||
+  (cell(e) = 8 && neonMatchNaNMask(cell(e + 2), bitsLet) && neonConst(cell(e + 3), 0) &&
+   neonIsKeyTransform(cell(e + 4), bitsLet))
+
 partial def neonF32GeScan(d: u64, e: u64) : bool :=
-  if cell(d + 8) != 4 then false else
+  let arity := cell(d + 8);
+  if arity != 3 && arity != 4 then false else
   let g := cell(e + 2);
   let o := cell(g);
-  if (o != 20 && o != 18) || !neonIsParam(cell(g + 2)) || !neonIsParam(cell(g + 3)) ||
-     loopHasSelf(cell(e + 3), d) then false else
-  let iR := loopRef(if o = 20 then cell(g + 2) else cell(g + 3));
-  let nR := loopRef(if o = 20 then cell(g + 3) else cell(g + 2));
-  if iR >= 4 || nR >= 4 || iR = nR then false else
+  let gl := cell(g + 2);
+  let gr := cell(g + 3);
+  if (o != 20 && o != 18) || loopHasSelf(cell(e + 3), d) then false else
+  let iNode := if o = 20 then gl else gr;
+  let nNode := if o = 20 then gr else gl;
+  if !neonIsParam(iNode) then false else
+  let nEnc := neonMatchBound(nNode, 32);
+  if (arity = 4 && nEnc >= 4) || (arity = 3 && nEnc < 64) then false else
+  let iR := loopRef(iNode);
+  let nR := nEnc % 64;
+  if iR >= arity || (arity = 4 && iR = nR) then false else
   let b0 := cell(e + 4);
   if cell(b0) != 7 then false else
-  let ld := cell(b0 + 2);
-  if cell(ld) != 6 || cell(ld + 7) != 0 || !isTok(cell(ld + 1), "rtWord") then false else
-  let pR := neonMatchPtr4(cell(ld + 2), iR, false);
-  if pR >= 4 || pR = nR then false else
+  let pEnc := neonMatchWordLoad(cell(b0 + 2), iR, false);
+  let pR := pEnc % 64;
+  if arity = 3 && (pEnc < 64 || pR != nR) then false else
+  if pR >= arity || (arity = 4 && (pEnc >= 64 || pR = nR)) then false else
   let b1 := cell(b0 + 3);
-  if cell(b1) != 7 || !neonIsKeyTransform(cell(b1 + 2), b0) then false else
+  if cell(b1) != 7 || !neonMatchGeKey(cell(b1 + 2), b0) then false else
   let b2 := cell(b1 + 3);
   if cell(b2) != 8 || !neonIsParamReg(cell(b2 + 3), iR) then false else
   let ck := cell(b2 + 2);
@@ -751,9 +801,11 @@ partial def neonF32GeScan(d: u64, e: u64) : bool :=
   if tN = 0 then false else
   let tR := loopRef(tN);
   let tl := cell(b2 + 4);
-  if tR >= 4 || tR = pR || tR = iR || tR = nR then false else
+  if tR >= arity || tR = pR || tR = iR || (arity = 4 && tR = nR) then false else
   if cell(tl) != 6 || cell(tl + 7) != d || !neonArgsKeep(cell(d + 2), cell(tl + 2), iR, true) then false else
-  neonEmitF32GeScan(pR, iR, nR, tR)
+  let pAct := if arity = 3 then (let ldp := emit(2839561232 + pR * 32); 16) else pR;
+  let nAct := if arity = 3 then 17 else nR;
+  neonEmitF32GeScan(pAct, iR, nAct, tR)
 
 partial def neonTry(d: u64, e: u64, start: u64) : bool :=
   if neonMap(d, e) then true else
