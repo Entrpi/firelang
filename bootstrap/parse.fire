@@ -209,6 +209,10 @@ partial def pPrefix() : u64 :=
     let value := if cell(60) = 0 && !systemMode() && isTok(cell(50), "[") then arrLiteral() else pExpr(1);
     let semi := pNeed(";", "expected ';'");
     if cell(60) != 0 then matrixLet(cell(60), name, value) else pNode(7, name, value, pExpr(1), 0)
+  else if !systemMode() && cell(60) = 0 && pEat("throw") then pNode(46, pGlobal(), 0, 0, 0)
+  else if !systemMode() && cell(60) = 0 && pEat("try") then errTry(t)
+  else if !systemMode() && cell(60) = 0 && pEat("with") then errLock(t)
+  else if !systemMode() && cell(60) = 0 && pEat("defer") then errDefer(t)
   else if kind = 1 then pNameExpr()
   else fail(pos(t), "expected an expression")
 
@@ -293,11 +297,7 @@ partial def pEffects() : u64 :=
   if systemMode() || !pEat("uses") then 0 else
   let open := pNeed("[", "expected '[' after uses");
   if pEat("]") then 0 else
-  let service := pNeed("Console", "expected Console.Write");
-  let dot := pNeed(".", "expected Console.Write");
-  let operation := pNeed("Write", "expected Console.Write");
-  let close := pNeed("]", "expected ']' after Console.Write");
-  1
+  serviceList(0)
 
 partial def pTheorem(d: u64) : u64 :=
   let ty := put(d + 3, 2);
@@ -312,6 +312,7 @@ partial def pDefinition(d: u64) : u64 :=
   let ty := put(d + 3, pType());
   let predicate := cell(55);
   let effects := put(d + 15, pEffects());
+  let errors := if systemMode() || !pEat("throws") then 0 else errSignature(d);
   let pre := pContracts(pPreconditions(cell(d + 2), d + 4), "requires");
   -- E[8] = 1 refers to result, never a source name.
   let link := if predicate = 0 then d + 5 else (
@@ -335,7 +336,8 @@ partial def pDeclKind() : u64 :=
 
 partial def pDecl() : u64 :=
   let first := cell(50);
-  let d := alloc(16);
+  let d := alloc(18);
+  let start := put(d + 17, pos(first));
   if !systemMode() && pEat("type") then pRefinement(d) else
   let attr := if !pEat("@") then 0 else if pEat("grid") then 5 else
     (let tag := pNeed("parallel", "expected @parallel or @grid"); 1);

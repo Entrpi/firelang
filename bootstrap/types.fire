@@ -16,6 +16,7 @@ partial def tyRegister(d: u64) : u64 :=
   if cell(d) = 4 then 0 else
   let t := cell(d + 1);
   if !systemMode() && isTok(t, "printWord") then fail(pos(t), "reserved console operation") else
+  if !systemMode() && serviceOp(t) != 0 then fail(pos(t), "reserved service operation") else
   let bucket := tyBucket(t);
   let head := cell(bucket);
   if tyFind(t, head) != 0 then fail(pos(t), "duplicate declaration") else
@@ -32,7 +33,7 @@ partial def tyIndex(d: u64) : u64 :=
 partial def tyLocal(t: u64, env: u64) : u64 :=
   if env = 0 then 0
   else if cell(env) = 7 then
-    if same(t, cell(env + 1)) then env else tyLocal(t, cell(env + 11))
+    if t = cell(env + 1) || (cell(t + 1) != 0 && same(t, cell(env + 1))) then env else tyLocal(t, cell(env + 11))
   else if same(t, cell(env)) then env else tyLocal(t, cell(env + 5))
 
 partial def tyBind(t: u64, env: u64, link: u64) : u64 :=
@@ -67,13 +68,16 @@ partial def tyCallee(e: u64) : u64 :=
   let t := cell(e + 1);
   let d := tyFind(t, cell(tyBucket(t)));
   if d = 0 && systemMode() then 0
+  else if !systemMode() && serviceCall(e) != 0 then serviceCheck(e)
   else if !systemMode() && isTok(t, "printWord") then
-    if cell(103) = 1 then (let stdio := put(104, 1); 0)
+    if cell(103) % 2 = 1 then (let stdio := put(104, 1); 0)
     else fail(pos(t), "printWord requires uses [Console.Write]")
   else if d = 0 || cell(d) = 3 then
     fail(pos(t), "unknown function (recursion needs partial def)")
   else if cell(d + 13) = 6 then fail(pos(t), "use a byte-pair function with .pairs.map or .orderedPairs.map")
-  else if cell(d + 15) != 0 && cell(103) = 0 then fail(pos(t), "call requires uses [Console.Write]")
+  else if cell(d + 16) != 0 && cell(e + 8) != 50 then fail(pos(t), "throwing call requires error handling")
+  else if cell(d + 15) != 0 && !serviceAllows(cell(d + 15), cell(103)) then
+    fail(pos(t), if cell(d + 15) = 1 then "call requires uses [Console.Write]" else "missing service in caller's uses list")
   else if cell(d) = 2 && cell(101) = 0 then
     fail(pos(t), "partial function not allowed in proofs or total definitions")
   else put(e + 7, d)
@@ -98,9 +102,10 @@ partial def tyArgs(t: u64, a: u64, p: u64, env: u64, arity: u64, n: u64) : u64 :
 partial def tyCall(e: u64, env: u64) : u64 :=
   let t := cell(e + 1);
   let d := tyCallee(e);
-  let arity := if d != 0 then cell(d + 8) else if systemMode() then tyIntrinsic(t) else 1;
+  let arity := if d != 0 then cell(d + 8) else if systemMode() then tyIntrinsic(t) else if serviceCall(e) = 51 then 2 else 1;
   let params := if d = 0 then 0 else cell(d + 2);
   let args := tyArgs(t, cell(e + 2), params, env, arity, 0);
+  let opaque := if !systemMode() && serviceOpaque(e) then serviceRecord(e) else 0;
   if d = 0 then 1 else cell(d + 3)
 
 -- A variable or function can supply a numeric context to a nearby literal.
@@ -151,6 +156,7 @@ partial def tyInfer(e: u64, env: u64, want: u64) : u64 :=
     let yes := tyExpr(b, env, if want != 0 then want else tyHint(e, env));
     tyExpr(cell(e + 4), env, yes)
   else if op = 9 then tyExpr(a, env, 2)
+  else if op > 23 then fail(pos(t), "invalid expression in a proof or contract")
   else if op >= 21 then
     let lhs := tyExpr(a, env, 2);
     tyExpr(b, env, 2)
@@ -188,14 +194,15 @@ partial def tyDecl(d: u64) : u64 :=
   else if systemMode() && (kind = 3 || cell(d + 4) != 0 || cell(d + 5) != 0) then
     fail(at, "contracts and theorems require checked mode")
   else
+    let lowered := if systemMode() || cell(d + 13) != 0 then 0 else errDecl(d);
     let env := if cell(d + 13) = 6 then 0 else tyParams(cell(d + 2), 0);
     -- all(buffer, predicate) is a proposition, never a runtime scan.
     let contract := put(107, 1);
     let pre := tyClauses(cell(d + 4), env);
     let self := if kind = 2 && !systemMode() then tyRegister(d) else 0;
     let allow := put(101, if systemMode() || kind = 2 || kind = 4 then 1 else 0);
-    -- Console authority exists only in an annotated body or an evaluation.
-    let effects := put(103, if kind = 4 then 1 else cell(d + 15));
+    -- Service authority exists only in an annotated body or an evaluation.
+    let effects := put(103, if kind = 4 then 31 else cell(d + 15));
     let ghost := put(107, if kind = 3 then 1 else 0);
     let body := tyExpr(cell(d + 6), env, cell(d + 3));
     let pure := put(103, 0);

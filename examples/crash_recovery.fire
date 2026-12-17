@@ -1,0 +1,45 @@
+-- File contents and the directory entry have distinct durability barriers.
+-- 'torn' can be ANY bytes in an unfinished or unflushed temporary file.
+def staged(new: u64, torn: u64, point: u64) : u64 :=
+  if point >= 10 && point <= 14 then new else torn
+
+def recover(old: u64, new: u64, torn: u64, point: u64) : u64 :=
+  let temp := staged(new, torn, point);
+  let visible := if point >= 12 then temp else old;
+  if point = 13 || point = 14 then visible else old
+
+theorem atomic(old: u64, new: u64, torn: u64, point: u64) :
+  point >= 1 -> point <= 14 ->
+  recover(old, new, torn, point) = old || recover(old, new, torn, point) = new := by decide
+
+theorem durable(old: u64, new: u64, torn: u64) :
+  recover(old, new, torn, 14) = new := by decide
+
+def save(value: u64) : u64 uses [Disk.Write, Lock]
+  throws [Disk.Full, Disk.Interrupted, Disk.Failure] :=
+  with lock(0) do try Disk.save(0, value)
+
+def attempt(value: u64) : u64 uses [Disk.Write, Lock] :=
+  try save(value)
+    catch Disk.Interrupted then 2
+    catch Disk.Full then 1
+    catch Disk.Failure then 3
+
+-- The same compiled save path runs for every cut. Rerun a single case with
+-- #eval trial(5, 12, 99) to replay a crash after four bytes were written.
+def trial(point: u64, old: u64, new: u64) : bool
+  uses [Disk.Read, Disk.Write, Disk.Test, Lock] :=
+  -- Refuse a real backend before the first write, not after seeding slot 0.
+  let memory := Disk.fault(1);
+  let reset := Disk.fault(0);
+  let start := attempt(old);
+  let arm := Disk.fault(point);
+  let code := attempt(new);
+  start = 0 && code = 2 && Disk.read(0) = recover(old, new, 0, point)
+
+partial def simulate(n: u64) : u64 uses [Disk.Read, Disk.Write, Disk.Test, Lock] :=
+  if n = 0 then 0 else
+  if trial(n % 14 + 1, n, 18446744073709551615 - n) then simulate(n - 1) else n
+
+-- Memory only. Zero means all trials passed, otherwise replay trial n.
+#eval simulate(10000)

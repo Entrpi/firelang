@@ -5,6 +5,7 @@ partial def heapType(ref: u64) : u64 :=
 
 partial def heapOp(e: u64, env: u64) : u64 :=
   if systemMode() then 0 else
+  if cell(e + 8) >= 34 && cell(e + 8) <= 37 then cell(e + 8) else
   let name := cell(e + 1);
   let a := cell(e + 2);
   if isTok(name, "len") || isTok(name, "get") then (

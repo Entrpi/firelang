@@ -20,6 +20,7 @@ if [ "${host%% *}" = Linux ]; then
             set --
             imports=$(nm -u "$obj")
             case $imports in *__gmp*) set -- -lgmp ;; esac
+            case $imports in *fire_disk_*) set -- -O2 -pthread "${0%/*}/../runtime/disk.c" "$@" ;; esac
             case $imports in *fire_heap_*) set -- -O3 -pthread "${0%/*}/../runtime/heap.c" "$@" ;; esac
             case $imports in *fire_distances*) set -- -O3 -DFIRE_GRID_CPU_ONLY "${0%/*}/../runtime/distances.c" "$@" ;; esac
             case $profile in
@@ -97,12 +98,13 @@ if [ "$kind" = program ] || [ "$kind" = tune ] || [ "$kind" = evolve ]; then
             set -- "$@" "$json_dir/libcjson.a" ;;
         esac ;;
     esac
-    heap=no; maps=no
+    heap=no; maps=no; disk=no
+    case $imports in *_fire_disk_*) disk=yes ;; esac
     case $imports in *_fire_heap_*) heap=yes ;; esac
     case $imports in *_fire_parallel*|*_fire_distances*) maps=yes ;; esac
     if [ "$maps" = no ]; then
         if [ "$kind" != program ]; then echo "firec $kind requires a checked map" >&2; exit 1; fi
-        if [ "$heap" = no ]; then exec "$link_tools/ld" "$@"; fi
+        if [ "$heap" = no ] && [ "$disk" = no ]; then exec "$link_tools/ld" "$@"; fi
     fi
     if [ -n "$cache" ]; then
         hashes=$(cache_hashes) && runtime_key=$(cache_key "$arch" "$hashes") || cache=
@@ -118,6 +120,10 @@ if [ "$kind" = program ] || [ "$kind" = tune ] || [ "$kind" = evolve ]; then
         pids="$pids $!"
         fresh="$fresh $part"
     }
+    if [ "$disk" = yes ]; then
+        runtime_object disk -O2 -c "$root/runtime/disk.c"
+        set -- "$@" "$bridge/disk.o"
+    fi
     if [ "$heap" = yes ]; then
         runtime_object heap -O3 -c "$root/runtime/heap.c"
         set -- "$@" "$bridge/heap.o"

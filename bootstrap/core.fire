@@ -10,11 +10,14 @@ partial def sayNumber(n: u64) : u64 :=
   let hi := if n >= 10 then sayNumber(n / 10) else 0;
   sys_write(2, "0123456789" + n % 10, 1)
 
-partial def fail(at: u64, msg: u64) : u64 :=
+partial def fail(at: u64, msg: u64) : u64 := failNamed(at, msg, 0, 0)
+
+partial def failNamed(at: u64, msg: u64, name: u64, hint: u64) : u64 :=
   let a := say("firec: byte ");
   let b := sayNumber(at);
   let c := say(": ");
   let d := say(msg);
+  let detail := if name = 0 then 0 else (let label := say(name); say(hint));
   let newline := setByte(rtRoot() + 8 * 40, 0, 10);
   let e := sys_write(2, rtRoot() + 8 * 40, 1);
   sys_exit(1)
@@ -133,7 +136,9 @@ partial def compileInput(mode: u64) : u64 :=
   let decls := parseAll();
   let library := if cell(6) = 0 then 0 else packageDecls(decls, cell(6), false, false);
   let types := typeAll(decls);
+  let cache := if cell(8) = 0 then 0 else proofCacheStart();
   let obligations := if systemMode() then 0 else proveAll(decls);
+  if cell(8) != 0 then proofCacheEnd() else
   if mode = 2 || mode = 5 then 0 else
   let inlined := if mode = 0 then foldCheckedAll(decls) else 0;
   let native := if mode = 4 then gridExport(decls) else if targetX64() then xGenerate(decls) else generate(decls);
@@ -159,7 +164,8 @@ partial def compilerArgs(argc: u64, argv: u64) : u64 :=
   let exportName := if libMode || libRef || sysSym then libraryName(rtLoad(argv + 16), 0) else 0;
   let packageName := if argc = 3 && sys_strcmp(flag0, "--package") = 0 then put(6, rtLoad(argv + 16)) else 0;
   let editor := if argc = 2 && sys_strcmp(flag0, "--editor") = 0 then put(7, 1) else 0;
-  let mode := if packageName != 0 || editor != 0 then 2 else if argc = 1 || libMode then 0 else
+  let incremental := if argc = 2 && sys_strcmp(flag0, "--incremental") = 0 then put(8, 1) else 0;
+  let mode := if packageName != 0 || editor != 0 || incremental != 0 then 2 else if argc = 1 || libMode then 0 else
               if sysSym || (argc = 2 && sys_strcmp(flag0, "--system") = 0) then 1 else
               if argc = 2 && sys_strcmp(flag0, "--check") = 0 then 2 else
               if argc = 2 && sys_strcmp(flag0, "--system-scalar") = 0 then 3 else

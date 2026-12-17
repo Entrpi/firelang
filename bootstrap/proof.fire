@@ -96,6 +96,7 @@ partial def smTerm(e: u64) : u64 :=
   if op = 1 then smLiteral(e) else
   if op = 2 then smText("true") else if op = 3 then smText("false") else
   if op = 5 then smName("v", cell(e + 7)) else
+  if op = 6 && serviceOpaque(e) then serviceTerm(e) else
   if op = 6 && cell(e + 7) = 0 then smTerm(a) else -- printWord returns its input
   if op = 6 then smCallTerm(cell(e + 7), a) else
   if op >= 34 && op <= 42 then smHeapTerm(e) else
@@ -240,7 +241,7 @@ partial def smCallPre(e: u64, clause: u64) : u64 :=
 
 partial def smCheckCall(e: u64) : u64 :=
   let d := cell(e + 7);
-  if d = 0 && isTok(cell(e + 1), "printWord") then smCheckArgs(cell(e + 2)) else
+  if d = 0 && (isTok(cell(e + 1), "printWord") || serviceCall(e) != 0) then smCheckArgs(cell(e + 2)) else
   if d = 0 || cell(d + 11) = 0 || (cell(d) = 2 && cell(152) != 1) then
     fail(pos(cell(e + 1)), "unsupported call in proof") else
   let checked := smCheckArgs(cell(e + 2));
@@ -291,6 +292,12 @@ partial def smCheck(e: u64) : u64 :=
   if op = 9 then 0 else
   if op >= 21 then smGuard(a, b, if op = 22 then 1 else 0) else
   let rhs := smCheck(b);
+  if op = 16 && cell(e + 8) != 0 then (
+    let start := smStart();
+    let absent := smTerm(e);
+    if smProve(start, e, 0) = 1 then proofNote(e, "Error proved unreachable") else
+    failNamed(pos(cell(e + 1)), "unhandled error ", errName(cell(e + 8)),
+      "; catch the error or propagate it with try and throws")) else
   if op > 14 then 0 else
   let safe := smArithmetic(e, op, a, b);
   if cell(7) = 0 then safe else
@@ -392,9 +399,20 @@ partial def smDecl(d: u64) : u64 :=
   let fn := smFunction(d, d, body);
   put(d + 11, 1)
 
+-- A check-only hit skips solver work, never parsing or type checking. Rebuild
+-- the original equations (without optional rewrites) for uncached callers.
+partial def smReuse(d: u64) : u64 :=
+  if cell(d) = 3 then 0 else
+  let at := put(153, pos(cell(d + 1)));
+  let pres := smPreDefs(d, cell(d + 4));
+  let fn := smFunction(d, d, cell(d + 6));
+  put(d + 11, 1)
+
 partial def smDecls(d: u64) : u64 :=
   if d = 0 then 0 else
-  let checked := smDecl(d);
+  let hit := cell(8) != 0 && (cell(d) = 1 || cell(d) = 3) && cell(d + 13) = 0 &&
+    cell(d + 15) = 0 && cell(d + 16) = 0 && proofReuse(d);
+  let checked := if hit then smReuse(d) else smDecl(d);
   let grid := if cell(d + 13) = 5 then (
     let scope := smScope();
     let proof := gridProof(d);
@@ -413,5 +431,6 @@ partial def proveAll(first: u64) : u64 :=
   let wrap := smText("(define-fun wrapmod ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64) (ite (bvuge a b) (bvsub a b) a)) ");
   let heap := if cell(106) = 0 then 0 else smHeapPrelude();
   let slices := if cell(108) = 0 then 0 else smSlicePrelude();
+  let services := servicePrelude(cell(112));
   let done := smDecls(first);
   if cell(154) = 0 then 0 else sys_Z3_del_context(cell(154))

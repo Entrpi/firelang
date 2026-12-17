@@ -1,0 +1,64 @@
+-- D[15] is a set of capabilities in checked definitions. Only #eval is a
+-- service root. No user spelling can access the raw lock or unlock calls.
+partial def serviceList(mask: u64) : u64 :=
+  let t := pGlobal();
+  let bit := if isTok(t, "Console.Write") then 1 else if isTok(t, "Disk.Read") then 2 else
+    if isTok(t, "Disk.Write") then 4 else if isTok(t, "Disk.Test") then 8 else
+    if isTok(t, "Lock") then 16 else fail(pos(t), "unknown service; expected Console.Write, Disk.Read, Disk.Write, Disk.Test or Lock");
+  if mask / bit % 2 != 0 then fail(pos(t), "duplicate service") else
+  if pEat(",") then serviceList(mask + bit) else
+  let close := pNeed("]", "expected ']' after services");
+  mask + bit
+
+partial def serviceAllows(needed: u64, have: u64) : bool :=
+  needed = 0 || (needed % 2 <= have % 2 && serviceAllows(needed / 2, have / 2))
+
+partial def serviceOp(t: u64) : u64 :=
+  if isTok(t, "Disk.save") then 51 else if isTok(t, "Disk.read") then 52 else
+  if isTok(t, "Disk.fault") then 53 else 0
+
+partial def serviceCall(e: u64) : u64 :=
+  if cell(e + 8) >= 51 then cell(e + 8) else serviceOp(cell(e + 1))
+
+partial def serviceCheck(e: u64) : u64 :=
+  let op := serviceCall(e);
+  let needed := if op = 51 then 4 else if op = 52 then 2 else if op = 53 then 8 else 16;
+  let at := pos(cell(e + 1));
+  if cell(103) / needed % 2 = 0 then fail(at, if op = 51 then "Disk.save requires uses [Disk.Write]" else
+    if op = 52 then "Disk.read requires uses [Disk.Read]" else if op = 53 then "Disk.fault requires uses [Disk.Test]" else
+    "with lock requires uses [Lock]") else
+  if op = 51 && cell(e + 8) != 51 then fail(at, "Disk.save requires error handling") else 0
+
+partial def serviceSymbol(op: u64) : u64 :=
+  if targetWindows() then fail(0, "disk and lock services require POSIX") else
+  if op = 51 then "fire_disk_save" else if op = 52 then "fire_disk_read" else
+  if op = 53 then "fire_disk_fault" else if op = 54 then "fire_disk_lock" else "fire_disk_unlock"
+
+-- Calls with identical arguments can return different values. Never encode
+-- them as applications of the same mathematical function. Each call site
+-- sees an arbitrary result, including calls through effectful wrappers.
+partial def serviceOpaque(e: u64) : bool :=
+  let d := cell(e + 7);
+  if d = 0 then serviceCall(e) != 0 else cell(d + 15) >= 2
+
+partial def serviceRecord(e: u64) : u64 :=
+  let link := alloc(2);
+  let expr := put(link, e);
+  let next := put(link + 1, cell(112));
+  put(112, link)
+
+partial def servicePair(e: u64) : bool := cell(e + 7) != 0 && cell(cell(e + 7) + 16) != 0
+
+partial def servicePrelude(link: u64) : u64 :=
+  if link = 0 then 0 else
+  let e := cell(link);
+  let head := smName("(declare-const io", e);
+  let space := smChar(32);
+  let sort := if servicePair(e) then smText("(Array (_ BitVec 64) (_ BitVec 64))") else smSort(cell(e + 6));
+  let close := smText(") ");
+  servicePrelude(cell(link + 1))
+
+partial def serviceTerm(e: u64) : u64 :=
+  if !servicePair(e) then smName("io", e) else
+  let value := smName("(heap (_ bv2 64) io", e);
+  smText(")")

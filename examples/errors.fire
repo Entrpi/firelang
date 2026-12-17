@@ -1,0 +1,20 @@
+-- Only successful results must satisfy ensures. A caller can catch, propagate,
+-- or prove the exceptional branch impossible.
+def divide(a: u64, b: u64) : u64 throws [Zero]
+  ensures result <= a
+:= if b = 0 then throw Zero else a / b
+
+def quotient(a: u64, b: u64) : u64 throws [Zero] :=
+  let q := try divide(a, b);
+  q
+
+def half(a: u64) : u64 := quotient(a, 2)
+
+def safe(a: u64, b: u64) : u64 :=
+  try quotient(a, b) catch Zero then 0
+
+theorem recovered(a: u64) : safe(a, 0) = 0 := by decide
+theorem identity(a: u64) : divide(a, 1) = a := by decide
+#eval safe(84, 0)
+#eval half(84)
+#eval safe(18446744073709551615, 1)
