@@ -179,10 +179,56 @@ partial def cgSwap(p: u64, arg: u64, commit: bool) : u64 :=
               else cgMove(cell(p + 4), cgSlotOf(arg));
   cgSwap(cell(p + 2), cell(arg + 5), commit)
 
+partial def cgMemOp(t: u64, load: bool) : u64 :=
+  if load then (
+    if isTok(t, "rtLoad") then 4181721088 else if isTok(t, "rtWord") then 3107979264 else
+    if isTok(t, "rtHalf") then 2034237440 else if isTok(t, "rtByte") then 960495616 else 0)
+  else
+    if isTok(t, "rtStore") then 4177526784 else if isTok(t, "rtSetWord") then 3103784960 else
+    if isTok(t, "rtSetHalf") then 2030043136 else if isTok(t, "rtSetByte") then 956301312 else 0
+
+partial def cgMemWidth(t: u64) : u64 :=
+  if isTok(t, "rtLoad") || isTok(t, "rtStore") then 8 else
+  if isTok(t, "rtWord") || isTok(t, "rtSetWord") then 4 else
+  if isTok(t, "rtHalf") || isTok(t, "rtSetHalf") then 2 else 1
+
+partial def cgMemFold(e: u64, dst: u64) : bool :=
+  if !systemMode() || cell(e + 7) != 0 then false else
+  let t := cell(e + 1);
+  let args := cell(e + 2);
+  let loadOp := cgMemOp(t, true);
+  let storeOp := cgMemOp(t, false);
+  if (loadOp = 0 && storeOp = 0) || args = 0 then false else
+  let width := cgMemWidth(t);
+  let offNode := if cell(args) = 10 then cell(args + (if leafFlip(args) then 2 else 3)) else 0;
+  let folded := offNode != 0 && cell(offNode) = 1 && cell(offNode + 6) != 3;
+  let off := if folded then wordValue(cell(offNode + 1)) else 0;
+  if folded && (off % width != 0 || off / width >= 4096) then false else
+  let base := if folded then leafBase(args) else args;
+  if cell(base) != 5 then false else
+  let slot := cgSlotOf(base);
+  if slot >= 4096 && slot < 16384 then false else
+  if loadOp != 0 then (
+    if cell(args + 5) != 0 then false else
+    let rn := if slot >= 16384 then slot - 16384 else (let ld := loadReg(9, slot); 9);
+    let rd := if dst = 4095 then 0 else 9;
+    let ins := emit(loadOp + off / width * 1024 + rn * 32 + rd);
+    let save := if dst = 4095 || cell(e + 12) != 0 then 0 else storeReg(rd, dst);
+    true) else
+  let val := cell(args + 5);
+  if val = 0 then false else
+  let prep := cgPrepare(val);
+  let v := cgOperand(val, 10);
+  let rn := if slot >= 16384 then slot - 16384 else (let ld := loadReg(9, slot); 9);
+  let ins := emit(storeOp + off / width * 1024 + rn * 32 + 10);
+  let save := if dst = 4095 then movReg(0, 10) else if cell(e + 12) != 0 then 0 else storeReg(10, dst);
+  true
+
 partial def cgInvoke(e: u64, tail: bool, dst: u64) : u64 :=
   let args := cell(e + 2);
   let target := cell(e + 7);
   let loop := tail && target = cell(202);
+  if !loop && cgMemFold(e, dst) then 0 else
   let staging := loop && cgHasNat(cell(target + 2));
   let values := cgArgs(args, staging);
   if loop then
