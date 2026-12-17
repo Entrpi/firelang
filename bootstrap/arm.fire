@@ -66,8 +66,9 @@ partial def cgIntrinsic(t: u64) : u64 :=
   if isTok(t, "rtLoad") then emit(4181721088) else
   if isTok(t, "rtByte") then emit(960495616) else
   if isTok(t, "rtHalf") then emit(2034237440) else
-  if isTok(t, "rtStore") || isTok(t, "rtSetByte") || isTok(t, "rtSetHalf") then
-    let save := emit(if isTok(t, "rtStore") then 4177526785 else if isTok(t, "rtSetHalf") then 2030043137 else 956301313);
+  if isTok(t, "rtWord") then emit(3107979264) else
+  if isTok(t, "rtStore") || isTok(t, "rtSetByte") || isTok(t, "rtSetHalf") || isTok(t, "rtSetWord") then
+    let save := emit(if isTok(t, "rtStore") then 4177526785 else if isTok(t, "rtSetWord") then 3103784961 else if isTok(t, "rtSetHalf") then 2030043137 else 956301313);
     movReg(0, 1)
   else if cell(t + 1) > 4 && matchText(pos(t), 4, "sys_") then
     let name := if targetWindows() && isTok(t, "sys_read") then "_read" else

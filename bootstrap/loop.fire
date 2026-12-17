@@ -172,10 +172,10 @@ partial def loopBinary(e: u64, r: u64) : u64 :=
 -- address offsets are scaled by the access width.
 partial def loopMemory(e: u64, r: u64) : u64 :=
   let t := cell(e + 1);
-  let load := isTok(t, "rtLoad") || isTok(t, "rtByte") || isTok(t, "rtHalf");
-  if !load && !isTok(t, "rtStore") && !isTok(t, "rtSetByte") && !isTok(t, "rtSetHalf") then 32 else
+  let load := isTok(t, "rtLoad") || isTok(t, "rtByte") || isTok(t, "rtHalf") || isTok(t, "rtWord");
+  if !load && !isTok(t, "rtStore") && !isTok(t, "rtSetByte") && !isTok(t, "rtSetHalf") && !isTok(t, "rtSetWord") then 32 else
   let word := isTok(t, "rtLoad") || isTok(t, "rtStore");
-  let width := if word then 8 else if isTok(t, "rtHalf") || isTok(t, "rtSetHalf") then 2 else 1;
+  let width := if word then 8 else if isTok(t, "rtWord") || isTok(t, "rtSetWord") then 4 else if isTok(t, "rtHalf") || isTok(t, "rtSetHalf") then 2 else 1;
   let addr := cell(e + 2);
   let offset := if loopOn(8) && cell(addr) = 10 && cell(cell(addr + 3)) = 1 then loopSmall(cell(addr + 3)) else 0;
   let fold := offset != 0 && offset % width = 0 && offset / width < 4096;
@@ -183,11 +183,13 @@ partial def loopMemory(e: u64, r: u64) : u64 :=
   if a = 32 then 32 else
   let mode := a * 32 + (if fold then offset / width * 1024 else 0);
   if load then (
-    let read := emit((if word then 4181721088 else if width = 2 then 2034237440 else 960495616) + mode + r);
+    let op := if word then 4181721088 else if width = 4 then 3107979264 else if width = 2 then 2034237440 else 960495616;
+    let read := emit(op + mode + r);
     r) else
   let b := loopExpr(cell(addr + 5), loopFree(r, a));
   if b = 32 then 32 else
-  let write := emit((if word then 4177526784 else if width = 2 then 2030043136 else 956301312) + mode + b);
+  let op := if word then 4177526784 else if width = 4 then 3103784960 else if width = 2 then 2030043136 else 956301312;
+  let write := emit(op + mode + b);
   if b <= r then b else (let move := movReg(r, b); r)
 
 partial def loopExpr(e: u64, r: u64) : u64 :=

@@ -42,9 +42,10 @@ partial def xlImm(op: u64, dst: u64, v: u64) : u64 :=
 -- and the no-index SIB for r12. Byte and halfword stores return all bits.
 partial def xlMemory(e: u64, i: u64) : u64 :=
   let t := cell(e + 1);
-  let load := isTok(t, "rtByte") || isTok(t, "rtHalf") || isTok(t, "rtLoad");
-  if !load && !isTok(t, "rtSetByte") && !isTok(t, "rtSetHalf") && !isTok(t, "rtStore") then 32 else
+  let load := isTok(t, "rtByte") || isTok(t, "rtHalf") || isTok(t, "rtWord") || isTok(t, "rtLoad");
+  if !load && !isTok(t, "rtSetByte") && !isTok(t, "rtSetHalf") && !isTok(t, "rtSetWord") && !isTok(t, "rtStore") then 32 else
   let word := isTok(t, "rtLoad") || isTok(t, "rtStore");
+  let dword := isTok(t, "rtWord") || isTok(t, "rtSetWord");
   let half := isTok(t, "rtHalf") || isTok(t, "rtSetHalf");
   let addr := cell(e + 2);
   let fold := cell(addr) = 10 && loopSmall(cell(addr + 3)) < 128;
@@ -56,8 +57,8 @@ partial def xlMemory(e: u64, i: u64) : u64 :=
   let disp := offset != 0 || base % 8 = 5;
   let narrow := if !load && half then xByte(102) else 0;
   let rex := xByte((if word then 72 else 64) + reg / 8 * 4 + base / 8);
-  let ins := if load && !word then xTwo(15, if half then 183 else 182) else
-    xByte(if load then 139 else if word || half then 137 else 136);
+  let ins := if load && !word && !dword then xTwo(15, if half then 183 else 182) else
+    xByte(if load then 139 else if word || half || dword then 137 else 136);
   let rm := xByte((if disp then 64 else 0) + reg % 8 * 8 + base % 8);
   let sib := if base % 8 = 4 then xByte(36) else 0;
   let delta := if disp then xByte(offset) else 0;
