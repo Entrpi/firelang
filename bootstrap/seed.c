@@ -36,6 +36,7 @@ static const char runtime[] =
     "static W store(W p, W v, size_t n) { memcpy((void*)p,&v,n); return v; }\n"
     "#define f_rtRoot() root\n#define f_rtSetRoot(p) (root = (p))\n"
     "#define f_rtLoad(p) load(p,8)\n#define f_rtStore(p,v) store(p,v,8)\n"
+    "#define f_rtWord(p) load(p,4)\n#define f_rtSetWord(p,v) store(p,v,4)\n"
     "#define f_rtHalf(p) load(p,2)\n#define f_rtSetHalf(p,v) store(p,v,2)\n"
     "#define f_rtByte(p) load(p,1)\n#define f_rtSetByte(p,v) store(p,v,1)\n"
     "#define f_sys_strlen(p) strlen((const char*)p)\n"
