@@ -3,9 +3,12 @@
 On Apple Silicon, start from the same setup as [the Fire utility suite](../examples/tools/README.md#reproduce-the-comparison). Use the local bootstrapped compiler, cJSON, Python 3.9 or newer, macOS command line tools, ripgrep, fd, jq and the system versions of find, stat and awk.
 
 ```sh
-python3 -B bench/tools_blood.py
+python3 -B bench/tools_blood.py     # 14 workloads, 30 rounds
+python3 -B bench/scale_blood.py     # 7 larger ones, 6 rounds
 python3 -B bench/tool_scorecard.py dist/bench/Fire-vs-Blood.json dist/bench/Fire-vs-Blood.html
 ```
+
+The second script uses the inputs from [scale_tools.py](scale_tools.py): a 100 MB text file, the same file piped ten times, a tree of 100,000 files and a JSON document just under 1 MiB. It needs about 200 MB of free disk space.
 
 The runner builds a private copy of the Fire tools. It downloads five pinned macOS arm64 releases from [Blood](https://blood-lang.org/), checks their archive hashes and verifies their code signatures. It runs the comparisons in a temporary directory under a common read-only sandbox with networking disabled. The tools are removed after the run. Use `--archives DIR` for offline reruns with the original tarballs, named like `bgrep-0.1.7-macos-arm64.tar.gz`.
 
@@ -18,6 +21,41 @@ The headline counts lower median times between Fire and Blood on the five fixtur
 - File lists and multi-file searches are compared after sorting complete lines. For sizes, a single tab separator is treated as a space. Both tools sum apparent bytes for regular files without links. The reference runs find, stat and awk together.
 - The extra workloads use generated local inputs. All searchers get the same 2,530 explicit file paths, with one matching line per file. There is no repository discovery. All JPG matches have the exact lowercase suffix. JSON uses one array and sums use positive integer fields.
 - Blood's published scores use other inputs and machines. No times from the website enter this comparison. The JSON records raw milliseconds, versions, hashes, commands, run order and expected output hashes.
+
+## Local comparison on 17 December 2026
+
+Fire had the lower median on all 21 workloads. Apple M4 Pro, macOS 27.2.1. Medians are in milliseconds.
+
+- **Fire:** built from source with the compiler at `b6155ea`. The macOS tools download for 0.0.3.2 contains the portable Go versions instead, so build from source to reproduce these numbers.
+- **Blood:** the macOS arm64 releases of bgrep 0.1.7, bfd 0.1.2, bdu 0.1.1, bjq 0.1.1 and bawk 0.1.1. `tools_blood.py` pins their SHA-256 hashes.
+
+| Task | Fire | Blood | Blood time / Fire time |
+|---|---:|---:|---:|
+| Count matching lines in 100 MB | `fgrep` 4.568 | `bgrep` 14.570 | 3.19× |
+| Find 100,000 files | `ffd` 37.018 | `bfd` 108.878 | 2.94× |
+| Sum logical sizes of 100,000 files | `fdu` 35.519 | `bdu` 100.176 | 2.82× |
+| Extract 49,931 names from 1 MiB of JSON | `fjq` 3.591 | `bjq` 7.665 | 2.13× |
+| Sum a column from a 1 GB pipe | `fawk` 417.233 | `bawk` 1338.573 | 3.21× |
+| Count matching lines in a 1 GB pipe | `fgrep` 192.591 | `bgrep` 442.664 | 2.30× |
+| Sum a column of 100 MB | `fawk` 44.628 | `bawk` 138.005 | 3.09× |
+| Count matching lines in 262,144 lines | `fgrep` 2.712 | `bgrep` 4.031 | 1.49× |
+| List 1,200 matching files | `ffd` 3.197 | `bfd` 3.840 | 1.20× |
+| Sum logical sizes of 1,200 files | `fdu` 2.779 | `bdu` 3.694 | 1.33× |
+| Extract 12,000 JSON strings | `fjq` 2.483 | `bjq` 3.729 | 1.50× |
+| Sum a column of 200,000 rows | `fawk` 3.276 | `bawk` 5.616 | 1.71× |
+| Print literal matches in 2,530 files | `fgrep` 39.539 | `bgrep` 48.775 | 1.23× |
+| List matching paths in 2,530 files | `fgrep` 47.810 | `bgrep` 58.260 | 1.22× |
+| Count matches per file in 2,530 files | `fgrep` 33.840 | `bgrep` 41.243 | 1.22× |
+| Count matching lines in 4,194,304 lines | `fgrep` 4.265 | `bgrep` 9.091 | 2.13× |
+| Find 2,000 JPGs in 12,000 files | `ffd` 9.369 | `bfd` 13.828 | 1.48× |
+| Sum logical sizes of 12,000 files | `fdu` 8.871 | `bdu` 12.409 | 1.40× |
+| Extract 20,000 nested names from one array | `fjq` 3.457 | `bjq` 5.494 | 1.59× |
+| Print first field of 1,000,000 rows | `fawk` 10.024 | `bawk` 20.409 | 2.04× |
+| Sum third field of 1,000,000 rows | `fawk` 8.057 | `bawk` 17.683 | 2.19× |
+
+The first seven rows come from `scale_blood.py`: two warmups, then six timed samples per tool in alternating order. Times for the 1 GB pipe include the `cat` that feeds it. The other 14 come from `tools_blood.py`, with three warmups and 30 timed samples. Those 14 inputs were also used while tuning the tools.
+
+These are specific commands on warm, generated files. They don't rank the two languages or cover every feature of the tools.
 
 ## Local comparison on 15 December 2026
 
