@@ -260,6 +260,14 @@ static uint64_t ref_greedy(const uint32_t *p, uint64_t i, uint64_t n, uint64_t b
     return best_idx;
 }
 
+static uint64_t ref_ge_f32(const uint32_t *p, uint64_t i, uint64_t n, uint64_t thresh_key) {
+    while (i < n) {
+        if (f32_key(p[i]) >= thresh_key) return i;
+        i++;
+    }
+    return n;
+}
+
 static uint64_t ref_accept(const uint32_t *prop, const uint32_t *aft, uint64_t eos_enc,
                            uint64_t lim, uint64_t bud, uint64_t idx, uint64_t expected) {
     while (idx < lim) {
@@ -303,6 +311,19 @@ static void check_greedy_eq(const char *tag, uint32_t *buf, uint64_t i, uint64_t
     if (got != sca || got != ref) {
         fprintf(stderr, "GREEDY MISMATCH %s i=%llu n=%llu bestKey=%llu neon=0x%llx scalar=0x%llx ref=0x%llx\n",
                 tag, (unsigned long long)i, (unsigned long long)n, (unsigned long long)best_key,
+                (unsigned long long)got, (unsigned long long)sca, (unsigned long long)ref);
+        abort();
+    }
+    (*cases)++;
+}
+
+static void check_ge_eq(const char *tag, uint32_t *buf, uint64_t i, uint64_t n, uint64_t thresh_key, size_t *cases) {
+    uint64_t got = tramp_neon_op(4, (uint64_t)buf, i, n, thresh_key);
+    uint64_t sca = scalar_op(4, (uint64_t)buf, i, n, thresh_key);
+    uint64_t ref = ref_ge_f32(buf, i, n, thresh_key);
+    if (got != sca || got != ref) {
+        fprintf(stderr, "GE_F32 MISMATCH %s i=%llu n=%llu threshKey=%llu neon=%llu scalar=%llu ref=%llu\n",
+                tag, (unsigned long long)i, (unsigned long long)n, (unsigned long long)thresh_key,
                 (unsigned long long)got, (unsigned long long)sca, (unsigned long long)ref);
         abort();
     }
@@ -364,6 +385,8 @@ int main(int argc, char **argv) {
             check_search_eq("guard_miss", 1, buf, len, 9999999u, 0, &guard_cases);
             check_search_eq("guard_miss", 2, buf, 0, len, 9999999u, &guard_cases);
             check_greedy_eq("guard_g", buf, 0, len, 0, &guard_cases);
+            check_ge_eq("guard_ge_miss", buf, 0, len, f32_key(0x50000000u), &guard_cases);
+            check_ge_eq("guard_ge_bound0", buf, 0, len, 8388609ULL, &guard_cases);
             /* Hit at edge lanes. */
             if (len > 0) {
                 buf[0] = 42u;
@@ -371,6 +394,7 @@ int main(int argc, char **argv) {
                 check_search_eq("guard_hit", 0, buf, len, 0, 42u, &guard_cases);
                 check_search_eq("guard_hit", 1, buf, len, 42u, 0, &guard_cases);
                 check_search_eq("guard_hit", 2, buf, 0, len, 42u, &guard_cases);
+                check_ge_eq("guard_ge_hit", buf, 0, len, f32_key(0x3F000000u), &guard_cases);
                 /* Target >= 2^32 with low 32 bits matching element! */
                 check_search_eq("guard_hi32", 0, buf, len, 0, 0x100000000ULL | 42u, &guard_cases);
                 check_search_eq("guard_hi32", 1, buf, len, 0x100000000ULL | 42u, 0, &guard_cases);
@@ -410,6 +434,7 @@ int main(int argc, char **argv) {
         ps[n - 1] = 0x41000000u;
         check_greedy_eq("align_ok", ps, 0, n, 0, &guard_cases);
         check_search_eq("align_search", 2, ps, 0, n, 0x41000000u, &guard_cases);
+        check_ge_eq("align_ge", ps, 0, n, f32_key(0x41000000u), &guard_cases);
     }
 
     /* 3. Special FP32 bit patterns at every lane 0..31 and tail + differential fuzzing (5,000+ cases). */
@@ -461,6 +486,35 @@ int main(int argc, char **argv) {
         else if (iter % 7 == 3) init_bk = 0xFFFFFFFFULL;
         else if (iter % 7 == 4) init_bk = f32_key(0xC0000000u);
         check_greedy_eq("fuzz_greedy", ptr, start_i, len, init_bk, &fuzz_cases);
+    }
+
+    /* nextGeF32 special values (NaNs, +/-Inf, +/-0.0, subnormals, boundary threshKey) & 2,000+ differential fuzz cases. */
+    const uint64_t bound_thresh[] = {
+        0ULL, 8388608ULL, 8388609ULL, 2147483648ULL, 4286578687ULL, 4286578688ULL, UINT64_MAX
+    };
+    for (size_t ti = 0; ti < sizeof(bound_thresh) / sizeof(bound_thresh[0]); ti++) {
+        uint64_t tk = bound_thresh[ti];
+        for (size_t pos = 0; pos < 66; pos++) {
+            for (size_t k = 0; k < 66; k++) fbuf[k] = 0xC1200000u; /* -10.0 */
+            fbuf[pos] = special_bad[pos % 6];
+            check_ge_eq("ge_spec_bad", fbuf, 0, 66, tk, &fuzz_cases);
+            fbuf[pos] = special_fin[pos % (sizeof(special_fin) / sizeof(special_fin[0]))];
+            check_ge_eq("ge_spec_fin", fbuf, 0, 66, tk, &fuzz_cases);
+        }
+    }
+    for (int iter = 0; iter < 1500; iter++) {
+        size_t len = (size_t)(xorshift64(&rng) % 256);
+        size_t start_i = (len > 0 && (iter % 4 == 0)) ? (size_t)(xorshift64(&rng) % len) : 0;
+        uint32_t *ptr = (iter & 1) ? pin_end(&g1, len) : pin_start(&g1, 0);
+        for (size_t k = 0; k < len; k++) {
+            uint32_t w = (uint32_t)xorshift64(&rng);
+            if ((iter % 9 != 0) && ((w & 0x7F800000u) == 0x7F800000u)) w ^= 0x00800000u;
+            ptr[k] = w;
+        }
+        uint64_t tk = (iter % 10 < 7)
+            ? f32_key(((uint32_t)xorshift64(&rng)) & ~0x00800000u)
+            : bound_thresh[iter % (sizeof(bound_thresh) / sizeof(bound_thresh[0]))];
+        check_ge_eq("fuzz_ge", ptr, start_i, len, tk, &fuzz_cases);
     }
 
     /* Random word search fuzzing (~1,800 cases across findPrevWord/findPrevZero/findWord). */

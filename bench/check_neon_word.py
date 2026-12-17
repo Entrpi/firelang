@@ -37,10 +37,17 @@ partial def greedyScan(p: u64, i: u64, n: u64, bestKey: u64, bestIdx: u64) : u64
   let win := key > bestKey;
   greedyScan(p, i + 1, n, if win then key else bestKey, if win then i else bestIdx)
 
+partial def nextGeF32(p: u64, i: u64, n: u64, threshKey: u64) : u64 :=
+  if i >= n then n else
+  let bits := rtWord(p + i * 4);
+  let key := if bits < 2147483648 then bits + 2147483648 else 4294967296 - bits;
+  if key >= threshKey then i else nextGeF32(p, i + 1, n, threshKey)
+
 partial def main(op: u64, p: u64, a: u64, b: u64, c: u64) : u64 :=
   if op = 0 then findPrevWord(p, a, b, c) else
   if op = 1 then findPrevZero(p, a, b) else
   if op = 2 then findWord(p, a, b, c) else
+  if op = 4 then nextGeF32(p, a, b, c) else
   greedyScan(p, a, b, c, 99999)
 '''
 
@@ -124,6 +131,11 @@ def check(compiler=FIREC):
             r'\bumax\.4s\tv24, v1, v2',
             r'\bumaxv\.4s\ts6, v6',
             r'\bfcmgt\.4s\tv17, v16, v0',
+            r'\bfcmgt\.4s\tv1, v0, v1',
+            r'\bfcmgt\.4s\tv20, v0, v20',
+            r'\band\.16b\tv18, v5, v16',
+            r'\bmvn\.16b\tv18, v18',
+            r'\bmvn\tx10, x10',
         ):
             assert re.search(pat, asm), f'missing NEON instruction matching {pat}:\n{asm}'
 
@@ -325,6 +337,45 @@ uint64_t call_preserve_accept(uint64_t p, uint64_t q, uint64_t s, uint64_t lim, 
         vocab[150140] = neg20
         vocab[70003] = 0xFF800000  # -Inf inside loop32 body
         assert fn(3, vaddr, 0, 150144, 0) == BAD_U64
+
+        # 2b. 32-float NEON nextGeF32 threshold scan across lanes, tails, -0.0, NaN/Inf, and boundary keys.
+        thresh_neg10 = f32_key(struct.unpack('<I', struct.pack('<f', -10.0))[0])
+        thresh_pos4 = f32_key(struct.unpack('<I', struct.pack('<f', 4.0))[0])
+        vocab[70003] = neg20
+        vocab[131071] = neg20
+        vocab[131072] = neg20
+        vocab[150143] = neg20
+        assert fn(4, vaddr, 0, 150144, thresh_pos4) == 150144
+        vocab[131071] = pos5
+        vocab[131072] = pos5
+        assert fn(4, vaddr, 0, 150144, thresh_pos4) == 131071
+        assert fn(4, vaddr, 131072, 150144, thresh_pos4) == 131072
+        ge_buf = (ct.c_uint32 * 97)()
+        gaddr = ct.addressof(ge_buf)
+        for pos in range(97):
+            for k in range(97):
+                ge_buf[k] = neg100
+            ge_buf[pos] = neg1
+            assert fn(4, gaddr, 0, 97, thresh_neg10) == pos
+        for k in range(97):
+            ge_buf[k] = neg100
+        ge_buf[5] = neg1
+        ge_buf[29] = neg1
+        assert fn(4, gaddr, 0, 97, thresh_neg10) == 5
+        assert fn(4, gaddr, 6, 97, thresh_neg10) == 29
+        for k in range(97):
+            ge_buf[k] = neg1
+        ge_buf[40] = 0x80000000  # -0.0 matches thresh +0.0
+        assert fn(4, gaddr, 0, 97, 2147483648) == 40
+        for tk in (0, 8388608, 8388609, 2147483648, 4286578687, 4286578688, BAD_U64):
+            for k in range(65):
+                ge_buf[k] = neg100
+            ge_buf[41] = 0xFF800000  # -Inf
+            ge_buf[42] = 0xFFC00000  # -qNaN (key = 0x400000 < 8388609)
+            ge_buf[43] = 0x7F7FFFFF  # +FLT_MAX
+            ge_buf[44] = 0x7FC00000  # +qNaN
+            expected = next((i for i in range(65) if f32_key(ge_buf[i]) >= tk), 65)
+            assert fn(4, gaddr, 0, 65, tk) == expected, (tk, expected)
 
         # 3. 4-lane NEON acceptLoop tests across lengths 0..40.
         prop = (ct.c_uint32 * 40)()

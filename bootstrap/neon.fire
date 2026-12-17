@@ -208,6 +208,19 @@ partial def neonSearchInfo(body: u64, d: u64, iReg: u64, forward: bool) : u64 :=
   if pReg = 32 || !neonSearchMatch(body, d, pReg, iReg, tReg, forward) then 0 else
   1024 + pReg * 32 + tReg
 
+partial def neonLd32() : u64 :=
+  let a := emit(2906655009);
+  let b := emit(2906722595);
+  let c := emit(2906805556);
+  emit(2906873142)
+
+partial def neonPackHalf(hi: bool) : u64 :=
+  let u0 := emit(if hi then 1314200212 else 1312954401);
+  let u1 := emit(if hi then 1314331350 else 1313085539);
+  let u2 := emit(if hi then 1310071444 else 1308825633);
+  let s0 := emit(if hi then 252479124 else 252478497);
+  emit(if hi then 2657485450 else 2657484842)
+
 partial def neonQuad(op: u64, dst: u64, a: u64, b: u64, dd: u64, da: u64, db: u64, k: u64) : u64 :=
   if k = 4 then 0 else
   let x := emit(op + (b + db * k) * 65536 + (a + da * k) * 32 + (dst + dd * k));
@@ -229,10 +242,7 @@ partial def neonEmitWordSearch(pReg: u64, iReg: u64, boundReg: u64, tReg: u64, f
   let endPtr := emit((if forward then 2332559659 else 3406301483)); -- add/sub x11, x9, x8, lsl #2
   let loopTop := pc();
   let stepPtr0 := if !forward then emit(3506569513) else 0; -- sub x9, x9, #0x80
-  let l0 := emit(2906655009);
-  let l1 := emit(2906722595);
-  let l2 := emit(2906805556);
-  let l3 := emit(2906873142);
+  let ld := neonLd32();
   let eqs0 := neonQuad(1856015360, 1, 1, 0, 1, 1, 0, 0);
   let eq16 := emit(1856016020);
   let eq17 := emit(1856016053);
@@ -256,17 +266,7 @@ partial def neonEmitWordSearch(pReg: u64, iReg: u64, boundReg: u64, tReg: u64, f
   let skipHit := emit(0);
   let hitAt := pc();
   let pHit := patch(hitJump, 3036676106 + (hitAt - hitJump) * 32);
-  let halfMask := if !forward then (
-    let u0 := emit(1314200212);
-    let u1 := emit(1314331350);
-    let u2 := emit(1310071444);
-    let s0 := emit(252479124);
-    emit(2657485450)) else (
-    let u0 := emit(1312954401);
-    let u1 := emit(1313085539);
-    let u2 := emit(1308825633);
-    let s0 := emit(252478497);
-    emit(2657484842));
+  let halfMask := neonPackHalf(!forward);
   let otherJump := emit(0);
   let rev1 := if forward then emit(3670016330) else 0;
   let clz1 := emit(3670020426);
@@ -278,17 +278,7 @@ partial def neonEmitWordSearch(pReg: u64, iReg: u64, boundReg: u64, tReg: u64, f
   let done1 := emit(0);
   let otherAt := pc();
   let pOther := patch(otherJump, 3019898890 + (otherAt - otherJump) * 32);
-  let otherMask := if !forward then (
-    let u0 := emit(1312954401);
-    let u1 := emit(1313085539);
-    let u2 := emit(1308825633);
-    let s0 := emit(252478497);
-    emit(2657484842)) else (
-    let u0 := emit(1314200212);
-    let u1 := emit(1314331350);
-    let u2 := emit(1310071444);
-    let s0 := emit(252479124);
-    emit(2657485450));
+  let otherMask := neonPackHalf(forward);
   let rev2 := if forward then emit(3670016330) else 0;
   let clz2 := emit(3670020426);
   let shf2 := emit(3544382794);
@@ -432,10 +422,7 @@ partial def neonEmitArgmax(pReg: u64, iReg: u64, nReg: u64, keyReg: u64, idxReg:
   let round := emit(2457594120); -- and x8, x8, #-32
   let endPtr := emit(2332559659); -- add x11, x9, x8, lsl #2
   let loopTop := pc();
-  let l0 := emit(2906655009);
-  let l1 := emit(2906722595);
-  let l2 := emit(2906805556);
-  let l3 := emit(2906873142);
+  let ld := neonLd32();
   let fm0 := emit(1310913584);
   let fm1 := emit(1311044721);
   let fm2 := emit(1312159378);
@@ -664,6 +651,110 @@ partial def neonWordAccept(d: u64, e: u64) : bool :=
   if !neonMatchAcceptArgs(cell(d + 2), cell(tail + 2), iReg, eReg, qReg, nextLet) then false else
   neonEmitWordAccept(pReg, qReg, sReg, nReg, iReg, eReg)
 
+partial def neonEmitF32GeScan(pR: u64, iR: u64, nR: u64, tR: u64) : bool :=
+  let a := emit(3942645768 + iR * 65536 + nR * 32);
+  let sLs := emit(0);
+  let b := emit(4043342111);
+  let sLo := emit(0);
+  let c := imm(15, 17592186044416);
+  let d := emit(3942645791 + 15 * 65536 + 8 * 32);
+  let sBg := emit(0);
+  let e := imm(12, 8388609);
+  let f := emit(3942645791 + 12 * 65536 + tR * 32);
+  let bLo := emit(0);
+  let g := imm(12, 4286578687);
+  let h := emit(3942645791 + 12 * 65536 + tR * 32);
+  let bHi := emit(0);
+  let i := imm(13, 2147483648);
+  let j := imm(14, 4294967296);
+  let k := emit(3405774860 + 13 * 65536 + tR * 32);
+  let l := emit(3405774863 + tR * 65536 + 14 * 32);
+  let m := emit(3942645791 + 13 * 65536 + tR * 32);
+  let n := emit(2592079884 + 15 * 65536 + 4096 * 2 + 12 * 32);
+  let o := emit(1308888064 + 12 * 32);
+  let p := emit(2332035072 + iR * 65536 + pR * 32 + 9);
+  let q := emit(2457594120);
+  let r := emit(2332559659);
+  let top := pc();
+  let ld := neonLd32();
+  let f0 := neonQuad(1856037888, 1, 0, 1, 1, 0, 1, 0);
+  let f1 := neonQuad(1856037888, 20, 0, 20, 1, 0, 1, 0);
+  let a0 := emit(1310858277);
+  let a1 := emit(1310989414);
+  let a2 := emit(1311120549);
+  let a3 := emit(1312104080);
+  let a4 := emit(1312235217);
+  let a5 := emit(1311841808);
+  let a6 := emit(1311775922);
+  let iv := emit(1847614034);
+  let xn := emit(241248850);
+  let mv := emit(2657485386);
+  let hJ := emit(0);
+  let st := emit(2432827689);
+  let cm := emit(3943366975);
+  let bk := emit(1409286144 + (top - pc()) % 524288 * 32 + 3);
+  let ms := emit(3405775151 + pR * 65536);
+  let mi := emit(3544382944 + iR);
+  let sk := emit(0);
+  let hit := pc();
+  let ph := patch(hJ, 3036676106 + (hit - hJ) * 32);
+  let lm := neonPackHalf(false);
+  let ln := emit(2854880234);
+  let oJ := emit(0);
+  let zb := imm(12, 0);
+  let jm := emit(0);
+  let oth := pc();
+  let po := patch(oJ, 3019898890 + (oth - oJ) * 32);
+  let hm := neonPackHalf(true);
+  let hn := emit(2854880234);
+  let hb := imm(12, 16);
+  let mg := jumpHere(jm);
+  let rb := emit(3670016330);
+  let cz := emit(3670020426);
+  let sh := emit(3544382794);
+  let ab := emit(2332033024 + 12 * 65536 + 10 * 32 + 10);
+  let hs := emit(3405775151 + pR * 65536);
+  let hi := emit(3544382944 + iR);
+  let ha := emit(2332033024 + 10 * 65536 + iR * 33);
+  let tail := pc();
+  let p0 := patch(sLs, 1409286144 + (tail - sLs) * 32 + 9);
+  let p1 := patch(sLo, 1409286144 + (tail - sLo) * 32 + 3);
+  let p2 := patch(sBg, 1409286144 + (tail - sBg) * 32 + 2);
+  let p3 := patch(bLo, 1409286144 + (tail - bLo) * 32 + 3);
+  let p4 := patch(bHi, 1409286144 + (tail - bHi) * 32 + 8);
+  let p5 := jumpHere(sk);
+  true
+
+partial def neonF32GeScan(d: u64, e: u64) : bool :=
+  if cell(d + 8) != 4 then false else
+  let g := cell(e + 2);
+  let o := cell(g);
+  if (o != 20 && o != 18) || !neonIsParam(cell(g + 2)) || !neonIsParam(cell(g + 3)) ||
+     loopHasSelf(cell(e + 3), d) then false else
+  let iR := loopRef(if o = 20 then cell(g + 2) else cell(g + 3));
+  let nR := loopRef(if o = 20 then cell(g + 3) else cell(g + 2));
+  if iR >= 4 || nR >= 4 || iR = nR then false else
+  let b0 := cell(e + 4);
+  if cell(b0) != 7 then false else
+  let ld := cell(b0 + 2);
+  if cell(ld) != 6 || cell(ld + 7) != 0 || !isTok(cell(ld + 1), "rtWord") then false else
+  let pR := neonMatchPtr4(cell(ld + 2), iR, false);
+  if pR >= 4 || pR = nR then false else
+  let b1 := cell(b0 + 3);
+  if cell(b1) != 7 || !neonIsKeyTransform(cell(b1 + 2), b0) then false else
+  let b2 := cell(b1 + 3);
+  if cell(b2) != 8 || !neonIsParamReg(cell(b2 + 3), iR) then false else
+  let ck := cell(b2 + 2);
+  let ko := cell(ck);
+  let tN := if ko = 20 && neonIsLetRef(cell(ck + 2), b1) && neonIsParam(cell(ck + 3)) then cell(ck + 3)
+            else if ko = 18 && neonIsParam(cell(ck + 2)) && neonIsLetRef(cell(ck + 3), b1) then cell(ck + 2) else 0;
+  if tN = 0 then false else
+  let tR := loopRef(tN);
+  let tl := cell(b2 + 4);
+  if tR >= 4 || tR = pR || tR = iR || tR = nR then false else
+  if cell(tl) != 6 || cell(tl + 7) != d || !neonArgsKeep(cell(d + 2), cell(tl + 2), iR, true) then false else
+  neonEmitF32GeScan(pR, iR, nR, tR)
+
 partial def neonTry(d: u64, e: u64, start: u64) : bool :=
   if neonMap(d, e) then true else
   let r0 := put(250, start);
@@ -673,4 +764,6 @@ partial def neonTry(d: u64, e: u64, start: u64) : bool :=
   let r2 := put(250, start);
   if neonWordAccept(d, e) then true else
   let r3 := put(250, start);
+  if neonF32GeScan(d, e) then true else
+  let r4 := put(250, start);
   false
