@@ -39,7 +39,9 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $stream = [IO.File]::OpenRead("$From/$archive")
 $stage = "$Prefix/.fire-install.$([guid]::NewGuid())"
 try {
-    $hash = (Get-FileHash -Algorithm SHA256 -InputStream $stream).Hash
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+    finally { $sha.Dispose() }
     if ($hash -ne $entries[0].Substring(0,64)) { throw "SHA256 mismatch: $archive" }
     [IO.Compression.ZipFile]::ExtractToDirectory("$From/$archive", $stage)
     $kit = "$stage/$name"

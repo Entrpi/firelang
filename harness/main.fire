@@ -15,7 +15,7 @@ partial def taskArg(arg: u64) : u64 :=
 
 partial def usage() : u64 :=
   let a := note("Fire Code | native terminal agent");
-  let c := note("  ./fire or ./firec code [normal]        Code Mode and full tool kit, starts in build mode");
+  let c := note("  fire code [normal] or firecode         Code Mode and full tool kit, starts in build mode");
   let basic := note("  ./firec code base                      answer or ask to run Bash");
   let profile := note("  FIRE_CODE_PROFILE=normal|base          default profile; command line takes precedence");
   let direct := note("  ./firec code --provider ID --model MODEL [--stream] [--http2|--http1.1|--ws] [-c] [-p 'task']");

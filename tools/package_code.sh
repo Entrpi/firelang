@@ -12,7 +12,7 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir "$work/bin" "$work/.fire-build" "$work/lib" "$work/harness" "$work/harness/lab" \
       "$work/bootstrap" "$work/examples" "$work/examples/tools" "$work/examples/tools/nav" "$work/bench" "$work/runtime"
-cp .fire-build/code "$work/bin/"
+cp .fire-build/code .fire-build/fire-deadline "$work/bin/"
 for name in fgrep ffd fdu fjq fawk fnav; do cp ".fire-build/tools/$name" "$work/bin/"; done
 cp .fire-build/firec "$work/.fire-build/"
 export GOOS=darwin GOARCH=arm64
@@ -47,7 +47,7 @@ done
 mkdir "$work/runtime/tools"
 for name in bytes common count find select sum; do cp "runtime/tools/$name.fire" "$work/runtime/tools/"; done
 cp bootstrap/tools-runtime.sh bootstrap/link.sh bootstrap/build-cache.sh bootstrap/console.tbd bootstrap/project.sh bootstrap/tune.py "$work/bootstrap/"
-cp runtime/heap.c runtime/distances.c runtime/grid.h runtime/cache.c runtime/http.c runtime/chatgpt.c runtime/websocket.m runtime/metal.h runtime/metal.m runtime/parallel.m runtime/plan.h runtime/tune.m "$work/runtime/"
+cp runtime/heap.c runtime/distances.c runtime/grid.h runtime/cache.c runtime/deadline.c runtime/http.c runtime/chatgpt.c runtime/websocket.m runtime/metal.h runtime/metal.m runtime/parallel.m runtime/plan.h runtime/tune.m "$work/runtime/"
 cp bench/eval_providers.py bench/eval_responses.py bench/eval_interactions.py bench/eval_anthropic.py bench/eval_codemode.py bench/eval_swarm.py bench/eval_auto_swarm.py bench/eval_swarm_edit.py "$work/bench/"
 cp bench/climb_codemode.py bench/climb_swarm.py bench/climb_swarm_edit.py bench/code_walkthrough.py "$work/bench/"
 cp bench/diagonal.fire bench/levenshtein.fire bench/metal.fire bench/pairs.fire bench/levenshtein.m "$work/bench/"

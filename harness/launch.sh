@@ -9,6 +9,17 @@ if [ -x "$root/bin/code" ] && [ -f "$root/SHA256SUMS" ]; then
     bin="$root/bin/code"
     export FIRE_CODE_TOOLS="$root/bin"
 fi
+# Use the same trusted supervisor on macOS versions with and without timeout.
+export FIRE_CODE_DEADLINE="${bin%/*}/fire-deadline"
+if [ "$bin" = "$root/.fire-build/code" ] && { [ ! -x "$FIRE_CODE_DEADLINE" ] || [ "$root/runtime/deadline.c" -nt "$FIRE_CODE_DEADLINE" ]; }; then
+    tmp=$(mktemp -d "$root/.fire-build/deadline.XXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    /usr/bin/xcrun --sdk macosx clang -arch arm64 -std=c11 -Os -Wall -Wextra -Werror \
+        "$root/runtime/deadline.c" -o "$tmp/fire-deadline"
+    mv -f "$tmp/fire-deadline" "$FIRE_CODE_DEADLINE"
+    rmdir "$tmp"
+    trap - EXIT
+fi
 # Device sign-in is explicit and separate from inference. No browser launch.
 if [ "${1:-}" = login ] && [ "${2:-}" = chatgpt ]; then
     if [ "$#" -ne 2 ]; then
