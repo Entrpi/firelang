@@ -229,9 +229,13 @@ partial def loopMemory(e: u64, r: u64) : u64 :=
     let writeOp := if word then 4162873344 else if width = 4 then 3089131520 else if width = 2 then 2015389696 else 941647872;
     let write := emit(writeOp + idxMode + b);
     if b <= r then b else (let move := movReg(r, b); r)) else
-  let a := loopExpr(if fold then cell(addr + 2) else addr, r);
+  -- LDUR/STUR clear bit 24 and take a signed 9-bit byte displacement.
+  let back := if loopOn(8) && cell(addr) = 11 && cell(addr + 6) <= 2 then loopSmall(cell(addr + 3)) else 0;
+  let unscaled := back != 0 && back <= 256;
+  let a := loopExpr(if fold || unscaled then cell(addr + 2) else addr, r);
   if a = 32 then 32 else
-  let mode := a * 32 + (if fold then offset / width * 1024 else 0);
+  let mode := a * 32 + (if unscaled then (512 - back) * 4096 - 16777216 else
+                        if fold then offset / width * 1024 else 0);
   if load then (
     let op := if word then 4181721088 else if width = 4 then 3107979264 else if width = 2 then 2034237440 else 960495616;
     let read := emit(op + mode + r);
@@ -288,24 +292,29 @@ partial def loopExpr(e: u64, r: u64) : u64 :=
 
 -- Stage arguments before writing any parameter. A forwarded parameter
 -- changing position must be copied first, including through a let alias.
--- Only self-updates by a literal may be deferred to the commit pass.
+-- Commit in ascending order: a later parameter still holds its old value.
+-- Encode deferred self-updates as 32 for an immediate or 32 + register.
 partial def loopStage(e: u64, i: u64, r: u64) : bool :=
   if e = 0 then true else
-  let bump := loopOn(4) && (cell(e) = 10 || cell(e) = 11) && cell(cell(e + 2)) = 5 &&
-              loopRef(cell(e + 2)) = i && loopSmall(cell(e + 3)) < 4096;
+  let selfStep := loopOn(4) && (cell(e) = 10 || cell(e) = 11) && cell(cell(e + 2)) = 5 &&
+                  loopRef(cell(e + 2)) = i;
+  let rhs := cell(e + 3);
+  let stride := if selfStep && cell(e + 6) <= 2 && cell(rhs) = 5 then loopRef(rhs) else 0;
+  let bump := selfStep && (loopSmall(rhs) < 4096 || (stride > i && stride < 8));
   let v := if bump then i else loopExpr(e, r);
   if v = 32 then false else
   let copy := v < 8 && v != i;
   if copy && r >= 18 then false else
   let save := if copy then movReg(r, v) else 0;
   let reg := if copy then r else v;
-  let bind := put(e + 13, if bump then 32 else reg);
+  let bind := put(e + 13, if bump then 32 + stride else reg);
   loopStage(cell(e + 5), i + 1, loopFree(r, reg))
 
 partial def loopCommit(e: u64, i: u64) : u64 :=
   if e = 0 then 0 else
   let reg := cell(e + 13);
-  let move := if reg != 32 then movReg(i, reg) else
+  let move := if reg < 32 then movReg(i, reg) else
+    if reg > 32 then wordOp(cell(e), 0, i, i, reg - 32) else
     emit((if cell(e) = 10 then 2432696320 else 3506438144) + loopSmall(cell(e + 3)) * 1024 + i * 33);
   loopCommit(cell(e + 5), i + 1)
 
