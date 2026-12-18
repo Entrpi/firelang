@@ -1,0 +1,430 @@
+// Standalone C11 unit test for runtime/os.c:
+// clang -std=c11 -O2 -Wall -Wextra -Werror runtime/os.c bench/check_os_runtime.c -o /tmp/check_os_runtime && /tmp/check_os_runtime
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#else
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#endif
+
+#include "../runtime/os.h"
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define CHECK(cond) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+        exit(EXIT_FAILURE); \
+    } \
+} while (0)
+
+static FireBytes cbytes(const char *s) {
+    return (FireBytes){(const uint8_t *)s, strlen(s)};
+}
+
+static uint64_t unwrap_pair(FireBuffer *pair, uint64_t *err_out) {
+    CHECK(pair != NULL && pair->length == 2 && pair->error == 0);
+    uint64_t v = pair->words[0];
+    if (err_out) *err_out = pair->words[1];
+    free(pair);
+    return v;
+}
+
+static uint64_t expect_ok(FireBuffer *pair) {
+    uint64_t err = 999;
+    uint64_t v = unwrap_pair(pair, &err);
+    CHECK(err == 0);
+    return v;
+}
+
+static void expect_err(FireBuffer *pair, uint64_t want_err) {
+    uint64_t err = 0;
+    uint64_t v = unwrap_pair(pair, &err);
+    CHECK(v == 0 && err == want_err);
+}
+
+static void expect_fatal_fn(void (*fn)(void)) {
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        if (!freopen("/dev/null", "w", stderr)) _Exit(2);
+        fn();
+        _Exit(0);
+    }
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_FAILURE);
+}
+
+static void fatal_arg_oob(void) { (void)fire_os_arg_copy(99, NULL); }
+static void fatal_buf_get(void) { FireByteBuf *b = fire_os_buf_alloc(4); (void)fire_os_buf_get(b, 4); }
+static void fatal_buf_set(void) { FireByteBuf *b = fire_os_buf_alloc(4); (void)fire_os_buf_set(b, 4, 1); }
+static void fatal_buf_trunc(void) { FireByteBuf *b = fire_os_buf_alloc(4); (void)fire_os_buf_trunc(b, 5); }
+static void fatal_buf_copy(void) {
+    FireByteBuf *b = fire_os_buf_alloc(4);
+    FireBytes s = cbytes("hello");
+    (void)fire_os_buf_copy(b, 0, &s, 0, 5);
+}
+static void fatal_buf_overflow(void) { (void)fire_os_buf_alloc(FIRE_OS_MAX_BYTES + 1); }
+
+static void test_cli(void) {
+    fire_os_init_args(0, NULL);
+    CHECK(fire_os_argc() == 0);
+    char *argv[] = {(char *)"fprog", (char *)"--flag", (char *)"longer-argument-value", NULL};
+    fire_os_init_args(3, argv);
+    CHECK(fire_os_argc() == 3);
+
+    FireByteBuf *a0 = fire_os_arg_copy(0, NULL);
+    CHECK(fire_os_buf_len(a0) == 5 && memcmp(a0->data, "fprog", 5) == 0);
+
+    FireByteBuf *reused = fire_os_arg_copy(2, a0);
+    CHECK(reused == a0 && fire_os_buf_len(reused) == 21);
+    CHECK(memcmp(reused->data, "longer-argument-value", 21) == 0);
+
+    reused = fire_os_arg_copy(1, reused);
+    CHECK(fire_os_buf_len(reused) == 6 && fire_os_buf_cap(reused) >= 21);
+    CHECK(memcmp(reused->data, "--flag", 6) == 0);
+    CHECK(fire_os_buf_free(reused) == 0);
+
+    expect_fatal_fn(fatal_arg_oob);
+
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) fire_os_exit(42);
+    int st = 0;
+    CHECK(waitpid(pid, &st, 0) == pid);
+    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 42);
+}
+
+static void test_bytebuf(void) {
+    CHECK(fire_os_buf_free(NULL) == 0);
+    FireByteBuf *b = fire_os_buf_alloc(0);
+    CHECK(fire_os_buf_len(b) == 0 && fire_os_buf_cap(b) == 0);
+
+    b = fire_os_buf_grow(b, 10);
+    CHECK(fire_os_buf_len(b) == 10 && fire_os_buf_cap(b) >= 10);
+    for (uint64_t i = 0; i < 10; ++i) CHECK(fire_os_buf_get(b, i) == 0);
+
+    b = fire_os_buf_set(b, 5, 0x1ab);
+    CHECK(fire_os_buf_get(b, 5) == 0xab);
+    b = fire_os_buf_grow(b, 4); /* no-op when <= len */
+    CHECK(fire_os_buf_len(b) == 10 && fire_os_buf_get(b, 5) == 0xab);
+
+    b = fire_os_buf_trunc(b, 3);
+    CHECK(fire_os_buf_len(b) == 3 && fire_os_buf_cap(b) >= 10);
+    b = fire_os_buf_grow(b, 8); /* re-grow zeroes [3, 8) including stale byte 5 */
+    CHECK(fire_os_buf_len(b) == 8 && fire_os_buf_get(b, 5) == 0);
+
+    FireBytes src = cbytes("abcdef");
+    b = fire_os_buf_copy(b, 2, &src, 1, 4); /* "bcde" at [2..6) */
+    CHECK(memcmp(b->data + 2, "bcde", 4) == 0);
+
+    b = fire_os_buf_grow(b, 5000);
+    CHECK(fire_os_buf_len(b) == 5000 && fire_os_buf_cap(b) >= 5000);
+    CHECK(memcmp(b->data + 2, "bcde", 4) == 0);
+    CHECK(fire_os_buf_get(b, 4999) == 0);
+
+    /* Overlapping self-copy check */
+    FireBytes self_view = {b->data, b->len};
+    b = fire_os_buf_copy(b, 4, &self_view, 2, 4);
+    CHECK(memcmp(b->data + 4, "bcde", 4) == 0);
+
+    CHECK(fire_os_buf_free(b) == 0);
+    expect_fatal_fn(fatal_buf_get);
+    expect_fatal_fn(fatal_buf_set);
+    expect_fatal_fn(fatal_buf_trunc);
+    expect_fatal_fn(fatal_buf_copy);
+    expect_fatal_fn(fatal_buf_overflow);
+}
+
+static void join_path(char *out, size_t cap, const char *dir, const char *leaf) {
+    int n = snprintf(out, cap, "%s/%s", dir, leaf);
+    CHECK(n > 0 && (size_t)n < cap);
+}
+
+static void test_io_and_stat(const char *root) {
+    char p_file[512], p_link[512], p_sym[512], p_sub[512], p_denied[512];
+    join_path(p_file, sizeof(p_file), root, "data.txt");
+    join_path(p_link, sizeof(p_link), root, "hard.txt");
+    join_path(p_sym, sizeof(p_sym), root, "sym.txt");
+    join_path(p_sub, sizeof(p_sub), root, "sub");
+    join_path(p_denied, sizeof(p_denied), root, "noaccess.txt");
+    CHECK(mkdir(p_sub, 0755) == 0);
+
+    FireBytes fb_file = cbytes(p_file);
+    uint64_t fd = expect_ok(fire_os_open(&fb_file, FIRE_O_WRONLY | FIRE_O_CREAT | FIRE_O_TRUNC, 0644));
+    const char *msg = "0123456789abcdef_payload";
+    FireBytes payload = cbytes(msg);
+    CHECK(expect_ok(fire_os_write(fd, &payload)) == payload.len);
+    CHECK(fire_os_close(fd) == 0);
+    CHECK(fire_os_close(fd) == FIRE_OS_ERR_INVALID);
+
+    /* O_EXCL on existing fails */
+    expect_err(fire_os_open(&fb_file, FIRE_O_WRONLY | FIRE_O_CREAT | FIRE_O_EXCL, 0644), FIRE_OS_ERR_FAILURE);
+
+    /* Read + pread without advancing cursor */
+    fd = expect_ok(fire_os_open(&fb_file, FIRE_O_RDONLY, 0));
+    CHECK(fire_os_isatty(fd) == 0);
+    FireByteBuf *rb = fire_os_buf_alloc(64);
+    FireMutBytes mslice = {rb->data, 4};
+    CHECK(expect_ok(fire_os_read(fd, &mslice)) == 4);
+    CHECK(memcmp(rb->data, "0123", 4) == 0);
+
+    FireMutBytes pslice = {rb->data + 10, 6};
+    CHECK(expect_ok(fire_os_pread(fd, &pslice, 10)) == 6);
+    CHECK(memcmp(rb->data + 10, "abcdef", 6) == 0);
+
+    FireMutBytes rest = {rb->data + 4, 60};
+    CHECK(expect_ok(fire_os_read(fd, &rest)) == payload.len - 4);
+    CHECK(memcmp(rb->data, msg, payload.len) == 0);
+    FireMutBytes eof_slice = {rb->data, 16};
+    CHECK(expect_ok(fire_os_read(fd, &eof_slice)) == 0);
+    FireMutBytes zero_mut = {NULL, 0};
+    FireBytes zero_ro = {NULL, 0};
+    CHECK(expect_ok(fire_os_read(fd, &zero_mut)) == 0);
+    CHECK(expect_ok(fire_os_pread(fd, &zero_mut, 0)) == 0);
+    expect_err(fire_os_write(fd, &zero_ro), FIRE_OS_ERR_INVALID); /* EBADF on O_RDONLY fd */
+
+    /* Append + truncate + openat(FIRE_OS_AT_FDCWD) on dedicated file */
+    char p_app[512];
+    join_path(p_app, sizeof(p_app), root, "append.txt");
+    FireBytes fb_app = cbytes(p_app);
+    uint64_t afd = expect_ok(fire_os_openat(FIRE_OS_AT_FDCWD, &fb_app, FIRE_O_WRONLY | FIRE_O_CREAT | FIRE_O_TRUNC, 0644));
+    CHECK(expect_ok(fire_os_write(afd, &zero_ro)) == 0);
+    FireBytes ab = cbytes("ab"), cd = cbytes("cd");
+    CHECK(expect_ok(fire_os_write(afd, &ab)) == 2);
+    CHECK(fire_os_close(afd) == 0);
+    afd = expect_ok(fire_os_openat(FIRE_OS_AT_FDCWD, &fb_app, FIRE_O_WRONLY | FIRE_O_APPEND, 0));
+    CHECK(expect_ok(fire_os_write(afd, &cd)) == 2);
+    FireStat st_app;
+    CHECK(fire_os_fstat(afd, &st_app) == 0 && st_app.size == 4);
+    CHECK(fire_os_close(afd) == 0);
+    afd = expect_ok(fire_os_open(&fb_app, FIRE_O_WRONLY | FIRE_O_TRUNC, 0));
+    CHECK(fire_os_fstat(afd, &st_app) == 0 && st_app.size == 0);
+    CHECK(fire_os_close(afd) == 0);
+    CHECK(unlink(p_app) == 0);
+
+    /* >= 4096-byte path triggers heap allocation path in path_to_cstr */
+    char huge[4200];
+    memset(huge, 'a', sizeof(huge) - 1);
+    huge[sizeof(huge) - 1] = '\0';
+    FireBytes fb_huge = {(const uint8_t *)huge, sizeof(huge) - 1};
+    expect_err(fire_os_open(&fb_huge, FIRE_O_RDONLY, 0), FIRE_OS_ERR_INVALID);
+
+    /* Pipe isatty check */
+    int pfd[2];
+    CHECK(pipe(pfd) == 0);
+    CHECK(fire_os_isatty((uint64_t)pfd[0]) == 0);
+    CHECK(close(pfd[0]) == 0 && close(pfd[1]) == 0);
+
+    /* Hardlink + symlink stat verification */
+    CHECK(link(p_file, p_link) == 0);
+    CHECK(symlink(p_file, p_sym) == 0);
+
+    FireStat st_fd, st_link, st_sym, st_follow, st_sub;
+    CHECK(fire_os_fstat(fd, &st_fd) == 0);
+    CHECK(st_fd.kind == FIRE_DT_REG && st_fd.size == payload.len);
+    CHECK(st_fd.nlink == 2 && st_fd.blocks > 0 && (st_fd.mode & 0777) == 0644);
+    CHECK(fire_os_close(fd) == 0);
+
+    FireBytes fb_link = cbytes(p_link), fb_sym = cbytes(p_sym), fb_sub = cbytes(p_sub);
+    CHECK(fire_os_lstat(&fb_link, &st_link) == 0);
+    CHECK(st_link.dev == st_fd.dev && st_link.ino == st_fd.ino && st_link.nlink == 2);
+
+    CHECK(fire_os_lstat(&fb_sym, &st_sym) == 0);
+    CHECK(st_sym.kind == FIRE_DT_LNK && st_sym.ino != st_fd.ino);
+
+    CHECK(fire_os_fstatat(FIRE_OS_AT_FDCWD, &fb_sym, &st_follow, 0) == 0);
+    CHECK(st_follow.kind == FIRE_DT_REG && st_follow.ino == st_fd.ino);
+
+    CHECK(fire_os_lstat(&fb_sub, &st_sub) == 0);
+    CHECK(st_sub.kind == FIRE_DT_DIR);
+
+    /* openat + fstatat relative to root dirfd */
+    FireBytes fb_root = cbytes(root);
+    uint64_t dfd = expect_ok(fire_os_open(&fb_root, FIRE_O_RDONLY | FIRE_O_DIRECTORY | FIRE_O_NOFOLLOW, 0));
+    FireBytes leaf_data = cbytes("data.txt");
+    FireStat st_at;
+    CHECK(fire_os_fstatat(dfd, &leaf_data, &st_at, FIRE_AT_SYMLINK_NOFOLLOW) == 0);
+    CHECK(st_at.ino == st_fd.ino);
+    uint64_t f2 = expect_ok(fire_os_openat(dfd, &leaf_data, FIRE_O_RDONLY | FIRE_O_NOFOLLOW, 0));
+    CHECK(fire_os_close(f2) == 0);
+    FireBytes leaf_sym = cbytes("sym.txt");
+    expect_err(fire_os_openat(dfd, &leaf_sym, FIRE_O_RDONLY | FIRE_O_NOFOLLOW, 0), FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_close(dfd) == 0);
+
+    /* Error mapping tests */
+    char p_missing[512];
+    join_path(p_missing, sizeof(p_missing), root, "does_not_exist");
+    FireBytes fb_miss = cbytes(p_missing);
+    expect_err(fire_os_open(&fb_miss, FIRE_O_RDONLY, 0), FIRE_OS_ERR_MISSING);
+    CHECK(fire_os_lstat(&fb_miss, &st_at) == FIRE_OS_ERR_MISSING);
+    CHECK(st_at.ino == 0 && st_at.size == 0);
+
+    FireBytes nul_path = {(const uint8_t *)"bad\0path", 8};
+    expect_err(fire_os_open(&nul_path, FIRE_O_RDONLY, 0), FIRE_OS_ERR_INVALID);
+    expect_err(fire_os_open(&fb_file, 3, 0), FIRE_OS_ERR_INVALID);
+    expect_err(fire_os_open(&fb_file, 1ULL << 20, 0), FIRE_OS_ERR_INVALID);
+    expect_err(fire_os_open(&fb_file, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0), FIRE_OS_ERR_INVALID);
+    expect_err(fire_os_read(999999, &mslice), FIRE_OS_ERR_INVALID);
+    expect_err(fire_os_pread(0, &mslice, (uint64_t)INT64_MAX + 1), FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_fstatat(FIRE_OS_AT_FDCWD, &fb_file, &st_at, 99) == FIRE_OS_ERR_INVALID);
+
+    if (geteuid() != 0) {
+        FireBytes fb_den = cbytes(p_denied);
+        uint64_t df = expect_ok(fire_os_open(&fb_den, FIRE_O_WRONLY | FIRE_O_CREAT, 0000));
+        CHECK(fire_os_close(df) == 0);
+        expect_err(fire_os_open(&fb_den, FIRE_O_RDONLY, 0), FIRE_OS_ERR_DENIED);
+        CHECK(unlink(p_denied) == 0);
+    }
+
+    CHECK(fire_os_buf_free(rb) == 0);
+}
+
+static void test_dir(const char *root) {
+    char p_long[512];
+    char long_name[220];
+    memset(long_name, 'x', sizeof(long_name) - 1);
+    long_name[sizeof(long_name) - 1] = '\0';
+    join_path(p_long, sizeof(p_long), root, long_name);
+    FireBytes fb_long = cbytes(p_long);
+    uint64_t lf = expect_ok(fire_os_open(&fb_long, FIRE_O_WRONLY | FIRE_O_CREAT, 0644));
+    CHECK(fire_os_close(lf) == 0);
+
+    FireBytes fb_root = cbytes(root);
+    uint64_t dh = expect_ok(fire_os_opendir(&fb_root));
+    FireByteBuf *name = fire_os_buf_alloc(8); /* forces growth for 219-char filename */
+    int seen_data = 0, seen_sub = 0, seen_sym = 0, seen_long = 0;
+    for (;;) {
+        uint64_t tag = expect_ok(fire_os_readdir(dh, name));
+        if (tag == 0) break;
+        uint64_t dtype = tag - 1;
+        if (name->len == 8 && memcmp(name->data, "data.txt", 8) == 0) {
+            CHECK(dtype == FIRE_DT_REG || dtype == FIRE_DT_UNKNOWN);
+            seen_data = 1;
+        } else if (name->len == 3 && memcmp(name->data, "sub", 3) == 0) {
+            CHECK(dtype == FIRE_DT_DIR || dtype == FIRE_DT_UNKNOWN);
+            seen_sub = 1;
+        } else if (name->len == 7 && memcmp(name->data, "sym.txt", 7) == 0) {
+            CHECK(dtype == FIRE_DT_LNK || dtype == FIRE_DT_UNKNOWN);
+            seen_sym = 1;
+        } else if (name->len == sizeof(long_name) - 1 && memcmp(name->data, long_name, name->len) == 0) {
+            seen_long = 1;
+        }
+    }
+    CHECK(seen_data && seen_sub && seen_sym && seen_long);
+    CHECK(fire_os_closedir(dh) == 0);
+    CHECK(fire_os_closedir(dh) == FIRE_OS_ERR_INVALID);
+    expect_err(fire_os_readdir(dh, name), FIRE_OS_ERR_INVALID);
+    expect_err(fire_os_dirfd(dh), FIRE_OS_ERR_INVALID);
+
+    /* fdopendir + dirfd + fstatat test */
+    uint64_t dfd = expect_ok(fire_os_open(&fb_root, FIRE_O_RDONLY | FIRE_O_DIRECTORY | FIRE_O_NOFOLLOW, 0));
+    uint64_t dh2 = expect_ok(fire_os_fdopendir(dfd));
+    uint64_t inner_fd = expect_ok(fire_os_dirfd(dh2));
+    FireStat st;
+    FireBytes leaf = cbytes("data.txt");
+    CHECK(fire_os_fstatat(inner_fd, &leaf, &st, FIRE_AT_SYMLINK_NOFOLLOW) == 0);
+    CHECK(st.kind == FIRE_DT_REG);
+    CHECK(fire_os_closedir(dh2) == 0);
+
+    char p_file[512];
+    join_path(p_file, sizeof(p_file), root, "data.txt");
+    FireBytes fb_file = cbytes(p_file);
+    expect_err(fire_os_opendir(&fb_file), FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_buf_free(name) == 0);
+}
+
+typedef struct { const char *root; int id; } ThreadArg;
+
+static void *thread_worker(void *p) {
+    ThreadArg *arg = (ThreadArg *)p;
+    FireBytes fb_root = cbytes(arg->root);
+    FireByteBuf *name = fire_os_buf_alloc(16);
+    FireByteBuf *scratch = fire_os_buf_alloc(64);
+    for (int iter = 0; iter < 50; ++iter) {
+        uint64_t dh = expect_ok(fire_os_opendir(&fb_root));
+        uint64_t dfd = expect_ok(fire_os_dirfd(dh));
+        for (;;) {
+            uint64_t tag = expect_ok(fire_os_readdir(dh, name));
+            if (tag == 0) break;
+            FireStat st;
+            FireBytes nb = {name->data, name->len};
+            CHECK(fire_os_fstatat(dfd, &nb, &st, FIRE_AT_SYMLINK_NOFOLLOW) == 0);
+            if (st.kind == FIRE_DT_REG && name->len == 8 && memcmp(name->data, "data.txt", 8) == 0) {
+                uint64_t f = expect_ok(fire_os_openat(dfd, &nb, FIRE_O_RDONLY, 0));
+                scratch = fire_os_buf_grow(scratch, 128);
+                FireMutBytes dst = {scratch->data, 8};
+                CHECK(expect_ok(fire_os_pread(f, &dst, 10)) == 8);
+                CHECK(memcmp(scratch->data, "abcdef_p", 8) == 0);
+                CHECK(fire_os_close(f) == 0);
+            }
+        }
+        CHECK(fire_os_closedir(dh) == 0);
+    }
+    CHECK(fire_os_buf_free(name) == 0);
+    CHECK(fire_os_buf_free(scratch) == 0);
+    return NULL;
+}
+
+static void test_threads(const char *root) {
+    enum { N = 4 };
+    pthread_t th[N];
+    ThreadArg args[N];
+    for (int i = 0; i < N; ++i) {
+        args[i] = (ThreadArg){root, i};
+        CHECK(pthread_create(&th[i], NULL, thread_worker, &args[i]) == 0);
+    }
+    for (int i = 0; i < N; ++i) CHECK(pthread_join(th[i], NULL) == 0);
+}
+
+static void cleanup_dir(const char *root) {
+    FireBytes fb = cbytes(root);
+    uint64_t dh = expect_ok(fire_os_opendir(&fb));
+    FireByteBuf *name = fire_os_buf_alloc(32);
+    char child[512];
+    for (;;) {
+        uint64_t tag = expect_ok(fire_os_readdir(dh, name));
+        if (tag == 0) break;
+        if ((name->len == 1 && name->data[0] == '.') ||
+            (name->len == 2 && name->data[0] == '.' && name->data[1] == '.')) continue;
+        CHECK(name->len < 400);
+        char leaf[401];
+        memcpy(leaf, name->data, (size_t)name->len);
+        leaf[name->len] = '\0';
+        join_path(child, sizeof(child), root, leaf);
+        if (tag - 1 == FIRE_DT_DIR) CHECK(rmdir(child) == 0);
+        else CHECK(unlink(child) == 0);
+    }
+    CHECK(fire_os_closedir(dh) == 0);
+    CHECK(fire_os_buf_free(name) == 0);
+    CHECK(rmdir(root) == 0);
+}
+
+int main(void) {
+    char tmpl[] = "/tmp/fire-os-test.XXXXXX";
+    char *root = mkdtemp(tmpl);
+    CHECK(root != NULL);
+
+    test_cli();
+    test_bytebuf();
+    test_io_and_stat(root);
+    test_dir(root);
+    test_threads(root);
+    cleanup_dir(root);
+
+    printf("check_os_runtime: all tests passed\n");
+    return 0;
+}

@@ -1,0 +1,126 @@
+#ifndef FIRE_OS_H
+#define FIRE_OS_H
+
+#include <stdint.h>
+#include "heap.h"
+
+/* Matches bootstrap/slice.fire upper bound (2^44 bytes). */
+#define FIRE_OS_MAX_BYTES UINT64_C(17592186044416)
+
+/* Portable sentinel translated to platform AT_FDCWD (-2 on macOS, -100 on Linux). */
+#define FIRE_OS_AT_FDCWD UINT64_MAX
+
+/* Error IDs matching bootstrap/errors.fire (1..4 Disk.*, 5..8 Files.*, 9..12 Io.*). */
+enum {
+    FIRE_OS_OK          = 0,
+    FIRE_OS_ERR_MISSING = 9,   /* Io.Missing */
+    FIRE_OS_ERR_DENIED  = 10,  /* Io.Denied  */
+    FIRE_OS_ERR_INVALID = 11,  /* Io.Invalid */
+    FIRE_OS_ERR_FAILURE = 12   /* Io.Failure */
+};
+
+/* Portable open/openat flags translated to host O_* flags. */
+enum {
+    FIRE_O_RDONLY    = 0u,
+    FIRE_O_WRONLY    = 1u,
+    FIRE_O_RDWR      = 2u,
+    FIRE_O_ACCMODE   = 3u,
+    FIRE_O_CREAT     = 1u << 2,
+    FIRE_O_EXCL      = 1u << 3,
+    FIRE_O_TRUNC     = 1u << 4,
+    FIRE_O_APPEND    = 1u << 5,
+    FIRE_O_DIRECTORY = 1u << 6,
+    FIRE_O_NOFOLLOW  = 1u << 7,
+    FIRE_O_NONBLOCK  = 1u << 8,
+    FIRE_O_CLOEXEC   = 1u << 9
+};
+
+/* Portable fstatat flags. */
+enum {
+    FIRE_AT_SYMLINK_NOFOLLOW = 1u
+};
+
+/* Portable dirent / stat kind values matching POSIX DT_* across macOS & Linux. */
+enum {
+    FIRE_DT_UNKNOWN = 0,
+    FIRE_DT_FIFO    = 1,
+    FIRE_DT_CHR     = 2,
+    FIRE_DT_DIR     = 4,
+    FIRE_DT_BLK     = 6,
+    FIRE_DT_REG     = 8,
+    FIRE_DT_LNK     = 10,
+    FIRE_DT_SOCK    = 12,
+    FIRE_DT_WHT     = 14
+};
+
+#ifndef FIRE_BYTES_DEFINED
+#define FIRE_BYTES_DEFINED
+typedef struct FireBytes {
+    const uint8_t *ptr;
+    uint64_t len;
+} FireBytes;
+
+typedef struct FireMutBytes {
+    uint8_t *ptr;
+    uint64_t len;
+} FireMutBytes;
+#endif
+
+/* Owned growable byte buffer. Leading (data, len) layout matches FireBytes/FireMutBytes. */
+typedef struct FireByteBuf {
+    uint8_t *data;
+    uint64_t len;
+    uint64_t cap;
+    uint64_t error;
+} FireByteBuf;
+
+/* Portable 8-word stat record normalized across macOS and Linux. */
+typedef struct FireStat {
+    uint64_t dev;
+    uint64_t ino;
+    uint64_t mode;
+    uint64_t nlink;
+    uint64_t size;
+    uint64_t blocks;
+    uint64_t mtime_sec;
+    uint64_t kind;
+} FireStat;
+
+/* Cli */
+void fire_os_init_args(int argc, char **argv);
+uint64_t fire_os_argc(void);
+FireByteBuf *fire_os_arg_copy(uint64_t index, FireByteBuf *dst);
+_Noreturn void fire_os_exit(uint64_t code);
+
+/* ByteBuf */
+FireByteBuf *fire_os_buf_alloc(uint64_t len);
+uint64_t fire_os_buf_len(const FireByteBuf *buf);
+uint64_t fire_os_buf_cap(const FireByteBuf *buf);
+FireByteBuf *fire_os_buf_grow(FireByteBuf *buf, uint64_t new_len);
+FireByteBuf *fire_os_buf_trunc(FireByteBuf *buf, uint64_t new_len);
+uint64_t fire_os_buf_free(FireByteBuf *buf);
+uint64_t fire_os_buf_get(const FireByteBuf *buf, uint64_t index);
+FireByteBuf *fire_os_buf_set(FireByteBuf *buf, uint64_t index, uint64_t value);
+FireByteBuf *fire_os_buf_copy(FireByteBuf *dst, uint64_t dst_off,
+                              const FireBytes *src, uint64_t src_off, uint64_t n);
+
+/* Io (pair-returning ops yield FireBuffer[2] = { value, error }; status ops yield 0 or error) */
+FireBuffer *fire_os_open(const FireBytes *path, uint64_t flags, uint64_t mode);
+FireBuffer *fire_os_openat(uint64_t dirfd, const FireBytes *path, uint64_t flags, uint64_t mode);
+uint64_t fire_os_close(uint64_t fd);
+FireBuffer *fire_os_read(uint64_t fd, const FireMutBytes *dst);
+FireBuffer *fire_os_pread(uint64_t fd, const FireMutBytes *dst, uint64_t offset);
+FireBuffer *fire_os_write(uint64_t fd, const FireBytes *src);
+uint64_t fire_os_fstat(uint64_t fd, FireStat *out);
+uint64_t fire_os_lstat(const FireBytes *path, FireStat *out);
+uint64_t fire_os_fstatat(uint64_t dirfd, const FireBytes *path, FireStat *out, uint64_t flags);
+uint64_t fire_os_isatty(uint64_t fd);
+
+/* Dir */
+FireBuffer *fire_os_opendir(const FireBytes *path);
+FireBuffer *fire_os_fdopendir(uint64_t fd);
+FireBuffer *fire_os_dirfd(uint64_t dir_handle);
+FireBuffer *fire_os_readdir(uint64_t dir_handle, FireByteBuf *name_out);
+uint64_t fire_os_closedir(uint64_t dir_handle);
+
+#endif
