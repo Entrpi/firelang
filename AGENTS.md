@@ -14,7 +14,7 @@ These rules are mandatory for every agent and contributor working on this reposi
   - **Zero** external C libraries (no `cJSON`) masquerading as Fire.
 
 ## 3. Path 2 Commitment (Pure-Fire Drop-In CLIs)
-- Fire is migrating its five core CLI utilities (`fdu`, `ffd`, `fgrep`, `fjq`, `fawk`) off the transitional `--lib` + `tools_os.c` driver and narrow subset behavior to **true standalone pure-Fire drop-in replacements** compiled directly via `fire build` on top of a thin generic OS runtime (`runtime/`).
+- Fire's five core CLI utilities (`fdu`, `ffd`, `fgrep`, `fjq`, `fawk`) have landed as **true standalone pure-Fire drop-in replacements** compiled directly via `fire build` on top of a thin generic OS runtime (`runtime/`), off the transitional `--lib` + `tools_os.c` driver and narrow subset behavior; keep all new and changed CLI work pure Fire.
 
 ## 4. True Drop-In CLI Parity — Zero Test-Harness Normalization Hacks
 - Any CLI compared against upstream reference tools (`rg`, `fd`, `du`/`gdu`, `jq`, `awk`) or another language's drop-ins (`bgrep`, `bfd`, `bdu`, `bjq`, `bawk`) must accept identical standard flags and syntax and emit **byte-for-byte compatible stdout and exit codes**:
@@ -48,5 +48,5 @@ These rules are mandatory for every agent and contributor working on this reposi
 - **Mutation check ("invisible spark" discipline):** Verify nontrivial contracts by deliberately breaking the function body (e.g., returning a wrong constant, dropping a boundary guard, or flipping an edge-case branch) — or adding an edge-case `theorem` — and confirming `fire check` rejects the broken version before restoring the fix.
 
 ## 10. Trust / Axiom Transparency Rule
-- Whenever native C shims (`runtime/` or C drivers) or `--system` / `--system-scalar` / `--lib` code are linked, document every foreign symbol in the trust manifest (`--axioms` once landed).
+- Whenever native C shims (`runtime/` or C drivers) or `--system` / `--system-scalar` / `--lib` code are linked, document every foreign symbol in the trust manifest (`--axioms`: `./firec --axioms FILE.fire`).
 - **Never** present unverified C/FFI code, C-hosted `--lib` drivers, or `--system` binaries as formally proved Fire; explicitly distinguish proof-checked Fire functions from unproved foreign axioms.

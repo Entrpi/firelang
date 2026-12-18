@@ -1,0 +1,422 @@
+{
+  "utc": "2026-12-18T21:05:12.637330+00:00",
+  "os": "Darwin 27.0",
+  "machine": "arm64",
+  "threads": 1,
+  "seed": 20261225,
+  "quick": false,
+  "rounds": 6,
+  "warmups": 2,
+  "corpus": {
+    "access_tsv_bytes": 11669129,
+    "events_pretty_bytes": 3867861,
+    "events_ndjson_bytes": 1170188,
+    "corpus_all_bytes": 2382596,
+    "corpus_file_count": 400,
+    "repo_a_files": 1000
+  },
+  "references": {
+    "du": "/usr/bin/du",
+    "fd": "/Users/rachpradhan/.local/bin/fd",
+    "rg": "/opt/homebrew/Cellar/ripgrep/15.1.0/bin/rg",
+    "grep": "/usr/bin/grep",
+    "jq": "/usr/bin/jq",
+    "awk": "/usr/bin/awk"
+  },
+  "candidate_dir": "/Users/rachpradhan/.gemini/antigravity-cli/worktrees/145ec902-de76-4c39-9949-98ca5eadaf41/swarm-wave2c-bench-docs-7f224986/.fire-build/tools",
+  "results": [
+    {
+      "tool": "awk",
+      "name": "awk-access-filter-sum",
+      "note": "1-thread vs 1-thread",
+      "expected_sha256": "64bbfe7aa8bc3d83ddb35cc8c4b138df8c65ba881a66a89f49ccd0c9117273d2",
+      "ref_samples_ms": [
+        208.116083,
+        209.784708,
+        208.253042,
+        208.865875,
+        208.503208,
+        208.599583
+      ],
+      "cand_samples_ms": [
+        625.758708,
+        618.53475,
+        634.160916,
+        632.652416,
+        621.682292,
+        622.458334
+      ],
+      "ref_median_ms": 208.5513955,
+      "cand_median_ms": 624.108521,
+      "speedup_ref_over_cand": 0.3341588657784085
+    },
+    {
+      "tool": "awk",
+      "name": "awk-access-status-hist",
+      "note": "1-thread vs 1-thread; sorted for unordered for(k in c)",
+      "expected_sha256": "2310226fc90b8ec080cc01233fceea8de571bacd552489f9e97e0e7a64bab65e",
+      "ref_samples_ms": [
+        217.115167,
+        214.4935,
+        219.555875,
+        215.44525,
+        214.206375,
+        215.161
+      ],
+      "cand_samples_ms": [
+        614.073458,
+        603.628833,
+        615.089041,
+        612.330833,
+        608.914459,
+        612.787625
+      ],
+      "ref_median_ms": 215.303125,
+      "cand_median_ms": 612.559229,
+      "speedup_ref_over_cand": 0.3514813177355622
+    },
+    {
+      "tool": "awk",
+      "name": "awk-access-coerce-regex",
+      "note": "1-thread vs 1-thread",
+      "expected_sha256": "1a9a2d062f6f9e705f88e69df92ef461afedf09555b5a38145398da95e21d038",
+      "ref_samples_ms": [
+        237.764167,
+        238.716334,
+        240.664875,
+        239.853625,
+        238.78475,
+        238.731041
+      ],
+      "cand_samples_ms": [
+        1288.960417,
+        1297.630458,
+        1300.273458,
+        1291.8195,
+        1305.979709,
+        1300.117292
+      ],
+      "ref_median_ms": 238.75789550000002,
+      "cand_median_ms": 1298.873875,
+      "speedup_ref_over_cand": 0.1838191529566333
+    },
+    {
+      "tool": "jq",
+      "name": "jq-pretty-filter",
+      "note": "1-thread vs 1-thread; >1 MiB pretty mixed-key JSON",
+      "expected_sha256": "f5b739a9d50ef6bfe5997a6809ae0ea50bbab51eab067e50baf6e8e41185182d",
+      "ref_samples_ms": [
+        89.840417,
+        85.288958,
+        85.45275,
+        85.953417,
+        88.343083,
+        87.922375
+      ],
+      "cand_samples_ms": [
+        83.495667,
+        74.436834,
+        79.967125,
+        77.215459,
+        83.026917,
+        74.535167
+      ],
+      "ref_median_ms": 86.937896,
+      "cand_median_ms": 78.591292,
+      "speedup_ref_over_cand": 1.1062026566505612
+    },
+    {
+      "tool": "jq",
+      "name": "jq-ndjson-construct",
+      "note": "1-thread vs 1-thread; NDJSON streaming",
+      "expected_sha256": "883744516d4397786b084b918ed9423066bc12993baf8c43f8ca624153406030",
+      "ref_samples_ms": [
+        59.486083,
+        57.200167,
+        57.246,
+        57.258,
+        58.4135,
+        57.15775
+      ],
+      "cand_samples_ms": [
+        121.70675,
+        120.693667,
+        120.853167,
+        121.154083,
+        120.853,
+        120.930458
+      ],
+      "ref_median_ms": 57.252,
+      "cand_median_ms": 120.8918125,
+      "speedup_ref_over_cand": 0.47358045856083103
+    },
+    {
+      "tool": "jq",
+      "name": "jq-pretty-sort-keys",
+      "note": "1-thread vs 1-thread; -S recursive key sort",
+      "expected_sha256": "7c87d998d992a7d044571e717f0427a6e3fa69b94caaaa3c6c44e33e8807d734",
+      "ref_samples_ms": [
+        79.648042,
+        82.603708,
+        81.293292,
+        80.935375,
+        82.913167,
+        80.729084
+      ],
+      "cand_samples_ms": [
+        52.559167,
+        51.750625,
+        53.648959,
+        52.948333,
+        54.544583,
+        55.477458
+      ],
+      "ref_median_ms": 81.11433349999999,
+      "cand_median_ms": 53.298646,
+      "speedup_ref_over_cand": 1.521883567173545
+    },
+    {
+      "tool": "grep",
+      "name": "grep-short-literal-1t",
+      "note": "1-thread vs 1-thread (rg -j 1)",
+      "expected_sha256": "be924e20a99f316b79871d4530ba481bb3cc2a00cd478dfce390c2dc8e6f0dac",
+      "ref_samples_ms": [
+        6.13225,
+        5.427125,
+        6.459167,
+        5.446375,
+        5.625125,
+        5.589458
+      ],
+      "cand_samples_ms": [
+        5.377042,
+        5.396875,
+        5.049917,
+        5.438708,
+        4.910542,
+        5.584959
+      ],
+      "ref_median_ms": 5.6072915,
+      "cand_median_ms": 5.3869585,
+      "speedup_ref_over_cand": 1.0409011875625178
+    },
+    {
+      "tool": "grep",
+      "name": "grep-long-literal-1t",
+      "note": "1-thread vs 1-thread (rg -j 1)",
+      "expected_sha256": "e2bc155baef0f9fb2480119175ff9c269084cb40341b5720542fc58a43d74965",
+      "ref_samples_ms": [
+        5.087041,
+        5.008584,
+        5.01,
+        5.369917,
+        5.164208,
+        5.201791
+      ],
+      "cand_samples_ms": [
+        4.188959,
+        4.615458,
+        4.927084,
+        4.827625,
+        4.813375,
+        4.980708
+      ],
+      "ref_median_ms": 5.125624500000001,
+      "cand_median_ms": 4.8205,
+      "speedup_ref_over_cand": 1.0632972720672131
+    },
+    {
+      "tool": "grep",
+      "name": "grep-regex-1t",
+      "note": "1-thread vs 1-thread (rg ERE default vs fgrep -E)",
+      "expected_sha256": "b8594386af2a831ef022c97a060fd909698d45b7a264e108ce6ea4a4f4e6fa5f",
+      "ref_samples_ms": [
+        5.977,
+        7.4665,
+        5.341375,
+        6.417667,
+        6.035875,
+        5.903
+      ],
+      "cand_samples_ms": [
+        99.410959,
+        101.908417,
+        99.722625,
+        100.729167,
+        100.669917,
+        100.122292
+      ],
+      "ref_median_ms": 6.0064375000000005,
+      "cand_median_ms": 100.3961045,
+      "speedup_ref_over_cand": 0.05982739599224191
+    },
+    {
+      "tool": "grep",
+      "name": "grep-multifile-matched",
+      "note": "matched concurrency (-j 1 for rg)",
+      "expected_sha256": "ac9da0f84e056b953d3546eb54d6013c5b8d1ee91be3061965a8f656faa697cf",
+      "ref_samples_ms": [
+        14.844958,
+        13.893667,
+        16.13725,
+        15.181833,
+        16.174042,
+        15.411959
+      ],
+      "cand_samples_ms": [
+        10.04375,
+        10.565,
+        12.378083,
+        11.28725,
+        11.514084,
+        11.35575
+      ],
+      "ref_median_ms": 15.296896,
+      "cand_median_ms": 11.3215,
+      "speedup_ref_over_cand": 1.3511368634898202
+    },
+    {
+      "tool": "fd",
+      "name": "fd-ext-fire",
+      "note": "matched -j 1",
+      "expected_sha256": "0dbf4b74543a29c31f6b7575447d9b60ce334469fe7da25070479a994f991d46",
+      "ref_samples_ms": [
+        9.395083,
+        10.497,
+        9.78775,
+        11.404042,
+        9.595083,
+        10.325083
+      ],
+      "cand_samples_ms": [
+        45.128625,
+        41.706334,
+        46.621833,
+        46.132708,
+        46.947583,
+        45.888917
+      ],
+      "ref_median_ms": 10.056416500000001,
+      "cand_median_ms": 46.0108125,
+      "speedup_ref_over_cand": 0.2185663750232622
+    },
+    {
+      "tool": "fd",
+      "name": "fd-regex-hidden-path",
+      "note": "matched -j 1",
+      "expected_sha256": "0ee4c61fe7966306cc6475775e8308298beaf16a7425839b394c36ce8319dae5",
+      "ref_samples_ms": [
+        24.276625,
+        23.754916,
+        25.453625,
+        24.097,
+        24.594208,
+        22.33525
+      ],
+      "cand_samples_ms": [
+        59.4515,
+        57.986459,
+        56.870625,
+        59.658834,
+        56.693417,
+        55.853209
+      ],
+      "ref_median_ms": 24.186812500000002,
+      "cand_median_ms": 57.428542,
+      "speedup_ref_over_cand": 0.4211636175614558
+    },
+    {
+      "tool": "fd",
+      "name": "fd-noignore-glob",
+      "note": "matched -j 1",
+      "expected_sha256": "d9afe368219fe5a6059c73d494836e5497c81decd859a1fbeebefd177f4ac0a5",
+      "ref_samples_ms": [
+        9.41075,
+        11.478541,
+        9.833333,
+        9.646875,
+        8.953084,
+        9.836875
+      ],
+      "cand_samples_ms": [
+        46.05575,
+        49.203125,
+        46.86375,
+        45.679625,
+        44.807167,
+        46.00375
+      ],
+      "ref_median_ms": 9.740103999999999,
+      "cand_median_ms": 46.02975,
+      "speedup_ref_over_cand": 0.21160453836920684
+    },
+    {
+      "tool": "du",
+      "name": "du-posix-summary-k",
+      "note": "1-thread POSIX -s -k with cross-dir hardlink dedup",
+      "expected_sha256": "8063b3e3b9f1f834e00b77e4496150a2fd98e27cdb8bd7541d1bdfaa379ac12c",
+      "ref_samples_ms": [
+        7.056,
+        6.944375,
+        6.761208,
+        6.334708,
+        6.327041,
+        6.322166
+      ],
+      "cand_samples_ms": [
+        7.740917,
+        7.623958,
+        7.136667,
+        7.763708,
+        7.190791,
+        6.986292
+      ],
+      "ref_median_ms": 6.5479579999999995,
+      "cand_median_ms": 7.4073744999999995,
+      "speedup_ref_over_cand": 0.883978257073407
+    },
+    {
+      "tool": "du",
+      "name": "du-posix-depth-c",
+      "note": "POSIX -d 2 -c",
+      "expected_sha256": "785a9f273f49ef952289deb65173b83e1665b11dea9b407a50b14d9db5f94df0",
+      "ref_samples_ms": [
+        5.884625,
+        6.087416,
+        6.156959,
+        6.250208,
+        6.304667,
+        6.038125
+      ],
+      "cand_samples_ms": [
+        6.513334,
+        6.753583,
+        6.805333,
+        6.692375,
+        6.855833,
+        6.638917
+      ],
+      "ref_median_ms": 6.1221875,
+      "cand_median_ms": 6.7229790000000005,
+      "speedup_ref_over_cand": 0.910636118304103
+    },
+    {
+      "tool": "du",
+      "name": "du-apparent-bytes",
+      "note": "Python GNU du -b oracle (gdu absent)",
+      "expected_sha256": "1c7df3bccc3cc1f1ea311bd1aa64b3f5522f1a7e56bd9808ed398d335be76ef2",
+      "ref_samples_ms": [],
+      "cand_samples_ms": [
+        7.307167,
+        6.923291,
+        7.302958,
+        7.430958,
+        7.395208,
+        7.017584
+      ],
+      "ref_median_ms": null,
+      "cand_median_ms": 7.3050625,
+      "speedup_ref_over_cand": null
+    }
+  ]
+}
