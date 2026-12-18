@@ -28,7 +28,7 @@ partial def atomCall(e: u64, env: u64, op: u64) : u64 :=
   let effect := atomEffect(t);
   let ty := if cell(a) = 5 then tyExpr(a, env, 0) else 0;
   if cell(a) != 5 || (ty != 8 && ty != 11) then fail(pos(t), "expected a named Atomics value or AtomicWords slice") else
-  let sliceMark := if ty = 11 then put(108, 1) else 0;
+  let sliceMark := if ty = 11 then put(108, 1) else put(106, 1);
   let extra := tyArgs(t, cell(a + 5), 0, env, if op = 64 then 1 else if op = 68 then 3 else 2, 0);
   let tag := put(e, op);
   let opaque := serviceRecord(e);

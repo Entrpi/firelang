@@ -54,10 +54,10 @@ partial def heapCallback(e: u64, last: u64, op: u64) : u64 :=
 partial def heapCall(e: u64, env: u64, op: u64) : u64 :=
   let t := cell(e + 1);
   let a := cell(e + 2);
-  let heap := put(106, 1);
   if a = 0 then fail(pos(t), "missing buffer argument") else
-  if op = 63 then atomFor(e, env) else
   if op > 63 then atomCall(e, env, op) else
+  let heap := put(106, 1);
+  if op = 63 then atomFor(e, env) else
   if op = 42 && cell(107) = 0 then fail(pos(t), "all is only available in requires, ensures and theorems") else
   let head := if op = 35 || op = 36 || op = 39 || op = 42 then heapRead(a, env, t, op = 35) else
               tyExpr(a, env, if op = 34 then 1 else 4);

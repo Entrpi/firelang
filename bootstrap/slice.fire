@@ -58,7 +58,7 @@ partial def sliceCall(e: u64, env: u64, op: u64) : u64 :=
   1
 
 partial def smSlicePrelude() : u64 :=
-  smText("(declare-datatypes () ((Words (words (wlen (_ BitVec 64)) (wdata (Array (_ BitVec 64) (_ BitVec 64))))))) ")
+  smText("(declare-sort Words 0) (declare-fun wlen (Words) (_ BitVec 64)) (declare-fun wget (Words (_ BitVec 64)) (_ BitVec 64)) ")
 
 partial def smSliceBound(p: u64) : u64 :=
   let head := smName("(assert (bvule (wlen v", p);
@@ -72,18 +72,18 @@ partial def smSliceTerm(e: u64) : u64 :=
     let sl := smTerm(a);
     smText(")")
   ) else if op = 44 then (
-    let head := smText("(bvand (select (wdata ");
+    let head := smText("(bvand (wget ");
     let sl := smTerm(a);
-    let sp := smText(") ");
+    let sp := smText(" ");
     let idx := smTerm(cell(a + 5));
     smText(") (_ bv4294967295 64))")
   ) else if op = 82 && cell(a + 6) = 10 then (
     let head := smName("(bvand io", e);
     smText(" (_ bv255 64))")
   ) else if op = 82 then (
-    let head := smText("(bvand (select (wdata ");
+    let head := smText("(bvand (wget ");
     let sl := smTerm(a);
-    let sp := smText(") ");
+    let sp := smText(" ");
     let idx := smTerm(cell(a + 5));
     smText(") (_ bv255 64))")
   ) else (
