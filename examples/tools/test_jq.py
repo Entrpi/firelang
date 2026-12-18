@@ -71,7 +71,7 @@ def main():
     payload = b'z' * (1048576 - 2)
     check(b'"' + payload + b'"', payload + b'\n', '.')
     check(b'"' + payload + b'!"', b'', '.', error=b'input exceeds 1 MiB')
-    if sys.platform == 'darwin':
+    if sys.platform in ('darwin', 'linux'):
         syms = subprocess.run(['nm', '-u', str(exe)], capture_output=True, text=True)
         if 'cjson' in syms.stdout.lower():
             raise AssertionError('fjq unexpectedly references cJSON symbols')

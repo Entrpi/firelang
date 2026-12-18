@@ -111,10 +111,14 @@ def check_rejections():
         if result.returncode == 0 or message not in err:
             raise AssertionError(f'{name}: expected {message!r}, got {err.strip()!r}')
     src = case('f', 'fileBytes', 'a') + '#eval f()\n'
-    for target in ('linux-x64', 'linux-arm64', 'macos-x64', 'windows-arm64'):
+    for target in ('macos-x64', 'windows-x64', 'windows-arm64'):
         err = compile_text(src, f'--{target}').stderr.decode()
-        if 'Files operations require Apple Silicon (macOS arm64)' not in err:
+        if 'Files operations require macOS arm64 or Linux (x64/arm64)' not in err:
             raise AssertionError(f'{target}: {err.strip()!r}')
+    for target in ('linux-x64', 'linux-arm64', 'macos-arm64'):
+        res = compile_text(src, f'--{target}')
+        if res.returncode != 0:
+            raise AssertionError(f'{target}: {res.stderr.decode().strip()!r}')
 
 
 def write_fixtures(top):
@@ -434,8 +438,9 @@ def runConcurrent(n: u64, slot: u64) : u64 uses [Atomic, Files.Read] :=
 
 
 def main():
-    if not (platform.system() == 'Darwin' and platform.machine() == 'arm64'):
-        print('SKIP: Files.* requires Apple Silicon')
+    if not ((platform.system() == 'Darwin' and platform.machine() == 'arm64')
+            or (platform.system() == 'Linux' and platform.machine() in ('x86_64', 'amd64', 'aarch64', 'arm64'))):
+        print('SKIP: Files.* requires macOS arm64 or Linux (x64/arm64)')
         return 0
     if os.geteuid() == 0:
         print('SKIP: permission cases need a non-root user')

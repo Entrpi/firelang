@@ -1,0 +1,40 @@
+-- Linux size scan using fdopendir/readdir/fstatat, with depth-0 worker flush.
+partial def duFreeQueued(jobs: u64, i: u64, n: u64) : u64 :=
+  if i >= n then 0 else
+  let drop := sys_free(ptr(jobs, 12 + i));
+  duFreeQueued(jobs, i + 1, n)
+
+partial def duFlushLinux(fd: u64, prefix: u64, acc: u64) : u64 :=
+  let jobs := ptr(rtRoot(), 20);
+  let n := ptr(jobs, 0);
+  if n = 0 then acc else
+  let total := if libraryFailed() then (let reset := store(jobs, 0, 0); acc) else duJoin(fd, prefix, acc);
+  let freed := duFreeQueued(jobs, 0, n);
+  total
+
+partial def duLinuxRead(dir: u64, fd: u64, prefix: u64, depth: u64, acc: u64) : u64 :=
+  if libraryFailed() then acc else
+  let clear := osClearErrno();
+  let entry := sys_readdir(dir);
+  if entry = 0 then (if osErrno() = 0 then acc else treeFailure(prefix, acc)) else
+  let name := osDirentName(entry);
+  if eq(name, ".") || eq(name, "..") || duHidden(name) then duLinuxRead(dir, fd, prefix, depth, acc) else
+  let isDir := sys_fire_os_dirent_type(entry) = 4 ||
+    (sys_fire_os_dirent_type(entry) = 0 && osStatAt(fd, name, rtRoot()) = 0 && ptr(rtRoot(), 2) = 4);
+  let next := if depth = 0 && isDir then (
+    let queued := duQueue(cat(name, ""), acc);
+    if ptr(ptr(rtRoot(), 20), 0) >= 1024 then duFlushLinux(fd, prefix, queued) else queued)
+  else (
+    let path := cat(prefix, name);
+    let value := if isDir then duWalk(fd, name, path, depth + 1, acc)
+                 else treeEntry(fd, name, path, prefix, depth, acc);
+    let release := sys_free(path);
+    value);
+  duLinuxRead(dir, fd, prefix, depth, next)
+
+partial def duRunDir(fd: u64, path: u64, prefix: u64, depth: u64, acc: u64) : u64 :=
+  let dir := sys_fdopendir(fd);
+  if dir = 0 then treeLost(fd, path, acc) else
+  let next := duLinuxRead(dir, fd, prefix, depth, acc);
+  let total := if depth = 0 then duFlushLinux(fd, prefix, next) else next;
+  if sys_closedir(dir) != 0 then treeFailure(path, total) else total

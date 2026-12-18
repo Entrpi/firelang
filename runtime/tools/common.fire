@@ -5,24 +5,23 @@ partial def toolComponent(parent: u64, name: u64, directory: bool) : u64 :=
   let slash := sys_strchr(name, 47);
   let end := if slash = 0 then 0 else rtSetByte(slash, 0);
   if rtByte(name) = 0 || rtByte(name) = 46 then die("tools: expected visible relative path components") else
-  -- Darwin O_NOFOLLOW | (O_DIRECTORY or O_NONBLOCK). A FIFO must not
-  -- block us before the regular file check below.
-  let flags := if directory || slash != 0 then 1048832 else 260;
-  let fd := sys_openat(parent, name, flags) % 4294967296;
+  -- O_NOFOLLOW | (O_DIRECTORY or O_NONBLOCK). A FIFO must not block us
+  -- before the regular file check below.
+  let fd := if directory || slash != 0 then osOpenDirAt(parent, name) else osOpenFileAt(parent, name);
   if fd >= 2147483648 then die("tools: cannot open path or follow symbolic link") else
   if parent != 0 - 2 && sys_close(parent) != 0 then die("tools: cannot close directory") else
   if slash = 0 then fd else toolComponent(fd, slash + 1, directory)
 
 partial def toolOpen(path: u64, directory: bool) : u64 :=
   if directory && eq(path, ".") then (
-    let cwd := sys_open(".", 1048832) % 4294967296;
+    let cwd := osOpenDirAt(0 - 2, ".");
     if cwd >= 2147483648 then die("tools: cannot open working directory") else cwd) else
   let copy := cat(path, "");
   let fd := toolComponent(0 - 2, copy, directory);
   let free := sys_free(copy);
   if directory then fd else
   let stat := buf(144);
-  if sys_fstat(fd, stat) != 0 || rtHalf(stat + 4) / 4096 != 8 then die("tools: expected regular file") else
+  if osStatFd(fd, stat) != 0 || ptr(stat, 2) != 8 then die("tools: expected regular file") else
   let release := sys_free(stat);
   fd
 

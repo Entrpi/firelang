@@ -92,9 +92,9 @@ partial def treeFile(path: u64, name: u64, size: u64, acc: u64, parent: u64) : u
   let n := len(name);
   if n < 6 || !eq(name + n - 5, ".fire") then acc else
   if size > 262144 || ptr(rtRoot(), 22) + size > 8388608 then die("fnav: limit 256 KiB/source, 8 MiB total") else
-  let fd := sys_openat(parent, name, 260) % 4294967296;
-  if fd >= 2147483648 || sys_fstat(fd, rtRoot()) != 0 || rtHalf(rtRoot() + 4) / 4096 != 8 ||
-    rtHalf(rtRoot() + 6) != 1 || ptr(rtRoot(), 12) != size then die("fnav: source changed during scan") else
+  let fd := osOpenFileAt(parent, name);
+  if fd >= 2147483648 || osStatFd(fd, rtRoot()) != 0 || ptr(rtRoot(), 2) != 8 ||
+    ptr(rtRoot(), 3) != 1 || ptr(rtRoot(), 4) != size then die("fnav: source changed during scan") else
   let data := buf(size + 1);
   let end := navRead(fd, data, size + 1);
   let closed := sys_close(fd);

@@ -1,0 +1,45 @@
+-- macOS arm64 OS adapters for Fire tools and Files.* runtime.
+partial def osErrno() : u64 := rtWord(sys___error())
+
+partial def osClearErrno() : u64 := sys_memset(sys___error(), 0, 4)
+
+-- ENOENT -> Missing (5); EPERM/EACCES/ENOTDIR/EISDIR/ELOOP -> Denied (6).
+partial def fileErrorCode() : u64 :=
+  let e := osErrno();
+  if e = 2 then 5 else if e = 1 || e = 13 || e = 20 || e = 21 || e = 62 then 6 else 8
+
+-- O_RDONLY | O_DIRECTORY | O_NOFOLLOW (0x100100) and O_RDONLY | O_NONBLOCK | O_NOFOLLOW (0x104).
+partial def osOpenDirAt(parent: u64, name: u64) : u64 :=
+  sys_openat(parent, name, 1048832) % 4294967296
+
+partial def osOpenFileAt(parent: u64, name: u64) : u64 :=
+  sys_openat(parent, name, 260) % 4294967296
+
+-- Normalize Darwin arm64 struct stat (144 B) into words 0..6:
+-- 0 dev, 1 ino, 2 kind (mode >> 12), 3 nlink, 4 size, 5 sec, 6 nsec.
+partial def osPackStat(st: u64) : u64 :=
+  let dev := rtWord(st);
+  let ino := ptr(st, 1);
+  let kind := rtHalf(st + 4) / 4096;
+  let nlink := rtHalf(st + 6);
+  let size := ptr(st, 12);
+  let sec := ptr(st, 6);
+  let nsec := ptr(st, 7);
+  let w0 := store(st, 0, dev);
+  let w1 := store(st, 1, ino);
+  let w2 := store(st, 2, kind);
+  let w3 := store(st, 3, nlink);
+  let w4 := store(st, 4, size);
+  let w5 := store(st, 5, sec);
+  let w6 := store(st, 6, nsec);
+  0
+
+partial def osStatFd(fd: u64, out: u64) : u64 :=
+  if sys_fstat(fd, out) != 0 then 1 else osPackStat(out)
+
+partial def osStatAt(fd: u64, name: u64, out: u64) : u64 :=
+  if sys_fstatat(fd, name, out, 32) != 0 then 1 else osPackStat(out)
+
+partial def osDirentName(entry: u64) : u64 := entry + 21
+
+partial def osDirentIsReg(entry: u64) : bool := rtByte(entry + 20) = 8

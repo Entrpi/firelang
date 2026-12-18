@@ -382,21 +382,36 @@ fi
 if [ -n "$target" ]; then
     "$compiler" "--$target" < "$input" > "$work/main.o"
     command -v zig >/dev/null || { echo 'Install Zig for cross-linking.' >&2; exit 1; }
+    opt_flag=
     case $optimization in
-        fast) set -- -O3 ;;
-        small) set -- -Oz ;;
-        release) set -- -O2 ;;
-        dev) set -- ;;
+        fast) opt_flag=-O3 ;;
+        small) opt_flag=-Oz ;;
+        release) opt_flag=-O2 ;;
+        dev) opt_flag= ;;
     esac
+    set --
     # The host nm need not support the target's object format.
-    imports=$(LC_ALL=C grep -aoE 'fire_distances|fire_heap_|fire_disk_' "$work/main.o" || :)
+    imports=$(LC_ALL=C grep -aoE 'fire_distances|fire_heap_|fire_disk_|fire_tools_[a-z]+' "$work/main.o" || :)
+    case $imports in *fire_tools_*)
+        case $target in
+            linux-x64|linux-arm64) ;;
+            *) echo 'tool and Files operations require macOS arm64 or Linux (x64/arm64)' >&2; exit 1 ;;
+        esac
+        if [ -f "$root/THIRD_PARTY_NOTICES.txt" ]; then
+            tool_lib=$root/runtime/tools.a
+            [ -f "$tool_lib" ] && [ ! -L "$tool_lib" ] || fail 'Fire tool runtime missing'
+        else
+            tool_work=$(mktemp -d "$work/fire-tools.XXXXXXXX")
+            FIRE_TOOLS_ZIG_TRIPLE=$triple /bin/sh "$root/bootstrap/tools-runtime.sh" "$root" "$tool_work" "$imports" "$target"
+            tool_lib=$tool_work/tools.a
+        fi
+        set -- "$@" "$tool_lib" ;;
+    esac
     case $imports in *fire_disk_*) set -- "$@" -pthread "$root/runtime/disk.c" ;; esac
     case $imports in *fire_distances*) set -- "$@" -DFIRE_GRID_CPU_ONLY "$root/runtime/distances.c" ;; esac
-    case $imports in *fire_heap_*)
-        set -- "$@" "$root/runtime/heap.c"
-        case $target in linux-*) set -- "$@" -pthread ;; esac ;;
-    esac
-    zig cc -target "$triple" -s "$@" "$work/main.o" -o "$work/program$suffix"
+    case $imports in *fire_heap_*) set -- "$@" "$root/runtime/heap.c" ;; esac
+    case $target:$imports in linux-*:*fire_heap_*|linux-*:*fire_tools_*) set -- "$@" -pthread ;; esac
+    zig cc -target "$triple" -s ${opt_flag:+"$opt_flag"} "$work/main.o" "$@" -o "$work/program$suffix"
 else
     kind=program
     case $action in tune|evolve) kind=$action ;; esac

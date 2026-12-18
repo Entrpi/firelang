@@ -31,7 +31,7 @@ mkdir "$release"
 drivers='firec firec.cmd bootstrap/driver.ps1 bootstrap/windows.ps1 bootstrap/link.sh bootstrap/build-cache.sh bootstrap/proofcache.c bootstrap/console.tbd bootstrap/project.sh bootstrap/project.ps1 VERSION LICENSE runtime/heap.c runtime/heap.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/metal.m runtime/metal.h runtime/plan.h runtime/parallel.m bench/levenshtein.m'
 # The arm64 kit links tools from a single static archive. Its trusted
 # build inputs are part of the release consistency check, not the kit.
-tool_inputs='bootstrap/tools-runtime.sh harness/base.fire examples/tools/fault.fire examples/tools/tree.fire examples/tools/du_scan.fire examples/tools/du_worker.fire examples/tools/ffd.fire examples/tools/fgrep.fire examples/tools/grep_worker.fire examples/tools/fawk.fire examples/tools/fjq.fire examples/tools/parallel.s examples/tools/search.s'
+tool_inputs='bootstrap/tools-runtime.sh harness/base.fire examples/tools/fault.fire examples/tools/tree.fire examples/tools/du_scan.fire examples/tools/du_worker.fire examples/tools/ffd.fire examples/tools/fgrep.fire examples/tools/grep_worker.fire examples/tools/fawk.fire examples/tools/fjq.fire examples/tools/parallel.s examples/tools/search.s runtime/tools/linux_sys.c'
 # Refuse a mixed release if the compiler, CLI or tools change during packaging.
 # shellcheck disable=SC2086
 shasum -a 256 .fire-build/firec bootstrap/*.fire bootstrap/packages.go $drivers $tool_inputs runtime/tools/*.fire > "$work/inputs"
@@ -62,8 +62,18 @@ for target in macos-arm64 macos-x64 linux-arm64 linux-x64 windows-arm64 windows-
             files="$files runtime/tools.a"
             ;;
         macos-x64) arch=x86_64; source=.fire-build/matrix/macos-x64/libz3.dylib ;;
-        linux-arm64) arch=aarch64; source=.fire-build/arm-lab/libz3.so ;;
-        linux-x64) arch=x86_64; source=.fire-build/x64/linux/libz3.so ;;
+        linux-x64)
+            arch=x86_64; source=.fire-build/x64/linux/libz3.so
+            tool_imports=$(printf 'fire_tools_%s\n' count sum find bytes select lines column size names jcount jsum)
+            FIRE_TOOLS_ZIG_TRIPLE=x86_64-linux-gnu.2.34 ZERO_AR_DATE=1 /bin/sh bootstrap/tools-runtime.sh "$PWD" "$kit/runtime" "$tool_imports" "$target"
+            files="$files runtime/tools.a"
+            ;;
+        linux-arm64)
+            arch=aarch64; source=.fire-build/arm-lab/libz3.so
+            tool_imports=$(printf 'fire_tools_%s\n' count sum find bytes select lines column size names jcount jsum)
+            FIRE_TOOLS_ZIG_TRIPLE=aarch64-linux-gnu.2.34 ZERO_AR_DATE=1 /bin/sh bootstrap/tools-runtime.sh "$PWD" "$kit/runtime" "$tool_imports" "$target"
+            files="$files runtime/tools.a"
+            ;;
         windows-arm64) arch=aarch64; source=.fire-build/matrix/windows-arm64/libz3.dll ;;
         windows-x64) arch=x86_64; source=.fire-build/x64/windows/libz3.dll ;;
     esac

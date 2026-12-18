@@ -13,23 +13,44 @@ case ${OSTYPE-}:${HOSTTYPE-} in
     *) host=$(uname -sm) ;;
 esac
 profile=${FIRE_PROFILE:-dev}
+root=$(CDPATH='' cd "${0%/*}/.." && pwd)
 if [ "${host%% *}" = Linux ]; then
+    tool_work=
     case $kind in
         compiler) set -- -lz3 ;;
         program)
             set --
             imports=$(nm -u "$obj")
-            case $imports in *__gmp*) set -- -lgmp ;; esac
-            case $imports in *fire_disk_*) set -- -O2 -pthread "${0%/*}/../runtime/disk.c" "$@" ;; esac
-            case $imports in *fire_heap_*) set -- -O3 -pthread "${0%/*}/../runtime/heap.c" "$@" ;; esac
-            case $imports in *fire_distances*) set -- -O3 -DFIRE_GRID_CPU_ONLY "${0%/*}/../runtime/distances.c" "$@" ;; esac
+            case $imports in *fire_tools_*)
+                if [ -f "$root/THIRD_PARTY_NOTICES.txt" ]; then
+                    tool_lib=$root/runtime/tools.a
+                    if [ ! -f "$tool_lib" ] || [ -L "$tool_lib" ]; then
+                        echo 'Fire tool runtime missing or linked. Reinstall the Linux kit.' >&2
+                        exit 1
+                    fi
+                else
+                    tool_work=$(mktemp -d "$(dirname "$obj")/fire-tools.XXXXXXXX")
+                    trap 'if [ -n "$tool_work" ]; then rm -rf "$tool_work"; fi' EXIT
+                    trap 'exit 1' INT TERM HUP
+                    /bin/sh "$root/bootstrap/tools-runtime.sh" "$root" "$tool_work" "$imports"
+                    tool_lib=$tool_work/tools.a
+                fi
+                set -- "$@" "$tool_lib" ;;
+            esac
+            case $imports in *__gmp*) set -- "$@" -lgmp ;; esac
+            case $imports in *fire_disk_*) set -- "$@" -O2 "${0%/*}/../runtime/disk.c" ;; esac
+            case $imports in *fire_heap_*) set -- "$@" -O3 "${0%/*}/../runtime/heap.c" ;; esac
+            case $imports in *fire_distances*) set -- "$@" -O3 -DFIRE_GRID_CPU_ONLY "${0%/*}/../runtime/distances.c" ;; esac
+            case $imports in *fire_heap_*|*fire_disk_*|*fire_tools_*) set -- "$@" -pthread ;; esac
             case $profile in
                 release|fast) set -- "$@" -Wl,-O1 -s ;;
                 small) set -- "$@" -Wl,--gc-sections -Wl,-O1 -s ;;
             esac ;;
         *) echo 'tune and evolve require Apple Silicon' >&2; exit 1 ;;
     esac
-    exec "${CC:-cc}" "$obj" -o "$out" "$@"
+    status=0
+    "${CC:-cc}" "$obj" -o "$out" "$@" || status=$?
+    exit "$status"
 fi
 arch=${host#* }
 os=$(/usr/sbin/sysctl -n kern.osproductversion)
@@ -37,7 +58,6 @@ minimum=${MACOSX_DEPLOYMENT_TARGET:-${os%%.*}.0}
 set -- -arch "$arch" "$obj" -o "$out"
 if [ "$prepared" != --prepared ]; then
     link_tools=/usr/bin
-    root=$(CDPATH='' cd "${0%/*}/.." && pwd)
     cache=
     if [ "$kind" != compiler ] && [ -r "$root/bootstrap/build-cache.sh" ]; then
         # shellcheck source=bootstrap/build-cache.sh

@@ -32,14 +32,14 @@ partial def fgProblem(name: u64, why: u64, code: u64) : u64 :=
 partial def fgError(name: u64) : u64 :=
   let code := fileErrorCode();
   if libraryError(code) then 2 else
-  fgProblem(name, sys_strerror(at(sys___error(), 0)), code)
+  fgProblem(name, sys_strerror(osErrno()), code)
 
 -- Buffer writes by byte count, independent of the input buffer. Flush
 -- every line for a terminal and stream oversized matches directly.
 partial def fgSend(p: u64, n: u64) : u64 :=
   if n = 0 then 0 else
   let sent := sys_write(1, p, n);
-  if sent > n && rtHalf(sys___error()) = 4 then fgSend(p, n) else
+  if sent > n && osErrno() = 4 then fgSend(p, n) else
   if sent = 0 || sent > n then die("fgrep: write failed") else fgSend(p + sent, n - sent)
 
 partial def fgFlush() : u64 :=
@@ -144,7 +144,7 @@ partial def fgRead(fd: u64, name: u64, mode: u64, kept: u64, hits: u64) : u64 :=
   let room := if cap - kept > 262144 then 262144 else cap - kept;
   let got := sys_read(fd, data + kept, room);
   if got > room then (
-    if at(sys___error(), 0) = 4 then fgRead(fd, name, mode, kept, hits) else fgError(name)) else
+    if osErrno() = 4 then fgRead(fd, name, mode, kept, hits) else fgError(name)) else
   let total := kept + got;
   let end := if got = 0 || mode = 3 then data + total else fgComplete(data, kept, total);
   let count := if mode = 2 then fgCount(data, end, hits) else fgScan(data, end, mode, ptr(rtRoot(), 4), hits);
@@ -189,27 +189,26 @@ partial def fgParallel(fd: u64, size: u64) : u64 :=
   let release := sys_free(ctx);
   hits
 
--- Do not follow our own appended output forever. Darwin arm64 stat:
--- 144 bytes, dev at 0, mode at 4, inode at 8. Check open descriptors.
+-- Normalized stat fields in 7 words: 0 dev, 1 ino, 2 kind, 4 size, 5 sec, 6 nsec.
 partial def fgSearch(fd: u64, name: u64) : u64 :=
   let out := ptr(rtRoot(), 9);
   let input := out + 144;
-  let regular := rtHalf(out + 4) / 4096 = 8;
-  if regular && sys_fstat(fd, input) != 0 then fgError(name) else
-  if regular && ptr(input, 0) % 4294967296 = ptr(out, 0) % 4294967296 && ptr(input, 1) = ptr(out, 1) then
+  let regular := ptr(out, 2) = 8;
+  if regular && osStatFd(fd, input) != 0 then fgError(name) else
+  if regular && ptr(input, 0) = ptr(out, 0) && ptr(input, 1) = ptr(out, 1) then
     fgProblem(name, "input is also the output file", 7) else
   let mode := ptr(rtRoot(), 2);
   let width := ptr(rtRoot(), 1);
   if mode != 2 || fd = 0 || ptr(rtRoot(), 3) != 0 || width = 0 || width > 4 then fgRead(fd, name, mode, 0, 0) else
-  if !regular && sys_fstat(fd, input) != 0 then fgRead(fd, name, mode, 0, 0) else
-  let size := ptr(input, 12);
-  if rtHalf(input + 4) / 4096 != 8 || size < 2097152 || size >= 9223372036854775808 then
+  if !regular && osStatFd(fd, input) != 0 then fgRead(fd, name, mode, 0, 0) else
+  let size := ptr(input, 4);
+  if ptr(input, 2) != 8 || size < 2097152 || size >= 9223372036854775808 then
     fgRead(fd, name, mode, 0, 0) else
-  let seconds := ptr(input, 6);
-  let nanos := ptr(input, 7);
+  let seconds := ptr(input, 5);
+  let nanos := ptr(input, 6);
   let hits := fgParallel(fd, size);
-  if hits > size || sys_fstat(fd, input) != 0 || ptr(input, 12) != size ||
-     ptr(input, 6) != seconds || ptr(input, 7) != nanos then fgRead(fd, name, mode, 0, 0)
+  if hits > size || osStatFd(fd, input) != 0 || ptr(input, 4) != size ||
+     ptr(input, 5) != seconds || ptr(input, 6) != nanos then fgRead(fd, name, mode, 0, 0)
   else fgFinish(name, mode, hits)
 
 partial def fgFile(path: u64, many: bool) : u64 :=
@@ -256,9 +255,9 @@ partial def fgArgs(argc: u64, argv: u64, mode: u64, options: bool) : u64 :=
   let out := store(rtRoot(), 7, buf(65536));
   let tty := store(rtRoot(), 8, sys_isatty(1));
   let stats := store(rtRoot(), 9, buf(288));
-  if sys_fstat(1, stats) != 0 then die("fgrep: cannot inspect stdout") else
+  if osStatFd(1, stats) != 0 then die("fgrep: cannot inspect stdout") else
   let status := if argc = 1 then fgFile("-", false) else fgFiles(argv + 8, argc - 1, argc > 2, 1);
-  let regular := rtHalf(stats + 4) / 4096 = 8;
+  let regular := ptr(stats, 2) = 8;
   let freeStats := sys_free(stats);
   let free := sys_free(ptr(rtRoot(), 5));
   let sent := fgFlush();

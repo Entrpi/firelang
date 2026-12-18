@@ -11,7 +11,7 @@ partial def main(path: u64, pattern: u64) : u64 :=
   let cap := store(rtRoot(), 6, 262144);
   let output := store(rtRoot(), 7, buf(65536));
   let stats := store(rtRoot(), 9, buf(288));
-  if sys_fstat(1, stats) != 0 then die("tools: cannot inspect stdout") else
+  if osStatFd(1, stats) != 0 then die("tools: cannot inspect stdout") else
   let status := fgSearch(fd, path);
   if sys_close(fd) != 0 || status > 1 then die("tools: count failed") else
   -- The CLI uses status 1 for zero matches. A count of zero is valid.

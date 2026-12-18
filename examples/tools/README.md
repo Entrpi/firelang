@@ -59,7 +59,7 @@ On a POSIX host, compare two or more **extracted** kits of the same architecture
 
 ## Native Fire build and command reference
 
-Build on Apple Silicon with the bootstrapped compiler and macOS Command Line Tools (no external JSON C library required). From the repository root:
+Build on Apple Silicon (with macOS Command Line Tools) or Linux (`x86_64` / `aarch64`) using the bootstrapped compiler (no external JSON C library required). From the repository root:
 
 ```sh
 ./examples/tools/build.sh
@@ -75,7 +75,7 @@ t=.fire-build/tools
 ./firec code --demo-tools  # all six through the offline agent
 ```
 
-These are focused utilities, not drop-in replacements for the full tools below. The build uses the trusted `--system` profile, [shared Fire helpers](../../harness/base.fire), Darwin APIs and pure Fire JSON parsing. The executables implement the operations rather than calling the reference commands.
+These are focused utilities, not drop-in replacements for the full tools below. The build uses the trusted `--system` profile, [shared Fire helpers](../../harness/base.fire), POSIX/Darwin OS APIs and pure Fire JSON parsing. The executables implement the operations rather than calling the reference commands.
 
 - `fgrep [-cln] [--] PATTERN [FILE ...]` searches for one byte literal, not a regular expression. No file or `-` reads stdin. List matching files (`-l`), count matching lines (`-c`) or number lines (`-n`). Exit status: 0 match, 1 no match, 2 error.
 - `ffd [LITERAL] [DIR]` matches substrings of regular file names, not the whole path. Run `ffd` without arguments to list all regular files under `.`. `fdu [DIR]` sums logical bytes per regular file entry, not allocated blocks. Both include hidden entries, skip symlink entries and limit recursion depth to 64. Use a trusted root path.
@@ -87,7 +87,7 @@ These are focused utilities, not drop-in replacements for the full tools below. 
 
 ## Call the tools in a Fire program
 
-With the native compiler on Apple Silicon, run `./bootstrap/build.sh --seed` once after updating the checkout. Try `./fire run examples/tools/use.fire` from the repository root. Each top-level evaluation prints its result in source order. You can build a standalone executable with `./fire build examples/tools/use.fire -o /tmp/fire-tools-demo`.
+With the native compiler on Apple Silicon or Linux (`x86_64` / `aarch64`), run `./bootstrap/build.sh --seed` once after updating the checkout. Try `./fire run examples/tools/use.fire` from the repository root. Each top-level evaluation prints its result in source order. You can build a standalone executable with `./fire build examples/tools/use.fire -o /tmp/fire-tools-demo`.
 
 ```fire
 #eval tools.sumColumn("rows.txt", 3)
@@ -140,14 +140,14 @@ def ringRows() : u64 uses [Files.Read]
 - `Files.Missing`: a path component does not exist. `Files.Denied`: an empty, hidden (`.name`) or absolute component, a control byte or a word above 255 in the path, a symbolic link, the wrong kind of file, or a permission error, including one found deep in a walk. `Files.Invalid`: a literal containing LF or a word above 255, a substring containing NUL, or a malformed number, NUL byte or `u64` overflow in a summed column. `Files.Failure`: any other I/O error, or directories nested deeper than 64.
 - These use the same scanners as the command-line tools, including the parallel reads, vector line counter and bulk directory scan, under the same limits. Hidden entries are skipped and links are never followed. `"."` names the working directory for the two directory walks. Allocation failure still ends the process.
 - `findFiles` and `selectJson` remain top-level `#eval` printers.
-- Apple Silicon only: other targets reject `Files.*` when compiling to native code. `bench/check_files.py` checks the rejected programs, answers on generated trees (including the parallel paths), every error, an error from a worker thread, and that repeated failures leak no descriptors.
+- Apple Silicon and Linux (`linux-x64`, `linux-arm64`): macOS x64 and Windows targets reject `Files.*` when compiling to native code. `bench/check_files.py` checks the rejected programs, answers on generated trees (including the parallel paths), every error, an error from a worker thread, and that repeated failures leak no descriptors.
 
-## Optimized paths on Apple Silicon
+## Optimized paths on Apple Silicon and Linux
 
 The tools keep the stream and workspace interfaces. The [three-way benchmark](../../bench/tools_blood.md) compares these implementations against the previous timings, the five Blood tools and the reference commands.
 
-- `fgrep -c` uses an ARM64 NEON helper to count lines containing literals of one to four bytes. A large, single regular file can be split at newlines for parallel reads. Pipes, longer patterns, failed partitions and detected file changes keep the streaming path.
-- `ffd` uses directory entry types where available and batches path output. `fdu` reads logical sizes in batches and can scan up to three subdirectories concurrently. Both tools retain the separate restricted walk for `--workspace`.
+- `fgrep -c` uses an ARM64 NEON helper on Apple Silicon / Linux ARM64 or an SSE2 helper on Linux x86-64 to count lines containing literals of one to four bytes. A large, single regular file can be split at newlines for parallel reads (`dispatch_apply_f` on Apple Silicon, `pthreads` on Linux). Pipes, longer patterns, failed partitions and detected file changes keep the streaming path.
+- `ffd` uses directory entry types where available and batches path output. `fdu` reads logical sizes in batches (`getattrlistbulk` on Apple Silicon, `fdopendir`/`fstatat` batches on Linux) and can scan up to three subdirectories concurrently. Both tools retain the separate restricted walk for `--workspace`.
 - `fjq -r` collects simple ASCII string projections as it parses compact input. It only emits after validating the complete document. The pure Fire RFC 8259 parser with 64 KiB slab allocation handles escapes, non-ASCII text, UTF-16 surrogates, exact integer slices and more complex filters.
 - `fawk` checks the delimiter and line layout of every record in a block. When the layout is uniform it can process a column across the block. Otherwise it uses the row parser, which also handles overflows and reports line numbers.
 

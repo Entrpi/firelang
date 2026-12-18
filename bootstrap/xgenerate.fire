@@ -54,6 +54,7 @@ partial def xInvoke(e: u64, tail: bool, dst: u64) : u64 :=
     xPatch(xBranch(233), cell(203))) else
   if target = 0 && !systemMode() && serviceCall(e) != 0 then (
     let pass := xPassArgs(args, 0);
+    let extra := xServiceExtra(serviceCall(e));
     let op := xExternal(serviceSymbol(serviceCall(e)));
     xStore(0, dst)) else
   if target = 0 && !systemMode() then (

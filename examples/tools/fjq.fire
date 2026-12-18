@@ -14,7 +14,7 @@ partial def readJson(fd: u64, p: u64, n: u64) : u64 :=
   let room := 1048577 - n;
   let got := sys_read(fd, p + n, room);
   if got > room then (
-    if at(sys___error(), 0) = 4 then readJson(fd, p, n) else jqFail(8, "fjq: cannot read input")) else
+    if osErrno() = 4 then readJson(fd, p, n) else jqFail(8, "fjq: cannot read input")) else
   if got = room then jqFail(7, "fjq: input exceeds 1 MiB") else
   if got = 0 then n else readJson(fd, p, n + got)
 
@@ -232,10 +232,9 @@ partial def jqParseNumber(p: u64) : u64 :=
   let copy := sys_memcpy(slice, p, n);
   let stop := rtSetByte(slice + n, 0);
   let cur := store(rtRoot(), 7, end);
-  let err := sys___error();
-  let reset := sys_memset(err, 0, 4);
+  let reset := osClearErrno();
   let parsed := sys_strtod(slice, 0);
-  if at(err, 0) = 34 && jqNumOverflow(slice) then jqFail(7, "fjq: number out of range") else
+  if osErrno() = 34 && jqNumOverflow(slice) then jqFail(7, "fjq: number out of range") else
   jqNode(3, n, slice)
 
 partial def jqValue(depth: u64) : u64 :=
@@ -412,7 +411,7 @@ partial def plainValue(p: u64, step: u64, table: u64, depth: u64) : u64 :=
 partial def flushPlain(out: u64, size: u64) : u64 :=
   let sent := sys_write(1, out, size);
   if sent = size then 0 else
-  if sent > size && rtByte(sys___error()) = 9 then die("fjq: cannot open stdout") else
+  if sent > size && osErrno() = 9 then die("fjq: cannot open stdout") else
   if sent = 0 || sent > size then die("fjq: write failed") else
   flushPlain(out + sent, size - sent)
 

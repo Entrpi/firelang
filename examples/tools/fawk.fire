@@ -173,7 +173,7 @@ partial def rows(fd: u64, out: u64, sep: u64, column: u64, p: u64, cap: u64, kep
     if bigger = 0 then die("out of memory") else rows(fd, out, sep, column, bigger, cap * 2, kept)) else
   let got := sys_read(fd, p + kept, cap - kept);
   if got > cap - kept then (
-    if rtHalf(sys___error()) = 4 then rows(fd, out, sep, column, p, cap, kept) else
+    if osErrno() = 4 then rows(fd, out, sep, column, p, cap, kept) else
     if libraryError(8) then (let released := sys_free(p); 0) else die("fawk: read error")) else
   let n := kept + got;
   let sentinel := rtSetByte(p + n, 10);

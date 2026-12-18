@@ -40,7 +40,7 @@ jobs:
           if [[ $PUBLISH == true ]]; then test "$GITHUB_REF" = refs/heads/main; fi
           if [[ $ATTACH == true ]]; then test "$GITHUB_REF_TYPE" = tag; fi
       - run: brew install pkg-config z3 gmp cjson shellcheck
-      - run: shellcheck -x firec bootstrap/project.sh tools/package_native.sh tools/package_code.sh examples/tools/build.sh
+      - run: shellcheck -x firec bootstrap/project.sh bootstrap/tools-runtime.sh bootstrap/link.sh tools/package_native.sh tools/package_code.sh examples/tools/build.sh
       - name: Install Zig for cross-linking
         run: |
           python -m pip install --only-binary=:all: ziglang==0.15.2

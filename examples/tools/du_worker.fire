@@ -1,6 +1,7 @@
 -- Each lane owns the stat scratch space and attribute request. The caller
 -- holds the parent directory descriptor and batch until every lane joins.
 partial def main(jobs: u64, lane: u64) : u64 :=
+  let caller := rtRoot();
   let root := rtSetRoot(sys_calloc(1, 256));
   if root = 0 then sys_exit(2) else
   let init := duInit();
@@ -8,4 +9,5 @@ partial def main(jobs: u64, lane: u64) : u64 :=
   let saved := store(jobs, lane + 4, bytes);
   -- A library build reports this lane's first error; duErrors collects it.
   let failed := store(jobs, lane + 8, libraryCode());
+  let restore := rtSetRoot(caller);
   sys_free(root)

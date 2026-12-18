@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import platform
 import subprocess as sp
 import sys
 import tempfile
@@ -52,6 +53,42 @@ def smoke(dist, work):
     warning.write_text('def keep(x: u64) : u64 := main()\n')
     item, = json.loads(run('-C', 'hello', 'lint', '--json', '--strict', status=1))
     assert (item['code'], item['line'], Path(item['path'])) == ('F001', 1, Path('tests/warning.fire'))
+    (work / 'atom.fire').write_text(
+        'def step(i: u64, shared: Atomics) : u64 uses [Atomic]\n'
+        '  requires len(shared) = 2\n'
+        ':= let a := atomicAdd(shared, 0, 1);\n'
+        '   atomicOr(shared, 1, 1)\n'
+        '\n'
+        'def runAtom() : u64 uses [Atomic] :=\n'
+        '  let s := parFor(buffer(2), 16, step);\n'
+        '  if 0 < len(s) && 1 < len(s) then (if get(s, 0) = 16 && get(s, 1) = 1 then 42 else 0) else 0\n'
+        '\n'
+        '#eval runAtom()\n'
+    )
+    assert run('run', 'atom.fire') == 'runAtom() = 42'
+    if ((platform.system() == 'Darwin' and platform.machine() == 'arm64') or
+            (platform.system() == 'Linux' and platform.machine() in ('x86_64', 'amd64', 'aarch64', 'arm64'))):
+        (work / 'sample.json').write_text('{"items":[{"n":19},{"n":23}]}\n')
+        (work / 'files.fire').write_text(
+            'def readFiles() : u64 uses [Files.Read]\n'
+            '  throws [Files.Missing, Files.Denied, Files.Invalid, Files.Failure]\n'
+            ':= let path := bytes("sample.json");\n'
+            '   let word := bytes("items");\n'
+            '   let flt := bytes(".items[].n");\n'
+            '   let c := try Files.countLines(borrow(path), borrow(word));\n'
+            '   let s := try Files.jsonSum(borrow(path), borrow(flt));\n'
+            '   if c = 1 && s = 42 then 42 else 0\n'
+            '\n'
+            'def runFiles() : u64 uses [Files.Read] :=\n'
+            '  try readFiles()\n'
+            '  catch Files.Missing then 0\n'
+            '  catch Files.Denied then 0\n'
+            '  catch Files.Invalid then 0\n'
+            '  catch Files.Failure then 0\n'
+            '\n'
+            '#eval runFiles()\n'
+        )
+        assert run('run', 'files.fire') == 'runFiles() = 42'
     print('Installed fire', version, 'CLI, project, proof, lint and release binary passed')
 
 

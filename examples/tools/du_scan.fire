@@ -1,4 +1,6 @@
 -- Sum logical bytes per regular file entry, not allocated disk blocks.
+partial def duHidden(name: u64) : bool := false
+
 partial def treeFile(path: u64, name: u64, size: u64, total: u64, fd: u64) : u64 :=
   if size > 9223372036854775807 then treeError(path, "negative file size", 8, total) else
   duAdd(path, total, size)
@@ -71,61 +73,11 @@ partial def duErrors(jobs: u64, lane: u64) : bool :=
   let clear := store(jobs, 8 + lane, 0);
   duErrors(jobs, lane + 1)
 
--- Standalone size scans ask Darwin for a batch of file sizes. A nested walk
--- owns its own buffer so its parent's unread records stay valid.
-partial def duRecords(fd: u64, prefix: u64, depth: u64, record: u64, limit: u64, left: u64, acc: u64) : u64 :=
-  if left = 0 || libraryFailed() then acc else
-  if limit - record < 40 then treeError(prefix, "short directory record", 8, acc) else
-  let header := rtLoad(record);
-  let bytes := header % 4294967296;
-  if bytes < 40 || bytes > limit - record then treeError(prefix, "bad directory record length", 8, acc) else
-  let ref := rtLoad(record + 24);
-  let info := rtLoad(record + 32);
-  let offset := 28 + ref / 4294967296;
-  let n := info % 4294967296;
-  if rtByte(record + 4) % 2 = 0 || offset < 40 || offset >= bytes || n < 2 ||
-     n > bytes - offset || rtByte(record + offset + n - 1) != 0 then treeError(prefix, "bad directory entry", 8, acc) else
-  let name := record + offset;
-  let kind := info / 4294967296;
-  let valid := header / 4294967296 = 2684354569 && ref % 4294967296 = 0;
-  let file := valid && kind = 1 && rtHalf(record + 16) = 512 && offset >= 48;
-  let next := if file then treeFile(prefix, name, rtLoad(record + 40), acc, fd) else
-    if valid && kind != 1 && kind != 2 && kind != 0 then acc else (
-    if valid && kind = 2 && depth = 0 then duQueue(name, acc) else
-    let path := cat(prefix, name);
-    let value := if valid && kind = 2 then duWalk(fd, name, path, depth + 1, acc)
-                 else treeEntry(fd, name, path, prefix, depth, acc);
-    let release := sys_free(path);
-    value);
-  duRecords(fd, prefix, depth, record + bytes, limit, left - 1, next)
-
-partial def duBatch(fd: u64, prefix: u64, depth: u64, data: u64, acc: u64, first: bool) : u64 :=
-  -- FSOPT_PACK_INVAL_ATTRS keeps fixed fields at known offsets. Check the
-  -- returned mask before using them. Never switch protocols mid-stream.
-  let got := if libraryFailed() then 0 else sys_getattrlistbulk(fd, rtRoot() + 192, data, 65536, 8) % 4294967296;
-  if got = 0 then acc else
-  if got >= 2147483648 then (
-    let err := rtHalf(sys___error());
-    if err = 4 then duBatch(fd, prefix, depth, data, acc, first) else
-    if first && (err = 22 || err = 45 || err = 102 || err = 78) then (
-      treeWalk(fd, ".", prefix, depth, acc))
-    else treeFailure(prefix, acc)) else
-  let next := duRecords(fd, prefix, depth, data, data + 65536, got, acc);
-  let total := if depth = 0 then duJoin(fd, prefix, next) else next;
-  duBatch(fd, prefix, depth, data, total, false)
-
 partial def duWalk(parent: u64, name: u64, path: u64, depth: u64, acc: u64) : u64 :=
   if depth > 64 then treeError(path, "directory depth exceeds 64", 8, acc) else
-  -- O_DIRECTORY | O_NOFOLLOW: reopen relative to the live parent descriptor,
-  -- not the display path. A directory swapped for a link cannot redirect us.
-  let fd := sys_openat(parent, name, 1048832) % 4294967296;
+  let fd := osOpenDirAt(parent, name);
   if fd >= 2147483648 then treeFailure(path, acc) else
   let prefix := cat(path, if eq(path, "/") then "" else "/");
-  let next := (
-    let data := sys_malloc(65536);
-    if data = 0 then die("out of memory") else
-    let value := duBatch(fd, prefix, depth, data, acc, true);
-    let free := sys_free(data);
-    if sys_close(fd) != 0 then treeFailure(path, value) else value);
+  let next := duRunDir(fd, path, prefix, depth, acc);
   let release := sys_free(prefix);
   next

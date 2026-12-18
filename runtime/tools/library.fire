@@ -64,8 +64,8 @@ partial def libraryComponent(parent: u64, name: u64, directory: bool) : u64 :=
   let slash := sys_strchr(name, 47);
   let end := if slash = 0 then 0 else rtSetByte(slash, 0);
   let hidden := rtByte(name) = 0 || rtByte(name) = 46;
-  let flags := if directory || slash != 0 then 1048832 else 260;
-  let fd := if hidden then 4294967295 else sys_openat(parent, name, flags) % 4294967296;
+  let fd := if hidden then 4294967295 else
+    if directory || slash != 0 then osOpenDirAt(parent, name) else osOpenFileAt(parent, name);
   let code := if hidden then 6 else if fd >= 2147483648 then fileErrorCode() else 0;
   let closed := if parent = 0 - 2 then 0 else sys_close(parent);
   if code = 0 && closed != 0 then (let release := sys_close(fd); libraryReject(8)) else
@@ -78,13 +78,12 @@ partial def libraryOpen(view: u64, directory: bool) : u64 :=
   let path := libraryText(view, 1023, 0);
   if path = 0 then libraryReject(6) else
   let here := directory && eq(path, ".");
-  let fd := if here then sys_open(".", 1048832) % 4294967296 else libraryComponent(0 - 2, path, directory);
+  let fd := if here then osOpenDirAt(0 - 2, ".") else libraryComponent(0 - 2, path, directory);
   let missing := if here && fd >= 2147483648 then libraryError(fileErrorCode()) else false;
   let free := sys_free(path);
   if directory || fd >= 2147483648 then fd else
-  -- Darwin arm64 struct stat: st_mode at byte 4.
   let stat := buf(144);
-  let code := if sys_fstat(fd, stat) != 0 then 8 else if rtHalf(stat + 4) / 4096 != 8 then 6 else 0;
+  let code := if osStatFd(fd, stat) != 0 then 8 else if ptr(stat, 2) != 8 then 6 else 0;
   let release := sys_free(stat);
   if code = 0 then fd else (let closed := sys_close(fd); libraryReject(code))
 

@@ -23,11 +23,6 @@ partial def newline(fd: u64) : u64 :=
   writeBytes(fd, rtRoot() + 240, 1)
 partial def note(s: u64) : u64 := let w := log(s); newline(2)
 partial def die(s: u64) : u64 := let w := note(s); sys_exit(2)
--- Map the current Darwin errno to a Files.* error ID: ENOENT is Missing;
--- EPERM, EACCES, ENOTDIR, EISDIR and ELOOP (a refused link) are Denied.
-partial def fileErrorCode() : u64 :=
-  let e := rtHalf(sys___error());
-  if e = 2 then 5 else if e = 1 || e = 13 || e = 20 || e = 21 || e = 62 then 6 else 8
 
 partial def buf(n: u64) : u64 :=
   let p := sys_calloc(1, n);

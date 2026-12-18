@@ -240,7 +240,9 @@ def build(work, name, src):
 
 
 def disassembly(obj, x86=False):
-    flags = ['-d'] + (['--x86-asm-syntax=intel'] if x86 else [])
+    flags = ['-d']
+    if x86:
+        flags += ['-M', 'intel'] if platform.system() == 'Linux' else ['--x86-asm-syntax=intel']
     return subprocess.check_output(['objdump', *flags, str(obj)], text=True)
 
 
@@ -268,17 +270,34 @@ def check_native(work):
         for chunk in re.split(r'\n[^\n]*\bret\b[^\n]*', text):
             if re.search(r'\b(ldaddal|ldumaxal|lduminal|casal|swpal|ldclral|ldsetal|ldeoral)\b', chunk):
                 assert not re.search(r'\bstp\s+x29,\s*x30\b', chunk), f'atomic worker spilled frame:\n{chunk}'
+    elif platform.system() == 'Linux':
+        if platform.machine() in ('x86_64', 'amd64'):
+            text = disassembly(stress, True)
+            assert len(re.findall(r'\block\b', text)) >= 8, 'linux-x64: expected LOCK prefixes'
+            assert 'xchg' in text, 'linux-x64: expected xchg for atomicStore/atomicSwap'
+            assert 'cmova' in text and 'cmovb' in text, 'linux-x64: expected max and min loops'
+        elif platform.machine() in ('aarch64', 'arm64'):
+            text = disassembly(stress)
+            for ins in ('ldaxr', 'stlxr', 'clrex', 'ldar', 'stlr'):
+                assert re.search(rf'\b{ins}\b', text), f'linux-arm64: missing {ins}'
+            assert re.search(r'\bfire_heap_for_range\b', text), 'linux-arm64: missing fire_heap_for_range'
+            assert not re.search(r'\b(ldaddal|ldumaxal|lduminal|casal|swpal|ldclral|ldsetal|ldeoral)\b', text), \
+                'linux-arm64: unexpected LSE'
 
 
 def check_cross(work):
     """Every target compiles; ARM64 outside macOS uses exclusive pairs."""
+    host_linux_target = ('linux-x64' if platform.machine() in ('x86_64', 'amd64')
+                         else 'linux-arm64' if platform.machine() in ('aarch64', 'arm64') else None)
     for target in ('linux-arm64', 'windows-arm64', 'linux-x64', 'windows-x64', 'macos-x64'):
         result = compile_program(STRESS, f'--{target}')
         if result.returncode != 0:
             raise AssertionError(f'{target}: {result.stderr.decode()}')
         obj = work / f'stress-{target}.o'
         obj.write_bytes(result.stdout)
-        if platform.system() != 'Darwin':
+        if platform.system() == 'Linux' and target != host_linux_target:
+            continue
+        if platform.system() not in ('Darwin', 'Linux'):
             continue
         text = disassembly(obj, 'x64' in target)
         if 'arm64' in target:

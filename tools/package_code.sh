@@ -45,7 +45,8 @@ for name in arm array atomics canonical climb console core errors fold frame gen
     cp "bootstrap/$name.fire" "$work/bootstrap/"
 done
 mkdir "$work/runtime/tools"
-for name in bytes column common count find jcount jsum library lines names select size sum; do cp "runtime/tools/$name.fire" "$work/runtime/tools/"; done
+for name in bytes column common count du_bulk_darwin du_bulk_linux find jcount jsum library lines names select size sum sys_darwin sys_linux; do cp "runtime/tools/$name.fire" "$work/runtime/tools/"; done
+cp runtime/tools/linux_sys.c "$work/runtime/tools/"
 cp bootstrap/tools-runtime.sh bootstrap/link.sh bootstrap/build-cache.sh bootstrap/proofcache.c bootstrap/console.tbd bootstrap/project.sh bootstrap/tune.py "$work/bootstrap/"
 cp runtime/heap.c runtime/heap.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/cache.c runtime/deadline.c runtime/http.c runtime/chatgpt.c runtime/websocket.m runtime/metal.h runtime/metal.m runtime/parallel.m runtime/plan.h runtime/tune.m "$work/runtime/"
 cp bench/eval_providers.py bench/eval_responses.py bench/eval_interactions.py bench/eval_anthropic.py bench/eval_codemode.py bench/eval_swarm.py bench/eval_auto_swarm.py bench/eval_swarm_edit.py "$work/bench/"

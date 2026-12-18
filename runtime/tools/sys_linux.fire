@@ -1,0 +1,24 @@
+-- Linux (x64/arm64) OS adapters backed by runtime/tools/linux_sys.c.
+partial def osErrno() : u64 := sys_fire_os_errno()
+
+partial def osClearErrno() : u64 := sys_fire_os_clear_errno()
+
+partial def fileErrorCode() : u64 := sys_fire_os_error_code()
+
+partial def osOpenDirAt(parent: u64, name: u64) : u64 :=
+  sys_fire_os_open_dir_at(parent, name)
+
+partial def osOpenFileAt(parent: u64, name: u64) : u64 :=
+  sys_fire_os_open_file_at(parent, name)
+
+partial def osStatFd(fd: u64, out: u64) : u64 :=
+  sys_fire_os_stat_fd(fd, out)
+
+partial def osStatAt(fd: u64, name: u64, out: u64) : u64 :=
+  sys_fire_os_stat_at(fd, name, out)
+
+partial def osDirentName(entry: u64) : u64 :=
+  sys_fire_os_dirent_name(entry)
+
+partial def osDirentIsReg(entry: u64) : bool :=
+  sys_fire_os_dirent_type(entry) = 8

@@ -51,6 +51,9 @@ partial def filesProve(e: u64) : u64 :=
 partial def serviceExtra(op: u64) : u64 :=
   if op = 71 || op = 72 then imm(2, if op = 72 then 44 else 0) else 0
 
+partial def xServiceExtra(op: u64) : u64 :=
+  if op = 71 || op = 72 then xImmReg(xArgReg(2), if op = 72 then 44 else 0) else 0
+
 partial def serviceCall(e: u64) : u64 :=
   if cell(e + 8) >= 51 then cell(e + 8) else serviceOp(cell(e + 1))
 
@@ -71,7 +74,7 @@ partial def serviceViews(t: u64, a: u64, env: u64, arity: u64) : u64 :=
 
 partial def serviceSymbol(op: u64) : u64 :=
   if filesOp(op) then (
-    if !targetMac() || targetX64() then fail(0, "Files operations require Apple Silicon (macOS arm64)") else
+    if !targetFiles() then fail(0, "Files operations require macOS arm64 or Linux (x64/arm64)") else
     if op = 70 then "fire_tools_lines" else if op = 73 then "fire_tools_size" else
     if op = 74 then "fire_tools_names" else if op = 75 then "fire_tools_jcount" else
     if op = 76 then "fire_tools_jsum" else "fire_tools_column") else

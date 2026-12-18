@@ -69,6 +69,7 @@ partial def xFunction(d: u64) : u64 :=
 partial def xFunctions(d: u64) : u64 :=
   if d = 0 then 0 else
   let code := if cell(d) = 3 then 0 else
+              if cell(d) = 4 && cell(d + 13) = 9 then xToolEmit(d) else
               if cell(d) = 4 && cell(d + 13) = 4 then xGridEval(d) else
               if cell(d) = 4 && cell(d + 13) != 0 then fail(pos(cell(d + 1)), "map evaluations require the Apple backend") else
               xFunction(d);
