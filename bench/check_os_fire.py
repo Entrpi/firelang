@@ -705,7 +705,7 @@ def sliceWordRoundtrip(b: MutBytes) : u64
   let g64 := byteGet64(b, 0);
   let g32 := byteGet32(b, 12);
   let u64v := byteGet64(b, 3);
-  if g64 = 72623859790382856 && g32 = 305419896 && u64v = u64v then 1 else 0
+  if g64 = 72623859790382856 && g32 = 305419896 && u64v = 4328719365 then 1 else 0
 
 partial def sliceWordLoop(b: Bytes, i: u64, stop: u64, acc: u64) : u64
   requires stop <= byteLen(b)

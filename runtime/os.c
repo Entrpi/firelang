@@ -57,8 +57,8 @@ static uint64_t path_to_cstr(const FireBytes *path, char stack[4096], char **out
 static void buf_ensure_cap(FireByteBuf *b, uint64_t need) {
     if (need > FIRE_OS_MAX_BYTES) os_fatal("ByteBuf capacity overflow");
     if (need <= b->cap && !b->error) return;
-    uint64_t cap = b->cap ? b->cap : 64;
-    while (cap < need) cap = (cap <= FIRE_OS_MAX_BYTES / 2) ? cap * 2 : FIRE_OS_MAX_BYTES;
+    uint64_t want = (b->error && b->len > need) ? b->len : need, cap = b->cap ? b->cap : 64;
+    while (cap < want) cap = (cap <= FIRE_OS_MAX_BYTES / 2) ? cap * 2 : FIRE_OS_MAX_BYTES;
     uint8_t *p = b->error ? malloc((size_t)cap) : realloc(b->data, (size_t)cap);
     if (!p) os_fatal("cannot grow ByteBuf");
     if (b->error) { if (b->len) memcpy(p, b->data, (size_t)b->len); munmap(b->data, (size_t)b->error); b->error = 0; }
@@ -73,7 +73,7 @@ FireByteBuf *fire_os_arg_copy(uint64_t i, FireByteBuf *dst) {
     const char *s = g_argv[i] ? g_argv[i] : ""; uint64_t n = (uint64_t)strlen(s);
     if (n > FIRE_OS_MAX_BYTES) os_fatal("argv string too long");
     FireByteBuf *out = dst ? dst : fire_os_buf_alloc(n);
-    if (dst) buf_ensure_cap(out, n);
+    if (dst) { out->len = 0; buf_ensure_cap(out, n); }
     if (n > 0) memcpy(out->data, s, (size_t)n);
     out->len = n; out->error = 0; return out;
 }
@@ -198,7 +198,7 @@ uint64_t fire_os_getcwd(FireByteBuf *dst) {
         if (!np) { if (p != stack) free(p); return FIRE_OS_ERR_FAILURE; }
         p = np;
     }
-    uint64_t n = (uint64_t)strlen(p); buf_ensure_cap(dst, n);
+    uint64_t n = (uint64_t)strlen(p); dst->len = 0; buf_ensure_cap(dst, n);
     if (n > 0) memcpy(dst->data, p, (size_t)n);
     dst->len = n; if (p != stack) free(p); return 0;
 }
@@ -336,37 +336,39 @@ static uint64_t readbulk_apple(int dfd, FireByteBuf *dst, uint64_t *err) {
         .dirattr = ATTR_DIR_LINKCOUNT | ATTR_DIR_ALLOCSIZE,
         .fileattr = ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE
     };
-    int nent = getattrlistbulk(dfd, &al, raw, BULK_CAP, 0);
-    if (nent < 0) { *err = map_errno(errno); free(raw); return 0; }
-    const char *cur = raw, *end = raw + BULK_CAP; uint64_t count = 0;
-    for (int i = 0; i < nent && cur + 4 <= end; ++i) {
-        uint32_t elen = 0; memcpy(&elen, cur, 4);
-        if (elen < 24 || cur + elen > end) { *err = FIRE_OS_ERR_FAILURE; break; }
-        const char *eend = cur + elen, *p = cur + 4, *name = NULL;
-        attribute_set_t r; memcpy(&r, p, sizeof(r)); p += sizeof(r);
-        attrreference_t nr = {0}; dev_t dev = 0; uint32_t obj = 0, acc = 0, dl = 0, fl = 0;
-        uint64_t ino = 0, nlen = 0; off_t da = 0, fsz = 0, fa = 0;
-        if (bulk_take(&p, eend, (r.commonattr & ATTR_CMN_NAME) != 0, &nr, 8)) {
-            const char *np = (p - 8) + nr.attr_dataoffset;
-            if (np >= cur && np <= eend && nr.attr_length > 0 && nr.attr_length <= (size_t)(eend - np) && !np[nr.attr_length - 1])
-                { name = np; nlen = nr.attr_length - 1; }
+    int nent; uint64_t count = 0;
+    while (!count && !*err && (nent = getattrlistbulk(dfd, &al, raw, BULK_CAP, 0)) != 0) {
+        if (nent < 0) { *err = map_errno(errno); break; }
+        const char *cur = raw, *end = raw + BULK_CAP;
+        for (int i = 0; i < nent && cur + 4 <= end; ++i) {
+            uint32_t elen = 0; memcpy(&elen, cur, 4);
+            if (elen < 24 || cur + elen > end) { *err = FIRE_OS_ERR_FAILURE; break; }
+            const char *eend = cur + elen, *p = cur + 4, *name = NULL;
+            attribute_set_t r; memcpy(&r, p, sizeof(r)); p += sizeof(r);
+            attrreference_t nr = {0}; dev_t dev = 0; uint32_t obj = 0, acc = 0, dl = 0, fl = 0;
+            uint64_t ino = 0, nlen = 0; off_t da = 0, fsz = 0, fa = 0;
+            if (bulk_take(&p, eend, (r.commonattr & ATTR_CMN_NAME) != 0, &nr, 8)) {
+                const char *np = (p - 8) + nr.attr_dataoffset;
+                if (np >= cur && np <= eend && nr.attr_length > 0 && nr.attr_length <= (size_t)(eend - np) && !np[nr.attr_length - 1])
+                    { name = np; nlen = nr.attr_length - 1; }
+            }
+            bulk_take(&p, eend, (r.commonattr & ATTR_CMN_DEVID) != 0, &dev, 4);
+            bulk_take(&p, eend, (r.commonattr & ATTR_CMN_OBJTYPE) != 0, &obj, 4);
+            bulk_take(&p, eend, (r.commonattr & ATTR_CMN_ACCESSMASK) != 0, &acc, 4);
+            bulk_take(&p, eend, (r.commonattr & ATTR_CMN_FILEID) != 0, &ino, 8);
+            bulk_take(&p, eend, (r.dirattr & ATTR_DIR_LINKCOUNT) != 0, &dl, 4);
+            bulk_take(&p, eend, (r.dirattr & ATTR_DIR_ALLOCSIZE) != 0, &da, 8);
+            bulk_take(&p, eend, (r.fileattr & ATTR_FILE_LINKCOUNT) != 0, &fl, 4);
+            bulk_take(&p, eend, (r.fileattr & ATTR_FILE_TOTALSIZE) != 0, &fsz, 8);
+            bulk_take(&p, eend, (r.fileattr & ATTR_FILE_ALLOCSIZE) != 0, &fa, 8);
+            cur = eend; if (!name) continue;
+            uint32_t nc = ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_ACCESSMASK | ATTR_CMN_FILEID;
+            uint32_t nf = ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE;
+            if ((obj == FIRE_VREG || obj == FIRE_VLNK) && (r.commonattr & nc) == nc && (r.fileattr & nf) == nf) {
+                uint64_t hdr[8] = {obj == FIRE_VREG ? FIRE_DT_REG : FIRE_DT_LNK, (obj == FIRE_VREG ? S_IFREG : S_IFLNK) | (uint64_t)(acc & 07777U), fl, (uint64_t)dev, ino, fsz > 0 ? (uint64_t)fsz : 0, fa > 0 ? (uint64_t)fa / 512ULL : 0, nlen};
+                pack_bulk(dst, hdr, name); ++count;
+            } else if (pack_stat_rec(dst, dfd, name, nlen)) ++count;
         }
-        bulk_take(&p, eend, (r.commonattr & ATTR_CMN_DEVID) != 0, &dev, 4);
-        bulk_take(&p, eend, (r.commonattr & ATTR_CMN_OBJTYPE) != 0, &obj, 4);
-        bulk_take(&p, eend, (r.commonattr & ATTR_CMN_ACCESSMASK) != 0, &acc, 4);
-        bulk_take(&p, eend, (r.commonattr & ATTR_CMN_FILEID) != 0, &ino, 8);
-        bulk_take(&p, eend, (r.dirattr & ATTR_DIR_LINKCOUNT) != 0, &dl, 4);
-        bulk_take(&p, eend, (r.dirattr & ATTR_DIR_ALLOCSIZE) != 0, &da, 8);
-        bulk_take(&p, eend, (r.fileattr & ATTR_FILE_LINKCOUNT) != 0, &fl, 4);
-        bulk_take(&p, eend, (r.fileattr & ATTR_FILE_TOTALSIZE) != 0, &fsz, 8);
-        bulk_take(&p, eend, (r.fileattr & ATTR_FILE_ALLOCSIZE) != 0, &fa, 8);
-        cur = eend; if (!name) continue;
-        uint32_t nc = ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_ACCESSMASK | ATTR_CMN_FILEID;
-        uint32_t nf = ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE;
-        if ((obj == FIRE_VREG || obj == FIRE_VLNK) && (r.commonattr & nc) == nc && (r.fileattr & nf) == nf) {
-            uint64_t hdr[8] = {obj == FIRE_VREG ? FIRE_DT_REG : FIRE_DT_LNK, (obj == FIRE_VREG ? S_IFREG : S_IFLNK) | (uint64_t)(acc & 07777U), fl, (uint64_t)dev, ino, fsz > 0 ? (uint64_t)fsz : 0, fa > 0 ? (uint64_t)fa / 512ULL : 0, nlen};
-            pack_bulk(dst, hdr, name); ++count;
-        } else if (pack_stat_rec(dst, dfd, name, nlen)) ++count;
     }
     free(raw); return count;
 }

@@ -584,6 +584,34 @@ static void test_wave3a_os(const char *root) {
     CHECK(fire_os_buf_free(mb) == 0);
     CHECK(fire_os_close(rfd) == 0);
 
+    /* >= 512-byte mmap-backed ByteBuf promoted by getcwd, arg_copy, and trunc+push (ASan regression) */
+    char p_big[512], big_data[512];
+    memset(big_data, 'M', sizeof(big_data));
+    join_path(p_big, sizeof(p_big), root, "bigmap.bin");
+    FireBytes fb_big = cbytes(p_big), big_payload = {(const uint8_t *)big_data, sizeof(big_data)};
+    uint64_t bwfd = expect_ok(fire_os_open(&fb_big, FIRE_O_WRONLY | FIRE_O_CREAT | FIRE_O_TRUNC, 0644));
+    CHECK(expect_ok(fire_os_write(bwfd, &big_payload)) == sizeof(big_data) && fire_os_close(bwfd) == 0);
+    uint64_t brfd = expect_ok(fire_os_open(&fb_big, FIRE_O_RDONLY, 0));
+
+    FireByteBuf *bm1 = (FireByteBuf *)(uintptr_t)expect_ok(fire_os_map_file(brfd));
+    CHECK(bm1->len == 512 && bm1->cap == 0 && bm1->error == 512);
+    CHECK(fire_os_getcwd(bm1) == 0 && bm1->error == 0 && bm1->cap >= bm1->len);
+    CHECK(bm1->len == strlen(ref_cwd) && memcmp(bm1->data, ref_cwd, bm1->len) == 0);
+    CHECK(fire_os_buf_free(bm1) == 0);
+
+    char *arg_v[] = {(char *)"fprog", (char *)"short-arg", NULL};
+    fire_os_init_args(2, arg_v);
+    FireByteBuf *bm2 = (FireByteBuf *)(uintptr_t)expect_ok(fire_os_map_file(brfd));
+    bm2 = fire_os_arg_copy(1, bm2);
+    CHECK(bm2->error == 0 && bm2->len == 9 && bm2->cap >= 9 && memcmp(bm2->data, "short-arg", 9) == 0);
+    CHECK(fire_os_buf_free(bm2) == 0);
+
+    FireByteBuf *bm3 = (FireByteBuf *)(uintptr_t)expect_ok(fire_os_map_file(brfd));
+    bm3 = fire_os_buf_grow(bm3, 513);
+    CHECK(bm3->error == 0 && bm3->len == 513 && bm3->cap >= 513 && bm3->data[0] == 'M' && bm3->data[511] == 'M' && bm3->data[512] == 0);
+    CHECK(fire_os_buf_free(bm3) == 0);
+    CHECK(fire_os_close(brfd) == 0 && unlink(p_big) == 0);
+
     /* Verify file on disk was untouched by COW write */
     rfd = expect_ok(fire_os_open(&fb_map, FIRE_O_RDONLY, 0));
     FireByteBuf *chk = fire_os_buf_alloc(32);
