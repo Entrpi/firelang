@@ -75,7 +75,7 @@ t=.fire-build/tools
 ./firec code --demo-tools  # all six through the offline agent
 ```
 
-These are focused utilities, not drop-in replacements for the full tools below. The build uses the trusted `--system` profile, [shared Fire helpers](../../harness/base.fire), POSIX/Darwin OS APIs and pure Fire JSON parsing. The executables implement the operations rather than calling the reference commands.
+These are transitional focused utilities, not yet drop-in replacements for the full tools below. Under `examples/tools/build.sh` (and `examples/tools/build_linux.sh`), `fgrep`, `ffd`, `fdu`, `fjq` and `fawk` compile their core logic as Z3-proved checked Fire `--lib` modules (`examples/tools/core/*.fire`) linked against the transitional C11 OS/driver wrapper `examples/tools/core/tools_os.c` (no external cJSON library). Only `fnav` still uses the trusted `--system` profile with [shared Fire helpers](../../harness/base.fire), `runtime/tools/sys_*.fire`, `fault.fire`, `tree.fire`, and `nav/*.fire`. Fire is migrating the five CLI utilities under **Path 2** (see [`AGENTS.md`](../../AGENTS.md)) to true standalone pure-Fire drop-in replacements compiled directly with `fire build` on a thin generic OS runtime, retiring `tools_os.c` and narrow subset modes.
 
 - `fgrep [-cln] [--] PATTERN [FILE ...]` searches for one byte literal, not a regular expression. No file or `-` reads stdin. List matching files (`-l`), count matching lines (`-c`) or number lines (`-n`). Exit status: 0 match, 1 no match, 2 error.
 - `ffd [LITERAL] [DIR]` matches substrings of regular file names, not the whole path. Run `ffd` without arguments to list all regular files under `.`. `fdu [DIR]` sums logical bytes per regular file entry, not allocated blocks. Both include hidden entries, skip symlink entries and limit recursion depth to 64. Use a trusted root path.
@@ -142,14 +142,14 @@ def ringRows() : u64 uses [Files.Read]
 - `findFiles` and `selectJson` remain top-level `#eval` printers.
 - Apple Silicon and Linux (`linux-x64`, `linux-arm64`): macOS x64 and Windows targets reject `Files.*` when compiling to native code. `bench/check_files.py` checks the rejected programs, answers on generated trees (including the parallel paths), every error, an error from a worker thread, and that repeated failures leak no descriptors.
 
-## Optimized paths on Apple Silicon and Linux
+## Transitional paths on Apple Silicon and Linux
 
-The tools keep the stream and workspace interfaces. The [three-way benchmark](../../bench/tools_blood.md) compares these implementations against the previous timings, the five Blood tools and the reference commands.
+The transitional tools keep the stream and workspace interfaces while Fire migrates them to Path 2 pure-Fire drop-in CLIs ([`AGENTS.md`](../../AGENTS.md)). The [three-way comparison](../../bench/tools_blood.md) is **retired as a historical synthetic experiment** (see the notice at the top of that file for why it was not apples-to-apples).
 
-- `fgrep -c` uses an ARM64 NEON helper on Apple Silicon / Linux ARM64 or an SSE2 helper on Linux x86-64 to count lines containing literals of one to four bytes. A large, single regular file can be split at newlines for parallel reads (`dispatch_apply_f` on Apple Silicon, `pthreads` on Linux). Pipes, longer patterns, failed partitions and detected file changes keep the streaming path.
-- `ffd` uses directory entry types where available and batches path output. `fdu` reads logical sizes in batches (`getattrlistbulk` on Apple Silicon, `fdopendir`/`fstatat` batches on Linux) and can scan up to three subdirectories concurrently. Both tools retain the separate restricted walk for `--workspace`.
-- `fjq -r` collects simple ASCII string projections as it parses compact input. It only emits after validating the complete document. The pure Fire RFC 8259 parser with 64 KiB slab allocation handles escapes, non-ASCII text, UTF-16 surrogates, exact integer slices and more complex filters.
-- `fawk` checks the delimiter and line layout of every record in a block. When the layout is uniform it can process a column across the block. Otherwise it uses the row parser, which also handles overflows and reports line numbers.
+- `fgrep` uses generic checked `Bytes` scan kernels (`byteFind` / `byteFind2`, vectorized via ARM64 NEON) inside `examples/tools/core/grep.fire` with transitional file/thread dispatch in `tools_os.c`.
+- `ffd` and `fdu` share `examples/tools/core/tree.fire` and transitional OS batch scanning in `tools_os.c`, retaining the separate restricted walk for `--workspace`.
+- `fjq` uses the pure Fire RFC 8259 parser with 64 KiB slab allocation in `examples/tools/core/jq.fire` for escapes, non-ASCII text, UTF-16 surrogates, exact integer slices and filter evaluation.
+- `fawk` uses `examples/tools/core/awk.fire` for field projection and unsigned decimal column reduction, with scalar overflow checking and line-number reporting.
 
 Run the checks from the repository root.
 
