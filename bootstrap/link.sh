@@ -88,15 +88,7 @@ if [ "$kind" = program ] || [ "$kind" = tune ] || [ "$kind" = evolve ]; then
             tool_work=$(mktemp -d "$(dirname "$obj")/fire-tools.XXXXXXXX")
             /bin/sh "$root/bootstrap/tools-runtime.sh" "$root" "$tool_work" "$imports"
         fi
-        set -- "$@" "$tool_work/tools.a"
-        case "$imports" in *_fire_tools_select*)
-            if ! json_dir=$(pkg-config --variable=libdir libcjson 2>/dev/null) ||
-               [ -z "$json_dir" ] || [ ! -f "$json_dir/libcjson.a" ]; then
-                echo 'tools.selectJson requires pkg-config and the static cJSON library (brew install pkg-config cjson).' >&2
-                exit 1
-            fi
-            set -- "$@" "$json_dir/libcjson.a" ;;
-        esac ;;
+        set -- "$@" "$tool_work/tools.a" ;;
     esac
     heap=no; maps=no; disk=no
     case $imports in *_fire_disk_*) disk=yes ;; esac

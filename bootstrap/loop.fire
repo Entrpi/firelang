@@ -253,6 +253,12 @@ partial def loopExpr(e: u64, r: u64) : u64 :=
   if r >= 18 then 32 else
   if op <= 3 then (let value := leafValue(e, r); r) else
   if op = 6 && cell(e + 7) = 0 && systemMode() then loopMemory(e, r) else
+  if op = 35 then (
+    let sr := loopExpr(cell(e + 2), r);
+    if sr = 32 then 32 else
+    let ld := emit(4181721088 + sr * 32 + r);
+    r) else
+  if atomIsOp(op) then atomLoop(e, r) else
   if op = 43 then (
     let sr := loopExpr(cell(e + 2), r);
     if sr = 32 then 32 else

@@ -8,7 +8,8 @@ partial def cgHeapCall(op: u64) : u64 :=
               if op = 62 then "fire_heap_success" else if op = 34 then "fire_heap_new" else if op = 35 then "fire_heap_len" else
               if op = 36 then "fire_heap_get" else if op = 37 then "fire_heap_set" else
               if op = 38 then "fire_heap_drop" else if op = 40 then "fire_heap_map" else
-              if op = 41 then "fire_heap_map_in_place" else if op = 63 then "fire_heap_for" else fail(0, "invalid heap operation");
+              if op = 41 then "fire_heap_map_in_place" else if op = 63 then "fire_heap_for" else
+              if op = 69 then "fire_heap_for_range" else fail(0, "invalid heap operation");
   if targetX64() then xExternal(name) else external(name)
 
 partial def cgHeapEmit(e: u64, dst: u64) : u64 :=
@@ -21,11 +22,12 @@ partial def cgHeapEmit(e: u64, dst: u64) : u64 :=
   let pass := if x64 then xPassArgs(args, 0) else cgPass(args, 0);
   -- Both maps pass a prior function after the buffer arguments. Its entry
   -- is already known, including when it starts at offset zero.
+  let range := !x64 && op = 63 && cell(cell(e + 7) + 19) != 0;
   let fn := if op != 40 && op != 41 && op != 63 then 0 else (
     let index := if op = 41 then 1 else 2;
-    let target := cell(cell(e + 7) + 10);
+    let target := if range then cell(cell(e + 7) + 19) - 1 else cell(cell(e + 7) + 10);
     if x64 then gridPointer(index, target) else parAddress(index, target));
-  let call := cgHeapCall(if cell(e + 8) >= 60 then cell(e + 8) else op);
+  let call := cgHeapCall(if cell(e + 8) >= 60 then cell(e + 8) else if range then 69 else op);
   if x64 then xStore(0, dst) else storeReg(0, dst)
 
 -- Automatic drops run only after the body has written its result. Ignore

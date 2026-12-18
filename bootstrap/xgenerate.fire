@@ -140,7 +140,7 @@ partial def xExpr(e: u64, tail: bool) : u64 :=
     if op = 8 then xIf(e, tail, dst) else
     if op >= 30 && op <= 33 then arrEmit(e, dst) else
     if (op >= 34 && op <= 41) || op = 63 then cgHeapEmit(e, dst) else
-    if op >= 64 && op <= 68 then xAtomEmit(e, dst) else
+    if atomIsOp(op) then xAtomEmit(e, dst) else
     if op = 43 then (
       let s := xExpr(cell(e + 2), false);
       let ls := xLoad(0, s);

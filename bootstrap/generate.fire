@@ -117,7 +117,7 @@ partial def cgInto(e: u64, tail: bool, dst: u64) : u64 :=
       storeReg(9, dst)) else
     if op >= 30 && op <= 33 then arrEmit(e, dst) else
     if (op >= 34 && op <= 41) || op = 63 then cgHeapEmit(e, dst) else
-    if op >= 64 && op <= 68 then atomEmit(e, dst) else
+    if atomIsOp(op) then atomEmit(e, dst) else
     if op = 43 then (
       let s := cgExpr(cell(e + 2), false);
       let lr := loadReg(9, s);
@@ -202,6 +202,7 @@ partial def cgFunctions(d: u64, prune: bool) : u64 :=
   if prune && cell(d + 10) = 0 then cgFunctions(cell(d + 7), prune) else
   let kind := cell(d);
   let mainEntry := if systemMode() && kind != 4 && isTok(cell(d + 1), "main") then entry(pc()) else 0;
+  let ranged := if kind = 1 then atomRangeFunction(d) else false;
   let code := if kind = 3 then 0 else
               if kind = 4 && cell(d + 13) = 9 then toolEmit(d) else
               if kind = 4 && cell(d + 13) != 0 then (if targetMac() || cell(d + 13) = 4 then parEval(d) else

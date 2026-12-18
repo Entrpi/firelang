@@ -1,0 +1,16 @@
+-- Files.countFiles(dir, substring): regular files below dir whose name
+-- contains the substring (empty matches every file). Hidden entries are
+-- skipped and links are never followed. Root word 23 holds the substring.
+partial def treeFile(path: u64, name: u64, size: u64, count: u64, fd: u64) : u64 :=
+  if sys_strstr(name, ptr(rtRoot(), 23)) = 0 then count else count + 1
+
+partial def main(path: u64, substring: u64) : u64 :=
+  let caller := libraryEnter();
+  let pattern := libraryText(substring, 4096, 2);
+  let fd := if pattern = 0 then libraryReject(7) else libraryOpen(path, true);
+  let count := if fd >= 2147483648 then 0 else (
+    let needle := store(rtRoot(), 23, pattern);
+    let mode := store(rtRoot(), 27, 1);
+    libraryClose(fd, treeWalk(fd, ".", ".", 0, 0)));
+  let free := if pattern = 0 then 0 else sys_free(pattern);
+  libraryLeave(count)

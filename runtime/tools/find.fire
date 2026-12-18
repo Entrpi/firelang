@@ -6,7 +6,7 @@ partial def main(path: u64, pattern: u64) : u64 :=
   let mode := store(rtRoot(), 27, 1);
   let output := store(rtRoot(), 28, if sys_isatty(1) = 1 then 0 else buf(65536));
   let walked := treeWalk(fd, ".", label, 0, pattern);
-  if sys_close(fd) != 0 then treeFailure(label) else
+  if sys_close(fd) != 0 then treeFailure(label, pattern) else
   let flushed := sendPaths();
   let freeOutput := sys_free(output);
   let freeLabel := sys_free(label);

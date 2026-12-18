@@ -69,9 +69,7 @@ def build(work, release, native):
             dest.mkdir()
             if native and (system, cpu) == ('macos', 'arm64'):
                 subprocess.run(['/bin/sh', 'examples/tools/build.sh', dest], cwd=ROOT, check=True)
-                lib = subprocess.check_output(['pkg-config', '--variable=libdir', 'libcjson'],
-                                              text=True).strip()
-                notice = {'LICENSE-cJSON.txt': (Path(lib).parent / 'LICENSE').read_bytes()}
+                notice = {}
             else:
                 subprocess.run(['go', 'build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w',
                                 '-o', str(dest), *(f'./{name}' for name in TOOLS)],

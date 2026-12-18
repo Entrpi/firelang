@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -44,7 +45,18 @@ def main():
         check(prefix + tail, b'', error=b'invalid JSON')
     check(prefix + b'{"x":0}]', b'', error=b'missing key')
     check(prefix + b'{"k":"\\u0000"}]', b'', error=b'NUL in JSON string')
-    check(prefix + b'{"k":"x","extra":1e500}]', b'', error=b'number outside cJSON range')
+    check(prefix + b'{"k":"x","extra":1e500}]', b'', error=b'number out of range')
+    check(prefix + b'{"k":"x","extra":-1e500}]', b'', error=b'number out of range')
+    check(b'{"k":"ok","tiny":1e-500}', b'1e-500\n', '.tiny')
+    check(b'[18446744073709551615,-9223372036854775808]',
+          b'[18446744073709551615,-9223372036854775808]\n', '.', raw=False)
+    check(b'{"k":"\\uD83D\\uDE00"}', b'\xf0\x9f\x98\x80\n', '.k')
+    check(b'{"k":"\\uD83D\\uDE00"}', b'"\xf0\x9f\x98\x80"\n', '.k', raw=False)
+    for bad_surr in (b'[{"k":"\\uDC00"}]', b'[{"k":"\\uD83D\\u0041"}]', b'{"k":"\\u12'):
+        check(bad_surr, b'', error=b'invalid JSON')
+    near_eof = b'{"k":"' + b'a' * (1048576 - 10) + b'\\u12'
+    assert len(near_eof) == 1048576
+    check(near_eof, b'', error=b'invalid JSON')
 
     # Depth includes containers in skipped siblings. Exercise both sides of each bound.
     for n in (62, 63):
@@ -59,6 +71,10 @@ def main():
     payload = b'z' * (1048576 - 2)
     check(b'"' + payload + b'"', payload + b'\n', '.')
     check(b'"' + payload + b'!"', b'', '.', error=b'input exceeds 1 MiB')
+    if sys.platform == 'darwin':
+        syms = subprocess.run(['nm', '-u', str(exe)], capture_output=True, text=True)
+        if 'cjson' in syms.stdout.lower():
+            raise AssertionError('fjq unexpectedly references cJSON symbols')
     print(f'fjq passed {count} checks')
 
 

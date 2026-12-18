@@ -1,0 +1,7 @@
+-- Command-line builds report a failure and stop where it happens. The
+-- library build of the same sources (runtime/tools/library.fire) instead
+-- records a Files.* error ID and returns, so every failure site below has
+-- the form `if libraryError(code) then <unwind> else <report and stop>`.
+partial def libraryError(code: u64) : bool := false
+partial def libraryFailed() : bool := false
+partial def libraryCode() : u64 := 0

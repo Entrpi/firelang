@@ -100,7 +100,7 @@ partial def scalarReturn(e: u64, r: u64) : bool :=
   scalarReturn(cell(e + 4), r)
 
 partial def scalarFunction(d: u64) : bool :=
-  if cell(d + 3) > 2 || cgHasNat(cell(d + 2)) then false else
+  if cell(d + 3) > 2 || cell(d + 8) > 8 || cgHasNat(cell(d + 2)) then false else
   let bind := leafParams(cell(d + 2), 0);
   let start := put(d + 10, pc());
   if scalarReturn(cell(d + 6), 8) then true else (let undo := put(250, start); false)

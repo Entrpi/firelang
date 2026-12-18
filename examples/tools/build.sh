@@ -3,7 +3,6 @@
 set -eu
 cd "$(dirname "$0")/../.."
 [ -x .fire-build/firec ] || { echo 'Run ./bootstrap/build.sh first.' >&2; exit 1; }
-pkg-config --exists libcjson || { echo 'Install cJSON first (brew install cjson).' >&2; exit 1; }
 out=${1:-.fire-build/tools}
 mkdir -p "$out"
 work=$(mktemp -d .fire-build/tools.XXXXXXXX)
@@ -12,10 +11,10 @@ trap 'exit 1' HUP INT TERM
 sdk=$(/usr/bin/xcrun --sdk macosx --show-sdk-path)
 version=$(/usr/bin/xcrun --sdk macosx --show-sdk-version)
 host=$(/usr/bin/sw_vers -productVersion)
-lib=$(pkg-config --variable=libdir libcjson)
+sed '/^-- Use cJSON/,$d' harness/base.fire > "$work/base.fire"
 /usr/bin/xcrun --sdk macosx clang -arch arm64 -c examples/tools/parallel.s -o "$work/parallel.o"
 for name in fgrep ffd fdu fjq fawk fnav; do
-    set -- harness/base.fire
+    set -- "$work/base.fire" examples/tools/fault.fire
     case "$name" in ffd|fdu|fnav) set -- "$@" examples/tools/tree.fire ;; esac
     worker=
     case "$name" in
@@ -41,8 +40,7 @@ for name in fgrep ffd fdu fjq fawk fnav; do
         set -- "$@" "$work/search.o"
     fi
     /usr/bin/ld -arch arm64 -platform_version macos "${host%%.*}.0" "$version" \
-        -syslibroot "$sdk" "$@" -o "$work/$name" -lSystem -dead_strip -dead_strip_dylibs \
-        "$lib/libcjson.a"
+        -syslibroot "$sdk" "$@" -o "$work/$name" -lSystem -dead_strip -dead_strip_dylibs
     mv -f "$work/$name" "$out/$name"
 done
 echo "Built fgrep ffd fdu fjq fawk fnav in $out/"

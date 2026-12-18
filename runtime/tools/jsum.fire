@@ -1,0 +1,24 @@
+-- Files.jsonSum(path, filter): the u64 sum of JSON integer values matching filter.
+-- Non-integers, negatives, overflow, nested containers above 64, malformed
+-- JSON or missing keys report Files.Invalid.
+partial def main(path: u64, filter: u64) : u64 :=
+  let caller := libraryEnter();
+  let flt := libraryText(filter, 4096, 2);
+  let steps := if flt = 0 || rtByte(flt) != 46 then 0 else buf(65 * 16);
+  let names := if steps = 0 then 0 else cat(flt, "");
+  let parsed := if steps = 0 then libraryReject(7) else (
+    let start := if at(flt, 1) = 0 || at(flt, 1) = 91 then 1 else 0;
+    parseSteps(flt, names, start, steps, 0));
+  let fd := if libraryFailed() then 4294967295 else libraryOpen(path, false);
+  let sum := if fd >= 2147483648 then 0 else (
+    let doc := documentFd(fd, steps, false, false);
+    let total := if doc = 0 || libraryFailed() then 0 else (
+      let zero := store(rtRoot(), 2, 0);
+      let summed := visit(doc, steps, 3, true);
+      let release := jpFreeAll();
+      if libraryFailed() then 0 else ptr(rtRoot(), 2));
+    libraryClose(fd, total));
+  let fSteps := if steps = 0 then 0 else sys_free(steps);
+  let fNames := if names = 0 then 0 else sys_free(names);
+  let fFlt := if flt = 0 then 0 else sys_free(flt);
+  libraryLeave(sum)

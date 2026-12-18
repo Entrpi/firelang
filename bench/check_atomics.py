@@ -100,6 +100,40 @@ def race(i: u64, c: Atomics) : u64 uses [Atomic]
   requires len(c) = 2
 := if atomicCas(c, 0, 0, i + 1) = 0 then atomicAdd(c, 1, 1) else atomicLoad(c, 1)
 
+-- Exercise len(c) inside a frame-free atomic worker.
+def bumpLen(i: u64, c: Atomics) : u64 uses [Atomic]
+  requires len(c) = 4
+:= atomicAdd(c, i % len(c), 1)
+
+-- Exercise atomicCas whose expected value is a parameter (x0 != scratch).
+def casParam(i: u64, c: Atomics) : u64 uses [Atomic]
+  requires i < 16_777_216
+  requires len(c) = 16
+:= atomicCas(c, i % len(c), i, i + 1)
+
+-- Exercise atomicStore, atomicSwap, atomicSub, atomicAnd, atomicOr, atomicXor under contention.
+def storeSlot(i: u64, c: Atomics) : u64 uses [Atomic]
+  requires len(c) = 1
+:= atomicStore(c, 0, 777)
+
+def swapStep(i: u64, c: Atomics) : u64 uses [Atomic]
+  requires i < 16_777_216
+  requires len(c) = 2
+:= let prev := atomicSwap(c, 0, i + 1);
+   atomicAdd(c, 1, prev)
+
+def subStep(i: u64, c: Atomics) : u64 uses [Atomic]
+  requires len(c) = 1
+:= atomicSub(c, 0, 1)
+
+def bitStep(i: u64, c: Atomics) : u64 uses [Atomic]
+  requires len(c) = 3
+:= let mask := if i % 4 = 0 then 65534 else if i % 4 = 1 then 65533 else if i % 4 = 2 then 65531 else 65527;
+   let a := atomicAnd(c, 0, mask);
+   let bit := if i % 4 = 0 then 1 else if i % 4 = 1 then 2 else if i % 4 = 2 then 4 else 8;
+   let b := atomicOr(c, 1, bit);
+   atomicXor(c, 2, 42330)
+
 def total(n: u64) : u64 uses [Atomic] :=
   let b := parFor(buffer(1), n, bump);
   if 0 < len(b) then get(b, 0) else 0
@@ -114,11 +148,47 @@ def winners(n: u64) : u64 uses [Atomic]
 := let b := parFor(buffer(2), n, race);
   if 1 < len(b) then get(b, 1) else 0
 
+def buckets(n: u64, slot: u64) : u64 uses [Atomic] :=
+  let b := parFor(buffer(4), n, bumpLen);
+  if slot < len(b) then get(b, slot) else 0
+
+def paramClaim(n: u64, slot: u64) : u64 uses [Atomic]
+  requires n <= 16_777_216
+:= let b := parFor(buffer(16), n, casParam);
+   if slot < len(b) then get(b, slot) else 0
+
+def storeCheck(n: u64) : u64 uses [Atomic] :=
+  let b := parFor(buffer(1), n, storeSlot);
+  if 0 < len(b) then get(b, 0) else 0
+
+def swapCheck(n: u64) : u64 uses [Atomic]
+  requires n <= 16_777_216
+:= let b := parFor(buffer(2), n, swapStep);
+   if 1 < len(b) && get(b, 0) <= 1_000_000_000_000 && get(b, 1) <= 1_000_000_000_000 then get(b, 0) + get(b, 1) else 0
+
+def subCheck(n: u64) : u64 uses [Atomic]
+  requires n <= 10_000_000
+:= let b := parFor(set(buffer(1), 0, 10_000_000), n, subStep);
+   if 0 < len(b) then get(b, 0) else 0
+
+def bitCheck(n: u64, slot: u64) : u64 uses [Atomic] :=
+  let b := parFor(set(buffer(3), 0, 65535), n, bitStep);
+  if slot < len(b) then get(b, slot) else 0
+
 #eval total(8_000_000)
 #eval total(0)
 #eval extreme(1_000_000, 0)
 #eval extreme(1_000_000, 1)
 #eval winners(4_000_000)
+#eval buckets(4_000_000, 3)
+#eval paramClaim(1_600_000, 0)
+#eval paramClaim(1_600_000, 1)
+#eval storeCheck(100_000)
+#eval swapCheck(100_000)
+#eval subCheck(1_000_000)
+#eval bitCheck(100_001, 0)
+#eval bitCheck(100_001, 1)
+#eval bitCheck(100_001, 2)
 '''
 
 
@@ -130,6 +200,15 @@ def expected_stress():
         f'extreme(1_000_000, 0) = {min(values)}',
         f'extreme(1_000_000, 1) = {max(values)}',
         'winners(4_000_000) = 1',
+        'buckets(4_000_000, 3) = 1000000',
+        'paramClaim(1_600_000, 0) = 1',
+        'paramClaim(1_600_000, 1) = 0',
+        'storeCheck(100_000) = 777',
+        f'swapCheck(100_000) = {100_000 * 100_001 // 2}',
+        'subCheck(1_000_000) = 9000000',
+        'bitCheck(100_001, 0) = 65520',
+        'bitCheck(100_001, 1) = 15',
+        'bitCheck(100_001, 2) = 42330',
     ]
 
 
@@ -177,9 +256,18 @@ def check_native(work):
         assert got == want, (got, want)
     if platform.machine() == 'arm64' and platform.system() == 'Darwin':
         text = disassembly(stress)
-        for ins in ('ldaddal', 'ldumaxal', 'lduminal', 'casal', 'ldar'):
+        for ins in ('ldaddal', 'ldumaxal', 'lduminal', 'casal', 'ldar',
+                    'stlr', 'swpal', 'ldclral', 'ldsetal', 'ldeoral'):
             assert re.search(rf'\b{ins}\b', text), f'missing {ins}'
+        assert re.search(r'_?fire_heap_for_range\b', text), 'missing fire_heap_for_range'
+        assert re.search(r'\bldaddal\s+x\d+,\s*xzr,', text), 'expected Rt=xzr on pure single-op RMW'
+        assert re.search(r'\bldaddal\s+x\d+,\s*x(?:[0-9]|1[0-7]|2[0-9]|30)\b,', text), \
+            'expected real return register when value is read'
         assert 'ldaxr' not in text and 'stlxr' not in text
+        # Verify atomic workers compile frame-free (no stack prologue before ret).
+        for chunk in re.split(r'\n[^\n]*\bret\b[^\n]*', text):
+            if re.search(r'\b(ldaddal|ldumaxal|lduminal|casal|swpal|ldclral|ldsetal|ldeoral)\b', chunk):
+                assert not re.search(r'\bstp\s+x29,\s*x30\b', chunk), f'atomic worker spilled frame:\n{chunk}'
 
 
 def check_cross(work):
@@ -194,11 +282,13 @@ def check_cross(work):
             continue
         text = disassembly(obj, 'x64' in target)
         if 'arm64' in target:
-            for ins in ('ldaxr', 'stlxr', 'clrex', 'ldar'):
+            for ins in ('ldaxr', 'stlxr', 'clrex', 'ldar', 'stlr'):
                 assert re.search(rf'\b{ins}\b', text), f'{target}: missing {ins}'
-            assert not re.search(r'\b(ldaddal|ldumaxal|lduminal|casal)\b', text), f'{target}: uses LSE'
+            assert not re.search(r'\b(ldaddal|ldumaxal|lduminal|casal|swpal|ldclral|ldsetal|ldeoral)\b', text), \
+                f'{target}: uses LSE'
         else:
-            assert len(re.findall(r'\block\b', text)) >= 4, f'{target}: expected LOCK prefixes'
+            assert len(re.findall(r'\block\b', text)) >= 8, f'{target}: expected LOCK prefixes'
+            assert 'xchg' in text, f'{target}: expected xchg for atomicStore/atomicSwap'
             assert 'cmova' in text and 'cmovb' in text, f'{target}: expected the max and min loops'
 
 

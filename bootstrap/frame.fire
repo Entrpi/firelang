@@ -23,7 +23,7 @@ partial def cgPlan(e: u64) : u64 :=
   if e = 0 then 0 else
   let op := cell(e);
   if op = 30 then arrPlan(e) else
-  let a := if op = 6 || (op >= 34 && op <= 41) || (op >= 43 && op <= 45) || (op >= 63 && op <= 68) then cgPlanArgs(cell(e + 2)) else cgPlan(cell(e + 2));
+  let a := if op = 6 || (op >= 34 && op <= 41) || (op >= 43 && op <= 45) || atomIsAny(op) then cgPlanArgs(cell(e + 2)) else cgPlan(cell(e + 2));
   let b := if !targetX64() && cgSmallNat(e) then 0 else cgPlan(cell(e + 3));
   let c := cgPlan(cell(e + 4));
   let ref := cell(e + 7);
@@ -241,6 +241,7 @@ partial def cgInvoke(e: u64, tail: bool, dst: u64) : u64 :=
     let out := if natDst then loadReg(0, dst) else 0;
     let pass := cgPass(args, if natDst then 1 else 0);
     if target = 0 && !systemMode() && serviceCall(e) != 0 then (
+      let extra := serviceExtra(serviceCall(e));
       let op := external(serviceSymbol(serviceCall(e)));
       storeReg(0, dst)) else
     if target = 0 && !systemMode() then (

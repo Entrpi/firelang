@@ -1,6 +1,7 @@
 -- Named, closed error sets. D[16] lists [id, next, handler, used], D[17]
--- records the start, D[18] the success type. IDs 1..4 are the storage ABI; all
--- other names are interned per compilation in 110. 111 is the current def.
+-- records the start, D[18] the success type. IDs 1..4 are the storage ABI and
+-- 5..8 the Files.* ABI; all other names are interned per compilation in 110.
+-- 111 is the current def.
 partial def errIntern(t: u64, link: u64) : u64 :=
   let id := cell(link);
   if id != 0 then (if same(cell(id), t) then id else errIntern(t, id + 1)) else
@@ -10,11 +11,15 @@ partial def errIntern(t: u64, link: u64) : u64 :=
 
 partial def errId(t: u64) : u64 :=
   if isTok(t, "Disk.Full") then 1 else if isTok(t, "Disk.Interrupted") then 2 else
-  if isTok(t, "Disk.Failure") then 3 else if isTok(t, "Disk.Missing") then 4 else errIntern(t, 110)
+  if isTok(t, "Disk.Failure") then 3 else if isTok(t, "Disk.Missing") then 4 else
+  if isTok(t, "Files.Missing") then 5 else if isTok(t, "Files.Denied") then 6 else
+  if isTok(t, "Files.Invalid") then 7 else if isTok(t, "Files.Failure") then 8 else errIntern(t, 110)
 
 partial def errName(id: u64) : u64 :=
   if id = 1 then "Disk.Full" else if id = 2 then "Disk.Interrupted" else
-  if id = 3 then "Disk.Failure" else if id = 4 then "Disk.Missing" else tokenString(cell(id))
+  if id = 3 then "Disk.Failure" else if id = 4 then "Disk.Missing" else
+  if id = 5 then "Files.Missing" else if id = 6 then "Files.Denied" else
+  if id = 7 then "Files.Invalid" else if id = 8 then "Files.Failure" else tokenString(cell(id))
 
 partial def errFind(list: u64, id: u64) : u64 :=
   if list = 0 || cell(list) = id then list else errFind(cell(list + 1), id)
@@ -130,7 +135,7 @@ partial def errCheckHandlers(list: u64, cases: u64, t: u64) : u64 :=
 partial def errPayload(call: u64) : u64 :=
   let t := cell(call + 1);
   let op := cell(call + 8);
-  if op = 57 then 4 else if op != 50 then 0 else
+  if op = 57 then 4 else if filesOp(op) then 1 else if op != 50 then 0 else
   cell(tyFind(t, cell(tyBucket(t))) + 18)
 
 partial def errUnpack(name: u64, ty: u64, post: bool) : u64 :=
@@ -170,6 +175,9 @@ partial def errCallCases(e: u64) : u64 :=
   let op := serviceOp(t);
   if op = 51 || op = 56 || op = 57 || op = 58 then
     errCons(if op >= 57 then 4 else 1, errCons(2, errCons(3, 0, 0), 0), 0) else
+  -- fileBytes takes no literal, so it cannot report Files.Invalid.
+  if filesOp(op) then
+    errCons(5, errCons(6, if op = 73 then errCons(8, 0, 0) else errCons(7, errCons(8, 0, 0), 0), 0), 0) else
   let fn := tyFind(t, cell(tyBucket(t)));
   if fn = 0 then 0 else cell(fn + 16)
 

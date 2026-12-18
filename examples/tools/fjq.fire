@@ -7,17 +7,21 @@ partial def usage() : u64 :=
   let keys := note("  Keys: A-Z, a-z, 0-9, _ and -. Indexes: 1-9 decimal digits.");
   note("  Limits: 1 MiB JSON, 64 nested containers, 4096 filter bytes, 64 steps.")
 
+partial def jqFail(code: u64, msg: u64) : u64 :=
+  if libraryError(code) then 0 else die(msg)
+
 partial def readJson(fd: u64, p: u64, n: u64) : u64 :=
   let room := 1048577 - n;
   let got := sys_read(fd, p + n, room);
   if got > room then (
-    if at(sys___error(), 0) = 4 then readJson(fd, p, n) else die("fjq: cannot read input")) else
-  if got = room then die("fjq: input exceeds 1 MiB") else
+    if at(sys___error(), 0) = 4 then readJson(fd, p, n) else jqFail(8, "fjq: cannot read input")) else
+  if got = room then jqFail(7, "fjq: input exceeds 1 MiB") else
   if got = 0 then n else readJson(fd, p, n + got)
 
-partial def invalidJson() : u64 := die("fjq: invalid JSON")
+partial def invalidJson() : u64 := jqFail(7, "fjq: invalid JSON")
 
--- cJSON accepts some non-JSON number spellings, including 01 and 1.
+-- Strict RFC 8259 number scanner: no leading '+' or leading zeros ('01'), no
+-- trailing '.' or empty exponent digits.
 partial def digitEnd(p: u64) : u64 :=
   let n := sys_strspn(p, "0123456789");
   if n = 0 then invalidJson() else p + n
@@ -25,14 +29,16 @@ partial def digitEnd(p: u64) : u64 :=
 partial def numberEnd(p: u64) : u64 :=
   let start := if at(p, 0) = 45 then p + 1 else p;
   let whole := digitEnd(start);
+  if libraryFailed() then 0 else
   if at(start, 0) = 48 && whole > start + 1 then invalidJson() else
   let frac := if at(whole, 0) = 46 then digitEnd(whole + 1) else whole;
+  if libraryFailed() then 0 else
   if at(frac, 0) != 101 && at(frac, 0) != 69 then frac else
   let sign := at(frac, 1);
   digitEnd(if sign = 43 || sign = 45 then frac + 2 else frac + 1)
 
--- cJSON copies non-ASCII bytes verbatim. Accept only complete UTF-8 scalars,
--- excluding overlong encodings, surrogates and values above U+10FFFF.
+-- Accept only complete UTF-8 scalars, excluding overlong encodings,
+-- UTF-8 surrogates and values above U+10FFFF.
 partial def utf8End(p: u64, lead: u64) : u64 :=
   let b := at(p, 1);
   if lead < 194 || lead > 244 || b < 128 || b > 191 then invalidJson() else
@@ -45,32 +51,264 @@ partial def utf8End(p: u64, lead: u64) : u64 :=
   let d := at(p, 3);
   if d < 128 || d > 191 then invalidJson() else p + 4
 
--- Bound nesting before cJSON allocates its tree. Ignore brackets in strings,
--- and reject escaped NULs: cJSON's C strings would silently truncate there.
-partial def checkJson(p: u64, depth: u64, quoted: bool) : u64 :=
-  let c := at(p, 0);
-  if c = 0 then (if quoted || depth != 0 then invalidJson() else 0) else
-  if c < 32 && (quoted || (c != 9 && c != 10 && c != 13)) then invalidJson() else
-  if c >= 128 then checkJson(utf8End(p, c), depth, quoted) else
-  if c = 34 then checkJson(p + 1, depth, !quoted) else
-  if quoted && c = 92 then (
-    if at(p, 1) = 0 then invalidJson() else
-    if at(p, 1) != 117 then checkJson(p + 2, depth, true) else
-    if sys_strspn(p + 2, "0123456789abcdefABCDEF") < 4 then invalidJson() else
-    if sys_strncmp(p + 2, "0000", 4) = 0 then die("fjq: NUL in JSON string") else
-    checkJson(p + 6, depth, true)) else
-  if quoted then checkJson(p + 1, depth, true) else
-  if c = 91 || c = 123 then (
-    if depth = 64 then die("fjq: JSON nesting exceeds 64") else checkJson(p + 1, depth + 1, false)) else
-  if c = 93 || c = 125 then (
-    if depth = 0 then invalidJson() else checkJson(p + 1, depth - 1, false)) else
-  if c = 45 || (c >= 48 && c <= 57) then checkJson(numberEnd(p), depth, false) else
-  checkJson(p + 1, depth, false)
+-- Arena allocator: 64 KiB slabs linked through root slot 4 (head), 5 (bump), 6 (limit).
+partial def jpInit() : u64 :=
+  let r := rtRoot();
+  let head := store(r, 4, 0);
+  let bump := store(r, 5, 0);
+  store(r, 6, 0)
+
+partial def jpFreeList(slab: u64) : u64 :=
+  if slab = 0 then 0 else
+  let next := ptr(slab, 0);
+  let drop := sys_free(slab);
+  jpFreeList(next)
+
+partial def jpFreeAll() : u64 :=
+  let r := rtRoot();
+  let drop := jpFreeList(ptr(r, 4));
+  jpInit()
+
+partial def jpAlloc(bytes: u64) : u64 :=
+  let r := rtRoot();
+  let need := if bytes = 0 then 8 else (bytes + 7) / 8 * 8;
+  let bump := ptr(r, 5);
+  let limit := ptr(r, 6);
+  if bump != 0 && need <= limit - bump then (
+    let adv := store(r, 5, bump + need);
+    bump) else
+  let cap := if need > 65520 then need + 16 else 65536;
+  let slab := sys_malloc(cap);
+  if slab = 0 then die("fjq: out of memory") else
+  let link := store(slab, 0, ptr(r, 4));
+  let head := store(r, 4, slab);
+  let top := store(r, 5, slab + 16 + need);
+  let end := store(r, 6, slab + cap);
+  slab + 16
+
+-- Value layout (48 bytes): 0 tag (0 null, 1 false, 2 true, 3 number, 4 string,
+-- 5 array, 6 object), 1 len/count, 2 data/firstChild, 3 nextSibling, 4 key, 5 keyLen.
+partial def jqNode(tag: u64, length: u64, data: u64) : u64 :=
+  let node := jpAlloc(48);
+  let f0 := store(node, 0, tag);
+  let f1 := store(node, 1, length);
+  let f2 := store(node, 2, data);
+  let f3 := store(node, 3, 0);
+  let f4 := store(node, 4, 0);
+  let f5 := store(node, 5, 0);
+  node
+
+partial def jqSkipWs(p: u64) : u64 :=
+  let c := rtByte(p);
+  if c = 32 || c = 9 || c = 10 || c = 13 then jqSkipWs(p + 1) else p
+
+partial def jqHexDigit(c: u64) : u64 :=
+  if c >= 48 && c <= 57 then c - 48 else
+  if c >= 65 && c <= 70 then c - 55 else
+  if c >= 97 && c <= 102 then c - 87 else 16
+
+partial def jqHex4(p: u64) : u64 :=
+  let a := jqHexDigit(rtByte(p));
+  if a >= 16 then 65536 else
+  let b := jqHexDigit(rtByte(p + 1));
+  if b >= 16 then 65536 else
+  let c := jqHexDigit(rtByte(p + 2));
+  if c >= 16 then 65536 else
+  let d := jqHexDigit(rtByte(p + 3));
+  if d >= 16 then 65536 else
+  a * 4096 + b * 256 + c * 16 + d
+
+-- Validate a string literal starting right after '"', compute decoded UTF-8 byte
+-- length, and track whether any backslash escape appears (root slot 7 ends past '"',
+-- root slot 8 records decoded length + 2*hasEsc flag -> even/odd parity via slot 9).
+partial def jqStrScan(p: u64, slen: u64, escaped: u64) : u64 :=
+  let c := rtByte(p);
+  if c = 34 then (
+    let cur := store(rtRoot(), 7, p + 1);
+    let esc := store(rtRoot(), 9, escaped);
+    slen) else
+  if c < 32 then invalidJson() else
+  if c >= 128 then (
+    let q := utf8End(p, c);
+    if libraryFailed() then 0 else jqStrScan(q, slen + (q - p), escaped)) else
+  if c != 92 then jqStrScan(p + 1, slen + 1, escaped) else
+  let e := rtByte(p + 1);
+  if e = 34 || e = 92 || e = 47 || e = 98 || e = 102 || e = 110 || e = 114 || e = 116 then
+    jqStrScan(p + 2, slen + 1, 1) else
+  if e != 117 then invalidJson() else
+  let u1 := jqHex4(p + 2);
+  if u1 >= 65536 then invalidJson() else
+  if u1 = 0 then jqFail(7, "fjq: NUL in JSON string") else
+  if u1 >= 56320 && u1 <= 57343 then invalidJson() else
+  if u1 >= 55296 && u1 <= 56319 then (
+    if rtByte(p + 6) != 92 || rtByte(p + 7) != 117 then invalidJson() else
+    let u2 := jqHex4(p + 8);
+    if u2 < 56320 || u2 > 57343 then invalidJson() else
+    jqStrScan(p + 12, slen + 4, 1)) else
+  let w := if u1 < 128 then 1 else if u1 < 2048 then 2 else 3;
+  jqStrScan(p + 6, slen + w, 1)
+
+partial def jqStrWrite(p: u64, dst: u64) : u64 :=
+  let c := rtByte(p);
+  if c = 34 then rtSetByte(dst, 0) else
+  if c != 92 then (let w := rtSetByte(dst, c); jqStrWrite(p + 1, dst + 1)) else
+  let e := rtByte(p + 1);
+  if e != 117 then (
+    let out := if e = 98 then 8 else if e = 102 then 12 else if e = 110 then 10 else
+               if e = 114 then 13 else if e = 116 then 9 else e;
+    let w := rtSetByte(dst, out);
+    jqStrWrite(p + 2, dst + 1)) else
+  let u1 := jqHex4(p + 2);
+  if u1 >= 55296 && u1 <= 56319 then (
+    let u2 := jqHex4(p + 8);
+    let cp := 65536 + (u1 - 55296) * 1024 + (u2 - 56320);
+    let b0 := rtSetByte(dst, 240 + cp / 262144);
+    let b1 := rtSetByte(dst + 1, 128 + (cp / 4096) % 64);
+    let b2 := rtSetByte(dst + 2, 128 + (cp / 64) % 64);
+    let b3 := rtSetByte(dst + 3, 128 + cp % 64);
+    jqStrWrite(p + 12, dst + 4)) else
+  if u1 < 128 then (let w := rtSetByte(dst, u1); jqStrWrite(p + 6, dst + 1)) else
+  if u1 < 2048 then (
+    let b0 := rtSetByte(dst, 192 + u1 / 64);
+    let b1 := rtSetByte(dst + 1, 128 + u1 % 64);
+    jqStrWrite(p + 6, dst + 2)) else
+  let b0 := rtSetByte(dst, 224 + u1 / 4096);
+  let b1 := rtSetByte(dst + 1, 128 + (u1 / 64) % 64);
+  let b2 := rtSetByte(dst + 2, 128 + u1 % 64);
+  jqStrWrite(p + 6, dst + 3)
+
+-- Parses a string literal at p (pointing to '"'). Stores decoded length in root slot 8
+-- and returns the NUL-terminated UTF-8 byte buffer in the arena.
+partial def jqParseString(p: u64) : u64 :=
+  let slen := jqStrScan(p + 1, 0, 0);
+  if libraryFailed() then 0 else
+  let out := jpAlloc(slen + 1);
+  let done := if ptr(rtRoot(), 9) = 0 then (let copy := sys_memcpy(out, p + 1, slen); rtSetByte(out + slen, 0))
+              else jqStrWrite(p + 1, out);
+  let saveLen := store(rtRoot(), 8, slen);
+  out
+
+-- Distinguish strtod ERANGE overflow (1e500) from underflow (1e-500).
+partial def jqSkipZeros(p: u64) : u64 :=
+  if rtByte(p) = 48 then jqSkipZeros(p + 1) else p
+
+partial def jqDigitsCount(p: u64, n: u64) : u64 :=
+  let c := rtByte(p);
+  if c >= 48 && c <= 57 then jqDigitsCount(p + 1, n + 1) else n
+
+partial def jqFracLead(p: u64, d: u64) : u64 :=
+  let c := rtByte(p);
+  if c = 48 then jqFracLead(p + 1, d + 1) else
+  if c >= 49 && c <= 57 then d else 0
+
+partial def jqParseExp(p: u64, neg: bool, v: u64) : u64 :=
+  let c := rtByte(p);
+  if c >= 48 && c <= 57 then jqParseExp(p + 1, neg, if v >= 2000000 then v else v * 10 + (c - 48)) else
+  if neg then 0 - v else v
+
+partial def jqNumOverflow(p: u64) : bool :=
+  let body := if rtByte(p) = 45 then p + 1 else p;
+  let nonZero := jqSkipZeros(body);
+  let intPlace := jqDigitsCount(nonZero, 0);
+  let hasInt := intPlace > 0;
+  let afterInt := body + jqDigitsCount(body, 0);
+  let hasDot := rtByte(afterInt) = 46;
+  let fracStart := if hasDot then afterInt + 1 else afterInt;
+  let fracOffset := if hasInt || !hasDot then 0 else jqFracLead(fracStart, 1);
+  if !hasInt && fracOffset = 0 then false else
+  let fracEnd := fracStart + jqDigitsCount(fracStart, 0);
+  let exp := if rtByte(fracEnd) != 101 && rtByte(fracEnd) != 69 then 0 else (
+    let sign := rtByte(fracEnd + 1);
+    let neg := sign = 45;
+    jqParseExp(if sign = 43 || neg then fracEnd + 2 else fracEnd + 1, neg, 0));
+  let lead := if hasInt then intPlace - 1 else 0 - fracOffset;
+  lead + exp < 9223372036854775808
+
+partial def jqParseNumber(p: u64) : u64 :=
+  let end := numberEnd(p);
+  if libraryFailed() then 0 else
+  let n := end - p;
+  let slice := jpAlloc(n + 1);
+  let copy := sys_memcpy(slice, p, n);
+  let stop := rtSetByte(slice + n, 0);
+  let cur := store(rtRoot(), 7, end);
+  let err := sys___error();
+  let reset := sys_memset(err, 0, 4);
+  let parsed := sys_strtod(slice, 0);
+  if at(err, 0) = 34 && jqNumOverflow(slice) then jqFail(7, "fjq: number out of range") else
+  jqNode(3, n, slice)
+
+partial def jqValue(depth: u64) : u64 :=
+  let p := jqSkipWs(ptr(rtRoot(), 7));
+  let c := rtByte(p);
+  if c = 34 then (
+    let sptr := jqParseString(p);
+    if libraryFailed() then 0 else jqNode(4, ptr(rtRoot(), 8), sptr)) else
+  if c = 123 then (
+    if depth = 64 then jqFail(7, "fjq: JSON nesting exceeds 64") else
+    let obj := jqNode(6, 0, 0);
+    let q := jqSkipWs(p + 1);
+    if rtByte(q) = 125 then (let cur := store(rtRoot(), 7, q + 1); obj) else
+    jqObjectNext(obj, 0, 0, q, depth + 1)) else
+  if c = 91 then (
+    if depth = 64 then jqFail(7, "fjq: JSON nesting exceeds 64") else
+    let arr := jqNode(5, 0, 0);
+    let q := jqSkipWs(p + 1);
+    if rtByte(q) = 93 then (let cur := store(rtRoot(), 7, q + 1); arr) else
+    jqArrayNext(arr, 0, 0, q, depth + 1)) else
+  if c = 116 then (
+    if sys_strncmp(p, "true", 4) != 0 then invalidJson() else
+    let cur := store(rtRoot(), 7, p + 4);
+    jqNode(2, 0, 0)) else
+  if c = 102 then (
+    if sys_strncmp(p, "false", 5) != 0 then invalidJson() else
+    let cur := store(rtRoot(), 7, p + 5);
+    jqNode(1, 0, 0)) else
+  if c = 110 then (
+    if sys_strncmp(p, "null", 4) != 0 then invalidJson() else
+    let cur := store(rtRoot(), 7, p + 4);
+    jqNode(0, 0, 0)) else
+  if c = 45 || (c >= 48 && c <= 57) then jqParseNumber(p) else invalidJson()
+
+partial def jqArrayNext(arr: u64, tail: u64, count: u64, p: u64, depth: u64) : u64 :=
+  let setCur := store(rtRoot(), 7, p);
+  let child := jqValue(depth);
+  if libraryFailed() || child = 0 then 0 else
+  let link := if tail = 0 then store(arr, 2, child) else store(tail, 3, child);
+  let nextP := jqSkipWs(ptr(rtRoot(), 7));
+  let ch := rtByte(nextP);
+  if ch = 44 then jqArrayNext(arr, child, count + 1, nextP + 1, depth) else
+  if ch = 93 then (
+    let saveN := store(arr, 1, count + 1);
+    let adv := store(rtRoot(), 7, nextP + 1);
+    arr) else invalidJson()
+
+partial def jqObjectNext(obj: u64, tail: u64, count: u64, p: u64, depth: u64) : u64 :=
+  let q := jqSkipWs(p);
+  if rtByte(q) != 34 then invalidJson() else
+  let kptr := jqParseString(q);
+  if libraryFailed() then 0 else
+  let klen := ptr(rtRoot(), 8);
+  let afterKey := jqSkipWs(ptr(rtRoot(), 7));
+  if rtByte(afterKey) != 58 then invalidJson() else
+  let setCur := store(rtRoot(), 7, afterKey + 1);
+  let val := jqValue(depth);
+  if libraryFailed() || val = 0 then 0 else
+  let sk := store(val, 4, kptr);
+  let skl := store(val, 5, klen);
+  let link := if tail = 0 then store(obj, 2, val) else store(tail, 3, val);
+  let nextP := jqSkipWs(ptr(rtRoot(), 7));
+  let ch := rtByte(nextP);
+  if ch = 44 then jqObjectNext(obj, val, count + 1, nextP + 1, depth) else
+  if ch = 125 then (
+    let saveN := store(obj, 1, count + 1);
+    let adv := store(rtRoot(), 7, nextP + 1);
+    obj) else invalidJson()
 
 -- One pass for compact documents projecting plain ASCII strings. Slot 1
 -- is the write cursor. A 256-byte table classifies string bytes. Each step
--- must consume a complete JSON value. Zero means retry via cJSON, including
--- on escapes, non-ASCII, non-integer numbers, or unsupported selections.
+-- must consume a complete JSON value. Zero means retry via the full parser,
+-- including on escapes, non-ASCII, non-integer numbers, or unsupported selections.
 partial def plainEnd(p: u64, table: u64) : u64 :=
   if rtByte(table + rtByte(p)) = 0 then p else plainEnd(p + 1, table)
 
@@ -94,8 +332,8 @@ partial def plainArray(p: u64, step: u64, table: u64, depth: u64) : u64 :=
   if rtByte(end) = 44 then plainArray(end + 1, step, table, depth) else
   if rtByte(end) = 93 then end + 1 else 0
 
--- A matched object key disables further matches at this level. Like
--- cJSON, take the first occurrence of a duplicate key.
+-- A matched object key disables further matches at this level.
+-- Take the first occurrence of a duplicate key.
 partial def plainObject(p: u64, step: u64, table: u64, depth: u64) : u64 :=
   if rtByte(p) != 34 then 0 else
   let k := plainEnd(p + 1, table);
@@ -196,25 +434,28 @@ partial def tryRaw(text: u64, n: u64, steps: u64) : bool :=
   let release := sys_free(table);
   ok
 
+partial def documentFd(fd: u64, steps: u64, raw: bool, tryFast: bool) : u64 :=
+  let text := buf(1048577);
+  let n := readJson(fd, text, 0);
+  if libraryFailed() then (let free := sys_free(text); 0) else
+  if n = 0 || n != len(text) then (let err := invalidJson(); let free := sys_free(text); 0) else
+  if tryFast && raw && tryRaw(text, n, steps) then (let drop := sys_free(text); 1) else
+  let init := jpInit();
+  let cur := store(rtRoot(), 7, text);
+  let doc := jqValue(0);
+  let tail := if libraryFailed() then 0 else jqSkipWs(ptr(rtRoot(), 7));
+  let valid := if libraryFailed() then 0 else
+    if tail != text + n then invalidJson() else 1;
+  let free := sys_free(text);
+  if libraryFailed() || valid = 0 then (let release := jpFreeAll(); 0) else doc
+
 partial def document(path: u64, steps: u64, raw: bool) : u64 :=
   let stdin := eq(path, "-");
   let fd := if stdin then 0 else sys_open(path, 0) % 4294967296;
   if fd >= 2147483648 then die("fjq: cannot open input file") else
-  let text := buf(1048577);
-  let n := readJson(fd, text, 0);
+  let doc := documentFd(fd, steps, raw, true);
   let close := if stdin then 0 else sys_close(fd);
-  if n = 0 || n != len(text) then invalidJson() else
-  if raw && tryRaw(text, n, steps) then (let drop := sys_free(text); 0) else
-  let checked := checkJson(text, 0, false);
-  -- Darwin strtod reports ERANGE (34) for out-of-range doubles. Don't let
-  -- cJSON silently turn an overflow into a JSON null when printing.
-  let err := sys___error();
-  let reset := sys_memset(err, 0, 4);
-  let doc := sys_cJSON_ParseWithOpts(text, 0, 1);
-  let range := at(err, 0) = 34;
-  let free := sys_free(text);
-  if doc = 0 then invalidJson() else
-  if range then die("fjq: number outside cJSON range") else doc
+  doc
 
 -- Compile the entire filter once, even when [] will visit no elements.
 -- Each step holds (kind, argument): 0 end, 1 key, 2 index, 3 iterate.
@@ -222,50 +463,173 @@ partial def document(path: u64, steps: u64, raw: bool) : u64 :=
 partial def parseSteps(s: u64, names: u64, i: u64, step: u64, depth: u64) : u64 :=
   let c := at(s, i);
   if c = 0 then 0 else
-  if depth = 64 then die("fjq: filter exceeds 64 steps") else
+  if depth = 64 then jqFail(7, "fjq: filter exceeds 64 steps") else
   if c = 46 then (
     let size := sys_strspn(s + i + 1, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
-    if size = 0 then die("fjq: expected a key after '.'") else
+    if size = 0 then jqFail(7, "fjq: expected a key after '.'") else
     let end := i + 1 + size;
     let stop := rtSetByte(names + end, 0);
     let key := store(step, 0, 1);
     let arg := store(step, 1, names + i + 1);
     parseSteps(s, names, end, step + 16, depth + 1)) else
-  if c != 91 then die("fjq: expected .key, [index] or []") else
+  if c != 91 then jqFail(7, "fjq: expected .key, [index] or []") else
   let size := sys_strspn(s + i + 1, "0123456789");
-  if size > 9 || at(s, i + size + 1) != 93 then die("fjq: invalid array index") else
+  if size > 9 || at(s, i + size + 1) != 93 then jqFail(7, "fjq: invalid array index") else
   let kind := store(step, 0, if size = 0 then 3 else 2);
   let arg := if size = 0 then 0 else store(step, 1, sys_strtoull(s + i + 1, 0, 10));
   parseSteps(s, names, i + size + 2, step + 16, depth + 1)
 
-partial def output(item: u64, raw: bool) : u64 :=
-  let text := if raw then sys_cJSON_GetStringValue(item) else 0;
-  let value := if text != 0 then text else sys_cJSON_PrintUnformatted(item);
-  if value = 0 then die("fjq: cannot serialize result") else
-  let stream := ptr(rtRoot(), 0);
-  let size := len(value);
-  if sys_fwrite(value, 1, size, stream) != size || sys_fputc(10, stream) != 10 then die("fjq: write failed") else
-  if text = 0 then sys_cJSON_free(value) else 0
+-- Growable output buffer using root slots 1 (buf), 2 (len), 3 (cap).
+partial def jqOutInit() : u64 :=
+  let r := rtRoot();
+  let cap := 65536;
+  let b := sys_malloc(cap);
+  if b = 0 then die("fjq: out of memory") else
+  let s1 := store(r, 1, b);
+  let s2 := store(r, 2, 0);
+  store(r, 3, cap)
 
--- cJSON's public first field is next. Walk siblings in linear time instead
--- of repeatedly starting at the head with GetArrayItem(array, i).
-partial def project(item: u64, step: u64, raw: bool, emit: bool) : u64 :=
-  if item = 0 then 0 else
-  let selected := visit(item, step, raw, emit);
-  project(ptr(item, 0), step, raw, emit)
+partial def jqOutGrow(cur: u64, oldCap: u64, need: u64) : u64 :=
+  let nextCap := if oldCap * 2 >= need then oldCap * 2 else need + 4096;
+  let grown := sys_realloc(cur, nextCap);
+  if grown = 0 then die("fjq: out of memory") else
+  let s1 := store(rtRoot(), 1, grown);
+  let s3 := store(rtRoot(), 3, nextCap);
+  grown
 
-partial def visit(item: u64, step: u64, raw: bool, emit: bool) : u64 :=
+partial def jqOutEnsure(need: u64) : u64 :=
+  let r := rtRoot();
+  let used := ptr(r, 2);
+  let cap := ptr(r, 3);
+  if used + need <= cap then ptr(r, 1) else jqOutGrow(ptr(r, 1), cap, used + need)
+
+partial def jqOutByte(c: u64) : u64 :=
+  let b := jqOutEnsure(1);
+  let used := ptr(rtRoot(), 2);
+  let set := rtSetByte(b + used, c);
+  store(rtRoot(), 2, used + 1)
+
+partial def jqOutBytes(src: u64, n: u64) : u64 :=
+  if n = 0 then 0 else
+  let b := jqOutEnsure(n);
+  let used := ptr(rtRoot(), 2);
+  let copy := sys_memcpy(b + used, src, n);
+  store(rtRoot(), 2, used + n)
+
+partial def jqOutFlush() : u64 :=
+  let r := rtRoot();
+  let b := ptr(r, 1);
+  let used := ptr(r, 2);
+  let sent := if used = 0 then 0 else flushPlain(b, used);
+  let drop := sys_free(b);
+  let c1 := store(r, 1, 0);
+  let c2 := store(r, 2, 0);
+  store(r, 3, 0)
+
+partial def jqSpanSafe(p: u64, end: u64) : u64 :=
+  if p >= end then p else
+  let c := rtByte(p);
+  if c < 32 || c = 34 || c = 92 then p else jqSpanSafe(p + 1, end)
+
+partial def jqEmitEscaped(p: u64, end: u64) : u64 :=
+  if p >= end then 0 else
+  let stop := jqSpanSafe(p, end);
+  let copy := jqOutBytes(p, stop - p);
+  if stop >= end then 0 else
+  let c := rtByte(stop);
+  let put := if c = 34 || c = 92 then (let b0 := jqOutByte(92); jqOutByte(c)) else
+    if c = 8 then (let b0 := jqOutByte(92); jqOutByte(98)) else
+    if c = 12 then (let b0 := jqOutByte(92); jqOutByte(102)) else
+    if c = 10 then (let b0 := jqOutByte(92); jqOutByte(110)) else
+    if c = 13 then (let b0 := jqOutByte(92); jqOutByte(114)) else
+    if c = 9 then (let b0 := jqOutByte(92); jqOutByte(116)) else (
+      let h := "0123456789abcdef";
+      let b0 := jqOutByte(92);
+      let b1 := jqOutByte(117);
+      let b2 := jqOutByte(48);
+      let b3 := jqOutByte(48);
+      let b4 := jqOutByte(rtByte(h + c / 16));
+      jqOutByte(rtByte(h + c % 16)));
+  jqEmitEscaped(stop + 1, end)
+
+partial def jqEmitQuoted(sptr: u64, slen: u64) : u64 :=
+  let o := jqOutByte(34);
+  let body := jqEmitEscaped(sptr, sptr + slen);
+  jqOutByte(34)
+
+partial def jqEmitList(cur: u64, isObj: bool) : u64 :=
+  if cur = 0 then 0 else
+  let key := if isObj then (let q := jqEmitQuoted(ptr(cur, 4), ptr(cur, 5)); jqOutByte(58)) else 0;
+  let v := jqEmitVal(cur);
+  let next := ptr(cur, 3);
+  if next = 0 then 0 else (let sep := jqOutByte(44); jqEmitList(next, isObj))
+
+partial def jqEmitVal(item: u64) : u64 :=
+  let tag := ptr(item, 0);
+  if tag = 0 then jqOutBytes("null", 4) else
+  if tag = 1 then jqOutBytes("false", 5) else
+  if tag = 2 then jqOutBytes("true", 4) else
+  if tag = 3 then jqOutBytes(ptr(item, 2), ptr(item, 1)) else
+  if tag = 4 then jqEmitQuoted(ptr(item, 2), ptr(item, 1)) else
+  if tag = 5 then (let o := jqOutByte(91); let items := jqEmitList(ptr(item, 2), false); jqOutByte(93)) else
+  let o := jqOutByte(123);
+  let fields := jqEmitList(ptr(item, 2), true);
+  jqOutByte(125)
+
+partial def jqParseU64(p: u64, end: u64, v: u64) : u64 :=
+  if p >= end then v else
+  let c := rtByte(p);
+  if c < 48 || c > 57 then jqFail(7, "fjq: invalid number") else
+  let d := c - 48;
+  if v > 1844674407370955161 || (v = 1844674407370955161 && d > 5) then jqFail(7, "fjq: invalid number") else
+  jqParseU64(p + 1, end, v * 10 + d)
+
+partial def jqAddNumber(item: u64) : u64 :=
+  if ptr(item, 0) != 3 then jqFail(7, "fjq: invalid number") else
+  let sptr := ptr(item, 2);
+  let slen := ptr(item, 1);
+  let val := jqParseU64(sptr, sptr + slen, 0);
+  if libraryFailed() then 0 else
+  let acc := ptr(rtRoot(), 2);
+  if val > 18446744073709551615 - acc then jqFail(7, "fjq: invalid number") else
+  store(rtRoot(), 2, acc + val)
+
+-- output mode: 0 JSON line, 1 raw line, 2 Files.jsonCount, 3 Files.jsonSum.
+partial def output(item: u64, mode: u64) : u64 :=
+  if mode = 2 then store(rtRoot(), 2, ptr(rtRoot(), 2) + 1) else
+  if mode = 3 then jqAddNumber(item) else
+  let emitted := if mode = 1 && ptr(item, 0) = 4 then jqOutBytes(ptr(item, 2), ptr(item, 1)) else jqEmitVal(item);
+  jqOutByte(10)
+
+partial def jqFindKey(cur: u64, name: u64, nlen: u64) : u64 :=
+  if cur = 0 then 0 else
+  if ptr(cur, 5) = nlen && sys_memcmp(ptr(cur, 4), name, nlen) = 0 then cur else
+  jqFindKey(ptr(cur, 3), name, nlen)
+
+partial def field(o: u64, name: u64) : u64 := jqFindKey(ptr(o, 2), name, len(name))
+
+partial def jqArrayAt(cur: u64, idx: u64) : u64 :=
+  if cur = 0 then 0 else if idx = 0 then cur else jqArrayAt(ptr(cur, 3), idx - 1)
+
+partial def project(item: u64, step: u64, mode: u64, emit: bool) : u64 :=
+  if item = 0 || libraryFailed() then 0 else
+  let selected := visit(item, step, mode, emit);
+  if libraryFailed() then 0 else project(ptr(item, 3), step, mode, emit)
+
+partial def visit(item: u64, step: u64, mode: u64, emit: bool) : u64 :=
+  if libraryFailed() then 0 else
   let kind := ptr(step, 0);
   let arg := ptr(step, 1);
-  if kind = 0 then (if emit then output(item, raw) else 0) else
+  if kind = 0 then (if emit then output(item, mode) else 0) else
   if kind = 1 then (
-    if sys_cJSON_IsObject(item) = 0 then die("fjq: expected an object") else
+    if ptr(item, 0) != 6 then jqFail(7, "fjq: expected an object") else
     let child := field(item, arg);
-    if child = 0 then die("fjq: missing key") else visit(child, step + 16, raw, emit)) else
-  if sys_cJSON_IsArray(item) = 0 then die("fjq: expected an array") else
-  if kind = 3 then project(sys_cJSON_GetArrayItem(item, 0), step + 16, raw, emit) else
-  let child := sys_cJSON_GetArrayItem(item, arg);
-  if child = 0 then die("fjq: index out of range") else visit(child, step + 16, raw, emit)
+    if child = 0 then jqFail(7, "fjq: missing key") else visit(child, step + 16, mode, emit)) else
+  if ptr(item, 0) != 5 then jqFail(7, "fjq: expected an array") else
+  if kind = 3 then project(ptr(item, 2), step + 16, mode, emit) else
+  if arg >= ptr(item, 1) then jqFail(7, "fjq: index out of range") else
+  let child := jqArrayAt(ptr(item, 2), arg);
+  if child = 0 then jqFail(7, "fjq: index out of range") else visit(child, step + 16, mode, emit)
 
 partial def cli(argc: u64, argv: u64) : u64 :=
   if argc = 2 && eq(ptr(argv, 1), "--help") then usage() else
@@ -280,15 +644,15 @@ partial def cli(argc: u64, argv: u64) : u64 :=
   let start := if at(s, 1) = 0 || at(s, 1) = 91 then 1 else 0;
   let parsed := parseSteps(s, names, start, steps, 0);
   let doc := document(if argc = pos + 2 then ptr(argv, pos + 1) else "-", steps, raw);
-  -- A zero document means the raw path already completed successfully.
-  if doc = 0 then (let free := sys_free(steps); let release := sys_free(names); 0) else
+  -- Sentinel 1 means the raw path already completed successfully.
+  if doc = 1 then (let free := sys_free(steps); let release := sys_free(names); 0) else
+  let mode := if raw then 1 else 0;
   -- Validate all branches before printing, so a bad row can't leave partial output.
-  let checked := visit(doc, steps, raw, false);
-  let stream := store(rtRoot(), 0, sys_fdopen(1, "w"));
-  if stream = 0 then die("fjq: cannot open stdout") else
-  let written := visit(doc, steps, raw, true);
-  if sys_fclose(stream) != 0 then die("fjq: write failed") else
-  let drop := sys_cJSON_Delete(doc);
+  let checked := visit(doc, steps, mode, false);
+  let out := jqOutInit();
+  let written := visit(doc, steps, mode, true);
+  let flushed := jqOutFlush();
+  let drop := jpFreeAll();
   let free := sys_free(steps);
   let release := sys_free(names);
   0

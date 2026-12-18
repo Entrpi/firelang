@@ -10,6 +10,7 @@ partial def usage(status: u64) : u64 :=
 
 partial def badNumber(line: u64, reason: u64) : u64 :=
   if line = 0 then die("fawk: expected a decimal u64 field number after '$'") else
+  if libraryError(7) then 0 else
   let label := log("fawk: line ");
   let number := meterNumber(line);
   let colon := log(": ");
@@ -151,11 +152,11 @@ partial def uniform(p: u64, n: u64, sep: u64, column: u64, out: u64, root: u64) 
 
 -- Keep any incomplete line for the next read. On EOF, process the final line.
 partial def irregular(p: u64, n: u64, sep: u64, column: u64, out: u64, root: u64, table: u64, eof: bool) : u64 :=
-  if n = 0 then 0 else
+  if n = 0 || libraryFailed() then 0 else
   let nl := sys_memchr(p, 10, n);
   if nl = 0 && !eof then n else
   let lf := if nl = 0 then p + n else nl;
-  if sys_memchr(p, 0, lf - p) != 0 then die("fawk: unexpected NUL in text input") else
+  if sys_memchr(p, 0, lf - p) != 0 then (if libraryError(7) then 0 else die("fawk: unexpected NUL in text input")) else
   let end := if lf > p && rtByte(lf - 1) = 13 then lf - 1 else lf;
   let start := fieldStart(p, end, sep, column, table);
   let stop := if column = 0 then end else fieldEnd(start, end, sep, table);
@@ -172,13 +173,15 @@ partial def rows(fd: u64, out: u64, sep: u64, column: u64, p: u64, cap: u64, kep
     if bigger = 0 then die("out of memory") else rows(fd, out, sep, column, bigger, cap * 2, kept)) else
   let got := sys_read(fd, p + kept, cap - kept);
   if got > cap - kept then (
-    if rtHalf(sys___error()) = 4 then rows(fd, out, sep, column, p, cap, kept) else die("fawk: read error")) else
+    if rtHalf(sys___error()) = 4 then rows(fd, out, sep, column, p, cap, kept) else
+    if libraryError(8) then (let released := sys_free(p); 0) else die("fawk: read error")) else
   let n := kept + got;
   let sentinel := rtSetByte(p + n, 10);
   let consumed := if got != 0 && n <= 131072 then uniform(p, n, sep, column, out, rtRoot()) else 0;
   let rest := if consumed != 0 then n - consumed else
     irregular(p, n, sep, column, out, rtRoot(), ptr(rtRoot(), 2), got = 0);
-  if got = 0 then ptr(rtRoot(), 0) else
+  -- The scanner may have grown p. Release its final address at the end.
+  if got = 0 || libraryFailed() then (let released := sys_free(p); ptr(rtRoot(), 0)) else
   let move := if rest = 0 then 0 else sys_memmove(p, p + n - rest, rest);
   rows(fd, out, sep, column, p, cap, rest)
 

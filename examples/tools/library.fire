@@ -1,0 +1,68 @@
+-- The tools as checked functions. Run from the checkout root:
+--   ./fire run examples/tools/library.fire
+-- Each call needs uses [Files.Read] and returns a value or a Files.* error
+-- that the caller must catch or declare. Nothing is printed and no error
+-- exits the program. Paths are visible relative names; links are refused.
+
+-- Lines of the CSV that mention "ring".
+def ringRows() : u64 uses [Files.Read]
+  throws [Files.Missing, Files.Denied, Files.Invalid, Files.Failure]
+:= let path := bytes("examples/tools/sample.csv");
+   let word := bytes("ring");
+   try Files.countLines(borrow(path), borrow(word))
+
+-- Propagate the first error, or combine both results.
+def average() : u64 uses [Files.Read]
+  throws [Files.Missing, Files.Denied, Files.Invalid, Files.Failure]
+:= let rows := try ringRows();
+   let path := bytes("examples/tools/sample.csv");
+   let sum := try Files.sumCsv(borrow(path), 2);
+   if rows = 0 then 0 else sum / rows
+
+-- How many files under examples/tools have "sample." in their name.
+def samples() : u64 uses [Files.Read]
+  throws [Files.Missing, Files.Denied, Files.Invalid, Files.Failure]
+:= let dir := bytes("examples/tools");
+   let name := bytes("sample.");
+   try Files.countFiles(borrow(dir), borrow(name))
+
+-- fileBytes cannot report Files.Invalid, so the caller does not declare it.
+def navBytes() : u64 uses [Files.Read]
+  throws [Files.Missing, Files.Denied, Files.Failure]
+:= let dir := bytes("examples/tools/nav");
+   try Files.fileBytes(borrow(dir))
+
+-- A missing file is an error the program handles, not a crash. In the
+-- let form, a handler replaces the rest of the definition.
+def missing() : bool uses [Files.Read] :=
+  let path := bytes("examples/tools/no-such-file.csv");
+  let sum := try Files.sumColumn(borrow(path), 1)
+    catch Files.Missing then true
+    catch Files.Denied then false
+    catch Files.Invalid then false
+    catch Files.Failure then false;
+  false
+
+def pick(which: u64) : u64 uses [Files.Read]
+  throws [Files.Missing, Files.Denied, Files.Invalid, Files.Failure]
+:= if which = 0 then try ringRows() else if which = 1 then try average() else try samples()
+
+-- #eval cannot propagate. Show each failure as a distinct number.
+def shown(which: u64) : u64 uses [Files.Read] :=
+  try pick(which)
+  catch Files.Missing then 1_000_005
+  catch Files.Denied then 1_000_006
+  catch Files.Invalid then 1_000_007
+  catch Files.Failure then 1_000_008
+
+def sizes() : u64 uses [Files.Read] :=
+  try navBytes()
+  catch Files.Missing then 1_000_005
+  catch Files.Denied then 1_000_006
+  catch Files.Failure then 1_000_008
+
+#eval shown(0)
+#eval shown(1)
+#eval shown(2)
+#eval sizes()
+#eval missing()

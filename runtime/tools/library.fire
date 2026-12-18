@@ -1,0 +1,93 @@
+-- Files.* library entries. Unlike the #eval printers in this directory,
+-- these return an owned [value, error] pair to checked code and never
+-- print or exit on a file error. Root word 22 holds the first Files.* error
+-- ID (5 Missing, 6 Denied, 7 Invalid, 8 Failure). Every failure site in
+-- the shared scanners records it and unwinds through its normal cleanup
+-- (see examples/tools/fault.fire). Only allocation failure ends the process.
+partial def libraryError(code: u64) : bool :=
+  let first := if ptr(rtRoot(), 22) = 0 then store(rtRoot(), 22, code) else 0;
+  true
+partial def libraryFailed() : bool := ptr(rtRoot(), 22) != 0
+partial def libraryCode() : u64 := ptr(rtRoot(), 22)
+
+-- Fire's system ABI dedicates x28 to rtRoot. Keep the caller's value in
+-- the last word of a private root and restore it in libraryLeave.
+partial def libraryEnter() : u64 :=
+  let caller := rtRoot();
+  let root := rtSetRoot(sys_calloc(1, 256));
+  if root = 0 then sys_exit(2) else
+  store(root, 31, caller)
+
+-- An owned pair in the checked Buffer layout of runtime/heap.h: length,
+-- status, then the words [value, error]. fire_heap_drop frees it.
+partial def libraryLeave(value: u64) : u64 :=
+  let root := rtRoot();
+  let code := ptr(root, 22);
+  let pair := sys_calloc(1, 32);
+  if pair = 0 then die("out of memory") else
+  let length := store(pair, 0, 2);
+  let word := store(pair, 2, if code = 0 then value else 0);
+  let status := store(pair, 3, code);
+  let restore := rtSetRoot(ptr(root, 31));
+  let free := sys_free(root);
+  pair
+
+partial def libraryReject(code: u64) : u64 :=
+  let failed := libraryError(code);
+  4294967295
+
+-- A checked View has the same layout, with one word per byte. Kind 0 is
+-- a path (no control bytes), 1 a literal (any byte but LF) and 2 a name
+-- substring (no NUL). Returns a NUL-terminated copy, or 0 if a word fails.
+partial def libraryByte(w: u64, kind: u64) : bool :=
+  if w > 255 then false else
+  if kind = 0 then w >= 32 && w != 127 else if kind = 1 then w != 10 else w != 0
+
+partial def libraryCopy(src: u64, dst: u64, n: u64, kind: u64) : bool :=
+  if n = 0 then true else
+  let w := rtLoad(src);
+  if !libraryByte(w, kind) then false else
+  let b := rtSetByte(dst, w);
+  libraryCopy(src + 8, dst + 1, n - 1, kind)
+
+partial def libraryText(view: u64, limit: u64, kind: u64) : u64 :=
+  let n := rtLoad(view);
+  if n > limit then 0 else
+  let text := buf(n + 1);
+  if libraryCopy(view + 16, text, n, kind) then text else (let free := sys_free(text); 0)
+
+-- Open one visible component at a time below the working directory. Never
+-- follow a link: Darwin O_NOFOLLOW with O_DIRECTORY, or with O_NONBLOCK so
+-- a FIFO cannot block before the regular-file check. Read errno before
+-- closing the parent. A refused name is Files.Denied.
+partial def libraryComponent(parent: u64, name: u64, directory: bool) : u64 :=
+  let slash := sys_strchr(name, 47);
+  let end := if slash = 0 then 0 else rtSetByte(slash, 0);
+  let hidden := rtByte(name) = 0 || rtByte(name) = 46;
+  let flags := if directory || slash != 0 then 1048832 else 260;
+  let fd := if hidden then 4294967295 else sys_openat(parent, name, flags) % 4294967296;
+  let code := if hidden then 6 else if fd >= 2147483648 then fileErrorCode() else 0;
+  let closed := if parent = 0 - 2 then 0 else sys_close(parent);
+  if code = 0 && closed != 0 then (let release := sys_close(fd); libraryReject(8)) else
+  if code != 0 then libraryReject(code) else
+  if slash = 0 then fd else libraryComponent(fd, slash + 1, directory)
+
+-- A descriptor for a visible relative path, or 4294967295 after recording
+-- an error. Only a directory may be the working directory itself (".").
+partial def libraryOpen(view: u64, directory: bool) : u64 :=
+  let path := libraryText(view, 1023, 0);
+  if path = 0 then libraryReject(6) else
+  let here := directory && eq(path, ".");
+  let fd := if here then sys_open(".", 1048832) % 4294967296 else libraryComponent(0 - 2, path, directory);
+  let missing := if here && fd >= 2147483648 then libraryError(fileErrorCode()) else false;
+  let free := sys_free(path);
+  if directory || fd >= 2147483648 then fd else
+  -- Darwin arm64 struct stat: st_mode at byte 4.
+  let stat := buf(144);
+  let code := if sys_fstat(fd, stat) != 0 then 8 else if rtHalf(stat + 4) / 4096 != 8 then 6 else 0;
+  let release := sys_free(stat);
+  if code = 0 then fd else (let closed := sys_close(fd); libraryReject(code))
+
+-- Close an input this entry opened. A failed close is Files.Failure.
+partial def libraryClose(fd: u64, value: u64) : u64 :=
+  if sys_close(fd) != 0 && !libraryFailed() then (let failed := libraryError(8); 0) else value

@@ -1,0 +1,15 @@
+-- Files.sumColumn and Files.sumCsv: the u64 sum of one decimal column.
+-- The compiler passes the separator: 0 for whitespace runs, 44 for commas.
+-- A malformed number, a NUL byte or an overflow is Files.Invalid.
+partial def main(path: u64, column: u64, sep: u64) : u64 :=
+  let caller := libraryEnter();
+  let fd := if column = 0 || (sep != 0 && sep != 44) then libraryReject(7) else libraryOpen(path, false);
+  let total := if fd >= 2147483648 then 0 else (
+    let line := store(rtRoot(), 1, 1);
+    let kinds := store(rtRoot(), 2, fieldKinds(buf(256), sep, 0));
+    let shape := store(rtRoot(), 3, buf(131072));
+    let sum := rows(fd, 0, sep, column, buf(131080), 131072, 0);
+    let freeKinds := sys_free(kinds);
+    let freeShape := sys_free(shape);
+    libraryClose(fd, sum));
+  libraryLeave(total)

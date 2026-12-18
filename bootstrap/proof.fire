@@ -102,7 +102,7 @@ partial def smTerm(e: u64) : u64 :=
   if op = 6 then smCallTerm(cell(e + 7), a) else
   if op >= 34 && op <= 42 then smHeapTerm(e) else
   if op >= 43 && op <= 45 then smSliceTerm(e) else
-  if op >= 63 && op <= 68 then atomTerm(e) else
+  if atomIsAny(op) then atomTerm(e) else
   if op = 32 then smArrLength(cell(e + 7)) else
   if op = 33 then smArrGet(e) else
   if op = 7 && arrLocal(a) then smArrLet(a, b) else
@@ -243,7 +243,9 @@ partial def smCallPre(e: u64, clause: u64) : u64 :=
 
 partial def smCheckCall(e: u64) : u64 :=
   let d := cell(e + 7);
-  if d = 0 && (isTok(cell(e + 1), "printWord") || serviceCall(e) != 0) then smCheckArgs(cell(e + 2)) else
+  if d = 0 && (isTok(cell(e + 1), "printWord") || serviceCall(e) != 0) then (
+    let args := smCheckArgs(cell(e + 2));
+    filesProve(e)) else
   if d = 0 || cell(d + 11) = 0 || (cell(d) = 2 && cell(152) != 1) then
     fail(pos(cell(e + 1)), "unsupported call in proof") else
   let checked := smCheckArgs(cell(e + 2));
@@ -278,7 +280,7 @@ partial def smCheck(e: u64) : u64 :=
   if op = 6 then smCheckCall(e) else
   if op >= 34 && op <= 42 then smHeapCheck(e) else
   if op >= 43 && op <= 45 then smSliceCheck(e) else
-  if op >= 63 && op <= 68 then atomCheck(e) else
+  if atomIsAny(op) then atomCheck(e) else
   if op = 32 then 0 else
   if op = 33 then smArrCheckGet(e) else
   if op = 7 && arrLocal(a) then smArrCheckLet(a, b) else

@@ -1,0 +1,13 @@
+-- Files.fileBytes(dir): logical bytes of regular files below dir, with the
+-- same parallel bulk scanner as fdu. Hidden entries are skipped and links
+-- are never followed. Each worker lane reports its own errors.
+partial def main(path: u64) : u64 :=
+  let caller := libraryEnter();
+  let fd := libraryOpen(path, true);
+  let total := if fd >= 2147483648 then 0 else (
+    let init := duInit();
+    let jobs := store(rtRoot(), 20, buf(8 * (12 + 65536 / 40)));
+    let bytes := duWalk(fd, ".", ".", 0, 0);
+    let freeJobs := sys_free(jobs);
+    libraryClose(fd, bytes));
+  libraryLeave(total)

@@ -1,7 +1,8 @@
 -- Native, byte-literal line search. Build after harness/base.fire.
 -- Root words: pattern, width, mode (0 lines, 1 numbered, 2 count, 3 list),
 -- optional filename prefix, next line number, input, capacity, stdout, tty,
--- two stat records, buffered output length. Bytes 128..147 are scratch for digits().
+-- two stat records, buffered output length, last count. Bytes 128..147 are
+-- scratch for digits().
 partial def fgUsage(fd: u64, code: u64) : u64 :=
   let usage := "usage: fgrep [-cln] [--] PATTERN [FILE ...]  (no FILE or - reads stdin)";
   let flags := "  -c count matching lines   -l list matching files   -n show line numbers";
@@ -18,7 +19,8 @@ partial def fgClean(p: u64, n: u64) : u64 :=
   let clean := if (byte < 32 && byte != 9) || byte = 127 then rtSetByte(p, 63) else 0;
   fgClean(p + 1, n - 1)
 
-partial def fgProblem(name: u64, why: u64) : u64 :=
+partial def fgProblem(name: u64, why: u64, code: u64) : u64 :=
+  if libraryError(code) then 2 else
   let copy := cat(name, "");
   let safe := fgClean(copy, len(copy));
   let a := log("fgrep: ");
@@ -28,7 +30,9 @@ partial def fgProblem(name: u64, why: u64) : u64 :=
   let free := sys_free(copy);
   2
 partial def fgError(name: u64) : u64 :=
-  fgProblem(name, sys_strerror(at(sys___error(), 0)))
+  let code := fileErrorCode();
+  if libraryError(code) then 2 else
+  fgProblem(name, sys_strerror(at(sys___error(), 0)), code)
 
 -- Buffer writes by byte count, independent of the input buffer. Flush
 -- every line for a terminal and stream oversized matches directly.
@@ -118,6 +122,7 @@ partial def fgCount(p: u64, stop: u64, hits: u64) : u64 :=
   else fgScan(p, stop, 2, 0, hits)
 
 partial def fgFinish(name: u64, mode: u64, hits: u64) : u64 :=
+  let last := store(rtRoot(), 11, hits);
   let summary := if mode = 2 then (
     let path := fgPrefix(); let count := fgNumber(hits); fgEnd()) else
     if mode = 3 && hits != 0 then (let path := fgWrite(name, len(name)); fgEnd()) else 0;
@@ -192,7 +197,7 @@ partial def fgSearch(fd: u64, name: u64) : u64 :=
   let regular := rtHalf(out + 4) / 4096 = 8;
   if regular && sys_fstat(fd, input) != 0 then fgError(name) else
   if regular && ptr(input, 0) % 4294967296 = ptr(out, 0) % 4294967296 && ptr(input, 1) = ptr(out, 1) then
-    fgProblem(name, "input is also the output file") else
+    fgProblem(name, "input is also the output file", 7) else
   let mode := ptr(rtRoot(), 2);
   let width := ptr(rtRoot(), 1);
   if mode != 2 || fd = 0 || ptr(rtRoot(), 3) != 0 || width = 0 || width > 4 then fgRead(fd, name, mode, 0, 0) else

@@ -1,0 +1,25 @@
+-- Files.countLines(path, literal): lines containing a byte literal (up to
+-- 4096 bytes, no LF; empty matches every line). Same scanner as fgrep -c,
+-- including parallel reads of large files and the vector line counter.
+partial def main(path: u64, literal: u64) : u64 :=
+  let caller := libraryEnter();
+  let width := rtLoad(literal);
+  let pattern := libraryText(literal, 4096, 1);
+  let fd := if pattern = 0 then libraryReject(7) else libraryOpen(path, false);
+  let hits := if fd >= 2147483648 then 0 else (
+    let needle := store(rtRoot(), 0, pattern);
+    let size := store(rtRoot(), 1, width);
+    let mode := store(rtRoot(), 2, 2);
+    let input := store(rtRoot(), 5, buf(262144));
+    let cap := store(rtRoot(), 6, 262144);
+    -- The count line lands in this buffer, which is never flushed. Zeroed
+    -- stdout metadata skips fgrep's own-output check: nothing is written.
+    let output := store(rtRoot(), 7, buf(65536));
+    let stats := store(rtRoot(), 9, buf(288));
+    let status := fgSearch(fd, "");
+    let freeData := sys_free(ptr(rtRoot(), 5));
+    let freeOutput := sys_free(output);
+    let freeStats := sys_free(stats);
+    libraryClose(fd, ptr(rtRoot(), 11)));
+  let free := if pattern = 0 then 0 else sys_free(pattern);
+  libraryLeave(hits)

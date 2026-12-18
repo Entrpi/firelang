@@ -46,7 +46,7 @@ generated literals and callees. There is no second source-file read or Python
 parser. Dependencies include `requires`, `ensures`, implicit refinements,
 arguments, array elements and slice bounds, error handlers, cleanup and the
 callbacks of `all`, `parMap` and `parMapInPlace`. Definitions that use
-atomics or `parFor` are always checked again.
+atomics, `parFor` or `Files.*` are always checked again.
 
 The SHA-256 key covers this length-framed input, the ordered digests of the
 callees, compiler and helper binaries, loaded Z3 version and which heap,

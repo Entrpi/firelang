@@ -6,4 +6,6 @@ partial def main(jobs: u64, lane: u64) : u64 :=
   let init := duInit();
   let bytes := duLane(jobs, lane, 0);
   let saved := store(jobs, lane + 4, bytes);
+  -- A library build reports this lane's first error; duErrors collects it.
+  let failed := store(jobs, lane + 8, libraryCode());
   sys_free(root)

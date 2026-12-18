@@ -6,8 +6,12 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include <pthread.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#else
+#include <pthread.h>
+#endif
 #endif
 
 static void fatal(const char *reason) {
@@ -63,18 +67,24 @@ uint64_t fire_heap_drop(FireBuffer *buf) {
 }
 
 typedef uint64_t (*MapFn)(uint64_t);
-// A parFor worker gets an index and the shared owner. Generated code only
-// touches its words with atomic instructions; see bootstrap/atomics.fire.
+// A parFor worker gets an index and the shared owner, or compiles to a frame-free
+// loop over [first, end). Generated code only touches words with atomics; see bootstrap/atomics.fire.
 typedef uint64_t (*ForFn)(uint64_t, FireBuffer *);
+typedef void (*RangeFn)(uint64_t, FireBuffer *, uint64_t);
 typedef struct {
     FireBuffer *dst;
     const FireBuffer *src;
     MapFn fn;
     ForFn each;
+    RangeFn range;
     uint64_t first, end;
 } Slice;
 
 static void map_slice(const Slice *s) {
+    if (s->range) {
+        s->range(s->first, s->dst, s->end);
+        return;
+    }
     if (s->each) {
         for (uint64_t i = s->first; i < s->end; ++i) s->each(i, s->dst);
         return;
@@ -83,6 +93,40 @@ static void map_slice(const Slice *s) {
         s->dst->words[i] = s->fn(s->src->words[i]);
 }
 
+static uint64_t processors(void) {
+    static uint64_t cached = 0;
+    if (!cached) {
+#ifdef _WIN32
+        SYSTEM_INFO info;
+        GetSystemInfo(&info);
+        cached = info.dwNumberOfProcessors ? (uint64_t)info.dwNumberOfProcessors : 1;
+#else
+        long n = sysconf(_SC_NPROCESSORS_ONLN);
+        cached = n > 0 ? (uint64_t)n : 1;
+#endif
+    }
+    return cached;
+}
+
+#ifdef __APPLE__
+typedef struct {
+    FireBuffer *dst;
+    const FireBuffer *src;
+    MapFn fn;
+    ForFn each;
+    RangeFn range;
+    uint64_t n;
+    uint64_t count;
+} DispatchJob;
+
+static void dispatch_chunk(void *ctx, size_t idx) {
+    const DispatchJob *j = ctx;
+    const uint64_t step = j->n / j->count;
+    const uint64_t first = (uint64_t)idx * step;
+    const uint64_t end = ((uint64_t)idx + 1 == j->count) ? j->n : first + step;
+    map_slice(&(Slice){j->dst, j->src, j->fn, j->each, j->range, first, end});
+}
+#else
 #ifdef _WIN32
 typedef HANDLE Thread;
 static DWORD WINAPI worker(LPVOID arg) {
@@ -97,11 +141,6 @@ static void join(Thread thread) {
     if (WaitForSingleObject(thread, INFINITE) != WAIT_OBJECT_0) fatal("worker join failed");
     CloseHandle(thread);
 }
-static uint64_t processors(void) {
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    return info.dwNumberOfProcessors;
-}
 #else
 typedef pthread_t Thread;
 static void *worker(void *arg) {
@@ -114,13 +153,10 @@ static int start(Thread *thread, Slice *slice) {
 static void join(Thread thread) {
     if (pthread_join(thread, NULL)) fatal("worker join failed");
 }
-static uint64_t processors(void) {
-    long n = sysconf(_SC_NPROCESSORS_ONLN);
-    return n > 0 ? (uint64_t)n : 1;
-}
+#endif
 #endif
 
-static FireBuffer *map_ranges(FireBuffer *dst, const FireBuffer *src, MapFn fn, ForFn each, uint64_t n) {
+static FireBuffer *map_ranges(FireBuffer *dst, const FireBuffer *src, MapFn fn, ForFn each, RangeFn range, uint64_t n) {
     // Include the caller in the budget. Each worker reads and writes only
     // its own indices, so a pure callback can safely map a buffer in place.
     enum { MAX_THREADS = 8, MIN_WORDS = 512 };
@@ -130,39 +166,55 @@ static FireBuffer *map_ranges(FireBuffer *dst, const FireBuffer *src, MapFn fn, 
         if (count > cpus) count = cpus;
         if (count > MAX_THREADS) count = MAX_THREADS;
     }
+#ifdef __APPLE__
+    if (count > 1) {
+        DispatchJob job = {dst, src, fn, each, range, n, count};
+        dispatch_apply_f((size_t)count, DISPATCH_APPLY_AUTO, &job, dispatch_chunk);
+        return dst;
+    }
+    map_slice(&(Slice){dst, src, fn, each, range, 0, n});
+    return dst;
+#else
     Thread threads[MAX_THREADS - 1];
     Slice slices[MAX_THREADS - 1];
     uint64_t started = 0, first = 0;
     while (started + 1 < count) {
         const uint64_t end = first + n / count;
-        slices[started] = (Slice){dst, src, fn, each, first, end};
+        slices[started] = (Slice){dst, src, fn, each, range, first, end};
         if (!start(&threads[started], &slices[started])) break;
         first = end;
         ++started;
     }
     // If a launch fails, the caller covers the entire unclaimed suffix.
-    map_slice(&(Slice){dst, src, fn, each, first, n});
+    map_slice(&(Slice){dst, src, fn, each, range, first, n});
     while (started) join(threads[--started]);
     return dst;
+#endif
 }
 
 FireBuffer *fire_heap_map(FireBuffer *dst, const FireBuffer *src, MapFn fn) {
     if (!fn || dst == src) fatal("invalid map callback or aliased buffers");
     const uint64_t n = fire_heap_len(src);
     if (fire_heap_len(dst) != n) fatal("map length mismatch");
-    return map_ranges(dst, src, fn, NULL, n);
+    return map_ranges(dst, src, fn, NULL, NULL, n);
 }
 
 FireBuffer *fire_heap_map_in_place(FireBuffer *dst, MapFn fn) {
     const uint64_t n = fire_heap_len(dst);
     if (!n) return dst;
     if (!fn) fatal("invalid map callback");
-    return map_ranges(dst, dst, fn, NULL, n);
+    return map_ranges(dst, dst, fn, NULL, NULL, n);
 }
 
 // Joining every worker publishes their atomic updates to the caller.
 FireBuffer *fire_heap_for(FireBuffer *shared, uint64_t n, ForFn each) {
     if (!each) fatal("invalid parFor worker");
     fire_heap_len(shared);
-    return map_ranges(shared, shared, NULL, each, n);
+    return map_ranges(shared, shared, NULL, each, NULL, n);
+}
+
+FireBuffer *fire_heap_for_range(FireBuffer *shared, uint64_t n, RangeFn range) {
+    if (!range) fatal("invalid parFor range worker");
+    fire_heap_len(shared);
+    return map_ranges(shared, shared, NULL, NULL, range, n);
 }

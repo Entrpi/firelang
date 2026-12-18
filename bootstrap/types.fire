@@ -105,9 +105,10 @@ partial def tyCall(e: u64, env: u64) : u64 :=
   let op := if d = 0 && !systemMode() then serviceCall(e) else 0;
   let arity := if d != 0 then cell(d + 8) else if systemMode() then tyIntrinsic(t) else if op = 51 || op = 56 then 2 else 1;
   let params := if d = 0 then 0 else cell(d + 2);
-  let args := if op >= 56 then serviceViews(t, cell(e + 2), env, arity) else tyArgs(t, cell(e + 2), params, env, arity, 0);
+  let args := if filesOp(op) then filesArgs(t, cell(e + 2), env, op, 0) else
+    if op >= 56 then serviceViews(t, cell(e + 2), env, arity) else tyArgs(t, cell(e + 2), params, env, arity, 0);
   let opaque := if !systemMode() && serviceOpaque(e) then serviceRecord(e) else 0;
-  if d != 0 then cell(d + 3) else if op = 57 then 4 else 1
+  if d != 0 then cell(d + 3) else if op = 57 || filesOp(op) then 4 else 1
 
 -- A variable or function can supply a numeric context to a nearby literal.
 -- Cache hints (including no hint) in E[11] on arithmetic and if nodes only.
@@ -120,7 +121,7 @@ partial def tyHint(e: u64, env: u64) : u64 :=
     if sliceOp(e, env) != 0 then 1 else
     if arrOp(e, env) != 0 then 1 else
     let d := tyCallee(e);
-    if d != 0 then cell(d + 3) else if cell(e + 8) = 57 then 4 else 1
+    if d != 0 then cell(d + 3) else if cell(e + 8) = 57 || filesOp(cell(e + 8)) then 4 else 1
   else if op = 8 || (op >= 10 && op <= 14) then
     if cell(e + 11) != 0 then cell(e + 11) - 1 else
     let i := if op = 8 then 3 else 2;
@@ -204,7 +205,7 @@ partial def tyDecl(d: u64) : u64 :=
     let self := if kind = 2 && !systemMode() then tyRegister(d) else 0;
     let allow := put(101, if systemMode() || kind = 2 || kind = 4 then 1 else 0);
     -- Service authority exists only in an annotated body or an evaluation.
-    let effects := put(103, if kind = 4 then 63 else cell(d + 15));
+    let effects := put(103, if kind = 4 then 127 else cell(d + 15));
     let ghost := put(107, if kind = 3 then 1 else 0);
     let body := tyExpr(cell(d + 6), env, cell(d + 3));
     let pure := put(103, 0);

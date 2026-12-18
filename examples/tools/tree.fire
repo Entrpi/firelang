@@ -2,13 +2,23 @@
 -- which receives one regular file and returns the next accumulator.
 -- Slots 0..19 are reserved for stat and workspace state. Standalone ffd
 -- sets slot 27 to receive a directory prefix instead of a complete path.
-partial def treeError(path: u64, message: u64) : u64 :=
+-- A library build records the error code and returns acc to unwind.
+partial def treeError(path: u64, message: u64, code: u64, acc: u64) : u64 :=
+  if libraryError(code) then acc else
   let label := log(cleanBytes(path, 0));
   let sep := log(": ");
   die(message)
 
-partial def treeFailure(path: u64) : u64 :=
-  treeError(path, sys_strerror(rtHalf(sys___error())))
+partial def treeFailure(path: u64, acc: u64) : u64 :=
+  let code := fileErrorCode();
+  if libraryError(code) then acc else
+  treeError(path, sys_strerror(rtHalf(sys___error())), code, acc)
+
+-- Report first, then release the descriptor the failed call left open.
+partial def treeLost(fd: u64, path: u64, acc: u64) : u64 :=
+  let failed := treeFailure(path, acc);
+  let closed := sys_close(fd);
+  failed
 
 -- Preserve filename bytes in pipes, but don't send escapes to a terminal.
 partial def treePrint(path: u64) : u64 :=
@@ -32,7 +42,7 @@ partial def treeAllowed(name: u64) : bool :=
 -- st_mode at 4, st_size at 96. No stat fields live across recursion.
 partial def treeEntry(fd: u64, name: u64, path: u64, prefix: u64, depth: u64, acc: u64) : u64 :=
   -- AT_SYMLINK_NOFOLLOW: never count links, devices, sockets or pipes.
-  if sys_fstatat(fd, name, rtRoot(), 32) != 0 then treeFailure(path) else
+  if sys_fstatat(fd, name, rtRoot(), 32) != 0 then treeFailure(path, acc) else
   let kind := rtHalf(rtRoot() + 4) / 4096;
   if kind = 4 then treeWalk(fd, name, path, depth + 1, acc) else
   if kind != 8 || (treePrivate() && rtHalf(rtRoot() + 6) != 1) then acc else
@@ -40,11 +50,12 @@ partial def treeEntry(fd: u64, name: u64, path: u64, prefix: u64, depth: u64, ac
   treeFile(display, name, ptr(rtRoot(), 12), acc, fd)
 
 partial def treeRead(dir: u64, fd: u64, prefix: u64, depth: u64, acc: u64) : u64 :=
+  if libraryFailed() then acc else
   -- Clear errno so a failed readdir is distinguishable from end of stream.
   let err := sys___error();
   let clear := sys_memset(err, 0, 4);
   let entry := sys_readdir(dir);
-  if entry = 0 then (if rtHalf(err) = 0 then acc else treeFailure(prefix)) else
+  if entry = 0 then (if rtHalf(err) = 0 then acc else treeFailure(prefix, acc)) else
   let name := entry + 21; -- Darwin arm64 struct dirent.d_name
   if eq(name, ".") || eq(name, "..") then treeRead(dir, fd, prefix, depth, acc) else
   let seen := if treePrivate() then store(rtRoot(), 19, ptr(rtRoot(), 19) + 1) else 0;
@@ -62,17 +73,17 @@ partial def treeRead(dir: u64, fd: u64, prefix: u64, depth: u64, acc: u64) : u64
   treeRead(dir, fd, prefix, depth, next)
 
 partial def treeWalk(parent: u64, name: u64, path: u64, depth: u64, acc: u64) : u64 :=
-  if depth > 64 then treeError(path, "directory depth exceeds 64") else
+  if depth > 64 then treeError(path, "directory depth exceeds 64", 8, acc) else
   -- O_DIRECTORY | O_NOFOLLOW: reopen relative to the live parent descriptor,
   -- not the display path. A directory swapped for a link cannot redirect us.
   let fd := sys_openat(parent, name, 1048832) % 4294967296;
-  if fd >= 2147483648 then treeFailure(path) else
+  if fd >= 2147483648 then treeFailure(path, acc) else
   let dir := sys_fdopendir(fd);
-  if dir = 0 then treeFailure(path) else
+  if dir = 0 then treeLost(fd, path, acc) else
   let prefix := if treePrivate() && eq(path, ".") then cat("", "") else cat(path, if eq(path, "/") then "" else "/");
   let next := treeRead(dir, fd, prefix, depth, acc);
   let release := sys_free(prefix);
-  if sys_closedir(dir) != 0 then treeFailure(path) else next
+  if sys_closedir(dir) != 0 then treeFailure(path, next) else next
 
 -- Remove trailing slashes and /. before O_NOFOLLOW checks the root itself.
 partial def treeEnd(path: u64, n: u64) : u64 :=
@@ -86,7 +97,7 @@ partial def treeOpen(parent: u64, name: u64, path: u64, initial: u64) : u64 :=
   if len(name) = 0 || !treeAllowed(name) then die("expected a relative, visible workspace directory") else
   if slash = 0 then treeWalk(parent, name, path, 0, initial) else
   let fd := sys_openat(parent, name, 1048832) % 4294967296;
-  if fd >= 2147483648 then treeFailure(path) else
+  if fd >= 2147483648 then treeFailure(path, initial) else
   let total := treeOpen(fd, slash + 1, path, initial);
   let closed := sys_close(fd);
   total

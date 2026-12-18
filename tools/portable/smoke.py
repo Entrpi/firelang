@@ -10,9 +10,11 @@ import tempfile
 def check(kit, work):
     suffix = '.exe' if os.name == 'nt' else ''
     names = {'fgrep', 'ffd', 'fdu', 'fjq', 'fawk'}
-    notice = 'LICENSE-cJSON.txt' if (kit / 'LICENSE-cJSON.txt').is_file() else 'LICENSE-Go.txt'
-    expected = {n + suffix for n in names} | {'LICENSE', notice, 'VERSION'}
-    if {p.name for p in kit.iterdir()} != expected | {'SHA256SUMS'}:
+    is_go = (kit / 'LICENSE-Go.txt').is_file()
+    expected = {n + suffix for n in names} | {'LICENSE', 'VERSION'}
+    if is_go:
+        expected.add('LICENSE-Go.txt')
+    if (kit / 'LICENSE-cJSON.txt').exists() or {p.name for p in kit.iterdir()} != expected | {'SHA256SUMS'}:
         raise AssertionError('unexpected kit contents')
     actual = {name: sha256((kit / name).read_bytes()).hexdigest() for name in expected}
     manifest = (kit / 'SHA256SUMS').read_text().splitlines()
@@ -49,7 +51,11 @@ def check(kit, work):
     run('fjq', '-r', '.[].k', data=b'[{"k":"ok"},{}]', status=2)
     run('fjq', '.a[1]', data=b'{"a":[0,{"b":2,"a":true}]}', output=b'{"b":2,"a":true}\n')
     run('fjq', '.[]..', data=b'[]', status=2)
-    run('fjq', '.', data=b'1e-500', status=2)
+    run('fjq', '.', data=b'1e500', status=2)
+    if is_go:
+        run('fjq', '.', data=b'1e-500', status=2)
+    else:
+        run('fjq', '.', data=b'1e-500', output=b'1e-500\n')
 
 
 if __name__ == '__main__':

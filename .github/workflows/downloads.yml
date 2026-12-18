@@ -55,6 +55,7 @@ jobs:
       - run: python -B bench/check_neon_safety.py
       - run: python -B bench/check_checked_slices.py
       - run: python -B bench/check_atomics.py
+      - run: python -B bench/check_files.py
       - run: python -I tools/release_solvers.py .fire-build/solvers
       - run: FIRE_Z3_DIR=.fire-build/solvers /bin/sh tools/package_native.sh dist/native
       - run: /bin/sh tools/package_executables.sh dist/agent
@@ -111,8 +112,8 @@ jobs:
           kit, = pathlib.Path('kit').iterdir()
           subprocess.run([sys.executable, '-I', 'tools/portable/smoke.py', kit], check=True)
           if (host, arch) == ('macos', 'arm64'):
-              if not (kit / 'LICENSE-cJSON.txt').is_file():
-                  raise AssertionError('expected the native Fire tools kit')
+              if (kit / 'LICENSE-Go.txt').exists() or (kit / 'LICENSE-cJSON.txt').exists():
+                  raise AssertionError('expected the pure-Fire native tools kit')
               for suite in sorted(pathlib.Path('examples/tools').glob('test_*.py')):
                   subprocess.run([sys.executable, '-B', suite, kit], check=True)
               bundle, = pathlib.Path('downloads').glob('fire-executables-*.tar.gz')

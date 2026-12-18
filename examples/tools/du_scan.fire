@@ -1,11 +1,11 @@
 -- Sum logical bytes per regular file entry, not allocated disk blocks.
 partial def treeFile(path: u64, name: u64, size: u64, total: u64, fd: u64) : u64 :=
-  if size > 9223372036854775807 then treeError(path, "negative file size") else
+  if size > 9223372036854775807 then treeError(path, "negative file size", 8, total) else
   duAdd(path, total, size)
 
 partial def duAdd(path: u64, total: u64, size: u64) : u64 :=
   let next := total + size;
-  if next < total then treeError(path, "byte count overflow") else next
+  if next < total then treeError(path, "byte count overflow", 8, total) else next
 
 -- Request names, returned masks, per-entry errors, types and file data
 -- lengths. A directory never contributes to the byte count.
@@ -18,8 +18,8 @@ partial def duInit() : u64 :=
 partial def duScan(dir: u64) : u64 :=
   let init := duInit();
   -- At least 40 bytes per record in a 64 KiB batch. Reserve one pointer per
-  -- possible directory plus eight slots for the shared header and results.
-  let jobs := buf(8 * (8 + 65536 / 40));
+  -- possible directory plus twelve slots for the shared header and results.
+  let jobs := buf(8 * (12 + 65536 / 40));
   let save := store(rtRoot(), 20, jobs);
   let name := cat(dir, "");
   let end := rtSetByte(name + treeEnd(name, len(name)), 0);
@@ -31,14 +31,16 @@ partial def duScan(dir: u64) : u64 :=
 partial def duQueue(name: u64, acc: u64) : u64 :=
   let jobs := ptr(rtRoot(), 20);
   let n := ptr(jobs, 0);
-  if n >= 65536 / 40 then die("too many directory records") else
-  let path := store(jobs, n + 8, name);
+  if n >= 65536 / 40 then (if libraryError(8) then acc else die("too many directory records")) else
+  let path := store(jobs, n + 12, name);
   let count := store(jobs, 0, n + 1);
   acc
 
+-- Jobs: 0 count, 1 parent fd, 2 prefix, 3 lanes, 4..6 lane totals,
+-- 8..10 lane error IDs (library builds only), 12.. directory names.
 partial def duLane(jobs: u64, index: u64, acc: u64) : u64 :=
-  if index >= ptr(jobs, 0) then acc else
-  let name := ptr(jobs, 8 + index);
+  if index >= ptr(jobs, 0) || libraryFailed() then acc else
+  let name := ptr(jobs, 12 + index);
   let path := cat(ptr(jobs, 2), name);
   let total := duWalk(ptr(jobs, 1), name, path, 1, acc);
   let release := sys_free(path);
@@ -54,26 +56,35 @@ partial def duJoin(fd: u64, prefix: u64, acc: u64) : u64 :=
   let lanes := store(jobs, 3, if n < 4 then 1 else 3);
   let total := if lanes = 1 then duLane(jobs, 0, acc) else (
     let work := sys_fire_parallel(lanes, jobs);
+    let failed := duErrors(jobs, 0);
     let a := duAdd(prefix, acc, ptr(jobs, 4));
     let b := duAdd(prefix, a, ptr(jobs, 5));
     duAdd(prefix, b, ptr(jobs, 6)));
   let reset := store(jobs, 0, 0);
   total
 
+-- Each worker has its own root. Collect the error IDs its lane reported.
+partial def duErrors(jobs: u64, lane: u64) : bool :=
+  if lane = 3 then libraryFailed() else
+  let code := ptr(jobs, 8 + lane);
+  let seen := if code = 0 then false else libraryError(code);
+  let clear := store(jobs, 8 + lane, 0);
+  duErrors(jobs, lane + 1)
+
 -- Standalone size scans ask Darwin for a batch of file sizes. A nested walk
 -- owns its own buffer so its parent's unread records stay valid.
 partial def duRecords(fd: u64, prefix: u64, depth: u64, record: u64, limit: u64, left: u64, acc: u64) : u64 :=
-  if left = 0 then acc else
-  if limit - record < 40 then treeError(prefix, "short directory record") else
+  if left = 0 || libraryFailed() then acc else
+  if limit - record < 40 then treeError(prefix, "short directory record", 8, acc) else
   let header := rtLoad(record);
   let bytes := header % 4294967296;
-  if bytes < 40 || bytes > limit - record then treeError(prefix, "bad directory record length") else
+  if bytes < 40 || bytes > limit - record then treeError(prefix, "bad directory record length", 8, acc) else
   let ref := rtLoad(record + 24);
   let info := rtLoad(record + 32);
   let offset := 28 + ref / 4294967296;
   let n := info % 4294967296;
   if rtByte(record + 4) % 2 = 0 || offset < 40 || offset >= bytes || n < 2 ||
-     n > bytes - offset || rtByte(record + offset + n - 1) != 0 then treeError(prefix, "bad directory entry") else
+     n > bytes - offset || rtByte(record + offset + n - 1) != 0 then treeError(prefix, "bad directory entry", 8, acc) else
   let name := record + offset;
   let kind := info / 4294967296;
   let valid := header / 4294967296 = 2684354569 && ref % 4294967296 = 0;
@@ -91,30 +102,30 @@ partial def duRecords(fd: u64, prefix: u64, depth: u64, record: u64, limit: u64,
 partial def duBatch(fd: u64, prefix: u64, depth: u64, data: u64, acc: u64, first: bool) : u64 :=
   -- FSOPT_PACK_INVAL_ATTRS keeps fixed fields at known offsets. Check the
   -- returned mask before using them. Never switch protocols mid-stream.
-  let got := sys_getattrlistbulk(fd, rtRoot() + 192, data, 65536, 8) % 4294967296;
+  let got := if libraryFailed() then 0 else sys_getattrlistbulk(fd, rtRoot() + 192, data, 65536, 8) % 4294967296;
   if got = 0 then acc else
   if got >= 2147483648 then (
     let err := rtHalf(sys___error());
     if err = 4 then duBatch(fd, prefix, depth, data, acc, first) else
     if first && (err = 22 || err = 45 || err = 102 || err = 78) then (
       treeWalk(fd, ".", prefix, depth, acc))
-    else treeFailure(prefix)) else
+    else treeFailure(prefix, acc)) else
   let next := duRecords(fd, prefix, depth, data, data + 65536, got, acc);
   let total := if depth = 0 then duJoin(fd, prefix, next) else next;
   duBatch(fd, prefix, depth, data, total, false)
 
 partial def duWalk(parent: u64, name: u64, path: u64, depth: u64, acc: u64) : u64 :=
-  if depth > 64 then treeError(path, "directory depth exceeds 64") else
+  if depth > 64 then treeError(path, "directory depth exceeds 64", 8, acc) else
   -- O_DIRECTORY | O_NOFOLLOW: reopen relative to the live parent descriptor,
   -- not the display path. A directory swapped for a link cannot redirect us.
   let fd := sys_openat(parent, name, 1048832) % 4294967296;
-  if fd >= 2147483648 then treeFailure(path) else
+  if fd >= 2147483648 then treeFailure(path, acc) else
   let prefix := cat(path, if eq(path, "/") then "" else "/");
   let next := (
     let data := sys_malloc(65536);
     if data = 0 then die("out of memory") else
     let value := duBatch(fd, prefix, depth, data, acc, true);
     let free := sys_free(data);
-    if sys_close(fd) != 0 then treeFailure(path) else value);
+    if sys_close(fd) != 0 then treeFailure(path, value) else value);
   let release := sys_free(prefix);
   next
