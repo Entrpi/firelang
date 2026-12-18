@@ -58,7 +58,7 @@
       "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*:(?!=))"
     },
     {
-      "match": "(:)\\s*(u64|nat|bool|Buffer|View|bytes)\\b(?!\\.)",
+      "match": "(:)\\s*(u64|nat|bool|Buffer|View|Atomics|bytes)\\b(?!\\.)",
       "captures": {
         "1": { "name": "punctuation.separator.type.fire" },
         "2": { "name": "storage.type.fire" }
@@ -131,7 +131,7 @@
     },
     {
       "name": "support.function.builtin.fire",
-      "match": "\\b(?:buffer|len|get|set|drop|borrow|slice|parMap|parMapInPlace|all|printWord|range|matrix)(?=\\s*\\()"
+      "match": "\\b(?:buffer|len|get|set|drop|borrow|slice|parMap|parMapInPlace|parFor|atomicLoad|atomicAdd|atomicMax|atomicMin|atomicCas|all|printWord|range|matrix)(?=\\s*\\()"
     },
     {
       "name": "support.function.parallel.fire",

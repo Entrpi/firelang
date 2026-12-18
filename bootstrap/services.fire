@@ -4,7 +4,8 @@ partial def serviceList(mask: u64) : u64 :=
   let t := pGlobal();
   let bit := if isTok(t, "Console.Write") then 1 else if isTok(t, "Disk.Read") then 2 else
     if isTok(t, "Disk.Write") then 4 else if isTok(t, "Disk.Test") then 8 else
-    if isTok(t, "Lock") then 16 else fail(pos(t), "unknown service; expected Console.Write, Disk.Read, Disk.Write, Disk.Test or Lock");
+    if isTok(t, "Lock") then 16 else if isTok(t, "Atomic") then 32 else
+    fail(pos(t), "unknown service; expected Console.Write, Disk.Read, Disk.Write, Disk.Test, Lock or Atomic");
   if mask / bit % 2 != 0 then fail(pos(t), "duplicate service") else
   if pEat(",") then serviceList(mask + bit) else
   let close := pNeed("]", "expected ']' after services");

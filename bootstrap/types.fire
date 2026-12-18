@@ -44,7 +44,7 @@ partial def tyBind(t: u64, env: u64, link: u64) : u64 :=
 partial def tyParams(p: u64, env: u64) : u64 :=
   if p = 0 then env else
   let prev := tyBind(cell(p), env, p + 5);
-  let sliceMark := if cell(p + 1) >= 6 then put(108, 1) else 0;
+  let sliceMark := if cell(p + 1) = 6 || cell(p + 1) = 7 then put(108, 1) else 0;
   tyParams(cell(p + 2), p)
 
 -- Global 101 permits partial calls; 102 holds the type of result only in
@@ -175,7 +175,8 @@ partial def tyExpr(e: u64, env: u64, want: u64) : u64 :=
   if want = 0 || want = actual then put(e + 6, actual)
   else fail(pos(cell(e + 1)), if want = 1 then "expected u64" else if want = 2 then "expected bool" else
             if want = 4 then "expected owned Buffer, not a shared view" else if want = 5 then "expected View; use borrow(owner)" else
-            if want = 6 then "expected Words" else if want = 7 then "expected MutWords" else "expected nat")
+            if want = 6 then "expected Words" else if want = 7 then "expected MutWords" else
+            if want = 8 then "expected Atomics; only parFor lends one" else "expected nat")
 
 partial def tyClauses(e: u64, env: u64) : u64 :=
   if e = 0 then 0 else
@@ -203,7 +204,7 @@ partial def tyDecl(d: u64) : u64 :=
     let self := if kind = 2 && !systemMode() then tyRegister(d) else 0;
     let allow := put(101, if systemMode() || kind = 2 || kind = 4 then 1 else 0);
     -- Service authority exists only in an annotated body or an evaluation.
-    let effects := put(103, if kind = 4 then 31 else cell(d + 15));
+    let effects := put(103, if kind = 4 then 63 else cell(d + 15));
     let ghost := put(107, if kind = 3 then 1 else 0);
     let body := tyExpr(cell(d + 6), env, cell(d + 3));
     let pure := put(103, 0);

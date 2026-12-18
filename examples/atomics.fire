@@ -1,0 +1,54 @@
+-- Lock-free updates from native threads. parFor lends one owned Buffer to
+-- every worker as Atomics; each access is a single hardware atomic
+-- instruction (LDADDAL, LDUMAXAL, CASAL on Apple Silicon; LOCK XADD and
+-- LOCK CMPXCHG on x86-64). Proofs cover lengths and bounds, not values.
+
+-- Every worker adds into the same sixteen counters.
+def tally(i: u64, counts: Atomics) : u64 uses [Atomic]
+  requires len(counts) = 16
+:= atomicAdd(counts, i % 16, 1)
+
+-- Keep the largest value any worker saw.
+def track(i: u64, best: Atomics) : u64 uses [Atomic]
+  requires i < 16_777_216
+  requires len(best) = 1
+:= atomicMax(best, 0, i * 40503 % 65536)
+
+-- First writer wins: claim a slot only while it is still empty.
+def claim(i: u64, slots: Atomics) : u64 uses [Atomic]
+  requires i < 16_777_216
+  requires len(slots) = 64
+:= atomicCas(slots, i % 64, 0, i + 1)
+
+def histogram(n: u64) : Buffer uses [Atomic]
+  ensures len(result) = 16
+:= parFor(buffer(16), n, tally)
+
+def peak(n: u64) : Buffer uses [Atomic]
+  requires n <= 16_777_216
+  ensures len(result) = 1
+:= parFor(buffer(1), n, track)
+
+def winners(n: u64) : Buffer uses [Atomic]
+  requires n <= 16_777_216
+  ensures len(result) = 64
+:= parFor(buffer(64), n, claim)
+
+def binCount(n: u64, bin: u64) : u64 uses [Atomic] :=
+  let counts := histogram(n);
+  if bin < len(counts) then get(counts, bin) else 0
+
+def highest(n: u64) : u64 uses [Atomic]
+  requires n <= 16_777_216
+:= let best := peak(n);
+   if 0 < len(best) then get(best, 0) else 0
+
+-- A claimed slot holds one index + 1 that maps to it, never zero.
+def claimed(n: u64, slot: u64) : bool uses [Atomic]
+  requires n <= 16_777_216
+:= let slots := winners(n);
+   if slot < len(slots) then (let won := get(slots, slot); won > 0 && (won - 1) % 64 = slot) else false
+
+#eval binCount(1_600_000, 3)
+#eval highest(1_000_000)
+#eval claimed(1_000_000, 63)

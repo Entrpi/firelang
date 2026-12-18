@@ -63,14 +63,22 @@ uint64_t fire_heap_drop(FireBuffer *buf) {
 }
 
 typedef uint64_t (*MapFn)(uint64_t);
+// A parFor worker gets an index and the shared owner. Generated code only
+// touches its words with atomic instructions; see bootstrap/atomics.fire.
+typedef uint64_t (*ForFn)(uint64_t, FireBuffer *);
 typedef struct {
     FireBuffer *dst;
     const FireBuffer *src;
     MapFn fn;
+    ForFn each;
     uint64_t first, end;
 } Slice;
 
 static void map_slice(const Slice *s) {
+    if (s->each) {
+        for (uint64_t i = s->first; i < s->end; ++i) s->each(i, s->dst);
+        return;
+    }
     for (uint64_t i = s->first; i < s->end; ++i)
         s->dst->words[i] = s->fn(s->src->words[i]);
 }
@@ -112,7 +120,7 @@ static uint64_t processors(void) {
 }
 #endif
 
-static FireBuffer *map_ranges(FireBuffer *dst, const FireBuffer *src, MapFn fn, uint64_t n) {
+static FireBuffer *map_ranges(FireBuffer *dst, const FireBuffer *src, MapFn fn, ForFn each, uint64_t n) {
     // Include the caller in the budget. Each worker reads and writes only
     // its own indices, so a pure callback can safely map a buffer in place.
     enum { MAX_THREADS = 8, MIN_WORDS = 512 };
@@ -127,13 +135,13 @@ static FireBuffer *map_ranges(FireBuffer *dst, const FireBuffer *src, MapFn fn, 
     uint64_t started = 0, first = 0;
     while (started + 1 < count) {
         const uint64_t end = first + n / count;
-        slices[started] = (Slice){dst, src, fn, first, end};
+        slices[started] = (Slice){dst, src, fn, each, first, end};
         if (!start(&threads[started], &slices[started])) break;
         first = end;
         ++started;
     }
     // If a launch fails, the caller covers the entire unclaimed suffix.
-    map_slice(&(Slice){dst, src, fn, first, n});
+    map_slice(&(Slice){dst, src, fn, each, first, n});
     while (started) join(threads[--started]);
     return dst;
 }
@@ -142,12 +150,19 @@ FireBuffer *fire_heap_map(FireBuffer *dst, const FireBuffer *src, MapFn fn) {
     if (!fn || dst == src) fatal("invalid map callback or aliased buffers");
     const uint64_t n = fire_heap_len(src);
     if (fire_heap_len(dst) != n) fatal("map length mismatch");
-    return map_ranges(dst, src, fn, n);
+    return map_ranges(dst, src, fn, NULL, n);
 }
 
 FireBuffer *fire_heap_map_in_place(FireBuffer *dst, MapFn fn) {
     const uint64_t n = fire_heap_len(dst);
     if (!n) return dst;
     if (!fn) fatal("invalid map callback");
-    return map_ranges(dst, dst, fn, n);
+    return map_ranges(dst, dst, fn, NULL, n);
+}
+
+// Joining every worker publishes their atomic updates to the caller.
+FireBuffer *fire_heap_for(FireBuffer *shared, uint64_t n, ForFn each) {
+    if (!each) fatal("invalid parFor worker");
+    fire_heap_len(shared);
+    return map_ranges(shared, shared, NULL, each, n);
 }

@@ -71,7 +71,7 @@ def announce(i: Stop) : Stop uses [Console.Write] := printWord(next(i))
 
 `Stop` is a reusable, total predicate on `u64`, also callable as `Stop(i)`. Declare it before use. A refined parameter adds a requirement; a refined return adds a postcondition. Theorems can quantify over refined inputs. These are structural constraints, not nominal types. `next(8)` and returning `i + 1` without wrapping both fail before code generation. Foreign callers still get runtime guards.
 
-Definitions are pure by default (`uses []`). `Console.Write` permits `printWord(x)` to print a decimal `u64` and return `x`. Checked native programs can also use `Disk.Read`, `Disk.Write`, `Disk.Test` and `Lock` on POSIX. List multiple capabilities with commas. Callers must declare every effect too. `#eval` is a service root; proofs, predicates, contracts and `@parallel` bodies are pure. See [the line](../examples/town.fire), [the dispatcher](../examples/dispatch.fire) and [the film](../film/README.md).
+Definitions are pure by default (`uses []`). `Console.Write` permits `printWord(x)` to print a decimal `u64` and return `x`. Checked native programs can also use `Disk.Read`, `Disk.Write`, `Disk.Test` and `Lock` on POSIX, and [`Atomic`](#atomic-counters) on every native target. List multiple capabilities with commas. Callers must declare every effect too. `#eval` is a service root; proofs, predicates, contracts and `@parallel` bodies are pure. See [the line](../examples/town.fire), [the dispatcher](../examples/dispatch.fire) and [the film](../film/README.md).
 
 ### Checked errors and scoped cleanup
 
@@ -158,6 +158,28 @@ def invertBytes(b: Buffer) : Buffer
 
 Both maps are available in checked native total definitions and `#eval`. They do not expose raw pointers, arbitrary heap object graphs or unrestricted threads. See [buffer contracts](../examples/buffer_contracts.fire) and the [safety model](../SECURITY.md).
 
+### Atomic counters
+
+When workers need to share words, `parFor` lends one owner to every worker as `Atomics`. Run `./fire run examples/atomics.fire` from a source checkout for a histogram, a running maximum and a first-writer-wins claim.
+
+```fire
+def tally(i: u64, counts: Atomics) : u64 uses [Atomic]
+  requires len(counts) = 16
+:= atomicAdd(counts, i % 16, 1)
+
+def histogram(n: u64) : Buffer uses [Atomic]
+  ensures len(result) = 16
+:= parFor(buffer(16), n, tally)
+```
+
+- `parFor(owner, n, worker)` consumes a unique, unborrowed owner, calls `worker(i, counters)` for every `i < n` on up to eight native threads, joins them and returns the owner. The worker is an earlier total `(u64, Atomics) → u64` definition that uses at most `Atomic`. Fire proves its requirements for every index below `n`.
+- `atomicAdd(c, i, x)`, `atomicMax(c, i, x)` and `atomicMin(c, i, x)` update word `i` and return its previous value. Addition wraps modulo 2^64. `atomicCas(c, i, expected, desired)` stores `desired` only if the word equals `expected` and returns the previous value, so it succeeded exactly when that equals `expected`. `atomicLoad(c, i)` reads the word. Every index needs a proof that `i < len(c)`.
+- `len(c)` and passing `c` to another `(…, Atomics)` function are allowed. `get`, `set`, `borrow`, storing or returning `Atomics`, and atomics in contracts or theorems are rejected. Every caller up to `#eval` declares `uses [Atomic]`.
+- Each operation is a single sequentially consistent hardware instruction, with no lock or runtime call: `LDADDAL`, `LDUMAXAL`, `LDUMINAL`, `CASAL` and `LDAR` on Apple Silicon, an `LDAXR`/`STLXR` loop on other ARM64 targets (including cores without LSE), and `LOCK XADD` or `LOCK CMPXCHG` on x86-64.
+- The prover treats every atomic result as unknown, because other workers can change the word at any time. Two loads of the same word are different values. The owner returned by `parFor` keeps its length, but its words are unknown until you read them.
+
+`bench/check_atomics.py` checks the rejected programs, exact totals under contention and the instructions emitted for each target.
+
 ### Parallel agent worktrees
 
 In a trusted Git checkout with a committed project, start at the checkout root:
@@ -196,7 +218,7 @@ Run `./fire run examples/ring.fire` from a trusted checkout (`.\firec.cmd run ex
 - **Linux:** C11 compiler, binutils and Z3 development library (Debian: `build-essential libz3-dev`). `cc` compiles the initial seed and links native objects.
 - **Windows:** use PowerShell matching your CPU, Zig and the directory containing the matching `libz3.dll` on `PATH`. Install the matching Visual C++ Redistributable if required by that DLL. Zig compiles the initial C seed and links COFF objects. Use a trusted checkout allowed by local PowerShell policy.
 
-`nat` programs also need GMP for the target. `parMap` and `parMapInPlace` on owned buffers use native CPU threads on macOS, Linux and Windows. Numeric `#eval` list and range maps, Metal, tuning and evolution are Apple Silicon features. `tune` and `evolve` also use Python at build time.
+`nat` programs also need GMP for the target. `parMap`, `parMapInPlace` and `parFor` on owned buffers use native CPU threads on macOS, Linux and Windows. Numeric `#eval` list and range maps, Metal, tuning and evolution are Apple Silicon features. `tune` and `evolve` also use Python at build time.
 
 On macOS, native `fire build` can skip an unchanged build. It checks SHA-256 fingerprints of the source, existing executable, compiler, driver and runtime files, plus the profile and toolchain metadata. Build records are scoped to the output path and profile. Editing the source runs the proofs again, even if its timestamp is unchanged. An identical checked object can skip relinking if the binary and all other fingerprints still match. Map builds compile independent runtime files in parallel and reuse matching objects from the compiler's private `.fire-build/cache`. Set `FIRE_CACHE=0` to bypass both caches. By default `fire check` always checks the source, and `fire run` never launches a previously built executable. For eligible declarations, including throwing functions, buffers and service wrappers, opt into [incremental checking](proof-cache.md) with `fire check --incremental --json`.
 

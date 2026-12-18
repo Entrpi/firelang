@@ -7,8 +7,8 @@ function words(kind, names) {
   for (const name of names.split(' ')) builtins.set(name, { kind });
 }
 words(Kind.Keyword, 'def theorem type partial let if then else where self uses requires ensures result by decide true false for from through do #eval @parallel @grid');
-words(Kind.Class, 'u64 nat bool Buffer View bytes');
-words(Kind.Constant, 'Console.Write');
+words(Kind.Class, 'u64 nat bool Buffer View Atomics bytes');
+words(Kind.Constant, 'Console.Write Atomic');
 for (const [name, help] of Object.entries({
   buffer: 'buffer(n) creates an owned buffer of n zeroed words.',
   borrow: 'borrow(owner) lends a read-only View. The owner cannot move or change during a live loan.',
@@ -20,6 +20,12 @@ for (const [name, help] of Object.entries({
   all: 'all(values, T) requires every element to satisfy refinement T.',
   parMap: 'parMap(destination, source, f) needs distinct storage and equal lengths.',
   parMapInPlace: 'parMapInPlace(owner, f) consumes and returns the owner, updating disjoint elements.',
+  parFor: 'parFor(owner, n, worker) runs worker(i, counters) for every i < n on native threads and returns the owner. Requires Atomic.',
+  atomicLoad: 'atomicLoad(counters, i) atomically reads word i. Requires Atomic and i < len(counters).',
+  atomicAdd: 'atomicAdd(counters, i, x) atomically adds x (wrapping) and returns the previous value. Requires Atomic.',
+  atomicMax: 'atomicMax(counters, i, x) atomically keeps the larger value and returns the previous one. Requires Atomic.',
+  atomicMin: 'atomicMin(counters, i, x) atomically keeps the smaller value and returns the previous one. Requires Atomic.',
+  atomicCas: 'atomicCas(counters, i, expected, desired) stores desired only if the word equals expected; returns the previous value. Requires Atomic.',
   printWord: 'printWord(x) prints x and returns it. Requires Console.Write.',
   range: 'range(n) supplies indices from zero up to, but not including, n.',
   matrix: 'matrix creates storage for a checked grid recurrence.',

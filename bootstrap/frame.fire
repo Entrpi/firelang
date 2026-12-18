@@ -23,7 +23,7 @@ partial def cgPlan(e: u64) : u64 :=
   if e = 0 then 0 else
   let op := cell(e);
   if op = 30 then arrPlan(e) else
-  let a := if op = 6 || (op >= 34 && op <= 41) || (op >= 43 && op <= 45) then cgPlanArgs(cell(e + 2)) else cgPlan(cell(e + 2));
+  let a := if op = 6 || (op >= 34 && op <= 41) || (op >= 43 && op <= 45) || (op >= 63 && op <= 68) then cgPlanArgs(cell(e + 2)) else cgPlan(cell(e + 2));
   let b := if !targetX64() && cgSmallNat(e) then 0 else cgPlan(cell(e + 3));
   let c := cgPlan(cell(e + 4));
   let ref := cell(e + 7);
@@ -50,7 +50,7 @@ partial def cgIsRealCall(e: u64) : bool :=
   let op := cell(e);
   let t := cell(e + 1);
   (op = 6 && (cell(e + 7) != 0 || (systemMode() && cell(t + 1) > 4 && matchText(pos(t), 4, "sys_")) || !systemMode())) ||
-  (op >= 34 && op <= 41 && op != 39)
+  (op >= 34 && op <= 41 && op != 39) || op = 63
 
 partial def cgCallCount(e: u64, n: u64) : u64 :=
   if e = 0 || n >= 2 then n else

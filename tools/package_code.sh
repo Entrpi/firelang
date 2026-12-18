@@ -41,7 +41,7 @@ for name in agent answer anthropic base codegraff codemode codetext context demo
     cp "harness/$name.fire" "$work/harness/"
 done
 for name in archive.py fixtures.py lab.py policy.py worker.js worker.sb; do cp "harness/lab/$name" "$work/harness/lab/"; done
-for name in arm array canonical climb console core errors fold frame generate grid gridarm grideval gridmetal heap heap_proof heapcode leaf loop mapcode matrix nat neon object operand ownership parallel parse proof proofcache rootarm scalar services slice threshold tool_eval types wave x64 xfunction xgenerate xgrid xinterval xloop xobject xscalar; do
+for name in arm array atomics canonical climb console core errors fold frame generate grid gridarm grideval gridmetal heap heap_proof heapcode leaf loop mapcode matrix nat neon object operand ownership parallel parse proof proofcache rootarm scalar services slice threshold tool_eval types wave x64 xfunction xgenerate xgrid xinterval xloop xobject xscalar; do
     cp "bootstrap/$name.fire" "$work/bootstrap/"
 done
 mkdir "$work/runtime/tools"

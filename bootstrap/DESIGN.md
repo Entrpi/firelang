@@ -36,7 +36,9 @@ Offsets in **words**: field 2 of node n is `cell(n + 2)`. Zero terminates every 
 
 `parMap` stores its previously checked callback in E[7]; the argument chain contains just destination and source. The buffers must be distinct and provably equal in length. `parMapInPlace` instead consumes and returns one unborrowed owner without allocating another buffer. Both maps prove the earlier pure, total `u64 → u64` callback's requirements and parameter refinements at every valid source index, then model the result pointwise from the input snapshot.
 
-`heapcode.fire` calls `runtime/heap.c` for allocation, access, disjoint worker ranges, joining and deallocation. In-place workers read and write only their assigned indices. Both maps join before returning. Only the trusted runtime creates threads. No callback receives a pointer to shared storage.
+`heapcode.fire` calls `runtime/heap.c` for allocation, access, disjoint worker ranges, joining and deallocation. In-place workers read and write only their assigned indices. Both maps join before returning. Only the trusted runtime creates threads. No map callback receives a pointer to shared storage.
+
+`atomics.fire` adds `Atomics` (type 8) and operations 63–68: `parFor` (63), `atomicLoad` (64), `atomicAdd` (65), `atomicMax` (66), `atomicMin` (67) and `atomicCas` (68). The `Atomic` service is bit 32 of D[15]. `parFor` moves its owner like `parMapInPlace`, stores the checked `(u64, Atomics) → u64` worker in E[7], proves the worker's requirements for every index below the count and calls `fire_heap_for`. Each operation is recorded as an opaque solver constant, like a service call. `parFor`'s result keeps the owner's length with unknown words. The backends compute `&words[i]` and emit one instruction or loop: LSE on macOS ARM64, `LDAXR`/`STLXR` on other ARM64 targets, and `LOCK XADD` or `LOCK CMPXCHG` on x86-64. A worker never sees the owner as a `Buffer` or `View`.
 
 ## Checked parallel evaluations
 

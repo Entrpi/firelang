@@ -54,6 +54,7 @@ jobs:
       - run: python -B bench/check_frame_fold.py
       - run: python -B bench/check_neon_safety.py
       - run: python -B bench/check_checked_slices.py
+      - run: python -B bench/check_atomics.py
       - run: python -I tools/release_solvers.py .fire-build/solvers
       - run: FIRE_Z3_DIR=.fire-build/solvers /bin/sh tools/package_native.sh dist/native
       - run: /bin/sh tools/package_executables.sh dist/agent
