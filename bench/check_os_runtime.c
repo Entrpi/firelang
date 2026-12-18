@@ -505,6 +505,174 @@ static void test_float(void) {
     CHECK(fire_os_buf_free(dst) == 0);
 }
 
+static void test_float_parse_parity(void) {
+    const char *cases[] = {
+        "", " ", "   \t\n\r\v\f", "+", "-", ".", "+.", "-.", "0", "-0", "+0", "0.0", "-0.0", "+0.0",
+        "0.00000000", "-0.00000000", "42", "-42", "+42", "3.5", "-2.25", "  -2.25xyz",
+        "123456789012345", "-123456789012345", "1234567890.12345", "0.00000000000001",
+        "0.000000000000001", "1234567890123456", "99999999999999999999",
+        "1e5", "1E-5", "3.5e2", "0x1.8p1", "-0x1p2", "0X10", "1.2.3", "1.", ".5", "-.5",
+        "inf", "-inf", "infinity", "nan", "-nan", "nonnumeric", "123abc", "0abc", "0_1",
+        "0000000000000001.5", "0.1", "0.2", "0.3", "3.14159265358979", "  1.5  "
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        FireBytes s = cbytes(cases[i]);
+        uint64_t got = fire_f64_parse(&s);
+        char *end = NULL;
+        double d = strtod(cases[i], &end);
+        uint64_t want = 0;
+        if (end != cases[i]) memcpy(&want, &d, sizeof(want));
+        if (isnan(d)) {
+            double gd = 0;
+            memcpy(&gd, &got, sizeof(gd));
+            CHECK(isnan(gd));
+        } else {
+            CHECK(got == want);
+        }
+    }
+}
+
+static void test_wave3a_os(const char *root) {
+    /* getcwd */
+    FireByteBuf *cwd = fire_os_buf_alloc(4);
+    CHECK(fire_os_getcwd(cwd) == 0 && cwd->len > 0 && cwd->data[0] == '/');
+    char ref_cwd[4096];
+    CHECK(getcwd(ref_cwd, sizeof(ref_cwd)) != NULL);
+    CHECK(cwd->len == strlen(ref_cwd) && memcmp(cwd->data, ref_cwd, cwd->len) == 0);
+    CHECK(fire_os_getcwd(NULL) == FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_buf_free(cwd) == 0);
+
+    /* map_file: non-empty regular file, trunc+push promote, format promote, grow promote, 0-byte, pipe, dir, invalid fd */
+    char p_map[512], p_empty[512];
+    join_path(p_map, sizeof(p_map), root, "map.bin");
+    join_path(p_empty, sizeof(p_empty), root, "empty.bin");
+    FireBytes fb_map = cbytes(p_map), fb_empty = cbytes(p_empty);
+    uint64_t wfd = expect_ok(fire_os_open(&fb_map, FIRE_O_WRONLY | FIRE_O_CREAT | FIRE_O_TRUNC, 0644));
+    FireBytes mp = cbytes("hello-mmap-world!");
+    CHECK(expect_ok(fire_os_write(wfd, &mp)) == mp.len);
+    CHECK(fire_os_close(wfd) == 0);
+    uint64_t efd = expect_ok(fire_os_open(&fb_empty, FIRE_O_WRONLY | FIRE_O_CREAT | FIRE_O_TRUNC, 0644));
+    CHECK(fire_os_close(efd) == 0);
+
+    uint64_t rfd = expect_ok(fire_os_open(&fb_map, FIRE_O_RDONLY, 0));
+    FireByteBuf *mb = (FireByteBuf *)(uintptr_t)expect_ok(fire_os_map_file(rfd));
+    CHECK(mb->len == mp.len && mb->cap == 0 && mb->error == mp.len && memcmp(mb->data, mp.ptr, mp.len) == 0);
+    mb = fire_os_buf_set(mb, 0, 'H'); /* MAP_PRIVATE COW write */
+    CHECK(fire_os_buf_get(mb, 0) == 'H');
+    mb = fire_os_buf_trunc(mb, 5); /* preserves error = orig_len for munmap */
+    CHECK(mb->len == 5 && mb->cap == 0 && mb->error == mp.len);
+    CHECK(fire_os_buf_free(mb) == 0); /* unmaps orig_len */
+
+    /* trunc + push promotes mmap -> heap cleanly */
+    mb = (FireByteBuf *)(uintptr_t)expect_ok(fire_os_map_file(rfd));
+    mb = fire_os_buf_trunc(mb, 5);
+    mb = fire_os_buf_push(mb, '!');
+    CHECK(mb->len == 6 && mb->cap >= 6 && mb->error == 0 && memcmp(mb->data, "hello!", 6) == 0);
+    CHECK(fire_os_buf_free(mb) == 0);
+
+    /* Float.format on mmap dst promotes safely */
+    mb = (FireByteBuf *)(uintptr_t)expect_ok(fire_os_map_file(rfd));
+    mb = fire_os_buf_trunc(mb, 2);
+    FireBytes fmt = cbytes("%.1f");
+    CHECK(fire_f64_format(fire_f64_from_u64(3), &fmt, mb) == 0);
+    CHECK(mb->error == 0 && mb->cap >= 5 && mb->len == 5 && memcmp(mb->data, "he3.0", 5) == 0);
+    CHECK(fire_os_buf_free(mb) == 0);
+
+    /* getcwd into mmap dst promotes safely */
+    mb = (FireByteBuf *)(uintptr_t)expect_ok(fire_os_map_file(rfd));
+    CHECK(fire_os_getcwd(mb) == 0 && mb->error == 0 && mb->len == strlen(ref_cwd));
+    CHECK(fire_os_buf_free(mb) == 0);
+    CHECK(fire_os_close(rfd) == 0);
+
+    /* Verify file on disk was untouched by COW write */
+    rfd = expect_ok(fire_os_open(&fb_map, FIRE_O_RDONLY, 0));
+    FireByteBuf *chk = fire_os_buf_alloc(32);
+    FireMutBytes chk_m = {chk->data, 32};
+    CHECK(expect_ok(fire_os_read(rfd, &chk_m)) == mp.len && memcmp(chk->data, "hello-mmap-world!", mp.len) == 0);
+    CHECK(fire_os_buf_free(chk) == 0 && fire_os_close(rfd) == 0);
+
+    /* 0-byte regular file */
+    efd = expect_ok(fire_os_open(&fb_empty, FIRE_O_RDONLY, 0));
+    FireByteBuf *eb = (FireByteBuf *)(uintptr_t)expect_ok(fire_os_map_file(efd));
+    CHECK(eb->len == 0 && eb->cap == 0 && eb->error == 0);
+    CHECK(fire_os_buf_free(eb) == 0 && fire_os_close(efd) == 0);
+
+    /* Pipe + dir + bad fd fallbacks */
+    int pfd[2];
+    CHECK(pipe(pfd) == 0);
+    expect_err(fire_os_map_file((uint64_t)pfd[0]), FIRE_OS_ERR_INVALID);
+    CHECK(close(pfd[0]) == 0 && close(pfd[1]) == 0);
+    FireBytes fb_root = cbytes(root);
+    uint64_t dfd = expect_ok(fire_os_open(&fb_root, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0));
+    expect_err(fire_os_map_file(dfd), FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_close(dfd) == 0);
+    expect_err(fire_os_map_file(999999), FIRE_OS_ERR_INVALID);
+
+    /* dir_readbulk parity vs fstatat on regular, empty, sparse, hardlink, symlink, fifo, subdir, sticky/setgid */
+    char p_fifo[512], p_sparse[512], p_sticky[512];
+    join_path(p_fifo, sizeof(p_fifo), root, "pipe.fifo");
+    join_path(p_sparse, sizeof(p_sparse), root, "sparse.bin");
+    join_path(p_sticky, sizeof(p_sticky), root, "sticky.txt");
+    CHECK(mkfifo(p_fifo, 0640) == 0);
+    FireBytes fb_sp = cbytes(p_sparse), fb_st = cbytes(p_sticky);
+    uint64_t sfd = expect_ok(fire_os_open(&fb_sp, FIRE_O_WRONLY | FIRE_O_CREAT | FIRE_O_TRUNC, 0644));
+    CHECK(ftruncate((int)sfd, 131072) == 0 && fire_os_close(sfd) == 0);
+    uint64_t kfd = expect_ok(fire_os_open(&fb_st, FIRE_O_WRONLY | FIRE_O_CREAT | FIRE_O_TRUNC, 0644));
+    CHECK(fchmod((int)kfd, 01755) == 0 && fire_os_close(kfd) == 0);
+
+    uint64_t dh = expect_ok(fire_os_opendir(&fb_root));
+    uint64_t inner = expect_ok(fire_os_dirfd(dh));
+    FireByteBuf *bulk = fire_os_buf_alloc(0);
+    uint64_t total = 0;
+    int seen_map = 0, seen_empty = 0, seen_sparse = 0, seen_fifo = 0, seen_sub = 0, seen_sym = 0, seen_sticky = 0;
+    for (;;) {
+        uint64_t cnt = expect_ok(fire_os_dir_readbulk(dh, bulk));
+        if (cnt == 0) break;
+        CHECK(cnt <= bulk->len / 64);
+        uint64_t off = 0;
+        for (uint64_t i = 0; i < cnt; ++i) {
+            CHECK(off + 64 <= bulk->len);
+            uint64_t hdr[8];
+            memcpy(hdr, bulk->data + off, 64);
+            uint64_t nlen = hdr[7], pad = (nlen + 7ULL) & ~7ULL;
+            CHECK(off + 64 + pad <= bulk->len);
+            const uint8_t *nm = bulk->data + off + 64;
+            for (uint64_t z = nlen; z < pad; ++z) CHECK(nm[z] == 0);
+            if (!(nlen == 1 && nm[0] == '.') && !(nlen == 2 && nm[0] == '.' && nm[1] == '.')) {
+                FireBytes nb = {nm, nlen};
+                FireStat st;
+                CHECK(fire_os_fstatat(inner, &nb, &st, FIRE_AT_SYMLINK_NOFOLLOW) == 0);
+                if (hdr[0] != st.kind || hdr[1] != st.mode || hdr[2] != st.nlink || hdr[3] != st.dev ||
+                    hdr[4] != st.ino || hdr[5] != st.size || hdr[6] != st.blocks) {
+                    fprintf(stderr, "MISMATCH %.*s: bulk={%llu,%#llx,%llu,%llu,%llu,%llu,%llu} stat={%llu,%#llx,%llu,%llu,%llu,%llu,%llu}\n",
+                            (int)nlen, (const char *)nm,
+                            (unsigned long long)hdr[0], (unsigned long long)hdr[1], (unsigned long long)hdr[2],
+                            (unsigned long long)hdr[3], (unsigned long long)hdr[4], (unsigned long long)hdr[5], (unsigned long long)hdr[6],
+                            (unsigned long long)st.kind, (unsigned long long)st.mode, (unsigned long long)st.nlink,
+                            (unsigned long long)st.dev, (unsigned long long)st.ino, (unsigned long long)st.size, (unsigned long long)st.blocks);
+                    exit(EXIT_FAILURE);
+                }
+                if (nlen == 7 && memcmp(nm, "map.bin", 7) == 0) seen_map = 1;
+                if (nlen == 9 && memcmp(nm, "empty.bin", 9) == 0) seen_empty = 1;
+                if (nlen == 10 && memcmp(nm, "sparse.bin", 10) == 0) seen_sparse = 1;
+                if (nlen == 9 && memcmp(nm, "pipe.fifo", 9) == 0) seen_fifo = 1;
+                if (nlen == 3 && memcmp(nm, "sub", 3) == 0) seen_sub = 1;
+                if (nlen == 7 && memcmp(nm, "sym.txt", 7) == 0) seen_sym = 1;
+                if (nlen == 10 && memcmp(nm, "sticky.txt", 10) == 0) seen_sticky = 1;
+                ++total;
+            }
+            off += 64 + pad;
+        }
+        CHECK(off == bulk->len);
+    }
+    CHECK(total >= 7 && seen_map && seen_empty && seen_sparse && seen_fifo && seen_sub && seen_sym && seen_sticky);
+    expect_err(fire_os_dir_readbulk(dh, NULL), FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_closedir(dh) == 0);
+    expect_err(fire_os_dir_readbulk(dh, bulk), FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_buf_free(bulk) == 0);
+    CHECK(unlink(p_map) == 0 && unlink(p_empty) == 0 && unlink(p_sparse) == 0 && unlink(p_fifo) == 0 && unlink(p_sticky) == 0);
+}
+
 int main(void) {
     char tmpl[] = "/tmp/fire-os-test.XXXXXX";
     char *root = mkdtemp(tmpl);
@@ -513,8 +681,10 @@ int main(void) {
     test_cli();
     test_bytebuf();
     test_float();
+    test_float_parse_parity();
     test_io_and_stat(root);
     test_dir(root);
+    test_wave3a_os(root);
     test_threads(root);
     cleanup_dir(root);
 

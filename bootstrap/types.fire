@@ -111,7 +111,7 @@ partial def tyCall(e: u64, env: u64) : u64 :=
   let args := if osAnyOp(op) then osCheckArgs(t, cell(e + 2), env, op, 0) else
     if filesOp(op) then filesArgs(t, cell(e + 2), env, op, 0) else
     if op >= 56 then serviceViews(t, cell(e + 2), env, arity) else tyArgs(t, cell(e + 2), params, env, arity, 0);
-  let bbMark := if op = 101 || op = 102 || op = 117 then put(113, 1) else 0;
+  let bbMark := if op = 101 || op = 102 || op = 117 || op = 119 || op = 128 || op = 129 then put(113, 1) else 0;
   let stMark := if op = 110 || op = 111 || op = 112 then put(118, 1) else 0;
   let opaque := if !systemMode() && serviceOpaque(e) then serviceRecord(e) else 0;
   if d != 0 then cell(d + 3) else if op = 57 || filesOp(op) || osPairOp(op) then 4 else if op = 101 || op = 102 then 12 else 1
@@ -122,6 +122,7 @@ partial def tyHint(e: u64, env: u64) : u64 :=
   let op := cell(e);
   if op = 5 then tyVariable(e, env)
   else if op = 126 then 9
+  else if op = 131 then 12
   else if op = 6 then
     let heap := heapOp(e, env);
     if heap != 0 then heapResult(heap) else
@@ -156,6 +157,11 @@ partial def tyInfer(e: u64, env: u64, want: u64) : u64 :=
     let nx := put(node + 1, cell(116));
     let lst := put(116, node);
     9)
+  else if op = 131 then (
+    let v := tyExpr(a, env, 1);
+    let bbM := put(113, 1);
+    let rec := serviceRecord(e);
+    12)
   else if op = 5 then (
     let ty := tyVariable(e, env);
     if !systemMode() && cell(e) = 5 && cell(e + 7) = 0 && isIoConst(t) then (

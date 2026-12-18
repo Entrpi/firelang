@@ -6,7 +6,7 @@ partial def sliceIsAny(ty: u64) : bool :=
   ty = 6 || ty = 7 || ty = 9 || ty = 10 || ty = 11
 
 partial def sliceIsOp(op: u64) : bool :=
-  (op >= 43 && op <= 45) || (op >= 81 && op <= 84)
+  (op >= 43 && op <= 45) || (op >= 81 && op <= 84) || (op >= 132 && op <= 135)
 
 partial def sliceShift(ty: u64) : u64 :=
   if ty = 9 || ty = 10 then 0 else if ty = 11 then 3 else 2
@@ -24,7 +24,11 @@ partial def sliceOp(e: u64, env: u64) : u64 :=
             if isTok(t, "byteLen") then 81 else
             if isTok(t, "byteGet") then 82 else
             if isTok(t, "byteSet") then 83 else
-            if isTok(t, "atomicLen") then 84 else 0;
+            if isTok(t, "atomicLen") then 84 else
+            if isTok(t, "byteGet64") then 132 else
+            if isTok(t, "byteSet64") then 133 else
+            if isTok(t, "byteGet32") then 134 else
+            if isTok(t, "byteSet32") then 135 else 0;
   if op = 0 || tyFind(t, cell(tyBucket(t))) != 0 then 0 else op
 
 partial def sliceCall(e: u64, env: u64, op: u64) : u64 :=
@@ -32,33 +36,33 @@ partial def sliceCall(e: u64, env: u64, op: u64) : u64 :=
   let t := cell(e + 1);
   let a := cell(e + 2);
   if a = 0 then fail(pos(t), if op <= 45 then "missing word slice argument" else "missing slice argument") else
-  if (op = 45 || op = 83) && cell(107) != 0 then
+  if (op = 45 || op = 83 || op = 133 || op = 135) && cell(107) != 0 then
     fail(pos(t), if op = 45 then "wordSet cannot be used in contracts or theorems" else "byteSet cannot be used in contracts or theorems") else
   if cell(a) != 5 then fail(pos(t), if op <= 45 then "expected a named Words or MutWords parameter" else "expected a named slice parameter") else
   let sty := tyExpr(a, env, 0);
   let okTy := if op = 43 then (sty = 6 || sty = 7) else
               if op = 44 then sty = 6 else
               if op = 45 then sty = 7 else
-              if op = 81 || op = 82 then (sty = 9 || sty = 10) else
-              if op = 83 then sty = 10 else sty = 11;
+              if op = 81 || op = 82 || op = 132 || op = 134 then (sty = 9 || sty = 10) else
+              if op = 83 || op = 133 || op = 135 then sty = 10 else sty = 11;
   if !okTy then
     fail(pos(t), if op = 44 then "wordGet requires read-only Words slice"
                  else if op = 45 then "wordSet requires MutWords slice"
                  else if op = 43 then "wordLen requires Words or MutWords"
                  else if op = 81 then "byteLen requires Bytes or MutBytes"
-                 else if op = 82 then "byteGet requires Bytes or MutBytes"
-                 else if op = 83 then "byteSet requires MutBytes"
+                 else if op = 82 || op = 132 || op = 134 then "byteGet requires Bytes or MutBytes"
+                 else if op = 83 || op = 133 || op = 135 then "byteSet requires MutBytes"
                  else "atomicLen requires AtomicWords") else
-  if op = 82 && sty = 10 && cell(107) != 0 then
+  if (op = 82 || op = 132 || op = 134) && sty = 10 && cell(107) != 0 then
     fail(pos(t), "byteGet on MutBytes cannot be used in contracts or theorems") else
-  let arity := if op = 43 || op = 81 || op = 84 then 0 else if op = 44 || op = 82 then 1 else 2;
+  let arity := if op = 43 || op = 81 || op = 84 then 0 else if op = 44 || op = 82 || op = 132 || op = 134 then 1 else 2;
   let extra := tyArgs(t, cell(a + 5), 0, env, arity, 0);
-  let mutRead := if op = 82 && sty = 10 then serviceRecord(e) else 0;
+  let mutRead := if (op = 82 || op = 132 || op = 134) && sty = 10 then serviceRecord(e) else 0;
   let tag := put(e, op);
   1
 
 partial def smSlicePrelude() : u64 :=
-  smText("(declare-sort Words 0) (declare-fun wlen (Words) (_ BitVec 64)) (declare-fun wget (Words (_ BitVec 64)) (_ BitVec 64)) ")
+  smText("(declare-sort Words 0) (declare-fun wlen (Words) (_ BitVec 64)) (declare-fun wget (Words (_ BitVec 64)) (_ BitVec 64)) (declare-fun wget64 (Words (_ BitVec 64)) (_ BitVec 64)) (declare-fun wget32 (Words (_ BitVec 64)) (_ BitVec 64)) ")
 
 partial def smSliceBound(p: u64) : u64 :=
   let head := smName("(assert (bvule (wlen v", p);
@@ -86,10 +90,23 @@ partial def smSliceTerm(e: u64) : u64 :=
     let sp := smText(" ");
     let idx := smTerm(cell(a + 5));
     smText(") (_ bv255 64))")
+  ) else if op = 132 && cell(a + 6) = 10 then (
+    smName("io", e)
+  ) else if op = 134 && cell(a + 6) = 10 then (
+    let head := smName("(bvand io", e);
+    smText(" (_ bv4294967295 64))")
+  ) else if op = 132 || op = 134 then (
+    let head := smText(if op = 132 then "(wget64 " else "(bvand (wget32 ");
+    let sl := smTerm(a);
+    let sp := smText(" ");
+    let idx := smTerm(cell(a + 5));
+    smText(if op = 132 then ")" else ") (_ bv4294967295 64))")
+  ) else if op = 133 then (
+    smTerm(cell(cell(a + 5) + 5))
   ) else (
     let head := smText("(bvand ");
     let val := smTerm(cell(cell(a + 5) + 5));
-    smText(if op = 45 then " (_ bv4294967295 64))" else " (_ bv255 64))")
+    smText(if op = 45 || op = 135 then " (_ bv4294967295 64))" else " (_ bv255 64))")
   )
 
 partial def smSliceCheck(e: u64) : u64 :=
@@ -97,6 +114,24 @@ partial def smSliceCheck(e: u64) : u64 :=
   let a := cell(e + 2);
   let checked := smCheckArgs(a);
   if op = 43 || op = 81 || op = 84 then 0 else
+  if op >= 132 then (
+    let w := if op <= 133 then "8" else "4";
+    let mark := smStart();
+    let h0 := smText("(and (bvuge (wlen ");
+    let s0 := smTerm(a);
+    let h1 := smText(") (_ bv");
+    let w0 := smText(w);
+    let h2 := smText(" 64)) (bvule ");
+    let i0 := smTerm(cell(a + 5));
+    let h3 := smText(" (bvsub (wlen ");
+    let s1 := smTerm(a);
+    let h4 := smText(") (_ bv");
+    let w1 := smText(w);
+    let h5 := smText(" 64))))");
+    let msg := if op <= 133 then "cannot prove byte slice 64-bit offset in bounds" else "cannot prove byte slice 32-bit offset in bounds";
+    let proved := smProve(mark, e, msg);
+    proofNote(e, "Byte slice word offset proved in bounds")
+  ) else
   let mark := smStart();
   let head := smText("(bvult ");
   let idx := smTerm(cell(a + 5));

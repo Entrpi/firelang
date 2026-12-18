@@ -591,6 +591,42 @@ NEGATIVE_CASES = [
     ('Cli.arg unproved index',
      'def main() : u64 uses [Cli] := let b := Cli.arg(Cli.argc()); byteBufDrop(b)',
      'cannot prove Cli.arg index < Cli.argc()'),
+    ('byteGet64 OOB short',
+     'def f(s: Bytes) : u64 := byteGet64(s, 0)',
+     'cannot prove byte slice 64-bit offset in bounds'),
+    ('byteGet64 OOB off',
+     'def f(s: Bytes) : u64 requires byteLen(s) = 15 := byteGet64(s, 8)',
+     'cannot prove byte slice 64-bit offset in bounds'),
+    ('byteSet64 OOB off',
+     'def f(s: MutBytes) : u64 requires byteLen(s) = 8 := byteSet64(s, 1, 9)',
+     'cannot prove byte slice 64-bit offset in bounds'),
+    ('byteGet32 OOB short',
+     'def f(s: Bytes) : u64 := byteGet32(s, 0)',
+     'cannot prove byte slice 32-bit offset in bounds'),
+    ('byteSet32 OOB off',
+     'def f(s: MutBytes) : u64 requires byteLen(s) = 7 := byteSet32(s, 4, 9)',
+     'cannot prove byte slice 32-bit offset in bounds'),
+    ('byteSet64 in contract',
+     'def f(s: MutBytes) : u64 requires byteLen(s) >= 8 && byteSet64(s, 0, 1) = 1 := 0',
+     'byteSet cannot be used in contracts or theorems'),
+    ('byteGet64 MutBytes in contract',
+     'def f(s: MutBytes) : u64 requires byteLen(s) >= 8 && byteGet64(s, 0) = 0 := 0',
+     'byteGet on MutBytes cannot be used in contracts or theorems'),
+    ('Io.mapFile missing catch',
+     'def main() : u64 uses [Io] := let b := try Io.mapFile(0) catch Io.Invalid then 0 catch Io.Failure then 0; byteBufLen(b)',
+     'Io.Denied'),
+    ('Io.mapFile missing cap',
+     'def main() : u64 := let b := try Io.mapFile(0) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0; byteBufLen(b)',
+     'requires uses [Io]'),
+    ('Io.getcwd missing cap',
+     'def main() : u64 := let b := byteBuf(0); try Io.getcwd(mutBuf(b)) catch Io.Invalid then 0 catch Io.Failure then 0',
+     'requires uses [Io]'),
+    ('Dir.readbulk missing cap',
+     'def main() : u64 := let b := byteBuf(0); try Dir.readbulk(0, mutBuf(b)) catch Io.Invalid then 0 catch Io.Failure then 0',
+     'requires uses [Dir]'),
+    ('ByteBuf cap not assumed >= len',
+     'def f(b: ByteBuf) : u64 := if byteBufLen(b) <= byteBufCap(b) then 0 else 1 / 0',
+     'cannot prove divisor is nonzero'),
 ]
 
 
@@ -612,7 +648,7 @@ def test_axioms(work):
     assert 'non_standard_symbols: none\n' in r_pure.stdout
 
     cli_f = work / 'os_cli.fire'
-    cli_f.write_text(CLI_PROGRAM + '\n' + 'def fl(x: u64) : u64 := Float.toI64(Float.fromU64(x))\n')
+    cli_f.write_text(CLI_PROGRAM + '\n' + 'def fl(x: u64) : u64 := Float.toI64(Float.pow(Float.fromU64(x), Float.fromU64(2)))\n')
     r_os = run_firec(['axioms', str(cli_f)])
     assert r_os.returncode == 0, r_os.stderr
     assert 'mode: checked\n' in r_os.stdout
@@ -620,7 +656,9 @@ def test_axioms(work):
     cap_lines = [l for l in r_os.stdout.splitlines() if l.startswith('capabilities: ')]
     assert len(cap_lines) == 1 and set(cap_lines[0].split(': ', 1)[1].split(', ')) == {'Cli', 'Io'}, cap_lines
     assert 'fire_os_init_args [standard: runtime/os.c]' in r_os.stdout
-    assert 'fire_f64_from_u64 [standard: runtime/float.c]' in r_os.stdout
+    assert 'fire_f64_pow [standard: runtime/float.c]' in r_os.stdout
+    assert 'fire_f64_from_u64' not in r_os.stdout
+    assert 'fire_f64_to_i64' not in r_os.stdout
     assert 'non_standard_symbols: none\n' in r_os.stdout
 
     lib_f = work / 'lib_add.fire'
@@ -648,7 +686,213 @@ def test_linux_cross_builds(work):
     for tgt in ('linux-x64', 'linux-arm64'):
         build_exe(work, f'cross_io_{tgt}', IO_DIR_PROGRAM, target=tgt)
         build_exe(work, f'cross_bf_{tgt}', BYTEBUF_FLOAT_PROGRAM, target=tgt)
+        build_exe(work, f'cross_w3a_{tgt}', WAVE3A_PROGRAM, target=tgt)
     return True
+
+
+WAVE3A_PROGRAM = r'''def writeOut(s: Bytes) : u64 uses [Io] :=
+  let wr := try Io.write(Io.stdout, s)
+            catch Io.Denied then 0
+            catch Io.Invalid then 0
+            catch Io.Failure then 0;
+  0
+
+def sliceWordRoundtrip(b: MutBytes) : u64
+  requires byteLen(b) >= 16
+:=
+  let s64 := byteSet64(b, 0, 72623859790382856);
+  let s32 := byteSet32(b, 12, 305419896);
+  let g64 := byteGet64(b, 0);
+  let g32 := byteGet32(b, 12);
+  let u64v := byteGet64(b, 3);
+  if g64 = 72623859790382856 && g32 = 305419896 && u64v = u64v then 1 else 0
+
+partial def sliceWordLoop(b: Bytes, i: u64, stop: u64, acc: u64) : u64
+  requires stop <= byteLen(b)
+:=
+  if stop < 8 || i > stop - 8 then acc
+  else
+    let g64 := byteGet64(b, i) % 256;
+    let g32 := byteGet32(b, i) % 256;
+    let nacc := if acc <= 1000000 then acc + g64 + g32 else acc;
+    sliceWordLoop(b, i + 8, stop, nacc)
+
+partial def sliceMutLoop(b: MutBytes, i: u64, stop: u64, v: u64) : u64
+  requires stop <= byteLen(b)
+:=
+  if stop < 8 || i > stop - 8 then v
+  else
+    let w0 := byteSet64(b, i, v);
+    let w1 := byteSet32(b, i, v);
+    let r0 := byteGet64(b, i) % 256;
+    let r1 := byteGet32(b, i) % 256;
+    sliceMutLoop(b, i + 8, stop, r0 + r1)
+
+partial def floatLoop(n: u64, acc: u64, cur: u64) : u64 :=
+  if n = 0 then acc else
+  let next := Float.add(acc, Float.sqrt(Float.mul(cur, cur)));
+  let fl := Float.floor(Float.div(next, Float.fromU64(2)));
+  let neg := Float.neg(Float.sub(cur, Float.fromI64(1)));
+  let cmp := Float.cmp(neg, cur);
+  floatLoop(n - 1, if cmp = 0 then next else fl, Float.add(cur, Float.fromU64(1)))
+
+partial def checkFloats() : bool :=
+  let z := Float.fromU64(0);
+  let nz := Float.neg(z);
+  let nan := Float.div(z, z);
+  let inf := Float.div(Float.fromU64(1), z);
+  let ninf := Float.neg(inf);
+  let m35 := Float.div(Float.fromI64(18446744073709551609), Float.fromU64(2));
+  let fl := Float.floor(m35);
+  let neg3 := Float.toI64(m35);
+  let satHi := Float.toI64(inf);
+  let satLo := Float.toI64(ninf);
+  let satNan := Float.toI64(nan);
+  let maxU := Float.fromU64(18446744073709551615);
+  let big := Float.toI64(maxU);
+  let lp := Float.toI64(floatLoop(5, z, Float.fromU64(1)));
+  let fastParse := Float.parse(lit("  -12.5"));
+  let expParse := Float.parse(lit("1.25e2"));
+  let p0 := Float.parse(lit("-0.0"));
+  Float.cmp(z, nz) = 1 &&
+  Float.cmp(p0, z) = 1 && p0 = 9223372036854775808 &&
+  Float.cmp(nan, nan) = 3 && Float.cmp(nan, z) = 3 && Float.cmp(z, nan) = 3 &&
+  Float.cmp(ninf, z) = 0 && Float.cmp(z, inf) = 0 && Float.cmp(inf, ninf) = 2 &&
+  Float.toI64(fl) = 18446744073709551612 &&
+  neg3 = 18446744073709551613 &&
+  satHi = 9223372036854775807 &&
+  satLo = 9223372036854775808 &&
+  satNan = 0 &&
+  big = 9223372036854775807 &&
+  lp = 15 &&
+  Float.cmp(Float.add(fastParse, expParse), Float.parse(lit("112.5"))) = 1 &&
+  Float.cmp(Float.sqrt(Float.fromU64(16)), Float.fromU64(4)) = 1
+
+def checkInlineBuf() : bool :=
+  let b := byteBuf(24);
+  let b1 := byteBufSet64(b, 0, 1234567890123456789);
+  let b2 := byteBufSet(b1, 16, 300);
+  let ok1 := byteBufGet64(b2, 0) = 1234567890123456789 && byteBufGet(b2, 16) = 44 && byteBufLen(b2) = 24;
+  let b3 := byteBufTrunc(b2, 17);
+  let b4 := byteBufPush(b3, 65);
+  let l4 := byteBufLen(b4);
+  let b5 := byteBufPush(b4, 66);
+  let ok2 := ok1 && l4 = 18 && byteBufLen(b5) = 19 && byteBufGet(b5, 17) = 65 && byteBufGet(b5, 18) = 66;
+  let d := byteBufDrop(b5);
+  ok2
+
+def openRo(p: Bytes) : u64 uses [Io] :=
+  try Io.open(p, Io.O_RDONLY, 0)
+  catch Io.Missing then 999999 catch Io.Denied then 999999
+  catch Io.Invalid then 999999 catch Io.Failure then 999999
+
+partial def mapFileFallback(fd: u64) : ByteBuf uses [Io] :=
+  try Io.mapFile(fd)
+  catch Io.Denied then byteBuf(0)
+  catch Io.Invalid then byteBuf(0)
+  catch Io.Failure then byteBuf(0)
+
+def getcwdTry(dst: MutByteBuf) : u64 uses [Io] :=
+  try Io.getcwd(dst) catch Io.Invalid then 1 catch Io.Failure then 1
+
+def readbulkTry(d: u64, dst: MutByteBuf) : u64 uses [Dir] :=
+  try Dir.readbulk(d, dst) catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def bulkScan(d: u64, buf: ByteBuf, i: u64, cnt: u64, acc: u64) : u64 uses [Dir] :=
+  if i = cnt then
+    let next := readbulkTry(d, mutBuf(buf));
+    if next = 0 then (let dr := byteBufDrop(buf); acc)
+    else bulkScan(d, buf, 0, next, acc)
+  else
+    let dr := byteBufDrop(buf);
+    if acc < 1000000 && cnt < 1000000 then acc + cnt else acc
+
+def closeTry(fd: u64) : u64 uses [Io] :=
+  try Io.close(fd) catch Io.Invalid then 1 catch Io.Failure then 1
+
+def opendirTry(p: Bytes) : u64 uses [Dir] :=
+  try Dir.opendir(p) catch Io.Missing then 0 catch Io.Denied then 0
+  catch Io.Invalid then 0 catch Io.Failure then 0
+
+def closedirTry(d: u64) : u64 uses [Dir] :=
+  try Dir.closedir(d) catch Io.Invalid then 1 catch Io.Failure then 1
+
+partial def main() : u64 uses [Cli, Io, Dir] :=
+  if !checkFloats() then 10 else
+  if !checkInlineBuf() then 11 else
+  let wb := byteBuf(24);
+  let wlen := byteBufLen(wb);
+  let okW := sliceWordRoundtrip(byteBufMutBytes(wb));
+  let wl := sliceWordLoop(byteBufBytes(wb), 0, wlen, 0);
+  let wm := sliceMutLoop(byteBufMutBytes(wb), 0, wlen, 7);
+  let dw := byteBufDrop(wb);
+  if okW != 1 || wl = 0 || wm = 0 then 12 else
+
+  let cwd := byteBuf(0);
+  let gerr := getcwdTry(mutBuf(cwd));
+  let okCwd := gerr = 0 && byteBufLen(cwd) > 0 && byteBufGet(cwd, 0) = 47;
+  let dc := byteBufDrop(cwd);
+  if !okCwd then 13 else
+
+  let fd := openRo(lit("mapped.txt"));
+  if fd >= 999990 then 14 else
+  let mb := mapFileFallback(fd);
+  let cl := closeTry(fd);
+  if byteBufLen(mb) != 11 || byteBufCap(mb) != 0 then (let dm := byteBufDrop(mb); 15) else
+  let mb1 := byteBufTrunc(mb, 5);
+  let mb2 := byteBufPush(mb1, 33);
+  if byteBufLen(mb2) != 6 || byteBufCap(mb2) = 0 || byteBufGet(mb2, 5) != 33 then
+    (let dm := byteBufDrop(mb2); 16) else
+  let o0 := writeOut(byteBufBytes(mb2));
+  let dm := byteBufDrop(mb2);
+
+  let dh := opendirTry(lit("."));
+  if dh = 0 then 17 else
+  let bb := byteBuf(0);
+  let cnt := readbulkTry(dh, mutBuf(bb));
+  let okBulk := cnt >= 1 && byteBufLen(bb) >= 64;
+  let dbb := byteBufDrop(bb);
+  let cdh := closedirTry(dh);
+  if !okBulk || cdh != 0 then 18 else 0
+'''
+
+
+def test_wave3a(work):
+    wdir = work / 'w3a_sandbox'
+    wdir.mkdir()
+    (wdir / 'mapped.txt').write_bytes(b'hello-world')
+
+    def check_w3a(exe, prefix):
+        res = subprocess.run([*prefix, str(exe)], cwd=str(wdir), capture_output=True, text=True)
+        assert res.returncode == 0, f'{prefix} wave3a failed ({res.returncode}):\n{res.stdout}\n{res.stderr}'
+        assert res.stdout == 'hello!', repr(res.stdout)
+
+    run_target_variants(work, 'wave3a', WAVE3A_PROGRAM, check_w3a)
+
+    # Confirm byteGet64/byteSet64/byteGet32/byteSet32 + Float.* + ByteBuf appear in --axioms cleanly
+    wf = work / 'wave3a_ax.fire'
+    wf.write_text(WAVE3A_PROGRAM)
+    ax = run_firec(['--axioms', str(wf)])
+    assert ax.returncode == 0, ax.stderr
+    assert 'fire_os_getcwd [standard: runtime/os.c]' in ax.stdout, ax.stdout
+    assert 'fire_os_map_file [standard: runtime/os.c]' in ax.stdout, ax.stdout
+    assert 'fire_os_dir_readbulk [standard: runtime/os.c]' in ax.stdout, ax.stdout
+    assert 'non_standard_symbols: none\n' in ax.stdout, ax.stdout
+    # Pure inline ByteBuf + Float.* should emit no fire_f64_* / inline fire_os_buf_* calls
+    pure_inl = work / 'pure_inl.fire'
+    pure_inl.write_text(
+        'partial def fl(n: u64, acc: u64, x: u64) : u64 := if n = 0 then acc else '
+        'fl(n - 1, Float.add(acc, Float.floor(Float.sqrt(Float.mul(Float.sub(Float.div(x, Float.fromU64(2)), Float.neg(Float.fromI64(1))), Float.fromU64(1))))), x)\n'
+        'partial def main() : u64 := let b := byteBuf(8); let b1 := byteBufSet64(b, 0, 42); '
+        'let b2 := byteBufSet(b1, 0, 9); let x := byteBufGet64(b2, 0); let y := byteBufGet(b2, 0); '
+        'let l := byteBufLen(b2); let c := byteBufCap(b2); let d := byteBufDrop(b2); '
+        'Float.toI64(fl(3, Float.fromU64(0), Float.fromU64((x % 256) + (y % 256) + (l % 256) + (c % 256) + Float.cmp(Float.fromU64(1), Float.fromU64(2)))))\n'
+    )
+    ax_p = run_firec(['--axioms', str(pure_inl)])
+    assert ax_p.returncode == 0, ax_p.stderr
+    for sym in ('fire_os_buf_len', 'fire_os_buf_cap', 'fire_os_buf_get', 'fire_os_buf_set',
+                'fire_os_buf_get64', 'fire_os_buf_set64', 'fire_os_buf_trunc', 'fire_f64_'):
+        assert sym not in ax_p.stdout, f'unexpected C call {sym} in:\n{ax_p.stdout}'
 
 
 def main():
@@ -659,6 +903,7 @@ def main():
         test_cli_entrypoints(work)
         test_io_dir_stat(work)
         test_bytebuf_lit_float(work)
+        test_wave3a(work)
         test_parfor_os(work)
         test_negative_cases()
         test_axioms(work)

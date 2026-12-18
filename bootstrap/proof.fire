@@ -456,7 +456,7 @@ partial def proveAll(first: u64) : u64 :=
   let rem := smText("(define-fun fastmod ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64) (ite (= a b) (_ bv0 64) a)) ");
   let wrap := smText("(define-fun wrapmod ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64) (ite (bvuge a b) (bvsub a b) a)) ");
   let heap := if cell(106) = 0 then 0 else smHeapPrelude();
-  let slices := if cell(108) = 0 then 0 else smSlicePrelude();
+  let slices := if cell(108) = 0 && cell(115) = 0 then 0 else smSlicePrelude();
   let bbPre := if cell(113) = 0 then 0 else smByteBufPrelude();
   let stPre := if cell(118) = 0 then 0 else smStatPrelude();
   let fltPre := if cell(115) = 0 then 0 else smFloatPrelude();

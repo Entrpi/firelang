@@ -1,4 +1,4 @@
-# Native Pure-Fire CLI Runtime Specification (Wave 2a)
+# Native Pure-Fire CLI Runtime Specification (Wave 3a)
 
 This document specifies the implemented standalone pure-Fire CLI runtime, compiler support (`bootstrap/`), thin C11 runtime shims ([runtime/os.h](../runtime/os.h), [runtime/os.c](../runtime/os.c), [runtime/float.h](../runtime/float.h), [runtime/float.c](../runtime/float.c)), and `--axioms` trust manifest for migrating `fdu`, `ffd`, `fgrep`, `fjq`, and `fawk` to standalone pure-Fire binaries compiled directly via `./firec build`. No `tools_os.c`, no C `main()`, no `__getdirentries64`, and no external C libraries (such as `cJSON`) are used.
 
@@ -29,8 +29,8 @@ Capabilities in `D[15]` (`uses [...]`):
 |---:|---|---|
 | `1`..`64` | `Console.Write`, `Disk.Read`, `Disk.Write`, `Disk.Test`, `Lock`, `Atomic`, `Files.Read` | Existing capabilities |
 | `128` | `Cli` | `Cli.argc`, `Cli.arg`, `Cli.argCopy`, `Cli.exit` |
-| `256` | `Io` | `Io.open`, `Io.openat`, `Io.close`, `Io.read`, `Io.pread`, `Io.write`, `Io.fstat`, `Io.lstat`, `Io.fstatat`, `Io.isatty` |
-| `512` | `Dir` | `Dir.opendir`, `Dir.fdopendir`, `Dir.dirfd`, `Dir.readdir`, `Dir.closedir` |
+| `256` | `Io` | `Io.open`, `Io.openat`, `Io.close`, `Io.read`, `Io.pread`, `Io.write`, `Io.mapFile`, `Io.getcwd`, `Io.fstat`, `Io.lstat`, `Io.fstatat`, `Io.isatty` |
+| `512` | `Dir` | `Dir.opendir`, `Dir.fdopendir`, `Dir.dirfd`, `Dir.readdir`, `Dir.readbulk`, `Dir.closedir` |
 
 The ambient `#eval` mask in `bootstrap/types.fire` is `1023` (`1 + 2 + ... + 512`). Pure `Io.*` constants, `ByteBuf` ops, `Stat` ops, `lit(...)`, and `Float.*` require no capability.
 
@@ -64,7 +64,7 @@ Folded at type-checking time to literal `u64` (`op = 1`) nodes (usable in pure f
 - `Io.O_DIRECTORY` = `64`, `Io.O_NOFOLLOW` = `128`, `Io.O_NONBLOCK` = `256`, `Io.O_CLOEXEC` = `512`
 - `Io.AT_SYMLINK_NOFOLLOW` = `1`
 
-### 4.2 `Cli`, `Io`, and `Dir` Service Ops (`100..118`)
+### 4.2 `Cli`, `Io`, and `Dir` Service Ops (`100..119`, `128..129`)
 
 | Op ID | Exact Fire Spelling & Signature | Cap | Throws (`try ... catch ...`) | `errPayload` | C Symbol (`runtime/os.h`) |
 |---:|---|---|---|---|---|
@@ -87,6 +87,9 @@ Folded at type-checking time to literal `u64` (`op = 1`) nodes (usable in pure f
 | `116` | `Dir.dirfd(dir: u64) : u64` | `Dir` | `Io.Invalid` | `1` | `fire_os_dirfd` |
 | `117` | `Dir.readdir(dir: u64, name: MutByteBuf) : u64` (`0`=EOF, `1+d_type`=entry) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_readdir` |
 | `118` | `Dir.closedir(dir: u64) : u64` | `Dir` | `Io.Invalid, Io.Failure` | `0` | `fire_os_closedir` |
+| `119` | `Io.getcwd(dst: MutByteBuf) : u64` | `Io` | `Io.Invalid, Io.Failure` | `0` | `fire_os_getcwd` |
+| `128` | `Io.mapFile(fd: u64) : ByteBuf` (non-regular -> `Io.Invalid`; 0-byte -> empty heap; else `MAP_PRIVATE` COW mmap with `cap=0, error=size`) | `Io` | `Io.Denied, Io.Invalid, Io.Failure` | `12` | `fire_os_map_file` |
+| `129` | `Dir.readbulk(dir: u64, dst: MutByteBuf) : u64` (`0`=EOF, else entry count; 8-byte-aligned 64-byte headers `[kind,mode,nlink,dev,ino,size,blocks,nameLen]` + zero-padded name; macOS uses public `getattrlistbulk(2)` with `fstatat` for `VDIR`/unusual entries; Linux uses `readdir`+`fstatat`) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_dir_readbulk` |
 
 ### 4.3 Types (`12..15`), `ByteBuf`, `Stat`, and `lit("...")`
 
@@ -101,36 +104,40 @@ Exact `ByteBuf`, `Stat`, and `lit` operations:
 | Op ID | Exact Fire Spelling & Signature | Ownership / Proof Requirements | Lowering |
 |---:|---|---|---|
 | `85` | `byteBuf(n: u64) : ByteBuf` | Allocates zeroed `n` bytes; req `n <= 2^44` | `fire_os_buf_alloc` |
-| `86` | `byteBufLen(b: ByteBuf) : u64` | Shared borrow of named `b` | `fire_os_buf_len` |
-| `87` | `byteBufCap(b: ByteBuf) : u64` | Shared borrow of named `b` | `fire_os_buf_cap` |
-| `88` | `byteBufGet(b: ByteBuf, i: u64) : u64` | Shared borrow of named `b`; req `i < byteBufLen(b)` | `fire_os_buf_get` |
-| `89` | `byteBufSet(b: ByteBuf, i: u64, v: u64) : ByteBuf` | Moves `b`, returns `b`; req `i < byteBufLen(b)` | `fire_os_buf_set` |
+| `86` | `byteBufLen(b: ByteBuf) : u64` | Shared borrow of named `b` | Inline `[b + 8]` (ARM64 + x64) |
+| `87` | `byteBufCap(b: ByteBuf) : u64` | Shared borrow of named `b` | Inline `[b + 16]` (ARM64 + x64) |
+| `88` | `byteBufGet(b: ByteBuf, i: u64) : u64` | Shared borrow of named `b`; req `i < byteBufLen(b)` | Inline `ldrb` / `movzx` (ARM64 + x64) |
+| `89` | `byteBufSet(b: ByteBuf, i: u64, v: u64) : ByteBuf` | Moves `b`, returns `b`; req `i < byteBufLen(b)` | Inline `strb` / `mov byte` (ARM64 + x64) |
 | `90` | `byteBufGrow(b: ByteBuf, n: u64) : ByteBuf` | Moves `b`; ensures `len >= n`; req `n <= 2^44` | `fire_os_buf_grow` |
-| `91` | `byteBufTrunc(b: ByteBuf, n: u64) : ByteBuf` | Moves `b`; req `n <= byteBufLen(b)`, keeps `cap` | `fire_os_buf_trunc` |
+| `91` | `byteBufTrunc(b: ByteBuf, n: u64) : ByteBuf` | Moves `b`; req `n <= byteBufLen(b)`, keeps `cap`/`error` | Inline `[b + 8] = n` (ARM64 + x64) |
 | `92` | `byteBufCopy(dst: ByteBuf, dOff: u64, src: Bytes, sOff: u64, n: u64) : ByteBuf` | Moves `dst`, borrows `src`; req in-bounds spans | `fire_os_buf_copy` |
-| `93` | `byteBufDrop(b: ByteBuf) : u64` | Consumes `b` explicitly | `fire_os_buf_free` |
+| `93` | `byteBufDrop(b: ByteBuf) : u64` | Consumes `b` explicitly | `fire_os_buf_free` (`munmap` if `error > 0`) |
 | `94` | `byteBufSlice(b: ByteBuf, lo: u64, hi: u64) : Bytes` | Shared borrow of named `b`; req `lo <= hi <= byteBufLen(b)` | Stack `{ data + lo, hi - lo }` |
 | `95` | `byteBufMut(b: ByteBuf, lo: u64, hi: u64) : MutBytes` | Exclusive mutable borrow of named `b`; req `lo <= hi <= byteBufLen(b)` | Stack `{ data + lo, hi - lo }` |
 | `96` | `mutBuf(b: ByteBuf) : MutByteBuf` | Exclusive mutable borrow of named `b` | Passes `b` pointer |
-| `97` | `byteBufPush(b: ByteBuf, byte: u64) : ByteBuf` | Moves `b`, appends 1 byte; req `byteBufLen(b) < 2^44` | `fire_os_buf_push` |
+| `97` | `byteBufPush(b: ByteBuf, byte: u64) : ByteBuf` | Moves `b`, appends 1 byte; req `byteBufLen(b) < 2^44` | Inline fast path (`len < cap`), else `fire_os_buf_push` |
 | `98` | `statNew() : Stat` | Zero-alloc 64-byte zeroed stack `FireStat` | Stack `memset(0)` + addr |
 | `99` | `statDev(st)` .. `statKind(st)` (`Stat -> u64`) | Shared borrow of named `st` (`statDev`, `statIno`, `statMode`, `statNlink`, `statSize`, `statBlocks`, `statMtime`, `statKind`) | Inline `[st + field * 8]` |
 | `120` | `byteBufAppend(b: ByteBuf, src: Bytes) : ByteBuf` | Moves `b`, appends `src`; req `byteBufLen(b) + byteLen(src) <= 2^44` | `fire_os_buf_append` |
-| `121` | `byteBufGet64(b: ByteBuf, wordIdx: u64) : u64` | Shared borrow of named `b`; req `wordIdx * 8 + 8 <= byteBufLen(b)` | `fire_os_buf_get64` |
-| `122` | `byteBufSet64(b: ByteBuf, wordIdx: u64, val: u64) : ByteBuf` | Moves `b`, writes little-endian u64; req `wordIdx * 8 + 8 <= byteBufLen(b)` | `fire_os_buf_set64` |
+| `121` | `byteBufGet64(b: ByteBuf, wordIdx: u64) : u64` | Shared borrow of named `b`; req `wordIdx * 8 + 8 <= byteBufLen(b)` | Inline unaligned `ldr` / `mov` (ARM64 + x64) |
+| `122` | `byteBufSet64(b: ByteBuf, wordIdx: u64, val: u64) : ByteBuf` | Moves `b`, writes little-endian u64; req `wordIdx * 8 + 8 <= byteBufLen(b)` | Inline unaligned `str` / `mov` (ARM64 + x64) |
 | `123` | `byteBufBytes(b: ByteBuf) : Bytes` | Zero-cost whole-buffer shared borrow of named `b` | Passes `b` pointer directly |
 | `124` | `byteBufMutBytes(b: ByteBuf) : MutBytes` | Zero-cost whole-buffer exclusive mutable borrow of named `b` | Passes `b` pointer directly |
 | `125` | `mutStat(st: Stat) : MutStat` | Exclusive mutable borrow of named local `st` | Passes `st` pointer |
 | `126` | `lit("...") : Bytes` | Zero-alloc static ASCII + `\n`, `\t`, `\r`, `\\`, `\"`, `\0`; exact `byteLen` known to Z3 | Static bytes + stack `{ ptr, len }` |
+| `132` | `byteGet64(s: Bytes/MutBytes, byteOff: u64) : u64` | Req `byteLen(s) >= 8 && byteOff <= byteLen(s) - 8` | Inline unaligned 64-bit load (ARM64 `cgInto` + `loopExpr`, x64) |
+| `133` | `byteSet64(s: MutBytes, byteOff: u64, val: u64) : u64` | Req `byteLen(s) >= 8 && byteOff <= byteLen(s) - 8` | Inline unaligned 64-bit store (ARM64 `cgInto` + `loopExpr`, x64) |
+| `134` | `byteGet32(s: Bytes/MutBytes, byteOff: u64) : u64` | Req `byteLen(s) >= 4 && byteOff <= byteLen(s) - 4` | Inline unaligned 32-bit zero-ext load (ARM64 `cgInto` + `loopExpr`, x64) |
+| `135` | `byteSet32(s: MutBytes, byteOff: u64, val: u64) : u64` | Req `byteLen(s) >= 4 && byteOff <= byteLen(s) - 4` | Inline unaligned 32-bit store (ARM64 `cgInto` + `loopExpr`, x64) |
 
 ### 4.4 Pure IEEE-754 `Float.*` Operations (`runtime/float.h`, `runtime/float.c`)
 
-All `Float.*` values are `u64` IEEE-754 binary64 bit patterns and require no capability:
+All `Float.*` values are `u64` IEEE-754 binary64 bit patterns and require no capability. Hardware-inlined on ARM64 (both `bbEmit` and frame-free `loopExpr`: `fromI64`, `fromU64`, `toI64`, `add`, `sub`, `mul`, `div`, `neg`, `sqrt`, `floor`, `cmp`) and on x64 (`fromI64`, `add`, `sub`, `mul`, `div`, `neg`, `sqrt`, `cmp` via SSE2); remaining ops call `runtime/float.c`:
 - `Float.fromI64(x: u64) : u64`, `Float.fromU64(x: u64) : u64`, `Float.toI64(bits: u64) : u64` (NaN -> `0`, saturates to `[INT64_MIN, INT64_MAX]`)
 - `Float.add(a: u64, b: u64) : u64`, `Float.sub(a, b)`, `Float.mul(a, b)`, `Float.div(a, b)`, `Float.mod(a, b)`, `Float.pow(a, b)`
 - `Float.neg(a: u64) : u64`, `Float.sqrt(a: u64) : u64`, `Float.floor(a: u64) : u64`
 - `Float.cmp(a: u64, b: u64) : u64` — returns `0` (`<`), `1` (`==`), `2` (`>`), or `3` (`NaN`)
-- `Float.parse(s: Bytes) : u64` — `strtod` prefix parse returning `0.0` (`0`) if non-numeric
+- `Float.parse(s: Bytes) : u64` — exact fast path for up to 15 decimal digits with optional sign/whitespace/`.` (no `e`/`E`/`x`/`X`), falling back to `strtod` (`0.0` if non-numeric)
 - `Float.format(bits: u64, fmt: Bytes, dst: MutByteBuf) : u64` — appends formatted output into `dst` (at `dst.len`) using a validated single printf float/int specifier (`%[flags][width][.prec][l|ll]{e,E,f,F,g,G,a,A,d,i,u,o,x,X}`) or `%.6g` when `fmt` is empty; returns `0` on success or `1` on invalid format (leaving `dst` unchanged). Forbidden in contracts/theorems.
 
 ### 4.5 `parFor` Worker Capabilities (`bootstrap/atomics.fire`)
@@ -148,12 +155,13 @@ All `Float.*` values are `u64` IEEE-754 binary64 bit patterns and require no cap
 (declare-fun bbget64 (ByteBuf (_ BitVec 64)) (_ BitVec 64))
 (declare-fun bbcapsalt ((_ BitVec 64)) (_ BitVec 64))
 ```
-- **Bounds**: Every `ByteBuf` parameter and mutable result satisfies `(bvule (bblen b) (_ bv17592186044416 64))` (`2^44`), `(bvule (bblen b) (bbcap b))`, and `(bvule (bbcap b) (_ bv17592186044416 64))`.
+- **Bounds**: Every `ByteBuf` parameter and mutable result satisfies `(bvule (bblen b) (_ bv17592186044416 64))` (`2^44`) and `(bvule (bbcap b) (_ bv17592186044416 64))`. (`bblen <= bbcap` is intentionally **not** assumed because mmap-backed buffers from `Io.mapFile` carry `cap = 0` and `error = size` so inline `byteBufPush` promotes safely on write.)
 - **In-place mutation tracking**: `mutBuf(b)`, `byteBufMut(b, ...)`, `byteBufMutBytes(b)`, and `mutStat(st)` advance the variable's SMT binding ID (joining across `if` / short-circuit branches) so Z3 never equates pre-mutation and post-mutation contents or lengths, while `byteBufMut` preserves `bblen` and `bbcap`.
 - **I/O & `Cli` post-facts**:
   - `Cli.argc()` maps to constant `fire_argc`; `Cli.arg`/`Cli.argCopy` check `(bvult i fire_argc)`.
   - `Io.read`/`Io.pread` assert `(bvule (select ioN (_ bv0 64)) (wlen dst))`; `Io.write` asserts `(bvule (select ioN (_ bv0 64)) (wlen src))`.
   - `Dir.readdir` asserts `(=> (and (= (select ioN (_ bv1 64)) (_ bv0 64)) (distinct (select ioN (_ bv0 64)) (_ bv0 64))) (bvugt (bblen nameNew) (_ bv0 64)))`.
+  - `Dir.readbulk` asserts `(=> (= (select ioN (_ bv1 64)) (_ bv0 64)) (bvule (select ioN (_ bv0 64)) (bvudiv (bblen dstNew) (_ bv64 64))))`.
   - Pair-returning OS ops constrain `(select ioN (_ bv1 64))` to `{0} ∪ errCallCases`.
   - `lit("...")` declares `(declare-const litN Words)` with exact `(wlen litN) = <decoded_len>`.
 

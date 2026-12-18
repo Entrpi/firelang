@@ -300,21 +300,23 @@ partial def loopExpr(e: u64, r: u64) : u64 :=
     let ld := emit(4181721088 + sr * 32 + r);
     r) else
   if atomIsOp(op) then atomLoop(e, r) else
+  if op = 127 then bbLoopFloat(e, r) else
   if op = 43 || op = 81 || op = 84 then (
     let sr := loopExpr(cell(e + 2), r);
     if sr = 32 then 32 else
     let ld := emit(4181722112 + sr * 32 + r);
     r
-  ) else if op = 44 || op = 82 then (
+  ) else if op = 44 || op = 82 || op = 132 || op = 134 then (
     let a := cell(e + 2);
     let sr := loopExpr(a, r);
     if sr = 32 then 32 else
     let ir := loopExpr(cell(a + 5), loopFree(r, sr));
     if ir = 32 then 32 else
     let ptr := emit(4181721088 + sr * 32 + 11);
-    let ld := emit((if op = 44 then 3093329920 else 945842176) + ir * 65536 + 11 * 32 + r);
+    let opc := if op = 44 || op = 134 then 3093325824 else if op = 132 then 4167067648 else 945842176;
+    let ld := emit((if op = 44 then 3093329920 else opc) + ir * 65536 + 11 * 32 + r);
     r
-  ) else if op = 45 || op = 83 then (
+  ) else if op = 45 || op = 83 || op = 133 || op = 135 then (
     let a := cell(e + 2);
     let idx := cell(a + 5);
     let sr := loopExpr(a, r);
@@ -324,8 +326,10 @@ partial def loopExpr(e: u64, r: u64) : u64 :=
     let vr := loopExpr(cell(idx + 5), loopFree(loopFree(r, sr), ir));
     if vr = 32 then 32 else
     let ptr := emit(4181721088 + sr * 32 + 11);
-    let st := emit((if op = 45 then 3089135616 else 941647872) + ir * 65536 + 11 * 32 + vr);
-    let mv := if op = 45 then emit(704644064 + vr * 65536 + r) else emit(2453675008 + vr * 32 + r);
+    let opc := if op = 45 || op = 135 then 3089131520 else if op = 133 then 4162873344 else 941647872;
+    let st := emit((if op = 45 then 3089135616 else opc) + ir * 65536 + 11 * 32 + vr);
+    let mv := if op = 45 || op = 135 then emit(704644064 + vr * 65536 + r)
+              else if op = 133 then movReg(r, vr) else emit(2453675008 + vr * 32 + r);
     r
   ) else
   if op = 7 then scalarLet(e, r) else

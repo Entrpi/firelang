@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 static double to_f64(uint64_t b) { double d; memcpy(&d, &b, sizeof(d)); return d; }
 static uint64_t from_f64(double d) { uint64_t b; memcpy(&b, &d, sizeof(b)); return b; }
@@ -36,6 +37,38 @@ uint64_t fire_f64_cmp(uint64_t a, uint64_t b) {
 
 uint64_t fire_f64_parse(const FireBytes *s) {
     if (!s || s->len == 0 || !s->ptr || s->len >= FIRE_OS_MAX_BYTES) return 0ULL;
+    static const double pow10[16] = {
+        1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7,
+        1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15
+    };
+    const uint8_t *p = s->ptr;
+    size_t n = (size_t)s->len, i = 0;
+    while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\n' ||
+                     p[i] == '\r' || p[i] == '\v' || p[i] == '\f')) ++i;
+    int neg = 0;
+    if (i < n && (p[i] == '-' || p[i] == '+')) { neg = (p[i] == '-'); ++i; }
+    uint64_t mant = 0;
+    unsigned digits = 0, frac = 0;
+    int seen_dot = 0, ok = 1;
+    while (i < n) {
+        uint8_t c = p[i];
+        if (c >= '0' && c <= '9') {
+            if (++digits > 15) { ok = 0; break; }
+            mant = mant * 10ULL + (uint64_t)(c - '0');
+            if (seen_dot) ++frac;
+            ++i;
+        } else if (c == '.' && !seen_dot) {
+            seen_dot = 1;
+            ++i;
+        } else {
+            break;
+        }
+    }
+    if (ok && digits > 0 && (i == n || (p[i] != 'e' && p[i] != 'E' && p[i] != 'x' && p[i] != 'X' && p[i] != '.'))) {
+        double d = frac ? (double)mant / pow10[frac] : (double)mant;
+        if (neg) d = -d;
+        return from_f64(d);
+    }
     char stack[512], *buf = (s->len < sizeof(stack)) ? stack : malloc((size_t)s->len + 1);
     if (!buf) return 0ULL;
     memcpy(buf, s->ptr, (size_t)s->len); buf[s->len] = '\0';
@@ -85,11 +118,16 @@ static int append_chars(FireByteBuf *dst, const char *s, size_t len) {
     if (len == 0) return 0;
     if (dst->len > FIRE_OS_MAX_BYTES || len > FIRE_OS_MAX_BYTES - dst->len) return 1;
     uint64_t need = dst->len + (uint64_t)len;
-    if (need > dst->cap) {
+    if (need > dst->cap || dst->error > 0) {
         uint64_t cap = dst->cap ? dst->cap : 64;
         while (cap < need) cap = (cap <= FIRE_OS_MAX_BYTES / 2) ? cap * 2 : FIRE_OS_MAX_BYTES;
-        uint8_t *p = realloc(dst->data, (size_t)cap);
+        uint8_t *p = (dst->error > 0) ? malloc((size_t)cap) : realloc(dst->data, (size_t)cap);
         if (!p) return 1;
+        if (dst->error > 0) {
+            if (dst->len > 0) memcpy(p, dst->data, (size_t)dst->len);
+            munmap(dst->data, (size_t)dst->error);
+            dst->error = 0;
+        }
         dst->data = p; dst->cap = cap;
     }
     memcpy(dst->data + dst->len, s, len);

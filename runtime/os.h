@@ -115,6 +115,8 @@ uint64_t fire_os_close(uint64_t fd);
 FireBuffer *fire_os_read(uint64_t fd, const FireMutBytes *dst);
 FireBuffer *fire_os_pread(uint64_t fd, const FireMutBytes *dst, uint64_t offset);
 FireBuffer *fire_os_write(uint64_t fd, const FireBytes *src);
+FireBuffer *fire_os_map_file(uint64_t fd);
+uint64_t fire_os_getcwd(FireByteBuf *dst);
 uint64_t fire_os_fstat(uint64_t fd, FireStat *out);
 uint64_t fire_os_lstat(const FireBytes *path, FireStat *out);
 uint64_t fire_os_fstatat(uint64_t dirfd, const FireBytes *path, FireStat *out, uint64_t flags);
@@ -125,6 +127,7 @@ FireBuffer *fire_os_opendir(const FireBytes *path);
 FireBuffer *fire_os_fdopendir(uint64_t fd);
 FireBuffer *fire_os_dirfd(uint64_t dir_handle);
 FireBuffer *fire_os_readdir(uint64_t dir_handle, FireByteBuf *name_out);
+FireBuffer *fire_os_dir_readbulk(uint64_t dir_handle, FireByteBuf *dst);
 uint64_t fire_os_closedir(uint64_t dir_handle);
 
 #endif

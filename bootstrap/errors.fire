@@ -139,7 +139,7 @@ partial def errCheckHandlers(list: u64, cases: u64, t: u64) : u64 :=
 partial def errPayload(call: u64) : u64 :=
   let t := cell(call + 1);
   let op := cell(call + 8);
-  if op = 57 then 4 else if filesOp(op) || osPairOp(op) then 1 else if op != 50 then 0 else
+  if op = 57 then 4 else if op = 128 then 12 else if filesOp(op) || osPairOp(op) then 1 else if op != 50 then 0 else
   cell(tyFind(t, cell(tyBucket(t))) + 18)
 
 partial def errUnpack(name: u64, ty: u64, post: bool) : u64 :=
@@ -197,7 +197,8 @@ partial def errUnwrap(call: u64, cases: u64, handlers: u64, bind: u64, tail: boo
   let pair := osPairOp(service);
   let errName := if pair then errToken(t) else 0;
   let valName := if pair then errToken(t) else 0;
-  let value := if pair then errRef(valName) else errUnpack(name, errPayload(call), false);
+  let value := if service = 128 then pNode(131, t, errRef(valName), 0, 0)
+               else if pair then errRef(valName) else errUnpack(name, errPayload(call), false);
   let success := if bind = 0 then errReturn(t, value, tail) else
     pNode(7, cell(bind + 1), value, errLower(cell(bind + 3), tail), 0);
   let branches := errDispatch(call, name, cases, handlers, success, tail, propagate, errName);

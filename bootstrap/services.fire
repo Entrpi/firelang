@@ -110,12 +110,12 @@ partial def serviceRecord(e: u64) : u64 :=
 
 partial def servicePair(e: u64) : bool :=
   let d := cell(e + 7);
-  (d != 0 && cell(d + 16) != 0 && cell(d + 18) <= 2) || (d = 0 && (filesOp(serviceCall(e)) || osPairOp(serviceCall(e))))
+  cell(e) = 6 && ((d != 0 && cell(d + 16) != 0 && cell(d + 18) <= 2) || (d = 0 && (filesOp(serviceCall(e)) || osPairOp(serviceCall(e)))))
 
 partial def servicePrelude(link: u64) : u64 :=
   if link = 0 then 0 else
   let e := cell(link);
-  let skip := cell(e + 7) = 0 && serviceCall(e) = 100;
+  let skip := cell(e) = 6 && cell(e + 7) = 0 && serviceCall(e) = 100;
   let emitDecl := if skip then 0 else (
     let head := smName("(declare-const io", e);
     let space := smChar(32);

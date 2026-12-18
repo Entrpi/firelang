@@ -152,16 +152,19 @@ partial def xExpr(e: u64, tail: bool) : u64 :=
       let ld := xThree(72, 139, 64);
       let off := xByte(8);
       xStore(0, dst)
-    ) else if op = 44 || op = 82 then (
+    ) else if op = 44 || op = 82 || op = 132 || op = 134 then (
       let a := cell(e + 2);
       let s := xExpr(a, false);
       let iv := xExpr(cell(a + 5), false);
       let ls := xLoad(0, s);
       let li := xLoad(1, iv);
       let ptr := xThree(72, 139, 0);
-      let ld := if op = 44 then xThree(139, 4, 136) else (let pfx := xTwo(15, 182); xTwo(4, 8));
+      let ld := if op = 44 then xThree(139, 4, 136)
+                else if op = 132 then (let pfx := xThree(72, 139, 4); xByte(8))
+                else if op = 134 then xThree(139, 4, 8)
+                else (let pfx := xTwo(15, 182); xTwo(4, 8));
       xStore(0, dst)
-    ) else if op = 45 || op = 83 then (
+    ) else if op = 45 || op = 83 || op = 133 || op = 135 then (
       let a := cell(e + 2);
       let idx := cell(a + 5);
       let s := xExpr(a, false);
@@ -171,8 +174,12 @@ partial def xExpr(e: u64, tail: bool) : u64 :=
       let li := xLoad(1, iv);
       let lv := xLoad(2, vv);
       let ptr := xThree(72, 139, 0);
-      let st := if op = 45 then xThree(137, 20, 136) else xThree(136, 20, 8);
-      let mv := if op = 45 then xTwo(137, 208) else xThree(15, 182, 194);
+      let st := if op = 45 then xThree(137, 20, 136)
+                else if op = 133 then (let pfx := xThree(72, 137, 20); xByte(8))
+                else if op = 135 then xThree(137, 20, 8)
+                else xThree(136, 20, 8);
+      let mv := if op = 45 || op = 135 then xTwo(137, 208)
+                else if op = 133 then xThree(72, 137, 208) else xThree(15, 182, 194);
       xStore(0, dst)
     ) else
     if op >= 21 then xLogic(e, dst) else
