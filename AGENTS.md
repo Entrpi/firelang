@@ -31,6 +31,7 @@ These rules are mandatory for every agent and contributor working on this reposi
 ## 6. Held-Out, Realistic, Non-Uniform Corpora (Anti-"Invisible Spark" Rule)
 - **Never** tune on or publish headline wins from synthetic uniform fixtures (e.g., `sensor,21\nsensor,20\n`, compact single-key JSON arrays, flat uniform-size file trees).
 - Every benchmark suite must include **held-out, non-uniform, real-world inputs** (variable-width logs, pretty-printed and mixed-key-order multi-MB JSON/NDJSON, mixed source corpora with short and long literals plus regexes, nested trees with symlinks/hardlinks/`.gitignore`) and differential correctness checks against reference tools.
+- **Development vs. held-out corpus split:** Tune **only** on development inputs and publish benchmark numbers **solely** on a separate held-out public corpus where **no process sees the same file twice in a single timed run**.
 
 ## 7. Honest Artifact Labeling & Repo Hygiene
 - **Never** present portable Go archives (`tools/portable/`) as native Fire benchmark results.
@@ -41,3 +42,11 @@ These rules are mandatory for every agent and contributor working on this reposi
   1. Keep `LC_ALL=C sed '/^[[:blank:]]*--/d' bootstrap/*.fire | wc -c` under **512 KiB** (524,288 bytes).
   2. Pass `sh bootstrap/build.sh --seed` with **byte-identical** stage 2 and stage 3 compiler objects.
   3. Pass `bench/check_*.py` (differential, ABI, proof, and safety checks).
+
+## 9. Anti-Weak-Contract / Mutation-Check Rule
+- **Never** get a passing `fire check` by weakening `ensures`, strengthening `requires`, deleting `theorem`s, switching total code to `partial def` or `--system`, or otherwise dropping proof coverage unless explicitly requested. If a proof fails, fix the implementation or reconcile the specification explicitly.
+- **Mutation check ("invisible spark" discipline):** Verify nontrivial contracts by deliberately breaking the function body (e.g., returning a wrong constant, dropping a boundary guard, or flipping an edge-case branch) — or adding an edge-case `theorem` — and confirming `fire check` rejects the broken version before restoring the fix.
+
+## 10. Trust / Axiom Transparency Rule
+- Whenever native C shims (`runtime/` or C drivers) or `--system` / `--system-scalar` / `--lib` code are linked, document every foreign symbol in the trust manifest (`--axioms` once landed).
+- **Never** present unverified C/FFI code, C-hosted `--lib` drivers, or `--system` binaries as formally proved Fire; explicitly distinguish proof-checked Fire functions from unproved foreign axioms.

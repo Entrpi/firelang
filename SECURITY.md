@@ -2,6 +2,32 @@
 
 Fire is a research prototype. Use trusted source and tooling. Do not run a public compilation service or ship security-critical code on the strength of `fire check`.
 
+## Threat Model Summary: What is Trusted, Foreign Code, and Known Limitations
+
+Fire separates **machine-checked properties** of ordinary Fire code from the **trusted computing base (TCB)** and **unproved boundaries**. Passing `fire check` or `fire verify` does not verify the compiler, the C runtime, foreign calls, or resource and side-channel security.
+
+### (a) What `fire check` / `fire verify` guarantees
+- **Ordinary checked Fire (`fire check`):** Rejects raw pointers, arbitrary casts, unchecked manual deallocation, inline assembly, and arbitrary external calls in user source. Proves along reachable paths (including short-circuit branches) that `u64` (bitvector) and `nat` (nonnegative integer) arithmetic stays in range, divisors are nonzero, local array, slice, and `Buffer` accesses are in bounds, ownership and borrow checks prevent use-after-move and aliased mutable borrows (`parMap`, `parMapInPlace`, and `parFor` disjoint or atomic discipline), call `requires` hold at call sites, and non-partial `ensures` and `theorem` claims hold over all admitted inputs under Fire's SMT encoding.
+- **Dual verification (`fire verify`):** For the portable `u64`/`bool`/`nat` scalar fragment, replays Z3 obligations and concrete `requires` witnesses in Lean 4, auditing every generated theorem's transitive axioms to permit only `propext`, `Classical.choice`, and `Quot.sound` (rejecting `sorry` and native decision oracles).
+- **Specification boundary:** Proofs certify *only* the contracts and theorems you wrote. A weak contract still passes `fire check` on broken logic (enforce the break-the-body mutation check in `AGENTS.md`). `partial def` may diverge, cannot promise `ensures`, and returns an opaque value to safety checks.
+
+### (b) What is trusted
+- **Bootstrap compiler frontend, proof encoding, and codegen:** `bootstrap/*.fire` (parser, typing, ownership/bounds/interval analyses, SMT term generation, ARM64/x86-64/Wasm/C emitters, ABI wrappers, Mach-O/ELF/COFF writers), `bootstrap/seed.c`, host C compilers and linkers (`clang`, system linkers, Zig for cross-builds), and Python CLI/tooling scripts. There is no independent proof kernel validating emitted machine code against Fire source semantics.
+- **Solvers and replay tooling:** `libz3` / `z3`, GMP (when `nat` is used), and the Lean 4 toolchain + `proofs/Replay.lean`. Because `fire check` and `fire verify` share Fire's parser, typing, path conditions, and term translation, a frontend or encoding bug can survive both.
+- **Thin C/Objective-C syscall shims in `runtime/`:** Generic C11/ObjC shims in `runtime/` (e.g., `runtime/heap.c`, `runtime/os.c`, `runtime/disk.c`, `runtime/http.c`, `runtime/websocket.m`, `runtime/tools/`) wrapping OS allocation, threads, file/directory syscalls, networking, and Metal dispatch are trusted, not formally verified.
+- **OS kernel, filesystem, and hardware:** The host kernel, POSIX/Darwin/Windows syscalls, platform allocator and thread scheduler, filesystem behavior, working directory / `PATH`, and CPU/GPU/Metal drivers are outside Fire's proofs.
+
+### (c) Foreign code, `--system`, and `--lib` boundaries
+- **Every foreign call is an unproved axiom:** External C/FFI calls and runtime shims linked into a Fire binary are unproved axioms. Fire does not prove memory safety, aliasing/ownership compliance, termination, or contract satisfaction inside foreign functions, nor does it isolate malicious native code sharing the process.
+- **`--system` and `--system-scalar`:** Trusted systems dialects for compiler and low-level harness sources (`bootstrap/*.fire`, `harness/*.fire`, `fnav`). They permit wrapping word arithmetic, forward calls, raw memory primitives, and foreign calls, and **skip proof checking entirely**. Never compile untrusted source in system mode, and never present `--system` binaries as proved Fire.
+- **`--lib` C-ABI exports:** Proves only the exported checked Fire function body and emits a wrapper that validates booleans and `requires` preconditions at entry (`{ uint64_t value; uint64_t ok; }`). Surrounding C/Zig callers, drivers (`examples/tools/core/tools_os.c` pattern), and any foreign symbols linked alongside `--lib` remain unproved trusted code.
+- **Trust manifest transparency:** Record every linked foreign or runtime symbol in the binary's trust manifest (`--axioms` once landed; `nm -u` on object files today) and never present unverified C/FFI or `--system` code as formally proved Fire.
+
+### (d) Explicit known limitations
+- **No stack or heap OOM prevention proofs:** Fire proves index bounds and value-level arithmetic safety, **not** bounded stack depth, total heap consumption, or allocation success. Deep recursion (`partial def` or nested calls), huge `nat` values, or `Buffer`/runtime heap allocations can still overflow the stack or terminate on out-of-memory.
+- **No constant-time or side-channel proofs:** Fire does **not** model execution timing, cache state, branch prediction, or speculative/power side channels. Even terminating, proved Fire code can leak secret inputs through control flow, memory access patterns, or variable-time operations.
+- **No sandboxing or resource containment:** Neither `fire check`, `fire verify`, `fire run`, nor compiled binaries isolate execution from the caller's filesystem, network, or process privileges.
+
 ## What the compiler checks
 
 - No raw pointers, casts, unchecked deallocation, inline assembly or arbitrary external calls in **ordinary checked** Fire source. The Zig importer does not execute Zig and rejects unsupported constructs.

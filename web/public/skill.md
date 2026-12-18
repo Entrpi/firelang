@@ -58,6 +58,11 @@ theorem advances(i: u64, n: u64) :
 
 `i < n` implies `n` is positive and `i + 1` fits. The two evaluations should return 7 and 0. Together the theorems cover wrapping and forward progress at every positive capacity.
 
+### Keep contracts honest
+
+- **Do not weaken the spec to pass:** Never turn a failing `fire check` green by weakening `ensures`, strengthening `requires`, deleting `theorem`s, or switching to `partial def` / `--system` unless explicitly asked. Fix the implementation or clarify the intended domain first.
+- **Break-the-body mutation check:** Verify nontrivial contracts by deliberately breaking the function body (for example, returning `0` or dropping `% n` in `next`, or omitting a boundary guard) — or adding an edge-case `theorem` — and confirming `fire check` rejects the broken code before restoring the real implementation.
+
 ## Check before executing
 
 The following commands use a source checkout at its root. The first native command builds the compiler if needed. Native kits bundle Z3 but still need the host linker. No Python is required for bootstrap, check, build or run. Use `./fire --help` for native commands and targets. On Windows use `.\firec.cmd` instead of `./firec`.
