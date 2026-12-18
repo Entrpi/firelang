@@ -150,12 +150,11 @@ jobs:
               gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
             fi
             gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Fire $version" --notes-file - <<'NOTES'
-          Fire 0.0.3.2 improves x64 code generation (#22) while retaining the checked errors, storage and incremental proof caching introduced in 0.0.3.1.
+          Fire 0.0.3.3 completes checked language atomics, inline ARM64 `parFor` loops, checked `Files.*` operations and pure Fire JSON parsing while retaining checked errors, storage and incremental proof caching.
 
-          - **Faster byte sums on Linux and macOS x64:** In `--system` builds, Fire uses SSE2 to process 16 bytes at a time for eligible loops with one, two or four interleaved sums, including running totals. Short tails and unsupported ranges keep the scalar path. No AVX2 is required.
-          - **Faster integer threshold lookups on x64:** Fire uses the highest set bit to index validated threshold tables directly, preserving the result for zero. This also benefits checked code on Windows x64.
-
-          Thanks to the contributor behind #21 for the Mojo comparisons that motivated this work.
+          - **Full checked atomics and inline ARM64 `RangeFn` loops:** Added `atomicStore`, `atomicSwap`, `atomicSub`, `atomicAnd`, `atomicOr` and `atomicXor` alongside `atomicLoad`/`atomicAdd`/`atomicMax`/`atomicMin`/`atomicCas` across all six native targets, plus inline frame-free `RangeFn` loops (`fire_heap_for_range`) and macOS `dispatch_apply_f`.
+          - **Seven checked `Files.*` library functions:** Exposed thread-safe `Files.countLines`, `Files.sumColumn`, `Files.sumCsv`, `Files.fileBytes`, `Files.countFiles`, `Files.jsonCount` and `Files.jsonSum` under `uses [Files.Read]`, including inside `parFor` workers.
+          - **Pure Fire RFC 8259 JSON engine:** Replaced `libcjson` across `fjq`, `tools.selectJson`, `Files.jsonCount` and `Files.jsonSum` with a native Fire JSON parser, 64 KiB slab arena and buffered serializer.
 
           Download the `fire-VERSION-OS-ARCH` kit for the native CLI. Extract it with `.fire-build` intact and add the extracted directory to `PATH`.
 
