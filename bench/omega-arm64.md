@@ -1,10 +1,44 @@
-# Independent ARM64 measurements, 17 December 2026
+# Independent ARM64 measurements
+
+18 December 2026 UTC · Drake Stapleton with OpenAI Codex. No benchmark defaults or official rankings change.
+
+## Five unsigned tensor kernels
+
+Fire won four of five scalar comparisons against Omega, and all five with both inner loops unrolled by four. Omega's experimental ARM dot-product build was fastest in both sessions. These Fire translations use the system dialect with a tail-recursive reduction. The code was compiled with --system and linked with the release profile.
+
+Each row below uses the **second full session**. Times include startup, reading a regular file, computing and capturing every output word. Fire and Metal columns show their faster scalar or four-term median. Omega dot uses a separate hardware-specific compiler extension. The generated peer programs do not use that instruction directly. These examples exercise integer inference kernels and omit model loading, softmax and token generation.
+
+| Workload | Fire ms | Metal ms | Omega scalar ms | Omega dot ms |
+|---|---:|---:|---:|---:|
+| Prefill projection | 10.259 | 127.118 | 19.914 | 0.906 |
+| Causal attention scores | 5.695 | 64.924 | 27.512 | 1.745 |
+| Routed expert projection | 10.909 | 128.765 | 20.668 | 1.487 |
+| Batched logits | 11.567 | 131.819 | 21.423 | 2.254 |
+| One-token projection | 2.850 | 17.860 | 3.946 | 1.515 |
+
+All seven binaries ran natively on one shared AArch64 Linux CPU. Each session rotated and reversed order over 42 measured blocks per shape after six control and warmup blocks. An independent outer-product implementation checked every output byte. Individual results can vary with CPU load and compiler choices.
+
+[First session](https://github.com/drakestapleton/firelang/blob/06d40f332c1e839934ca970f371b787a7ab6c3ef/bench/omega-arm64-1218/tensor/first/medians.tsv) · [Repeat](https://github.com/drakestapleton/firelang/blob/06d40f332c1e839934ca970f371b787a7ab6c3ef/bench/omega-arm64-1218/tensor/repeat/medians.tsv) · [All wins and losses](https://github.com/drakestapleton/firelang/blob/06d40f332c1e839934ca970f371b787a7ab6c3ef/bench/omega-arm64-1218/tensor/repeat/pairs.tsv) · [Full report and data](https://github.com/drakestapleton/firelang/tree/06d40f332c1e839934ca970f371b787a7ab6c3ef/bench/omega-arm64-1218) · [SHA-256 manifest](https://github.com/drakestapleton/firelang/blob/06d40f332c1e839934ca970f371b787a7ab6c3ef/bench/omega-arm64-1218/SHA256SUMS)
+
+**Reproduction and alternative implementations.** The [program directories](https://github.com/drakestapleton/firelang/tree/06d40f332c1e839934ca970f371b787a7ab6c3ef/bench/omega-arm64-1218/tensor/programs) include the generated Fire sources, exact synthetic inputs and expected answers. Each fixtures.tar.gz contains six input and output pairs. The [protocol](https://github.com/drakestapleton/firelang/blob/06d40f332c1e839934ca970f371b787a7ab6c3ef/bench/omega-arm64-1218/tensor/kit/README.md) specifies byte layout, compiler versions, timing and checks. An idiomatic or SIMD Fire implementation that honors the same output contract would make this comparison stronger.
+
+## Earlier suite follow-up
+
+On the M2 the same 21-case comparison changed from 13 Omega wins and eight Fire wins to **12 Omega wins and nine Fire wins**. CPU idle was 8.44% before and 6.11% after the repeat. These figures cannot establish an uncontended speed ranking. The later Darwin changes received smoke checks only. The [21 results](https://github.com/drakestapleton/firelang/blob/06d40f332c1e839934ca970f371b787a7ab6c3ef/bench/omega-arm64-1218/mac/results.tsv), [core oracle data](https://github.com/drakestapleton/firelang/blob/06d40f332c1e839934ca970f371b787a7ab6c3ef/bench/omega-arm64-1218/mac/core.json) and [scale samples](https://github.com/drakestapleton/firelang/blob/06d40f332c1e839934ca970f371b787a7ab6c3ef/bench/omega-arm64-1218/mac/scale.log) retain the losses.
+
+On CPU 19 in the matched Index, a revised guard offset preserved the loops and won all 96 tasks against Fire in two collections. In the CPU 9 sensitivity run Fire won pairs against both that binary and a shorter variant. [CPU 19](https://github.com/drakestapleton/firelang/blob/06d40f332c1e839934ca970f371b787a7ab6c3ef/bench/omega-arm64-1218/index/confirm/index.tsv) · [CPU 9](https://github.com/drakestapleton/firelang/blob/06d40f332c1e839934ca970f371b787a7ab6c3ef/bench/omega-arm64-1218/index/cells/parent-index.tsv).
+
+[All reruns and caveats](https://github.com/drakestapleton/firelang/blob/06d40f332c1e839934ca970f371b787a7ab6c3ef/bench/omega-arm64-1218/SUITES.md). The supplemental Linux fields overlap the M2 jobs. Fire was unrun on the separate Metal CLI jobs. Metal did not run on the M2.
+
+---
+
+## Independent ARM64 measurements, 17 December 2026
 
 Drake Stapleton with OpenAI Codex. This report records one experiment comparing pinned builds with specialized seeded Omega kernels. The CLI implementations assume the measured schemas and flags. Results include startup and stdout handling. Wins use lower medians without a significance threshold. Small differences can be noise.
 
 [Full report and data](https://github.com/drakestapleton/firelang/tree/288eeccf84b35abd50a1f3a77f187ce039aa762f/bench/omega-arm64-data) · [Artifact checksums](https://github.com/drakestapleton/firelang/blob/288eeccf84b35abd50a1f3a77f187ce039aa762f/bench/omega-arm64-data/SHA256SUMS) · [All earlier comparisons](https://github.com/drakestapleton/firelang/tree/288eeccf84b35abd50a1f3a77f187ce039aa762f/bench/omega-arm64-data/earlier)
 
-## Fire CLI on Apple M2
+### Fire CLI on Apple M2
 
 [Fire revision](https://github.com/justrach/firelang/tree/4cfa3d226ccb5cf6ba1b34fddf81450036ef68da) on macOS 26.6.2. Fire was faster on eight operations and Omega on 13. **The Mac was heavily loaded** with 0.73% idle CPU at the start. These timings show observed variation and should not be used as a stable ranking. The two 1 GB pipes were particularly noisy.
 
@@ -36,7 +70,7 @@ The tools_blood oracle substituted Omega for the second competitor with Fire's a
 | Sum sizes 100000 files | 358.3098955 | 380.8305000 | loss |
 | Extract 49931 JSON names | 66.8622915 | 64.6174165 | win |
 
-## Shared Linux results
+### Shared Linux results
 
 The five overlapping field workloads ran separately on one DGX Spark CPU with stdin for all contestants. Fire fawk used an errno symbol adaptation. The native executables ran in rotating order with two warmups and six timed rounds, followed by byte comparison against the reference. Omega was faster in all five. It verified repeated input byte for byte before reusing projected output. This helps on periodic fixtures and may not generalize.
 
