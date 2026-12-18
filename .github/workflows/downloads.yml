@@ -39,8 +39,8 @@ jobs:
           if [[ $GITHUB_REF_TYPE == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           if [[ $PUBLISH == true ]]; then test "$GITHUB_REF" = refs/heads/main; fi
           if [[ $ATTACH == true ]]; then test "$GITHUB_REF_TYPE" = tag; fi
-      - run: brew install pkg-config z3 gmp cjson shellcheck
-      - run: shellcheck -x firec bootstrap/project.sh bootstrap/tools-runtime.sh bootstrap/link.sh tools/package_native.sh tools/package_code.sh examples/tools/build.sh
+      - run: brew install pkg-config z3 gmp cjson shellcheck fd
+      - run: shellcheck -x firec bootstrap/project.sh bootstrap/tools-runtime.sh bootstrap/link.sh tools/package_native.sh tools/package_code.sh examples/tools/build.sh examples/tools/build_linux.sh
       - name: Install Zig for cross-linking
         run: |
           python -m pip install --only-binary=:all: ziglang==0.15.2
@@ -58,10 +58,19 @@ jobs:
       - run: python -B bench/check_files.py
       - run: python -B bench/check_bytes_neon.py
       - run: python -B bench/check_checked_bytes_atomics.py
+      - run: python -B bench/check_os_fire.py
       - run: python -I tools/release_solvers.py .fire-build/solvers
       - run: FIRE_Z3_DIR=.fire-build/solvers /bin/sh tools/package_native.sh dist/native
       - run: /bin/sh tools/package_executables.sh dist/agent
       - run: /bin/sh tools/package_tools.sh dist/utilities --macos-arm64 fire
+      - name: Verify packaged macOS arm64 pure-Fire drop-in CLIs
+        run: |
+          mkdir -p .fire-build/tools-check
+          tar -xzf dist/utilities/fire-tools-*-macos-arm64.tar.gz -C .fire-build/tools-check
+          kit=$(echo .fire-build/tools-check/fire-tools-*-macos-arm64)
+          for tool in fdu ffd fgrep fjq fawk; do
+            python -B "bench/dropin/test_${tool}.py" "$kit/$tool"
+          done
       - name: Stage release files and verify checksums
         run: |
           mkdir downloads
@@ -116,8 +125,11 @@ jobs:
           if (host, arch) == ('macos', 'arm64'):
               if (kit / 'LICENSE-Go.txt').exists() or (kit / 'LICENSE-cJSON.txt').exists():
                   raise AssertionError('expected the pure-Fire native tools kit')
-              for suite in sorted(pathlib.Path('examples/tools').glob('test_*.py')):
-                  subprocess.run([sys.executable, '-B', suite, kit], check=True)
+              suites = ['fdu', 'fgrep', 'fjq', 'fawk']
+              if shutil.which('fd'):
+                  suites.append('ffd')
+              for tool in suites:
+                  subprocess.run([sys.executable, '-B', f'bench/dropin/test_{tool}.py', kit / tool], check=True)
               bundle, = pathlib.Path('downloads').glob('fire-executables-*.tar.gz')
               shutil.unpack_archive(bundle, 'agent')
               root, = pathlib.Path('agent').iterdir()
@@ -152,11 +164,11 @@ jobs:
               gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
             fi
             gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Fire $version" --notes-file - <<'NOTES'
-          Fire 0.0.3.6 migrates the five Fire CLI utilities and all eleven `Files.*` / `#eval tools.*` runtime operations off `--system` and hand-written assembly onto Z3-proved checked core Fire (`--lib`) with compiler-emitted checked NEON/SWAR kernels, checked `Bytes`/`MutBytes`/`Words`/`MutWords`/`AtomicWords` primitives, and streamlined uninterpreted-sort slice SMT proving.
+          Fire 0.0.3.6 ships Path 2 standalone pure-Fire drop-in CLI utilities (`fdu`, `ffd`, `fgrep`, `fjq`, `fawk`) compiled directly via `fire build` on top of thin generic C11 OS and float shims (`runtime/os.c`, `runtime/float.c`), alongside the `fire axioms` / `--axioms` trust manifest and generic byte kernels.
 
-          - **Checked byte/word slices, `AtomicWords` and 12 NEON/SWAR kernels:** Added Z3-proved checked `Bytes`, `MutBytes`, `Words`, `MutWords` and `AtomicWords` primitives (`bootstrap/slice.fire`, `bootstrap/atomics.fire`) alongside 12 compiler-emitted checked ARM64 NEON/SWAR kernels (`bootstrap/neon_bytes.fire`), and eliminated Z3 slice bit-blasting stalls via an uninterpreted slice sort, accurate `AtomicWords` effect tracking, and direct bounds checks.
-          - **Zero-`--system`, zero-`.s` CLI tools & `Files.*`/`tools.*` runtime:** Rebuilt `fgrep`, `ffd`, `fdu`, `fjq`, `fawk` and all `Files.*` / `#eval tools.*` ops from Z3-proved `--lib` Fire modules (`examples/tools/core/*.fire`) paired with a minimal audited C11 OS-syscall wrapper (`examples/tools/core/tools_os.c`) across macOS arm64 and Linux (x64 and ARM64).
-          - **Cross-platform verification:** Added differential NEON/SWAR (`check_bytes_neon.py`) and 8-thread `Bytes`/`AtomicWords` ABI contention (`check_checked_bytes_atomics.py`) suites verified across macOS arm64, Linux ARM64 and Linux x86-64.
+          - **Standalone pure-Fire drop-in CLIs (`examples/tools/pure/*.fire`):** Rebuilt `fdu`, `ffd`, `fgrep`, `fjq`, and `fawk` as pure-Fire programs compiled directly with `fire build --release` on top of thin standard POSIX/Darwin C11 shims (`runtime/os.c`, `runtime/float.c`) — no tool-specific C driver or `--lib` wrapper.
+          - **Trust manifest (`--axioms`):** `fire axioms` / `fire check --axioms` verifies proofs and lists every linked foreign symbol with its origin (`runtime/os.c`, `runtime/float.c`, libc/GMP, or non-standard) so proved Fire code and unproved external axioms stay explicitly separated.
+          - **Generic byte kernels & cross-platform verification:** Uses generic checked byte kernels (`bytesum`, `xbytesum`, `neon_bytes`) and pure-Fire OS runtime ops (`bytebuf`), verified by differential drop-in suites (`bench/dropin/test_*.py`), `bench/check_os_fire.py`, `bench/check_bytes_neon.py`, and `bench/check_checked_bytes_atomics.py`.
 
           Download the `fire-VERSION-OS-ARCH` kit for the native CLI. Extract it with `.fire-build` intact and add the extracted directory to `PATH`.
 

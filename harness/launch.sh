@@ -66,7 +66,7 @@ build_tools() {
     [ "$bin" = "$root/.fire-build/code" ] || return 0
     for tool in fgrep ffd fdu fjq fawk fnav; do
         file=$FIRE_CODE_TOOLS/$tool
-        for src in "$root"/examples/tools/*.fire "$root"/examples/tools/*.s "$root"/examples/tools/nav/*.fire "$root"/harness/base.fire "$root"/.fire-build/firec "$root"/examples/tools/build.sh; do
+        for src in "$root"/examples/tools/*.fire "$root"/examples/tools/pure/*.fire "$root"/examples/tools/nav/*.fire "$root"/harness/base.fire "$root"/.fire-build/firec "$root"/examples/tools/build.sh; do
             if [ ! -x "$file" ] || [ "$src" -nt "$file" ]; then
                 /bin/sh "$root/examples/tools/build.sh" >&2
                 return
