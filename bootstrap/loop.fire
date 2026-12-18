@@ -399,12 +399,28 @@ partial def loopBodyIf(e: u64, d: u64, r: u64) : bool :=
   let patched := patch(skip, op + (pc() - skip) * 32);
   loopBody(if noSelf then no else yes, d, r)
 
+partial def loopArgsUseRef(a: u64, ref: u64) : bool :=
+  if a = 0 then false else loopUsesRef(a, ref) || loopArgsUseRef(cell(a + 5), ref)
+
+-- Conservatively report true for any unexpected op so a live register is never clobbered.
+partial def loopUsesRef(e: u64, ref: u64) : bool :=
+  if e = 0 then false else
+  let op := cell(e);
+  if op <= 4 then false else
+  if op = 5 then cell(e + 7) = ref else
+  if op = 6 || (op >= 34 && op <= 41) || sliceIsOp(op) || atomIsAny(op) || bbIsOp(op) then loopArgsUseRef(cell(e + 2), ref) else
+  if op = 9 then loopUsesRef(cell(e + 2), ref) else
+  if op = 7 || (op >= 10 && op <= 23) then loopUsesRef(cell(e + 2), ref) || loopUsesRef(cell(e + 3), ref) else
+  if op = 8 then loopUsesRef(cell(e + 2), ref) || loopUsesRef(cell(e + 3), ref) || loopUsesRef(cell(e + 4), ref) else
+  true
+
 partial def loopBody(e: u64, d: u64, r: u64) : bool :=
   if cell(e) = 7 then (
     let v := loopExpr(cell(e + 2), r);
     if v = 32 then false else
     let bind := put(e + 13, v);
-    loopBody(cell(e + 3), d, loopFree(r, v))) else
+    let next := cell(e + 3);
+    loopBody(next, d, if v = r && loopUsesRef(next, e) then loopNext(r) else r)) else
   if cell(e) = 8 then loopBodyIf(e, d, r) else
   if cell(e) != 6 || cell(e + 7) != d then false else
   let args := cell(e + 2);
@@ -441,15 +457,59 @@ partial def loopEmit(d: u64, e: u64) : bool :=
     let done := patch(exit, 1409286144 + (pc() - exit) * 32 + cond);
     true
 
-partial def loopFunction(d: u64) : bool :=
-  let e := cell(d + 6);
-  if cell(e) != 8 || cell(d + 3) = 3 || cgHasNat(cell(d + 2)) then false else
-  let bind := leafParams(cell(d + 2), 0);
-  let start := put(d + 10, pc());
-  -- The original scalar loop handles short counts, aliasing and the tail.
-  let vector := if cell(4) <= 1 then neonTry(d, e, start) else false;
-  let answer := if loopEmit(d, e) then loopExpr(cell(e + 3), 8) else 32;
-  if answer = 32 then (let undo := put(250, start); false) else
-  let move := movReg(0, answer);
+-- Multi-branch frame-free tail-recursive state-machine lowering. Mutually
+-- exclusive arms reuse r; every branch exits via ret or jumps to loopTop.
+partial def loopStateBody(e: u64, d: u64, r: u64, loopTop: u64) : bool :=
+  let op := cell(e);
+  if op = 7 then (
+    let v := loopExpr(cell(e + 2), r);
+    if v = 32 then false else
+    let bind := put(e + 13, v);
+    let next := cell(e + 3);
+    loopStateBody(next, d, if v = r && loopUsesRef(next, e) then loopNext(r) else r, loopTop)) else
+  if op = 8 then (
+    let cond := cell(e + 2);
+    let flag := cell(cond) = 5;
+    let negFlag := cell(cond) = 9 && cell(cell(cond + 2)) = 5;
+    let zero := (cell(cond) = 15 || cell(cond) = 16) && cell(cell(cond + 2)) = 5 && loopSmall(cell(cond + 3)) = 0;
+    let cc := if flag || negFlag || zero then 0 else loopCompare(cond, r);
+    if cc = 32 then false else
+    let skip := emit(0);
+    if !loopStateBody(cell(e + 3), d, r, loopTop) || pc() - skip >= 262144 then false else
+    let brOp := if flag then 3019898880 + loopRef(cond) else
+                if negFlag then 3036676096 + loopRef(cell(cond + 2)) else
+                if zero then (if cell(cond) = 15 then 3036676096 else 3019898880) + loopRef(cell(cond + 2)) else
+                1409286144 + armInverse(cc);
+    let patched := patch(skip, brOp + (pc() - skip) * 32);
+    loopStateBody(cell(e + 4), d, r, loopTop)) else
+  if op = 6 && cell(e + 7) = d then (
+    let args := cell(e + 2);
+    if !loopStage(args, 0, r) then false else
+    let commit := loopCommit(args, 0);
+    if pc() - loopTop >= 262144 then false else
+    let back := jumpTo(loopTop);
+    true) else
+  let ans := loopExpr(e, r);
+  if ans = 32 then false else
+  let move := movReg(0, ans);
   let ret := emit(3596551104);
   true
+
+partial def loopFunction(d: u64) : bool :=
+  let e := cell(d + 6);
+  if (cell(e) != 7 && cell(e) != 8) || cell(d + 3) = 3 || cell(d + 8) > 8 || cgHasNat(cell(d + 2)) then false else
+  let bind := leafParams(cell(d + 2), 0);
+  let start := put(d + 10, pc());
+  let rotated := if cell(e) = 8 then (
+    -- The original scalar loop handles short counts, aliasing and the tail.
+    let vector := if cell(4) <= 1 then neonTry(d, e, start) else false;
+    let answer := if loopEmit(d, e) then loopExpr(cell(e + 3), 8) else 32;
+    if answer = 32 then false else
+    let move := movReg(0, answer);
+    let ret := emit(3596551104);
+    true) else false;
+  if rotated then true else
+  let undo := put(250, start);
+  if loopHasSelf(e, d) && loopStateBody(e, d, 8, start) then true else
+  let undo2 := put(250, start);
+  false

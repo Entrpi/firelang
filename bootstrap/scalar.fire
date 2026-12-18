@@ -50,7 +50,7 @@ partial def scalarLet(e: u64, r: u64) : u64 :=
     let lhs := loopRef(cell(next + 3));
     let select := emit(2592079872 + loopNext(r) * 65536 + test * 4096 + lhs * 32 + r);
     r) else
-  let body := loopExpr(next, loopFree(r, value));
+  let body := loopExpr(next, if value = r && loopUsesRef(next, e) then loopNext(r) else r);
   -- An enclosing expression expects r or an older, immutable register.
   if body = 32 || body <= r then body else (let copy := movReg(r, body); r)
 
@@ -70,7 +70,8 @@ partial def scalarReturn(e: u64, r: u64) : bool :=
     let value := loopExpr(cell(e + 2), r);
     if value = 32 then false else
     let bind := put(e + 13, value);
-    scalarReturn(cell(e + 3), loopFree(r, value))) else
+    let next := cell(e + 3);
+    scalarReturn(next, if value = r && loopUsesRef(next, e) then loopNext(r) else r)) else
   if leafAtom(e) then (
     let load := if cell(e) = 5 then movReg(0, loopRef(e)) else leafValue(e, 0);
     let done := emit(3596551104);

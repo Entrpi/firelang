@@ -3,6 +3,7 @@
 from pathlib import Path
 import os
 import platform
+import re
 import shutil
 import stat as pystat
 import subprocess
@@ -687,6 +688,7 @@ def test_linux_cross_builds(work):
         build_exe(work, f'cross_io_{tgt}', IO_DIR_PROGRAM, target=tgt)
         build_exe(work, f'cross_bf_{tgt}', BYTEBUF_FLOAT_PROGRAM, target=tgt)
         build_exe(work, f'cross_w3a_{tgt}', WAVE3A_PROGRAM, target=tgt)
+        build_exe(work, f'cross_w3b_{tgt}', WAVE3B_PROGRAM, target=tgt)
     return True
 
 
@@ -895,6 +897,205 @@ def test_wave3a(work):
         assert sym not in ax_p.stdout, f'unexpected C call {sym} in:\n{ax_p.stdout}'
 
 
+WAVE3B_PROGRAM = r'''partial def stateMachine(buf: MutBytes, i: u64, n: u64, acc: u64, f: u64, mode: bool) : u64
+  requires n <= byteLen(buf) && byteLen(buf) >= 128
+:=
+  let tag := (acc % 10000) * 3 + 7;
+  let d0 := byteSet64(buf, 0, tag);
+  let d1 := byteSet64(buf, 8, tag + 1);
+  let d2 := byteSet64(buf, 16, tag + 2);
+  let d3 := byteSet64(buf, 24, tag + 3);
+  let d4 := byteSet64(buf, 32, tag + 4);
+  let d5 := byteSet64(buf, 40, tag + 5);
+  let d6 := byteSet64(buf, 48, tag + 6);
+  let d7 := byteSet64(buf, 56, tag + 7);
+  let d8 := byteSet64(buf, 64, tag + 8);
+  let d9 := byteSet64(buf, 72, tag + 9);
+  let d10 := byteSet64(buf, 80, tag + 10);
+  let d11 := byteSet64(buf, 88, tag + 11);
+  let d12 := byteSet64(buf, 96, tag + 12);
+  if n < 8 || i > n - 8 || acc >= 1000000 then
+    let endW := byteSet64(buf, 104, tag);
+    Float.toI64(f) % 100000 + tag
+  else
+    let w := byteGet64(buf, i) % 16;
+    if mode then
+      let nf := Float.add(f, Float.fromU64(w));
+      if Float.cmp(nf, Float.fromU64(20)) = 0 then
+        stateMachine(buf, i + 8, n, acc + w + (tag % 32), nf, false)
+      else
+        let u := byteSet64(buf, 112, tag);
+        stateMachine(buf, i + 8, n, acc + w * 2, nf, true)
+    else
+      if !mode && w = 0 then
+        stateMachine(buf, i + 8, n, acc + 1, f, true)
+      else
+        let keep := (tag % 10000) + w;
+        let nf2 := Float.add(Float.fromU64(w), f);
+        let s0 := byteSet64(buf, 0, 100);
+        let s1 := byteSet64(buf, 8, 101);
+        let s2 := byteSet64(buf, 16, 102);
+        let s3 := byteSet64(buf, 24, 103);
+        let s4 := byteSet64(buf, 32, 104);
+        let s5 := byteSet64(buf, 40, 105);
+        let s6 := byteSet64(buf, 48, 106);
+        let s7 := byteSet64(buf, 56, 107);
+        let s8 := byteSet64(buf, 64, 108);
+        let s9 := byteSet64(buf, 72, 109);
+        let s10 := byteSet64(buf, 80, 110);
+        let s11 := byteSet64(buf, 88, 111);
+        let s12 := byteSet64(buf, 96, 112);
+        let deadUnused := byteSet64(buf, 120, keep);
+        stateMachine(buf, i + 8, n, keep, nf2, (keep % 2) = 0)
+
+partial def swapState(a: u64, b: u64, steps: u64, f: u64, mode: bool) : u64 :=
+  if steps = 0 then (a % 100000) + (b % 100000) * 10 + (Float.toI64(f) % 1000) else
+  if mode then
+    let nf := Float.add(f, Float.fromU64(a % 7));
+    swapState(b, (a % 1000) + 3, steps - 1, nf, Float.cmp(nf, Float.fromU64(12)) = 0)
+  else
+    swapState((b % 1000) + 1, a % 1000, steps - 1, Float.add(Float.fromU64(b % 5), f), true)
+
+def deadAfterLive(buf: MutBytes, x: u64) : u64
+  requires byteLen(buf) >= 128
+:=
+  let keep := (x % 1000) * 13 + 5;
+  let k0 := byteSet64(buf, 0, 1);
+  let k1 := byteSet64(buf, 8, 2);
+  let k2 := byteSet64(buf, 16, 3);
+  let k3 := byteSet64(buf, 24, 4);
+  let k4 := byteSet64(buf, 32, 5);
+  let k5 := byteSet64(buf, 40, 6);
+  let k6 := byteSet64(buf, 48, 7);
+  let k7 := byteSet64(buf, 56, 8);
+  let k8 := byteSet64(buf, 64, 9);
+  let k9 := byteSet64(buf, 72, 10);
+  let k10 := byteSet64(buf, 80, 11);
+  let k11 := byteSet64(buf, 88, 12);
+  let k12 := byteSet64(buf, 96, 13);
+  if x = 0 then 0 else keep
+
+def initWords(buf: MutBytes) : u64
+  requires byteLen(buf) >= 128
+:=
+  let w0 := byteSet64(buf, 0, 5);
+  let w1 := byteSet64(buf, 8, 0);
+  let w2 := byteSet64(buf, 16, 3);
+  let w3 := byteSet64(buf, 24, 9);
+  let w4 := byteSet64(buf, 32, 2);
+  let w5 := byteSet64(buf, 40, 7);
+  let w6 := byteSet64(buf, 48, 0);
+  let w7 := byteSet64(buf, 56, 4);
+  let w8 := byteSet64(buf, 64, 6);
+  let w9 := byteSet64(buf, 72, 11);
+  let w10 := byteSet64(buf, 80, 1);
+  byteSet64(buf, 88, 8)
+
+partial def main() : u64 :=
+  let b := byteBuf(128);
+  let iw := initWords(byteBufMutBytes(b));
+  let r1 := stateMachine(byteBufMutBytes(b), 0, 96, 1, Float.fromU64(0), true);
+  if byteBufLen(b) < 128 then (let dr0 := byteBufDrop(b); 2) else
+  let m104 := byteBufGet64(b, 13);
+  let m112 := byteBufGet64(b, 14);
+  let m120 := byteBufGet64(b, 15);
+  let r2 := swapState(4, 9, 10, Float.fromU64(0), true);
+  let r3 := deadAfterLive(byteBufMutBytes(b), 7);
+  let dr := byteBufDrop(b);
+  if r1 = 762 && m104 = 673 && m112 = 649 && m120 = 77 && r2 = 196 && r3 = 96 then 0 else 1
+'''
+
+
+def test_wave3b(work):
+    # Independently compute expected Wave 3b state-machine outputs and verify all 5 arms execute.
+    def sim_sm(words, acc, f, mode):
+        buf = list(words) + [0] * (16 - len(words))
+        i = 0
+        n = len(words) * 8
+        arms = set()
+        while True:
+            tag = (acc % 10000) * 3 + 7
+            for k in range(13):
+                buf[k] = tag + k
+            if n < 8 or i > n - 8 or acc >= 1000000:
+                buf[13] = tag
+                arms.add('exit')
+                return (int(f) % 100000 + tag, buf[13], buf[14], buf[15]), arms
+            w = buf[i // 8] % 16
+            if mode:
+                nf = float(f) + float(w)
+                if nf < 20.0:
+                    arms.add('t1')
+                    acc, f, mode = acc + w + (tag % 32), nf, False
+                else:
+                    arms.add('t2')
+                    buf[14] = tag
+                    acc, f, mode = acc + w * 2, nf, True
+            else:
+                if w == 0:
+                    arms.add('f1')
+                    acc, mode = acc + 1, True
+                else:
+                    arms.add('f2')
+                    keep = (tag % 10000) + w
+                    nf2 = float(w) + float(f)
+                    for k in range(13):
+                        buf[k] = 100 + k
+                    buf[15] = keep
+                    acc, f, mode = keep, nf2, (keep % 2) == 0
+            i += 8
+
+    def sim_swap(a, b, steps, f, mode):
+        while steps > 0:
+            if mode:
+                nf = float(f) + float(a % 7)
+                a, b, f, mode = b, (a % 1000) + 3, nf, nf < 12.0
+            else:
+                a, b, f, mode = (b % 1000) + 1, a % 1000, float(b % 5) + float(f), True
+            steps -= 1
+        return (a % 100000) + (b % 100000) * 10 + (int(f) % 1000)
+
+    exp, arms = sim_sm([5, 0, 3, 9, 2, 7, 0, 4, 6, 11, 1, 8], 1, 0.0, True)
+    assert arms == {'exit', 't1', 't2', 'f1', 'f2'}, arms
+    exp2 = sim_swap(4, 9, 10, 0.0, True)
+    exp3 = (7 % 1000) * 13 + 5
+    assert (exp, exp2, exp3) == ((762, 673, 649, 77), 196, 96), (exp, exp2, exp3)
+    src = WAVE3B_PROGRAM
+
+    def check_w3b(exe, prefix):
+        res = subprocess.run([*prefix, str(exe)], capture_output=True, text=True)
+        assert res.returncode == 0, f'{prefix} wave3b failed ({res.returncode}):\n{res.stdout}\n{res.stderr}'
+
+    run_target_variants(work, 'wave3b', src, check_w3b)
+
+    # Disassembly check: stateMachine, swapState, and deadAfterLive must be frame-free (zero sub sp)
+    # and stateMachine/swapState must loop with a backward branch.
+    if platform.system() == 'Darwin' and platform.machine() == 'arm64':
+        obj = work / 'w3b_dis.o'
+        res = subprocess.run(
+            [str(FIREC), '--macos-arm64'],
+            input=src.encode(),
+            capture_output=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr.decode(errors='replace')
+        obj.write_bytes(res.stdout)
+        asm = subprocess.check_output(['/usr/bin/otool', '-tv', str(obj)], text=True)
+        # Split into functions: main() starts with enterFrame (stp x29, x30), preceded by
+        # stateMachine, swapState, and deadAfterLive.
+        marker = asm.find('\tstp\tx29, x30,')
+        assert marker != -1, f'expected main prologue in:\n{asm}'
+        helpers_asm = asm[:marker]
+        assert 'sub\tsp' not in helpers_asm, f'expected zero sub sp in frame-free state-machine helpers:\n{helpers_asm}'
+        # Confirm both multi-branch loops contain backward branches (target address < current address).
+        back_branches = 0
+        for line in helpers_asm.splitlines():
+            m = re.match(r'^([0-9a-f]+)\tb\t0x([0-9a-f]+)$', line)
+            if m and int(m.group(2), 16) < int(m.group(1), 16):
+                back_branches += 1
+        assert back_branches >= 5, f'expected >= 5 backward branches in stateMachine/swapState:\n{helpers_asm}'
+
+
 def main():
     assert r'''a\nb\tc\rd\\e\"f\0g''' != ''
     (ROOT / '.fire-build').mkdir(exist_ok=True)
@@ -904,6 +1105,7 @@ def main():
         test_io_dir_stat(work)
         test_bytebuf_lit_float(work)
         test_wave3a(work)
+        test_wave3b(work)
         test_parfor_os(work)
         test_negative_cases()
         test_axioms(work)

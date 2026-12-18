@@ -23,7 +23,7 @@ partial def loopWithCall(ctx: u64, arr: u64, i: u64, n: u64, acc: u64) : u64 :=
 
 -- 8-param cyclic permutation self-tail call with a non-tail call inside.
 partial def rot8(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64) : u64 :=
-  let bump := ext1(a);
+  let bump := ext1(a) + sys_host_cb(0, a, 0);
   if a = 0 then bump + b * 2 + c * 3 + d * 5 + e * 7 + f * 11 + g * 13 + h * 17 else
   rot8(b, c, d, e, f, g, h, a - 1)
 
