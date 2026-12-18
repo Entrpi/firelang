@@ -105,9 +105,11 @@ partial def cgInto(e: u64, tail: bool, dst: u64) : u64 :=
     if op = 5 then (if dst = cgSlotOf(e) then 0 else cgMove(dst, cgSlotOf(e))) else
     if op = 6 then cgInvoke(e, tail, dst) else
     if op = 7 then (
+      let dropTy := cell(cell(e + 2) + 6);
+      let needDrop := cell(e + 10) = 1 && (dropTy = 4 || dropTy = 12);
       let binding := cgExpr(cell(e + 2), false);
-      let body := cgInto(cell(e + 3), tail, dst);
-      if cell(e + 10) = 1 then cgHeapDrop(binding) else 0) else
+      let body := cgInto(cell(e + 3), tail && !needDrop, dst);
+      if needDrop then cgHeapDrop(binding, dropTy) else 0) else
     if op = 8 then cgIf(e, tail, dst) else
     if op = 9 then (
       let child := cgExpr(cell(e + 2), false);
@@ -117,6 +119,7 @@ partial def cgInto(e: u64, tail: bool, dst: u64) : u64 :=
       storeReg(9, dst)) else
     if op >= 30 && op <= 33 then arrEmit(e, dst) else
     if (op >= 34 && op <= 41) || op = 63 then cgHeapEmit(e, dst) else
+    if bbIsOp(op) then bbEmit(e, dst) else
     if atomIsOp(op) then atomEmit(e, dst) else
     if op = 43 || op = 81 || op = 84 then (
       let s := cgExpr(cell(e + 2), false);
@@ -220,12 +223,20 @@ partial def cgEvals(d: u64, count: u64) : u64 :=
   let call := cgCall(d);
   cgEvals(cell(d + 7), count + 1)
 
+partial def cgMainEntryCheck(d: u64) : u64 :=
+  if d = 0 then fail(0, "add #eval or main() : u64 to build an executable") else
+  if cell(d) > 2 || cell(d + 8) != 0 || cell(d + 3) != 1 || cell(d + 13) != 0 || cell(d + 16) != 0 || cell(d + 4) != 0 then
+    fail(pos(cell(d + 1)), "standalone main must be a 0-argument u64 definition without requires or throws")
+  else d
+
 partial def cgMain(first: u64) : u64 :=
   let mainEntry := entry(pc());
   let start := enterFrame(16);
+  let args := if cell(114) != 0 then external("fire_os_init_args") else 0;
   let count := cgEvals(first, 0);
-  if count = 0 then fail(0, "add #eval to build an executable") else
-  let exitCode := imm(0, 0);
+  if count > 0 then (let exitCode := imm(0, 0); leaveFrame()) else
+  let d := cgMainEntryCheck(cgCheckedMain(first));
+  let call := cgCall(d);
   leaveFrame()
 
 partial def generate(first: u64) : u64 :=

@@ -1,40 +1,42 @@
-# Native Pure-Fire CLI Runtime Blueprint (Wave 2)
+# Native Pure-Fire CLI Runtime Specification (Wave 2a)
 
-This document is the implementation blueprint for migrating `fdu`, `ffd`, `fgrep`, `fjq`, and `fawk` to standalone pure-Fire binaries compiled directly via `fire build` on top of the thin generic C11 POSIX/Darwin shim in [runtime/os.h](../runtime/os.h) and [runtime/os.c](../runtime/os.c). No `tools_os.c`, no C `main()`, no `__getdirentries64`, and no external C libraries (such as `cJSON`) are used.
+This document specifies the implemented standalone pure-Fire CLI runtime, compiler support (`bootstrap/`), thin C11 runtime shims ([runtime/os.h](../runtime/os.h), [runtime/os.c](../runtime/os.c), [runtime/float.h](../runtime/float.h), [runtime/float.c](../runtime/float.c)), and `--axioms` trust manifest for migrating `fdu`, `ffd`, `fgrep`, `fjq`, and `fawk` to standalone pure-Fire binaries compiled directly via `./firec build`. No `tools_os.c`, no C `main()`, no `__getdirentries64`, and no external C libraries (such as `cJSON`) are used.
 
 ---
 
-## 1. Architecture & Standalone Entry Point
+## 1. Architecture, Linkage & Standalone Entry Point
 
-1. **Runtime linkage ([bootstrap/link.sh](../bootstrap/link.sh))**:
-   - When an object imports any `fire_os_*` (macOS `_fire_os_*`) symbol, `link.sh` compiles and links `runtime/os.c` (`-O2 -pthread` on Linux; `-O2` on macOS with `-lSystem`).
-   - Because `Io`/`Dir` pair-returning ops use `FireBuffer *` (`[value, error]`, unpacked/dropped via `fire_heap_get`/`fire_heap_drop`), existing `*_fire_heap_*` detection in `link.sh` automatically links `runtime/heap.c` whenever `try` or `Buffer`/`parFor` is used. `runtime/os.c` has no link-time dependency on `heap.c` itself.
-2. **Process entry & `argv` initialization (`generate.fire`, `xgenerate.fire`)**:
-   - Global slot `114` tracks whether the program uses `[Cli]` (or defines `main`).
-   - In `cgMain` / `xMain`, `_main(int argc, char **argv)` emits a call to `fire_os_init_args(argc, argv)` (`x0`/`x1` on ARM64, `rdi`/`rsi` on SysV x64) as the first prologue call before `#eval` items or `main()`.
-   - Standalone CLIs can enter either via `#eval main()` or via a checked `def main() : u64 uses [Cli, ...] := ...` (when `main` with 0 parameters exists and no `#eval` is present, `cgMain`/`xMain` invokes `main()` and returns its `u64` result as exit code).
+1. **Runtime linkage ([bootstrap/link.sh](../bootstrap/link.sh) and [firec](../firec))**:
+   - When an object imports any `fire_os_*` (macOS `_fire_os_*`) symbol, `link.sh` (and `--target` cross-linking in `firec`) compiles and links [runtime/os.c](../runtime/os.c) (`-std=c11 -O2 -pthread` on Linux; `-std=c11 -O2` with `-lSystem` on macOS).
+   - When an object imports any `fire_f64_*` (macOS `_fire_f64_*`) symbol, `link.sh` (and `firec`) compiles and links [runtime/float.c](../runtime/float.c) (`-std=c11 -O2 -lm` on Linux; `-std=c11 -O2` on macOS).
+   - `Io`/`Dir` pair-returning ops return `FireBuffer *` (`[value, error]`, unpacked via `get` and auto-dropped via `fire_heap_drop`), so existing `fire_heap_*` detection automatically links [runtime/heap.c](../runtime/heap.c). Neither `runtime/os.c` nor `runtime/float.c` depends on `heap.c` or each other at link time.
+2. **Process entry & `argv` initialization (`bootstrap/generate.fire`, `bootstrap/xfunction.fire`)**:
+   - Global slot `114` tracks whether `[Cli]` (or any `Cli.*` operation) is used in the program.
+   - When `cell(114) != 0`, `cgMain` (ARM64) and `xMain` (x86-64) emit a call to `fire_os_init_args(argc, argv)` (`x0`/`x1` on ARM64, `rdi`/`rsi` on SysV x64) as the first call in `_main`.
+   - **Standalone CLI entry**: When a checked program defines a 0-argument `main() : u64` (`def` or `partial def`, without `requires` or `throws`, with any valid `uses [...]`) and has **no `#eval`**, `_main` calls `main()` and returns its `u64` result as the process exit status.
+   - When `#eval` is present, `_main` runs all `#eval` items and returns `0` (`fire_os_init_args` still runs first if `[Cli]` is used).
    - `Cli.exit(code)` lowers directly to `fire_os_exit(code)` (`fflush(NULL)` + `exit(code & 0xff)`).
+3. **Rattle-inspired Trust Manifest (`firec --axioms` / `firec axioms`)**:
+   - `firec --axioms FILE.fire` (also `firec axioms FILE.fire [--lib SYM] [--system]`) runs `firec --check`, compiles the object, inspects undefined symbols via `nm -u`, lists declared capabilities, and classifies every imported symbol (`standard: runtime/os.c`, `runtime/float.c`, `runtime/heap.c`, etc. vs `NON-STANDARD`).
 
 ---
 
-## 2. Checked Capabilities (`bootstrap/services.fire`)
+## 2. Checked Capabilities (`bootstrap/services.fire`, `bootstrap/types.fire`)
 
-Extend `D[15]` capability bitmask (`serviceList` / `serviceAllows`):
+Capabilities in `D[15]` (`uses [...]`):
 
 | Bit | Capability | Scope |
 |---:|---|---|
 | `1`..`64` | `Console.Write`, `Disk.Read`, `Disk.Write`, `Disk.Test`, `Lock`, `Atomic`, `Files.Read` | Existing capabilities |
 | `128` | `Cli` | `Cli.argc`, `Cli.arg`, `Cli.argCopy`, `Cli.exit` |
-| `256` | `Io` | `Io.open`, `Io.openat`, `Io.close`, `Io.read`, `Io.pread`, `Io.write`, `Io.fstat`, `Io.lstat`, `Io.fstatat`, `Io.isatty` + pure `Io.*` constants |
+| `256` | `Io` | `Io.open`, `Io.openat`, `Io.close`, `Io.read`, `Io.pread`, `Io.write`, `Io.fstat`, `Io.lstat`, `Io.fstatat`, `Io.isatty` |
 | `512` | `Dir` | `Dir.opendir`, `Dir.fdopendir`, `Dir.dirfd`, `Dir.readdir`, `Dir.closedir` |
 
-Update the ambient `#eval` mask in `bootstrap/types.fire` from `127` to `1023` (`1 + 2 + ... + 512`).
+The ambient `#eval` mask in `bootstrap/types.fire` is `1023` (`1 + 2 + ... + 512`). Pure `Io.*` constants, `ByteBuf` ops, `Stat` ops, `lit(...)`, and `Float.*` require no capability.
 
 ---
 
 ## 3. Reserved Error IDs (`bootstrap/errors.fire`)
-
-Extend `errId` / `errName` directly after `Files.*` (`5..8`):
 
 | Error ID | Fire Name | C Constant (`runtime/os.h`) | POSIX `errno` / Runtime Mapping |
 |---:|---|---|---|
@@ -43,157 +45,141 @@ Extend `errId` / `errName` directly after `Files.*` (`5..8`):
 | `11` | `Io.Invalid` | `FIRE_OS_ERR_INVALID` | `EINVAL`, `EBADF`, `ENAMETOOLONG`, `ENOTDIR`, `EISDIR`, `ELOOP`, `ESPIPE`, `EFAULT`, `ERANGE`, bad flags/fd/offset, embedded NUL |
 | `12` | `Io.Failure` | `FIRE_OS_ERR_FAILURE` | `EIO`, `EMFILE`, `ENFILE`, `ENOSPC`, `EPIPE`, `ENOMEM`, `EEXIST`, `EAGAIN`, other `errno` |
 
-**Payload ABI (`errPayload(call)`)**:
-- **Value-returning throwing ops (`errPayload = 1`)**: return `FireBuffer *` (`length = 2, error = 0, words[0] = value, words[1] = errId`). `errUnpack` reads `words[0]`, `errDispatch` reads `words[1]`, and ownership auto-drops the pair via `fire_heap_drop`.
+**Payload & Tail-Call Lowering**:
+- **Value-returning throwing ops (`errPayload = 1`)**: return `FireBuffer *` (`[value, errId]`). `errUnpack` reads `words[0]`, `errDispatch` checks `words[1]`, and ownership auto-drops the temporary pair via `fire_heap_drop`.
 - **Status-only throwing ops (`errPayload = 0`)**: return `uint64_t` directly (`0` = ok, `9..12` = error ID) with **zero** heap allocation.
+- In `partial def` (and any non-throwing `def`), `let x := try call(...) catch ...; body` drops the transient `[value, errId]` pair immediately at the end of the `try` expression before `body` executes, preserving zero-stack self-tail recursion (`readLoop`, `readdir` loops) without leaking memory.
 
 ---
 
-## 4. Exact Op IDs, Signatures & C Symbols
+## 4. Exact Constants, Ops & Signatures
 
-### 4.1 `Cli`, `Io`, and `Dir` Service Ops (`100..118`)
+### 4.1 Pure `Io.*` Constants
 
-Pure `Io` constants fold at type-checking time to literal `op = 1` nodes (no runtime call):
-`Io.cwd` = `18446744073709551615` (`FIRE_OS_AT_FDCWD`), `Io.stdin` = `0`, `Io.stdout` = `1`, `Io.stderr` = `2`, `Io.O_RDONLY` = `0`, `Io.O_WRONLY` = `1`, `Io.O_RDWR` = `2`, `Io.O_CREAT` = `4`, `Io.O_EXCL` = `8`, `Io.O_TRUNC` = `16`, `Io.O_APPEND` = `32`, `Io.O_DIRECTORY` = `64`, `Io.O_NOFOLLOW` = `128`, `Io.O_NONBLOCK` = `256`, `Io.O_CLOEXEC` = `512`, `Io.AT_SYMLINK_NOFOLLOW` = `1`.
+Folded at type-checking time to literal `u64` (`op = 1`) nodes (usable in pure functions and contracts without `uses [Io]`):
+- `Io.cwd` = `18446744073709551615` (`FIRE_OS_AT_FDCWD`)
+- `Io.stdin` = `0`, `Io.stdout` = `1`, `Io.stderr` = `2`
+- `Io.O_RDONLY` = `0`, `Io.O_WRONLY` = `1`, `Io.O_RDWR` = `2`
+- `Io.O_CREAT` = `4`, `Io.O_EXCL` = `8`, `Io.O_TRUNC` = `16`, `Io.O_APPEND` = `32`
+- `Io.O_DIRECTORY` = `64`, `Io.O_NOFOLLOW` = `128`, `Io.O_NONBLOCK` = `256`, `Io.O_CLOEXEC` = `512`
+- `Io.AT_SYMLINK_NOFOLLOW` = `1`
 
-| Op ID | Fire Spelling & Signature | Cap | Throws (`errCallCases`) | `errPayload` | C Symbol (`runtime/os.h`) |
+### 4.2 `Cli`, `Io`, and `Dir` Service Ops (`100..118`)
+
+| Op ID | Exact Fire Spelling & Signature | Cap | Throws (`try ... catch ...`) | `errPayload` | C Symbol (`runtime/os.h`) |
 |---:|---|---|---|---|---|
 | `100` | `Cli.argc() : u64` | `Cli` | — | — | `fire_os_argc` |
-| `101` | `Cli.arg(i: u64) : ByteBuf` (req `i < Cli.argc()`) | `Cli` | — | — | `fire_os_arg_copy` (`extra`: `x1 = 0`) |
-| `102` | `Cli.argCopy(i: u64, dst: ByteBuf) : ByteBuf` (req `i < Cli.argc()`) | `Cli` | — | — | `fire_os_arg_copy` |
+| `101` | `Cli.arg(i: u64) : ByteBuf` (req `i < Cli.argc()`) | `Cli` | — | — | `fire_os_arg_copy(i, NULL)` |
+| `102` | `Cli.argCopy(i: u64, dst: ByteBuf) : ByteBuf` (req `i < Cli.argc()`) | `Cli` | — | — | `fire_os_arg_copy(i, dst)` |
 | `103` | `Cli.exit(code: u64) : u64` | `Cli` | — | — | `fire_os_exit` |
-| `104` | `Io.open(path: Bytes, flags: u64, mode: u64) : u64` | `Io` | `Missing, Denied, Invalid, Failure` | `1` | `fire_os_open` |
-| `105` | `Io.openat(dirfd: u64, path: Bytes, flags: u64, mode: u64) : u64` | `Io` | `Missing, Denied, Invalid, Failure` | `1` | `fire_os_openat` |
-| `106` | `Io.close(fd: u64) : u64` | `Io` | `Invalid, Failure` | `0` | `fire_os_close` |
-| `107` | `Io.read(fd: u64, dst: MutBytes) : u64` | `Io` | `Denied, Invalid, Failure` | `1` | `fire_os_read` |
-| `108` | `Io.pread(fd: u64, dst: MutBytes, off: u64) : u64` | `Io` | `Denied, Invalid, Failure` | `1` | `fire_os_pread` |
-| `109` | `Io.write(fd: u64, src: Bytes) : u64` | `Io` | `Denied, Invalid, Failure` | `1` | `fire_os_write` |
-| `110` | `Io.fstat(fd: u64, out: MutStat) : u64` | `Io` | `Invalid, Failure` | `0` | `fire_os_fstat` |
-| `111` | `Io.lstat(path: Bytes, out: MutStat) : u64` | `Io` | `Missing, Denied, Invalid, Failure` | `0` | `fire_os_lstat` |
-| `112` | `Io.fstatat(dirfd: u64, path: Bytes, out: MutStat, flags: u64) : u64` | `Io` | `Missing, Denied, Invalid, Failure` | `0` | `fire_os_fstatat` |
+| `104` | `Io.open(path: Bytes, flags: u64, mode: u64) : u64` | `Io` | `Io.Missing, Io.Denied, Io.Invalid, Io.Failure` | `1` | `fire_os_open` |
+| `105` | `Io.openat(dirfd: u64, path: Bytes, flags: u64, mode: u64) : u64` | `Io` | `Io.Missing, Io.Denied, Io.Invalid, Io.Failure` | `1` | `fire_os_openat` |
+| `106` | `Io.close(fd: u64) : u64` | `Io` | `Io.Invalid, Io.Failure` | `0` | `fire_os_close` |
+| `107` | `Io.read(fd: u64, dst: MutBytes) : u64` | `Io` | `Io.Denied, Io.Invalid, Io.Failure` | `1` | `fire_os_read` |
+| `108` | `Io.pread(fd: u64, dst: MutBytes, off: u64) : u64` | `Io` | `Io.Denied, Io.Invalid, Io.Failure` | `1` | `fire_os_pread` |
+| `109` | `Io.write(fd: u64, src: Bytes) : u64` | `Io` | `Io.Denied, Io.Invalid, Io.Failure` | `1` | `fire_os_write` |
+| `110` | `Io.fstat(fd: u64, out: MutStat) : u64` | `Io` | `Io.Invalid, Io.Failure` | `0` | `fire_os_fstat` |
+| `111` | `Io.lstat(path: Bytes, out: MutStat) : u64` | `Io` | `Io.Missing, Io.Denied, Io.Invalid, Io.Failure` | `0` | `fire_os_lstat` |
+| `112` | `Io.fstatat(dirfd: u64, path: Bytes, out: MutStat, flags: u64) : u64` | `Io` | `Io.Missing, Io.Denied, Io.Invalid, Io.Failure` | `0` | `fire_os_fstatat` |
 | `113` | `Io.isatty(fd: u64) : u64` | `Io` | — | — | `fire_os_isatty` |
-| `114` | `Dir.opendir(path: Bytes) : u64` | `Dir` | `Missing, Denied, Invalid, Failure` | `1` | `fire_os_opendir` |
-| `115` | `Dir.fdopendir(fd: u64) : u64` | `Dir` | `Invalid, Failure` | `1` | `fire_os_fdopendir` |
-| `116` | `Dir.dirfd(dir: u64) : u64` | `Dir` | `Invalid` | `1` | `fire_os_dirfd` |
-| `117` | `Dir.readdir(dir: u64, name: MutByteBuf) : u64` (`0`=EOF, `1+d_type`=entry) | `Dir` | `Invalid, Failure` | `1` | `fire_os_readdir` |
-| `118` | `Dir.closedir(dir: u64) : u64` | `Dir` | `Invalid, Failure` | `0` | `fire_os_closedir` |
+| `114` | `Dir.opendir(path: Bytes) : u64` | `Dir` | `Io.Missing, Io.Denied, Io.Invalid, Io.Failure` | `1` | `fire_os_opendir` |
+| `115` | `Dir.fdopendir(fd: u64) : u64` | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_fdopendir` |
+| `116` | `Dir.dirfd(dir: u64) : u64` | `Dir` | `Io.Invalid` | `1` | `fire_os_dirfd` |
+| `117` | `Dir.readdir(dir: u64, name: MutByteBuf) : u64` (`0`=EOF, `1+d_type`=entry) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_readdir` |
+| `118` | `Dir.closedir(dir: u64) : u64` | `Dir` | `Io.Invalid, Io.Failure` | `0` | `fire_os_closedir` |
 
-### 4.2 Owned `ByteBuf`, `MutByteBuf`, and Stack-Local `Stat` Types (`12..14`, Ops `85..99`)
+### 4.3 Types (`12..15`), `ByteBuf`, `Stat`, and `lit("...")`
 
-New type IDs (`bootstrap/parse.fire` `pType()`):
-- **`12`: `ByteBuf`** — owned affine heap buffer (`FireByteBuf *`: `{ uint8_t *data; uint64_t len; uint64_t cap; uint64_t error; }`).
-  - Note: leading `(data, len)` at `+0`/`+8` matches `FireBytes` / `FireMutBytes` (`bootstrap/slice.fire`).
-- **`13`: `MutByteBuf`** — exclusive mutable borrow (`mutBuf(b)`) usable only as a call argument (never stored in `let`, forbidden from aliasing via `ownCheckNoMutDup` and `ownBorrow` loan tracking).
-- **`14`: `Stat`** — 8-word (64-byte) stack-local `FireStat` (`dev, ino, mode, nlink, size, blocks, mtime_sec, kind`) initialized via `statNew()` (`op = 98`) and mutated in-place via `mutStat(st)` in `Io.fstat`/`lstat`/`fstatat`, with **zero heap allocation** and pure word field accessors (`op = 99`, `E[8] = 0..7`: `statDev`, `statIno`, `statMode`, `statNlink`, `statSize`, `statBlocks`, `statMtime`, `statKind`).
+Types in `bootstrap/parse.fire`:
+- **`12`: `ByteBuf`** — owned affine heap buffer (`FireByteBuf *`: `{ uint8_t *data; uint64_t len; uint64_t cap; uint64_t error; }`). Allowed in **both `def` and `partial def`** as parameters, locals, moves, borrows, and return values. Auto-dropped via `fire_os_buf_free` when still live at scope exit (including unmoved parameters before self-tail jumps!).
+- **`13`: `MutByteBuf`** — exclusive mutable borrow (`mutBuf(b)`). May be passed as a call argument or accepted as a function parameter; never stored in `let`, never returned, and forbidden from aliasing any shared or mutable borrow in the same call.
+- **`14`: `Stat`** — 8-word (64-byte) stack-local `FireStat` (`dev, ino, mode, nlink, size, blocks, mtime_sec, kind`) created via `statNew()`. Never heap-allocated, cannot be aliased in `let` or returned; may be passed to read-only helpers taking `st: Stat`.
+- **`15`: `MutStat`** — exclusive mutable borrow (`mutStat(st)` on a local `Stat`) for `Io.fstat`/`lstat`/`fstatat` or helpers taking `out: MutStat`. Never stored in `let`, never returned, forbidden from aliasing.
 
-`ByteBuf` operations (`bootstrap/heap.fire`, `bootstrap/ownership.fire`, `bootstrap/heapcode.fire`):
+Exact `ByteBuf`, `Stat`, and `lit` operations:
 
-| Op ID | Spelling & Signature | Semantics / Ownership | C Symbol / Codegen |
+| Op ID | Exact Fire Spelling & Signature | Ownership / Proof Requirements | Lowering |
 |---:|---|---|---|
-| `85` | `byteBuf(n: u64) : ByteBuf` | Allocates zeroed `n`-byte buffer (`n <= 2^44`) | `fire_os_buf_alloc` |
-| `86` | `byteBufLen(b: ByteBuf) : u64` | Shared borrow; returns active byte length | `fire_os_buf_len` |
-| `87` | `byteBufCap(b: ByteBuf) : u64` | Shared borrow; returns allocated capacity | `fire_os_buf_cap` |
-| `88` | `byteBufGet(b: ByteBuf, i: u64) : u64` | Shared borrow; requires `i < byteBufLen(b)` | `fire_os_buf_get` |
-| `89` | `byteBufSet(b: ByteBuf, i: u64, v: u64) : ByteBuf` | Moves `b`, returns `b`; requires `i < byteBufLen(b)` | `fire_os_buf_set` |
-| `90` | `byteBufGrow(b: ByteBuf, n: u64) : ByteBuf` | Moves `b`; ensures `len >= n` (zero-fills new bytes) | `fire_os_buf_grow` |
-| `91` | `byteBufTrunc(b: ByteBuf, n: u64) : ByteBuf` | Moves `b`; requires `n <= byteBufLen(b)`, keeps `cap` | `fire_os_buf_trunc` |
-| `92` | `byteBufCopy(dst: ByteBuf, dOff: u64, src: Bytes, sOff: u64, n: u64) : ByteBuf` | Moves `dst`, borrows `src`; requires in-bounds spans | `fire_os_buf_copy` |
-| `93` | `byteBufDrop(b: ByteBuf) : u64` | Consumes `b`; emitted automatically at scope exit (`E[10]=1`/`P[6]=0`) | `fire_os_buf_free` |
-| `94` | `byteBufSlice(b: ByteBuf, lo: u64, hi: u64) : Bytes` | Shared borrow of `b`; requires `lo <= hi <= byteBufLen(b)` | Stack `{ data + lo, hi - lo }` |
-| `95` | `byteBufMut(b: ByteBuf, lo: u64, hi: u64) : MutBytes` | Exclusive mutable borrow; requires `lo <= hi <= byteBufLen(b)` | Stack `{ data + lo, hi - lo }` |
-| `96` | `mutBuf(b: ByteBuf) : MutByteBuf` | Exclusive mutable borrow (`FireByteBuf *`) for `Dir.readdir` | Passes `b` pointer |
-| `97` | `parForBytes(owner: Buffer, src: Bytes, count: u64, worker) : Buffer` | `parFor` variant sharing immutable `Bytes` slice (`src`) across workers | `fire_heap_for_bytes` |
+| `85` | `byteBuf(n: u64) : ByteBuf` | Allocates zeroed `n` bytes; req `n <= 2^44` | `fire_os_buf_alloc` |
+| `86` | `byteBufLen(b: ByteBuf) : u64` | Shared borrow of named `b` | `fire_os_buf_len` |
+| `87` | `byteBufCap(b: ByteBuf) : u64` | Shared borrow of named `b` | `fire_os_buf_cap` |
+| `88` | `byteBufGet(b: ByteBuf, i: u64) : u64` | Shared borrow of named `b`; req `i < byteBufLen(b)` | `fire_os_buf_get` |
+| `89` | `byteBufSet(b: ByteBuf, i: u64, v: u64) : ByteBuf` | Moves `b`, returns `b`; req `i < byteBufLen(b)` | `fire_os_buf_set` |
+| `90` | `byteBufGrow(b: ByteBuf, n: u64) : ByteBuf` | Moves `b`; ensures `len >= n`; req `n <= 2^44` | `fire_os_buf_grow` |
+| `91` | `byteBufTrunc(b: ByteBuf, n: u64) : ByteBuf` | Moves `b`; req `n <= byteBufLen(b)`, keeps `cap` | `fire_os_buf_trunc` |
+| `92` | `byteBufCopy(dst: ByteBuf, dOff: u64, src: Bytes, sOff: u64, n: u64) : ByteBuf` | Moves `dst`, borrows `src`; req in-bounds spans | `fire_os_buf_copy` |
+| `93` | `byteBufDrop(b: ByteBuf) : u64` | Consumes `b` explicitly | `fire_os_buf_free` |
+| `94` | `byteBufSlice(b: ByteBuf, lo: u64, hi: u64) : Bytes` | Shared borrow of named `b`; req `lo <= hi <= byteBufLen(b)` | Stack `{ data + lo, hi - lo }` |
+| `95` | `byteBufMut(b: ByteBuf, lo: u64, hi: u64) : MutBytes` | Exclusive mutable borrow of named `b`; req `lo <= hi <= byteBufLen(b)` | Stack `{ data + lo, hi - lo }` |
+| `96` | `mutBuf(b: ByteBuf) : MutByteBuf` | Exclusive mutable borrow of named `b` | Passes `b` pointer |
+| `97` | `byteBufPush(b: ByteBuf, byte: u64) : ByteBuf` | Moves `b`, appends 1 byte; req `byteBufLen(b) < 2^44` | `fire_os_buf_push` |
+| `98` | `statNew() : Stat` | Zero-alloc 64-byte zeroed stack `FireStat` | Stack `memset(0)` + addr |
+| `99` | `statDev(st)` .. `statKind(st)` (`Stat -> u64`) | Shared borrow of named `st` (`statDev`, `statIno`, `statMode`, `statNlink`, `statSize`, `statBlocks`, `statMtime`, `statKind`) | Inline `[st + field * 8]` |
+| `120` | `byteBufAppend(b: ByteBuf, src: Bytes) : ByteBuf` | Moves `b`, appends `src`; req `byteBufLen(b) + byteLen(src) <= 2^44` | `fire_os_buf_append` |
+| `121` | `byteBufGet64(b: ByteBuf, wordIdx: u64) : u64` | Shared borrow of named `b`; req `wordIdx * 8 + 8 <= byteBufLen(b)` | `fire_os_buf_get64` |
+| `122` | `byteBufSet64(b: ByteBuf, wordIdx: u64, val: u64) : ByteBuf` | Moves `b`, writes little-endian u64; req `wordIdx * 8 + 8 <= byteBufLen(b)` | `fire_os_buf_set64` |
+| `123` | `byteBufBytes(b: ByteBuf) : Bytes` | Zero-cost whole-buffer shared borrow of named `b` | Passes `b` pointer directly |
+| `124` | `byteBufMutBytes(b: ByteBuf) : MutBytes` | Zero-cost whole-buffer exclusive mutable borrow of named `b` | Passes `b` pointer directly |
+| `125` | `mutStat(st: Stat) : MutStat` | Exclusive mutable borrow of named local `st` | Passes `st` pointer |
+| `126` | `lit("...") : Bytes` | Zero-alloc static ASCII + `\n`, `\t`, `\r`, `\\`, `\"`, `\0`; exact `byteLen` known to Z3 | Static bytes + stack `{ ptr, len }` |
 
-**`ownership.fire` integration**:
-- Extend `ownParams`, `ownLet`, `ownExpr`, `cgHasOwner`, and `cgHeapDropParams` so `ty = 12` (`ByteBuf`) obeys the exact same affine move/loan/branch-merge/auto-drop rules as `ty = 4` (`Buffer`):
-  - Reading (`byteBufLen`, `byteBufCap`, `byteBufGet`), slicing (`byteBufSlice`), or borrowing (`parForBytes`) increments the shared loan count for the duration of the call/let, preventing `byteBufSet`, `byteBufGrow`, `byteBufTrunc`, `byteBufCopy`, `byteBufMut`, `mutBuf`, or `drop` (including realloc invalidation of active `Bytes` slices!).
-  - Exclusive borrows `byteBufMut(b, ...)` and `mutBuf(b)` decrement/restore on call return and reject duplicate mutable borrows of the same `b` (`ownCheckNoMutDup`), preventing aliasing in calls like `f(byteBufMut(b, ...), byteBufSlice(b, ...))`.
-  - Total functions (`def`) may take and return `ByteBuf`; `partial def` may create/use/drop local `ByteBuf`s? Wait: keep consistency with `Buffer` (`partial def` uses `Buffer` only via `try` or total helper, OR allow local `ByteBuf` inside `partial def`? Better: keep the existing rule — recursive CLI loops run in total/bounded helpers or `partial def` takes `ByteBuf` ONLY if `ownership.fire` relaxes `cell(105)` for `ByteBuf`, or wait: `tree.fire` / `awk.fire` / `jq.fire` / `grep.fire` use `partial def` tail loops extensively! Allowing `ByteBuf` parameters/locals in `partial def` — while keeping `P[6]` auto-drop on return and forbidding returning `View`/`Bytes` — lets tail-recursive `partial def` scanners own `ByteBuf`s directly without artificial wrappers!).
+### 4.4 Pure IEEE-754 `Float.*` Operations (`runtime/float.h`, `runtime/float.c`)
 
-### 4.3 `parFor` Compatibility (`bootstrap/atomics.fire`)
+All `Float.*` values are `u64` IEEE-754 binary64 bit patterns and require no capability:
+- `Float.fromI64(x: u64) : u64`, `Float.fromU64(x: u64) : u64`, `Float.toI64(bits: u64) : u64` (NaN -> `0`, saturates to `[INT64_MIN, INT64_MAX]`)
+- `Float.add(a: u64, b: u64) : u64`, `Float.sub(a, b)`, `Float.mul(a, b)`, `Float.div(a, b)`, `Float.mod(a, b)`, `Float.pow(a, b)`
+- `Float.neg(a: u64) : u64`, `Float.sqrt(a: u64) : u64`, `Float.floor(a: u64) : u64`
+- `Float.cmp(a: u64, b: u64) : u64` — returns `0` (`<`), `1` (`==`), `2` (`>`), or `3` (`NaN`)
+- `Float.parse(s: Bytes) : u64` — `strtod` prefix parse returning `0.0` (`0`) if non-numeric
+- `Float.format(bits: u64, fmt: Bytes, dst: MutByteBuf) : u64` — appends formatted output into `dst` (at `dst.len`) using a validated single printf float/int specifier (`%[flags][width][.prec][l|ll]{e,E,f,F,g,G,a,A,d,i,u,o,x,X}`) or `%.6g` when `fmt` is empty; returns `0` on success or `1` on invalid format (leaving `dst` unchanged). Forbidden in contracts/theorems.
 
-1. **Capabilities inside `parFor` workers**:
-   - Update `atomWorker` (`atomics.fire:40`) and `atomFor` (`atomics.fire:58`) so a `(u64, Atomics) -> u64` worker may declare any subset of `[Atomic, Files.Read, Io, Dir]` (mask `m` with `m & ~(32 | 64 | 256 | 512) == 0`), and verify the caller holds every capability bit used by the worker.
-   - Workers can allocate/grow/slice/auto-drop local `ByteBuf`s, open/pread/write/fstatat/close files, and walk subtrees with `Dir.*` while coordinating work-stealing queues, error slots, and accumulators through `Atomics`.
-   - `atomRangeFunction` already checks `m` and falls back to `fire_heap_for` when `ByteBuf` or `Io`/`Dir` calls appear in the worker body.
-2. **Parallel read-only buffer scanning (`parForBytes`, op `97`)**:
-   - For workloads where input is already in a `ByteBuf` (e.g., stdin pipes or pre-loaded files in `fgrep`/`fawk`/`fjq`), `parForBytes(owner: Buffer, src: Bytes, count: u64, worker)` lends `src` as a shared read-only `Bytes` loan across all `parFor` worker threads (`worker(i: u64, st: Atomics, src: Bytes) : u64`) and joins before returning `owner` and releasing the loan on `src`.
-   - For seekable regular files, `Io.pread(fd, byteBufMut(localBuf, ...), offset)` lets standard 3-arg `parFor` workers read disjoint file chunks concurrently with `fd` passed via `Atomics`.
+### 4.5 `parFor` Worker Capabilities (`bootstrap/atomics.fire`)
 
----
-
-## 5. Z3 SMT Modeling (Fast Proofs Without Bit-Blasting Stalls)
-
-Large pure-Fire CLI tools (`fjq`, `fawk`, `fgrep`, `ffd`, `fdu`) perform hundreds of sequential `ByteBuf` mutations (`set`/`copy`/`grow`/`read`/`readdir`) inside loops and branches. Modeling `ByteBuf` contents as `(Array (_ BitVec 64) (_ BitVec 64))` inside a datatype `(Heap ...)` forces Z3 into array extensionality + bit-blasting stalls (and disables `proof.fire`'s fast BV tactic via `cell(106)`).
-
-Instead, model `ByteBuf` using the same lightweight uninterpreted sort pattern that makes `slice.fire` (`Words`/`Bytes`) fast:
-
-1. **Prelude (`smByteBufPrelude`, emitted when global `113 != 0`)**:
-   ```smt2
-   (declare-sort ByteBuf 0)
-   (declare-fun bblen (ByteBuf) (_ BitVec 64))
-   (declare-fun bbcap (ByteBuf) (_ BitVec 64))
-   (declare-fun bbget (ByteBuf (_ BitVec 64)) (_ BitVec 64))
-   ```
-   For each `ByteBuf` parameter or `let` binding `b`:
-   ```smt2
-   (assert (bvule (bblen b) (_ bv17592186044416 64)))
-   (assert (bvule (bblen b) (bbcap b)))
-   ```
-   This `2^44` cap (`17592186044416`) guarantees `lo + n` / `len + extra` additions for bounded offsets never wrap in 64-bit BV arithmetic.
-
-2. **Exact Length Semantics Without Array `store` Chains**:
-   - `byteBuf(n)` (`85`): check `bvule n 2^44`; bind fresh symbol `r: ByteBuf` with `(assert (= (bblen r) n)) (assert (= (bbcap r) n))`.
-   - `byteBufLen(b)` (`86`): `(bblen b)`.
-   - `byteBufCap(b)` (`87`): `(bbcap b)`.
-   - `byteBufGet(b, i)` (`88`): check `(bvult i (bblen b))`; term `(bvand (bbget b i) (_ bv255 64))`.
-   - `byteBufSet(b, i, v)` (`89`): check `(bvult i (bblen b))`; fresh `ioN: ByteBuf` with `(assert (= (bblen ioN) (bblen b)))` (contents opaque — avoids `(store ...)` explosion).
-   - `byteBufGrow(b, n)` (`90`): check `(bvule n 2^44)`; fresh `ioN: ByteBuf` with `(assert (= (bblen ioN) (ite (bvugt n (bblen b)) n (bblen b)))) (assert (bvule (bblen ioN) (bbcap ioN)))`.
-   - `byteBufTrunc(b, n)` (`91`): check `(bvule n (bblen b))`; fresh `ioN: ByteBuf` with `(assert (= (bblen ioN) n)) (assert (= (bbcap ioN) (bbcap b)))`.
-   - `byteBufCopy(dst, dOff, src, sOff, n)` (`92`): check `(and (bvule dOff (bblen dst)) (bvule n (bvsub (bblen dst) dOff)) (bvule sOff (wlen src)) (bvule n (bvsub (wlen src) sOff)))`; fresh `ioN: ByteBuf` with `(assert (= (bblen ioN) (bblen dst)))`.
-   - `byteBufSlice(b, lo, hi)` (`94`) & `byteBufMut(b, lo, hi)` (`95`): check `(and (bvule lo hi) (bvule hi (bblen b)))`; term `s: Words` with `(assert (= (wlen s) (bvsub hi lo)))` and `(assert (bvule (wlen s) (_ bv17592186044416 64)))`.
-   - **Bounds-preserving I/O post-facts** (`servicePrelude` / `smCheckCall`):
-     - `Io.read(fd, dst)` / `Io.pread(fd, dst, off)`: `(assert (bvule ioN (wlen dst)))` so downstream `byteBufSlice(buf, 0, n)` proves `n <= len(buf)` automatically.
-     - `Io.write(fd, src)`: `(assert (bvule ioN (wlen src)))` so `left - written` never underflows.
-     - `Dir.readdir(d, mutBuf(name))`: updates `name` to a fresh opaque `ByteBuf` symbol with `(assert (bvule (bblen nameNew) (_ bv17592186044416 64)))`, and `(=> (distinct ioN (_ bv0 64)) (bvugt (bblen nameNew) (_ bv0 64)))`.
-   - Keep `cell(106)` (Heap datatype) `0` unless `Buffer` or `try` pairs are used, and never introduce quantifiers (`forall`) or `(Array ...)` theories for `ByteBuf`. Note: `smQuery` (`proof.fire:147`) uses the fast BV tactic `(using-params smt :bv.solver 2)` whenever `cell(106) == 0 && cell(108) == 0`; `ByteBuf` without quantifiers also works cleanly with `smQuery` fallback (`check-sat`) in `< 5 ms` per query.
+`atomWorker` and `atomFor` accept `(u64, Atomics) -> u64` workers declaring any subset of `[Atomic, Files.Read, Io, Dir]` (bitmask `864`) when the caller holds every capability bit used by the worker.
 
 ---
 
-## 6. Estimated `bootstrap/*.fire` Size Impact (< 512 KiB)
+## 5. Z3 SMT Modeling (`bootstrap/bytebuf.fire`, `bootstrap/proof.fire`)
 
-Compiler source limit (`bootstrap/core.fire:134`): `524,288` bytes (`512 KiB`) after `LC_ALL=C sed '/^[[:blank:]]*--/d' bootstrap/*.fire`.
-
-- **Current baseline (pre-cleanup)**: `431,947` stripped bytes (`475,937` raw).
-- **Post-Wave 1 cleanup** (`compiler-clean` removing ~69 KiB of benchmark-specific matchers from `bootstrap/neon_bytes.fire`): `~363,000` stripped bytes (`~161 KiB` headroom).
-- **Wave 2a additions**:
-  - `bootstrap/services.fire`: `Cli`/`Io`/`Dir` capability bits, op IDs `100..118`, arities, SMT bounds, symbols: `~2,800 B`
-  - `bootstrap/errors.fire`: `Io.*` IDs `9..12`, `errCallCases`, `errPayload`: `~700 B`
-  - `bootstrap/parse.fire` + `bootstrap/types.fire`: types `12..14`, `#eval` mask `1023`, `main` entry support: `~700 B`
-  - `bootstrap/heap.fire` + `bootstrap/slice.fire` (or `bytebuf.fire`): `ByteBuf`/`Stat` ops `85..99`, `parForBytes`, Z3 `ByteBuf` sort/axioms: `~4,200 B`
-  - `bootstrap/ownership.fire`: affine tracking & auto-drop for `ByteBuf`, non-aliasing for `MutByteBuf`/`MutStat`: `~900 B`
-  - `bootstrap/atomics.fire`: `[Atomic, Io, Dir]` in `atomWorker`/`atomFor`, `parForBytes`: `~600 B`
-  - `bootstrap/heapcode.fire` + `frame.fire` + `generate.fire` + `xgenerate.fire`: `fire_os_*` calls, `Stat` 64-byte stack slot, inline slice structs, `_main` `fire_os_init_args`: `~3,800 B`
-  - `bootstrap/proof.fire` + `proofcache.fire`: prelude hook + node tags: `~600 B`
-  - **Subtotal Wave 2a**: `~14,300 B` (`~14.0 KiB`) -> total `~377,300 B` (`~147 KiB` / `28%` below `524,288 B`).
-- **Optional Phase 2b generic SIMD**: `~7,500 B` -> total `~384,800 B` (`~139 KiB` below `524,288 B`). Even against the pre-cleanup baseline (`431,947 B`), `~453,700 B` stays well under `524,288 B`.
+`ByteBuf` is modeled without `(Array ...)` extensionality or `forall` quantifiers using a 3-field BV64 datatype:
+```smt2
+(declare-datatypes () ((ByteBuf (bb (bblen (_ BitVec 64)) (bbcap (_ BitVec 64)) (bbseq (_ BitVec 64))))))
+(declare-fun bbget (ByteBuf (_ BitVec 64)) (_ BitVec 64))
+(declare-fun bbget64 (ByteBuf (_ BitVec 64)) (_ BitVec 64))
+(declare-fun bbcapsalt ((_ BitVec 64)) (_ BitVec 64))
+```
+- **Bounds**: Every `ByteBuf` parameter and mutable result satisfies `(bvule (bblen b) (_ bv17592186044416 64))` (`2^44`), `(bvule (bblen b) (bbcap b))`, and `(bvule (bbcap b) (_ bv17592186044416 64))`.
+- **In-place mutation tracking**: `mutBuf(b)`, `byteBufMut(b, ...)`, `byteBufMutBytes(b)`, and `mutStat(st)` advance the variable's SMT binding ID (joining across `if` / short-circuit branches) so Z3 never equates pre-mutation and post-mutation contents or lengths, while `byteBufMut` preserves `bblen` and `bbcap`.
+- **I/O & `Cli` post-facts**:
+  - `Cli.argc()` maps to constant `fire_argc`; `Cli.arg`/`Cli.argCopy` check `(bvult i fire_argc)`.
+  - `Io.read`/`Io.pread` assert `(bvule (select ioN (_ bv0 64)) (wlen dst))`; `Io.write` asserts `(bvule (select ioN (_ bv0 64)) (wlen src))`.
+  - `Dir.readdir` asserts `(=> (and (= (select ioN (_ bv1 64)) (_ bv0 64)) (distinct (select ioN (_ bv0 64)) (_ bv0 64))) (bvugt (bblen nameNew) (_ bv0 64)))`.
+  - Pair-returning OS ops constrain `(select ioN (_ bv1 64))` to `{0} ∪ errCallCases`.
+  - `lit("...")` declares `(declare-const litN Words)` with exact `(wlen litN) = <decoded_len>`.
 
 ---
 
-## 7. Optional Phase 2b: Generic Checked SIMD Byte-Search & Classify Ops
+## 6. Example Pure-Fire Standalone CLI
 
-Per `AGENTS.md`, `bootstrap/` must **never** contain app-specific AST matchers (no JSON string-run matchers, CSV tile validators, or fixed-width digit summers). Instead, Phase 2b adds **4 general-purpose checked `Bytes` intrinsics** (ops `120..123`) usable by any Fire program, alongside the 4 existing generic kernels (`byteFind`, `byteFind2`, `byteCopy`, `byteEqual`):
+```fire
+partial def writeAll(fd: u64, s: Bytes, off: u64) : u64 uses [Io]
+  requires off <= byteLen(s)
+:=
+  if off = byteLen(s) then 0 else
+  let n := try Io.write(fd, s)
+           catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0;
+  if n = 0 || n > byteLen(s) - off then 1 else writeAll(fd, s, off + n)
 
-| Op ID | Intrinsic Signature | Semantics | Lowering (ARM64 NEON / x86-64 SSE2) |
-|---:|---|---|---|
-| `120` | `byteSpan(b: Bytes, start: u64, stop: u64, loMask: u64, hiMask: u64) : u64` | First `i` in `[start, min(stop, byteLen(b)))` where byte `c >= 128` or bit `c` of `(hiMask:loMask)` is `0` (returns `min(stop, byteLen(b))` if all match). | **NEON**: 16-byte `vqtbl1q_u8` nibble-LUT (or 4-register `tbl`) testing `(1 << (c & 7))` against `lut[c >> 3]` + `tst`/`shrn`; **SSE2**: 16B `pcmpgtb` (`>= 128`) + nibble lookup / mask-LUT, scalar tail. |
-| `121` | `byteFindAny(b: Bytes, start: u64, stop: u64, loMask: u64, hiMask: u64, matchNonAscii: bool) : u64` | Inverse of `byteSpan`: first `i` where `(c >= 128 && matchNonAscii)` or bit `c` of `(hiMask:loMask)` is `1`. | Same generic nibble-LUT bitmap kernel (flipped bit test): accelerates JSON delimiter scanning (`"`, `\`, `<32`), AWK field splitting, and `fgrep` delimiter search without hardcoding any tool grammar. |
-| `122` | `byteCount(b: Bytes, start: u64, stop: u64, ch: u64) : u64` | Count occurrences of byte `ch & 0xff` in `b[start..min(stop, byteLen(b)))`. | **NEON**: 64B loop `cmeq.16b` + negative accumulate + `addv` every 255 iterations; **SSE2**: `pcmpeqb` + `pmovmskb` + `popcnt` (or bit-count). |
-| `123` | `byteFindCase(b: Bytes, start: u64, stop: u64, ch: u64) : u64` | First `i` matching `ch` ASCII case-insensitively (`(b[i] | 32) == (ch | 32)` for `A..Z`/`a..z`, exact otherwise). | **NEON**: `orr v, #32` + `cmeq` when `ch` is ASCII letter, else `byteFind`; **SSE2**: `por` + `pcmpeqb`. |
-
-**Z3 Proof Modeling for Phase 2b Ops**:
-- Pure BV64 range facts only (no `forall` quantifiers):
-  - `let lim := min(stop, wlen(b))` (or `ite(bvult(stop, wlen(b)), stop, wlen(b))`).
-  - `byteSpan` / `byteFindAny` / `byteFindCase`: `(and (bvule start res) (bvule res lim))` (when `start <= lim`, else `res = stop`).
-  - `byteCount`: `(bvule res (bvsub lim start))` (when `start <= lim`, else `res = 0`).
-- These four simple bounds keep Z3 proofs instant while eliminating downstream slice-bounds checks (`byteBufSlice(buf, start, hit)`).
+partial def main() : u64 uses [Cli, Io] :=
+  let out := byteBuf(0);
+  let out2 := byteBufAppend(out, lit("argc="));
+  let f := Float.fromU64(Cli.argc());
+  let rc := Float.format(f, lit("%.0f"), mutBuf(out2));
+  let out3 := if byteBufLen(out2) < 1048576 then byteBufPush(out2, 10) else out2;
+  if rc != 0 then 2 else writeAll(Io.stdout, byteBufBytes(out3), 0)
+```
+Build & inspect trust manifest:
+```sh
+./firec build prog.fire -o prog
+./firec --axioms prog.fire
+```

@@ -14,7 +14,9 @@
 #endif
 
 #include "../runtime/os.h"
+#include "../runtime/float.h"
 #include <errno.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -78,6 +80,10 @@ static void fatal_buf_copy(void) {
     (void)fire_os_buf_copy(b, 0, &s, 0, 5);
 }
 static void fatal_buf_overflow(void) { (void)fire_os_buf_alloc(FIRE_OS_MAX_BYTES + 1); }
+static void fatal_buf_get64_short(void) { FireByteBuf *b = fire_os_buf_alloc(7); (void)fire_os_buf_get64(b, 0); }
+static void fatal_buf_get64_oob(void) { FireByteBuf *b = fire_os_buf_alloc(15); (void)fire_os_buf_get64(b, 1); }
+static void fatal_buf_set64_oob(void) { FireByteBuf *b = fire_os_buf_alloc(8); (void)fire_os_buf_set64(b, 1, 99); }
+static void fatal_buf_append_null(void) { FireByteBuf *b = fire_os_buf_alloc(0); FireBytes s = {NULL, 4}; (void)fire_os_buf_append(b, &s); }
 
 static void test_cli(void) {
     fire_os_init_args(0, NULL);
@@ -142,11 +148,38 @@ static void test_bytebuf(void) {
     CHECK(memcmp(b->data + 4, "bcde", 4) == 0);
 
     CHECK(fire_os_buf_free(b) == 0);
+
+    /* ByteBuf push, append, get64, set64 */
+    FireByteBuf *p = fire_os_buf_alloc(0);
+    for (uint64_t i = 0; i < 100; ++i) p = fire_os_buf_push(p, 'A' + (i % 26));
+    CHECK(fire_os_buf_len(p) == 100 && fire_os_buf_cap(p) >= 100);
+    CHECK(fire_os_buf_get(p, 0) == 'A' && fire_os_buf_get(p, 99) == 'A' + (99 % 26));
+
+    FireBytes empty_s = {NULL, 0};
+    p = fire_os_buf_append(p, &empty_s);
+    CHECK(fire_os_buf_len(p) == 100);
+    FireBytes tail_s = cbytes("-tail");
+    p = fire_os_buf_append(p, &tail_s);
+    CHECK(fire_os_buf_len(p) == 105 && memcmp(p->data + 100, "-tail", 5) == 0);
+
+    FireByteBuf *w = fire_os_buf_alloc(16);
+    w = fire_os_buf_set64(w, 0, UINT64_C(0x0102030405060708));
+    w = fire_os_buf_set64(w, 1, UINT64_C(0xfedcba9876543210));
+    CHECK(fire_os_buf_get(w, 0) == 0x08 && fire_os_buf_get(w, 7) == 0x01); /* little-endian */
+    CHECK(fire_os_buf_get64(w, 0) == UINT64_C(0x0102030405060708));
+    CHECK(fire_os_buf_get64(w, 1) == UINT64_C(0xfedcba9876543210));
+    CHECK(fire_os_buf_free(w) == 0);
+    CHECK(fire_os_buf_free(p) == 0);
+
     expect_fatal_fn(fatal_buf_get);
     expect_fatal_fn(fatal_buf_set);
     expect_fatal_fn(fatal_buf_trunc);
     expect_fatal_fn(fatal_buf_copy);
     expect_fatal_fn(fatal_buf_overflow);
+    expect_fatal_fn(fatal_buf_get64_short);
+    expect_fatal_fn(fatal_buf_get64_oob);
+    expect_fatal_fn(fatal_buf_set64_oob);
+    expect_fatal_fn(fatal_buf_append_null);
 }
 
 static void join_path(char *out, size_t cap, const char *dir, const char *leaf) {
@@ -413,6 +446,65 @@ static void cleanup_dir(const char *root) {
     CHECK(rmdir(root) == 0);
 }
 
+static void test_float(void) {
+    uint64_t zero = fire_f64_from_u64(0);
+    uint64_t nzero = fire_f64_neg(zero);
+    CHECK(zero == 0 && fire_f64_cmp(zero, nzero) == 1);
+
+    uint64_t a = fire_f64_from_i64((uint64_t)(int64_t)-7);
+    uint64_t b = fire_f64_from_u64(2);
+    uint64_t c = fire_f64_div(a, b); /* -3.5 */
+    CHECK(fire_f64_cmp(c, a) == 2 && fire_f64_cmp(a, c) == 0 && fire_f64_cmp(c, c) == 1);
+    CHECK((int64_t)fire_f64_to_i64(c) == -3);
+    CHECK((int64_t)fire_f64_to_i64(fire_f64_floor(c)) == -4);
+
+    uint64_t nine = fire_f64_from_u64(9);
+    uint64_t three = fire_f64_sqrt(nine);
+    CHECK(fire_f64_cmp(three, fire_f64_from_u64(3)) == 1);
+    CHECK(fire_f64_cmp(fire_f64_pow(b, three), fire_f64_from_u64(8)) == 1);
+    CHECK(fire_f64_cmp(fire_f64_mod(fire_f64_from_u64(10), three), fire_f64_from_u64(1)) == 1);
+    CHECK(fire_f64_cmp(fire_f64_add(fire_f64_mul(three, b), fire_f64_sub(nine, b)), fire_f64_from_u64(13)) == 1);
+
+    uint64_t nan_v = fire_f64_div(zero, zero);
+    CHECK(fire_f64_cmp(nan_v, zero) == 3 && fire_f64_cmp(nan_v, nan_v) == 3);
+    CHECK(fire_f64_to_i64(nan_v) == 0);
+    CHECK(fire_f64_to_i64(fire_f64_from_u64(UINT64_MAX)) == (uint64_t)INT64_MAX);
+    CHECK(fire_f64_to_i64(fire_f64_div(fire_f64_from_i64((uint64_t)INT64_MIN), b)) == (uint64_t)(INT64_MIN / 2));
+
+    /* Parse */
+    FireBytes s_pos = cbytes("3.5"), s_neg = cbytes("  -2.25xyz"), s_bad = cbytes("nonnumeric"), s_empty = {NULL, 0};
+    uint64_t p_pos = fire_f64_parse(&s_pos), p_neg = fire_f64_parse(&s_neg);
+    CHECK(fire_f64_cmp(fire_f64_add(p_pos, p_neg), fire_f64_parse(&(FireBytes){(const uint8_t *)"1.25", 4})) == 1);
+    CHECK(fire_f64_parse(&s_bad) == 0 && fire_f64_parse(&s_empty) == 0);
+
+    /* Format */
+    FireByteBuf *dst = fire_os_buf_alloc(0);
+    FireBytes f_empty = {NULL, 0}, f_2f = cbytes("%.2f"), f_d = cbytes("%+d"), f_x = cbytes("%#x"), f_wide = cbytes("%150.1f");
+    CHECK(fire_f64_format(p_pos, &f_empty, dst) == 0);
+    CHECK(dst->len == 3 && memcmp(dst->data, "3.5", 3) == 0);
+    CHECK(fire_f64_format(p_neg, &f_2f, dst) == 0); /* appends */
+    CHECK(dst->len == 8 && memcmp(dst->data, "3.5-2.25", 8) == 0);
+    dst = fire_os_buf_trunc(dst, 0);
+    CHECK(fire_f64_format(fire_f64_from_i64((uint64_t)(int64_t)-42), &f_d, dst) == 0);
+    CHECK(dst->len == 3 && memcmp(dst->data, "-42", 3) == 0);
+    dst = fire_os_buf_trunc(dst, 0);
+    CHECK(fire_f64_format(fire_f64_from_u64(255), &f_x, dst) == 0);
+    CHECK(dst->len == 4 && memcmp(dst->data, "0xff", 4) == 0);
+    dst = fire_os_buf_trunc(dst, 0);
+    CHECK(fire_f64_format(p_pos, &f_wide, dst) == 0 && dst->len == 150);
+
+    /* Reject bad formats cleanly without modifying dst */
+    dst = fire_os_buf_trunc(dst, 0);
+    const char *bad_fmts[] = {"%s", "%n", "%p", "%*", "%1$d", "%%", "abc", "%d ", "%", "%.2f!", "%Lf", "%99999f"};
+    for (size_t i = 0; i < sizeof(bad_fmts) / sizeof(bad_fmts[0]); ++i) {
+        FireBytes bf = cbytes(bad_fmts[i]);
+        CHECK(fire_f64_format(p_pos, &bf, dst) == 1 && dst->len == 0);
+    }
+    FireBytes nul_fmt = {(const uint8_t *)"%\0f", 3};
+    CHECK(fire_f64_format(p_pos, &nul_fmt, dst) == 1 && dst->len == 0);
+    CHECK(fire_os_buf_free(dst) == 0);
+}
+
 int main(void) {
     char tmpl[] = "/tmp/fire-os-test.XXXXXX";
     char *root = mkdtemp(tmpl);
@@ -420,6 +512,7 @@ int main(void) {
 
     test_cli();
     test_bytebuf();
+    test_float();
     test_io_and_stat(root);
     test_dir(root);
     test_threads(root);

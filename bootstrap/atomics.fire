@@ -42,8 +42,8 @@ partial def atomWorker(name: u64, fn: u64) : u64 :=
   let m := if fn = 0 then 0 else cell(fn + 15);
   if fn = 0 || cell(fn) != 1 || cell(fn + 8) != 2 || cell(p + 1) != 1 || cell(cell(p + 2) + 1) != 8 ||
      cell(fn + 3) != 1 || cell(fn + 13) != 0 || cell(fn + 16) != 0 ||
-     (m != 0 && m != 32 && m != 64 && m != 96) then
-    fail(pos(name), "parFor requires a total (u64, Atomics) to u64 worker that uses at most [Atomic, Files.Read]") else 0
+     !serviceAllows(m, 864) then
+    fail(pos(name), "parFor requires a total (u64, Atomics) to u64 worker that uses at most [Atomic, Files.Read, Io, Dir]") else 0
 
 partial def atomFor(e: u64, env: u64) : u64 :=
   let t := cell(e + 1);
@@ -55,8 +55,13 @@ partial def atomFor(e: u64, env: u64) : u64 :=
   let n := tyExpr(count, env, 1);
   let worker := heapCallback(e, count, 63);
   let fn := cell(e + 7);
-  let files := if cell(fn + 15) / 64 % 2 != 0 && cell(103) / 64 % 2 = 0 then
+  let wm := cell(fn + 15);
+  let files := if wm / 64 % 2 != 0 && cell(103) / 64 % 2 = 0 then
     fail(pos(t), "operation requires uses [Files.Read]") else 0;
+  let io := if wm / 256 % 2 != 0 && cell(103) / 256 % 2 = 0 then
+    fail(pos(t), "operation requires uses [Io]") else 0;
+  let dir := if wm / 512 % 2 != 0 && cell(103) / 512 % 2 = 0 then
+    fail(pos(t), "operation requires uses [Dir]") else 0;
   let tag := put(e, 63);
   let opaque := serviceRecord(e);
   4
@@ -374,7 +379,7 @@ partial def atomRangeFunction(d: u64) : bool :=
   let m := cell(d + 15);
   if cell(d) != 1 || cell(d + 8) != 2 || cell(p + 1) != 1 || cell(cell(p + 2) + 1) != 8 ||
      cell(d + 3) != 1 || cell(d + 13) != 0 || cell(d + 16) != 0 ||
-     (m != 0 && m != 32 && m != 64 && m != 96) || cgHasNat(p) then false else
+     !serviceAllows(m, 864) || cgHasNat(p) then false else
   let bind := leafParams(p, 0);
   let body := cell(d + 6);
   let rangeStart := pc();

@@ -31,6 +31,8 @@ partial def smSort(ty: u64) : u64 :=
   if ty = 2 then smText("Bool") else
   if ty = 4 || ty = 5 || ty = 8 then smText("Heap") else
   if sliceIsAny(ty) then smText("Words") else
+  if ty = 12 || ty = 13 then smText("ByteBuf") else
+  if ty = 14 || ty = 15 then smText("Stat") else
   if ty = 3 then smText("Int") else fail(cell(153), "unsupported proof type")
 
 -- Natural literals need not fit a machine word. Omit separators and leading zeros.
@@ -96,12 +98,13 @@ partial def smTerm(e: u64) : u64 :=
   let b := cell(e + 3);
   if op = 1 then smLiteral(e) else
   if op = 2 then smText("true") else if op = 3 then smText("false") else
-  if op = 5 then smName("v", cell(e + 7)) else
+  if op = 5 then smName("v", if cell(e + 13) != 0 then cell(e + 13) else smVarId(cell(e + 7))) else
   if op = 6 && serviceOpaque(e) then serviceTerm(e) else
   if op = 6 && cell(e + 7) = 0 then smTerm(a) else -- printWord returns its input
   if op = 6 then smCallTerm(cell(e + 7), a) else
   if op >= 34 && op <= 42 then smHeapTerm(e) else
   if sliceIsOp(op) then smSliceTerm(e) else
+  if bbIsOp(op) then smByteBufTerm(e) else
   if atomIsAny(op) then atomTerm(e) else
   if op = 32 then smArrLength(cell(e + 7)) else
   if op = 33 then smArrGet(e) else
@@ -144,7 +147,7 @@ partial def smSolve(command: u64) : u64 :=
 partial def smQuery(mark: u64) : u64 :=
   -- The integer BV tactic can report spurious counterexamples for arrays
   -- inside datatype-valued branches. Use the general solver for heap terms.
-  let fast := if cell(106) != 0 || cell(108) != 0 || cell(151) > 4194190 then 0 else
+  let fast := if cell(106) != 0 || cell(108) != 0 || cell(113) != 0 || cell(118) != 0 || cell(151) > 4194190 then 0 else
     -- Matrix cells have small bounded inputs and no user calls. Bit-blast
     -- those goals directly; keep the regular solver as the fallback.
     if cell(159) = 1 then smSolve("(check-sat-using (try-for (then simplify solve-eqs bit-blast sat) 50))") else
@@ -245,7 +248,8 @@ partial def smCheckCall(e: u64) : u64 :=
   let d := cell(e + 7);
   if d = 0 && (isTok(cell(e + 1), "printWord") || serviceCall(e) != 0) then (
     let args := smCheckArgs(cell(e + 2));
-    filesProve(e)) else
+    let sc := serviceCall(e);
+    if osAnyOp(sc) then osCheckCall(e, sc) else filesProve(e)) else
   if d = 0 || cell(d + 11) = 0 || (cell(d) = 2 && cell(152) != 1) then
     fail(pos(cell(e + 1)), "unsupported call in proof") else
   let checked := smCheckArgs(cell(e + 2));
@@ -270,16 +274,30 @@ partial def smBind(id: u64, e: u64) : u64 :=
   let value := smArg(e);
   smText(") ")
 
+partial def smGuardedBranches(cond: u64, yes: u64, no: u64, invYes: u64) : u64 :=
+  let prevLog := cell(117);
+  let clr0 := put(117, 0);
+  let y := smGuard(cond, yes, invYes);
+  let yesLog := cell(117);
+  let rw0 := smMutRewind(yesLog);
+  let clr1 := put(117, 0);
+  let n := if no != 0 then smGuard(cond, no, 1) else 0;
+  let noLog := cell(117);
+  let rw1 := smMutRewind(noLog);
+  let rst := put(117, prevLog);
+  if yesLog = 0 && noLog = 0 then 0 else smMutJoin(yesLog, noLog)
+
 partial def smCheck(e: u64) : u64 :=
   let op := cell(e);
   let a := cell(e + 2);
   let b := cell(e + 3);
   if op = 1 then (if cell(e + 6) = 1 then wordValue(cell(e + 1)) else 0) else
   if op = 2 || op = 3 then 0 else
-  if op = 5 && (cell(e + 7) != 0 || cell(152) = 2) then 0 else
+  if op = 5 && (cell(e + 7) != 0 || cell(152) = 2) then (if cell(e + 7) != 0 then put(e + 13, smVarId(cell(e + 7))) else 0) else
   if op = 6 then smCheckCall(e) else
   if op >= 34 && op <= 42 then smHeapCheck(e) else
   if sliceIsOp(op) then smSliceCheck(e) else
+  if bbIsOp(op) then smByteBufCheck(e) else
   if atomIsAny(op) then atomCheck(e) else
   if op = 32 then 0 else
   if op = 33 then smArrCheckGet(e) else
@@ -287,15 +305,15 @@ partial def smCheck(e: u64) : u64 :=
   if op < 7 || op > 23 then fail(pos(cell(e + 1)), "unsupported proof expression") else
   let lhs := smCheck(a);
   if op = 7 then (
+    let initVar := smSetVarId(e, e);
     let mark := cell(151);
     let binding := smBind(e, a);
     let body := smCheck(b);
+    let flt := put(117, smMutFilter(cell(117), e));
     put(151, mark)) else
-  if op = 8 then (
-    let yes := smGuard(a, b, 0);
-    smGuard(a, cell(e + 4), 1)) else
+  if op = 8 then smGuardedBranches(a, b, cell(e + 4), 0) else
   if op = 9 then 0 else
-  if op >= 21 then smGuard(a, b, if op = 22 then 1 else 0) else
+  if op >= 21 then smGuardedBranches(a, b, 0, if op = 22 then 1 else 0) else
   let rhs := smCheck(b);
   if op = 16 && cell(e + 8) != 0 then (
     let start := smStart();
@@ -311,11 +329,13 @@ partial def smCheck(e: u64) : u64 :=
 
 partial def smConstants(p: u64) : u64 :=
   if p = 0 then 0 else
+  let initVar := smSetVarId(p, p);
   let head := smName("(declare-const v", p);
   let space := smChar(32);
   let sort := smSort(cell(p + 1));
   let close := smText(") ");
   let sliceBound := if sliceIsAny(cell(p + 1)) then smSliceBound(p) else 0;
+  let bbBound := if cell(p + 1) = 12 || cell(p + 1) = 13 then smByteBufBound(p) else 0;
   let bound := if cell(p + 1) != 3 then 0 else
     let natvar := smName("(assert (>= v", p);
     smText(" 0)) ");
@@ -389,6 +409,7 @@ partial def smDecl(d: u64) : u64 :=
   -- Recursive calls have no defining equation, even within their own body.
   let ready := if kind = 2 then put(d + 11, 1) else 0;
   let mode := if kind = 2 || kind = 4 then put(152, 1) else 0;
+  let clrMut := put(119, 0);
   let checked := smCheck(body);
   let proof := if kind = 3 then smGoal(body, "cannot prove theorem") else
     if post = 0 then 0 else
@@ -401,8 +422,8 @@ partial def smDecl(d: u64) : u64 :=
   let reset := put(151, mark);
   if kind != 1 then 0 else
   -- Callers reason about the source definition, never the faster tree.
-  let fn := if hasMutSlice(cell(d + 2)) then 0 else smFunction(d, d, body);
-  put(d + 11, 1)
+  let fn := if hasMutSlice(cell(d + 2)) || cell(119) != 0 then 0 else smFunction(d, d, body);
+  put(d + 11, if cell(119) != 0 then 2 else 1)
 
 -- A check-only hit skips solver work, never parsing or type checking. Rebuild
 -- the original equations (without optional rewrites) for uncached callers.
@@ -436,6 +457,11 @@ partial def proveAll(first: u64) : u64 :=
   let wrap := smText("(define-fun wrapmod ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64) (ite (bvuge a b) (bvsub a b) a)) ");
   let heap := if cell(106) = 0 then 0 else smHeapPrelude();
   let slices := if cell(108) = 0 then 0 else smSlicePrelude();
+  let bbPre := if cell(113) = 0 then 0 else smByteBufPrelude();
+  let stPre := if cell(118) = 0 then 0 else smStatPrelude();
+  let fltPre := if cell(115) = 0 then 0 else smFloatPrelude();
+  let litPre := if cell(116) = 0 then 0 else smLitPrelude(cell(116));
+  let cliPre := if cell(114) = 0 then 0 else smText("(declare-const fire_argc (_ BitVec 64)) ");
   let services := servicePrelude(cell(112));
   let done := smDecls(first);
   if cell(154) = 0 then 0 else sys_Z3_del_context(cell(154))

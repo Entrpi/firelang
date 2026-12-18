@@ -27,6 +27,10 @@ partial def lexStringEnd(start: u64, i: u64) : u64 :=
   if c = 34 then i + 1
   else if c = 0 || c = 10 || c = 13 then fail(start, "unterminated string")
   else if c >= 128 then fail(i, "expected ASCII in string")
+  else if !systemMode() && c = 92 then (
+    let esc := src(i + 1);
+    if esc = 0 || esc = 10 || esc = 13 || esc >= 128 then fail(start, "unterminated escape in string")
+    else lexStringEnd(start, i + 2))
   else lexStringEnd(start, i + 1)
 
 partial def lexLineEnd(i: u64) : u64 :=
@@ -155,12 +159,16 @@ partial def pType() : u64 :=
   else if !systemMode() && pEat("Bytes") then 9
   else if !systemMode() && pEat("MutBytes") then 10
   else if !systemMode() && pEat("AtomicWords") then 11
+  else if !systemMode() && pEat("ByteBuf") then 12
+  else if !systemMode() && pEat("MutByteBuf") then 13
+  else if !systemMode() && pEat("Stat") then 14
+  else if !systemMode() && pEat("MutStat") then 15
   else if !systemMode() && cell(cell(50) + 2) = 1 then (
     let t := pGlobal();
     if !pRefined(t, cell(54)) then fail(pos(t), "expected an earlier refinement") else
     let predicate := put(55, t);
     1)
-  else fail(pos(cell(50)), "expected u64, nat, bool, Buffer, View, Words, MutWords, Atomics, Bytes, MutBytes, AtomicWords or an earlier refinement")
+  else fail(pos(cell(50)), "expected u64, nat, bool, Buffer, View, Words, MutWords, Atomics, Bytes, MutBytes, AtomicWords, ByteBuf, MutByteBuf, Stat, MutStat or an earlier refinement")
 
 partial def pNode(op: u64, t: u64, x: u64, y: u64, z: u64) : u64 :=
   let e := alloc(14);
@@ -191,11 +199,36 @@ partial def pByteLiteral() : u64 :=
   if n > 64 then fail(pos(text), "byte literal exceeds 64 bytes; use buffer and set") else
   pBytes(text, errIntrinsic(text, 34, errWord(text, n)), 0, n)
 
+partial def pLitCopy(i: u64, end: u64, buf: u64, out: u64) : u64 :=
+  if i >= end then out else
+  let c := src(i);
+  if c != 92 then (let w := setByte(buf, out, c); pLitCopy(i + 1, end, buf, out + 1)) else
+  if i + 1 >= end then fail(i, "unterminated escape in string literal") else
+  let esc := src(i + 1);
+  let ch := if esc = 110 then 10 else if esc = 116 then 9 else if esc = 114 then 13 else
+            if esc = 92 then 92 else if esc = 34 then 34 else if esc = 48 then 0 else
+            fail(i, "unsupported escape in lit(...)") + 256;
+  let w := setByte(buf, out, ch);
+  pLitCopy(i + 2, end, buf, out + 1)
+
+partial def pLitLiteral() : u64 :=
+  let text := pTake();
+  let close := pNeed(")", "expected ')' after string literal in lit(...)");
+  let rawLen := cell(text + 1) - 2;
+  let buf := newBytes(rawLen + 1);
+  let n := pLitCopy(pos(text) + 1, pos(text) + 1 + rawLen, buf, 0);
+  let e := pNode(126, text, 0, 0, 0);
+  let len := put(e + 8, n);
+  let ptr := put(e + 11, buf);
+  e
+
 partial def pNameExpr() : u64 :=
   let name := pGlobal();
   if cell(60) != 0 then matrixName(cell(60), name) else
   if pEat("(") then
     if !systemMode() && isTok(name, "bytes") && cell(cell(50) + 2) = 3 then pByteLiteral() else
+    if !systemMode() && isTok(name, "lit") then (
+      if cell(cell(50) + 2) != 3 then fail(pos(cell(50)), "expected a string literal in lit(...)") else pLitLiteral()) else
     let call := pNode(6, name, 0, 0, 0);
     let args := if pEat(")") then 0 else pArgs(call + 2);
     call

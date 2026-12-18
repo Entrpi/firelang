@@ -49,6 +49,7 @@ partial def xInvoke(e: u64, tail: bool, dst: u64) : u64 :=
   let values := xArgs(args);
   if tail && target = cell(202) then (
     let params := cell(target + 2);
+    let dropOld := cgHeapDropParams(params);
     let stage := xSwap(params, args, false);
     let commit := xSwap(params, args, true);
     xPatch(xBranch(233), cell(203))) else
@@ -135,12 +136,15 @@ partial def xExpr(e: u64, tail: bool) : u64 :=
     if op = 5 then 0 else
     if op = 6 then xInvoke(e, tail, dst) else
     if op = 7 then (
+      let dropTy := cell(cell(e + 2) + 6);
+      let needDrop := cell(e + 10) = 1 && (dropTy = 4 || dropTy = 12);
       let binding := xExpr(cell(e + 2), false);
-      let body := xExpr(cell(e + 3), tail);
-      if cell(e + 10) = 1 then cgHeapDrop(binding) else 0) else
+      let body := xExpr(cell(e + 3), tail && !needDrop);
+      if needDrop then cgHeapDrop(binding, dropTy) else 0) else
     if op = 8 then xIf(e, tail, dst) else
     if op >= 30 && op <= 33 then arrEmit(e, dst) else
     if (op >= 34 && op <= 41) || op = 63 then cgHeapEmit(e, dst) else
+    if bbIsOp(op) then bbEmit(e, dst) else
     if atomIsOp(op) then xAtomEmit(e, dst) else
     if op = 43 || op = 81 || op = 84 then (
       let s := xExpr(cell(e + 2), false);

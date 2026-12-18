@@ -1,0 +1,676 @@
+-- Pure-Fire OS runtime ops (Cli, Io, Dir), owned ByteBuf (12),
+-- MutByteBuf (13), stack Stat (14), MutStat (15), lit("..."), and Float.*.
+-- Globals: 113 ByteBuf used, 114 Cli used, 115 Float used, 116 lit list,
+-- 117 SMT mut-log list, 118 Stat used.
+
+partial def bbIsType(ty: u64) : bool := ty >= 12 && ty <= 15
+partial def bbIsBorrowType(ty: u64) : bool := ty = 5 || ty = 9 || ty = 14
+partial def bbIsMutBorrowType(ty: u64) : bool := ty = 7 || ty = 10 || ty = 13 || ty = 15
+partial def bbIsOp(op: u64) : bool := (op >= 85 && op <= 99) || (op >= 120 && op <= 127)
+partial def bbIsPureOp(op: u64) : bool :=
+  op = 86 || op = 87 || op = 88 || op = 94 || op = 99 || op = 121 || op = 123 || op = 126 || op = 127
+
+partial def isIoConst(t: u64) : bool :=
+  isTok(t, "Io.cwd") || isTok(t, "Io.stdin") || isTok(t, "Io.stdout") || isTok(t, "Io.stderr") ||
+  isTok(t, "Io.O_RDONLY") || isTok(t, "Io.O_WRONLY") || isTok(t, "Io.O_RDWR") || isTok(t, "Io.O_CREAT") ||
+  isTok(t, "Io.O_EXCL") || isTok(t, "Io.O_TRUNC") || isTok(t, "Io.O_APPEND") || isTok(t, "Io.O_DIRECTORY") ||
+  isTok(t, "Io.O_NOFOLLOW") || isTok(t, "Io.O_NONBLOCK") || isTok(t, "Io.O_CLOEXEC") || isTok(t, "Io.AT_SYMLINK_NOFOLLOW")
+
+partial def ioConstVal(t: u64) : u64 :=
+  if isTok(t, "Io.cwd") then 18446744073709551615 else
+  if isTok(t, "Io.stdin") || isTok(t, "Io.O_RDONLY") then 0 else
+  if isTok(t, "Io.stdout") || isTok(t, "Io.O_WRONLY") || isTok(t, "Io.AT_SYMLINK_NOFOLLOW") then 1 else
+  if isTok(t, "Io.stderr") || isTok(t, "Io.O_RDWR") then 2 else
+  if isTok(t, "Io.O_CREAT") then 4 else if isTok(t, "Io.O_EXCL") then 8 else
+  if isTok(t, "Io.O_TRUNC") then 16 else if isTok(t, "Io.O_APPEND") then 32 else
+  if isTok(t, "Io.O_DIRECTORY") then 64 else if isTok(t, "Io.O_NOFOLLOW") then 128 else
+  if isTok(t, "Io.O_NONBLOCK") then 256 else 512
+
+partial def osOp(t: u64) : u64 :=
+  if isTok(t, "Cli.argc") then 100 else if isTok(t, "Cli.arg") then 101 else
+  if isTok(t, "Cli.argCopy") then 102 else if isTok(t, "Cli.exit") then 103 else
+  if isTok(t, "Io.open") then 104 else if isTok(t, "Io.openat") then 105 else
+  if isTok(t, "Io.close") then 106 else if isTok(t, "Io.read") then 107 else
+  if isTok(t, "Io.pread") then 108 else if isTok(t, "Io.write") then 109 else
+  if isTok(t, "Io.fstat") then 110 else if isTok(t, "Io.lstat") then 111 else
+  if isTok(t, "Io.fstatat") then 112 else if isTok(t, "Io.isatty") then 113 else
+  if isTok(t, "Dir.opendir") then 114 else if isTok(t, "Dir.fdopendir") then 115 else
+  if isTok(t, "Dir.dirfd") then 116 else if isTok(t, "Dir.readdir") then 117 else
+  if isTok(t, "Dir.closedir") then 118 else 0
+
+partial def osAnyOp(op: u64) : bool := op >= 100 && op <= 118
+partial def osPairOp(op: u64) : bool :=
+  op = 104 || op = 105 || op = 107 || op = 108 || op = 109 || (op >= 114 && op <= 117)
+partial def osStatusOp(op: u64) : bool :=
+  op = 106 || op = 110 || op = 111 || op = 112 || op = 118
+partial def osCap(op: u64) : u64 := if op <= 103 then 128 else if op <= 113 then 256 else 512
+
+partial def osArity(op: u64) : u64 :=
+  if op = 100 then 0 else
+  if op = 101 || op = 103 || op = 106 || (op >= 113 && op <= 116) || op = 118 then 1 else
+  if op = 102 || op = 107 || op = 109 || op = 110 || op = 111 || op = 117 then 2 else
+  if op = 104 || op = 108 then 3 else 4
+
+partial def osSymbol(op: u64) : u64 :=
+  if op = 100 then "fire_os_argc" else if op = 101 || op = 102 then "fire_os_arg_copy" else
+  if op = 103 then "fire_os_exit" else if op = 104 then "fire_os_open" else
+  if op = 105 then "fire_os_openat" else if op = 106 then "fire_os_close" else
+  if op = 107 then "fire_os_read" else if op = 108 then "fire_os_pread" else
+  if op = 109 then "fire_os_write" else if op = 110 then "fire_os_fstat" else
+  if op = 111 then "fire_os_lstat" else if op = 112 then "fire_os_fstatat" else
+  if op = 113 then "fire_os_isatty" else if op = 114 then "fire_os_opendir" else
+  if op = 115 then "fire_os_fdopendir" else if op = 116 then "fire_os_dirfd" else
+  if op = 117 then "fire_os_readdir" else "fire_os_closedir"
+
+partial def osArgWant(op: u64, i: u64) : u64 :=
+  if op = 102 && i = 1 then 12 else
+  if (op = 104 || op = 111 || op = 114) && i = 0 then 9 else
+  if (op = 105 || op = 109 || op = 112) && i = 1 then 9 else
+  if (op = 107 || op = 108) && i = 1 then 10 else
+  if (op = 110 || op = 111) && i = 1 then 15 else
+  if op = 112 && i = 2 then 15 else
+  if op = 117 && i = 1 then 13 else 1
+
+partial def osCheckArgs(t: u64, a: u64, env: u64, op: u64, i: u64) : u64 :=
+  let arity := osArity(op);
+  if a = 0 || i = arity then (if a = 0 && i = arity then 0 else fail(pos(t), "wrong number of OS call arguments")) else
+  let checked := tyExpr(a, env, osArgWant(op, i));
+  osCheckArgs(t, cell(a + 5), env, op, i + 1)
+
+partial def osErrCases(op: u64) : u64 :=
+  if op = 104 || op = 105 || op = 111 || op = 112 || op = 114 then
+    errCons(9, errCons(10, errCons(11, errCons(12, 0, 0), 0), 0), 0) else
+  if op = 107 || op = 108 || op = 109 then
+    errCons(10, errCons(11, errCons(12, 0, 0), 0), 0) else
+  if op = 116 then errCons(11, 0, 0) else
+  errCons(11, errCons(12, 0, 0), 0)
+
+partial def floatOp(t: u64) : u64 :=
+  if isTok(t, "Float.fromI64") then 1 else if isTok(t, "Float.fromU64") then 2 else
+  if isTok(t, "Float.toI64") then 3 else if isTok(t, "Float.add") then 4 else
+  if isTok(t, "Float.sub") then 5 else if isTok(t, "Float.mul") then 6 else
+  if isTok(t, "Float.div") then 7 else if isTok(t, "Float.mod") then 8 else
+  if isTok(t, "Float.pow") then 9 else if isTok(t, "Float.neg") then 10 else
+  if isTok(t, "Float.sqrt") then 11 else if isTok(t, "Float.floor") then 12 else
+  if isTok(t, "Float.cmp") then 13 else if isTok(t, "Float.parse") then 14 else
+  if isTok(t, "Float.format") then 15 else 0
+
+partial def floatArity(k: u64) : u64 :=
+  if k <= 3 || (k >= 10 && k <= 12) || k = 14 then 1 else if k = 15 then 3 else 2
+
+partial def floatSymbol(k: u64) : u64 :=
+  if k = 1 then "fire_f64_from_i64" else if k = 2 then "fire_f64_from_u64" else
+  if k = 3 then "fire_f64_to_i64" else if k = 4 then "fire_f64_add" else
+  if k = 5 then "fire_f64_sub" else if k = 6 then "fire_f64_mul" else
+  if k = 7 then "fire_f64_div" else if k = 8 then "fire_f64_mod" else
+  if k = 9 then "fire_f64_pow" else if k = 10 then "fire_f64_neg" else
+  if k = 11 then "fire_f64_sqrt" else if k = 12 then "fire_f64_floor" else
+  if k = 13 then "fire_f64_cmp" else if k = 14 then "fire_f64_parse" else "fire_f64_format"
+
+partial def statFieldIndex(t: u64) : u64 :=
+  if isTok(t, "statDev") then 0 else if isTok(t, "statIno") then 1 else
+  if isTok(t, "statMode") then 2 else if isTok(t, "statNlink") then 3 else
+  if isTok(t, "statSize") then 4 else if isTok(t, "statBlocks") then 5 else
+  if isTok(t, "statMtime") then 6 else if isTok(t, "statKind") then 7 else 8
+
+partial def bbMatchOp(t: u64) : u64 :=
+  if isTok(t, "byteBuf") then 85 else if isTok(t, "byteBufLen") then 86 else
+  if isTok(t, "byteBufCap") then 87 else if isTok(t, "byteBufGet") then 88 else
+  if isTok(t, "byteBufSet") then 89 else if isTok(t, "byteBufGrow") then 90 else
+  if isTok(t, "byteBufTrunc") then 91 else if isTok(t, "byteBufCopy") then 92 else
+  if isTok(t, "byteBufDrop") then 93 else if isTok(t, "byteBufSlice") then 94 else
+  if isTok(t, "byteBufMut") then 95 else if isTok(t, "mutBuf") then 96 else
+  if isTok(t, "byteBufPush") then 97 else if isTok(t, "statNew") then 98 else
+  if statFieldIndex(t) < 8 then 99 else
+  if isTok(t, "byteBufAppend") then 120 else if isTok(t, "byteBufGet64") then 121 else
+  if isTok(t, "byteBufSet64") then 122 else if isTok(t, "byteBufBytes") then 123 else
+  if isTok(t, "byteBufMutBytes") then 124 else if isTok(t, "mutStat") then 125 else
+  if floatOp(t) != 0 then 127 else 0
+
+partial def bbOp(e: u64, env: u64) : u64 :=
+  if systemMode() then 0 else
+  let op := bbMatchOp(cell(e + 1));
+  if op = 0 || (op != 127 && tyFind(cell(e + 1), cell(tyBucket(cell(e + 1)))) != 0) then 0 else op
+
+partial def bbResult(op: u64) : u64 :=
+  if op = 85 || op = 89 || op = 90 || op = 91 || op = 92 || op = 97 || op = 120 || op = 122 then 12 else
+  if op = 94 || op = 123 then 9 else if op = 95 || op = 124 then 10 else
+  if op = 96 then 13 else if op = 98 then 14 else if op = 125 then 15 else 1
+
+partial def bbNamedArg(a: u64, t: u64, env: u64, want: u64, msg: u64) : u64 :=
+  if a = 0 then fail(pos(t), "missing argument") else
+  if cell(a) != 5 then fail(pos(t), msg) else tyExpr(a, env, want)
+
+partial def bbCheckFloat(e: u64, env: u64) : u64 :=
+  let t := cell(e + 1);
+  let fk := put(e + 8, floatOp(t));
+  let mark := put(115, 1);
+  if fk = 15 && cell(107) != 0 then fail(pos(t), "Float.format cannot be used in contracts or theorems") else
+  let a := cell(e + 2);
+  let arity := floatArity(fk);
+  if fk = 14 then (
+    if a = 0 || cell(a + 5) != 0 then fail(pos(t), "Float.parse expects 1 argument") else
+    let s := tyExpr(a, env, 9);
+    let tag := put(e, 127); 1
+  ) else if fk = 15 then (
+    if a = 0 || cell(a + 5) = 0 || cell(cell(a + 5) + 5) = 0 || cell(cell(cell(a + 5) + 5) + 5) != 0 then
+      fail(pos(t), "Float.format expects (bits, fmt, dst)") else
+    let b := tyExpr(a, env, 1);
+    let fmt := tyExpr(cell(a + 5), env, 9);
+    let dst := tyExpr(cell(cell(a + 5) + 5), env, 13);
+    let rec := serviceRecord(e);
+    let tag := put(e, 127); 1
+  ) else (
+    let args := tyArgs(t, a, 0, env, arity, 0);
+    let tag := put(e, 127); 1
+  )
+
+partial def bbCheckArgs(e: u64, env: u64, op: u64) : u64 :=
+  let t := cell(e + 1);
+  let a := cell(e + 2);
+  if op = 85 then tyArgs(t, a, 0, env, 1, 0) else
+  if op = 98 then tyArgs(t, a, 0, env, 0, 0) else
+  if op = 92 then (
+    if a = 0 || cell(a + 5) = 0 || cell(cell(a + 5) + 5) = 0 || cell(cell(cell(a + 5) + 5) + 5) = 0 ||
+       cell(cell(cell(cell(a + 5) + 5) + 5) + 5) = 0 || cell(cell(cell(cell(cell(a + 5) + 5) + 5) + 5) + 5) != 0 then
+      fail(pos(t), "byteBufCopy expects 5 arguments") else
+    let d := tyExpr(a, env, 12);
+    let dOff := tyExpr(cell(a + 5), env, 1);
+    let src := tyExpr(cell(cell(a + 5) + 5), env, 9);
+    let sOff := tyExpr(cell(cell(cell(a + 5) + 5) + 5), env, 1);
+    tyExpr(cell(cell(cell(cell(a + 5) + 5) + 5) + 5), env, 1)
+  ) else if op = 120 then (
+    if a = 0 || cell(a + 5) = 0 || cell(cell(a + 5) + 5) != 0 then fail(pos(t), "byteBufAppend expects 2 arguments") else
+    let dst := tyExpr(a, env, 12);
+    tyExpr(cell(a + 5), env, 9)
+  ) else if op = 89 || op = 90 || op = 91 || op = 93 || op = 97 || op = 122 then (
+    let arity := if op = 89 || op = 122 then 2 else if op = 93 then 0 else 1;
+    let dst := if a = 0 then fail(pos(t), "missing ByteBuf argument") else tyExpr(a, env, 12);
+    tyArgs(t, cell(a + 5), 0, env, arity, 0)
+  ) else if op = 99 || op = 125 then (
+    let st := bbNamedArg(a, t, env, 14, "expected a named Stat variable");
+    tyArgs(t, cell(a + 5), 0, env, 0, 0)
+  ) else (
+    let b := bbNamedArg(a, t, env, 12, "expected a named ByteBuf variable");
+    let arity := if op = 94 || op = 95 then 2 else if op = 88 || op = 121 then 1 else 0;
+    tyArgs(t, cell(a + 5), 0, env, arity, 0)
+  )
+
+partial def bbCall(e: u64, env: u64, op: u64) : u64 :=
+  if op = 127 then bbCheckFloat(e, env) else
+  let t := cell(e + 1);
+  if !bbIsPureOp(op) && cell(107) != 0 then fail(pos(t), "mutating operation cannot be used in contracts or theorems") else
+  let statMark := if op = 98 || op = 99 || op = 125 then put(118, 1) else put(113, 1);
+  let sliceMark := if op = 92 || op = 94 || op = 95 || op = 120 || op = 123 || op = 124 then put(108, 1) else 0;
+  let fieldTag := if op = 99 then put(e + 8, statFieldIndex(t)) else 0;
+  let checked := bbCheckArgs(e, env, op);
+  let rec := if op = 94 || op = 95 || op = 123 || op = 124 then serviceRecord(e) else 0;
+  let tag := put(e, op);
+  bbResult(op)
+
+-- SMT modeling for ByteBuf, Stat, Float, and lit
+partial def smByteBufPrelude() : u64 :=
+  let d := smText("(declare-datatypes () ((ByteBuf (bb (bblen (_ BitVec 64)) (bbcap (_ BitVec 64)) (bbseq (_ BitVec 64)))))) ");
+  smText("(declare-fun bbget (ByteBuf (_ BitVec 64)) (_ BitVec 64)) (declare-fun bbget64 (ByteBuf (_ BitVec 64)) (_ BitVec 64)) (declare-fun bbcapsalt ((_ BitVec 64)) (_ BitVec 64)) ")
+
+partial def smStatPrelude() : u64 :=
+  smText("(declare-sort Stat 0) (declare-fun stfield (Stat (_ BitVec 64)) (_ BitVec 64)) (declare-fun stnew ((_ BitVec 64)) Stat) ")
+
+partial def smFloatPrelude() : u64 :=
+  let a := smText("(declare-fun f64_1 ((_ BitVec 64)) (_ BitVec 64)) (declare-fun f64_2 ((_ BitVec 64)) (_ BitVec 64)) (declare-fun f64_3 ((_ BitVec 64)) (_ BitVec 64)) ");
+  let b := smText("(declare-fun f64_4 ((_ BitVec 64) (_ BitVec 64)) (_ BitVec 64)) (declare-fun f64_5 ((_ BitVec 64) (_ BitVec 64)) (_ BitVec 64)) (declare-fun f64_6 ((_ BitVec 64) (_ BitVec 64)) (_ BitVec 64)) ");
+  let c := smText("(declare-fun f64_7 ((_ BitVec 64) (_ BitVec 64)) (_ BitVec 64)) (declare-fun f64_8 ((_ BitVec 64) (_ BitVec 64)) (_ BitVec 64)) (declare-fun f64_9 ((_ BitVec 64) (_ BitVec 64)) (_ BitVec 64)) ");
+  let d := smText("(declare-fun f64_10 ((_ BitVec 64)) (_ BitVec 64)) (declare-fun f64_11 ((_ BitVec 64)) (_ BitVec 64)) (declare-fun f64_12 ((_ BitVec 64)) (_ BitVec 64)) ");
+  smText("(declare-fun f64_13 ((_ BitVec 64) (_ BitVec 64)) (_ BitVec 64)) (declare-fun f64_14 (Words) (_ BitVec 64)) ")
+
+partial def smLitPrelude(link: u64) : u64 :=
+  if link = 0 then 0 else
+  let e := cell(link);
+  let a := smName("(declare-const lit", e);
+  let b := smText(" Words) (assert (= (wlen lit");
+  let c := smNumber(e);
+  let d := smText(") (_ bv");
+  let n := smNumber(cell(e + 8));
+  let f := smText(" 64))) (assert (bvule (wlen lit");
+  let g := smNumber(e);
+  let h := smText(") (_ bv17592186044416 64))) ");
+  smLitPrelude(cell(link + 1))
+
+partial def smByteBufBound(p: u64) : u64 :=
+  let a := smName("(assert (bvule (bblen v", p);
+  let b := smText(") (_ bv17592186044416 64))) ");
+  let c := smName("(assert (bvule (bblen v", p);
+  let d := smText(") (bbcap v");
+  let e := smNumber(p);
+  let f := smText("))) (assert (bvule (bbcap v");
+  let g := smNumber(p);
+  smText(") (_ bv17592186044416 64))) ")
+
+partial def smByteBufBoundsNamed(isIo: bool, id: u64) : u64 :=
+  let v := if isIo then "io" else "v";
+  let a := smText("(assert (bvule (bblen ");
+  let a1 := smName(v, id);
+  let b := smText(") (_ bv17592186044416 64))) ");
+  let c := smText("(assert (bvule (bblen ");
+  let c1 := smName(v, id);
+  let d := smText(") (bbcap ");
+  let e := smName(v, id);
+  let g := smText("))) (assert (bvule (bbcap ");
+  let h := smName(v, id);
+  smText(") (_ bv17592186044416 64))) ")
+
+partial def smVarId(ref: u64) : u64 :=
+  if ref = 0 then 0 else
+  let id := if cell(ref) = 7 then cell(ref + 13) else cell(ref + 3);
+  if id = 0 then ref else id
+
+partial def smSetVarId(ref: u64, id: u64) : u64 :=
+  if ref = 0 then 0 else
+  if cell(ref) = 7 then put(ref + 13, id) else put(ref + 3, id)
+
+partial def smVarType(ref: u64) : u64 :=
+  if cell(ref) = 7 then cell(cell(ref + 2) + 6) else cell(ref + 1)
+
+partial def smMutate(ref: u64, fullMut: bool) : u64 :=
+  if ref = 0 then 0 else
+  let ty := smVarType(ref);
+  let oldId := smVarId(ref);
+  let id := alloc(1);
+  let decl := smName("(declare-const v", id);
+  let sort := smText(if ty = 14 || ty = 15 then " Stat) " else " ByteBuf) ");
+  let facts := if ty = 14 || ty = 15 then 0 else if fullMut then smByteBufBoundsNamed(false, id) else (
+    let a := smName("(assert (= (bblen v", id);
+    let b := smName(") (bblen v", oldId);
+    let c := smName("))) (assert (= (bbcap v", id);
+    let d := smName(") (bbcap v", oldId);
+    smText("))) "));
+  let rec := alloc(4);
+  let r0 := put(rec, ref);
+  let r1 := put(rec + 1, oldId);
+  let r2 := put(rec + 2, if fullMut then 1 else 0);
+  let r3 := put(rec + 3, cell(117));
+  let push := put(117, rec);
+  let dirty := put(119, 1);
+  smSetVarId(ref, id)
+
+partial def smMutRewind(log: u64) : u64 :=
+  if log = 0 then 0 else
+  let set := smSetVarId(cell(log), cell(log + 1));
+  smMutRewind(cell(log + 3))
+
+partial def smMutHas(log: u64, ref: u64) : bool :=
+  log != 0 && (cell(log) = ref || smMutHas(cell(log + 3), ref))
+
+partial def smMutFilter(log: u64, target: u64) : u64 :=
+  if log = 0 then 0 else
+  let rest := smMutFilter(cell(log + 3), target);
+  if cell(log) = target then rest else (let nx := put(log + 3, rest); log)
+
+partial def smMutIsFull(log: u64, ref: u64) : bool :=
+  log != 0 && ((cell(log) = ref && cell(log + 2) != 0) || smMutIsFull(cell(log + 3), ref))
+
+partial def smMutJoinList(cur: u64, yesLog: u64, noLog: u64, seen: u64) : u64 :=
+  if cur = 0 then seen else
+  let ref := cell(cur);
+  let nextSeen := if smMutHas(seen, ref) then seen else (
+    let full := smMutIsFull(yesLog, ref) || smMutIsFull(noLog, ref);
+    let m := smMutate(ref, full);
+    let node := alloc(4);
+    let a := put(node, ref);
+    let b := put(node + 3, seen);
+    node);
+  smMutJoinList(cell(cur + 3), yesLog, noLog, nextSeen)
+
+partial def smMutJoin(yesLog: u64, noLog: u64) : u64 :=
+  let s1 := smMutJoinList(yesLog, yesLog, noLog, 0);
+  smMutJoinList(noLog, yesLog, noLog, s1)
+
+partial def smByteBufGrowTerm(e: u64, a: u64) : u64 :=
+  let s0 := smText("(let ((old ");
+  let s1 := smTerm(a);
+  let s2 := smText(")) (let ((nl (let ((req ");
+  let s3 := smTerm(cell(a + 5));
+  let s4 := smName(")) (ite (bvugt req (bblen old)) req (bblen old)))) (seq (bvadd (bvmul (bbseq old) (_ bv1000003 64)) (_ bv", e);
+  let s5 := smText(" 64)))) (let ((s (bbcapsalt seq))) ");
+  smText("(bb nl (ite (bvuge (bbcap old) nl) (bbcap old) (ite (and (bvuge s nl) (bvule s (_ bv17592186044416 64))) s nl)) seq))))")
+
+partial def smByteBufTerm(e: u64) : u64 :=
+  let op := cell(e);
+  let a := cell(e + 2);
+  if op = 126 then smName("lit", e) else
+  if op = 94 || op = 95 || op = 123 || op = 124 then smName("io", e) else
+  if op = 96 || op = 125 then smTerm(a) else
+  if op = 93 then smArrWord(0) else
+  if op = 98 then (let h := smText("(stnew (_ bv"); let n := smNumber(e); smText(" 64))")) else
+  if op = 99 then (
+    let h := smText("(stfield ");
+    let s := smTerm(a);
+    let m := smText(" (_ bv");
+    let f := smNumber(cell(e + 8));
+    smText(" 64))")) else
+  if op = 85 then (
+    let h := smText("(let ((n ");
+    let n := smTerm(a);
+    smText(")) (bb n n (_ bv0 64)))")) else
+  if op = 86 || op = 87 then (
+    let h := smText(if op = 86 then "(bblen " else "(bbcap ");
+    let b := smTerm(a);
+    smText(")")) else
+  if op = 88 || op = 121 then (
+    let h := smText(if op = 88 then "(bvand (bbget " else "(bbget64 ");
+    let b := smTerm(a);
+    let sp := smChar(32);
+    let idx := smTerm(cell(a + 5));
+    smText(if op = 88 then ") (_ bv255 64))" else ")")) else
+  if op = 89 || op = 92 || op = 122 then (
+    let h := smText("(let ((old ");
+    let b := smTerm(a);
+    let m := smName(")) (bb (bblen old) (bbcap old) (bvadd (bvmul (bbseq old) (_ bv1000003 64)) (_ bv", e);
+    smText(" 64))))")) else
+  if op = 91 then (
+    let h := smText("(let ((old ");
+    let b := smTerm(a);
+    let m := smText(")) (bb ");
+    let n := smTerm(cell(a + 5));
+    let tail := smName(" (bbcap old) (bvadd (bvmul (bbseq old) (_ bv1000003 64)) (_ bv", e);
+    smText(" 64))))")) else
+  if op = 90 then smByteBufGrowTerm(e, a) else
+  if op = 97 then (
+    let h := smText("(let ((old ");
+    let b := smTerm(a);
+    let m := smText(")) (let ((nl (bvadd (bblen old) (_ bv1 64))) (seq (bvadd (bvmul (bbseq old) (_ bv1000003 64)) (_ bv");
+    let n := smNumber(e);
+    smText(" 64)))) (let ((s (bbcapsalt seq))) (bb nl (ite (bvuge (bbcap old) nl) (bbcap old) (ite (and (bvuge s nl) (bvule s (_ bv17592186044416 64))) s nl)) seq))))")) else
+  if op = 120 then (
+    let h := smText("(let ((old ");
+    let b := smTerm(a);
+    let m := smText(") (src ");
+    let s := smTerm(cell(a + 5));
+    let m2 := smText(")) (let ((nl (bvadd (bblen old) (wlen src))) (seq (bvadd (bvmul (bbseq old) (_ bv1000003 64)) (_ bv");
+    let n := smNumber(e);
+    smText(" 64)))) (let ((s (bbcapsalt seq))) (bb nl (ite (bvuge (bbcap old) nl) (bbcap old) (ite (and (bvuge s nl) (bvule s (_ bv17592186044416 64))) s nl)) seq))))")) else
+  let fk := cell(e + 8);
+  if fk = 15 then (let h := smName("(bvand io", e); smText(" (_ bv1 64))")) else
+  let pfx := if fk = 13 then smText("(bvand ") else 0;
+  let head := smName("(f64_", fk);
+  let args := smArgs(a);
+  if fk = 13 then smText(" (_ bv3 64))") else 0
+
+partial def smAssertWordsLen(e: u64, lo: u64, hi: u64, whole: bool) : u64 :=
+  let h := smName("(assert (= (wlen io", e);
+  let m := smText(") ");
+  let v := if whole then (let a := smText("(bblen "); let b := smTerm(lo); smText(")")) else (
+    let a := smText("(bvsub "); let x := smTerm(hi); let sp := smChar(32); let y := smTerm(lo); smText(")"));
+  let c := smName(")) (assert (bvule (wlen io", e);
+  smText(") (_ bv17592186044416 64))) ")
+
+partial def smByteBufCheck(e: u64) : u64 :=
+  let op := cell(e);
+  let a := cell(e + 2);
+  if op = 126 || op = 98 || op = 99 then 0 else
+  if op = 127 then (
+    if cell(e + 8) != 15 then smCheckArgs(a) else
+    let dst := cell(cell(a + 5) + 5);
+    let ref := if cell(dst) = 96 then cell(cell(dst + 2) + 7) else cell(dst + 7);
+    let oldId := smVarId(ref);
+    let args := smCheckArgs(a);
+    let m := if cell(dst) = 5 then smMutate(ref, true) else 0;
+    let newId := smVarId(ref);
+    let g0 := smName("(assert (bvule io", e);
+    let g1 := smText(" (_ bv1 64))) (assert (bvuge (bblen v");
+    let g2 := smNumber(newId);
+    let g3 := smName(") (bblen v", oldId);
+    smText("))) ")) else
+  if op = 96 || op = 125 then (let c := smCheck(a); smMutate(cell(a + 7), true)) else
+  if op = 123 || op = 124 then (
+    let c := smCheck(a);
+    let f := smAssertWordsLen(e, a, 0, true);
+    if op = 124 then smMutate(cell(a + 7), false) else 0) else
+  if op = 94 || op = 95 then (
+    let lo := cell(a + 5);
+    let hi := cell(lo + 5);
+    let ca := smCheck(a);
+    let c0 := smCheck(lo);
+    let c1 := smCheck(hi);
+    let mark := smStart();
+    let p0 := smText("(and (bvule ");
+    let p1 := smTerm(lo);
+    let p2 := smChar(32);
+    let p3 := smTerm(hi);
+    let p4 := smText(") (bvule ");
+    let p5 := smTerm(hi);
+    let p6 := smText(" (bblen ");
+    let p7 := smTerm(a);
+    let p8 := smText(")))");
+    let proved := smProve(mark, e, "cannot prove byteBufSlice bounds: lo <= hi <= len");
+    let f := smAssertWordsLen(e, lo, hi, false);
+    if op = 95 then smMutate(cell(a + 7), false) else 0) else
+  let args := smCheckArgs(a);
+  if op = 86 || op = 87 || op = 93 then 0 else
+  if op = 85 || op = 90 then (
+    let n := if op = 85 then a else cell(a + 5);
+    let mark := smStart();
+    let p0 := smText("(bvule ");
+    let p1 := smTerm(n);
+    let p2 := smText(" (_ bv17592186044416 64))");
+    smProve(mark, e, "cannot prove ByteBuf length <= 2^44")) else
+  if op = 88 || op = 89 then (
+    let mark := smStart();
+    let p0 := smText("(bvult ");
+    let p1 := smTerm(cell(a + 5));
+    let p2 := smText(" (bblen ");
+    let p3 := smTerm(a);
+    let p4 := smText("))");
+    smProve(mark, e, "cannot prove ByteBuf index < length")) else
+  if op = 91 then (
+    let mark := smStart();
+    let p0 := smText("(bvule ");
+    let p1 := smTerm(cell(a + 5));
+    let p2 := smText(" (bblen ");
+    let p3 := smTerm(a);
+    let p4 := smText("))");
+    smProve(mark, e, "cannot prove byteBufTrunc length <= len")) else
+  if op = 97 then (
+    let mark := smStart();
+    let p0 := smText("(bvult (bblen ");
+    let p1 := smTerm(a);
+    let p2 := smText(") (_ bv17592186044416 64))");
+    smProve(mark, e, "cannot prove byteBufPush length < 2^44")) else
+  if op = 120 then (
+    let mark := smStart();
+    let p0 := smText("(bvule (wlen ");
+    let p1 := smTerm(cell(a + 5));
+    let p2 := smText(") (bvsub (_ bv17592186044416 64) (bblen ");
+    let p3 := smTerm(a);
+    let p4 := smText(")))");
+    smProve(mark, e, "cannot prove byteBufAppend total length <= 2^44")) else
+  if op = 121 || op = 122 then (
+    let wi := cell(a + 5);
+    let mark := smStart();
+    let p0 := smText("(and (bvule ");
+    let p1 := smTerm(wi);
+    let p2 := smText(" (_ bv2199023255551 64)) (bvule (bvadd (bvmul ");
+    let p3 := smTerm(wi);
+    let p4 := smText(" (_ bv8 64)) (_ bv8 64)) (bblen ");
+    let p5 := smTerm(a);
+    let p6 := smText(")))");
+    smProve(mark, e, "cannot prove ByteBuf 64-bit word index in bounds")) else
+  let dOff := cell(a + 5);
+  let src := cell(dOff + 5);
+  let sOff := cell(src + 5);
+  let n := cell(sOff + 5);
+  let mark := smStart();
+  let q0 := smText("(and (bvule ");
+  let q1 := smTerm(dOff);
+  let q2 := smText(" (bblen ");
+  let q3 := smTerm(a);
+  let q4 := smText(")) (and (bvule ");
+  let q5 := smTerm(n);
+  let q6 := smText(" (bvsub (bblen ");
+  let q7 := smTerm(a);
+  let q8 := smText(") ");
+  let q9 := smTerm(dOff);
+  let q10 := smText(")) (and (bvule ");
+  let q11 := smTerm(sOff);
+  let q12 := smText(" (wlen ");
+  let q13 := smTerm(src);
+  let q14 := smText(")) (bvule ");
+  let q15 := smTerm(n);
+  let q16 := smText(" (bvsub (wlen ");
+  let q17 := smTerm(src);
+  let q18 := smText(") ");
+  let q19 := smTerm(sOff);
+  let q20 := smText(")))))");
+  smProve(mark, e, "cannot prove byteBufCopy bounds")
+
+partial def osAssertErrIds(e: u64, cases: u64) : u64 :=
+  if cases = 0 then 0 else
+  let a := smName(" (= (select io", e);
+  let b := smText(" (_ bv1 64)) (_ bv");
+  let c := smNumber(cell(cases));
+  let d := smText(" 64))");
+  osAssertErrIds(e, cell(cases + 1))
+
+partial def osCheckCall(e: u64, op: u64) : u64 :=
+  let a := cell(e + 2);
+  if op = 101 || op = 102 then (
+    let mark := smStart();
+    let p0 := smText("(bvult ");
+    let p1 := smTerm(a);
+    let p2 := smText(" fire_argc)");
+    smProve(mark, e, "cannot prove Cli.arg index < Cli.argc()")) else
+  if op = 107 || op = 108 || op = 109 then (
+    let target := cell(a + 5);
+    let f0 := smName("(assert (bvule (select io", e);
+    let f1 := smText(" (_ bv0 64)) (wlen ");
+    let f2 := smTerm(target);
+    let f3 := smText("))) ");
+    let s0 := smName("(assert (or (= (select io", e);
+    let s1 := smText(" (_ bv1 64)) (_ bv0 64))");
+    let s2 := osAssertErrIds(e, osErrCases(op));
+    smText(")) ")) else
+  if op = 117 then (
+    let arg1 := cell(a + 5);
+    let targetRef := if cell(arg1) = 96 then cell(cell(arg1 + 2) + 7) else cell(arg1 + 7);
+    let newId := smVarId(targetRef);
+    let f0 := smName("(assert (=> (and (= (select io", e);
+    let f1 := smText(" (_ bv1 64)) (_ bv0 64)) (distinct (select io");
+    let f2 := smNumber(e);
+    let f3 := smText(" (_ bv0 64)) (_ bv0 64))) (bvugt (bblen v");
+    let f4 := smNumber(newId);
+    let f5 := smText(") (_ bv0 64)))) ");
+    let s0 := smName("(assert (or (= (select io", e);
+    let s1 := smText(" (_ bv1 64)) (_ bv0 64))");
+    let s2 := osAssertErrIds(e, osErrCases(op));
+    smText(")) ")) else
+  if osPairOp(op) then (
+    let s0 := smName("(assert (or (= (select io", e);
+    let s1 := smText(" (_ bv1 64)) (_ bv0 64))");
+    let s2 := osAssertErrIds(e, osErrCases(op));
+    smText(")) ")) else 0
+
+-- Codegen for ByteBuf, Stat, lit, Float.* (ARM64 + x64)
+partial def bbSymbol(op: u64) : u64 :=
+  if op = 85 then "fire_os_buf_alloc" else if op = 86 then "fire_os_buf_len" else
+  if op = 87 then "fire_os_buf_cap" else if op = 88 then "fire_os_buf_get" else
+  if op = 89 then "fire_os_buf_set" else if op = 90 then "fire_os_buf_grow" else
+  if op = 91 then "fire_os_buf_trunc" else if op = 92 then "fire_os_buf_copy" else
+  if op = 93 then "fire_os_buf_free" else if op = 97 then "fire_os_buf_push" else
+  if op = 120 then "fire_os_buf_append" else if op = 121 then "fire_os_buf_get64" else
+  "fire_os_buf_set64"
+
+partial def bbEmitSlice(e: u64, dst: u64) : u64 :=
+  let sl := cell(e + 13);
+  let a := cell(e + 2);
+  let lo := cell(a + 5);
+  let hi := cell(lo + 5);
+  if targetX64() then (
+    let br := xExpr(a, false);
+    let lr := xExpr(lo, false);
+    let hr := xExpr(hi, false);
+    let l0 := xLoad(0, br);
+    let d0 := xThree(72, 139, 0);
+    let l1 := xLoad(1, lr);
+    let ad := xWordOp(10, 0);
+    let s0 := xStore(0, sl);
+    let l2 := xLoad(0, hr);
+    let sb := xWordOp(11, 0);
+    let s1 := xStore(0, sl + 8);
+    let pt := xLoad(0, 4096 + sl);
+    xStore(0, dst)) else
+  let br := cgExpr(a, false);
+  let lr := cgExpr(lo, false);
+  let hr := cgExpr(hi, false);
+  let l0 := loadReg(9, br);
+  let d0 := emit(4181721385); -- ldr x9, [x9]
+  let l1 := loadReg(10, lr);
+  let l2 := loadReg(11, hr);
+  let ad := wordOp(10, 0, 9, 9, 10);
+  let sb := wordOp(11, 0, 10, 11, 10);
+  let s0 := storeReg(9, sl);
+  let s1 := storeReg(10, sl + 8);
+  let pt := loadReg(9, 4096 + sl);
+  storeReg(9, dst)
+
+partial def bbEmitStatNew(e: u64, dst: u64) : u64 :=
+  let sl := cell(e + 13);
+  if targetX64() then (
+    let z := xTwo(49, 192);
+    let z0 := xStore(0, sl); let z1 := xStore(0, sl + 8);
+    let z2 := xStore(0, sl + 16); let z3 := xStore(0, sl + 24);
+    let z4 := xStore(0, sl + 32); let z5 := xStore(0, sl + 40);
+    let z6 := xStore(0, sl + 48); let z7 := xStore(0, sl + 56);
+    let pt := xLoad(0, 4096 + sl);
+    xStore(0, dst)) else
+  let pt := loadReg(9, 4096 + sl);
+  let s0 := emit(2835381567); -- stp xzr, xzr, [x9, #0]
+  let s1 := emit(2835447103); -- stp xzr, xzr, [x9, #16]
+  let s2 := emit(2835512639); -- stp xzr, xzr, [x9, #32]
+  let s3 := emit(2835578175); -- stp xzr, xzr, [x9, #48]
+  storeReg(9, dst)
+
+partial def bbEmitStatGet(e: u64, dst: u64) : u64 :=
+  let f := cell(e + 8);
+  if targetX64() then (
+    let sr := xExpr(cell(e + 2), false);
+    let l0 := xLoad(0, sr);
+    let ld := if f = 0 then xThree(72, 139, 0) else (let a := xThree(72, 139, 64); xByte(f * 8));
+    xStore(0, dst)) else
+  let sr := cgExpr(cell(e + 2), false);
+  let l0 := loadReg(9, sr);
+  let ld := emit(4181721385 + f * 1024);
+  storeReg(9, dst)
+
+partial def bbEmitLit(e: u64, dst: u64) : u64 :=
+  let sl := cell(e + 13);
+  let buf := cell(e + 11);
+  let len := cell(e + 8);
+  if targetX64() then (
+    let p := xLiteral(0, buf, len);
+    let s0 := xStore(0, sl);
+    let n := xImm(len);
+    let s1 := xStore(0, sl + 8);
+    let pt := xLoad(0, 4096 + sl);
+    xStore(0, dst)) else
+  let p := literal(9, buf, len);
+  let s0 := storeReg(9, sl);
+  let n := imm(9, len);
+  let s1 := storeReg(9, sl + 8);
+  let pt := loadReg(9, 4096 + sl);
+  storeReg(9, dst)
+
+partial def bbEmit(e: u64, dst: u64) : u64 :=
+  let op := cell(e);
+  let args := cell(e + 2);
+  let x64 := targetX64();
+  if op = 96 || op = 123 || op = 124 || op = 125 then
+    (if x64 then xMove(dst, xExpr(args, false)) else cgInto(args, false, dst)) else
+  if op = 94 || op = 95 then bbEmitSlice(e, dst) else
+  if op = 98 then bbEmitStatNew(e, dst) else
+  if op = 99 then bbEmitStatGet(e, dst) else
+  if op = 126 then bbEmitLit(e, dst) else
+  let values := if x64 then xArgs(args) else cgArgs(args, false);
+  let pass := if x64 then xPassArgs(args, 0) else cgPass(args, 0);
+  let sym := if op = 127 then floatSymbol(cell(e + 8)) else bbSymbol(op);
+  let call := if x64 then xExternal(sym) else external(sym);
+  if x64 then xStore(0, dst) else storeReg(0, dst)

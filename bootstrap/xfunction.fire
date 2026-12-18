@@ -81,9 +81,11 @@ partial def xEvals(d: u64, count: u64) : u64 :=
 partial def xMain(first: u64) : u64 :=
   let start := entry(xPc());
   let enter := xEnter(32);
+  let args := if cell(114) != 0 then xExternal("fire_os_init_args") else 0;
   let count := xEvals(first, 0);
-  if count = 0 then fail(0, "add #eval to build an executable") else
-  let zero := xTwo(49, 192);
+  if count > 0 then (let zero := xTwo(49, 192); xLeave()) else
+  let d := cgMainEntryCheck(cgCheckedMain(first));
+  let call := xCall(d);
   xLeave()
 partial def xGenerate(first: u64) : u64 :=
   let code := objText();

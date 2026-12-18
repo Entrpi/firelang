@@ -25,6 +25,7 @@ help() {
             if [ "$1" = check ] && [ -f "$root/bootstrap/proofcache.c" ]; then
                 echo '  --incremental  reuse eligible proofs (native SQLite helper)'
             fi ;;
+        axioms) echo 'usage: fire axioms [FILE] [--lib SYMBOL] [--system]' ;;
         port|transpile) echo "usage: fire $1 [--from zig|rust] FILE ... [-o OUT.fire]
   Translate scalar .zig and .rs files to checked Fire, dependencies first.
   Use firec $1 for native checking and --map NAME:COUNT (one file)." ;;
@@ -52,6 +53,7 @@ $profiles" ;;
   add NAME@VERSION --sha256 HASH | add PATH.firepkg
   pkg init NAME | pkg verify | pack | publish (--dry-run | --yes)
   check [FILE] [--json]       prove without running
+  axioms [FILE]               verify proofs and report external runtime axioms
   port / transpile FILE ...   translate scalar Zig or Rust to checked Fire
   explain [FILE]              show proof-guided rewrites and loop plans
   build [FILE] [-o PATH] [--target TARGET] [PROFILE]
@@ -180,7 +182,8 @@ case $action in
         exec python3 -E -s "$root/fire" "$@" ;;
     verify|wasm|emit-c|zig-lib) exec python3 "$root/fire" "$@" ;;
     code) ensure_compiler; shift; exec /bin/sh "$root/harness/launch.sh" "$@" ;;
-    pkg|pack|publish|search|add|init|ainit|worktree|check|explain|build|run|fmt|test|doctor|tune|evolve|climb) ;;
+    --axioms) action=axioms ;;
+    pkg|pack|publish|search|add|init|ainit|worktree|check|explain|build|run|fmt|test|doctor|tune|evolve|climb|axioms) ;;
     *) usage ;;
 esac
 shift
@@ -245,17 +248,20 @@ case "$action:${1:-}" in
         "$root/firec" "$action" "$stage/maps.fire" -o "$out"
         exit ;;
 esac
-target=; triple=; out=; suffix=; profile=; input=; fmt_check=no; lib_sym=; incremental=no
+target=; triple=; out=; suffix=; profile=; input=; fmt_check=no; lib_sym=; incremental=no; sys_mode=no
 while [ $# -gt 0 ]; do
     case $1 in
         -h|--help) help "$action"; exit ;;
         --check) [ "$action" = fmt ] || usage; fmt_check=yes ;;
+        --axioms) case $action in check|axioms) action=axioms ;; *) usage ;; esac ;;
+        --system) [ "$action" = axioms ] || usage; sys_mode=yes ;;
         --incremental)
             [ "$action:$incremental" = check:no ] || usage
             [ -f "$root/bootstrap/proofcache.c" ] || fail '--incremental requires a Fire source checkout'
             incremental=yes ;;
         --lib|--lib=*)
-            [ "$action" = build ] && [ -z "$lib_sym" ] || usage
+            case $action in build|axioms) ;; *) usage ;; esac
+            [ -z "$lib_sym" ] || usage
             if [ "$1" = --lib ]; then [ $# -ge 2 ] || usage; shift; lib_sym=$1
             else lib_sym=${1#--lib=}; fi
             case $lib_sym in [A-Za-z_]*[!A-Za-z0-9_]*|''|[!A-Za-z_]*) fail "invalid export symbol: $lib_sym" ;; esac ;;
@@ -333,6 +339,100 @@ case $action in
             "$compiler" "--$action" < "$input"
         fi
         printf 'checked %s\n' "$original_input"; exit ;;
+    axioms)
+        [ -z "$lib_sym" ] || [ "$sys_mode" = no ] || fail 'choose either --lib or --system'
+        new_work "${TMPDIR:-/tmp}"
+        if [ "$sys_mode" = yes ]; then
+            mode_str='system (unproved)'
+            proof_str='skipped (--system)'
+            "$compiler" --system < "$input" > "$work/main.o"
+        elif [ -n "$lib_sym" ]; then
+            mode_str="--lib $lib_sym"
+            proof_str='verified'
+            "$compiler" --check < "$input"
+            "$compiler" --lib "$lib_sym" < "$input" > "$work/main.o"
+        else
+            mode_str='checked'
+            proof_str='verified'
+            "$compiler" --check < "$input"
+            "$compiler" < "$input" > "$work/main.o"
+        fi
+        if [ "$sys_mode" = yes ]; then
+            caps='unproved (--system)'
+        else
+            caps=$(awk '
+                {
+                    gsub(/"([^"\\]|\\.)*"/, " ")
+                    sub(/--.*/, "")
+                    text = text " " $0
+                }
+                END {
+                    has_eval = (text ~ /(^|[ \t])#eval([ \t]|$)/)
+                    rest = text
+                    while (match(rest, /uses[ \t]*\[[^]]*\]/)) {
+                        seg = substr(rest, RSTART, RLENGTH)
+                        rest = substr(rest, RSTART + RLENGTH)
+                        sub(/^uses[ \t]*\[/, "", seg); sub(/\]$/, "", seg)
+                        n = split(seg, parts, ",")
+                        for (i = 1; i <= n; ++i) {
+                            gsub(/^[ \t]+|[ \t]+$/, "", parts[i])
+                            if (parts[i] != "" && !seen[parts[i]]++) {
+                                list = (list ? list ", " : "") parts[i]
+                            }
+                        }
+                    }
+                    if (has_eval) list = (list ? list ", " : "") "#eval (ambient)"
+                    print (list ? list : "none")
+                }
+            ' < "$input")
+        fi
+        if [ "$(uname -s)" = Darwin ]; then
+            raw_syms=$(nm -uj "$work/main.o" 2>/dev/null || nm -u "$work/main.o" | awk '{print $NF}')
+            syms=$(printf '%s\n' "$raw_syms" | sed 's/^_//' | LC_ALL=C sort -u)
+        else
+            syms=$(nm -u "$work/main.o" | awk '{print $NF}' | LC_ALL=C sort -u)
+        fi
+        printf 'axioms: %s\nmode: %s\nproof: %s\ncapabilities: %s\n' \
+            "$original_input" "$mode_str" "$proof_str" "$caps"
+        sym_count=0
+        nonstd_count=0
+        nonstd_list=''
+        sym_lines=''
+        nl='
+'
+        for sym in $syms; do
+            [ -n "$sym" ] || continue
+            sym_count=$((sym_count + 1))
+            origin=''
+            case $sym in
+                fire_os_*) origin='standard: runtime/os.c' ;;
+                fire_f64_*) origin='standard: runtime/float.c' ;;
+                fire_heap_*) origin='standard: runtime/heap.c' ;;
+                fire_disk_*) origin='standard: runtime/disk.c' ;;
+                fire_distances|fire_distances_cell) origin='standard: runtime/distances.c' ;;
+                fire_parallel) origin='standard: runtime/parallel.m' ;;
+                fire_tools_*) origin='standard: runtime/tools' ;;
+                printf|putchar) origin='standard: libc/stdio' ;;
+                __gmpz_*|__gmp_printf) origin='standard: gmp/nat' ;;
+                *)
+                    origin='NON-STANDARD'
+                    nonstd_count=$((nonstd_count + 1))
+                    nonstd_list="${nonstd_list:+$nonstd_list, }$sym" ;;
+            esac
+            sym_lines="${sym_lines}  $sym [$origin]$nl"
+        done
+        printf 'external_symbols (%d):\n' "$sym_count"
+        if [ "$sym_count" -eq 0 ]; then
+            printf '  (none)\n'
+        else
+            printf '%s' "$sym_lines"
+        fi
+        if [ "$nonstd_count" -eq 0 ]; then
+            printf 'non_standard_symbols: none\n'
+        else
+            printf 'non_standard_symbols (%d): %s\n' "$nonstd_count" "$nonstd_list"
+        fi
+        exit ;;
     test|fmt) project_files; exit ;;
     run) dir=${TMPDIR:-/tmp} ;;
     build|tune|evolve)
@@ -391,7 +491,7 @@ if [ -n "$target" ]; then
     esac
     set --
     # The host nm need not support the target's object format.
-    imports=$(LC_ALL=C grep -aoE 'fire_distances|fire_heap_|fire_disk_|fire_tools_[a-z]+' "$work/main.o" || :)
+    imports=$(LC_ALL=C grep -aoE 'fire_distances|fire_heap_|fire_disk_|fire_os_|fire_f64_|fire_tools_[a-z]+' "$work/main.o" || :)
     case $imports in *fire_tools_*)
         case $target in
             linux-x64|linux-arm64) ;;
@@ -410,7 +510,10 @@ if [ -n "$target" ]; then
     case $imports in *fire_disk_*) set -- "$@" -pthread "$root/runtime/disk.c" ;; esac
     case $imports in *fire_distances*) set -- "$@" -DFIRE_GRID_CPU_ONLY "$root/runtime/distances.c" ;; esac
     case $imports in *fire_heap_*) set -- "$@" "$root/runtime/heap.c" ;; esac
-    case $target:$imports in linux-*:*fire_heap_*|linux-*:*fire_tools_*) set -- "$@" -pthread ;; esac
+    case $imports in *fire_os_*) set -- "$@" -std=c11 "$root/runtime/os.c" ;; esac
+    case $imports in *fire_f64_*) set -- "$@" -std=c11 "$root/runtime/float.c" ;; esac
+    case $target:$imports in linux-*:*fire_f64_*) set -- "$@" -lm ;; esac
+    case $target:$imports in linux-*:*fire_heap_*|linux-*:*fire_tools_*|linux-*:*fire_os_*) set -- "$@" -pthread ;; esac
     zig cc -target "$triple" -s ${opt_flag:+"$opt_flag"} "$work/main.o" "$@" -o "$work/program$suffix"
 else
     kind=program

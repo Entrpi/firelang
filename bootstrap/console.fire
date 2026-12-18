@@ -3,6 +3,7 @@
 -- Keep stdio for the entire program if any evaluation needs it: mixing
 -- buffered and unbuffered stdout could reorder effects or map output.
 partial def wordConsole(d: u64) : bool :=
+  if cell(112) != 0 || cell(113) != 0 || cell(114) != 0 || cell(115) != 0 || cell(118) != 0 then false else
   if d = 0 then true else
   if cell(d) = 4 && (cell(d + 13) != 0 || cell(d + 3) != 1) then false else
   if cell(d) != 4 && cell(d + 15) != 0 then false else

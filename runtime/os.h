@@ -103,6 +103,10 @@ uint64_t fire_os_buf_get(const FireByteBuf *buf, uint64_t index);
 FireByteBuf *fire_os_buf_set(FireByteBuf *buf, uint64_t index, uint64_t value);
 FireByteBuf *fire_os_buf_copy(FireByteBuf *dst, uint64_t dst_off,
                               const FireBytes *src, uint64_t src_off, uint64_t n);
+FireByteBuf *fire_os_buf_push(FireByteBuf *b, uint64_t byte);
+FireByteBuf *fire_os_buf_append(FireByteBuf *b, const FireBytes *src);
+uint64_t fire_os_buf_get64(const FireByteBuf *b, uint64_t word_idx);
+FireByteBuf *fire_os_buf_set64(FireByteBuf *b, uint64_t word_idx, uint64_t val);
 
 /* Io (pair-returning ops yield FireBuffer[2] = { value, error }; status ops yield 0 or error) */
 FireBuffer *fire_os_open(const FireBytes *path, uint64_t flags, uint64_t mode);

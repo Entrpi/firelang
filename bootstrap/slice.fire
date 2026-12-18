@@ -3,7 +3,7 @@
 -- Globals: 108 = program uses slices (SMT prelude), 109 = decl has slices.
 
 partial def sliceIsAny(ty: u64) : bool :=
-  ty = 6 || ty = 7 || ty >= 9
+  ty = 6 || ty = 7 || ty = 9 || ty = 10 || ty = 11
 
 partial def sliceIsOp(op: u64) : bool :=
   (op >= 43 && op <= 45) || (op >= 81 && op <= 84)
@@ -116,10 +116,12 @@ partial def ownMutHits(ref: u64, cur: u64) : u64 :=
 partial def ownCheckNoMutDup(first: u64, cur: u64) : u64 :=
   if cur = 0 then 0 else
   let ty := cell(cur + 6);
-  let chk := if cell(cur) = 5 && (ty = 7 || ty = 10) then (
+  let chk := if cell(cur) = 5 && (ty = 7 || ty = 10 || ty = 13 || ty = 15) then (
     if ownMutHits(cell(cur + 7), first) > 1 then
       fail(pos(cell(cur + 1)), if ty = 7 then "cannot pass the same MutWords slice more than once in a call"
-           else "cannot pass the same MutBytes slice more than once in a call")
+           else if ty = 10 then "cannot pass the same MutBytes slice more than once in a call"
+           else if ty = 13 then "cannot pass the same MutByteBuf more than once in a call"
+           else "cannot pass the same MutStat more than once in a call")
     else 0
   ) else 0;
   ownCheckNoMutDup(first, cell(cur + 5))

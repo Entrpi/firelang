@@ -40,8 +40,10 @@ if [ "${host%% *}" = Linux ]; then
             case $imports in *__gmp*) set -- "$@" -lgmp ;; esac
             case $imports in *fire_disk_*) set -- "$@" -O2 "${0%/*}/../runtime/disk.c" ;; esac
             case $imports in *fire_heap_*) set -- "$@" -O3 "${0%/*}/../runtime/heap.c" ;; esac
+            case $imports in *fire_os_*) set -- "$@" -std=c11 -O2 "${0%/*}/../runtime/os.c" ;; esac
+            case $imports in *fire_f64_*) set -- "$@" -std=c11 -O2 "${0%/*}/../runtime/float.c" -lm ;; esac
             case $imports in *fire_distances*) set -- "$@" -O3 -DFIRE_GRID_CPU_ONLY "${0%/*}/../runtime/distances.c" ;; esac
-            case $imports in *fire_heap_*|*fire_disk_*|*fire_tools_*) set -- "$@" -pthread ;; esac
+            case $imports in *fire_heap_*|*fire_disk_*|*fire_os_*|*fire_tools_*) set -- "$@" -pthread ;; esac
             case $profile in
                 release|fast) set -- "$@" -Wl,-O1 -s ;;
                 small) set -- "$@" -Wl,--gc-sections -Wl,-O1 -s ;;
@@ -110,13 +112,15 @@ if [ "$kind" = program ] || [ "$kind" = tune ] || [ "$kind" = evolve ]; then
         fi
         set -- "$@" "$tool_work/tools.a" ;;
     esac
-    heap=no; maps=no; disk=no
+    heap=no; maps=no; disk=no; os=no; flt=no
     case $imports in *_fire_disk_*) disk=yes ;; esac
     case $imports in *_fire_heap_*) heap=yes ;; esac
+    case $imports in *_fire_os_*) os=yes ;; esac
+    case $imports in *_fire_f64_*) flt=yes ;; esac
     case $imports in *_fire_parallel*|*_fire_distances*) maps=yes ;; esac
     if [ "$maps" = no ]; then
         if [ "$kind" != program ]; then echo "firec $kind requires a checked map" >&2; exit 1; fi
-        if [ "$heap" = no ] && [ "$disk" = no ]; then exec "$link_tools/ld" "$@"; fi
+        if [ "$heap" = no ] && [ "$disk" = no ] && [ "$os" = no ] && [ "$flt" = no ]; then exec "$link_tools/ld" "$@"; fi
     fi
     if [ -n "$cache" ]; then
         hashes=$(cache_hashes) && runtime_key=$(cache_key "$arch" "$hashes") || cache=
@@ -139,6 +143,14 @@ if [ "$kind" = program ] || [ "$kind" = tune ] || [ "$kind" = evolve ]; then
     if [ "$heap" = yes ]; then
         runtime_object heap -O3 -c "$root/runtime/heap.c"
         set -- "$@" "$bridge/heap.o"
+    fi
+    if [ "$os" = yes ]; then
+        runtime_object os -std=c11 -O2 -c "$root/runtime/os.c"
+        set -- "$@" "$bridge/os.o"
+    fi
+    if [ "$flt" = yes ]; then
+        runtime_object float -std=c11 -O2 -c "$root/runtime/float.c"
+        set -- "$@" "$bridge/float.o"
     fi
     if [ "$maps" = yes ] && [ "$arch" = x86_64 ]; then
         runtime_object pairs -O3 -DFIRE_GRID_CPU_ONLY -c "$root/runtime/distances.c"

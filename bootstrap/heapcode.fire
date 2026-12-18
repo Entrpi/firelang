@@ -1,13 +1,13 @@
 -- Checked Buffer and View values each occupy one word. Only the checker
 -- decides when ownership moves; lowering never infers liveness from slots.
 partial def cgHasOwner(p: u64) : bool :=
-  if p = 0 then false else cell(p + 1) = 4 || cgHasOwner(cell(p + 2))
+  if p = 0 then false else cell(p + 1) = 4 || cell(p + 1) = 12 || cgHasOwner(cell(p + 2))
 
 partial def cgHeapCall(op: u64) : u64 :=
   let name := if op = 60 then "fire_heap_failure" else if op = 61 then "fire_heap_status" else
               if op = 62 then "fire_heap_success" else if op = 34 then "fire_heap_new" else if op = 35 then "fire_heap_len" else
               if op = 36 then "fire_heap_get" else if op = 37 then "fire_heap_set" else
-              if op = 38 then "fire_heap_drop" else if op = 40 then "fire_heap_map" else
+              if op = 38 then "fire_heap_drop" else if op = 93 then "fire_os_buf_free" else if op = 40 then "fire_heap_map" else
               if op = 41 then "fire_heap_map_in_place" else if op = 63 then "fire_heap_for" else
               if op = 69 then "fire_heap_for_range" else fail(0, "invalid heap operation");
   if targetX64() then xExternal(name) else external(name)
@@ -32,11 +32,12 @@ partial def cgHeapEmit(e: u64, dst: u64) : u64 :=
 
 -- Automatic drops run only after the body has written its result. Ignore
 -- the runtime's zero return; the body slot (including a nat) stays live.
-partial def cgHeapDrop(slot: u64) : u64 :=
+partial def cgHeapDrop(slot: u64, ty: u64) : u64 :=
   let arg := if targetX64() then xPass(0, slot) else loadReg(0, slot);
-  cgHeapCall(38)
+  cgHeapCall(if ty = 12 then 93 else 38)
 
 partial def cgHeapDropParams(p: u64) : u64 :=
   if p = 0 then 0 else
-  let drop := if cell(p + 1) = 4 && cell(p + 6) = 0 then cgHeapDrop(cell(p + 3)) else 0;
+  let ty := cell(p + 1);
+  let drop := if (ty = 4 || ty = 12) && cell(p + 6) = 0 then cgHeapDrop(cell(p + 3), ty) else 0;
   cgHeapDropParams(cell(p + 2))
