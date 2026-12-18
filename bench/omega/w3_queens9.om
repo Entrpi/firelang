@@ -1,0 +1,65 @@
+om2
+fn push board ulong col ulong to ulong
+  ret add mul board 100 col
+end
+
+fn last board ulong to ulong
+  ret rem board 100
+end
+
+fn pop board ulong to ulong
+  ret div board 100
+end
+
+fn safe board ulong col ulong dist ulong to ulong
+  while gt board 0 bound 16
+    c = last board
+    if or eq c col or eq add c dist col eq add col dist c
+      ret 0
+    end
+    board = pop board
+    dist = add dist 1
+  end
+  ret 1
+end
+
+fn search n ulong remaining ulong board ulong col ulong to ulong
+  if eq remaining 0
+    ret 1
+  end
+  if gt col n
+    ret 0
+  end
+  if eq safe board col 1 1
+    a = search n sub remaining 1 push board col 1
+    b = search n remaining board add col 1
+    ret add a b
+  end
+  ret search n remaining board add col 1
+end
+
+fn put_u64 v ulong to void
+  b = new uchar 32 0
+  i = ulong 0
+  if eq v 0
+    put b 0 48
+    i = ulong 1
+  else
+    while gt v 0 bound 32
+      put b i uchar add 48 rem v 10
+      v = div v 10
+      i = add i 1
+    end
+  end
+  o = new uchar 33 0
+  for j ulong i bound 32
+    put o j get b sub sub i 1 j
+  end
+  put o i 10
+  w = write 1 o 0 add i 1
+end
+
+fn main to int
+  put_u64 search 9 9 0 1
+  ret 0
+end

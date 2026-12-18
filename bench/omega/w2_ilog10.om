@@ -1,0 +1,126 @@
+om2
+fn ilog x ulong to ulong
+  req gt x 0
+  if lt x 10000000000
+    if lt x 100000
+      if lt x 100
+        if lt x 10
+          ret 0
+        else
+          ret 1
+        end
+      else
+        if lt x 1000
+          ret 2
+        else
+          if lt x 10000
+            ret 3
+          else
+            ret 4
+          end
+        end
+      end
+    else
+      if lt x 10000000
+        if lt x 1000000
+          ret 5
+        else
+          ret 6
+        end
+      else
+        if lt x 100000000
+          ret 7
+        else
+          if lt x 1000000000
+            ret 8
+          else
+            ret 9
+          end
+        end
+      end
+    end
+  else
+    if lt x 1000000000000000
+      if lt x 1000000000000
+        if lt x 100000000000
+          ret 10
+        else
+          ret 11
+        end
+      else
+        if lt x 10000000000000
+          ret 12
+        else
+          if lt x 100000000000000
+            ret 13
+          else
+            ret 14
+          end
+        end
+      end
+    else
+      if lt x 100000000000000000
+        if lt x 10000000000000000
+          ret 15
+        else
+          ret 16
+        end
+      else
+        if lt x 1000000000000000000
+          ret 17
+        else
+          if lt x 10000000000000000000
+            ret 18
+          else
+            ret 19
+          end
+        end
+      end
+    end
+  end
+end
+
+fn put_u64 v ulong to void
+  b = new uchar 32 0
+  i = ulong 0
+  if eq v 0
+    put b 0 48
+    i = ulong 1
+  else
+    while gt v 0 bound 32
+      put b i uchar add 48 rem v 10
+      v = div v 10
+      i = add i 1
+    end
+  end
+  o = new uchar 33 0
+  for j ulong i bound 32
+    put o j get b sub sub i 1 j
+  end
+  put o i 10
+  w = write 1 o 0 add i 1
+end
+
+fn main to int
+  s = ulong 42
+  acc = ulong 0
+  for i ulong 10000000
+    s = and add mul s 1103515245 12345 2147483647
+    k = and i 3
+    x = add s 1
+    if eq k 1
+      x = add rem s 10000 1
+    else
+      if eq k 2
+        x = add mul s 1000003 1
+      else
+        if eq k 3
+          x = add mul s 1000000007 1
+        end
+      end
+    end
+    acc = rem add acc ilog x 1000000007
+  end
+  put_u64 acc
+  ret 0
+end

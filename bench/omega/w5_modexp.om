@@ -1,0 +1,50 @@
+om2
+fn modpow base ulong exp ulong m ulong to ulong
+  requires gt m 0
+  requires le m 2147483647
+  requires lt base m
+  acc = ulong 1
+  while gt exp 0 bound 64
+    if eq and exp 1 1
+      acc = rem mul acc base m
+    end
+    base = rem mul base base m
+    exp = shr exp 1
+  end
+  ret acc
+end
+
+fn put_u64 v ulong to void
+  b = new uchar 32 0
+  i = ulong 0
+  if eq v 0
+    put b 0 48
+    i = ulong 1
+  else
+    while gt v 0 bound 32
+      put b i uchar add 48 rem v 10
+      v = div v 10
+      i = add i 1
+    end
+  end
+  o = new uchar 33 0
+  for j ulong i bound 32
+    put o j get b sub sub i 1 j
+  end
+  put o i 10
+  w = write 1 o 0 add i 1
+end
+
+fn main to int
+  s = ulong 42
+  acc = ulong 0
+  for i ulong 1000000
+    s = and add mul s 1103515245 12345 2147483647
+    b = add rem s 1000000006 1
+    e = rem add mul i 17 65537 1000000006
+    r = modpow b e 1000000007
+    acc = rem add acc r 1000000007
+  end
+  put_u64 acc
+  ret 0
+end
