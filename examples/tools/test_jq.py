@@ -1,8 +1,10 @@
 """Regression checks for raw fjq projection, fallback and atomic validation."""
 import argparse
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -71,7 +73,67 @@ def main():
     payload = b'z' * (1048576 - 2)
     check(b'"' + payload + b'"', payload + b'\n', '.')
     check(b'"' + payload + b'!"', b'', '.', error=b'input exceeds 1 MiB')
-    if sys.platform in ('darwin', 'linux'):
+
+    # NEON 16-byte boundary checks (0, 15, 16, 17, 31, 32, 33 bytes).
+    for blen in (0, 15, 16, 17, 31, 32, 33):
+        val = b'a' * blen
+        check(b'["' + val + b'","z"]', val + b'\nz\n', '.[]')
+        check(b'[{"k":"' + val + b'","sib":"' + val + b'","num":123456789012345},{"k":"z"}]',
+              val + b'\nz\n')
+        check(b'[{"a":{"b":"' + val + b'","id":0},"outer":"' + val + b'"},{"a":{"b":"ok"}}]',
+              val + b'\nok\n', '.[].a.b')
+    # Wide prefix lengths (17..32 bytes) and tiny malformed inputs with wide filters.
+    check(b'[{"outer":{"inner":{"value":"x"}},"n":1},{"outer":{"inner":{"value":"ok"}}}]',
+          b'x\nok\n', '.[].outer.inner.value')
+    check(b'[}', b'', '.[].outer.inner.value', error=b'invalid JSON')
+
+    # Escapes, UTF-8, control characters, and raw NUL around byte offsets 0, 15, 16, 17.
+    for pos in (0, 15, 16, 17):
+        pre = b'x' * pos
+        check(b'[{"k":"raw"},{"k":"' + pre + b'\\n"}]', b'raw\n' + pre + b'\n\n')
+        check(b'[{"k":"raw"},{"k":"' + pre + b'\xc3\xa9"}]', b'raw\n' + pre + b'\xc3\xa9\n')
+        check(b'[{"k":"raw"},{"k":"' + pre + b'","' + pre + b'\\n":"1"}]', b'raw\n' + pre + b'\n')
+        check(b'[{"k":"raw"},{"k":"' + pre + b'","sib":"' + pre + b'\\""}]', b'raw\n' + pre + b'\n')
+        check(b'[{"k":"raw"},{"k":"' + pre + b'\x01"}]', b'', error=b'invalid JSON')
+        check(b'[{"k":"raw"},{"k":"' + pre + b'\x00"}]', b'', error=b'invalid JSON')
+        check(b'[{"k":"' + pre + b'"},{"k":"\\u0000"}]', b'', error=b'NUL in JSON string')
+
+    # Sibling edge cases: 16-digit number, leading zero, trailing comma, and heterogeneous rollback.
+    check(b'[{"k":"a","n":1000000000000000},{"k":"b"}]', b'a\nb\n')
+    check(b'[{"k":"a","extra":{"x":[1,"two",{}],"y":"ok"}},{"k":"b"}]', b'a\nb\n')
+    check(b'[{"k":"a","extra":{"x":[1,"\\n"]}},{"k":"b"}]', b'a\nb\n')
+    check(b'[{"k":"a","extra":{"x":[1,01]}}]', b'', error=b'invalid JSON')
+    check(b'[{"k":"a","n":01}]', b'', error=b'invalid JSON')
+    check(b'[{"k":"a"},]', b'', error=b'invalid JSON')
+    check(b'[{"k":"a"},{"x":1,"k":"b"},{"k":"c"}]', b'a\nb\nc\n')
+    check(b'[{"k":"a"}] \t\n\x00\n', b'', error=b'invalid JSON')
+
+    # Regular-file (fstat fast path) checks including empty, NUL, nested run, and 1 MiB bounds.
+    def check_file(blob, expected, query='.[].k', *, raw=True, error=None):
+        nonlocal count
+        with tempfile.NamedTemporaryFile(delete=False) as tf:
+            tf.write(blob)
+            path = Path(tf.name)
+        try:
+            cmd = [exe, *(['-r'] if raw else []), query, str(path)]
+            result = subprocess.run(cmd, capture_output=True, timeout=10)
+            stderr = b'fjq: ' + error + b'\n' if error else b''
+            if (result.returncode != (2 if error else 0) or result.stdout != expected
+                    or result.stderr != stderr):
+                raise AssertionError(f'{query[:48]} on file {blob[:60]!r} returned {result.returncode}, '
+                                     f'{result.stdout[:64]!r}, {result.stderr[:96]!r}')
+            count += 1
+        finally:
+            path.unlink(missing_ok=True)
+
+    check_file(b'', b'', '.', error=b'invalid JSON')
+    check_file(b'["a","b",' + b'"' + b'y' * 33 + b'"]', b'a\nb\n' + b'y' * 33 + b'\n', '.[]')
+    check_file(b'[{"u":{"n":"' + b'p' * 32 + b'"},"z":0},{"u":{"n":"q"},"z":99}]',
+               b'p' * 32 + b'\nq\n', '.[].u.n')
+    check_file(b'[{"k":"a"}\x00]', b'', error=b'invalid JSON')
+    check_file(b'"' + payload + b'"', payload + b'\n', '.')
+    check_file(b'"' + payload + b'!"', b'', '.', error=b'input exceeds 1 MiB')
+    if sys.platform in ('darwin', 'linux') and shutil.which('nm'):
         syms = subprocess.run(['nm', '-u', str(exe)], capture_output=True, text=True)
         if 'cjson' in syms.stdout.lower():
             raise AssertionError('fjq unexpectedly references cJSON symbols')

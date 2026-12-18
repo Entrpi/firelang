@@ -86,9 +86,12 @@ partial def serviceSymbol(op: u64) : u64 :=
 -- Calls with identical arguments can return different values. Never encode
 -- them as applications of the same mathematical function. Each call site
 -- sees an arbitrary result, including calls through effectful wrappers.
+partial def hasMutSlice(p: u64) : bool :=
+  p != 0 && (cell(p + 1) = 7 || cell(p + 1) = 10 || hasMutSlice(cell(p + 2)))
+
 partial def serviceOpaque(e: u64) : bool :=
   let d := cell(e + 7);
-  if d = 0 then serviceCall(e) != 0 else cell(d + 15) >= 2
+  if d = 0 then serviceCall(e) != 0 else cell(d + 15) >= 2 || hasMutSlice(cell(d + 2))
 
 partial def serviceRecord(e: u64) : u64 :=
   let link := alloc(2);

@@ -31,7 +31,7 @@ mkdir "$release"
 drivers='firec firec.cmd bootstrap/driver.ps1 bootstrap/windows.ps1 bootstrap/link.sh bootstrap/build-cache.sh bootstrap/proofcache.c bootstrap/console.tbd bootstrap/project.sh bootstrap/project.ps1 VERSION LICENSE runtime/heap.c runtime/heap.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/metal.m runtime/metal.h runtime/plan.h runtime/parallel.m bench/levenshtein.m'
 # The arm64 kit links tools from a single static archive. Its trusted
 # build inputs are part of the release consistency check, not the kit.
-tool_inputs='bootstrap/tools-runtime.sh harness/base.fire examples/tools/fault.fire examples/tools/tree.fire examples/tools/du_scan.fire examples/tools/du_worker.fire examples/tools/ffd.fire examples/tools/fgrep.fire examples/tools/grep_worker.fire examples/tools/fawk.fire examples/tools/fjq.fire examples/tools/parallel.s examples/tools/search.s runtime/tools/linux_sys.c'
+tool_inputs='bootstrap/tools-runtime.sh examples/tools/core/bytes.fire examples/tools/core/grep.fire examples/tools/core/awk.fire examples/tools/core/jq.fire examples/tools/core/tree.fire examples/tools/core/tools_os.c'
 # Refuse a mixed release if the compiler, CLI or tools change during packaging.
 # shellcheck disable=SC2086
 shasum -a 256 .fire-build/firec bootstrap/*.fire bootstrap/packages.go $drivers $tool_inputs runtime/tools/*.fire > "$work/inputs"

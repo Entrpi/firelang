@@ -63,6 +63,16 @@ def cases():
     # A valid scalar prefix followed by a uniform block can overflow as a group.
     yield f'{LIMIT - 1}\n'.encode() + b'\n' * (BLOCK - 21) + b'1\n' * 257, None, 0
 
+    # Large (> 3 MiB) inputs exercising parallel workers and fallback diagnostics.
+    yield b'ab,12\n' * 600_000, b',', 2
+    yield b'k,123\r\n' * 500_000 + b'k,7\n' + b'k,456\r\n' * 50_000, b',', 2
+    yield b'a,1\n' * 450_000 + b'a,bad\n' + b'a,2\n' * 400_000, b',', 2
+    yield b'a,1\n' * 450_000 + b'a,2\0\n' + b'a,2\n' * 400_000, b',', 2
+    yield b'a,1\n' * 450_000 + f'a,{LIMIT}\n'.encode() + b'a,2\n' * 400_000, b',', 2
+    yield b'a,1\n' * 850_000 + b'a,9', b',', 2
+    yield (b'x' * 600 + b',3\n') * 5500, b',', 2
+    yield b'north 1 2 3 4 56789\n' * 160_000, None, 6
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

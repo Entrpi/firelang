@@ -118,12 +118,12 @@ partial def cgInto(e: u64, tail: bool, dst: u64) : u64 :=
     if op >= 30 && op <= 33 then arrEmit(e, dst) else
     if (op >= 34 && op <= 41) || op = 63 then cgHeapEmit(e, dst) else
     if atomIsOp(op) then atomEmit(e, dst) else
-    if op = 43 then (
+    if op = 43 || op = 81 || op = 84 then (
       let s := cgExpr(cell(e + 2), false);
       let lr := loadReg(9, s);
       let ld := emit(4181722112 + 9 * 32 + 9);
       storeReg(9, dst)
-    ) else if op = 44 then (
+    ) else if op = 44 || op = 82 then (
       let a := cell(e + 2);
       let idx := cell(a + 5);
       let sr := cgExpr(a, false);
@@ -131,9 +131,9 @@ partial def cgInto(e: u64, tail: bool, dst: u64) : u64 :=
       let ls := loadReg(9, sr);
       let li := loadReg(10, ir);
       let ptr := emit(4181721088 + 9 * 32 + 9);
-      let ld := emit(3093329920 + 10 * 65536 + 9 * 32 + 9);
+      let ld := emit((if op = 44 then 3093329920 else 945842176) + 10 * 65536 + 9 * 32 + 9);
       storeReg(9, dst)
-    ) else if op = 45 then (
+    ) else if op = 45 || op = 83 then (
       let a := cell(e + 2);
       let idx := cell(a + 5);
       let val := cell(idx + 5);
@@ -144,8 +144,8 @@ partial def cgInto(e: u64, tail: bool, dst: u64) : u64 :=
       let li := loadReg(10, ir);
       let lv := loadReg(12, vr);
       let ptr := emit(4181721088 + 9 * 32 + 9);
-      let st := emit(3089135616 + 10 * 65536 + 9 * 32 + 12);
-      let mv := emit(704644064 + 12 * 65536 + 9);
+      let st := emit((if op = 45 then 3089135616 else 941647872) + 10 * 65536 + 9 * 32 + 12);
+      let mv := if op = 45 then emit(704644064 + 12 * 65536 + 9) else emit(2453675008 + 12 * 32 + 9);
       storeReg(9, dst)
     ) else
     if op >= 21 then cgLogical(e, dst) else cgBinary(e, dst);

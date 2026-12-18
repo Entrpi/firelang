@@ -1,0 +1,498 @@
+-- Checked core Fire field projection and reduction for fawk, awk_worker, and runtime/tools/{sum,column}.
+-- Must be compiled concatenated after examples/tools/core/bytes.fire.
+-- State AtomicWords st requires >= 11 slots:
+--   0=pos, 1=outUsed, 2=errCode, 3=lineNum, 4=sum (or parsed mode),
+--   5=rowLen (or parsed col), 6=tileLen, 7=fStart, 8=fEnd, 9=longStart, 10=longEnd.
+
+partial def awkIsWs(c: u64) : bool := c = 32 || (c >= 9 && c <= 13)
+
+partial def awkSkipWs(buf: Bytes, p: u64, end: u64) : u64
+  requires end <= byteLen(buf)
+:=
+  if p >= end then end else
+  if awkIsWs(byteGet(buf, p)) then awkSkipWs(buf, p + 1, end) else p
+
+partial def awkSkipNonWs(buf: Bytes, p: u64, end: u64) : u64
+  requires end <= byteLen(buf)
+:=
+  if p >= end then end else
+  if awkIsWs(byteGet(buf, p)) then p else awkSkipNonWs(buf, p + 1, end)
+
+partial def awkFieldStartWs(buf: Bytes, p: u64, end: u64, remCol: u64) : u64
+  requires end <= byteLen(buf)
+:=
+  let s := awkSkipWs(buf, p, end);
+  if remCol <= 1 || s >= end then s else
+  let e := awkSkipNonWs(buf, s, end);
+  awkFieldStartWs(buf, e, end, remCol - 1)
+
+partial def awkFieldStartSep(buf: Bytes, p: u64, end: u64, sep: u64, remCol: u64) : u64
+  requires end <= byteLen(buf)
+:=
+  if p > end then end else
+  if remCol <= 1 then p else
+  let hit := byteFind(buf, p, end, sep);
+  if hit < p || hit >= end then end else
+  awkFieldStartSep(buf, hit + 1, end, sep, remCol - 1)
+
+partial def awkFieldSpanStart(buf: Bytes, lStart: u64, lEnd: u64, sep: u64, col: u64) : u64
+  requires lEnd <= byteLen(buf)
+  requires lStart <= lEnd
+:=
+  if col = 0 then lStart else
+  let s := if sep = 0 then awkFieldStartWs(buf, lStart, lEnd, col)
+           else awkFieldStartSep(buf, lStart, lEnd, sep, col);
+  if s >= lStart && s <= lEnd then s else lEnd
+
+partial def awkFieldSpanEnd(buf: Bytes, fStart: u64, lEnd: u64, sep: u64, col: u64) : u64
+  requires lEnd <= byteLen(buf)
+  requires fStart <= lEnd
+:=
+  if col = 0 || fStart >= lEnd then lEnd else
+  let e := if sep = 0 then awkSkipNonWs(buf, fStart, lEnd)
+           else byteFind(buf, fStart, lEnd, sep);
+  if e >= fStart && e <= lEnd then e else lEnd
+
+partial def awkEqPrefix(buf: Bytes, off: u64, s0: u64, s1: u64, s2: u64, s3: u64) : bool :=
+  4 <= byteLen(buf) && off <= byteLen(buf) - 4 &&
+  byteGet(buf, off) = s0 && byteGet(buf, off + 1) = s1 &&
+  byteGet(buf, off + 2) = s2 && byteGet(buf, off + 3) = s3
+
+partial def awkParseDecCol(buf: Bytes, i: u64, stop: u64, acc: u64) : u64
+  requires stop <= byteLen(buf)
+:=
+  if i >= stop then acc else
+  let c := byteGet(buf, i);
+  if c < 48 || c > 57 then 18446744073709551615 else
+  let d := c - 48;
+  if acc > 1844674407370955161 || (acc = 1844674407370955161 && d > 5) then 18446744073709551614 else
+  awkParseDecCol(buf, i + 1, stop, acc * 10 + d)
+
+-- Parse "sum($N)" or "{print $N}" -> st[4]=mode (0 sum, 1 print), st[5]=N, st[2]=err.
+-- Returns 0 ok, 1 usage error, 2 invalid column number.
+partial def fire_awk_parse(prog: Bytes, st: AtomicWords) : u64 uses [Atomic] :=
+  if atomicLen(st) < 11 then 1 else
+  let n := byteLen(prog);
+  let isSum := n >= 7 && awkEqPrefix(prog, 0, 115, 117, 109, 40) && byteGet(prog, 4) = 36 && byteGet(prog, n - 1) = 41;
+  let isPrn := n >= 10 && awkEqPrefix(prog, 0, 123, 112, 114, 105) &&
+               awkEqPrefix(prog, 4, 110, 116, 32, 36) && byteGet(prog, n - 1) = 125;
+  if !isSum && !isPrn then 1 else
+  let dStart := if isSum then 5 else 8;
+  let dEnd := n - 1;
+  if dStart >= dEnd then 1 else
+  let col := awkParseDecCol(prog, dStart, dEnd, 0);
+  if col >= 18446744073709551614 then (
+    let s2 := atomicStore(st, 2, 5);
+    2
+  ) else
+  let s2 := atomicStore(st, 2, 0);
+  let s4 := atomicStore(st, 4, if isSum then 0 else 1);
+  let s5 := atomicStore(st, 5, col);
+  0
+
+partial def awkRep64(r: u64) : u64 :=
+  if r % 64 = 0 then 1 else
+  if r % 32 = 0 then 2 else
+  if r % 16 = 0 then 4 else
+  if r % 8 = 0 then 8 else
+  if r % 4 = 0 then 16 else
+  if r % 2 = 0 then 32 else 64
+
+partial def awkMulPow2(x: u64, rep: u64) : u64
+  requires x <= 64
+:=
+  if rep = 1 then x else
+  if rep = 2 then x * 2 else
+  if rep = 4 then x * 4 else
+  if rep = 8 then x * 8 else
+  if rep = 16 then x * 16 else
+  if rep = 32 then x * 32 else
+  x * 64
+
+partial def awkFillTile(buf: Bytes, clsOut: MutBytes, i: u64, k: u64, tileLen: u64, rowLen: u64, sep: u64) : u64
+  requires rowLen > 0
+  requires k < rowLen
+  requires rowLen <= byteLen(buf)
+  requires tileLen <= byteLen(clsOut)
+:=
+  if i >= tileLen then 0 else
+  let c := byteGet(buf, k);
+  let blank := if sep = 0 then awkIsWs(c) else c = sep;
+  let cl := (if blank then 1 else 0) + (if c = 13 then 2 else 0) + (if c = 10 then 4 else 0);
+  let w := byteSet(clsOut, i, cl);
+  let nextK := if k + 1 = rowLen then 0 else k + 1;
+  awkFillTile(buf, clsOut, i + 1, nextK, tileLen, rowLen, sep)
+
+partial def awkHasNul(buf: Bytes, lim: u64) : bool
+  requires lim <= byteLen(buf)
+:=
+  let z := byteFind(buf, 0, lim, 0);
+  z < lim
+
+-- Inspect first row of buf; if 1 <= rowLen <= 64 and NUL-free, fill 64B-aligned clsOut.
+partial def fire_awk_build_tile(buf: Bytes, clsOut: MutBytes, st: AtomicWords, sep: u64, col: u64) : u64 uses [Atomic] :=
+  if atomicLen(st) < 11 then 0 else
+  let bLen := byteLen(buf);
+  let probe := if bLen < 64 then bLen else 64;
+  let lf := byteFind(buf, 0, probe, 10);
+  if lf >= probe || lf >= bLen || probe > 64 then (
+    let s5 := atomicStore(st, 5, 0);
+    0
+  ) else
+  let rowLen := lf + 1;
+  if awkHasNul(buf, rowLen) then (
+    let s5 := atomicStore(st, 5, 0);
+    0
+  ) else
+  let rep := awkRep64(rowLen);
+  let tileLen := awkMulPow2(rowLen, rep);
+  if tileLen = 0 || tileLen > byteLen(clsOut) then (
+    let s5 := atomicStore(st, 5, 0);
+    0
+  ) else
+  let fill := awkFillTile(buf, clsOut, 0, 0, tileLen, rowLen, sep);
+  let lineEnd := if lf > 0 && byteGet(buf, lf - 1) = 13 then lf - 1 else lf;
+  let fSRaw := awkFieldSpanStart(buf, 0, lineEnd, sep, col);
+  let fStart := if fSRaw <= lineEnd then fSRaw else lineEnd;
+  let fERaw := awkFieldSpanEnd(buf, fStart, lineEnd, sep, col);
+  let fEnd := if fERaw >= fStart && fERaw <= lineEnd then fERaw else lineEnd;
+  let s5 := atomicStore(st, 5, rowLen);
+  let s6 := atomicStore(st, 6, tileLen);
+  let s7 := atomicStore(st, 7, fStart);
+  let s8 := atomicStore(st, 8, fEnd);
+  1
+
+-- Full u64 field parser storing error code in st[2] (2=bad digits, 3=field overflow) so all u64 values 0..UINT64_MAX are representable.
+partial def awkParseU64Field(buf: Bytes, p: u64, end: u64, acc: u64, st: AtomicWords) : u64 uses [Atomic]
+  requires atomicLen(st) >= 11
+  requires end <= byteLen(buf)
+:=
+  if p >= end then acc else
+  let c := byteGet(buf, p);
+  if c < 48 || c > 57 then (let e := atomicStore(st, 2, 2); 0) else
+  let d := c - 48;
+  if acc > 1844674407370955161 || (acc = 1844674407370955161 && d > 5) then (let e := atomicStore(st, 2, 3); 0) else
+  awkParseU64Field(buf, p + 1, end, acc * 10 + d, st)
+
+-- Fast <=19-digit parser for uniform hot loop (cannot overflow u64; returns 18446744073709551615 on bad digit).
+partial def awkParseU64Small(buf: Bytes, p: u64, end: u64, acc: u64) : u64
+  requires end <= byteLen(buf)
+:=
+  if p >= end then acc else
+  let c := byteGet(buf, p);
+  if c < 48 || c > 57 || acc > 999999999999999999 then 18446744073709551615 else
+  awkParseU64Small(buf, p + 1, end, acc * 10 + (c - 48))
+
+-- Tight loop over pre-verified uniform rows [pos .. rowStop). Zero atomics inside loop; stores st[3]=lNum, st[4]=tot on exit.
+partial def awkSumFastLoop(buf: Bytes, pos: u64, rowStop: u64, rowLen: u64, fSpan: u64, tot: u64, lNum: u64, st: AtomicWords) : u64 uses [Atomic]
+  requires atomicLen(st) >= 11
+  requires rowStop <= 17592186044416
+  requires rowStop <= byteLen(buf)
+  requires rowLen > 0 && rowLen <= 64
+:=
+  let fStart := fSpan / 256;
+  let fWidth := fSpan % 256;
+  if pos >= rowStop || rowLen > rowStop - pos || fStart > rowLen || fWidth > rowLen - fStart then (
+    let s3 := atomicStore(st, 3, lNum);
+    let s4 := atomicStore(st, 4, tot);
+    pos
+  ) else
+  let fPos := pos + fStart;
+  let val := if fWidth = 0 then 0 else
+             if fWidth = 2 && byteGet(buf, fPos) >= 48 && byteGet(buf, fPos) <= 57 &&
+                byteGet(buf, fPos + 1) >= 48 && byteGet(buf, fPos + 1) <= 57 then
+               (byteGet(buf, fPos) - 48) * 10 + (byteGet(buf, fPos + 1) - 48)
+             else if fWidth = 1 && byteGet(buf, fPos) >= 48 && byteGet(buf, fPos) <= 57 then
+               byteGet(buf, fPos) - 48
+             else if fWidth <= 19 then awkParseU64Small(buf, fPos, fPos + fWidth, 0)
+             else 18446744073709551615;
+  if val = 18446744073709551615 || val > 18446744073709551615 - tot then (
+    let s3 := atomicStore(st, 3, lNum);
+    let s4 := atomicStore(st, 4, tot);
+    pos
+  ) else
+  let nextL := if lNum < 17592186044416 then lNum + 1 else lNum;
+  awkSumFastLoop(buf, pos + rowLen, rowStop, rowLen, fSpan, tot + val, nextL, st)
+
+-- Scalar row-by-row sum loop with exact 1-based error reporting.
+partial def awkSumScalarLine(buf: Bytes, pos: u64, lim: u64, sep: u64, col: u64, st: AtomicWords) : u64 uses [Atomic]
+  requires atomicLen(st) >= 11
+  requires lim <= 17592186044416
+  requires lim <= byteLen(buf)
+  requires pos <= lim
+:=
+  if pos >= lim then pos else
+  let lf := byteFind(buf, pos, lim, 10);
+  if lf < pos || lf >= lim then pos else
+  if byteFind(buf, pos, lf, 0) < lf then (
+    let s2 := atomicStore(st, 2, 1);
+    pos
+  ) else
+  let lEnd := if lf > pos && byteGet(buf, lf - 1) = 13 then lf - 1 else lf;
+  let fSRaw := awkFieldSpanStart(buf, pos, lEnd, sep, col);
+  let fStart := if fSRaw >= pos && fSRaw <= lEnd then fSRaw else lEnd;
+  let fERaw := awkFieldSpanEnd(buf, fStart, lEnd, sep, col);
+  let fEnd := if fERaw >= fStart && fERaw <= lEnd then fERaw else lEnd;
+  let c2 := atomicStore(st, 2, 0);
+  let val := if fStart < fEnd then awkParseU64Field(buf, fStart, fEnd, 0, st) else 0;
+  if atomicLoad(st, 2) != 0 then pos else
+  let tot := atomicLoad(st, 4);
+  if val > 18446744073709551615 - tot then (let s2 := atomicStore(st, 2, 4); pos) else
+  let s4 := atomicStore(st, 4, tot + val);
+  let lNum := atomicLoad(st, 3);
+  let s3 := atomicStore(st, 3, if lNum < 17592186044416 then lNum + 1 else lNum);
+  awkSumScalarLine(buf, lf + 1, lim, sep, col, st)
+
+-- Handle a final line without '\n' when eof != 0.
+partial def awkSumEofTail(buf: Bytes, pos: u64, lim: u64, sep: u64, col: u64, st: AtomicWords) : u64 uses [Atomic]
+  requires atomicLen(st) >= 11
+  requires lim <= 17592186044416
+  requires lim <= byteLen(buf)
+  requires pos < lim
+:=
+  if byteFind(buf, pos, lim, 0) < lim then (let s2 := atomicStore(st, 2, 1); pos) else
+  let lEnd := if byteGet(buf, lim - 1) = 13 then lim - 1 else lim;
+  let fSRaw := awkFieldSpanStart(buf, pos, lEnd, sep, col);
+  let fStart := if fSRaw >= pos && fSRaw <= lEnd then fSRaw else lEnd;
+  let fERaw := awkFieldSpanEnd(buf, fStart, lEnd, sep, col);
+  let fEnd := if fERaw >= fStart && fERaw <= lEnd then fERaw else lEnd;
+  let c2 := atomicStore(st, 2, 0);
+  let val := if fStart < fEnd then awkParseU64Field(buf, fStart, fEnd, 0, st) else 0;
+  if atomicLoad(st, 2) != 0 then pos else
+  let tot := atomicLoad(st, 4);
+  if val > 18446744073709551615 - tot then (let s2 := atomicStore(st, 2, 4); pos) else
+  let s4 := atomicStore(st, 4, tot + val);
+  let lNum := atomicLoad(st, 3);
+  let s3 := atomicStore(st, 3, if lNum < 17592186044416 then lNum + 1 else lNum);
+  lim
+
+-- Project fixed-width field fSpan=(fStart*256 + fW) + '\n' over fixed-stride rows; returns pos*16777216 + used.
+partial def copyFixedRows(buf: Bytes, out: MutBytes, pos: u64, stop: u64, rowLen: u64, fSpan: u64, used: u64) : u64
+  requires stop <= 16777215 && stop <= byteLen(buf)
+  requires byteLen(out) <= 16777215
+  requires pos <= stop && used <= byteLen(out)
+  requires rowLen > 0 && rowLen <= 64
+:=
+  let fStart := fSpan / 256;
+  let fW := fSpan % 256;
+  let cap := byteLen(out);
+  if pos >= stop || rowLen > stop - pos || fStart > rowLen || fW > rowLen - fStart ||
+     used >= cap || fW >= cap - used then pos * 16777216 + used else
+  let cp := if fW = 0 then 0 else byteCopy(buf, pos + fStart, out, used, fW);
+  let lf := byteSet(out, used + fW, 10);
+  copyFixedRows(buf, out, pos + rowLen, stop, rowLen, fSpan, used + fW + 1)
+
+partial def parseFixedDec(buf: Bytes, p: u64, end: u64, acc: u64) : u64 :=
+  if p >= end || p >= byteLen(buf) then acc else
+  let c := byteGet(buf, p);
+  if c < 48 || c > 57 || acc > 999999999999999999 then 18446744073709551615 else
+  parseFixedDec(buf, p + 1, end, acc * 10 + (c - 48))
+
+partial def sumFixedField(buf: Bytes, pos: u64, stop: u64, rowLen: u64, fSpan: u64, tot: u64, lNum: u64, st: AtomicWords) : u64 uses [Atomic]
+  requires atomicLen(st) >= 11
+  requires rowLen > 0 && rowLen <= 64
+  requires stop <= 17592186044416 && stop <= byteLen(buf)
+  requires pos <= stop
+:=
+  let fStart := fSpan / 256;
+  let fWidth := fSpan % 256;
+  if pos >= stop || rowLen > stop - pos || fStart > rowLen || fWidth > rowLen - fStart ||
+     fWidth = 0 || fWidth > 8 then (
+    let s3 := atomicStore(st, 3, lNum);
+    let s4 := atomicStore(st, 4, tot);
+    pos
+  ) else
+  let val := parseFixedDec(buf, pos + fStart, pos + fStart + fWidth, 0);
+  if val = 18446744073709551615 || val > 18446744073709551615 - tot then (
+    let s3 := atomicStore(st, 3, lNum);
+    let s4 := atomicStore(st, 4, tot);
+    pos
+  ) else
+  let nextL := if lNum < 17592186044416 then lNum + 1 else lNum;
+  sumFixedField(buf, pos + rowLen, stop, rowLen, fSpan, tot + val, nextL, st)
+
+partial def awkTryUniformSum(buf: Bytes, cls: Bytes, st: AtomicWords, pos: u64, lim: u64, sep: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 11
+  requires lim <= 17592186044416
+  requires lim <= byteLen(buf)
+  requires pos <= lim
+:=
+  let rowLen := atomicLoad(st, 5);
+  let tileLen := atomicLoad(st, 6);
+  let fStart := atomicLoad(st, 7);
+  let fEnd := atomicLoad(st, 8);
+  if rowLen = 0 || rowLen > 64 || tileLen = 0 || tileLen > byteLen(cls) ||
+     fStart > rowLen || fEnd < fStart || fEnd > rowLen then pos else
+  let mRaw := verifyClassTile(buf, cls, pos, lim, 0, tileLen, sep);
+  let mEnd := if mRaw >= pos && mRaw <= lim then mRaw else pos;
+  if rowLen > mEnd - pos then pos else
+  let fW := fEnd - fStart;
+  let fSpan := fStart * 256 + fW;
+  let tot0 := atomicLoad(st, 4);
+  let lNum0 := atomicLoad(st, 3);
+  let endPRaw := if fW >= 1 && fW <= 8 then sumFixedField(buf, pos, mEnd, rowLen, fSpan, tot0, lNum0, st)
+                 else awkSumFastLoop(buf, pos, mEnd, rowLen, fSpan, tot0, lNum0, st);
+  if endPRaw >= pos && endPRaw <= lim then endPRaw else pos
+
+partial def fire_awk_sum(buf: Bytes, cls: Bytes, st: AtomicWords, sep: u64, col: u64, eof: u64) : u64 uses [Atomic] :=
+  if atomicLen(st) < 11 then 1 else
+  let s2 := atomicStore(st, 2, 0);
+  let lim := byteLen(buf);
+  let pos0 := atomicLoad(st, 0);
+  if lim > 17592186044416 || pos0 >= lim then (let s0 := atomicStore(st, 0, lim); 0) else
+  let pFast := awkTryUniformSum(buf, cls, st, pos0, lim, sep);
+  let p1 := if pFast >= pos0 && pFast <= lim then pFast else pos0;
+  let pScal := awkSumScalarLine(buf, p1, lim, sep, col, st);
+  let p2 := if pScal >= p1 && pScal <= lim then pScal else p1;
+  let err1 := atomicLoad(st, 2);
+  let p3 := if err1 = 0 && eof != 0 && p2 < lim then awkSumEofTail(buf, p2, lim, sep, col, st) else p2;
+  let s0 := atomicStore(st, 0, p3);
+  if atomicLoad(st, 2) != 0 then 1 else 0
+
+-- Copy small fixed-width field quickly, using byteCopy for >= 8 bytes.
+partial def awkPrintFastRow(buf: Bytes, pos: u64, out: MutBytes, u: u64, fStart: u64, fW: u64) : u64 :=
+  if pos > byteLen(buf) || fStart > byteLen(buf) - pos || fW > byteLen(buf) - pos - fStart then u else
+  if u >= byteLen(out) || fW >= byteLen(out) - u then u else
+  let cp := if fW = 0 then 0 else byteCopy(buf, pos + fStart, out, u, fW);
+  let lf := byteSet(out, u + fW, 10);
+  u + fW + 1
+
+-- fSpan packs fStart (bits 8..15) and fW (bits 0..7) so loop fits in 8 params with zero atomics inside loop.
+partial def awkPrintFastLoop(buf: Bytes, out: MutBytes, pos: u64, rowStop: u64, rowLen: u64, fSpan: u64, used: u64, st: AtomicWords) : u64 uses [Atomic]
+  requires atomicLen(st) >= 11
+  requires rowStop <= 17592186044416
+  requires rowStop <= byteLen(buf)
+  requires rowLen > 0 && rowLen <= 64
+:=
+  let fStart := fSpan / 256;
+  let fW := fSpan % 256;
+  let cap := byteLen(out);
+  if pos >= rowStop || rowLen > rowStop - pos || fStart > rowLen || fW > rowLen - fStart ||
+     used >= cap || fW >= cap - used then (
+    let s1 := atomicStore(st, 1, used);
+    pos
+  ) else
+  let nextU := awkPrintFastRow(buf, pos, out, used, fStart, fW);
+  if nextU <= used then (
+    let s1 := atomicStore(st, 1, used);
+    pos
+  ) else
+  awkPrintFastLoop(buf, out, pos + rowLen, rowStop, rowLen, fSpan, nextU, st)
+
+partial def awkPrintScalarLoop(buf: Bytes, out: MutBytes, st: AtomicWords, pos: u64, lim: u64, sep: u64, col: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 11
+  requires lim <= 17592186044416
+  requires lim <= byteLen(buf)
+  requires pos <= lim
+:=
+  if pos >= lim then (let s0 := atomicStore(st, 0, pos); 0) else
+  let lf := byteFind(buf, pos, lim, 10);
+  if lf < pos || lf >= lim then (let s0 := atomicStore(st, 0, pos); 0) else
+  if byteFind(buf, pos, lf, 0) < lf then (
+    let s0 := atomicStore(st, 0, pos);
+    let s2 := atomicStore(st, 2, 1);
+    3
+  ) else
+  let lEnd := if lf > pos && byteGet(buf, lf - 1) = 13 then lf - 1 else lf;
+  let fSRaw := awkFieldSpanStart(buf, pos, lEnd, sep, col);
+  let fStart := if fSRaw >= pos && fSRaw <= lEnd then fSRaw else lEnd;
+  let fERaw := awkFieldSpanEnd(buf, fStart, lEnd, sep, col);
+  let fEnd := if fERaw >= fStart && fERaw <= lEnd then fERaw else lEnd;
+  let fW := fEnd - fStart;
+  let cap := byteLen(out);
+  let used := atomicLoad(st, 1);
+  if fW >= cap then (
+    let s0 := atomicStore(st, 0, lf + 1);
+    let s9 := atomicStore(st, 9, fStart);
+    let s10 := atomicStore(st, 10, fEnd);
+    2
+  ) else if used > cap || fW + 1 > cap - used then (
+    let s0 := atomicStore(st, 0, pos);
+    1
+  ) else (
+    let nextU := awkPrintFastRow(buf, fStart, out, used, 0, fW);
+    let s1 := atomicStore(st, 1, nextU);
+    awkPrintScalarLoop(buf, out, st, lf + 1, lim, sep, col)
+  )
+
+partial def awkPrintEofTail(buf: Bytes, out: MutBytes, st: AtomicWords, pos: u64, lim: u64, sep: u64, col: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 11
+  requires lim <= 17592186044416
+  requires lim <= byteLen(buf)
+  requires pos < lim
+:=
+  if byteFind(buf, pos, lim, 0) < lim then (
+    let s0 := atomicStore(st, 0, pos);
+    let s2 := atomicStore(st, 2, 1);
+    3
+  ) else
+  let lEnd := if byteGet(buf, lim - 1) = 13 then lim - 1 else lim;
+  let fSRaw := awkFieldSpanStart(buf, pos, lEnd, sep, col);
+  let fStart := if fSRaw >= pos && fSRaw <= lEnd then fSRaw else lEnd;
+  let fERaw := awkFieldSpanEnd(buf, fStart, lEnd, sep, col);
+  let fEnd := if fERaw >= fStart && fERaw <= lEnd then fERaw else lEnd;
+  let fW := fEnd - fStart;
+  let cap := byteLen(out);
+  let used := atomicLoad(st, 1);
+  if fW >= cap then (
+    let s0 := atomicStore(st, 0, lim);
+    let s9 := atomicStore(st, 9, fStart);
+    let s10 := atomicStore(st, 10, fEnd);
+    2
+  ) else if used > cap || fW + 1 > cap - used then (
+    let s0 := atomicStore(st, 0, pos);
+    1
+  ) else (
+    let nextU := awkPrintFastRow(buf, fStart, out, used, 0, fW);
+    let s0 := atomicStore(st, 0, lim);
+    let s1 := atomicStore(st, 1, nextU);
+    0
+  )
+
+partial def awkTryUniformPrint(buf: Bytes, cls: Bytes, out: MutBytes, st: AtomicWords, pos: u64, lim: u64, sep: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 11
+  requires lim <= 17592186044416
+  requires lim <= byteLen(buf)
+  requires pos <= lim
+:=
+  let rowLen := atomicLoad(st, 5);
+  let tileLen := atomicLoad(st, 6);
+  let fStart := atomicLoad(st, 7);
+  let fEnd := atomicLoad(st, 8);
+  if rowLen = 0 || rowLen > 64 || tileLen = 0 || tileLen > byteLen(cls) ||
+     fStart > rowLen || fEnd < fStart || fEnd > rowLen then pos else
+  let mRaw := verifyClassTile(buf, cls, pos, lim, 0, tileLen, sep);
+  let mEnd := if mRaw >= pos && mRaw <= lim then mRaw else pos;
+  if rowLen > mEnd - pos then pos else
+  let fW := fEnd - fStart;
+  let used := atomicLoad(st, 1);
+  let cap := byteLen(out);
+  let endP := if mEnd <= 16777215 && cap <= 16777215 && used <= cap && fW >= 1 && fW <= 7 then (
+                let packed := copyFixedRows(buf, out, pos, mEnd, rowLen, fStart * 256 + fW, used);
+                let newPos := packed / 16777216;
+                let newUsed := packed % 16777216;
+                let s1 := atomicStore(st, 1, newUsed);
+                newPos
+              ) else awkPrintFastLoop(buf, out, pos, mEnd, rowLen, fStart * 256 + fW, used, st);
+  if endP >= pos && endP <= lim then endP else pos
+
+partial def fire_awk_print(buf: Bytes, cls: Bytes, out: MutBytes, st: AtomicWords, sep: u64, col: u64, eof: u64) : u64 uses [Atomic] :=
+  if atomicLen(st) < 11 then 3 else
+  let s2 := atomicStore(st, 2, 0);
+  let lim := byteLen(buf);
+  let pos0 := atomicLoad(st, 0);
+  if lim > 17592186044416 || pos0 >= lim then (let s0 := atomicStore(st, 0, lim); 0) else
+  let pFast := awkTryUniformPrint(buf, cls, out, st, pos0, lim, sep);
+  let p1 := if pFast >= pos0 && pFast <= lim then pFast else pos0;
+  let s0 := atomicStore(st, 0, p1);
+  let used := atomicLoad(st, 1);
+  let cap := byteLen(out);
+  let rowLen := atomicLoad(st, 5);
+  if p1 < lim && rowLen > 0 && used > 0 && (used >= cap || cap - used <= 64) then 1 else
+  let rc := awkPrintScalarLoop(buf, out, st, p1, lim, sep, col);
+  if rc != 0 then rc else
+  let p2 := atomicLoad(st, 0);
+  if eof != 0 && p2 < lim then awkPrintEofTail(buf, out, st, p2, lim, sep, col) else 0
+
+def fire_awk_atomic_err(shared: AtomicWords, code: u64) : u64 uses [Atomic] :=
+  atomicSetFirstErr(shared, code)

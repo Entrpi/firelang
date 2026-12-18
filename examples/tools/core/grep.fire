@@ -1,0 +1,168 @@
+-- Checked core Fire line search for fgrep, grep_worker, and runtime/tools/{count,lines}.
+-- Must be compiled concatenated after examples/tools/core/bytes.fire.
+
+-- Count lines matching non-empty pat[0..pLen) in buf[0..lim) when pLen <= 4.
+partial def grepCountShort(buf: Bytes, lim: u64, pat: Bytes, pLen: u64) : u64
+  requires lim <= 17592186044416
+  requires lim <= byteLen(buf)
+  requires pLen >= 1 && pLen <= 4 && pLen <= byteLen(pat)
+:=
+  let b0 := byteGet(pat, 0);
+  let b1 := if pLen >= 2 then byteGet(pat, 1) else 0;
+  let b2 := if pLen >= 3 then byteGet(pat, 2) else 0;
+  let b3 := if pLen >= 4 then byteGet(pat, 3) else 0;
+  let packed := b0 + b1 * 256 + b2 * 65536 + b3 * 16777216;
+  countLines4(buf, 0, lim, packed, pLen, 0, 0)
+
+-- Count lines matching pat[0..pLen) in buf[pos..lim) using 2-byte NEON prefilter.
+partial def grepCountLong(buf: Bytes, pos: u64, lim: u64, pat: Bytes, pLen: u64, b0: u64, b1: u64, acc: u64) : u64
+  requires lim <= 17592186044416
+  requires lim <= byteLen(buf)
+  requires pos <= lim
+  requires acc <= pos
+:=
+  if pos >= lim || pLen < 2 || pLen > lim - pos then acc else
+  let hit := byteSearch2(buf, pos, lim, pat, pLen, b0, b1);
+  if hit < pos || hit >= lim then acc else
+  let lf := byteFind(buf, hit + 1, lim, 10);
+  if lf <= hit || lf >= lim then acc + 1 else
+  grepCountLong(buf, lf + 1, lim, pat, pLen, b0, b1, acc + 1)
+
+-- Split helper for width = 1 long counter cleanly via byteFind + LF skip.
+partial def grepScanLine1(buf: Bytes, pos: u64, lim: u64, needle: u64, acc: u64) : u64
+  requires lim <= 17592186044416
+  requires lim <= byteLen(buf)
+  requires pos <= lim
+  requires acc <= pos
+:=
+  if pos >= lim then acc else
+  let hit := byteFind(buf, pos, lim, needle);
+  if hit < pos || hit >= lim then acc else
+  let lf := byteFind(buf, hit + 1, lim, 10);
+  if lf <= hit || lf >= lim then acc + 1 else
+  grepScanLine1(buf, lf + 1, lim, needle, acc + 1)
+
+partial def fire_grep_count(buf: Bytes, pat: Bytes, endOff: u64) : u64 :=
+  let bLen := byteLen(buf);
+  let lim := if endOff < bLen then endOff else bLen;
+  if lim = 0 || lim > 17592186044416 then 0 else
+  let pLen := byteLen(pat);
+  if pLen = 0 then (
+    let nl := countByte(buf, 0, lim, 10, 0);
+    let extra := if byteGet(buf, lim - 1) = 10 then 0 else 1;
+    if nl <= lim then nl + extra else nl
+  ) else
+  if pLen > lim then 0 else
+  if pLen <= 4 && lim = bLen && byteFind(pat, 0, pLen, 10) >= pLen then grepCountShort(buf, lim, pat, pLen) else
+  if pLen = 1 then grepScanLine1(buf, 0, lim, byteGet(pat, 0), 0) else
+  grepCountLong(buf, 0, lim, pat, pLen, byteGet(pat, 0), byteGet(pat, pLen - 1), 0)
+
+-- Compute formatted line length when writing to out.
+partial def grepOutLineLen(preLen: u64, lineNum: u64, lineLen: u64) : u64 :=
+  if preLen > 17592186044416 || lineLen > 17592186044416 then 17592186044416 * 3 else
+  let pPart := if preLen = 0 then 0 else preLen + 1;
+  let dl := decLen(lineNum);
+  let nPart := if lineNum = 0 then 0 else if dl <= 20 then dl + 1 else 21;
+  pPart + nPart + lineLen + 1
+
+-- Copy formatted match into out[used .. used + need).
+partial def grepEmitPreNum(pre: Bytes, out: MutBytes, used: u64, lineNum: u64, tty: u64) : u64 :=
+  let pLen := byteLen(pre);
+  let u1 := if pLen = 0 || used >= byteLen(out) || pLen >= byteLen(out) - used then used else (
+    let cp := if tty != 0 then cleanTtyCopy(pre, 0, out, used, pLen) else byteCopy(pre, 0, out, used, pLen);
+    let col := byteSet(out, used + pLen, 58);
+    used + pLen + 1
+  );
+  if lineNum = 0 then u1 else (
+    let d := writeU64Dec(out, u1, lineNum);
+    if d = 0 || d >= byteLen(out) || u1 >= byteLen(out) - d then u1 else (
+      let col := byteSet(out, u1 + d, 58);
+      u1 + d + 1
+    )
+  )
+
+partial def grepEmitBody(buf: Bytes, lStart: u64, lLen: u64, out: MutBytes, used: u64, tty: u64) : u64 :=
+  let u := if lLen = 0 then used else (
+    let cp := if tty != 0 then cleanTtyCopy(buf, lStart, out, used, lLen) else byteCopy(buf, lStart, out, used, lLen);
+    if lLen <= byteLen(out) && used <= byteLen(out) - lLen then used + lLen else used
+  );
+  if u < byteLen(out) then (let lf := byteSet(out, u, 10); u + 1) else u
+
+partial def grepScanLoop(buf: Bytes, pat: Bytes, pre: Bytes, out: MutBytes, st: AtomicWords, pos: u64, lim: u64, mode: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 6
+  requires lim <= 17592186044416
+  requires lim <= byteLen(buf)
+  requires pos <= lim
+:=
+  let rawMode := mode % 16;
+  let tty := mode / 16;
+  let used := atomicLoad(st, 1);
+  let hits := atomicLoad(st, 2);
+  let lNum := atomicLoad(st, 3);
+  let hit := byteSearch(buf, pos, lim, pat);
+  if hit < pos || hit >= lim then (
+    let skipped := if rawMode = 1 then countByte(buf, pos, lim, 10, 0) else 0;
+    let nextLine := if skipped <= 17592186044416 && lNum <= 17592186044416 then lNum + skipped else lNum;
+    let s0 := atomicStore(st, 0, lim);
+    let s3 := atomicStore(st, 3, nextLine);
+    0
+  ) else
+  if rawMode = 3 then (
+    let s0 := atomicStore(st, 0, lim);
+    let s2 := atomicStore(st, 2, if hits < 17592186044416 then hits + 1 else hits);
+    0
+  ) else
+  let lf := byteFind(buf, hit, lim, 10);
+  let lineEnd := if lf < hit || lf >= lim then lim else lf;
+  let nextPos := if lineEnd < lim then lineEnd + 1 else lim;
+  let skipped := if rawMode = 1 then countByte(buf, pos, hit, 10, 0) else 0;
+  let curLine := if rawMode = 1 && skipped <= 17592186044416 && lNum <= 17592186044416 then lNum + skipped else 0;
+  if rawMode = 2 then (
+    let s2 := atomicStore(st, 2, if hits < 17592186044416 then hits + 1 else hits);
+    let s3 := atomicStore(st, 3, if curLine < 17592186044416 then curLine + 1 else curLine);
+    grepScanLoop(buf, pat, pre, out, st, nextPos, lim, mode)
+  ) else
+  let lStartRaw := byteFindRev(buf, pos, hit, 10);
+  let lStart := if lStartRaw >= pos && lStartRaw <= lineEnd then lStartRaw else pos;
+  let lineLen := lineEnd - lStart;
+  let need := grepOutLineLen(byteLen(pre), curLine, lineLen);
+  let cap := byteLen(out);
+  if need > cap then (
+    let s0 := atomicStore(st, 0, nextPos);
+    let s2 := atomicStore(st, 2, if hits < 17592186044416 then hits + 1 else hits);
+    let s3 := atomicStore(st, 3, if curLine < 17592186044416 then curLine + 1 else curLine);
+    let s4 := atomicStore(st, 4, lStart);
+    let s5 := atomicStore(st, 5, lineEnd);
+    2
+  ) else if used > cap || need > cap - used then (
+    let s0 := atomicStore(st, 0, pos);
+    1
+  ) else (
+    let u1 := grepEmitPreNum(pre, out, used, curLine, tty);
+    let u2 := grepEmitBody(buf, lStart, lineLen, out, u1, tty);
+    let s1 := atomicStore(st, 1, u2);
+    let s2 := atomicStore(st, 2, if hits < 17592186044416 then hits + 1 else hits);
+    let s3 := atomicStore(st, 3, if curLine < 17592186044416 then curLine + 1 else curLine);
+    grepScanLoop(buf, pat, pre, out, st, nextPos, lim, mode)
+  )
+
+-- Entry: scan buf[st[0]..lim) with pat, writing matching lines into out.
+partial def fire_grep_scan(buf: Bytes, pat: Bytes, pre: Bytes, out: MutBytes, st: AtomicWords, mode: u64, endOff: u64) : u64 uses [Atomic] :=
+  if atomicLen(st) < 6 then 0 else
+  let lim := if endOff < byteLen(buf) then endOff else byteLen(buf);
+  let pos := atomicLoad(st, 0);
+  if lim > 17592186044416 || pos >= lim then (
+    let s0 := atomicStore(st, 0, lim);
+    0
+  ) else
+  grepScanLoop(buf, pat, pre, out, st, pos, lim, mode)
+
+partial def fire_grep_complete(buf: Bytes, kept: u64, total: u64) : u64 :=
+  let bLen := byteLen(buf);
+  let lim := if total < bLen then total else bLen;
+  let k := if kept < lim then kept else lim;
+  let b := byteFindRev(buf, k, lim, 10);
+  if b > k then b else 0
+
+def fire_grep_claim(shared: AtomicWords) : u64 uses [Atomic] :=
+  atomicClaim(shared)

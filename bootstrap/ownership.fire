@@ -64,7 +64,7 @@ partial def ownArgs(a: u64, env: u64) : u64 :=
 partial def ownLet(e: u64, env: u64) : u64 :=
   let a := cell(e + 2);
   let ty := cell(a + 6);
-  if ty = 7 then fail(pos(cell(e + 1)), "cannot alias a MutWords slice in let") else
+  if ty = 7 || ty = 10 then fail(pos(cell(e + 1)), if ty = 7 then "cannot alias a MutWords slice in let" else "cannot alias a MutBytes slice in let") else
   let loan := if ty = 5 then ownBorrow(a, env) else (let init := ownExpr(a, env); 0);
   let inner := if ty = 4 then ownPush(e, env) else env;
   let body := ownExpr(cell(e + 3), inner);
@@ -94,7 +94,7 @@ partial def ownExpr(e: u64, env: u64) : u64 :=
   let a := cell(e + 2);
   let b := cell(e + 3);
   let at := pos(cell(e + 1));
-  if cell(105) != 0 && ((op >= 34 && op <= 42) || atomIsAny(op) || cell(e + 6) = 4 || cell(e + 6) = 5 || cell(e + 6) = 8) then
+  if cell(105) != 0 && ((op >= 34 && op <= 42) || op = 63 || (atomIsOp(op) && (a = 0 || cell(a + 6) != 11)) || cell(e + 6) = 4 || cell(e + 6) = 5 || cell(e + 6) = 8) then
     fail(at, "heap operations require a total definition") else
   if op = 5 && cell(e + 6) = 4 then ownAccess(e, env, true) else
   if op <= 5 || op = 32 then 0 else

@@ -30,7 +30,7 @@ partial def smSort(ty: u64) : u64 :=
   if ty = 1 then smText("(_ BitVec 64)") else
   if ty = 2 then smText("Bool") else
   if ty = 4 || ty = 5 || ty = 8 then smText("Heap") else
-  if ty = 6 || ty = 7 then smText("Words") else
+  if sliceIsAny(ty) then smText("Words") else
   if ty = 3 then smText("Int") else fail(cell(153), "unsupported proof type")
 
 -- Natural literals need not fit a machine word. Omit separators and leading zeros.
@@ -101,7 +101,7 @@ partial def smTerm(e: u64) : u64 :=
   if op = 6 && cell(e + 7) = 0 then smTerm(a) else -- printWord returns its input
   if op = 6 then smCallTerm(cell(e + 7), a) else
   if op >= 34 && op <= 42 then smHeapTerm(e) else
-  if op >= 43 && op <= 45 then smSliceTerm(e) else
+  if sliceIsOp(op) then smSliceTerm(e) else
   if atomIsAny(op) then atomTerm(e) else
   if op = 32 then smArrLength(cell(e + 7)) else
   if op = 33 then smArrGet(e) else
@@ -279,7 +279,7 @@ partial def smCheck(e: u64) : u64 :=
   if op = 5 && (cell(e + 7) != 0 || cell(152) = 2) then 0 else
   if op = 6 then smCheckCall(e) else
   if op >= 34 && op <= 42 then smHeapCheck(e) else
-  if op >= 43 && op <= 45 then smSliceCheck(e) else
+  if sliceIsOp(op) then smSliceCheck(e) else
   if atomIsAny(op) then atomCheck(e) else
   if op = 32 then 0 else
   if op = 33 then smArrCheckGet(e) else
@@ -315,7 +315,7 @@ partial def smConstants(p: u64) : u64 :=
   let space := smChar(32);
   let sort := smSort(cell(p + 1));
   let close := smText(") ");
-  let sliceBound := if cell(p + 1) < 6 || cell(p + 1) > 7 then 0 else smSliceBound(p);
+  let sliceBound := if sliceIsAny(cell(p + 1)) then smSliceBound(p) else 0;
   let bound := if cell(p + 1) != 3 then 0 else
     let natvar := smName("(assert (>= v", p);
     smText(" 0)) ");
@@ -401,7 +401,7 @@ partial def smDecl(d: u64) : u64 :=
   let reset := put(151, mark);
   if kind != 1 then 0 else
   -- Callers reason about the source definition, never the faster tree.
-  let fn := smFunction(d, d, body);
+  let fn := if hasMutSlice(cell(d + 2)) then 0 else smFunction(d, d, body);
   put(d + 11, 1)
 
 -- A check-only hit skips solver work, never parsing or type checking. Rebuild

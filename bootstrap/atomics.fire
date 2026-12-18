@@ -26,7 +26,9 @@ partial def atomCall(e: u64, env: u64, op: u64) : u64 :=
   let t := cell(e + 1);
   let a := cell(e + 2);
   let effect := atomEffect(t);
-  if cell(a) != 5 || tyExpr(a, env, 0) != 8 then fail(pos(t), "expected a named Atomics value") else
+  let ty := if cell(a) = 5 then tyExpr(a, env, 0) else 0;
+  if cell(a) != 5 || (ty != 8 && ty != 11) then fail(pos(t), "expected a named Atomics value or AtomicWords slice") else
+  let sliceMark := if ty = 11 then put(108, 1) else 0;
   let extra := tyArgs(t, cell(a + 5), 0, env, if op = 64 then 1 else if op = 68 then 3 else 2, 0);
   let tag := put(e, op);
   let opaque := serviceRecord(e);
@@ -90,7 +92,7 @@ partial def atomCheck(e: u64) : u64 :=
   let mark := smStart();
   let head := smText("(bvult ");
   let index := smTerm(cell(a + 5));
-  let mid := smText(" (hlen ");
+  let mid := smText(if cell(a + 6) = 11 then " (wlen " else " (hlen ");
   let counters := smTerm(a);
   let close := smText("))");
   let proved := smProve(mark, e, "cannot prove atomic index < len(counters)");
@@ -149,8 +151,9 @@ partial def atomEmit(e: u64, dst: u64) : u64 :=
   let offset := loadReg(10, at);
   let input := if value = 0 then 0 else loadReg(if op = 68 then 12 else 11, operand);
   let next := if desired = 0 then 0 else loadReg(13, replacement);
+  let ptr := if cell(a + 6) = 11 then emit(4181721088 + 9 * 32 + 9) else 0;
   let scaled := emit(2332691753); -- add x9, x9, x10, lsl #3
-  let words := emit(2432713001); -- add x9, x9, #16
+  let words := if cell(a + 6) = 11 then 0 else emit(2432713001); -- add x9, x9, #16
   let run := if op = 64 then emit(3370122540) else -- ldar x12, [x9]
     if op = 75 then (let store := emit(3365928235); emit(2852848620)) else -- stlr x11, [x9]; mov x12, x11
     if targetMac() then atomLse(op) else atomExclusive(op);
@@ -226,7 +229,11 @@ partial def atomLoop(e: u64, r: u64) : u64 :=
   let t2 := if op = 68 || op = 76 then t1 else loopNext(t1);
   let st := loopNext(t2);
   if (targetMac() && (op = 77 || op = 78) && t1 >= 18) || (!targetMac() && op != 64 && op != 75 && st >= 18) then 32 else
-  let addr := if constIdx then emit(2432696331 + (16 + cIdx * 8) * 1024 + base * 32) else (
+  let addr := if cell(a + 6) = 11 then (
+    let deref := emit(4181721088 + base * 32 + 11);
+    if constIdx then (if cIdx = 0 then 0 else emit(2432696331 + cIdx * 8 * 1024 + 11 * 32))
+    else emit(2332036107 + idxReg * 65536 + 11 * 32)
+  ) else if constIdx then emit(2432696331 + (16 + cIdx * 8) * 1024 + base * 32) else (
     let scaled := emit(2332036107 + idxReg * 65536 + base * 32); -- add x11, x<base>, x<idxReg>, lsl #3
     emit(2432713067)); -- add x11, x11, #16
   let run := if op = 64 then emit(3370122592 + r) else -- ldar x<r>, [x11]
@@ -248,7 +255,7 @@ partial def atomHasAtom(e: u64) : bool :=
   let op := cell(e);
   if atomIsAny(op) then true else
   if op <= 5 then false else
-  if op = 6 || (op >= 30 && op <= 45) then atomHasAtomArgs(cell(e + 2)) else
+  if op = 6 || (op >= 30 && op <= 42) || sliceIsOp(op) then atomHasAtomArgs(cell(e + 2)) else
   atomHasAtom(cell(e + 2)) || atomHasAtom(cell(e + 3)) || atomHasAtom(cell(e + 4))
 
 partial def atomUsesArgs(arg: u64, param: u64) : bool :=
@@ -259,7 +266,7 @@ partial def atomUses(e: u64, param: u64) : bool :=
   let op := cell(e);
   if op = 5 then cell(e + 7) = param else
   if op <= 3 then false else
-  if op = 6 || (op >= 30 && op <= 45) || atomIsAny(op) then atomUsesArgs(cell(e + 2), param) else
+  if op = 6 || (op >= 30 && op <= 42) || sliceIsOp(op) || atomIsAny(op) then atomUsesArgs(cell(e + 2), param) else
   atomUses(cell(e + 2), param) || atomUses(cell(e + 3), param) || atomUses(cell(e + 4), param)
 
 partial def atomCleanX11(e: u64) : bool :=
@@ -397,8 +404,14 @@ partial def xAtomEmit(e: u64, dst: u64) : u64 :=
   let replacement := if desired = 0 then 0 else xExpr(desired, false);
   let base := xLoad(0, counters);
   let offset := xLoad(1, at);
-  let lea := xThree(76, 141, 68); -- lea r8, [rax + rcx*8 + 16]
-  let sib := xTwo(200, 16);
+  let lea := if cell(a + 6) = 11 then (
+    let deref := xThree(72, 139, 0);
+    let calc := xThree(76, 141, 4);
+    xByte(200)
+  ) else (
+    let calc := xThree(76, 141, 68); -- lea r8, [rax + rcx*8 + 16]
+    xTwo(200, 16)
+  );
   let run := if op = 64 then xThree(73, 139, 0) else -- mov rax, [r8]
     if op = 65 then (
       let add := xLoad(0, operand);

@@ -1,0 +1,1014 @@
+-- Checked core Fire JSON selector/parser/projector for fjq and runtime/tools/{select,jcount,jsum}.
+-- Must be compiled concatenated after examples/tools/core/bytes.fire.
+-- State AtomicWords st requires >= 12 slots:
+--   0=pos, 1=outUsed, 2=errCode, 3=nodeCount, 4=strOff, 5=acc(count/sum),
+--   6=levels, 7=prefLen, 8=rootNode, 9=curValTagOrFlag, 10=strTmpLen, 11=iterStartStep.
+
+partial def jqIsWs(c: u64) : bool := c = 32 || c = 9 || c = 10 || c = 13
+
+partial def jqSkipWs(buf: Bytes, p: u64, lim: u64) : u64
+  requires lim <= byteLen(buf)
+:=
+  if p >= lim then lim else
+  if jqIsWs(byteGet(buf, p)) then jqSkipWs(buf, p + 1, lim) else p
+
+partial def jqIsKeyChar(c: u64) : bool :=
+  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) ||
+  (c >= 48 && c <= 57) || c = 95 || c = 45
+
+partial def jqSpanKey(buf: Bytes, p: u64, lim: u64) : u64
+  requires lim <= byteLen(buf)
+:=
+  if p >= lim then lim else
+  if jqIsKeyChar(byteGet(buf, p)) then jqSpanKey(buf, p + 1, lim) else p
+
+partial def jqSpanDigits(buf: Bytes, p: u64, lim: u64) : u64
+  requires lim <= byteLen(buf)
+:=
+  if p >= lim then lim else
+  let c := byteGet(buf, p);
+  if c >= 48 && c <= 57 then jqSpanDigits(buf, p + 1, lim) else p
+
+partial def jqParseIndexVal(buf: Bytes, p: u64, stop: u64, acc: u64) : u64
+  requires stop <= byteLen(buf)
+  requires acc <= 999999999
+:=
+  if p >= stop then acc else
+  let c := byteGet(buf, p);
+  if c < 48 || c > 57 || acc >= 100000000 then acc else
+  jqParseIndexVal(buf, p + 1, stop, acc * 10 + (c - 48))
+
+partial def jqSetStep(steps: MutWords, idx: u64, kind: u64, a0: u64, a1: u64) : u64
+  requires idx <= 64
+  requires wordLen(steps) >= 195
+:=
+  let b := idx * 3;
+  let w0 := wordSet(steps, b, kind);
+  let w1 := wordSet(steps, b + 1, a0);
+  wordSet(steps, b + 2, a1)
+
+partial def jqParseSteps(filt: Bytes, fLen: u64, i: u64, steps: MutWords, depth: u64, st: AtomicWords) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+  requires fLen <= byteLen(filt)
+  requires wordLen(steps) >= 195
+  requires depth <= 64
+:=
+  if i >= fLen then (
+    let endS := jqSetStep(steps, depth, 0, 0, 0);
+    let s11 := atomicStore(st, 11, depth);
+    0
+  ) else
+  if depth = 64 then (let e := atomicStore(st, 2, 3); 3) else
+  let c := byteGet(filt, i);
+  if c = 46 then (
+    let endK := jqSpanKey(filt, i + 1, fLen);
+    if endK <= i + 1 || endK > fLen then (let e := atomicStore(st, 2, 4); 4) else
+    let wr := jqSetStep(steps, depth, 1, i + 1, endK - (i + 1));
+    jqParseSteps(filt, fLen, endK, steps, depth + 1, st)
+  ) else
+  if c != 91 then (let e := atomicStore(st, 2, 5); 5) else
+  let endD := jqSpanDigits(filt, i + 1, fLen);
+  if endD < i + 1 || endD >= fLen || endD - (i + 1) > 9 || byteGet(filt, endD) != 93 then (
+    let e := atomicStore(st, 2, 6);
+    6
+  ) else
+  let dLen := endD - (i + 1);
+  let wr := if dLen = 0 then jqSetStep(steps, depth, 3, 0, 0)
+            else jqSetStep(steps, depth, 2, jqParseIndexVal(filt, i + 1, endD, 0), 0);
+  jqParseSteps(filt, fLen, endD + 1, steps, depth + 1, st)
+
+-- Entry 1: compile filter into MutWords steps (wordLen >= 195). Returns 0 ok, nonzero errCode in st[2].
+partial def fire_jq_filter(filt: Bytes, steps: MutWords, st: AtomicWords) : u64 uses [Atomic] :=
+  if atomicLen(st) < 12 || wordLen(steps) < 195 then 16 else
+  let s2 := atomicStore(st, 2, 0);
+  let fLen := byteLen(filt);
+  if fLen = 0 || byteGet(filt, 0) != 46 then (let e := atomicStore(st, 2, 1); 1) else
+  if fLen > 4096 then (let e := atomicStore(st, 2, 2); 2) else
+  let start := if fLen = 1 || (1 < fLen && byteGet(filt, 1) = 91) then 1 else 0;
+  jqParseSteps(filt, fLen, start, steps, 0, st)
+
+-- Find first iterate step `[]` (kind=3) and build compact literal prefix {"k1":{"k2":" for raw fast path.
+partial def jqFindIterStep(steps: Words, idx: u64) : u64 :=
+  if idx >= 64 then 65 else
+  let b := idx * 3;
+  if b + 2 >= wordLen(steps) then 65 else
+  let k := wordGet(steps, b);
+  if k = 0 then 65 else
+  if k = 3 then idx else
+  jqFindIterStep(steps, idx + 1)
+
+partial def jqCopyPrefChain(filt: Bytes, steps: Words, sIdx: u64, prefOut: MutBytes, pOff: u64, levels: u64) : u64 :=
+  if sIdx >= 64 || sIdx * 3 + 2 >= wordLen(steps) then 0 else
+  let b := sIdx * 3;
+  let k := wordGet(steps, b);
+  if k = 0 then (
+    if pOff < byteLen(prefOut) then (let q := byteSet(prefOut, pOff, 34); pOff + 1) else 0
+  ) else
+  if k != 1 then 0 else
+  let kOff := wordGet(steps, b + 1);
+  let kLen := wordGet(steps, b + 2);
+  if kLen > byteLen(filt) || kOff > byteLen(filt) - kLen || kLen > 4096 || levels >= 64 then 0 else
+  if byteLen(prefOut) > 17592186044416 || 4 > byteLen(prefOut) || kLen > byteLen(prefOut) - 4 || pOff > byteLen(prefOut) - 4 - kLen then 0 else
+  let w0 := byteSet(prefOut, pOff, 123);
+  let w1 := byteSet(prefOut, pOff + 1, 34);
+  let cp := byteCopy(filt, kOff, prefOut, pOff + 2, kLen);
+  let w2 := byteSet(prefOut, pOff + 2 + kLen, 34);
+  let w3 := byteSet(prefOut, pOff + 3 + kLen, 58);
+  jqCopyPrefChain(filt, steps, sIdx + 1, prefOut, pOff + 4 + kLen, levels + 1)
+
+partial def jqCountLevels(steps: Words, sIdx: u64, acc: u64) : u64 :=
+  if sIdx >= 64 || sIdx * 3 + 2 >= wordLen(steps) || acc >= 64 then acc else
+  if wordGet(steps, sIdx * 3) = 1 then jqCountLevels(steps, sIdx + 1, acc + 1) else acc
+
+-- Entry 2: build compact raw prefix starting right after the first `[]` step.
+partial def fire_jq_build_prefix(filt: Bytes, steps: Words, prefOut: MutBytes, st: AtomicWords) : u64 uses [Atomic] :=
+  if atomicLen(st) < 12 then 0 else
+  let s6 := atomicStore(st, 6, 0);
+  let s7 := atomicStore(st, 7, 0);
+  let s11 := atomicStore(st, 11, 65);
+  let it := jqFindIterStep(steps, 0);
+  if it >= 64 then 0 else
+  let start := it + 1;
+  let plen := jqCopyPrefChain(filt, steps, start, prefOut, 0, 0);
+  if plen = 0 then 0 else
+  let lvls := jqCountLevels(steps, start, 0);
+  let w6 := atomicStore(st, 6, lvls);
+  let w7 := atomicStore(st, 7, plen);
+  let w11 := atomicStore(st, 11, start);
+  plen
+
+-- Fast compact -r JSON recognizer & extractor. Returns end offset (> pos) on success, 0 on fallback.
+partial def jqPlainSkipInt(buf: Bytes, p: u64, lim: u64, cnt: u64) : u64
+  requires lim <= byteLen(buf)
+:=
+  if p >= lim then (if cnt > 0 then p else 0) else
+  let c := byteGet(buf, p);
+  if c >= 48 && c <= 57 then (
+    if cnt >= 15 then 0 else jqPlainSkipInt(buf, p + 1, lim, cnt + 1)
+  ) else
+  if cnt > 0 then p else 0
+
+-- Unified self-recursive compact-JSON skipper (kind: 0=value, 1=array-elements, 2=object-entries).
+partial def jqPlainKeyEnd(buf: Bytes, q: u64, lim: u64) : u64
+  requires lim <= byteLen(buf)
+  requires q <= lim
+:=
+  let c0 := if q < lim then byteGet(buf, q) else 0;
+  if c0 = 34 then q else
+  if q + 1 < lim && c0 >= 32 && c0 != 92 && c0 < 128 then (
+    let c1 := byteGet(buf, q + 1);
+    if c1 = 34 then q + 1 else
+    if q + 2 < lim && c1 >= 32 && c1 != 92 && c1 < 128 then (
+      let c2 := byteGet(buf, q + 2);
+      if c2 = 34 then q + 2 else
+      if q + 3 < lim && c2 >= 32 && c2 != 92 && c2 < 128 then (
+        let c3 := byteGet(buf, q + 3);
+        if c3 = 34 then q + 3 else
+        if q + 4 < lim && c3 >= 32 && c3 != 92 && c3 < 128 && byteGet(buf, q + 4) = 34 then q + 4
+        else plainEnd(buf, q, lim)
+      ) else plainEnd(buf, q, lim)
+    ) else plainEnd(buf, q, lim)
+  ) else plainEnd(buf, q, lim)
+
+partial def jqPlainSkip(buf: Bytes, p: u64, lim: u64, kind: u64, depth: u64) : u64
+  requires lim <= byteLen(buf)
+:=
+  if p >= lim then 0 else
+  if kind = 1 then (
+    let next := jqPlainSkip(buf, p, lim, 0, depth);
+    if next <= p || next >= lim then 0 else
+    let ch := byteGet(buf, next);
+    if ch = 44 then jqPlainSkip(buf, next + 1, lim, 1, depth)
+    else if ch = 93 then next + 1 else 0
+  ) else
+  if kind = 2 then (
+    if byteGet(buf, p) != 34 then 0 else
+    let kEnd := jqPlainKeyEnd(buf, p + 1, lim);
+    if kEnd < p + 1 || kEnd >= lim || byteGet(buf, kEnd) != 34 then 0 else
+    if 1 >= lim - kEnd || byteGet(buf, kEnd + 1) != 58 then 0 else
+    let vEnd := jqPlainSkip(buf, kEnd + 2, lim, 0, depth);
+    if vEnd <= kEnd + 2 || vEnd >= lim then 0 else
+    let ch := byteGet(buf, vEnd);
+    if ch = 44 then jqPlainSkip(buf, vEnd + 1, lim, 2, depth)
+    else if ch = 125 then vEnd + 1 else 0
+  ) else
+  let c := byteGet(buf, p);
+  if c = 34 then (
+    let e := plainEnd(buf, p + 1, lim);
+    if e < p + 1 || e >= lim || byteGet(buf, e) != 34 then 0 else e + 1
+  ) else
+  if c = 48 then (
+    if 1 < lim - p && byteGet(buf, p + 1) >= 48 && byteGet(buf, p + 1) <= 57 then 0 else p + 1
+  ) else
+  if c >= 49 && c <= 57 then jqPlainSkipInt(buf, p, lim, 0) else
+  if depth >= 64 then 0 else
+  if c = 123 then (
+    if 1 < lim - p && byteGet(buf, p + 1) = 125 then p + 2 else jqPlainSkip(buf, p + 1, lim, 2, depth + 1)
+  ) else
+  if c = 91 then (
+    if 1 < lim - p && byteGet(buf, p + 1) = 93 then p + 2 else jqPlainSkip(buf, p + 1, lim, 1, depth + 1)
+  ) else 0
+
+partial def jqPlainCloseLevels(buf: Bytes, p: u64, lim: u64, left: u64, depth: u64) : u64
+  requires lim <= byteLen(buf)
+:=
+  if left = 0 then p else
+  if p >= lim then 0 else
+  let c := byteGet(buf, p);
+  if c = 125 then (
+    let nd := if depth > 0 then depth - 1 else 0;
+    jqPlainCloseLevels(buf, p + 1, lim, left - 1, nd)
+  ) else
+  if c != 44 then 0 else
+  let endO := jqPlainSkip(buf, p + 1, lim, 2, depth);
+  if endO <= p + 1 then 0 else
+  let nd := if depth > 0 then depth - 1 else 0;
+  jqPlainCloseLevels(buf, endO, lim, left - 1, nd)
+
+partial def jqCopySpanLf(buf: Bytes, vStart: u64, vLen: u64, out: MutBytes, used: u64) : u64 :=
+  let lim := byteLen(buf);
+  let cap := byteLen(out);
+  if lim > 17592186044416 || cap > 17592186044416 then 0 else
+  if vStart > lim || vLen > lim - vStart || used >= cap || vLen >= cap - used then 0 else
+  let cp := byteCopy(buf, vStart, out, used, vLen);
+  let lf := byteSet(out, used + vLen, 10);
+  used + vLen + 1
+
+-- Copy plain ASCII JSON string bytes [p..stop) to out[used..cap), returning final p.
+partial def copyPlainQuote(buf: Bytes, p: u64, stop: u64, out: MutBytes, used: u64) : u64 :=
+  if p >= stop || p >= byteLen(buf) || used >= byteLen(out) then p else
+  let c := byteGet(buf, p);
+  if c < 32 || c = 34 || c = 92 || c >= 128 then p else
+  let w := byteSet(out, used, c);
+  copyPlainQuote(buf, p + 1, stop, out, used + 1)
+
+partial def jqFinishQuote(out: MutBytes, used: u64, vLen: u64) : u64 :=
+  let cap := byteLen(out);
+  if cap > 17592186044416 || used >= cap || vLen >= cap - used then 0 else
+  let lf := byteSet(out, used + vLen, 10);
+  used + vLen + 1
+
+-- Fast inner loop over repeating compact elements matching prebuilt `pref`.
+partial def jqPlainRun(buf: Bytes, p: u64, pref: Bytes, out: MutBytes, st: AtomicWords, levels: u64, depth: u64, used: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+  requires levels <= 64 && depth <= 64 - levels
+:=
+  let lim := byteLen(buf);
+  let pLen := byteLen(pref);
+  if lim > 17592186044416 || p >= lim || pLen = 0 || pLen > lim - p ||
+     !byteEqual(buf, p, pref, 0, pLen) then (
+    let s1 := atomicStore(st, 1, used);
+    0
+  ) else
+  let vStart := p + pLen;
+  let stop := copyPlainQuote(buf, vStart, lim, out, used);
+  if stop < vStart || stop >= lim || byteGet(buf, stop) != 34 then 0 else
+  let nextU := jqFinishQuote(out, used, stop - vStart);
+  if nextU = 0 then 0 else
+  let after := stop + 1;
+  if levels = 1 && after + 1 < lim && byteGet(buf, after) = 125 then (
+    let sep := byteGet(buf, after + 1);
+    if sep = 44 then jqPlainRun(buf, after + 2, pref, out, st, levels, depth, nextU)
+    else if sep = 93 then (let s1 := atomicStore(st, 1, nextU); after + 2)
+    else 0
+  ) else
+  let closed := jqPlainCloseLevels(buf, after, lim, levels, depth + levels);
+  if closed <= after || closed >= lim then 0 else
+  let sep := byteGet(buf, closed);
+  if sep = 44 then jqPlainRun(buf, closed + 1, pref, out, st, levels, depth, nextU)
+  else if sep = 93 then (let s1 := atomicStore(st, 1, nextU); closed + 1)
+  else 0
+
+partial def jqPlainStrOut(buf: Bytes, p: u64, out: MutBytes, st: AtomicWords, want: bool) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+:=
+  let lim := byteLen(buf);
+  if lim > 17592186044416 || p > lim then 0 else
+  let stop := plainEnd(buf, p, lim);
+  if stop < p || stop >= lim || byteGet(buf, stop) != 34 then 0 else
+  if !want then stop + 1 else
+  let nextU := jqCopySpanLf(buf, p, stop - p, out, atomicLoad(st, 1));
+  if nextU = 0 then 0 else
+  let s1 := atomicStore(st, 1, nextU);
+  stop + 1
+
+partial def jqPlainMatchStep(buf: Bytes, kStart: u64, kEnd: u64, filt: Bytes, steps: Words, sIdx: u64) : bool :=
+  if kEnd < kStart || kEnd > byteLen(buf) || sIdx >= 64 then false else
+  let b := sIdx * 3;
+  if b + 2 >= wordLen(steps) || wordGet(steps, b) != 1 then false else
+  let argOff := wordGet(steps, b + 1);
+  let argLen := wordGet(steps, b + 2);
+  let kLen := kEnd - kStart;
+  kLen = argLen && argLen <= byteLen(filt) && argOff <= byteLen(filt) - argLen &&
+    byteEqual(buf, kStart, filt, argOff, argLen)
+
+partial def jqPlainStepDone(steps: Words, sIdx: u64) : bool :=
+  if sIdx >= 64 then true else
+  let b := sIdx * 3;
+  b >= wordLen(steps) || wordGet(steps, b) = 0
+
+-- Self-recursive compact -r matcher: modeSD = kind*65536 + sIdx*256 + depth (kind: 0=val, 1=arr, 2=obj).
+partial def jqPlainExec(buf: Bytes, p: u64, filt: Bytes, steps: Words, pref: Bytes, out: MutBytes, st: AtomicWords, modeSD: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+:=
+  let lim := byteLen(buf);
+  if p >= lim || lim > 17592186044416 then 0 else
+  let mode := modeSD / 65536;
+  let sIdx := (modeSD / 256) % 256;
+  let depth := modeSD % 256;
+  if mode = 1 then (
+    let next := jqPlainExec(buf, p, filt, steps, pref, out, st, sIdx * 256 + depth);
+    if next <= p || next >= lim then 0 else
+    let ch := byteGet(buf, next);
+    if ch = 44 then jqPlainExec(buf, next + 1, filt, steps, pref, out, st, modeSD)
+    else if ch = 93 then next + 1 else 0
+  ) else
+  if mode = 2 then (
+    if byteGet(buf, p) != 34 then 0 else
+    let kEnd := plainEnd(buf, p + 1, lim);
+    if kEnd < p + 1 || kEnd >= lim || byteGet(buf, kEnd) != 34 then 0 else
+    if kEnd + 1 >= lim || byteGet(buf, kEnd + 1) != 58 then 0 else
+    let match := jqPlainMatchStep(buf, p + 1, kEnd, filt, steps, sIdx);
+    let nextSD := if match then (sIdx + 1) * 256 + depth else 64 * 256 + depth;
+    let vEnd := jqPlainExec(buf, kEnd + 2, filt, steps, pref, out, st, nextSD);
+    if vEnd <= kEnd + 2 || vEnd >= lim then 0 else
+    let ch := byteGet(buf, vEnd);
+    let restS := if match then 64 else sIdx;
+    if ch = 44 then jqPlainExec(buf, vEnd + 1, filt, steps, pref, out, st, 2 * 65536 + restS * 256 + depth)
+    else if ch = 125 && jqPlainStepDone(steps, restS) then vEnd + 1
+    else 0
+  ) else
+  let b := sIdx * 3;
+  let kind := if sIdx >= 64 || b + 2 >= wordLen(steps) then 0 else wordGet(steps, b);
+  let c := byteGet(buf, p);
+  if c = 34 && kind = 0 then jqPlainStrOut(buf, p + 1, out, st, sIdx < 64) else
+  if depth < 64 && c = 123 && (sIdx >= 64 || kind = 1) then (
+    if p + 1 < lim && byteGet(buf, p + 1) = 125 && sIdx >= 64 then p + 2 else
+    jqPlainExec(buf, p + 1, filt, steps, pref, out, st, 2 * 65536 + sIdx * 256 + (depth + 1))
+  ) else
+  if depth < 64 && c = 91 && (sIdx >= 64 || kind = 3) then (
+    if p + 1 < lim && byteGet(buf, p + 1) = 93 then p + 2 else
+    let nextS := if sIdx >= 64 then 64 else sIdx + 1;
+    let iterS := atomicLoad(st, 11);
+    let lvls := atomicLoad(st, 6);
+    if nextS < 64 && nextS = iterS && lvls <= 63 - depth then (
+      let runEnd := jqPlainRun(buf, p + 1, pref, out, st, lvls, depth + 1, atomicLoad(st, 1));
+      if runEnd > p + 1 then runEnd else 0
+    ) else
+    jqPlainExec(buf, p + 1, filt, steps, pref, out, st, 1 * 65536 + nextS * 256 + (depth + 1))
+  ) else
+  if sIdx < 64 then 0 else
+  if c = 48 then (
+    if p + 1 < lim && byteGet(buf, p + 1) >= 48 && byteGet(buf, p + 1) <= 57 then 0 else p + 1
+  ) else
+  if c >= 49 && c <= 57 then jqPlainSkipInt(buf, p, lim, 0) else 0
+
+-- Entry 3: compact -r fast path. Returns 1 if completely handled (outUsed in st[1]), 0 to fall back.
+partial def fire_jq_raw_fast(json: Bytes, filt: Bytes, steps: Words, pref: Bytes, out: MutBytes, st: AtomicWords) : u64 uses [Atomic] :=
+  if atomicLen(st) < 12 then 0 else
+  let jLen := byteLen(json);
+  if jLen = 0 || jLen > 17592186044416 then 0 else
+  let s1 := atomicStore(st, 1, 0);
+  let endP := jqPlainExec(json, 0, filt, steps, pref, out, st, 0);
+  if endP = 0 || endP > jLen then 0 else
+  if jqSkipWs(json, endP, jLen) = jLen then 1 else 0
+
+-- Strict RFC 8259 Parser helpers & fire_jq_parse.
+partial def jqHexDigit(c: u64) : u64 :=
+  if c >= 48 && c <= 57 then c - 48 else
+  if c >= 65 && c <= 70 then c - 55 else
+  if c >= 97 && c <= 102 then c - 87 else 16
+
+partial def jqHex4(buf: Bytes, p: u64, lim: u64) : u64
+  requires lim <= byteLen(buf)
+:=
+  if p > lim || 4 > lim - p then 65536 else
+  let a := jqHexDigit(byteGet(buf, p));
+  let b := jqHexDigit(byteGet(buf, p + 1));
+  let c := jqHexDigit(byteGet(buf, p + 2));
+  let d := jqHexDigit(byteGet(buf, p + 3));
+  if a >= 16 || b >= 16 || c >= 16 || d >= 16 then 65536 else
+  a * 4096 + b * 256 + c * 16 + d
+
+partial def jqUtf8End(buf: Bytes, p: u64, lim: u64, lead: u64) : u64
+  requires lim <= byteLen(buf)
+:=
+  if p >= lim || 1 >= lim - p || lead < 194 || lead > 244 then 0 else
+  let b := byteGet(buf, p + 1);
+  if b < 128 || b > 191 then 0 else
+  if lead < 224 then p + 2 else
+  if 2 >= lim - p then 0 else
+  if (lead = 224 && b < 160) || (lead = 237 && b > 159) ||
+     (lead = 240 && b < 144) || (lead = 244 && b > 143) then 0 else
+  let c := byteGet(buf, p + 2);
+  if c < 128 || c > 191 then 0 else
+  if lead < 240 then p + 3 else
+  if 3 >= lim - p then 0 else
+  let d := byteGet(buf, p + 3);
+  if d < 128 || d > 191 then 0 else p + 4
+
+partial def jqPutUtf8Cp(dst: MutBytes, off: u64, cp: u64) : u64 :=
+  let cap := byteLen(dst);
+  if cap > 17592186044416 || off >= cap || cp > 1114111 then 0 else
+  if cp < 128 then (let b0 := byteSet(dst, off, cp); 1) else
+  if cp < 2048 then (
+    if 1 >= cap - off then 0 else
+    let b0 := byteSet(dst, off, 192 + cp / 64);
+    let b1 := byteSet(dst, off + 1, 128 + cp % 64);
+    2
+  ) else
+  if cp < 65536 then (
+    if 2 >= cap - off then 0 else
+    let b0 := byteSet(dst, off, 224 + cp / 4096);
+    let b1 := byteSet(dst, off + 1, 128 + (cp / 64) % 64);
+    let b2 := byteSet(dst, off + 2, 128 + cp % 64);
+    3
+  ) else (
+    if 3 >= cap - off then 0 else
+    let b0 := byteSet(dst, off, 240 + cp / 262144);
+    let b1 := byteSet(dst, off + 1, 128 + (cp / 4096) % 64);
+    let b2 := byteSet(dst, off + 2, 128 + (cp / 64) % 64);
+    let b3 := byteSet(dst, off + 3, 128 + cp % 64);
+    4
+  )
+
+partial def jqCopyBytesOut(src: Bytes, sOff: u64, n: u64, dst: MutBytes, dOff: u64) : bool :=
+  let sLen := byteLen(src);
+  let dLen := byteLen(dst);
+  if sLen > 17592186044416 || dLen > 17592186044416 then false else
+  if sOff > sLen || n > sLen - sOff || dOff > dLen || n > dLen - dOff then false else
+  let cp := byteCopy(src, sOff, dst, dOff, n);
+  true
+
+partial def jqStrSetErr(st: AtomicWords, code: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+:=
+  let e := atomicStore(st, 2, code);
+  0
+
+partial def jqStrSlowLoop(json: Bytes, p: u64, lim: u64, strings: MutBytes, dOff: u64, st: AtomicWords) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+  requires lim <= 17592186044416 && lim <= byteLen(json)
+:=
+  let cap := byteLen(strings);
+  if p >= lim || cap > 17592186044416 then jqStrSetErr(st, 7) else
+  let c := byteGet(json, p);
+  if c = 34 then (
+    let s0 := atomicStore(st, 0, p + 1);
+    let s10 := atomicStore(st, 10, dOff);
+    1
+  ) else
+  if c < 32 then jqStrSetErr(st, 7) else
+  if c >= 128 then (
+    let q := jqUtf8End(json, p, lim, c);
+    if q <= p || q > lim then jqStrSetErr(st, 7) else
+    let chunk := q - p;
+    if dOff > cap || chunk > cap - dOff || !jqCopyBytesOut(json, p, chunk, strings, dOff) then jqStrSetErr(st, 16) else
+    jqStrSlowLoop(json, q, lim, strings, dOff + chunk, st)
+  ) else
+  if c != 92 then (
+    if dOff >= cap then jqStrSetErr(st, 16) else
+    let w := byteSet(strings, dOff, c);
+    jqStrSlowLoop(json, p + 1, lim, strings, dOff + 1, st)
+  ) else
+  if p + 1 >= lim then jqStrSetErr(st, 7) else
+  let e := byteGet(json, p + 1);
+  if e = 34 || e = 92 || e = 47 || e = 98 || e = 102 || e = 110 || e = 114 || e = 116 then (
+    let out := if e = 98 then 8 else if e = 102 then 12 else if e = 110 then 10 else
+               if e = 114 then 13 else if e = 116 then 9 else e;
+    if dOff >= cap then jqStrSetErr(st, 16) else
+    let w := byteSet(strings, dOff, out);
+    jqStrSlowLoop(json, p + 2, lim, strings, dOff + 1, st)
+  ) else
+  if e != 117 then jqStrSetErr(st, 7) else
+  let u1 := jqHex4(json, p + 2, lim);
+  if u1 >= 65536 then jqStrSetErr(st, 7) else
+  if u1 = 0 then jqStrSetErr(st, 8) else
+  if u1 >= 56320 && u1 <= 57343 then jqStrSetErr(st, 7) else
+  if u1 >= 55296 && u1 <= 56319 then (
+    if 12 > lim - p || byteGet(json, p + 6) != 92 || byteGet(json, p + 7) != 117 then jqStrSetErr(st, 7) else
+    let u2 := jqHex4(json, p + 8, lim);
+    if u2 < 56320 || u2 > 57343 then jqStrSetErr(st, 7) else
+    let cp := 65536 + (u1 - 55296) * 1024 + (u2 - 56320);
+    let wrote := jqPutUtf8Cp(strings, dOff, cp);
+    if wrote = 0 || wrote > 4 || dOff > cap || wrote > cap - dOff then jqStrSetErr(st, 16) else
+    jqStrSlowLoop(json, p + 12, lim, strings, dOff + wrote, st)
+  ) else
+  let wrote := jqPutUtf8Cp(strings, dOff, u1);
+  if wrote = 0 || wrote > 4 || dOff > cap || wrote > cap - dOff then jqStrSetErr(st, 16) else
+  jqStrSlowLoop(json, p + 6, lim, strings, dOff + wrote, st)
+
+-- Parse JSON string starting at opening '"'. Writes decoded UTF-8 at st[4], stores [startOff, len] in st[4]/st[10], advances st[0]. Returns startOff (or 0 with st[2]!=0).
+partial def jqParseString(json: Bytes, strings: MutBytes, st: AtomicWords) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+:=
+  let lim := byteLen(json);
+  let sCap := byteLen(strings);
+  let p := atomicLoad(st, 0);
+  let sOff := atomicLoad(st, 4);
+  if lim > 17592186044416 || sCap > 17592186044416 || p >= lim || byteGet(json, p) != 34 then jqStrSetErr(st, 7) else
+  let stop := plainEnd(json, p + 1, lim);
+  if stop >= p + 1 && stop < lim && byteGet(json, stop) = 34 then (
+    let n := stop - (p + 1);
+    if sOff > sCap || n > sCap - sOff || !jqCopyBytesOut(json, p + 1, n, strings, sOff) then jqStrSetErr(st, 16) else
+    let w0 := atomicStore(st, 0, stop + 1);
+    let w4 := atomicStore(st, 4, sOff + n);
+    let w10 := atomicStore(st, 10, n);
+    sOff
+  ) else
+  let ok := jqStrSlowLoop(json, p + 1, lim, strings, sOff, st);
+  if ok = 0 then 0 else
+  let endOff := atomicLoad(st, 10);
+  if endOff < sOff then jqStrSetErr(st, 16) else
+  let w4 := atomicStore(st, 4, endOff);
+  let w10 := atomicStore(st, 10, endOff - sOff);
+  sOff
+
+-- Strict RFC 8259 number scanner & overflow check.
+partial def jqNumSkipZeros(buf: Bytes, p: u64, lim: u64) : u64
+  requires lim <= byteLen(buf)
+:=
+  if p >= lim || byteGet(buf, p) != 48 then p else jqNumSkipZeros(buf, p + 1, lim)
+
+partial def jqNumExpVal(buf: Bytes, p: u64, lim: u64, acc: u64) : u64
+  requires lim <= byteLen(buf)
+:=
+  if p >= lim then acc else
+  let c := byteGet(buf, p);
+  if c < 48 || c > 57 then acc else
+  let next := if acc >= 2000000 then acc else acc * 10 + (c - 48);
+  jqNumExpVal(buf, p + 1, lim, next)
+
+partial def jqNumOverflows(buf: Bytes, p: u64, stop: u64) : bool
+  requires stop <= 17592186044416 && stop <= byteLen(buf)
+:=
+  let body := if p < stop && byteGet(buf, p) = 45 then p + 1 else p;
+  let nz := jqNumSkipZeros(buf, body, stop);
+  let afterIntRaw := jqSpanDigits(buf, body, stop);
+  let afterInt := if afterIntRaw >= body && afterIntRaw <= stop then afterIntRaw else body;
+  let intPlace := if afterInt >= nz && nz <= stop then afterInt - nz else 0;
+  let hasDot := afterInt < stop && byteGet(buf, afterInt) = 46;
+  let fracStart := if hasDot then afterInt + 1 else afterInt;
+  let afterFracRaw := if hasDot then jqSpanDigits(buf, fracStart, stop) else fracStart;
+  let afterFrac := if afterFracRaw >= fracStart && afterFracRaw <= stop then afterFracRaw else fracStart;
+  let fNz := if intPlace = 0 && hasDot then jqNumSkipZeros(buf, fracStart, afterFrac) else fracStart;
+  let fracLead1 := if intPlace = 0 && hasDot && fNz < afterFrac && fNz >= fracStart then (fNz - fracStart) + 1 else 0;
+  if intPlace = 0 && fracLead1 = 0 then false else
+  let hasExp := afterFrac < stop && (byteGet(buf, afterFrac) = 101 || byteGet(buf, afterFrac) = 69);
+  let signPos := if hasExp && afterFrac + 1 < stop then afterFrac + 1 else stop;
+  let negExp := signPos < stop && byteGet(buf, signPos) = 45;
+  let hasSign := signPos < stop && (byteGet(buf, signPos) = 43 || negExp);
+  let expStart := if hasSign then signPos + 1 else signPos;
+  let expRaw := if hasExp then jqNumExpVal(buf, expStart, stop, 0) else 0;
+  let expVal := if expRaw <= 20000000 then expRaw else 20000000;
+  if intPlace > stop || fracLead1 > stop then true else
+  if negExp then (intPlace > 309 && expVal <= intPlace - 310) else
+  if intPlace > 0 then (intPlace - 1 + expVal >= 309) else
+  (expVal >= fracLead1 + 309)
+
+partial def jqNumScanEnd(buf: Bytes, p: u64, lim: u64) : u64
+  requires lim <= byteLen(buf)
+:=
+  if p >= lim then 0 else
+  let start := if byteGet(buf, p) = 45 then p + 1 else p;
+  let whole := jqSpanDigits(buf, start, lim);
+  if whole <= start || whole > lim then 0 else
+  if byteGet(buf, start) = 48 && whole > start + 1 then 0 else
+  let hasDot := whole < lim && byteGet(buf, whole) = 46;
+  let frac := if hasDot then jqSpanDigits(buf, whole + 1, lim) else whole;
+  if hasDot && frac <= whole + 1 then 0 else
+  if frac >= lim || (byteGet(buf, frac) != 101 && byteGet(buf, frac) != 69) then frac else
+  if frac + 1 >= lim then 0 else
+  let sc := byteGet(buf, frac + 1);
+  let eStart := if sc = 43 || sc = 45 then frac + 2 else frac + 1;
+  let eEnd := jqSpanDigits(buf, eStart, lim);
+  if eEnd <= eStart || eEnd > lim then 0 else eEnd
+
+partial def jqAllocNode(nodes: MutWords, st: AtomicWords, tag: u64, lenC: u64, dataC: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+:=
+  let id := atomicLoad(st, 3);
+  let nLim := wordLen(nodes);
+  if id > 17592186044416 || nLim < 6 || id * 6 > nLim - 6 then (let e := atomicStore(st, 2, 16); 0) else
+  let s3 := atomicStore(st, 3, id + 1);
+  let b := id * 6;
+  let w0 := wordSet(nodes, b, tag);
+  let w1 := wordSet(nodes, b + 1, lenC);
+  let w2 := wordSet(nodes, b + 2, dataC);
+  let w3 := wordSet(nodes, b + 3, 0);
+  let w4 := wordSet(nodes, b + 4, 0);
+  let w5 := wordSet(nodes, b + 5, 0);
+  id
+
+partial def jqSetNodeLink(nodes: MutWords, id: u64, sib: u64, kOff: u64, kLen: u64) : u64 :=
+  let nLim := wordLen(nodes);
+  if id = 0 || id > 17592186044416 || nLim < 6 || id * 6 > nLim - 6 then 0 else
+  let b := id * 6;
+  let w3 := wordSet(nodes, b + 3, sib);
+  let w4 := wordSet(nodes, b + 4, kOff);
+  wordSet(nodes, b + 5, kLen)
+
+partial def jqSetNodeContainer(nodes: MutWords, id: u64, count: u64, firstChild: u64) : u64 :=
+  let nLim := wordLen(nodes);
+  if id = 0 || id > 17592186044416 || nLim < 6 || id * 6 > nLim - 6 then 0 else
+  let b := id * 6;
+  let w1 := wordSet(nodes, b + 1, count);
+  wordSet(nodes, b + 2, firstChild)
+
+partial def jqMatchLit(buf: Bytes, p: u64, lim: u64, a: u64, b: u64, c: u64, d: u64) : bool :=
+  p <= lim && 4 <= lim - p && lim <= byteLen(buf) &&
+  byteGet(buf, p) = a && byteGet(buf, p + 1) = b && byteGet(buf, p + 2) = c && byteGet(buf, p + 3) = d
+
+partial def jqParseNumberNode(json: Bytes, nodes: MutWords, strings: MutBytes, st: AtomicWords, p: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+:=
+  let lim := byteLen(json);
+  let sCap := byteLen(strings);
+  if lim > 17592186044416 || sCap > 17592186044416 || p >= lim then jqStrSetErr(st, 7) else
+  let end := jqNumScanEnd(json, p, lim);
+  if end <= p || end > lim then jqStrSetErr(st, 7) else
+  if jqNumOverflows(json, p, end) then jqStrSetErr(st, 9) else
+  let n := end - p;
+  let sOff := atomicLoad(st, 4);
+  if sOff > sCap || n > sCap - sOff || !jqCopyBytesOut(json, p, n, strings, sOff) then jqStrSetErr(st, 16) else
+  let w0 := atomicStore(st, 0, end);
+  let w4 := atomicStore(st, 4, sOff + n);
+  jqAllocNode(nodes, st, 3, n, sOff)
+
+-- Unified self-recursive RFC 8259 parser: depth <= 64, mode=0 (value), 1 (array tail-recursive), 2 (object tail-recursive).
+partial def jqParseExec(json: Bytes, nodes: MutWords, strings: MutBytes, st: AtomicWords, depth: u64, mode: u64, acc: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+  requires acc <= 17592186044416
+:=
+  let lim := byteLen(json);
+  if lim > 17592186044416 || atomicLoad(st, 2) != 0 then 0 else
+  if mode = 1 then (
+    if acc >= 17592186044416 then jqStrSetErr(st, 16) else
+    let cId := jqParseExec(json, nodes, strings, st, depth, 0, 0);
+    if cId = 0 || atomicLoad(st, 2) != 0 then 0 else
+    let q := jqSkipWs(json, atomicLoad(st, 0), lim);
+    if q >= lim then jqStrSetErr(st, 7) else
+    let ch := byteGet(json, q);
+    if ch = 44 then (
+      let lk := jqSetNodeLink(nodes, cId, atomicLoad(st, 3), 0, 0);
+      let s0 := atomicStore(st, 0, q + 1);
+      jqParseExec(json, nodes, strings, st, depth, 1, acc + 1)
+    ) else if ch = 93 then (
+      let s0 := atomicStore(st, 0, q + 1);
+      acc + 1
+    ) else jqStrSetErr(st, 7)
+  ) else
+  if mode = 2 then (
+    if acc >= 17592186044416 then jqStrSetErr(st, 16) else
+    let q := jqSkipWs(json, atomicLoad(st, 0), lim);
+    if q >= lim || byteGet(json, q) != 34 then jqStrSetErr(st, 7) else
+    let s0 := atomicStore(st, 0, q);
+    let kOff := jqParseString(json, strings, st);
+    if atomicLoad(st, 2) != 0 then 0 else
+    let kLen := atomicLoad(st, 10);
+    let colon := jqSkipWs(json, atomicLoad(st, 0), lim);
+    if colon >= lim || byteGet(json, colon) != 58 then jqStrSetErr(st, 7) else
+    let a0 := atomicStore(st, 0, colon + 1);
+    let vId := jqParseExec(json, nodes, strings, st, depth, 0, 0);
+    if vId = 0 || atomicLoad(st, 2) != 0 then 0 else
+    let np := jqSkipWs(json, atomicLoad(st, 0), lim);
+    if np >= lim then jqStrSetErr(st, 7) else
+    let ch := byteGet(json, np);
+    if ch = 44 then (
+      let lk := jqSetNodeLink(nodes, vId, atomicLoad(st, 3), kOff, kLen);
+      let n0 := atomicStore(st, 0, np + 1);
+      jqParseExec(json, nodes, strings, st, depth, 2, acc + 1)
+    ) else if ch = 125 then (
+      let lk := jqSetNodeLink(nodes, vId, 0, kOff, kLen);
+      let n0 := atomicStore(st, 0, np + 1);
+      acc + 1
+    ) else jqStrSetErr(st, 7)
+  ) else
+  let p := jqSkipWs(json, atomicLoad(st, 0), lim);
+  if p >= lim then jqStrSetErr(st, 7) else
+  let c := byteGet(json, p);
+  if c = 34 then (
+    let s0 := atomicStore(st, 0, p);
+    let sOff := jqParseString(json, strings, st);
+    if atomicLoad(st, 2) != 0 then 0 else
+    jqAllocNode(nodes, st, 4, atomicLoad(st, 10), sOff)
+  ) else
+  if c = 123 then (
+    if depth >= 64 then jqStrSetErr(st, 10) else
+    let id := jqAllocNode(nodes, st, 6, 0, 0);
+    if id = 0 then 0 else
+    let q := jqSkipWs(json, p + 1, lim);
+    if q < lim && byteGet(json, q) = 125 then (let s0 := atomicStore(st, 0, q + 1); id) else (
+      let s0 := atomicStore(st, 0, q);
+      let firstC := atomicLoad(st, 3);
+      let cnt := jqParseExec(json, nodes, strings, st, depth + 1, 2, 0);
+      if atomicLoad(st, 2) != 0 then 0 else
+      let upd := jqSetNodeContainer(nodes, id, cnt, firstC);
+      id
+    )
+  ) else
+  if c = 91 then (
+    if depth >= 64 then jqStrSetErr(st, 10) else
+    let id := jqAllocNode(nodes, st, 5, 0, 0);
+    if id = 0 then 0 else
+    let q := jqSkipWs(json, p + 1, lim);
+    if q < lim && byteGet(json, q) = 93 then (let s0 := atomicStore(st, 0, q + 1); id) else (
+      let s0 := atomicStore(st, 0, q);
+      let firstC := atomicLoad(st, 3);
+      let cnt := jqParseExec(json, nodes, strings, st, depth + 1, 1, 0);
+      if atomicLoad(st, 2) != 0 then 0 else
+      let upd := jqSetNodeContainer(nodes, id, cnt, firstC);
+      id
+    )
+  ) else
+  if c = 116 then (
+    if !jqMatchLit(json, p, lim, 116, 114, 117, 101) then jqStrSetErr(st, 7) else
+    let s0 := atomicStore(st, 0, p + 4);
+    jqAllocNode(nodes, st, 2, 0, 0)
+  ) else
+  if c = 102 then (
+    if !jqMatchLit(json, p, lim, 102, 97, 108, 115) || p + 4 >= lim || byteGet(json, p + 4) != 101 then jqStrSetErr(st, 7) else
+    let s0 := atomicStore(st, 0, p + 5);
+    jqAllocNode(nodes, st, 1, 0, 0)
+  ) else
+  if c = 110 then (
+    if !jqMatchLit(json, p, lim, 110, 117, 108, 108) then jqStrSetErr(st, 7) else
+    let s0 := atomicStore(st, 0, p + 4);
+    jqAllocNode(nodes, st, 0, 0, 0)
+  ) else
+  if c = 45 || (c >= 48 && c <= 57) then jqParseNumberNode(json, nodes, strings, st, p)
+  else jqStrSetErr(st, 7)
+
+-- Entry 4: strict RFC 8259 parser. Returns 0 ok (root node ID in st[8]), 1 err (code in st[2]).
+partial def fire_jq_parse(json: Bytes, nodes: MutWords, strings: MutBytes, st: AtomicWords) : u64 uses [Atomic] :=
+  if atomicLen(st) < 12 then 1 else
+  let s0 := atomicStore(st, 0, 0);
+  let s2 := atomicStore(st, 2, 0);
+  let s3 := atomicStore(st, 3, 1);
+  let s4 := atomicStore(st, 4, 0);
+  let s8 := atomicStore(st, 8, 0);
+  let lim := byteLen(json);
+  if lim = 0 || lim > 17592186044416 then (let e := atomicStore(st, 2, 7); 1) else
+  let root := jqParseExec(json, nodes, strings, st, 0, 0, 0);
+  if atomicLoad(st, 2) != 0 || root = 0 then 1 else
+  let tail := jqSkipWs(json, atomicLoad(st, 0), lim);
+  if tail != lim then (let e := atomicStore(st, 2, 7); 1) else
+  let w8 := atomicStore(st, 8, root);
+  0
+
+-- Read-only AST evaluation & JSON/raw emission: fire_jq_eval.
+partial def jqWordAt(nodes: Words, off: u64) : u64 :=
+  if off >= wordLen(nodes) then 0 else wordGet(nodes, off)
+
+partial def jqNodeTag(nodes: Words, id: u64) : u64 :=
+  if id = 0 || id > 17592186044416 then 0 else jqWordAt(nodes, id * 6)
+
+partial def jqNodeLen(nodes: Words, id: u64) : u64 :=
+  if id = 0 || id > 17592186044416 then 0 else jqWordAt(nodes, id * 6 + 1)
+
+partial def jqNodeData(nodes: Words, id: u64) : u64 :=
+  if id = 0 || id > 17592186044416 then 0 else jqWordAt(nodes, id * 6 + 2)
+
+partial def jqNodeSib(nodes: Words, id: u64) : u64 :=
+  if id = 0 || id > 17592186044416 then 0 else jqWordAt(nodes, id * 6 + 3)
+
+partial def jqNodeKeyOff(nodes: Words, id: u64) : u64 :=
+  if id = 0 || id > 17592186044416 then 0 else jqWordAt(nodes, id * 6 + 4)
+
+partial def jqNodeKeyLen(nodes: Words, id: u64) : u64 :=
+  if id = 0 || id > 17592186044416 then 0 else jqWordAt(nodes, id * 6 + 5)
+
+partial def jqOutPutByte(out: MutBytes, st: AtomicWords, ch: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+:=
+  if atomicLoad(st, 9) != 0 then 0 else
+  let used := atomicLoad(st, 1);
+  let cap := byteLen(out);
+  if cap > 17592186044416 || used >= cap then (let g := atomicStore(st, 9, 1); 0) else
+  let w := byteSet(out, used, ch);
+  atomicStore(st, 1, used + 1)
+
+partial def jqOutPutSpan(src: Bytes, sOff: u64, n: u64, out: MutBytes, st: AtomicWords) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+:=
+  if n = 0 || atomicLoad(st, 9) != 0 then 0 else
+  let used := atomicLoad(st, 1);
+  let cap := byteLen(out);
+  let sLen := byteLen(src);
+  if cap > 17592186044416 || sLen > 17592186044416 || sOff > sLen || n > sLen - sOff ||
+     used > cap || n > cap - used then (let g := atomicStore(st, 9, 1); 0) else
+  let cp := byteCopy(src, sOff, out, used, n);
+  atomicStore(st, 1, used + n)
+
+partial def jqOutHexNib(v: u64) : u64 :=
+  let n := v % 16;
+  if n < 10 then 48 + n else 87 + n
+
+partial def jqOutSafeStop(src: Bytes, p: u64, end: u64) : u64
+  requires end <= byteLen(src)
+:=
+  if p >= end then end else
+  let c := byteGet(src, p);
+  if c < 32 || c = 34 || c = 92 then p else jqOutSafeStop(src, p + 1, end)
+
+partial def jqOutEscLoop(src: Bytes, p: u64, end: u64, out: MutBytes, st: AtomicWords) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+  requires end <= byteLen(src)
+:=
+  if p >= end || atomicLoad(st, 9) != 0 then 0 else
+  let stop := jqOutSafeStop(src, p, end);
+  let safeEnd := if stop >= p && stop <= end then stop else end;
+  let wr := jqOutPutSpan(src, p, safeEnd - p, out, st);
+  if safeEnd >= end || atomicLoad(st, 9) != 0 then 0 else
+  let c := byteGet(src, safeEnd);
+  let esc := if c = 34 || c = 92 then (let b0 := jqOutPutByte(out, st, 92); jqOutPutByte(out, st, c))
+    else if c = 8 then (let b0 := jqOutPutByte(out, st, 92); jqOutPutByte(out, st, 98))
+    else if c = 12 then (let b0 := jqOutPutByte(out, st, 92); jqOutPutByte(out, st, 102))
+    else if c = 10 then (let b0 := jqOutPutByte(out, st, 92); jqOutPutByte(out, st, 110))
+    else if c = 13 then (let b0 := jqOutPutByte(out, st, 92); jqOutPutByte(out, st, 114))
+    else if c = 9 then (let b0 := jqOutPutByte(out, st, 92); jqOutPutByte(out, st, 116))
+    else (
+      let b0 := jqOutPutByte(out, st, 92);
+      let b1 := jqOutPutByte(out, st, 117);
+      let b2 := jqOutPutByte(out, st, 48);
+      let b3 := jqOutPutByte(out, st, 48);
+      let b4 := jqOutPutByte(out, st, jqOutHexNib(c / 16));
+      jqOutPutByte(out, st, jqOutHexNib(c % 16))
+    );
+  jqOutEscLoop(src, safeEnd + 1, end, out, st)
+
+partial def jqOutQuoted(strings: Bytes, sOff: u64, sLen: u64, out: MutBytes, st: AtomicWords) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+:=
+  let tot := byteLen(strings);
+  if tot > 17592186044416 || sOff > tot || sLen > tot - sOff then 0 else
+  let q0 := jqOutPutByte(out, st, 34);
+  let body := jqOutEscLoop(strings, sOff, sOff + sLen, out, st);
+  jqOutPutByte(out, st, 34)
+
+partial def jqOutBoolNull(tag: u64, out: MutBytes, st: AtomicWords) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+:=
+  if tag = 0 then (
+    let a := jqOutPutByte(out, st, 110);
+    let b := jqOutPutByte(out, st, 117);
+    let c := jqOutPutByte(out, st, 108);
+    jqOutPutByte(out, st, 108)
+  ) else if tag = 1 then (
+    let a := jqOutPutByte(out, st, 102);
+    let b := jqOutPutByte(out, st, 97);
+    let c := jqOutPutByte(out, st, 108);
+    let d := jqOutPutByte(out, st, 115);
+    jqOutPutByte(out, st, 101)
+  ) else (
+    let a := jqOutPutByte(out, st, 116);
+    let b := jqOutPutByte(out, st, 114);
+    let c := jqOutPutByte(out, st, 117);
+    jqOutPutByte(out, st, 101)
+  )
+
+-- Self-recursive JSON serializer (mode: 0=value, 1=array-list tail-recursive, 2=object-list tail-recursive).
+partial def jqEmitValExec(nodes: Words, strings: Bytes, out: MutBytes, st: AtomicWords, id: u64, mode: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+:=
+  if atomicLoad(st, 9) != 0 then 0 else
+  if mode = 1 then (
+    if id = 0 then 0 else
+    let v := jqEmitValExec(nodes, strings, out, st, id, 0);
+    let sib := jqNodeSib(nodes, id);
+    if sib = 0 || atomicLoad(st, 9) != 0 then 0 else
+    let cm := jqOutPutByte(out, st, 44);
+    jqEmitValExec(nodes, strings, out, st, sib, 1)
+  ) else
+  if mode = 2 then (
+    if id = 0 then 0 else
+    let k := jqOutQuoted(strings, jqNodeKeyOff(nodes, id), jqNodeKeyLen(nodes, id), out, st);
+    let cl := jqOutPutByte(out, st, 58);
+    let v := jqEmitValExec(nodes, strings, out, st, id, 0);
+    let sib := jqNodeSib(nodes, id);
+    if sib = 0 || atomicLoad(st, 9) != 0 then 0 else
+    let cm := jqOutPutByte(out, st, 44);
+    jqEmitValExec(nodes, strings, out, st, sib, 2)
+  ) else
+  if id = 0 then 0 else
+  let tag := jqNodeTag(nodes, id);
+  if tag <= 2 then jqOutBoolNull(tag, out, st) else
+  if tag = 3 then jqOutPutSpan(strings, jqNodeData(nodes, id), jqNodeLen(nodes, id), out, st) else
+  if tag = 4 then jqOutQuoted(strings, jqNodeData(nodes, id), jqNodeLen(nodes, id), out, st) else
+  if tag = 5 then (
+    let o := jqOutPutByte(out, st, 91);
+    let it := jqEmitValExec(nodes, strings, out, st, jqNodeData(nodes, id), 1);
+    jqOutPutByte(out, st, 93)
+  ) else (
+    let o := jqOutPutByte(out, st, 123);
+    let it := jqEmitValExec(nodes, strings, out, st, jqNodeData(nodes, id), 2);
+    jqOutPutByte(out, st, 125)
+  )
+
+partial def jqParseU64Strict(strings: Bytes, p: u64, end: u64, acc: u64, st: AtomicWords) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+  requires end <= byteLen(strings)
+:=
+  if p >= end then acc else
+  let c := byteGet(strings, p);
+  if c < 48 || c > 57 then (let e := atomicStore(st, 2, 15); 0) else
+  let d := c - 48;
+  if acc > 1844674407370955161 || (acc = 1844674407370955161 && d > 5) then (let e := atomicStore(st, 2, 15); 0) else
+  jqParseU64Strict(strings, p + 1, end, acc * 10 + d, st)
+
+partial def jqLeafOutput(nodes: Words, strings: Bytes, out: MutBytes, st: AtomicWords, id: u64, evalMode: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+:=
+  if evalMode = 2 then (
+    let a := atomicLoad(st, 5);
+    atomicStore(st, 5, if a < 18446744073709551615 then a + 1 else a)
+  ) else
+  if evalMode = 3 then (
+    if jqNodeTag(nodes, id) != 3 then (let e := atomicStore(st, 2, 15); 1) else
+    let sLen := byteLen(strings);
+    let dOff := jqNodeData(nodes, id);
+    let dLen := jqNodeLen(nodes, id);
+    if dLen = 0 || sLen > 17592186044416 || dOff > sLen || dLen > sLen - dOff then (let e := atomicStore(st, 2, 15); 1) else
+    let val := jqParseU64Strict(strings, dOff, dOff + dLen, 0, st);
+    if atomicLoad(st, 2) != 0 then 1 else
+    let acc := atomicLoad(st, 5);
+    if val > 18446744073709551615 - acc then (let e := atomicStore(st, 2, 15); 1) else
+    let w5 := atomicStore(st, 5, acc + val);
+    0
+  ) else
+  let wr := if evalMode = 1 && jqNodeTag(nodes, id) = 4
+            then jqOutPutSpan(strings, jqNodeData(nodes, id), jqNodeLen(nodes, id), out, st)
+            else jqEmitValExec(nodes, strings, out, st, id, 0);
+  let lf := jqOutPutByte(out, st, 10);
+  0
+
+partial def jqFindKeyNode(nodes: Words, strings: Bytes, cur: u64, filt: Bytes, kOff: u64, kLen: u64) : u64 :=
+  if cur = 0 then 0 else
+  let cLen := jqNodeKeyLen(nodes, cur);
+  let cOff := jqNodeKeyOff(nodes, cur);
+  if cLen = kLen && kLen <= byteLen(filt) && kOff <= byteLen(filt) - kLen &&
+     cLen <= byteLen(strings) && cOff <= byteLen(strings) - cLen &&
+     byteEqual(strings, cOff, filt, kOff, kLen) then cur
+  else jqFindKeyNode(nodes, strings, jqNodeSib(nodes, cur), filt, kOff, kLen)
+
+partial def jqArrayAtNode(nodes: Words, cur: u64, idx: u64) : u64 :=
+  if cur = 0 || idx = 0 then cur else jqArrayAtNode(nodes, jqNodeSib(nodes, cur), idx - 1)
+
+-- Self-recursive AST projector: sMode = sIdx*8 + emitFlag*2 + isListFlag.
+partial def jqVisitExec(filt: Bytes, steps: Words, nodes: Words, strings: Bytes, out: MutBytes, st: AtomicWords, cur: u64, sMode: u64) : u64 uses [Atomic]
+  requires atomicLen(st) >= 12
+:=
+  if atomicLoad(st, 2) != 0 || atomicLoad(st, 9) != 0 || cur = 0 then 0 else
+  let sIdx := sMode / 8;
+  let emitFlag := (sMode / 2) % 2;
+  let isList := sMode % 2;
+  if isList = 1 then (
+    let v := jqVisitExec(filt, steps, nodes, strings, out, st, cur, sIdx * 8 + emitFlag * 2);
+    if atomicLoad(st, 2) != 0 || atomicLoad(st, 9) != 0 then 0 else
+    let sib := jqNodeSib(nodes, cur);
+    if sib = 0 then 0 else jqVisitExec(filt, steps, nodes, strings, out, st, sib, sMode)
+  ) else
+  if sIdx > 64 || sIdx * 3 + 2 >= wordLen(steps) then 0 else
+  let b := sIdx * 3;
+  let kind := wordGet(steps, b);
+  if kind = 0 then (
+    if emitFlag != 0 then jqLeafOutput(nodes, strings, out, st, cur, atomicLoad(st, 7)) else 0
+  ) else
+  if kind = 1 then (
+    if jqNodeTag(nodes, cur) != 6 then (let e := atomicStore(st, 2, 11); 0) else
+    let child := jqFindKeyNode(nodes, strings, jqNodeData(nodes, cur), filt, wordGet(steps, b + 1), wordGet(steps, b + 2));
+    if child = 0 then (let e := atomicStore(st, 2, 12); 0) else
+    jqVisitExec(filt, steps, nodes, strings, out, st, child, (sIdx + 1) * 8 + emitFlag * 2)
+  ) else
+  if jqNodeTag(nodes, cur) != 5 then (let e := atomicStore(st, 2, 13); 0) else
+  if kind = 3 then (
+    let firstC := jqNodeData(nodes, cur);
+    if firstC = 0 then 0 else
+    jqVisitExec(filt, steps, nodes, strings, out, st, firstC, (sIdx + 1) * 8 + emitFlag * 2 + 1)
+  ) else
+  let idx := wordGet(steps, b + 1);
+  if idx >= jqNodeLen(nodes, cur) then (let e := atomicStore(st, 2, 14); 0) else
+  let child := jqArrayAtNode(nodes, jqNodeData(nodes, cur), idx);
+  if child = 0 then (let e := atomicStore(st, 2, 14); 0) else
+  jqVisitExec(filt, steps, nodes, strings, out, st, child, (sIdx + 1) * 8 + emitFlag * 2)
+
+-- Entry 5: validate and evaluate AST against parsed nodes/strings. Returns 0 ok, 1 err (st[2]), 2 out needs grow.
+partial def fire_jq_eval(filt: Bytes, steps: Words, nodes: Words, strings: Bytes, out: MutBytes, st: AtomicWords, evalMode: u64) : u64 uses [Atomic] :=
+  if atomicLen(st) < 12 then 1 else
+  let root := atomicLoad(st, 8);
+  if root = 0 then 1 else
+  let w1 := atomicStore(st, 1, 0);
+  let w2 := atomicStore(st, 2, 0);
+  let w5 := atomicStore(st, 5, 0);
+  let w7 := atomicStore(st, 7, evalMode);
+  let w9 := atomicStore(st, 9, 0);
+  if evalMode >= 2 then (
+    let run := jqVisitExec(filt, steps, nodes, strings, out, st, root, 2);
+    if atomicLoad(st, 2) != 0 then 1 else 0
+  ) else (
+    let checkPass := jqVisitExec(filt, steps, nodes, strings, out, st, root, 0);
+    if atomicLoad(st, 2) != 0 then 1 else
+    let emitPass := jqVisitExec(filt, steps, nodes, strings, out, st, root, 2);
+    if atomicLoad(st, 2) != 0 then 1 else
+    if atomicLoad(st, 9) != 0 then (let rst := atomicStore(st, 1, 0); 2) else 0
+  )

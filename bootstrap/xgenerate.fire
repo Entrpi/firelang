@@ -142,22 +142,22 @@ partial def xExpr(e: u64, tail: bool) : u64 :=
     if op >= 30 && op <= 33 then arrEmit(e, dst) else
     if (op >= 34 && op <= 41) || op = 63 then cgHeapEmit(e, dst) else
     if atomIsOp(op) then xAtomEmit(e, dst) else
-    if op = 43 then (
+    if op = 43 || op = 81 || op = 84 then (
       let s := xExpr(cell(e + 2), false);
       let ls := xLoad(0, s);
       let ld := xThree(72, 139, 64);
       let off := xByte(8);
       xStore(0, dst)
-    ) else if op = 44 then (
+    ) else if op = 44 || op = 82 then (
       let a := cell(e + 2);
       let s := xExpr(a, false);
       let iv := xExpr(cell(a + 5), false);
       let ls := xLoad(0, s);
       let li := xLoad(1, iv);
       let ptr := xThree(72, 139, 0);
-      let ld := xThree(139, 4, 136);
+      let ld := if op = 44 then xThree(139, 4, 136) else (let pfx := xTwo(15, 182); xTwo(4, 8));
       xStore(0, dst)
-    ) else if op = 45 then (
+    ) else if op = 45 || op = 83 then (
       let a := cell(e + 2);
       let idx := cell(a + 5);
       let s := xExpr(a, false);
@@ -167,8 +167,8 @@ partial def xExpr(e: u64, tail: bool) : u64 :=
       let li := xLoad(1, iv);
       let lv := xLoad(2, vv);
       let ptr := xThree(72, 139, 0);
-      let st := xThree(137, 20, 136);
-      let mv := xTwo(137, 208);
+      let st := if op = 45 then xThree(137, 20, 136) else xThree(136, 20, 8);
+      let mv := if op = 45 then xTwo(137, 208) else xThree(15, 182, 194);
       xStore(0, dst)
     ) else
     if op >= 21 then xLogic(e, dst) else

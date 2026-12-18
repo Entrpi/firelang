@@ -1,0 +1,3033 @@
+// Minimal audited C11 OS-syscall runtime for Fire CLI tools and Files.* / #eval tools.* ops.
+// ZERO assembly, ZERO business logic, ZERO cJSON: all parsing, scanning, formatting,
+// and atomic coordination execute inside Z3-proved checked Fire (--lib) functions.
+
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#else
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#endif
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#include <os/lock.h>
+#include <sys/attr.h>
+typedef os_unfair_lock fire_mutex_t;
+#define fire_mutex_init(m) (*(m) = OS_UNFAIR_LOCK_INIT)
+#define fire_mutex_lock(m) os_unfair_lock_lock(m)
+#define fire_mutex_unlock(m) os_unfair_lock_unlock(m)
+#define fire_mutex_destroy(m) ((void)(m))
+#else
+#include <pthread.h>
+#include <sys/syscall.h>
+typedef pthread_mutex_t fire_mutex_t;
+#define fire_mutex_init(m) pthread_mutex_init((m), NULL)
+#define fire_mutex_lock(m) pthread_mutex_lock(m)
+#define fire_mutex_unlock(m) pthread_mutex_unlock(m)
+#define fire_mutex_destroy(m) pthread_mutex_destroy(m)
+#endif
+
+#define FIRE_MAYBE_UNUSED __attribute__((unused))
+
+typedef struct { uint64_t value; uint64_t ok; } FireResult;
+typedef struct { const uint8_t *ptr; uint64_t len; } FireBytes;
+typedef struct { uint8_t *ptr; uint64_t len; } FireMutBytes;
+typedef struct { const uint32_t *ptr; uint64_t len; } FireWords;
+typedef struct { uint32_t *ptr; uint64_t len; } FireMutWords;
+typedef struct { uint64_t *ptr; uint64_t len; } FireAtomicWords;
+typedef struct { uint64_t length; uint64_t error; uint64_t words[]; } FireBuffer;
+
+typedef struct {
+    int lib_mode;
+    uint64_t err_code; // Files.*: 5=Missing, 6=Denied, 7=Invalid, 8=Failure
+} FireFault;
+
+static FIRE_MAYBE_UNUSED uint64_t fire_check(FireResult r, FireFault *flt) {
+    if (r.ok) return r.value;
+    if (flt && flt->lib_mode) {
+        if (flt->err_code == 0) flt->err_code = 8;
+        return 0;
+    }
+    fprintf(stderr, "fire runtime invariant failed\n");
+    exit(2);
+}
+
+static FIRE_MAYBE_UNUSED int fire_fail_code(FireFault *flt, uint64_t code) {
+    if (flt && flt->lib_mode) {
+        if (flt->err_code == 0) flt->err_code = code;
+        return 1;
+    }
+    return 0;
+}
+
+static FIRE_MAYBE_UNUSED uint64_t fire_errno_code(int e) {
+    if (e == ENOENT) return 5;
+    if (e == EPERM || e == EACCES || e == ENOTDIR || e == EISDIR || e == ELOOP) return 6;
+    return 8;
+}
+
+static FIRE_MAYBE_UNUSED void *xmalloc(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) { fprintf(stderr, "out of memory\n"); exit(2); }
+    return p;
+}
+
+static FIRE_MAYBE_UNUSED void *xcalloc(size_t count, size_t sz) {
+    void *p = calloc(count ? count : 1, sz ? sz : 1);
+    if (!p) { fprintf(stderr, "out of memory\n"); exit(2); }
+    return p;
+}
+
+static FIRE_MAYBE_UNUSED void *xrealloc(void *p, size_t n) {
+    void *q = realloc(p, n ? n : 1);
+    if (!q) { fprintf(stderr, "out of memory\n"); exit(2); }
+    return q;
+}
+
+static FIRE_MAYBE_UNUSED int write_all(int fd, const void *buf, size_t n, const char *die_msg) {
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t left = n;
+    while (left > 0) {
+        ssize_t w = write(fd, p, left);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            if (die_msg) { fprintf(stderr, "%s\n", die_msg); exit(2); }
+            return -1;
+        }
+        if (w == 0) {
+            if (die_msg) { fprintf(stderr, "%s\n", die_msg); exit(2); }
+            return -1;
+        }
+        p += (size_t)w;
+        left -= (size_t)w;
+    }
+    return 0;
+}
+
+static FIRE_MAYBE_UNUSED void write_clean_bytes(int fd, const uint8_t *s, size_t n, int keep_tab) {
+    uint8_t tmp[512];
+    size_t i = 0;
+    while (i < n) {
+        size_t chunk = n - i;
+        if (chunk > sizeof(tmp)) chunk = sizeof(tmp);
+        for (size_t k = 0; k < chunk; k++) {
+            uint8_t c = s[i + k];
+            if ((c < 32 && !(keep_tab && c == '\t')) || c >= 127) c = '?';
+            tmp[k] = c;
+        }
+        write_all(fd, tmp, chunk, NULL);
+        i += chunk;
+    }
+}
+
+static FIRE_MAYBE_UNUSED size_t format_u64(uint8_t *out, uint64_t v) {
+    uint8_t rev[24];
+    size_t n = 0;
+    do { rev[n++] = (uint8_t)('0' + (v % 10)); v /= 10; } while (v > 0);
+    for (size_t i = 0; i < n; i++) out[i] = rev[n - 1 - i];
+    return n;
+}
+
+static FIRE_MAYBE_UNUSED uint64_t nproc_bounded(uint64_t cap) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n <= 0 || n > 64) return cap < 8 ? cap : 8;
+    return (uint64_t)n > cap ? cap : (uint64_t)n;
+}
+
+static FIRE_MAYBE_UNUSED int stat_is_same(const struct stat *a, const struct stat *b) {
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+static FIRE_MAYBE_UNUSED int64_t stat_mtime_sec(const struct stat *s) {
+#ifdef __APPLE__
+    return (int64_t)s->st_mtimespec.tv_sec;
+#else
+    return (int64_t)s->st_mtim.tv_sec;
+#endif
+}
+
+static FIRE_MAYBE_UNUSED long stat_mtime_nsec(const struct stat *s) {
+#ifdef __APPLE__
+    return s->st_mtimespec.tv_nsec;
+#else
+    return s->st_mtim.tv_nsec;
+#endif
+}
+
+static FIRE_MAYBE_UNUSED int pread_exact(int fd, uint8_t *buf, size_t n, uint64_t offset) {
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = pread(fd, buf + got, n - got, (off_t)(offset + got));
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (r == 0) return -1;
+        got += (size_t)r;
+    }
+    return 0;
+}
+
+static FIRE_MAYBE_UNUSED void raise_nofile(void) {
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {
+        rlim_t want = (rl.rlim_max < 4096) ? rl.rlim_max : 4096;
+        if (rl.rlim_cur < 512 && rl.rlim_cur < want) {
+            rl.rlim_cur = want;
+            setrlimit(RLIMIT_NOFILE, &rl);
+        }
+    }
+}
+
+typedef struct {
+    void (*fn)(void *ctx, size_t idx);
+    void *ctx;
+} FireParJob;
+
+#ifdef __APPLE__
+static void fire_dispatch_tramp(void *raw, size_t idx) {
+    FireParJob *j = (FireParJob *)raw;
+    j->fn(j->ctx, idx);
+}
+#else
+typedef struct {
+    void (*fn)(void *ctx, size_t idx);
+    void *ctx;
+    size_t idx;
+} FirePthreadArg;
+
+static void *fire_pthread_tramp(void *raw) {
+    FirePthreadArg *a = (FirePthreadArg *)raw;
+    a->fn(a->ctx, a->idx);
+    return NULL;
+}
+#endif
+
+static FIRE_MAYBE_UNUSED void fire_parallel_run(size_t count, void *ctx, void (*fn)(void *ctx, size_t idx)) {
+    if (count == 0) return;
+    if (count == 1) { fn(ctx, 0); return; }
+#ifdef __APPLE__
+    FireParJob job = { fn, ctx };
+    dispatch_apply_f(count, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), &job, fire_dispatch_tramp);
+#else
+    if (count > 64) count = 64;
+    pthread_t tids[64];
+    FirePthreadArg args[64];
+    for (size_t i = 1; i < count; i++) {
+        args[i].fn = fn;
+        args[i].ctx = ctx;
+        args[i].idx = i;
+        if (pthread_create(&tids[i], NULL, fire_pthread_tramp, &args[i]) != 0) {
+            for (size_t k = i; k < count; k++) fn(ctx, k);
+            count = i;
+            break;
+        }
+    }
+    fn(ctx, 0);
+    for (size_t i = 1; i < count; i++) pthread_join(tids[i], NULL);
+#endif
+}
+
+static FIRE_MAYBE_UNUSED int pinned_open(const char *path, size_t path_len, int want_dir, FireFault *flt) {
+    if (path_len > 1023 || (path_len == 0 && !want_dir)) {
+        fire_fail_code(flt, 6);
+        return -1;
+    }
+    if (path_len == 0) {
+        fire_fail_code(flt, 6);
+        return -1;
+    }
+    if (want_dir && path_len == 1 && path[0] == '.') {
+        int fd = open(".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (fd < 0) fire_fail_code(flt, fire_errno_code(errno));
+        return fd;
+    }
+    char *copy = xmalloc(path_len + 1);
+    memcpy(copy, path, path_len);
+    copy[path_len] = '\0';
+
+    int dir_oflags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW;
+    int file_oflags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+    int parent = AT_FDCWD;
+    char *cur = copy;
+    int out_fd = -1;
+    for (;;) {
+        char *slash = strchr(cur, '/');
+        if (slash) *slash = '\0';
+        if (cur[0] == '\0' || cur[0] == '.') {
+            if (parent != AT_FDCWD) close(parent);
+            free(copy);
+            fire_fail_code(flt, 6);
+            return -1;
+        }
+        int flags = (want_dir || slash != NULL) ? dir_oflags : file_oflags;
+        int fd = openat(parent, cur, flags);
+        int err = (fd < 0) ? errno : 0;
+        if (parent != AT_FDCWD && close(parent) != 0) {
+            if (fd >= 0) close(fd);
+            free(copy);
+            fire_fail_code(flt, 8);
+            return -1;
+        }
+        if (fd < 0) {
+            free(copy);
+            fire_fail_code(flt, fire_errno_code(err));
+            return -1;
+        }
+        if (!slash) { out_fd = fd; break; }
+        parent = fd;
+        cur = slash + 1;
+    }
+    free(copy);
+    if (!want_dir) {
+        struct stat st;
+        if (fstat(out_fd, &st) != 0) {
+            close(out_fd);
+            fire_fail_code(flt, 8);
+            return -1;
+        }
+        if (!S_ISREG(st.st_mode)) {
+            close(out_fd);
+            fire_fail_code(flt, 6);
+            return -1;
+        }
+    }
+    return out_fd;
+}
+
+#ifdef FIRE_TOOLS_RUNTIME
+static FIRE_MAYBE_UNUSED FireBuffer *make_fire_pair(uint64_t val, uint64_t err) {
+    FireBuffer *p = (FireBuffer *)xcalloc(1, sizeof(FireBuffer) + 2 * sizeof(uint64_t));
+    p->length = 2;
+    p->error = 0;
+    p->words[0] = (err == 0) ? val : 0;
+    p->words[1] = err;
+    return p;
+}
+
+// kind: 0=path (Denied on error), 1=literal (Invalid), 2=name/filter (Invalid)
+static FIRE_MAYBE_UNUSED char *view_extract(const FireBuffer *view, size_t max_len, int kind, FireFault *flt, size_t *out_len) {
+    uint64_t fail_code = (kind == 0) ? 6 : 7;
+    if (!view || view->length > max_len) {
+        fire_fail_code(flt, fail_code);
+        return NULL;
+    }
+    size_t n = (size_t)view->length;
+    char *s = (char *)xmalloc(n + 1);
+    for (size_t i = 0; i < n; i++) {
+        uint64_t w = view->words[i];
+        int ok = (w <= 255) &&
+                 (kind == 0 ? (w >= 32 && w != 127) : (kind == 1 ? (w != 10) : (w != 0)));
+        if (!ok) {
+            free(s);
+            fire_fail_code(flt, fail_code);
+            return NULL;
+        }
+        s[i] = (char)(uint8_t)w;
+    }
+    s[n] = '\0';
+    *out_len = n;
+    return s;
+}
+
+static FIRE_MAYBE_UNUSED int tools_open_checked(const char *path, int want_dir) {
+    if (fflush(NULL) != 0) { fprintf(stderr, "tools: cannot flush output\n"); exit(2); }
+    FireFault flt = { 0, 0 };
+    if (want_dir && strcmp(path, ".") == 0) {
+        int fd = open(".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (fd < 0) { fprintf(stderr, "tools: cannot open working directory\n"); exit(2); }
+        return fd;
+    }
+    size_t plen = strlen(path);
+    int fd = pinned_open(path, plen, want_dir, &flt);
+    if (fd < 0) { fprintf(stderr, "tools: cannot open path or follow symbolic link\n"); exit(2); }
+    return fd;
+}
+#endif
+
+// ============================================================================
+// GREP SECTION
+// ============================================================================
+#if defined(FIRE_TOOL_GREP) || defined(FIRE_TOOLS_OP_COUNT) || defined(FIRE_TOOLS_OP_LINES)
+extern FireResult fire_grep_count(const FireBytes *buf, const FireBytes *pat, uint64_t endOff);
+extern FireResult fire_grep_complete(const FireBytes *buf, uint64_t kept, uint64_t total);
+#if defined(FIRE_TOOL_GREP)
+extern FireResult fire_grep_scan(const FireBytes *buf, const FireBytes *pat, const FireBytes *prefix,
+                                 FireMutBytes *out, FireAtomicWords *st, uint64_t mode, uint64_t endOff);
+#endif
+
+typedef struct {
+    int fd;
+    const uint8_t *pat;
+    size_t pat_len;
+    size_t cap;
+    size_t count;
+    uint64_t starts[12];
+    uint64_t stops[12];
+    uint64_t hits[12];
+    uint64_t failed;
+} GrepRangeCtx;
+
+static void grep_range_worker(void *raw, size_t idx) {
+    GrepRangeCtx *ctx = (GrepRangeCtx *)raw;
+    uint64_t pos = ctx->starts[idx];
+    uint64_t stop = ctx->stops[idx];
+    size_t cap = ctx->cap;
+#ifdef __APPLE__
+    uint8_t sbuf[262144];
+    int heap_buf = (cap > sizeof(sbuf));
+    uint8_t *buf = heap_buf ? (uint8_t *)xmalloc(cap) : sbuf;
+#else
+    int heap_buf = 1;
+    uint8_t *buf = (uint8_t *)xmalloc(cap);
+#endif
+    FireBytes pat = { ctx->pat, (uint64_t)ctx->pat_len };
+    size_t kept = 0;
+    uint64_t hits = 0;
+    while (pos < stop) {
+        if (__atomic_load_n(&ctx->failed, __ATOMIC_RELAXED) != 0) {
+            if (heap_buf) free(buf);
+            return;
+        }
+        size_t want = (stop - pos > (uint64_t)(cap - kept)) ? (cap - kept) : (size_t)(stop - pos);
+        if (pread_exact(ctx->fd, buf + kept, want, pos) != 0) {
+            __atomic_store_n(&ctx->failed, 1, __ATOMIC_RELAXED);
+            if (heap_buf) free(buf);
+            return;
+        }
+        pos += (uint64_t)want;
+        size_t total = kept + want;
+        size_t complete = total;
+        if (pos < stop) {
+            FireBytes b = { buf, (uint64_t)total };
+            FireResult r = fire_grep_complete(&b, (uint64_t)kept, (uint64_t)total);
+            if (!r.ok) { __atomic_store_n(&ctx->failed, 1, __ATOMIC_RELAXED); if (heap_buf) free(buf); return; }
+            complete = (size_t)r.value;
+            if (complete == 0) {
+                if (total == cap) {
+                    if (cap >= (1ULL << 30)) { __atomic_store_n(&ctx->failed, 1, __ATOMIC_RELAXED); if (heap_buf) free(buf); return; }
+                    size_t next_cap = cap * 2;
+                    if (heap_buf) {
+                        buf = (uint8_t *)xrealloc(buf, next_cap);
+                    } else {
+                        uint8_t *nb = (uint8_t *)xmalloc(next_cap);
+                        memcpy(nb, buf, total);
+                        buf = nb;
+                        heap_buf = 1;
+                    }
+                    cap = next_cap;
+                }
+                kept = total;
+                continue;
+            }
+        }
+        if (complete > 0) {
+            FireBytes b = { buf, (uint64_t)complete };
+            FireResult r = fire_grep_count(&b, &pat, (uint64_t)complete);
+            if (!r.ok) { __atomic_store_n(&ctx->failed, 1, __ATOMIC_RELAXED); if (heap_buf) free(buf); return; }
+            hits += r.value;
+        }
+        kept = total - complete;
+        if (kept > 0 && complete > 0) memmove(buf, buf + complete, kept);
+    }
+    if (kept > 0) {
+        FireBytes b = { buf, (uint64_t)kept };
+        FireResult r = fire_grep_count(&b, &pat, (uint64_t)kept);
+        if (!r.ok) { __atomic_store_n(&ctx->failed, 1, __ATOMIC_RELAXED); if (heap_buf) free(buf); return; }
+        hits += r.value;
+    }
+    ctx->hits[idx] = hits;
+    if (heap_buf) free(buf);
+}
+
+static int grep_try_parallel_count(int fd, const struct stat *st1, const uint8_t *pat, size_t pat_len, uint64_t *hits_out) {
+    struct stat st2;
+    uint64_t size = (uint64_t)st1->st_size;
+    uint64_t n = (size >= 8388608ULL) ? nproc_bounded(12) : nproc_bounded(4);
+    if (n == 0) n = 1;
+    if (n > 12) n = 12;
+
+    size_t cap = (size >= 33554432ULL) ? 262144 : 131072;
+    GrepRangeCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.fd = fd;
+    ctx.pat = pat;
+    ctx.pat_len = pat_len;
+    ctx.cap = cap;
+    ctx.count = (size_t)n;
+    uint8_t probe[4096];
+    uint64_t step = size / n;
+    uint64_t cur = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        ctx.starts[i] = cur;
+        if (i + 1 == n) {
+            ctx.stops[i] = size;
+        } else {
+            uint64_t at = size - (n - 1 - i) * step;
+            if (at <= cur || at >= size || size - at < sizeof(probe)) return -1;
+            if (pread_exact(fd, probe, 512, at) != 0) return -1;
+            uint8_t *lf = (uint8_t *)memchr(probe, '\n', 512);
+            if (!lf) {
+                if (pread_exact(fd, probe + 512, sizeof(probe) - 512, at + 512) != 0) return -1;
+                lf = (uint8_t *)memchr(probe + 512, '\n', sizeof(probe) - 512);
+                if (!lf) return -1;
+            }
+            uint64_t next = at + (uint64_t)(lf - probe) + 1;
+            ctx.stops[i] = next;
+            cur = next;
+        }
+    }
+    fire_parallel_run((size_t)n, &ctx, grep_range_worker);
+    if (__atomic_load_n(&ctx.failed, __ATOMIC_RELAXED) != 0) return -1;
+    if (fstat(fd, &st2) != 0 || (uint64_t)st2.st_size != size ||
+        stat_mtime_sec(&st2) != stat_mtime_sec(st1) || stat_mtime_nsec(&st2) != stat_mtime_nsec(st1)) {
+        return -1;
+    }
+    uint64_t sum = 0;
+    for (uint64_t i = 0; i < n; i++) sum += ctx.hits[i];
+    *hits_out = sum;
+    return 0;
+}
+
+#if defined(FIRE_TOOLS_OP_COUNT) || defined(FIRE_TOOLS_OP_LINES)
+static int grep_stream_count(int fd, const uint8_t *pat, size_t pat_len, uint64_t *hits_out, FireFault *flt) {
+    size_t cap = 262144;
+    uint8_t *buf = (uint8_t *)xmalloc(cap);
+    FireBytes p = { pat, (uint64_t)pat_len };
+    size_t kept = 0;
+    uint64_t hits = 0;
+    for (;;) {
+        if (kept == cap) {
+            if (cap >= (1ULL << 60)) { free(buf); fprintf(stderr, "fgrep: line too long\n"); exit(2); }
+            cap *= 2;
+            buf = (uint8_t *)xrealloc(buf, cap);
+        }
+        size_t room = (cap - kept > 262144) ? 262144 : (cap - kept);
+        ssize_t got = read(fd, buf + kept, room);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            int e = errno;
+            free(buf);
+            fire_fail_code(flt, fire_errno_code(e));
+            return -1;
+        }
+        size_t total = kept + (size_t)got;
+        size_t end = (size_t)total;
+        if (got > 0) {
+            FireBytes b = { buf, (uint64_t)total };
+            FireResult r = fire_grep_complete(&b, (uint64_t)kept, (uint64_t)total);
+            end = (size_t)fire_check(r, flt);
+            if (flt && flt->lib_mode && flt->err_code) { free(buf); return -1; }
+        }
+        if (end > 0) {
+            FireBytes b = { buf, (uint64_t)end };
+            FireResult r = fire_grep_count(&b, &p, (uint64_t)end);
+            hits += fire_check(r, flt);
+            if (flt && flt->lib_mode && flt->err_code) { free(buf); return -1; }
+        }
+        if (got == 0) break;
+        kept = total - end;
+        if (kept > 0 && end > 0) memmove(buf, buf + end, kept);
+    }
+    free(buf);
+    *hits_out = hits;
+    return 0;
+}
+#endif
+
+#ifdef FIRE_TOOL_GREP
+typedef struct {
+    const uint8_t *pat;
+    size_t pat_len;
+    uint64_t mode; // 0 lines, 1 -n, 2 -c, 3 -l
+    int tty;
+    int out_is_reg;
+    struct stat out_st;
+    uint8_t *out_buf;
+    size_t out_used;
+    size_t out_cap;
+    uint8_t *in_buf;
+    size_t in_cap;
+    int direct_fd1; // 1 = flush directly to fd 1; 0 = accumulate in out_buf
+} GrepSink;
+
+static void grep_sink_send(GrepSink *sk, const uint8_t *p, size_t n) {
+    if (n == 0) return;
+    if (sk->direct_fd1) {
+        write_all(1, p, n, "fgrep: write failed");
+        return;
+    }
+    if (sk->out_used + n > sk->out_cap) {
+        size_t next = sk->out_cap ? sk->out_cap * 2 : 65536;
+        while (next < sk->out_used + n) next *= 2;
+        sk->out_buf = (uint8_t *)xrealloc(sk->out_buf, next);
+        sk->out_cap = next;
+    }
+    memcpy(sk->out_buf + sk->out_used, p, n);
+    sk->out_used += n;
+}
+
+static void grep_sink_flush(GrepSink *sk) {
+    if (sk->direct_fd1 && sk->out_used > 0) {
+        write_all(1, sk->out_buf, sk->out_used, "fgrep: write failed");
+        sk->out_used = 0;
+    }
+}
+
+static void grep_problem_unlocked(const char *name, const char *why) {
+    write_all(2, "fgrep: ", 7, NULL);
+    write_clean_bytes(2, (const uint8_t *)name, strlen(name), 1);
+    write_all(2, ": ", 2, NULL);
+    write_all(2, why, strlen(why), NULL);
+    write_all(2, "\n", 1, NULL);
+}
+
+static int grep_scan_fd(GrepSink *sk, int fd, const char *label, const uint8_t *pre_ptr, size_t pre_len,
+                        uint64_t *hits_out, int *saw_err, fire_mutex_t *err_mtx) {
+    struct stat in_st;
+    int have_in_st = 0;
+    if (sk->out_is_reg) {
+        if (fstat(fd, &in_st) != 0) {
+            int e = errno;
+            if (err_mtx) fire_mutex_lock(err_mtx);
+            grep_problem_unlocked(label, strerror(e));
+            if (err_mtx) fire_mutex_unlock(err_mtx);
+            *saw_err = 1;
+            return 2;
+        }
+        have_in_st = 1;
+        if (stat_is_same(&in_st, &sk->out_st)) {
+            if (err_mtx) fire_mutex_lock(err_mtx);
+            grep_problem_unlocked(label, "input is also the output file");
+            if (err_mtx) fire_mutex_unlock(err_mtx);
+            *saw_err = 1;
+            return 2;
+        }
+    }
+    if (sk->mode == 2 && fd != 0 && sk->direct_fd1 && sk->pat_len > 0) {
+        if ((have_in_st || fstat(fd, &in_st) == 0) && S_ISREG(in_st.st_mode) &&
+            (uint64_t)in_st.st_size >= 2097152ULL && (uint64_t)in_st.st_size <= (uint64_t)INT64_MAX) {
+            uint64_t h = 0;
+            if (grep_try_parallel_count(fd, &in_st, sk->pat, sk->pat_len, &h) == 0) {
+                *hits_out = h;
+                return h ? 0 : 1;
+            }
+        }
+    }
+    if (sk->mode == 2) {
+        FireFault flt = { 0, 0 };
+        uint64_t h = 0;
+        // Count via streaming helper; reuse scratch input buffer across files:
+        if (sk->in_cap < 262144) {
+            sk->in_cap = 262144;
+            sk->in_buf = (uint8_t *)xrealloc(sk->in_buf, sk->in_cap);
+        }
+        uint8_t *buf = sk->in_buf;
+        size_t cap = sk->in_cap;
+        FireBytes p = { sk->pat, (uint64_t)sk->pat_len };
+        size_t kept = 0;
+        for (;;) {
+            if (kept == cap) {
+                cap *= 2;
+                buf = (uint8_t *)xrealloc(buf, cap);
+                sk->in_buf = buf;
+                sk->in_cap = cap;
+            }
+            size_t room = (cap - kept > 262144) ? 262144 : (cap - kept);
+            ssize_t got = read(fd, buf + kept, room);
+            if (got < 0) {
+                if (errno == EINTR) continue;
+                int e = errno;
+                if (err_mtx) fire_mutex_lock(err_mtx);
+                grep_problem_unlocked(label, strerror(e));
+                if (err_mtx) fire_mutex_unlock(err_mtx);
+                *saw_err = 1;
+                return 2;
+            }
+            size_t total = kept + (size_t)got;
+            size_t end = total;
+            if (got > 0) {
+                FireBytes b = { buf, (uint64_t)total };
+                end = (size_t)fire_check(fire_grep_complete(&b, (uint64_t)kept, (uint64_t)total), &flt);
+            }
+            if (end > 0) {
+                FireBytes b = { buf, (uint64_t)end };
+                h += fire_check(fire_grep_count(&b, &p, (uint64_t)end), &flt);
+            }
+            if (got == 0) break;
+            kept = total - end;
+            if (kept > 0 && end > 0) memmove(buf, buf + end, kept);
+        }
+        *hits_out = h;
+        return h ? 0 : 1;
+    }
+
+    FireFault flt = { 0, 0 };
+    size_t need_cap = (sk->mode == 3) ? (262144 + sk->pat_len) : 262144;
+    if (need_cap < 262144) need_cap = 262144;
+    if (sk->in_cap < need_cap) {
+        sk->in_cap = need_cap;
+        sk->in_buf = (uint8_t *)xrealloc(sk->in_buf, sk->in_cap);
+    }
+    uint8_t *buf = sk->in_buf;
+    size_t cap = sk->in_cap;
+    FireBytes pat_s = { sk->pat, (uint64_t)sk->pat_len };
+    FireBytes pre_s = { pre_ptr, (uint64_t)pre_len };
+    uint64_t st_words[6] = { 0, (uint64_t)sk->out_used, 0, 1, 0, 0 };
+    FireAtomicWords st_a = { st_words, 6 };
+    size_t kept = 0;
+    uint64_t scan_mode = sk->mode + (sk->tty ? 16 : 0);
+
+    for (;;) {
+        if (kept == cap) {
+            if (cap >= (1ULL << 60)) { fprintf(stderr, "fgrep: line too long\n"); exit(2); }
+            cap *= 2;
+            buf = (uint8_t *)xrealloc(buf, cap);
+            sk->in_buf = buf;
+            sk->in_cap = cap;
+        }
+        size_t room = (cap - kept > 262144) ? 262144 : (cap - kept);
+        ssize_t got = read(fd, buf + kept, room);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            int e = errno;
+            if (err_mtx) fire_mutex_lock(err_mtx);
+            grep_problem_unlocked(label, strerror(e));
+            if (err_mtx) fire_mutex_unlock(err_mtx);
+            *saw_err = 1;
+            return 2;
+        }
+        size_t total = kept + (size_t)got;
+        size_t end = total;
+        if (got > 0 && sk->mode != 3) {
+            FireBytes b = { buf, (uint64_t)total };
+            end = (size_t)fire_check(fire_grep_complete(&b, (uint64_t)kept, (uint64_t)total), &flt);
+        }
+        if (end > 0) {
+            st_words[0] = 0;
+            FireBytes b = { buf, (uint64_t)end };
+            for (;;) {
+                if (!sk->direct_fd1 && sk->out_used + end + 4096 > sk->out_cap) {
+                    size_t next = sk->out_cap ? sk->out_cap * 2 : 65536;
+                    while (next < sk->out_used + end + 4096) next *= 2;
+                    sk->out_buf = (uint8_t *)xrealloc(sk->out_buf, next);
+                    sk->out_cap = next;
+                }
+                st_words[1] = (uint64_t)sk->out_used;
+                FireMutBytes out_s = { sk->out_buf, (uint64_t)sk->out_cap };
+                uint64_t rc = fire_check(fire_grep_scan(&b, &pat_s, &pre_s, &out_s, &st_a, scan_mode, (uint64_t)end), &flt);
+                sk->out_used = (size_t)st_words[1];
+                if (rc == 0) break;
+                if (rc == 1) {
+                    if (sk->direct_fd1) {
+                        grep_sink_flush(sk);
+                    } else {
+                        size_t next = sk->out_cap * 2;
+                        sk->out_buf = (uint8_t *)xrealloc(sk->out_buf, next);
+                        sk->out_cap = next;
+                    }
+                } else if (rc == 2) {
+                    grep_sink_flush(sk);
+                    if (pre_len) {
+                        if (sk->tty) write_clean_bytes(1, pre_ptr, pre_len, 1);
+                        else grep_sink_send(sk, pre_ptr, pre_len);
+                        grep_sink_send(sk, (const uint8_t *)":", 1);
+                    }
+                    if (sk->mode == 1) {
+                        uint8_t nb[32];
+                        size_t nl = format_u64(nb, st_words[3] - 1);
+                        nb[nl++] = ':';
+                        grep_sink_send(sk, nb, nl);
+                    }
+                    size_t ls = (size_t)st_words[4];
+                    size_t le = (size_t)st_words[5];
+                    if (le > ls) {
+                        if (sk->tty && sk->direct_fd1) write_clean_bytes(1, buf + ls, le - ls, 1);
+                        else grep_sink_send(sk, buf + ls, le - ls);
+                    }
+                    grep_sink_send(sk, (const uint8_t *)"\n", 1);
+                    if (sk->tty && sk->direct_fd1) grep_sink_flush(sk);
+                }
+            }
+        }
+        if (got == 0 || (sk->mode == 3 && st_words[2] != 0)) break;
+        if (sk->mode == 3) {
+            size_t tail = (sk->pat_len == 0) ? 0 : (sk->pat_len > total ? total : sk->pat_len - 1);
+            if (tail > 0 && tail < total) memmove(buf, buf + total - tail, tail);
+            kept = tail;
+        } else {
+            kept = total - end;
+            if (kept > 0 && end > 0) memmove(buf, buf + end, kept);
+        }
+    }
+    *hits_out = st_words[2];
+    return st_words[2] ? 0 : 1;
+}
+
+static void grep_emit_summary(GrepSink *sk, const char *label, size_t llen, uint64_t hits) {
+    if (sk->mode == 2) {
+        if (llen) {
+            if (sk->tty && sk->direct_fd1) { grep_sink_flush(sk); write_clean_bytes(1, (const uint8_t *)label, llen, 1); grep_sink_send(sk, (const uint8_t *)":", 1); }
+            else { grep_sink_send(sk, (const uint8_t *)label, llen); grep_sink_send(sk, (const uint8_t *)":", 1); }
+        }
+        uint8_t nb[32];
+        size_t nl = format_u64(nb, hits);
+        nb[nl++] = '\n';
+        grep_sink_send(sk, nb, nl);
+        if (sk->tty && sk->direct_fd1) grep_sink_flush(sk);
+    } else if (sk->mode == 3 && hits > 0) {
+        if (sk->tty && sk->direct_fd1) { grep_sink_flush(sk); write_clean_bytes(1, (const uint8_t *)label, llen, 1); grep_sink_send(sk, (const uint8_t *)"\n", 1); grep_sink_flush(sk); }
+        else { grep_sink_send(sk, (const uint8_t *)label, llen); grep_sink_send(sk, (const uint8_t *)"\n", 1); }
+    }
+}
+
+static int grep_process_file(GrepSink *sk, const char *path, int many, int *saw_err, fire_mutex_t *err_mtx) {
+    int is_stdin = (strcmp(path, "-") == 0);
+    int fd = is_stdin ? 0 : open(path, O_RDONLY);
+    if (fd < 0) {
+        int e = errno;
+        if (err_mtx) fire_mutex_lock(err_mtx);
+        grep_problem_unlocked(path, strerror(e));
+        if (err_mtx) fire_mutex_unlock(err_mtx);
+        *saw_err = 1;
+        return 2;
+    }
+    const char *label = is_stdin ? "(standard input)" : path;
+    size_t llen = strlen(label);
+    uint64_t hits = 0;
+    int status = grep_scan_fd(sk, fd, label, many ? (const uint8_t *)label : NULL, many ? llen : 0,
+                              &hits, saw_err, err_mtx);
+    if (status == 0 || status == 1) grep_emit_summary(sk, label, (many || sk->mode == 3) ? llen : 0, hits);
+    if (!is_stdin && close(fd) != 0) {
+        int e = errno;
+        if (err_mtx) fire_mutex_lock(err_mtx);
+        grep_problem_unlocked(path, strerror(e));
+        if (err_mtx) fire_mutex_unlock(err_mtx);
+        *saw_err = 1;
+        return 2;
+    }
+    return status;
+}
+
+typedef struct {
+    char **files;
+    size_t total;
+    size_t nworkers;
+    const uint8_t *pat;
+    size_t pat_len;
+    uint64_t mode;
+    int many;
+    int out_is_reg;
+    struct stat out_st;
+    fire_mutex_t err_mtx;
+    uint8_t *out_bufs[12];
+    size_t out_lens[12];
+    int statuses[12];
+} GrepBatchCtx;
+
+static void grep_batch_worker(void *raw, size_t idx) {
+    GrepBatchCtx *bc = (GrepBatchCtx *)raw;
+    size_t from = (bc->total * idx) / bc->nworkers;
+    size_t stop = (bc->total * (idx + 1)) / bc->nworkers;
+    GrepSink sk;
+    memset(&sk, 0, sizeof(sk));
+    sk.pat = bc->pat;
+    sk.pat_len = bc->pat_len;
+    sk.mode = bc->mode;
+    sk.tty = 0;
+    sk.out_is_reg = bc->out_is_reg;
+    sk.out_st = bc->out_st;
+    sk.out_cap = 65536;
+    sk.out_buf = (uint8_t *)xmalloc(sk.out_cap);
+    sk.out_used = 0;
+    sk.direct_fd1 = 0;
+    int combined = 1;
+    int saw_err = 0;
+    for (size_t i = from; i < stop; i++) {
+        int code = grep_process_file(&sk, bc->files[i], bc->many, &saw_err, &bc->err_mtx);
+        if (code == 2 || combined == 2) combined = 2;
+        else if (code == 0) combined = 0;
+    }
+    free(sk.in_buf);
+    bc->out_bufs[idx] = sk.out_buf;
+    bc->out_lens[idx] = sk.out_used;
+    bc->statuses[idx] = combined;
+}
+#endif
+#endif
+
+// ============================================================================
+// AWK SECTION
+// ============================================================================
+#if defined(FIRE_TOOL_AWK) || defined(FIRE_TOOLS_OP_SUM) || defined(FIRE_TOOLS_OP_COLUMN)
+extern FireResult fire_awk_build_tile(const FireBytes *buf, FireMutBytes *clsOut, FireAtomicWords *st, uint64_t sep, uint64_t col);
+extern FireResult fire_awk_sum(const FireBytes *buf, const FireBytes *cls, FireAtomicWords *st, uint64_t sep, uint64_t col, uint64_t eof);
+extern FireResult fire_awk_atomic_err(FireAtomicWords *shared, uint64_t code);
+#ifdef FIRE_TOOL_AWK
+extern FireResult fire_awk_parse(const FireBytes *prog, FireAtomicWords *st);
+extern FireResult fire_awk_print(const FireBytes *buf, const FireBytes *cls, FireMutBytes *out, FireAtomicWords *st, uint64_t sep, uint64_t col, uint64_t eof);
+#endif
+
+typedef struct {
+    int fd;
+    uint64_t sep;
+    uint64_t col;
+    size_t cap;
+    size_t count;
+    uint64_t starts[12];
+    uint64_t stops[12];
+    uint64_t sums[12];
+    uint64_t shared[2]; // atomic words: 0=unused, 1=first err
+} AwkRangeCtx;
+
+static void awk_range_worker(void *raw, size_t idx) {
+    AwkRangeCtx *ctx = (AwkRangeCtx *)raw;
+    uint64_t pos = ctx->starts[idx];
+    uint64_t stop = ctx->stops[idx];
+    size_t cap = ctx->cap;
+#ifdef __APPLE__
+    uint8_t sbuf[131072];
+    int heap_buf = (cap > sizeof(sbuf));
+    uint8_t *buf = heap_buf ? (uint8_t *)xmalloc(cap) : sbuf;
+#else
+    int heap_buf = 1;
+    uint8_t *buf = (uint8_t *)xmalloc(cap);
+#endif
+    uint8_t cls[4096];
+    uint64_t st_words[11] = { 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
+    FireAtomicWords st_a = { st_words, 11 };
+    FireAtomicWords err_a = { ctx->shared, 2 };
+    size_t kept = 0;
+    int has_tile = 0;
+
+    while (pos < stop) {
+        if (__atomic_load_n(&ctx->shared[1], __ATOMIC_RELAXED) != 0) {
+            if (heap_buf) free(buf); return;
+        }
+        size_t want = (stop - pos > (uint64_t)(cap - kept)) ? (cap - kept) : (size_t)(stop - pos);
+        if (pread_exact(ctx->fd, buf + kept, want, pos) != 0) {
+            fire_awk_atomic_err(&err_a, 1);
+            if (heap_buf) free(buf); return;
+        }
+        pos += (uint64_t)want;
+        size_t total = kept + want;
+        if (!has_tile && total > 0) {
+            FireBytes b = { buf, (uint64_t)total };
+            FireMutBytes co = { cls, 4096 };
+            FireResult tr = fire_awk_build_tile(&b, &co, &st_a, ctx->sep, ctx->col);
+            if (!tr.ok) { fire_awk_atomic_err(&err_a, 1); if (heap_buf) free(buf); return; }
+            has_tile = (tr.value != 0);
+        }
+        st_words[0] = 0;
+        st_words[2] = 0;
+        FireBytes b = { buf, (uint64_t)total };
+        FireBytes c = { cls, (has_tile && st_words[6] <= 4096) ? st_words[6] : 0 };
+        FireResult sr = fire_awk_sum(&b, &c, &st_a, ctx->sep, ctx->col, (pos >= stop) ? 1 : 0);
+        if (!sr.ok || sr.value != 0 || st_words[2] != 0) {
+            fire_awk_atomic_err(&err_a, 1);
+            if (heap_buf) free(buf); return;
+        }
+        size_t consumed = (size_t)st_words[0];
+        if (consumed == 0 && pos < stop) {
+            if (total == cap) {
+                if (cap >= (1ULL << 30)) { fire_awk_atomic_err(&err_a, 1); if (heap_buf) free(buf); return; }
+                size_t next_cap = cap * 2;
+                if (heap_buf) {
+                    buf = (uint8_t *)xrealloc(buf, next_cap);
+                } else {
+                    uint8_t *nb = (uint8_t *)xmalloc(next_cap);
+                    memcpy(nb, buf, total);
+                    buf = nb;
+                    heap_buf = 1;
+                }
+                cap = next_cap;
+            }
+            kept = total;
+            continue;
+        }
+        kept = total - consumed;
+        if (kept > 0 && consumed > 0) memmove(buf, buf + consumed, kept);
+    }
+    ctx->sums[idx] = st_words[4];
+    if (heap_buf) free(buf);
+}
+
+static int awk_try_parallel_sum(int fd, uint64_t sep, uint64_t col, uint64_t *total_out) {
+    struct stat st1, st2;
+    if (fstat(fd, &st1) != 0 || !S_ISREG(st1.st_mode)) return -1;
+    uint64_t size = (uint64_t)st1.st_size;
+    if (size < 1572864ULL || size > (uint64_t)INT64_MAX) return -1;
+    uint8_t last = 0;
+    if (pread_exact(fd, &last, 1, size - 1) != 0 || last != '\n') return -1;
+
+    uint64_t n = (size < 4194304ULL) ? nproc_bounded(4)
+               : (size < 16777216ULL) ? nproc_bounded(8)
+               : nproc_bounded(12);
+    if (n == 0) n = 1;
+    if (n > 12) n = 12;
+    size_t cap = 131072;
+
+    AwkRangeCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.fd = fd;
+    ctx.sep = sep;
+    ctx.col = col;
+    ctx.cap = cap;
+    ctx.count = (size_t)n;
+    uint8_t probe[4096];
+    uint64_t cur = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        ctx.starts[i] = cur;
+        if (i + 1 == n) {
+            ctx.stops[i] = size;
+        } else {
+            uint64_t target = (size / n) * (i + 1);
+            if (target <= cur) {
+                ctx.stops[i] = cur;
+            } else {
+                size_t win = (size - target > sizeof(probe)) ? sizeof(probe) : (size_t)(size - target);
+                size_t first = (win > 512) ? 512 : win;
+                if (pread_exact(fd, probe, first, target) != 0) return -1;
+                uint8_t *lf = (uint8_t *)memchr(probe, '\n', first);
+                if (!lf) {
+                    if (win <= first) return -1;
+                    if (pread_exact(fd, probe + first, win - first, target + first) != 0) return -1;
+                    lf = (uint8_t *)memchr(probe + first, '\n', win - first);
+                    if (!lf) return -1;
+                }
+                uint64_t stop = target + (uint64_t)(lf - probe) + 1;
+                ctx.stops[i] = stop;
+                cur = stop;
+            }
+        }
+    }
+    fire_parallel_run((size_t)n, &ctx, awk_range_worker);
+    if (__atomic_load_n(&ctx.shared[1], __ATOMIC_RELAXED) != 0) return -1;
+    if (fstat(fd, &st2) != 0 || (uint64_t)st2.st_size != size ||
+        stat_mtime_sec(&st2) != stat_mtime_sec(&st1) || stat_mtime_nsec(&st2) != stat_mtime_nsec(&st1)) {
+        return -1;
+    }
+    uint64_t sum = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        if (ctx.sums[i] > UINT64_MAX - sum) return -1;
+        sum += ctx.sums[i];
+    }
+    *total_out = sum;
+    return 0;
+}
+
+static int awk_stream_exec(int fd, int print_mode, uint64_t sep, uint64_t col, FireFault *flt, uint64_t *sum_out) {
+    size_t cap = 65536;
+#ifdef __APPLE__
+    uint8_t sbuf[65536];
+    int heap_buf = 0;
+    uint8_t *buf = sbuf;
+#ifdef FIRE_TOOL_AWK
+    uint8_t sout[65536];
+    uint8_t *out = print_mode ? sout : NULL;
+#endif
+#else
+    int heap_buf = 1;
+    uint8_t *buf = (uint8_t *)xmalloc(cap);
+#ifdef FIRE_TOOL_AWK
+    uint8_t *out = print_mode ? (uint8_t *)xmalloc(65536) : NULL;
+#endif
+#endif
+    uint8_t cls[4096];
+    uint64_t st_words[11] = { 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
+    FireAtomicWords st_a = { st_words, 11 };
+    size_t kept = 0;
+    int has_tile = 0;
+
+    for (;;) {
+        if (kept == cap) {
+            if (cap >= (1ULL << 60)) {
+                if (heap_buf) free(buf);
+#if defined(FIRE_TOOL_AWK) && !defined(__APPLE__)
+                free(out);
+#endif
+                fprintf(stderr, "fawk: line too long\n");
+                exit(2);
+            }
+            size_t next_cap = cap * 2;
+            if (heap_buf) {
+                buf = (uint8_t *)xrealloc(buf, next_cap);
+            } else {
+                uint8_t *nb = (uint8_t *)xmalloc(next_cap);
+                memcpy(nb, buf, kept);
+                buf = nb;
+                heap_buf = 1;
+            }
+            cap = next_cap;
+        }
+        ssize_t got = -1;
+        for (;;) {
+            got = read(fd, buf + kept, cap - kept);
+            if (got < 0 && errno == EINTR) continue;
+            break;
+        }
+        if (got < 0) {
+            if (heap_buf) free(buf);
+#if defined(FIRE_TOOL_AWK) && !defined(__APPLE__)
+            free(out);
+#endif
+            if (fire_fail_code(flt, 8)) return -1;
+            fprintf(stderr, "fawk: read error\n");
+            exit(2);
+        }
+        size_t total = kept + (size_t)got;
+        uint64_t eof = (got == 0) ? 1 : 0;
+        if (total > 0 && !has_tile && !eof) {
+            FireBytes b = { buf, (uint64_t)total };
+            FireMutBytes co = { cls, 4096 };
+            has_tile = (fire_check(fire_awk_build_tile(&b, &co, &st_a, sep, col), flt) != 0);
+            if (flt && flt->lib_mode && flt->err_code) {
+                if (heap_buf) free(buf);
+#if defined(FIRE_TOOL_AWK) && !defined(__APPLE__)
+                free(out);
+#endif
+                return -1;
+            }
+        }
+        st_words[0] = 0;
+        st_words[2] = 0;
+        if (total > 0) {
+            FireBytes b = { buf, (uint64_t)total };
+            FireBytes c = { cls, (has_tile && st_words[6] <= 4096) ? st_words[6] : 0 };
+            if (!print_mode) {
+                uint64_t rc = fire_check(fire_awk_sum(&b, &c, &st_a, sep, col, eof), flt);
+                if (flt && flt->lib_mode && flt->err_code) {
+                    if (heap_buf) free(buf);
+#if defined(FIRE_TOOL_AWK) && !defined(__APPLE__)
+                    free(out);
+#endif
+                    return -1;
+                }
+                if (rc != 0 || st_words[2] != 0) {
+                    uint64_t e = st_words[2];
+                    uint64_t ln = st_words[3];
+                    if (heap_buf) free(buf);
+#if defined(FIRE_TOOL_AWK) && !defined(__APPLE__)
+                    free(out);
+#endif
+                    if (fire_fail_code(flt, 7)) return -1;
+                    if (e == 1) fprintf(stderr, "fawk: unexpected NUL in text input\n");
+                    else if (e == 2) fprintf(stderr, "fawk: line %llu: expected unsigned decimal digits\n", (unsigned long long)ln);
+                    else if (e == 3) fprintf(stderr, "fawk: line %llu: u64 field overflow\n", (unsigned long long)ln);
+                    else fprintf(stderr, "fawk: line %llu: u64 sum overflow\n", (unsigned long long)ln);
+                    exit(2);
+                }
+            }
+#ifdef FIRE_TOOL_AWK
+            else {
+                for (;;) {
+                    FireMutBytes om = { out, 65536 };
+                    uint64_t rc = fire_check(fire_awk_print(&b, &c, &om, &st_a, sep, col, eof), flt);
+                    if (rc == 0) break;
+                    if (rc == 1) {
+                        write_all(1, out, (size_t)st_words[1], "fawk: write failed");
+                        st_words[1] = 0;
+                    } else if (rc == 2) {
+                        write_all(1, out, (size_t)st_words[1], "fawk: write failed");
+                        st_words[1] = 0;
+                        size_t fs = (size_t)st_words[9], fe = (size_t)st_words[10];
+                        if (fe > fs) write_all(1, buf + fs, fe - fs, "fawk: write failed");
+                        write_all(1, "\n", 1, "fawk: write failed");
+                    } else {
+                        if (st_words[1] > 0) write_all(1, out, (size_t)st_words[1], "fawk: write failed");
+                        if (heap_buf) free(buf);
+#ifndef __APPLE__
+                        free(out);
+#endif
+                        fprintf(stderr, "fawk: unexpected NUL in text input\n");
+                        exit(2);
+                    }
+                }
+            }
+#endif
+        }
+        if (eof) break;
+        size_t consumed = (size_t)st_words[0];
+        kept = total - consumed;
+        if (kept > 0 && consumed > 0) memmove(buf, buf + consumed, kept);
+    }
+#ifdef FIRE_TOOL_AWK
+    if (print_mode && st_words[1] > 0) write_all(1, out, (size_t)st_words[1], "fawk: write failed");
+#endif
+    *sum_out = st_words[4];
+    if (heap_buf) free(buf);
+#if defined(FIRE_TOOL_AWK) && !defined(__APPLE__)
+    free(out);
+#endif
+    return 0;
+}
+#endif
+
+// ============================================================================
+// JQ SECTION
+// ============================================================================
+#if defined(FIRE_TOOL_JQ) || defined(FIRE_TOOLS_OP_SELECT) || defined(FIRE_TOOLS_OP_JCOUNT) || defined(FIRE_TOOLS_OP_JSUM)
+extern FireResult fire_jq_filter(const FireBytes *filt, FireMutWords *steps, FireAtomicWords *st);
+extern FireResult fire_jq_parse(const FireBytes *json, FireMutWords *nodes, FireMutBytes *strings, FireAtomicWords *st);
+extern FireResult fire_jq_eval(const FireBytes *filt, const FireWords *steps, const FireWords *nodes,
+                               const FireBytes *strings, FireMutBytes *out, FireAtomicWords *st, uint64_t evalMode);
+#if defined(FIRE_TOOL_JQ) || defined(FIRE_TOOLS_OP_SELECT)
+extern FireResult fire_jq_build_prefix(const FireBytes *filt, const FireWords *steps, FireMutBytes *prefOut, FireAtomicWords *st);
+extern FireResult fire_jq_raw_fast(const FireBytes *json, const FireBytes *filt, const FireWords *steps,
+                                   const FireBytes *pref, FireMutBytes *out, FireAtomicWords *st);
+#endif
+
+static const char *jq_err_msg(uint64_t code) {
+    switch (code) {
+        case 1: return "fjq: filter must begin with '.'";
+        case 2: return "fjq: filter exceeds 4096 bytes";
+        case 3: return "fjq: filter exceeds 64 steps";
+        case 4: return "fjq: expected a key after '.'";
+        case 5: return "fjq: expected .key, [index] or []";
+        case 6: return "fjq: invalid array index";
+        case 7: return "fjq: invalid JSON";
+        case 8: return "fjq: NUL in JSON string";
+        case 9: return "fjq: number out of range";
+        case 10: return "fjq: JSON nesting exceeds 64";
+        case 11: return "fjq: expected an object";
+        case 12: return "fjq: missing key";
+        case 13: return "fjq: expected an array";
+        case 14: return "fjq: index out of range";
+        case 15: return "fjq: invalid number";
+        default: return "fjq: input error";
+    }
+}
+
+static int jq_fail(FireFault *flt, uint64_t code) {
+    if (fire_fail_code(flt, 7)) return -1;
+    fprintf(stderr, "%s\n", jq_err_msg(code));
+    exit(2);
+}
+
+#if defined(FIRE_TOOL_JQ) && defined(__APPLE__)
+static uint8_t *jq_cli_in_p;
+static size_t jq_cli_in_cap;
+static uint8_t *jq_cli_fout_p;
+static size_t jq_cli_fout_cap;
+#endif
+
+static uint8_t *jq_read_all(int fd, size_t *len_out, int *heap_out, FireFault *flt) {
+    const size_t max_bytes = 1048576;
+    struct stat st;
+    size_t cap = 65536;
+    int is_reg = 0;
+    uint8_t *buf = NULL;
+    int on_heap = 1;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        if (st.st_size < 0 || (uint64_t)st.st_size > max_bytes) {
+            if (fire_fail_code(flt, 7)) return NULL;
+            fprintf(stderr, "fjq: input exceeds 1 MiB\n");
+            exit(2);
+        }
+        is_reg = 1;
+        cap = (size_t)st.st_size + 1;
+#if defined(FIRE_TOOL_JQ) && defined(__APPLE__)
+        if (jq_cli_in_p && cap <= jq_cli_in_cap) {
+            buf = jq_cli_in_p;
+            cap = jq_cli_in_cap;
+            on_heap = 0;
+        } else if (cap < 256) {
+            cap = 256;
+        }
+#else
+        if (cap < 256) cap = 256;
+#endif
+    }
+    if (!buf) buf = (uint8_t *)xmalloc(cap);
+    size_t used = 0;
+    for (;;) {
+        if (used == cap) {
+            if (cap > max_bytes) {
+                if (on_heap) free(buf);
+                if (fire_fail_code(flt, 7)) return NULL;
+                fprintf(stderr, "fjq: input exceeds 1 MiB\n");
+                exit(2);
+            }
+            size_t next = cap * 2;
+            if (next > max_bytes + 1) next = max_bytes + 1;
+            cap = next;
+            if (!on_heap) {
+                uint8_t *nb = (uint8_t *)xmalloc(cap);
+                memcpy(nb, buf, used);
+                buf = nb;
+                on_heap = 1;
+            } else {
+                buf = (uint8_t *)xrealloc(buf, cap);
+            }
+        }
+        ssize_t got = read(fd, buf + used, cap - used);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            int e = errno;
+            if (on_heap) free(buf);
+            if (fire_fail_code(flt, fire_errno_code(e))) return NULL;
+            fprintf(stderr, "fjq: read error\n");
+            exit(2);
+        }
+        if (got == 0) break;
+        used += (size_t)got;
+        if (used > max_bytes) {
+            if (on_heap) free(buf);
+            if (fire_fail_code(flt, 7)) return NULL;
+            fprintf(stderr, "fjq: input exceeds 1 MiB\n");
+            exit(2);
+        }
+        if (is_reg && used == (size_t)st.st_size && used < cap) break;
+    }
+    *len_out = used;
+    *heap_out = on_heap;
+    return buf;
+}
+
+static int jq_exec_fd_parsed(int fd, const uint8_t *filt, size_t flen, uint32_t *steps,
+                              uint64_t *st_words, uint64_t eval_mode, int allow_fast,
+                              FireFault *flt, uint64_t *val_out) {
+    (void)allow_fast;
+    FireAtomicWords st_a = { st_words, 12 };
+    FireBytes filt_s = { filt ? filt : (const uint8_t *)"", (uint64_t)flen };
+    FireWords steps_c = { steps, 195 };
+
+    size_t jlen = 0;
+    int json_heap = 1;
+    uint8_t *json = jq_read_all(fd, &jlen, &json_heap, flt);
+    if (!json) return -1;
+    FireBytes json_s = { json, (uint64_t)jlen };
+
+#if defined(FIRE_TOOL_JQ) || defined(FIRE_TOOLS_OP_SELECT)
+    if (allow_fast && eval_mode == 1) {
+        uint8_t pref[4608];
+        FireMutBytes pref_m = { pref, sizeof(pref) };
+        uint64_t plen = fire_check(fire_jq_build_prefix(&filt_s, &steps_c, &pref_m, &st_a), flt);
+        if (flt && flt->lib_mode && flt->err_code) {
+            if (json_heap) free(json);
+            return -1;
+        }
+        size_t fcap = (jlen + 64 > 65536) ? (jlen + 64) : 65536;
+#if defined(FIRE_TOOL_JQ) && defined(__APPLE__)
+        int fout_heap = (!jq_cli_fout_p || fcap > jq_cli_fout_cap);
+        uint8_t *fout = fout_heap ? (uint8_t *)xmalloc(fcap) : jq_cli_fout_p;
+#else
+        int fout_heap = 1;
+        uint8_t *fout = (uint8_t *)xmalloc(fcap);
+#endif
+        FireMutBytes fout_m = { fout, (uint64_t)fcap };
+        FireBytes pref_s = { pref, plen };
+        FireResult rr = fire_jq_raw_fast(&json_s, &filt_s, &steps_c, &pref_s, &fout_m, &st_a);
+        if (rr.ok && rr.value == 1) {
+            write_all(1, fout, (size_t)st_words[1], "fjq: write failed");
+            if (fout_heap) free(fout);
+            if (json_heap) free(json);
+            return 0;
+        }
+        if (fout_heap) free(fout);
+    }
+#endif
+
+    size_t node_words = ((jlen / 2) + 66) * 6;
+    uint32_t *nodes = (uint32_t *)xmalloc(node_words * sizeof(uint32_t));
+    size_t str_cap = jlen + 64;
+    uint8_t *strings = (uint8_t *)xmalloc(str_cap);
+    FireMutWords nodes_m = { nodes, (uint64_t)node_words };
+    FireWords nodes_c = { nodes, (uint64_t)node_words };
+    FireMutBytes str_m = { strings, (uint64_t)str_cap };
+    FireBytes str_c = { strings, (uint64_t)str_cap };
+
+    FireResult pr = fire_jq_parse(&json_s, &nodes_m, &str_m, &st_a);
+    if (json_heap) free(json);
+    if (!pr.ok || pr.value != 0 || st_words[2] != 0) {
+        uint64_t err = st_words[2] ? st_words[2] : 7;
+        free(nodes); free(strings);
+        return jq_fail(flt, err);
+    }
+
+    size_t out_cap = (eval_mode >= 2) ? 64 : ((jlen * 2 + 64 > 65536) ? (jlen * 2 + 64) : 65536);
+    uint8_t *out = (uint8_t *)xmalloc(out_cap);
+    for (;;) {
+        FireMutBytes out_m = { out, (uint64_t)out_cap };
+        FireResult er = fire_jq_eval(&filt_s, &steps_c, &nodes_c, &str_c, &out_m, &st_a, eval_mode);
+        if (!er.ok) {
+            free(out); free(nodes); free(strings);
+            if (fire_fail_code(flt, 8)) return -1;
+            fprintf(stderr, "fire runtime invariant failed\n");
+            exit(2);
+        }
+        if (er.value == 0) break;
+        if (er.value == 1 || st_words[2] != 0) {
+            uint64_t err = st_words[2] ? st_words[2] : 7;
+            free(out); free(nodes); free(strings);
+            return jq_fail(flt, err);
+        }
+        if (out_cap >= (1ULL << 28)) {
+            free(out); free(nodes); free(strings);
+            return jq_fail(flt, 16);
+        }
+        out_cap *= 2;
+        out = (uint8_t *)xrealloc(out, out_cap);
+        st_words[1] = 0;
+    }
+
+    if (eval_mode <= 1) {
+        write_all(1, out, (size_t)st_words[1], "fjq: write failed");
+    } else if (val_out) {
+        *val_out = st_words[5];
+    }
+    free(out);
+    free(nodes);
+    free(strings);
+    return 0;
+}
+
+#if defined(FIRE_TOOLS_OP_SELECT) || defined(FIRE_TOOLS_OP_JCOUNT) || defined(FIRE_TOOLS_OP_JSUM)
+static int jq_exec_fd(int fd, const uint8_t *filt, size_t flen, uint64_t eval_mode,
+                      int allow_fast, FireFault *flt, uint64_t *val_out) {
+    uint32_t steps[195];
+    uint64_t st_words[12];
+    memset(st_words, 0, sizeof(st_words));
+    FireAtomicWords st_a = { st_words, 12 };
+    FireBytes filt_s = { filt ? filt : (const uint8_t *)"", (uint64_t)flen };
+    FireMutWords steps_m = { steps, 195 };
+
+    FireResult fr = fire_jq_filter(&filt_s, &steps_m, &st_a);
+    if (!fr.ok || fr.value != 0 || st_words[2] != 0) {
+        return jq_fail(flt, st_words[2] ? st_words[2] : (fr.value ? fr.value : 7));
+    }
+    return jq_exec_fd_parsed(fd, filt, flen, steps, st_words, eval_mode, allow_fast, flt, val_out);
+}
+#endif
+#endif
+
+// ============================================================================
+// TREE SECTION (ffd, fdu, Files.fileBytes/countFiles, tools.find/bytes)
+// ============================================================================
+#if defined(FIRE_TOOL_FD) || defined(FIRE_TOOL_DU) || defined(FIRE_TOOLS_OP_FIND) || \
+    defined(FIRE_TOOLS_OP_BYTES) || defined(FIRE_TOOLS_OP_SIZE) || defined(FIRE_TOOLS_OP_NAMES)
+extern FireResult fire_tree_atomic(FireAtomicWords *shared, uint64_t op, uint64_t arg);
+#if defined(FIRE_TOOL_FD) || defined(FIRE_TOOL_DU)
+extern FireResult fire_tree_trim(const FireBytes *path);
+extern FireResult fire_tree_filter(const FireBytes *name, const FireBytes *pat, uint64_t flags);
+#endif
+#ifdef __APPLE__
+#if defined(FIRE_TOOL_DU) || defined(FIRE_TOOLS_OP_BYTES) || defined(FIRE_TOOLS_OP_SIZE)
+extern FireResult fire_tree_darwin_du(const FireBytes *buf, const FireWords *wBuf, uint64_t recCount, FireMutWords *subDirs,
+                                      FireAtomicWords *st, uint64_t skipHidden);
+#endif
+#if defined(FIRE_TOOL_FD) || defined(FIRE_TOOLS_OP_FIND) || defined(FIRE_TOOLS_OP_NAMES)
+extern FireResult fire_tree_darwin_fd(const FireBytes *buf, const FireWords *wBuf, const FireBytes *pat,
+                                      const FireBytes *pre, FireMutBytes *out, FireMutWords *subDirs,
+                                      FireAtomicWords *st, uint64_t flags);
+#endif
+#else
+extern FireResult fire_tree_linux_batch(const FireBytes *buf, const FireBytes *pat, const FireBytes *pre,
+                                        FireMutBytes *out, FireMutWords *entries, FireAtomicWords *st,
+                                        uint64_t mode, uint64_t flags);
+#endif
+
+typedef struct {
+    char *name;
+    size_t len;
+} TreeSubdir;
+
+typedef struct {
+    TreeSubdir *items;
+    size_t count;
+    size_t cap;
+#ifdef __APPLE__
+    size_t pool_used;
+    TreeSubdir inline_items[32];
+    char pool[1024];
+#endif
+} TreeSubList;
+
+static FIRE_MAYBE_UNUSED void tree_sublist_init(TreeSubList *list) {
+    list->items = NULL;
+    list->count = 0;
+    list->cap = 0;
+#ifdef __APPLE__
+    list->pool_used = 0;
+#endif
+}
+
+static FIRE_MAYBE_UNUSED void tree_sublist_push(TreeSubList *list, const char *name, size_t len) {
+#ifdef __APPLE__
+    if (!list->items) {
+        list->items = list->inline_items;
+        list->cap = 32;
+    }
+    if (list->count == list->cap) {
+        size_t next = list->cap * 2;
+        if (list->items == list->inline_items) {
+            TreeSubdir *ni = (TreeSubdir *)xmalloc(next * sizeof(TreeSubdir));
+            memcpy(ni, list->inline_items, list->count * sizeof(TreeSubdir));
+            list->items = ni;
+        } else {
+            list->items = (TreeSubdir *)xrealloc(list->items, next * sizeof(TreeSubdir));
+        }
+        list->cap = next;
+    }
+    char *copy;
+    if (len + 1 <= sizeof(list->pool) - list->pool_used) {
+        copy = list->pool + list->pool_used;
+        list->pool_used += len + 1;
+    } else {
+        copy = (char *)xmalloc(len + 1);
+    }
+#else
+    if (list->count == list->cap) {
+        size_t next = list->cap ? list->cap * 2 : 32;
+        list->items = (TreeSubdir *)xrealloc(list->items, next * sizeof(TreeSubdir));
+        list->cap = next;
+    }
+    char *copy = (char *)xmalloc(len + 1);
+#endif
+    memcpy(copy, name, len);
+    copy[len] = '\0';
+    list->items[list->count].name = copy;
+    list->items[list->count].len = len;
+    list->count++;
+}
+
+static FIRE_MAYBE_UNUSED void tree_sublist_free(TreeSubList *list) {
+#ifdef __APPLE__
+    uintptr_t p_lo = (uintptr_t)list->pool;
+    uintptr_t p_hi = (uintptr_t)(list->pool + sizeof(list->pool));
+    for (size_t i = 0; i < list->count; i++) {
+        uintptr_t p = (uintptr_t)list->items[i].name;
+        if (p < p_lo || p >= p_hi) free(list->items[i].name);
+    }
+    if (list->items && list->items != list->inline_items) free(list->items);
+#else
+    for (size_t i = 0; i < list->count; i++) free(list->items[i].name);
+    free(list->items);
+#endif
+}
+
+static char *tree_join_prefix(const char *pre, size_t pre_len, const char *name, size_t name_len, int add_slash, size_t *out_len) {
+    size_t need = pre_len + name_len + (add_slash ? 1 : 0);
+    char *s = (char *)xmalloc(need + 1);
+    if (pre_len) memcpy(s, pre, pre_len);
+    if (name_len) memcpy(s + pre_len, name, name_len);
+    if (add_slash) s[pre_len + name_len] = '/';
+    s[need] = '\0';
+    *out_len = need;
+    return s;
+}
+
+typedef struct {
+    int is_du;          // 1 = fdu/size/bytes, 0 = ffd/find/names
+    int count_only;     // 1 = Files.countFiles
+    int skip_hidden;    // 1 = skip '.' entries (tools/Files.*)
+    int tty;            // 1 = sanitize stdout bytes
+    const char *prog;
+    const uint8_t *pat;
+    size_t pat_len;
+    FireFault *flt;     // non-NULL only in lib_mode (serial or protected err latch)
+    fire_mutex_t out_mtx;
+    int have_mtx;
+    uint64_t shared[4]; // [0]=next job idx, [1]=first err code (5/6/8), [2..3]=reserved
+} TreeCfg;
+
+static uint64_t tree_get_err(FireAtomicWords *sh) {
+    FireResult r = fire_tree_atomic(sh, 2, 0);
+    return r.ok ? r.value : 8;
+}
+
+static void tree_report_err(TreeCfg *cfg, const char *label, const char *msg, uint64_t lib_code, uint64_t *err_state) {
+    FireAtomicWords sh = { cfg->shared, 4 };
+    if (cfg->flt && cfg->flt->lib_mode) {
+        fire_tree_atomic(&sh, 1, lib_code ? lib_code : 8);
+        return;
+    }
+    if (err_state && *err_state == 0) *err_state = 1;
+    if (cfg->have_mtx) fire_mutex_lock(&cfg->out_mtx);
+    write_all(2, cfg->prog, strlen(cfg->prog), NULL);
+    write_all(2, ": ", 2, NULL);
+    write_clean_bytes(2, (const uint8_t *)label, strlen(label), 1);
+    write_all(2, ": ", 2, NULL);
+    write_all(2, msg, strlen(msg), NULL);
+    write_all(2, "\n", 1, NULL);
+    if (cfg->have_mtx) fire_mutex_unlock(&cfg->out_mtx);
+    fire_tree_atomic(&sh, 1, lib_code ? lib_code : 8);
+}
+
+static void tree_flush_out(TreeCfg *cfg, uint8_t *out_buf, size_t *out_used) {
+    if (*out_used == 0) return;
+    if (cfg->have_mtx) fire_mutex_lock(&cfg->out_mtx);
+    write_all(1, out_buf, *out_used, cfg->prog);
+    if (cfg->have_mtx) fire_mutex_unlock(&cfg->out_mtx);
+    *out_used = 0;
+}
+
+static void tree_emit_direct(TreeCfg *cfg, const char *pre, size_t pre_len, const uint8_t *name, size_t name_len) {
+    if (cfg->have_mtx) fire_mutex_lock(&cfg->out_mtx);
+    if (cfg->tty) {
+        if (pre_len) write_clean_bytes(1, (const uint8_t *)pre, pre_len, 1);
+        if (name_len) write_clean_bytes(1, name, name_len, 1);
+        write_all(1, "\n", 1, cfg->prog);
+    } else {
+        if (pre_len) write_all(1, pre, pre_len, cfg->prog);
+        if (name_len) write_all(1, name, name_len, cfg->prog);
+        write_all(1, "\n", 1, cfg->prog);
+    }
+    if (cfg->have_mtx) fire_mutex_unlock(&cfg->out_mtx);
+}
+
+static int tree_name_has_substr(const char *name, size_t nlen, const uint8_t *pat, size_t plen) {
+    if (plen == 0) return 1;
+    if (plen > nlen) return 0;
+    for (size_t i = 0; i <= nlen - plen; i++) {
+        if (memcmp(name + i, pat, plen) == 0) return 1;
+    }
+    return 0;
+}
+
+#define TREE_BULK_CAP 65536
+#define TREE_ENT_CAP 3072
+typedef struct {
+    uint8_t *bulk_buf;
+    uint32_t *ent_buf;
+} TreeScratch;
+
+static void tree_walk_fd(TreeCfg *cfg, TreeScratch *sc, int dir_fd, int close_dir_fd, const char *dir_label,
+                         const char *pre, size_t pre_len, uint64_t depth, uint64_t *acc,
+                         uint8_t *out_buf, size_t out_cap, size_t *out_used,
+                         TreeSubList *root_subs, uint64_t *err_state);
+
+static void tree_descend_child(TreeCfg *cfg, TreeScratch *sc, int parent_fd, const char *name, size_t nlen,
+                               const char *pre, size_t pre_len, uint64_t depth, uint64_t *acc,
+                               uint8_t *out_buf, size_t out_cap, size_t *out_used,
+                               TreeSubList *root_subs, uint64_t *err_state);
+
+#ifdef __APPLE__
+static void tree_readdir_fallback(TreeCfg *cfg, TreeScratch *sc, int dir_fd, int close_dir_fd, const char *dir_label,
+                                  const char *pre, size_t pre_len, uint64_t depth, uint64_t *acc,
+                                  uint8_t *out_buf, size_t out_cap, size_t *out_used,
+                                  TreeSubList *root_subs, uint64_t *err_state) {
+    int fd_for_dir = close_dir_fd ? dir_fd : dup(dir_fd);
+    if (fd_for_dir < 0) {
+        int e = errno;
+        if (close_dir_fd) close(dir_fd);
+        tree_report_err(cfg, dir_label, strerror(e), fire_errno_code(e), err_state);
+        return;
+    }
+    DIR *d = fdopendir(fd_for_dir);
+    if (!d) {
+        int e = errno;
+        close(fd_for_dir);
+        tree_report_err(cfg, dir_label, strerror(e), fire_errno_code(e), err_state);
+        return;
+    }
+    FireAtomicWords sh = { cfg->shared, 4 };
+    for (;;) {
+        if (tree_get_err(&sh) != 0) break;
+        errno = 0;
+        struct dirent *de = readdir(d);
+        if (!de) {
+            if (errno != 0) {
+                int e = errno;
+                tree_report_err(cfg, dir_label, strerror(e), fire_errno_code(e), err_state);
+            }
+            break;
+        }
+        const char *name = de->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        if (cfg->skip_hidden && name[0] == '.') continue;
+        size_t nlen = strlen(name);
+        if (!cfg->is_du) {
+#ifdef DT_REG
+            if (de->d_type == DT_REG) {
+                if (tree_name_has_substr(name, nlen, cfg->pat, cfg->pat_len)) {
+                    if (cfg->count_only) {
+                        (*acc)++;
+                    } else if (!cfg->tty && out_buf && pre_len + nlen + 1 <= out_cap) {
+                        size_t need = pre_len + nlen + 1;
+                        if (*out_used + need > out_cap) tree_flush_out(cfg, out_buf, out_used);
+                        if (pre_len) memcpy(out_buf + *out_used, pre, pre_len);
+                        if (nlen) memcpy(out_buf + *out_used + pre_len, name, nlen);
+                        out_buf[*out_used + need - 1] = '\n';
+                        *out_used += need;
+                    } else {
+                        tree_flush_out(cfg, out_buf, out_used);
+                        tree_emit_direct(cfg, pre, pre_len, (const uint8_t *)name, nlen);
+                    }
+                }
+                continue;
+            }
+#endif
+        }
+        struct stat st;
+        if (fstatat(dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (errno != ENOENT) {
+                int e = errno;
+                tree_report_err(cfg, dir_label, strerror(e), fire_errno_code(e), err_state);
+                break;
+            }
+            continue;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            if (root_subs && depth == 0) {
+                tree_sublist_push(root_subs, name, nlen);
+            } else {
+                tree_descend_child(cfg, sc, dir_fd, name, nlen, pre, pre_len, depth, acc,
+                                   out_buf, out_cap, out_used, NULL, err_state);
+            }
+        } else if (S_ISREG(st.st_mode)) {
+            if (cfg->is_du) {
+                if (st.st_size < 0) {
+                    size_t fl = 0; char *fp = tree_join_prefix(pre, pre_len, name, nlen, 0, &fl);
+                    tree_report_err(cfg, fp, "negative file size", 8, err_state);
+                    free(fp); break;
+                }
+                uint64_t sz = (uint64_t)st.st_size;
+                if (sz > UINT64_MAX - *acc) {
+                    size_t fl = 0; char *fp = tree_join_prefix(pre, pre_len, name, nlen, 0, &fl);
+                    tree_report_err(cfg, fp, "byte count overflow", 8, err_state);
+                    free(fp); break;
+                }
+                *acc += sz;
+            } else if (tree_name_has_substr(name, nlen, cfg->pat, cfg->pat_len)) {
+                if (cfg->count_only) {
+                    (*acc)++;
+                } else if (!cfg->tty && out_buf && pre_len + nlen + 1 <= out_cap) {
+                    size_t need = pre_len + nlen + 1;
+                    if (*out_used + need > out_cap) tree_flush_out(cfg, out_buf, out_used);
+                    if (pre_len) memcpy(out_buf + *out_used, pre, pre_len);
+                    if (nlen) memcpy(out_buf + *out_used + pre_len, name, nlen);
+                    out_buf[*out_used + need - 1] = '\n';
+                    *out_used += need;
+                } else {
+                    tree_flush_out(cfg, out_buf, out_used);
+                    tree_emit_direct(cfg, pre, pre_len, (const uint8_t *)name, nlen);
+                }
+            }
+        }
+    }
+    if (closedir(d) != 0) {
+        int e = errno;
+        tree_report_err(cfg, dir_label, strerror(e), fire_errno_code(e), err_state);
+    }
+}
+#endif
+
+static void tree_match_and_emit(TreeCfg *cfg, const char *name, size_t nlen, const char *pre, size_t pre_len,
+                                uint64_t *acc, uint8_t *out_buf, size_t out_cap, size_t *out_used) {
+    if (!tree_name_has_substr(name, nlen, cfg->pat, cfg->pat_len)) return;
+    if (cfg->count_only) {
+        (*acc)++;
+    } else if (!cfg->tty && out_buf && pre_len + nlen + 1 <= out_cap) {
+        size_t need = pre_len + nlen + 1;
+        if (*out_used + need > out_cap) tree_flush_out(cfg, out_buf, out_used);
+        if (pre_len) memcpy(out_buf + *out_used, pre, pre_len);
+        if (nlen) memcpy(out_buf + *out_used + pre_len, name, nlen);
+        out_buf[*out_used + need - 1] = '\n';
+        *out_used += need;
+    } else {
+        tree_flush_out(cfg, out_buf, out_used);
+        tree_emit_direct(cfg, pre, pre_len, (const uint8_t *)name, nlen);
+    }
+}
+
+static void tree_descend_child(TreeCfg *cfg, TreeScratch *sc, int parent_fd, const char *name, size_t nlen,
+                               const char *pre, size_t pre_len, uint64_t depth, uint64_t *acc,
+                               uint8_t *out_buf, size_t out_cap, size_t *out_used,
+                               TreeSubList *root_subs, uint64_t *err_state) {
+    if (root_subs && depth == 0) {
+        tree_sublist_push(root_subs, name, nlen);
+        return;
+    }
+    char lbl_stk[256];
+    char sp_stk[256];
+    size_t sl = pre_len + nlen;
+    size_t sp_len = sl + 1;
+    int heap_paths = (sl + 2 > sizeof(sp_stk));
+    char *lbl = heap_paths ? tree_join_prefix(pre, pre_len, name, nlen, 0, &sl) : lbl_stk;
+    if (!heap_paths) {
+        if (pre_len) memcpy(lbl_stk, pre, pre_len);
+        if (nlen) memcpy(lbl_stk + pre_len, name, nlen);
+        lbl_stk[sl] = '\0';
+    }
+    if (depth + 1 > 64) {
+        tree_report_err(cfg, lbl, "directory depth exceeds 64", 8, err_state);
+        if (heap_paths) free(lbl);
+        return;
+    }
+    int cfd = openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (cfd < 0) {
+        int e = errno;
+        tree_report_err(cfg, lbl, strerror(e), fire_errno_code(e), err_state);
+        if (heap_paths) free(lbl);
+        return;
+    }
+    char *sp = heap_paths ? tree_join_prefix(pre, pre_len, name, nlen, 1, &sp_len) : sp_stk;
+    if (!heap_paths) {
+        if (sl) memcpy(sp_stk, lbl_stk, sl);
+        sp_stk[sl] = '/';
+        sp_stk[sl + 1] = '\0';
+    }
+    tree_walk_fd(cfg, sc, cfd, 1, lbl, sp, sp_len, depth + 1, acc,
+                 out_buf, out_cap, out_used, NULL, err_state);
+    if (heap_paths) {
+        free(sp);
+        free(lbl);
+    }
+}
+
+static void tree_handle_fallback_entry(TreeCfg *cfg, int dir_fd, const char *dir_label, const char *name, size_t nlen,
+                                       const char *pre, size_t pre_len, uint64_t depth, uint64_t *acc,
+                                       uint8_t *out_buf, size_t out_cap, size_t *out_used,
+                                       TreeSubList *local_subs, TreeSubList *root_subs, uint64_t *err_state) {
+    struct stat st;
+    if (fstatat(dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        if (errno != ENOENT) {
+            int e = errno;
+            tree_report_err(cfg, dir_label, strerror(e), fire_errno_code(e), err_state);
+        }
+        return;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        if (root_subs && depth == 0) tree_sublist_push(root_subs, name, nlen);
+        else tree_sublist_push(local_subs, name, nlen);
+    } else if (S_ISREG(st.st_mode)) {
+        if (cfg->is_du) {
+            if (st.st_size < 0) {
+                size_t fl = 0; char *fp = tree_join_prefix(pre, pre_len, name, nlen, 0, &fl);
+                tree_report_err(cfg, fp, "negative file size", 8, err_state);
+                free(fp);
+                return;
+            }
+            uint64_t sz = (uint64_t)st.st_size;
+            if (sz > UINT64_MAX - *acc) {
+                size_t fl = 0; char *fp = tree_join_prefix(pre, pre_len, name, nlen, 0, &fl);
+                tree_report_err(cfg, fp, "byte count overflow", 8, err_state);
+                free(fp);
+                return;
+            }
+            *acc += sz;
+        } else {
+            tree_match_and_emit(cfg, name, nlen, pre, pre_len, acc, out_buf, out_cap, out_used);
+        }
+    }
+}
+
+#ifdef __APPLE__
+#if defined(FIRE_TOOL_FD) || defined(FIRE_TOOLS_OP_FIND) || defined(FIRE_TOOLS_OP_NAMES)
+extern ssize_t __getdirentries64(int fd, void *buf, size_t nbytes, off_t *basep);
+_Static_assert(offsetof(struct dirent, d_ino) == 0 && sizeof(((struct dirent *)0)->d_ino) == 8, "dirent.d_ino");
+_Static_assert(offsetof(struct dirent, d_reclen) == 16 && sizeof(((struct dirent *)0)->d_reclen) == 2, "dirent.d_reclen");
+_Static_assert(offsetof(struct dirent, d_namlen) == 18 && sizeof(((struct dirent *)0)->d_namlen) == 2, "dirent.d_namlen");
+_Static_assert(offsetof(struct dirent, d_type) == 20 && sizeof(((struct dirent *)0)->d_type) == 1, "dirent.d_type");
+_Static_assert(offsetof(struct dirent, d_name) == 21, "dirent.d_name");
+_Static_assert(DT_UNKNOWN == 0 && DT_DIR == 4 && DT_REG == 8, "dirent DT_*");
+#endif
+#endif
+
+static void tree_walk_fd(TreeCfg *cfg, TreeScratch *sc, int dir_fd, int close_dir_fd, const char *dir_label,
+                         const char *pre, size_t pre_len, uint64_t depth, uint64_t *acc,
+                         uint8_t *out_buf, size_t out_cap, size_t *out_used,
+                         TreeSubList *root_subs, uint64_t *err_state) {
+    FireAtomicWords sh = { cfg->shared, 4 };
+    if (tree_get_err(&sh) != 0) {
+        if (close_dir_fd) close(dir_fd);
+        return;
+    }
+    if (depth > 64) {
+        if (close_dir_fd) close(dir_fd);
+        tree_report_err(cfg, dir_label, "directory depth exceeds 64", 8, err_state);
+        return;
+    }
+
+    uint8_t *bulk_buf = sc->bulk_buf;
+    uint32_t *ent_buf = sc->ent_buf;
+    TreeSubList local_subs;
+    tree_sublist_init(&local_subs);
+    uint64_t st_words[10];
+    memset(st_words, 0, sizeof(st_words));
+    FireAtomicWords st_a = { st_words, 10 };
+    FireMutWords ent_m = { ent_buf, TREE_ENT_CAP * 3 };
+
+#ifdef __APPLE__
+    if (cfg->is_du) {
+#if defined(FIRE_TOOL_DU) || defined(FIRE_TOOLS_OP_BYTES) || defined(FIRE_TOOLS_OP_SIZE)
+#ifndef FSOPT_PACK_INVAL_ATTRS
+#define FSOPT_PACK_INVAL_ATTRS 0x00000008
+#endif
+        struct attrlist al;
+        memset(&al, 0, sizeof(al));
+        al.bitmapcount = ATTR_BIT_MAP_COUNT;
+        al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_OBJTYPE | ATTR_CMN_NAME;
+        al.fileattr = ATTR_FILE_DATALENGTH;
+
+        int first_batch = 1;
+        for (;;) {
+            if (tree_get_err(&sh) != 0) break;
+            int cnt = getattrlistbulk(dir_fd, &al, bulk_buf, TREE_BULK_CAP, FSOPT_PACK_INVAL_ATTRS);
+            if (cnt < 0) {
+                int e = errno;
+                if (e == EINTR) continue;
+                if (first_batch && (e == ENOTSUP || e == EOPNOTSUPP || e == EINVAL || e == EFTYPE)) {
+                    tree_readdir_fallback(cfg, sc, dir_fd, close_dir_fd, dir_label, pre, pre_len,
+                                          depth, acc, out_buf, out_cap, out_used, root_subs, err_state);
+                    return;
+                }
+                tree_report_err(cfg, dir_label, strerror(e), fire_errno_code(e), err_state);
+                break;
+            }
+            first_batch = 0;
+            if (cnt == 0) break;
+            if ((size_t)cnt > TREE_ENT_CAP) {
+                tree_report_err(cfg, dir_label, "bulk record count overflow", 8, err_state);
+                break;
+            }
+            FireBytes b = { bulk_buf, TREE_BULK_CAP };
+            FireWords w = { (const uint32_t *)bulk_buf, TREE_BULK_CAP / 4 };
+            FireResult dr = fire_tree_darwin_du(&b, &w, (uint64_t)cnt, &ent_m, &st_a, (uint64_t)cfg->skip_hidden);
+            if (!dr.ok || dr.value != 0 || st_words[2] != 0) {
+                uint64_t e = st_words[2];
+                const char *msg = (e == 4) ? "negative file size"
+                                : (e == 5) ? "byte count overflow"
+                                : "bulk read error";
+                const char *lbl = (e == 4 || e == 5) ? (const char *)(bulk_buf + st_words[8]) : dir_label;
+                tree_report_err(cfg, lbl, msg, 8, err_state);
+                break;
+            }
+            uint64_t nent = st_words[4];
+            for (uint64_t k = 0; k < nent; k++) {
+                uint32_t noff = ent_buf[k * 3];
+                uint32_t nlen = ent_buf[k * 3 + 1];
+                uint32_t kind = ent_buf[k * 3 + 2];
+                const char *nm = (const char *)(bulk_buf + noff);
+                if (kind == 1) {
+                    if (root_subs && depth == 0) tree_sublist_push(root_subs, nm, nlen);
+                    else tree_sublist_push(&local_subs, nm, nlen);
+                } else {
+                    tree_handle_fallback_entry(cfg, dir_fd, dir_label, nm, nlen, pre, pre_len,
+                                               depth, &st_words[3], out_buf, out_cap, out_used,
+                                               &local_subs, root_subs, err_state);
+                    if (tree_get_err(&sh) != 0) break;
+                }
+            }
+        }
+#endif
+    } else {
+#if defined(FIRE_TOOL_FD) || defined(FIRE_TOOLS_OP_FIND) || defined(FIRE_TOOLS_OP_NAMES)
+        off_t basep = 0;
+        int first_batch = 1;
+        for (;;) {
+            if (tree_get_err(&sh) != 0) break;
+            ssize_t got = __getdirentries64(dir_fd, bulk_buf, TREE_BULK_CAP, &basep);
+            if (got < 0) {
+                int e = errno;
+                if (e == EINTR) continue;
+                if (first_batch && (e == ENOTSUP || e == EOPNOTSUPP || e == EINVAL || e == EFTYPE)) {
+                    tree_readdir_fallback(cfg, sc, dir_fd, close_dir_fd, dir_label, pre, pre_len,
+                                          depth, acc, out_buf, out_cap, out_used, root_subs, err_state);
+                    return;
+                }
+                tree_report_err(cfg, dir_label, strerror(e), fire_errno_code(e), err_state);
+                break;
+            }
+            first_batch = 0;
+            if (got == 0) break;
+            if ((size_t)got > TREE_BULK_CAP) {
+                tree_report_err(cfg, dir_label, "bulk record count overflow", 8, err_state);
+                break;
+            }
+            FireBytes b = { bulk_buf, (uint64_t)got };
+            FireWords w = { (const uint32_t *)bulk_buf, (uint64_t)got / 4 };
+            FireBytes pat_s = { cfg->pat ? cfg->pat : (const uint8_t *)"", (uint64_t)cfg->pat_len };
+            FireBytes pre_s = { (const uint8_t *)pre, (uint64_t)pre_len };
+            uint64_t flags = (uint64_t)(cfg->skip_hidden ? 1 : 0) | (uint64_t)(cfg->count_only ? 2 : 0);
+            st_words[0] = 0;
+            st_words[4] = 0;
+            st_words[5] = 0;
+            st_words[9] = 0;
+            st_words[1] = (uint64_t)*out_used;
+            for (;;) {
+                FireMutBytes out_m = { out_buf, (uint64_t)out_cap };
+                FireResult fr = fire_tree_darwin_fd(&b, &w, &pat_s, &pre_s, &out_m, &ent_m, &st_a, flags);
+                *out_used = (size_t)st_words[1];
+                if (!fr.ok || fr.value == 3 || st_words[2] != 0) {
+                    tree_report_err(cfg, dir_label, "bulk read error", 8, err_state);
+                    break;
+                }
+                if (fr.value == 0) break;
+                if (fr.value == 1) {
+                    tree_flush_out(cfg, out_buf, out_used);
+                    st_words[1] = 0;
+                } else if (fr.value == 2) {
+                    tree_flush_out(cfg, out_buf, out_used);
+                    st_words[1] = 0;
+                    const uint8_t *nm = bulk_buf + st_words[6];
+                    size_t nl = (size_t)st_words[7];
+                    tree_emit_direct(cfg, pre, pre_len, nm, nl);
+                }
+            }
+            if (tree_get_err(&sh) != 0) break;
+            uint64_t nent = st_words[4];
+            for (uint64_t k = 0; k < nent; k++) {
+                uint32_t noff = ent_buf[k * 3];
+                uint32_t nlen = ent_buf[k * 3 + 1];
+                uint32_t kind = ent_buf[k * 3 + 2];
+                const char *nm = (const char *)(bulk_buf + noff);
+                if (kind == 1) {
+                    if (root_subs && depth == 0) tree_sublist_push(root_subs, nm, nlen);
+                    else tree_sublist_push(&local_subs, nm, nlen);
+                } else {
+                    tree_handle_fallback_entry(cfg, dir_fd, dir_label, nm, nlen, pre, pre_len,
+                                               depth, &st_words[3], out_buf, out_cap, out_used,
+                                               &local_subs, root_subs, err_state);
+                    if (tree_get_err(&sh) != 0) break;
+                }
+            }
+        }
+#endif
+    }
+#else
+    for (;;) {
+        if (tree_get_err(&sh) != 0) break;
+        long n = syscall(SYS_getdents64, dir_fd, bulk_buf, TREE_BULK_CAP);
+        if (n < 0) {
+            int e = errno;
+            tree_report_err(cfg, dir_label, strerror(e), fire_errno_code(e), err_state);
+            break;
+        }
+        if (n == 0) break;
+        FireBytes b = { bulk_buf, (uint64_t)n };
+        FireBytes pat_s = { cfg->pat ? cfg->pat : (const uint8_t *)"", (uint64_t)cfg->pat_len };
+        FireBytes pre_s = { (const uint8_t *)pre, (uint64_t)pre_len };
+        uint64_t mode = cfg->is_du ? 0 : (cfg->count_only ? 2 : 1);
+        uint64_t flags = (uint64_t)(cfg->skip_hidden ? 1 : 0);
+        st_words[0] = 0;
+        st_words[4] = 0;
+        st_words[1] = (uint64_t)*out_used;
+        for (;;) {
+            FireMutBytes out_m = { out_buf, (uint64_t)out_cap };
+            FireResult lr = fire_tree_linux_batch(&b, &pat_s, &pre_s, &out_m, &ent_m, &st_a, mode, flags);
+            *out_used = (size_t)st_words[1];
+            if (!lr.ok || lr.value == 3 || st_words[2] != 0) {
+                tree_report_err(cfg, dir_label, "getdents error", 8, err_state);
+                break;
+            }
+            if (lr.value == 0) break;
+            if (lr.value == 1) {
+                tree_flush_out(cfg, out_buf, out_used);
+                st_words[1] = 0;
+            } else if (lr.value == 2) {
+                tree_flush_out(cfg, out_buf, out_used);
+                st_words[1] = 0;
+                const uint8_t *nm = bulk_buf + st_words[6];
+                size_t nl = (size_t)st_words[7];
+                tree_emit_direct(cfg, pre, pre_len, nm, nl);
+            }
+        }
+        if (tree_get_err(&sh) != 0) break;
+        uint64_t nent = st_words[4];
+        for (uint64_t k = 0; k < nent; k++) {
+            uint32_t noff = ent_buf[k * 3];
+            uint32_t nlen = ent_buf[k * 3 + 1];
+            uint32_t dtype = ent_buf[k * 3 + 2];
+            const char *nm = (const char *)(bulk_buf + noff);
+            if (dtype == 4) {
+                if (root_subs && depth == 0) tree_sublist_push(root_subs, nm, nlen);
+                else tree_sublist_push(&local_subs, nm, nlen);
+            } else {
+                tree_handle_fallback_entry(cfg, dir_fd, dir_label, nm, nlen, pre, pre_len,
+                                           depth, &st_words[3], out_buf, out_cap, out_used,
+                                           &local_subs, root_subs, err_state);
+                if (tree_get_err(&sh) != 0) break;
+            }
+        }
+    }
+#endif
+
+    if (st_words[3] > UINT64_MAX - *acc) {
+        tree_report_err(cfg, dir_label, "byte count overflow", 8, err_state);
+    } else {
+        *acc += st_words[3];
+    }
+
+    for (size_t i = 0; i < local_subs.count; i++) {
+        if (tree_get_err(&sh) != 0) break;
+        tree_descend_child(cfg, sc, dir_fd, local_subs.items[i].name, local_subs.items[i].len,
+                           pre, pre_len, depth, acc, out_buf, out_cap, out_used, NULL, err_state);
+    }
+    tree_sublist_free(&local_subs);
+
+    if (close_dir_fd) {
+        if (close(dir_fd) != 0) {
+            int e = errno;
+            tree_report_err(cfg, dir_label, strerror(e), fire_errno_code(e), err_state);
+        }
+    }
+}
+
+typedef struct {
+    TreeCfg *cfg;
+    int root_fd;
+    const char *root_pre;
+    size_t root_pre_len;
+    TreeSubList *subs;
+    uint64_t accs[12];
+} TreeParCtx;
+
+static void tree_par_worker(void *raw, size_t idx) {
+    TreeParCtx *pc = (TreeParCtx *)raw;
+    TreeCfg *cfg = pc->cfg;
+    FireAtomicWords sh = { cfg->shared, 4 };
+    TreeScratch sc;
+    size_t out_cap = (!cfg->is_du && !cfg->count_only && !cfg->tty) ? 65536 : 0;
+#ifdef __APPLE__
+    uint8_t s_bulk[TREE_BULK_CAP];
+    uint32_t s_ent[TREE_ENT_CAP * 3];
+    sc.bulk_buf = s_bulk;
+    sc.ent_buf = s_ent;
+#if defined(FIRE_TOOL_FD) || defined(FIRE_TOOLS_OP_FIND) || defined(FIRE_TOOLS_OP_NAMES)
+    uint8_t s_out[65536];
+    uint8_t *out_buf = out_cap ? s_out : NULL;
+#else
+    uint8_t *out_buf = out_cap ? (uint8_t *)xmalloc(out_cap) : NULL;
+#endif
+#else
+    sc.bulk_buf = (uint8_t *)xmalloc(TREE_BULK_CAP);
+    sc.ent_buf = (uint32_t *)xmalloc(TREE_ENT_CAP * 3 * sizeof(uint32_t));
+    uint8_t *out_buf = out_cap ? (uint8_t *)xmalloc(out_cap) : NULL;
+#endif
+    size_t out_used = 0;
+    uint64_t local_acc = 0;
+    uint64_t dummy_err = 0;
+
+    for (;;) {
+        if (tree_get_err(&sh) != 0) break;
+        FireResult cr = fire_tree_atomic(&sh, 0, 0);
+        uint64_t job = cr.ok ? cr.value : UINT64_MAX;
+        if (job >= (uint64_t)pc->subs->count) break;
+        TreeSubdir *sd = &pc->subs->items[(size_t)job];
+        tree_descend_child(cfg, &sc, pc->root_fd, sd->name, sd->len, pc->root_pre, pc->root_pre_len,
+                           0, &local_acc, out_buf, out_cap, &out_used, NULL, &dummy_err);
+    }
+
+    if (out_used > 0) tree_flush_out(cfg, out_buf, &out_used);
+#ifdef __APPLE__
+#if !defined(FIRE_TOOL_FD) && !defined(FIRE_TOOLS_OP_FIND) && !defined(FIRE_TOOLS_OP_NAMES)
+    free(out_buf);
+#endif
+#else
+    free(out_buf);
+    free(sc.ent_buf);
+    free(sc.bulk_buf);
+#endif
+    pc->accs[idx] = local_acc;
+}
+
+static int tree_walk_root_fd(int root_fd, const char *root_label, const char *pre, size_t pre_len,
+                             int is_du, int count_only, int skip_hidden, int allow_parallel,
+                             const char *prog, const uint8_t *pat, size_t pat_len,
+                             FireFault *flt, uint64_t *total_out) {
+    TreeCfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.is_du = is_du;
+    cfg.count_only = count_only;
+    cfg.skip_hidden = skip_hidden;
+    cfg.tty = (!is_du && !count_only) ? isatty(1) : 0;
+    cfg.prog = prog;
+    cfg.pat = pat;
+    cfg.pat_len = pat_len;
+    cfg.flt = flt;
+    fire_mutex_init(&cfg.out_mtx);
+    cfg.have_mtx = 1;
+
+    TreeSubList root_subs;
+    tree_sublist_init(&root_subs);
+    TreeScratch root_sc;
+    size_t out_cap = (!is_du && !count_only && !cfg.tty) ? 65536 : 0;
+#ifdef __APPLE__
+    uint8_t r_bulk[TREE_BULK_CAP];
+    uint32_t r_ent[TREE_ENT_CAP * 3];
+    root_sc.bulk_buf = r_bulk;
+    root_sc.ent_buf = r_ent;
+#if defined(FIRE_TOOL_FD) || defined(FIRE_TOOLS_OP_FIND) || defined(FIRE_TOOLS_OP_NAMES)
+    uint8_t r_out[65536];
+    uint8_t *out_buf = out_cap ? r_out : NULL;
+#else
+    uint8_t *out_buf = out_cap ? (uint8_t *)xmalloc(out_cap) : NULL;
+#endif
+#else
+    root_sc.bulk_buf = (uint8_t *)xmalloc(TREE_BULK_CAP);
+    root_sc.ent_buf = (uint32_t *)xmalloc(TREE_ENT_CAP * 3 * sizeof(uint32_t));
+    uint8_t *out_buf = out_cap ? (uint8_t *)xmalloc(out_cap) : NULL;
+#endif
+    size_t out_used = 0;
+    uint64_t total = 0;
+    uint64_t err_state = 0;
+
+    tree_walk_fd(&cfg, &root_sc, root_fd, 0, root_label, pre, pre_len, 0, &total,
+                 out_buf, out_cap, &out_used, &root_subs, &err_state);
+
+    FireAtomicWords sh = { cfg.shared, 4 };
+    if (tree_get_err(&sh) == 0 && root_subs.count > 0) {
+        size_t nworkers = 1;
+#ifdef __APPLE__
+        size_t par_min = 4;
+#else
+        size_t par_min = 2;
+#endif
+        if (allow_parallel && root_subs.count >= par_min) {
+            struct rlimit rl;
+            if (!flt || (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur >= 128)) {
+#ifdef __APPLE__
+                uint64_t nw = cfg.is_du ? nproc_bounded(4) : nproc_bounded(6);
+#else
+                uint64_t nw = nproc_bounded(flt && flt->lib_mode ? 8 : 12);
+#endif
+                nworkers = (nw > 1) ? (size_t)nw : 1;
+                if (nworkers > root_subs.count) nworkers = root_subs.count;
+            }
+        }
+        if (nworkers <= 1) {
+            for (size_t i = 0; i < root_subs.count; i++) {
+                if (tree_get_err(&sh) != 0) break;
+                tree_descend_child(&cfg, &root_sc, root_fd, root_subs.items[i].name, root_subs.items[i].len,
+                                   pre, pre_len, 0, &total, out_buf, out_cap, &out_used, NULL, &err_state);
+            }
+        } else {
+            if (out_used > 0) tree_flush_out(&cfg, out_buf, &out_used);
+#ifdef __APPLE__
+#if !defined(FIRE_TOOL_FD) && !defined(FIRE_TOOLS_OP_FIND) && !defined(FIRE_TOOLS_OP_NAMES)
+            free(out_buf);
+#endif
+            out_buf = NULL;
+            root_sc.ent_buf = NULL;
+            root_sc.bulk_buf = NULL;
+#else
+            free(out_buf);
+            out_buf = NULL;
+            free(root_sc.ent_buf);
+            free(root_sc.bulk_buf);
+            root_sc.ent_buf = NULL;
+            root_sc.bulk_buf = NULL;
+#endif
+            TreeParCtx pc;
+            memset(&pc, 0, sizeof(pc));
+            pc.cfg = &cfg;
+            pc.root_fd = root_fd;
+            pc.root_pre = pre;
+            pc.root_pre_len = pre_len;
+            pc.subs = &root_subs;
+            fire_parallel_run(nworkers, &pc, tree_par_worker);
+            for (size_t i = 0; i < nworkers; i++) {
+                if (pc.accs[i] > UINT64_MAX - total) {
+                    tree_report_err(&cfg, root_label, "byte count overflow", 8, &err_state);
+                    break;
+                }
+                total += pc.accs[i];
+            }
+        }
+    }
+    if (out_used > 0) tree_flush_out(&cfg, out_buf, &out_used);
+#ifdef __APPLE__
+#if !defined(FIRE_TOOL_FD) && !defined(FIRE_TOOLS_OP_FIND) && !defined(FIRE_TOOLS_OP_NAMES)
+    free(out_buf);
+#endif
+#else
+    free(out_buf);
+    free(root_sc.ent_buf);
+    free(root_sc.bulk_buf);
+#endif
+
+    tree_sublist_free(&root_subs);
+    fire_mutex_destroy(&cfg.out_mtx);
+
+    uint64_t err_code = tree_get_err(&sh);
+    if (err_code != 0) {
+        if (fire_fail_code(flt, err_code)) return -1;
+        exit(2);
+    }
+    if (total_out) *total_out = total;
+    return 0;
+}
+
+#if defined(FIRE_TOOL_FD) || defined(FIRE_TOOL_DU)
+static void tree_ws_walk(TreeCfg *cfg, int dir_fd, const char *dir_label, const char *pre, size_t pre_len,
+                         uint64_t depth, uint64_t *seen, uint64_t *acc, uint8_t *out_buf, size_t out_cap,
+                         size_t *out_used) {
+    if (depth > 64) {
+        close(dir_fd);
+        fprintf(stderr, "%s: directory depth exceeds 64\n", dir_label);
+        exit(2);
+    }
+    DIR *d = fdopendir(dir_fd);
+    if (!d) {
+        int e = errno;
+        close(dir_fd);
+        fprintf(stderr, "%s: %s: %s\n", cfg->prog, dir_label, strerror(e));
+        exit(2);
+    }
+    FireBytes empty = { (const uint8_t *)"", 0 };
+    FireBytes pat_s = { cfg->pat ? cfg->pat : (const uint8_t *)"", (uint64_t)cfg->pat_len };
+    for (;;) {
+        errno = 0;
+        struct dirent *de = readdir(d);
+        if (!de) {
+            if (errno != 0) {
+                int e = errno;
+                fprintf(stderr, "%s: %s: %s\n", cfg->prog, dir_label, strerror(e));
+                exit(2);
+            }
+            break;
+        }
+        const char *name = de->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        (*seen)++;
+        if (*seen > 4096) {
+            fprintf(stderr, "workspace exceeds 4096 entries; choose a narrower directory\n");
+            exit(2);
+        }
+        size_t nlen = strlen(name);
+        FireBytes nb = { (const uint8_t *)name, (uint64_t)nlen };
+        if (fire_check(fire_tree_filter(&nb, &empty, 1 | 4), NULL) == 0) continue;
+        if (pre_len + nlen >= 1024) {
+            fprintf(stderr, "workspace path too long\n");
+            exit(2);
+        }
+        struct stat st;
+        if (fstatat(dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            int e = errno;
+            fprintf(stderr, "%s: %s: %s\n", cfg->prog, name, strerror(e));
+            exit(2);
+        }
+        if (S_ISDIR(st.st_mode)) {
+            int cfd = openat(dir_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+            if (cfd < 0) {
+                int e = errno;
+                fprintf(stderr, "%s: %s: %s\n", cfg->prog, name, strerror(e));
+                exit(2);
+            }
+            size_t jl = 0;
+            char *jp = tree_join_prefix(pre, pre_len, name, nlen, 1, &jl);
+            size_t ll = 0;
+            char *lbl = tree_join_prefix(pre, pre_len, name, nlen, 0, &ll);
+            tree_ws_walk(cfg, cfd, lbl, jp, jl, depth + 1, seen, acc, out_buf, out_cap, out_used);
+            free(lbl);
+            free(jp);
+        } else if (S_ISREG(st.st_mode)) {
+            if (st.st_nlink != 1) continue;
+            if (cfg->is_du) {
+                if (st.st_size < 0) { fprintf(stderr, "negative file size\n"); exit(2); }
+                uint64_t sz = (uint64_t)st.st_size;
+                if (sz > UINT64_MAX - *acc) { fprintf(stderr, "byte count overflow\n"); exit(2); }
+                *acc += sz;
+            } else {
+                if (fire_check(fire_tree_filter(&nb, &pat_s, 8), NULL) != 0) {
+                    tree_flush_out(cfg, out_buf, out_used);
+                    tree_emit_direct(cfg, pre, pre_len, (const uint8_t *)name, nlen);
+                }
+            }
+        }
+    }
+    if (closedir(d) != 0) {
+        int e = errno;
+        fprintf(stderr, "%s: %s: %s\n", cfg->prog, dir_label, strerror(e));
+        exit(2);
+    }
+}
+
+static uint64_t tree_run_workspace(const char *prog, const char *dir, const uint8_t *pat, size_t pat_len, int is_du) {
+    TreeCfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.is_du = is_du;
+    cfg.skip_hidden = 1;
+    cfg.tty = !is_du && isatty(1);
+    cfg.prog = prog;
+    cfg.pat = pat;
+    cfg.pat_len = pat_len;
+
+    FireBytes empty = { (const uint8_t *)"", 0 };
+    int root_fd = -1;
+    char *pre = NULL;
+    size_t pre_len = 0;
+    if (strcmp(dir, ".") == 0) {
+        root_fd = open(".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (root_fd < 0) { fprintf(stderr, "%s: .: %s\n", prog, strerror(errno)); exit(2); }
+        pre = (char *)xmalloc(1);
+        pre[0] = '\0';
+        pre_len = 0;
+    } else {
+        size_t dlen = strlen(dir);
+        if (dlen >= 1024 || dlen == 0) { fprintf(stderr, "workspace path too long\n"); exit(2); }
+        char *copy = (char *)xmalloc(dlen + 1);
+        memcpy(copy, dir, dlen + 1);
+        int parent = AT_FDCWD;
+        char *cur = copy;
+        for (;;) {
+            char *slash = strchr(cur, '/');
+            if (slash) *slash = '\0';
+            size_t slen = strlen(cur);
+            FireBytes sb = { (const uint8_t *)cur, (uint64_t)slen };
+            if (slen == 0 || fire_check(fire_tree_filter(&sb, &empty, 4), NULL) == 0) {
+                if (parent != AT_FDCWD) close(parent);
+                free(copy);
+                fprintf(stderr, "expected a relative, visible workspace directory\n");
+                exit(2);
+            }
+            int fd = openat(parent, cur, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+            int e = (fd < 0) ? errno : 0;
+            if (parent != AT_FDCWD) close(parent);
+            if (fd < 0) {
+                free(copy);
+                fprintf(stderr, "%s: %s: %s\n", prog, dir, strerror(e));
+                exit(2);
+            }
+            if (!slash) { root_fd = fd; break; }
+            parent = fd;
+            cur = slash + 1;
+        }
+        free(copy);
+        pre = tree_join_prefix(dir, dlen, "", 0, (dir[dlen - 1] != '/'), &pre_len);
+    }
+
+    uint64_t seen = 0, total = 0;
+    size_t out_used = 0;
+    tree_ws_walk(&cfg, root_fd, dir, pre, pre_len, 0, &seen, &total, NULL, 0, &out_used);
+    free(pre);
+    return total;
+}
+
+static uint64_t tree_run_cli(const char *prog, const char *dir, const uint8_t *pat, size_t pat_len, int is_du) {
+    size_t dlen = strlen(dir);
+    FireBytes d_s = { (const uint8_t *)dir, (uint64_t)dlen };
+    size_t tlen = (size_t)fire_check(fire_tree_trim(&d_s), NULL);
+    if (tlen == 0) { fprintf(stderr, "%s: invalid directory\n", prog); exit(2); }
+    char *trimmed = (char *)xmalloc(tlen + 1);
+    memcpy(trimmed, dir, tlen);
+    trimmed[tlen] = '\0';
+
+    int fd = openat(AT_FDCWD, trimmed, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) {
+        int e = errno;
+        fprintf(stderr, "%s: ", prog);
+        write_clean_bytes(2, (const uint8_t *)trimmed, tlen, 1);
+        fprintf(stderr, ": %s\n", strerror(e));
+        free(trimmed);
+        exit(2);
+    }
+    size_t pre_len = 0;
+    char *pre = tree_join_prefix(trimmed, tlen, "", 0, (trimmed[tlen - 1] != '/'), &pre_len);
+    uint64_t total = 0;
+    tree_walk_root_fd(fd, trimmed, pre, pre_len, is_du, 0, 0, 1, prog, pat, pat_len, NULL, &total);
+    if (close(fd) != 0) {
+        int e = errno;
+        fprintf(stderr, "%s: %s: %s\n", prog, trimmed, strerror(e));
+        free(pre);
+        free(trimmed);
+        exit(2);
+    }
+    free(pre);
+    free(trimmed);
+    return total;
+}
+#endif
+#endif // TREE SECTION
+
+// ============================================================================
+// CLI ENTRYPOINTS
+// ============================================================================
+#ifdef FIRE_TOOL_GREP
+static void fg_usage(int fd, int rc) {
+    const char *msg = "usage: fgrep [-n | -c | -l] PATTERN [FILE...]\n";
+    write_all(fd, msg, strlen(msg), NULL);
+    exit(rc);
+}
+
+int main(int argc, char **argv) {
+    int i = 1;
+    uint64_t mode = 0;
+    int options = 1;
+    while (i < argc) {
+        const char *arg = argv[i];
+        if (options && strcmp(arg, "--help") == 0) fg_usage(1, 0);
+        if (options && strcmp(arg, "--") == 0) { options = 0; i++; continue; }
+        if (options && arg[0] == '-' && arg[1] != '\0') {
+            for (const char *p = arg + 1; *p; p++) {
+                uint64_t next = (*p == 'n') ? 1 : (*p == 'c') ? 2 : (*p == 'l') ? 3 : 4;
+                if (next == 4) fg_usage(2, 2);
+                if (next > mode) mode = next;
+            }
+            i++;
+            continue;
+        }
+        break;
+    }
+    if (i >= argc) fg_usage(2, 2);
+    const char *pat = argv[i];
+    size_t pat_len = strlen(pat);
+    if (memchr(pat, '\n', pat_len) != NULL) {
+        fprintf(stderr, "fgrep: expected one literal without a newline\n");
+        return 2;
+    }
+    char **files = &argv[i + 1];
+    int nfiles = argc - (i + 1);
+
+    struct stat out_st;
+    if (fstat(1, &out_st) != 0) {
+        fprintf(stderr, "fgrep: cannot inspect stdout\n");
+        return 2;
+    }
+    int out_is_reg = S_ISREG(out_st.st_mode);
+    int direct_count = (mode == 2 && nfiles <= 1);
+    int tty = direct_count ? 0 : isatty(1);
+
+    int status = 1;
+    int saw_err = 0;
+    if (nfiles == 0) {
+        GrepSink sk;
+        memset(&sk, 0, sizeof(sk));
+        sk.pat = (const uint8_t *)pat;
+        sk.pat_len = pat_len;
+        sk.mode = mode;
+        sk.tty = tty;
+        sk.out_is_reg = out_is_reg;
+        sk.out_st = out_st;
+        sk.out_cap = direct_count ? 0 : 65536;
+        sk.out_buf = sk.out_cap ? (uint8_t *)xmalloc(sk.out_cap) : NULL;
+        sk.direct_fd1 = 1;
+        status = grep_process_file(&sk, "-", 0, &saw_err, NULL);
+        grep_sink_flush(&sk);
+        free(sk.in_buf);
+        free(sk.out_buf);
+    } else {
+        int has_dash = 0;
+        for (int k = 0; k < nfiles; k++) {
+            if (strcmp(files[k], "-") == 0) { has_dash = 1; break; }
+        }
+        if (nfiles >= 16 && !tty && !has_dash) {
+#ifdef __APPLE__
+            uint64_t ncpu = nproc_bounded(6);
+#else
+            uint64_t ncpu = nproc_bounded(8);
+#endif
+            size_t nw = (ncpu > (uint64_t)nfiles) ? (size_t)nfiles : (size_t)ncpu;
+            if (nw == 0) nw = 1;
+            if (nw > 12) nw = 12;
+            GrepBatchCtx bc;
+            memset(&bc, 0, sizeof(bc));
+            bc.files = files;
+            bc.total = (size_t)nfiles;
+            bc.nworkers = nw;
+            bc.pat = (const uint8_t *)pat;
+            bc.pat_len = pat_len;
+            bc.mode = mode;
+            bc.many = (nfiles > 1);
+            bc.out_is_reg = out_is_reg;
+            bc.out_st = out_st;
+            fire_mutex_init(&bc.err_mtx);
+            fire_parallel_run(nw, &bc, grep_batch_worker);
+            fire_mutex_destroy(&bc.err_mtx);
+            for (size_t w = 0; w < nw; w++) {
+                if (bc.out_lens[w] > 0) write_all(1, bc.out_bufs[w], bc.out_lens[w], "fgrep: write failed");
+                free(bc.out_bufs[w]);
+                if (bc.statuses[w] == 2 || status == 2) status = 2;
+                else if (bc.statuses[w] == 0) status = 0;
+            }
+        } else {
+            GrepSink sk;
+            memset(&sk, 0, sizeof(sk));
+            sk.pat = (const uint8_t *)pat;
+            sk.pat_len = pat_len;
+            sk.mode = mode;
+            sk.tty = tty;
+            sk.out_is_reg = out_is_reg;
+            sk.out_st = out_st;
+            sk.out_cap = direct_count ? 0 : 65536;
+            sk.out_buf = sk.out_cap ? (uint8_t *)xmalloc(sk.out_cap) : NULL;
+            sk.direct_fd1 = 1;
+            int many = (nfiles > 1);
+            for (int k = 0; k < nfiles; k++) {
+                int code = grep_process_file(&sk, files[k], many, &saw_err, NULL);
+                if (code == 2 || status == 2) status = 2;
+                else if (code == 0) status = 0;
+            }
+            grep_sink_flush(&sk);
+            free(sk.in_buf);
+            free(sk.out_buf);
+        }
+    }
+    if (out_is_reg && close(1) != 0) {
+        fprintf(stderr, "fgrep: write failed\n");
+        return 2;
+    }
+    return status;
+}
+#endif
+
+#ifdef FIRE_TOOL_AWK
+static void awk_usage(int rc) {
+    const char *msg = "usage: fawk [-F SEP] 'sum($N) | {print $N}' [FILE]\n";
+    write_all(rc == 0 ? 1 : 2, msg, strlen(msg), NULL);
+    exit(rc);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) awk_usage(2);
+    if (argc == 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) awk_usage(0);
+    int arg = 1;
+    uint64_t sep = 0;
+    if (strcmp(argv[1], "-F") == 0) {
+        arg = 3;
+        if (argc <= arg || strlen(argv[2]) != 1 || argv[2][0] == '\n') {
+            fprintf(stderr, "fawk: -F needs one non-newline byte\n");
+            return 2;
+        }
+        sep = (uint8_t)argv[2][0];
+    } else if (strncmp(argv[1], "-F", 2) == 0) {
+        arg = 2;
+        const char *s = argv[1] + 2;
+        if (strlen(s) != 1 || s[0] == '\n') {
+            fprintf(stderr, "fawk: -F needs one non-newline byte\n");
+            return 2;
+        }
+        sep = (uint8_t)s[0];
+    }
+    if (argc <= arg || argc > arg + 2) awk_usage(2);
+    const char *prog = argv[arg];
+    const char *path = (argc == arg + 2) ? argv[arg + 1] : "-";
+
+    uint64_t st_words[11];
+    memset(st_words, 0, sizeof(st_words));
+    FireAtomicWords st_a = { st_words, 11 };
+    FireBytes prog_s = { (const uint8_t *)prog, (uint64_t)strlen(prog) };
+    uint64_t prc = fire_check(fire_awk_parse(&prog_s, &st_a), NULL);
+    if (prc == 1) awk_usage(2);
+    if (prc != 0) {
+        fprintf(stderr, "fawk: invalid column\n");
+        return 2;
+    }
+    int print_mode = (st_words[4] != 0);
+    uint64_t col = st_words[5];
+
+    int is_stdin = (strcmp(path, "-") == 0);
+    int fd = is_stdin ? 0 : open(path, O_RDONLY);
+    if (fd < 0) {
+        fprintf(stderr, "fawk: cannot open input\n");
+        return 2;
+    }
+
+    uint64_t total = 0;
+    int used_par = 0;
+    if (!print_mode && (!is_stdin || lseek(fd, 0, SEEK_CUR) == 0)) {
+        if (awk_try_parallel_sum(fd, sep, col, &total) == 0) {
+            used_par = 1;
+            if (is_stdin) (void)lseek(fd, 0, SEEK_END);
+        }
+    }
+    if (!used_par) {
+        FireFault flt = { 0, 0 };
+        awk_stream_exec(fd, print_mode, sep, col, &flt, &total);
+    }
+    if (close(fd) != 0) {
+        fprintf(stderr, "fawk: error closing input\n");
+        return 2;
+    }
+    if (!print_mode) {
+        uint8_t nb[32];
+        size_t nl = format_u64(nb, total);
+        nb[nl++] = '\n';
+        write_all(1, nb, nl, "fawk: write failed");
+    }
+    return 0;
+}
+#endif
+
+#ifdef FIRE_TOOL_JQ
+#ifdef __APPLE__
+static __attribute__((noinline)) void jq_cli_run_small(int fd, const uint8_t *f, size_t fl, uint32_t *st, uint64_t *sw, int raw) {
+    uint8_t inb[327681];
+    uint8_t outb[327744];
+    jq_cli_in_p = inb; jq_cli_in_cap = sizeof(inb);
+    jq_cli_fout_p = outb; jq_cli_fout_cap = sizeof(outb);
+    FireFault flt = { 0, 0 };
+    jq_exec_fd_parsed(fd, f, fl, st, sw, raw ? 1 : 0, raw, &flt, NULL);
+}
+
+static __attribute__((noinline)) void jq_cli_run_med(int fd, const uint8_t *f, size_t fl, uint32_t *st, uint64_t *sw, int raw) {
+    uint8_t inb[786433];
+    uint8_t outb[786496];
+    jq_cli_in_p = inb; jq_cli_in_cap = sizeof(inb);
+    jq_cli_fout_p = outb; jq_cli_fout_cap = sizeof(outb);
+    FireFault flt = { 0, 0 };
+    jq_exec_fd_parsed(fd, f, fl, st, sw, raw ? 1 : 0, raw, &flt, NULL);
+}
+
+static __attribute__((noinline)) void jq_cli_run_big(int fd, const uint8_t *f, size_t fl, uint32_t *st, uint64_t *sw, int raw) {
+    uint8_t inb[1048577];
+    uint8_t outb[1048640];
+    jq_cli_in_p = inb; jq_cli_in_cap = sizeof(inb);
+    jq_cli_fout_p = outb; jq_cli_fout_cap = sizeof(outb);
+    FireFault flt = { 0, 0 };
+    jq_exec_fd_parsed(fd, f, fl, st, sw, raw ? 1 : 0, raw, &flt, NULL);
+}
+#endif
+
+static void jq_usage(int rc) {
+    const char *msg = "usage: fjq [-r] FILTER [FILE]\n";
+    write_all(rc == 0 ? 1 : 2, msg, strlen(msg), NULL);
+    exit(rc);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) jq_usage(2);
+    if (argc == 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)) jq_usage(0);
+    int i = 1;
+    int raw = 0;
+    if (strcmp(argv[i], "-r") == 0) { raw = 1; i++; }
+    if (i >= argc || argc > i + 2) jq_usage(2);
+    const char *filt = argv[i];
+    const char *path = (i + 1 < argc) ? argv[i + 1] : "-";
+
+    uint32_t steps[195];
+    uint64_t st_words[12];
+    memset(st_words, 0, sizeof(st_words));
+    FireAtomicWords st_a = { st_words, 12 };
+    FireBytes filt_s = { (const uint8_t *)filt, (uint64_t)strlen(filt) };
+    FireMutWords steps_m = { steps, 195 };
+    FireResult fr = fire_jq_filter(&filt_s, &steps_m, &st_a);
+    if (!fr.ok || fr.value != 0 || st_words[2] != 0) {
+        jq_fail(NULL, st_words[2] ? st_words[2] : (fr.value ? fr.value : 7));
+    }
+
+    int is_stdin = (strcmp(path, "-") == 0);
+    int fd = is_stdin ? 0 : open(path, O_RDONLY);
+    if (fd < 0) {
+        fprintf(stderr, "fjq: cannot open input\n");
+        return 2;
+    }
+#ifdef __APPLE__
+    memset(st_words, 0, sizeof(st_words));
+    struct stat jst;
+    int ok_reg = (fstat(fd, &jst) == 0 && S_ISREG(jst.st_mode) && jst.st_size >= 0);
+    if (ok_reg && (uint64_t)jst.st_size <= 327680ULL) {
+        jq_cli_run_small(fd, (const uint8_t *)filt, filt_s.len, steps, st_words, raw);
+    } else if (ok_reg && (uint64_t)jst.st_size <= 786432ULL) {
+        jq_cli_run_med(fd, (const uint8_t *)filt, filt_s.len, steps, st_words, raw);
+    } else {
+        jq_cli_run_big(fd, (const uint8_t *)filt, filt_s.len, steps, st_words, raw);
+    }
+#else
+    FireFault flt = { 0, 0 };
+    memset(st_words, 0, sizeof(st_words));
+    jq_exec_fd_parsed(fd, (const uint8_t *)filt, filt_s.len, steps, st_words, raw ? 1 : 0, raw, &flt, NULL);
+#endif
+    if (!is_stdin && close(fd) != 0) {
+        fprintf(stderr, "fjq: error closing input\n");
+        return 2;
+    }
+    return 0;
+}
+#endif
+
+#ifdef FIRE_TOOL_FD
+int main(int argc, char **argv) {
+    if (argc == 4 && strcmp(argv[1], "--workspace") == 0) {
+        const char *pat = argv[2];
+        const char *dir = argv[3];
+        tree_run_workspace("ffd", dir, (const uint8_t *)pat, strlen(pat), 0);
+        return 0;
+    }
+    if (argc > 3) {
+        const char *msg = "usage: ffd [NAME_SUBSTRING] [DIR]\n";
+        write_all(2, msg, strlen(msg), NULL);
+        return 2;
+    }
+    raise_nofile();
+    const char *pat = (argc > 1) ? argv[1] : "";
+    const char *dir = (argc > 2) ? argv[2] : ".";
+    tree_run_cli("ffd", dir, (const uint8_t *)pat, strlen(pat), 0);
+    return 0;
+}
+#endif
+
+#ifdef FIRE_TOOL_DU
+int main(int argc, char **argv) {
+    int priv = (argc == 3 && strcmp(argv[1], "--workspace") == 0);
+    if (!priv && argc > 2) {
+        const char *msg = "usage: fdu [DIR]\n";
+        write_all(2, msg, strlen(msg), NULL);
+        return 2;
+    }
+    if (!priv) raise_nofile();
+    const char *dir = (argc > 1) ? argv[argc - 1] : ".";
+    uint64_t total = priv ? tree_run_workspace("fdu", dir, NULL, 0, 1)
+                          : tree_run_cli("fdu", dir, NULL, 0, 1);
+    uint8_t nb[32];
+    size_t nl = format_u64(nb, total);
+    nb[nl++] = ' ';
+    write_all(1, nb, nl, "fdu: write failed");
+    if (isatty(1)) write_clean_bytes(1, (const uint8_t *)dir, strlen(dir), 0);
+    else write_all(1, dir, strlen(dir), "fdu: write failed");
+    write_all(1, "\n", 1, "fdu: write failed");
+    return 0;
+}
+#endif
+
+// ============================================================================
+// FIRE_TOOLS_RUNTIME EXPORTS (#eval tools.* and Files.*)
+// ============================================================================
+#ifdef FIRE_TOOLS_RUNTIME
+
+#ifdef FIRE_TOOLS_OP_COUNT
+uint64_t fire_tools_count(const char *path, const char *pattern) {
+    int fd = tools_open_checked(path, 0);
+    size_t plen = strlen(pattern);
+    if (memchr(pattern, '\n', plen) != NULL) {
+        close(fd);
+        fprintf(stderr, "tools: newline in literal\n");
+        exit(2);
+    }
+    uint64_t hits = 0;
+    struct stat st;
+    int done = 0;
+    if (plen > 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+        (uint64_t)st.st_size >= 2097152ULL && (uint64_t)st.st_size <= (uint64_t)INT64_MAX) {
+        if (grep_try_parallel_count(fd, &st, (const uint8_t *)pattern, plen, &hits) == 0) done = 1;
+    }
+    if (!done) {
+        FireFault flt = { 0, 0 };
+        if (grep_stream_count(fd, (const uint8_t *)pattern, plen, &hits, &flt) != 0) {
+            close(fd);
+            fprintf(stderr, "tools: count failed\n");
+            exit(2);
+        }
+    }
+    if (close(fd) != 0) { fprintf(stderr, "tools: count failed\n"); exit(2); }
+    uint8_t nb[32];
+    size_t nl = format_u64(nb, hits);
+    nb[nl++] = '\n';
+    write_all(1, nb, nl, "tools: write failed");
+    return 0;
+}
+#endif
+
+#ifdef FIRE_TOOLS_OP_SUM
+uint64_t fire_tools_sum(const char *path, uint64_t column, uint64_t sep) {
+    int fd = tools_open_checked(path, 0);
+    if (column == 0 || (sep != 0 && sep != 44)) {
+        close(fd);
+        fprintf(stderr, "tools: invalid field separator\n");
+        exit(2);
+    }
+    uint64_t total = 0;
+    if (awk_try_parallel_sum(fd, sep, column, &total) != 0) {
+        FireFault flt = { 0, 0 };
+        awk_stream_exec(fd, 0, sep, column, &flt, &total);
+    }
+    if (close(fd) != 0) { fprintf(stderr, "tools: error closing input\n"); exit(2); }
+    uint8_t nb[32];
+    size_t nl = format_u64(nb, total);
+    nb[nl++] = '\n';
+    write_all(1, nb, nl, "tools: write failed");
+    return 0;
+}
+#endif
+
+#ifdef FIRE_TOOLS_OP_FIND
+uint64_t fire_tools_find(const char *path, const char *pattern) {
+    int fd = tools_open_checked(path, 1);
+    size_t dlen = strlen(path);
+    size_t plen = 0;
+    char *pre = tree_join_prefix(path, dlen, "", 0, (dlen > 0 && path[dlen - 1] != '/'), &plen);
+    size_t pat_len = strlen(pattern);
+    tree_walk_root_fd(fd, path, pre, plen, 0, 0, 1, 1, "tools",
+                      (const uint8_t *)pattern, pat_len, NULL, NULL);
+    free(pre);
+    if (close(fd) != 0) { fprintf(stderr, "tools: find failed\n"); exit(2); }
+    return 0;
+}
+#endif
+
+#ifdef FIRE_TOOLS_OP_BYTES
+uint64_t fire_tools_bytes(const char *path, uint64_t unused) {
+    (void)unused;
+    int fd = tools_open_checked(path, 1);
+    size_t dlen = strlen(path);
+    size_t plen = 0;
+    char *pre = tree_join_prefix(path, dlen, "", 0, (dlen > 0 && path[dlen - 1] != '/'), &plen);
+    uint64_t total = 0;
+    tree_walk_root_fd(fd, path, pre, plen, 1, 0, 1, 1, "tools", NULL, 0, NULL, &total);
+    free(pre);
+    if (close(fd) != 0) { fprintf(stderr, "tools: bytes failed\n"); exit(2); }
+    uint8_t nb[32];
+    size_t nl = format_u64(nb, total);
+    nb[nl++] = '\n';
+    write_all(1, nb, nl, "tools: write failed");
+    return 0;
+}
+#endif
+
+#ifdef FIRE_TOOLS_OP_SELECT
+uint64_t fire_tools_select(const char *path, const char *filter) {
+    int fd = tools_open_checked(path, 0);
+    FireFault flt = { 0, 0 };
+    jq_exec_fd(fd, (const uint8_t *)filter, strlen(filter), 1, 1, &flt, NULL);
+    if (close(fd) != 0) { fprintf(stderr, "tools: cannot close input\n"); exit(2); }
+    return 0;
+}
+#endif
+
+#ifdef FIRE_TOOLS_OP_LINES
+FireBuffer *fire_tools_lines(const FireBuffer *pathView, const FireBuffer *literalView) {
+    FireFault flt = { 1, 0 };
+    size_t pat_len = 0, path_len = 0;
+    char *pat = view_extract(literalView, 4096, 1, &flt, &pat_len);
+    if (!pat) return make_fire_pair(0, flt.err_code);
+    char *path = view_extract(pathView, 1023, 0, &flt, &path_len);
+    if (!path) { free(pat); return make_fire_pair(0, flt.err_code); }
+
+    int fd = pinned_open(path, path_len, 0, &flt);
+    free(path);
+    if (fd < 0) { free(pat); return make_fire_pair(0, flt.err_code); }
+
+    uint64_t hits = 0;
+    struct stat st;
+    int done = 0;
+    if (pat_len > 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+        (uint64_t)st.st_size >= 2097152ULL && (uint64_t)st.st_size <= (uint64_t)INT64_MAX) {
+        if (grep_try_parallel_count(fd, &st, (const uint8_t *)pat, pat_len, &hits) == 0) done = 1;
+    }
+    if (!done) (void)grep_stream_count(fd, (const uint8_t *)pat, pat_len, &hits, &flt);
+    if (close(fd) != 0 && flt.err_code == 0) flt.err_code = 8;
+    free(pat);
+    return make_fire_pair(hits, flt.err_code);
+}
+#endif
+
+#ifdef FIRE_TOOLS_OP_COLUMN
+FireBuffer *fire_tools_column(const FireBuffer *pathView, uint64_t column, uint64_t sep) {
+    FireFault flt = { 1, 0 };
+    if (column == 0 || (sep != 0 && sep != 44)) return make_fire_pair(0, 7);
+    size_t path_len = 0;
+    char *path = view_extract(pathView, 1023, 0, &flt, &path_len);
+    if (!path) return make_fire_pair(0, flt.err_code);
+
+    int fd = pinned_open(path, path_len, 0, &flt);
+    free(path);
+    if (fd < 0) return make_fire_pair(0, flt.err_code);
+
+    uint64_t total = 0;
+    if (awk_try_parallel_sum(fd, sep, column, &total) != 0) {
+        (void)awk_stream_exec(fd, 0, sep, column, &flt, &total);
+    }
+    if (close(fd) != 0 && flt.err_code == 0) flt.err_code = 8;
+    return make_fire_pair(total, flt.err_code);
+}
+#endif
+
+#ifdef FIRE_TOOLS_OP_SIZE
+FireBuffer *fire_tools_size(const FireBuffer *pathView) {
+    FireFault flt = { 1, 0 };
+    size_t path_len = 0;
+    char *path = view_extract(pathView, 1023, 0, &flt, &path_len);
+    if (!path) return make_fire_pair(0, flt.err_code);
+
+    int fd = pinned_open(path, path_len, 1, &flt);
+    free(path);
+    if (fd < 0) return make_fire_pair(0, flt.err_code);
+
+    uint64_t total = 0;
+    tree_walk_root_fd(fd, ".", "./", 2, 1, 0, 1, 1, "tools", NULL, 0, &flt, &total);
+    if (close(fd) != 0 && flt.err_code == 0) flt.err_code = 8;
+    return make_fire_pair(total, flt.err_code);
+}
+#endif
+
+#ifdef FIRE_TOOLS_OP_NAMES
+FireBuffer *fire_tools_names(const FireBuffer *dirView, const FireBuffer *subView) {
+    FireFault flt = { 1, 0 };
+    size_t pat_len = 0, path_len = 0;
+    char *pat = view_extract(subView, 4096, 2, &flt, &pat_len);
+    if (!pat) return make_fire_pair(0, flt.err_code);
+    char *path = view_extract(dirView, 1023, 0, &flt, &path_len);
+    if (!path) { free(pat); return make_fire_pair(0, flt.err_code); }
+
+    int fd = pinned_open(path, path_len, 1, &flt);
+    free(path);
+    if (fd < 0) { free(pat); return make_fire_pair(0, flt.err_code); }
+
+    uint64_t count = 0;
+    tree_walk_root_fd(fd, ".", "./", 2, 0, 1, 1, 1, "tools",
+                      (const uint8_t *)pat, pat_len, &flt, &count);
+    if (close(fd) != 0 && flt.err_code == 0) flt.err_code = 8;
+    free(pat);
+    return make_fire_pair(count, flt.err_code);
+}
+#endif
+
+#if defined(FIRE_TOOLS_OP_JCOUNT) || defined(FIRE_TOOLS_OP_JSUM)
+static FireBuffer *tools_json_agg(const FireBuffer *pathView, const FireBuffer *filtView, uint64_t eval_mode) {
+    FireFault flt = { 1, 0 };
+    size_t flen = 0, plen = 0;
+    char *filt = view_extract(filtView, 4096, 2, &flt, &flen);
+    if (!filt) return make_fire_pair(0, flt.err_code);
+
+    uint32_t steps[195];
+    uint64_t st_words[12];
+    memset(st_words, 0, sizeof(st_words));
+    FireAtomicWords st_a = { st_words, 12 };
+    FireBytes filt_s = { (const uint8_t *)filt, (uint64_t)flen };
+    FireMutWords steps_m = { steps, 195 };
+    FireResult fr = fire_jq_filter(&filt_s, &steps_m, &st_a);
+    if (!fr.ok || fr.value != 0 || st_words[2] != 0) {
+        free(filt);
+        return make_fire_pair(0, 7);
+    }
+
+    char *path = view_extract(pathView, 1023, 0, &flt, &plen);
+    if (!path) { free(filt); return make_fire_pair(0, flt.err_code); }
+
+    int fd = pinned_open(path, plen, 0, &flt);
+    free(path);
+    if (fd < 0) { free(filt); return make_fire_pair(0, flt.err_code); }
+
+    uint64_t val = 0;
+    jq_exec_fd(fd, (const uint8_t *)filt, flen, eval_mode, 0, &flt, &val);
+    if (close(fd) != 0 && flt.err_code == 0) flt.err_code = 8;
+    free(filt);
+    return make_fire_pair(val, flt.err_code);
+}
+#endif
+
+#ifdef FIRE_TOOLS_OP_JCOUNT
+FireBuffer *fire_tools_jcount(const FireBuffer *pathView, const FireBuffer *filtView) {
+    return tools_json_agg(pathView, filtView, 2);
+}
+#endif
+
+#ifdef FIRE_TOOLS_OP_JSUM
+FireBuffer *fire_tools_jsum(const FireBuffer *pathView, const FireBuffer *filtView) {
+    return tools_json_agg(pathView, filtView, 3);
+}
+#endif
+
+#endif // FIRE_TOOLS_RUNTIME

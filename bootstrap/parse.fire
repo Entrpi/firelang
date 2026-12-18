@@ -152,12 +152,15 @@ partial def pType() : u64 :=
   else if !systemMode() && pEat("Words") then 6
   else if !systemMode() && pEat("MutWords") then 7
   else if !systemMode() && pEat("Atomics") then 8
+  else if !systemMode() && pEat("Bytes") then 9
+  else if !systemMode() && pEat("MutBytes") then 10
+  else if !systemMode() && pEat("AtomicWords") then 11
   else if !systemMode() && cell(cell(50) + 2) = 1 then (
     let t := pGlobal();
     if !pRefined(t, cell(54)) then fail(pos(t), "expected an earlier refinement") else
     let predicate := put(55, t);
     1)
-  else fail(pos(cell(50)), "expected u64, nat, bool, Buffer, View, Words, MutWords, Atomics or an earlier refinement")
+  else fail(pos(cell(50)), "expected u64, nat, bool, Buffer, View, Words, MutWords, Atomics, Bytes, MutBytes, AtomicWords or an earlier refinement")
 
 partial def pNode(op: u64, t: u64, x: u64, y: u64, z: u64) : u64 :=
   let e := alloc(14);

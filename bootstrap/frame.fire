@@ -23,7 +23,7 @@ partial def cgPlan(e: u64) : u64 :=
   if e = 0 then 0 else
   let op := cell(e);
   if op = 30 then arrPlan(e) else
-  let a := if op = 6 || (op >= 34 && op <= 41) || (op >= 43 && op <= 45) || atomIsAny(op) then cgPlanArgs(cell(e + 2)) else cgPlan(cell(e + 2));
+  let a := if op = 6 || (op >= 34 && op <= 41) || sliceIsOp(op) || atomIsAny(op) then cgPlanArgs(cell(e + 2)) else cgPlan(cell(e + 2));
   let b := if !targetX64() && cgSmallNat(e) then 0 else cgPlan(cell(e + 3));
   let c := cgPlan(cell(e + 4));
   let ref := cell(e + 7);
@@ -115,6 +115,7 @@ partial def cgBinaryIO(fd: u64) : u64 :=
 
 partial def cgStart(d: u64) : u64 :=
   let start := put(d + 10, pc());
+  let fast := if !targetX64() && cell(4) <= 1 && cell(d) = 2 && !cgHasOwner(cell(d + 2)) then nbCgTry(d, cell(d + 6), start) else false;
   let reset := put(200, cell(206));
   let list := put(201, 0);
   let cur := put(202, d);

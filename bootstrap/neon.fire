@@ -818,4 +818,4 @@ partial def neonTry(d: u64, e: u64, start: u64) : bool :=
   let r3 := put(250, start);
   if neonF32GeScan(d, e) then true else
   let r4 := put(250, start);
-  false
+  neonBytesTry(d, e, start)

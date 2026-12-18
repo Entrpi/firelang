@@ -1,0 +1,154 @@
+-- Checked Bytes, MutBytes, MutWords, and AtomicWords primitives shared by all core tools.
+-- Keep the 8 NEON-matched kernels in their canonical auto-vectorized shapes.
+
+partial def byteFind(buf: Bytes, i: u64, stop: u64, target: u64) : u64 :=
+  if i >= stop || i >= byteLen(buf) then stop else
+  if byteGet(buf, i) = target then i else
+  byteFind(buf, i + 1, stop, target)
+
+partial def byteFind2(buf: Bytes, i: u64, stop: u64, delta: u64, b0: u64, b1: u64) : u64 :=
+  if i >= stop || i >= byteLen(buf) || delta >= byteLen(buf) - i then stop else
+  if byteGet(buf, i) = b0 && byteGet(buf, i + delta) = b1 then i else
+  byteFind2(buf, i + 1, stop, delta, b0, b1)
+
+partial def byteCopy(src: Bytes, sOff: u64, dst: MutBytes, dOff: u64, n: u64) : u64 :=
+  if n = 0 || sOff >= byteLen(src) || dOff >= byteLen(dst) then n else
+  let w := byteSet(dst, dOff, byteGet(src, sOff));
+  byteCopy(src, sOff + 1, dst, dOff + 1, n - 1)
+
+partial def byteEqual(a: Bytes, aOff: u64, b: Bytes, bOff: u64, n: u64) : bool :=
+  if n = 0 then true else
+  if aOff >= byteLen(a) || bOff >= byteLen(b) then false else
+  if byteGet(a, aOff) != byteGet(b, bOff) then false else
+  byteEqual(a, aOff + 1, b, bOff + 1, n - 1)
+
+partial def plainEnd(buf: Bytes, i: u64, stop: u64) : u64 :=
+  if i >= stop || i >= byteLen(buf) then i else
+  let c := byteGet(buf, i);
+  if c < 32 || c = 34 || c = 92 || c >= 128 then i else
+  plainEnd(buf, i + 1, stop)
+
+partial def verifyTile(buf: Bytes, want: Bytes, dig: Bytes, i: u64, stop: u64, k: u64, tileLen: u64) : u64 :=
+  if i >= stop || i >= byteLen(buf) || k >= byteLen(want) || k >= byteLen(dig) then i else
+  let c := byteGet(buf, i);
+  let ok := if byteGet(dig, k) != 0 then (c >= 48 && c <= 57) else (c = byteGet(want, k));
+  if !ok then i else
+  verifyTile(buf, want, dig, i + 1, stop, if k + 1 = tileLen then 0 else k + 1, tileLen)
+
+partial def verifyClassTile(buf: Bytes, cls: Bytes, i: u64, stop: u64, k: u64, tileLen: u64, sep: u64) : u64 :=
+  if i >= stop || i >= byteLen(buf) || k >= byteLen(cls) then i else
+  let c := byteGet(buf, i);
+  let blank := if sep = 0 then (c = 32 || (c >= 9 && c <= 13)) else c = sep;
+  let cl := (if blank then 1 else 0) + (if c = 13 then 2 else 0) + (if c = 10 then 4 else 0);
+  if c = 0 || cl != byteGet(cls, k) then i else
+  verifyClassTile(buf, cls, i + 1, stop, if k + 1 = tileLen then 0 else k + 1, tileLen, sep)
+
+partial def countLines4(buf: Bytes, i: u64, stop: u64, pat: u64, width: u64, count: u64, hit: u64) : u64
+  requires hit <= 1
+  requires i <= 17592186044416
+  requires count <= i
+:=
+  if i >= stop || i >= byteLen(buf) || width > byteLen(buf) - i then count + hit else
+  let c := byteGet(buf, i);
+  let m := c != 10 && hit = 0 &&
+           c = pat % 256 &&
+           (width < 2 || byteGet(buf, i + 1) = (pat / 256) % 256) &&
+           (width < 3 || byteGet(buf, i + 2) = (pat / 65536) % 256) &&
+           (width < 4 || byteGet(buf, i + 3) = (pat / 16777216) % 256);
+  countLines4(buf, i + 1, stop, pat, width,
+              if c = 10 then count + hit else count,
+              if c = 10 then 0 else if m then 1 else hit)
+
+-- Reverse scan for byte ch in buf[lo..hi). Returns index + 1 of last match, or lo if none.
+partial def byteFindRev(buf: Bytes, lo: u64, hi: u64, ch: u64) : u64 :=
+  if hi <= lo || hi > byteLen(buf) then lo else
+  let j := hi - 1;
+  if byteGet(buf, j) = ch then j + 1 else byteFindRev(buf, lo, j, ch)
+
+-- Search for pat[0..pLen) in buf[pos..lim). Returns first index < lim, or lim if absent.
+partial def byteSearch2(buf: Bytes, pos: u64, lim: u64, pat: Bytes, pLen: u64, b0: u64, b1: u64) : u64 :=
+  if pos >= lim || lim > byteLen(buf) || pLen < 2 || pLen > lim - pos then lim else
+  let delta := pLen - 1;
+  let searchEnd := lim - delta;
+  let cand := byteFind2(buf, pos, searchEnd, delta, b0, b1);
+  if cand >= searchEnd || cand >= lim - delta then lim else
+  if pLen = 2 then cand else
+  if byteEqual(buf, cand + 1, pat, 1, pLen - 2) then cand else
+  byteSearch2(buf, cand + 1, lim, pat, pLen, b0, b1)
+
+partial def byteSearch(buf: Bytes, start: u64, stop: u64, pat: Bytes) : u64 :=
+  let bLen := byteLen(buf);
+  let lim := if stop < bLen then stop else bLen;
+  let pLen := byteLen(pat);
+  if start >= lim then (if pLen = 0 && start = lim then lim else lim) else
+  if pLen = 0 then start else
+  if pLen > lim - start then lim else
+  if pLen = 1 then (
+    let hit := byteFind(buf, start, lim, byteGet(pat, 0));
+    if hit < lim then hit else lim
+  ) else
+  byteSearch2(buf, start, lim, pat, pLen, byteGet(pat, 0), byteGet(pat, pLen - 1))
+
+-- Vector-accelerated byte counter over buf[i..lim).
+partial def countByte(buf: Bytes, i: u64, stop: u64, ch: u64, acc: u64) : u64
+  requires stop <= 17592186044416
+  requires i <= stop
+  requires acc <= i
+:=
+  if i >= stop || i >= byteLen(buf) then acc else
+  let lim := if stop < byteLen(buf) then stop else byteLen(buf);
+  let hit := byteFind(buf, i, lim, ch);
+  if hit < i || hit >= lim then acc else
+  countByte(buf, hit + 1, lim, ch, acc + 1)
+
+-- Unsigned decimal length & formatting into MutBytes.
+partial def decLenAcc(n: u64, acc: u64) : u64
+  requires acc <= 20
+:=
+  if n < 10 || acc >= 20 then acc else decLenAcc(n / 10, acc + 1)
+
+partial def decLen(n: u64) : u64 := decLenAcc(n, 1)
+
+partial def decWriteRev(dst: MutBytes, pos: u64, n: u64, rem: u64) : u64 :=
+  if rem = 0 || pos >= byteLen(dst) then 0 else
+  let w := byteSet(dst, pos, 48 + n % 10);
+  if rem = 1 || pos = 0 then 0 else
+  decWriteRev(dst, pos - 1, n / 10, rem - 1)
+
+partial def writeU64Dec(dst: MutBytes, off: u64, n: u64) : u64 :=
+  let d := decLen(n);
+  if d = 0 || d > byteLen(dst) || off > byteLen(dst) - d then 0 else
+  let w := decWriteRev(dst, off + d - 1, n, d);
+  d
+
+-- Copy src[sOff..sOff+n) into dst[dOff..dOff+n), replacing TTY controls with '?'.
+partial def cleanTtyCopy(src: Bytes, sOff: u64, dst: MutBytes, dOff: u64, n: u64) : u64 :=
+  if n = 0 || sOff >= byteLen(src) || dOff >= byteLen(dst) then n else
+  let c := byteGet(src, sOff);
+  let out := if (c < 32 && c != 9) || c = 127 then 63 else c;
+  let w := byteSet(dst, dOff, out);
+  cleanTtyCopy(src, sOff + 1, dst, dOff + 1, n - 1)
+
+-- Checked 64-bit load/store across 32-bit Words/MutWords slots.
+partial def storeU64Words(out: MutWords, idx: u64, val: u64) : u64 :=
+  if idx >= wordLen(out) || 1 >= wordLen(out) - idx then 0 else
+  let lo := wordSet(out, idx, val % 4294967296);
+  wordSet(out, idx + 1, val / 4294967296)
+
+partial def loadU64Words(w: Words, idx: u64) : u64 :=
+  if idx >= wordLen(w) || 1 >= wordLen(w) - idx then 0 else
+  wordGet(w, idx) + wordGet(w, idx + 1) * 4294967296
+
+-- Checked AtomicWords coordination primitives.
+def atomicClaim(st: AtomicWords) : u64 uses [Atomic] :=
+  if atomicLen(st) < 1 then 0 else atomicAdd(st, 0, 1)
+
+def atomicSetFirstErr(st: AtomicWords, code: u64) : u64 uses [Atomic] :=
+  if atomicLen(st) < 2 || code = 0 then 0 else atomicCas(st, 1, 0, code)
+
+def atomicGetErr(st: AtomicWords) : u64 uses [Atomic] :=
+  if atomicLen(st) < 2 then 0 else atomicLoad(st, 1)
+
+def atomicAddSlot(st: AtomicWords, idx: u64, delta: u64) : u64 uses [Atomic] :=
+  if idx >= atomicLen(st) then 0 else atomicAdd(st, idx, delta)
+
