@@ -10,11 +10,12 @@
 -- Bytes [65664 + seen_cap * 24 .. len) = explicit post-order DFS directory stack.
 
 def ctxOutBase() : u64 := 128
-def ctxOutCap() : u64 := 65536
-def ctxSeenBase() : u64 := 65664
-def ctxSeenBaseWord() : u64 := 8208
+def ctxOutCap() : u64 := 16384
+def ctxSeenBase() : u64 := 16512
+def ctxSeenBaseWord() : u64 := 2064
 def ctxMaxCap() : u64 := 67108864
 def noParent() : u64 := 18446744073709551615
+def errBase() : u64 := 18446744073709551600
 
 def safeAdd(a: u64, b: u64) : u64 :=
   if b <= 18446744073709551615 - a then a + b else 18446744073709551615
@@ -27,30 +28,12 @@ def ceil8(n: u64) : u64
 def readU64(s: Bytes, off: u64) : u64
   requires off <= 17592186044408 && off + 8 <= byteLen(s)
 :=
-  let w0 := byteGet(s, off) + byteGet(s, off + 1) * 256 +
-            byteGet(s, off + 2) * 65536 + byteGet(s, off + 3) * 16777216;
-  let w1 := byteGet(s, off + 4) + byteGet(s, off + 5) * 256 +
-            byteGet(s, off + 6) * 65536 + byteGet(s, off + 7) * 16777216;
-  w0 + w1 * 4294967296
+  byteGet64(s, off)
 
 def writeU64(mb: MutBytes, off: u64, v: u64) : u64
   requires off <= 17592186044408 && off + 8 <= byteLen(mb)
 :=
-  let a0 := byteSet(mb, off, v % 256);
-  let v1 := v / 256;
-  let a1 := byteSet(mb, off + 1, v1 % 256);
-  let v2 := v1 / 256;
-  let a2 := byteSet(mb, off + 2, v2 % 256);
-  let v3 := v2 / 256;
-  let a3 := byteSet(mb, off + 3, v3 % 256);
-  let v4 := v3 / 256;
-  let a4 := byteSet(mb, off + 4, v4 % 256);
-  let v5 := v4 / 256;
-  let a5 := byteSet(mb, off + 5, v5 % 256);
-  let v6 := v5 / 256;
-  let a6 := byteSet(mb, off + 6, v6 % 256);
-  let v7 := v6 / 256;
-  byteSet(mb, off + 7, v7 % 256)
+  byteSet64(mb, off, v)
 
 partial def bytesEqAt(a: Bytes, b: Bytes, i: u64, n: u64) : bool :=
   if i >= n then true
@@ -61,10 +44,11 @@ partial def bytesEqAt(a: Bytes, b: Bytes, i: u64, n: u64) : bool :=
 partial def bytesEq(a: Bytes, b: Bytes) : bool :=
   byteLen(a) = byteLen(b) && bytesEqAt(a, b, 0, byteLen(a))
 
-def isDotOrDotDot(name: Bytes) : bool :=
-  let n := byteLen(name);
-  if n = 1 then byteGet(name, 0) = 46
-  else if n = 2 then byteGet(name, 0) = 46 && byteGet(name, 1) = 46
+def isDotOrDotDotAt(s: Bytes, off: u64, n: u64) : bool
+  requires off <= 17592186044416 && n <= 17592186044416 - off && off + n <= byteLen(s)
+:=
+  if n = 1 then byteGet(s, off) = 46
+  else if n = 2 then byteGet(s, off) = 46 && byteGet(s, off + 1) = 46
   else false
 
 def endsWithSlash(path: Bytes) : bool :=
@@ -129,25 +113,6 @@ def lstatSafe(path: Bytes, out: MutStat) : u64 uses [Io] :=
   catch Io.Invalid then 11
   catch Io.Failure then 12
 
-def fstatatSafe(dfd: u64, name: Bytes, out: MutStat) : u64 uses [Io] :=
-  try Io.fstatat(dfd, name, out, Io.AT_SYMLINK_NOFOLLOW)
-  catch Io.Missing then 9
-  catch Io.Denied then 10
-  catch Io.Invalid then 11
-  catch Io.Failure then 12
-
-def openatDirSafe(path: Bytes) : u64 uses [Io] :=
-  try Io.open(path, Io.O_RDONLY + Io.O_DIRECTORY + Io.O_NOFOLLOW, 0)
-  catch Io.Missing then 18446744073709551609
-  catch Io.Denied then 18446744073709551610
-  catch Io.Invalid then 18446744073709551611
-  catch Io.Failure then 18446744073709551612
-
-def closeSafe(fd: u64) : u64 uses [Io] :=
-  try Io.close(fd)
-  catch Io.Invalid then 11
-  catch Io.Failure then 12
-
 def opendirSafe(path: Bytes) : u64 uses [Dir] :=
   try Dir.opendir(path)
   catch Io.Missing then 9
@@ -155,26 +120,10 @@ def opendirSafe(path: Bytes) : u64 uses [Dir] :=
   catch Io.Invalid then 11
   catch Io.Failure then 12
 
-def fdopendirSafe(fd: u64) : u64 uses [Dir] :=
-  try Dir.fdopendir(fd)
-  catch Io.Invalid then 11
-  catch Io.Failure then 12
-
-def openDirForDepth(path: Bytes, depth: u64) : u64 uses [Io, Dir] :=
-  if depth = 0 then opendirSafe(path) else
-  let fd := openatDirSafe(path);
-  if fd >= 18446744073709551600 then fd - 18446744073709551600 else
-  let d := fdopendirSafe(fd);
-  if d < 65536 then (let cl := closeSafe(fd); d) else d
-
-def dirfdSafe(d: u64) : u64 uses [Dir] :=
-  try Dir.dirfd(d)
-  catch Io.Invalid then 18446744073709551615
-
-def readdirSafe(d: u64, name: MutByteBuf) : u64 uses [Dir] :=
-  try Dir.readdir(d, name)
-  catch Io.Invalid then 1011
-  catch Io.Failure then 1012
+def readbulkSafe(d: u64, dst: MutByteBuf) : u64 uses [Dir] :=
+  try Dir.readbulk(d, dst)
+  catch Io.Invalid then 18446744073709551611
+  catch Io.Failure then 18446744073709551612
 
 def closedirSafe(d: u64) : u64 uses [Dir] :=
   try Dir.closedir(d)
@@ -190,7 +139,7 @@ partial def writeErrMsg(fd: u64, errId: u64) : u64 uses [Io] :=
 -- ctx construction and output buffering.
 
 partial def ctxNew() : ByteBuf :=
-  let initCap := 1024;
+  let initCap := 256;
   let totalBytes := ctxSeenBase() + initCap * 24;
   let ctx := byteBuf(totalBytes);
   if byteBufLen(ctx) < ctxSeenBase() then ctx else
@@ -218,24 +167,10 @@ partial def reportErr(ctx: ByteBuf, path: Bytes, errId: u64) : ByteBuf uses [Io]
   let w3 := writeErrMsg(Io.stderr, errId);
   if byteBufLen(c1) >= 16 then byteBufSet64(c1, 1, 1) else c1
 
-partial def reportChildErr(ctx: ByteBuf, prefix: Bytes, name: Bytes, errId: u64) : ByteBuf uses [Io] :=
-  let c1 := flushOut(ctx);
-  let w0 := writeBytesAll(Io.stderr, lit("fdu: "));
-  let w1 := writeBytesAll(Io.stderr, prefix);
-  let w2 := if endsWithSlash(prefix) then 0 else writeBytesAll(Io.stderr, lit("/"));
-  let w3 := writeBytesAll(Io.stderr, name);
-  let w4 := writeBytesAll(Io.stderr, lit(": "));
-  let w5 := writeErrMsg(Io.stderr, errId);
-  if byteBufLen(c1) >= 16 then byteBufSet64(c1, 1, 1) else c1
-
 def displaySizeVal(raw: u64, apparent: u64, kilobytes: u64) : u64 :=
   if apparent != 0 then raw
   else if kilobytes != 0 then raw / 2 + (raw % 2)
   else raw
-
-partial def displaySize(ctx: Bytes, raw: u64) : u64 :=
-  if byteLen(ctx) < ctxSeenBase() then raw else
-  displaySizeVal(raw, readU64(ctx, 80), readU64(ctx, 56))
 
 partial def writeLargeLine(size: u64, prefix: Bytes, addSlash: bool, name: Bytes) : u64 uses [Io] :=
   let b := appendU64(byteBuf(0), size);
@@ -270,35 +205,18 @@ partial def emitDirectLine(ctx: ByteBuf, rawSize: u64, path: Bytes) : ByteBuf us
   let c4 := byteBufSet(c3, start + dlen + 1 + plen, 10);
   byteBufSet64(c4, 0, curLen + need)
 
-partial def copyToMut(mb: MutBytes, dstOff: u64, src: Bytes, i: u64) : u64 :=
-  if i >= byteLen(src) || dstOff >= byteLen(mb) then 0 else
-  let w := byteSet(mb, dstOff, byteGet(src, i));
-  if dstOff < 17592186044415 && i < 17592186044415 then copyToMut(mb, dstOff + 1, src, i + 1) else 0
-
-partial def writeChildMut(mb: MutBytes, start: u64, size: u64, dlen: u64, prefix: Bytes, slash: u64, name: Bytes) : u64 :=
-  let plen := byteLen(prefix);
-  let nlen := byteLen(name);
-  if dlen = 0 || dlen > 20 || slash > 1 || start < ctxOutBase() || start > ctxSeenBase() then 0 else
-  if plen > ctxOutCap() - 24 || nlen > ctxOutCap() - 24 - plen then 0 else
-  if start + dlen + 2 + plen + slash + nlen > byteLen(mb) then 0 else
-  let dw := writeDigitsTail(mb, start + dlen - 1, dlen, size);
-  let w0 := byteSet(mb, start + dlen, 9);
-  let w1 := copyToMut(mb, start + dlen + 1, prefix, 0);
-  let pEnd := start + dlen + 1 + plen;
-  let w2 := if slash = 1 then byteSet(mb, pEnd, 47) else 0;
-  let w3 := copyToMut(mb, pEnd + slash, name, 0);
-  byteSet(mb, pEnd + slash + nlen, 10)
-
-partial def emitChildLine(ctx: ByteBuf, rawSize: u64, prefix: Bytes, name: Bytes) : ByteBuf uses [Io] :=
+partial def emitChildLineAt(ctx: ByteBuf, rawSize: u64, prefix: Bytes, src: Bytes, sOff: u64, nlen: u64) : ByteBuf uses [Io] :=
   if byteBufLen(ctx) < ctxSeenBase() then ctx else
+  if sOff > byteLen(src) || nlen > byteLen(src) - sOff then ctx else
   let size := displaySizeVal(rawSize, byteBufGet64(ctx, 10), byteBufGet64(ctx, 7));
   let dlen := digitCount(size);
   let plen := byteLen(prefix);
-  let nlen := byteLen(name);
   let slash := if endsWithSlash(prefix) then 0 else 1;
   if dlen = 0 || dlen > 20 || plen > ctxOutCap() - 24 || nlen > ctxOutCap() - 24 - plen then
     let c1 := flushOut(ctx);
-    let w := writeLargeLine(size, prefix, slash = 1, name);
+    let nb := if nlen <= 17592186044416 then byteBufCopy(byteBuf(nlen), 0, src, sOff, nlen) else byteBuf(0);
+    let w := writeLargeLine(size, prefix, slash = 1, byteBufBytes(nb));
+    let dr := byteBufDrop(nb);
     c1
   else
   let need := dlen + 2 + plen + slash + nlen;
@@ -307,37 +225,39 @@ partial def emitChildLine(ctx: ByteBuf, rawSize: u64, prefix: Bytes, name: Bytes
   if byteBufLen(c1) < ctxSeenBase() then c1 else
   let curLen := byteBufGet64(c1, 0);
   if curLen > ctxOutCap() || need > ctxOutCap() - curLen then c1 else
-  let wr := writeChildMut(byteBufMut(c1, 0, ctxSeenBase()), ctxOutBase() + curLen, size, dlen, prefix, slash, name);
-  if byteBufLen(c1) < ctxSeenBase() then c1 else
-  byteBufSet64(c1, 0, curLen + need)
+  let start := ctxOutBase() + curLen;
+  let dw := writeDigitsTail(byteBufMut(c1, 0, ctxSeenBase()), start + dlen - 1, dlen, size);
+  let c2 := byteBufSet(c1, start + dlen, 9);
+  let c3 := byteBufCopy(c2, start + dlen + 1, prefix, 0, plen);
+  let pEnd := start + dlen + 1 + plen;
+  let c4 := if slash = 1 && pEnd < byteBufLen(c3) then byteBufSet(c3, pEnd, 47) else c3;
+  if pEnd + slash > byteBufLen(c4) || nlen >= byteBufLen(c4) - (pEnd + slash) then c4 else
+  let c5 := byteBufCopy(c4, pEnd + slash, src, sOff, nlen);
+  let c6 := byteBufSet(c5, pEnd + slash + nlen, 10);
+  if byteBufLen(c6) < ctxSeenBase() then c6 else
+  byteBufSet64(c6, 0, curLen + need)
 
 -- Whole-invocation (dev, ino) hash set inside ctx.
-
-def mulSmall(x: u64, k: u64) : u64
-  requires x < 65536 && k <= 4294967295
-  ensures result <= 281474976710655
-:= x * k
 
 def seenHash(dev: u64, ino: u64, cap: u64) : u64
   requires cap >= 1 && cap <= ctxMaxCap()
 :=
-  let i0 := ino % 65536;
-  let i1 := (ino / 65536) % 65536;
-  let i2 := (ino / 4294967296) % 65536;
-  let d0 := dev % 65536;
-  if i0 >= 65536 || i1 >= 65536 || i2 >= 65536 || d0 >= 65536 then 0 else
-  let mix := mulSmall(i0, 2654435761) + mulSmall(i1, 2246822519) +
-             mulSmall(i2, 3266489917) + mulSmall(d0, 668265263);
-  mix % cap
+  let a := ino % 65536;
+  let b := (ino / 65536) % 65536;
+  let c := (ino / 4294967296) % 65536;
+  let d := dev % 65536;
+  if a >= 65536 || b >= 65536 || c >= 65536 || d >= 65536 then 0 else
+  let s := a + (b * 257) + (c * 4099) + (d * 131);
+  s % cap
 
 partial def seenProbe(s: Bytes, dev: u64, ino: u64, cap: u64, idx: u64, steps: u64) : u64 :=
   if cap = 0 || cap > ctxMaxCap() || idx >= cap || steps >= cap then cap else
   let off := ctxSeenBase() + idx * 24;
   if off > 17592186044392 || off + 24 > byteLen(s) then cap else
-  let used := readU64(s, off);
+  let used := byteGet64(s, off);
   if used = 0 then idx else
-  let sdev := readU64(s, off + 8);
-  let sino := readU64(s, off + 16);
+  let sdev := byteGet64(s, off + 8);
+  let sino := byteGet64(s, off + 16);
   if sdev = dev && sino = ino then idx else
   let nextIdx := if idx + 1 < cap then idx + 1 else 0;
   seenProbe(s, dev, ino, cap, nextIdx, steps + 1)
@@ -364,9 +284,9 @@ partial def seenRehashLoop(oldS: Bytes, newCtx: ByteBuf, oldCap: u64, i: u64) : 
   if i >= oldCap || oldCap > ctxMaxCap() then newCtx else
   let off := ctxSeenBase() + i * 24;
   if off > 17592186044392 || off + 24 > byteLen(oldS) then newCtx else
-  let used := readU64(oldS, off);
+  let used := byteGet64(oldS, off);
   let nextNew := if used = 0 then newCtx else
-    seenInsertDirect(newCtx, readU64(oldS, off + 8), readU64(oldS, off + 16));
+    seenInsertDirect(newCtx, byteGet64(oldS, off + 8), byteGet64(oldS, off + 16));
   seenRehashLoop(oldS, nextNew, oldCap, i + 1)
 
 partial def seenGrow(ctx: ByteBuf) : ByteBuf uses [Io] :=
@@ -403,30 +323,21 @@ partial def seenCheckInsert(ctx: ByteBuf, dev: u64, ino: u64) : ByteBuf uses [Io
 
 def stackBase(s: Bytes) : u64 :=
   if byteLen(s) < ctxSeenBase() then ctxSeenBase() else
-  let cap := readU64(s, 32);
+  let cap := byteGet64(s, 32);
   if cap > ctxMaxCap() then ctxSeenBase() else ctxSeenBase() + cap * 24
-
-partial def writeChildPathMut(mb: MutBytes, prefix: Bytes, slash: u64, name: Bytes) : u64 :=
-  let plen := byteLen(prefix);
-  let nlen := byteLen(name);
-  if slash > 1 || plen > 1000000000 || nlen > 1000000000 then 0 else
-  if plen + slash + nlen > byteLen(mb) then 0 else
-  let w0 := copyToMut(mb, 0, prefix, 0);
-  let w1 := if slash = 1 then byteSet(mb, plen, 47) else 0;
-  copyToMut(mb, plen + slash, name, 0)
 
 def writeFrameFooter(mb: MutBytes, pathLen: u64, depth: u64, subtotal: u64, parentRel: u64) : u64 :=
   if byteLen(mb) < 40 then 0 else
-  let w0 := writeU64(mb, 0, pathLen);
-  let w1 := writeU64(mb, 8, depth);
-  let w2 := writeU64(mb, 16, subtotal);
-  let w3 := writeU64(mb, 24, parentRel);
-  writeU64(mb, 32, 0)
+  let w0 := byteSet64(mb, 0, pathLen);
+  let w1 := byteSet64(mb, 8, depth);
+  let w2 := byteSet64(mb, 16, subtotal);
+  let w3 := byteSet64(mb, 24, parentRel);
+  byteSet64(mb, 32, 0)
 
-partial def stackPushChild(ctx: ByteBuf, prefix: Bytes, name: Bytes, depth: u64, ownSize: u64) : ByteBuf :=
+partial def stackPushChildAt(ctx: ByteBuf, prefix: Bytes, src: Bytes, sOff: u64, nlen: u64, depth: u64, ownSize: u64) : ByteBuf :=
   if byteBufLen(ctx) < ctxSeenBase() then ctx else
+  if sOff > byteLen(src) || nlen > byteLen(src) - sOff then ctx else
   let plen := byteLen(prefix);
-  let nlen := byteLen(name);
   let slash := if endsWithSlash(prefix) then 0 else 1;
   if plen > 1000000000 || nlen > 1000000000 then ctx else
   let pathLen := plen + slash + nlen;
@@ -437,10 +348,15 @@ partial def stackPushChild(ctx: ByteBuf, prefix: Bytes, name: Bytes, depth: u64,
   let c1 := byteBufGrow(ctx, oldLen + addBytes);
   if byteBufLen(c1) < oldLen + addBytes then c1 else
   let parentRel := byteBufGet64(c1, 13);
+  if oldLen > byteBufLen(c1) || plen > byteBufLen(c1) - oldLen then c1 else
+  let c2 := byteBufCopy(c1, oldLen, prefix, 0, plen);
+  let c3 := if slash = 1 && oldLen + plen < byteBufLen(c2) then byteBufSet(c2, oldLen + plen, 47) else c2;
+  if oldLen + plen + slash > byteBufLen(c3) || nlen > byteBufLen(c3) - (oldLen + plen + slash) then c3 else
+  let c4 := byteBufCopy(c3, oldLen + plen + slash, src, sOff, nlen);
   let foot := oldLen + cLen;
-  let wp := writeChildPathMut(byteBufMut(c1, oldLen, foot), prefix, slash, name);
-  let wf := writeFrameFooter(byteBufMut(c1, foot, foot + 40), pathLen, depth, ownSize, parentRel);
-  c1
+  if byteBufLen(c4) < foot + 40 then c4 else
+  let wf := writeFrameFooter(byteBufMut(c4, foot, foot + 40), pathLen, depth, ownSize, parentRel);
+  c4
 
 partial def stackPushRoot(ctx: ByteBuf, path: Bytes, ownSize: u64) : ByteBuf :=
   if byteBufLen(ctx) < ctxSeenBase() then ctx else
@@ -452,53 +368,63 @@ partial def stackPushRoot(ctx: ByteBuf, path: Bytes, ownSize: u64) : ByteBuf :=
   if oldLen > 17592186044416 - addBytes then ctx else
   let c1 := byteBufGrow(ctx, oldLen + addBytes);
   if byteBufLen(c1) < oldLen + addBytes then c1 else
+  let c2 := byteBufCopy(c1, oldLen, path, 0, pathLen);
   let foot := oldLen + cLen;
-  let wp := copyToMut(byteBufMut(c1, oldLen, foot), 0, path, 0);
-  let wf := writeFrameFooter(byteBufMut(c1, foot, foot + 40), pathLen, 0, ownSize, noParent());
-  c1
+  if byteBufLen(c2) < foot + 40 then c2 else
+  let wf := writeFrameFooter(byteBufMut(c2, foot, foot + 40), pathLen, 0, ownSize, noParent());
+  c2
 
-partial def walkHandleNonDir(ctx: ByteBuf, name: Bytes, prefix: Bytes, depth: u64, entryRaw: u64, dev: u64, ino: u64, nlink: u64) : ByteBuf uses [Io] :=
-  let c1 := if nlink > 1 then seenCheckInsert(ctx, dev, ino) else (
-    if byteBufLen(ctx) >= ctxSeenBase() then byteBufSet64(ctx, 5, 1) else ctx
-  );
-  if byteBufLen(c1) < ctxSeenBase() then c1 else
-  let isNew := byteBufGet64(c1, 5) != 0;
-  if !isNew then byteBufSet64(c1, 5, 0) else
-  let emitAll := byteBufGet64(c1, 8) != 0;
-  let hasMax := byteBufGet64(c1, 11) != 0;
-  let maxD := byteBufGet64(c1, 12);
-  let showChild := emitAll && depth < 1000000000 && (!hasMax || depth + 1 <= maxD);
-  let c2 := if showChild then emitChildLine(c1, entryRaw, prefix, name) else c1;
-  if byteBufLen(c2) < ctxSeenBase() then c2 else byteBufSet64(c2, 5, entryRaw)
-
-partial def walkReadLoop(ctx: ByteBuf, d: u64, dfd: u64, nameBuf: ByteBuf, dispPrefix: Bytes, depth: u64, subtotal: u64) : ByteBuf uses [Io, Dir] :=
-  let tag := readdirSafe(d, mutBuf(nameBuf));
-  if tag = 0 then
-    let dr := byteBufDrop(nameBuf);
-    if byteBufLen(ctx) >= ctxSeenBase() then byteBufSet64(ctx, 5, subtotal) else ctx
-  else if tag >= 1000 then
-    let c1 := reportErr(ctx, dispPrefix, tag - 1000);
-    let dr := byteBufDrop(nameBuf);
-    if byteBufLen(c1) >= ctxSeenBase() then byteBufSet64(c1, 5, subtotal) else c1
-  else if isDotOrDotDot(byteBufBytes(nameBuf)) then
-    walkReadLoop(ctx, d, dfd, nameBuf, dispPrefix, depth, subtotal)
+partial def scanBulkBatch(
+  ctx: ByteBuf,
+  bulk: Bytes,
+  off: u64,
+  rem: u64,
+  dispPrefix: Bytes,
+  depth: u64,
+  nonDirSum: u64,
+  flags: u64
+) : ByteBuf uses [Io] :=
+  let bulkLen := byteLen(bulk);
+  if rem = 0 || off > 17592186044352 || off + 64 > bulkLen then
+    if byteBufLen(ctx) >= ctxSeenBase() then byteBufSet64(ctx, 5, nonDirSum) else ctx
   else
-    let st := statNew();
-    let stErr := fstatatSafe(dfd, byteBufBytes(nameBuf), mutStat(st));
-    if stErr != 0 then
-      let c1 := reportChildErr(ctx, dispPrefix, byteBufBytes(nameBuf), stErr);
-      walkReadLoop(c1, d, dfd, nameBuf, dispPrefix, depth, subtotal)
+  let nameLen := byteGet64(bulk, off + 56);
+  if nameLen > 1000000000 then
+    if byteBufLen(ctx) >= ctxSeenBase() then byteBufSet64(ctx, 5, nonDirSum) else ctx
+  else
+  let nameOff := off + 64;
+  let cLen := ceil8(nameLen);
+  if cLen > bulkLen - nameOff then
+    if byteBufLen(ctx) >= ctxSeenBase() then byteBufSet64(ctx, 5, nonDirSum) else ctx
+  else
+  let nextOff := nameOff + cLen;
+  let kind := byteGet64(bulk, off);
+  let apparent := (flags % 2) != 0;
+  let entryRaw := if apparent then byteGet64(bulk, off + 40) else byteGet64(bulk, off + 48);
+  if kind != 4 then
+    let nlink := byteGet64(bulk, off + 16);
+    if nlink <= 1 && flags < 2 then
+      scanBulkBatch(ctx, bulk, nextOff, rem - 1, dispPrefix, depth, safeAdd(nonDirSum, entryRaw), flags)
     else
-      let kind := statKind(st);
-      let apparent := byteBufLen(ctx) >= ctxSeenBase() && byteBufGet64(ctx, 10) != 0;
-      let entryRaw := if apparent then statSize(st) else statBlocks(st);
-      if kind = 4 && depth < 1000000000 then
-        let c1 := stackPushChild(ctx, dispPrefix, byteBufBytes(nameBuf), depth + 1, entryRaw);
-        walkReadLoop(c1, d, dfd, nameBuf, dispPrefix, depth, subtotal)
+      let c1 := if nlink > 1 then seenCheckInsert(ctx, byteGet64(bulk, off + 24), byteGet64(bulk, off + 32)) else ctx;
+      let isNew := if nlink > 1 then (byteBufLen(c1) >= ctxSeenBase() && byteBufGet64(c1, 5) != 0) else true;
+      if !isNew then
+        scanBulkBatch(c1, bulk, nextOff, rem - 1, dispPrefix, depth, nonDirSum, flags)
       else
-        let c1 := walkHandleNonDir(ctx, byteBufBytes(nameBuf), dispPrefix, depth, entryRaw, statDev(st), statIno(st), statNlink(st));
-        let added := if byteBufLen(c1) >= ctxSeenBase() then byteBufGet64(c1, 5) else 0;
-        walkReadLoop(c1, d, dfd, nameBuf, dispPrefix, depth, safeAdd(subtotal, added))
+        let c2 := if flags >= 2 && depth < 1000000000 && byteBufLen(c1) >= ctxSeenBase() then (
+          let hasMax := byteBufGet64(c1, 11) != 0;
+          let maxD := byteBufGet64(c1, 12);
+          if !hasMax || depth + 1 <= maxD then
+            emitChildLineAt(c1, entryRaw, dispPrefix, bulk, nameOff, nameLen)
+          else c1
+        ) else c1;
+        scanBulkBatch(c2, bulk, nextOff, rem - 1, dispPrefix, depth, safeAdd(nonDirSum, entryRaw), flags)
+  else
+    if isDotOrDotDotAt(bulk, nameOff, nameLen) || depth >= 1000000000 then
+      scanBulkBatch(ctx, bulk, nextOff, rem - 1, dispPrefix, depth, nonDirSum, flags)
+    else
+      let c1 := stackPushChildAt(ctx, dispPrefix, bulk, nameOff, nameLen, depth + 1, entryRaw);
+      scanBulkBatch(c1, bulk, nextOff, rem - 1, dispPrefix, depth, nonDirSum, flags)
 
 partial def copyBytesInto(dst: ByteBuf, src: Bytes) : ByteBuf :=
   let n := byteLen(src);
@@ -530,82 +456,100 @@ partial def stackFinishDir(ctx: ByteBuf, dirPath: Bytes, frameStart: u64, depth:
   let c3 := stackAddToParent(c2, parentRel, subtotal);
   if byteBufLen(c3) >= ctxSeenBase() then byteBufSet64(c3, 5, subtotal) else c3
 
-partial def walkStackLoop(ctx: ByteBuf, dirPath: ByteBuf) : ByteBuf uses [Io, Dir] :=
-  let top := byteBufLen(ctx);
-  let base := stackBase(byteBufBytes(ctx));
-  if top < base + 40 then
-    let dr := byteBufDrop(dirPath);
-    ctx
-  else
-  let foot := top - 40;
-  if foot > 17592186044376 then
-    let dr := byteBufDrop(dirPath);
-    ctx
-  else
-  let pathLen := readU64(byteBufBytes(ctx), foot);
-  let depth := readU64(byteBufBytes(ctx), foot + 8);
-  let subtotal := readU64(byteBufBytes(ctx), foot + 16);
-  let parentRel := readU64(byteBufBytes(ctx), foot + 24);
-  let tag := readU64(byteBufBytes(ctx), foot + 32);
-  if pathLen > 1000000000 then
-    let dr := byteBufDrop(dirPath);
-    ctx
-  else
-  let cLen := ceil8(pathLen);
-  if foot < base + cLen then
-    let dr := byteBufDrop(dirPath);
-    ctx
-  else
-  let frameStart := foot - cLen;
-  let dp1 := copyBytesInto(dirPath, byteBufSlice(ctx, frameStart, frameStart + pathLen));
-  if tag = 1 then
-    let c1 := stackFinishDir(ctx, byteBufBytes(dp1), frameStart, depth, subtotal, parentRel);
-    if byteBufLen(c1) <= stackBase(byteBufBytes(c1)) then
-      let dr := byteBufDrop(dp1);
-      c1
-    else walkStackLoop(c1, dp1)
-  else
-    let d := openDirForDepth(byteBufBytes(dp1), depth);
-    if d < 65536 then
-      let c1 := reportErr(ctx, byteBufBytes(dp1), d);
-      let c2 := if frameStart <= byteBufLen(c1) then byteBufTrunc(c1, frameStart) else c1;
-      if byteBufLen(c2) <= stackBase(byteBufBytes(c2)) then
-        let dr := byteBufDrop(dp1);
-        if byteBufLen(c2) >= ctxSeenBase() then byteBufSet64(c2, 5, 0) else c2
-      else walkStackLoop(c2, dp1)
+partial def walkLoop(
+  ctx: ByteBuf,
+  dirPath: ByteBuf,
+  bulk: ByteBuf,
+  d: u64,
+  depth: u64,
+  nonDirSum: u64,
+  flags: u64
+) : ByteBuf uses [Io, Dir] :=
+  if d != 0 then
+    let cnt := readbulkSafe(d, mutBuf(bulk));
+    if cnt = 0 then
+      let cl := closedirSafe(d);
+      let subRel := if byteBufLen(ctx) >= ctxSeenBase() then byteBufGet64(ctx, 13) else noParent();
+      let c1 := stackAddToParent(ctx, subRel, nonDirSum);
+      let c2 := if cl != 0 then reportErr(c1, byteBufBytes(dirPath), cl) else c1;
+      walkLoop(c2, dirPath, bulk, 0, 0, 0, flags)
+    else if cnt >= errBase() then
+      let cl := closedirSafe(d);
+      let subRel := if byteBufLen(ctx) >= ctxSeenBase() then byteBufGet64(ctx, 13) else noParent();
+      let c1 := stackAddToParent(ctx, subRel, nonDirSum);
+      let c2 := reportErr(c1, byteBufBytes(dirPath), cnt - errBase());
+      let c3 := if cl != 0 then reportErr(c2, byteBufBytes(dirPath), cl) else c2;
+      walkLoop(c3, dirPath, bulk, 0, 0, 0, flags)
     else
-      let dfd := dirfdSafe(d);
-      if dfd > 2147483647 then
-        let cl := closedirSafe(d);
-        let c1 := reportErr(ctx, byteBufBytes(dp1), 11);
+      let c1 := scanBulkBatch(ctx, byteBufBytes(bulk), 0, cnt, byteBufBytes(dirPath), depth, nonDirSum, flags);
+      let nextSum := if byteBufLen(c1) >= ctxSeenBase() then byteBufGet64(c1, 5) else nonDirSum;
+      walkLoop(c1, dirPath, bulk, d, depth, nextSum, flags)
+  else
+    let top := byteBufLen(ctx);
+    let base := stackBase(byteBufBytes(ctx));
+    if top < base + 40 then
+      let d0 := byteBufDrop(dirPath);
+      let d1 := byteBufDrop(bulk);
+      ctx
+    else
+    let foot := top - 40;
+    if foot > 17592186044376 then
+      let d0 := byteBufDrop(dirPath);
+      let d1 := byteBufDrop(bulk);
+      ctx
+    else
+    let pathLen := readU64(byteBufBytes(ctx), foot);
+    let fDepth := readU64(byteBufBytes(ctx), foot + 8);
+    let subtotal := readU64(byteBufBytes(ctx), foot + 16);
+    let parentRel := readU64(byteBufBytes(ctx), foot + 24);
+    let tag := readU64(byteBufBytes(ctx), foot + 32);
+    if pathLen > 1000000000 then
+      let d0 := byteBufDrop(dirPath);
+      let d1 := byteBufDrop(bulk);
+      ctx
+    else
+    let cLen := ceil8(pathLen);
+    if foot < base + cLen then
+      let d0 := byteBufDrop(dirPath);
+      let d1 := byteBufDrop(bulk);
+      ctx
+    else
+    let frameStart := foot - cLen;
+    let dp1 := copyBytesInto(dirPath, byteBufSlice(ctx, frameStart, frameStart + pathLen));
+    if tag = 1 then
+      let c1 := stackFinishDir(ctx, byteBufBytes(dp1), frameStart, fDepth, subtotal, parentRel);
+      if byteBufLen(c1) <= stackBase(byteBufBytes(c1)) then
+        let d0 := byteBufDrop(dp1);
+        let d1 := byteBufDrop(bulk);
+        c1
+      else walkLoop(c1, dp1, bulk, 0, 0, 0, flags)
+    else
+      let newD := opendirSafe(byteBufBytes(dp1));
+      if newD < 65536 then
+        let c1 := reportErr(ctx, byteBufBytes(dp1), newD);
         let c2 := if frameStart <= byteBufLen(c1) then byteBufTrunc(c1, frameStart) else c1;
         if byteBufLen(c2) <= stackBase(byteBufBytes(c2)) then
-          let dr := byteBufDrop(dp1);
+          let d0 := byteBufDrop(dp1);
+          let d1 := byteBufDrop(bulk);
           if byteBufLen(c2) >= ctxSeenBase() then byteBufSet64(c2, 5, 0) else c2
-        else walkStackLoop(c2, dp1)
+        else walkLoop(c2, dp1, bulk, 0, 0, 0, flags)
       else
         let c1 := stackSetFrameState(ctx, foot, base);
-        let c2 := walkReadLoop(c1, d, dfd, byteBuf(256), byteBufBytes(dp1), depth, subtotal);
-        let cl := closedirSafe(d);
-        let newSub := if byteBufLen(c2) >= ctxSeenBase() then byteBufGet64(c2, 5) else 0;
-        let subRel := if byteBufLen(c2) >= ctxSeenBase() then byteBufGet64(c2, 13) else noParent();
-        let delta := if newSub >= subtotal then newSub - subtotal else 0;
-        let c3 := stackAddToParent(c2, subRel, delta);
-        if cl != 0 then
-          let c4 := reportErr(c3, byteBufBytes(dp1), cl);
-          walkStackLoop(c4, dp1)
-        else walkStackLoop(c3, dp1)
+        walkLoop(c1, dp1, bulk, newD, fDepth, 0, flags)
 
 partial def processRoot(ctx: ByteBuf, path: Bytes) : ByteBuf uses [Io, Dir] :=
   let st := statNew();
   let stErr := lstatSafe(path, mutStat(st));
   if stErr != 0 then reportErr(ctx, path, stErr) else
+  if byteBufLen(ctx) < ctxSeenBase() then ctx else
   let kind := statKind(st);
-  let apparent := byteBufLen(ctx) >= ctxSeenBase() && byteBufGet64(ctx, 10) != 0;
-  let ownSize := if apparent then statSize(st) else statBlocks(st);
+  let apparent := if byteBufGet64(ctx, 10) != 0 then 1 else 0;
+  let emitAll := if byteBufGet64(ctx, 8) != 0 then 2 else 0;
+  let flags := apparent + emitAll;
+  let ownSize := if apparent != 0 then statSize(st) else statBlocks(st);
   if kind != 4 then
     let c1 := if statNlink(st) > 1 then seenCheckInsert(ctx, statDev(st), statIno(st)) else (
-      if byteBufLen(ctx) >= ctxSeenBase() then byteBufSet64(ctx, 5, 1) else ctx
+      byteBufSet64(ctx, 5, 1)
     );
     if byteBufLen(c1) < ctxSeenBase() then c1 else
     let isNew := byteBufGet64(c1, 5) != 0;
@@ -616,7 +560,7 @@ partial def processRoot(ctx: ByteBuf, path: Bytes) : ByteBuf uses [Io, Dir] :=
     byteBufSet64(c2, 2, safeAdd(gt, ownSize))
   else
     let c1 := stackPushRoot(ctx, path, ownSize);
-    let c2 := walkStackLoop(c1, byteBuf(256));
+    let c2 := walkLoop(c1, byteBuf(256), byteBuf(8192), 0, 0, 0, flags);
     if byteBufLen(c2) < ctxSeenBase() then c2 else
     let rootSub := byteBufGet64(c2, 5);
     let gt := byteBufGet64(c2, 2);
