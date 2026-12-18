@@ -209,12 +209,15 @@ o6m="$(time_self_monons "$W/w6_om_myers" "$WORDS" "554324")"
 printf '%-36s | %-12s | %-10s | %-10s\n' "W6 Levenshtein (3-row scalar DP)" "554324" "see lev.py" "$o6s"
 printf '%-36s | %-12s | %-10s | %-10s\n' "W6 Levenshtein (64-bit Myers)" "554324" "see lev.py" "$o6m"
 
-# W7: Adler-32 (16 MiB, internal monons)
+# W7: Adler-32 (64 MiB/pass, 1000 x 64 KiB, internal monons)
 compile_om "$S/w7_adler.om" "$W/w7_om_byte"
 compile_om "$S/w7_adler_u8.om" "$W/w7_om_u8"
+compile_om "$S/w7_adler_neon.om" "$W/w7_om_neon"
 o7b="$(time_self_monons "$W/w7_om_byte" "" "1295265896")"
 o7u="$(time_self_monons "$W/w7_om_u8" "" "1295265896")"
-printf '%-36s | %-12s | %-10s | %-10s\n' "W7 Adler-32 (16 MiB, byte loop)" "1295265896" "see adler" "$o7b"
-printf '%-36s | %-12s | %-10s | %-10s\n' "W7 Adler-32 (16 MiB, 8-byte unroll)" "1295265896" "see adler" "$o7u"
+o7n="$(time_self_monons "$W/w7_om_neon" "" "1295265896")"
+printf '%-36s | %-12s | %-10s | %-10s\n' "W7 Adler-32 (byte loop)" "1295265896" "see adler" "$o7b"
+printf '%-36s | %-12s | %-10s | %-10s\n' "W7 Adler-32 (8-byte scalar unroll)" "1295265896" "see adler" "$o7u"
+printf '%-36s | %-12s | %-10s | %-10s\n' "W7 Adler-32 (128-bit SIMD 32B/iter)" "1295265896" "see adler" "$o7n"
 
 printf '\nAll parity checks PASSED.\n'
