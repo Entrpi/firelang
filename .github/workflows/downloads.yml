@@ -56,6 +56,8 @@ jobs:
       - run: python -B bench/check_checked_slices.py
       - run: python -B bench/check_atomics.py
       - run: python -B bench/check_files.py
+      - run: python -B bench/check_bytes_neon.py
+      - run: python -B bench/check_checked_bytes_atomics.py
       - run: python -I tools/release_solvers.py .fire-build/solvers
       - run: FIRE_Z3_DIR=.fire-build/solvers /bin/sh tools/package_native.sh dist/native
       - run: /bin/sh tools/package_executables.sh dist/agent
@@ -150,11 +152,11 @@ jobs:
               gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
             fi
             gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Fire $version" --notes-file - <<'NOTES'
-          Fire 0.0.3.4 brings checked Files.* operations, #eval tools.* and the pure-Fire CLI utilities to Linux (x64 and ARM64) alongside full checked language atomics across all six native targets.
+          Fire 0.0.3.5 migrates the five Fire CLI utilities and all eleven `Files.*` / `#eval tools.*` runtime operations off `--system` and hand-written assembly onto Z3-proved checked core Fire (`--lib`) with compiler-emitted checked NEON/SWAR kernels and checked `Bytes`/`MutBytes`/`Words`/`MutWords`/`AtomicWords` primitives.
 
-          - **Linux x64 and ARM64 support for `Files.*` and `#eval tools.*`:** Added OS abstractions (`sys_linux.fire`, `du_bulk_linux.fire`, `linux_sys.c`) with `O_NOFOLLOW`/`fstatat`/`fdopendir` scanning, SSE2/NEON line counting and POSIX `pthread` worker fan-out, and packaged Linux `runtime/tools.a` in native release kits.
-          - **Pure-Fire CLI utilities on Linux:** Enabled `examples/tools/build.sh` on Linux x86-64 and ARM64 for `fgrep`, `ffd`, `fdu`, `fjq`, `fawk` and `fnav` with zero third-party C JSON dependencies.
-          - **Cross-platform atomic & Files verification:** Verified native Linux x86-64 compiler self-bootstrap, Z3 atomic proofs, hardware atomic contention and `Files.*` suites, and added live `Atomic`/`parFor` and `Files.*` smoke checks across CI release runners.
+          - **Checked byte/word slices, `AtomicWords` and 12 NEON/SWAR kernels:** Added Z3-proved checked `Bytes`, `MutBytes`, `Words`, `MutWords` and `AtomicWords` primitives (`bootstrap/slice.fire`, `bootstrap/atomics.fire`) alongside 12 compiler-emitted checked ARM64 NEON/SWAR kernels (`bootstrap/neon_bytes.fire`).
+          - **Zero-`--system`, zero-`.s` CLI tools & `Files.*`/`tools.*` runtime:** Rebuilt `fgrep`, `ffd`, `fdu`, `fjq`, `fawk` and all `Files.*` / `#eval tools.*` ops from Z3-proved `--lib` Fire modules (`examples/tools/core/*.fire`) paired with a minimal audited C11 OS-syscall wrapper (`examples/tools/core/tools_os.c`) across macOS arm64 and Linux (x64 and ARM64).
+          - **Cross-platform verification:** Added differential NEON/SWAR (`check_bytes_neon.py`) and 8-thread `Bytes`/`AtomicWords` ABI contention (`check_checked_bytes_atomics.py`) suites verified across macOS arm64, Linux ARM64 and Linux x86-64.
 
           Download the `fire-VERSION-OS-ARCH` kit for the native CLI. Extract it with `.fire-build` intact and add the extracted directory to `PATH`.
 
