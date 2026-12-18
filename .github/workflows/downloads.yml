@@ -150,11 +150,11 @@ jobs:
               gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
             fi
             gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Fire $version" --notes-file - <<'NOTES'
-          Fire 0.0.3.3 completes checked language atomics, inline ARM64 `parFor` loops, checked `Files.*` operations and pure Fire JSON parsing while retaining checked errors, storage and incremental proof caching.
+          Fire 0.0.3.4 brings checked Files.* operations, #eval tools.* and the pure-Fire CLI utilities to Linux (x64 and ARM64) alongside full checked language atomics across all six native targets.
 
-          - **Full checked atomics and inline ARM64 `RangeFn` loops:** Added `atomicStore`, `atomicSwap`, `atomicSub`, `atomicAnd`, `atomicOr` and `atomicXor` alongside `atomicLoad`/`atomicAdd`/`atomicMax`/`atomicMin`/`atomicCas` across all six native targets, plus inline frame-free `RangeFn` loops (`fire_heap_for_range`) and macOS `dispatch_apply_f`.
-          - **Seven checked `Files.*` library functions:** Exposed thread-safe `Files.countLines`, `Files.sumColumn`, `Files.sumCsv`, `Files.fileBytes`, `Files.countFiles`, `Files.jsonCount` and `Files.jsonSum` under `uses [Files.Read]`, including inside `parFor` workers.
-          - **Pure Fire RFC 8259 JSON engine:** Replaced `libcjson` across `fjq`, `tools.selectJson`, `Files.jsonCount` and `Files.jsonSum` with a native Fire JSON parser, 64 KiB slab arena and buffered serializer.
+          - **Linux x64 and ARM64 support for `Files.*` and `#eval tools.*`:** Added OS abstractions (`sys_linux.fire`, `du_bulk_linux.fire`, `linux_sys.c`) with `O_NOFOLLOW`/`fstatat`/`fdopendir` scanning, SSE2/NEON line counting and POSIX `pthread` worker fan-out, and packaged Linux `runtime/tools.a` in native release kits.
+          - **Pure-Fire CLI utilities on Linux:** Enabled `examples/tools/build.sh` on Linux x86-64 and ARM64 for `fgrep`, `ffd`, `fdu`, `fjq`, `fawk` and `fnav` with zero third-party C JSON dependencies.
+          - **Cross-platform atomic & Files verification:** Verified native Linux x86-64 compiler self-bootstrap, Z3 atomic proofs, hardware atomic contention and `Files.*` suites, and added live `Atomic`/`parFor` and `Files.*` smoke checks across CI release runners.
 
           Download the `fire-VERSION-OS-ARCH` kit for the native CLI. Extract it with `.fire-build` intact and add the extracted directory to `PATH`.
 
