@@ -16,11 +16,20 @@ profile=${FIRE_PROFILE:-dev}
 root=$(CDPATH='' cd "${0%/*}/.." && pwd)
 if [ "${host%% *}" = Linux ]; then
     tool_work=
+    codec_work=
     case $kind in
         compiler) set -- -lz3 ;;
         program)
             set --
             imports=$(nm -u "$obj")
+            os=no; sys_store=no; sys_io=no; sys_math=no; sys_codec=no
+            case $imports in *fire_os_*) os=yes ;; esac
+            case $imports in *fire_sys_store_*) sys_store=yes ;; esac
+            case $imports in *fire_sys_cli_*|*fire_sys_clock_*|*fire_sys_console_*|*fire_sys_mmap_*|*fire_sys_read_store*|*fire_sys_file_*|*fire_sys_dir_*) sys_io=yes; sys_store=yes; os=yes ;; esac
+            case $imports in *fire_sys_store_crc32*|*fire_sys_store_adler32*|*fire_sys_store_base64*|*fire_sys_store_fnv1a64*|*fire_sys_f32_to_f16_bits*) sys_codec=yes; sys_store=yes ;; esac
+            if printf '%s\n' "$imports" | grep -qE 'fire_sys_f32_(rsqrt|parse|add|sub|mul|div|sqrt|sin|cos|tan|atan2|acos|pow|exp|floor|abs|neg|min|max|lt|le|from|to_i64|to_u64|format)'; then
+                sys_math=yes; sys_store=yes
+            fi
             case $imports in *fire_tools_*)
                 if [ -f "$root/THIRD_PARTY_NOTICES.txt" ]; then
                     tool_lib=$root/runtime/tools.a
@@ -30,20 +39,35 @@ if [ "${host%% *}" = Linux ]; then
                     fi
                 else
                     tool_work=$(mktemp -d "$(dirname "$obj")/fire-tools.XXXXXXXX")
-                    trap 'if [ -n "$tool_work" ]; then rm -rf "$tool_work"; fi' EXIT
+                    trap 'rm -rf ${tool_work:+"$tool_work"} ${codec_work:+"$codec_work"}' EXIT
                     trap 'exit 1' INT TERM HUP
                     /bin/sh "$root/bootstrap/tools-runtime.sh" "$root" "$tool_work" "$imports"
                     tool_lib=$tool_work/tools.a
                 fi
                 set -- "$@" "$tool_lib" ;;
             esac
+            if [ "$sys_codec" = yes ]; then
+                codec_work=$(mktemp -d "$(dirname "$obj")/fire-codec.XXXXXXXX")
+                trap 'rm -rf ${tool_work:+"$tool_work"} ${codec_work:+"$codec_work"}' EXIT
+                trap 'exit 1' INT TERM HUP
+                case ${host#* } in aarch64|arm64) codec_arch=arm64 ;; *) codec_arch=x64 ;; esac
+                /bin/sh "$root/bootstrap/sys-codec-runtime.sh" "$root" "$codec_work" "$imports" "linux-$codec_arch"
+                set -- "$@" "$codec_work/sys_codec.a"
+            fi
             case $imports in *__gmp*) set -- "$@" -lgmp ;; esac
+            if [ "$sys_store" = yes ]; then set -- "$@" -O2 "${0%/*}/../runtime/sys_store.c"; fi
+            if [ "$sys_io" = yes ]; then set -- "$@" -std=c11 -O2 "${0%/*}/../runtime/sys_io.c"; fi
+            if [ "$sys_math" = yes ]; then set -- "$@" -O2 "${0%/*}/../runtime/sys_math.c" -lm; fi
             case $imports in *fire_disk_*) set -- "$@" -O2 "${0%/*}/../runtime/disk.c" ;; esac
             case $imports in *fire_heap_*) set -- "$@" -O3 "${0%/*}/../runtime/heap.c" ;; esac
-            case $imports in *fire_os_*) set -- "$@" -std=c11 -O2 "${0%/*}/../runtime/os.c" ;; esac
+            if [ "$os" = yes ]; then set -- "$@" -std=c11 -O2 "${0%/*}/../runtime/os.c"; fi
             case $imports in *fire_f64_*) set -- "$@" -std=c11 -O2 "${0%/*}/../runtime/float.c" -lm ;; esac
             case $imports in *fire_distances*) set -- "$@" -O3 -DFIRE_GRID_CPU_ONLY "${0%/*}/../runtime/distances.c" ;; esac
-            case $imports in *fire_heap_*|*fire_disk_*|*fire_os_*|*fire_tools_*) set -- "$@" -pthread ;; esac
+            if [ "$os" = yes ]; then
+                set -- "$@" -pthread
+            else
+                case $imports in *fire_heap_*|*fire_disk_*|*fire_tools_*) set -- "$@" -pthread ;; esac
+            fi
             case $profile in
                 release|fast) set -- "$@" -Wl,-O1 -s ;;
                 small) set -- "$@" -Wl,--gc-sections -Wl,-O1 -s ;;
@@ -112,15 +136,24 @@ if [ "$kind" = program ] || [ "$kind" = tune ] || [ "$kind" = evolve ]; then
         fi
         set -- "$@" "$tool_work/tools.a" ;;
     esac
-    heap=no; maps=no; disk=no; os=no; flt=no
+    heap=no; maps=no; disk=no; os=no; flt=no; sys_store=no; sys_io=no; sys_math=no; sys_codec=no; sys_metal=no; sys_metal_rt=no; sys_img=no
     case $imports in *_fire_disk_*) disk=yes ;; esac
     case $imports in *_fire_heap_*) heap=yes ;; esac
     case $imports in *_fire_os_*) os=yes ;; esac
     case $imports in *_fire_f64_*) flt=yes ;; esac
+    case $imports in *_fire_sys_store_*) sys_store=yes ;; esac
+    case $imports in *_fire_sys_cli_*|*_fire_sys_clock_*|*_fire_sys_console_*|*_fire_sys_mmap_*|*_fire_sys_read_store*|*_fire_sys_file_*|*_fire_sys_dir_*) sys_io=yes; sys_store=yes; os=yes ;; esac
+    case $imports in *_fire_sys_decode_image_store*) sys_store=yes; sys_img=yes ;; esac
+    case $imports in *_fire_sys_store_crc32*|*_fire_sys_store_adler32*|*_fire_sys_store_base64*|*_fire_sys_store_fnv1a64*|*_fire_sys_f32_to_f16_bits*) sys_codec=yes; sys_store=yes ;; esac
+    if printf '%s\n' "$imports" | grep -qE '_fire_sys_f32_(rsqrt|parse|add|sub|mul|div|sqrt|sin|cos|tan|atan2|acos|pow|exp|floor|abs|neg|min|max|lt|le|from|to_i64|to_u64|format)'; then
+        sys_math=yes; sys_store=yes
+    fi
+    case $imports in *_fire_sys_metal_*) sys_metal=yes; sys_store=yes; sys_io=yes; os=yes ;; esac
+    case $imports in *_fire_sys_metal_tex_*|*_fire_sys_metal_accel_*) sys_metal_rt=yes ;; esac
     case $imports in *_fire_parallel*|*_fire_distances*) maps=yes ;; esac
     if [ "$maps" = no ]; then
         if [ "$kind" != program ]; then echo "firec $kind requires a checked map" >&2; exit 1; fi
-        if [ "$heap" = no ] && [ "$disk" = no ] && [ "$os" = no ] && [ "$flt" = no ]; then exec "$link_tools/ld" "$@"; fi
+        if [ "$heap" = no ] && [ "$disk" = no ] && [ "$os" = no ] && [ "$flt" = no ] && [ "$sys_store" = no ] && [ "$sys_io" = no ] && [ "$sys_math" = no ] && [ "$sys_codec" = no ] && [ "$sys_img" = no ] && [ "$sys_metal" = no ]; then exec "$link_tools/ld" "$@"; fi
     fi
     if [ -n "$cache" ]; then
         hashes=$(cache_hashes) && runtime_key=$(cache_key "$arch" "$hashes") || cache=
@@ -151,6 +184,42 @@ if [ "$kind" = program ] || [ "$kind" = tune ] || [ "$kind" = evolve ]; then
     if [ "$flt" = yes ]; then
         runtime_object float -std=c11 -O2 -c "$root/runtime/float.c"
         set -- "$@" "$bridge/float.o"
+    fi
+    if [ "$sys_codec" = yes ]; then
+        if [ "$prepared" = --prepared ]; then : > "$work/external"; fi
+        /bin/sh "$root/bootstrap/sys-codec-runtime.sh" "$root" "$bridge" "$imports" "macos-$arch"
+        set -- "$@" "$bridge/sys_codec.a"
+    fi
+    if [ "$sys_store" = yes ]; then
+        runtime_object sys_store -O2 -c "$root/runtime/sys_store.c"
+        set -- "$@" "$bridge/sys_store.o"
+    fi
+    if [ "$sys_io" = yes ]; then
+        runtime_object sys_io -std=c11 -O2 -c "$root/runtime/sys_io.c"
+        set -- "$@" "$bridge/sys_io.o"
+    fi
+    if [ "$sys_math" = yes ]; then
+        runtime_object sys_math -O2 -c "$root/runtime/sys_math.c"
+        set -- "$@" "$bridge/sys_math.o" -lm
+    fi
+    if [ "$sys_img" = yes ]; then
+        runtime_object sys_img -O2 -fobjc-arc -c "$root/runtime/sys_image.m"
+        set -- "$@" "$bridge/sys_img.o" -framework Foundation -framework ImageIO -framework CoreGraphics -framework CoreFoundation
+        if [ "$sys_metal" = no ] && [ "$maps" = no ]; then
+            set -- "$@" -lobjc
+        fi
+    fi
+    if [ "$sys_metal" = yes ]; then
+        runtime_object sys_metal_core -O2 -fobjc-arc -c "$root/runtime/sys_metal_core.m"
+        runtime_object sys_metal_buf -O2 -fobjc-arc -c "$root/runtime/sys_metal_buf.m"
+        set -- "$@" "$bridge/sys_metal_core.o" "$bridge/sys_metal_buf.o"
+        if [ "$sys_metal_rt" = yes ]; then
+            runtime_object sys_metal_rt -O2 -fobjc-arc -c "$root/runtime/sys_metal_rt.m"
+            set -- "$@" "$bridge/sys_metal_rt.o"
+        fi
+        if [ "$maps" = no ] || [ "$arch" = x86_64 ]; then
+            set -- "$@" -framework Foundation -framework Metal -lobjc
+        fi
     fi
     if [ "$maps" = yes ] && [ "$arch" = x86_64 ]; then
         runtime_object pairs -O3 -DFIRE_GRID_CPU_ONLY -c "$root/runtime/distances.c"
