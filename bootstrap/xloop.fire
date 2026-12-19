@@ -769,12 +769,12 @@ partial def xlEI(e:u64,i:u64,dest:u64,scratch:u64):u64:=
   if fk=4||fk=5||fk=6||fk=7 then (
    let f:=if fk=4 then 88 else if fk=5 then 92 else if fk=6 then 89 else 94;
    let r2:=cell(b+5);
-   let ha:=if xWindows()&&cell(b)=5&&xlXm(loopRef(b)) then loopRef(b)-16 else 32;
+   let ha:=if cell(b)=5&&xlXm(loopRef(b)) then loopRef(b)-16 else 32;
    let hb:=if ha!=32&&cell(r2)=5&&xlXm(loopRef(r2)) then loopRef(r2)-16 else 32;
    if ha!=32&&(hb!=32||xlSR(b,r2)||b=r2) then (let d:=xlVex(f,dest,ha,if hb!=32 then hb else ha,3); 0) else
    let ra:=xlEI(b,i,dest,0);
    if ra=32 then 32 else
-   let fm:=if xWindows()&&(fk=4||fk=5)&&cell(r2)=127&&cell(r2+8)=6 then (
+   let fm:=if (fk=4||fk=5)&&cell(r2)=127&&cell(r2+8)=6 then (
     let m1:=cell(r2+2);let m2:=cell(m1+5);
     let xa:=if cell(m1)=5&&xlXm(loopRef(m1)) then loopRef(m1)-16 else 32;
     let xb:=if cell(m2)=5&&xlXm(loopRef(m2)) then loopRef(m2)-16 else 32;
