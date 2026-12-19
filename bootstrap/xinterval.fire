@@ -19,17 +19,23 @@ partial def xThreshold(e:u64,p:u64):bool:=
     xByte(192)) else (
     let d:=xImm(64);
     let o:=xThree(72,15,189);
-    let f:=xByte(208+n); -- bsr rdx,arg
-    xThree(15,69,194)); -- cmovnz eax,edx
-  let o:=xThree(72,141,21); -- lea rdx,[rip+g]
+    -- bsr rdx,arg
+    let f:=xByte(208+n);
+    -- cmovnz eax,edx
+    xThree(15,69,194));
+  -- lea rdx,[rip+g]
+  let o:=xThree(72,141,21);
   let g:=xSpace(4);
   let q:=xThree(72,59,4+n*8);
-  let r:=xByte(194); -- cmp arg,[rdx+rax*8]
+  -- cmp arg,[rdx+rax*8]
+  let r:=xByte(194);
   let h:=xThree(72,139,132);
   let i:=xByte(194);
-  let j:=xDword(65*8); -- mov rax,[rdx+rax*8+520]
+  -- mov rax,[rdx+rax*8+520]
+  let j:=xDword(65*8);
   let k:=xThree(72,131,216);
-  let s:=xTwo(0,195); -- sbb rax,0; ret
+  -- sbb rax,0; ret
+  let s:=xTwo(0,195);
   let l:=xSpace((16-xPc()%16)%16);
   let m:=xHere(g);
   xThresholdColumn(e,p,1,true)&&xThresholdColumn(e,p,1,false)
@@ -44,25 +50,36 @@ partial def xRoot():bool:=
   let v:=xArgReg(0);
   let a:=xThree(72,137,192+v*8);
   let w:=xTwo(137,194+v*8);
-  let b:=xThree(72,209,232); -- shr rax,1
-  let x:=xThree(131,226,1); -- and edx,1
-  let c:=xThree(72,9,208); -- or rax,rdx
+  -- shr rax,1
+  let b:=xThree(72,209,232);
+  -- and edx,1
+  let x:=xThree(131,226,1);
+  -- or rax,rdx
+  let c:=xThree(72,9,208);
   let d:=xThree(242,72,15);
-  let e:=xTwo(42,192); -- cvtsi2sd xmm0,rax
+  -- cvtsi2sd xmm0,rax
+  let e:=xTwo(42,192);
   let f:=xThree(242,15,88);
-  let g:=xByte(192); -- addsd xmm0,xmm0
+  -- addsd xmm0,xmm0
+  let g:=xByte(192);
   let h:=xThree(242,15,81);
-  let i:=xByte(192); -- sqrtsd xmm0,xmm0
+  -- sqrtsd xmm0,xmm0
+  let i:=xByte(192);
   let j:=xThree(242,15,88);
   let y:=xByte(5);
-  let z:=xSpace(4); -- addsd xmm0,[rip+0.5]
+  -- addsd xmm0,[rip+0.5]
+  let z:=xSpace(4);
   let k:=xThree(242,72,15);
-  let l:=xTwo(44,192); -- cvttsd2si rax,xmm0
-  let m:=xThree(73,137,192); -- mov r8,rax
-  let n:=xThree(72,247,224); -- mul rax
+  -- cvttsd2si rax,xmm0
+  let l:=xTwo(44,192);
+  -- mov r8,rax
+  let m:=xThree(73,137,192);
+  -- mul rax
+  let n:=xThree(72,247,224);
   let o:=xThree(72,57,192+v);
   let p:=xThree(72,131,210);
-  let q:=xByte(0); -- adc rdx,0
+  -- adc rdx,0
+  let q:=xByte(0);
   let r:=xThree(76,137,192);
   let s:=xThree(72,41,208);
   let a0:=xByte(195);

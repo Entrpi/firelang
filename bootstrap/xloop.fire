@@ -1439,9 +1439,6 @@ partial def xlTH(args:u64,params:u64):u64:=
   let r:=xlTF(params,v,cell(233));
   if r!=0 then r else
   if cell(params+2)=0&&v<8&&xlHP(params,cell(233)) then xlThRec(params,v) else 0) else 0
-partial def xlThTry(args:u64,params:u64):bool:=
- let a:=xlTH(args,params);
- if a=0 then false else (let j:=xlTJ(a); true)
 -- Last formal of `d`. Catch-all else of `if lastParam=k` (k<8) is not another
 -- lastParam test: pre-create recs 0..7 so tails pending-patch, bind at else PC.
 partial def xlIsL(p:u64,d:u64):bool:=

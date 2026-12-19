@@ -50,7 +50,8 @@ partial def objIntern(link: u64,name: u64):u64 :=
  put(link,c)
 
 partial def external(name: u64):u64 :=
- let b:=emit(2483027968); -- BL with zero displacement
+ -- BL with zero displacement
+ let b:=emit(2483027968);
  let c:=xReloc(b * 4,name);
  b
 
@@ -89,7 +90,8 @@ partial def objHeader(h: u64,text: u64,rel: u64):u64 :=
  let w:=obj32(h + 184,50);
  let x:=obj32(h + 188,24);
  let y:=obj32(h + 192,1);
- obj32(h + 196,720896) -- macOS 11
+ -- macOS 11
+ obj32(h + 196,720896)
 
 -- LC_SYMTAB and LC_DYSYMTAB group locals, defined externals, then imports.
 partial def objTables(h: u64,sym: u64,count: u64,str: u64,bytes: u64,locals: u64):u64 :=

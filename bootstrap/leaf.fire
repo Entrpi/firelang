@@ -82,4 +82,5 @@ partial def leafFunction(d: u64):u64 :=
  let a:=put(d + 10,pc());
  let b:=leafParams(cell(d + 2),0);
  let c:=leafExpr(cell(d + 6),0);
- emit(3596551104) -- ret
+ -- ret
+ emit(3596551104)

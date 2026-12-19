@@ -6,12 +6,14 @@ partial def parVector(e: u64,r: u64):bool :=
  if op = 5 then (let c:=neonOp(1319115776,r,0,0); true) else
  if op = 1 then (
   let n:=imm(9,wordValue(cell(e + 1)) % 4294967296);
-  let d:=emit(1308888352 + r); -- dup.4s vr,w9
+  -- dup.4s vr,w9
+  let d:=emit(1308888352 + r);
   true) else
  if !parVector(cell(e + 2),r) || !parVector(cell(e + 3),r + 1) then false else
  if op = 8 then (
   if !parVector(cell(e + 4),r + 2) then false else
-  let f:=neonOp(1851792384,r,r + 1,r + 2); -- bsl.16b
+  -- bsl.16b
+  let f:=neonOp(1851792384,r,r + 1,r + 2);
   true) else
  let g:=if op = 10 then 1319142400 else if op = 11 then 1856013312 else
        if op = 12 then 1319148544 else if op <= 16 then 1856015360 else
@@ -22,10 +24,13 @@ partial def parVector(e: u64,r: u64):bool :=
 
 -- Runtime only calls this with a nonzero multiple of four, separate buffers.
 partial def parCallback(body: u64):bool :=
- let b:=emit(1019282432); -- ldr q0,[x0],#16
+ -- ldr q0,[x0],#16
+ let b:=emit(1019282432);
  if !parVector(body,1) then (let c:=put(250,b); false) else
- let d:=emit(1015088161); -- str q1,[x1],#16
- let a:=emit(4043313218); -- subs x2,x2,#4
+ -- str q1,[x1],#16
+ let d:=emit(1015088161);
+ -- subs x2,x2,#4
+ let a:=emit(4043313218);
  let e:=emit(1409286145 + (b - pc()) % 524288 * 32);
  let f:=emit(3596551104);
  true
@@ -71,7 +76,8 @@ partial def parData(item: u64):u64 :=
 -- A relative address also works in a relocated PIE. Large source files can
 -- place the scalar function outside ADR's direct +/-1 MiB reach.
 partial def parAddress(r: u64,target: u64):u64 :=
- let a:=emit(268435456 + r); -- adr xr,.
+ -- adr xr,.
+ let a:=emit(268435456 + r);
  let b:=imm(9,(a - target) * 4);
  emit(3405774848 + 9 * 65536 + r * 33)
 
@@ -90,7 +96,8 @@ partial def parWordEval(d: u64):u64 :=
  let c:=if a then 0 else gridSweep(fn,true);
  let e:=put(d + 10,pc());
  let f:=enterFrame(16);
- let g:=emit(268435520); -- adr x0,pc+8
+ -- adr x0,pc+8
+ let g:=emit(268435520);
  let h:=emit(0);
  let i:=parWordsData(cell(d + 6));
  let j:=jumpHere(h);
@@ -120,7 +127,8 @@ partial def parEval(d: u64):u64 :=
  let k:=cgLabelStart(pos(j) + cell(j + 1));
  let l:=literal(0,source() + k,cell(d + 9) - k);
  let m:=if cell(d + 13) = 2 then imm(1,0) else (
-  let n:=emit(268435521); -- adr x1,pc+8
+  -- adr x1,pc+8
+  let n:=emit(268435521);
   let o:=emit(0);
   let p:=parData(cell(d + 6));
   jumpHere(o));

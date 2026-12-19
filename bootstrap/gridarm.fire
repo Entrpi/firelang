@@ -29,50 +29,70 @@ partial def gridPairable(body: u64):bool :=
 -- byte in v6 to a mask. Both neighbours>=d iff min(above,left)>=d.
 -- Clear the equal lanes then subtract the all-ones increment mask from d.
 partial def gridPackedHalf(i: u64):u64 :=
- let a:=neonOp(1851812864,i+2,i+2,i+4); -- umin.8h
- let c:=emit(if i=0 then 252224708 else 1325966533); -- sshll / sshll2
- let d:=neonOp(1851800576,i+2,i+2,i); -- cmhs.8h
- let e:=neonOp(1314921472,i+2,i+2,i+4); -- bic.16b
- neonOp(1851819008,i,i,i+2) -- sub.8h
+ -- umin.8h
+ let a:=neonOp(1851812864,i+2,i+2,i+4);
+ -- sshll / sshll2
+ let c:=emit(if i=0 then 252224708 else 1325966533);
+ -- cmhs.8h
+ let d:=neonOp(1851800576,i+2,i+2,i);
+ -- bic.16b
+ let e:=neonOp(1314921472,i+2,i+2,i+4);
+ -- sub.8h
+ neonOp(1851819008,i,i,i+2)
 
 partial def gridPackedBlock(pair: bool):u64 :=
- let x:=emit(if pair then 1019282566 else 4232086662); -- ldr q6 or d6,[x4],#16 or #8
- let y:=emit(if pair then 1019282599 else 4232086695); -- ldr q7 or d7,[x5],#16 or #8
- let u:=emit(if pair then 2898332738 else 1019282498); -- ldp q2,q3 or ldr q2
- let l:=emit(if pair then 2898334820 else 1019282532); -- ldp q4,q5 or ldr q4
- let d:=emit(if pair then 2898330656 else 1019282464); -- ldp q0,q1 or ldr q0
- let a:=emit(if pair then 1848085702 else 774343878); -- cmeq v6,v6,v7
+ -- ldr q6 or d6,[x4],#16 or #8
+ let x:=emit(if pair then 1019282566 else 4232086662);
+ -- ldr q7 or d7,[x5],#16 or #8
+ let y:=emit(if pair then 1019282599 else 4232086695);
+ -- ldp q2,q3 or ldr q2
+ let u:=emit(if pair then 2898332738 else 1019282498);
+ -- ldp q4,q5 or ldr q4
+ let l:=emit(if pair then 2898334820 else 1019282532);
+ -- ldp q0,q1 or ldr q0
+ let d:=emit(if pair then 2898330656 else 1019282464);
+ -- cmeq v6,v6,v7
+ let a:=emit(if pair then 1848085702 else 774343878);
  let lo:=gridPackedHalf(0);
  let hi:=if pair then gridPackedHalf(1) else 0;
- emit(if pair then 2894136320 else 1015088128) -- stp q0,q1 or str q0
+ -- stp q0,q1 or str q0
+ emit(if pair then 2894136320 else 1015088128)
 
 -- After at least one full vector, the final 1..15 cells can use the same
 -- loop at [length-16, length). Recomputing the overlap is safe: every lane
 -- reads only immutable inputs, and only the destination is written.
 partial def gridTailPointers(i: u64):u64 :=
  if i=6 then 0 else
- let a:=if i<4 then 1024 else 0; -- halfwords then bytes
- let b:=emit(2332491776+a+i*33); -- add xi,xi,x7,lsl #a
+ -- halfwords then bytes
+ let a:=if i<4 then 1024 else 0;
+ -- add xi,xi,x7,lsl #a
+ let b:=emit(2332491776+a+i*33);
  gridTailPointers(i+1)
 
 partial def gridPacked():u64 :=
- let a:=emit(4043325663); -- cmp x6,#16
+ -- cmp x6,#16
+ let a:=emit(4043325663);
  let b:=emit(0);
  let c:=pc();
  let d:=gridPackedBlock(true);
- let s:=emit(3506454726); -- sub x6,x6,#16
+ -- sub x6,x6,#16
+ let s:=emit(3506454726);
  let e:=emit(4043325663);
  let f:=emit(1409286146+(c-pc()) % 524288*32);
  let g:=emit(0);
- let h:=emit(3596551104); -- exact multiple of 16
- let i:=patch(g,3036676102+(pc()-g)*32); -- cbnz x6
- let j:=emit(3506454727); -- sub x7,x6,#16
+ -- exact multiple of 16
+ let h:=emit(3596551104);
+ -- cbnz x6
+ let i:=patch(g,3036676102+(pc()-g)*32);
+ -- sub x7,x6,#16
+ let j:=emit(3506454727);
  let k:=gridTailPointers(0);
  let l:=imm(6,16);
  let m:=jumpTo(c);
   -- A sweep shorter than 16 must never move the k backwards.
  let n:=neonExit(b);
- let o:=emit(4043317471); -- cmp x6,#8
+ -- cmp x6,#8
+ let o:=emit(4043317471);
  let p:=emit(0);
  let q:=gridPackedBlock(false);
  let r:=emit(3506446534);
@@ -81,33 +101,46 @@ partial def gridPacked():u64 :=
 -- The four cells are independent. Visit 1,2,3 at fixed offsets, then 0
 -- with post-indexing to advance the halfword streams once per block.
 partial def gridScalarCell(body: u64,i: u64):bool :=
- let a:=if i=0 then 2017494016 else 2034237440+i*1024; -- ldrh
- let d:=emit(a+39); -- w7,[x1]
- let u:=emit(a+72); -- w8,[x2]
- let l:=emit(a+105); -- w9,[x3]
+ -- ldrh
+ let a:=if i=0 then 2017494016 else 2034237440+i*1024;
+ -- w7,[x1]
+ let d:=emit(a+39);
+ -- w8,[x2]
+ let u:=emit(a+72);
+ -- w9,[x3]
+ let l:=emit(a+105);
   -- UBFX selects the matching zero-extended byte of each little-endian word.
  let b:=i*8;
  let f:=1392508928+b*65536+(b+7)*1024;
- let x:=emit(f+394); -- w10,w12
- let y:=emit(f+427); -- w11,w13
- let c:=loopExpr(body,14); -- keep w12 and w13 live across cells
+ -- w10,w12
+ let x:=emit(f+394);
+ -- w11,w13
+ let y:=emit(f+427);
+ -- keep w12 and w13 live across cells
+ let c:=loopExpr(body,14);
  if c=32 then false else
- let e:=emit((if i=0 then 2013299712 else 2030043136+i*1024)+c); -- strh
+ -- strh
+ let e:=emit((if i=0 then 2013299712 else 2030043136+i*1024)+c);
  if i=0 then true else gridScalarCell(body,(i+1) % 4)
 
 partial def gridScalarBlock(body: u64):bool :=
  let a:=pc();
- let b:=emit(4043313375); -- cmp x6,#4
+ -- cmp x6,#4
+ let b:=emit(4043313375);
  let c:=emit(0);
  let d:=pc();
- let e:=emit(3091219596); -- ldr w12,[x4],#4
- let f:=emit(3091219629); -- ldr w13,[x5],#4
+ -- ldr w12,[x4],#4
+ let e:=emit(3091219596);
+ -- ldr w13,[x5],#4
+ let f:=emit(3091219629);
  if !gridScalarCell(body,1) then false else
- let j:=emit(3506442438); -- sub x6,x6,#4
+ -- sub x6,x6,#4
+ let j:=emit(3506442438);
  let g:=emit(4043313375);
  let h:=emit(1409286146+(d-pc()) % 524288*32);
  let i:=neonExit(c);
- pc()-a<=64 -- cap unrolled code growth in instruction words
+ -- cap unrolled code growth in instruction words
+ pc()-a<=64
 
 partial def gridSweep(fn: u64,vector: bool):u64 :=
  let b:=cell(fn+6);
@@ -115,11 +148,13 @@ partial def gridSweep(fn: u64,vector: bool):u64 :=
  let d:=if !vector then 0 else (
   let e:=leafParams(cell(fn+2),0);
   if gridPairable(b) then gridPacked() else
-  let f:=emit(4043317471); -- cmp x6,#8
+  -- cmp x6,#8
+  let f:=emit(4043317471);
   let g:=emit(0);
   let h:=pc();
   let i:=gridLoads(0,true);
-  let j:=neonValue(b,16); -- keep scratch separate from the five input e
+  -- keep scratch separate from the five input e
+  let j:=neonValue(b,16);
   if j=32 then fail(pos(cell(fn+1)),"@grid exceeds vector register limit") else
   let k:=emit(1015088128+j);
   let a:=emit(3506446534);
@@ -134,10 +169,12 @@ partial def gridSweep(fn: u64,vector: bool):u64 :=
  let i:=gridLoads(0,false);
  let j:=loopExpr(b,12);
  if j=32 then fail(pos(cell(fn+1)),"@grid exceeds scalar register limit") else
- let k:=emit(2013275136+j); -- strh wV,[x0],#2
+ -- strh wV,[x0],#2
+ let k:=emit(2013275136+j);
  let a:=emit(4043310278);
  let l:=emit(1409286145+(h-pc()) % 524288*32);
- let q:=patch(p,3019898886+(pc()-p)*32); -- cbz x6,done
+ -- cbz x6,done
+ let q:=patch(p,3019898886+(pc()-p)*32);
  let r:=emit(3596551104);
  c
 

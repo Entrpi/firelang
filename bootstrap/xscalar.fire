@@ -50,7 +50,8 @@ partial def xDifference(test:u64,kind:u64):u64:=
   let b:=xThree(72+x/8,139,192+x%8);
   let d:=xThree(72+y/8,43,192+y%8);
   let e:=xByte(72);
-  xThree(15,66,194) -- cmovb rax, rdx
+  -- cmovb rax, rdx
+  xThree(15,66,194)
 
 partial def xScalar(e:u64,r:u64,leaf:bool):u64:=
   let op:=cell(e);
@@ -130,7 +131,8 @@ partial def xScalar(e:u64,r:u64,leaf:bool):u64:=
   let x:=if cell(b)=5 then xLoad(r,cgSlotOf(b)) else (
     let g:=xThree(73,137,192+r%8);
     let w:=xScalar(b,r+1,leaf);
-    xTwo(73,144+r%8)); -- xchg rax, saved
+    -- xchg rax, saved
+    xTwo(73,144+r%8));
   xWordReg(op,v,r)
 
 -- Reject stack arguments, nat, owners and views before emitting any bytes.

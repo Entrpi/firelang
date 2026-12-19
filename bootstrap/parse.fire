@@ -43,33 +43,55 @@ partial def lexSymbol(i: u64,width: u64,op: u64):u64 :=
 
 -- All operator aliases begin with the UTF-8 byte 226.
 partial def lexAlias(i: u64,b: u64,c: u64):u64 :=
- if b = 134 && c = 146 then lexSymbol(i,3,23) -- ->
- else if b = 137 && c = 164 then lexSymbol(i,3,18) -- <=
- else if b = 137 && c = 165 then lexSymbol(i,3,20) -- >=
- else if b = 137 && c = 160 then lexSymbol(i,3,16) -- !=
- else if b = 136 && c = 167 then lexSymbol(i,3,21) -- &&
- else if b = 136 && c = 168 then lexSymbol(i,3,22) -- ||
+ -- ->
+ if b = 134 && c = 146 then lexSymbol(i,3,23)
+ -- <=
+ else if b = 137 && c = 164 then lexSymbol(i,3,18)
+ -- >=
+ else if b = 137 && c = 165 then lexSymbol(i,3,20)
+ -- !=
+ else if b = 137 && c = 160 then lexSymbol(i,3,16)
+ -- &&
+ else if b = 136 && c = 167 then lexSymbol(i,3,21)
+ -- ||
+ else if b = 136 && c = 168 then lexSymbol(i,3,22)
  else fail(i,"unexpected character")
 
 partial def lexPunct(i: u64,c: u64,d: u64):u64 :=
- if c = 58 && d = 61 then lexSymbol(i,2,0) -- :=
- else if c = 45 && d = 62 then lexSymbol(i,2,23) -- ->
- else if c = 124 && d = 124 then lexSymbol(i,2,22) -- ||
- else if c = 38 && d = 38 then lexSymbol(i,2,21) -- &&
- else if c = 33 && d = 61 then lexSymbol(i,2,16) -- !=
- else if c = 60 && d = 61 then lexSymbol(i,2,18) -- <=
- else if c = 62 && d = 61 then lexSymbol(i,2,20) -- >=
- else if c = 61 then lexSymbol(i,if d = 61 then 2 else 1,15) -- = or ==
- else if c = 60 then lexSymbol(i,1,17) -- <
- else if c = 62 then lexSymbol(i,1,19) -- >
- else if c = 43 then lexSymbol(i,1,10) -- +
- else if c = 45 then lexSymbol(i,1,11) -- -
- else if c = 42 then lexSymbol(i,1,12) -- *
- else if c = 47 then lexSymbol(i,1,13) -- /
- else if c = 37 then lexSymbol(i,1,14) -- %
+ -- :=
+ if c = 58 && d = 61 then lexSymbol(i,2,0)
+ -- ->
+ else if c = 45 && d = 62 then lexSymbol(i,2,23)
+ -- ||
+ else if c = 124 && d = 124 then lexSymbol(i,2,22)
+ -- &&
+ else if c = 38 && d = 38 then lexSymbol(i,2,21)
+ -- !=
+ else if c = 33 && d = 61 then lexSymbol(i,2,16)
+ -- <=
+ else if c = 60 && d = 61 then lexSymbol(i,2,18)
+ -- >=
+ else if c = 62 && d = 61 then lexSymbol(i,2,20)
+ -- = or ==
+ else if c = 61 then lexSymbol(i,if d = 61 then 2 else 1,15)
+ -- <
+ else if c = 60 then lexSymbol(i,1,17)
+ -- >
+ else if c = 62 then lexSymbol(i,1,19)
+ -- +
+ else if c = 43 then lexSymbol(i,1,10)
+ -- -
+ else if c = 45 then lexSymbol(i,1,11)
+ -- *
+ else if c = 42 then lexSymbol(i,1,12)
+ -- /
+ else if c = 47 then lexSymbol(i,1,13)
+ -- %
+ else if c = 37 then lexSymbol(i,1,14)
  else if c = 40 || c = 41 || c = 44 || c = 58 || c = 59 || c = 33 ||
-     c = 64 || c = 46 || c = 91 || c = 93 then
-  lexSymbol(i,1,0) -- ( ) ,: ; ! @ . [ ]
+     c = 64 || c = 46 || c = 91 || c = 93 || c = 123 || c = 125 then
+  -- ( ) ,: ; ! @ . [ ] { }
+  lexSymbol(i,1,0)
  else fail(i,"unexpected character")
 
 -- syntax.py also skips single characters accepted by str.isspace().
@@ -123,7 +145,8 @@ partial def pKeyword(t: u64):bool :=
  isTok(t,"requires") || isTok(t,"ensures") || isTok(t,"by") || isTok(t,"decide") ||
  isTok(t,"u64") || isTok(t,"nat") || isTok(t,"bool") ||
  isTok(t,"true") || isTok(t,"false") || isTok(t,"if") ||
- isTok(t,"then") || isTok(t,"else") || isTok(t,"let")
+ isTok(t,"then") || isTok(t,"else") || isTok(t,"let") ||
+ (systemMode()&&isTok(t,"while"))
 
 partial def pIdentifier():u64 :=
  let t:=cell(50);
@@ -270,7 +293,9 @@ partial def pPrefix():u64 :=
   let h:=pNeed(":=","expected ':='");
   let i:=if cell(60) = 0 && !systemMode() && isTok(cell(50),"[") then arrLiteral() else pExpr(1);
   let j:=pNeed(";","expected ';'");
-  if cell(60) != 0 then matrixLet(cell(60),g,i) else pNode(7,g,i,pExpr(1),0)
+  if cell(60) != 0 then matrixLet(cell(60),g,i) else
+  (let o:=whPush(g);let body:=pExpr(1);let k:=put(65,o);pNode(7,g,i,body,0))
+ else if systemMode()&&pEat("while") then pWhileExpr(t)
  else if !systemMode() && cell(60) = 0 && pEat("throw") then pNode(46,pGlobal(),0,0,0)
  else if !systemMode() && cell(60) = 0 && pEat("try") then errTry(t)
  else if !systemMode() && cell(60) = 0 && pEat("with") then errLock(t)
@@ -326,9 +351,7 @@ partial def pContracts(link: u64,keyword: u64):u64 :=
  else 0
 
 partial def pBody(d: u64):u64 :=
- let a:=put(d + 6,pExpr(1));
- let b:=put(d + 9,cell(51));
- d
+ let o:=cell(65);let a:=whPushParams(cell(d+2));let b:=put(d+6,pExpr(1));let c:=put(d+9,cell(51));let e:=put(65,o);d
 
 -- type T := u64 where ... defines an ordinary checked predicate T(self).
 partial def pRefinement(d: u64):u64 :=
@@ -416,18 +439,15 @@ partial def pDecl():u64 :=
  else
   let i:=put(d + 1,pGlobal());
   let j:=pNeed("(","expected '(' after declaration name");
-  if pEat(")") then pSignature(d,0) else pParams(d,d + 2,0)
+  let r:=if pEat(")") then pSignature(d,0) else pParams(d,d+2,0);
+  if cell(63)=0 then r else (let h:=put(d+7,cell(63));let z:=put(63,0);let y:=put(64,0);r)
+
+partial def pLast(d:u64):u64:=if cell(d+7)=0 then d else pLast(cell(d+7))
 
 partial def pDecls(link: u64):u64 :=
- if cell(cell(50) + 2) = 0 then 0 else
- let d:=put(link,pDecl());
- pDecls(d + 7)
+ if cell(cell(50)+2)=0 then 0 else let d:=put(link,pDecl());pDecls(pLast(d)+7)
 
 partial def parseAll():u64 :=
- let a:=put(50,lexNext(0));
- let b:=put(51,0);
- let c:=put(53,0);
- let d:=put(54,0);
- let e:=alloc(1);
- let f:=pDecls(e);
- if cell(57) = 0 then cell(e) else gridDefault(cell(e))
+ let a:=put(50,lexNext(0));let b:=put(51,0);let c:=put(53,0);let d:=put(54,0);
+ let n:=put(61,size()+1);let s:=put(62,0);let h:=put(63,0);let t:=put(64,0);let u:=put(65,0);
+ let e:=alloc(1);let f:=pDecls(e);if cell(57)=0 then cell(e) else gridDefault(cell(e))

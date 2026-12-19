@@ -33,7 +33,8 @@ partial def xObjElfSection(p:u64,name:u64,kind:u64,flags:u64,off:u64,bytes:u64,a
 -- ELF header, seven section headers (including null), 64 bytes for names.
 partial def xObjElfHeader(h:u64,text:u64,rel:u64,sym:u64,str:u64,bytes:u64):u64:=
   let a:=obj32(h,1179403647);
-  let b:=obj32(h+4,65794); -- ELFCLASS64, little endian, d 1
+  -- ELFCLASS64, little endian, d 1
+  let b:=obj32(h+4,65794);
   let c:=obj32(h+16,1+(if targetX64() then 62 else 183)*65536);
   let d:=obj32(h+20,1);
   let e:=obj32(h+40,64);
@@ -80,10 +81,13 @@ partial def xObjSymbol(p:u64,names:u64,off:u64,name:u64,defined:bool):u64:=
   let a:=obj32(p+8,if defined then objOffset(cell(252)-1) else 0);
   if !targetWindows() then (
     let b:=obj32(p,off);
-    let c:=obj32(p+4,if defined then 65536+18 else 16); -- GLOBAL, FUNC in d 1 or UND
+    -- GLOBAL, FUNC in d 1 or UND
+    let c:=obj32(p+4,if defined then 65536+18 else 16);
     objCopy(names+off,name)-names) else
-  let d:=obj32(p+12,32*65536+(if defined then 1 else 0)); -- function
-  let e:=setByte(p,16,2); -- EXTERNAL
+  -- function
+  let d:=obj32(p+12,32*65536+(if defined then 1 else 0));
+  -- EXTERNAL
+  let e:=setByte(p,16,2);
   if length(name)<=8 then (let f:=objCopy(p,name); off) else
   let g:=obj32(p+4,off);
   objCopy(names+off,name)-names
@@ -123,7 +127,8 @@ partial def xWriteObject():u64:=
   let p:=b+objAlign(a);
   let c:=o&&cell(257)>=65535;
   let q:=p+(if c then 10 else 0)+cell(257)*(if o then 10 else 24);
-  let d:=if o then 0 else 1; -- ELF symbol zero is reserved
+  -- ELF symbol zero is reserved
+  let d:=if o then 0 else 1;
   let e:=if o then 18 else 24;
   let r:=q+e*(d+1+cell(254));
   let f:=xObjExport();

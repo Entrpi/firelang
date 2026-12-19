@@ -19,9 +19,6 @@ partial def xImmReg(reg:u64,v:u64):u64:=
   let lo:=xDword(v);
   if a then xDword(v/4294967296) else 0
 partial def xImm(v:u64):u64:=xImmReg(0,v)
--- REX.W with R=reg, X=index, B=base high bits.
-partial def xRexW(r:u64,x:u64,b:u64):u64:=
-  xByte(72+r/8*4+x/8*2+b/8)
 -- Prefix+opcode. kind: 0=MOV64, 1=MOV32, 2=MOVSD, 3=MOVUPD, 4=CMP, 5=VMOVUPD ymm, >=80=SSE2.
 partial def xMemOp(kind:u64,store:bool,reg:u64,idx:u64,base:u64):u64:=
   if kind=5 then (

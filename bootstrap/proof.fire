@@ -100,7 +100,8 @@ partial def smTerm(e: u64):u64 :=
  if op = 2 then smText("true") else if op = 3 then smText("false") else
  if op = 5 then smName("v",if cell(e + 13) != 0 then cell(e + 13) else smVarId(cell(e + 7))) else
  if op = 6 && serviceOpaque(e) then serviceTerm(e) else
- if op = 6 && cell(e + 7) = 0 then smTerm(a) else -- printWord returns its input
+ -- printWord returns its input
+ if op = 6 && cell(e + 7) = 0 then smTerm(a) else
  if op = 6 then smCallTerm(cell(e + 7),a) else
  if op >= 34 && op <= 42 then smHeapTerm(e) else
  if sliceIsOp(op) then smSliceTerm(e) else
