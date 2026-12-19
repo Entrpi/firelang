@@ -89,6 +89,7 @@ typedef struct FireStat {
 /* Cli */
 void fire_os_init_args(int argc, char **argv);
 uint64_t fire_os_argc(void);
+const char *fire_os_argv_raw(uint64_t index);
 FireByteBuf *fire_os_arg_copy(uint64_t index, FireByteBuf *dst);
 _Noreturn void fire_os_exit(uint64_t code);
 

@@ -222,11 +222,20 @@ partial def pLitLiteral() : u64 :=
   let ptr := put(e + 11, buf);
   e
 
+partial def pStoreLit(name: u64) : u64 :=
+  let text := pTake();
+  let close := pNeed(")", "expected one ASCII literal in Store.lit(...)");
+  let ptr := pNode(4, text, 0, 0, 0);
+  let mark := put(ptr + 8, 255);
+  let next := put(ptr + 5, errWord(text, cell(text + 1) - 2));
+  pNode(6, name, ptr, 0, 0)
+
 partial def pNameExpr() : u64 :=
   let name := pGlobal();
   if cell(60) != 0 then matrixName(cell(60), name) else
   if pEat("(") then
     if !systemMode() && isTok(name, "bytes") && cell(cell(50) + 2) = 3 then pByteLiteral() else
+    if !systemMode() && isTok(name, "Store.lit") && cell(cell(50) + 2) = 3 then pStoreLit(name) else
     if !systemMode() && isTok(name, "lit") then (
       if cell(cell(50) + 2) != 3 then fail(pos(cell(50)), "expected a string literal in lit(...)") else pLitLiteral()) else
     let call := pNode(6, name, 0, 0, 0);

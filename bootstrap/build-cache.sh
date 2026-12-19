@@ -52,10 +52,14 @@ cache_key() {
 
 # Only called inside command substitution.
 cache_hashes() {
-    exec /usr/bin/openssl dgst -sha256 -r "$@" "$root/bootstrap/link.sh" "$root/bootstrap/build-cache.sh" \
+    exec /usr/bin/openssl dgst -sha256 -r "$@" "$root/bootstrap/link.sh" "$root/bootstrap/build-cache.sh" "$root/bootstrap/sys-codec-runtime.sh" \
         "$root/runtime/metal.m" "$root/runtime/metal.h" "$root/runtime/plan.h" "$root/runtime/parallel.m" \
         "$root/runtime/heap.c" "$root/runtime/heap.h" "$root/runtime/os.c" "$root/runtime/os.h" \
-        "$root/runtime/float.c" "$root/runtime/float.h" "$root/runtime/disk.c" "$root/runtime/distances.c" "$root/runtime/grid.h" "$root/bench/levenshtein.m"
+        "$root/runtime/float.c" "$root/runtime/float.h" "$root/runtime/disk.c" "$root/runtime/distances.c" "$root/runtime/grid.h" \
+        "$root/runtime/sys_services.h" "$root/runtime/sys_store.c" "$root/runtime/sys_io.c" "$root/runtime/sys_math.c" \
+        "$root/runtime/sys_codec.fire" "$root/runtime/sys_codec_abi.c" "$root/runtime/sys_image.m" \
+        "$root/runtime/sys_metal_internal.h" "$root/runtime/sys_metal_core.m" "$root/runtime/sys_metal_buf.m" "$root/runtime/sys_metal_rt.m" \
+        "$root/bench/levenshtein.m"
 }
 
 # Copy first, then verify the exact bytes the linker will see. A missing or

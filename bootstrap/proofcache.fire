@@ -35,7 +35,7 @@ partial def proofNode(e: u64, op: u64, tag: u64) : bool :=
   if op = 6 then (
     if cell(e + 7) != 0 then tag = 0 || tag = 50 else
     let service := serviceCall(e);
-    (service >= 51 && service <= 58) || (tag = 0 && isTok(cell(e + 1), "printWord"))) else
+    (service >= 51 && service <= 58) || (sysServiceOp(service) && service != 255) || (tag = 0 && isTok(cell(e + 1), "printWord"))) else
   if op = 16 then tag < 8388608 else -- generated unreachable-error obligation
   if tag != 0 then (op >= 34 && op <= 38 && tag = op) ||
     (op = 34 && tag = 60) || (op = 35 && tag = 61) || (op = 37 && tag = 62) else

@@ -68,6 +68,7 @@ static void buf_ensure_cap(FireByteBuf *b, uint64_t need) {
 /* Cli */
 void fire_os_init_args(int argc, char **argv) { g_argc = (argc > 0 && argv) ? (uint64_t)argc : 0; g_argv = (argc > 0 && argv) ? (const char *const *)argv : NULL; }
 uint64_t fire_os_argc(void) { return g_argc; }
+const char *fire_os_argv_raw(uint64_t i) { return (i < g_argc && g_argv) ? g_argv[i] : NULL; }
 FireByteBuf *fire_os_arg_copy(uint64_t i, FireByteBuf *dst) {
     if (i >= g_argc || !g_argv) os_fatal("argv index out of bounds");
     const char *s = g_argv[i] ? g_argv[i] : ""; uint64_t n = (uint64_t)strlen(s);

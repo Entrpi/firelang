@@ -1,0 +1,297 @@
+// Thin Metal 3.2 / 4.0 device context, library/pipeline compilation, barriers & sync.
+#include "sys_metal_internal.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static _Thread_local char g_metal_err[2048] = "ok";
+static FireMetalCtx *g_ctxs[FIRE_METAL_MAX_CTXS];
+
+void fire_metal_set_err(const char *msg) {
+    snprintf(g_metal_err, sizeof(g_metal_err), "%s", msg ? msg : "Metal error");
+}
+
+void fire_metal_set_errf(const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(g_metal_err, sizeof(g_metal_err), fmt, ap);
+    va_end(ap);
+}
+
+FireMetalCtx *fire_metal_get_ctx(uint64_t h) API_AVAILABLE(macos(26.0)) {
+    if (h == 0 || h >= FIRE_METAL_MAX_CTXS) return NULL;
+    FireMetalCtx *c = g_ctxs[h];
+    return (c && c->used) ? c : NULL;
+}
+
+static void wait_sig(FireMetalCtx *c, uint64_t sig) API_AVAILABLE(macos(26.0)) {
+    if (!sig) return;
+    for (uint64_t spins = 0; c->event.signaledValue < sig; ) {
+        if (++spins > 2000000ull) [c->event waitUntilSignaledValue:sig timeoutMS:5000];
+    }
+}
+
+static void flush_residency(FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
+    if (c->residency_dirty) {
+        [c->residency requestResidency];
+        [c->residency commit];
+        c->residency_dirty = 0;
+    }
+}
+
+int fire_metal_ensure_encoder(FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
+    flush_residency(c);
+    if (c->active_slot < 0) {
+        size_t si = c->next_slot;
+        FireRingSlot *s = &c->slots[si];
+        if (s->pending_sig) { wait_sig(c, s->pending_sig); s->pending_sig = 0; }
+        [s->allocator reset];
+        [s->cb beginCommandBufferWithAllocator:s->allocator];
+        s->params_off = 0;
+        c->active_slot = (int)si;
+        c->next_slot = (si + 1) % FIRE_METAL_RING_SLOTS;
+    }
+    if (!c->encoder) {
+        c->encoder = [c->slots[c->active_slot].cb computeCommandEncoder];
+        if (!c->encoder) { fire_metal_set_err("computeCommandEncoder failed"); return 0; }
+    }
+    return 1;
+}
+
+uint64_t fire_metal_commit(uint64_t ctx) {
+    if (@available(macOS 26.0, *)) {
+        @autoreleasepool {
+            FireMetalCtx *c = fire_metal_get_ctx(ctx);
+            if (!c) return 0;
+            flush_residency(c);
+            if (c->active_slot < 0) return 1;
+            if (c->encoder) { [c->encoder endEncoding]; c->encoder = nil; }
+            FireRingSlot *s = &c->slots[c->active_slot];
+            [s->cb endCommandBuffer];
+            id<MTL4CommandBuffer> cb = s->cb;
+            [c->queue commit:&cb count:1];
+            uint64_t sig = ++c->seq;
+            [c->queue signalEvent:c->event value:sig];
+            s->pending_sig = sig;
+            c->active_slot = -1;
+            c->commits++;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+id<MTLCommandQueue> fire_metal_ensure_rt_queue(FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
+    if (!c->rt_queue) c->rt_queue = [c->device newCommandQueue];
+    if (!c->rt_queue) fire_metal_set_err("Failed creating Metal 3 RT/blit command queue");
+    return c->rt_queue;
+}
+
+uint64_t fire_sys_metal_error_store(void) {
+    size_t n = strlen(g_metal_err);
+    uint8_t *copy = malloc(n ? n : 1);
+    if (!copy) fire_sys_fatal("out of memory in Metal.errorStore");
+    if (n > 0) memcpy(copy, g_metal_err, n);
+    return fire_sys_store_register_owned(copy, (uint64_t)n);
+}
+
+uint64_t fire_sys_metal_open(void) {
+    if (@available(macOS 26.0, *)) {
+        @autoreleasepool {
+            int slot = 0;
+            for (int i = 1; i < FIRE_METAL_MAX_CTXS; ++i) { if (!g_ctxs[i]) { slot = i; break; } }
+            if (!slot) { fire_metal_set_err("Too many Metal contexts"); return 0; }
+            FireMetalCtx *c = (FireMetalCtx *)calloc(1, sizeof(FireMetalCtx));
+            if (!c) { fire_metal_set_err("OOM FireMetalCtx"); return 0; }
+            c->used = 1; c->active_slot = -1;
+            c->device = MTLCreateSystemDefaultDevice(); c->queue = c->device ? [c->device newMTL4CommandQueue] : nil;
+            if (!c->device || !c->queue) { fire_metal_set_err(c->device ? "MTL4CommandQueue unsupported" : "No Metal device"); free(c); return 0; }
+            NSError *err = nil;
+            MTL4ArgumentTableDescriptor *atd = [[MTL4ArgumentTableDescriptor alloc] init];
+            atd.maxBufferBindCount = 12; atd.maxTextureBindCount = FIRE_METAL_TEX_SLOTS; atd.initializeBindings = YES;
+            c->arg_table = [c->device newArgumentTableWithDescriptor:atd error:&err];
+            MTLResidencySetDescriptor *rsd = [[MTLResidencySetDescriptor alloc] init];
+            rsd.initialCapacity = 256;
+            if (c->arg_table) c->residency = [c->device newResidencySetWithDescriptor:rsd error:&err];
+            c->event = (c->arg_table && c->residency) ? [c->device newSharedEvent] : nil;
+            if (!c->event) {
+                fire_metal_set_err(err ? err.localizedDescription.UTF8String : "Metal 4 resource setup failed");
+                free(c); return 0;
+            }
+            [c->residency requestResidency];
+            [c->queue addResidencySet:c->residency];
+            for (size_t i = 0; i < FIRE_METAL_RING_SLOTS; ++i) {
+                FireRingSlot *s = &c->slots[i];
+                s->allocator = [c->device newCommandAllocator];
+                s->cb = [c->device newCommandBuffer];
+                s->params_buf = [c->device newBufferWithLength:FIRE_METAL_PARAM_BYTES options:MTLResourceStorageModeShared];
+                if (!s->allocator || !s->cb || !s->params_buf) {
+                    fire_metal_set_err("Failed creating Metal 4 ring slot"); free(c); return 0;
+                }
+                s->params_ptr = (uint8_t *)s->params_buf.contents; s->params_gpu = s->params_buf.gpuAddress;
+                [c->residency addAllocation:s->params_buf];
+            }
+            c->residency_dirty = 1;
+            g_ctxs[slot] = c;
+            return (uint64_t)slot;
+        }
+    }
+    fire_metal_set_err("macOS 26.0+ required for Metal 4");
+    return 0;
+}
+
+uint64_t fire_sys_metal_load_lib(uint64_t ctx, uint64_t path_h, uint64_t path_off, uint64_t path_len, uint64_t ver) {
+    if (ver != 3 && ver != 4) fire_sys_fatal("Metal.loadLib version must be 3 or 4");
+    if (@available(macOS 26.0, *)) {
+        @autoreleasepool {
+            char path[4096];
+            if (!fire_sys_store_cstr(path_h, path_off, path_len, path, sizeof(path))) {
+                fire_metal_set_err("Invalid Metal shader path"); return 0;
+            }
+            FireMetalCtx *c = fire_metal_get_ctx(ctx);
+            int slot = 0;
+            if (c) { for (int i = 1; i < FIRE_METAL_MAX_LIBS; ++i) { if (!c->libs[i]) { slot = i; break; } } }
+            if (!c || !slot) { if (c) fire_metal_set_err("Lib table full"); return 0; }
+            NSError *err = nil;
+            NSString *src = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:path] encoding:NSUTF8StringEncoding error:&err];
+            if (!src) { fire_metal_set_errf("Failed reading %s: %s", path, err.localizedDescription.UTF8String ?: "read error"); return 0; }
+            MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+            opts.languageVersion = (ver == 4) ? MTLLanguageVersion4_0 : MTLLanguageVersion3_2;
+            opts.mathMode = MTLMathModeSafe;
+            id<MTLLibrary> lib = [c->device newLibraryWithSource:src options:opts error:&err];
+            if (!lib) { fire_metal_set_errf("Metal compile failed (%s): %s", path, err.localizedDescription.UTF8String ?: "compile error"); return 0; }
+            c->libs[slot] = lib; c->lib_is_m4[slot] = (ver == 4);
+            return (uint64_t)slot;
+        }
+    }
+    return 0;
+}
+
+uint64_t fire_sys_metal_pipeline(uint64_t ctx, uint64_t lib_h, uint64_t name_h, uint64_t name_off, uint64_t name_len) {
+    if (@available(macOS 26.0, *)) {
+        @autoreleasepool {
+            char name[512];
+            if (!fire_sys_store_cstr(name_h, name_off, name_len, name, sizeof(name))) {
+                fire_metal_set_err("Invalid Metal kernel name"); return 0;
+            }
+            FireMetalCtx *c = fire_metal_get_ctx(ctx);
+            if (!c || lib_h == 0 || lib_h >= FIRE_METAL_MAX_LIBS || !c->libs[lib_h]) return 0;
+            int slot = 0;
+            for (int i = 1; i < FIRE_METAL_MAX_PSOS; ++i) { if (!c->psos[i]) { slot = i; break; } }
+            if (!slot) { fire_metal_set_err("PSO table full"); return 0; }
+            NSError *err = nil;
+            id<MTLFunction> fn = [c->libs[lib_h] newFunctionWithName:[NSString stringWithUTF8String:name]];
+            id<MTLComputePipelineState> pso = fn ? [c->device newComputePipelineStateWithFunction:fn error:&err] : nil;
+            if (!pso) {
+                fire_metal_set_errf(fn ? "PSO failed (%s): %s" : "Missing Metal kernel: %s",
+                                    name, err.localizedDescription.UTF8String ?: "error");
+                return 0;
+            }
+            c->psos[slot] = pso; c->pso_is_m4[slot] = c->lib_is_m4[lib_h];
+            return (uint64_t)slot;
+        }
+    }
+    return 0;
+}
+
+uint64_t fire_sys_metal_barrier(uint64_t ctx) {
+    if (@available(macOS 26.0, *)) {
+        FireMetalCtx *c = fire_metal_get_ctx(ctx);
+        if (!c) return 0;
+        if (c->encoder) {
+            [c->encoder barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+            c->barriers++;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+uint64_t fire_sys_metal_sync(uint64_t ctx) {
+    if (@available(macOS 26.0, *)) {
+        FireMetalCtx *c = fire_metal_get_ctx(ctx);
+        if (!c) return 0;
+        if (c->active_slot >= 0 && !fire_metal_commit(ctx)) return 0;
+        if (c->seq > 0) wait_sig(c, c->seq);
+        for (size_t i = 0; i < FIRE_METAL_RING_SLOTS; ++i) c->slots[i].pending_sig = 0;
+        return 1;
+    }
+    return 0;
+}
+
+uint64_t fire_sys_metal_stat(uint64_t ctx, uint64_t which) {
+    if (@available(macOS 26.0, *)) {
+        FireMetalCtx *c = fire_metal_get_ctx(ctx);
+        if (!c) return 0;
+        if (which == 0) return c->m3_dispatches;
+        if (which == 1) return c->m4_dispatches;
+        if (which == 2) return c->barriers;
+        if (which == 3) return c->commits;
+        if (which == 4) return c->total_vram_bytes;
+        if (which == 5) return (uint64_t)c->device.maxBufferLength;
+    }
+    return 0;
+}
+
+uint64_t fire_sys_metal_info(uint64_t ctx, uint64_t which) {
+    if (@available(macOS 26.0, *)) {
+        FireMetalCtx *c = fire_metal_get_ctx(ctx);
+        if (!c) return 0;
+        if (which == 0) {
+            static const MTLGPUFamily fams[] = {
+                MTLGPUFamilyApple11, MTLGPUFamilyApple10, MTLGPUFamilyApple9,
+                MTLGPUFamilyApple8, MTLGPUFamilyApple7, MTLGPUFamilyApple6
+            };
+            static const uint64_t ids[] = { 11, 10, 9, 8, 7, 6 };
+            for (size_t i = 0; i < 6; ++i) { if ([c->device supportsFamily:fams[i]]) return ids[i]; }
+            return 0;
+        }
+        if (which == 1) return c->device.supportsRaytracing ? 1u : 0u;
+        if (which == 2) return [c->device supportsFamily:MTLGPUFamilyApple7] ? 1u : 0u;
+        if (which == 3) return (uint64_t)c->device.recommendedMaxWorkingSetSize;
+        if (which == 4) return c->device.hasUnifiedMemory ? 1u : 0u;
+    }
+    return 0;
+}
+
+uint64_t fire_sys_metal_device_name_store(uint64_t ctx) {
+    if (@available(macOS 26.0, *)) {
+        @autoreleasepool {
+            FireMetalCtx *c = fire_metal_get_ctx(ctx);
+            const char *name = (c && c->device && c->device.name) ? c->device.name.UTF8String : "Unknown Metal GPU";
+            size_t n = name ? strlen(name) : 0;
+            uint8_t *copy = (uint8_t *)calloc(1, n ? n : 1u);
+            if (!copy) fire_sys_fatal("out of memory in Metal.deviceNameStore");
+            if (n > 0) memcpy(copy, name, n);
+            return fire_sys_store_register_owned(copy, (uint64_t)n);
+        }
+    }
+    return 0;
+}
+
+uint64_t fire_sys_metal_close(uint64_t ctx) {
+    if (@available(macOS 26.0, *)) {
+        @autoreleasepool {
+            FireMetalCtx *c = fire_metal_get_ctx(ctx);
+            if (!c) return 0;
+            fire_sys_metal_sync(ctx);
+            if (c->residency) {
+                [c->queue removeResidencySet:c->residency];
+                [c->residency removeAllAllocations];
+                [c->residency commit];
+                [c->residency endResidency];
+            }
+            for (int i = 0; i < FIRE_METAL_MAX_ACCELS; ++i) c->accels[i] = nil;
+            for (int i = 0; i < FIRE_METAL_MAX_TEXS; ++i) c->texs[i] = nil;
+            for (int i = 0; i < FIRE_METAL_MAX_BUFS; ++i) c->bufs[i] = nil;
+            for (int i = 0; i < FIRE_METAL_MAX_PSOS; ++i) c->psos[i] = nil;
+            for (int i = 0; i < FIRE_METAL_MAX_LIBS; ++i) c->libs[i] = nil;
+            for (size_t i = 0; i < FIRE_METAL_RING_SLOTS; ++i) { c->slots[i].allocator = nil; c->slots[i].cb = nil; c->slots[i].params_buf = nil; }
+            c->event = nil; c->residency = nil; c->arg_table = nil; c->rt_queue = nil; c->queue = nil; c->device = nil;
+            c->used = 0; g_ctxs[ctx] = NULL; free(c);
+            return 0;
+        }
+    }
+    return 0;
+}

@@ -14,11 +14,11 @@ partial def bitIsOp(op: u64) : bool :=
 partial def bitOp(e: u64, env: u64) : u64 :=
   if cell(e) != 6 || systemMode() then 0 else
   let t := cell(e + 1);
-  let op := if isTok(t, "bitAnd") then 136 else
-            if isTok(t, "bitOr") then 137 else
-            if isTok(t, "bitXor") then 138 else
-            if isTok(t, "bitShl") then 139 else
-            if isTok(t, "bitShr") then 140 else
+  let op := if isTok(t, "bitAnd") || isTok(t, "Bit.and") then 136 else
+            if isTok(t, "bitOr") || isTok(t, "Bit.or") then 137 else
+            if isTok(t, "bitXor") || isTok(t, "Bit.xor") then 138 else
+            if isTok(t, "bitShl") || isTok(t, "Bit.shl") then 139 else
+            if isTok(t, "bitShr") || isTok(t, "Bit.shr") then 140 else
             if isTok(t, "ctz") then 141 else 0;
   if op = 0 || tyFind(t, cell(tyBucket(t))) != 0 then 0 else op
 
