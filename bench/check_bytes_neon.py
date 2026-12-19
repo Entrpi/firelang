@@ -45,6 +45,8 @@ ALLOWED_NEON_BYTES_DEFS = {
     'nbFindLoop64', 'nbFindLoop16', 'nbEmitByteFind', 'nbByteFind',
     'nbFind2Loop', 'nbEmitByteFind2', 'nbCmpRemDelta', 'nbFind2FindStop',
     'nbFind2HasDelta', 'nbFind2GuardOk', 'nbByteFind2',
+    'nbFindStopOther', 'nbFindEitherLoop64', 'nbFindEitherLoop16',
+    'nbEmitByteFindEither', 'nbByteFindEither',
     'nbCopyLoops', 'nbEmitByteCopy', 'nbCopyArgsOk', 'nbByteCopy',
     'nbEqualLoop', 'nbEmitByteEqual', 'nbByteEqual',
     'neonBytesTry',
@@ -77,6 +79,25 @@ partial def byteFind2(buf: Bytes, i: u64, stop: u64, delta: u64, b0: u64, b1: u6
 
 partial def main(buf: Bytes, i: u64, stop: u64, d: u64, b0: u64, b1: u64) : u64 :=
   byteFind2(buf, i, stop, d, b0, b1)
+''',
+    'find_either': '''
+partial def byteFindEither(buf: Bytes, i: u64, stop: u64, b0: u64, b1: u64) : u64 :=
+  if i >= stop || i >= byteLen(buf) then stop else
+  if byteGet(buf, i) = b0 || byteGet(buf, i) = b1 then i else
+  byteFindEither(buf, i + 1, stop, b0, b1)
+
+partial def main(buf: Bytes, i: u64, stop: u64, b0: u64, b1: u64) : u64 :=
+  byteFindEither(buf, i, stop, b0, b1)
+''',
+    'find_either4': '''
+partial def byteFindEither4(buf: Bytes, i: u64, b0: u64, b1: u64) : u64 :=
+  if i >= byteLen(buf) then byteLen(buf) else
+  let c := byteGet(buf, i);
+  if c = b0 || c = b1 then i else
+  byteFindEither4(buf, i + 1, b0, b1)
+
+partial def main(buf: Bytes, i: u64, b0: u64, b1: u64) : u64 :=
+  byteFindEither4(buf, i, b0, b1)
 ''',
     'copy': '''
 partial def byteCopy(src: Bytes, sOff: u64, dst: MutBytes, dOff: u64, n: u64) : u64 :=
@@ -116,6 +137,10 @@ extern FireResult neon_find3(const Bytes *buf, uint64_t i, uint64_t target);
 extern FireResult ref_find3(const Bytes *buf, uint64_t i, uint64_t target);
 extern FireResult neon_find2(const Bytes *buf, uint64_t i, uint64_t stop, uint64_t d, uint64_t b0, uint64_t b1);
 extern FireResult ref_find2(const Bytes *buf, uint64_t i, uint64_t stop, uint64_t d, uint64_t b0, uint64_t b1);
+extern FireResult neon_find_either(const Bytes *buf, uint64_t i, uint64_t stop, uint64_t b0, uint64_t b1);
+extern FireResult ref_find_either(const Bytes *buf, uint64_t i, uint64_t stop, uint64_t b0, uint64_t b1);
+extern FireResult neon_find_either4(const Bytes *buf, uint64_t i, uint64_t b0, uint64_t b1);
+extern FireResult ref_find_either4(const Bytes *buf, uint64_t i, uint64_t b0, uint64_t b1);
 extern FireResult neon_copy(const Bytes *src, uint64_t sOff, MutBytes *dst, uint64_t dOff, uint64_t n);
 extern FireResult ref_copy(const Bytes *src, uint64_t sOff, MutBytes *dst, uint64_t dOff, uint64_t n);
 extern FireResult neon_equal(const Bytes *a, uint64_t aOff, const Bytes *b, uint64_t bOff, uint64_t n);
@@ -370,9 +395,79 @@ static void check_copy_equal(void) {
     }
 }
 
+static void check_find_either(void) {
+    uint8_t buf[700];
+    Bytes empty_null = { NULL, 0 };
+    uint64_t e_pairs[][2] = {{0, 1}, {'\n', ','}, {256, ','}, {',', 256}, {256, 257}};
+    for (size_t pi = 0; pi < sizeof(e_pairs)/sizeof(e_pairs[0]); pi++) {
+        FireResult a = neon_find_either(&empty_null, 0, 10, e_pairs[pi][0], e_pairs[pi][1]);
+        FireResult c = ref_find_either(&empty_null, 0, 10, e_pairs[pi][0], e_pairs[pi][1]);
+        assert(a.ok == 1 && c.ok == 1 && a.value == c.value);
+        FireResult a4 = neon_find_either4(&empty_null, 0, e_pairs[pi][0], e_pairs[pi][1]);
+        FireResult c4 = ref_find_either4(&empty_null, 0, e_pairs[pi][0], e_pairs[pi][1]);
+        assert(a4.ok == 1 && c4.ok == 1 && a4.value == c4.value);
+    }
+
+    size_t hits[] = {0, 1, 15, 16, 31, 32, 63, 64, 127};
+    for (size_t len = 1; len <= 128; len++) {
+        uint8_t *p = buf + (len & 15);
+        Bytes b = { p, len };
+        memset(p, 'a', len);
+        /* No match */
+        assert(neon_find_either(&b, 0, len, ',', ';').value == len);
+        assert(neon_find_either4(&b, 0, ',', ';').value == len);
+        for (size_t hi = 0; hi < sizeof(hits)/sizeof(hits[0]); hi++) {
+            size_t h = hits[hi];
+            if (h >= len) continue;
+            for (int which = 0; which < 3; which++) {
+                memset(p, 'a', len);
+                if (which == 0) p[h] = ',';
+                else if (which == 1) p[h] = ';';
+                else { p[h] = ','; if (h + 1 < len) p[h + 1] = ';'; }
+                uint64_t stops[] = {len, h, h > 0 ? h - 1 : 0, len + 5, UINT64_MAX};
+                uint64_t pairs[][2] = {{',', ';'}, {256, ';'}, {',', 256}, {',', ','}, {';', ';'}};
+                for (int si = 0; si < 5; si++) {
+                    for (int pi = 0; pi < 5; pi++) {
+                        FireResult a = neon_find_either(&b, 0, stops[si], pairs[pi][0], pairs[pi][1]);
+                        FireResult c = ref_find_either(&b, 0, stops[si], pairs[pi][0], pairs[pi][1]);
+                        assert(a.ok == 1 && c.ok == 1 && a.value == c.value);
+                    }
+                }
+                for (int pi = 0; pi < 5; pi++) {
+                    FireResult a4 = neon_find_either4(&b, 0, pairs[pi][0], pairs[pi][1]);
+                    FireResult c4 = ref_find_either4(&b, 0, pairs[pi][0], pairs[pi][1]);
+                    assert(a4.ok == 1 && c4.ok == 1 && a4.value == c4.value);
+                }
+            }
+        }
+    }
+
+    for (int trial = 0; trial < 2000; trial++) {
+        size_t len = (size_t)(next64() % 640);
+        size_t align = (size_t)(next64() % 16);
+        uint8_t *p = buf + align;
+        for (size_t k = 0; k < len; k++) {
+            uint64_t r = next64();
+            p[k] = (r & 7) == 0 ? 0 : (uint8_t)(r & 0xff);
+        }
+        Bytes b = { p, len };
+        uint64_t i = len ? (next64() % (len + 8)) : (next64() % 4);
+        uint64_t stop = (trial % 7 == 0) ? UINT64_MAX : (next64() % (len + 16));
+        uint64_t b0 = (trial % 9 == 0) ? (256 + (next64() & 0xff)) : (next64() & 0xff);
+        uint64_t b1 = (trial % 11 == 0) ? (256 + (next64() & 0xff)) : (trial % 5 == 0) ? b0 : (next64() & 0xff);
+        FireResult a = neon_find_either(&b, i, stop, b0, b1);
+        FireResult c = ref_find_either(&b, i, stop, b0, b1);
+        assert(a.ok == 1 && c.ok == 1 && a.value == c.value);
+        FireResult a4 = neon_find_either4(&b, i, b0, b1);
+        FireResult c4 = ref_find_either4(&b, i, b0, b1);
+        assert(a4.ok == 1 && c4.ok == 1 && a4.value == c4.value);
+    }
+}
+
 int main(void) {
     check_find();
     check_find2();
+    check_find_either();
     check_copy_equal();
     puts("OK");
     return 0;
@@ -419,6 +514,8 @@ def main():
         'find': 'find',
         'find3': 'find3',
         'find2': 'find2',
+        'find_either': 'find_either',
+        'find_either4': 'find_either4',
         'copy': 'copy',
         'equal': 'equal',
     }
@@ -426,6 +523,8 @@ def main():
         'find': ('cmeq', 'umaxv', 'shrn'),
         'find3': ('cmeq', 'umaxv', 'shrn'),
         'find2': ('cmeq', 'umaxv', 'shrn'),
+        'find_either': ('cmeq', 'orr', 'umaxv', 'shrn'),
+        'find_either4': ('cmeq', 'orr', 'umaxv', 'shrn'),
         'copy': ('ldp\tq', 'stp\tq'),
         'equal': ('cmeq', 'uminv'),
     }
@@ -446,6 +545,9 @@ def main():
                 dis = subprocess.check_output(['objdump', '-d', str(obj)], text=True)
                 for ins in expected_ins[key]:
                     assert ins in dis, f'{tag} {key} missing {ins} vector instruction!'
+                if key in ('find_either', 'find_either4'):
+                    assert re.search(r'\bcmeq(?:\.16b\s+v\d+|\s+v\d+\.16b)\b', dis), f'{tag} {key} missing cmeq.16b:\n{dis}'
+                    assert re.search(r'\borr(?:\.16b\s+v\d+|\s+v\d+\.16b)\b', dis), f'{tag} {key} missing orr.16b:\n{dis}'
 
         c_path = work / 'diff.c'
         c_path.write_text(DIFF_C)
@@ -468,7 +570,7 @@ def main():
             assert lin_out == 'OK', lin_out
             docker_ran = True
 
-    print('PASS: checked Bytes NEON vs --lib-reference differential + fuzz suite (4 generic kernels, macos-arm64'
+    print('PASS: checked Bytes NEON vs --lib-reference differential + fuzz suite (5 generic kernels, macos-arm64'
           + (', linux-arm64 Docker' if docker_ran else '') + ')')
 
 

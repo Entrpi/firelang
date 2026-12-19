@@ -260,7 +260,7 @@ partial def atomHasAtom(e: u64) : bool :=
   let op := cell(e);
   if atomIsAny(op) then true else
   if op <= 5 then false else
-  if op = 6 || (op >= 30 && op <= 42) || sliceIsOp(op) then atomHasAtomArgs(cell(e + 2)) else
+  if op = 6 || (op >= 30 && op <= 42) || sliceIsOp(op) || bitIsOp(op) then atomHasAtomArgs(cell(e + 2)) else
   atomHasAtom(cell(e + 2)) || atomHasAtom(cell(e + 3)) || atomHasAtom(cell(e + 4))
 
 partial def atomUsesArgs(arg: u64, param: u64) : bool :=
@@ -271,7 +271,7 @@ partial def atomUses(e: u64, param: u64) : bool :=
   let op := cell(e);
   if op = 5 then cell(e + 7) = param else
   if op <= 3 then false else
-  if op = 6 || (op >= 30 && op <= 42) || sliceIsOp(op) || atomIsAny(op) then atomUsesArgs(cell(e + 2), param) else
+  if op = 6 || (op >= 30 && op <= 42) || sliceIsOp(op) || bitIsOp(op) || atomIsAny(op) then atomUsesArgs(cell(e + 2), param) else
   atomUses(cell(e + 2), param) || atomUses(cell(e + 3), param) || atomUses(cell(e + 4), param)
 
 partial def atomCleanX11(e: u64) : bool :=

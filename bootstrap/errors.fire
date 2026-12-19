@@ -262,7 +262,7 @@ partial def errDecl(d: u64) : u64 :=
 partial def errResult(link: u64) : u64 :=
   let e := cell(link);
   if e = 0 then 0 else
-  if cell(e) > 23 && cell(e) != 30 && !sliceIsOp(cell(e)) && !bbIsPureOp(cell(e)) then fail(pos(cell(e + 1)), "invalid expression in postcondition") else
+  if cell(e) > 23 && cell(e) != 30 && !sliceIsOp(cell(e)) && !bitIsOp(cell(e)) && !bbIsPureOp(cell(e)) then fail(pos(cell(e + 1)), "invalid expression in postcondition") else
   let next := errResult(e + 5);
   if cell(e) = 5 && (cell(e + 8) = 1 || isTok(cell(e + 1), "result")) then (
     let value := put(link, errUnpack(cell(e + 1), cell(cell(111) + 18), true));

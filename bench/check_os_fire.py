@@ -628,6 +628,15 @@ NEGATIVE_CASES = [
     ('ByteBuf cap not assumed >= len',
      'def f(b: ByteBuf) : u64 := if byteBufLen(b) <= byteBufCap(b) then 0 else 1 / 0',
      'cannot prove divisor is nonzero'),
+    ('bitShl literal 64',
+     'def f(x: u64) : u64 := bitShl(x, 64)',
+     'cannot prove shift amount < 64'),
+    ('bitShr unguarded var',
+     'def f(x: u64, s: u64) : u64 := bitShr(x, s)',
+     'cannot prove shift amount < 64'),
+    ('SWAR mutated bounds guard',
+     'def f(b: Bytes, i: u64, n: u64) : u64 requires n <= byteLen(b) := if n < 7 || i > n - 7 then n else byteGet64(b, i)',
+     'cannot prove byte slice 64-bit offset in bounds'),
 ]
 
 
@@ -689,6 +698,7 @@ def test_linux_cross_builds(work):
         build_exe(work, f'cross_bf_{tgt}', BYTEBUF_FLOAT_PROGRAM, target=tgt)
         build_exe(work, f'cross_w3a_{tgt}', WAVE3A_PROGRAM, target=tgt)
         build_exe(work, f'cross_w3b_{tgt}', WAVE3B_PROGRAM, target=tgt)
+        build_exe(work, f'cross_w3c_{tgt}', WAVE3C_PROGRAM, target=tgt)
     return True
 
 
@@ -1096,6 +1106,115 @@ def test_wave3b(work):
         assert back_branches >= 5, f'expected >= 5 backward branches in stateMachine/swapState:\n{helpers_asm}'
 
 
+WAVE3C_PROGRAM = r'''theorem ctzNonzeroLt64(x: u64) : x != 0 -> ctz(x) < 64 := by decide
+theorem ctzLe64(x: u64) : ctz(x) <= 64 := by decide
+theorem swarZeroNoOverflow(x: u64) :
+  bitAnd(x, 9187201950435737471) + 9187201950435737471 >= 9187201950435737471
+:= by decide
+
+def vShl(x: u64, s: u64) : u64
+  requires s < 64
+:= bitShl(x, s)
+
+def vShr(x: u64, s: u64) : u64
+  requires s < 64
+:= bitShr(x, s)
+
+partial def swarFindDelim(buf: Bytes, i: u64, n: u64, sp0: u64, sp1: u64) : u64
+  requires n <= byteLen(buf)
+:=
+  let m7f := 9187201950435737471;
+  let hi := 9259542123273814144;
+  if n < 8 || i > n - 8 then n else
+  let w := byteGet64(buf, i);
+  let x0 := bitXor(w, sp0);
+  let z0 := bitAnd(bitOr(bitAnd(x0, m7f) + m7f, x0), hi);
+  let x1 := bitXor(w, sp1);
+  let z1 := bitAnd(bitOr(bitAnd(x1, m7f) + m7f, x1), hi);
+  let hit := bitXor(bitAnd(z0, z1), hi);
+  if hit != 0 then i + bitShr(ctz(hit), 3)
+  else swarFindDelim(buf, i + 8, n, sp0, sp1)
+
+def checkBits() : bool :=
+  bitAnd(240, 60) = 48 &&
+  bitOr(240, 60) = 252 &&
+  bitXor(240, 60) = 204 &&
+  bitShl(1, 0) = 1 &&
+  bitShl(1, 63) = 9223372036854775808 &&
+  bitShr(9223372036854775808, 0) = 9223372036854775808 &&
+  bitShr(9223372036854775808, 63) = 1 &&
+  vShl(3, 5) = 96 &&
+  vShl(1, 63) = 9223372036854775808 &&
+  vShr(96, 5) = 3 &&
+  vShr(9223372036854775808, 63) = 1 &&
+  ctz(0) = 64 &&
+  ctz(1) = 0 &&
+  ctz(128) = 7 &&
+  ctz(9223372036854775808) = 63
+
+partial def main() : u64 :=
+  if !checkBits() then 10 else
+  let lo := 72340172838076673;
+  let s := lit("0123456789abcdef,xyz;end01234567");
+  let spC := 44 * lo;
+  let spS := 59 * lo;
+  let p0 := swarFindDelim(s, 0, byteLen(s), spC, spS);
+  let p1 := swarFindDelim(s, 24, byteLen(s), spC, spS);
+  let p2 := swarFindDelim(s, 0, byteLen(s), spS, spC);
+  let p3 := swarFindDelim(s, 17, byteLen(s), spS, spC);
+  let p4 := swarFindDelim(s, 0, 10, spC, spS);
+  if p0 = 16 && p1 = 32 && p2 = 16 && p3 = 20 && p4 = 10 then 0 else 20
+'''
+
+
+def test_wave3c(work):
+    def check_w3c(exe, prefix):
+        res = subprocess.run([*prefix, str(exe)], capture_output=True, text=True)
+        assert res.returncode == 0, f'{prefix} wave3c failed ({res.returncode}):\n{res.stdout}\n{res.stderr}'
+
+    run_target_variants(work, 'wave3c', WAVE3C_PROGRAM, check_w3c)
+
+    if platform.system() == 'Darwin' and platform.machine() == 'arm64':
+        obj = work / 'w3c_dis.o'
+        res = subprocess.run(
+            [str(FIREC), '--macos-arm64'],
+            input=WAVE3C_PROGRAM.encode(),
+            capture_output=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr.decode(errors='replace')
+        obj.write_bytes(res.stdout)
+        asm = subprocess.check_output(['/usr/bin/otool', '-tv', str(obj)], text=True)
+        # Slice swarFindDelim from the ret preceding its backward branch up to main's prologue.
+        marker = asm.find('\tstp\tx29, x30,')
+        assert marker != -1, f'expected prologue in:\n{asm}'
+        pre = asm[:marker]
+        back = None
+        for line in pre.splitlines():
+            m = re.match(r'^([0-9a-f]+)\tb\t0x([0-9a-f]+)$', line)
+            if m and int(m.group(2), 16) < int(m.group(1), 16):
+                back = (int(m.group(1), 16), int(m.group(2), 16))
+                break
+        assert back is not None, f'expected backward branch in swarFindDelim:\n{pre}'
+        loop_target = back[1]
+        lines = pre.splitlines()
+        target_idx = next(i for i, l in enumerate(lines) if l.startswith(f'{loop_target:016x}\t'))
+        start_idx = 0
+        for i in range(target_idx - 1, -1, -1):
+            if lines[i].endswith('\tret'):
+                start_idx = i + 1
+                break
+        swar_lines = lines[start_idx:]
+        swar_asm = '\n'.join(swar_lines)
+        assert 'sub\tsp' not in swar_asm, f'expected zero sub sp in swarFindDelim:\n{swar_asm}'
+        hoisted = []
+        for line in swar_lines:
+            m = re.match(r'^([0-9a-f]+)\t(movz?|movk)\t', line)
+            if m and int(m.group(1), 16) < loop_target:
+                hoisted.append(line)
+        assert len(hoisted) >= 2, f'expected hoisted mov/movk before loop target 0x{loop_target:x}:\n{swar_asm}'
+
+
 def main():
     assert r'''a\nb\tc\rd\\e\"f\0g''' != ''
     (ROOT / '.fire-build').mkdir(exist_ok=True)
@@ -1106,6 +1225,7 @@ def main():
         test_bytebuf_lit_float(work)
         test_wave3a(work)
         test_wave3b(work)
+        test_wave3c(work)
         test_parfor_os(work)
         test_negative_cases()
         test_axioms(work)

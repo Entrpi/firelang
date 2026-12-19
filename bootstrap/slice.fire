@@ -8,6 +8,55 @@ partial def sliceIsAny(ty: u64) : bool :=
 partial def sliceIsOp(op: u64) : bool :=
   (op >= 43 && op <= 45) || (op >= 81 && op <= 84) || (op >= 132 && op <= 135)
 
+partial def bitIsOp(op: u64) : bool :=
+  op >= 136 && op <= 141
+
+partial def bitOp(e: u64, env: u64) : u64 :=
+  if cell(e) != 6 || systemMode() then 0 else
+  let t := cell(e + 1);
+  let op := if isTok(t, "bitAnd") then 136 else
+            if isTok(t, "bitOr") then 137 else
+            if isTok(t, "bitXor") then 138 else
+            if isTok(t, "bitShl") then 139 else
+            if isTok(t, "bitShr") then 140 else
+            if isTok(t, "ctz") then 141 else 0;
+  if op = 0 || tyFind(t, cell(tyBucket(t))) != 0 then 0 else op
+
+partial def bitCall(e: u64, env: u64, op: u64) : u64 :=
+  let args := tyArgs(cell(e + 1), cell(e + 2), 0, env, if op = 141 then 1 else 2, 0);
+  let mark := if op = 141 then put(120, 1) else 0;
+  let tag := put(e, op);
+  1
+
+partial def smBitPrelude() : u64 :=
+  smText("(define-fun fire_ctz ((x (_ BitVec 64))) (_ BitVec 64) (ite (= x (_ bv0 64)) (_ bv64 64) (let ((lo32 (= ((_ extract 31 0) x) (_ bv0 32)))) (let ((x1 (ite lo32 ((_ extract 63 32) x) ((_ extract 31 0) x))) (c1 (ite lo32 (_ bv32 64) (_ bv0 64)))) (let ((lo16 (= ((_ extract 15 0) x1) (_ bv0 16)))) (let ((x2 (ite lo16 ((_ extract 31 16) x1) ((_ extract 15 0) x1))) (c2 (ite lo16 (bvadd c1 (_ bv16 64)) c1))) (let ((lo8 (= ((_ extract 7 0) x2) (_ bv0 8)))) (let ((x3 (ite lo8 ((_ extract 15 8) x2) ((_ extract 7 0) x2))) (c3 (ite lo8 (bvadd c2 (_ bv8 64)) c2))) (let ((lo4 (= ((_ extract 3 0) x3) (_ bv0 4)))) (let ((x4 (ite lo4 ((_ extract 7 4) x3) ((_ extract 3 0) x3))) (c4 (ite lo4 (bvadd c3 (_ bv4 64)) c3))) (let ((lo2 (= ((_ extract 1 0) x4) (_ bv0 2)))) (let ((x5 (ite lo2 ((_ extract 3 2) x4) ((_ extract 1 0) x4))) (c5 (ite lo2 (bvadd c4 (_ bv2 64)) c4))) (ite (= ((_ extract 0 0) x5) (_ bv0 1)) (bvadd c5 (_ bv1 64)) c5))))))))))))) ")
+
+partial def smBitTerm(e: u64) : u64 :=
+  let op := cell(e);
+  let a := cell(e + 2);
+  let h := smText(if op = 136 then "(bvand " else
+                  if op = 137 then "(bvor " else
+                  if op = 138 then "(bvxor " else
+                  if op = 139 then "(bvshl " else
+                  if op = 140 then "(bvlshr " else "(fire_ctz ");
+  let t0 := smTerm(a);
+  let t1 := if op = 141 then 0 else smArg(cell(a + 5));
+  smText(")")
+
+partial def smBitCheck(e: u64) : u64 :=
+  let op := cell(e);
+  let a := cell(e + 2);
+  let checked := smCheckArgs(a);
+  if op != 139 && op != 140 then 0 else
+  let b := cell(a + 5);
+  if cell(b) = 1 && wordValue(cell(b + 1)) < 64 then 0 else
+  let mark := smStart();
+  let h0 := smText("(bvult ");
+  let bt := smTerm(b);
+  let h1 := smText(" (_ bv64 64))");
+  let proved := smProve(mark, e, "cannot prove shift amount < 64");
+  proofNote(e, "Shift amount proved < 64")
+
 partial def sliceShift(ty: u64) : u64 :=
   if ty = 9 || ty = 10 then 0 else if ty = 11 then 3 else 2
 

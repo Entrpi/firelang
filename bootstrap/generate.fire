@@ -88,6 +88,25 @@ partial def cgBinary(e: u64, dst: u64) : u64 :=
 
 partial def cgExpr(e: u64, tail: bool) : u64 := cgInto(e, tail, cgSlotOf(e))
 
+partial def cgBitEmit(e: u64, dst: u64) : u64 :=
+  let op := cell(e);
+  let a := cell(e + 2);
+  let ar := cgExpr(a, false);
+  let code := if op = 141 then (
+    let la := loadReg(9, ar);
+    let rb := emit(3670016000 + 9 * 32 + 9);
+    emit(3670020096 + 9 * 33)
+  ) else (
+    let br := cgExpr(cell(a + 5), false);
+    let la := loadReg(9, ar);
+    let lb := loadReg(10, br);
+    emit((if op = 136 then 2315255808 else
+          if op = 137 then 2852126720 else
+          if op = 138 then 3388997632 else
+          if op = 139 then 2596282368 else 2596283392) + 10 * 65536 + 9 * 32 + 9)
+  );
+  storeReg(9, dst)
+
 -- Exclusive branches write the same result slot. Only a reference to an
 -- existing value needs a copy; calls and arithmetic write directly to dst.
 partial def cgInto(e: u64, tail: bool, dst: u64) : u64 :=
@@ -120,6 +139,7 @@ partial def cgInto(e: u64, tail: bool, dst: u64) : u64 :=
     if op >= 30 && op <= 33 then arrEmit(e, dst) else
     if (op >= 34 && op <= 41) || op = 63 then cgHeapEmit(e, dst) else
     if bbIsOp(op) then bbEmit(e, dst) else
+    if bitIsOp(op) then cgBitEmit(e, dst) else
     if atomIsOp(op) then atomEmit(e, dst) else
     if op = 43 || op = 81 || op = 84 then (
       let s := cgExpr(cell(e + 2), false);

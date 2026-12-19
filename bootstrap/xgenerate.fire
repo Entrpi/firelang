@@ -124,6 +124,30 @@ partial def xLogic(e: u64, dst: u64) : u64 :=
   let rhs := xMove(dst, xExpr(cell(e + 3), false));
   xHere(skip)
 
+partial def xBitEmit(e: u64, dst: u64) : u64 :=
+  let op := cell(e);
+  let a := cell(e + 2);
+  let ar := xExpr(a, false);
+  let code := if op = 141 then (
+    let la := xLoad(0, ar);
+    let c64 := xByte(185);
+    let v64 := xDword(64);
+    let bsf0 := xByte(72);
+    let bsf1 := xThree(15, 188, 192);
+    let cmv0 := xByte(72);
+    xThree(15, 68, 193)
+  ) else (
+    let br := xExpr(cell(a + 5), false);
+    let la := xLoad(0, ar);
+    let lb := xLoad(1, br);
+    if op = 136 then xThree(72, 33, 200) else
+    if op = 137 then xThree(72, 9, 200) else
+    if op = 138 then xThree(72, 49, 200) else
+    if op = 139 then xThree(72, 211, 224) else
+    xThree(72, 211, 232)
+  );
+  xStore(0, dst)
+
 partial def xExpr(e: u64, tail: bool) : u64 :=
   let op := cell(e);
   let dst := cgSlotOf(e);
@@ -145,6 +169,7 @@ partial def xExpr(e: u64, tail: bool) : u64 :=
     if op >= 30 && op <= 33 then arrEmit(e, dst) else
     if (op >= 34 && op <= 41) || op = 63 then cgHeapEmit(e, dst) else
     if bbIsOp(op) then bbEmit(e, dst) else
+    if bitIsOp(op) then xBitEmit(e, dst) else
     if atomIsOp(op) then xAtomEmit(e, dst) else
     if op = 43 || op = 81 || op = 84 then (
       let s := xExpr(cell(e + 2), false);

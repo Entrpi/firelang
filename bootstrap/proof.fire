@@ -104,6 +104,7 @@ partial def smTerm(e: u64) : u64 :=
   if op = 6 then smCallTerm(cell(e + 7), a) else
   if op >= 34 && op <= 42 then smHeapTerm(e) else
   if sliceIsOp(op) then smSliceTerm(e) else
+  if bitIsOp(op) then smBitTerm(e) else
   if bbIsOp(op) then smByteBufTerm(e) else
   if atomIsAny(op) then atomTerm(e) else
   if op = 32 then smArrLength(cell(e + 7)) else
@@ -147,7 +148,7 @@ partial def smSolve(command: u64) : u64 :=
 partial def smQuery(mark: u64) : u64 :=
   -- The integer BV tactic can report spurious counterexamples for arrays
   -- inside datatype-valued branches. Use the general solver for heap terms.
-  let fast := if cell(106) != 0 || cell(108) != 0 || cell(113) != 0 || cell(118) != 0 || cell(151) > 4194190 then 0 else
+  let fast := if cell(106) != 0 || cell(108) != 0 || cell(113) != 0 || cell(118) != 0 || cell(120) != 0 || cell(151) > 4194190 then 0 else
     -- Matrix cells have small bounded inputs and no user calls. Bit-blast
     -- those goals directly; keep the regular solver as the fallback.
     if cell(159) = 1 then smSolve("(check-sat-using (try-for (then simplify solve-eqs bit-blast sat) 50))") else
@@ -297,6 +298,7 @@ partial def smCheck(e: u64) : u64 :=
   if op = 6 then smCheckCall(e) else
   if op >= 34 && op <= 42 then smHeapCheck(e) else
   if sliceIsOp(op) then smSliceCheck(e) else
+  if bitIsOp(op) then smBitCheck(e) else
   if bbIsOp(op) then smByteBufCheck(e) else
   if atomIsAny(op) then atomCheck(e) else
   if op = 32 then 0 else
@@ -459,6 +461,7 @@ partial def proveAll(first: u64) : u64 :=
   let slices := if cell(108) = 0 && cell(115) = 0 then 0 else smSlicePrelude();
   let bbPre := if cell(113) = 0 then 0 else smByteBufPrelude();
   let stPre := if cell(118) = 0 then 0 else smStatPrelude();
+  let bitPre := if cell(120) = 0 then 0 else smBitPrelude();
   let fltPre := if cell(115) = 0 then 0 else smFloatPrelude();
   let litPre := if cell(116) = 0 then 0 else smLitPrelude(cell(116));
   let cliPre := if cell(114) = 0 then 0 else smText("(declare-const fire_argc (_ BitVec 64)) ");

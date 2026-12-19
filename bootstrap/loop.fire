@@ -287,6 +287,33 @@ partial def loopMemory(e: u64, r: u64) : u64 :=
   let write := emit(op + mode + b);
   if b <= r then b else (let move := movReg(r, b); r)
 
+partial def loopBit(e: u64, r: u64) : u64 :=
+  let op := cell(e);
+  let a := cell(e + 2);
+  let ar := loopExpr(a, r);
+  if ar = 32 then 32 else
+  if op = 141 then (
+    let rb := emit(3670016000 + ar * 32 + r);
+    let cl := emit(3670020096 + r * 33);
+    r
+  ) else
+  let b := cell(a + 5);
+  let k := loopSmall(b);
+  if (op = 139 || op = 140) && k < 64 then (
+    let sh := if k = 0 then movReg(r, ar) else
+              emit((if op = 139 then 3544186880 + (64 - k) * 65536 + (63 - k) * 1024
+                    else 3544251392 + k * 65536) + ar * 32 + r);
+    r
+  ) else
+  let br := loopExpr(b, loopFree(r, ar));
+  if br = 32 then 32 else
+  let opc := if op = 136 then 2315255808 else
+             if op = 137 then 2852126720 else
+             if op = 138 then 3388997632 else
+             if op = 139 then 2596282368 else 2596283392;
+  let ins := emit(opc + br * 65536 + ar * 32 + r);
+  r
+
 partial def loopExpr(e: u64, r: u64) : u64 :=
   let op := cell(e);
   if cell(e + 6) = 3 then 32 else
@@ -299,6 +326,7 @@ partial def loopExpr(e: u64, r: u64) : u64 :=
     if sr = 32 then 32 else
     let ld := emit(4181721088 + sr * 32 + r);
     r) else
+  if bitIsOp(op) then loopBit(e, r) else
   if atomIsOp(op) then atomLoop(e, r) else
   if op = 127 then bbLoopFloat(e, r) else
   if op = 43 || op = 81 || op = 84 then (
@@ -408,7 +436,7 @@ partial def loopUsesRef(e: u64, ref: u64) : bool :=
   let op := cell(e);
   if op <= 4 then false else
   if op = 5 then cell(e + 7) = ref else
-  if op = 6 || (op >= 34 && op <= 41) || sliceIsOp(op) || atomIsAny(op) || bbIsOp(op) then loopArgsUseRef(cell(e + 2), ref) else
+  if op = 6 || (op >= 34 && op <= 41) || sliceIsOp(op) || bitIsOp(op) || atomIsAny(op) || bbIsOp(op) then loopArgsUseRef(cell(e + 2), ref) else
   if op = 9 then loopUsesRef(cell(e + 2), ref) else
   if op = 7 || (op >= 10 && op <= 23) then loopUsesRef(cell(e + 2), ref) || loopUsesRef(cell(e + 3), ref) else
   if op = 8 then loopUsesRef(cell(e + 2), ref) || loopUsesRef(cell(e + 3), ref) || loopUsesRef(cell(e + 4), ref) else
@@ -495,6 +523,15 @@ partial def loopStateBody(e: u64, d: u64, r: u64, loopTop: u64) : bool :=
   let ret := emit(3596551104);
   true
 
+partial def loopStateStart(e: u64, d: u64, r: u64) : bool :=
+  if cell(e) = 7 && cell(cell(e + 2)) = 1 && cell(cell(e + 2) + 6) != 3 && r < 14 then (
+    let v := loopExpr(cell(e + 2), r);
+    if v = 32 then false else
+    let bind := put(e + 13, v);
+    let next := cell(e + 3);
+    loopStateStart(next, d, if v = r && loopUsesRef(next, e) then loopNext(r) else r))
+  else loopStateBody(e, d, r, pc())
+
 partial def loopFunction(d: u64) : bool :=
   let e := cell(d + 6);
   if (cell(e) != 7 && cell(e) != 8) || cell(d + 3) = 3 || cell(d + 8) > 8 || cgHasNat(cell(d + 2)) then false else
@@ -510,6 +547,8 @@ partial def loopFunction(d: u64) : bool :=
     true) else false;
   if rotated then true else
   let undo := put(250, start);
-  if loopHasSelf(e, d) && loopStateBody(e, d, 8, start) then true else
+  if loopHasSelf(e, d) && loopStateStart(e, d, 8) then true else
   let undo2 := put(250, start);
+  if loopHasSelf(e, d) && loopStateBody(e, d, 8, start) then true else
+  let undo3 := put(250, start);
   false

@@ -128,7 +128,7 @@ partial def tyHint(e: u64, env: u64) : u64 :=
     if heap != 0 then heapResult(heap) else
     let bb := bbOp(e, env);
     if bb != 0 then bbResult(bb) else
-    if sliceOp(e, env) != 0 then 1 else
+    if sliceOp(e, env) != 0 || bitOp(e, env) != 0 then 1 else
     if arrOp(e, env) != 0 then 1 else
     let d := tyCallee(e);
     if d != 0 then cell(d + 3) else if cell(e + 8) = 57 || filesOp(cell(e + 8)) || osPairOp(cell(e + 8)) then 4 else if cell(e + 8) = 101 || cell(e + 8) = 102 then 12 else 1
@@ -178,6 +178,8 @@ partial def tyInfer(e: u64, env: u64, want: u64) : u64 :=
     if bb != 0 then bbCall(e, env, bb) else
     let slOp := sliceOp(e, env);
     if slOp != 0 then sliceCall(e, env, slOp) else
+    let btOp := bitOp(e, env);
+    if btOp != 0 then bitCall(e, env, btOp) else
     let kind := arrOp(e, env);
     if kind = 31 then fail(pos(t), "slice must be bound directly by let") else
     if kind = 0 then tyCall(e, env) else arrTypeCall(e, env, kind)

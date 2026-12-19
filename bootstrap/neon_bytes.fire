@@ -284,7 +284,126 @@ partial def nbByteFind2(d: u64, e: u64) : bool :=
   if !nbFind2HasDelta(g, bufR, iR, dR) || !nbFind2GuardOk(g, iR, stopR, bufR, dR) then false else
   nbEmitByteFind2(bufR, iR, stopR, dR, b0R, b1R)
 
--- 3. Checked Bytes -> MutBytes bulk copy (src: Bytes, sOff, dst: MutBytes, dOff, n).
+-- 3. Two-byte either-of scan (buf: Bytes, i: u64, [stop: u64], b0: u64, b1: u64).
+partial def nbFindStopOther(p: u64, iR: u64, b0R: u64, b1R: u64) : u64 :=
+  if p = 0 then 32 else
+  let r := cell(p + 3);
+  if cell(p + 1) = 1 && r != iR && r != b0R && r != b1R then r
+  else nbFindStopOther(cell(p + 2), iR, b0R, b1R)
+
+partial def nbFindEitherLoop64(iR: u64) : u64 :=
+  let top64 := pc();
+  let l0 := emit(2906655009);
+  let l1 := emit(2906722595);
+  let cb := neonQuad(1847626752, 16, 1, 20, 1, 1, 0, 0);
+  let ca := neonQuad(1847626752, 1, 1, 0, 1, 1, 0, 0);
+  let ob := neonQuad(1319115776, 1, 1, 16, 1, 1, 1, 0);
+  let o0 := neonOp(1319115776, 5, 1, 2);
+  let o1 := neonOp(1319115776, 6, 3, 4);
+  let o2 := neonOp(1319115776, 5, 5, 6);
+  let um := emit(1848682663);
+  let mv := emit(505807084);
+  let brHit64 := emit(0);
+  let a0 := emit(2432762153);
+  let a1 := emit(2432761856 + iR * 33);
+  let s0 := emit(3506503944);
+  let c64 := emit(4043374879);
+  let bk := emit(1409286146 + (top64 - pc()) % 524288 * 32);
+  brHit64
+
+partial def nbFindEitherLoop16(iR: u64) : u64 :=
+  let top16 := pc();
+  let c16 := emit(4043325727);
+  let done16 := emit(0);
+  let lq := emit(1035993377);
+  let cq1 := emit(1847626752 + 20 * 65536 + 1 * 32 + 2);
+  let cq0 := emit(1847626785);
+  let oq := emit(1319115776 + 2 * 65536 + 1 * 32 + 1);
+  let sq := emit(252478497);
+  let mq := emit(2657484844);
+  let brHit16 := emit(0);
+  let a16 := emit(2432713001);
+  let ai16 := emit(2432712704 + iR * 33);
+  let s16 := emit(3506454792);
+  let bk16 := jumpTo(top16);
+  let n := alloc(2);
+  let x := put(n, done16);
+  let y := put(n + 1, brHit16);
+  n
+
+partial def nbEmitByteFindEither(bufR: u64, iR: u64, stopR: u64, b0R: u64, b1R: u64) : bool :=
+  let cmpB0 := emit(4043570207 + b0R * 32);
+  let sB0 := emit(0);
+  let cmpB1 := emit(4043570207 + b1R * 32);
+  let sB1 := emit(0);
+  let ldp := emit(2839554057 + bufR * 32);
+  let clamp := if stopR < 8 then emit(3942645791 + 10 * 65536 + stopR * 32) else 0;
+  let cs := if stopR < 8 then emit(2592079882 + 10 * 65536 + 3 * 4096 + stopR * 32) else 0;
+  let rem := emit(3942645768 + iR * 65536 + 10 * 32);
+  let sLs := emit(0);
+  let cmp16 := emit(4043325727);
+  let sLo := emit(0);
+  let dup0 := emit(1308691456 + b0R * 32);
+  let dup1 := emit(1308691456 + b1R * 32 + 20);
+  let cur := emit(2332033024 + iR * 65536 + 9 * 32 + 9);
+  let cmp64 := emit(4043374879);
+  let skip64 := emit(0);
+  let brHit64 := nbFindEitherLoop64(iR);
+  let j16 := nbCondBr(skip64, pc(), 3);
+  let r16 := nbFindEitherLoop16(iR);
+  let jmpMiss := emit(0);
+  let hit64At := pc();
+  let ph64 := patch(brHit64, 3036676108 + (hit64At - brHit64) * 32);
+  let ex64 := nbEmitHit64(iR);
+  let jmpEnd := emit(0);
+  let hit16At := pc();
+  let ph16 := patch(cell(r16 + 1), 3036676108 + (hit16At - cell(r16 + 1)) * 32);
+  let ex16 := nbShrnFound(iR);
+  let tail := pc();
+  let p0 := nbCondBr(sB0, tail, 8);
+  let p1 := nbCondBr(sB1, tail, 8);
+  let p2 := nbCondBr(sLs, tail, 9);
+  let p3 := nbCondBr(sLo, tail, 3);
+  let p4 := nbCondBr(cell(r16), tail, 3);
+  let p5 := jumpHere(jmpMiss);
+  let p6 := jumpHere(jmpEnd);
+  true
+
+partial def nbByteFindEither(d: u64, e: u64) : bool :=
+  let arity := cell(d + 8);
+  if arity != 4 && arity != 5 then false else
+  let bufR := nbFindParamByTy(cell(d + 2), 9, 32);
+  if bufR >= 8 || loopHasSelf(cell(e + 3), d) then false else
+  let body := cell(e + 4);
+  let letN := if cell(body) = 7 then body else 0;
+  let br := if letN != 0 then cell(letN + 3) else body;
+  if cell(br) != 8 || loopHasSelf(cell(br + 3), d) then false else
+  let cond := cell(br + 2);
+  let tail := cell(br + 4);
+  if cell(cond) != 22 || cell(tail) != 6 || cell(tail + 7) != d then false else
+  let iR := nbFindStepReg(cell(d + 2), cell(tail + 2), 10, 1, 32);
+  if iR >= 8 || !neonArgsKeep(cell(d + 2), cell(tail + 2), iR, true) then false else
+  let c0 := cell(cond + 2);
+  let c1 := cell(cond + 3);
+  if cell(c0) != 15 || cell(c1) != 15 then false else
+  let b0N := if neonIsParam(cell(c0 + 2)) then cell(c0 + 2) else cell(c0 + 3);
+  let g0N := if b0N = cell(c0 + 2) then cell(c0 + 3) else cell(c0 + 2);
+  let b1N := if neonIsParam(cell(c1 + 2)) then cell(c1 + 2) else cell(c1 + 3);
+  let g1N := if b1N = cell(c1 + 2) then cell(c1 + 3) else cell(c1 + 2);
+  if !neonIsParam(b0N) || !neonIsParam(b1N) then false else
+  let b0R := loopRef(b0N);
+  let b1R := loopRef(b1N);
+  if b0R >= 8 || b1R >= 8 || b0R = b1R || b0R = iR || b1R = iR || b0R = bufR || b1R = bufR then false else
+  let g0Ok := if letN = 0 then nbMatchGet(g0N, bufR, iR)
+              else (neonIsLetRef(g0N, letN) && nbMatchGet(cell(letN + 2), bufR, iR));
+  let g1Ok := if letN = 0 then nbMatchGet(g1N, bufR, iR)
+              else neonIsLetRef(g1N, letN);
+  if !g0Ok || !g1Ok then false else
+  let realStop := if arity = 4 then 31 else nbFindStopOther(cell(d + 2), iR, b0R, b1R);
+  if (arity = 5 && realStop >= 8) || !nbGuardStop(cell(e + 2), iR, realStop, bufR) then false else
+  nbEmitByteFindEither(bufR, iR, realStop, b0R, b1R)
+
+-- 4. Checked Bytes -> MutBytes bulk copy (src: Bytes, sOff, dst: MutBytes, dOff, n).
 partial def nbCopyLoops() : u64 :=
   let c64 := emit(4043374879);
   let sk64 := emit(0);
@@ -384,7 +503,7 @@ partial def nbByteCopy(d: u64, e: u64) : bool :=
   if !getOk then false else
   nbEmitByteCopy(srcR, realS, dstR, realD, nR)
 
--- 4. Bytes equality (a: Bytes, aOff, b: Bytes, bOff, n) -> bool.
+-- 5. Bytes equality (a: Bytes, aOff, b: Bytes, bOff, n) -> bool.
 partial def nbEqualLoop(aOffR: u64, bOffR: u64, nR: u64) : u64 :=
   let curA := emit(2332033024 + aOffR * 65536 + 9 * 32 + 9);
   let curB := emit(2332033024 + bOffR * 65536 + 11 * 32 + 11);
@@ -472,8 +591,10 @@ partial def neonBytesTry(d: u64, e: u64, start: u64) : bool :=
   let r0 := put(250, start);
   if nbByteFind2(d, e) then true else
   let r1 := put(250, start);
-  if nbByteCopy(d, e) then true else
+  if nbByteFindEither(d, e) then true else
   let r2 := put(250, start);
-  if nbByteEqual(d, e) then true else
+  if nbByteCopy(d, e) then true else
   let r3 := put(250, start);
+  if nbByteEqual(d, e) then true else
+  let r4 := put(250, start);
   false
