@@ -44,8 +44,10 @@ partial def cgNatOp(op: u64,dst: u64,a: u64,b: u64,small: bool):u64 :=
   let x:=loadReg(0,a);
   let y:=cgNatArg(b,1,small);
   let c:=external(if small then "__gmpz_cmp_ui" else "__gmpz_cmp");
-  let d:=emit(2470476800); -- sxtw x0,w0
-  let e:=emit(3944677407); -- cmp x0,xzr
+  -- sxtw x0,w0
+  let d:=emit(2470476800);
+  -- cmp x0,xzr
+  let e:=emit(3944677407);
   let f:=armSet(9,armCondition(op,true));
   storeReg(9,dst)
  else
@@ -66,4 +68,5 @@ partial def cgNatOp(op: u64,dst: u64,a: u64,b: u64,small: bool):u64 :=
    let l:=loadReg(0,dst);
    let m:=imm(1,0);
    let n:=external("__gmpz_set_ui");
-   patch(k,922222592 + (pc() - k) * 32) -- tbz w0,#31,done
+   -- tbz w0,#31,done
+   patch(k,922222592 + (pc() - k) * 32)

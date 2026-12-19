@@ -177,15 +177,18 @@ partial def arrAccess(e: u64,dst: u64):u64 :=
   let g:=xLoad(0,b);
   let h:=if a = d then 0 else (let i:=xLoad(1,cgSlotOf(a)); xWordOp(10,0));
   let j:=if cell(e) = 31 then 0 else if cell(d + 8) = 0 then xImm(0) else (
-   let k:=xThree(72,139,132); -- mov rax,[rsp + rax*8 + f]
+   -- mov rax,[rsp + rax*8 + f]
+   let k:=xThree(72,139,132);
    let l:=xByte(196);
    xDword(f));
   xStore(0,dst)) else
  let g:=loadReg(9,b);
  let h:=if a = d then 0 else (let i:=loadReg(10,cgSlotOf(a)); wordOp(10,0,9,9,10));
  let j:=if cell(e) = 31 then 0 else if cell(d + 8) = 0 then imm(9,0) else (
-  let m:=emit(2432697322 + f * 1024); -- add x10,sp,#f
-  emit(4167661897)); -- ldr x9,[x10,x9,lsl #3]
+  -- add x10,sp,#f
+  let m:=emit(2432697322 + f * 1024);
+  -- ldr x9,[x10,x9,lsl #3]
+  emit(4167661897));
  storeReg(9,dst)
 
 partial def arrLength(view: u64,dst: u64):u64 :=

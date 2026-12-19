@@ -52,12 +52,18 @@ partial def thresholdFunction(d: u64):bool :=
  if targetX64() then xThreshold(e,p) else
  let a:=put(d + 10,pc());
  let k:=(5 - pc() % 4) % 4;
- let b:=emit(3670020105); -- clz x9,x0
- let c:=emit(268435658 + k * 32); -- adr x10,table
- let f:=emit(2332627274); -- add x10,x10,x9,lsl #4
- let g:=emit(2839554377); -- ldp x9,x10,[x10]
- let h:=emit(3943235615); -- cmp x0,x9
- let i:=emit(3659465024); -- sbc x0,x10,xzr
+ -- clz x9,x0
+ let b:=emit(3670020105);
+ -- adr x10,table
+ let c:=emit(268435658 + k * 32);
+ -- add x10,x10,x9,lsl #4
+ let f:=emit(2332627274);
+ -- ldp x9,x10,[x10]
+ let g:=emit(2839554377);
+ -- cmp x0,x9
+ let h:=emit(3943235615);
+ -- sbc x0,x10,xzr
+ let i:=emit(3659465024);
  let l:=emit(3596551104);
  let j:=thresholdAlign();
  thresholdTable(e,p,9223372036854775808,18446744073709551615,true)

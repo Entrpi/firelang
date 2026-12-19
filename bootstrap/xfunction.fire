@@ -26,9 +26,11 @@ partial def xInitParams(p:u64):u64:=
   xInitParams(cell(p+2))
 
 partial def xBinaryIO(fd:u64):u64:=
-  let a:=xByte(185); -- mov ecx, fd
+  -- mov ecx, fd
+  let a:=xByte(185);
   let b:=xDword(fd);
-  let c:=xByte(186); -- mov edx, _O_BINARY
+  -- mov edx, _O_BINARY
+  let c:=xByte(186);
   let d:=xDword(32768);
   xExternal("_setmode")
 

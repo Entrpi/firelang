@@ -39,7 +39,8 @@ partial def xSwap(p:u64,e:u64,commit:bool):u64:=
 
 partial def xPrintf(fmt:u64,isNat:bool):u64:=
   let a:=xString(xArgReg(0),fmt);
-  let b:=xTwo(49,192); -- SysV variadic call uses no vector registers
+  -- SysV variadic call uses no vector registers
+  let b:=xTwo(49,192);
   let c:=xExternal(if isNat then "__gmp_printf" else "printf");
   let d:=xByte(184+xArgReg(0));
   let e:=xDword(10);
@@ -99,7 +100,8 @@ partial def xNatOp(op:u64,a:u64,b:u64,dst:u64):u64:=
   let i:=xTwo(49,if xWindows() then 210 else 246);
   let j:=xExternal("__gmpz_cmp_ui");
   let k:=xTwo(133,192);
-  let l:=xBranch(137); -- jns
+  -- jns
+  let l:=xBranch(137);
   let m:=xPass(0,dst);
   let n:=xTwo(49,if xWindows() then 210 else 246);
   let o:=xExternal("__gmpz_set_ui");
