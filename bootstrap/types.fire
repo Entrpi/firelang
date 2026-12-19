@@ -1,18 +1,18 @@
 -- Global 100 points to the declaration hash table. D[12] chains collisions.
 -- Ordinary definitions enter scope only when checked (just before the body for
 -- partial definitions). Trusted builds index all declarations up front.
-partial def tyHash(i: u64,end: u64,h: u64):u64 :=
+partial def tyHash(i:u64,end:u64,h:u64):u64 :=
  if i = end then cell(100) + h
  else tyHash(i + 1,end,(h * 31 + src(i)) % 509)
 
-partial def tyBucket(t: u64):u64 :=
+partial def tyBucket(t:u64):u64 :=
  tyHash(pos(t),pos(t) + cell(t + 1),0)
 
-partial def tyFind(t: u64,d: u64):u64 :=
+partial def tyFind(t:u64,d:u64):u64 :=
  if d = 0 || same(t,cell(d + 1)) then d
  else tyFind(t,cell(d + 12))
 
-partial def tyRegister(d: u64):u64 :=
+partial def tyRegister(d:u64):u64 :=
  if cell(d) = 4 then 0 else
  let t:=cell(d + 1);
  if !systemMode() && (isTok(t,"printWord") || isTok(t,"lit") || isIoConst(t) || floatOp(t) != 0) then fail(pos(t),"reserved service operation") else
@@ -23,25 +23,25 @@ partial def tyRegister(d: u64):u64 :=
  let c:=put(d + 12,b);
  put(a,d)
 
-partial def tyIndex(d: u64):u64 :=
+partial def tyIndex(d:u64):u64 :=
  if d = 0 then 0 else
  let b:=tyRegister(d);
  tyIndex(cell(d + 7))
 
 -- Scope is a linked stack of the actual binding records. A let starts with
 -- op 7; a parameter starts with a token index (always at least 1024).
-partial def tyLocal(t: u64,env: u64):u64 :=
+partial def tyLocal(t:u64,env:u64):u64 :=
  if env = 0 then 0
  else if cell(env) = 7 then
   if t = cell(env + 1) || (cell(t + 1) != 0 && same(t,cell(env + 1))) then env else tyLocal(t,cell(env + 11))
  else if same(t,cell(env)) then env else tyLocal(t,cell(env + 5))
 
-partial def tyBind(t: u64,env: u64,link: u64):u64 :=
+partial def tyBind(t:u64,env:u64,link:u64):u64 :=
  if isTok(t,"result") || tyLocal(t,env) != 0 then
   fail(pos(t),"reserved or duplicate binding")
  else put(link,env)
 
-partial def tyParams(p: u64,env: u64):u64 :=
+partial def tyParams(p:u64,env:u64):u64 :=
  if p = 0 then env else
  let a:=tyBind(cell(p),env,p + 5);
  let b:=if sliceIsAny(cell(p + 1)) then put(108,1) else 0;
@@ -51,7 +51,7 @@ partial def tyParams(p: u64,env: u64):u64 :=
 
 -- Global 101 permits partial calls; 102 holds the type of result only in
 -- postconditions. A let variable has the type of its value, not its body.
-partial def tyVariable(e: u64,env: u64):u64 :=
+partial def tyVariable(e:u64,env:u64):u64 :=
   -- Only the loop parser creates these references. They are never in
   -- lexical scope as scalar variables under the source's spelling.
  if cell(e + 8) = 2 then cell(cell(e + 7) + 1) else
@@ -67,7 +67,7 @@ partial def tyVariable(e: u64,env: u64):u64 :=
  else if cell(a) = 7 then cell(cell(a + 2) + 6)
  else cell(a + 1)
 
-partial def tyCallee(e: u64):u64 :=
+partial def tyCallee(e:u64):u64 :=
  let t:=cell(e + 1);
  let d:=tyFind(t,cell(tyBucket(t)));
  if d = 0 && systemMode() then 0
@@ -86,14 +86,14 @@ partial def tyCallee(e: u64):u64 :=
  else put(e + 7,d)
 
 -- Nine denotes a variadic external with at most eight word arguments.
-partial def tyIntrinsic(t: u64):u64 :=
+partial def tyIntrinsic(t:u64):u64 :=
  if cell(t + 1) > 4 && matchText(pos(t),4,"sys_") then 9
  else if isTok(t,"rtRoot") || isTok(t,"rtTarget") then 0
  else if isTok(t,"rtSetRoot") || isTok(t,"rtLoad") || isTok(t,"rtByte") || isTok(t,"rtHalf") || isTok(t,"rtWord") then 1
  else if isTok(t,"rtStore") || isTok(t,"rtSetByte") || isTok(t,"rtSetHalf") || isTok(t,"rtSetWord") then 2
  else fail(pos(t),"unknown function")
 
-partial def tyArgs(t: u64,a: u64,p: u64,env: u64,arity: u64,n: u64):u64 :=
+partial def tyArgs(t:u64,a:u64,p:u64,env:u64,arity:u64,n:u64):u64 :=
  if a = 0 then
   if n = arity || arity = 9 then 0 else fail(pos(t),"too few arguments")
  else if n = arity || n = 8 then fail(pos(t),"too many arguments")
@@ -102,7 +102,7 @@ partial def tyArgs(t: u64,a: u64,p: u64,env: u64,arity: u64,n: u64):u64 :=
   let c:=if p = 0 then 0 else cell(p + 2);
   tyArgs(t,cell(a + 5),c,env,arity,n + 1)
 
-partial def tyCall(e: u64,env: u64):u64 :=
+partial def tyCall(e:u64,env:u64):u64 :=
  let t:=cell(e + 1);
  let d:=tyCallee(e);
  let op:=if d = 0 && !systemMode() then serviceCall(e) else 0;
@@ -119,7 +119,7 @@ partial def tyCall(e: u64,env: u64):u64 :=
 
 -- A variable or function can supply a numeric context to a nearby literal.
 -- Cache hints (including no hint) in E[11] on arithmetic and if nodes only.
-partial def tyHint(e: u64,env: u64):u64 :=
+partial def tyHint(e:u64,env:u64):u64 :=
  let op:=cell(e);
  if op = 5 then tyVariable(e,env)
  else if op = 126 then 9
@@ -141,7 +141,7 @@ partial def tyHint(e: u64,env: u64):u64 :=
   put(e + 11,c + 1) - 1
  else 0
 
-partial def tyInfer(e: u64,env: u64,want: u64):u64 :=
+partial def tyInfer(e:u64,env:u64,want:u64):u64 :=
  let op:=cell(e);
  let t:=cell(e + 1);
  let a:=cell(e + 2);
@@ -206,7 +206,7 @@ partial def tyInfer(e: u64,env: u64,want: u64):u64 :=
   else if q = 2 then fail(pos(t),"operator requires numbers")
   else if op >= 17 then 2 else q
 
-partial def tyExpr(e: u64,env: u64,want: u64):u64 :=
+partial def tyExpr(e:u64,env:u64,want:u64):u64 :=
  let a:=tyInfer(e,env,want);
  if want = 0 || want = a then put(e + 6,a)
  else fail(pos(cell(e + 1)),if want = 1 then "expected u64" else if want = 2 then "expected bool" else
@@ -218,12 +218,12 @@ partial def tyExpr(e: u64,env: u64,want: u64):u64 :=
       if want = 13 then "expected MutByteBuf; use mutBuf(b)" else if want = 14 then "expected Stat" else
       if want = 15 then "expected MutStat; use mutStat(st)" else "expected nat")
 
-partial def tyClauses(e: u64,env: u64):u64 :=
+partial def tyClauses(e:u64,env:u64):u64 :=
  if e = 0 then 0 else
  let a:=tyExpr(e,env,2);
  tyClauses(cell(e + 5),env)
 
-partial def tyDecl(d: u64):u64 :=
+partial def tyDecl(d:u64):u64 :=
  let b:=cell(d);
  let at:=pos(cell(d + 1));
  if b = 4 && cell(d + 13) = 9 then toolCheck(d) else
@@ -259,12 +259,12 @@ partial def tyDecl(d: u64):u64 :=
   let s:=if systemMode() then 0 else ownDecl(d);
   if !systemMode() && (b = 1 || b = 3) then tyRegister(d) else 0
 
-partial def tyDecls(d: u64):u64 :=
+partial def tyDecls(d:u64):u64 :=
  if d = 0 then 0 else
  let a:=tyDecl(d);
  tyDecls(cell(d + 7))
 
-partial def typeAll(first: u64):u64 :=
+partial def typeAll(first:u64):u64 :=
  let a:=put(100,alloc(509));
  let b:=if systemMode() then tyIndex(first) else 0;
  tyDecls(first)

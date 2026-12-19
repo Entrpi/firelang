@@ -2,14 +2,14 @@
 -- records the start, D[18] the success type. IDs 1..4 are the storage ABI and
 -- 5..8 the Files.* ABI; all other names are interned per compilation in 110.
 -- 111 is the current def.
-partial def errIntern(t: u64,link: u64):u64 :=
+partial def errIntern(t:u64,link:u64):u64 :=
  let id:=cell(link);
  if id != 0 then (if same(cell(id),t) then id else errIntern(t,id + 1)) else
  let a:=put(link,alloc(2));
  let b:=put(a,t);
  a
 
-partial def errId(t: u64):u64 :=
+partial def errId(t:u64):u64 :=
  if isTok(t,"Disk.Full") then 1 else if isTok(t,"Disk.Interrupted") then 2 else
  if isTok(t,"Disk.Failure") then 3 else if isTok(t,"Disk.Missing") then 4 else
  if isTok(t,"Files.Missing") then 5 else if isTok(t,"Files.Denied") then 6 else
@@ -17,7 +17,7 @@ partial def errId(t: u64):u64 :=
  if isTok(t,"Io.Missing") then 9 else if isTok(t,"Io.Denied") then 10 else
  if isTok(t,"Io.Invalid") then 11 else if isTok(t,"Io.Failure") then 12 else errIntern(t,110)
 
-partial def errName(id: u64):u64 :=
+partial def errName(id:u64):u64 :=
  if id = 1 then "Disk.Full" else if id = 2 then "Disk.Interrupted" else
  if id = 3 then "Disk.Failure" else if id = 4 then "Disk.Missing" else
  if id = 5 then "Files.Missing" else if id = 6 then "Files.Denied" else
@@ -25,17 +25,17 @@ partial def errName(id: u64):u64 :=
  if id = 9 then "Io.Missing" else if id = 10 then "Io.Denied" else
  if id = 11 then "Io.Invalid" else if id = 12 then "Io.Failure" else tokenString(cell(id))
 
-partial def errFind(list: u64,id: u64):u64 :=
+partial def errFind(list:u64,id:u64):u64 :=
  if list = 0 || cell(list) = id then list else errFind(cell(list + 1),id)
 
-partial def errCons(id: u64,rest: u64,handler: u64):u64 :=
+partial def errCons(id:u64,rest:u64,handler:u64):u64 :=
  let a:=alloc(4);
  let d:=put(a,id);
  let b:=put(a + 1,rest);
  let c:=put(a + 2,handler);
  a
 
-partial def errList(list: u64,handlers: bool,count: u64):u64 :=
+partial def errList(list:u64,handlers:bool,count:u64):u64 :=
  let t:=pGlobal();
  let id:=errId(t);
  if count >= 32 then fail(pos(t),"at most 32 error cases") else
@@ -44,7 +44,7 @@ partial def errList(list: u64,handlers: bool,count: u64):u64 :=
  let b:=errCons(id,list,if handlers then pExpr(1) else 0);
  if pEat(if handlers then "catch" else ",") then errList(b,handlers,count + 1) else b
 
-partial def errSignature(d: u64):u64 :=
+partial def errSignature(d:u64):u64 :=
  let a:=pNeed("[","expected '[' after throws");
  if pEat("]") then 0 else
  if cell(d) != 1 || cell(d + 13) != 0 || cell(d + 3) > 4 then
@@ -53,13 +53,13 @@ partial def errSignature(d: u64):u64 :=
  let c:=put(d + 16,errList(0,false,0));
  pNeed("]","expected ']' after throws")
 
-partial def errTry(t: u64):u64 :=
+partial def errTry(t:u64):u64 :=
  let a:=pNameExpr();
  if cell(a) != 6 then fail(pos(t),"expected a call after try") else
  let b:=if pEat("catch") then errList(0,true,0) else 0;
  pNode(47,t,a,b,0)
 
-partial def errLock(t: u64):u64 :=
+partial def errLock(t:u64):u64 :=
  let a:=pNeed("lock","expected lock after with");
  let b:=pNeed("(","expected lock(slot)");
  let c:=pExpr(1);
@@ -67,7 +67,7 @@ partial def errLock(t: u64):u64 :=
  let e:=pNeed("do","expected do after lock(slot)");
  pNode(48,t,c,pExpr(1),0)
 
-partial def errDefer(t: u64):u64 :=
+partial def errDefer(t:u64):u64 :=
  let a:=pExpr(1);
  let b:=pNeed(";","expected ';' after deferred action");
  pNode(49,t,a,pExpr(1),0)
@@ -75,33 +75,33 @@ partial def errDefer(t: u64):u64 :=
 -- Lower before type checking so the ordinary borrow, proof and a passes
 -- see every branch. Zero-length binding tokens compare by identity. No user
 -- variable can alias the saved result, even across nested handlers.
-partial def errToken(t: u64):u64 :=
+partial def errToken(t:u64):u64 :=
  let a:=alloc(3);
  let b:=put(a,pos(t));
  a
 
-partial def errWord(t: u64,n: u64):u64 :=
+partial def errWord(t:u64,n:u64):u64 :=
  let a:=errToken(t);
  let b:=put(a + 2,n);
  pNode(1,a,0,0,0)
 
-partial def errRef(name: u64):u64:=pNode(5,name,0,0,0)
+partial def errRef(name:u64):u64:=pNode(5,name,0,0,0)
 
-partial def errIntrinsic(t: u64,op: u64,arg: u64):u64 :=
+partial def errIntrinsic(t:u64,op:u64,arg:u64):u64 :=
  let a:=pNode(6,t,arg,0,0);
  let b:=put(a + 8,op);
  a
 
 -- The arena bounds all error IDs below 2^23. Nat is unbounded, so shifting
 -- success by this amount is injective and leaves every error distinguishable.
-partial def errNat(t: u64,n: u64):u64 :=
+partial def errNat(t:u64,n:u64):u64 :=
  let e:=errWord(t,n);
  let b:=put(e + 8,3);
  e
 
 -- Buffers carry a private status; ownership never leaves the checked tree.
 -- Scalars use one owned [value, error] pair, without stealing a word value.
-partial def errPair(t: u64,value: u64,id: u64):u64 :=
+partial def errPair(t:u64,value:u64,id:u64):u64 :=
  let ty:=cell(cell(111) + 18);
  if ty = 3 then (if id != 0 then errNat(t,id) else pNode(10,t,value,errNat(t,8388608),0)) else
  if ty = 4 then (if id != 0 then errIntrinsic(t,60,errWord(t,id)) else errIntrinsic(t,62,value)) else
@@ -111,38 +111,38 @@ partial def errPair(t: u64,value: u64,id: u64):u64 :=
   pNode(8,t,value,errWord(t,1),errWord(t,0)) else value);
  errIntrinsic(t,37,a)
 
-partial def errGet(name: u64,index: u64):u64 :=
+partial def errGet(name:u64,index:u64):u64 :=
  let b:=errRef(name);
  let a:=put(b + 5,errWord(name,index));
  errIntrinsic(name,36,b)
 
-partial def errReturn(t: u64,value: u64,tail: bool):u64 :=
+partial def errReturn(t:u64,value:u64,tail:bool):u64 :=
  if tail && cell(cell(111) + 16) != 0 then errPair(t,value,0) else value
 
-partial def errRaise(t: u64,id: u64,tail: bool):u64 :=
+partial def errRaise(t:u64,id:u64,tail:bool):u64 :=
  let b:=errFind(cell(cell(111) + 16),id);
  if !tail then fail(pos(t),"throw requires a return position") else
  if b = 0 then fail(pos(t),"throw not declared in throws list") else
  let a:=put(b + 3,1);
  errPair(t,0,id)
 
-partial def errCheckUsed(list: u64,t: u64):u64 :=
+partial def errCheckUsed(list:u64,t:u64):u64 :=
  if list = 0 then 0 else
  if cell(list + 3) = 0 then fail(pos(t),"declared error is never raised or propagated") else
  errCheckUsed(cell(list + 1),t)
 
-partial def errCheckHandlers(list: u64,cases: u64,t: u64):u64 :=
+partial def errCheckHandlers(list:u64,cases:u64,t:u64):u64 :=
  if list = 0 then 0 else
  if errFind(cases,cell(list)) = 0 then fail(pos(t),"catch names an error not thrown by this call") else
  errCheckHandlers(cell(list + 1),cases,t)
 
-partial def errPayload(call: u64):u64 :=
+partial def errPayload(call:u64):u64 :=
  let t:=cell(call + 1);
  let op:=cell(call + 8);
  if op = 57 then 4 else if op = 128 then 12 else if filesOp(op) || osPairOp(op) then 1 else if op != 50 then 0 else
  cell(tyFind(t,cell(tyBucket(t))) + 18)
 
-partial def errUnpack(name: u64,ty: u64,post: bool):u64 :=
+partial def errUnpack(name:u64,ty:u64,post:bool):u64 :=
  if ty = 0 then errWord(name,0) else
  if ty = 4 then errRef(name) else
  if ty = 3 then (
@@ -154,7 +154,7 @@ partial def errUnpack(name: u64,ty: u64,post: bool):u64 :=
 
 -- A missing case is an obligation, not a default handler. Prove the tag
 -- impossible under the path guards, or fail with the name of the error.
-partial def errDispatch(call: u64,name: u64,cases: u64,handlers: u64,success: u64,tail: bool,propagate: bool,errVar: u64):u64 :=
+partial def errDispatch(call:u64,name:u64,cases:u64,handlers:u64,success:u64,tail:bool,propagate:bool,errVar:u64):u64 :=
  if cases = 0 then success else
  let t:=cell(call + 1);
  let id:=cell(cases);
@@ -174,7 +174,7 @@ partial def errDispatch(call: u64,name: u64,cases: u64,handlers: u64,success: u6
   pNode(7,errToken(t),errIntrinsic(t,38,errRef(name)),g,0);
  pNode(8,t,pNode(15,t,c,d,0),h,b)
 
-partial def errCallCases(e: u64):u64 :=
+partial def errCallCases(e:u64):u64 :=
  let t:=cell(e + 1);
  let op:=serviceOp(t);
  if op = 51 || op = 56 || op = 57 || op = 58 then
@@ -186,7 +186,7 @@ partial def errCallCases(e: u64):u64 :=
  let fn:=tyFind(t,cell(tyBucket(t)));
  if fn = 0 then 0 else cell(fn + 16)
 
-partial def errUnwrap(call: u64,cases: u64,handlers: u64,bind: u64,tail: bool,propagate: bool):u64 :=
+partial def errUnwrap(call:u64,cases:u64,handlers:u64,bind:u64,tail:bool,propagate:bool):u64 :=
  let t:=cell(call + 1);
  if cases = 0 then fail(pos(t),"try requires a throwing call") else
  let a:=errCheckHandlers(handlers,cases,t);
@@ -208,7 +208,7 @@ partial def errUnwrap(call: u64,cases: u64,handlers: u64,bind: u64,tail: bool,pr
   pNode(7,n,errGet(d,1),l,0);
  pNode(7,d,call,j,0)
 
-partial def errArgs(link: u64):u64 :=
+partial def errArgs(link:u64):u64 :=
  let e:=cell(link);
  if e = 0 then 0 else
  let b:=cell(e + 5);
@@ -219,7 +219,7 @@ partial def errArgs(link: u64):u64 :=
 
 -- Delay cleanup until the body has produced either a d or an error pair.
 -- The inner result is moved, never copied. Lock keys are evaluated once.
-partial def errScope(e: u64,tail: bool):u64 :=
+partial def errScope(e:u64,tail:bool):u64 :=
  let t:=cell(e + 1);
  let a:=errToken(t);
  let b:=errToken(t);
@@ -232,7 +232,7 @@ partial def errScope(e: u64,tail: bool):u64 :=
  let h:=errIntrinsic(t,54,errRef(a));
  pNode(7,a,i,pNode(7,errToken(t),h,g,0),0)
 
-partial def errLower(e: u64,tail: bool):u64 :=
+partial def errLower(e:u64,tail:bool):u64 :=
  let op:=cell(e);
  let t:=cell(e + 1);
  let a:=cell(e + 2);
@@ -249,7 +249,7 @@ partial def errLower(e: u64,tail: bool):u64 :=
  let g:=if op != 8 then 0 else put(e + 4,errLower(cell(e + 4),tail));
  if c then e else errReturn(t,e,tail)
 
-partial def errDecl(d: u64):u64 :=
+partial def errDecl(d:u64):u64 :=
  let a:=put(111,d);
  let b:=cell(d + 16);
  let c:=put(d + 6,errLower(cell(d + 6),true));
@@ -259,7 +259,7 @@ partial def errDecl(d: u64):u64 :=
  put(d + 3,if cell(d + 18) = 3 then 3 else 4)
 
 -- In ensures, result is the success payload. Failure has no postcondition.
-partial def errResult(link: u64):u64 :=
+partial def errResult(link:u64):u64 :=
  let e:=cell(link);
  if e = 0 then 0 else
  if cell(e) > 23 && cell(e) != 30 && !sliceIsOp(cell(e)) && !bitIsOp(cell(e)) && !bbIsPureOp(cell(e)) then fail(pos(cell(e + 1)),"invalid expression in postcondition") else
@@ -271,12 +271,12 @@ partial def errResult(link: u64):u64 :=
  let d:=errResult(e + 3);
  errResult(e + 4)
 
-partial def errResultWord(t: u64,index: u64):u64 :=
+partial def errResultWord(t:u64,index:u64):u64 :=
  let b:=errGet(t,index);
  let a:=put(cell(b + 2) + 8,1);
  b
 
-partial def errPost(link: u64):u64 :=
+partial def errPost(link:u64):u64 :=
  let a:=cell(link);
  if a = 0 then 0 else
  let t:=cell(a + 1);

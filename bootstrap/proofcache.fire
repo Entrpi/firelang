@@ -16,7 +16,7 @@ partial def proofCacheEnd():u64:=objWrite(newBytes(24),24)
 -- The helper hashes opaque, length-framed bytes. Prefix the source with
 -- typed lowering data, including the *values* of generated literals: error
 -- IDs are arena indices and can change without editing this declaration.
-partial def proofField(value: u64):bool :=
+partial def proofField(value:u64):bool :=
  let b:=cell(164);
  if b >= 262144 then false else
  let c:=rtStore(cell(163) + b,value);
@@ -26,7 +26,7 @@ partial def proofField(value: u64):bool :=
 -- Accept only trees for which smReuse can emit the ordinary equation. A
 -- service's ioN is a fresh, locally declared symbol, not a callee or a
 -- reusable value. A call through an opaque *wrapper* still has a D edge.
-partial def proofNode(e: u64,op: u64,tag: u64):bool :=
+partial def proofNode(e:u64,op:u64,tag:u64):bool :=
  let ty:=cell(e + 6);
  if op = 30 || op = 31 then ty = 0 && (if op = 30 then tag <= 256 else tag = 0) else
  if ty = 0 || ty > 7 then false else
@@ -42,7 +42,7 @@ partial def proofNode(e: u64,op: u64,tag: u64):bool :=
   (op = 34 && tag = 60) || (op = 35 && tag = 61) || (op = 37 && tag = 62) else
  op = 2 || op = 3 || (op >= 7 && op <= 23) || (op >= 32 && op <= 45)
 
-partial def proofDeps(e: u64):bool :=
+partial def proofDeps(e:u64):bool :=
  if e = 0 then true else
  let op:=cell(e);
  let a:=cell(e + 8);
@@ -63,11 +63,11 @@ partial def proofDeps(e: u64):bool :=
   proofDeps(cell(e + 2)) && (op = 31 || proofDeps(cell(e + 3))) &&
   proofDeps(cell(e + 4)) && proofDeps(cell(e + 5))
 
-partial def proofParams(p: u64):bool :=
+partial def proofParams(p:u64):bool :=
  if p = 0 then proofField(0) else
  cell(p + 1) >= 1 && cell(p + 1) <= 7 && proofField(cell(p + 1)) && proofParams(cell(p + 2))
 
-partial def proofReuse(d: u64):bool :=
+partial def proofReuse(d:u64):bool :=
  if cell(8) = 0 || cell(57) != 0 || cell(d + 3) = 0 || cell(d + 3) > 4 then false else
  let a:=cell(d + 17);
  let b:=cell(d + 9);

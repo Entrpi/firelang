@@ -12,18 +12,18 @@ partial def toolOp():u64 :=
  if matchText(i,n,"fileBytes") then 5 else
  if matchText(i,n,"selectJson") then 6 else 0
 
-partial def toolString(limit: u64):u64 :=
+partial def toolString(limit:u64):u64 :=
  let t:=cell(50);
  if cell(t + 2) != 3 || cell(t + 1) <= 2 then fail(pos(t),"expected a nonempty string literal") else
  if cell(t + 1) - 2 > limit then fail(pos(t),"tool argument too long") else pTake()
 
-partial def toolArgument(op: u64):u64 :=
+partial def toolArgument(op:u64):u64 :=
  if op = 5 then 0 else
  let a:=pNeed(",","expected a second tool argument");
  if op > 2 then toolString(4096) else
  if cell(cell(50) + 2) != 2 then fail(pos(cell(50)),"expected a column number") else pTake()
 
-partial def toolParse(d: u64,op: u64):u64 :=
+partial def toolParse(d:u64,op:u64):u64 :=
  let a:=pGlobal();
  let b:=pNeed("(","expected '(' after tool name");
  let c:=put(d + 13,9);
@@ -34,14 +34,14 @@ partial def toolParse(d: u64,op: u64):u64 :=
  let i:=put(d + 9,cell(51));
  d
 
-partial def toolPath(i: u64,end: u64,start: bool):u64 :=
+partial def toolPath(i:u64,end:u64,start:bool):u64 :=
  if i = end then (if start then fail(i,"empty path component") else 0) else
  let c:=src(i);
  if c < 32 || c = 127 || (start && (c = 46 || c = 47)) then
   fail(i,"expected a visible relative path") else
  toolPath(i + 1,end,c = 47)
 
-partial def toolCheck(d: u64):u64 :=
+partial def toolCheck(d:u64):u64 :=
  let t:=cell(d + 6);
  let op:=cell(d + 14);
  let b:=cell(d + 11);
@@ -53,10 +53,10 @@ partial def toolCheck(d: u64):u64 :=
  if op = 6 && src(pos(b) + 1) != 46 then fail(pos(b),"JSON filters start with '.'") else
  put(d + 3,1)
 
-partial def toolLiteral(reg: u64,t: u64):u64 :=
+partial def toolLiteral(reg:u64,t:u64):u64 :=
  literal(reg,source() + pos(t) + 1,cell(t + 1) - 2)
 
-partial def toolEmit(d: u64):u64 :=
+partial def toolEmit(d:u64):u64 :=
  let op:=cell(d + 14);
  let f:=cell(d + 11);
  let a:=put(d + 10,pc());
@@ -68,10 +68,10 @@ partial def toolEmit(d: u64):u64 :=
   if op = 4 then "fire_tools_find" else if op = 5 then "fire_tools_bytes" else "fire_tools_select");
  leaveFrame()
 
-partial def xToolLiteral(reg: u64,t: u64):u64 :=
+partial def xToolLiteral(reg:u64,t:u64):u64 :=
  xLiteral(reg,source() + pos(t) + 1,cell(t + 1) - 2)
 
-partial def xToolEmit(d: u64):u64 :=
+partial def xToolEmit(d:u64):u64 :=
  let op:=cell(d + 14);
  let f:=cell(d + 11);
  let a:=put(d + 10,xPc());

@@ -1,9 +1,9 @@
 -- Checked native heap. 4: affine Buffer, 5: shared View. Resolve builtins
 -- before the local-array overloads, without consuming variables in tyHint.
-partial def heapType(ref: u64):u64 :=
+partial def heapType(ref:u64):u64 :=
  if ref = 0 then 0 else if cell(ref) = 7 then cell(cell(ref + 2) + 6) else cell(ref + 1)
 
-partial def heapOp(e: u64,env: u64):u64 :=
+partial def heapOp(e:u64,env:u64):u64 :=
  if systemMode() then 0 else
  if cell(e + 8) >= 34 && cell(e + 8) <= 38 then cell(e + 8) else
   -- Tagged Buffer results use the same ownership modes as new, len and set.
@@ -22,18 +22,18 @@ partial def heapOp(e: u64,env: u64):u64 :=
       if isTok(b,"all") then 42 else atomOp(b);
  if op = 0 || tyFind(b,cell(tyBucket(b))) != 0 then 0 else op
 
-partial def heapResult(op: u64):u64 :=
+partial def heapResult(op:u64):u64 :=
  if op = 34 || op = 37 || op = 40 || op = 41 || op = 63 then 4 else
  if op = 39 then 5 else if op = 42 then 2 else 1
 
 -- Only len accepts Atomics. A View must not alias memory that workers write.
-partial def heapRead(a: u64,env: u64,t: u64,counters: bool):u64 :=
+partial def heapRead(a:u64,env:u64,t:u64,counters:bool):u64 :=
  if cell(a) != 5 then fail(pos(t),"expected a named Buffer or View") else
  let ty:=tyExpr(a,env,0);
  if ty = 4 || ty = 5 || (counters && ty = 8) then ty else fail(pos(t),"expected a Buffer or View")
 
 -- The callback is a declaration, not a runtime argument or a closure.
-partial def heapCallback(e: u64,last: u64,op: u64):u64 :=
+partial def heapCallback(e:u64,last:u64,op:u64):u64 :=
  let t:=cell(e + 1);
  let a:=cell(last + 5);
  if a = 0 || cell(a) != 5 || cell(a + 5) != 0 then
@@ -51,7 +51,7 @@ partial def heapCallback(e: u64,last: u64,op: u64):u64 :=
  let d:=put(e + 7,fn);
  put(last + 5,0)
 
-partial def heapCall(e: u64,env: u64,op: u64):u64 :=
+partial def heapCall(e:u64,env:u64,op:u64):u64 :=
  let t:=cell(e + 1);
  let a:=cell(e + 2);
  if a = 0 then fail(pos(t),"missing buffer argument") else

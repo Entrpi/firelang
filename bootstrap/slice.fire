@@ -2,16 +2,16 @@
 -- 11 AtomicWords) and Z3-checked runtime library entry ABI (--lib / --lib-reference).
 -- Globals: 108 = program uses slices (SMT prelude), 109 = decl has slices.
 
-partial def sliceIsAny(ty: u64):bool :=
+partial def sliceIsAny(ty:u64):bool :=
  ty = 6 || ty = 7 || ty = 9 || ty = 10 || ty = 11
 
-partial def sliceIsOp(op: u64):bool :=
+partial def sliceIsOp(op:u64):bool :=
  (op >= 43 && op <= 45) || (op >= 81 && op <= 84) || (op >= 132 && op <= 135)
 
-partial def bitIsOp(op: u64):bool :=
+partial def bitIsOp(op:u64):bool :=
  op >= 136 && op <= 144
 
-partial def bitOp(e: u64,env: u64):u64 :=
+partial def bitOp(e:u64,env:u64):u64 :=
  if cell(e) != 6 || systemMode() then 0 else
  let t:=cell(e + 1);
  let op:=if isTok(t,"bitAnd") || isTok(t,"Bit.and") then 136 else
@@ -25,7 +25,7 @@ partial def bitOp(e: u64,env: u64):u64 :=
       if isTok(t,"bitMul") || isTok(t,"Bit.mul") then 144 else 0;
  if op = 0 || tyFind(t,cell(tyBucket(t))) != 0 then 0 else op
 
-partial def bitCall(e: u64,env: u64,op: u64):u64 :=
+partial def bitCall(e:u64,env:u64,op:u64):u64 :=
  let a:=tyArgs(cell(e + 1),cell(e + 2),0,env,if op = 141 then 1 else 2,0);
  let b:=if op = 141 then put(120,1) else 0;
  let c:=put(e,op);
@@ -34,7 +34,7 @@ partial def bitCall(e: u64,env: u64,op: u64):u64 :=
 partial def smBitPrelude():u64 :=
  smText("(define-fun fire_ctz ((x (_ BitVec 64))) (_ BitVec 64) (ite (= x (_ bv0 64)) (_ bv64 64) (let ((lo32 (= ((_ extract 31 0) x) (_ bv0 32)))) (let ((x1 (ite lo32 ((_ extract 63 32) x) ((_ extract 31 0) x))) (c1 (ite lo32 (_ bv32 64) (_ bv0 64)))) (let ((lo16 (= ((_ extract 15 0) x1) (_ bv0 16)))) (let ((x2 (ite lo16 ((_ extract 31 16) x1) ((_ extract 15 0) x1))) (c2 (ite lo16 (bvadd c1 (_ bv16 64)) c1))) (let ((lo8 (= ((_ extract 7 0) x2) (_ bv0 8)))) (let ((x3 (ite lo8 ((_ extract 15 8) x2) ((_ extract 7 0) x2))) (c3 (ite lo8 (bvadd c2 (_ bv8 64)) c2))) (let ((lo4 (= ((_ extract 3 0) x3) (_ bv0 4)))) (let ((x4 (ite lo4 ((_ extract 7 4) x3) ((_ extract 3 0) x3))) (c4 (ite lo4 (bvadd c3 (_ bv4 64)) c3))) (let ((lo2 (= ((_ extract 1 0) x4) (_ bv0 2)))) (let ((x5 (ite lo2 ((_ extract 3 2) x4) ((_ extract 1 0) x4))) (c5 (ite lo2 (bvadd c4 (_ bv2 64)) c4))) (ite (= ((_ extract 0 0) x5) (_ bv0 1)) (bvadd c5 (_ bv1 64)) c5))))))))))))) ")
 
-partial def smBitTerm(e: u64):u64 :=
+partial def smBitTerm(e:u64):u64 :=
  let op:=cell(e);
  let a:=cell(e + 2);
  let h:=smText(if op = 136 then "(bvand " else
@@ -49,7 +49,7 @@ partial def smBitTerm(e: u64):u64 :=
  let t1:=if op = 141 then 0 else smArg(cell(a + 5));
  smText(")")
 
-partial def smBitCheck(e: u64):u64 :=
+partial def smBitCheck(e:u64):u64 :=
  let op:=cell(e);
  let a:=cell(e + 2);
  let c:=smCheckArgs(a);
@@ -63,14 +63,14 @@ partial def smBitCheck(e: u64):u64 :=
  let f:=smProve(d,e,"cannot prove shift amount < 64");
  proofNote(e,"Shift amount proved < 64")
 
-partial def sliceShift(ty: u64):u64 :=
+partial def sliceShift(ty:u64):u64 :=
  if ty = 9 || ty = 10 then 0 else if ty = 11 then 3 else 2
 
-partial def sliceNeedsDisjoint(tyI: u64,tyJ: u64):bool :=
+partial def sliceNeedsDisjoint(tyI:u64,tyJ:u64):bool :=
  sliceIsAny(tyI) && sliceIsAny(tyJ) &&
   (tyI = 7 || tyJ = 7 || tyI = 10 || tyJ = 10 || (tyI = 11 && tyJ != 11) || (tyJ = 11 && tyI != 11))
 
-partial def sliceOp(e: u64,env: u64):u64 :=
+partial def sliceOp(e:u64,env:u64):u64 :=
  if cell(e) != 6 || systemMode() then 0 else
  let t:=cell(e + 1);
  let op:=if isTok(t,"wordLen") then 43 else
@@ -86,7 +86,7 @@ partial def sliceOp(e: u64,env: u64):u64 :=
       if isTok(t,"byteSet32") then 135 else 0;
  if op = 0 || tyFind(t,cell(tyBucket(t))) != 0 then 0 else op
 
-partial def sliceCall(e: u64,env: u64,op: u64):u64 :=
+partial def sliceCall(e:u64,env:u64,op:u64):u64 :=
  let b:=put(108,1);
  let t:=cell(e + 1);
  let a:=cell(e + 2);
@@ -119,11 +119,11 @@ partial def sliceCall(e: u64,env: u64,op: u64):u64 :=
 partial def smSlicePrelude():u64 :=
  smText("(declare-sort Words 0) (declare-fun wlen (Words) (_ BitVec 64)) (declare-fun wget (Words (_ BitVec 64)) (_ BitVec 64)) (declare-fun wget64 (Words (_ BitVec 64)) (_ BitVec 64)) (declare-fun wget32 (Words (_ BitVec 64)) (_ BitVec 64)) ")
 
-partial def smSliceBound(p: u64):u64 :=
+partial def smSliceBound(p:u64):u64 :=
  let a:=smName("(assert (bvule (wlen v",p);
  smText(") (_ bv17592186044416 64))) ")
 
-partial def smSliceTerm(e: u64):u64 :=
+partial def smSliceTerm(e:u64):u64 :=
  let op:=cell(e);
  let a:=cell(e + 2);
  if op = 43 || op = 81 || op = 84 then (
@@ -164,7 +164,7 @@ partial def smSliceTerm(e: u64):u64 :=
   smText(if op = 45 || op = 135 then " (_ bv4294967295 64))" else " (_ bv255 64))")
  )
 
-partial def smSliceCheck(e: u64):u64 :=
+partial def smSliceCheck(e:u64):u64 :=
  let op:=cell(e);
  let a:=cell(e + 2);
  let b:=smCheckArgs(a);
@@ -198,12 +198,12 @@ partial def smSliceCheck(e: u64):u64 :=
  let d:=smProve(c,e,k);
  proofNote(e,h)
 
-partial def ownMutHits(ref: u64,cur: u64):u64 :=
+partial def ownMutHits(ref:u64,cur:u64):u64 :=
  if cur = 0 then 0 else
  let a:=if cell(cur) = 5 && cell(cur + 7) = ref then 1 else 0;
  a + ownMutHits(ref,cell(cur + 5))
 
-partial def ownCheckNoMutDup(first: u64,cur: u64):u64 :=
+partial def ownCheckNoMutDup(first:u64,cur:u64):u64 :=
  if cur = 0 then 0 else
  let ty:=cell(cur + 6);
  let a:=if cell(cur) = 5 && (ty = 7 || ty = 10 || ty = 13 || ty = 15) then (
@@ -216,40 +216,40 @@ partial def ownCheckNoMutDup(first: u64,cur: u64):u64 :=
  ) else 0;
  ownCheckNoMutDup(first,cell(cur + 5))
 
-partial def cgCheckedMain(d: u64):u64 :=
+partial def cgCheckedMain(d:u64):u64 :=
  if d = 0 then 0 else
  if cell(d) <= 2 && isTok(cell(d + 1),"main") then d else cgCheckedMain(cell(d + 7))
 
-partial def cgCheckedParamsOk(p: u64):bool :=
+partial def cgCheckedParamsOk(p:u64):bool :=
  if p = 0 then true else
  let ty:=cell(p + 1);
  (ty = 1 || ty = 2 || sliceIsAny(ty)) && cgCheckedParamsOk(cell(p + 2))
 
-partial def cgBindCheckParams(p: u64,i: u64):u64 :=
+partial def cgBindCheckParams(p:u64,i:u64):u64 :=
  if p = 0 then 0 else
  let a:=cgSlot(1);
  let s0:=put(p + 3,a);
  let s1:=put(p + 5,a);
  cgBindCheckParams(cell(p + 2),i + 1)
 
-partial def cgPlanList(c: u64):u64 :=
+partial def cgPlanList(c:u64):u64 :=
  if c = 0 then 0 else
  let a:=cgPlan(c);
  cgPlanList(cell(c + 5))
 
-partial def cgReloadArgs(p: u64,i: u64):u64 :=
+partial def cgReloadArgs(p:u64,i:u64):u64 :=
  if p = 0 then 0 else
  let a:=loadReg(i,cell(p + 3));
  cgReloadArgs(cell(p + 2),i + 1)
 
-partial def cgFailAdd(chain: u64,at: u64,op: u64):u64 :=
+partial def cgFailAdd(chain:u64,at:u64,op:u64):u64 :=
  let d:=alloc(3);
  let a:=put(d,at);
  let b:=put(d + 1,op);
  let c:=put(d + 2,chain);
  d
 
-partial def cgFailPatch(node: u64,target: u64):u64 :=
+partial def cgFailPatch(node:u64,target:u64):u64 :=
  if node = 0 then 0 else
  let at:=cell(node);
  let op:=cell(node + 1);
@@ -259,7 +259,7 @@ partial def cgFailPatch(node: u64,target: u64):u64 :=
  );
  cgFailPatch(cell(node + 2),target)
 
-partial def cgSliceGuards(p: u64,i: u64,chain: u64):u64 :=
+partial def cgSliceGuards(p:u64,i:u64,chain:u64):u64 :=
  if p = 0 then chain else
  let ty:=cell(p + 1);
  let a:=if !sliceIsAny(ty) then chain else (
@@ -295,7 +295,7 @@ partial def cgSliceGuards(p: u64,i: u64,chain: u64):u64 :=
  );
  cgSliceGuards(cell(p + 2),i + 1,a)
 
-partial def cgPairDisjoint(i: u64,tyI: u64,q: u64,j: u64,chain: u64):u64 :=
+partial def cgPairDisjoint(i:u64,tyI:u64,q:u64,j:u64,chain:u64):u64 :=
  if q = 0 then chain else
  let b:=cell(q + 1);
  let a:=if !sliceNeedsDisjoint(tyI,b) then chain else (
@@ -328,20 +328,20 @@ partial def cgPairDisjoint(i: u64,tyI: u64,q: u64,j: u64,chain: u64):u64 :=
  );
  cgPairDisjoint(i,tyI,cell(q + 2),j + 1,a)
 
-partial def cgAllDisjoint(p: u64,i: u64,chain: u64):u64 :=
+partial def cgAllDisjoint(p:u64,i:u64,chain:u64):u64 :=
  if p = 0 then chain else
  let ty:=cell(p + 1);
  let a:=if !sliceIsAny(ty) then chain else cgPairDisjoint(i,ty,cell(p + 2),i + 1,chain);
  cgAllDisjoint(cell(p + 2),i + 1,a)
 
-partial def cgCheckClauses(c: u64,chain: u64):u64 :=
+partial def cgCheckClauses(c:u64,chain:u64):u64 :=
  if c = 0 then chain else
  let a:=cgExpr(c,false);
  let ld:=loadReg(9,a);
  let br:=emit(0);
  cgCheckClauses(cell(c + 5),cgFailAdd(chain,br,3019898880 + 9))
 
-partial def cgCheckedEntry(first: u64):u64 :=
+partial def cgCheckedEntry(first:u64):u64 :=
  let d:=cgCheckedMain(first);
  if d = 0 then fail(0,"library build requires a 'main' definition") else
  if cell(d + 3) > 2 then fail(pos(cell(d + 1)),"library entry must return u64 or bool") else
@@ -392,23 +392,23 @@ partial def cgCheckedEntry(first: u64):u64 :=
   )
  )
 
-partial def xPassFromSlots(p: u64,i: u64):u64 :=
+partial def xPassFromSlots(p:u64,i:u64):u64 :=
  if p = 0 then 0 else
  let a:=xPass(i,cell(p + 3));
  xPassFromSlots(cell(p + 2),i + 1)
 
-partial def xCheckedFailAdd(chain: u64,at: u64):u64 :=
+partial def xCheckedFailAdd(chain:u64,at:u64):u64 :=
  let c:=alloc(2);
  let a:=put(c,at);
  let b:=put(c + 1,chain);
  c
 
-partial def xCheckedFailPatch(node: u64,target: u64):u64 :=
+partial def xCheckedFailPatch(node:u64,target:u64):u64 :=
  if node = 0 then 0 else
  let p:=xPatch(cell(node),target);
  xCheckedFailPatch(cell(node + 1),target)
 
-partial def xSliceGuards(p: u64,chain: u64):u64 :=
+partial def xSliceGuards(p:u64,chain:u64):u64 :=
  if p = 0 then chain else
  let ty:=cell(p + 1);
  let a:=if !sliceIsAny(ty) then chain else (
@@ -458,7 +458,7 @@ partial def xSliceGuards(p: u64,chain: u64):u64 :=
  );
  xSliceGuards(cell(p + 2),a)
 
-partial def xPairDisjoint(slotI: u64,tyI: u64,q: u64,chain: u64):u64 :=
+partial def xPairDisjoint(slotI:u64,tyI:u64,q:u64,chain:u64):u64 :=
  if q = 0 then chain else
  let m:=cell(q + 1);
  let a:=if !sliceNeedsDisjoint(tyI,m) then chain else (
@@ -506,20 +506,20 @@ partial def xPairDisjoint(slotI: u64,tyI: u64,q: u64,chain: u64):u64 :=
  );
  xPairDisjoint(slotI,tyI,cell(q + 2),a)
 
-partial def xAllDisjoint(p: u64,chain: u64):u64 :=
+partial def xAllDisjoint(p:u64,chain:u64):u64 :=
  if p = 0 then chain else
  let ty:=cell(p + 1);
  let a:=if !sliceIsAny(ty) then chain else xPairDisjoint(cell(p + 3),ty,cell(p + 2),chain);
  xAllDisjoint(cell(p + 2),a)
 
-partial def xCheckClauses(c: u64,chain: u64):u64 :=
+partial def xCheckClauses(c:u64,chain:u64):u64 :=
  if c = 0 then chain else
  let a:=xExpr(c,false);
  let ld:=xLoad(0,a);
  let b:=xThree(72,133,192);
  xCheckClauses(cell(c + 5),xCheckedFailAdd(chain,xBranch(132)))
 
-partial def xCheckedEntry(first: u64):u64 :=
+partial def xCheckedEntry(first:u64):u64 :=
  let d:=cgCheckedMain(first);
  if d = 0 then fail(0,"library build requires a 'main' definition") else
  if cell(d + 3) > 2 then fail(pos(cell(d + 1)),"library entry must return u64 or bool") else

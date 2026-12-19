@@ -1,7 +1,7 @@
 -- The zero row and column increase by one. Try to prove that each
 -- interior cell preserves this unit bound against BOTH adjacent cells.
 -- Only the successful induction may strengthen the optimizer's domain.
-partial def waveNear(p: u64,body: u64):bool :=
+partial def waveNear(p:u64,body:u64):bool :=
  let a:=cell(151);
  let k:=smText("(define-fun near ((a (_ BitVec 64)) (b (_ BitVec 64))) Bool (and (bvule a (bvadd b (_ bv1 64))) (bvule b (bvadd a (_ bv1 64))))) ");
  let b:=smName("(define-fun diag () (_ BitVec 64) v",p);
@@ -16,7 +16,7 @@ partial def waveNear(p: u64,body: u64):bool :=
  let j:=put(151,a);
  false
 
-partial def waveExplain(d: u64,near: bool):u64 :=
+partial def waveExplain(d:u64,near:bool):u64 :=
  if cell(4) != 5 then 0 else
  let a:=say(tokenString(cell(d + 1)));
  let b:=say(": bounded matrix; reads:");
@@ -30,7 +30,7 @@ partial def waveExplain(d: u64,near: bool):u64 :=
  let f:=explainLine("  proved: prior cells only, safe arithmetic, cell <= row + column <= 1500");
  explainLine(if near then "  proved by induction: adjacent values differ by at most one" else "  unit difference not established; no such assumption used")
 
-partial def matrixProof(d: u64):u64 :=
+partial def matrixProof(d:u64):u64 :=
  let b:=cell(151);
  let c:=put(152,0);
  let e:=gridDomain(d);

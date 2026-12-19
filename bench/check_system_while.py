@@ -8,25 +8,25 @@ ROOT = Path(__file__).resolve().parents[1]
 FIREC = ROOT / '.fire-build' / 'firec'
 
 SRC = r'''
-partial def zeros(n: u64) : u64 :=
+partial def zeros(n) :=
   let x := n;
   let v := 0;
   while x > 0 {
     x := x / 5;
-    v := v + x
+    v += x
   };
   v
 
-partial def nested(n: u64) : u64 :=
+partial def nested(n) :=
   let i := 0;
   let s := 0;
   while i < n {
     j := 0;
     while j < i {
-      s := s + 1;
-      j := j + 1
+      s += 1;
+      j += 1
     };
-    i := i + 1
+    i += 1
   };
   s
 
@@ -57,13 +57,21 @@ partial def dots(s: u64) : u64 :=
   let i := 0;
   let d := 0;
   while i < n {
-    if rtByte(s + i) = 46 then {
+    if s[i] = 46 then {
       if i = 0 then { return 9 };
       d := d + 1
     };
     i := i + 1
   };
   d
+
+partial def words(n) :=
+  let p := sys_calloc(1, 16);
+  let a := p[[0]] := n;
+  let b := p[[1]] := 3;
+  let c := p[[0]] + p[[1]];
+  let d := sys_free(p);
+  c
 
 partial def main() : u64 :=
   if zeros(100) != 24 then 1 else
@@ -73,7 +81,8 @@ partial def main() : u64 :=
   if primes(1) != 0 then 5 else
   if powmod(10) != 708011 then 6 else
   if dots("a.b.c") != 2 then 7 else
-  if dots(".a") != 9 then 8 else 0
+  if dots(".a") != 9 then 8 else
+  if words(10) != 13 then 9 else 0
 '''
 
 

@@ -1,6 +1,6 @@
 -- The scheduler supplies disjoint destination and five immutable slices
 -- of equal length. All loads and stores stay within those slices.
-partial def gridLoads(i: u64,vector: bool):u64 :=
+partial def gridLoads(i:u64,vector:bool):u64 :=
  if i=5 then 0 else
  let a:=i>=3;
  let op:=if vector then (if a then 4232086528 else 1019282432) else
@@ -12,11 +12,11 @@ partial def gridLoads(i: u64,vector: bool):u64 :=
 
 -- Match the checked expression d+(if x!=y&&u>=d&&l>=d then 1 else 0).
 -- The five resolved argument positions matter, not the function name or inputs.
-partial def gridInputs(e: u64,op: u64,a: u64,b: u64):bool :=
+partial def gridInputs(e:u64,op:u64,a:u64,b:u64):bool :=
  cell(e)>=15&&cell(e)<=20 &&
   wordPairIs(cell(e),neonInput(cell(e+2)),neonInput(cell(e+3)),op,a,b)
 
-partial def gridPairable(body: u64):bool :=
+partial def gridPairable(body:u64):bool :=
  if cell(body)!=10||neonInput(cell(body+2))!=0 then false else
  let a:=cell(body+3);
  if cell(a)!=8||loopSmall(cell(a+3))!=1||loopSmall(cell(a+4))!=0 then false else
@@ -28,7 +28,7 @@ partial def gridPairable(body: u64):bool :=
 -- v0:1 hold diagonal, v2:3 above, v4:5 left. Sign extend each equality
 -- byte in v6 to a mask. Both neighbours>=d iff min(above,left)>=d.
 -- Clear the equal lanes then subtract the all-ones increment mask from d.
-partial def gridPackedHalf(i: u64):u64 :=
+partial def gridPackedHalf(i:u64):u64 :=
  -- umin.8h
  let a:=neonOp(1851812864,i+2,i+2,i+4);
  -- sshll / sshll2
@@ -40,7 +40,7 @@ partial def gridPackedHalf(i: u64):u64 :=
  -- sub.8h
  neonOp(1851819008,i,i,i+2)
 
-partial def gridPackedBlock(pair: bool):u64 :=
+partial def gridPackedBlock(pair:bool):u64 :=
  -- ldr q6 or d6,[x4],#16 or #8
  let x:=emit(if pair then 1019282566 else 4232086662);
  -- ldr q7 or d7,[x5],#16 or #8
@@ -61,7 +61,7 @@ partial def gridPackedBlock(pair: bool):u64 :=
 -- After at least one full vector, the final 1..15 cells can use the same
 -- loop at [length-16, length). Recomputing the overlap is safe: every lane
 -- reads only immutable inputs, and only the destination is written.
-partial def gridTailPointers(i: u64):u64 :=
+partial def gridTailPointers(i:u64):u64 :=
  if i=6 then 0 else
  -- halfwords then bytes
  let a:=if i<4 then 1024 else 0;
@@ -100,7 +100,7 @@ partial def gridPacked():u64 :=
 
 -- The four cells are independent. Visit 1,2,3 at fixed offsets, then 0
 -- with post-indexing to advance the halfword streams once per block.
-partial def gridScalarCell(body: u64,i: u64):bool :=
+partial def gridScalarCell(body:u64,i:u64):bool :=
  -- ldrh
  let a:=if i=0 then 2017494016 else 2034237440+i*1024;
  -- w7,[x1]
@@ -123,7 +123,7 @@ partial def gridScalarCell(body: u64,i: u64):bool :=
  let e:=emit((if i=0 then 2013299712 else 2030043136+i*1024)+c);
  if i=0 then true else gridScalarCell(body,(i+1) % 4)
 
-partial def gridScalarBlock(body: u64):bool :=
+partial def gridScalarBlock(body:u64):bool :=
  let a:=pc();
  -- cmp x6,#4
  let b:=emit(4043313375);
@@ -142,7 +142,7 @@ partial def gridScalarBlock(body: u64):bool :=
  -- cap unrolled code growth in instruction words
  pc()-a<=64
 
-partial def gridSweep(fn: u64,vector: bool):u64 :=
+partial def gridSweep(fn:u64,vector:bool):u64 :=
  let b:=cell(fn+6);
  let c:=pc();
  let d:=if !vector then 0 else (
@@ -180,7 +180,7 @@ partial def gridSweep(fn: u64,vector: bool):u64 :=
 
 -- The native benchmark requests a descriptor, not an unchecked ABI for
 -- scalar Fire functions. The normal map and this export use identical code.
-partial def gridExport(fn: u64):u64 :=
+partial def gridExport(fn:u64):u64 :=
  if cell(5)!=0||fn=0||cell(fn+7)!=0 ||
   (cell(fn+13)!=5&&!(cell(fn+13)=6&&cell(fn+11)=1)) then
   fail(0,"--grid expects one vectorizable checked matrix or @grid def on Apple Silicon") else
