@@ -21,7 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { FIRE_MAX_MMAPS = 32, FIRE_MAX_WFILES = 16 };
+enum { FIRE_MAX_MMAPS = 256, FIRE_MAX_WFILES = 16 };
 
 // ---- CLI & Clock ----
 

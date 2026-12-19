@@ -92,7 +92,7 @@ partial def solve(p:u64):u64 :=
  else if sys_strncmp(a,"sat",3) = 0 && byte(a,3) = 10 && byte(a,4) = 0 then 2 else 0
 
 partial def readSource(p:u64,n:u64,limit:u64):u64 :=
- if n > limit then fail(n,if systemMode() then "source exceeds 512 KiB" else "source exceeds 256 KiB") else
+ if n > limit then fail(n,"source exceeds 512 KiB") else
  let a:=sys_read(0,p + n,limit + 1 - n);
  if a = 0 then n else if a > limit + 1 - n then fail(n,"cannot read input")
  else readSource(p,n + a,limit)
@@ -129,8 +129,8 @@ partial def packageDecls(d:u64,moduleName:u64,hasDef:bool,hasProof:bool):u64 :=
 partial def compileInput(mode:u64):u64 :=
  let b:=put(1,1024);
  let c:=put(4,mode);
-  -- Cross builds and compiler trials consume the full, commented bootstrap.
- let d:=if systemMode() then 524288 else 262144;
+  -- Both checked and system modes accept up to 512 KiB of source.
+ let d:=524288;
  let a:=put(2,newBytes(d + 2));
  let n:=put(3,readSource(a,0,d));
  let e:=parseAll();
