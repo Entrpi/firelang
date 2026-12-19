@@ -3866,10 +3866,10 @@ setWordAt(setWordAt(setWordAt(h3,8,nWl),24,if head=0 then nTail else head),32,nT
 partial def recDescentPushChildren(h:ByteBuf,elOff:u64,i:u64,cnt:u64,isObj:bool,wl:u64,hd:u64,tl:u64):ByteBuf:=
 if i>=cnt||elOff>17592186044384 then setWordAt(setWordAt(setWordAt(h,8,wl),24,hd),32,tl)else
 let idx:=cnt-1-i;
-let offOk:=if isObj then idx<=17592186044416/24&&idx*24<=17592186044384-elOff
-else idx<=17592186044416/8&&idx*8<=17592186044384-elOff;
-if!offOk then setWordAt(setWordAt(setWordAt(h,8,wl),24,hd),32,tl)else
-let ch:=readU64(byteBufBytes(h),if isObj then elOff+idx*24+16 else elOff+idx*8);
+if isObj&&(idx>17592186044416/24||idx*24>17592186044384-elOff)then setWordAt(setWordAt(setWordAt(h,8,wl),24,hd),32,tl)
+else if!isObj&&(idx>17592186044416/8||idx*8>17592186044384-elOff)then setWordAt(setWordAt(setWordAt(h,8,wl),24,hd),32,tl)
+else
+let ch:=if isObj then readU64(byteBufBytes(h),elOff+idx*24+16)else readU64(byteBufBytes(h),elOff+idx*8);
 let h1:=recDescentPushWl(h,wl,ch,hd,tl);
 if byteBufLen(h1)<128||byteBufGet64(h1,2)!=0 then h1 else
 let _t42:=byteBufGet64(h1,1);
@@ -4164,7 +4164,7 @@ let h1:=fAlloc(ha,sp,14,ast,inputVal);
 if byteBufLen(h1)<128||byteBufGet64(h1,2)!=0 then efErrCheck(h1,sp)else
 let fr:=byteBufGet64(h1,3);
 let entOff:=getW2(byteBufBytes(h1),inputVal);
-let fv:=if entOff<=17592186044384 then readU64(byteBufBytes(h1),entOff+16)else 128;
+let fv:=if entOff>17592186044384||byteBufLen(h1)<24||entOff>byteBufLen(h1)-24 then 128 else readU64(byteBufBytes(h1),entOff+16);
 efPack(fset(h1,fr,8,dstEnt),1,fr,argAst,fv)
 else
 if t!=5 then efReturnToErr(h,sp,lit("sort_by/unique_by/min_by/max_by requires an array"))else
@@ -5020,7 +5020,9 @@ else 0
 partial def osDist(pm:Bytes,ctx:MutBytes,n:u64,i:u64,j:u64):bool:=
 if byteLen(ctx)<1024||n>8 then false else if i>=n then true else if j>=i then osDist(pm,ctx,n,i+1,0)else
 let oI:=g64(ctx,216+i*64);let lI:=g64(ctx,224+i*64);let oJ:=g64(ctx,216+j*64);let lJ:=g64(ctx,224+j*64);
-if lI=lJ&&oI<=byteLen(pm)&&lI<=byteLen(pm)-oI&&oJ<=byteLen(pm)&&lI<=byteLen(pm)-oJ&&cmpBytesLoop(pm,oI,pm,oJ,0,lI)=1 then false else osDist(pm,ctx,n,i,j+1)
+if lI=lJ&&oI<=byteLen(pm)&&lI<=byteLen(pm)-oI&&oJ<=byteLen(pm)&&lI<=byteLen(pm)-oJ&&cmpBytesLoop(pm,oI,pm,oJ,0,lI)=1 then false else
+let sI:=g64(ctx,232+i*64);let mI:=g64(ctx,240+i*64);let sJ:=g64(ctx,232+j*64);let mJ:=g64(ctx,240+j*64);
+if mI=mJ&&sI<=byteLen(pm)&&mI<=byteLen(pm)-sI&&sJ<=byteLen(pm)&&mI<=byteLen(pm)-sJ&&cmpBytesLoop(pm,sI,pm,sJ,0,mI)=1 then false else osDist(pm,ctx,n,i,j+1)
 partial def mkOSpec(pm:Bytes,ast:u64,ctx:MutBytes):u64:=
 if byteLen(ctx)<1024||astWord(pm,ast,0)!=12 then 0 else
 let n:=mkOSPairs(pm,astWord(pm,ast,1),0,ctx);if n=0||!osDist(pm,ctx,n,1,0)then 0 else let _0:=s64(ctx,200,n);n
