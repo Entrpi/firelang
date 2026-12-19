@@ -22,6 +22,33 @@ if [ "${host%% *}" = Linux ]; then
         program)
             set --
             imports=$(nm -u "$obj")
+            # Linux x86-64 programs whose undefined symbols are libc-shaped
+            # become standalone static syscall ELFs: no glibc, no ld-linux.
+            static_ok=yes
+            case ${host#* } in x86_64|amd64) ;; *) static_ok=no ;; esac
+            case $imports in *fire_*|*__gmp*|*__libc*) static_ok=no ;; esac
+            if [ "$static_ok" = yes ]; then
+                while IFS= read -r sym; do
+                    [ -z "$sym" ] && continue
+                    case $sym in
+                        write|read|exit|_exit|abort|mmap|brk|open|close|lseek|memcpy|memmove|memset|memcmp|memchr|strlen|strcmp|strncmp|strcpy|strncpy|strcat|strchr|strrchr|atoi|atol|malloc|calloc|free|realloc|putchar|printf) ;;
+                        *) static_ok=no; break ;;
+                    esac
+                done <<EOF
+$(printf '%s\n' "$imports" | awk '{print $NF}')
+EOF
+            fi
+            if [ "$static_ok" = yes ]; then
+                rt=$(mktemp "$(dirname "$obj")/fire-linux-rt.XXXXXXXXXX")
+                trap 'rm -f "$rt"' EXIT
+                python3 -I -B "$root/bootstrap/linux_rt.py" "$rt"
+                set -- -nostdlib -static -e _start -z noexecstack -z noseparate-code --build-id=none
+                case $profile in
+                    release|fast|small) set -- "$@" -s ;;
+                esac
+                ld "$@" "$obj" "$rt" -o "$out"
+                exit $?
+            fi
             os=no; sys_store=no; sys_io=no; sys_math=no; sys_codec=no
             case $imports in *fire_os_*) os=yes ;; esac
             case $imports in *fire_sys_store_*) sys_store=yes ;; esac
