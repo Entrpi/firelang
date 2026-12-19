@@ -152,6 +152,112 @@ int main(void) {
         )
         assert out == want, f'got {out!r}, want {want!r}'
     print('PASS: ARM64 callee-saved x19..x26 parameters verified')
+    check_x64_regressions(compiler)
+
+
+X64_REG_SYSTEM = '''
+partial def helperAdd(buf: u64, pos: u64, lim: u64, pat: u64, tag: u64) : u64 :=
+  if pos >= lim then lim else rtLoad(buf + pos * 8) + pat + tag
+
+-- 8-param framed self-tail function (SysV x64 GPR let-homes >= 16384):
+-- helper results bound to `let` must not shift call arguments in xInvoke.
+partial def scan8(buf: u64, pos: u64, lim: u64, pat: u64, pLen: u64, b0: u64, b1: u64, acc: u64) : u64 :=
+  if pos >= lim then acc else
+  let hit := helperAdd(buf, pos, lim, pat, b0);
+  let nxt := helperAdd(buf, pos + 1, lim, pLen, b1);
+  if hit = 0 then acc else
+  scan8(buf, pos + 1, lim, pat, pLen, b0, b1, acc + hit + nxt)
+
+partial def main(buf: u64, lim: u64) : u64 :=
+  scan8(buf, 0, lim, 10, 20, 30, 40, 0)
+'''
+
+X64_BYTEFIND_LIB = '''
+partial def byteFind(buf: Bytes, i: u64, stop: u64, target: u64) : u64 :=
+  if i >= stop || i >= byteLen(buf) then stop else
+  if byteGet(buf, i) = target then i else
+  byteFind(buf, i + 1, stop, target)
+
+partial def main(buf: Bytes, i: u64, stop: u64, target: u64) : u64 :=
+  byteFind(buf, i, stop, target)
+'''
+
+
+def _x64_runner():
+    sys_name = platform.system()
+    mach = platform.machine().lower()
+    if sys_name == 'Darwin':
+        if mach in ('x86_64', 'amd64'):
+            return '--macos-x64', ['cc', '-arch', 'x86_64'], []
+        if sp.run(['/usr/bin/arch', '-x86_64', '/usr/bin/true'],
+                  stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode == 0:
+            return '--macos-x64', ['cc', '-arch', 'x86_64'], ['/usr/bin/arch', '-x86_64']
+        return None
+    if sys_name == 'Linux' and mach in ('x86_64', 'amd64'):
+        return '--linux-x64', ['cc'], []
+    return None
+
+
+def check_x64_regressions(compiler=FIREC):
+    info = _x64_runner()
+    if info is None:
+        print('SKIP: x64 regressions (no x86-64 execution on this host)')
+        return
+    flag, cc, runner = info
+    with tempfile.TemporaryDirectory(prefix='fire-x64-reg-') as scratch:
+        tmp = Path(scratch)
+        # 1. xInvoke GPR-home arg-shift regression (8-param framed self-tail)
+        obj1 = tmp / 'scan8.o'
+        obj1.write_bytes(sp.check_output([compiler, flag, '--system', 'x64_scan8'],
+                                         input=X64_REG_SYSTEM.encode(), timeout=30))
+        drv1 = tmp / 'drv1.c'
+        drv1.write_text('''#include <assert.h>
+#include <stdint.h>
+extern uint64_t x64_scan8(uint64_t buf, uint64_t lim);
+int main(void) {
+    uint64_t arr[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    uint64_t exp = 0;
+    for (uint64_t pos = 0; pos < 6; pos++) {
+        uint64_t hit = arr[pos] + 10 + 30;
+        uint64_t nxt = (pos + 1 >= 6) ? 6 : (arr[pos + 1] + 20 + 40);
+        exp += hit + nxt;
+    }
+    assert(x64_scan8((uintptr_t)arr, 6) == exp);
+    return 0;
+}
+''')
+        exe1 = tmp / 'drv1'
+        sp.run([*cc, '-O2', str(drv1), str(obj1), '-o', str(exe1)], check=True)
+        sp.run([*runner, str(exe1)], check=True, timeout=30)
+
+        # 2. xlProbe/xlEH multi-bound regression (byteFind with stop > byteLen and stop == 0)
+        obj2 = tmp / 'bf.o'
+        obj2.write_bytes(sp.check_output([compiler, flag, '--lib', 'x64_bf'],
+                                         input=X64_BYTEFIND_LIB.encode(), timeout=30))
+        drv2 = tmp / 'drv2.c'
+        drv2.write_text('''#include <assert.h>
+#include <stdint.h>
+typedef struct { const uint8_t *ptr; uint64_t len; } FireBytes;
+typedef struct { uint64_t value; uint64_t ok; } FireResult;
+extern FireResult x64_bf(const FireBytes *buf, uint64_t i, uint64_t stop, uint64_t target);
+int main(void) {
+    const uint8_t data[10] = "abcdefghij";
+    FireBytes b = { data, 10 };
+    FireResult r1 = x64_bf(&b, 0, 1000000, 'z');
+    assert(r1.ok && r1.value == 1000000);
+    FireResult r2 = x64_bf(&b, 0, 0, 'a');
+    assert(r2.ok && r2.value == 0);
+    FireResult r3 = x64_bf(&b, 0, 10, 'e');
+    assert(r3.ok && r3.value == 4);
+    FireResult r4 = x64_bf(&b, 10, 100, 'a');
+    assert(r4.ok && r4.value == 100);
+    return 0;
+}
+''')
+        exe2 = tmp / 'drv2'
+        sp.run([*cc, '-O2', str(drv2), str(obj2), '-o', str(exe2)], check=True)
+        sp.run([*runner, str(exe2)], check=True, timeout=30)
+    print('PASS: x64 xInvoke GPR-home and xlProbe multi-bound regressions verified')
 
 
 if __name__ == '__main__':

@@ -65,11 +65,12 @@ partial def xInvoke(e:u64,tail:bool,dst:u64):u64:=
     let k:=xMove(dst,cgSlotOf(a));
     let i:=xPass(1,dst);
     xPrintf("%llu",false)) else
+  let n:=dst>=4096&&dst<16384;
   let l:=if b=0 then xIntrinsic(cell(e+1),a) else (
-    let m:=if dst<4096 then 0 else xPass(0,dst);
-    let i:=xPassArgs(a,if dst<4096 then 0 else 1);
+    let m:=if n then xPass(0,dst) else 0;
+    let i:=xPassArgs(a,if n then 1 else 0);
     xCall(b));
-  if dst>=4096&&dst<16384 then 0 else xStore(0,dst)
+  if n then 0 else xStore(0,dst)
 
 -- Always use decimal strings for nat literals: Windows unsigned long is
 -- only 32 bits. mpz_t arguments are addresses, never copied by value.

@@ -103,13 +103,63 @@ theorem xlProbe_missing_pop_corrupts_rsp_and_iv (iv : Fin 16) (limMinus1 : BitVe
   simp only [probeClobberIv, stepInsn, beq_self_eq_true, ↓reduceIte]
   exact ⟨by bv_omega, hdiff⟩
 
+-- Theorem 6 (xgenerate.fire xInvoke): Nat (`mpz_t`) result slots are strictly
+-- in [4096, 16384); callee-saved GPR let-homes (`>= 16384`) are not Nat slots,
+-- so call arguments start at ABI index 0 and every argument slot is preserved.
+def isNatSlotFixed (dst : Nat) : Bool := 4096 ≤ dst && dst < 16384
+def isNatSlotBuggy (dst : Nat) : Bool := 4096 ≤ dst
+
+def callArgSlot (natFn : Nat → Bool) (dst : Nat) (args : List Nat) (abiIdx : Nat) : Option Nat :=
+  if natFn dst then
+    if abiIdx = 0 then some dst else args[abiIdx - 1]?
+  else args[abiIdx]?
+
+theorem xInvoke_gprHome_not_nat_sound (dst : Nat) (args : List Nat) (i : Nat)
+    (h : dst ≥ 16384) :
+    isNatSlotFixed dst = false ∧ callArgSlot isNatSlotFixed dst args i = args[i]? := by
+  have hf : isNatSlotFixed dst = false := by
+    simp only [isNatSlotFixed, Bool.and_eq_false_iff, decide_eq_false_iff_not]
+    right
+    omega
+  refine ⟨hf, ?_⟩
+  simp [callArgSlot, hf]
+
+-- Negative Counterexample 7 (ubuntu-latest files.fire SIGSEGV): treating
+-- `dst = 16384 + 3` (%rbx) as a Nat slot passes the GPR home as ABI arg 0
+-- and shifts real arg 0 to ABI arg 1.
+theorem xInvoke_gprHome_as_nat_unsound :
+    let dst := 16384 + 3
+    let args := [100, 200, 300]
+    callArgSlot isNatSlotBuggy dst args 0 ≠ args[0]? ∧
+    callArgSlot isNatSlotBuggy dst args 1 = args[0]? := by
+  decide
+
+-- Theorem 8 (xloop.fire xlProbe/xlEH): for `i >= stop || i >= len`, probing
+-- `stop > 0 ∧ stop - 1 < len` ensures every iteration `i < stop` satisfies
+-- `i < len`, so eliding the `i >= len` check inside the fast loop is sound.
+theorem xlProbe_or_bounds_sound (stop len i : Nat)
+    (hpos : stop > 0) (hprobe : stop - 1 < len) (hi : i < stop) :
+    i < len := by
+  omega
+
+-- Negative Counterexample 9 (byteFind xlProbe skipping second disjunct):
+-- without probing `stop - 1 < len`, `i = 10` passes `i < stop` (10 < 100)
+-- while violating `i < len` (10 < 10).
+theorem xlProbe_skip_second_bound_unsound :
+    ∃ (len stop i : Nat), i < stop ∧ ¬ (i < len) :=
+  ⟨10, 100, 10, by omega⟩
+
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``encodePush_decode_roundtrip,
     ``encodePop_decode_roundtrip,
     ``xlProbe_pass_restores_rsp_and_iv,
     ``xlProbe_fail_with_pop_restores_rsp_and_iv,
-    ``xlProbe_missing_pop_corrupts_rsp_and_iv
+    ``xlProbe_missing_pop_corrupts_rsp_and_iv,
+    ``xInvoke_gprHome_not_nat_sound,
+    ``xInvoke_gprHome_as_nat_unsound,
+    ``xlProbe_or_bounds_sound,
+    ``xlProbe_skip_second_bound_unsound
   ]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"

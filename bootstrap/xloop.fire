@@ -1280,11 +1280,11 @@ partial def xlHC(cond:u64,iv:u64):u64:=
 partial def xlHH(cond:u64):bool:=
  if cell(cond)=22 then xlHH(cell(cond+2))||xlHH(cell(cond+3)) else
  xlBA(cond)
-partial def xlEH(cond:u64,i:u64,iv:u64):bool:=
+partial def xlEH(cond:u64,i:u64,hc:u64):bool:=
  if cell(cond)=22 then (
-  if !xlEH(cell(cond+2),i,iv) then false else xlEH(cell(cond+3),i,iv)) else
- if xlHL(cond,iv)!=0 then true else
- if xlBA(cond) then xlET(cond,i) else true
+  if !xlEH(cell(cond+2),i,hc) then false else xlEH(cell(cond+3),i,hc)) else
+ if cond=hc then true else
+ if xlBA(cond) then xlET(cond,i) else false
 -- 0 unused, 1 float-bit only (including self-tail passthrough), 2 integer use.
 partial def xlRole(e:u64,p:u64,d:u64,fc:bool):u64:=
  if e=0 then 0 else
@@ -1963,9 +1963,10 @@ partial def xlProbe(d:u64,e:u64,i:u64,iv:u64):bool:=
  let j:=if h>=8 then xByte(65) else 0;
  let k:=xByte(80+h%8);
  let mv:=xlMove(h,b);
- let l:=if xlHdrGe(cell(a+2)) then xlImm(11,h,1) else 0;
+ let hc:=xlHC(cell(a+2),iv);
+ let l:=if xlHdrGe(hc) then xlImm(11,h,1) else 0;
  let c:=put(248,0);
- if !xlEH(cell(a+2),i,iv) then false else
+ if !xlEH(cell(a+2),i,hc) then false else
  if !xlWB(cell(e+4),d,i) then false else
  let f:=if h>=8 then xByte(65) else 0;
  let m:=xByte(88+h%8);
