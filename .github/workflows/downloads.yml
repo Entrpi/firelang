@@ -39,12 +39,37 @@ jobs:
           if [[ $GITHUB_REF_TYPE == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           if [[ $PUBLISH == true ]]; then test "$GITHUB_REF" = refs/heads/main; fi
           if [[ $ATTACH == true ]]; then test "$GITHUB_REF_TYPE" = tag; fi
-      - run: brew install pkg-config z3 gmp cjson shellcheck fd
+      - run: brew install pkg-config gmp cjson shellcheck fd
       - run: shellcheck -x firec bootstrap/project.sh bootstrap/tools-runtime.sh bootstrap/link.sh tools/package_native.sh tools/package_code.sh examples/tools/build.sh examples/tools/build_linux.sh
       - name: Install Zig for cross-linking
         run: |
           python -m pip install --only-binary=:all: ziglang==0.15.2
           python -c 'import ziglang; print(next(iter(ziglang.__path__)))' >> "$GITHUB_PATH"
+      - run: python -I tools/release_solvers.py .fire-build/solvers
+      - name: Use pinned Z3 4.15.4 for host bootstrap and tools
+        run: |
+          host_z3="$PWD/.fire-build/z3-host"
+          mkdir -p "$host_z3/lib/pkgconfig" "$host_z3/bin"
+          cp .fire-build/solvers/macos-arm64/libz3.dylib "$host_z3/lib/libz3.dylib"
+          cp .fire-build/solvers/macos-arm64/z3 "$host_z3/bin/z3"
+          cp .fire-build/solvers/macos-arm64/LICENSE.txt "$host_z3/LICENSE.txt"
+          chmod u+w "$host_z3/lib/libz3.dylib"
+          chmod 755 "$host_z3/bin/z3"
+          install_name_tool -id "$host_z3/lib/libz3.dylib" "$host_z3/lib/libz3.dylib"
+          codesign -f -s - "$host_z3/lib/libz3.dylib"
+          codesign -f -s - "$host_z3/bin/z3"
+          cat > "$host_z3/lib/pkgconfig/z3.pc" <<EOF
+          prefix=$host_z3
+          libdir=\${prefix}/lib
+          Name: z3
+          Description: Pinned Z3 4.15.4 release solver
+          Version: 4.15.4
+          Libs: -L\${libdir} -lz3
+          EOF
+          echo "PKG_CONFIG_PATH=$host_z3/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+          echo "$host_z3/bin" >> "$GITHUB_PATH"
+          PKG_CONFIG_PATH="$host_z3/lib/pkgconfig:${PKG_CONFIG_PATH:-}" pkg-config --modversion z3
+          "$host_z3/bin/z3" --version
       - run: /bin/sh bootstrap/build.sh --seed
       - run: python -B bench/check_inline.py
       - run: python -B bench/check_word_mem.py --arm64-only
@@ -62,7 +87,6 @@ jobs:
       - run: python -B bench/check_bit_wrap.py
       - run: python -B bench/check_hbench.py
       - run: python -B bench/check_audit_policy.py --skip-gates
-      - run: python -I tools/release_solvers.py .fire-build/solvers
       - run: FIRE_Z3_DIR=.fire-build/solvers /bin/sh tools/package_native.sh dist/native
       - run: /bin/sh tools/package_executables.sh dist/agent
       - run: /bin/sh tools/package_tools.sh dist/utilities --macos-arm64 fire
