@@ -488,25 +488,17 @@ partial def loopBit(e: u64, r: u64) : u64 :=
   r
 
 -- Folded [ptr, #imm] via x11, or [ptr, idx, lsl #s]. `mode` = fold + 2*scaled.
-partial def loopLoadEmit(op: u64, mode: u64, w: u64, k: u64, ir: u64, ptrReg: u64, data: u64) : u64 :=
+-- Store ops are load encodings minus 4194304 (bit 22).
+partial def loopMemEmit(op: u64, mode: u64, w: u64, k: u64, ir: u64, ptrReg: u64, data: u64) : u64 :=
   let sh := if mode >= 2 then scalarShift(w, 0) else 0;
+  let st := if op = 133 || op = 135 || op = 45 || op = 83 then 4194304 else 0;
   if mode % 2 = 1 then (
     let adj := emit(2332033024 + sh * 1024 + ir * 65536 + ptrReg * 32 + 11);
-    emit((if op = 132 then 4181721088 else if op = 134 then 3107979264 else 960495616)
-         + (k / w) * 1024 + 11 * 32 + data))
+    emit((if op = 132 || op = 133 then 4181721088 else if op = 134 || op = 135 then 3107979264 else 960495616)
+         - st + (k / w) * 1024 + 11 * 32 + data))
   else
-    emit((if op = 44 then 3093329920 else if op = 134 then 3093325824 else if op = 132 then 4167067648 else 945842176)
-         + (if mode >= 2 then 4096 else 0) + ir * 65536 + ptrReg * 32 + data)
-
-partial def loopStoreEmit(op: u64, mode: u64, w: u64, k: u64, ir: u64, ptrReg: u64, data: u64) : u64 :=
-  let sh := if mode >= 2 then scalarShift(w, 0) else 0;
-  if mode % 2 = 1 then (
-    let adj := emit(2332033024 + sh * 1024 + ir * 65536 + ptrReg * 32 + 11);
-    emit((if op = 133 then 4177526784 else if op = 135 then 3103784960 else 956301312)
-         + (k / w) * 1024 + 11 * 32 + data))
-  else
-    emit((if op = 45 then 3089135616 else if op = 135 then 3089131520 else if op = 133 then 4162873344 else 941647872)
-         + (if mode >= 2 then 4096 else 0) + ir * 65536 + ptrReg * 32 + data)
+    emit((if op = 44 || op = 45 then 3093329920 else if op = 134 || op = 135 then 3093325824 else if op = 132 || op = 133 then 4167067648 else 945842176)
+         - st + (if mode >= 2 then 4096 else 0) + ir * 65536 + ptrReg * 32 + data)
 
 partial def loopF64Store(fold: u64, scaled: u64, k: u64, ir: u64, base: u64, fd: u64) : u64 :=
   if fold != 0 && scaled != 0 then (
@@ -533,7 +525,7 @@ partial def loopLoad(e: u64, r: u64) : u64 :=
   let ir := loopExpr(if scaled != 0 then scaled else idxE, loopFree(r, sr));
   if ir = 32 then 32 else
   let ptrReg := if op != 44 && cell(213) = sr + 1 then cell(214) else loopSlicePtr(a, sr);
-  let ld := loopLoadEmit(op, (if fold then 1 else 0) + (if scaled != 0 then 2 else 0), w, k, ir, ptrReg, r);
+  let ld := loopMemEmit(op, (if fold then 1 else 0) + (if scaled != 0 then 2 else 0), w, k, ir, ptrReg, r);
   r
 
 -- Folded stores. Float str cannot take the integer #imm form, so restore k onto ir first.
@@ -562,7 +554,7 @@ partial def loopStore(e: u64, r: u64) : u64 :=
   let vr := loopExpr(val, loopFree(loopFree(r, sr), ir));
   if vr = 32 then 32 else
   let ptrReg := loopSlicePtr(a, sr);
-  let st := loopStoreEmit(op, (if fold then 1 else 0) + (if scaled != 0 then 2 else 0), w, k, ir, ptrReg, vr);
+  let st := loopMemEmit(op, (if fold then 1 else 0) + (if scaled != 0 then 2 else 0), w, k, ir, ptrReg, vr);
   let mv := if op = 45 || op = 135 then emit(704644064 + vr * 65536 + r)
             else if op = 133 then movReg(r, vr) else emit(2453675008 + vr * 32 + r);
   r)
