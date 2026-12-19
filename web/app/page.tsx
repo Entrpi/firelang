@@ -48,6 +48,7 @@ export default function Home() {
             <p>Fire compiles to native executables for Linux, Windows and macOS. The compiled program runs without Python, JavaScript or Zig.</p>
             <p>Run these commands from a <a href="https://github.com/justrach/firelang"><u>Fire checkout</u></a>. On Windows, use <code>.\firec.cmd</code> instead of <code>./firec</code>.</p>
             <a className="text-link" href="/skill.md" type="text/markdown">Read the agent guide <ArrowRight size={16} /></a>
+            <a className="text-link" href="/changelog">View release changelog <ArrowRight size={16} /></a>
           </div>
           <div className="instructions">
             <details open>
@@ -57,7 +58,7 @@ export default function Home() {
               <p>On Windows, run <code>.\ring.exe</code>. The cursor advances to 7, then wraps to 0.</p>
             </details>
             <details>
-              <summary>Start a project with Fire 0.0.3.7</summary>
+              <summary>Start a project with Fire 0.0.3.8</summary>
               <p>With Fire on your PATH, use <code>ainit</code> to create a working main function, a proof test and an <code>AGENTS.md</code> guide. Use <code>init</code> to skip the guide.</p>
               <pre>{`fire doctor\nfire ainit hello\ncd hello\nfire rules\nfire lint --strict\nfire check --json\nfire test\nfire run\nfire build --release`}</pre>
               <p>Edit <code>src/main.fire</code>. The starter prints <code>main() = 42</code>. Scalar linting requires Python 3.9+ and Z3. Release builds go in <code>target/release/</code>. All profiles check proofs.</p>

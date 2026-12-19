@@ -32,7 +32,9 @@ mkdir "$work/docs"
 cp docs/fire-code.md "$work/docs/"
 # Optional portable driver and preview lab; not on the native agent path.
 mkdir "$work/proofs"
-cp proofs/Replay.lean "$work/proofs/"
+for name in Replay Extract Frame JumpThread BranchCse X64Probe; do
+    cp "proofs/$name.lean" "$work/proofs/"
+done
 cp "$(command -v z3)" "$work/lib/z3"
 cp fire syntax.py check.py proof.py verify.py lint.py backend.py native.py leaf.py arm64.py macho.py darwin.py \
    zig_port.py zig_bindings.py wasm.py wasm_bindings.py "$work/"

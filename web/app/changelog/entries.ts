@@ -1,0 +1,321 @@
+export type ChangeCategory =
+  | 'Formal Proofs'
+  | 'Pure-Fire CLIs'
+  | 'Compiler'
+  | 'Runtime'
+  | 'Audit & Safety';
+
+export interface ChangeHighlight {
+  category: ChangeCategory;
+  title: string;
+  detail: string;
+}
+
+export interface ReleaseEntry {
+  version: string;
+  tag: string;
+  date: string;
+  isoDate: string;
+  latest?: boolean;
+  title: string;
+  summary: string;
+  note?: string;
+  metrics?: { label: string; value: string }[];
+  highlights: ChangeHighlight[];
+  releaseUrl: string;
+}
+
+const RELEASES_BASE = 'https://github.com/justrach/firelang/releases/tag/';
+
+export const changelog: ReleaseEntry[] = [
+  {
+    version: '0.0.3.8',
+    tag: 'v0.0.3.8',
+    date: '19 December 2026',
+    isoDate: '2026-12-19',
+    latest: true,
+    title: 'Pure-Fire drop-in CLIs, Lean 4 pass soundness proofs, and Wave 3 codegen',
+    summary:
+      'Migrates fdu, ffd, fgrep, fjq, and fawk to standalone checked pure Fire atop a thin generic OS runtime, adds three zero-sorry Lean 4 compiler-soundness proof modules with a hard Lean.collectAxioms CI gate, fixes six compiler bugs plus Z3 5.x version detection, and ships cross-platform hbench compiler rounds.',
+    note: 'Supersedes the unpublished v0.0.3.7 tag, whose macOS CI run hit Z3 5.5.0 wall-clock contention while compiling five pure-Fire CLIs in parallel.',
+    metrics: [
+      { label: 'Drop-in parity', value: '192 / 192' },
+      { label: 'Real-world fuzz', value: '2,037 cases' },
+      { label: 'Lean 4 theorems', value: '21 audited' },
+      { label: 'Bootstrap limit', value: '< 512 KiB' },
+    ],
+    highlights: [
+      {
+        category: 'Pure-Fire CLIs',
+        title: 'Standalone drop-ins off tools_os.c',
+        detail:
+          'fdu, ffd, fgrep, fjq, and fawk now compile directly via firec build --release from examples/tools/pure/*.fire atop runtime/os.c, runtime/heap.c, and runtime/float.c. Per-binary --axioms reports 14/24/22/18/19 standard imports with zero non-standard symbols. Zero-normalizer differential suites pass 192/192 and bench/dropin/test_realworld_fuzz.py adds 2,037 adversarial cases (739 under --quick in CI).',
+      },
+      {
+        category: 'Formal Proofs',
+        title: 'Zero-sorry Lean 4 pass models and axiom gate',
+        detail:
+          'Added proofs/JumpThread.lean (6 theorems), proofs/BranchCse.lean (10 theorems), and proofs/X64Probe.lean (5 theorems) covering both soundness invariants and concrete negative counterexamples. Every theorem is checked via Lean.collectAxioms to depend only on {propext, Classical.choice, Quot.sound}. Wired .github/workflows/proofs.yml and bench/check_audit_policy.py --lean-only --require-lean, and packaged all six proofs/*.lean files in tools/package_code.sh.',
+      },
+      {
+        category: 'Compiler',
+        title: 'Six compiler bug fixes and Z3 5.x tactic fix',
+        detail:
+          'Fixed helper inlining in bootstrap/fold.fire, loopReset and top-level cell(165) jump-threading guards in bootstrap/loop.fire, deferred loopSlicePtr / branch CSE isolation preserving f64 LICM, xlSH/xlPK handle pinning and xlProbe failure stack pops in bootstrap/xloop.fire, top-level-only x64 jump-threading and catch-all landing (#88), and #eval printf formats in bootstrap/generate.fire. Updated bootstrap/proof.fire to enable the integer-BV tactic on Z3 5.x (-6 B stripped size) and defaulted examples/tools/build.sh to sequential builds in CI.',
+      },
+      {
+        category: 'Runtime',
+        title: 'Wave 3a–3d primitives and checked services (PR #28)',
+        detail:
+          'Includes checked u64 bitwise ops, inline ByteBuf/Float ops, Io.getcwd/mapFile/Dir.readbulk, general multi-branch loopStateBody, loopStateStart hoisting, generic nbByteFindEither NEON byte search, and checked Store, Clock, F32, Console.Read, and Metal 3+4 services alongside macOS ARM64 (Rounds 1–24), Linux x64 (Rounds 5–19), and Windows x64 (Rounds 8–19) hbench optimizations.',
+      },
+      {
+        category: 'Audit & Safety',
+        title: 'AGENTS.md Rules 1–13 and automated policy checks',
+        detail:
+          'Enforces the C-runtime boundary (runtime/os.c, heap.c, float.c only), zero tracked assembly for kernels and drop-ins, retired synthetic harness guards (tools_blood.py / scale_blood.py), honest --axioms + nm/otool disclosure, matched-concurrency benchmarking, and explicit model-level vs full-compiler TCB separation following anthropics/rattle.',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.0.3.8',
+  },
+  {
+    version: '0.0.3.6',
+    tag: 'v0.0.3.6',
+    date: '18 December 2026',
+    isoDate: '2026-12-18',
+    title: 'Checked byte/word slices, AtomicWords, and 12 NEON/SWAR kernels',
+    summary:
+      'Migrated the five CLI utilities and eleven Files.* / #eval tools.* operations off --system and hand-written assembly onto Z3-proved --lib core Fire modules with compiler-emitted checked ARM64 NEON/SWAR kernels.',
+    highlights: [
+      {
+        category: 'Runtime',
+        title: 'Checked Bytes, MutBytes, Words, MutWords, and AtomicWords',
+        detail:
+          'Added Z3-proved slice primitives in bootstrap/slice.fire and bootstrap/atomics.fire with uninterpreted slice sorts to eliminate bit-blasting stalls and accurate AtomicWords effect tracking.',
+      },
+      {
+        category: 'Compiler',
+        title: '12 compiler-emitted checked ARM64 NEON/SWAR kernels',
+        detail:
+          'Added generic checked kernels in bootstrap/neon_bytes.fire plus differential NEON/SWAR (check_bytes_neon.py) and 8-thread contention (check_checked_bytes_atomics.py) verification across macOS ARM64, Linux ARM64, and Linux x86-64.',
+      },
+      {
+        category: 'Pure-Fire CLIs',
+        title: 'Zero---system, zero-.s transition step',
+        detail:
+          'Rebuilt fgrep, ffd, fdu, fjq, and fawk onto Z3-proved --lib modules paired with the transitional tools_os.c wrapper (subsequently replaced by pure-Fire standalone CLIs in 0.0.3.8).',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.0.3.6',
+  },
+  {
+    version: '0.0.3.4',
+    tag: 'v0.0.3.4',
+    date: '18 December 2026',
+    isoDate: '2026-12-18',
+    title: 'Linux x64 and ARM64 Files.*, #eval tools.*, and CLI utilities',
+    summary:
+      'Brought checked Files.* operations, #eval tools.*, and native CLI builds to Linux x86-64 and ARM64 alongside full checked language atomics across all six native targets.',
+    highlights: [
+      {
+        category: 'Runtime',
+        title: 'Linux OS abstractions and packaged runtime/tools.a',
+        detail:
+          'Added O_NOFOLLOW/fstatat/fdopendir scanning, SSE2/NEON line counting, and POSIX pthread worker fan-out for Linux x64 and ARM64.',
+      },
+      {
+        category: 'Pure-Fire CLIs',
+        title: 'Zero third-party C JSON dependencies on Linux',
+        detail:
+          'Enabled examples/tools/build.sh on Linux x86-64 and ARM64 for fgrep, ffd, fdu, fjq, fawk, and fnav, with live Atomic/parFor and Files.* CI smoke checks.',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.0.3.4',
+  },
+  {
+    version: '0.0.3.3',
+    tag: 'v0.0.3.3',
+    date: '18 December 2026',
+    isoDate: '2026-12-18',
+    title: 'Complete checked atomics, inline parFor, and pure-Fire JSON',
+    summary:
+      'Completed checked atomic primitives across all six targets, added inline frame-free ARM64 RangeFn loops, exposed seven checked Files.* functions, and replaced libcjson with a native Fire RFC 8259 JSON engine.',
+    highlights: [
+      {
+        category: 'Runtime',
+        title: 'Full checked atomics and macOS dispatch_apply_f',
+        detail:
+          'Added atomicStore, atomicSwap, atomicSub, atomicAnd, atomicOr, and atomicXor alongside atomicLoad, atomicAdd, atomicMax, atomicMin, and atomicCas.',
+      },
+      {
+        category: 'Runtime',
+        title: 'Seven checked Files.* functions under uses [Files.Read]',
+        detail:
+          'Exposed thread-safe countLines, sumColumn, sumCsv, fileBytes, countFiles, jsonCount, and jsonSum, callable inside parFor workers.',
+      },
+      {
+        category: 'Pure-Fire CLIs',
+        title: 'Native Fire RFC 8259 JSON parser and serializer',
+        detail:
+          'Replaced libcjson across fjq, tools.selectJson, Files.jsonCount, and Files.jsonSum using a 64 KiB slab arena and buffered serializer.',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.0.3.3',
+  },
+  {
+    version: '0.0.3.2',
+    tag: 'v0.0.3.2',
+    date: '17 December 2026',
+    isoDate: '2026-12-17',
+    title: 'x64 SSE2 byte sums and BSR threshold lookups',
+    summary:
+      'Improved x64 code generation (#22) with 16-byte SSE2 byte-sum loops in --system builds and direct bit-scan indexing for validated integer threshold tables.',
+    highlights: [
+      {
+        category: 'Compiler',
+        title: '16-byte SSE2 interleaved byte sums on x64',
+        detail:
+          'Vectorizes eligible one-, two-, and four-accumulator loops without requiring AVX2, keeping the scalar path for short tails.',
+      },
+      {
+        category: 'Compiler',
+        title: 'Highest-set-bit threshold lookups',
+        detail:
+          'Indexes validated threshold tables via bit scan while preserving zero semantics, benefiting checked Windows x64 code as well.',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.0.3.2',
+  },
+  {
+    version: '0.0.3.1',
+    tag: 'v0.0.3.1',
+    date: '17 December 2026',
+    isoDate: '2026-12-17',
+    title: 'Checked errors, crash-recovery storage tests, and incremental checks',
+    summary:
+      'Added throws/try/defer checked error handling, deterministic fault-injecting Disk storage testing, and SQLite-backed incremental proof caching.',
+    highlights: [
+      {
+        category: 'Compiler',
+        title: 'Checked errors with throws, try, and defer',
+        detail:
+          'Native functions returning u64, bool, nat, or Buffer can declare throws; Z3 proves unreachable error branches and defer runs cleanup on both normal and error exits.',
+      },
+      {
+        category: 'Runtime',
+        title: 'Deterministic Disk crash testing (macOS and Linux)',
+        detail:
+          'In-memory fault injection at individual byte offsets with optional persistent storage via FIRE_DISK_DIR inside a dedicated private directory.',
+      },
+      {
+        category: 'Audit & Safety',
+        title: 'Incremental proof caching (fire check --incremental --json)',
+        detail:
+          'Reuses eligible cached proofs and reports hit/miss counts while keeping builds independently proof-checked.',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.0.3.1',
+  },
+  {
+    version: '0.0.3',
+    tag: 'v0.0.3',
+    date: '17 December 2026',
+    isoDate: '2026-12-17',
+    title: 'Default checked Words/MutWords slices and --lib C ABI defenses',
+    summary:
+      'Promoted borrowed Words and MutWords slices, FireResult { value, ok } ABI guards, Zig bindings, and checked ARM64 NEON lowering into default checked Fire (#19, #20).',
+    highlights: [
+      {
+        category: 'Runtime',
+        title: 'Zero-copy checked slices and non-aliasing proofs',
+        detail:
+          'Enforces wordLen/wordGet/wordSet bounds and pairwise (MutWords, slice) disjointness in Z3.',
+      },
+      {
+        category: 'Audit & Safety',
+        title: 'Checked --lib ABI and fire zig-lib --symbol',
+        detail:
+          'Emits non-null, length-limit, non-wraparound, disjointness, and runtime requires guards returning FireResult { value, ok }.',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.0.3',
+  },
+  {
+    version: '0.0.2.2',
+    tag: 'v0.0.2.2',
+    date: '17 December 2026',
+    isoDate: '2026-12-17',
+    title: '32-lane ARM64 NEON kernels and safety fuzzing',
+    summary:
+      'Folded ARM64 frame binary immediates and [xReg, #offset] accesses (#15), widened NEON search/argmax to 32 lanes with 4-lane accept (#16), added dual guard-page and callee-saved canary tests (#17), and lowered 32-float NEON fcmgt.4s scans (#18).',
+    highlights: [
+      {
+        category: 'Compiler',
+        title: 'Frame folding and widened NEON lowering',
+        detail:
+          'General ARM64 addressing folds and 32-lane search, argmax, word accept, and FP32 threshold scans.',
+      },
+      {
+        category: 'Audit & Safety',
+        title: 'Guard-page, canary, and differential fuzz checks',
+        detail:
+          'Verified emitted NEON loops against scalar references with dual guard pages and AAPCS64 callee-saved register canaries.',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.0.2.2',
+  },
+  {
+    version: '0.0.2.1',
+    tag: 'v0.0.2.1',
+    date: '17 December 2026',
+    isoDate: '2026-12-17',
+    title: '32-bit rtWord intrinsics and initial NEON loops',
+    summary:
+      'Added 32-bit rtWord and rtSetWord memory operations on ARM64 and x64 (#11), indexed ARM64 addressing (#12), register-resident parameters across calls (#13), and initial NEON word search and FP32 argmax loops (#14).',
+    highlights: [
+      {
+        category: 'Compiler',
+        title: 'rtWord / rtSetWord and register-resident parameters',
+        detail:
+          'Reduced memory traffic across ARM64 and x64 while laying groundwork for checked slice lowering.',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.0.2.1',
+  },
+  {
+    version: '0.2.0',
+    tag: 'v0.2.0',
+    date: '17 December 2026',
+    isoDate: '2026-12-17',
+    title: 'Multi-platform native CLI kits',
+    summary:
+      'Shipped self-contained fire-VERSION-OS-ARCH kits with bundled Z3 across macOS, Linux, and Windows (x64 and ARM64), alongside fire init, lint --strict, rules, and transpile.',
+    highlights: [
+      {
+        category: 'Compiler',
+        title: 'Offline native kits and SHA256SUMS',
+        detail:
+          'Packaged the native compiler and pinned Z3 solver with offline install.sh / install.ps1 installers.',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.2.0',
+  },
+  {
+    version: '0.1.0',
+    tag: 'v0.1.0',
+    date: '16 December 2026',
+    isoDate: '2026-12-16',
+    title: 'Initial public release',
+    summary:
+      'First tagged release of Fire with the Apple Silicon fire-executables bundle (firelang, firecode, and ACP v2 adapter) and standalone fire-tools archives.',
+    highlights: [
+      {
+        category: 'Pure-Fire CLIs',
+        title: 'Apple Silicon agent bundle and standalone utilities',
+        detail:
+          'Published fire-executables-0.1.0-macos-arm64.tar.gz and cross-platform fire-tools archives verified by SHA256SUMS.',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.1.0',
+  },
+];

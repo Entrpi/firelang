@@ -36,17 +36,27 @@ link_tool() {
     mv -f "$work/$target_bin" "$out/$target_bin"
 }
 
-# Pure-Fire drop-in CLIs built in parallel
-set --
-for tool in fgrep ffd fdu fjq fawk; do
-    ./firec build --release "examples/tools/pure/$tool.fire" -o "$out/$tool" &
-    set -- "$@" "$!"
-done
-failed=0
-for pid do
-    wait "$pid" || failed=1
-done
-[ "$failed" = 0 ] || exit 1
+# Pure-Fire drop-in CLIs (sequential in CI to avoid Z3 wall-clock contention on 3-vCPU runners)
+jobs=${FIRE_TOOLS_JOBS:-}
+if [ -z "$jobs" ]; then
+    if [ -n "${CI:-}" ]; then jobs=1; else jobs=5; fi
+fi
+if [ "$jobs" -le 1 ]; then
+    for tool in fgrep ffd fdu fjq fawk; do
+        ./firec build --release "examples/tools/pure/$tool.fire" -o "$out/$tool"
+    done
+else
+    set --
+    for tool in fgrep ffd fdu fjq fawk; do
+        ./firec build --release "examples/tools/pure/$tool.fire" -o "$out/$tool" &
+        set -- "$@" "$!"
+    done
+    failed=0
+    for pid do
+        wait "$pid" || failed=1
+    done
+    [ "$failed" = 0 ] || exit 1
+fi
 
 # fnav (preserved)
 sed '/^-- Use cJSON/,$d' harness/base.fire > "$work/base.fire"

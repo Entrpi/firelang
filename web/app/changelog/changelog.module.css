@@ -1,0 +1,113 @@
+.page { padding-block: clamp(48px, 6vw, 92px) 96px; min-height: calc(100svh - var(--bar) - 95px); }
+.hero { border-bottom: 1px solid var(--line); padding-bottom: clamp(28px, 3.6vw, 48px); margin-bottom: clamp(28px, 3.6vw, 48px); }
+.hero h1 { font-size: clamp(52px, 6.6vw, 84px); letter-spacing: -.045em; line-height: 1.02; margin: 0 0 .28em; }
+.lead { font-size: clamp(17px, 1.4vw, 20px); color: #d6d2cf; max-width: 62ch; line-height: 1.6; }
+.metaLinks { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 22px; font-size: 14px; }
+.metaLinks a { display: inline-flex; align-items: center; gap: 7px; color: #ff905d; font-weight: 500; }
+.metaLinks a:hover { color: white; text-decoration: underline; text-underline-offset: .25em; }
+
+.boundary {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 20px 24px;
+  margin-bottom: clamp(32px, 4vw, 54px);
+}
+.boundary h2 { font-size: 15px; font-weight: 600; letter-spacing: -.01em; margin-bottom: 8px; }
+.boundary p { font-size: 14px; color: var(--sub); line-height: 1.65; max-width: 82ch; }
+.boundary code { color: #f1edea; font-size: 13px; }
+
+.timeline { display: flex; flex-direction: column; }
+.entry {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 24px 48px;
+  padding-block: clamp(28px, 3.4vw, 44px);
+  border-top: 1px solid var(--line);
+  scroll-margin-top: calc(var(--bar) + 20px);
+}
+.entry:first-child { border-top: none; padding-top: 0; }
+.aside { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.versionRow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.version { font: 600 20px/1.2 var(--font-mono), monospace; color: var(--ink); letter-spacing: -.02em; }
+.version:hover { color: var(--accent); }
+.latest {
+  font: 500 11px/1 var(--font-mono), monospace;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  color: #1e0a02;
+  background: var(--accent);
+  padding: 5px 8px;
+  border-radius: 999px;
+}
+.date { font: 13px/1.5 var(--font-mono), monospace; color: #bcb3ad; }
+.releaseLink {
+  margin-top: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--sub);
+}
+.releaseLink:hover { color: white; text-decoration: underline; text-underline-offset: .25em; }
+
+.body h2 { font-size: clamp(26px, 2.5vw, 36px); letter-spacing: -.035em; line-height: 1.15; margin-bottom: 12px; }
+.summary { font-size: 16px; color: #d6d2cf; line-height: 1.65; max-width: 68ch; }
+.note {
+  margin-top: 14px;
+  font-size: 13px;
+  color: #c9beb8;
+  background: #171413;
+  border: 1px solid #3a2a23;
+  border-radius: 8px;
+  padding: 10px 14px;
+  max-width: 68ch;
+  line-height: 1.55;
+}
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 20px;
+  max-width: 68ch;
+}
+.metric {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+.metricValue { display: block; font: 600 18px/1.25 var(--font-mono), monospace; color: var(--ink); font-variant-numeric: tabular-nums; }
+.metricLabel { display: block; font-size: 12px; color: var(--sub); margin-top: 3px; }
+
+.list { list-style: none; padding: 0; margin: 22px 0 0; display: grid; gap: 14px; max-width: 72ch; }
+.item { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 8px 16px; align-items: baseline; }
+.badge {
+  font: 500 11px/1.4 var(--font-mono), monospace;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: #ff905d;
+  background: #23140f;
+  border: 1px solid #4c2719;
+  border-radius: 6px;
+  padding: 3px 8px;
+  text-align: center;
+  white-space: nowrap;
+}
+.itemBody h3 { font-size: 15px; font-weight: 550; letter-spacing: -.015em; margin-bottom: 3px; color: var(--ink); }
+.itemBody p { font-size: 14px; color: var(--sub); line-height: 1.6; }
+
+@media (max-width: 860px) {
+  .entry { grid-template-columns: 1fr; gap: 16px; }
+  .aside { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+  .releaseLink { margin-top: 0; }
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 560px) {
+  .item { grid-template-columns: 1fr; gap: 6px; }
+  .badge { justify-self: start; }
+  .metrics { grid-template-columns: 1fr 1fr; }
+}
