@@ -4958,24 +4958,25 @@ if byteGet64(st,hO+hs*32+16)!=5||vn>=4503599627370496||dv>=4503599627370496 then
 let z1:=byteSet64(st,hO+hs*32+24,vn+(dv-1));faSy1(b,st,s+1)
 partial def faSw1(b:Bytes,i:u64,lim:u64,fs:u64,mRs:u64,g:u64,fs0:u64,st:MutBytes) :u64
 requires lim<=1073741824&&i<=lim+16&&lim+8<=byteLen(b)&&byteLen(st)>=70144&&g<=62&&fs0<=lim+8:=
-let m7f:=9187201950435737471;let hi:=9259542123273814144;let m60:=6944656592455360608;
+let m7f:=9187201950435737471;let hi:=9259542123273814144;
 if i>lim then (if g=62 then i*2+1 else i*2) else
 if g<62 then (
-let hit:=bitXor(bitAnd(bitOr(byteGet64(b,i),bitAnd(byteGet64(b,i),m7f)+m60),hi),hi);
+let hit:=(let w:=byteGet64(b,i);bitXor(bitAnd(bitOr(w,bitAnd(w,m7f)+6944656592455360608),hi),hi));
 if hit=0 then faSw1(b,i+8,lim,fs,mRs,g,fs0,st) else
 let p:=i+bitShr(ctz(hit),3);
 if g>0 then (if byteGet(b,p)=fs then faSw1(b,if bitAnd(hit,hit-1)=0 then i+8 else p+1,lim,fs,mRs,g-1,p+1,st) else i*2) else
 if fs0>lim||p<=fs0||p-fs0>7 then i*2 else
-if bitAnd(byteGet64(b,fs0),byteGet64(st,5376+bitAnd(bitShr(byteGet32(b,fs0)*2654435761,22),1023)*32))!=byteGet64(st,5376+bitAnd(bitShr(byteGet32(b,fs0)*2654435761,22),1023)*32+8) then i*2 else
-let vn:=byteGet64(st,5376+bitAnd(bitShr(byteGet32(b,fs0)*2654435761,22),1023)*32+24);
+let sl:=5376+bitAnd(bitShr(byteGet32(b,fs0)*2654435761,22),1023)*32;
+if bitAnd(byteGet64(b,fs0),byteGet64(st,sl))!=byteGet64(st,sl+8) then i*2 else
+let vn:=byteGet64(st,sl+24);
 if vn=0||vn>=1073741824 then i*2 else
-let z:=byteSet64(st,5376+bitAnd(bitShr(byteGet32(b,fs0)*2654435761,22),1023)*32+24,vn+1);
+let z:=byteSet64(st,sl+24,vn+1);
 faSw1(b,if bitAnd(hit,hit-1)=0 then i+8 else p+1,lim,fs,mRs,62,p+1,st))
 else
-let hr:=bitXor(bitAnd(bitOr(bitAnd(bitXor(byteGet64(b,i),mRs),m7f)+m7f,bitXor(byteGet64(b,i),mRs)),hi),hi);
+let hr:=(let x:=bitXor(byteGet64(b,i),mRs);bitXor(bitAnd(bitOr(bitAnd(x,m7f)+m7f,x),hi),hi));
 if hr!=0 then (let pr:=i+bitShr(ctz(hr),3);faSw1(b,pr+1,lim,fs,mRs,bitAnd(byteGet64(st,4520),31),pr+1,st))
 else if i+8>lim then (i+8)*2+1 else
-let h2:=bitXor(bitAnd(bitOr(bitAnd(bitXor(byteGet64(b,i+8),mRs),m7f)+m7f,bitXor(byteGet64(b,i+8),mRs)),hi),hi);
+let h2:=(let x:=bitXor(byteGet64(b,i+8),mRs);bitXor(bitAnd(bitOr(bitAnd(x,m7f)+m7f,x),hi),hi));
 if h2=0 then faSw1(b,i+16,lim,fs,mRs,62,fs0,st) else
 let p2:=i+8+bitShr(ctz(h2),3);faSw1(b,p2+1,lim,fs,mRs,bitAnd(byteGet64(st,4520),31),p2+1,st)
 partial def faD1(inp:Bytes,p:Bytes,st:MutBytes,pos:u64,g0:u64,fs:u64,rs:u64) :u64 :=
@@ -4988,23 +4989,23 @@ if faR1(inp,st,ls,re,fs,byteGet64(st,4488),byteGet64(st,4496))=9 then (if faSy1(
 let zs:=faSd1(inp,st,byteGet64(st,0),byteGet64(st,8),fs);faD1(inp,p,st,if re<n then re+1 else n,bitAnd(byteGet64(st,4520),31),fs,rs)
 partial def faSwK(b:Bytes,i:u64,lim:u64,fkd:u64,mRs:u64,g:u64,fs0:u64,st:MutBytes) :u64
 requires lim<=1073741824&&i<=lim+16&&lim+8<=byteLen(b)&&byteLen(st)>=70144&&g<=62&&fs0<=lim+8:=
-let m7f:=9187201950435737471;let hi:=9259542123273814144;let m60:=6944656592455360608;
+let m7f:=9187201950435737471;let hi:=9259542123273814144;
 if i>lim then (if g=62 then i*4+1 else i*4+2) else
 if g<62 then (
-let hit:=bitXor(bitAnd(bitOr(byteGet64(b,i),bitAnd(byteGet64(b,i),m7f)+m60),hi),hi);
+let hit:=(let w:=byteGet64(b,i);bitXor(bitAnd(bitOr(w,bitAnd(w,m7f)+6944656592455360608),hi),hi));
 if hit=0 then faSwK(b,i+8,lim,fkd,mRs,g,fs0,st) else
 let p:=i+bitShr(ctz(hit),3);
 if g>0 then (if byteGet(b,p)!=bitAnd(fkd,255) then i*4+2 else if g=32 then (p+1)*4 else faSwK(b,if bitAnd(hit,hit-1)=0 then i+8 else p+1,lim,fkd,mRs,g-1,p+1,st)) else
 if fs0>lim||p<=fs0||p-fs0>7 then i*4+2 else
-if bitAnd(byteGet64(b,fs0),byteGet64(st,5376+bitAnd(bitShr(byteGet32(b,fs0)*2654435761,22),1023)*32))!=byteGet64(st,5376+bitAnd(bitShr(byteGet32(b,fs0)*2654435761,22),1023)*32+8) then i*4+2 else
-let vd:=byteGet64(st,5376+bitAnd(bitShr(byteGet32(b,fs0)*2654435761,22),1023)*32+16);
-if vd=2 then faSwK(b,if bitAnd(hit,hit-1)=0 then i+8 else p+1,lim,fkd,mRs,62,p+1,st) else
-if vd=1 then (if bitAnd(bitShr(fkd,16),31)=0 then (p+1)*4 else faSwK(b,if bitAnd(hit,hit-1)=0 then i+8 else p+1,lim,fkd,mRs,31+bitAnd(bitShr(fkd,16),31),p+1,st)) else i*4+2)
+let sl:=5376+bitAnd(bitShr(byteGet32(b,fs0)*2654435761,22),1023)*32;
+if bitAnd(byteGet64(b,fs0),byteGet64(st,sl))!=byteGet64(st,sl+8) then i*4+2 else
+if byteGet64(st,sl+16)=2 then faSwK(b,if bitAnd(hit,hit-1)=0 then i+8 else p+1,lim,fkd,mRs,62,p+1,st) else
+if byteGet64(st,sl+16)=1 then (if bitAnd(bitShr(fkd,16),31)=0 then (p+1)*4 else faSwK(b,if bitAnd(hit,hit-1)=0 then i+8 else p+1,lim,fkd,mRs,31+bitAnd(bitShr(fkd,16),31),p+1,st)) else i*4+2)
 else
-let hr:=bitXor(bitAnd(bitOr(bitAnd(bitXor(byteGet64(b,i),mRs),m7f)+m7f,bitXor(byteGet64(b,i),mRs)),hi),hi);
+let hr:=(let x:=bitXor(byteGet64(b,i),mRs);bitXor(bitAnd(bitOr(bitAnd(x,m7f)+m7f,x),hi),hi));
 if hr!=0 then (let pr:=i+bitShr(ctz(hr),3);faSwK(b,pr+1,lim,fkd,mRs,bitAnd(bitShr(fkd,8),31),pr+1,st))
 else if i+8>lim then (i+8)*4+1 else
-let h2:=bitXor(bitAnd(bitOr(bitAnd(bitXor(byteGet64(b,i+8),mRs),m7f)+m7f,bitXor(byteGet64(b,i+8),mRs)),hi),hi);
+let h2:=(let x:=bitXor(byteGet64(b,i+8),mRs);bitXor(bitAnd(bitOr(bitAnd(x,m7f)+m7f,x),hi),hi));
 if h2=0 then faSwK(b,i+16,lim,fkd,mRs,62,fs0,st) else
 let p2:=i+8+bitShr(ctz(h2),3);faSwK(b,p2+1,lim,fkd,mRs,bitAnd(bitShr(fkd,8),31),p2+1,st)
 partial def faP23(b:Bytes,i:u64,lim:u64,fs:u64,m:u64,ph:u64,st:MutBytes) :u64
