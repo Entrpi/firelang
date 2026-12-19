@@ -195,7 +195,7 @@ partial def cgPrint(d: u64,value: u64):u64 :=
   let g:=emit(3944677695);
   emit(2592805193)); -- csel x9,x10,x11,ne
  let h:=if targetMac() then storeReg(9,8) else movReg(2,9);
- let l:=if ty=1 then "%s=%llu" else if ty=2 then "%s=%s" else "%s=%Zd";
+ let l:=if ty=1 then "%s = %llu" else if ty=2 then "%s = %s" else "%s = %Zd";
  let i:=cString(0,l);
  let j:=external(if ty=3 then "__gmp_printf" else "printf");
  let nl:=imm(0,10);

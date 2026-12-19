@@ -74,6 +74,7 @@ jobs:
           for tool in fdu ffd fgrep fjq fawk; do
             python -B "bench/dropin/test_${tool}.py" "$kit/$tool"
           done
+          python -B bench/dropin/test_realworld_fuzz.py --tools-dir "$kit" --quick
       - name: Stage release files and verify checksums
         run: |
           mkdir downloads

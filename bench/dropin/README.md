@@ -28,6 +28,23 @@ Notes:
 - **macOS `du -b`**: Stock `/usr/bin/du` lacks GNU `-b`. When `candidate` is `/usr/bin/du` itself and `gdu` is absent, `test_fdu.py` logs and skips `-b` cases while enforcing the strict Python GNU-`du -b` oracle (file/symlink/directory `st_size` + `(st_dev, st_ino)` hardlink dedup) for `fdu` and all other candidates.
 - **`fgrep` vs `rg`**: `fgrep` targets POSIX/GNU `grep` semantics (`/usr/bin/grep`). If `/opt/homebrew/bin/rg` is passed to `test_fgrep.py`, grep-only colliding flags (`-E` encoding vs ERE, `-r` replace vs recursive, zero-count `-c`, multi-file `<stdin>` prefix) are explicitly skipped and logged; `fdu`/`fgrep` candidates run 100% of cases with zero skips.
 
+### Real-World & Differential Fuzz Suite (`test_realworld_fuzz.py`)
+
+`test_realworld_fuzz.py` tests all five binaries against **non-hand-crafted** real files (every tracked `.json` file in this checkout incl. `package-lock.json` and `results_macos_arm64.json`, `/etc/passwd`, live `git log -n 300` across `\t`/`,`/`:`/`|`, repo markdown/source files, and repo directories) plus seeded randomized differential fuzzing (nested JSON/NDJSON with duplicate keys & UTF-8/escapes, arbitrary-`FS`/`RS` AWK tables incl. control bytes & >1,200 unique keys & all `len % 8` residues, UTF-8 & >64 KiB line grep corpora, and nested directory trees with `.gitignore` negations, symlinks, and cross-directory hardlinks):
+
+```sh
+python3 -B bench/dropin/test_realworld_fuzz.py --tools-dir .fire-build/tools --seed 20261219
+python3 -B bench/dropin/test_realworld_fuzz.py --tools-dir .fire-build/tools --seed 99991
+python3 -B bench/dropin/test_realworld_fuzz.py --tools-dir .fire-build/tools --quick
+```
+
+Results on `.fire-build/tools` (0 failures across every run; `2,037` cases/seed in `~17s`, `739` quick in `~7s`):
+- `fjq`: `137 real + 728 fuzz = 865` cases/seed (exact match vs `/usr/bin/jq` on all tracked repo JSON and valid fuzz docs; explicitly checks `fjq`'s strict RFC 8259 rejections on `01`/`-01`/`1.`/`.5`/`NaN`/`Infinity` and fail-fast exit `5` on mid-stream NDJSON/single-doc runtime filter errors, whereas `/usr/bin/jq` accepts those extensions and continues past mid-stream NDJSON errors).
+- `fawk`: `31 real + 481 fuzz = 512` cases/seed (exact match vs `/usr/bin/awk`).
+- `fgrep`: `50 real + 100 fuzz = 150` cases/seed (exact match vs `/usr/bin/grep`).
+- `ffd`: `64 real + 180 fuzz = 244` cases/seed (exact match vs `fd -j 1`).
+- `fdu`: `56 real + 210 fuzz = 266` cases/seed (exact match vs `/usr/bin/du` and GNU `du -b` oracle; on cross-directory hardlink trees, non-summary modes assert exact `<size>\t<path>\n` format, directory set, non-hardlink file sizes, single-count hardlink inode dedup, and root `.`/`total` because `readdir` and `fts_read` order differ on which sibling link is credited first).
+
 ## Normalized Benchmark Runner
 
 `bench/dropin/bench_normalized.py` generates **held-out, non-uniform** fixtures on each run (seeded via `--seed`):

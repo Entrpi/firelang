@@ -1296,13 +1296,21 @@ partial def main() : u64 :=
   let c0 := byteBufSet64(byteBufSet64(byteBufSet64(byteBufSet64(raw6, 0, Float.fromU64(1)), 1, Float.fromU64(2)), 2, Float.fromU64(3)), 3, Float.fromU64(4));
   let c1 := byteBufSet64(byteBufSet64(byteBufSet64(byteBufSet64(c0, 4, Float.fromU64(10)), 5, Float.fromU64(20)), 6, Float.fromU64(30)), 7, Float.fromU64(40));
   let c2 := axpy2(c1, Float.fromU64(2), 0, 4);
-  if byteBufLen(c2) < 32 then (let d6b := byteBufDrop(c2); 47) else
-  let t0 := byteBufGet64(c2, 0);
-  let t1 := byteBufGet64(c2, 1);
-  let t2 := byteBufGet64(c2, 2);
-  let t3 := byteBufGet64(c2, 3);
-  let d6 := byteBufDrop(c2);
-  if t0 = Float.fromU64(21) && t1 = Float.fromU64(42) && t2 = Float.fromU64(63) && t3 = Float.fromU64(84) then 0 else 48
+  let c3 := axpy2(c2, Float.fromU64(2), 0, 100);
+  if byteBufLen(c3) < 32 then (let d6b := byteBufDrop(c3); 47) else
+  let t0 := byteBufGet64(c3, 0);
+  let t1 := byteBufGet64(c3, 1);
+  let t2 := byteBufGet64(c3, 2);
+  let t3 := byteBufGet64(c3, 3);
+  if t0 != Float.fromU64(21) || t1 != Float.fromU64(42) || t2 != Float.fromU64(63) || t3 != Float.fromU64(84) then (let d6 := byteBufDrop(c3); 48) else
+  let c4 := axpy2(c3, Float.fromU64(1), 0, 5);
+  if byteBufLen(c4) < 32 then (let d6c := byteBufDrop(c4); 49) else
+  let u0 := byteBufGet64(c4, 0);
+  let u1 := byteBufGet64(c4, 1);
+  let u2 := byteBufGet64(c4, 2);
+  let u3 := byteBufGet64(c4, 3);
+  let d6 := byteBufDrop(c4);
+  if u0 = Float.fromU64(41) && u1 = Float.fromU64(72) && u2 = Float.fromU64(103) && u3 = Float.fromU64(84) then 0 else 50
 '''
 
 
@@ -1525,6 +1533,55 @@ def test_wave3d(work):
         assert any(re.search(r'\tand\tx\d+, x\d+, #0x7fffffffffffffff$', l) for l in rest_lines), f'expected and ..., #0x7fffffffffffffff:\n{rest_asm}'
 
 
+def test_jump_thread_guards(work):
+    # Ensure jump-threading never bypasses mutable bounds guards or treats != as =.
+    src = '''partial def scan(s: Bytes, i: u64, acc: u64, st: u64) : u64
+  requires i <= byteLen(s) && acc < 1000000
+:=
+  if i >= byteLen(s) then acc else
+  if st = 0 then scan(s, i + 1, (acc + byteGet(s, i)) % 1000000, 1)
+  else if st = 1 then scan(s, i + 1, (acc + byteGet(s, i) * 2) % 1000000, 0)
+  else acc
+
+partial def scanReg(s: Bytes, i: u64, acc: u64, st: u64) : u64
+  requires i <= byteLen(s)
+:=
+  if i >= byteLen(s) then acc else
+  if st = 0 then scanReg(s, i + 1, Bit.add(acc, byteGet(s, i)), 1)
+  else if st = 1 then scanReg(s, i + 1, Bit.add(acc, Bit.mul(byteGet(s, i), 2)), 0)
+  else acc
+
+partial def neqLoop(n: u64, acc: u64, st: u64) : u64
+  requires acc < 1000000
+:=
+  if n = 0 then acc else
+  if st != 0 then neqLoop(n - 1, (acc + 10) % 1000000, 0)
+  else neqLoop(n - 1, (acc + 1) % 1000000, 1)
+
+partial def copyUnpinned8(a: Bytes, b: Bytes, st: MutBytes, s0: u64, s1: u64, n: u64, k0: u64, k1: u64) : u64
+  requires byteLen(a) > 0 && byteLen(b) > 0 && byteLen(st) >= 256 && s0 <= 128 && s1 <= 128 && k0 < 256 && k1 < 256
+:=
+  if n = 0 then k0 + k1 else
+  let w := byteSet64(st, s1 + 8, byteGet64(st, s0 + 8));
+  copyUnpinned8(a, b, st, s0, s1, n - 1, byteGet(a, 0), byteGet(b, 0))
+
+partial def main() : u64 :=
+  let st := byteBuf(256);
+  let st1 := byteBufSet64(st, 5, 305419896);
+  let r := copyUnpinned8(lit("x"), lit("y"), byteBufMutBytes(st1), 32, 64, 2, 0, 0);
+  let got := byteBufGet64(st1, 9);
+  let bad := byteBufGet64(st1, 13);
+  let dr := byteBufDrop(st1);
+  if scan(lit("abcd"), 0, 0, 0) = 592 && scanReg(lit("abcd"), 0, 0, 0) = 592 && neqLoop(4, 0, 0) = 22 && got = 305419896 && bad = 0 && r = 241 then 0 else 1
+'''
+
+    def check_jt(exe, prefix):
+        res = subprocess.run([*prefix, str(exe)], capture_output=True, text=True, timeout=10)
+        assert res.returncode == 0, f'{prefix} jump-thread guard test failed ({res.returncode}):\n{res.stdout}\n{res.stderr}'
+
+    run_target_variants(work, 'jt_guards', src, check_jt)
+
+
 def main():
     assert r'''a\nb\tc\rd\\e\"f\0g''' != ''
     (ROOT / '.fire-build').mkdir(exist_ok=True)
@@ -1535,6 +1592,7 @@ def main():
         test_bytebuf_lit_float(work)
         test_wave3a(work)
         test_wave3b(work)
+        test_jump_thread_guards(work)
         test_wave3c(work)
         test_wave3d(work)
         test_parfor_os(work)

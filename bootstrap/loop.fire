@@ -8,7 +8,7 @@
 -- bench/climb.py varies: 1 fused add, 2 rotation, 4 in-place bump, 8 offset, 16 CCMP.
 -- Globals: 180 first hoisted length, 216/217 2nd body ptr,
 -- 218 saved pair count, 219 extra-temp mode (0 none, 1 x19-28, 2 skip pins),
--- 166 last lsr#3 index reg+1, 167 lets since arm, 168 hoisted inv,
+-- 165 top-level dispatcher flag, 166 last lsr#3 index reg+1, 167 lets since arm, 168 hoisted inv,
 -- 169 varying since arm, 171 arm-emitted bitmask, 172..179 thenAt/pending B,
 -- 170 hold packed-mul CSE across then, 181 inner-header pc, 182 its param reg+1, 183 parked #1,
 -- 229 next d-home, 230..237 param d-homes, 239 hoist bp+1, 240..247 hoisted f64 fd+1.
@@ -563,7 +563,7 @@ partial def loopInnerHdr(els: u64,r: u64,gr: u64):u64 :=
 -- 0=not parked; caller uses [ptr, idx] or add x11.
 partial def loopUsePtr(ir: u64,ptr: u64):u64 :=
  let d:=cell(184);
- if cell(219)=0||(ir!=16&&ir!=17)||d=0||d>=29 then 0 else
+ if ptr=11||cell(219)=0||(ir!=16&&ir!=17)||d=0||d>=29 then 0 else
  if cell(188)=ptr+1&&cell(189)=ir+1 then d else
  if cell(216)=ptr+1&&cell(217)=ir+1&&cell(219)=1 then d+1 else
  if cell(188)=0 then
@@ -579,9 +579,9 @@ partial def loopUsePtr(ir: u64,ptr: u64):u64 :=
  else 0
 -- CSE of unsigned [ptr, #imm] into the extra at cell(184)+2 (cells 185..187).
 partial def loopImmLd(op: u64,w: u64,k: u64,ptr: u64,data: u64):u64 :=
- if cell(185)=ptr+1&&cell(186)=k&&cell(187)!=0 then cell(187)
+ if w=8&&ptr!=11&&cell(185)=ptr+1&&cell(186)=k&&cell(187)!=0 then cell(187)
  else
- let d:=if cell(219)!=0&&cell(185)=0&&cell(184)!=0&&cell(184)<29 then cell(184) else 32;
+ let d:=if w=8&&ptr!=11&&cell(219)!=0&&cell(185)=0&&cell(184)!=0&&cell(184)<29 then cell(184) else 32;
  let e:=if d!=32 then d else data;
  let ld:=loopMemEmit(op,4,w,k,0,ptr,e);
  if d!=32 then (
@@ -591,6 +591,15 @@ partial def loopImmLd(op: u64,w: u64,k: u64,ptr: u64,data: u64):u64 :=
   let k2:=if d=cell(184) then put(188,0) else 0;
   e)
  else data
+partial def loopCpC(d:u64,s:u64,n:u64):u64 :=
+ if n=0 then 0 else (let a:=put(d,cell(s)); loopCpC(d+1,s+1,n-1))
+partial def loopSaveCse():u64 :=
+ let s:=alloc(20);
+ let a:=loopCpC(s,185,5); let b:=loopCpC(s+5,190,2); let c:=loopCpC(s+7,216,2);
+ let d:=loopCpC(s+9,226,2); let e:=loopCpC(s+11,239,9); s
+partial def loopRestCse(s:u64):u64 :=
+ let a:=loopCpC(185,s,5); let b:=loopCpC(190,s+5,2); let c:=loopCpC(216,s+7,2);
+ let d:=loopCpC(226,s+9,2); loopCpC(239,s+11,9)
 -- `if x=0 then 0 else x-1` / `Bit.sub(x, 1)`. Base of the decrement, or 0.
 partial def loopDecBase(e: u64):u64 :=
  if cell(e)=11&&cell(cell(e+2))=5&&loopSmall(cell(e+3))=1 then cell(e+2)
@@ -712,40 +721,15 @@ partial def loopPinSlices(p: u64,slot: u64,d: u64):u64 :=
  else loopPinSlices(cell(p+2),slot,d)
 -- 2^k for last-param arm k in 0..7.
 partial def loopKBit(k: u64):u64:=if k=0 then 1 else loopKBit(k-1)*2
-partial def loopArmClr(i: u64):u64 :=
- if i=8 then 0 else (let a:=put(172+i,0); loopArmClr(i+1))
+partial def loopClrR(a:u64,n:u64):u64 :=
+ if n=0 then 0 else (let x:=put(a,0); loopClrR(a+1,n-1))
+partial def loopReset():u64 :=
+ let a:=loopClrR(165,15); let b:=loopClrR(180,6); let c:=loopClrR(188,3);
+ let d:=loopClrR(194,6); let e:=loopClrR(216,6); let f:=put(213,0);
+ let g:=put(226,0); let h:=put(229,16); let i:=loopHomeClear(0); loopInvClr(0)
 partial def loopPrologue(d: u64):u64 :=
  let a:=loopClearPins(cell(d+2));
- let b:=put(218,0);
- let c:=put(219,0);
- let m0:=put(190,0);
- let m1:=put(226,0);
- let a0:=put(220,0);
- let a1:=put(221,0);
- let f0:=put(194,0);
- let e:=loopHomeClear(0);
- let f:=put(229,16);
- let z0:=put(185,0);
- let z2:=put(195,0);
- let z3:=put(197,0);
- let z4:=put(199,0);
- let z5:=put(184,0);
- let z9:=put(188,0);
- let za:=put(189,0);
- let zb:=put(180,0);
- let zf:=put(171,0);
- let zg:=loopArmClr(0);
- let zh:=put(183,0);
- let zi:=put(167,0);
- let zj:=put(166,0);
- let zk:=put(168,0);
- let zl:=put(169,0);
- let zm:=put(181,0);
- let zn:=put(182,0);
- let zo:=put(170,0);
- let zi2:=loopInvClr(0);
- let zd:=put(216,0);
- let ze:=put(217,0);
+ let rst:=loopReset();
  let g:=if cell(d+8)>=8 then 0 else loopPinSlices(cell(d+2),cell(d+8),d);
  loopHomeParams(cell(d+2),0,16,cell(d+6),d)
 -- extra: save x19-x28 and allocate temps there (state machines / 8-arg qs).
@@ -851,12 +835,14 @@ partial def loopLoad(e: u64,r: u64):u64 :=
  let d:=k!=0&&!c;
  let sr:=loopExpr(a,r);
  if sr=32 then 32 else
- let f:=if op!=44&&cell(213)=sr+1 then cell(214) else loopSlicePtr(a,sr);
- if c then loopImmLd(op,w,k,f,r) else
+ if c then (
+  let f:=if op!=44&&cell(213)=sr+1 then cell(214) else loopSlicePtr(a,sr);
+  loopImmLd(op,w,k,f,r)) else
  let g:=if d then cell(b+2) else b;
  let h:=loopScaleOf(g,w);
  let ir:=loopExpr(if h!=0 then h else g,loopFree(r,sr));
  if ir=32 then 32 else
+ let f:=if op!=44&&cell(213)=sr+1 then cell(214) else loopSlicePtr(a,sr);
  if d then (
   let bp:=loopUsePtr(ir,f);
   if bp!=0 then (let ld:=loopMemEmit(op,4,w,k,0,bp,r); r)
@@ -876,31 +862,36 @@ partial def loopStore(e: u64,r: u64):u64 :=
  let f:=k!=0&&!c;
  let sr:=loopExpr(a,r);
  if sr=32 then 32 else
- let g:=loopSlicePtr(a,sr);
  let h:=if c then 0 else if f then cell(b+2) else b;
  let i:=if c then 0 else loopScaleOf(h,w);
  let ir:=if c then 0 else loopExpr(if i!=0 then i else h,loopFree(r,sr));
  if !c&&ir=32 then 32 else
  let j:=cell(b+5);
- let l:=if !c&&cell(185)=g+1 then put(185,0) else 0;
- let bp:=if f then loopUsePtr(ir,g) else 0;
- let m:=if c then 4 else if f&&bp!=0 then 4 else (if f then 1 else 0)+(if i!=0 then 2 else 0);
- let pr:=if bp!=0 then bp else g;
  if op=133&&(cell(j)=127||loopFHome(j)<32) then (
   let hv:=loopFHome(j);
   let d:=if hv<32 then 0 else loopFloatD(j,0,loopFree(loopFree(r,sr),ir));
   if hv>=32&&d=32 then 32 else
+  let g:=loopSlicePtr(a,sr);
+  let l:=if cell(185)=g+1 then put(185,0) else 0;
+  let bp:=if f then loopUsePtr(ir,g) else 0;
+  let pr:=if bp!=0 then bp else g;
   let st:=if c||(f&&bp!=0) then emit(4244635648+(k/8)*1024+pr*32+(if hv<32 then hv else 0))
        else loopF64Store(if f then 1 else 0,i,k,ir,g,if hv<32 then hv else 0);
   if cell(215)=1 then r else ir)
  else (
  let vr:=loopExpr(j,loopFree(loopFree(r,sr),ir));
  if vr=32 then 32 else
+ let g:=loopSlicePtr(a,sr);
+ let l:=if (!c||w!=8)&&cell(185)=g+1 then put(185,0) else 0;
+ let bp:=if f then loopUsePtr(ir,g) else 0;
+ let m:=if c then 4 else if f&&bp!=0 then 4 else (if f then 1 else 0)+(if i!=0 then 2 else 0);
+ let pr:=if bp!=0 then bp else g;
  let st:=loopMemEmit(op,m,w,k,ir,pr,vr);
- let n:=if c&&cell(219)!=0&&cell(184)!=0&&cell(184)<29 then (
+ let n:=if w=8&&pr!=11&&c&&cell(219)!=0&&cell(184)!=0&&cell(184)<29 then (
   let pk:=movReg(cell(184),vr);
   let p0:=put(185,pr+1);
   let p1:=put(186,k);
+  let k2:=put(188,0);
   put(187,cell(184))) else 0;
  if cell(215)=1 then r else
  let mv:=if op=45||op=135 then emit(704644064+vr*65536+r)
@@ -1399,7 +1390,7 @@ partial def loopEmit(d: u64,e: u64):bool :=
 -- Last-parameter equality arm (cells 220..222). Nested ifs save to 223..225.
 -- 172+k holds thenAt once bit k of 171 is set, else a pending B placeholder.
 partial def loopArmPush(at: u64,cond: u64,d: u64):u64 :=
- if (cell(cond)!=15&&cell(cond)!=16)||cell(cell(cond+2))!=5 then 0 else
+ if cell(cond)!=15||cell(cell(cond+2))!=5 then 0 else
  let pr:=loopRef(cell(cond+2));
  let k:=loopSmall(cell(cond+3));
  if pr+1!=cell(d+8)||k>=8 then 0 else
@@ -1413,7 +1404,7 @@ partial def loopArmPush(at: u64,cond: u64,d: u64):u64 :=
  let b:=cell(172+k);
  let c:=cell(171)/a%2=1;
  let e:=if !c&&b!=0 then armBranch(b,at,335544320) else 0;
- let f:=put(172+k,at);
+ let f:=if c then 0 else put(172+k,at);
  let mk:=if c then 0 else put(171,cell(171)+a);
  let g:=put(167,0);
  let b0:=put(166,0);
@@ -1429,10 +1420,20 @@ partial def loopArmPop():u64 :=
 partial def loopArmIs(e: u64,d: u64):bool :=
  if cell(e)!=8 then false else
  let a:=cell(e+2);
- if (cell(a)!=15&&cell(a)!=16)||cell(cell(a+2))!=5 then false else
+ if cell(a)!=15||cell(cell(a+2))!=5 then false else
  let pr:=loopRef(cell(a+2));
  let k:=loopSmall(cell(a+3));
  pr+1=cell(d+8)&&k<8
+partial def loopInvCond(e: u64,d: u64):bool :=
+ if e=0 then false else
+ let o:=cell(e);
+ if o=1||o=2||o=3 then true else
+ if o=5 then (
+  let r:=loopRef(e);
+  cell(cell(e+7))!=7&&r<8&&loopParamKept(cell(d+6),d,r)) else
+ if o=9||o=43||o=81||o=84 then loopInvCond(cell(e+2),d) else
+ if o>=10&&o<=22 then loopInvCond(cell(e+2),d)&&loopInvCond(cell(e+3),d) else
+ false
 partial def loopArmFill(k: u64,at: u64):u64 :=
  if k=8 then 8 else
  let b:=loopKBit(k);
@@ -1466,7 +1467,11 @@ partial def loopStateIf(e: u64,d: u64,r: u64,loopTop: u64,cond: u64):bool :=
  let l:=if a||b||c||loopCmpInv(cond) then 0 else put(169,1);
  let m:=emit(0);
  let n:=pc();
- let o:=loopArmPush(n,cond,d);
+ let top:=cell(165);
+ let o:=if top!=0 then loopArmPush(n,cond,d) else 0;
+ let inv:=top!=0&&o=0&&loopInvCond(cond,d);
+ let t0:=put(165,0);
+ let cse:=loopSaveCse();
  let hold:=put(170,1);
  let ok:=loopStateBody(cell(e+3),d,r,loopTop);
  let rel:=put(170,0);
@@ -1480,6 +1485,8 @@ partial def loopStateIf(e: u64,d: u64,r: u64,loopTop: u64,cond: u64):bool :=
  let t:=if h=0 then 0 else patch(h,1409286144+(n-h)*32+g);
  let ta:=if cell(221)!=0&&hk<8&&loopSmall(cell(e+3))=0&&loopCmpInv(cond)&&cell(167)=0&&cell(169)=0 then put(172+hk,pc()) else 0;
  let u:=if o!=0 then loopArmCatch(pc(),cell(e+4),d) else 0;
+ let t1:=put(165,if inv||(o!=0&&loopArmIs(cell(e+4),d)) then 1 else 0);
+ let rc:=loopRestCse(cse);
  let v:=if loopSmall(cell(e+3))=0 then loopGuardReg(cond) else 0;
  let w:=if cell(181)=0&&v!=0 then loopInnerHdr(cell(e+4),r,v) else 0;
  loopStateBody(cell(e+4),d,r,loopTop)
@@ -1490,11 +1497,17 @@ partial def loopStateCmp(e: u64,d: u64,r: u64,loopTop: u64,c: u64):bool :=
  let a:=if !loopCmpInv(c) then put(169,1) else 0;
  let b:=emit(0);
  let f:=pc();
- let g:=loopArmPush(f,c,d);
+ let top:=cell(165);
+ let g:=if top!=0 then loopArmPush(f,c,d) else 0;
+ let inv:=top!=0&&g=0&&loopInvCond(c,d);
+ let t0:=put(165,0);
+ let cse:=loopSaveCse();
  if !loopStateBody(cell(e+3),d,r,loopTop)||pc()-b>=262144 then false else
  let h:=if g!=0 then loopArmPop() else 0;
  let i:=condHere(b,armInverse(cc));
  let j:=if g!=0 then loopArmCatch(pc(),cell(e+4),d) else 0;
+ let t1:=put(165,if inv||(g!=0&&loopArmIs(cell(e+4),d)) then 1 else 0);
+ let rc:=loopRestCse(cse);
  loopStateBody(cell(e+4),d,r,loopTop)
 -- OR of one invariant compare and one varying: invariant first, thenAt after it.
 partial def loopStateOr(e: u64,d: u64,r: u64,loopTop: u64,cond: u64):bool :=
@@ -1520,11 +1533,14 @@ partial def loopStateOr(e: u64,d: u64,r: u64,loopTop: u64,cond: u64):bool :=
   let o:=emit(0);
   let p:=pc();
   let q:=patch(j,1409286144+(p-j)*32+i);
-  let s:=loopArmPush(p,cond,d);
+  let top:=cell(165);
+  let inv:=top!=0&&loopInvCond(cond,d);
+  let t0:=put(165,0);
+  let cse:=loopSaveCse();
   if !loopStateBody(cell(e+3),d,r,loopTop)||pc()-o>=262144 then false else
-  let t:=if s!=0 then loopArmPop() else 0;
   let u:=condHere(o,armInverse(m));
-  let v:=if s!=0 then loopArmCatch(pc(),cell(e+4),d) else 0;
+  let t1:=put(165,if inv then 1 else 0);
+  let rc:=loopRestCse(cse);
   loopStateBody(cell(e+4),d,r,loopTop))
  else
  let g:=loopCompare(a,r);
@@ -1535,11 +1551,14 @@ partial def loopStateOr(e: u64,d: u64,r: u64,loopTop: u64,cond: u64):bool :=
  let j:=emit(0);
  let k:=pc();
  let l:=patch(h,1409286144+(k-h)*32+g);
- let m:=loopArmPush(k,cond,d);
+ let top:=cell(165);
+ let inv:=top!=0&&loopInvCond(cond,d);
+ let t0:=put(165,0);
+ let cse:=loopSaveCse();
  if !loopStateBody(cell(e+3),d,r,loopTop)||pc()-j>=262144 then false else
- let n:=if m!=0 then loopArmPop() else 0;
  let o:=condHere(j,armInverse(i));
- let p:=if m!=0 then loopArmCatch(pc(),cell(e+4),d) else 0;
+ let t1:=put(165,if inv then 1 else 0);
+ let rc:=loopRestCse(cse);
  loopStateBody(cell(e+4),d,r,loopTop)
 partial def loopArmCatch(at: u64,rest: u64,d: u64):u64 :=
  if loopArmIs(rest,d) then 0 else
@@ -1574,6 +1593,7 @@ partial def loopOvAdds(val: u64,letn: u64,next: u64,r: u64):u64 :=
 partial def loopStateBody(e: u64,d: u64,r: u64,loopTop: u64):bool :=
  let op:=cell(e);
  if op=7 then (
+  let cTop:=put(165,0);
   let b:=loopBindLet(e,r,d);
   if b!=32 then (
    let c:=put(167,cell(167)+1);
@@ -1583,8 +1603,10 @@ partial def loopStateBody(e: u64,d: u64,r: u64,loopTop: u64):bool :=
   if ov!=32 then (
    let f:=emit(0);
    let g:=pc();
+   let cse:=loopSaveCse();
    if !loopStateBody(cell(c+3),d,loopNext(r),loopTop)||pc()-f>=262144 then false else
    let h:=condHere(f,armInverse(ov));
+   let rc:=loopRestCse(cse);
    loopStateBody(cell(c+4),d,loopNext(r),loopTop))
   else
   let sc:=loopScaledIndex(cell(e+2),8);
@@ -1669,13 +1691,13 @@ partial def loopStateHoist(e: u64,d: u64,r: u64,hoistPtr: bool):bool :=
    let ld:=emit(4181721088+b*32+r);
    let c:=put(213,b+1);
    let f:=put(214,r);
+   let jt:=put(165,1);
    let ok:=loopStateBody(e,d,loopNext(r),pc());
    let h:=put(213,0);
    ok)
-  else loopStateBody(e,d,r,pc())
+  else (let jt:=put(165,1); loopStateBody(e,d,r,pc()))
 partial def loopDone(ok: bool):bool :=
- let h:=loopHomeClear(0);
- let n:=put(229,16);
+ let r:=loopReset();
  ok
 partial def loopFunction(d: u64):bool :=
  let e:=cell(d+6);
@@ -1706,6 +1728,7 @@ partial def loopFunction(d: u64):bool :=
  let n:=put(250,b);
  let o:=loopPrologue(d);
  let p:=loopPinHigh(d,true);
+ let jt:=put(165,1);
  if loopHasSelf(e,d)&&loopStateBody(e,d,8,b) then loopDone(true) else
  let q:=put(250,b);
  let r:=loopClearPins(cell(d+2));

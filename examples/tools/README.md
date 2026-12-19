@@ -155,15 +155,15 @@ def ringRows() : u64 uses [Files.Read]
 
 Keep the four tool implementations and their trust boundaries distinct:
 
-1. **Five standalone pure-Fire drop-in CLIs (`examples/tools/pure/{fdu,ffd,fgrep,fjq,fawk}.fire`)** — compiled directly via `./firec build --release` (`mode: checked`, `proof: verified`) on top of thin, **unproved** generic C11 shims: `runtime/os.c` (403 lines; `runtime/os.h` 134 lines), `runtime/float.c` (152 lines; `runtime/float.h` 24 lines), and `runtime/heap.c` (220 lines). Zero `tools_os.c`, zero `--lib`, zero `--system`. Verified with `./firec --axioms examples/tools/pure/<tool>.fire`:
+1. **Five standalone pure-Fire drop-in CLIs (`examples/tools/pure/{fdu,ffd,fgrep,fjq,fawk}.fire`)** — compiled directly via `./firec build --release` (`mode: checked`, `proof: verified`) on top of thin, **unproved** generic C11 shims: `runtime/os.c` (403 lines; `runtime/os.h` 134 lines), `runtime/float.c` (152 lines; `runtime/float.h` 24 lines), and `runtime/heap.c` (220 lines). Zero `tools_os.c`, zero `--lib`, zero `--system`. Verified on `136a751` (with the `fold.fire`, `loop.fire`, `xloop.fire`, `xgenerate.fire`, and `generate.fire` fixes in this commit) with `./firec --axioms examples/tools/pure/<tool>.fire` (at `d05db42`, each imported 1 extra `runtime/heap.c` symbol: `15`/`25`/`23`/`19`/`20`):
 
    | CLI | Source bytes | Mode / Proof | Capabilities | `external_symbols` | `non_standard_symbols` |
    |---|---:|---|---|---|---:|
-   | `fdu` | 32,415 | `checked` / `verified` | `Io, Dir, Cli` | 15 (13 `runtime/os.c`, 2 `runtime/heap.c`) | `none` |
-   | `ffd` | 160,286 | `checked` / `verified` | `Io, Dir, Cli` | 25 (23 `runtime/os.c`, 2 `runtime/heap.c`) | `none` |
-   | `fgrep` | 170,567 | `checked` / `verified` | `Io, Dir, Cli` | 23 (21 `runtime/os.c`, 2 `runtime/heap.c`) | `none` |
-   | `fjq` | 257,613 | `checked` / `verified` | `Io, Cli` | 19 (15 `runtime/os.c`, 2 `runtime/float.c`, 2 `runtime/heap.c`) | `none` |
-   | `fawk` | 261,372 | `checked` / `verified` | `Io, Cli` | 20 (14 `runtime/os.c`, 4 `runtime/float.c`, 2 `runtime/heap.c`) | `none` |
+   | `fdu` | 32,415 | `checked` / `verified` | `Io, Dir, Cli` | 14 (13 `runtime/os.c`, 1 `runtime/heap.c`) | `none` |
+   | `ffd` | 160,286 | `checked` / `verified` | `Io, Dir, Cli` | 24 (23 `runtime/os.c`, 1 `runtime/heap.c`) | `none` |
+   | `fgrep` | 170,567 | `checked` / `verified` | `Io, Dir, Cli` | 22 (21 `runtime/os.c`, 1 `runtime/heap.c`) | `none` |
+   | `fjq` | 257,613 | `checked` / `verified` | `Io, Cli` | 18 (15 `runtime/os.c`, 2 `runtime/float.c`, 1 `runtime/heap.c`) | `none` |
+   | `fawk` | 261,372 | `checked` / `verified` | `Io, Cli` | 19 (14 `runtime/os.c`, 4 `runtime/float.c`, 1 `runtime/heap.c`) | `none` |
 
 2. **`fnav` (`examples/tools/fnav.fire`)** — built by `examples/tools/build.sh` in trusted **`--system`** mode (skips proof checking except for `rank.fire` + `proof.fire` checked separately with `--check`; links `runtime/tools/linux_sys.c` on Linux). Never present `fnav` as formally proved Fire.
 3. **`Files.*` / `#eval tools.*` library runtime (`bootstrap/tools-runtime.sh`)** — links Z3-proved checked `examples/tools/core/*.fire` `--lib` modules alongside the slimmed, **unproved** 1,847-line `examples/tools/core/tools_os.c` (syscall/thread/allocation wrapper only; matching, formatting, and grep/awk parallel dispatch live in checked Fire; retired `FIRE_TOOL_*` CLI drivers removed). Not linked into `hbench` or `examples/tools/pure/*`.
@@ -178,6 +178,7 @@ Run the strict differential drop-in suites against the built native pure-Fire bi
 for tool in fdu ffd fgrep fjq fawk; do
     python3 -B "bench/dropin/test_${tool}.py" ".fire-build/tools/$tool" || exit 1
 done
+python3 -B bench/dropin/test_realworld_fuzz.py --tools-dir .fire-build/tools
 ```
 
 Run the held-out, non-uniform, matched-concurrency 3-way benchmark runner (see [`bench/dropin/README.md`](../../bench/dropin/README.md) and the recorded Apple Silicon `--threads 1 --seed 20261231` Fire vs Blood vs Host Reference results in [`bench/dropin/results_macos_arm64.json`](../../bench/dropin/results_macos_arm64.json)):

@@ -54,7 +54,7 @@ partial def xInvoke(e:u64,tail:bool,dst:u64):u64:=
     let f:=cgHeapDropParams(d);
     let g:=xSwap(d,a,false);
     let h:=xSwap(d,a,true);
-    if xlThTry(a,d) then 0 else xPatch(xBranch(233),cell(203))) else
+    xPatch(xBranch(233),cell(203))) else
   if b=0&&!systemMode()&&serviceCall(e)!=0 then (
     let i:=xPassArgs(a,0);
     let j:=xServiceExtra(serviceCall(e));
@@ -108,7 +108,6 @@ partial def xNatOp(op:u64,a:u64,b:u64,dst:u64):u64:=
 -- Word compares keep flags; Jcc the else arm instead of SETcc + test.
 partial def xIf(e:u64,tail:bool,dst:u64):u64:=
   let f:=cell(e+2);
-  let ep:=xlEqP(f);
   let op:=cell(f);
   let no:=if op>=15&&op<=20 then (
     let la:=xExpr(cell(f+2),false);
@@ -128,7 +127,6 @@ partial def xIf(e:u64,tail:bool,dst:u64):u64:=
     let b:=xLoad(0,a);
     let c:=xThree(72,133,192);
     xBranch(132));
-  let th:=if ep=0 then 0 else xlThBind(ep,xlEqV(f),xPc());
   let g:=xMove(dst,xExpr(cell(e+3),tail));
   let h:=xBranch(233);
   let d:=xHere(no);

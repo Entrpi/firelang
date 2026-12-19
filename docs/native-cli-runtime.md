@@ -32,7 +32,7 @@ Capabilities in `D[15]` (`uses [...]`):
 | `256` | `Io` | `Io.open`, `Io.openat`, `Io.close`, `Io.read`, `Io.pread`, `Io.write`, `Io.mapFile`, `Io.getcwd`, `Io.fstat`, `Io.lstat`, `Io.fstatat`, `Io.isatty` |
 | `512` | `Dir` | `Dir.opendir`, `Dir.fdopendir`, `Dir.dirfd`, `Dir.readdir`, `Dir.readbulk`, `Dir.closedir` |
 
-The ambient `#eval` mask in `bootstrap/types.fire` is `1023` (`1 + 2 + ... + 512`). Pure `Io.*` constants, `ByteBuf` ops, `Stat` ops, `lit(...)`, and `Float.*` require no capability.
+The ambient `#eval` mask in `bootstrap/types.fire` is `16383` (covering `Console.Write` through `Dir` plus PR #28 services), and the proof query buffer is `8 MiB` (`bootstrap/proof.fire`). Pure `Io.*` constants, `ByteBuf` ops, `Stat` ops, `lit(...)`, `Bit.*`/`bit*`/`ctz`, and `Float.*` require no capability.
 
 ---
 
@@ -144,9 +144,32 @@ All `Float.*` values are `u64` IEEE-754 binary64 bit patterns and require no cap
 
 Checked `+`/`*` must prove they fit in `u64`. Ops `136`–`144` are wrapping/bitwise and require no capability: `Bit.and`/`or`/`xor`/`shl`/`shr`, `ctz`, `Bit.add`/`sub`/`mul`. ARM64 `loopBit`/`cgBitEmit` emit `AND`/`ORR`/`EOR`/`ADD`/`SUB`/`MUL`/`LSLV`/`LSRV`; x64 uses `and`/`or`/`xor`/`add`/`sub`/`imul`/`shl`/`shr`. Immediate shifts below 64 become UBFM. The x64 scalar `IMUL` path uses REX.B so the saved right-hand register is the RM operand.
 
+All nine ops are pure (usable in `def`, `partial def`, `requires`, `ensures`, and `theorem`):
+
+| Op ID | Exact Fire Spelling | SMT Semantics | Lowering |
+|---:|---|---|---|
+| `136` | `bitAnd(a, b)` / `Bit.and(a, b)` | `bvand` | ARM64 `and` (or imm `#(2^k - 1)` in `loopBit`); x64 `and` |
+| `137` | `bitOr(a, b)` / `Bit.or(a, b)` | `bvor` | ARM64 `orr`; x64 `or` |
+| `138` | `bitXor(a, b)` / `Bit.xor(a, b)` | `bvxor` | ARM64 `eor`; x64 `xor` |
+| `139` | `bitShl(a, b)` / `Bit.shl(a, b)` | `bvshl` (Z3 obligation `b < 64`) | ARM64 `ubfm` / `lslv`; x64 `shl` |
+| `140` | `bitShr(a, b)` / `Bit.shr(a, b)` | `bvlshr` (Z3 obligation `b < 64`) | ARM64 `ubfm` / `lsrv`; x64 `shr` |
+| `141` | `ctz(a)` | 6-step extract-based `fire_ctz` (`0 -> 64`, else `0..63`; global `120`) | ARM64 `rbit`+`clz`; baseline x64 `mov ecx,64; bsf; cmove` (no BMI1) |
+| `142` | `bitAdd(a, b)` / `Bit.add(a, b)` | wrapping `bvadd` | ARM64 `add`; x64 `add` |
+| `143` | `bitSub(a, b)` / `Bit.sub(a, b)` | wrapping `bvsub` | ARM64 `sub`; x64 `sub` |
+| `144` | `bitMul(a, b)` / `Bit.mul(a, b)` | wrapping `bvmul` | ARM64 `mul`; x64 `imul` |
+
+When `cell(120) != 0` (`ctz` used), `smQuery` emits the `fire_ctz` prelude and routes queries to the general BV solver.
+
 ### 4.6 `parFor` Worker Capabilities (`bootstrap/atomics.fire`)
 
 `atomWorker` and `atomFor` accept `(u64, Atomics) -> u64` workers declaring any subset of `[Atomic, Files.Read, Io, Dir]` (bitmask `864`) when the caller holds every capability bit used by the worker.
+
+### 4.7 Generic Frame-Free Loop & NEON Byte Idioms (`bootstrap/loop.fire`, `bootstrap/neon_bytes.fire`)
+
+These optimizations are completely general (zero benchmark-shape matchers):
+- **`loopStateBody` & `loopStateHoist`**: Multi-branch frame-free tail-recursive lowering on ARM64 where mutually exclusive `if` arms reuse scratch register `r`, dead-`let` reuse uses conservative `loopUsesRef`, leading non-nat literal `let`s hoist into `x8..x13` before `loopTop`, and loop-invariant read-only `Bytes` data pointers hoist into `r` using globals `213`/`214` (always cleared before returning).
+- **Loop instruction improvements**: Deferred non-nat literal self-call args (`loopStage`/`loopCommit`), immediate `bitAnd(x, 2^k - 1)` masks (`1 <= k <= 63`), and unsigned-offset folded `byteGet*`/`byteSet*(s, base + k)` loads/stores (`k % w = 0`, `k / w < 4096`).
+- **NEON byte kernels (`bootstrap/neon_bytes.fire`)**: Generic libc-equivalent vectorizers over checked `Bytes`/`MutBytes` tail loops: `nbByteFind` (`memchr`), `nbByteFind2` (two-byte anchor at fixed delta), `nbByteFindEither` (`memchr2`, guarding both `b0 <= 255` and `b1 <= 255` before advancing), `nbByteCopy` (`memcpy`), and `nbByteEqual` (`memcmp`). All leave callee-saved registers (`x18..x30`, `v8..v15`) intact and fall back to the Z3-proved scalar loop.
 
 ---
 
