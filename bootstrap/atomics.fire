@@ -5,12 +5,12 @@
 -- 68 atomicCas, 75 atomicStore, 76 atomicSwap, 77 atomicSub, 78 atomicAnd,
 -- 79 atomicOr, 80 atomicXor. Each result is an opaque solver constant.
 -- Proofs rely on lengths and bounds, never on values other workers may write.
-partial def atomIsOp(op: u64):bool :=
+partial def atomIsOp(op:u64):bool :=
  (op >= 64 && op <= 68) || (op >= 75 && op <= 80)
 
-partial def atomIsAny(op: u64):bool:=op = 63 || atomIsOp(op)
+partial def atomIsAny(op:u64):bool:=op = 63 || atomIsOp(op)
 
-partial def atomOp(t: u64):u64 :=
+partial def atomOp(t:u64):u64 :=
  if isTok(t,"parFor") then 63 else if isTok(t,"atomicLoad") then 64 else
  if isTok(t,"atomicAdd") then 65 else if isTok(t,"atomicMax") then 66 else
  if isTok(t,"atomicMin") then 67 else if isTok(t,"atomicCas") then 68 else
@@ -18,11 +18,11 @@ partial def atomOp(t: u64):u64 :=
  if isTok(t,"atomicSub") then 77 else if isTok(t,"atomicAnd") then 78 else
  if isTok(t,"atomicOr") then 79 else if isTok(t,"atomicXor") then 80 else 0
 
-partial def atomEffect(t: u64):u64 :=
+partial def atomEffect(t:u64):u64 :=
  if cell(107) != 0 then fail(pos(t),"atomic operations cannot appear in contracts or theorems") else
  if cell(103) / 32 % 2 = 0 then fail(pos(t),"atomic operations require uses [Atomic]") else 0
 
-partial def atomCall(e: u64,env: u64,op: u64):u64 :=
+partial def atomCall(e:u64,env:u64,op:u64):u64 :=
  let t:=cell(e + 1);
  let a:=cell(e + 2);
  let b:=atomEffect(t);
@@ -37,7 +37,7 @@ partial def atomCall(e: u64,env: u64,op: u64):u64 :=
 -- A worker is an earlier total (u64, Atomics) -> u64 definition. It may
 -- use only Atomic and Files.Read, and parFor proves its requirements for
 -- every index.
-partial def atomWorker(name: u64,fn: u64):u64 :=
+partial def atomWorker(name:u64,fn:u64):u64 :=
  let p:=if fn = 0 then 0 else cell(fn + 2);
  let m:=if fn = 0 then 0 else cell(fn + 15);
  if fn = 0 || cell(fn) != 1 || cell(fn + 8) != 2 || cell(p + 1) != 1 || cell(cell(p + 2) + 1) != 8 ||
@@ -45,7 +45,7 @@ partial def atomWorker(name: u64,fn: u64):u64 :=
   !serviceAllows(m,864) then
   fail(pos(name),"parFor requires a total (u64, Atomics) to u64 worker that uses at most [Atomic, Files.Read, Io, Dir]") else 0
 
-partial def atomFor(e: u64,env: u64):u64 :=
+partial def atomFor(e:u64,env:u64):u64 :=
  let t:=cell(e + 1);
  let a:=cell(e + 2);
  let b:=atomEffect(t);
@@ -67,14 +67,14 @@ partial def atomFor(e: u64,env: u64):u64 :=
  4
 
 -- The joined c keeps its length; its words are whatever the workers left.
-partial def atomTerm(e: u64):u64 :=
+partial def atomTerm(e:u64):u64 :=
  if cell(e) != 63 then smName("io",e) else
  let a:=smText("(let ((src ");
  let b:=smTerm(cell(e + 2));
  let c:=smName(")) (heap (hlen src) (hdata io",e);
  smText(")))")
 
-partial def atomRequirements(e: u64,owner: u64,count: u64,clause: u64):u64 :=
+partial def atomRequirements(e:u64,owner:u64,count:u64,clause:u64):u64 :=
  if clause = 0 then 0 else
  let a:=smStart();
  let b:=smText("(let ((src ");
@@ -86,7 +86,7 @@ partial def atomRequirements(e: u64,owner: u64,count: u64,clause: u64):u64 :=
  let i:=smProve(a,e,"cannot prove parFor worker requirement for every index");
  atomRequirements(e,owner,count,cell(clause + 5))
 
-partial def atomCheck(e: u64):u64 :=
+partial def atomCheck(e:u64):u64 :=
  let a:=cell(e + 2);
  let b:=smCheckArgs(a);
  if cell(e) = 63 then (
@@ -106,7 +106,7 @@ partial def atomCheck(e: u64):u64 :=
 -- ARM64: x9 = &words[i], x11 = operand, x12 = expected or result. Apple
 -- Silicon always has LSE. Other ARM64 hosts use an exclusive-pair loop,
 -- which ARMv8.0 cores without LSE also run. Both are sequentially consistent.
-partial def atomLse(op: u64):u64 :=
+partial def atomLse(op:u64):u64 :=
  -- ldaddal x11,x12,[x9]
  if op = 65 then emit(4176150828) else
  -- ldumaxal x11,x12,[x9]
@@ -126,7 +126,7 @@ partial def atomLse(op: u64):u64 :=
  -- casal x12,x13,[x9]
  emit(3370974509)
 
-partial def atomExclusive(op: u64):u64 :=
+partial def atomExclusive(op:u64):u64 :=
  if op = 68 then (
   -- ldaxr x14,[x9]
   let a:=emit(3361733934);
@@ -172,7 +172,7 @@ partial def atomExclusive(op: u64):u64 :=
  -- cbnz w15,ldaxr
  emit(if op = 66 || op = 67 then 905969551 else 905969583)
 
-partial def atomEmit(e: u64,dst: u64):u64 :=
+partial def atomEmit(e:u64,dst:u64):u64 :=
  let op:=cell(e);
  let a:=cell(e + 2);
  let b:=cell(a + 5);
@@ -200,7 +200,7 @@ partial def atomEmit(e: u64,dst: u64):u64 :=
 
 -- Frame-free register-only ARM64 lowering for scalarFunction/loopExpr.
 -- x11 holds &o[i] (never allocated by loopNext).
-partial def atomLoopLse(op: u64,r: u64,valReg: u64,desReg: u64,t1: u64):u64 :=
+partial def atomLoopLse(op:u64,r:u64,valReg:u64,desReg:u64,t1:u64):u64 :=
  -- ldaddal x<valReg>,x<r>,[x11]
  if op = 65 then emit(4175429984 + valReg * 65536 + r) else
  -- ldumaxal x<valReg>,x<r>,[x11]
@@ -227,7 +227,7 @@ partial def atomLoopLse(op: u64,r: u64,valReg: u64,desReg: u64,t1: u64):u64 :=
  -- casal x<r>,x<desReg>,[x11]
  emit(3370188128 + r * 65536 + desReg)
 
-partial def atomLoopExclusive(op: u64,r: u64,valReg: u64,desReg: u64,t1: u64,t2: u64,st: u64):u64 :=
+partial def atomLoopExclusive(op:u64,r:u64,valReg:u64,desReg:u64,t1:u64,t2:u64,st:u64):u64 :=
  if op = 68 then (
   -- ldaxr x<t1>,[x11]
   let a:=emit(3361733984 + t1);
@@ -274,7 +274,7 @@ partial def atomLoopExclusive(op: u64,r: u64,valReg: u64,desReg: u64,t1: u64,t2:
  let e:=emit((if op = 66 || op = 67 then 905969536 else 905969568) + st);
  movReg(r,t1)
 
-partial def atomLoop(e: u64,r: u64):u64 :=
+partial def atomLoop(e:u64,r:u64):u64 :=
  let op:=cell(e);
  let a:=cell(e + 2);
  if cell(a) != 5 then 32 else
@@ -318,13 +318,13 @@ partial def atomLoop(e: u64,r: u64):u64 :=
 -- ARM64 RangeFn(first, shared, end): inline loop over [x0, x2) with x1 = shared.
 -- Uses Rt = xzr only when the entire worker is one pure constant-c RMW
 -- whose result is discarded; all other shapes go through real registers.
-partial def atomIsPureRmw(op: u64):bool :=
+partial def atomIsPureRmw(op:u64):bool :=
  op = 65 || op = 66 || op = 67 || op = 75 || op = 77 || op = 78 || op = 79 || op = 80
 
-partial def atomHasAtomArgs(arg: u64):bool :=
+partial def atomHasAtomArgs(arg:u64):bool :=
  if arg = 0 then false else atomHasAtom(arg) || atomHasAtomArgs(cell(arg + 5))
 
-partial def atomHasAtom(e: u64):bool :=
+partial def atomHasAtom(e:u64):bool :=
  if e = 0 then false else
  let op:=cell(e);
  if atomIsAny(op) then true else
@@ -332,10 +332,10 @@ partial def atomHasAtom(e: u64):bool :=
  if op = 6 || (op >= 30 && op <= 42) || sliceIsOp(op) || bitIsOp(op) then atomHasAtomArgs(cell(e + 2)) else
  atomHasAtom(cell(e + 2)) || atomHasAtom(cell(e + 3)) || atomHasAtom(cell(e + 4))
 
-partial def atomUsesArgs(arg: u64,param: u64):bool :=
+partial def atomUsesArgs(arg:u64,param:u64):bool :=
  if arg = 0 then false else atomUses(arg,param) || atomUsesArgs(cell(arg + 5),param)
 
-partial def atomUses(e: u64,param: u64):bool :=
+partial def atomUses(e:u64,param:u64):bool :=
  if e = 0 then false else
  let op:=cell(e);
  if op = 5 then cell(e + 7) = param else
@@ -343,14 +343,14 @@ partial def atomUses(e: u64,param: u64):bool :=
  if op = 6 || (op >= 30 && op <= 42) || sliceIsOp(op) || bitIsOp(op) || atomIsAny(op) then atomUsesArgs(cell(e + 2),param) else
  atomUses(cell(e + 2),param) || atomUses(cell(e + 3),param) || atomUses(cell(e + 4),param)
 
-partial def atomCleanX11(e: u64):bool :=
+partial def atomCleanX11(e:u64):bool :=
  if e = 0 then true else
  let op:=cell(e);
  if op <= 5 then true else
  if op < 10 || op = 14 || op > 23 then false else
  atomCleanX11(cell(e + 2)) && atomCleanX11(cell(e + 3))
 
-partial def atomRangeLseOp(op: u64,v: u64):u64 :=
+partial def atomRangeLseOp(op:u64,v:u64):u64 :=
  -- ldaddal x<v>,xzr,[x11]
  if op = 65 || op = 77 then emit(4175429984 + v * 65536 + 31) else
  -- ldumaxal x<v>,xzr,[x11]
@@ -364,7 +364,7 @@ partial def atomRangeLseOp(op: u64,v: u64):u64 :=
  -- ldeoral x<v>,xzr,[x11]
  emit(4175438176 + v * 65536 + 31)
 
-partial def atomRangeLatch(loopHead: u64):bool :=
+partial def atomRangeLatch(loopHead:u64):bool :=
  -- add x0,x0,#1
  let b:=emit(2432697344);
  -- cmp x0,x2
@@ -377,7 +377,7 @@ partial def atomRangeLatch(loopHead: u64):bool :=
  let e:=emit(3596551104);
  true
 
-partial def atomRangeSingle(d: u64,e: u64):bool :=
+partial def atomRangeSingle(d:u64,e:u64):bool :=
  let op:=cell(e);
  if !atomIsPureRmw(op) then false else
  let a:=cell(e + 2);
@@ -428,7 +428,7 @@ partial def atomRangeSingle(d: u64,e: u64):bool :=
  let r:=patch(i,1409286146 + (pc() - 1 - i) * 32);
  true
 
-partial def atomRangeStep(e: u64,r: u64,loopHead: u64):bool :=
+partial def atomRangeStep(e:u64,r:u64,loopHead:u64):bool :=
  if cell(e) = 7 then (
   let a:=loopExpr(cell(e + 2),r);
   if a = 32 then false else
@@ -455,7 +455,7 @@ partial def atomRangeStep(e: u64,r: u64,loopHead: u64):bool :=
  let o:=patch(m,n + (pc() - m) * 32);
  atomRangeStep(cell(e + 4),r,loopHead)
 
-partial def atomRangeFunction(d: u64):bool :=
+partial def atomRangeFunction(d:u64):bool :=
  let p:=cell(d + 2);
  let m:=cell(d + 15);
  if cell(d) != 1 || cell(d + 8) != 2 || cell(p + 1) != 1 || cell(cell(p + 2) + 1) != 8 ||
@@ -479,7 +479,7 @@ partial def atomRangeFunction(d: u64):bool :=
 
 -- x86-64: r8 = &words[i]. XCHG, LOCK XADD, and LOCK CMPXCHG are full barriers,
 -- so a plain load is sequentially consistent with them.
-partial def xAtomEmit(e: u64,dst: u64):u64 :=
+partial def xAtomEmit(e:u64,dst:u64):u64 :=
  let op:=cell(e);
  let a:=cell(e + 2);
  let b:=cell(a + 5);

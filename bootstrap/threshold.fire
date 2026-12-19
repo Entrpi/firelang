@@ -1,7 +1,7 @@
 -- A typed u64 decision tree can return an integer constant on each
 -- interval. Recognize ordered splits of the same parameter and no effects.
 -- Reject redundant splits, unsupported arms and deep trees before emission.
-partial def thresholdLeaves(e: u64,p: u64,lo: u64,hi: u64,depth: u64):u64 :=
+partial def thresholdLeaves(e:u64,p:u64,lo:u64,hi:u64,depth:u64):u64 :=
  if cell(e + 6) != 1 then 0 else
  if cell(e) = 1 then 1 else
  if cell(e) != 8 || depth >= 16 then 0 else
@@ -14,13 +14,13 @@ partial def thresholdLeaves(e: u64,p: u64,lo: u64,hi: u64,depth: u64):u64 :=
 
 -- Each leaf denotes a half-open interval. Return either its output or
 -- its exclusive upper bound. Zero stands for 2^64 only in the latter case.
-partial def thresholdAt(e: u64,p: u64,x: u64,bound: u64,limit: bool):u64 :=
+partial def thresholdAt(e:u64,p:u64,x:u64,bound:u64,limit:bool):u64 :=
  if cell(e) = 1 then (if limit then bound else wordValue(cell(e + 1))) else
  let k:=splitCut(cell(e + 2),p);
  let a:=x < k;
  thresholdAt(splitArm(e,a),p,x,if a then k else bound,limit)
 
-partial def thresholdWord(x: u64):u64 :=
+partial def thresholdWord(x:u64):u64 :=
  if targetX64() then (let a:=xDword(x); xDword(x / 4294967296)) else
  let a:=emit(x % 4294967296);
  emit(x / 4294967296)
@@ -28,7 +28,7 @@ partial def thresholdWord(x: u64):u64 :=
 -- Visit CLZ buckets 0..64 in order, including the singleton zero. For
 -- each bucket prove it contains at most one split. A split must increase
 -- the result by exactly one, allowing a single unsigned borrow correction.
-partial def thresholdTable(e: u64,p: u64,lo: u64,hi: u64,write: bool):bool :=
+partial def thresholdTable(e:u64,p:u64,lo:u64,hi:u64,write:bool):bool :=
  let c:=thresholdAt(e,p,lo,0,true);
  let f:=if c <= hi then c else 0;
  let d:=thresholdAt(e,p,hi,0,false);
@@ -43,7 +43,7 @@ partial def thresholdAlign():u64 :=
  let a:=emit(3573751839);
  thresholdAlign()
 
-partial def thresholdFunction(d: u64):bool :=
+partial def thresholdFunction(d:u64):bool :=
  let e:=cell(d + 6);
  let p:=cell(d + 2);
   -- The table occupies 1040 bytes. Keep short trees on the normal path.

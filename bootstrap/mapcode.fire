@@ -1,6 +1,6 @@
 -- Compile a checked, lane-safe expression into a four-lane NEON callback.
 -- v0 is immutable input, v1..v7 are scratch. No calls or effects in a lane.
-partial def parVector(e: u64,r: u64):bool :=
+partial def parVector(e:u64,r:u64):bool :=
  if r >= 8 then false else
  let op:=cell(e);
  if op = 5 then (let c:=neonOp(1319115776,r,0,0); true) else
@@ -23,7 +23,7 @@ partial def parVector(e: u64,r: u64):bool :=
  true
 
 -- Runtime only calls this with a nonzero multiple of four, separate buffers.
-partial def parCallback(body: u64):bool :=
+partial def parCallback(body:u64):bool :=
  -- ldr q0,[x0],#16
  let b:=emit(1019282432);
  if !parVector(body,1) then (let c:=put(250,b); false) else
@@ -37,13 +37,13 @@ partial def parCallback(body: u64):bool :=
 
 -- Emit only fixed syntax and normalized integer constants. Never splice a
 -- user-supplied identifier, comment, literal spelling or other raw text.
-partial def parSymbol(op: u64):u64 :=
+partial def parSymbol(op:u64):u64 :=
  if op = 10 then "+" else if op = 11 then "-" else if op = 12 then "*" else
  if op = 15 then "==" else if op = 16 then "!=" else if op = 17 then "<" else
  if op = 18 then "<=" else if op = 19 then ">" else if op = 20 then ">=" else
  fail(0,"unsupported map operator")
 
-partial def parMetal(e: u64):u64 :=
+partial def parMetal(e:u64):u64 :=
  let op:=cell(e);
  if op = 5 then smText("x") else
  if op = 1 then (
@@ -57,7 +57,7 @@ partial def parMetal(e: u64):u64 :=
  smChar(41)
 
 -- The bounded proof text buffer is free after proveAll completes.
-partial def parShader(body: u64):u64 :=
+partial def parShader(body:u64):u64 :=
  let a:=put(151,0);
  let b:=smText("#include <metal_stdlib>");
  let c:=smChar(10);
@@ -68,20 +68,20 @@ partial def parShader(body: u64):u64 :=
  let h:=smText("; }");
  literal(6,cell(150),cell(151))
 
-partial def parData(item: u64):u64 :=
+partial def parData(item:u64):u64 :=
  if item = 0 then 0 else
  let a:=emit(wordValue(cell(item + 1)));
  parData(cell(item + 5))
 
 -- A relative address also works in a relocated PIE. Large source files can
 -- place the scalar function outside ADR's direct +/-1 MiB reach.
-partial def parAddress(r: u64,target: u64):u64 :=
+partial def parAddress(r:u64,target:u64):u64 :=
  -- adr xr,.
  let a:=emit(268435456 + r);
  let b:=imm(9,(a - target) * 4);
  emit(3405774848 + 9 * 65536 + r * 33)
 
-partial def parWordsData(item: u64):u64 :=
+partial def parWordsData(item:u64):u64 :=
  if item = 0 then 0 else
  let a:=cell(item + 1);
  let n:=cell(a + 1) - 2;
@@ -89,7 +89,7 @@ partial def parWordsData(item: u64):u64 :=
  let c:=inlineBytes(source() + pos(a) + 1,n,0);
  parWordsData(cell(item + 5))
 
-partial def parWordEval(d: u64):u64 :=
+partial def parWordEval(d:u64):u64 :=
  let fn:=cell(d + 14);
  let a:=cell(fn + 13) = 6 && cell(fn + 11) = 0;
  let b:=if a then cell(fn + 10) else gridSweep(fn,false);
@@ -111,7 +111,7 @@ partial def parWordEval(d: u64):u64 :=
  let p:=external(if a then "fire_distances_cell" else "fire_distances");
  leaveFrame()
 
-partial def parEval(d: u64):u64 :=
+partial def parEval(d:u64):u64 :=
  if cell(d + 13) = 4 then parWordEval(d) else
  let fn:=cell(d + 14);
  let a:=cell(fn + 6);

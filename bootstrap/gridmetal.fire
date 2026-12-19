@@ -1,6 +1,6 @@
 -- Lower the checked recurrence, not the input source text. Metal uses
 -- unsigned arithmetic and the same parameter order and per-cell bounds.
-partial def gridMetalExpr(e: u64):u64 :=
+partial def gridMetalExpr(e:u64):u64 :=
  let op:=cell(e);
  if op = 1 then (let n:=smNumber(loopSmall(e)); smText("u")) else
  if op = 5 then (
@@ -16,7 +16,7 @@ partial def gridMetalExpr(e: u64):u64 :=
 -- One SIMD group per pair. Lane t computes W columns of row tick-t;
 -- every lane participates in the shuffle, including pipeline fill/drain.
 -- Guard padded columns so the proof domain also holds for partial strips.
-partial def gridShader(fn: u64):u64 :=
+partial def gridShader(fn:u64):u64 :=
  let a:=leafParams(cell(fn + 2),0);
  let b:=put(151,0);
  let c:=smText("#include <metal_stdlib>");

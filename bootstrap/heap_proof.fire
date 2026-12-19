@@ -6,7 +6,7 @@ partial def smHeapPrelude():u64 :=
 
 -- Quantify only over live indices. Bind the input snapshot once, including
 -- for nested in-place maps. Predicate and callback IDs are resolved names.
-partial def smHeapEach(source: u64,fn: u64,predicate: bool):u64 :=
+partial def smHeapEach(source:u64,fn:u64,predicate:bool):u64 :=
  let a:=smText("(let ((src ");
  let b:=smTerm(source);
  let c:=smText(if predicate then
@@ -15,7 +15,7 @@ partial def smHeapEach(source: u64,fn: u64,predicate: bool):u64 :=
  let d:=smName("(f",fn);
  smText(" (select (hdata src) idx)))))")
 
-partial def smHeapTerm(e: u64):u64 :=
+partial def smHeapTerm(e:u64):u64 :=
  let op:=cell(e);
  let a:=cell(e + 2);
  let b:=cell(a + 5);
@@ -44,14 +44,14 @@ partial def smHeapTerm(e: u64):u64 :=
 
 -- Reuse the same checked precondition functions as a scalar call. A
 -- counterexample at any i (or an inconclusive proof) blocks lowering.
-partial def smHeapRequirements(e: u64,source: u64,clause: u64):u64 :=
+partial def smHeapRequirements(e:u64,source:u64,clause:u64):u64 :=
  if clause = 0 then 0 else
  let a:=smStart();
  let b:=smHeapEach(source,clause,true);
  let c:=smProve(a,e,"cannot prove callback requirement for every buffer element");
  smHeapRequirements(e,source,cell(clause + 5))
 
-partial def smHeapBounds(e: u64,op: u64,a: u64,b: u64):u64 :=
+partial def smHeapBounds(e:u64,op:u64,a:u64,b:u64):u64 :=
  let c:=smStart();
  let d:=smText(if op = 40 then "(= (hlen " else "(bvult ");
  let f:=smTerm(b);
@@ -60,7 +60,7 @@ partial def smHeapBounds(e: u64,op: u64,a: u64,b: u64):u64 :=
  let h:=smText("))");
  smProve(c,e,if op = 40 then "cannot prove equal parMap lengths" else "cannot prove buffer index < length")
 
-partial def smHeapCheck(e: u64):u64 :=
+partial def smHeapCheck(e:u64):u64 :=
  let op:=cell(e);
  let a:=cell(e + 2);
  let b:=cell(a + 5);

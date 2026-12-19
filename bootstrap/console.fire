@@ -2,7 +2,7 @@
 -- imported printf stub otherwise costs a full 16 KiB Mach-O GOT page.
 -- Keep stdio for the entire program if any evaluation needs it: mixing
 -- buffered and unbuffered stdout could reorder effects or map output.
-partial def wordConsole(d: u64):bool :=
+partial def wordConsole(d:u64):bool :=
  if cell(112) != 0 || cell(113) != 0 || cell(114) != 0 || cell(115) != 0 || cell(118) != 0 then false else
  if d = 0 then true else
  if cell(d) = 4 && (cell(d + 13) != 0 || cell(d + 3) != 1) then false else
@@ -76,7 +76,7 @@ partial def consoleRoutine():u64 :=
  let q:=armCall(n,pc());
  consoleWrite()
 
-partial def consolePrint(value: u64,start: u64,bytes: u64):u64 :=
+partial def consolePrint(value:u64,start:u64,bytes:u64):u64 :=
  let a:=newBytes(bytes + 4);
  let b:=sys_memcpy(a,source() + start,bytes);
  let c:=sys_memcpy(a + bytes," = ",3);

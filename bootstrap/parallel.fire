@@ -1,7 +1,7 @@
 -- Checked @parallel maps. D[13] = 1 on a unary def, 2 on a range eval,
 -- 3 on a list eval, 4 on word pairs. D[14] is the map name, then its resolved declaration;
 -- D[15] is the input length. Evals use D[11] for the optional sum reduction.
-partial def parSuffix(d: u64,kind: u64,n: u64):u64 :=
+partial def parSuffix(d:u64,kind:u64,n:u64):u64 :=
  let q:=pNeed(".","expected .map(name)");
  let a:=isTok(cell(50),"orderedPairs");
  let b:=kind = 4 || (kind = 3 && n = 0 && (a || isTok(cell(50),"pairs")));
@@ -24,7 +24,7 @@ partial def parSuffix(d: u64,kind: u64,n: u64):u64 :=
  let p:=put(d + 9,cell(51));
  d
 
-partial def parItems(d: u64,link: u64,n: u64):u64 :=
+partial def parItems(d:u64,link:u64,n:u64):u64 :=
  let t:=cell(50);
  if n >= 4096 then fail(pos(t),"map list exceeds 4096 items") else
  if cell(t + 2) != 2 then fail(pos(t),"expected an unsigned integer literal") else
@@ -34,7 +34,7 @@ partial def parItems(d: u64,link: u64,n: u64):u64 :=
  let b:=pNeed("]","expected ']' after list");
  parSuffix(d,3,n + 1)
 
-partial def parWords(d: u64,link: u64,n: u64):u64 :=
+partial def parWords(d:u64,link:u64,n:u64):u64 :=
  let t:=cell(50);
  if n >= 88 then fail(pos(t),"at most 88 words per pair map") else
  if cell(t + 2) != 3 then fail(pos(t),"expected an ASCII word") else
@@ -44,11 +44,11 @@ partial def parWords(d: u64,link: u64,n: u64):u64 :=
  let b:=pNeed("]","expected ']' after words");
  parSuffix(d,4,n + 1)
 
-partial def parList(d: u64):u64 :=
+partial def parList(d:u64):u64 :=
  if pEat("]") then parSuffix(d,3,0) else
  if cell(cell(50) + 2) = 3 then parWords(d,d + 6,0) else parItems(d,d + 6,0)
 
-partial def parRange(d: u64):u64 :=
+partial def parRange(d:u64):u64 :=
  let a:=cell(d + 6);
  let n:=cell(a + 2);
  if cell(a) != 6 || !isTok(cell(a + 1),"range") || cell(n) != 1 || cell(n + 5) != 0 then
@@ -57,7 +57,7 @@ partial def parRange(d: u64):u64 :=
  if b > 16777216 then fail(pos(cell(n + 1)),"map range exceeds 16777216 items") else
  parSuffix(d,2,b)
 
-partial def parResolve(d: u64):u64 :=
+partial def parResolve(d:u64):u64 :=
  let t:=cell(d + 14);
  let fn:=tyFind(t,cell(tyBucket(t)));
  if cell(d + 13) = 4 then (
@@ -70,14 +70,14 @@ partial def parResolve(d: u64):u64 :=
  put(d + 3,1)
 
 -- Prove requirements for exactly the finite domain, not just the endpoints.
-partial def parChoices(item: u64,param: u64):u64 :=
+partial def parChoices(item:u64,param:u64):u64 :=
  if item = 0 then smText(") ") else
  let eq:=smName(" (= v",param);
  let a:=smArg(item);
  let b:=smChar(41);
  parChoices(cell(item + 5),param)
 
-partial def parDomain(d: u64,p: u64):u64 :=
+partial def parDomain(d:u64,p:u64):u64 :=
  if cell(d + 15) = 0 then smText("(assert false) ") else
  if cell(d + 13) = 3 then (
   let a:=smText("(assert (or");
@@ -88,14 +88,14 @@ partial def parDomain(d: u64,p: u64):u64 :=
  let f:=smNumber(cell(d + 15));
  smText(" 64))) ")
 
-partial def parPre(c: u64,msg: u64):u64 :=
+partial def parPre(c:u64,msg:u64):u64 :=
  if c = 0 then 0 else
  let b:=smGoal(c,msg);
  parPre(cell(c + 5),msg)
 
 -- Arithmetic in a lane preserves the low 32 bits. Only full-width values
 -- consumed by comparisons and the final result need a narrowing b.
-partial def parFits(e: u64):bool :=
+partial def parFits(e:u64):bool :=
  if cell(e) = 5 then true else
  if cell(e) = 1 then wordValue(cell(e + 1)) <= 4294967295 else
  let a:=smStart();
@@ -104,7 +104,7 @@ partial def parFits(e: u64):bool :=
  let d:=smText(" (_ bv4294967295 64))");
  smProve(a,e,0) = 1
 
-partial def parSafe(e: u64):bool :=
+partial def parSafe(e:u64):bool :=
  let op:=cell(e);
  let a:=cell(e + 2);
  let b:=cell(e + 3);
@@ -116,7 +116,7 @@ partial def parSafe(e: u64):bool :=
  cell(c + 6) = 1 && parSafe(c) && parSafe(d) && parFits(c) && parFits(d) &&
   parSafe(b) && parSafe(cell(e + 4))
 
-partial def parProve(d: u64):u64 :=
+partial def parProve(d:u64):u64 :=
   -- gridProof bounds every output by 1500; at most 88 * 87 pairs.
  if cell(d + 13) = 4 then 0 else
  let fn:=cell(d + 14);

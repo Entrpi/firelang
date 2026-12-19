@@ -4,13 +4,13 @@
 -- rewind to the entry and fall back to normal stack lowering.
 -- UDIV by 2^k is LSR #k; its remainder keeps exactly the bottom k
 -- bits. Zero is not a power of two. Shift 64 means use the normal path.
-partial def scalarShift(n: u64,k: u64):u64 :=
+partial def scalarShift(n:u64,k:u64):u64 :=
  if n=1 then k else if n=0||n%2!=0 then 64 else scalarShift(n/2,k+1)
 -- Lowest set bit, or 0.
-partial def lowestBit(v: u64):u64 :=
+partial def lowestBit(v:u64):u64 :=
  if v=0 then 0 else if v%2=1 then 1 else lowestBit(v/2)*2
 -- v=2^a-2^b → a*256+b; else 64. Covers 56=64-8, 24=32-8, 12=16-4.
-partial def loopMulDiff(v: u64):u64 :=
+partial def loopMulDiff(v:u64):u64 :=
  if v < 3||v>=9223372036854775808 then 64 else
  let c:=lowestBit(v);
  if c=0 then 64 else
@@ -18,7 +18,7 @@ partial def loopMulDiff(v: u64):u64 :=
  let a:=scalarShift(hi,0);
  let b:=scalarShift(c,0);
  if a=64||b=64||a<=b||hi-c!=v then 64 else a*256+b
-partial def loopMulDiffEmit(packed: u64,rd: u64,src: u64):u64 :=
+partial def loopMulDiffEmit(packed:u64,rd:u64,src:u64):u64 :=
  let hi:=packed/256;
  let lo:=packed%256;
  if rd=src then 32 else
@@ -28,7 +28,7 @@ partial def loopMulDiffEmit(packed: u64,rd: u64,src: u64):u64 :=
 -- 64=not a 2^a-2^b immediate; 32=pressure; else dest register.
 -- With extra temps, park param*k in x16/x17 (loopNext skips them) so later
 -- writes of the dest temp cannot reuse a stale product.
-partial def loopPackedMul(k: u64,r: u64,a: u64):u64 :=
+partial def loopPackedMul(k:u64,r:u64,a:u64):u64 :=
  let b:=if cell(219)=0 then 32 else
   if cell(226)=a+1&&cell(227)=k then 16 else
   if cell(190)=a+1&&cell(191)=k then 17 else 32;
@@ -51,13 +51,13 @@ partial def loopPackedMul(k: u64,r: u64,a: u64):u64 :=
  let p0:=put(g,a+1);
  let p1:=put(g+1,k);
  d
-partial def scalarScale(op: u64,shift: u64,rd: u64,a: u64):u64 :=
+partial def scalarScale(op:u64,shift:u64,rd:u64,a:u64):u64 :=
   -- LSL is UBFM with immr=-shift mod 64 and imms=63-shift.
  if op=12 then emit(3544186880+(64-shift)%64*65536+(63-shift)*1024+a*32+rd) else
  if op=13 then emit(3544251392+shift*65536+a*32+rd) else
  if shift=0 then imm(rd,0) else emit(2453667840+(shift-1)*1024+a*32+rd)
 
-partial def scalarSaturates(choice: u64,rhs: u64):bool :=
+partial def scalarSaturates(choice:u64,rhs:u64):bool :=
  let c:=cell(choice+2);
  let d:=cell(choice+3);
  let no:=cell(choice+4);
@@ -66,7 +66,7 @@ partial def scalarSaturates(choice: u64,rhs: u64):bool :=
  cell(c)=19&&cell(d)=5&&cell(no)=5&&cell(a)=5&&cell(b)=5 &&
   cell(a+7)=cell(d+7)&&cell(b+7)=cell(no+7)&&cell(b+7)=cell(rhs+7)
 
-partial def scalarDifference(test: u64,yes: u64,no: u64,r: u64):bool :=
+partial def scalarDifference(test:u64,yes:u64,no:u64,r:u64):bool :=
  let a:=wordDifference(test,yes,no);
  if a=0 then false else
  let x:=loopRef(cell(test+(if a=3 then 3 else 2)));
@@ -76,7 +76,7 @@ partial def scalarDifference(test: u64,yes: u64,no: u64,r: u64):bool :=
         else emit(2594119680+r*33);
  true
 
-partial def scalarLet(e: u64,r: u64):u64 :=
+partial def scalarLet(e:u64,r:u64):u64 :=
  let a:=loopExpr(cell(e+2),r);
  if a=32 then 32 else
  let b:=put(e+13,a);
@@ -102,7 +102,7 @@ partial def scalarLet(e: u64,r: u64):u64 :=
 -- The final arithmetic/select can write the return register directly.
 -- Only retarget an actual destination field, never a compare, a store or
 -- a MOVK (which reads the old destination). No relocations on this path.
-partial def scalarFinish(start: u64,reg: u64):u64 :=
+partial def scalarFinish(start:u64,reg:u64):u64 :=
  if reg < 8||pc()=start||pc()=cell(209) then movReg(0,reg) else
  let a:=cell(251)+4*(pc()-1);
  let b:=rtHalf(a)+rtHalf(a+2)*65536;
@@ -110,7 +110,7 @@ partial def scalarFinish(start: u64,reg: u64):u64 :=
  if b%32=reg&&(c=139||c=145||c=154||c=155||c=203||c=209||c=211||c=218)
  then patch(pc()-1,b-reg) else movReg(0,reg)
 
-partial def scalarReturn(e: u64,r: u64):bool :=
+partial def scalarReturn(e:u64,r:u64):bool :=
  if cell(e)=7 then (
   let a:=loopExpr(cell(e+2),r);
   if a=32 then false else
@@ -145,7 +145,7 @@ partial def scalarReturn(e: u64,r: u64):bool :=
  let m:=patch(k,l+(pc()-k)*32);
  scalarReturn(cell(e+4),r)
 
-partial def scalarFunction(d: u64):bool :=
+partial def scalarFunction(d:u64):bool :=
  if cell(d+3) > 2||cell(d+8) > 8||cgHasNat(cell(d+2)) then false else
  let a:=leafParams(cell(d+2),0);
  let b:=put(d+10,pc());
@@ -154,7 +154,7 @@ partial def scalarFunction(d: u64):bool :=
 -- In a named system object simple ABI wrappers need no separate frame.
 -- Only erase a wrapper when every argument is forwarded once, in order,
 -- with no conversions or owners. Keep the actual arguments and their links.
-partial def scalarForward(p: u64,arg: u64):bool :=
+partial def scalarForward(p:u64,arg:u64):bool :=
  if p=0 then arg=0 else
  arg!=0&&cell(p+1)=1&&cell(arg)=5&&cell(arg+7)=p &&
   scalarForward(cell(p+2),cell(arg+5))
@@ -162,7 +162,7 @@ partial def scalarForward(p: u64,arg: u64):bool :=
 -- Resolve an identity wrapper after layout, when even forward callees have
 -- an address. Only change the external symbol, never internal call targets.
 -- Unnamed main may initialize the CRT and must keep its original entry.
-partial def scalarExport(d: u64):u64 :=
+partial def scalarExport(d:u64):u64 :=
  if cell(258)=0||d=0 then 0 else
  if !isTok(cell(d+1),"main") then scalarExport(cell(d+7)) else
  let a:=cell(d+6);
@@ -170,7 +170,7 @@ partial def scalarExport(d: u64):u64 :=
   !scalarForward(cell(d+2),cell(a+2)) then 0 else
  entry(cell(cell(a+7)+10))
 
-partial def scalarUnwrap(e: u64,d: u64,small: bool):u64 :=
+partial def scalarUnwrap(e:u64,d:u64,small:bool):u64 :=
  if d=0||cell(d+3) > 2 then d else
  let a:=cell(d+6);
  let op:=cell(a);
@@ -186,14 +186,14 @@ partial def scalarUnwrap(e: u64,d: u64,small: bool):u64 :=
 -- Tail-only ABI wrappers need no frame. Fill argument registers from right
 -- to left; only read parameters that have not already been overwritten.
 -- Decline permutations, compound arguments and non-word ABIs before emitting.
-partial def scalarPass(arg: u64,i: u64):bool :=
+partial def scalarPass(arg:u64,i:u64):bool :=
  if arg=0 then true else
  if i>=8||!leafAtom(arg)||(cell(arg)=5&&loopRef(arg) > i) then false else
  if !scalarPass(cell(arg+5),i+1) then false else
  let a:=leafValue(arg,i);
  true
 
-partial def scalarThunk(d: u64):bool :=
+partial def scalarThunk(d:u64):bool :=
  let e:=cell(d+6);
  if cell(e)!=6||cell(d+3) > 2||cell(d+8) > 8||cgHasNat(cell(d+2)) then false else
  let a:=cell(e+7);
@@ -215,7 +215,7 @@ partial def scalarThunk(d: u64):bool :=
 -- D[10] is zero until lowering. Use it as the mark, replacing it with the
 -- actual address as each live function is generated. No ordinary proof or
 -- #eval declarations are pruned. Unsupported AST forms disable pruning.
-partial def scalarLiveBody(d: u64):bool :=
+partial def scalarLiveBody(d:u64):bool :=
  let a:=put(d+10,1);
  let b:=cell(d+6);
   -- Each expansion replaces at least two nodes by at most five, and its
@@ -223,7 +223,7 @@ partial def scalarLiveBody(d: u64):bool :=
   -- nodes plus the ABI slots. Leave larger callers and nat code alone.
  scalarLiveExpr(b,foldRoom(b,161,false)!=0)
 
-partial def scalarLiveExpr(e: u64,small: bool):bool :=
+partial def scalarLiveExpr(e:u64,small:bool):bool :=
  if e=0 then true else
  let op:=cell(e);
  if op>=30||!scalarLiveExpr(cell(e+2),small) then false else
@@ -233,6 +233,6 @@ partial def scalarLiveExpr(e: u64,small: bool):bool :=
  (a=0||cell(a+10)!=0||scalarLiveBody(a))&&scalarLiveExpr(cell(e+3),small) &&
   scalarLiveExpr(cell(e+4),small)&&scalarLiveExpr(cell(e+5),small)
 
-partial def scalarLive(d: u64):bool :=
+partial def scalarLive(d:u64):bool :=
  if d=0 then false else
  if isTok(cell(d+1),"main") then scalarLiveBody(d) else scalarLive(cell(d+7))

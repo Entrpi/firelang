@@ -1,21 +1,21 @@
 -- Affine ownership is a separate pass over resolved names, never a side
 -- effect of inference. Live owners form [binding, shared loans, next] lists.
 -- On exit E[10] = 1 / P[6] = 0 asks both backends to drop the owner.
-partial def ownLive(ref: u64):bool :=
+partial def ownLive(ref:u64):bool :=
  if cell(ref) = 7 then cell(ref + 10) = 1 else cell(ref + 6) = 0
 
-partial def ownState(ref: u64,live: bool):u64 :=
+partial def ownState(ref:u64,live:bool):u64 :=
  if cell(ref) = 7 then put(ref + 10,if live then 1 else 0) else
  put(ref + 6,if live then 0 else 1)
 
-partial def ownPush(ref: u64,env: u64):u64 :=
+partial def ownPush(ref:u64,env:u64):u64 :=
  let a:=alloc(4);
  let b:=put(a,ref);
  let c:=put(a + 2,env);
  let d:=ownState(ref,true);
  a
 
-partial def ownParams(p: u64,env: u64):u64 :=
+partial def ownParams(p:u64,env:u64):u64 :=
  if p = 0 then env else
  let ty:=cell(p + 1);
  if (ty = 4 || ty = 5 || ty = 8) && cell(105) != 0 then fail(pos(cell(p)),"heap parameters require a total definition") else
@@ -24,11 +24,11 @@ partial def ownParams(p: u64,env: u64):u64 :=
  let c:=if ty = 4 || ty = 12 then ownPush(p,env) else env;
  ownParams(cell(p + 2),c)
 
-partial def ownFind(ref: u64,env: u64):u64 :=
+partial def ownFind(ref:u64,env:u64):u64 :=
  if env = 0 then fail(0,"missing owner in checked scope") else
  if cell(env) = ref then env else ownFind(ref,cell(env + 2))
 
-partial def ownAccess(e: u64,env: u64,take: bool):u64 :=
+partial def ownAccess(e:u64,env:u64,take:bool):u64 :=
  let f:=cell(e + 7);
  let at:=pos(cell(e + 1));
  if f = 0 then fail(at,"cannot transfer a proof result") else
@@ -46,7 +46,7 @@ partial def ownAccess(e: u64,env: u64,take: bool):u64 :=
  let c:=proofNote(e,"Ownership transferred with no outstanding loans");
  ownState(f,false)
 
-partial def ownMutBorrow(a: u64,env: u64):u64 :=
+partial def ownMutBorrow(a:u64,env:u64):u64 :=
  let c:=cell(a + 7);
  let at:=pos(cell(a + 1));
  if cell(a) != 5 then fail(at,"mutable borrow requires a named variable") else
@@ -57,7 +57,7 @@ partial def ownMutBorrow(a: u64,env: u64):u64 :=
  let d:=put(b + 3,1);
  b
 
-partial def ownLoanCons(link: u64,isMut: bool,rest: u64):u64 :=
+partial def ownLoanCons(link:u64,isMut:bool,rest:u64):u64 :=
  if link = 0 then rest else
  let d:=alloc(3);
  let a:=put(d,link);
@@ -65,21 +65,21 @@ partial def ownLoanCons(link: u64,isMut: bool,rest: u64):u64 :=
  let c:=put(d + 2,rest);
  d
 
-partial def ownLoanAppend(l1: u64,l2: u64):u64 :=
+partial def ownLoanAppend(l1:u64,l2:u64):u64 :=
  if l1 = 0 then l2 else if l2 = 0 then l1 else
  if cell(l1 + 2) = 0 then (let nx:=put(l1 + 2,l2); l1) else
  let a:=ownLoanAppend(cell(l1 + 2),l2); l1
-partial def ownRelease(link: u64):u64 :=
+partial def ownRelease(link:u64):u64 :=
  if link = 0 then 0 else put(link + 1,cell(link + 1) - 1)
 
-partial def ownReleaseList(node: u64):u64 :=
+partial def ownReleaseList(node:u64):u64 :=
  if node = 0 then 0 else
  let b:=cell(node);
  let a:=if cell(node + 1) != 0 then put(b + 3,0) else ownRelease(b);
  ownReleaseList(cell(node + 2))
 
 -- A View or borrow is either a named loan or a fresh borrow from a named owner.
-partial def ownBorrowList(e: u64,env: u64,inCall: bool):u64 :=
+partial def ownBorrowList(e:u64,env:u64,inCall:bool):u64 :=
  let op:=cell(e);
  let a:=cell(e + 2);
  if op = 126 || op = 98 then 0 else
@@ -109,7 +109,7 @@ partial def ownBorrowList(e: u64,env: u64,inCall: bool):u64 :=
 
 -- A loan passed in an argument must remain active while evaluating all
 -- later arguments, not just until the end of the borrow expression.
-partial def ownArgs(a: u64,env: u64):u64 :=
+partial def ownArgs(a:u64,env:u64):u64 :=
  if a = 0 then 0 else
  let ty:=cell(a + 6);
  let b:=if ty = 5 || ty = 9 || ty = 10 || ty = 13 || ty = 14 || ty = 15
@@ -118,7 +118,7 @@ partial def ownArgs(a: u64,env: u64):u64 :=
  let d:=ownArgs(cell(a + 5),env);
  ownReleaseList(b)
 
-partial def ownLet(e: u64,env: u64):u64 :=
+partial def ownLet(e:u64,env:u64):u64 :=
  let a:=cell(e + 2);
  let ty:=cell(a + 6);
  if ty = 7 || ty = 10 || ty = 13 || ty = 15 || (ty = 14 && cell(a) = 5) then
@@ -134,14 +134,14 @@ partial def ownLet(e: u64,env: u64):u64 :=
 
 -- Both arms start with the same owners. Compare their exit states rather
 -- than inventing a runtime drop flag. A short-circuit has an empty arm.
-partial def ownSnapshot(env: u64):u64 :=
+partial def ownSnapshot(env:u64):u64 :=
  if env = 0 then 0 else
  let a:=alloc(3);
  let b:=put(a,if ownLive(cell(env)) then 1 else 0);
  let c:=put(a + 2,ownSnapshot(cell(env + 2)));
  a
 
-partial def ownMerge(env: u64,state: u64,at: u64,restore: bool):u64 :=
+partial def ownMerge(env:u64,state:u64,at:u64,restore:bool):u64 :=
  if env = 0 then 0 else
  let a:=if ownLive(cell(env)) then 1 else 0;
  let b:=if restore then (
@@ -150,13 +150,13 @@ partial def ownMerge(env: u64,state: u64,at: u64,restore: bool):u64 :=
   if a != cell(state + 1) then fail(at,"both branches must transfer the same Buffer owners") else 0;
  ownMerge(cell(env + 2),cell(state + 2),at,restore)
 
-partial def osPairCall(e: u64):bool :=
+partial def osPairCall(e:u64):bool :=
  e != 0 && cell(e) = 6 && cell(e + 7) = 0 && osPairOp(cell(e + 8))
 
-partial def osPairRef(e: u64):bool :=
+partial def osPairRef(e:u64):bool :=
  e != 0 && cell(e) = 5 && cell(e + 7) != 0 && cell(cell(e + 7)) = 7 && osPairCall(cell(cell(e + 7) + 2))
 
-partial def ownExpr(e: u64,env: u64):u64 :=
+partial def ownExpr(e:u64,env:u64):u64 :=
  if e = 0 then 0 else
  let op:=cell(e);
  let a:=cell(e + 2);
@@ -201,7 +201,7 @@ partial def ownExpr(e: u64,env: u64):u64 :=
  ownMerge(env,k,at,false)
 
 -- Proof-only clauses use immutable snapshots and never transfer storage.
-partial def ownDecl(d: u64):u64 :=
+partial def ownDecl(d:u64):u64 :=
  if cell(d + 13) = 6 then 0 else
  let a:=cell(d);
  let ty:=cell(d + 3);
