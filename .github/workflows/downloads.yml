@@ -164,11 +164,11 @@ jobs:
               gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
             fi
             gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Fire $version" --notes-file - <<'NOTES'
-          Fire 0.0.3.6 ships Path 2 standalone pure-Fire drop-in CLI utilities (`fdu`, `ffd`, `fgrep`, `fjq`, `fawk`) compiled directly via `fire build` on top of thin generic C11 OS and float shims (`runtime/os.c`, `runtime/float.c`), alongside the `fire axioms` / `--axioms` trust manifest and generic byte kernels.
+          Fire 0.0.3.7 delivers general ARM64 codegen optimizations, Wave 3a/3b/3c compiler and pure-Fire runtime upgrades, checked Store/Clock/F32/Metal services (PR #28), and pure-Fire drop-in CLI optimizations.
 
-          - **Standalone pure-Fire drop-in CLIs (`examples/tools/pure/*.fire`):** Rebuilt `fdu`, `ffd`, `fgrep`, `fjq`, and `fawk` as pure-Fire programs compiled directly with `fire build --release` on top of thin standard POSIX/Darwin C11 shims (`runtime/os.c`, `runtime/float.c`) — no tool-specific C driver or `--lib` wrapper.
-          - **Trust manifest (`--axioms`):** `fire axioms` / `fire check --axioms` verifies proofs and lists every linked foreign symbol with its origin (`runtime/os.c`, `runtime/float.c`, libc/GMP, or non-standard) so proved Fire code and unproved external axioms stay explicitly separated.
-          - **Generic byte kernels & cross-platform verification:** Uses generic checked byte kernels (`bytesum`, `xbytesum`, `neon_bytes`) and pure-Fire OS runtime ops (`bytebuf`), verified by differential drop-in suites (`bench/dropin/test_*.py`), `bench/check_os_fire.py`, `bench/check_bytes_neon.py`, and `bench/check_checked_bytes_atomics.py`.
+          - **ARM64 codegen optimizations (`bootstrap/*.fire`):** Added `MOVN` immediate selection, callee-saved register allocation (`x19..x26`) for promoted `let` bindings, generalized `cgMemFold`, sibling tail-call elimination in `--system` mode, `scalarThunk` tail-forwarding for `--system` exports, and bounded 2-pass `--system` constant folding / pure helper inlining (`foldSystemAll`).
+          - **Wave 3a/3b/3c compiler & OS runtime:** Added checked `u64` bitwise ops, inline `ByteBuf`/`Float` ops, `Io.getcwd`/`mapFile`/`Dir.readbulk`, general multi-branch `loopStateBody`, dead-let register reuse (`loopUsesRef`), `loopStateStart` constant hoisting, and generic `nbByteFindEither` NEON byte search.
+          - **Checked services & pure-Fire CLI parity:** Added checked `Store`/`Clock`/`F32`/`Console.Read`/Metal 3+4 services (`PR #28`, 8 MiB SMT buffer) and pure-Fire optimizations across `fdu` (36/36), `ffd` (36/36), `fgrep` (51/51), `fjq` (42/42), and `fawk` (27/27). All 19/19 `bench/check_*.py` checks and byte-identical stage 2/3 bootstrap pass (`454,334` B stripped).
 
           Download the `fire-VERSION-OS-ARCH` kit for the native CLI. Extract it with `.fire-build` intact and add the extracted directory to `PATH`.
 
