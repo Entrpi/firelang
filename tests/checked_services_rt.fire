@@ -1,0 +1,165 @@
+-- Checked integration test for upstream F32, Bit, Store, Console, Files, Disk, and Metal RT services.
+
+def litCheckBytes() : u64 uses [Store] := Store.lit("123456789")
+def litWiki() : u64 uses [Store] := Store.lit("Wikipedia")
+def litMan() : u64 uses [Store] := Store.lit("Man")
+def litMa() : u64 uses [Store] := Store.lit("Ma")
+def litM() : u64 uses [Store] := Store.lit("M")
+def litTWFu() : u64 uses [Store] := Store.lit("TWFu")
+def litTWE() : u64 uses [Store] := Store.lit("TWE=")
+def litTQ() : u64 uses [Store] := Store.lit("TQ==")
+def litHello() : u64 uses [Store] := Store.lit("hello mcp")
+def litDir() : u64 uses [Store] := Store.lit("/tmp/fire_srv_test/sub")
+def litRefPng() : u64 uses [Store] := Store.lit("docs/assets/fire.png")
+def litShader() : u64 uses [Store] := Store.lit("tests/rt_probe.metal")
+def litKernel() : u64 uses [Store] := Store.lit("rt_probe")
+def litFmt15() : u64 uses [Store] := Store.lit("1.5")
+
+partial def testFloat() : u64 :=
+  let a := F32.fromU64(3);
+  let b := F32.fromU64(2);
+  let d := F32.div(a, b);
+  let c := F32.add(d, F32.fromU64(1));
+  let i := F32.toI64(c);
+  let sq := F32.toU64(F32.sqrt(F32.fromU64(16)));
+  let neg := F32.toU64(F32.abs(F32.neg(F32.fromU64(7))));
+  let mx := F32.toU64(F32.max(a, b));
+  let mn := F32.toU64(F32.min(a, b));
+  let lt := F32.lt(b, a);
+  let le := F32.le(a, a);
+  let f16 := F32.f16Bits(F32.fromU64(1));
+  let s0 := F32.toI64(F32.mul(F32.sin(0), F32.cos(0)));
+  let ok1 := if i = 2 && sq = 4 && neg = 7 && mx = 3 && mn = 2 && lt = 1 && le = 1 && f16 = 15360 && s0 = 0 then 1 else 0;
+  let fl := F32.toU64(F32.floor(d));
+  let pw := F32.toU64(F32.pow(b, a));
+  let at := F32.lt(0, F32.atan2(1065353216, 1065353216));
+  if ok1 = 1 && fl = 1 && pw = 8 && at = 1 then 1 else 0
+
+partial def testBitStore() : u64 uses [Store, Files.Read, Disk.Write] :=
+  let band := Bit.and(240, 170);
+  let bor := Bit.or(240, 15);
+  let bxor := Bit.xor(255, 85);
+  let bshl := Bit.shl(3, 4);
+  let bshr := Bit.shr(48, 4);
+  let bitOk := if band = 160 && bor = 255 && bxor = 170 && bshl = 48 && bshr = 3 then 1 else 0;
+
+  let crc := Store.crc32(litCheckBytes(), 0, 9);
+  let adl := Store.adler32(litWiki(), 0, 9);
+  let fnv := Store.fnv1a64(litWiki(), 0, 9);
+  let b1 := Store.base64(litMan(), 0, 3);
+  let b2 := Store.base64(litMa(), 0, 2);
+  let b3 := Store.base64(litM(), 0, 1);
+  let c1 := if Store.len(b1) = 4 && Store.cmp(b1, 0, litTWFu(), 0, 4) = 0 then 1 else 0;
+  let c2 := if Store.len(b2) = 4 && Store.cmp(b2, 0, litTWE(), 0, 4) = 0 then 1 else 0;
+  let c3 := if Store.len(b3) = 4 && Store.cmp(b3, 0, litTQ(), 0, 4) = 0 then 1 else 0;
+  let f1 := Store.free(b1);
+  let f2 := Store.free(b2);
+  let f3 := Store.free(b3);
+
+  let fmtS := F32.formatStore(F32.div(F32.fromU64(3), F32.fromU64(2)));
+  let fmtOk := if Store.len(fmtS) = 3 && Store.cmp(fmtS, 0, litFmt15(), 0, 3) = 0 then 1 else 0;
+  let ff := Store.free(fmtS);
+
+  let mk := Disk.mkdirs(litDir(), 0, Store.len(litDir()));
+  let ex := Files.exists(litDir(), 0, Store.len(litDir()));
+
+  let img := Files.decodeImageStore(litRefPng(), 0, Store.len(litRefPng()));
+  let iw := if img != 0 && Store.len(img) >= 8 then Store.u32(img, 0) else 0;
+  let ih := if img != 0 && Store.len(img) >= 8 then Store.u32(img, 4) else 0;
+  let ilen := if img != 0 then Store.len(img) else 0;
+  let imgOk := if iw = 1860 && ih = 546 && ilen = 8 + 1860 * 546 * 4 then 1 else 0;
+  let fi := Store.free(img);
+
+  if bitOk = 1 && crc = 3421780262 && adl = 300286872 && fnv != 0 && c1 = 1 && c2 = 1 && c3 = 1 && fmtOk = 1 && mk = 1 && ex = 1 && imgOk = 1 then 1 else 0
+
+partial def testConsole() : u64 uses [Console.Read, Console.Write, Store] :=
+  let line := Console.readLineStore(4096);
+  let ok := if line != 0 && Store.len(line) = 9 && Store.cmp(line, 0, litHello(), 0, 9) = 0 then 1 else 0;
+  let f := if line != 0 then Store.free(line) else 0;
+  let fl := Console.flush();
+  ok
+
+partial def testMetalRt() : u64 uses [Metal, Files.Read, Store] :=
+  let ctx := Metal.open();
+  if ctx = 0 then 0 else
+  let fam := Metal.info(ctx, 0);
+  let rtSup := Metal.info(ctx, 1);
+  let devName := Metal.deviceNameStore(ctx);
+  let dnOk := if devName != 0 && Store.len(devName) > 0 then 1 else 0;
+  let fdn := Store.free(devName);
+  if fam = 0 || rtSup = 0 || dnOk = 0 then (let c := Metal.close(ctx); 0) else
+
+  let lib := Metal.loadLib(ctx, litShader(), 0, Store.len(litShader()), 4);
+  let pso := if lib != 0 then Metal.pipeline(ctx, lib, litKernel(), 0, Store.len(litKernel())) else 0;
+  if pso = 0 then (let c := Metal.close(ctx); 0) else
+
+  let vb := Metal.alloc(ctx, 64);
+  let ib := Metal.alloc(ctx, 64);
+  let v0x := Metal.writeU32(ctx, vb, 0, F32.neg(1065353216));
+  let v0y := Metal.writeU32(ctx, vb, 4, F32.neg(1065353216));
+  let v1x := Metal.writeU32(ctx, vb, 12, F32.fromU64(3));
+  let v1y := Metal.writeU32(ctx, vb, 16, F32.neg(1065353216));
+  let v2x := Metal.writeU32(ctx, vb, 24, F32.neg(1065353216));
+  let v2y := Metal.writeU32(ctx, vb, 28, F32.fromU64(3));
+  let i1 := Metal.writeU32(ctx, ib, 4, 1);
+  let i2 := Metal.writeU32(ctx, ib, 8, 2);
+
+  let blas := Metal.accelBuildTriangles(ctx, vb, 12, ib, 1);
+  let blasArr := Store.alloc(8);
+  let wba := Store.setWord(blasArr, 0, blas);
+
+  let instBuf := Metal.alloc(ctx, 64);
+  let z0 := Metal.zero(ctx, instBuf, 0, 64);
+  let m00 := Metal.writeU32(ctx, instBuf, 0, 1065353216);
+  let m11 := Metal.writeU32(ctx, instBuf, 16, 1065353216);
+  let m22 := Metal.writeU32(ctx, instBuf, 32, 1065353216);
+  let opt := Metal.writeU32(ctx, instBuf, 48, 4);
+  let msk := Metal.writeU32(ctx, instBuf, 52, 255);
+  let tlas := Metal.accelBuildInstances(ctx, instBuf, 1, blasArr, 1);
+
+  let tex := Metal.texAllocRgba8(ctx, 4, 4);
+  let px := Store.alloc(64);
+  let sp0 := Store.setU32(px, 20, 4294967295);
+  let sp1 := Store.setU32(px, 24, 4294967295);
+  let sp2 := Store.setU32(px, 36, 4294967295);
+  let sp3 := Store.setU32(px, 40, 4294967295);
+  let up := Metal.texUploadRgba8(ctx, tex, px, 0, 64);
+  let fpx := Store.free(px);
+
+  let outBuf := Metal.alloc(ctx, 64);
+  let zout := Metal.zero(ctx, outBuf, 0, 64);
+  let b0 := Metal.setBuf(ctx, 0, outBuf, 0);
+  let b9 := Metal.setAccel(ctx, 9, tlas);
+  let bt := Metal.setTex(ctx, 0, tex);
+  let bp := Metal.setParam(ctx, 0, 77);
+  let dp := Metal.dispatch(ctx, pso, 1, 1, 1, 1, 1, 1);
+  let sy := Metal.sync(ctx);
+
+  let distBits := Metal.readU32(ctx, outBuf, 0);
+  let hitType := Metal.readU32(ctx, outBuf, 4);
+  let tw := Metal.readU32(ctx, outBuf, 12);
+  let th := Metal.readU32(ctx, outBuf, 16);
+  let tr := Metal.readU32(ctx, outBuf, 20);
+  let p0 := Metal.readU32(ctx, outBuf, 24);
+
+  let fa1 := Metal.accelFree(ctx, tlas);
+  let fa2 := Metal.accelFree(ctx, blas);
+  let ft := Metal.texFree(ctx, tex);
+  let fb1 := Metal.freeBuf(ctx, vb);
+  let fb2 := Metal.freeBuf(ctx, ib);
+  let fb3 := Metal.freeBuf(ctx, instBuf);
+  let fb4 := Metal.freeBuf(ctx, outBuf);
+  let fba := Store.free(blasArr);
+  let cl := Metal.close(ctx);
+
+  -- 2.0f == 0x40000000 = 1073741824
+  if blas != 0 && tlas != 0 && up = 1 && distBits = 1073741824 && hitType = 1 && tw = 4 && th = 4 && tr = 255 && p0 = 77 then 1 else 0
+
+partial def runAll() : u64 uses [Metal, Files.Read, Disk.Write, Console.Read, Console.Write, Store] :=
+  let a := testFloat();
+  let b := testBitStore();
+  let c := testConsole();
+  let d := testMetalRt();
+  if a = 1 && b = 1 && c = 1 && d = 1 then 42 else (a % 2) * 1000 + (b % 2) * 100 + (c % 2) * 10 + (d % 2)
+
+#eval runAll()
