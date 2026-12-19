@@ -1,0 +1,47 @@
+om2
+
+fn put_u64 v ulong to void
+  b = new uchar 32 0
+  i = ulong 0
+  if eq v 0
+    put b 0 48
+    i = ulong 1
+  else
+    while gt v 0 bound 32
+      put b i uchar add 48 rem v 10
+      v = div v 10
+      i = add i 1
+    end
+  end
+  o = new uchar 33 0
+  for j ulong i bound 32
+    put o j get b sub sub i 1 j
+  end
+  put o i 10
+  w = write 1 o 0 add i 1
+end
+
+fn main to int
+  s = ulong 42
+  acc = ulong 0
+  for i ulong 5000000
+    s = and add mul s 1103515245 12345 2147483647
+    x = add mul s 1000003 i
+    y = ulong fsqrt f64 x
+    if gt y 4294967295
+      y = ulong 4294967295
+    end
+    if gt mul y y x
+      y = sub y 1
+    end
+    if le mul add y 1 add y 1 x
+      y = add y 1
+    end
+    acc = add acc rem y 1000000007
+    if ge acc 1000000007
+      acc = sub acc 1000000007
+    end
+  end
+  put_u64 acc
+  ret 0
+end

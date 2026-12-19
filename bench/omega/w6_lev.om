@@ -1,0 +1,163 @@
+om2
+global fbuf uchar 65536
+global woff ulong 128
+global wlen ulong 128
+global nwords ulong 1
+global dp ulong 1024
+
+fn block3 aoff ulong alen ulong c0 uchar c1 uchar c2 uchar i ulong to void
+  requires lt aoff 64512
+  requires le alen 1024
+  d = i
+  l0 = add i 1
+  l1 = add i 2
+  l2 = add i 3
+  for j ulong alen bound 1024
+    x = get fbuf add aoff j
+    ab = get dp j
+    if and ne x c0 and ge ab d ge l0 d
+      d = add d 1
+    end
+    if and ne x c1 and ge d l0 ge l1 l0
+      l0 = add l0 1
+    end
+    if and ne x c2 and ge l0 l1 ge l2 l1
+      l1 = add l1 1
+    end
+    put dp j l1
+    l2 = l1
+    l1 = l0
+    l0 = d
+    d = ab
+  end
+end
+
+fn col1 aoff ulong alen ulong ch uchar i ulong to void
+  requires lt aoff 64512
+  requires le alen 1024
+  d = i
+  lf = add i 1
+  for j ulong alen bound 1024
+    ab = get dp j
+    if and ne get fbuf add aoff j ch and ge ab d ge lf d
+      d = add d 1
+    end
+    put dp j d
+    lf = d
+    d = ab
+  end
+end
+
+fn lev3row aoff ulong alen ulong boff ulong blen ulong to ulong
+  if gt alen blen
+    ret lev3row boff blen aoff alen
+  end
+  if eq alen 0
+    ret blen
+  end
+  if or ge aoff 64512 gt alen 1024
+    ret 0
+  end
+  for j ulong alen bound 1024
+    put dp j add j 1
+  end
+  i = ulong 0
+  while lt i blen bound 1024
+    if le add i 3 blen
+      c0 = get fbuf add boff i
+      c1 = get fbuf add boff add i 1
+      c2 = get fbuf add boff add i 2
+      block3 aoff alen c0 c1 c2 i
+      i = add i 3
+    else
+      ch = get fbuf add boff i
+      col1 aoff alen ch i
+      i = add i 1
+    end
+  end
+  ret get dp sub alen 1
+end
+
+fn run_all to ulong
+  nw = get nwords 0
+  tot = ulong 0
+  for i ulong nw bound 128
+    ao = get woff i
+    al = get wlen i
+    j = add i 1
+    while lt j nw bound 128
+      tot = add tot lev3row ao al get woff j get wlen j
+      j = add j 1
+    end
+  end
+  ret tot
+end
+
+fn put_u64 v ulong to void
+  b = new uchar 32 0
+  i = ulong 0
+  if eq v 0
+    put b 0 48
+    i = ulong 1
+  else
+    while gt v 0 bound 32
+      put b i uchar add 48 rem v 10
+      v = div v 10
+      i = add i 1
+    end
+  end
+  o = new uchar 33 0
+  for j ulong i bound 32
+    put o j get b sub sub i 1 j
+  end
+  put o i 10
+  w = write 1 o 0 add i 1
+end
+
+fn main to int
+  path = new uchar 256 0
+  pl = argread 1 path 0 255
+  if le pl 0
+    ret 2
+  end
+  fd = fopen path 0 ulong pl 0 0
+  if lt fd 0
+    ret 3
+  end
+  n = read int fd fbuf 0 65536
+  zc = fclose int fd
+  if le n 0
+    ret 4
+  end
+  nw = ulong 0
+  st = ulong 0
+  for k ulong ulong n bound 65536
+    if eq get fbuf k 10
+      if gt k st
+        put woff nw st
+        put wlen nw sub k st
+        nw = add nw 1
+      end
+      st = add k 1
+    end
+  end
+  if gt ulong n st
+    put woff nw st
+    put wlen nw sub ulong n st
+    nw = add nw 1
+  end
+  put nwords 0 nw
+  note Warmup + 9 timed rounds
+  s0 = run_all
+  put_u64 s0
+  for r ulong 9 bound 9
+    t0 = monons
+    s = run_all
+    dt = sub monons t0
+    if ne s s0
+      ret 9
+    end
+    put_u64 ulong dt
+  end
+  ret 0
+end
