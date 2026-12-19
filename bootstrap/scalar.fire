@@ -143,15 +143,16 @@ partial def scalarUnwrap(e: u64, d: u64, small: bool) : u64 :=
 -- Decline permutations, compound arguments and non-word ABIs before emitting.
 partial def scalarPass(arg: u64, i: u64) : bool :=
   if arg = 0 then true else
-  if !leafAtom(arg) || (cell(arg) = 5 && loopRef(arg) > i) then false else
+  if i >= 8 || !leafAtom(arg) || (cell(arg) = 5 && loopRef(arg) > i) then false else
   if !scalarPass(cell(arg + 5), i + 1) then false else
   let value := leafValue(arg, i);
   true
 
 partial def scalarThunk(d: u64) : bool :=
   let e := cell(d + 6);
-  if cell(e) != 6 || cell(d + 3) > 2 || cgHasNat(cell(d + 2)) then false else
+  if cell(e) != 6 || cell(d + 3) > 2 || cell(d + 8) > 8 || cgHasNat(cell(d + 2)) then false else
   let target := cell(e + 7);
+  if target != 0 && (cell(target + 3) > 2 || cgHasNat(cell(target + 2))) then false else
   let t := cell(e + 1);
   -- The Mach-O BRANCH26 relocation accepts both B and BL. Runtime memory
   -- intrinsics are instructions, not external tail calls.

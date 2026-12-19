@@ -238,7 +238,7 @@ partial def cgFunctions(d: u64, prune: bool) : u64 :=
               if kind <= 2 && leafFits(cell(d + 6)) then leafFunction(d) else
               if kind = 2 && loopFunction(d) then 0 else
               if kind <= 2 && scalarFunction(d) then 0 else
-              if prune && kind <= 2 && scalarThunk(d) then 0 else cgFunction(d);
+              if (prune || systemMode()) && kind <= 2 && scalarThunk(d) then 0 else cgFunction(d);
   cgFunctions(cell(d + 7), prune)
 
 partial def cgEvals(d: u64, count: u64) : u64 :=

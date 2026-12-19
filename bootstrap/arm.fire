@@ -8,12 +8,33 @@ partial def immRest(rd: u64, v: u64, shift: u64) : u64 :=
   let op := if part = 0 then 0 else emit(4068474880 + shift * 2097152 + part * 32 + rd);
   immRest(rd, v / 65536, shift + 1)
 
+partial def immHalfCount(v: u64) : u64 :=
+  (if v % 65536 != 0 then 1 else 0) +
+  (if (v / 65536) % 65536 != 0 then 1 else 0) +
+  (if (v / 4294967296) % 65536 != 0 then 1 else 0) +
+  (if v / 281474976710656 != 0 then 1 else 0)
+
+partial def immNegRest(rd: u64, inv: u64, shift: u64) : u64 :=
+  if inv = 0 || shift >= 4 then 0 else
+  let part := inv % 65536;
+  let op := if part = 0 then 0 else emit(4068474880 + shift * 2097152 + (65535 - part) * 32 + rd);
+  immNegRest(rd, inv / 65536, shift + 1)
+
+partial def immNegStart(rd: u64, inv: u64, shift: u64) : u64 :=
+  if inv != 0 && inv % 65536 = 0 && shift < 3 then immNegStart(rd, inv / 65536, shift + 1) else
+  let first := emit(2457862144 + shift * 2097152 + (inv % 65536) * 32 + rd);
+  immNegRest(rd, inv / 65536, shift + 1)
+
 -- Start MOVZ at the first nonzero halfword, including shifted powers of two.
 partial def immStart(rd: u64, v: u64, shift: u64) : u64 :=
   if v != 0 && v % 65536 = 0 then immStart(rd, v / 65536, shift + 1) else
   let first := emit(3531603968 + shift * 2097152 + (v % 65536) * 32 + rd);
   immRest(rd, v / 65536, shift + 1)
-partial def imm(rd: u64, v: u64) : u64 := immStart(rd, v, 0)
+
+partial def imm(rd: u64, v: u64) : u64 :=
+  let inv := 18446744073709551615 - v;
+  if v != 0 && immHalfCount(inv) < immHalfCount(v) then immNegStart(rd, inv, 0)
+  else immStart(rd, v, 0)
 
 partial def armBranch(at: u64, target: u64, op: u64) : u64 :=
   patch(at, op + (target - at) % 67108864)

@@ -141,7 +141,7 @@ partial def compileInput(mode: u64) : u64 :=
   let obligations := if systemMode() then 0 else proveAll(decls);
   if cell(8) != 0 then proofCacheEnd() else
   if mode = 2 || mode = 5 then 0 else
-  let inlined := if mode = 0 then foldCheckedAll(decls) else 0;
+  let inlined := if mode = 0 then foldCheckedAll(decls) else if mode = 1 then foldSystemAll(decls) else 0;
   let native := if mode = 4 then gridExport(decls) else if targetX64() then xGenerate(decls) else generate(decls);
   let obj := if targetMac() then writeObject() else xWriteObject();
   0

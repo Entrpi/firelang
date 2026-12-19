@@ -24,23 +24,47 @@ partial def cgPlanArgs(e: u64) : u64 :=
 
 partial def cgSlotOf(e: u64) : u64 := cell(e + 9)
 
+partial def cgLetUses(e: u64, targetLet: u64) : u64 :=
+  if e = 0 then 0 else
+  let op := cell(e);
+  if op = 5 then (if cell(e + 7) = targetLet then 1 else cgLetUses(cell(e + 5), targetLet)) else
+  if op <= 4 then cgLetUses(cell(e + 5), targetLet) else
+  if cgLetUses(cell(e + 2), targetLet) != 0 then 1 else
+  let b := if op = 7 || (op >= 8 && op <= 23) || op = 31 then cgLetUses(cell(e + 3), targetLet) else 0;
+  if b != 0 then 1 else
+  let c := if op = 8 then cgLetUses(cell(e + 4), targetLet) else 0;
+  if c != 0 then 1 else
+  cgLetUses(cell(e + 5), targetLet)
+
 partial def cgPlan(e: u64) : u64 :=
   if e = 0 then 0 else
   let op := cell(e);
   if op = 30 then arrPlan(e) else
+  if op = 7 then (
+    let init := cell(e + 2);
+    let body := cell(e + 3);
+    let a := cgPlan(init);
+    let regOk := !targetX64() && cell(212) != 0 && cell(211) < 8 && cell(e + 10) = 0 &&
+                 cell(init) != 5 && cell(init) != 7 && cell(init) != 30 &&
+                 cell(init) != 94 && cell(init) != 95 && cell(init) != 98 && cell(init) != 126 &&
+                 cell(init + 6) <= 2 && cgLetUses(body, e) != 0;
+    let promoted := if regOk then (
+      let oldSlot := cgSlotOf(init);
+      let reclaim := if oldSlot < 4096 && oldSlot + 8 = cell(200) then put(200, oldSlot) else 0;
+      let assign := put(init + 9, 16384 + 19 + cell(211));
+      put(211, cell(211) + 1)) else 0;
+    let b := cgPlan(body);
+    let drop := if cell(e + 12) = 0 && cell(init) = 6 && cell(init + 6) != 4 && cell(init + 6) != 12
+                then put(init + 12, 1) else 0;
+    put(e + 9, b)) else
   let a := if op = 6 || (op >= 34 && op <= 41) || sliceIsOp(op) || bitIsOp(op) || atomIsAny(op) || bbIsOp(op) then cgPlanArgs(cell(e + 2)) else cgPlan(cell(e + 2));
   let b := if !targetX64() && cgSmallNat(e) then 0 else cgPlan(cell(e + 3));
   let c := cgPlan(cell(e + 4));
   let ref := cell(e + 7);
   let use := if op = 5 && cell(ref) = 7 then put(ref + 12, 1) else 0;
-  -- An unused owner still needs its slot for the automatic drop.
-  let drop := if op = 7 && cell(e + 12) = 0 && cell(cell(e + 2)) = 6 &&
-                 cell(cell(e + 2) + 6) != 4 && cell(cell(e + 2) + 6) != 12
-              then put(cell(e + 2) + 12, 1) else 0;
   let aux := if op = 94 || op = 95 || op = 126 then put(e + 13, cgSlotBytes(16)) else
              if op = 98 then put(e + 13, cgSlotBytes(64)) else 0;
-  let slot := if op = 7 then b else
-              if op = 5 then (if cell(ref) = 7 then cgSlotOf(cell(ref + 2)) else cell(ref + 3))
+  let slot := if op = 5 then (if cell(ref) = 7 then cgSlotOf(cell(ref + 2)) else cell(ref + 3))
               else cgSlot(cell(e + 6));
   put(e + 9, slot)
 
@@ -71,7 +95,7 @@ partial def cgCallCount(e: u64, n: u64) : u64 :=
   cgCallCount(cell(e + 5), n3)
 
 partial def cgRegParams(p: u64, rebind: bool, useRegs: bool, regIdx: u64) : u64 :=
-  if p = 0 then (regIdx + 1) / 2 else
+  if p = 0 then regIdx else
   let ty := cell(p + 1);
   let useReg := useRegs && ty != 3 && regIdx < 8;
   let incoming := put(p + 5, if useReg then 16384 + 19 + regIdx else cgSlot(1));
@@ -79,7 +103,9 @@ partial def cgRegParams(p: u64, rebind: bool, useRegs: bool, regIdx: u64) : u64 
   let staging := if rebind then put(p + 4, cgSlot(ty)) else 0;
   cgRegParams(cell(p + 2), rebind, useRegs, if useReg then regIdx + 1 else regIdx)
 
-partial def cgParams(p: u64, rebind: bool) : u64 := cgRegParams(p, rebind, false, 0)
+partial def cgParams(p: u64, rebind: bool) : u64 :=
+  let r := cgRegParams(p, rebind, false, 0);
+  (r + 1) / 2
 
 partial def cgMove(dst: u64, srcSlot: u64) : u64 :=
   if dst >= 4096 && dst < 16384 then
@@ -130,8 +156,10 @@ partial def cgStart(d: u64) : u64 :=
   let out := put(205, if natOut then cgSlot(1) else 0);
   let rebind := cell(d) = 2 && cgHasNat(cell(d + 2)) && cgRebinds(cell(d + 6), d);
   let useRegs := !targetX64() && ((cell(d) = 2 && cgRebinds(cell(d + 6), d)) || cgCallCount(cell(d + 6), 0) >= 2);
-  let pairs := put(208, cgRegParams(cell(d + 2), rebind, useRegs, 0));
+  let regFlag := put(212, if useRegs then 1 else 0);
+  let paramRegs := put(211, cgRegParams(cell(d + 2), rebind, useRegs, 0));
   let layout := cgPlan(cell(d + 6));
+  let pairs := put(208, (cell(211) + 1) / 2);
   let frame := enterFrameSaved(cell(200), pairs);
   let output := if natOut then storeReg(0, out) else 0;
   let incoming := cgSave(cell(d + 2), if natOut then 1 else 0);
@@ -213,21 +241,24 @@ partial def cgMemFold(e: u64, dst: u64) : bool :=
   let off := if folded then wordValue(cell(offNode + 1)) else 0;
   if folded && (off % width != 0 || off / width >= 4096) then false else
   let base := if folded then leafBase(args) else args;
-  if cell(base) != 5 then false else
-  let slot := cgSlotOf(base);
-  if slot >= 4096 && slot < 16384 then false else
+  if cell(base + 6) = 3 then false else
+  let baseSlot := if cell(base) = 5 then cgSlotOf(base) else 0;
+  if baseSlot >= 4096 && baseSlot < 16384 then false else
   if loadOp != 0 then (
     if cell(args + 5) != 0 then false else
-    let rn := if slot >= 16384 then slot - 16384 else (let ld := loadReg(9, slot); 9);
-    let rd := if dst = 4095 then 0 else 9;
+    let rn := if baseSlot >= 16384 then baseSlot - 16384
+              else (let pb := cgPrepare(base); let ob := cgOperand(base, 9); 9);
+    let rd := if dst = 4095 then 0 else if dst >= 16384 then dst - 16384 else 9;
     let ins := emit(loadOp + off / width * 1024 + rn * 32 + rd);
-    let save := if dst = 4095 || cell(e + 12) != 0 then 0 else storeReg(rd, dst);
+    let save := if dst = 4095 || dst >= 16384 || cell(e + 12) != 0 then 0 else storeReg(rd, dst);
     true) else
   let val := cell(args + 5);
-  if val = 0 then false else
-  let prep := cgPrepare(val);
+  if val = 0 || cell(val + 6) = 3 then false else
+  let pb := if baseSlot >= 16384 then 0 else cgPrepare(base);
+  let pv := cgPrepare(val);
+  let rn := if baseSlot >= 16384 then baseSlot - 16384
+            else (let ob := cgOperand(base, 9); 9);
   let v := cgOperand(val, 10);
-  let rn := if slot >= 16384 then slot - 16384 else (let ld := loadReg(9, slot); 9);
   let ins := emit(storeOp + off / width * 1024 + rn * 32 + 10);
   let save := if dst = 4095 then movReg(0, 10) else if cell(e + 12) != 0 then 0 else storeReg(10, dst);
   true
@@ -247,6 +278,16 @@ partial def cgInvoke(e: u64, tail: bool, dst: u64) : u64 :=
     jumpTo(cell(203))
   else
     let natDst := dst >= 4096 && dst < 16384;
+    let sibTail := tail && !natDst && target != 0 && !targetX64() && systemMode() && cell(201) = 0 &&
+                   cell(205) = 0 && !cgHasOwner(cell(cell(202) + 2)) && cell(target + 3) <= 2 &&
+                   cell(target + 8) <= 8 && !cgHasNat(cell(target + 2));
+    if sibTail then (
+      let pass := cgPass(args, 0);
+      let restore := cgCalleePairs(0, cell(208), true);
+      let frame := emit(2432697279);
+      let lr := emit(2831252477);
+      cgLink(target, 335544320))
+    else
     let out := if natDst then loadReg(0, dst) else 0;
     let pass := cgPass(args, if natDst then 1 else 0);
     if target = 0 && !systemMode() && serviceCall(e) != 0 then (

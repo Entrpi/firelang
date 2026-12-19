@@ -14,6 +14,7 @@ partial def cgNatText(p: u64, t: u64) : u64 :=
   if cell(t + 1) = 0 then cgNatDecimal(p, wordValue(t)) else cgDigits(p, pos(t), pos(t) + cell(t + 1), 0)
 
 partial def cgNumber(t: u64, dst: u64) : u64 :=
+  if dst >= 16384 then imm(dst - 16384, wordValue(t)) else
   if dst < 4096 then
     let v := imm(9, wordValue(t));
     storeReg(9, dst)
