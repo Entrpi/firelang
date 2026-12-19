@@ -886,18 +886,8 @@ partial def xlExpr(e:u64,i:u64):u64:=
   let no:=cell(e+4);
   let sd:=xlSatDec(e,l);
   if sd!=0 then sd else
-  if leafAtom(m)&&leafAtom(no) then (
-   let nr:=xlAG(xlExpr(no,i),i);
-   if nr=32 then 32 else
-   let yi:=xlNext(i,nr);
-   let yr:=xlAG(xlExpr(m,yi),yi);
-   if yr=32 then 32 else
-   let cc:=xlCmp(cell(e+2),xlNext(yi,yr));
-   if cc=32 then 32 else
-   if cc>=64 then (let c:=xlMove(l,if cc=64 then yr else nr); l) else
-   let c:=xlMove(l,nr);
-   let mv:=xlReg(64+cc,l,yr);
-   l) else
+  -- Do not CMOV leaf arms: evaluating the guard after materializing a
+  -- then-literal 0 into the dest register clobbers that 0 (less(x,0)).
   let jf:=xlJF(cell(e+2),i,0);
   if jf=32 then 32 else
   let yr:=xlAG(xlExpr(m,i),i);
