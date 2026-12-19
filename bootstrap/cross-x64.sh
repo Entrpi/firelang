@@ -13,7 +13,7 @@ case ${1:-} in
     '') ;;
     *) echo 'usage: bootstrap/cross-x64.sh [--grid]' >&2; exit 2 ;;
 esac
-cat bootstrap/*.fire > "$d/compiler.fire"
+LC_ALL=C sed '/^[[:blank:]]*--/d' bootstrap/*.fire > "$d/compiler.fire"
 for os in linux windows; do
     dir=$d/$os
     .fire-build/firec --$os-x64 --system < "$d/compiler.fire" > "$dir/compiler.o"

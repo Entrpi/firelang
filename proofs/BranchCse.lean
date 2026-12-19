@@ -287,6 +287,32 @@ theorem inline_resubst_capture_unsound :
     evalI env 0 (substCapture 3 0 arg body) ≠ evalI env 0 (substNoCapture 0 arg body) := by
   decide
 
+-- Model 9 (loopFloatD d-register live-range preservation): evaluating a rhs
+-- operand into register `fd` (with lhs live in `d < fd`) must only clobber
+-- registers `>= fd`. Falling back to `loopExpr` / `bbLoopFloat` at `fd > 0`
+-- overwrites `d0` (used as the accumulator), turning `sum + (-v)` into `(-v) + (-v)`.
+abbrev DRegs := Nat → Int
+
+def dWrite (rs : DRegs) (r : Nat) (v : Int) : DRegs :=
+  fun k => if k = r then v else rs k
+
+def evalFloatRhs (safe : Bool) (fd : Nat) (v : Int) (rs : DRegs) : DRegs :=
+  if safe then dWrite rs fd (-v)
+  else dWrite (dWrite rs 0 (-v)) fd (-v)
+
+theorem floatD_preserves_live_sound (rs : DRegs) (fd : Nat) (v : Int) (hfd : fd > 0) :
+    let rs1 := evalFloatRhs true fd v rs
+    rs1 0 + rs1 fd = rs 0 + (-v) := by
+  simp only [evalFloatRhs, ↓reduceIte, dWrite]
+  have hne : (0 : Nat) ≠ fd := Nat.ne_of_lt hfd
+  simp [hne]
+
+theorem floatD_clobber_d0_unsound :
+    let rs : DRegs := fun r => if r = 0 then 1000 else 0
+    let rsBad := evalFloatRhs false 1 14 rs
+    rsBad 0 + rsBad 1 ≠ rs 0 + (-14) := by
+  decide
+
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``branch_save_restore_preserves_valid,
@@ -296,7 +322,9 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``sameHandle_preserves_pin,
     ``swap_and_realloc_break_pin,
     ``inline_pure_no_capture_sound,
-    ``inline_resubst_capture_unsound
+    ``inline_resubst_capture_unsound,
+    ``floatD_preserves_live_sound,
+    ``floatD_clobber_d0_unsound
   ]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"

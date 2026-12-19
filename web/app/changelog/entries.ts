@@ -36,12 +36,12 @@ export const changelog: ReleaseEntry[] = [
     latest: true,
     title: 'Pure-Fire drop-in CLIs, Lean 4 pass soundness proofs, and Wave 3 codegen',
     summary:
-      'Migrates fdu, ffd, fgrep, fjq, and fawk to standalone checked pure Fire atop a thin generic OS runtime, adds three zero-sorry Lean 4 compiler-soundness proof modules with a hard Lean.collectAxioms CI gate, fixes six compiler bugs plus Z3 5.x version detection, and ships cross-platform hbench compiler rounds.',
+      'Migrates fdu, ffd, fgrep, fjq, and fawk to standalone checked pure Fire atop a thin generic OS runtime, adds three zero-sorry Lean 4 compiler-soundness proof modules with a hard Lean.collectAxioms CI gate, fixes seven compiler bugs plus Z3 5.x version detection, and ships cross-platform hbench compiler rounds.',
     note: 'Supersedes the unpublished v0.0.3.7 tag, whose macOS CI run hit Z3 5.5.0 wall-clock contention while compiling five pure-Fire CLIs in parallel.',
     metrics: [
       { label: 'Drop-in parity', value: '192 / 192' },
       { label: 'Real-world fuzz', value: '2,037 cases' },
-      { label: 'Lean 4 theorems', value: '21 audited' },
+      { label: 'Lean 4 theorems', value: '23 audited' },
       { label: 'Bootstrap limit', value: '< 512 KiB' },
     ],
     highlights: [
@@ -55,13 +55,13 @@ export const changelog: ReleaseEntry[] = [
         category: 'Formal Proofs',
         title: 'Zero-sorry Lean 4 pass models and axiom gate',
         detail:
-          'Added proofs/JumpThread.lean (6 theorems), proofs/BranchCse.lean (10 theorems), and proofs/X64Probe.lean (5 theorems) covering both soundness invariants and concrete negative counterexamples. Every theorem is checked via Lean.collectAxioms to depend only on {propext, Classical.choice, Quot.sound}. Wired .github/workflows/proofs.yml and bench/check_audit_policy.py --lean-only --require-lean, and packaged all six proofs/*.lean files in tools/package_code.sh.',
+          'Added proofs/JumpThread.lean (6 theorems), proofs/BranchCse.lean (12 theorems), and proofs/X64Probe.lean (5 theorems) covering both soundness invariants and concrete negative counterexamples. Every theorem is checked via Lean.collectAxioms to depend only on {propext, Classical.choice, Quot.sound}. Wired .github/workflows/proofs.yml and bench/check_audit_policy.py --lean-only --require-lean, and packaged all six proofs/*.lean files in tools/package_code.sh.',
       },
       {
         category: 'Compiler',
-        title: 'Six compiler bug fixes and Z3 5.x tactic fix',
+        title: 'Seven compiler bug fixes and Z3 5.x tactic fix',
         detail:
-          'Fixed helper inlining in bootstrap/fold.fire, loopReset and top-level cell(165) jump-threading guards in bootstrap/loop.fire, deferred loopSlicePtr / branch CSE isolation preserving f64 LICM, xlSH/xlPK handle pinning and xlProbe failure stack pops in bootstrap/xloop.fire, top-level-only x64 jump-threading and catch-all landing (#88), and #eval printf formats in bootstrap/generate.fire. Updated bootstrap/proof.fire to enable the integer-BV tactic on Z3 5.x (-6 B stripped size) and defaulted examples/tools/build.sh to sequential builds in CI.',
+          'Fixed helper inlining in bootstrap/fold.fire, loopReset and top-level cell(165) jump-threading guards in bootstrap/loop.fire, deferred loopSlicePtr / branch CSE isolation preserving f64 LICM, loopFloatD/loopFloatLoad d-register live-range clobber in bootstrap/bytebuf.fire (fixing negative float accumulation in fawk), xlSH/xlPK handle pinning and xlProbe failure stack pops in bootstrap/xloop.fire, top-level-only x64 jump-threading and catch-all landing (#88), and #eval printf formats in bootstrap/generate.fire. Updated bootstrap/proof.fire to enable the integer-BV tactic on Z3 5.x (-6 B stripped size), stripped comment lines in tools/package_native.sh and bootstrap/cross-x64.sh to stay under 512 KiB, and defaulted examples/tools/build.sh to sequential builds in CI.',
       },
       {
         category: 'Runtime',

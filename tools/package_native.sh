@@ -38,7 +38,7 @@ shasum -a 256 .fire-build/firec bootstrap/*.fire bootstrap/packages.go $drivers 
 cp VERSION tools/install.sh tools/install.ps1 "$release/"
 python3 -I tools/package_fire.py "$release/fire.pyz" >/dev/null
 chmod 755 "$release/install.sh"
-cat bootstrap/*.fire > "$work/compiler.fire"
+LC_ALL=C sed '/^[[:blank:]]*--/d' bootstrap/*.fire > "$work/compiler.fire"
 for target in macos-arm64 macos-x64 linux-arm64 linux-x64 windows-arm64 windows-x64; do
     echo "Packaging Fire $version for $target"
     name=fire-$version-$target

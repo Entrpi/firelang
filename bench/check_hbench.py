@@ -441,7 +441,84 @@ def main():
         if FCMP_D0_D15 not in mw:
             raise AssertionError('04_mandelbrot missing fcmp d0, d15 for hoisted 4.0')
     check_formb_invert_fail_expr()
+    check_floatd_live_reg_soundness()
     print('hbench RESULT= parity OK')
+
+
+FLOATD_LIVE_SRC = r'''
+partial def wr(s: Bytes) : u64 uses [Io] :=
+  try Io.write(Io.stdout, s)
+  catch Io.Denied then 0
+  catch Io.Invalid then 0
+  catch Io.Failure then 0
+
+partial def appU64(b: ByteBuf, n: u64) : ByteBuf :=
+  if n >= 10 then
+    let b1 := appU64(b, n / 10);
+    if byteBufLen(b1) < 17592186044416 then byteBufPush(b1, 48 + n % 10) else b1
+  else
+    if byteBufLen(b) < 17592186044416 then byteBufPush(b, 48 + n) else b
+
+-- Regression for fawk faP23: Float.add(byteGet64(st, 0), if neg then Float.neg(v) else v)
+-- must preserve accumulator in d0 (never emit (-v) + (-v)).
+partial def fnegAccum(st: MutBytes, i: u64, n: u64) : u64
+  requires byteLen(st) >= 32 && n <= 1000
+:=
+  if i >= n then byteGet64(st, 0) else
+  let isNeg := i % 3 = 2;
+  let v := Float.fromU64(i + 1);
+  let _ := byteSet64(st, 0, Float.add(byteGet64(st, 0), if isNeg then Float.neg(v) else v));
+  fnegAccum(st, i + 1, n)
+
+-- Regression for loopFloatD rr-first Float.div clobbering d1.
+partial def fdivTree(st: MutBytes, i: u64, n: u64) : u64
+  requires byteLen(st) >= 32 && n <= 1000
+:=
+  if i >= n then byteGet64(st, 8) else
+  let a := Float.fromU64(i + 10);
+  let b := Float.fromU64(i + 2);
+  let c := Float.fromU64(2);
+  let q := Float.div(Float.add(a, b), c);
+  let _ := byteSet64(st, 8, Float.add(byteGet64(st, 8), q));
+  fdivTree(st, i + 1, n)
+
+partial def main() : u64 uses [Io] :=
+  let b0 := byteBuf(32);
+  let b1 := byteBufSet64(b0, 0, 0);
+  let b2 := byteBufSet64(b1, 1, 0);
+  let s1 := fnegAccum(byteBufMut(b2, 0, 32), 0, 10);
+  let s2 := fdivTree(byteBufMut(b2, 0, 32), 0, 10);
+  let s0 := appU64(byteBuf(0), s1);
+  let s0b := if byteBufLen(s0) < 17592186044416 then byteBufPush(s0, 58) else s0;
+  let s0c := appU64(s0b, s2);
+  let s0d := if byteBufLen(s0c) < 17592186044416 then byteBufPush(s0c, 10) else s0c;
+  let _w := wr(byteBufBytes(s0d));
+  let _d0 := byteBufDrop(s0d);
+  let _d1 := byteBufDrop(b2);
+  0
+'''
+
+
+def check_floatd_live_reg_soundness():
+    exp_s1 = 0.0
+    exp_s2 = 0.0
+    for i in range(10):
+        v = float(i + 1)
+        exp_s1 += (-v) if (i % 3 == 2) else v
+        exp_s2 += ((i + 10.0) + (i + 2.0)) / 2.0
+    want = f"{struct.unpack('<Q', struct.pack('<d', exp_s1))[0]}:{struct.unpack('<Q', struct.pack('<d', exp_s2))[0]}"
+    with tempfile.TemporaryDirectory(prefix='fire-floatd-') as scratch:
+        work = Path(scratch)
+        src = work / 'floatd.fire'
+        exe = work / ('floatd.exe' if os.name == 'nt' else 'floatd')
+        src.write_text(FLOATD_LIVE_SRC)
+        check_call(fire_cmd() + ['build', '--release', str(src), '-o', str(exe)],
+                   'fire floatd', cwd=ROOT)
+        p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+        if p.returncode != 0 or p.stdout.strip() != want:
+            raise AssertionError(
+                f'floatd live-reg soundness mismatch: want={want!r} got={p.stdout.strip()!r} rc={p.returncode} err={p.stderr!r}')
+    print('floatd live-reg soundness OK')
 
 
 if __name__ == '__main__':

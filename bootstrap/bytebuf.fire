@@ -665,6 +665,7 @@ partial def loopFloatLoad(e: u64,fd: u64,r: u64):u64:=
  let sr:=loopExpr(a,r);
  if sr=32 then 32 else
  let b:=cell(a+5);
+ if fd>0&&(cell(b)=7||cell(b)=8||cell(b)=127) then 32 else
  let k:=loopIdxK(b,8);
  let c:=loopSlicePtr(a,sr);
  if k!=0&&cell(b)=1 then (
@@ -717,6 +718,7 @@ partial def loopFloatD(e: u64,fd: u64,r: u64):u64:=
   g)
  else if cell(e)=132 then loopFloatLoad(e,fd,r)
  else if cell(e)!=127 then (
+  if fd>0 then 32 else
   let g:=loopExpr(e,r);
   if g=32 then 32 else
   let mv:=emit(2657550336+g*32+fd);
@@ -725,6 +727,7 @@ partial def loopFloatD(e: u64,fd: u64,r: u64):u64:=
  if fk=8||fk=9||fk>=13 then 32 else
  let b:=cell(e+2);
  if fk=1||fk=2 then (
+  if fd>0&&cell(b)!=5&&cell(b)!=1 then 32 else
   let g:=loopExpr(b,r);
   if g=32 then 32 else
   let cv:=emit((if fk=1 then 2657222656 else 2657288192)+g*32+fd);
@@ -775,14 +778,6 @@ partial def loopFloatD(e: u64,fd: u64,r: u64):u64:=
   let t0:=loopFloatD(l,s,r);
   if t0=32 then 32 else
   let f:=emit(f64Bin(fk)+h1*65536+s*32+fd);
-  t0)
- else if fk=7&&fd+1 < 32 then (
-    -- Divisor first so FSQRT/FMUL overlap the dividend materialize.
-  let t1:=loopFloatD(rr,fd+1,r);
-  if t1=32 then 32 else
-  let t0:=loopFloatD(l,fd,loopFree(r,t1));
-  if t0=32 then 32 else
-  let f:=emit(f64Bin(7)+(fd+1)*65536+fd*33);
   t0)
  else
  let t0:=loopFloatD(l,fd,r);
