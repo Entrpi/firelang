@@ -1,0 +1,35 @@
+-- A 4 MiB parameter arena holds 16,384 dispatches. The next dispatch
+-- implicitly opens a new encoder, which must honor the previous barrier.
+-- Compare lane 1 against the same uint32 recurrence in checked Fire.
+def step(x: u64, n: u64) : u64
+  requires x < 4294967296 && n <= 16385
+  ensures result < 4294967296
+:= (3 * x + 1 + n) % 4294967296
+
+partial def chain(ctx: u64, pso: u64, buf: u64, n: u64, x: u64) : u64 uses [Metal]
+  requires x < 4294967296 && n <= 16385
+:=
+  if n = 0 then
+    if Metal.sync(ctx) = 0 then 1 else
+    if Metal.stat(ctx, 3) != 2 then 2 else
+    if Metal.readU32(ctx, buf, 4) != x then 3 else 42
+  else
+    if Metal.setParam(ctx, 0, n) = 0 then 4 else
+    if Metal.dispatch(ctx, pso, 1, 1, 1, 256, 1, 1) = 0 then 5 else
+    if Metal.barrier(ctx) = 0 then 6 else
+    chain(ctx, pso, buf, n - 1, step(x, n))
+
+partial def rollover() : u64 uses [Store, Files.Read, Metal] :=
+  let ctx := Metal.open();
+  if ctx = 0 then 100 else
+  let path := Store.lit("tests/metal_recurrence.metal");
+  let fn := Store.lit("metal_recurrence");
+  let lib := Metal.loadLib(ctx, path, 0, Store.len(path), 4);
+  let pso := Metal.pipeline(ctx, lib, fn, 0, Store.len(fn));
+  let buf := Metal.alloc(ctx, 1024);
+  let r := if pso = 0 || buf = 0 || Metal.setBuf(ctx, 0, buf, 0) = 0 then 101 else
+    chain(ctx, pso, buf, 16385, 0);
+  let closed := Metal.close(ctx);
+  r
+
+#eval rollover()
