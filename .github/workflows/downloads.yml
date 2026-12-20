@@ -17,7 +17,8 @@ permissions:
 jobs:
   package:
     runs-on: macos-15
-    timeout-minutes: 65
+    # Serialize proof checks for all five utilities on each of six targets.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
