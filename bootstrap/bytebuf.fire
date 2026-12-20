@@ -283,11 +283,11 @@ partial def smMutJoin(yesLog:u64,noLog:u64):u64:=
 partial def smByteBufGrowTerm(e:u64,a:u64):u64:=
  let s0:=smText("(let ((old ");
  let s1:=smTerm(a);
- let s2:=smText(")) (let ((nl (let ((req ");
+ let s2:=smText(") (req ");
  let s3:=smTerm(cell(a+5));
- let s4:=smName(")) (ite (bvugt req (bblen old)) req (bblen old)))) (seq (bvadd (bvmul (bbseq old) (_ bv1000003 64)) (_ bv",e);
+ let s4:=smName(")) (ite (bvule req (bblen old)) old (let ((seq (bvadd (bvmul (bbseq old) (_ bv1000003 64)) (_ bv",e);
  let s5:=smText(" 64)))) (let ((s (bbcapsalt seq))) ");
- smText("(bb nl (ite (bvuge (bbcap old) nl) (bbcap old) (ite (and (bvuge s nl) (bvule s (_ bv17592186044416 64))) s nl)) seq))))")
+ smText("(bb req (ite (bvuge (bbcap old) req) (bbcap old) (ite (and (bvuge s req) (bvule s (_ bv17592186044416 64))) s req)) seq)))))")
 partial def smByteBufTerm(e:u64):u64:=
  let op:=cell(e);
  let a:=cell(e+2);
@@ -340,9 +340,9 @@ partial def smByteBufTerm(e:u64):u64:=
   let b:=smTerm(a);
   let m:=smText(") (src ");
   let s:=smTerm(cell(a+5));
-  let m2:=smText(")) (let ((nl (bvadd (bblen old) (wlen src))) (seq (bvadd (bvmul (bbseq old) (_ bv1000003 64)) (_ bv");
+  let m2:=smText(")) (ite (= (wlen src) (_ bv0 64)) old (let ((nl (bvadd (bblen old) (wlen src))) (seq (bvadd (bvmul (bbseq old) (_ bv1000003 64)) (_ bv");
   let n:=smNumber(e);
-  smText(" 64)))) (let ((s (bbcapsalt seq))) (bb nl (ite (bvuge (bbcap old) nl) (bbcap old) (ite (and (bvuge s nl) (bvule s (_ bv17592186044416 64))) s nl)) seq))))")) else
+  smText(" 64)))) (let ((s (bbcapsalt seq))) (bb nl (ite (bvuge (bbcap old) nl) (bbcap old) (ite (and (bvuge s nl) (bvule s (_ bv17592186044416 64))) s nl)) seq)))))")) else
  let fk:=cell(e+8);
  if fk=15 then (let h:=smName("(bvand io",e); smText(" (_ bv1 64))")) else
  let c:=if fk=13 then smText("(bvand ") else 0;
@@ -644,18 +644,20 @@ partial def loopFmaMixed(ma:u64,c:u64,fd:u64,r:u64,opc:u64):u64:=
  if hn < 32&&hm < 32&&ha < 32 then (
   let f:=emit(opc+hm*65536+ha*1024+hn*32+fd);
   r)
+ else if fd>1&&((hn>=32&&(hm>=32||ha>=32))||(hm>=32&&ha>=32)) then 32
  else
- let t0:=if hn < 32 then r else loopFloatD(ma,fd,r);
+ let s0:=if fd<=1 then fd else 0;
+ let t0:=if hn < 32 then r else loopFloatD(ma,s0,r);
  if hn>=32&&t0=32 then 32 else
- let n:=if hn < 32 then hn else fd;
+ let n:=if hn < 32 then hn else s0;
  let r1:=if hn < 32 then r else loopFree(r,t0);
- let t1:=if hm < 32 then t0 else loopFloatD(cell(ma+5),fd+1,r1);
+ let t1:=if hm < 32 then t0 else loopFloatD(cell(ma+5),s0+1,r1);
  if hm>=32&&t1=32 then 32 else
- let m:=if hm < 32 then hm else fd+1;
+ let m:=if hm < 32 then hm else s0+1;
  let r2:=if hm < 32 then r1 else loopFree(r1,t1);
- let t2:=if ha < 32 then t1 else loopFloatD(c,fd+2,r2);
+ let t2:=if ha < 32 then t1 else loopFloatD(c,s0+2,r2);
  if ha>=32&&t2=32 then 32 else
- let a:=if ha < 32 then ha else fd+2;
+ let a:=if ha < 32 then ha else s0+2;
  let f:=emit(opc+m*65536+a*1024+n*32+fd);
  if ha>=32 then t2 else if hm>=32 then t1 else t0
 -- LDR Dd from a u64 slice. Literal #imm, `x+k` via x11 (ir stays live), else
@@ -780,11 +782,13 @@ partial def loopFloatD(e:u64,fd:u64,r:u64):u64:=
   let f:=emit(f64Bin(fk)+h1*65536+s*32+fd);
   t0)
  else
- let t0:=loopFloatD(l,fd,r);
- if t0=32||fd+1>=32 then 32 else
- let t1:=loopFloatD(rr,fd+1,loopFree(r,t0));
+ let s0:=if fd<3 then fd else 0;
+ let s1:=s0+1;
+ let t0:=loopFloatD(l,s0,r);
+ if t0=32 then 32 else
+ let t1:=loopFloatD(rr,s1,loopFree(r,t0));
  if t1=32 then 32 else
- let f:=emit(f64Bin(fk)+(fd+1)*65536+fd*33);
+ let f:=emit(f64Bin(fk)+s1*65536+s0*32+fd);
  t1
 partial def bbLoopFloat(e:u64,r:u64):u64:=
  let fk:=cell(e+8);

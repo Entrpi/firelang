@@ -47,7 +47,7 @@ ALLOWED_NEON_BYTES_DEFS = {
     'nbFind2HasDelta', 'nbFind2GuardOk', 'nbByteFind2',
     'nbFindStopOther', 'nbFindEitherLoop64', 'nbFindEitherLoop16',
     'nbEmitByteFindEither', 'nbByteFindEither',
-    'nbCopyLoops', 'nbEmitByteCopy', 'nbCopyArgsOk', 'nbByteCopy',
+    'nbCopyLoops', 'nbEmitByteCopy', 'nbCopyArgsOk', 'nbLenGuard', 'nbCopyG', 'nbByteCopy',
     'nbEqualLoop', 'nbEmitByteEqual', 'nbByteEqual',
     'neonBytesTry',
 }

@@ -119,6 +119,7 @@ partial def serviceProveClause(e:u64,arg:u64,head:u64,tail:u64,msg:u64,note:u64)
 partial def filesProve(e:u64):u64 :=
  let op:=serviceCall(e);
  let a:=cell(e + 2);
+ if op = 51 || op = 52 || op = 54 then serviceProveClause(e,a,"(bvult "," (_ bv256 64))","cannot prove Disk slot < 256","Disk slot proved < 256") else
  if op = 71 || op = 72 then serviceProveClause(e,cell(a + 5),"(bvugt "," (_ bv0 64))","cannot prove column >= 1","Column number proved positive") else
  if op = 230 || op = 231 then serviceProveClause(e,a,"(let ((sv ",")) (or (= sv (_ bv1 64)) (= sv (_ bv2 64))))","cannot prove Console fd is 1 or 2","Console fd proved 1 or 2") else
  if op = 273 then serviceProveClause(e,serviceNthArg(a,4),"(let ((sv ",")) (or (= sv (_ bv3 64)) (= sv (_ bv4 64))))","cannot prove Metal version is 3 or 4","Metal version proved 3 or 4") else

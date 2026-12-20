@@ -48,8 +48,8 @@ CMP_LSR3 = 0xEB400C1F
 CMP_LSR3_MASK = 0xFFE0FC1F
 # cmp Xn, Xm, lsr #4  (i > (len-16)/16 ≡ i >= len>>4)
 CMP_LSR4 = 0xEB40101F
-# fcmp d0, d15  (hoisted f64 compare immediate)
-FCMP_D0_D15 = 0x1E6F2000
+# fcmp d0, d4  (hoisted f64 compare immediate in caller-saved d4)
+FCMP_D0_D4 = 0x1E642000
 # fcsel Dd, Dn, Dm, eq  (alias-safe RMW home update)
 FCSEL_EQ = 0x1E600C00
 FCSEL_EQ_MASK = 0xFFE0FC00
@@ -438,8 +438,8 @@ def main():
         mw = struct.unpack('<%dI' % (len(mandel) // 4), mandel[:len(mandel) // 4 * 4])
         if not any((w & FMOV_D_4_MASK) == FMOV_D_4 for w in mw):
             raise AssertionError('04_mandelbrot missing fmov dN, #4.0')
-        if FCMP_D0_D15 not in mw:
-            raise AssertionError('04_mandelbrot missing fcmp d0, d15 for hoisted 4.0')
+        if FCMP_D0_D4 not in mw:
+            raise AssertionError('04_mandelbrot missing fcmp d0, d4 for hoisted 4.0')
     check_formb_invert_fail_expr()
     check_floatd_live_reg_soundness()
     print('hbench RESULT= parity OK')

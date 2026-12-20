@@ -2703,8 +2703,8 @@ partial def walkLoop(cfg: Bytes, work: ByteBuf, ig: ByteBuf, outBuf: ByteBuf, na
     else
     let flags := bytesGetU64(cfg, 0);
     let follow := hasFlag(flags, 256);
-    let fd := if follow || depth = 0 then walkOpenDirChecked(cfg, byteBufBytes(db1), depth) else 18446744073709551609;
-    if (follow || depth = 0) && fd >= 18446744073709551610 then
+    let fd := walkOpenDirChecked(cfg, byteBufBytes(db1), depth);
+    if fd >= 18446744073709551610 then
       walkLoop(cfg, work1, ig, outBuf, nameBuf, db1, anc, survBuf)
     else
     let st := statNew();
@@ -2715,9 +2715,9 @@ partial def walkLoop(cfg: Bytes, work: ByteBuf, ig: ByteBuf, outBuf: ByteBuf, na
       walkLoop(cfg, work1, ig, outBuf, nameBuf, db1, anc, survBuf)
     ) else
     let anc1 := if follow && stOk then bbPush64(bbPush64(anc, statDev(st)), statIno(st)) else anc;
-    let d := if follow || depth = 0 then fdopendirSafe(fd) else walkOpenDirHandle(cfg, byteBufBytes(db1), depth);
+    let d := fdopendirSafe(fd);
     if d = 0 then (
-      let c := if follow || depth = 0 then closeSafe(fd) else 0;
+      let c := closeSafe(fd);
       walkLoop(cfg, work1, ig, outBuf, nameBuf, db1, bbTruncSafe(anc1, prevAncLen), survBuf)
     ) else
     let dfd := dirfdSafe(d);

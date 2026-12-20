@@ -28,7 +28,7 @@ mkdir "$release"
 
 # Only listed drivers, release metadata, binaries and runtimes are shipped.
 # In particular, never recurse through the checkout or copy a build directory.
-drivers='firec firec.cmd bootstrap/driver.ps1 bootstrap/windows.ps1 bootstrap/link.sh bootstrap/build-cache.sh bootstrap/proofcache.c bootstrap/console.tbd bootstrap/project.sh bootstrap/project.ps1 VERSION LICENSE runtime/heap.c runtime/heap.h runtime/os.c runtime/os.h runtime/float.c runtime/float.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/metal.m runtime/metal.h runtime/plan.h runtime/parallel.m bench/levenshtein.m'
+drivers='firec firec.cmd bootstrap/driver.ps1 bootstrap/windows.ps1 bootstrap/link.sh bootstrap/linux_rt.py bootstrap/build-cache.sh bootstrap/proofcache.c bootstrap/console.tbd bootstrap/project.sh bootstrap/project.ps1 VERSION LICENSE runtime/heap.c runtime/heap.h runtime/os.c runtime/os.h runtime/os_win.c runtime/float.c runtime/float.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/metal.m runtime/metal.h runtime/plan.h runtime/parallel.m bench/levenshtein.m'
 # The arm64 kit links tools from a single static archive. Its trusted
 # build inputs are part of the release consistency check, not the kit.
 tool_inputs='bootstrap/tools-runtime.sh examples/tools/core/bytes.fire examples/tools/core/grep.fire examples/tools/core/awk.fire examples/tools/core/jq.fire examples/tools/core/tree.fire examples/tools/core/tools_os.c'

@@ -67,7 +67,7 @@ partial def loopParkFcmp(e:u64):u64:=
   let b0:=cell(a0+5);
   if cell(b0)!=1 then 0 else
   let c:=wordValue(cell(b0+1));
-  let d:=fmovImm(15,c);
+  let d:=fmovImm(4,c);
   if d=32 then 0 else (let b:=put(193,c); put(194,1))) else
  let a:=loopParkFcmp(cell(e+2));
  loopParkFcmp(cell(e+3))
@@ -147,22 +147,22 @@ partial def loopCompare(e:u64,r:u64):u64:=
   let b0:=cell(a0+5);
     -- Park a fmov-immediate compare constant in d15 once (fcmp d0, d15).
   let c:=if cell(b0)=1 then wordValue(cell(b0+1)) else 1;
-  let d:=if cell(b0)=1&&cell(194)=0 then fmovImm(15,c) else 32;
+  let d:=if cell(b0)=1&&cell(194)=0 then fmovImm(4,c) else 32;
   let f:=if d!=32 then (let b:=put(193,c); put(194,1)) else 0;
   let g:=cell(b0)=1&&cell(194)=1&&cell(193)=c;
-  let fb:=if g then (let h:=emit(509616128+15*65536); fa)
+  let fb:=if g then (let h:=emit(509616128+4*65536); fa)
        else loopFloatD(b0,1,loopFree(r,fa));
   if fb=32 then 32 else
   let h:=if g then 0 else emit(509681664);
   let k:=loopSmall(cell(e+3));
-  let gt:=if k=2 then 12 else if k=0 then 11 else 0;
+  let gt:=if k=2 then 12 else if k=0 then 4 else 0;
   if cell(e)=15 then gt else armInverse(gt)) else
  let c:=cell(cell(e+2))=1;
  let d:=cell(e+(if c then 3 else 2));
  let f:=cell(e+(if c then 2 else 3));
  let n0:=loopSmall(f);
   -- c>byteLen(s)-k  ≡  len<c+k. cmp xLen, #(c+k); LO.
- let g:=if (cell(d)=11||cell(d)=143)&&n0<4096 then loopSmall(loopStepRhs(d)) else 4096;
+ let g:=if cell(d)=11&&n0<4096 then loopSmall(loopStepRhs(d)) else 4096;
  let h:=if g<4096 then cell(d+2) else 0;
  let i:=if g<4096&&(cell(h)=43||cell(h)=81||cell(h)=84) then cell(h+2) else 0;
  let j:=if cell(i)=5 then loopLenHit(loopRef(i)) else 32;
@@ -924,7 +924,7 @@ partial def loopStore(e:u64,r:u64):u64:=
     emit(509611008+(cell(240+k/8)-1)*65536+fd*32+(cell(240+k/8)-1)))
    else put(240+k/8,0))
   else if hd=0&&k%8=0&&k/8<8&&cell(240+k/8)!=0&&bp=0&&sp=0 then put(240+k/8,0) else 0;
-  if cell(215)=1 then r else ir)
+  if cell(215)=1 then r else (let m:=emit(2657484800+fd*32+r); r))
  else (
  let vr:=loopExpr(j,loopFree(loopFree(r,sr),ir));
  if vr=32 then 32 else
@@ -949,8 +949,8 @@ partial def loopStore(e:u64,r:u64):u64:=
 partial def loopBoundLenW(e:u64,w:u64):u64:=
  if cell(e)!=13||loopSmall(cell(e+3))!=w then 32 else
  let a:=cell(e+2);
- if cell(a)!=11&&cell(a)!=143 then 32 else
- let b:=if cell(a)=143 then loopBitRhs(a) else cell(a+3);
+ if cell(a)!=11 then 32 else
+ let b:=cell(a+3);
  if loopSmall(b)!=w then 32 else
  let ln:=cell(a+2);
  if cell(ln)!=43&&cell(ln)!=81&&cell(ln)!=84 then 32 else

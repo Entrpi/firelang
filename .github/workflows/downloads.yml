@@ -100,6 +100,7 @@ jobs:
             python -B "bench/dropin/test_${tool}.py" "$kit/$tool"
           done
           python -B bench/dropin/test_realworld_fuzz.py --tools-dir "$kit" --quick
+          python -B bench/check_compiled_security.py --tools-dir "$kit"
       - name: Stage release files and verify checksums
         run: |
           mkdir downloads
