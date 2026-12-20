@@ -149,11 +149,17 @@ partial def smSolve(command:u64):u64 :=
 partial def smQuery(mark:u64):u64 :=
   -- The integer BV tactic can report spurious counterexamples for arrays
   -- inside datatype-valued branches. Use the general solver for heap terms.
- let a:=if cell(106) != 0 || cell(108) != 0 || cell(112) != 0 || cell(113) != 0 || cell(118) != 0 || cell(120) != 0 || cell(151) > 8388500 then 0 else
-    -- Matrix cells have small bounded inputs and no user calls. Bit-blast
-    -- those goals directly; keep the regular solver as the fallback.
-  if cell(159) = 1 then smSolve("(check-sat-using (try-for (then simplify solve-eqs bit-blast sat) 50))") else
-  if cell(155) = 0 then 0 else smSolve("(check-sat-using (try-for (then simplify solve-eqs (using-params smt :bv.solver 2)) 40))");
+ let cmd:=if cell(106) != 0 || cell(108) != 0 || cell(113) != 0 || cell(118) != 0 || cell(120) != 0 then 0 else
+    -- Matrix cells have small bounded inputs and no user calls.
+  if cell(159) = 1 then (if cell(112) != 0 then 0 else "(check-sat-using (try-for (then simplify solve-eqs bit-blast sat) 50))") else
+  if cell(155) = 0 then 0 else
+  if cell(112) = 0 then "(check-sat-using (try-for (then simplify solve-eqs (using-params smt :bv.solver 2)) 40))" else
+  -- A file may import services even when this obligation is purely scalar.
+  -- Check the actual goal first. A service pair, for example, can introduce
+  -- an array. The fail tactic yields unknown and triggers check-sat below.
+  "(check-sat-using (if is-qfbv (try-for (then simplify solve-eqs (using-params smt :bv.solver 2)) 40) fail))";
+  -- Reserve the command plus smSolve's trailing " (pop 1)".
+ let a:=if cmd = 0 || sys_strlen(cmd) + 8 > 8388608 - cell(151) then 0 else smSolve(cmd);
  let b:=if a = 0 then smSolve("(check-sat)") else a;
  let c:=put(151,mark);
  b
