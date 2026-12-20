@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""--system if-less-then-0-else must clamp, not keep the wrapped word."""
+"""--system if-less-then-0-else must clamp, not keep the wrapped word.
+
+The Darwin cross-link also requires llvm-mc, ld.lld and llvm-readelf on PATH.
+"""
 from pathlib import Path
+import runpy
 import subprocess as sp
 import sys
 import tempfile
@@ -39,6 +43,27 @@ partial def main(argc: u64, argv: u64) : u64 :=
 '''
 
 
+def check_darwin(tmp, exe):
+    deps = sp.check_output(['otool', '-L', exe], text=True, timeout=10)
+    libraries = [line.split()[0] for line in deps.splitlines()[1:] if line.strip()]
+    if libraries != ['/usr/lib/libSystem.B.dylib']:
+        raise SystemExit(f'unexpected Mach-O dependencies:\n{deps}')
+
+    # Mach-O has no DT_NEEDED. Cross-link the same program with Fire's Linux
+    # syscall runtime to retain the static ELF check on macOS as well.
+    obj, runtime, elf = tmp / 'linux.o', tmp / 'runtime.o', tmp / 'linux'
+    obj.write_bytes(sp.check_output([FIREC, '--linux-x64', '--system'], input=SRC.encode(), timeout=30))
+    gas = runpy.run_path(str(ROOT / 'bootstrap/linux_rt.py'))['GAS']
+    sp.run(['llvm-mc', '-triple=x86_64-linux-gnu', '-filetype=obj', '-o', runtime],
+           input=gas, text=True, check=True, timeout=30)
+    sp.check_call(['ld.lld', '-nostdlib', '-static', '-e', '_start', '-z', 'noexecstack',
+                   '-z', 'noseparate-code', '--build-id=none', obj, runtime, '-o', elf], timeout=30)
+    headers = sp.check_output(['llvm-readelf', '-l', elf], text=True, timeout=10)
+    if 'INTERP' in headers or 'DYNAMIC' in headers:
+        raise SystemExit(f'unexpected dynamic ELF segment:\n{headers}')
+    return sp.check_output(['llvm-readelf', '-d', elf], text=True, timeout=10)
+
+
 def main():
     if not FIREC.is_file():
         print('SKIP: no .fire-build/firec')
@@ -52,7 +77,10 @@ def main():
         out = sp.check_output([str(exe), '7561091391301459991938956256017591318168'], timeout=10)
         if out != b'18\n':
             raise SystemExit(f'expected 18, got {out!r}')
-        needed = sp.check_output(['readelf', '-d', str(exe)], text=True)
+        if sys.platform == 'darwin':
+            needed = check_darwin(tmp, exe)
+        else:
+            needed = sp.check_output(['readelf', '-d', str(exe)], text=True)
         if 'Shared library' in needed or 'NEEDED' in needed:
             raise SystemExit(f'static ELF still has NEEDED:\n{needed}')
     print('PASS: signed select clamp + static syscall ELF')
