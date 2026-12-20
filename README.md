@@ -110,7 +110,7 @@ fire run                  # main() = 42
 fire build --release
 ```
 
-For the coding agent, the Apple Silicon `fire-executables` archive includes `fire`, `firelang` and **`firecode`**, including [ACP v2](docs/fire-code.md#agent-client-protocol-v2). Keep that directory together too. The separate `fire-tools` archives contain [five standalone utilities](examples/tools/README.md) and need no Fire installation. The release workflow builds them in Fire for Apple Silicon macOS and in Go for the other five targets.
+For the coding agent, the Apple Silicon `fire-executables` archive includes `fire`, `firelang` and **`firecode`**, including [ACP v2](docs/fire-code.md#agent-client-protocol-v2). Keep that directory together too. The separate `fire-tools` archives contain [five standalone utilities](examples/tools/README.md) and need no Fire installation. In the published **v0.0.3.10** release, only the Apple Silicon macOS archive contained native Fire tools. The other five used Go.
 
 ```sh
 firelang --version
@@ -121,12 +121,14 @@ firecode                             # default: codegraff/mimo-v2.6-pro
 firecode acp                         # for an ACP v2 editor after sign-in
 ```
 
-Maintainers: run **Fire downloads** on `main` for a dry run, or select **Publish** to create the `VERSION` tag and release after all six smoke jobs pass. A matching `vX.Y.Z` or `vX.Y.Z.W` tag push also triggers publication. Existing assets are never overwritten. Build locally on Apple Silicon with Go, Zig, Python, `cjson` and the compiler dependencies below:
+**Build native Fire tools for all six targets.** From the checkout root on a POSIX host, use a bootstrapped `./firec`, Zig 0.15.2 and Python 3.9+. Run `sh tools/package_tools.sh dist/utilities` to compile each of the five `examples/tools/pure/*.fire` programs with `./firec build --release --target` for macOS, Linux and Windows on both x64 and arm64. No Go toolchain is needed. Windows uses the unproved generic OS shim `runtime/os_win.c`. See [how to verify and smoke-test the archives](examples/tools/README.md#build-or-test-the-archives).
+
+Maintainers: run **Fire downloads** on `main` for a dry run, or select **Publish** to create the `VERSION` tag and release after all six smoke jobs pass. A matching `vX.Y.Z` or `vX.Y.Z.W` tag push also triggers publication. Existing assets are never overwritten. To build all downloads locally on Apple Silicon, install Go (for the package manager), Zig 0.15.2, Python 3.9+, `cjson` and the compiler dependencies below:
 
 ```sh
 sh bootstrap/build.sh --seed
 sh tools/package_executables.sh dist/agent
-sh tools/package_tools.sh dist/utilities --macos-arm64 fire
+sh tools/package_tools.sh dist/utilities
 python3 -I tools/release_solvers.py .fire-build/solvers
 FIRE_Z3_DIR=.fire-build/solvers sh tools/package_native.sh dist/native
 ```

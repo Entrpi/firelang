@@ -91,7 +91,8 @@ jobs:
       - run: python -B bench/check_audit_policy.py --skip-gates
       - run: FIRE_Z3_DIR=.fire-build/solvers /bin/sh tools/package_native.sh dist/native
       - run: /bin/sh tools/package_executables.sh dist/agent
-      - run: /bin/sh tools/package_tools.sh dist/utilities --macos-arm64 fire
+      - name: Cross-build all six utility kits from checked Fire
+        run: /bin/sh tools/package_tools.sh dist/utilities
       - name: Verify packaged macOS arm64 pure-Fire drop-in CLIs
         run: |
           mkdir -p .fire-build/tools-check
@@ -154,8 +155,6 @@ jobs:
           kit, = pathlib.Path('kit').iterdir()
           subprocess.run([sys.executable, '-I', 'tools/portable/smoke.py', kit], check=True)
           if (host, arch) == ('macos', 'arm64'):
-              if (kit / 'LICENSE-Go.txt').exists() or (kit / 'LICENSE-cJSON.txt').exists():
-                  raise AssertionError('expected the pure-Fire native tools kit')
               suites = ['fdu', 'fgrep', 'fjq', 'fawk']
               if shutil.which('fd'):
                   suites.append('ffd')

@@ -6,6 +6,8 @@
 #include <string.h>
 #ifndef _WIN32
 #include <sys/mman.h>
+#else
+#include <windows.h>
 #endif
 
 static double to_f64(uint64_t b) { double d; memcpy(&d, &b, sizeof(d)); return d; }
@@ -130,7 +132,7 @@ static int append_chars(FireByteBuf *dst, const char *s, size_t len) {
 #ifndef _WIN32
             munmap(dst->data, (size_t)dst->error);
 #else
-            free(dst->data);
+            UnmapViewOfFile(dst->data);
 #endif
             dst->error = 0;
         }

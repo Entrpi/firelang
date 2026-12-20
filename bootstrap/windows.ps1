@@ -80,7 +80,7 @@ function Invoke-FireLink {
         if ($symbols.Contains('__gmp')) { $libraries += '-lgmp' }
         $needHeap = $symbols.Contains('fire_heap_')
         if ($symbols.Contains('fire_os_')) {
-            if ($Target.StartsWith('windows-')) { $libraries += @('-std=c11', "$runtime/os_win.c") }
+            if ($Target.StartsWith('windows-')) { $libraries += @('-std=c11', "$runtime/os_win.c", '-lshell32') }
             else { $libraries += @('-std=c11', "$runtime/os.c") }
             $needHeap = $true
         }
