@@ -446,7 +446,7 @@ case $action in
     run) dir=${TMPDIR:-/tmp} ;;
     build|tune|evolve)
         if [ -n "$lib_sym" ] && [ -z "$out" ]; then fail '--lib requires -o OUT.o'; fi
-        if [ -n "$suffix" ]; then
+        if [ -z "$lib_sym" ] && [ -n "$suffix" ]; then
             out=${out:-a.exe}
             case $out in *.[Ee][Xx][Ee]) ;; *) out=$out.exe ;; esac
         else out=${out:-a.out}; fi
