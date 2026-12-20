@@ -57,10 +57,13 @@ def check_darwin(tmp, exe):
     sp.run(['llvm-mc', '-triple=x86_64-linux-gnu', '-filetype=obj', '-o', runtime],
            input=gas, text=True, check=True, timeout=30)
     sp.check_call(['ld.lld', '-nostdlib', '-static', '-e', '_start', '-z', 'noexecstack',
-                   '-z', 'noseparate-code', '--build-id=none', obj, runtime, '-o', elf], timeout=30)
+                   '-z', 'separate-code', '--gc-sections', '--build-id=none', obj, runtime, '-o', elf], timeout=30)
     headers = sp.check_output(['llvm-readelf', '-l', elf], text=True, timeout=10)
     if 'INTERP' in headers or 'DYNAMIC' in headers:
         raise SystemExit(f'unexpected dynamic ELF segment:\n{headers}')
+    sections = sp.check_output(['llvm-readelf', '-S', elf], text=True, timeout=10)
+    if '.rodata' in sections:
+        raise SystemExit(f'unused printf/.rodata.nullstr was not garbage-collected:\n{sections}')
     return sp.check_output(['llvm-readelf', '-d', elf], text=True, timeout=10)
 
 

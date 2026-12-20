@@ -15,9 +15,8 @@ import tempfile
 
 GAS = r"""
 .intel_syntax noprefix
-.text
+.section .text._start,"ax",@progbits
 .p2align 4
-
 .global _start
 _start:
     xor ebp, ebp
@@ -31,6 +30,8 @@ _start:
 1:
     jmp 1b
 
+.section .text.write,"ax",@progbits
+.p2align 2
 .global write
 write:
     mov eax, 1
@@ -41,6 +42,8 @@ write:
 2:
     ret
 
+.section .text.read,"ax",@progbits
+.p2align 2
 .global read
 read:
     xor eax, eax
@@ -51,12 +54,15 @@ read:
 2:
     ret
 
+.section .text.exit,"ax",@progbits
+.p2align 2
 .global exit
 .global _exit
 exit:
 _exit:
     mov eax, 231
     syscall
+1:
     jmp 1b
 
 .global abort
@@ -64,6 +70,8 @@ abort:
     mov edi, 127
     jmp exit
 
+.section .text.mmap,"ax",@progbits
+.p2align 2
 .global mmap
 mmap:
     mov r10, rcx
@@ -75,6 +83,8 @@ mmap:
 2:
     ret
 
+.section .text.brk,"ax",@progbits
+.p2align 2
 .global brk
 brk:
     mov r8, rdi
@@ -88,6 +98,8 @@ brk:
     mov rax, -1
     ret
 
+.section .text.open,"ax",@progbits
+.p2align 2
 .global open
 open:
     mov eax, 2
@@ -98,6 +110,8 @@ open:
 2:
     ret
 
+.section .text.close,"ax",@progbits
+.p2align 2
 .global close
 close:
     mov eax, 3
@@ -108,6 +122,8 @@ close:
 2:
     ret
 
+.section .text.lseek,"ax",@progbits
+.p2align 2
 .global lseek
 lseek:
     mov eax, 8
@@ -118,6 +134,8 @@ lseek:
 2:
     ret
 
+.section .text.memcpy,"ax",@progbits
+.p2align 2
 .global memcpy
 memcpy:
     mov rax, rdi
@@ -126,6 +144,8 @@ memcpy:
     rep movsb
     ret
 
+.section .text.memmove,"ax",@progbits
+.p2align 2
 .global memmove
 memmove:
     mov rax, rdi
@@ -151,6 +171,8 @@ memmove:
 .mv_done:
     ret
 
+.section .text.memset,"ax",@progbits
+.p2align 2
 .global memset
 memset:
     mov r8, rdi
@@ -161,6 +183,8 @@ memset:
     mov rax, r8
     ret
 
+.section .text.memcmp,"ax",@progbits
+.p2align 2
 .global memcmp
 memcmp:
     xor eax, eax
@@ -175,6 +199,8 @@ memcmp:
 .mc_done:
     ret
 
+.section .text.memchr,"ax",@progbits
+.p2align 2
 .global memchr
 memchr:
     mov rcx, rdx
@@ -190,6 +216,8 @@ memchr:
     xor eax, eax
     ret
 
+.section .text.strlen,"ax",@progbits
+.p2align 2
 .global strlen
 strlen:
     mov rax, rdi
@@ -202,6 +230,8 @@ strlen:
     sub rax, rdi
     ret
 
+.section .text.strcmp,"ax",@progbits
+.p2align 2
 .global strcmp
 strcmp:
 .sc_loop:
@@ -218,6 +248,8 @@ strcmp:
     sub eax, ecx
     ret
 
+.section .text.strncmp,"ax",@progbits
+.p2align 2
 .global strncmp
 strncmp:
     xor eax, eax
@@ -241,6 +273,8 @@ strncmp:
 .sn_done:
     ret
 
+.section .text.strcpy,"ax",@progbits
+.p2align 2
 .global strcpy
 strcpy:
     mov rax, rdi
@@ -253,6 +287,8 @@ strcpy:
     jnz .sx_loop
     ret
 
+.section .text.strncpy,"ax",@progbits
+.p2align 2
 .global strncpy
 strncpy:
     mov rax, rdi
@@ -277,6 +313,8 @@ strncpy:
 .sy_done:
     ret
 
+.section .text.strcat,"ax",@progbits
+.p2align 2
 .global strcat
 strcat:
     mov rax, rdi
@@ -294,6 +332,8 @@ strcat:
     jnz .sa_copy
     ret
 
+.section .text.strchr,"ax",@progbits
+.p2align 2
 .global strchr
 strchr:
     mov eax, esi
@@ -312,6 +352,8 @@ strchr:
     xor eax, eax
     ret
 
+.section .text.strrchr,"ax",@progbits
+.p2align 2
 .global strrchr
 strrchr:
     xor r8, r8
@@ -330,6 +372,8 @@ strrchr:
     mov rax, r8
     ret
 
+.section .text.atoi,"ax",@progbits
+.p2align 2
 .global atoi
 .global atol
 atoi:
@@ -377,6 +421,8 @@ atol:
 
 # 16-byte header: [size][prev_last]. Payload is 16-byte aligned.
 # LIFO free pops the bump pointer; other frees leak until exit.
+.section .text.malloc,"ax",@progbits
+.p2align 2
 .global malloc
 malloc:
     push rbx
@@ -392,7 +438,11 @@ malloc:
     mov r12, [rip + heap_next]
     test r12, r12
     jnz .ma_have
-    mov edi, 0x200000
+    mov rdi, rbx
+    cmp rdi, 0x10000
+    jae .ma_init_big
+    mov edi, 0x10000
+.ma_init_big:
     call map_chunk
     test rax, rax
     jz .ma_fail
@@ -454,6 +504,8 @@ map_chunk:
     xor eax, eax
     ret
 
+.section .text.free,"ax",@progbits
+.p2align 2
 .global free
 free:
     test rdi, rdi
@@ -467,6 +519,8 @@ free:
 .fr_done:
     ret
 
+.section .text.calloc,"ax",@progbits
+.p2align 2
 .global calloc
 calloc:
     push rbx
@@ -492,6 +546,8 @@ calloc:
     pop rbx
     ret
 
+.section .text.realloc,"ax",@progbits
+.p2align 2
 .global realloc
 realloc:
     push rbx
@@ -559,6 +615,8 @@ realloc:
     pop rbx
     ret
 
+.section .text.putchar,"ax",@progbits
+.p2align 2
 .global putchar
 putchar:
     push rdi
@@ -579,6 +637,8 @@ putchar:
 
 # printf(fmt, ...): %% %c %s %d %i %u %ld %lu %lld %llu %x %X %p
 # Writes stdout. No floating point.
+.section .text.printf,"ax",@progbits
+.p2align 2
 .global printf
 printf:
     push rbp
@@ -825,11 +885,11 @@ pf_num:
     pop r12
     ret
 
-.section .rodata
+.section .rodata.nullstr,"a",@progbits
 nullstr:
     .asciz "(null)"
 
-.bss
+.section .bss.heap,"aw",@nobits
 .align 8
 heap_next:
     .quad 0

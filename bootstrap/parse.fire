@@ -62,16 +62,16 @@ partial def lexPunct(i:u64,c:u64,d:u64):u64 :=
  else if c=38&&d=38 then lexSymbol(i,2,21)
  -- !=
  else if c=33&&d=61 then lexSymbol(i,2,16)
- -- <=
- else if c=60&&d=61 then lexSymbol(i,2,18)
- -- >=
- else if c=62&&d=61 then lexSymbol(i,2,20)
+ -- <= or <=?
+ else if c=60&&d=61 then (if systemMode()&&src(i+2)=63 then lexSymbol(i,3,25)else lexSymbol(i,2,18))
+ -- >= or >=?
+ else if c=62&&d=61 then (if systemMode()&&src(i+2)=63 then lexSymbol(i,3,27)else lexSymbol(i,2,20))
  -- = or ==
  else if c=61 then lexSymbol(i,if d=61 then 2 else 1,15)
- -- <
- else if c=60 then lexSymbol(i,1,17)
- -- >
- else if c=62 then lexSymbol(i,1,19)
+ -- < or <?
+ else if c=60 then (if systemMode()&&d=63 then lexSymbol(i,2,24)else lexSymbol(i,1,17))
+ -- > or >?
+ else if c=62 then (if systemMode()&&d=63 then lexSymbol(i,2,26)else lexSymbol(i,1,19))
  -- +
  else if c=43 then lexSymbol(i,1,10)
  -- -
@@ -253,6 +253,8 @@ partial def pPrefix():u64 :=
  else if pEat("true") then pNode(2,t,0,0,0)
  else if pEat("false") then pNode(3,t,0,0,0)
  else if pEat("!") then pNode(9,t,pExpr(8),0,0)
+ else if systemMode()&&pEat("-") then pNode(11,t,pNode(1,cell(70)+3,0,0,0),pExpr(8),0)
+ else if systemMode()&&pEat("{") then pBlockExpr(t)
  else if pEat("(") then
   let b:=pExpr(1);
   let c:=pNeed(")","expected ')'");
@@ -281,6 +283,7 @@ partial def pLevel(op:u64):u64 :=
  if op=23 then 1 else if op=22 then 2 else if op=21 then 3
  else if op >= 17 then 5 else if op >= 15 then 4
  else if op >= 12 then 7 else if op >= 10 then 6 else 0
+partial def pBias(t:u64,x:u64):u64:=pNode(10,t,x,pNode(1,cell(70)+6,0,0,0),0)
 partial def pInfix(minimum:u64,left:u64):u64 :=
  let op:=cell(52);
  let a:=pLevel(op);
@@ -288,7 +291,8 @@ partial def pInfix(minimum:u64,left:u64):u64 :=
  let t:=pTake();
   -- Only implication associates to the b.
  let b:=pExpr(if op=23 then a else a+1);
- pInfix(minimum,pNode(op,t,left,b,0))
+ let n:=if op>=24 then pNode(op-7,t,pBias(t,left),pBias(t,b),0)else pNode(op,t,left,b,0);
+ pInfix(minimum,n)
 partial def pExpr(minimum:u64):u64 :=
  let a:=cell(53);
  if a >= 512 then fail(pos(cell(50)),"expression nesting too deep") else
@@ -362,7 +366,7 @@ partial def pTheorem(d:u64):u64 :=
  let f:=pNeed("decide","expected 'decide'");
  d
 partial def pDefinition(d:u64):u64 :=
- let ty:=put(d+3,if systemMode()&&(isTok(cell(50),":=")||isTok(cell(50),"uses")||isTok(cell(50),"requires")||isTok(cell(50),"throws")) then 1 else pType());
+ let ty:=put(d+3,if systemMode()&&(isTok(cell(50),":=")||isTok(cell(50),"{")||isTok(cell(50),"uses")||isTok(cell(50),"requires")||isTok(cell(50),"throws")) then 1 else pType());
  let b:=cell(55);
  let c:=put(d+15,pEffects());
  let e:=if systemMode()||!pEat("throws") then 0 else errSignature(d);
@@ -375,10 +379,10 @@ partial def pDefinition(d:u64):u64 :=
   i+5);
  let j:=pContracts(f,"ensures");
  if isTok(cell(50),"requires") then fail(pos(cell(50)),"'requires' must come before 'ensures'") else
- let k:=pNeed(":=","expected ':=' after signature");
+ let k:=if systemMode()&&isTok(cell(50),"{") then 0 else pNeed(":=","expected ':=' after signature");
  pBody(d)
 partial def pDeclKind():u64 :=
- if pEat("def") then 1
+ if pEat("def") then (if systemMode() then 2 else 1)
  else if pEat("partial") then
   let a:=pNeed("def","expected 'def' after 'partial'");
   2
