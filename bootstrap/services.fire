@@ -17,7 +17,7 @@ partial def serviceList(mask:u64):u64 :=
 partial def serviceAllows(needed:u64,have:u64):bool :=
  needed = 0 || (needed % 2 <= have % 2 && serviceAllows(needed / 2,have / 2))
 
-partial def sysServiceOp(op:u64):bool:=op >= 200 && op <= 302
+partial def sysServiceOp(op:u64):bool:=op >= 200 && op <= 306
 
 partial def serviceOpF32(t:u64):u64 :=
  if isTok(t,"F32.rsqrtU32Bits") then 200 else if isTok(t,"F32.rsqrtProdBits") then 201 else
@@ -51,7 +51,9 @@ partial def serviceOpMetal(t:u64):u64 :=
  if isTok(t,"Metal.texUploadRgba8") then 296 else if isTok(t,"Metal.setTex") then 297 else
  if isTok(t,"Metal.texFree") then 298 else if isTok(t,"Metal.accelBuildTriangles") then 299 else
  if isTok(t,"Metal.accelBuildInstances") then 300 else if isTok(t,"Metal.setAccel") then 301 else
- if isTok(t,"Metal.accelFree") then 302 else 0
+ if isTok(t,"Metal.accelFree") then 302 else if isTok(t,"Metal.allocPrivate") then 303 else
+ if isTok(t,"Metal.copyBuf") then 304 else if isTok(t,"Metal.dispatchIndirect") then 305 else
+ if isTok(t,"Metal.setParams") then 306 else 0
 
 partial def serviceOpSys(t:u64):u64 :=
  if isTok(t,"Cli.argStore") then 228 else if isTok(t,"Clock.ns") then 229 else
@@ -125,7 +127,7 @@ partial def filesProve(e:u64):u64 :=
  if op = 273 then serviceProveClause(e,serviceNthArg(a,4),"(let ((sv ",")) (or (= sv (_ bv3 64)) (= sv (_ bv4 64))))","cannot prove Metal version is 3 or 4","Metal version proved 3 or 4") else
  if op = 283 || op = 301 then serviceProveClause(e,serviceNthArg(a,1),"(bvult "," (_ bv11 64))","cannot prove Metal buffer slot < 11","Metal slot proved < 11") else
  if op = 297 then serviceProveClause(e,serviceNthArg(a,1),"(bvult "," (_ bv8 64))","cannot prove Metal texture slot < 8","Metal texture slot proved < 8") else
- if op = 284 then serviceProveClause(e,serviceNthArg(a,1),"(bvult "," (_ bv16 64))","cannot prove Metal param index < 16","Metal param index proved < 16") else 0
+ if op = 284 then serviceProveClause(e,serviceNthArg(a,1),"(bvult "," (_ bv64 64))","cannot prove Metal param index < 64","Metal param index proved < 64") else 0
 
 -- sumColumn and sumCsv share one runtime entry with a separator byte.
 partial def serviceExtra(op:u64):u64 :=
@@ -149,9 +151,9 @@ partial def serviceNeed(op:u64):u64 :=
  if op = 261 || op = 263 || op = 264 then 64 else
  if op = 268 || op = 269 || op = 271 then 4100 else if op = 270 then 4 else
  if op = 273 then 6208 else
- if op = 274 || op = 281 || op = 282 || op = 290 || op = 292 || op = 296 || op = 300 then 6144 else
+ if op = 274 || op = 281 || op = 282 || op = 290 || op = 292 || op = 296 || op = 300 || op = 306 then 6144 else
  if op = 276 then 2112 else
- if op >= 272 && op <= 302 then 2048 else
+ if op >= 272 && op <= 306 then 2048 else
  if osAnyOp(op) then osCap(op) else if filesOp(op) then 64 else
  if op = 51 || op = 56 || op = 58 then 4 else if op = 52 || op = 57 then 2 else if op = 53 then 8 else 16
 
@@ -187,13 +189,13 @@ partial def serviceArity(op:u64):u64 :=
   op = 252 || op = 261 || op = 264 || op = 270 || op = 286 || op = 287 || op = 289 || op = 292 then 1 else
  if op = 201 || (op >= 203 && op <= 206) || op = 211 || op = 213 || (op >= 218 && op <= 221) ||
   op = 231 || op = 238 || op = 240 || op = 242 || op = 244 || op = 246 || op = 248 || op = 255 ||
-  op = 263 || op = 275 || op = 276 || op = 288 || op = 291 || op = 293 || op = 294 || op = 298 || op = 302 then 2 else
+  op = 263 || op = 275 || op = 276 || op = 288 || op = 291 || op = 293 || op = 294 || op = 298 || op = 302 || op = 303 then 2 else
  if op = 202 || op = 239 || op = 241 || op = 243 || op = 245 || op = 247 || op = 249 || op = 254 ||
   (op >= 256 && op <= 259) || op = 260 || (op >= 265 && op <= 268) || op = 271 || op = 280 ||
   op = 284 || op = 295 || op = 297 || op = 301 then 3 else
- if op = 230 || op = 253 || op = 269 || op = 277 || op = 278 || op = 279 || op = 283 then 4 else
+ if op = 230 || op = 253 || op = 269 || op = 277 || op = 278 || op = 279 || op = 283 || op = 306 then 4 else
  if op = 250 || op = 251 || op = 262 || op = 273 || op = 274 || op = 296 || op = 299 || op = 300 then 5 else
- if op = 281 || op = 282 then 6 else 8
+ if op = 281 || op = 282 || op = 304 then 6 else if op = 305 then 7 else 8
 
 partial def serviceArgs(t:u64,a:u64,env:u64,op:u64,i:u64):u64 :=
  let b:=serviceArity(op);
@@ -241,7 +243,9 @@ partial def serviceSymbolMetal(op:u64):u64 :=
  if op = 296 then "fire_sys_metal_tex_upload_rgba8" else if op = 297 then "fire_sys_metal_set_tex" else
  if op = 298 then "fire_sys_metal_tex_free" else if op = 299 then "fire_sys_metal_accel_build_triangles" else
  if op = 300 then "fire_sys_metal_accel_build_instances" else if op = 301 then "fire_sys_metal_set_accel" else
- "fire_sys_metal_accel_free"
+ if op = 302 then "fire_sys_metal_accel_free" else if op = 303 then "fire_sys_metal_alloc_private" else
+ if op = 304 then "fire_sys_metal_copy_buf" else if op = 305 then "fire_sys_metal_dispatch_indirect" else
+ "fire_sys_metal_set_params"
 
 partial def serviceSymbolSys(op:u64):u64 :=
  if op <= 227 then serviceSymbolF32(op) else
@@ -274,7 +278,7 @@ partial def serviceSymbol(op:u64):u64 :=
  if sysServiceOp(op) then (
   if (op = 228 || op = 229 || op = 233 || (op >= 260 && op <= 271)) && targetWindows() then
    fail(0,"POSIX mmap/disk services require macOS or Linux") else
-  if (op = 267 || (op >= 272 && op <= 302)) && !targetMac() then
+  if (op = 267 || (op >= 272 && op <= 306)) && !targetMac() then
    fail(0,"Metal services require macOS") else
   serviceSymbolSys(op)) else
  if osAnyOp(op) then (

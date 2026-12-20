@@ -20,7 +20,7 @@ enum {
     FIRE_METAL_BUF_SLOTS = 11,
     FIRE_METAL_TEX_SLOTS = 8,
     FIRE_METAL_PARAM_SLOT = 11,
-    FIRE_METAL_PARAM_U32S = 16,
+    FIRE_METAL_PARAM_U32S = 64,
     FIRE_METAL_PARAM_STRIDE = 256,
     FIRE_METAL_PARAM_BYTES = 4u * 1024u * 1024u
 };
@@ -60,6 +60,7 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     id<MTLBuffer> bufs[FIRE_METAL_MAX_BUFS];
     size_t buf_lens[FIRE_METAL_MAX_BUFS];
     uint64_t buf_addrs[FIRE_METAL_MAX_BUFS];
+    uint8_t buf_private[FIRE_METAL_MAX_BUFS];
 
     id<MTLTexture> texs[FIRE_METAL_MAX_TEXS];
     size_t tex_w[FIRE_METAL_MAX_TEXS];
@@ -71,9 +72,13 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     uint64_t bound_addrs[FIRE_METAL_BUF_SLOTS];
     uint8_t bound_is_accel[FIRE_METAL_BUF_SLOTS];
     uint64_t bound_tex_ids[FIRE_METAL_TEX_SLOTS];
+    id<MTLComputePipelineState> last_pso;
+    uint8_t arg_table_bound;
+    uint8_t has_blit;
 
     uint64_t m3_dispatches;
     uint64_t m4_dispatches;
+    uint64_t indirect_dispatches;
     uint64_t barriers;
     uint64_t commits;
     uint64_t total_vram_bytes;
