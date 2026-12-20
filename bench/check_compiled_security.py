@@ -6,6 +6,7 @@ outputs and the five pure-Fire drop-in CLIs.
 """
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 import platform
@@ -302,36 +303,52 @@ def test_linux_pie_and_rt(work: Path):
         print('[SKIP] zig unavailable for linux-x64 ELF header check')
 
 
-def test_cli_adversarial(work: Path):
+def test_cli_adversarial(work: Path, tools_dir: Path):
     for name in ('fjq', 'fgrep', 'fawk', 'ffd', 'fdu'):
-        assert (TOOLS / name).is_file(), f'missing {TOOLS / name}; run sh examples/tools/build.sh first'
+        assert (tools_dir / name).is_file(), f'missing {tools_dir / name}; run sh examples/tools/build.sh first'
 
     # 1. fjq: 5,000-deep nesting must exit 5 cleanly (no SIGSEGV)
-    r = subprocess.run([str(TOOLS / 'fjq'), '.'], input=(b'[' * 5000) + b'1' + (b']' * 5000), capture_output=True, timeout=5)
+    r = subprocess.run([str(tools_dir / 'fjq'), '.'], input=(b'[' * 5000) + b'1' + (b']' * 5000), capture_output=True, timeout=5)
     assert r.returncode == 5, f'fjq deep nesting expected rc=5, got {r.returncode} stderr={r.stderr!r}'
 
     # 2. fjq: 40-key object with duplicate key returns last key ("admin")
     pairs = [f'"k{i}":{i}' for i in range(40)]
     payload = ('{"role":"user",' + ','.join(pairs) + ',"role":"admin"}').encode()
-    r2 = subprocess.run([str(TOOLS / 'fjq'), '-r', '.role'], input=payload, capture_output=True, timeout=5)
+    r2 = subprocess.run([str(tools_dir / 'fjq'), '-r', '.role'], input=payload, capture_output=True, timeout=5)
     assert r2.returncode == 0 and r2.stdout.strip() == b'admin', f'fjq dup key mismatch: rc={r2.returncode} out={r2.stdout!r}'
     print('[PASS] fjq deep nesting exits 5 cleanly; 40-key duplicate key returns last value')
 
     # 3. fgrep: nested {1,255}^3 exits 2 (never silent rc=1); (a+)+b finishes fast
-    r3 = subprocess.run([str(TOOLS / 'fgrep'), '-E', '((a{1,255}){1,255}){1,255}Z'], input=b'aZ\n', capture_output=True, timeout=5)
+    r3 = subprocess.run([str(tools_dir / 'fgrep'), '-E', '((a{1,255}){1,255}){1,255}Z'], input=b'aZ\n', capture_output=True, timeout=5)
     assert r3.returncode == 2 and r3.stderr, f'fgrep nested quantifier silent truncation: rc={r3.returncode} err={r3.stderr!r}'
     t0 = time.monotonic()
-    r4 = subprocess.run([str(TOOLS / 'fgrep'), '-E', '(a+)+b'], input=(b'a' * 30) + b'c\n', capture_output=True, timeout=3)
+    r4 = subprocess.run([str(tools_dir / 'fgrep'), '-E', '(a+)+b'], input=(b'a' * 30) + b'c\n', capture_output=True, timeout=3)
     dt = time.monotonic() - t0
     assert r4.returncode == 1 and dt < 1.0, f'fgrep ReDoS check failed: rc={r4.returncode} dt={dt:.3f}s'
     print('[PASS] fgrep nested {1,255}^3 rejected (rc=2) & ReDoS pattern linear-time')
 
     # 4. fawk: $$$... (400x) exits 2 cleanly; $100000000 read prints empty line (rc=0)
-    r5 = subprocess.run([str(TOOLS / 'fawk'), 'BEGIN { print ' + ('$' * 400) + '1 }'], input=b'', capture_output=True, timeout=5)
+    r5 = subprocess.run([str(tools_dir / 'fawk'), 'BEGIN { print ' + ('$' * 400) + '1 }'], input=b'', capture_output=True, timeout=5)
     assert r5.returncode == 2 and b'nested too deeply' in r5.stderr, f'fawk $ chain: rc={r5.returncode} err={r5.stderr!r}'
-    r6 = subprocess.run([str(TOOLS / 'fawk'), '{ print $100000000 }'], input=b'hello world\n', capture_output=True, timeout=5)
+    r6 = subprocess.run([str(tools_dir / 'fawk'), '{ print $100000000 }'], input=b'hello world\n', capture_output=True, timeout=5)
     assert r6.returncode == 0 and r6.stdout == b'\n', f'fawk huge field read: rc={r6.returncode} out={r6.stdout!r} err={r6.stderr!r}'
-    print('[PASS] fawk $-chain capped (rc=2); huge field read returns empty string (rc=0)')
+
+    # 4b. fawk: mapped-file histogram matches awk across 1..8-byte keys (faHK consistency)
+    keys = ['7', '42', '200', '404', 'status5', 'status66', 'status777', 'status88']
+    tsv = work / 'hist.tsv'
+    tsv.write_text(''.join(f'a\tb\tc\t{keys[i % len(keys)]}\tx\ty\n' for i in range(120)), encoding='utf-8')
+    prog = '{ c[$4]++ } END { for (k in c) print k, c[k] }'
+    r_fawk = subprocess.run([str(tools_dir / 'fawk'), '-F', '\t', prog, str(tsv)], capture_output=True, text=True, timeout=5)
+    assert r_fawk.returncode == 0 and not r_fawk.stderr, f'fawk hist failed: rc={r_fawk.returncode} err={r_fawk.stderr!r}'
+    if Path('/usr/bin/awk').is_file():
+        r_awk = subprocess.run(['/usr/bin/awk', '-F', '\t', prog, str(tsv)], capture_output=True, text=True, timeout=5)
+        assert r_awk.returncode == 0, f'awk hist failed: rc={r_awk.returncode} err={r_awk.stderr!r}'
+        expected = sorted(r_awk.stdout.splitlines())
+    else:
+        expected = sorted(f'{k} 15' for k in keys)
+    got = sorted(r_fawk.stdout.splitlines())
+    assert got == expected, f'fawk hist mismatch:\n  expected={expected}\n  got={got}'
+    print('[PASS] fawk $-chain capped (rc=2); huge field read returns empty string (rc=0); mapped-file hist matches awk')
 
     # 5. ffd & fdu: symlink-to-parent inside non-follow tree is not followed
     tree = work / 'symtree'
@@ -339,14 +356,17 @@ def test_cli_adversarial(work: Path):
     sub.mkdir(parents=True)
     (sub / 'file.txt').write_text('ok')
     (sub / 'loop').symlink_to(tree)
-    r7 = subprocess.run([str(TOOLS / 'ffd'), '.', str(tree)], capture_output=True, timeout=5)
+    r7 = subprocess.run([str(tools_dir / 'ffd'), '.', str(tree)], capture_output=True, timeout=5)
     assert r7.returncode == 0, r7.stderr
-    r8 = subprocess.run([str(TOOLS / 'fdu'), str(tree)], capture_output=True, timeout=5)
+    r8 = subprocess.run([str(tools_dir / 'fdu'), str(tree)], capture_output=True, timeout=5)
     assert r8.returncode == 0, r8.stderr
     print('[PASS] ffd & fdu non-follow walks ignore parent symlink loops safely')
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--tools-dir', type=Path, default=TOOLS, help='directory containing built pure-Fire CLIs')
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='fire-sec.') as td:
         work = Path(td)
         test_mapfile_grow_soundness(work)
@@ -356,7 +376,7 @@ def main():
         test_x64_byteset_and_guards(work)
         test_fd_hijack_blocked(work)
         test_linux_pie_and_rt(work)
-        test_cli_adversarial(work)
+        test_cli_adversarial(work, args.tools_dir.resolve())
     print('\ncheck_compiled_security: ALL CHECKS PASSED')
     return 0
 

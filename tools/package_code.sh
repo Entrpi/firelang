@@ -32,7 +32,7 @@ mkdir "$work/docs"
 cp docs/fire-code.md "$work/docs/"
 # Optional portable driver and preview lab; not on the native agent path.
 mkdir "$work/proofs"
-for name in Replay Extract Frame JumpThread BranchCse X64Probe; do
+for name in Replay Extract Frame JumpThread BranchCse X64Probe CodegenSafety; do
     cp "proofs/$name.lean" "$work/proofs/"
 done
 cp "$(command -v z3)" "$work/lib/z3"
@@ -49,8 +49,8 @@ done
 mkdir "$work/runtime/tools"
 for name in bytes column common count du_bulk_darwin du_bulk_linux find jcount jsum library lines names select size sum sys_darwin sys_linux; do cp "runtime/tools/$name.fire" "$work/runtime/tools/"; done
 cp runtime/tools/linux_sys.c "$work/runtime/tools/"
-cp bootstrap/tools-runtime.sh bootstrap/link.sh bootstrap/build-cache.sh bootstrap/proofcache.c bootstrap/console.tbd bootstrap/project.sh bootstrap/tune.py "$work/bootstrap/"
-cp runtime/heap.c runtime/heap.h runtime/os.c runtime/os.h runtime/float.c runtime/float.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/cache.c runtime/deadline.c runtime/http.c runtime/chatgpt.c runtime/websocket.m runtime/metal.h runtime/metal.m runtime/parallel.m runtime/plan.h runtime/tune.m "$work/runtime/"
+cp bootstrap/tools-runtime.sh bootstrap/link.sh bootstrap/linux_rt.py bootstrap/build-cache.sh bootstrap/proofcache.c bootstrap/console.tbd bootstrap/project.sh bootstrap/tune.py "$work/bootstrap/"
+cp runtime/heap.c runtime/heap.h runtime/os.c runtime/os.h runtime/os_win.c runtime/float.c runtime/float.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/cache.c runtime/deadline.c runtime/http.c runtime/chatgpt.c runtime/websocket.m runtime/metal.h runtime/metal.m runtime/parallel.m runtime/plan.h runtime/tune.m "$work/runtime/"
 cp bench/eval_providers.py bench/eval_responses.py bench/eval_interactions.py bench/eval_anthropic.py bench/eval_codemode.py bench/eval_swarm.py bench/eval_auto_swarm.py bench/eval_swarm_edit.py "$work/bench/"
 cp bench/climb_codemode.py bench/climb_swarm.py bench/climb_swarm_edit.py bench/code_walkthrough.py "$work/bench/"
 cp bench/diagonal.fire bench/levenshtein.fire bench/metal.fire bench/pairs.fire bench/levenshtein.m "$work/bench/"
