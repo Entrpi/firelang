@@ -416,6 +416,7 @@ case $action in
                 fire_sys_decode_image_store) origin='standard: runtime/sys_image.m' ;;
                 fire_sys_metal_tex_*|fire_sys_metal_accel_*|fire_sys_metal_set_tex|fire_sys_metal_set_accel) origin='standard: runtime/sys_metal_rt.m' ;;
                 fire_sys_metal_alloc_fast|fire_sys_metal_exec_batch) origin='standard: runtime/sys_metal_graph.m' ;;
+                fire_sys_metal_ane_*) origin='standard: runtime/sys_metal_ane.m' ;;
                 fire_sys_metal_*) origin='standard: runtime/sys_metal_core.m+sys_metal_buf.m' ;;
                 fire_heap_*) origin='standard: runtime/heap.c' ;;
                 fire_disk_*) origin='standard: runtime/disk.c' ;;

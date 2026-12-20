@@ -89,6 +89,10 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     uint64_t timestamp_hz;
     uint64_t pending_timestamps;
     uint64_t completed_timestamps;
+
+    // Lazily allocated public CoreML/IOSurface ANE state (owned by sys_metal_ane.m).
+    void *ane_state;
+    void (*ane_cleanup)(void *ane_state, uint64_t buf_h);
 } FireMetalCtx;
 
 void fire_metal_set_err(const char *msg);
