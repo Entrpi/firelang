@@ -3,9 +3,7 @@ import argparse
 import gzip
 import hashlib
 import io
-import os
 from pathlib import Path
-import platform
 import re
 import subprocess
 import tarfile
@@ -15,8 +13,7 @@ import zipfile
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[1]
 TOOLS = ('fgrep', 'ffd', 'fdu', 'fjq', 'fawk')
-ENV = dict(os.environ, GOTOOLCHAIN='local', GOWORK='off', GOENV='off', GOFLAGS='',
-           GOPROXY='off', GOSUMDB='off', CGO_ENABLED='0', GOAMD64='v1', GOARM64='v8.0')
+TARGETS = ('linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64', 'windows-x64', 'windows-arm64')
 
 
 def checksums(files):
@@ -47,54 +44,39 @@ def package(release, stem, files, binaries, windows):
     return path
 
 
-def build(work, release, native):
+def build(work, release):
     version = (ROOT / 'VERSION').read_text().strip()
     if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)*', version):
         raise SystemExit('expected a numeric release in VERSION')
-    goroot = Path(subprocess.check_output(['go', 'env', 'GOROOT'], env=ENV, cwd=SOURCE,
-                                          text=True).strip())
-    license_go = goroot / 'LICENSE'
-    if not license_go.is_file():  # Homebrew
-        license_go = goroot.parent / 'LICENSE'
     metadata = {'VERSION': (version + '\n').encode('ascii'),
                 'LICENSE': (ROOT / 'LICENSE').read_bytes()}
-    go_notice = {'LICENSE-Go.txt': license_go.read_bytes()}
     (release / 'VERSION').write_bytes(metadata['VERSION'])
     manifest = checksums({'VERSION': metadata['VERSION']})
-    for system, goos in [('linux', 'linux'), ('windows', 'windows'), ('macos', 'darwin')]:
-        for cpu, goarch in [('x64', 'amd64'), ('arm64', 'arm64')]:
-            stem = f'fire-tools-{version}-{system}-{cpu}'
-            print('Packaging', stem, flush=True)
-            dest = work / stem
-            dest.mkdir()
-            if native and (system, cpu) == ('macos', 'arm64'):
-                subprocess.run(['/bin/sh', 'examples/tools/build.sh', dest], cwd=ROOT, check=True)
-                notice = {}
-            else:
-                subprocess.run(['go', 'build', '-trimpath', '-buildvcs=false', '-ldflags=-s -w',
-                                '-o', str(dest), *(f'./{name}' for name in TOOLS)],
-                               cwd=SOURCE, env=dict(ENV, GOOS=goos, GOARCH=goarch), check=True)
-                notice = go_notice
-            windows = system == 'windows'
-            binaries = [name + ('.exe' if windows else '') for name in TOOLS]
-            files = {name: (dest / name).read_bytes() for name in binaries}
-            files.update(metadata)
-            files.update(notice)
-            files['SHA256SUMS'] = checksums(files)
-            path = package(release, stem, files, binaries, windows)
-            manifest += checksums({path.name: path.read_bytes()})
+    for target in TARGETS:
+        stem = f'fire-tools-{version}-{target}'
+        print('Packaging', stem, flush=True)
+        dest = work / stem
+        dest.mkdir()
+        windows = target.startswith('windows-')
+        binaries = [name + ('.exe' if windows else '') for name in TOOLS]
+        # A failed proof or cross-link must stop the release, never substitute
+        # another implementation. Serialize proofs on small CI runners.
+        for tool, binary in zip(TOOLS, binaries):
+            subprocess.run(['./firec', 'build', '--release', '--target', target,
+                            f'examples/tools/pure/{tool}.fire', '-o', dest / binary],
+                           cwd=ROOT, check=True)
+        files = {name: (dest / name).read_bytes() for name in binaries}
+        files.update(metadata)
+        files['SHA256SUMS'] = checksums(files)
+        path = package(release, stem, files, binaries, windows)
+        manifest += checksums({path.name: path.read_bytes()})
     (release / 'SHA256SUMS').write_bytes(manifest)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', metavar='NEW_DIR')
-    apple = (platform.system(), platform.machine()) == ('Darwin', 'arm64')
-    parser.add_argument('--macos-arm64', choices=('fire', 'go'), default='fire' if apple else 'go',
-                        help='Apple Silicon implementation (default: Fire on Apple Silicon, Go elsewhere)')
     args = parser.parse_args()
-    if args.macos_arm64 == 'fire' and not apple:
-        parser.error('building the native Fire tools requires Apple Silicon macOS')
     out = Path(args.output).absolute()
     if out.exists() or out.is_symlink():
         parser.error(f'choose a fresh directory: {out}')
@@ -102,7 +84,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=out.parent, prefix='.fire-tools-') as temp:
         release = Path(temp) / 'release'
         release.mkdir()
-        build(Path(temp), release, args.macos_arm64 == 'fire')
+        build(Path(temp), release)
         if out.exists() or out.is_symlink():
             parser.error(f'destination exists: {out}')
         release.rename(out)

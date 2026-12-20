@@ -2897,8 +2897,8 @@ else if mode=1 then (
 let tk:=c6(byteBufBytes(c));
 if pExIsLit(tk) then pExPreLit(s,c) else
 if pExIsUn(tk) then pExUnED(if a2!=0 then pEx(s,lxN(s,c),0,12,a0,a1) else pEx(s,lxNIncD(s,c),1,a0,a1,0),tk,d0) else
-if tk=13 then pExEmLvD(pEx(s,lxNIncD(s,c),1,a0,a1,0),d0) else
-if pExIsInc(tk) then pExP1D(s,pEx(s,lxNIncD(s,c),1,a0,a1,0),tk,d0) else
+if tk=13||pExIsInc(tk) then (let operand:=pEx(s,lxNIncD(s,c),1,a0,a1,0);
+if tk=13 then pExEmLvD(operand,d0) else pExP1D(s,operand,tk,d0)) else
 if tk=4 then (
 let c3:=cSN(s,pEx(s,cSL(s,c),0,0,1,1));
 let iL:=c6(byteBufBytes(c3))=3;

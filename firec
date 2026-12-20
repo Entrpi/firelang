@@ -526,7 +526,7 @@ if [ -n "$target" ]; then
     case $imports in *fire_distances*) set -- "$@" -DFIRE_GRID_CPU_ONLY "$root/runtime/distances.c" ;; esac
     case $imports in *fire_heap_*) set -- "$@" "$root/runtime/heap.c" ;; esac
     case $target:$imports in
-        windows-*:*fire_os_*) set -- "$@" -std=c11 "$root/runtime/os_win.c" ;;
+        windows-*:*fire_os_*) set -- "$@" -std=c11 "$root/runtime/os_win.c" -lshell32 ;;
         *:*fire_os_*) set -- "$@" -std=c11 "$root/runtime/os.c" ;;
     esac
     case $imports in *fire_f64_*) set -- "$@" -std=c11 "$root/runtime/float.c" ;; esac

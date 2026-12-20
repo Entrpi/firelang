@@ -1,4 +1,4 @@
-"""Exercise the five portable utilities in disposable x64 Linux and Windows guests.
+"""Exercise the five native Fire utilities in disposable x64 Linux and Windows guests.
 
 Build with `sh tools/package_tools.sh dist/portable-tools` then run:
 uv run --no-project --python 3.13 --with 'daytona[v0-sdk]==2.12.0' python -I -B tools/daytona_tools.py
@@ -56,7 +56,7 @@ def exercise(box, system, files, _expected, record):
         response = box.process.exec(cmd, cwd=cwd, timeout=20)
         if response.exit_code != 0:
             raise ValueError('unexpected exit code')
-        return response.result.strip().replace('\\', '/')
+        return response.result.strip()
 
     if windows:
         run('setup', native.powershell('New-Item -ItemType Directory data; Copy-Item sample.csv data'))
@@ -64,10 +64,10 @@ def exercise(box, system, files, _expected, record):
         run('setup', 'chmod 700 fgrep ffd fdu fjq fawk && mkdir data && cp sample.csv data/')
     for name, args, want in (
         ('fgrep', '-n last sample.csv', '2:last,22'),
-        ('ffd', '.csv data', 'data/sample.csv'),
-        ('fdu', 'data', f"{len(files['sample.csv'])} data"),
+        ('ffd', '-F .csv data', 'data/sample.csv'),
+        ('fdu', '-b sample.csv', f"{len(files['sample.csv'])}\tsample.csv"),
         ('fjq', "-r '.items[].name' sample.json", 'ring'),
-        ('fawk', "-F ',' 'sum($2)' sample.csv", '42'),
+        ('fawk', "-F ',' '{s+=$2} END {print s}' sample.csv", '42'),
     ):
         command = (native.powershell(f'.\\{name}.exe {args}; exit $LASTEXITCODE') if windows
                    else f'./{name} {args}')
