@@ -494,9 +494,17 @@ test "checked Fire zig-lib bindings across all examples and ABI defenses" {
 def check_cross_targets():
     with tempfile.TemporaryDirectory(prefix='fire-cross-') as td:
         d = Path(td)
+        source = d / 'copy.fire'
+        source.write_text(COPY_SLICE_FIRE)
         for tgt in ('linux-x64', 'linux-arm64', 'windows-x64', 'macos-x64', 'windows-arm64'):
-            compile_lib(COPY_SLICE_FIRE, 'cross_copy', d / f'copy_{tgt}.o', '--lib', tgt)
+            expected = compile_lib(COPY_SLICE_FIRE, 'cross_copy', d / f'copy_{tgt}.o', '--lib', tgt)
             compile_lib(WORD_ACCEPT_FIRE, 'cross_accept', d / f'acc_{tgt}.o', '--lib', tgt)
+            # A library build produces an object, even on Windows targets.
+            out = d / f'cli_{tgt}.obj'
+            subprocess.run([str(ROOT / 'firec'), 'build', str(source), '--target', tgt,
+                            '--lib', 'cross_copy', '-o', str(out)], check=True, capture_output=True)
+            assert out.is_file(), f'{tgt}: --lib ignored the requested output path {out}'
+            assert out.read_bytes() == expected, f'{tgt}: --lib differs from direct compiler output'
 
 
 def main():
