@@ -29,11 +29,53 @@ const RELEASES_BASE = 'https://github.com/justrach/firelang/releases/tag/';
 
 export const changelog: ReleaseEntry[] = [
   {
+    version: '0.0.3.10',
+    tag: 'v0.0.3.10',
+    date: '20 December 2026',
+    isoDate: '2026-12-20',
+    latest: true,
+    title: 'Imperative --system blocks & signed ops, general loop/select lowering, Linux ELF GC, and 65 Lean 4 proofs',
+    summary:
+      'Ships first-class --system { ... } blocks, signed ordering operators (<?/<=?/>?/>=?), prefix -x, single-eval subscript compound assignments, and SSA if-select with non-duplicating guard returns; lands general ARM64/x86-64 loop lowering (exact backward while liveness, returning nested while helpers, 64-bit magic div/mod, short-circuit logic, constant-peer signed unbiasing, pure min/max, and flag-preserving x64 leaf select); splits Linux static-syscall ELF stubs for --gc-sections while keeping -z separate-code; and expands Lean 4 compiler-pass proofs to 65 audited theorems across 8 files.',
+    metrics: [
+      { label: 'Drop-in parity', value: '192 / 192' },
+      { label: 'Real-world fuzz', value: '2,037 cases' },
+      { label: 'Lean 4 theorems', value: '65 audited' },
+      { label: 'Security suite', value: '13 / 13' },
+    ],
+    highlights: [
+      {
+        category: 'Compiler',
+        title: 'General while/loop lowering, 64-bit magic div/mod, short-circuit logic & 0/96 x64 loop bailouts (#106)',
+        detail:
+          'Adds exact 1-bit backward while liveness and returning 0/1-output nested/sequential while helpers, short-circuit ! / !! / && and rotated || back-edges, 64-bit Granlund-Montgomery constant unsigned / and % (UMULH on ARM64, MUL on x86-64) plus frame-free runtime DIV, two\'s-complement 2^63-bias signed compare folding, pure min/max CSEL/CMOV deduplication, and scaled SIB memory lowering with NEG+ADD destination-RHS subtraction.',
+      },
+      {
+        category: 'Compiler',
+        title: 'First-class --system { ... } blocks, signed ordering (<?/<=?/>?/>=?), prefix -x, single-eval subscript += & SSA if-select (#108)',
+        detail:
+          'Adds def f(x) { ... } (omitted partial, : u64, :=), { ... } block expressions with optional semicolons and optional then before {, signed comparisons <?, <=?, >?, >=? using a pre-interned synthetic 2^63 token, prefix unary -x, single-evaluation subscript compound assignments (a[i] += v, a[[i]] += v), hygienic let alpha-renaming in whCopy, non-duplicating guard returns (whFalls), and single-variable SSA if-select conversion.',
+      },
+      {
+        category: 'Compiler',
+        title: 'Constant-peer signed unbiasing and x86-64 flag-preserving branchless CMOVcc / SETcc+MOVZX+ADD leaf select (#108)',
+        detail:
+          'Extends signed-bias folding to constant-peer comparisons via unbiasPair (x <? 0 -> CMP x, 0) and adds xlLeafSelect to emit branchless SETcc+MOVZX+ADD conditional increments and flag-preserving MOV+CMOVcc leaf/immediate selects on x86-64 (including REX 0x40 encoding for r = 4..7).',
+      },
+      {
+        category: 'Formal Proofs',
+        title: 'Linux static-syscall ELF per-symbol GC & proofs/LoopLowering.lean (31 audited theorems; 65 total) (#106, #108)',
+        detail:
+          'Splits bootstrap/linux_rt.py stubs, nullstr, and heap BSS into per-symbol sections with --gc-sections (preserving -z separate-code hardening) and sizes the initial malloc anonymous mmap chunk to max(req, 64 KiB). Adds proofs/LoopLowering.lean (31 soundness and negative counterexample theorems audited via Lean.collectAxioms with zero sorry/admit/axiom, bringing the repo total to 65 across 8 files) plus bench/check_loop_lowering.py.',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.0.3.10',
+  },
+  {
     version: '0.0.3.9',
     tag: 'v0.0.3.9',
     date: '20 December 2026',
     isoDate: '2026-12-20',
-    latest: true,
     title: 'Compiled-binary hardening, Metal 4 compute & timestamps, scalar proof routing, and --system ergonomics',
     summary:
       'Hardens compiled ARM64/x86-64/Linux-x64 binaries, OS/heap runtimes, and all five pure-Fire drop-in CLIs with a new Lean 4 CodegenSafety module and 13-check security suite; ships Metal 4 private buffers, copyBuf, 256B setParams, dispatchIndirect, ordered parameter rollover, and GPU phase timestamps; adds is-qfbv scalar range proof routing alongside services, --system while/indexing ergonomics, and Linux x86-64 static syscall ELFs.',
