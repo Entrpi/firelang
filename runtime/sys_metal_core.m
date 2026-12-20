@@ -203,9 +203,65 @@ uint64_t fire_sys_metal_sync(uint64_t ctx) {
         if (c->active_slot >= 0 && !fire_metal_commit(ctx)) return 0;
         if (c->seq > 0) wait_sig(c, c->seq);
         for (size_t i = 0; i < FIRE_METAL_RING_SLOTS; ++i) c->slots[i].pending_sig = 0;
+        if (c->pending_timestamps) {
+            c->completed_timestamps = c->pending_timestamps;
+            c->pending_timestamps = 0;
+        }
         return 1;
     }
     return 0;
+}
+
+// One heap per context. Never reuse or resolve a slot while GPU writes are in
+// flight, including across automatic command-buffer commits from ring rollover.
+static uint64_t mark_timestamp(FireMetalCtx *c, unsigned index) API_AVAILABLE(macos(26.0)) {
+    @autoreleasepool {
+        uint64_t bit = UINT64_C(1) << index;
+        if (c->pending_timestamps & bit) {
+            fire_metal_set_err("Timestamp slot already pending; call Metal.sync before reuse");
+            return 0;
+        }
+        if (!c->timestamps) {
+            c->timestamp_hz = [c->device queryTimestampFrequency];
+            if (!c->timestamp_hz) {
+                fire_metal_set_err("GPU timestamp frequency unavailable");
+                return 0;
+            }
+            MTL4CounterHeapDescriptor *desc = [[MTL4CounterHeapDescriptor alloc] init];
+            desc.type = MTL4CounterHeapTypeTimestamp;
+            desc.count = FIRE_METAL_TIMESTAMPS;
+            NSError *err = nil;
+            c->timestamps = [c->device newCounterHeapWithDescriptor:desc error:&err];
+            if (!c->timestamps) {
+                fire_metal_set_err(err.localizedDescription.UTF8String ?: "Cannot create timestamp heap");
+                return 0;
+            }
+        }
+        if (!fire_metal_ensure_encoder(c)) return 0;
+        if (!c->pending_timestamps) {
+            [c->timestamps invalidateCounterRange:NSMakeRange(0, FIRE_METAL_TIMESTAMPS)];
+            c->completed_timestamps = 0;
+        }
+        [c->encoder writeTimestampWithGranularity:MTL4TimestampGranularityPrecise
+                                         intoHeap:c->timestamps atIndex:index];
+        c->pending_timestamps |= bit;
+        return 1;
+    }
+}
+
+static uint64_t timestamp_ns(FireMetalCtx *c, unsigned index) API_AVAILABLE(macos(26.0)) {
+    if (!(c->completed_timestamps & (UINT64_C(1) << index))) return 0;
+    @autoreleasepool {
+        NSData *data = [c->timestamps resolveCounterRange:NSMakeRange(index, 1)];
+        MTL4TimestampHeapEntry entry;
+        if (data.length != sizeof(entry)) {
+            fire_metal_set_err("Cannot resolve timestamp");
+            return 0;
+        }
+        memcpy(&entry, data.bytes, sizeof(entry));
+        __uint128_t ns = (__uint128_t)entry.timestamp * 1000000000 / c->timestamp_hz;
+        return ns <= UINT64_MAX ? (uint64_t)ns : 0;
+    }
 }
 
 uint64_t fire_sys_metal_stat(uint64_t ctx, uint64_t which) {
@@ -226,6 +282,8 @@ uint64_t fire_sys_metal_stat(uint64_t ctx, uint64_t which) {
             return (c->seq == 0 || done >= c->seq) ? 1u : 0u;
         }
         if (which == 8) return c->indirect_dispatches;
+        if (which >= 64 && which < 128) return mark_timestamp(c, (unsigned)which - 64);
+        if (which >= 128 && which < 192) return timestamp_ns(c, (unsigned)which - 128);
     }
     return 0;
 }
@@ -276,6 +334,7 @@ uint64_t fire_sys_metal_close(uint64_t ctx) {
             for (int i = 0; i < FIRE_METAL_MAX_PSOS; ++i) c->psos[i] = nil;
             for (int i = 0; i < FIRE_METAL_MAX_LIBS; ++i) c->libs[i] = nil;
             for (size_t i = 0; i < FIRE_METAL_RING_SLOTS; ++i) { c->slots[i].allocator = nil; c->slots[i].cb = nil; c->slots[i].params_buf = nil; }
+            c->timestamps = nil;
             c->last_pso = nil; c->event = nil; c->residency = nil; c->arg_table = nil; c->rt_queue = nil; c->queue = nil; c->device = nil;
             c->used = 0; g_ctxs[ctx] = NULL; free(c);
             return 0;

@@ -17,6 +17,7 @@ enum {
     FIRE_METAL_MAX_TEXS = 256,
     FIRE_METAL_MAX_ACCELS = 512,
     FIRE_METAL_RING_SLOTS = 4,
+    FIRE_METAL_TIMESTAMPS = 64,
     FIRE_METAL_BUF_SLOTS = 11,
     FIRE_METAL_TEX_SLOTS = 8,
     FIRE_METAL_PARAM_SLOT = 11,
@@ -82,6 +83,12 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     uint64_t barriers;
     uint64_t commits;
     uint64_t total_vram_bytes;
+
+    // Lazily allocated. Only Metal.sync publishes a completed set of samples.
+    id<MTL4CounterHeap> timestamps;
+    uint64_t timestamp_hz;
+    uint64_t pending_timestamps;
+    uint64_t completed_timestamps;
 } FireMetalCtx;
 
 void fire_metal_set_err(const char *msg);

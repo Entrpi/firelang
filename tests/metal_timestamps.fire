@@ -1,0 +1,50 @@
+-- Markers bracket work inside a single command buffer. Check the untouched
+-- dispatch counters and dependent results too. A successful #eval prints 42.
+def mark(ctx: u64, i: u64) : u64 uses [Metal]
+  requires i < 64
+:= Metal.stat(ctx, 64 + i)
+
+def sample(ctx: u64, i: u64) : u64 uses [Metal]
+  requires i < 64
+:= Metal.stat(ctx, 128 + i)
+
+def launch(ctx: u64, pso: u64, addend: u64) : u64 uses [Metal] :=
+  if Metal.setParam(ctx, 0, addend) = 0 then 0 else
+  Metal.dispatch(ctx, pso, 32768, 1, 1, 256, 1, 1)
+
+def testMarkers(ctx: u64, pso: u64, buf: u64) : u64 uses [Metal] :=
+  if sample(ctx, 0) != 0 || Metal.stat(ctx, 192) != 0 then 1 else
+  if Metal.setBuf(ctx, 0, buf, 0) = 0 then 2 else
+  if mark(ctx, 0) != 1 then 3 else
+  if launch(ctx, pso, 1) = 0 || Metal.barrier(ctx) = 0 then 4 else
+  if mark(ctx, 1) != 1 || mark(ctx, 1) != 0 then 5 else
+  if launch(ctx, pso, 2) = 0 || mark(ctx, 63) != 1 then 6 else
+  if sample(ctx, 0) != 0 || Metal.stat(ctx, 3) != 0 then 7 else
+  if Metal.sync(ctx) = 0 then 8 else
+  let a := sample(ctx, 0);
+  let b := sample(ctx, 1);
+  let c := sample(ctx, 63);
+  if a = 0 || b <= a || c <= b || sample(ctx, 2) != 0 then 9 else
+  if Metal.stat(ctx, 3) != 1 || Metal.stat(ctx, 1) != 2 then 10 else
+  if Metal.readU32(ctx, buf, 4) != 9 then 11 else
+  if mark(ctx, 0) != 1 || sample(ctx, 0) != 0 then 12 else
+  if launch(ctx, pso, 3) = 0 || mark(ctx, 63) != 1 then 13 else
+  if Metal.sync(ctx) = 0 || sample(ctx, 1) != 0 then 14 else
+  let d := sample(ctx, 0);
+  if d <= c || sample(ctx, 63) <= d then 15 else
+  if Metal.readU32(ctx, buf, 4) != 31 then 16 else
+  42
+
+def probe() : u64 uses [Store, Files.Read, Metal] :=
+  let ctx := Metal.open();
+  if ctx = 0 then 100 else
+  let path := Store.lit("tests/metal_recurrence.metal");
+  let fn := Store.lit("metal_recurrence");
+  let lib := Metal.loadLib(ctx, path, 0, Store.len(path), 4);
+  let pso := Metal.pipeline(ctx, lib, fn, 0, Store.len(fn));
+  let buf := Metal.alloc(ctx, 33554432);
+  let r := if pso = 0 || buf = 0 then 101 else testMarkers(ctx, pso, buf);
+  let closed := Metal.close(ctx);
+  r
+
+#eval probe()
