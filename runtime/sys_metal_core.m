@@ -70,6 +70,7 @@ uint64_t fire_metal_commit(uint64_t ctx) {
             [c->queue signalEvent:c->event value:sig];
             s->pending_sig = sig;
             c->active_slot = -1;
+            c->last_pso = nil; c->arg_table_bound = 0; c->has_blit = 0;
             c->commits++;
             return 1;
         }
@@ -185,7 +186,9 @@ uint64_t fire_sys_metal_barrier(uint64_t ctx) {
         FireMetalCtx *c = fire_metal_get_ctx(ctx);
         if (!c) return 0;
         if (c->encoder) {
-            [c->encoder barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+            MTLStages st = MTLStageDispatch | MTLStageBlit;
+            [c->encoder barrierAfterEncoderStages:(c->has_blit ? st : MTLStageDispatch) beforeEncoderStages:st visibilityOptions:MTL4VisibilityOptionDevice];
+            c->has_blit = 0;
             c->barriers++;
         }
         return 1;
@@ -222,6 +225,7 @@ uint64_t fire_sys_metal_stat(uint64_t ctx, uint64_t which) {
                 if (c->slots[i].pending_sig && c->slots[i].pending_sig <= done) c->slots[i].pending_sig = 0;
             return (c->seq == 0 || done >= c->seq) ? 1u : 0u;
         }
+        if (which == 8) return c->indirect_dispatches;
     }
     return 0;
 }
@@ -242,8 +246,7 @@ uint64_t fire_sys_metal_info(uint64_t ctx, uint64_t which) {
         if (which == 4) return c->device.hasUnifiedMemory ? 1u : 0u;
         if (which == 5) return (uint64_t)c->device.currentAllocatedSize;
         if (which == 6) return (uint64_t)c->device.maxThreadsPerThreadgroup.width;
-    }
-    return 0;
+    } return 0;
 }
 
 uint64_t fire_sys_metal_device_name_store(uint64_t ctx) {
@@ -257,8 +260,7 @@ uint64_t fire_sys_metal_device_name_store(uint64_t ctx) {
             if (n > 0) memcpy(copy, name, n);
             return fire_sys_store_register_owned(copy, (uint64_t)n);
         }
-    }
-    return 0;
+    } return 0;
 }
 
 uint64_t fire_sys_metal_close(uint64_t ctx) {
@@ -274,10 +276,9 @@ uint64_t fire_sys_metal_close(uint64_t ctx) {
             for (int i = 0; i < FIRE_METAL_MAX_PSOS; ++i) c->psos[i] = nil;
             for (int i = 0; i < FIRE_METAL_MAX_LIBS; ++i) c->libs[i] = nil;
             for (size_t i = 0; i < FIRE_METAL_RING_SLOTS; ++i) { c->slots[i].allocator = nil; c->slots[i].cb = nil; c->slots[i].params_buf = nil; }
-            c->event = nil; c->residency = nil; c->arg_table = nil; c->rt_queue = nil; c->queue = nil; c->device = nil;
+            c->last_pso = nil; c->event = nil; c->residency = nil; c->arg_table = nil; c->rt_queue = nil; c->queue = nil; c->device = nil;
             c->used = 0; g_ctxs[ctx] = NULL; free(c);
             return 0;
         }
-    }
-    return 0;
+    } return 0;
 }
