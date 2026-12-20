@@ -12,6 +12,8 @@
 from pathlib import Path
 import platform
 import runpy
+import shutil
+import struct
 import subprocess as sp
 import sys
 import tempfile
@@ -411,10 +413,27 @@ def main() {
 def disasm(src, arch_flags, tmp, tag):
     obj = tmp / f'{tag}.o'
     obj.write_bytes(sp.check_output([str(FIREC), *arch_flags, '--system'], input=src.encode(), timeout=30))
-    args = ['llvm-objdump', '-d', str(obj)]
+    objdump_bin = shutil.which('llvm-objdump') or shutil.which('objdump')
+    if not objdump_bin:
+        raise RuntimeError('expected llvm-objdump or objdump on PATH')
+    args = [objdump_bin, '-d', str(obj)]
     if '--linux-x64' in arch_flags:
         args.insert(2, '--x86-asm-syntax=intel')
     return obj, sp.check_output(args, text=True, timeout=30)
+
+
+def elf64_info(path):
+    data = path.read_bytes()
+    e_phoff, e_shoff = struct.unpack_from('<QQ', data, 32)
+    e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHHHH', data, 54)
+    ptypes = [struct.unpack_from('<I', data, e_phoff + i * e_phentsize)[0] for i in range(e_phnum)]
+    shstr_off, shstr_sz = struct.unpack_from('<QQ', data, e_shoff + e_shstrndx * e_shentsize + 24)
+    shstr = data[shstr_off:shstr_off + shstr_sz]
+    snames = []
+    for i in range(e_shnum):
+        noff, = struct.unpack_from('<I', data, e_shoff + i * e_shentsize)
+        snames.append(shstr[noff:shstr.find(b'\0', noff)].decode())
+    return ptypes, snames
 
 
 def check_disasm(tmp):
@@ -468,22 +487,27 @@ def check_disasm(tmp):
     obj_elf, _ = disasm(UNIT_MOD, ['--linux-x64'], tmp, 'elf_mod')
     runtime, elf = tmp / 'runtime.o', tmp / 'mod_elf'
     gas = runpy.run_path(str(ROOT / 'bootstrap/linux_rt.py'))['GAS']
-    sp.run(['llvm-mc', '-triple=x86_64-linux-gnu', '-filetype=obj', '-o', runtime],
-           input=gas, text=True, check=True, timeout=30)
-    sp.check_call(['ld.lld', '-nostdlib', '-static', '-e', '_start', '-z', 'noexecstack',
+    if shutil.which('llvm-mc'):
+        asm_cmd = ['llvm-mc', '-triple=x86_64-linux-gnu', '-filetype=obj', '-o', str(runtime)]
+    elif shutil.which('zig'):
+        asm_cmd = ['zig', 'cc', '-target', 'x86_64-linux-gnu', '-c', '-x', 'assembler', '-', '-o', str(runtime)]
+    else:
+        raise RuntimeError('expected llvm-mc or zig on PATH')
+    sp.run(asm_cmd, input=gas, text=True, check=True, timeout=30)
+    lld_cmd = ['ld.lld'] if shutil.which('ld.lld') else ['zig', 'ld.lld']
+    sp.check_call([*lld_cmd, '-nostdlib', '-static', '-e', '_start', '-z', 'noexecstack',
                    '-z', 'separate-code', '--gc-sections', '--build-id=none', obj_elf, runtime, '-o', elf], timeout=30)
-    headers = sp.check_output(['llvm-readelf', '-l', elf], text=True, timeout=10)
-    assert 'INTERP' not in headers and 'DYNAMIC' not in headers, headers
-    secs = sp.check_output(['llvm-readelf', '-S', elf], text=True, timeout=10)
-    assert '.rodata' not in secs, f'expected unused printf/.rodata GCd:\n{secs}'
+    ptypes, snames = elf64_info(elf)
+    assert 3 not in ptypes and 2 not in ptypes, f'unexpected PT_INTERP/PT_DYNAMIC: {ptypes}'
+    assert not any(s.startswith('.rodata') for s in snames), f'expected unused printf/.rodata GCd: {snames}'
 
     # 8. With printf used, .rodata is retained cleanly.
     obj_pf, _ = disasm(UNIT_PRINTF, ['--linux-x64'], tmp, 'elf_pf')
     elf_pf = tmp / 'pf_elf'
-    sp.check_call(['ld.lld', '-nostdlib', '-static', '-e', '_start', '-z', 'noexecstack',
+    sp.check_call([*lld_cmd, '-nostdlib', '-static', '-e', '_start', '-z', 'noexecstack',
                    '-z', 'separate-code', '--gc-sections', '--build-id=none', obj_pf, runtime, '-o', elf_pf], timeout=30)
-    secs_pf = sp.check_output(['llvm-readelf', '-S', elf_pf], text=True, timeout=10)
-    assert '.rodata' in secs_pf, f'expected .rodata retained when printf used:\n{secs_pf}'
+    _, snames_pf = elf64_info(elf_pf)
+    assert any(s.startswith('.rodata') for s in snames_pf), f'expected .rodata retained when printf used: {snames_pf}'
 
     # 9. Round 4: non-exponential guard20, conditional inc SETcc+MOVZX+ADD, and clamp0 signed CMP 0.
     obj_g20, _ = disasm(UNIT_GUARD20, ['--linux-x64'], tmp, 'g20_x64')
