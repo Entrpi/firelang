@@ -29,11 +29,53 @@ const RELEASES_BASE = 'https://github.com/justrach/firelang/releases/tag/';
 
 export const changelog: ReleaseEntry[] = [
   {
+    version: '0.0.3.9',
+    tag: 'v0.0.3.9',
+    date: '20 December 2026',
+    isoDate: '2026-12-20',
+    latest: true,
+    title: 'Compiled-binary hardening, Metal 4 compute & timestamps, scalar proof routing, and --system ergonomics',
+    summary:
+      'Hardens compiled ARM64/x86-64/Linux-x64 binaries, OS/heap runtimes, and all five pure-Fire drop-in CLIs with a new Lean 4 CodegenSafety module and 13-check security suite; ships Metal 4 private buffers, copyBuf, 256B setParams, dispatchIndirect, ordered parameter rollover, and GPU phase timestamps; adds is-qfbv scalar range proof routing alongside services, --system while/indexing ergonomics, and Linux x86-64 static syscall ELFs.',
+    metrics: [
+      { label: 'Drop-in parity', value: '192 / 192' },
+      { label: 'Real-world fuzz', value: '2,037 cases' },
+      { label: 'Lean 4 theorems', value: '34 audited' },
+      { label: 'Security suite', value: '13 / 13' },
+    ],
+    highlights: [
+      {
+        category: 'Audit & Safety',
+        title: 'Compiled-binary, runtime, and pure-Fire CLI hardening (#99)',
+        detail:
+          'Fixes Z3/codegen soundness gaps (mapFile grow/append, ARM64 NaN compare, Disk slot bound, --lib canonical bool/nat ABI, x86-64 byteSet), adds FD-hijack and stdio-close guards in runtime/os.c, enables PIE/Full RELRO/NX stack/separate-code/-fstack-protector-strong across linkers, adds smix64 hash-DoS hardening and recursion/regex caps across fdu/ffd/fgrep/fjq/fawk (plus unified faHK fast-path hashing in fawk), adds proofs/CodegenSafety.lean (7 audited theorems), and ships bench/check_compiled_security.py.',
+      },
+      {
+        category: 'Runtime',
+        title: 'Metal 4 compute primitives, ordered rollover, GPU timestamps & 512 KiB source cap (#98, #103, #104)',
+        detail:
+          'Raises checked and system source limits to 512 KiB and expands Metal context limits (32 libs, 512 PSOs, 8,192 buffers, 256 mmaps) with .metallib fast-load and async commit/poll. Adds Metal.allocPrivate, Metal.copyBuf, GPU fillBuffer, 256B Metal.setParams (param index < 64), Metal.dispatchIndirect, blit/dispatch barrier tracking, GPU-ordered parameter-ring rollover, and Metal.stat GPU phase timestamps (indices 0..63).',
+      },
+      {
+        category: 'Compiler',
+        title: '--system while/indexing ergonomics and Linux x86-64 static syscall ELFs (#91–#93)',
+        detail:
+          'Adds parse-time while/:=/return, compound assignment (+=/-=/*=//=%), byte/word indexing (e[i]/e[[i]]), and optional :u64/:bool annotations in trusted --system mode, alongside standalone static syscall ELF linking on Linux x86-64 (bootstrap/linux_rt.py) with no glibc or ld-linux dependency.',
+      },
+      {
+        category: 'Compiler',
+        title: 'Scalar proof routing, axioms nm guard, Windows --lib path fix, and Zig numeric exports (#100–#102, #105)',
+        detail:
+          'Routes scalar goals inside files using native services through Z3 is-qfbv before the integer-BV tactic, fails firec axioms when nm cannot read an object, preserves requested --lib output paths on Windows targets, and routes scalar Float.*/Bit.* calls in fire zig-lib through native firec --lib checking. Packages linux_rt.py, os_win.c, while.fire, CodegenSafety.lean, and sys_* service runtimes in release kits.',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.0.3.9',
+  },
+  {
     version: '0.0.3.8',
     tag: 'v0.0.3.8',
     date: '19 December 2026',
     isoDate: '2026-12-19',
-    latest: true,
     title: 'Pure-Fire drop-in CLIs, Lean 4 pass soundness proofs, and Wave 3 codegen',
     summary:
       'Migrates fdu, ffd, fgrep, fjq, and fawk to standalone checked pure Fire atop a thin generic OS runtime, adds three zero-sorry Lean 4 compiler-soundness proof modules with a hard Lean.collectAxioms CI gate, fixes nine compiler bugs plus Z3 5.x version detection, and ships cross-platform hbench compiler rounds.',
