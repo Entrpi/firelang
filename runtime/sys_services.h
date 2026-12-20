@@ -137,6 +137,8 @@ uint64_t fire_sys_metal_accel_build_triangles(uint64_t ctx, uint64_t vert_buf, u
 uint64_t fire_sys_metal_accel_build_instances(uint64_t ctx, uint64_t inst_buf, uint64_t inst_count, uint64_t blas_store, uint64_t blas_count);
 uint64_t fire_sys_metal_set_accel(uint64_t ctx, uint64_t slot, uint64_t accel_h);
 uint64_t fire_sys_metal_accel_free(uint64_t ctx, uint64_t accel_h);
+uint64_t fire_sys_metal_alloc_fast(uint64_t ctx, uint64_t bytes);
+uint64_t fire_sys_metal_exec_batch(uint64_t ctx, uint64_t store_h, uint64_t byte_off, uint64_t cmd_count);
 
 #ifdef __cplusplus
 }

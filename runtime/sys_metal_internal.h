@@ -94,7 +94,12 @@ typedef struct API_AVAILABLE(macos(26.0)) {
 void fire_metal_set_err(const char *msg);
 void fire_metal_set_errf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 FireMetalCtx *fire_metal_get_ctx(uint64_t h) API_AVAILABLE(macos(26.0));
+FireMetalCtx *fire_metal_get_buf_ctx(uint64_t ctx, uint64_t buf_h, uint64_t off, uint64_t need) API_AVAILABLE(macos(26.0));
+void fire_metal_wait_sig(FireMetalCtx *c, uint64_t sig) API_AVAILABLE(macos(26.0));
 int fire_metal_ensure_encoder(FireMetalCtx *c) API_AVAILABLE(macos(26.0));
+int fire_metal_rollover_encoder(FireMetalCtx *c, uint64_t ctx, int need_param_slot) API_AVAILABLE(macos(26.0));
+void fire_metal_stage_dispatch(FireMetalCtx *c, uint64_t pso_h, const void *params, size_t params_len) API_AVAILABLE(macos(26.0));
+uint64_t fire_metal_mark_timestamp(FireMetalCtx *c, unsigned index) API_AVAILABLE(macos(26.0));
 uint64_t fire_metal_commit(uint64_t ctx);
 id<MTLCommandQueue> fire_metal_ensure_rt_queue(FireMetalCtx *c) API_AVAILABLE(macos(26.0));
 uint64_t fire_metal_register_buffer(FireMetalCtx *c, id<MTLBuffer> buf, size_t logical_len) API_AVAILABLE(macos(26.0));

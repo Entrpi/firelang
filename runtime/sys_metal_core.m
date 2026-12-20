@@ -25,10 +25,16 @@ FireMetalCtx *fire_metal_get_ctx(uint64_t h) API_AVAILABLE(macos(26.0)) {
     return (c && c->used) ? c : NULL;
 }
 
-static void wait_sig(FireMetalCtx *c, uint64_t sig) API_AVAILABLE(macos(26.0)) {
+void fire_metal_wait_sig(FireMetalCtx *c, uint64_t sig) API_AVAILABLE(macos(26.0)) {
     if (!sig) return;
-    for (uint64_t spins = 0; c->event.signaledValue < sig; )
-        if (++spins > 2000000ull) [c->event waitUntilSignaledValue:sig timeoutMS:5000];
+    for (uint64_t spins = 0; spins < 2000000ull; ++spins)
+        if (c->event.signaledValue >= sig) return;
+    for (int tries = 0; tries < 24 && c->event.signaledValue < sig; ++tries) {
+        if ([c->event waitUntilSignaledValue:sig timeoutMS:5000]) return;
+    }
+    if (c->event.signaledValue < sig)
+        fire_metal_set_errf("Metal GPU wait timed out (wanted %llu, got %llu)",
+                            (unsigned long long)sig, (unsigned long long)c->event.signaledValue);
 }
 
 static void flush_residency(FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
@@ -40,7 +46,11 @@ int fire_metal_ensure_encoder(FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
     if (c->active_slot < 0) {
         size_t si = c->next_slot;
         FireRingSlot *s = &c->slots[si];
-        if (s->pending_sig) { wait_sig(c, s->pending_sig); s->pending_sig = 0; }
+        if (s->pending_sig) {
+            fire_metal_wait_sig(c, s->pending_sig);
+            if (c->event.signaledValue < s->pending_sig) return 0;
+            s->pending_sig = 0;
+        }
         [s->allocator reset];
         [s->cb beginCommandBufferWithAllocator:s->allocator];
         s->params_off = 0;
@@ -201,7 +211,10 @@ uint64_t fire_sys_metal_sync(uint64_t ctx) {
         FireMetalCtx *c = fire_metal_get_ctx(ctx);
         if (!c) return 0;
         if (c->active_slot >= 0 && !fire_metal_commit(ctx)) return 0;
-        if (c->seq > 0) wait_sig(c, c->seq);
+        if (c->seq > 0) {
+            fire_metal_wait_sig(c, c->seq);
+            if (c->event.signaledValue < c->seq) return 0;
+        }
         for (size_t i = 0; i < FIRE_METAL_RING_SLOTS; ++i) c->slots[i].pending_sig = 0;
         if (c->pending_timestamps) {
             c->completed_timestamps = c->pending_timestamps;
@@ -214,7 +227,11 @@ uint64_t fire_sys_metal_sync(uint64_t ctx) {
 
 // One heap per context. Never reuse or resolve a slot while GPU writes are in
 // flight, including across automatic command-buffer commits from ring rollover.
-static uint64_t mark_timestamp(FireMetalCtx *c, unsigned index) API_AVAILABLE(macos(26.0)) {
+uint64_t fire_metal_mark_timestamp(FireMetalCtx *c, unsigned index) API_AVAILABLE(macos(26.0)) {
+    if (index >= FIRE_METAL_TIMESTAMPS) {
+        fire_metal_set_err("Timestamp slot out of range");
+        return 0;
+    }
     @autoreleasepool {
         uint64_t bit = UINT64_C(1) << index;
         if (c->pending_timestamps & bit) {
@@ -282,7 +299,7 @@ uint64_t fire_sys_metal_stat(uint64_t ctx, uint64_t which) {
             return (c->seq == 0 || done >= c->seq) ? 1u : 0u;
         }
         if (which == 8) return c->indirect_dispatches;
-        if (which >= 64 && which < 128) return mark_timestamp(c, (unsigned)which - 64);
+        if (which >= 64 && which < 128) return fire_metal_mark_timestamp(c, (unsigned)which - 64);
         if (which >= 128 && which < 192) return timestamp_ns(c, (unsigned)which - 128);
     }
     return 0;
