@@ -10,7 +10,7 @@ Choose a `fire-tools` archive from the [release assets](https://github.com/justr
 | macOS | `fire-tools-VERSION-macos-CPU.tar.gz` |
 | Windows | `fire-tools-VERSION-windows-CPU.zip` |
 
-**Check the version.** The [source build](#build-or-test-the-archives) produces native Fire tools for all six targets. In the published **v0.0.3.10** release, only the Apple Silicon macOS kit used Fire. The other five used Go, with different command syntax and behavior. Releases through v0.0.3.2 used Go for all six.
+**Check the version.** **v0.0.3.11** and the [source build](#build-or-test-the-archives) provide native Fire tools for all six targets. In v0.0.3.10, only the Apple Silicon macOS kit used Fire. The other five used Go, with different command syntax and behavior. Releases through v0.0.3.2 used Go for all six.
 
 Compare the archive's SHA-256 with the entry in a trusted release `SHA256SUMS` before extracting it. Use `sha256sum FILE` on Linux, `shasum -a 256 FILE` on macOS or `Get-FileHash FILE -Algorithm SHA256` in PowerShell. Each archive unpacks to one directory named after the archive without its extension, containing five independent binaries (`.exe` on Windows), `VERSION`, `LICENSE` and a second `SHA256SUMS` for the contents. Run the tools in place or copy just the commands you need. No Fire installation is required. Use explicit paths if your system already has an `fgrep`.
 

@@ -95,7 +95,7 @@ These historical medians use predictable integer inputs (time per call) and one 
 
 [Release assets](https://github.com/justrach/firelang/releases) · [Build downloads](https://github.com/justrach/firelang/actions/workflows/downloads.yml)
 
-For the **`fire` CLI**, download `fire-0.0.3.10-<os>-<arch>` for macOS, Linux or Windows on x64 or ARM64. Verify `SHA256SUMS`, extract the archive including `.fire-build`, then add its directory to `PATH` or use the [offline installer](docs/language.md#install-a-local-native-kit). The compiler and Z3 are included. Building and running programs needs a system linker (Zig on Windows). Linting, rule lookup and [Zig/Rust transpilation](docs/tools.md#port-rust-and-zig-functions-to-checked-fire) use Python 3.9+.
+For the **`fire` CLI**, download `fire-0.0.3.11-<os>-<arch>` for macOS, Linux or Windows on x64 or ARM64. Verify `SHA256SUMS`, extract the archive including `.fire-build`, then add its directory to `PATH` or use the [offline installer](docs/language.md#install-a-local-native-kit). The compiler and Z3 are included. Building and running programs needs a system linker (Zig on Windows). Linting, rule lookup and [Zig/Rust transpilation](docs/tools.md#port-rust-and-zig-functions-to-checked-fire) use Python 3.9+.
 
 ```sh
 fire --help
@@ -110,7 +110,7 @@ fire run                  # main() = 42
 fire build --release
 ```
 
-For the coding agent, the Apple Silicon `fire-executables` archive includes `fire`, `firelang` and **`firecode`**, including [ACP v2](docs/fire-code.md#agent-client-protocol-v2). Keep that directory together too. The separate `fire-tools` archives contain [five standalone utilities](examples/tools/README.md) and need no Fire installation. In the published **v0.0.3.10** release, only the Apple Silicon macOS archive contained native Fire tools. The other five used Go.
+For the coding agent, the Apple Silicon `fire-executables` archive includes `fire`, `firelang` and **`firecode`**, including [ACP v2](docs/fire-code.md#agent-client-protocol-v2). Keep that directory together too. The separate `fire-tools` archives contain [five standalone utilities](examples/tools/README.md) and need no Fire installation. Starting with **v0.0.3.11**, all six utility archives use the same checked Fire sources. In v0.0.3.10, only the Apple Silicon macOS archive used Fire.
 
 ```sh
 firelang --version

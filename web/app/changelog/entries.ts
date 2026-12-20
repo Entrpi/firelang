@@ -29,11 +29,27 @@ const RELEASES_BASE = 'https://github.com/justrach/firelang/releases/tag/';
 
 export const changelog: ReleaseEntry[] = [
   {
+    version: '0.0.3.11',
+    tag: 'v0.0.3.11',
+    date: '20 December 2026',
+    isoDate: '2026-12-20',
+    latest: true,
+    title: 'Native Fire tools for macOS, Linux and Windows',
+    summary: 'The x64 and ARM64 kits now build fgrep, ffd, fdu, fjq and fawk from the same checked Fire sources. The utilities run without a Fire installation.',
+    highlights: [
+      {
+        category: 'Pure-Fire CLIs',
+        title: 'One implementation across six targets (#109)',
+        detail: 'The release replaces the separate Go implementations, adds a Windows file and directory shim, and tests each archive on its target platform.',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.0.3.11',
+  },
+  {
     version: '0.0.3.10',
     tag: 'v0.0.3.10',
     date: '20 December 2026',
     isoDate: '2026-12-20',
-    latest: true,
     title: 'Imperative --system blocks & signed ops, general loop/select lowering, Linux ELF GC, and 65 Lean 4 proofs',
     summary:
       'Ships first-class --system { ... } blocks, signed ordering operators (<?/<=?/>?/>=?), prefix -x, single-eval subscript compound assignments, and SSA if-select with non-duplicating guard returns; lands general ARM64/x86-64 loop lowering (exact backward while liveness, returning nested while helpers, 64-bit magic div/mod, short-circuit logic, constant-peer signed unbiasing, pure min/max, and flag-preserving x64 leaf select); splits Linux static-syscall ELF stubs for --gc-sections while keeping -z separate-code; and expands Lean 4 compiler-pass proofs to 65 audited theorems across 8 files.',
