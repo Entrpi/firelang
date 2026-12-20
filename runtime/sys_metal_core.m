@@ -27,17 +27,12 @@ FireMetalCtx *fire_metal_get_ctx(uint64_t h) API_AVAILABLE(macos(26.0)) {
 
 static void wait_sig(FireMetalCtx *c, uint64_t sig) API_AVAILABLE(macos(26.0)) {
     if (!sig) return;
-    for (uint64_t spins = 0; c->event.signaledValue < sig; ) {
+    for (uint64_t spins = 0; c->event.signaledValue < sig; )
         if (++spins > 2000000ull) [c->event waitUntilSignaledValue:sig timeoutMS:5000];
-    }
 }
 
 static void flush_residency(FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
-    if (c->residency_dirty) {
-        [c->residency requestResidency];
-        [c->residency commit];
-        c->residency_dirty = 0;
-    }
+    if (c->residency_dirty) { [c->residency requestResidency]; [c->residency commit]; c->residency_dirty = 0; }
 }
 
 int fire_metal_ensure_encoder(FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
@@ -115,26 +110,18 @@ uint64_t fire_sys_metal_open(void) {
             rsd.initialCapacity = 256;
             if (c->arg_table) c->residency = [c->device newResidencySetWithDescriptor:rsd error:&err];
             c->event = (c->arg_table && c->residency) ? [c->device newSharedEvent] : nil;
-            if (!c->event) {
-                fire_metal_set_err(err ? err.localizedDescription.UTF8String : "Metal 4 resource setup failed");
-                free(c); return 0;
-            }
+            if (!c->event) { fire_metal_set_err(err ? err.localizedDescription.UTF8String : "Metal 4 resource setup failed"); free(c); return 0; }
             [c->residency requestResidency];
             [c->queue addResidencySet:c->residency];
             for (size_t i = 0; i < FIRE_METAL_RING_SLOTS; ++i) {
                 FireRingSlot *s = &c->slots[i];
-                s->allocator = [c->device newCommandAllocator];
-                s->cb = [c->device newCommandBuffer];
+                s->allocator = [c->device newCommandAllocator]; s->cb = [c->device newCommandBuffer];
                 s->params_buf = [c->device newBufferWithLength:FIRE_METAL_PARAM_BYTES options:MTLResourceStorageModeShared];
-                if (!s->allocator || !s->cb || !s->params_buf) {
-                    fire_metal_set_err("Failed creating Metal 4 ring slot"); free(c); return 0;
-                }
+                if (!s->allocator || !s->cb || !s->params_buf) { fire_metal_set_err("Failed creating Metal 4 ring slot"); free(c); return 0; }
                 s->params_ptr = (uint8_t *)s->params_buf.contents; s->params_gpu = s->params_buf.gpuAddress;
                 [c->residency addAllocation:s->params_buf];
             }
-            c->residency_dirty = 1;
-            g_ctxs[slot] = c;
-            return (uint64_t)slot;
+            c->residency_dirty = 1; g_ctxs[slot] = c; return (uint64_t)slot;
         }
     }
     fire_metal_set_err("macOS 26.0+ required for Metal 4");
@@ -146,21 +133,26 @@ uint64_t fire_sys_metal_load_lib(uint64_t ctx, uint64_t path_h, uint64_t path_of
     if (@available(macOS 26.0, *)) {
         @autoreleasepool {
             char path[4096];
-            if (!fire_sys_store_cstr(path_h, path_off, path_len, path, sizeof(path))) {
-                fire_metal_set_err("Invalid Metal shader path"); return 0;
-            }
+            if (!fire_sys_store_cstr(path_h, path_off, path_len, path, sizeof(path))) { fire_metal_set_err("Invalid Metal shader path"); return 0; }
             FireMetalCtx *c = fire_metal_get_ctx(ctx);
             int slot = 0;
             if (c) { for (int i = 1; i < FIRE_METAL_MAX_LIBS; ++i) { if (!c->libs[i]) { slot = i; break; } } }
             if (!c || !slot) { if (c) fire_metal_set_err("Lib table full"); return 0; }
             NSError *err = nil;
-            NSString *src = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:path] encoding:NSUTF8StringEncoding error:&err];
-            if (!src) { fire_metal_set_errf("Failed reading %s: %s", path, err.localizedDescription.UTF8String ?: "read error"); return 0; }
-            MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
-            opts.languageVersion = (ver == 4) ? MTLLanguageVersion4_0 : MTLLanguageVersion3_2;
-            opts.mathMode = MTLMathModeSafe;
-            id<MTLLibrary> lib = [c->device newLibraryWithSource:src options:opts error:&err];
-            if (!lib) { fire_metal_set_errf("Metal compile failed (%s): %s", path, err.localizedDescription.UTF8String ?: "compile error"); return 0; }
+            NSString *nsPath = [NSString stringWithUTF8String:path];
+            id<MTLLibrary> lib = nil;
+            if (path_len >= 9 && memcmp(path + path_len - 9, ".metallib", 9) == 0) {
+                lib = [c->device newLibraryWithURL:[NSURL fileURLWithPath:nsPath] error:&err];
+                if (!lib) { fire_metal_set_errf("Metal metallib failed (%s): %s", path, err.localizedDescription.UTF8String ?: "load error"); return 0; }
+            } else {
+                NSString *src = [NSString stringWithContentsOfFile:nsPath encoding:NSUTF8StringEncoding error:&err];
+                if (!src) { fire_metal_set_errf("Failed reading %s: %s", path, err.localizedDescription.UTF8String ?: "read error"); return 0; }
+                MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+                opts.languageVersion = (ver == 4) ? MTLLanguageVersion4_0 : MTLLanguageVersion3_2;
+                opts.mathMode = MTLMathModeSafe;
+                lib = [c->device newLibraryWithSource:src options:opts error:&err];
+                if (!lib) { fire_metal_set_errf("Metal compile failed (%s): %s", path, err.localizedDescription.UTF8String ?: "compile error"); return 0; }
+            }
             c->libs[slot] = lib; c->lib_is_m4[slot] = (ver == 4);
             return (uint64_t)slot;
         }
@@ -172,9 +164,7 @@ uint64_t fire_sys_metal_pipeline(uint64_t ctx, uint64_t lib_h, uint64_t name_h, 
     if (@available(macOS 26.0, *)) {
         @autoreleasepool {
             char name[512];
-            if (!fire_sys_store_cstr(name_h, name_off, name_len, name, sizeof(name))) {
-                fire_metal_set_err("Invalid Metal kernel name"); return 0;
-            }
+            if (!fire_sys_store_cstr(name_h, name_off, name_len, name, sizeof(name))) { fire_metal_set_err("Invalid Metal kernel name"); return 0; }
             FireMetalCtx *c = fire_metal_get_ctx(ctx);
             if (!c || lib_h == 0 || lib_h >= FIRE_METAL_MAX_LIBS || !c->libs[lib_h]) return 0;
             int slot = 0;
@@ -183,13 +173,8 @@ uint64_t fire_sys_metal_pipeline(uint64_t ctx, uint64_t lib_h, uint64_t name_h, 
             NSError *err = nil;
             id<MTLFunction> fn = [c->libs[lib_h] newFunctionWithName:[NSString stringWithUTF8String:name]];
             id<MTLComputePipelineState> pso = fn ? [c->device newComputePipelineStateWithFunction:fn error:&err] : nil;
-            if (!pso) {
-                fire_metal_set_errf(fn ? "PSO failed (%s): %s" : "Missing Metal kernel: %s",
-                                    name, err.localizedDescription.UTF8String ?: "error");
-                return 0;
-            }
-            c->psos[slot] = pso; c->pso_is_m4[slot] = c->lib_is_m4[lib_h];
-            return (uint64_t)slot;
+            if (!pso) { fire_metal_set_errf(fn ? "PSO failed (%s): %s" : "Missing Metal kernel: %s", name, err.localizedDescription.UTF8String ?: "error"); return 0; }
+            c->psos[slot] = pso; c->pso_is_m4[slot] = c->lib_is_m4[lib_h]; return (uint64_t)slot;
         }
     }
     return 0;
@@ -230,6 +215,13 @@ uint64_t fire_sys_metal_stat(uint64_t ctx, uint64_t which) {
         if (which == 3) return c->commits;
         if (which == 4) return c->total_vram_bytes;
         if (which == 5) return (uint64_t)c->device.maxBufferLength;
+        if (which == 6) return fire_metal_commit(ctx);
+        if (which == 7) {
+            uint64_t done = c->event.signaledValue;
+            for (size_t i = 0; i < FIRE_METAL_RING_SLOTS; ++i)
+                if (c->slots[i].pending_sig && c->slots[i].pending_sig <= done) c->slots[i].pending_sig = 0;
+            return (c->seq == 0 || done >= c->seq) ? 1u : 0u;
+        }
     }
     return 0;
 }
@@ -239,18 +231,17 @@ uint64_t fire_sys_metal_info(uint64_t ctx, uint64_t which) {
         FireMetalCtx *c = fire_metal_get_ctx(ctx);
         if (!c) return 0;
         if (which == 0) {
-            static const MTLGPUFamily fams[] = {
-                MTLGPUFamilyApple11, MTLGPUFamilyApple10, MTLGPUFamilyApple9,
-                MTLGPUFamilyApple8, MTLGPUFamilyApple7, MTLGPUFamilyApple6
-            };
+            static const MTLGPUFamily fams[] = { MTLGPUFamilyApple11, MTLGPUFamilyApple10, MTLGPUFamilyApple9, MTLGPUFamilyApple8, MTLGPUFamilyApple7, MTLGPUFamilyApple6 };
             static const uint64_t ids[] = { 11, 10, 9, 8, 7, 6 };
-            for (size_t i = 0; i < 6; ++i) { if ([c->device supportsFamily:fams[i]]) return ids[i]; }
+            for (size_t i = 0; i < 6; ++i) if ([c->device supportsFamily:fams[i]]) return ids[i];
             return 0;
         }
         if (which == 1) return c->device.supportsRaytracing ? 1u : 0u;
         if (which == 2) return [c->device supportsFamily:MTLGPUFamilyApple7] ? 1u : 0u;
         if (which == 3) return (uint64_t)c->device.recommendedMaxWorkingSetSize;
         if (which == 4) return c->device.hasUnifiedMemory ? 1u : 0u;
+        if (which == 5) return (uint64_t)c->device.currentAllocatedSize;
+        if (which == 6) return (uint64_t)c->device.maxThreadsPerThreadgroup.width;
     }
     return 0;
 }
@@ -276,12 +267,7 @@ uint64_t fire_sys_metal_close(uint64_t ctx) {
             FireMetalCtx *c = fire_metal_get_ctx(ctx);
             if (!c) return 0;
             fire_sys_metal_sync(ctx);
-            if (c->residency) {
-                [c->queue removeResidencySet:c->residency];
-                [c->residency removeAllAllocations];
-                [c->residency commit];
-                [c->residency endResidency];
-            }
+            if (c->residency) { [c->queue removeResidencySet:c->residency]; [c->residency removeAllAllocations]; [c->residency commit]; [c->residency endResidency]; }
             for (int i = 0; i < FIRE_METAL_MAX_ACCELS; ++i) c->accels[i] = nil;
             for (int i = 0; i < FIRE_METAL_MAX_TEXS; ++i) c->texs[i] = nil;
             for (int i = 0; i < FIRE_METAL_MAX_BUFS; ++i) c->bufs[i] = nil;
