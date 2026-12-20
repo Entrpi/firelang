@@ -250,6 +250,11 @@ class _Parser:
             return Expr("bool", value=self.advance().text, pos=pos)
         if text.isidentifier() and text not in _KEYWORDS:
             name = self.identifier()
+            # zig-lib --symbol parses the signature here but gives the original
+            # source to native firec for checking and code generation.
+            if name in ('Float', 'Bit') and self.accept('.'):
+                name += '.' + self.identifier()
+                return Expr("call", tuple(self.parens(self.expr)), name, pos)
             if self.current.text == "(":
                 return Expr("call", tuple(self.parens(self.expr)), name, pos)
             if name == 'self':

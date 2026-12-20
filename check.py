@@ -81,6 +81,8 @@ class Checker:
         self.report.append(('partial ' if d.partial else 'checked ') + d.name)
 
     def call(self, e):
+        if e.value.startswith(('Float.', 'Bit.')):
+            raise FireError(e.pos, f"'{e.value}' is native-only; use the native fire check command")
         d = self.functions.get(e.value)
         if e.value == 'printWord':
             if 'Console.Write' not in self.effects:
