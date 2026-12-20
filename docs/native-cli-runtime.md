@@ -18,7 +18,8 @@ This document specifies the implemented standalone pure-Fire CLI runtime, compil
    - When `#eval` is present, `_main` runs all `#eval` items and returns `0` (`fire_os_init_args` still runs first if `[Cli]` is used).
    - `Cli.exit(code)` lowers directly to `fire_os_exit(code)` (`fflush(NULL)` + `exit(code & 0xff)`).
 3. **Rattle-inspired Trust Manifest (`firec --axioms` / `firec axioms`)**:
-   - `firec --axioms FILE.fire` (also `firec axioms FILE.fire [--lib SYM] [--system]`) runs `firec --check`, compiles the object, inspects undefined symbols via `nm -u`, lists declared capabilities, and classifies every imported symbol (`standard: runtime/os.c`, `runtime/float.c`, `runtime/heap.c`, etc. vs `NON-STANDARD`).
+   - `firec --axioms FILE.fire` (also `firec axioms FILE.fire [--lib SYM]`) checks the source, compiles the object, inspects undefined symbols via `nm -u`, lists declared capabilities, and classifies every imported symbol (`standard: runtime/os.c`, `runtime/float.c`, `runtime/heap.c`, etc. vs `NON-STANDARD`).
+   - On the POSIX driver, `firec build FILE.fire --system --lib SYM -o OUT.o` exports the system entry under `SYM` without linking or running it. This requires an explicit file, symbol and output. `--lib` alone still checks the program. Use `firec axioms FILE.fire --system --lib SYM` to inspect the corresponding native imports. With `--system`, proof is skipped and capabilities are unproved: even an empty import list says nothing about pointer safety. The caller must audit the source and ABI before linking.
 
 ---
 
