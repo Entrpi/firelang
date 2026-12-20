@@ -386,11 +386,13 @@ case $action in
                 }
             ' < "$input")
         fi
+        # Check nm itself before formatting. In POSIX sh a pipeline would
+        # otherwise hide failures behind awk or sort and report an empty list.
+        raw_syms=$(nm -u "$work/main.o") || fail 'nm failed to read external symbols'
         if [ "$(uname -s)" = Darwin ]; then
-            raw_syms=$(nm -uj "$work/main.o" 2>/dev/null || nm -u "$work/main.o" | awk '{print $NF}')
-            syms=$(printf '%s\n' "$raw_syms" | sed 's/^_//' | LC_ALL=C sort -u)
+            syms=$(printf '%s\n' "$raw_syms" | awk '{print $NF}' | sed 's/^_//' | LC_ALL=C sort -u)
         else
-            syms=$(nm -u "$work/main.o" | awk '{print $NF}' | LC_ALL=C sort -u)
+            syms=$(printf '%s\n' "$raw_syms" | awk '{print $NF}' | LC_ALL=C sort -u)
         fi
         printf 'axioms: %s\nmode: %s\nproof: %s\ncapabilities: %s\n' \
             "$original_input" "$mode_str" "$proof_str" "$caps"

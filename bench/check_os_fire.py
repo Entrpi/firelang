@@ -679,6 +679,20 @@ def test_axioms(work):
     assert 'proof: verified\n' in r_lib.stdout
     assert 'non_standard_symbols: none\n' in r_lib.stdout
 
+    if os.name == 'posix':
+        # An unavailable symbol reader must not certify even a partial result.
+        nm = work / 'nm'
+        nm.write_text('#!/bin/sh\necho _partial_symbol\nexit 1\n')
+        nm.chmod(0o755)
+        env = dict(os.environ, PATH=str(work) + os.pathsep + os.environ['PATH'])
+        failed = subprocess.run(
+            [str(FIREC_CLI), 'axioms', '--lib', 'my_add', str(lib_f)],
+            env=env, capture_output=True, text=True,
+        )
+        assert failed.returncode != 0, failed.stdout
+        assert 'nm' in failed.stderr, failed.stderr
+        assert 'external_symbols' not in failed.stdout, failed.stdout
+
     sys_f = work / 'foreign.fire'
     sys_f.write_text('partial def main() : u64 := sys_getpid()\n')
     r_sys = run_firec(['--axioms', '--system', str(sys_f)])
