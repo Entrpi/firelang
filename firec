@@ -489,16 +489,19 @@ fi
 if [ -n "$target" ]; then
     "$compiler" "--$target" < "$input" > "$work/main.o"
     command -v zig >/dev/null || { echo 'Install Zig for cross-linking.' >&2; exit 1; }
-    opt_flag=
+    opt_flag=-O1
     case $optimization in
         fast) opt_flag=-O3 ;;
         small) opt_flag=-Oz ;;
         release) opt_flag=-O2 ;;
-        dev) opt_flag= ;;
+        dev) opt_flag=-O1 ;;
     esac
     set --
-    # The host nm need not support the target's object format.
-    imports=$(LC_ALL=C grep -aoE 'fire_distances|fire_heap_|fire_disk_|fire_os_|fire_f64_|fire_tools_[a-z]+' "$work/main.o" || :)
+    # Prefer symbol tables over raw-byte scanning so string literals cannot pull in runtimes.
+    imports=$(nm -u "$work/main.o" 2>/dev/null || zig objdump -t "$work/main.o" 2>/dev/null | grep 'UND' || :)
+    if [ -z "$imports" ] && [ -s "$work/main.o" ]; then
+        imports=$(LC_ALL=C grep -aoE 'fire_distances|fire_heap_|fire_disk_|fire_os_|fire_f64_|fire_tools_[a-z]+' "$work/main.o" || :)
+    fi
     case $imports in *fire_tools_*)
         case $target in
             linux-x64|linux-arm64) ;;
@@ -514,14 +517,24 @@ if [ -n "$target" ]; then
         fi
         set -- "$@" "$tool_lib" ;;
     esac
-    case $imports in *fire_disk_*) set -- "$@" -pthread "$root/runtime/disk.c" ;; esac
+    case $target:$imports in
+        windows-*:*fire_disk_*) ;;
+        *:*fire_disk_*) set -- "$@" "$root/runtime/disk.c" ;;
+    esac
     case $imports in *fire_distances*) set -- "$@" -DFIRE_GRID_CPU_ONLY "$root/runtime/distances.c" ;; esac
     case $imports in *fire_heap_*) set -- "$@" "$root/runtime/heap.c" ;; esac
-    case $imports in *fire_os_*) set -- "$@" -std=c11 "$root/runtime/os.c" ;; esac
+    case $target:$imports in
+        windows-*:*fire_os_*) set -- "$@" -std=c11 "$root/runtime/os_win.c" ;;
+        *:*fire_os_*) set -- "$@" -std=c11 "$root/runtime/os.c" ;;
+    esac
     case $imports in *fire_f64_*) set -- "$@" -std=c11 "$root/runtime/float.c" ;; esac
     case $target:$imports in linux-*:*fire_f64_*) set -- "$@" -lm ;; esac
     case $target:$imports in linux-*:*fire_heap_*|linux-*:*fire_tools_*|linux-*:*fire_os_*) set -- "$@" -pthread ;; esac
-    zig cc -target "$triple" -s ${opt_flag:+"$opt_flag"} "$work/main.o" "$@" -o "$work/program$suffix"
+    case $target in
+        linux-*) set -- "$@" -fPIE -pie -fstack-protector-strong -Wl,-z,relro,-z,now,-z,noexecstack ;;
+        windows-*) set -- "$@" -Wl,--dynamicbase,--high-entropy-va,--nxcompat ;;
+    esac
+    zig cc -target "$triple" -s "$opt_flag" "$work/main.o" "$@" -o "$work/program$suffix"
 else
     kind=program
     case $action in tune|evolve) kind=$action ;; esac

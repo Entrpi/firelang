@@ -899,7 +899,7 @@ else if c=123||c=91 then
 let isObj:=c=123;
 let q2:=skipWs(inp,q+1,lim);
 if q2<lim&&byteGet(inp,q2)=(if isObj then 125 else 93)then parseJsonLoop(inp,pMem,h,ctx,q2+1,hUsed,1+zc*4,if isObj then 192 else 176)
-else if fSp>65496 then setWordAt(h,16,4)else
+else if fSp>65496 then heapSetErr(h,1,lit("JSON nesting too deep"))else
 let fr:=8320+fSp;
 let w0:=byteSet64(ctx,fr,if isObj then 2 else 1);let w1:=byteSet64(ctx,fr+8,sUsed);let w2:=byteSet64(ctx,fr+16,0);let w3:=byteSet64(ctx,16,fSp+40);
 parseJsonLoop(inp,pMem,h,ctx,q2,hUsed,(if isObj then 2 else 0)+zc*4,0)
@@ -1690,15 +1690,15 @@ partial def heapsortPairs(inp:Bytes,pMem:Bytes,h:ByteBuf,pOff:u64,cnt:u64):ByteB
 if cnt<=1 then h else
 sortPairHeapPhase(inp,pMem,buildPairHeap(inp,pMem,h,pOff,cnt/2-1,cnt),pOff,cnt-1)
 partial def findObjKeyP(inp:Bytes,hMem:Bytes,pMem:Bytes,entOff:u64,i:u64,cnt:u64,kOff:u64,kLen:u64):u64:=
-if i>=cnt||entOff>17592186044384||cnt>17592186044416/24||i*24>17592186044384-entOff then 0 else
-let eOff:=entOff+i*24;
+if cnt=0||i>=cnt||entOff>17592186044384||cnt>17592186044416/24||(cnt-1-i)*24>17592186044384-entOff then 0 else
+let eOff:=entOff+(cnt-1-i)*24;
 let meta:=readU64(hMem,eOff+8);
 if meta/4=kLen&&sliceEqBuf(meta%4,readU64(hMem,eOff),pMem,kOff,kLen,inp,hMem,pMem)then
 readU64(hMem,eOff+16)
 else findObjKeyP(inp,hMem,pMem,entOff,i+1,cnt,kOff,kLen)
 partial def findObjKeySrc(inp:Bytes,hMem:Bytes,pMem:Bytes,entOff:u64,i:u64,cnt:u64,kOff:u64,kMeta:u64):u64:=
-if i>=cnt||entOff>17592186044384||cnt>17592186044416/24||i*24>17592186044384-entOff then 0 else
-let eOff:=entOff+i*24;
+if cnt=0||i>=cnt||entOff>17592186044384||cnt>17592186044416/24||(cnt-1-i)*24>17592186044384-entOff then 0 else
+let eOff:=entOff+(cnt-1-i)*24;
 let meta:=readU64(hMem,eOff+8);
 if meta/4=kMeta/4&&sliceEqSrc(meta%4,readU64(hMem,eOff),kMeta%4,kOff,kMeta/4,inp,hMem,pMem)then
 readU64(hMem,eOff+16)
@@ -2497,20 +2497,21 @@ let bLen:=bMeta/4;
 if aSrc=1 then(if bSrc=1 then strHasSubstrLoop(inp,aOff,aLen,inp,bOff,bLen,0)else if bSrc=0 then strHasSubstrLoop(inp,aOff,aLen,hMem,bOff,bLen,0)else strHasSubstrLoop(inp,aOff,aLen,pMem,bOff,bLen,0))
 else if aSrc=0 then(if bSrc=1 then strHasSubstrLoop(hMem,aOff,aLen,inp,bOff,bLen,0)else if bSrc=0 then strHasSubstrLoop(hMem,aOff,aLen,hMem,bOff,bLen,0)else strHasSubstrLoop(hMem,aOff,aLen,pMem,bOff,bLen,0))
 else(if bSrc=1 then strHasSubstrLoop(pMem,aOff,aLen,inp,bOff,bLen,0)else if bSrc=0 then strHasSubstrLoop(pMem,aOff,aLen,hMem,bOff,bLen,0)else strHasSubstrLoop(pMem,aOff,aLen,pMem,bOff,bLen,0))
-partial def containsValExec(inp:Bytes,hMem:Bytes,pMem:Bytes,a:u64,b:u64,mode:u64,i:u64):bool:=
+partial def containsValExec(inp:Bytes,hMem:Bytes,pMem:Bytes,a:u64,b:u64,mode:u64,i:u64,depth:u64):bool:=
+if depth>512 then false else
 if mode=1 then
 let cntA:=getW1(hMem,a);
 let entA:=getW2(hMem,a);
 if i>=cntA||entA>17592186044384||cntA>17592186044416/8||i*8>17592186044384-entA then false else
-if containsValExec(inp,hMem,pMem,readU64(hMem,entA+i*8),b,0,0)then true else
-containsValExec(inp,hMem,pMem,a,b,1,i+1)
+if containsValExec(inp,hMem,pMem,readU64(hMem,entA+i*8),b,0,0,depth+1)then true else
+containsValExec(inp,hMem,pMem,a,b,1,i+1,depth)
 else if mode=3 then
 let cntB:=getW1(hMem,b);
 let entB:=getW2(hMem,b);
 if i>=cntB then true else
 if entB>17592186044384||cntB>17592186044416/8||i*8>17592186044384-entB then false else
-if!containsValExec(inp,hMem,pMem,a,readU64(hMem,entB+i*8),1,0)then false else
-containsValExec(inp,hMem,pMem,a,b,3,i+1)
+if!containsValExec(inp,hMem,pMem,a,readU64(hMem,entB+i*8),1,0,depth+1)then false else
+containsValExec(inp,hMem,pMem,a,b,3,i+1,depth)
 else if mode=2 then
 let cntB:=getW1(hMem,b);
 let entB:=getW2(hMem,b);
@@ -2520,8 +2521,8 @@ let kOff:=readU64(hMem,entB+i*24);
 let kMeta:=readU64(hMem,entB+i*24+8);
 let vB:=readU64(hMem,entB+i*24+16);
 let vA:=lookupObjKeySrc(inp,hMem,pMem,a,kMeta%4,kOff,kMeta/4);
-if vA=0||!containsValExec(inp,hMem,pMem,vA,vB,0,0)then false else
-containsValExec(inp,hMem,pMem,a,b,2,i+1)
+if vA=0||!containsValExec(inp,hMem,pMem,vA,vB,0,0,depth+1)then false else
+containsValExec(inp,hMem,pMem,a,b,2,i+1,depth)
 else
 let tA:=getTag(hMem,a);
 let tB:=getTag(hMem,b);
@@ -2534,8 +2535,8 @@ strHasSubstrSrc(inp,hMem,pMem,getW2(hMem,a),lA*4+strTagSrc(tA),getW2(hMem,b),lB*
 else
 if tA!=tB then false else
 if tA<=2 then true else
-if tA=5 then containsValExec(inp,hMem,pMem,a,b,3,0)else
-containsValExec(inp,hMem,pMem,a,b,2,0)
+if tA=5 then containsValExec(inp,hMem,pMem,a,b,3,0,depth+1)else
+containsValExec(inp,hMem,pMem,a,b,2,0,depth+1)
 partial def biHasExec(inp:Bytes,pMem:Bytes,h:ByteBuf,curVal:u64,argVal:u64):ByteBuf:=
 let t:=getTag(byteBufBytes(h),curVal);
 let aT:=getTag(byteBufBytes(h),argVal);
@@ -2663,8 +2664,8 @@ let tB:=getTag(byteBufBytes(h),argVal);
 if valTypeRank(tA)!=valTypeRank(tB)then
 heapSetErr(h,2,lit("contains/inside requires matching types"))
 else
-let ok:=if bi=2 then containsValExec(inp,byteBufBytes(h),pMem,curVal,argVal,0,0)
-else containsValExec(inp,byteBufBytes(h),pMem,argVal,curVal,0,0);
+let ok:=if bi=2 then containsValExec(inp,byteBufBytes(h),pMem,curVal,argVal,0,0,0)
+else containsValExec(inp,byteBufBytes(h),pMem,argVal,curVal,0,0,0);
 singletonStream(h,makeBoolNode(ok))
 else if bi=4||bi=5||bi=8||bi=9 then
 let tA:=getTag(byteBufBytes(h),curVal);
@@ -2705,7 +2706,7 @@ if byteBufLen(h1)<128||byteBufGet64(h1,2)!=0 then h1 else(let _q8:=byteBufGet64(
 else if bi=12 then
 if!isNumTag(getTag(byteBufBytes(h),argVal))then heapSetErr(h,2,lit("flatten depth must be number"))else
 let d:=Float.toI64(getNumF64(inp,byteBufBytes(h),pMem,argVal));
-let h1:=biFlattenExec(h,curVal,if d<9223372036854775808 then d else 0);
+let h1:=biFlattenExec(h,curVal,if d<9223372036854775808 then minU64(d,1024)else 0);
 if byteBufLen(h1)<128||byteBufGet64(h1,2)!=0 then h1 else(let _q9:=byteBufGet64(h1,3);singletonStream(h1,_q9))
 else if bi=10 then biIndexExec(inp,pMem,h,curVal,argVal,false)
 else if bi=11 then biIndexExec(inp,pMem,h,curVal,argVal,true)
@@ -4742,9 +4743,15 @@ let h1:=if byteBufLen(h)>=128 then byteBufSet64(byteBufSet64(byteBufSet64(byteBu
 let h2:=parseJsonAt(inp,pMem,wsPos,h1,ctx,1);
 if byteBufLen(h2)<128||byteBufGet64(h2,2)!=0 then
 if byteBufLen(h2)>=128&&byteBufGet64(h2,2)=4 then
-let cBig:=byteBuf(minU64(maxU64(byteLen(ctx)*2,4194304),67108864));
+let newCap:=minU64(maxU64(byteLen(ctx)*2,4194304),67108864);
+if newCap>byteLen(ctx)then
+let cBig:=byteBuf(newCap);
 let hr:=processRecordsSeqLoop(pMem,inp,wsPos,rootAst,h2,byteBufMutBytes(cBig),out,flags);
 let drc:=byteBufDrop(cBig);hr
+else
+let oFl:=if fastOut then flushFastOut(out,ctx,0)else(let _t132:=byteBufLen(out);writeBufLoop(Io.stdout,out,0,_t132));
+let dro:=byteBufDrop(oFl);
+setWordAt(writeErrFromBuf(heapSetErr(h2,1,lit("JSON input exceeds scratch limit")),lit("fjq: parse error: ")),80,5)
 else
 let oFl:=if fastOut then flushFastOut(out,ctx,0)else(let _t132:=byteBufLen(out);writeBufLoop(Io.stdout,out,0,_t132));
 let dro:=byteBufDrop(oFl);
@@ -5149,10 +5156,13 @@ let h1:=parseSlurpRecordsLoop(byteBufBytes(inp),pMem,0,h,ctx,sH,sT);
 let dri:=byteBufDrop(inp);
 if byteBufLen(h1)<128||byteBufGet64(h1,2)!=0 then
 if byteBufLen(h1)>=128&&byteBufGet64(h1,2)=4 then
-let cBig:=byteBuf(8388608);
+let newCap:=minU64(maxU64(byteLen(ctx)*2,8388608),67108864);
+if newCap>byteLen(ctx)then
+let cBig:=byteBuf(newCap);
 let h2:=runFilesSlurpLoop(pMem,cfgMem,fIdx,nFiles,setWordAt(h1,16,0),byteBufMutBytes(cBig),sH,sT);
 let drc:=byteBufDrop(cBig);
 h2
+else setWordAt(writeErrFromBuf(heapSetErr(h1,1,lit("JSON input exceeds scratch limit")),lit("fjq: parse error: ")),80,5)
 else setWordAt(writeErrFromBuf(h1,lit("fjq: parse error: ")),80,5)
 else
 let _t137:=byteBufGet64(h1,3);

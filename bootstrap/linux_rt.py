@@ -35,12 +35,20 @@ _start:
 write:
     mov eax, 1
     syscall
+    cmp rax, -4096
+    jbe 2f
+    mov rax, -1
+2:
     ret
 
 .global read
 read:
     xor eax, eax
     syscall
+    cmp rax, -4096
+    jbe 2f
+    mov rax, -1
+2:
     ret
 
 .global exit
@@ -61,30 +69,53 @@ mmap:
     mov r10, rcx
     mov eax, 9
     syscall
+    cmp rax, -4096
+    jbe 2f
+    mov rax, -1
+2:
     ret
 
 .global brk
 brk:
+    mov r8, rdi
     mov eax, 12
     syscall
+    cmp rax, r8
+    jb 2f
+    xor eax, eax
+    ret
+2:
+    mov rax, -1
     ret
 
 .global open
 open:
     mov eax, 2
     syscall
+    cmp rax, -4096
+    jbe 2f
+    mov rax, -1
+2:
     ret
 
 .global close
 close:
     mov eax, 3
     syscall
+    cmp rax, -4096
+    jbe 2f
+    mov rax, -1
+2:
     ret
 
 .global lseek
 lseek:
     mov eax, 8
     syscall
+    cmp rax, -4096
+    jbe 2f
+    mov rax, -1
+2:
     ret
 
 .global memcpy
@@ -354,9 +385,9 @@ malloc:
     add rbx, 31
     jc .ma_fail
     and rbx, -16
-    test rbx, rbx
-    jnz .ma_need
-    mov rbx, 16
+    cmp rbx, 32
+    jae .ma_need
+    mov ebx, 32
 .ma_need:
     mov r12, [rip + heap_next]
     test r12, r12
@@ -501,13 +532,21 @@ realloc:
     mov rax, rbx
     jmp .re_out
 .re_copy:
+    cmp r13, [rip + heap_last]
+    jne .re_alloc
+    mov rax, [r13 + 8]
+    mov [rip + heap_next], r13
+    mov [rip + heap_last], rax
+.re_alloc:
     mov rdi, r12
     call malloc
     test rax, rax
     jz .re_out
-    mov r12, rax
     mov rdx, [r13]
     sub rdx, 16
+    cmp rdx, r12
+    cmova rdx, r12
+    mov r12, rax
     mov rdi, rax
     mov rsi, rbx
     call memcpy
@@ -549,7 +588,7 @@ printf:
     push r13
     push r14
     push r15
-    sub rsp, 4112
+    sub rsp, 4136
     mov r12, rdi
     lea r15, [rbp - 80]
     mov [r15], rsi
@@ -677,7 +716,7 @@ printf:
     xor ebx, ebx
 .pf_ret:
     mov eax, 1
-    add rsp, 4112
+    add rsp, 4136
     pop r15
     pop r14
     pop r13

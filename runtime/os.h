@@ -1,8 +1,11 @@
 #ifndef FIRE_OS_H
 #define FIRE_OS_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include "heap.h"
+
+_Static_assert(sizeof(size_t) >= 8, "Fire requires a 64-bit target");
 
 /* Matches bootstrap/slice.fire upper bound (2^44 bytes). */
 #define FIRE_OS_MAX_BYTES UINT64_C(17592186044416)

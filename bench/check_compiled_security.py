@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+"""Security and soundness regression suite for compiled Fire binaries.
+
+Verifies the Wave 1–3 fixes against real compiled ARM64 / x86-64 / Linux-x64
+outputs and the five pure-Fire drop-in CLIs.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import platform
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+FIREC = ROOT / ('firec.cmd' if os.name == 'nt' else 'firec')
+TOOLS = ROOT / '.fire-build' / 'tools'
+
+
+def run_firec(args):
+    return subprocess.run([str(FIREC), *args], cwd=ROOT, capture_output=True, text=True)
+
+
+def can_run_x64():
+    return (
+        platform.system() == 'Darwin'
+        and platform.machine() == 'arm64'
+        and subprocess.run(['arch', '-x86_64', '/usr/bin/true'], capture_output=True).returncode == 0
+    )
+
+
+def test_mapfile_grow_soundness(work: Path):
+    src = work / 'mapfile_grow.fire'
+    src.write_text('''def tryMap(fd: u64) : ByteBuf uses [Io] :=
+  try Io.mapFile(fd)
+  catch Io.Denied then byteBuf(0)
+  catch Io.Invalid then byteBuf(0)
+  catch Io.Failure then byteBuf(0)
+
+def falseProof(fd: u64) : u64 uses [Io]
+  ensures result = 1
+:=
+  let b := tryMap(fd);
+  if byteBufLen(b) = 0 then (let d := byteBufDrop(b); 1) else
+  let n := byteBufLen(b);
+  let b2 := byteBufGrow(b, 0);
+  let c := byteBufCap(b2);
+  let d := byteBufDrop(b2);
+  if c >= n then 1 else 0
+''')
+    r = run_firec(['check', str(src)])
+    assert r.returncode != 0, f'mapFile+byteBufGrow(0) falsely proved ensures result = 1!\n{r.stdout}\n{r.stderr}'
+
+    src2 = work / 'mapfile_append.fire'
+    src2.write_text('''def tryMap(fd: u64) : ByteBuf uses [Io] :=
+  try Io.mapFile(fd)
+  catch Io.Denied then byteBuf(0)
+  catch Io.Invalid then byteBuf(0)
+  catch Io.Failure then byteBuf(0)
+
+def falseAppend(fd: u64) : u64 uses [Io]
+  ensures result = 1
+:=
+  let b := tryMap(fd);
+  if byteBufLen(b) = 0 then (let d := byteBufDrop(b); 1) else
+  let n := byteBufLen(b);
+  let b2 := byteBufAppend(b, lit(""));
+  let c := byteBufCap(b2);
+  let d := byteBufDrop(b2);
+  if c >= n then 1 else 0
+''')
+    r2 = run_firec(['check', str(src2)])
+    assert r2.returncode != 0, f'mapFile+byteBufAppend("") falsely proved ensures result = 1!\n{r2.stdout}\n{r2.stderr}'
+    print('[PASS] Io.mapFile + byteBufGrow(0) / byteBufAppend("") Z3 soundness rejected')
+
+
+def test_arm64_nan_cmp_soundness(work: Path):
+    src = work / 'nan_cmp.fire'
+    src.write_text('''def bad(a: u64, b: u64) : u64
+  ensures result = 42
+:=
+  let c := Float.cmp(a, b);
+  if c != 0 && Float.cmp(a, b) = 0 then 99 else 42
+
+def main() : u64 :=
+  bad(9221120237041090560, 0)
+''')
+    exe = work / 'nan_cmp'
+    r = run_firec(['build', str(src), '-o', str(exe)])
+    assert r.returncode == 0, r.stderr
+    run = subprocess.run([str(exe)])
+    assert run.returncode == 42, f'ARM64 Float.cmp(NaN, 0)=0 entered unreachable branch: rc={run.returncode}'
+    print('[PASS] ARM64 Float.cmp(NaN, 0) = 0 uses B.MI (rc=42)')
+
+
+def test_disk_slot_bound_proof(work: Path):
+    src = work / 'disk_oob.fire'
+    src.write_text('''def main() : u64 uses [Disk.Read] := Disk.read(256)
+''')
+    r = run_firec(['check', str(src)])
+    assert r.returncode != 0 and 'slot' in (r.stderr + r.stdout).lower(), (
+        f'Disk.read(256) unexpectedly passed fire check: {r.stdout} {r.stderr}'
+    )
+    print('[PASS] Disk.read(256) rejected at compile time')
+
+
+def test_lib_bool_nat_callee_saved(work: Path):
+    src = work / 'lib_bool.fire'
+    src.write_text('''def main(b: bool) : u64
+  ensures result = 1
+:=
+  if b then (if !b then 77 else 1) else 1
+''')
+    src_nat = work / 'lib_nat.fire'
+    src_nat.write_text('''def natLt(x: nat, y: nat) : bool := x < y
+def main(a: u64) : u64
+  requires a < 100 && natLt(1, 2)
+  ensures result < 101
+:=
+  a + 1
+''')
+    driver = work / 'driver_bool.c'
+    driver.write_text('''typedef unsigned long long u64;
+typedef struct { u64 value; u64 ok; } FireRes;
+extern FireRes fire_bool_entry(u64 b);
+int main(void) {
+    FireRes r0 = fire_bool_entry(0);
+    FireRes r1 = fire_bool_entry(1);
+    FireRes r2 = fire_bool_entry(2);
+    FireRes r256 = fire_bool_entry(256);
+    if (!(r0.ok == 1 && r0.value == 1)) return 1;
+    if (!(r1.ok == 1 && r1.value == 1)) return 2;
+    if (r2.ok != 0) return 3;
+    if (r256.ok != 0) return 4;
+    return 0;
+}
+''')
+    driver_nat = work / 'driver_nat.c'
+    driver_nat.write_text('''typedef unsigned long long u64;
+typedef struct { u64 value; u64 ok; } FireRes;
+extern FireRes fire_nat_entry(u64 a);
+int main(void) {
+    FireRes r1 = fire_nat_entry(41);
+    FireRes r2 = fire_nat_entry(100);
+    if (!(r1.ok == 1 && r1.value == 42)) return 1;
+    if (r2.ok != 0) return 2;
+    return 0;
+}
+''')
+    # Host ARM64
+    obj = work / 'lib_bool_arm64.o'
+    assert run_firec(['build', str(src), '--lib', 'fire_bool_entry', '-o', str(obj)]).returncode == 0
+    exe = work / 'test_bool_arm64'
+    subprocess.run(['xcrun', 'clang', str(driver), str(obj), '-o', str(exe)], check=True)
+    assert subprocess.run([str(exe)]).returncode == 0, 'ARM64 --lib bool guard failed'
+
+    # x86-64 if Rosetta available
+    if can_run_x64():
+        obj_x = work / 'lib_bool_x64.o'
+        assert run_firec(['build', str(src), '--target', 'macos-x64', '--lib', 'fire_bool_entry', '-o', str(obj_x)]).returncode == 0
+        exe_x = work / 'test_bool_x64'
+        subprocess.run(['xcrun', 'clang', '-arch', 'x86_64', str(driver), str(obj_x), '-o', str(exe_x)], check=True)
+        assert subprocess.run(['arch', '-x86_64', str(exe_x)]).returncode == 0, 'x86-64 --lib bool guard failed'
+    print('[PASS] --lib C-ABI canonical bool validation (rejects 2 and 256)')
+
+    # nat requires check (skip gracefully if gmp libdir is not installed)
+    gmp = subprocess.run(['pkg-config', '--variable=libdir', 'gmp'], capture_output=True, text=True)
+    if gmp.returncode == 0 and gmp.stdout.strip():
+        obj_n = work / 'lib_nat_arm64.o'
+        r = run_firec(['build', str(src_nat), '--lib', 'fire_nat_entry', '-o', str(obj_n)])
+        if r.returncode == 0:
+            exe_n = work / 'test_nat_arm64'
+            subprocess.run(['xcrun', 'clang', str(driver_nat), str(obj_n), f'-L{gmp.stdout.strip()}', '-lgmp', '-o', str(exe_n)], check=True)
+            assert subprocess.run([str(exe_n)]).returncode == 0, 'ARM64 --lib nat requires failed'
+            print('[PASS] --lib C-ABI nat requires initializes/clears mpz_t safely')
+        else:
+            print(f'[SKIP] --lib nat requires ({r.stderr.strip()})')
+
+
+def test_x64_byteset_and_guards(work: Path):
+    if not can_run_x64():
+        print('[SKIP] x86-64 runtime checks (Rosetta unavailable)')
+        return
+    src = work / 'x64_byteset.fire'
+    src.write_text('''partial def pokeOnce(s: MutBytes, i: u64) : u64 :=
+  if i >= 1 || i >= byteLen(s) then 0
+  else
+    let w := byteSet(s, i, 65);
+    pokeOnce(s, i + 1)
+
+partial def main() : u64 :=
+  let b := byteBuf(8);
+  let b1 := byteBufSet(b, 0, 88);
+  let b2 := byteBufSet(b1, 1, 89);
+  let z := pokeOnce(byteBufMutBytes(b2), 0);
+  let res := byteBufGet(b2, 1);
+  let d := byteBufDrop(b2);
+  res
+''')
+    exe = work / 'x64_byteset'
+    r = run_firec(['build', str(src), '--target', 'macos-x64', '-o', str(exe)])
+    assert r.returncode == 0, r.stderr
+    rc = subprocess.run(['arch', '-x86_64', str(exe)]).returncode
+    assert rc == 89, f'x86-64 byteSet clobbered adjacent byte: got {rc}, expected 89'
+    print('[PASS] x86-64 byteSet writes strictly 1 byte (adjacent byte preserved)')
+
+    src_ret = work / 'x64_byteset_ret.fire'
+    src_ret.write_text('''partial def pokeRet(s: MutBytes, i: u64) : u64 :=
+  if i >= byteLen(s) then 0 else byteSet(s, i, 65)
+
+partial def main() : u64 :=
+  let b := byteBuf(8);
+  let r := pokeRet(byteBufMutBytes(b), 0);
+  let d := byteBufDrop(b);
+  r
+''')
+    exe_ret = work / 'x64_byteset_ret'
+    r2 = run_firec(['build', str(src_ret), '--target', 'macos-x64', '-o', str(exe_ret)])
+    assert r2.returncode == 0, r2.stderr
+    rc2 = subprocess.run(['arch', '-x86_64', str(exe_ret)]).returncode
+    assert rc2 == 65, f'x86-64 byteSet returned wrong value (raw ptr?): got {rc2}, expected 65'
+    print('[PASS] x86-64 byteSet returns stored byte value (no pointer leak)')
+
+
+def test_fd_hijack_blocked(work: Path):
+    pa = work / 'a.txt'
+    pb = work / 'b.txt'
+    pa.write_bytes(b'AAAA')
+    pb.write_bytes(b'BBBB')
+    src = work / 'fd_hijack.fire'
+    src.write_text('''def tryClose(fd: u64) : u64 uses [Io] :=
+  try Io.close(fd) catch Io.Invalid then 11 catch Io.Failure then 12
+def tryFdopendir(fd: u64) : u64 uses [Dir] :=
+  try Dir.fdopendir(fd) catch Io.Invalid then 11 catch Io.Failure then 12
+def tryDirfd(h: u64) : u64 uses [Dir] :=
+  try Dir.dirfd(h) catch Io.Invalid then 999999
+def tryOpendir(p: Bytes) : u64 uses [Dir] :=
+  try Dir.opendir(p) catch Io.Missing then 0 catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+def tryOpen(p: Bytes) : u64 uses [Io] :=
+  try Io.open(p, Io.O_RDONLY, 0) catch Io.Missing then 999998 catch Io.Denied then 999998 catch Io.Invalid then 999998 catch Io.Failure then 999998
+def tryClosedir(h: u64) : u64 uses [Dir] :=
+  try Dir.closedir(h) catch Io.Invalid then 1 catch Io.Failure then 1
+def tryRead(fd: u64, dst: MutBytes) : u64 uses [Io] :=
+  try Io.read(fd, dst) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+def main() : u64 uses [Cli, Io, Dir] :=
+  if Cli.argc() < 4 then 0 else
+  let dirPath := Cli.arg(1);
+  let pathA := Cli.arg(2);
+  let pathB := Cli.arg(3);
+  let h := tryOpendir(byteBufBytes(dirPath));
+  let dfd := tryDirfd(h);
+  let cStd := tryClose(1);
+  let cDir := tryClose(dfd);
+  let dupDir := tryFdopendir(dfd);
+  let victimFd := tryOpen(byteBufBytes(pathA));
+  let c2 := tryClosedir(h);
+  let hijackFd := tryOpen(byteBufBytes(pathB));
+  let buf := byteBuf(4);
+  let rd := tryRead(victimFd, byteBufMutBytes(buf));
+  if cStd = 11 && cDir = 11 && dupDir = 11 && byteBufGet(buf, 0) = 65 then 0 else 1
+''')
+    exe = work / 'fd_hijack'
+    r = run_firec(['build', str(src), '-o', str(exe)])
+    assert r.returncode == 0, r.stderr
+    run = subprocess.run([str(exe), str(work), str(pa), str(pb)])
+    assert run.returncode == 0, f'FD hijack / stdio close / dirfd dup guard failed: rc={run.returncode}'
+    print('[PASS] Dir.dirfd close/fdopendir & Io.close(1) rejected; victim FD intact')
+
+
+def test_linux_pie_and_rt(work: Path):
+    rt_src = (ROOT / 'bootstrap' / 'linux_rt.py').read_text(encoding='utf-8')
+    assert 'sub rsp, 4136' in rt_src and 'add rsp, 4136' in rt_src, 'linux_rt.py printf stack underflow not fixed'
+    assert 'cmova rdx, r12' in rt_src, 'linux_rt.py realloc memcpy clamp missing'
+    assert 'cmp rax, -4096' in rt_src, 'linux_rt.py syscall -errno normalization missing'
+    link_src = (ROOT / 'bootstrap' / 'link.sh').read_text(encoding='utf-8')
+    assert '-z noseparate-code' not in link_src and '-z separate-code' in link_src, 'link.sh still uses -z noseparate-code'
+
+    if shutil.which('zig'):
+        exe = work / 'sieve_linux_x64'
+        r = run_firec(['build', str(ROOT / 'bench' / 'hbench' / '01_sieve.fire'), '--target', 'linux-x64', '--release', '-o', str(exe)])
+        assert r.returncode == 0, r.stderr
+        data = exe.read_bytes()
+        e_type, _, _, _, e_phoff, _, _, _, e_phentsize, e_phnum = struct.unpack_from('<HHIQQQIHHH', data, 16)
+        assert e_type == 3, f'linux-x64 ELF is not PIE (e_type={e_type}, expected 3 ET_DYN)'
+        has_relro = False
+        for i in range(e_phnum):
+            p_type, p_flags = struct.unpack_from('<II', data, e_phoff + i * e_phentsize)
+            if p_type == 0x6474e552:
+                has_relro = True
+            if p_type == 0x6474e551:
+                assert (p_flags & 1) == 0, 'PT_GNU_STACK is executable'
+            if p_type == 1:
+                assert not ((p_flags & 2) and (p_flags & 1)), 'Found W+E PT_LOAD segment'
+        assert has_relro, 'linux-x64 ELF missing PT_GNU_RELRO'
+        print('[PASS] linux-x64 ELF is ET_DYN (PIE) + PT_GNU_RELRO + NX stack, zero W+E segments')
+    else:
+        print('[SKIP] zig unavailable for linux-x64 ELF header check')
+
+
+def test_cli_adversarial(work: Path):
+    for name in ('fjq', 'fgrep', 'fawk', 'ffd', 'fdu'):
+        assert (TOOLS / name).is_file(), f'missing {TOOLS / name}; run sh examples/tools/build.sh first'
+
+    # 1. fjq: 5,000-deep nesting must exit 5 cleanly (no SIGSEGV)
+    r = subprocess.run([str(TOOLS / 'fjq'), '.'], input=(b'[' * 5000) + b'1' + (b']' * 5000), capture_output=True, timeout=5)
+    assert r.returncode == 5, f'fjq deep nesting expected rc=5, got {r.returncode} stderr={r.stderr!r}'
+
+    # 2. fjq: 40-key object with duplicate key returns last key ("admin")
+    pairs = [f'"k{i}":{i}' for i in range(40)]
+    payload = ('{"role":"user",' + ','.join(pairs) + ',"role":"admin"}').encode()
+    r2 = subprocess.run([str(TOOLS / 'fjq'), '-r', '.role'], input=payload, capture_output=True, timeout=5)
+    assert r2.returncode == 0 and r2.stdout.strip() == b'admin', f'fjq dup key mismatch: rc={r2.returncode} out={r2.stdout!r}'
+    print('[PASS] fjq deep nesting exits 5 cleanly; 40-key duplicate key returns last value')
+
+    # 3. fgrep: nested {1,255}^3 exits 2 (never silent rc=1); (a+)+b finishes fast
+    r3 = subprocess.run([str(TOOLS / 'fgrep'), '-E', '((a{1,255}){1,255}){1,255}Z'], input=b'aZ\n', capture_output=True, timeout=5)
+    assert r3.returncode == 2 and r3.stderr, f'fgrep nested quantifier silent truncation: rc={r3.returncode} err={r3.stderr!r}'
+    t0 = time.monotonic()
+    r4 = subprocess.run([str(TOOLS / 'fgrep'), '-E', '(a+)+b'], input=(b'a' * 30) + b'c\n', capture_output=True, timeout=3)
+    dt = time.monotonic() - t0
+    assert r4.returncode == 1 and dt < 1.0, f'fgrep ReDoS check failed: rc={r4.returncode} dt={dt:.3f}s'
+    print('[PASS] fgrep nested {1,255}^3 rejected (rc=2) & ReDoS pattern linear-time')
+
+    # 4. fawk: $$$... (400x) exits 2 cleanly; $100000000 read prints empty line (rc=0)
+    r5 = subprocess.run([str(TOOLS / 'fawk'), 'BEGIN { print ' + ('$' * 400) + '1 }'], input=b'', capture_output=True, timeout=5)
+    assert r5.returncode == 2 and b'nested too deeply' in r5.stderr, f'fawk $ chain: rc={r5.returncode} err={r5.stderr!r}'
+    r6 = subprocess.run([str(TOOLS / 'fawk'), '{ print $100000000 }'], input=b'hello world\n', capture_output=True, timeout=5)
+    assert r6.returncode == 0 and r6.stdout == b'\n', f'fawk huge field read: rc={r6.returncode} out={r6.stdout!r} err={r6.stderr!r}'
+    print('[PASS] fawk $-chain capped (rc=2); huge field read returns empty string (rc=0)')
+
+    # 5. ffd & fdu: symlink-to-parent inside non-follow tree is not followed
+    tree = work / 'symtree'
+    sub = tree / 'sub'
+    sub.mkdir(parents=True)
+    (sub / 'file.txt').write_text('ok')
+    (sub / 'loop').symlink_to(tree)
+    r7 = subprocess.run([str(TOOLS / 'ffd'), '.', str(tree)], capture_output=True, timeout=5)
+    assert r7.returncode == 0, r7.stderr
+    r8 = subprocess.run([str(TOOLS / 'fdu'), str(tree)], capture_output=True, timeout=5)
+    assert r8.returncode == 0, r8.stderr
+    print('[PASS] ffd & fdu non-follow walks ignore parent symlink loops safely')
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix='fire-sec.') as td:
+        work = Path(td)
+        test_mapfile_grow_soundness(work)
+        test_arm64_nan_cmp_soundness(work)
+        test_disk_slot_bound_proof(work)
+        test_lib_bool_nat_callee_saved(work)
+        test_x64_byteset_and_guards(work)
+        test_fd_hijack_blocked(work)
+        test_linux_pie_and_rt(work)
+        test_cli_adversarial(work)
+    print('\ncheck_compiled_security: ALL CHECKS PASSED')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

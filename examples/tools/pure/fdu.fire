@@ -120,6 +120,21 @@ def opendirSafe(path: Bytes) : u64 uses [Dir] :=
   catch Io.Invalid then 11
   catch Io.Failure then 12
 
+def opendirNoFollow(path: Bytes) : u64 uses [Io, Dir] :=
+  let fd := try Io.open(path, Io.O_RDONLY + Io.O_DIRECTORY + Io.O_NOFOLLOW, 0)
+            catch Io.Missing then 18446744073709551606
+            catch Io.Denied then 18446744073709551605
+            catch Io.Invalid then 18446744073709551604
+            catch Io.Failure then 18446744073709551603;
+  if fd >= 18446744073709551600 then 18446744073709551615 - fd else
+  let d := try Dir.fdopendir(fd)
+           catch Io.Invalid then 11
+           catch Io.Failure then 12;
+  if d < 65536 then
+    let c := try Io.close(fd) catch Io.Invalid then 0 catch Io.Failure then 0;
+    d
+  else d
+
 def readbulkSafe(d: u64, dst: MutByteBuf) : u64 uses [Dir] :=
   try Dir.readbulk(d, dst)
   catch Io.Invalid then 18446744073709551611
@@ -242,13 +257,10 @@ partial def emitChildLineAt(ctx: ByteBuf, rawSize: u64, prefix: Bytes, src: Byte
 def seenHash(dev: u64, ino: u64, cap: u64) : u64
   requires cap >= 1 && cap <= ctxMaxCap()
 :=
-  let a := ino % 65536;
-  let b := (ino / 65536) % 65536;
-  let c := (ino / 4294967296) % 65536;
-  let d := dev % 65536;
-  if a >= 65536 || b >= 65536 || c >= 65536 || d >= 65536 then 0 else
-  let s := a + (b * 257) + (c * 4099) + (d * 131);
-  s % cap
+  let m0 := Bit.xor(ino, Bit.mul(dev, 11400714819323198485));
+  let m1 := Bit.mul(Bit.xor(m0, Bit.shr(m0, 30)), 13787848793156543929);
+  let m2 := Bit.mul(Bit.xor(m1, Bit.shr(m1, 27)), 10723151780598845931);
+  Bit.xor(m2, Bit.shr(m2, 31)) % cap
 
 partial def seenProbe(s: Bytes, dev: u64, ino: u64, cap: u64, idx: u64, steps: u64) : u64 :=
   if cap = 0 || cap > ctxMaxCap() || idx >= cap || steps >= cap then cap else
@@ -524,7 +536,7 @@ partial def walkLoop(
         c1
       else walkLoop(c1, dp1, bulk, 0, 0, 0, flags)
     else
-      let newD := opendirSafe(byteBufBytes(dp1));
+      let newD := opendirNoFollow(byteBufBytes(dp1));
       if newD < 65536 then
         let c1 := reportErr(ctx, byteBufBytes(dp1), newD);
         let c2 := if frameStart <= byteBufLen(c1) then byteBufTrunc(c1, frameStart) else c1;

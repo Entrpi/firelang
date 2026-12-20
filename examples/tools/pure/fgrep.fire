@@ -989,7 +989,10 @@ partial def regexApplyRangeExact(nfa: ByteBuf, cs: MutBytes, minRep: u64, maxRep
   let base := csGet(cs, 48);
   let endNodes := byteBufLen(nfa) / 16;
   let unbounded := maxRep = 256;
-  if minRep > 255 || maxRep > 256 || base > endNodes || endNodes > 1000000 || s >= 1000000 || e >= 1000000 then nfa else
+  if minRep > 255 || maxRep > 256 || base > endNodes || endNodes > 65536 || s >= 65536 || e >= 65536 then (let er := csSet(cs, 72, 1); nfa) else
+  let span := endNodes - base;
+  let copies := if unbounded then minRep else maxRep;
+  if copies > 0 && (span > 65536 || span + 2 > (65536 - endNodes) / copies) then (let er := csSet(cs, 72, 1); nfa) else
   if minRep = 0 && maxRep = 0 then (
     let nopId := byteBufLen(nfa) / 16;
     let n1 := nfaEmit(nfa, 9, 0, 4294967295, 4294967295);

@@ -3,15 +3,17 @@
 #include "os.h"
 #include "heap.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <io.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <windows.h>
 
 static uint64_t g_argc;
 static const char *const *g_argv;
-static _Noreturn void os_fatal(const char *s) { fprintf(stderr, "Fire os: %s\n", s); exit(EXIT_FAILURE); }
+static _Noreturn void os_fatal(const char *s) { fprintf(stderr, "Fire os: %s\n", s); fflush(stderr); _Exit(EXIT_FAILURE); }
 
 static FireBuffer *make_pair(uint64_t v, uint64_t err) {
     FireBuffer *p = calloc(1, sizeof(FireBuffer) + 2 * sizeof(uint64_t));
@@ -30,6 +32,9 @@ static void buf_ensure_cap(FireByteBuf *b, uint64_t need) {
 }
 
 void fire_os_init_args(int argc, char **argv) {
+    _setmode(0, _O_BINARY);
+    _setmode(1, _O_BINARY);
+    _setmode(2, _O_BINARY);
     g_argc = (argc > 0 && argv) ? (uint64_t)argc : 0;
     g_argv = (argc > 0 && argv) ? (const char *const *)argv : NULL;
 }
@@ -103,11 +108,14 @@ FireByteBuf *fire_os_buf_set64(FireByteBuf *b, uint64_t wi, uint64_t val) {
 }
 
 FireBuffer *fire_os_write(uint64_t fd, const FireBytes *s) {
-    if (!s || fd > (uint64_t)INT_MAX || (s->len > 0 && !s->ptr)) return make_pair(0, FIRE_OS_ERR_INVALID);
+    if (!s || (fd != 1 && fd != 2) || (s->len > 0 && !s->ptr)) return make_pair(0, FIRE_OS_ERR_INVALID);
     if (s->len == 0) return make_pair(0, 0);
-    unsigned n = s->len > (uint64_t)INT_MAX ? (unsigned)INT_MAX : (unsigned)s->len;
-    int rc = _write((int)fd, s->ptr, n);
-    return rc < 0 ? make_pair(0, FIRE_OS_ERR_FAILURE) : make_pair((uint64_t)(unsigned)rc, 0);
+    HANDLE h = GetStdHandle(fd == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
+    if (h == NULL || h == INVALID_HANDLE_VALUE) return make_pair(0, FIRE_OS_ERR_INVALID);
+    DWORD n = s->len > (uint64_t)INT_MAX ? (DWORD)INT_MAX : (DWORD)s->len;
+    DWORD written = 0;
+    if (!WriteFile(h, s->ptr, n, &written, NULL)) return make_pair(0, FIRE_OS_ERR_FAILURE);
+    return make_pair((uint64_t)written, 0);
 }
 
 static FireBuffer *fail_pair(void) { return make_pair(0, FIRE_OS_ERR_FAILURE); }

@@ -7,6 +7,7 @@
 #include <windows.h>
 #else
 #include <unistd.h>
+#include <stdatomic.h>
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
 #else
@@ -16,7 +17,8 @@
 
 static void fatal(const char *reason) {
     fprintf(stderr, "Fire heap: %s\n", reason);
-    exit(EXIT_FAILURE);
+    fflush(stderr);
+    _Exit(EXIT_FAILURE);
 }
 
 FireBuffer *fire_heap_new(uint64_t n) {
@@ -36,10 +38,12 @@ FireBuffer *fire_heap_failure(uint64_t error) {
 }
 
 uint64_t fire_heap_status(const FireBuffer *buf) {
+    if (!buf) fatal("null buffer");
     return buf->error;
 }
 
 FireBuffer *fire_heap_success(FireBuffer *buf) {
+    if (!buf) fatal("null buffer");
     buf->error = 0;
     return buf;
 }
@@ -94,18 +98,26 @@ static void map_slice(const Slice *s) {
 }
 
 static uint64_t processors(void) {
-    static uint64_t cached = 0;
-    if (!cached) {
 #ifdef _WIN32
+    static volatile LONG64 cached = 0;
+    uint64_t v = (uint64_t)InterlockedCompareExchange64(&cached, 0, 0);
+    if (!v) {
         SYSTEM_INFO info;
         GetSystemInfo(&info);
-        cached = info.dwNumberOfProcessors ? (uint64_t)info.dwNumberOfProcessors : 1;
-#else
-        long n = sysconf(_SC_NPROCESSORS_ONLN);
-        cached = n > 0 ? (uint64_t)n : 1;
-#endif
+        v = info.dwNumberOfProcessors ? (uint64_t)info.dwNumberOfProcessors : 1;
+        InterlockedExchange64(&cached, (LONG64)v);
     }
-    return cached;
+    return v;
+#else
+    static _Atomic uint64_t cached = 0;
+    uint64_t v = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (!v) {
+        long n = sysconf(_SC_NPROCESSORS_ONLN);
+        v = n > 0 ? (uint64_t)n : 1;
+        atomic_store_explicit(&cached, v, memory_order_relaxed);
+    }
+    return v;
+#endif
 }
 
 #ifdef __APPLE__
@@ -148,7 +160,14 @@ static void *worker(void *arg) {
     return NULL;
 }
 static int start(Thread *thread, Slice *slice) {
-    return pthread_create(thread, NULL, worker, slice) == 0;
+    pthread_attr_t attr;
+    int rc;
+    if (pthread_attr_init(&attr) != 0)
+        return pthread_create(thread, NULL, worker, slice) == 0;
+    (void)pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
+    rc = pthread_create(thread, &attr, worker, slice);
+    pthread_attr_destroy(&attr);
+    return rc == 0;
 }
 static void join(Thread thread) {
     if (pthread_join(thread, NULL)) fatal("worker join failed");

@@ -897,9 +897,10 @@ partial def neonF64Axpy(d:u64,e:u64):bool:=
  if v=z||v>=8||z>=8||j>=8||r>=8||t>=8||sc>=8 then false else
  if v=j||v=r||v=t||z=j||z=r||z=t then false else
  if !neonAxpyArgs(cell(d+2),cell(u+2),j,r,t) then false else
- let k1:=neonGtImm(if cell(g)=22 then cell(g+2) else g,j);
- let k2:=if cell(g)=22 then neonGtImm(cell(g+3),r) else k1;
- let a0:=if k1>=16&&k1!=4096&&(k1=k2||k2=4096) then k1-8 else 0;
+ if cell(g)!=22 then false else
+ let k1:=neonGtImm(cell(g+2),j);
+ let k2:=neonGtImm(cell(g+3),r);
+ let a0:=if k1>=16&&k1!=4096&&k1=k2 then k1-8 else 0;
  if a0=0 then false else
  let pD:=neonParamAt(cell(d+2),v);
  let pS:=neonParamAt(cell(d+2),z);

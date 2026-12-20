@@ -42,7 +42,7 @@ EOF
                 rt=$(mktemp "$(dirname "$obj")/fire-linux-rt.XXXXXXXXXX")
                 trap 'rm -f "$rt"' EXIT
                 python3 -I -B "$root/bootstrap/linux_rt.py" "$rt"
-                set -- -nostdlib -static -e _start -z noexecstack -z noseparate-code --build-id=none
+                set -- -nostdlib -static -e _start -z noexecstack -z separate-code --build-id=none
                 case $profile in
                     release|fast|small) set -- "$@" -s ;;
                 esac
@@ -95,6 +95,7 @@ EOF
             else
                 case $imports in *fire_heap_*|*fire_disk_*|*fire_tools_*) set -- "$@" -pthread ;; esac
             fi
+            set -- "$@" -fPIE -pie -fstack-protector-strong -Wl,-z,relro,-z,now,-z,noexecstack
             case $profile in
                 release|fast) set -- "$@" -Wl,-O1 -s ;;
                 small) set -- "$@" -Wl,--gc-sections -Wl,-O1 -s ;;
@@ -197,19 +198,19 @@ if [ "$kind" = program ] || [ "$kind" = tune ] || [ "$kind" = evolve ]; then
         fresh="$fresh $part"
     }
     if [ "$disk" = yes ]; then
-        runtime_object disk -O2 -c "$root/runtime/disk.c"
+        runtime_object disk -O2 -fstack-protector-strong -Wall -Wextra -c "$root/runtime/disk.c"
         set -- "$@" "$bridge/disk.o"
     fi
     if [ "$heap" = yes ]; then
-        runtime_object heap -O3 -c "$root/runtime/heap.c"
+        runtime_object heap -O3 -fstack-protector-strong -Wall -Wextra -c "$root/runtime/heap.c"
         set -- "$@" "$bridge/heap.o"
     fi
     if [ "$os" = yes ]; then
-        runtime_object os -std=c11 -O2 -c "$root/runtime/os.c"
+        runtime_object os -std=c11 -O2 -fstack-protector-strong -Wall -Wextra -c "$root/runtime/os.c"
         set -- "$@" "$bridge/os.o"
     fi
     if [ "$flt" = yes ]; then
-        runtime_object float -std=c11 -O2 -c "$root/runtime/float.c"
+        runtime_object float -std=c11 -O2 -fstack-protector-strong -Wall -Wextra -c "$root/runtime/float.c"
         set -- "$@" "$bridge/float.o"
     fi
     if [ "$sys_codec" = yes ]; then

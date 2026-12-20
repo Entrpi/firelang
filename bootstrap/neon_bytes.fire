@@ -471,6 +471,15 @@ partial def nbCopyArgsOk(p:u64,arg:u64,sOffR:u64,dOffR:u64,nR:u64):bool :=
       else neonIsParamReg(arg,r);
  ok&&nbCopyArgsOk(cell(p+2),cell(arg+5),sOffR,dOffR,nR)
 
+partial def nbLenGuard(e:u64,sR:u64,oR:u64):bool :=
+ if cell(e)!=20 then false else
+ let l:=cell(e+2);
+ let r:=cell(e+3);
+ neonIsParamReg(l,oR)&&(cell(r)=81||cell(r)=84)&&neonIsParamReg(cell(r+2),sR)
+partial def nbCopyG(e:u64,sR:u64,sOff:u64,dR:u64,dOff:u64,nR:u64):bool :=
+ if cell(e)=22 then nbCopyG(cell(e+2),sR,sOff,dR,dOff,nR)&&nbCopyG(cell(e+3),sR,sOff,dR,dOff,nR) else
+ (cell(e)=15&&neonIsParamReg(cell(e+2),nR)&&neonConst(cell(e+3),0))||
+ nbLenGuard(e,sR,sOff)||nbLenGuard(e,dR,dOff)
 partial def nbByteCopy(d:u64,e:u64):bool :=
  if cell(d+8)!=5 then false else
  let c:=nbFindParamByTy(cell(d+2),9,32);
@@ -495,8 +504,7 @@ partial def nbByteCopy(d:u64,e:u64):bool :=
  let r:=if q then k else l;
  let s:=if q then l else k;
  let g:=cell(e+2);
- let n:=(cell(g)=15&&neonIsParamReg(cell(g+2),nR)&&neonConst(cell(g+3),0)) ||
-      (cell(g)=22&&cell(cell(g+2))=22);
+ let n:=nbCopyG(g,c,s,f,r,nR);
  if !neonIsParamReg(o,r)||!n then false else
  let t:=if cell(a)=83 then nbMatchGet(p,c,s)
        else (neonIsLetRef(p,h)&&nbMatchGet(a,c,s));
@@ -565,7 +573,6 @@ partial def nbByteEqual(d:u64,e:u64):bool :=
  let bR:=nbFindParamByTy(p,9,aR);
  if aR>=8||bR>=8||cell(cell(e+3))!=2 then false else
  let gn:=cell(e+2);
- if cell(gn)!=15||!neonIsParam(cell(gn+2))||!neonConst(cell(gn+3),0) then false else
  let b1:=cell(e+4);
  if cell(b1)!=8||cell(cell(b1+3))!=3||cell(cell(b1+2))!=22 then false else
  let b2:=cell(b1+4);
@@ -576,6 +583,9 @@ partial def nbByteEqual(d:u64,e:u64):bool :=
  let c:=nbFindStepReg(p,cell(a+2),10,1,b);
  let nR:=nbFindStepReg(p,cell(a+2),11,1,32);
  if b>=8||c>=8||nR>=8||!nbCopyArgsOk(p,cell(a+2),b,c,nR) then false else
+ if cell(gn)!=15||!neonIsParamReg(cell(gn+2),nR)||!neonConst(cell(gn+3),0) then false else
+ let b1g:=cell(b1+2);
+ if !((nbLenGuard(cell(b1g+2),aR,b)&&nbLenGuard(cell(b1g+3),bR,c))||(nbLenGuard(cell(b1g+2),aR,c)&&nbLenGuard(cell(b1g+3),bR,b))) then false else
  let cc:=cell(b2+2);
  if cell(cc)!=16 then false else
  let ga:=cell(cc+2);
