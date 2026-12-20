@@ -370,6 +370,14 @@ def check_cli_and_zig_bindings():
     ]
     with tempfile.TemporaryDirectory(prefix='fire-zig-bindings-') as td:
         d = Path(td)
+        ramp = d / 'ramp.fire'
+        ramp.write_text(
+            'def main(step: u64) : u64\n'
+            '  requires step <= 1024\n'
+            ':= if step < 256 then Float.div(Float.fromU64(Bit.add(step, 1)), Float.fromU64(256))\n'
+            '   else Float.fromU64(1)\n'
+        )
+        examples.append(('ramp', ramp, 'fire_ramp'))
         bool_fire = d / 'has_target.fire'
         bool_fire.write_text(
             'def main(words: Words, target: u64) : bool\n'
@@ -394,6 +402,19 @@ def check_cli_and_zig_bindings():
             assert Path(f'{prefix}.o').is_file() and Path(f'{prefix}.zig').is_file()
             objs.append(f'{prefix}.o')
 
+        # The portable verifier cannot certify native floating-point semantics.
+        portable = subprocess.run([sys.executable, str(ROOT / 'fire'), 'check', str(ramp)],
+                                  text=True, capture_output=True)
+        assert portable.returncode == 1 and 'Float.div' in portable.stderr and 'native' in portable.stderr
+        # Native --lib must still check the original body, including shift bounds.
+        bad = d / 'unsafe_shift.fire'
+        bad.write_text(ramp.read_text().replace('Bit.add(step, 1)', 'Bit.shl(1, step)'))
+        failed = subprocess.run([str(ROOT / 'fire'), 'zig-lib', '--symbol', 'fire_bad',
+                                 '--compiler', str(FIREC), str(bad), '-o', str(d / 'bad')],
+                                capture_output=True)
+        assert failed.returncode != 0 and b'shift amount' in failed.stderr
+        assert not (d / 'bad.o').exists() and not (d / 'bad.zig').exists()
+
         subprocess.run([sys.executable, str(ROOT / 'fire'), 'check', '--compiler', str(FIREC), str(bool_fire)],
                        check=True, capture_output=True)
         bool_prefix = d / 'has_target'
@@ -411,6 +432,13 @@ const filter_ge = @import("f32_filter_ge.zig");
 const wsearch = @import("word_search.zig");
 const waccept = @import("word_accept.zig");
 const has_target = @import("has_target.zig");
+const ramp = @import("ramp.zig");
+
+test "native numeric calls in scalar checked bindings" {
+    try std.testing.expectEqual(@as(f64, 0.5), @as(f64, @bitCast(try ramp.call(127))));
+    try std.testing.expectEqual(@as(f64, 1.0), @as(f64, @bitCast(try ramp.call(256))));
+    try std.testing.expectError(error.InvalidInput, ramp.call(1025));
+}
 
 test "checked Fire zig-lib bindings across all examples and ABI defenses" {
     const empty_f32: []const f32 = &.{};

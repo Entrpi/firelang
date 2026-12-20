@@ -102,6 +102,8 @@ const next = try ring.zig_mod(7, 8); // 0
 // ring.zig_mod(8, 8) returns error.PreconditionFailed
 ```
 
+To export a scalar `main` that uses native `Float.*` or `Bit.*` calls, run `./fire zig-lib schedule.fire --symbol warmup_lr -o schedule`. This path sends the original source to native `firec --lib` for checking and compilation. Use `try schedule.call(step)` in Zig. Invalid inputs return `error.InvalidInput`. Floating-point results use binary64 bits in a `u64`. The portable checker and Lean replay still reject these intrinsics.
+
 `port` reads a subset of well-typed Zig **without running Zig or using a model**: pure `u64`/`bool` functions, `const`, arithmetic, comparisons, boolean operators, integer literals in decimal/hex/binary/octal, calls to earlier functions, conditional expressions and chains of early returns with optional braces.
 
 The translator also accepts `u64` saturating `+|` and `-|` (not narrower types), and two-operand `u64` calls to `@min`, `@max`, `@divFloor`, `@divTrunc`, `@rem` and `@mod`. For a pure unary `u64 → u64` function, use `./firec port` with one input and `--map NAME:COUNT` to generate a checked `@parallel` map and a `range(COUNT).map(NAME).sum()` evaluation. `--map` requires native checking (`--native-check`); the portable checker does not support it. Repeat up to 64 times, with 1–16,777,216 inputs per map. The native checker must prove the requirements over every range.
