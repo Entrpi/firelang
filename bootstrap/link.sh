@@ -42,7 +42,7 @@ EOF
                 rt=$(mktemp "$(dirname "$obj")/fire-linux-rt.XXXXXXXXXX")
                 trap 'rm -f "$rt"' EXIT
                 python3 -I -B "$root/bootstrap/linux_rt.py" "$rt"
-                set -- -nostdlib -static -e _start -z noexecstack -z separate-code --build-id=none
+                set -- -nostdlib -static -e _start -z noexecstack -z separate-code --gc-sections --build-id=none
                 case $profile in
                     release|fast|small) set -- "$@" -s ;;
                 esac

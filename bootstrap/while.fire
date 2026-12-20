@@ -7,7 +7,7 @@ partial def intern(s:u64,n:u64,k:u64):u64:=
 partial def internSys():u64:=
  let a:=put(66,intern("rtByte",6,1));let b:=put(67,intern("rtLoad",6,1));
  let c:=put(68,intern("rtSetByte",9,1));let d:=put(69,intern("rtStore",7,1));
- let t:=alloc(6);let e:=put(t,0);let f:=put(t+1,0);let g:=put(t+2,8);put(70,t)
+ let t:=alloc(9);let e:=put(t,0);let f:=put(t+1,0);let g:=put(t+2,8);let h:=put(t+8,9223372036854775808);put(70,t)
 partial def pAddr(t:u64,e:u64,i:u64,w:u64):u64:=pNode(10,t,e,if w=0 then i else pNode(12,t,i,pNode(1,cell(70),0,0,0),0),0)
 partial def pLoad(t:u64,e:u64,i:u64,w:u64):u64:=pNode(6,if w=0 then cell(66)else cell(67),pAddr(t,e,i,w),0,0)
 partial def pBracket(e:u64):u64:=
@@ -39,6 +39,9 @@ partial def whBind(t:u64,n:u64,s:u64):u64:=
  let e:=alloc(3);let a:=put(e,t);let b:=put(e+1,n);let c:=put(e+2,s);e
 partial def whCopy(e:u64,s:u64):u64:=
  if e=0 then 0 else
+ if cell(e)=7 then(
+ let f:=whFresh();let v:=whCopy(cell(e+2),s);let b:=whCopy(cell(e+3),whBind(cell(e+1),f,s));
+ let n:=pNode(7,f,v,b,0);let a:=put(n+5,whCopy(cell(e+5),s));n)else
  let n:=pNode(cell(e),if cell(e)=5 then whLook(s,cell(e+1))else cell(e+1),whCopy(cell(e+2),s),whCopy(cell(e+3),s),whCopy(cell(e+4),s));
  let a:=put(n+5,whCopy(cell(e+5),s));n
 partial def whUsedE(t:u64,e:u64):bool:=
@@ -87,17 +90,33 @@ partial def whDup(s:u64,c:u64):u64:=
  let n:=alloc(7);let a:=put(n,cell(s));let b:=put(n+1,cell(s+1));let d:=put(n+2,cell(s+2));
  let e:=put(n+4,cell(s+4));let f:=put(n+5,cell(s+5));let g:=put(n+6,cell(s+6));
  let h:=put(n+3,whDup(cell(s+3),c));n
+partial def whFalls(s:u64):bool:=
+ if s=0 then true else
+ let k:=cell(s);
+ if k=5 then false else
+ if k=4 then(whFalls(cell(s+4))||whFalls(cell(s+5)))&&whFalls(cell(s+3))else
+ whFalls(cell(s+3))
 partial def whBody(s:u64,c:u64,u:u64,p:u64,h:u64):u64:=
- if s=0 then(if c=0 then whCall(h,p,u)else whBody(c,0,u,p,h))else
+ if s=0 then(if c=0 then(if h=0 then pNode(1,cell(70)+3,0,0,0)else whCall(h,p,u))else whBody(c,0,u,p,h))else
  let k:=cell(s);let nx:=cell(s+3);let w:=whDup(nx,c);
  if k=5 then whCopy(cell(s+2),u)else
  if k=1||k=3 then
  let r:=whCopy(cell(s+2),u);let f:=whFresh();pNode(7,f,r,whBody(nx,c,whBind(cell(s+1),f,u),p,h),0)else
  if k=2 then
+ if nx=0&&c=0&&h=0 then whCopy(cell(s+2),u)else
  let r:=whCopy(cell(s+2),u);let f:=whFresh();pNode(7,f,r,whBody(nx,c,u,p,h),0)else
  if k=4 then
+ let y:=cell(s+4);let n:=cell(s+5);
+ if(nx!=0||c!=0||h!=0)&&y!=0&&cell(y)=1&&cell(y+3)=0&&(n=0||(cell(n)=1&&cell(n+3)=0&&same(cell(y+1),cell(n+1))))then
+ let x:=cell(y+1);
+ let ev:=if n=0 then pNode(5,whLook(u,x),0,0,0)else whCopy(cell(n+2),u);
+ let sel:=pNode(8,cell(s+1),whCopy(cell(s+2),u),whCopy(cell(y+2),u),ev);
+ let f:=whFresh();
+ pNode(7,f,sel,whBody(nx,c,whBind(x,f,u),p,h),0)else
+ let wy:=if whFalls(y)then w else 0;
+ let wn:=if whFalls(n)then w else 0;
  let t:=whCopy(cell(s+2),u);
- pNode(8,cell(s+1),t,whBody(cell(s+4),w,u,p,h),whBody(cell(s+5),w,u,p,h))else
+ pNode(8,cell(s+1),t,whBody(y,wy,u,p,h),whBody(n,wn,u,p,h))else
  if k=6 then whDesugar(cell(s+2),cell(s+4),whBody(nx,c,u,p,h),u,cell(s+1))else
  fail(0,"stmt")
 partial def whDesugar(c:u64,s:u64,l:u64,u:u64,q:u64):u64:=
@@ -111,10 +130,21 @@ partial def whDesugar(c:u64,s:u64,l:u64,u:u64,q:u64):u64:=
  let r:=whFresh();pNode(7,r,call,if out=0 then l else whSubst(l,whLook(u,out),r),0)
 partial def pOpAssign():u64:=
  if pEat("+=") then 10 else if pEat("-=") then 11 else if pEat("*=") then 12 else if pEat("/=") then 13 else if pEat("%=") then 14 else 0
+partial def pIdxOpAssign(e:u64,tok:u64,op:u64):u64:=
+ let v:=pExpr(1);let f:=whFresh();let ad:=cell(e+2);
+ let isW:=same(cell(e+1),cell(67));
+ let ld:=pNode(6,cell(e+1),pNode(5,f,0,0,0),0,0);
+ let rhs:=pNode(op,tok,ld,v,0);
+ let ar:=pNode(5,f,0,0,0);let a:=put(ar+5,rhs);
+ let st:=pNode(6,if isW then cell(69)else cell(68),ar,0,0);
+ pNode(7,f,ad,st,0)
 partial def pNameStmt(s:u64,m:u64):u64:=
  if systemMode()&&isTok(cell(50),"[") then (
  let e:=pBracket(pNode(5,m,0,0,0));
- if pEat(":=") then (let a:=put(s,2);let b:=put(s+2,pAsStore(e));s) else (let a:=put(s,2);let b:=put(s+2,pInfix(1,e));s)) else
+ if pEat(":=") then (let a:=put(s,2);let b:=put(s+2,pAsStore(e));s) else
+ let tok:=cell(50);let op:=pOpAssign();
+ if op!=0 then (let a:=put(s,2);let b:=put(s+2,pIdxOpAssign(e,tok,op));s) else
+ (let a:=put(s,2);let b:=put(s+2,pInfix(1,e));s)) else
  if pEat(":=") then (let a:=put(s,if whInScope(m,cell(65)) then 1 else 3);let b:=put(s+1,m);let c:=put(s+2,pExpr(1));s) else
  let tok:=cell(50);let op:=if systemMode()then pOpAssign()else 0;
  if op!=0 then(
@@ -127,7 +157,7 @@ partial def pStmt():u64:=
  if pEat("return") then (let a:=put(s,5);let b:=put(s+2,pExpr(1));s) else
  if isTok(cell(50),"if") then (
  let t:=pTake();let a:=put(s,4);let b:=put(s+1,t);let c:=put(s+2,pExpr(1));
- let d:=pNeed("then","then");let e:=put(s+4,pWhileBlock());
+ let d:=if isTok(cell(50),"{") then 0 else pNeed("then","then");let e:=put(s+4,pWhileBlock());
  let f:=put(s+5,if pEat("else") then pWhileBlock() else 0);s) else
  if pEat("while") then (
  let a:=put(s,6);let b:=put(s+1,cell(65));let c:=put(s+2,pExpr(1));
@@ -138,9 +168,13 @@ partial def pWhileStmts():u64:=
  if isTok(cell(50),"}") then 0 else
  let s:=pStmt();
  let o:=if cell(s)=3 then whPush(cell(s+1))else cell(65);
+ let z:=pEat(";");
  if isTok(cell(50),"}") then (let a:=put(65,o);s) else
- let b:=pNeed(";",";");let n:=put(s+3,pWhileStmts());let d:=put(65,o);s
+ let n:=put(s+3,pWhileStmts());let d:=put(65,o);s
 partial def pWhileBlock():u64:=if pEat("{") then (let s:=pWhileStmts();let a:=pNeed("}","}");s) else pStmt()
+partial def pBlockExpr(t:u64):u64:=
+ let q:=cell(65);let s:=pWhileStmts();let a:=pNeed("}","}");let b:=put(65,q);
+ whBody(s,0,0,0,0)
 partial def pWhileExpr(t:u64):u64:=
  let q:=cell(65);let c:=pExpr(1);let a:=pNeed("{","{");let s:=pWhileStmts();
  let b:=pNeed("}","}");let d:=put(65,q);let e:=pNeed(";",";");whDesugar(c,s,pExpr(1),0,q)

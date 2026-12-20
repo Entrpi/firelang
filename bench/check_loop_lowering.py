@@ -247,6 +247,166 @@ partial def runDiv(i: u64, n: u64, v: u64, acc: u64) : u64 :=
 partial def main(a: u64, b: u64) : u64 := runDiv(0, 8, a, b)
 '''
 
+# Round 4: imperative blocks, def, optional ;, prefix -, signed ops, subscript +=, guard nodup, xlLeafSelect.
+R4_SRC = r'''
+def clampBlock(x) {
+  y := x
+  if y <? 0 { y := 0 }
+  if y >? 100 { y := 100 }
+  y
+}
+
+def signedOps(x) {
+  c := 0
+  if x <? -1 { c += 1 }
+  if x <=? 0 { c += 2 }
+  if x >? -1 { c += 4 }
+  if x >=? 0 { c += 8 }
+  if -1 <? x { c += 16 }
+  if 0 <=? x { c += 32 }
+  c
+}
+
+def chainIf(x) {
+  if x = 1 { 10 }
+  else if x = 2 { 20 }
+  else if x = 3 { 30 }
+  else { -1 }
+}
+
+def bumpCounter(ctr) {
+  i := ctr[[0]]
+  ctr[[0]] := i + 1
+  i
+}
+
+def idxOnce(arr, ctr) {
+  arr[[bumpCounter(ctr)]] += 7
+  arr[8] += 3
+  arr[[0]] * 100 + arr[8] + ctr[[0]] * 10000
+}
+
+def guard20(x) {
+  if x = 0 { return 0 }
+  if x = 1 { return 10 }
+  if x = 2 { return 20 }
+  if x = 3 { return 30 }
+  if x = 4 { return 40 }
+  if x = 5 { return 50 }
+  if x = 6 { return 60 }
+  if x = 7 { return 70 }
+  if x = 8 { return 80 }
+  if x = 9 { return 90 }
+  if x = 10 { return 100 }
+  if x = 11 { return 110 }
+  if x = 12 { return 120 }
+  if x = 13 { return 130 }
+  if x = 14 { return 140 }
+  if x = 15 { return 150 }
+  if x = 16 { return 160 }
+  if x = 17 { return 170 }
+  if x = 18 { return 180 }
+  if x = 19 { return 190 }
+  999
+}
+
+def main() {
+  if clampBlock(-5) != 0 { return 1 }
+  if clampBlock(42) != 42 { return 2 }
+  if clampBlock(200) != 100 { return 3 }
+  if clampBlock(9223372036854775808) != 0 { return 4 }
+  if signedOps(-2) != 3 { return 5 }
+  if signedOps(-1) != 2 { return 6 }
+  if signedOps(0) != 62 { return 7 }
+  if signedOps(5) != 60 { return 8 }
+  if signedOps(9223372036854775808) != 3 { return 9 }
+  if signedOps(9223372036854775807) != 60 { return 10 }
+  if chainIf(2) != 20 { return 11 }
+  if chainIf(9) != -1 { return 12 }
+  arr := sys_calloc(4, 8)
+  ctr := sys_calloc(2, 8)
+  arr[[0]] := 5
+  arr[8] := 4
+  r := idxOnce(arr, ctr)
+  a1 := arr[8]
+  f1 := sys_free(arr)
+  f2 := sys_free(ctr)
+  if r != 11207 { return 13 }
+  if a1 != 7 { return 14 }
+  if guard20(0) != 0 { return 15 }
+  if guard20(13) != 130 { return 16 }
+  if guard20(19) != 190 { return 17 }
+  if guard20(25) != 999 { return 18 }
+  0
+}
+'''
+
+UNIT_COND_INC = r'''
+def countLt(p, n, b) {
+  i := 0
+  v := 0
+  while i < n {
+    if p[i] < b { v += 1 }
+    i += 1
+  }
+  v
+}
+def main(a, b) { countLt(a, b, 50) }
+'''
+
+UNIT_GUARD20 = r'''
+def guard20(x) {
+  if x = 0 { return 0 }
+  if x = 1 { return 10 }
+  if x = 2 { return 20 }
+  if x = 3 { return 30 }
+  if x = 4 { return 40 }
+  if x = 5 { return 50 }
+  if x = 6 { return 60 }
+  if x = 7 { return 70 }
+  if x = 8 { return 80 }
+  if x = 9 { return 90 }
+  if x = 10 { return 100 }
+  if x = 11 { return 110 }
+  if x = 12 { return 120 }
+  if x = 13 { return 130 }
+  if x = 14 { return 140 }
+  if x = 15 { return 150 }
+  if x = 16 { return 160 }
+  if x = 17 { return 170 }
+  if x = 18 { return 180 }
+  if x = 19 { return 190 }
+  999
+}
+def main(a, b) { guard20(a) }
+'''
+
+UNIT_CLAMP0 = r'''
+def clampLoop(i, n, x, acc) {
+  if i >= n { return acc }
+  c := if x <? 0 then 0 else x
+  clampLoop(i + 1, n, x, acc + c)
+}
+def main(a, b) { clampLoop(0, a, b, 0) }
+'''
+
+UNIT_SETZ_RSI = r'''
+def setBpl(i, n, p, a, b, acc) {
+  if i >= n { return acc }
+  t := p[i]
+  x := if t < a then 1 else 0
+  setBpl(i + 1, n, p, a, b, acc + x)
+}
+def main(a, b) { setBpl(0, a, b, 50, 0, 0) }
+'''
+
+UNIT_PRINTF = r'''
+def main() {
+  sys_printf("ok=%d\n", 42)
+  0
+}
+'''
+
 
 def disasm(src, arch_flags, tmp, tag):
     obj = tmp / f'{tag}.o'
@@ -304,16 +464,45 @@ def check_disasm(tmp):
         f'expected frame-free x64 subRhsInDest with neg+add:\n{x_sr_loop}'
     )
 
-    # 7. Static syscall ELF link check on --linux-x64.
+    # 7. Static syscall ELF link check with --gc-sections on --linux-x64.
     obj_elf, _ = disasm(UNIT_MOD, ['--linux-x64'], tmp, 'elf_mod')
     runtime, elf = tmp / 'runtime.o', tmp / 'mod_elf'
     gas = runpy.run_path(str(ROOT / 'bootstrap/linux_rt.py'))['GAS']
     sp.run(['llvm-mc', '-triple=x86_64-linux-gnu', '-filetype=obj', '-o', runtime],
            input=gas, text=True, check=True, timeout=30)
     sp.check_call(['ld.lld', '-nostdlib', '-static', '-e', '_start', '-z', 'noexecstack',
-                   '-z', 'noseparate-code', '--build-id=none', obj_elf, runtime, '-o', elf], timeout=30)
+                   '-z', 'separate-code', '--gc-sections', '--build-id=none', obj_elf, runtime, '-o', elf], timeout=30)
     headers = sp.check_output(['llvm-readelf', '-l', elf], text=True, timeout=10)
     assert 'INTERP' not in headers and 'DYNAMIC' not in headers, headers
+    secs = sp.check_output(['llvm-readelf', '-S', elf], text=True, timeout=10)
+    assert '.rodata' not in secs, f'expected unused printf/.rodata GCd:\n{secs}'
+
+    # 8. With printf used, .rodata is retained cleanly.
+    obj_pf, _ = disasm(UNIT_PRINTF, ['--linux-x64'], tmp, 'elf_pf')
+    elf_pf = tmp / 'pf_elf'
+    sp.check_call(['ld.lld', '-nostdlib', '-static', '-e', '_start', '-z', 'noexecstack',
+                   '-z', 'separate-code', '--gc-sections', '--build-id=none', obj_pf, runtime, '-o', elf_pf], timeout=30)
+    secs_pf = sp.check_output(['llvm-readelf', '-S', elf_pf], text=True, timeout=10)
+    assert '.rodata' in secs_pf, f'expected .rodata retained when printf used:\n{secs_pf}'
+
+    # 9. Round 4: non-exponential guard20, conditional inc SETcc+MOVZX+ADD, and clamp0 signed CMP 0.
+    obj_g20, _ = disasm(UNIT_GUARD20, ['--linux-x64'], tmp, 'g20_x64')
+    assert obj_g20.stat().st_size < 4096, f'guard20 blew up object size: {obj_g20.stat().st_size}'
+    _, x_inc = disasm(UNIT_COND_INC, ['--linux-x64'], tmp, 'inc_x64')
+    x_inc_loop = x_inc.split('\tret')[1]
+    assert 'sub\trsp,' not in x_inc_loop and '\tset' in x_inc_loop and 'movzx' in x_inc_loop, (
+        f'expected branchless SETcc+MOVZX+ADD in x64 countLt:\n{x_inc_loop}'
+    )
+    _, x_cl0 = disasm(UNIT_CLAMP0, ['--linux-x64'], tmp, 'cl0_x64')
+    x_cl0_loop = x_cl0.split('\tret')[0]
+    assert '8000000000000000' not in x_cl0_loop and 'cmov' in x_cl0_loop, (
+        f'expected unbias + cmov in x64 clampLoop:\n{x_cl0_loop}'
+    )
+    _, x_rsi = disasm(UNIT_SETZ_RSI, ['--linux-x64'], tmp, 'rsi_x64')
+    x_rsi_loop = x_rsi.split('\tret')[0]
+    assert '\tset' in x_rsi_loop and 'movzx' in x_rsi_loop, (
+        f'expected SETcc+MOVZX in x64 setBpl:\n{x_rsi_loop}'
+    )
 
 
 def main():
@@ -366,6 +555,14 @@ partial def main() : u64 := testAll(0, 7)
         rc2 = sp.run([str(exe2)], timeout=30).returncode
         if rc2 != 0:
             raise SystemExit(f'FAIL: constant div/mod check failed on case index {rc2 - 1}')
+
+        obj3 = tmp / 'r4.o'
+        obj3.write_bytes(sp.check_output([str(FIREC), '--system'], input=R4_SRC.encode(), timeout=30))
+        exe3 = tmp / 'r4'
+        sp.check_call(['/bin/sh', str(ROOT / 'bootstrap/link.sh'), 'program', str(obj3), str(exe3)], timeout=60)
+        rc3 = sp.run([str(exe3)], timeout=30).returncode
+        if rc3 != 0:
+            raise SystemExit(f'FAIL: Round 4 runtime check returned exit code {rc3}')
 
         check_disasm(tmp)
     print('PASS: loop lowering (nested while, short-circuit !/&&/||, magic div/mod, signed-bias cmp, min/max csel/cmov, static ELF)')

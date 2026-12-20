@@ -343,6 +343,96 @@ theorem x64_neg_add_eq_sub (a b : BitVec 64) : (-b) + a = a - b := by
 theorem x64_commute_sub_unsound : ∃ (a b : BitVec 64), b - a ≠ a - b :=
   ⟨0#64, 1#64, by decide⟩
 
+theorem signbit_add_involutive (c : BitVec 64) :
+    (c + 0x8000000000000000#64) + 0x8000000000000000#64 = c := by
+  rw [BitVec.add_assoc]
+  have h0 : (0x8000000000000000#64 + 0x8000000000000000#64) = 0#64 := by decide
+  rw [h0, BitVec.add_zero]
+
+theorem signed_bias_const_rhs_lt_iff_slt (a c : BitVec 64) :
+    (a + 0x8000000000000000#64).ult c = a.slt (c + 0x8000000000000000#64) := by
+  have h := signed_bias_add_lt_iff_slt a (c + 0x8000000000000000#64)
+  rw [signbit_add_involutive] at h
+  exact h
+
+theorem signed_bias_const_lhs_lt_iff_slt (c b : BitVec 64) :
+    c.ult (b + 0x8000000000000000#64) = (c + 0x8000000000000000#64).slt b := by
+  have h := signed_bias_add_lt_iff_slt (c + 0x8000000000000000#64) b
+  rw [signbit_add_involutive] at h
+  exact h
+
+theorem unbias_without_bias_unsound :
+    ∃ (a b : BitVec 64), a.ult b ≠ a.slt b := by
+  refine ⟨0xffffffffffffffff#64, 0#64, ?_⟩
+  decide
+
+theorem if_assign_select_sound {α β : Type} (c : Bool) (a b : α) (k : α → β) :
+    (if c then k a else k b) = k (if c then a else b) := by
+  cases c <;> rfl
+
+def seqOpt {α : Type} (s : Option α) (k : α) : α :=
+  match s with
+  | some r => r
+  | none => k
+
+theorem guard_return_nodup_sound {α : Type} (c : Bool) (r : α) (n : Option α) (k : α) :
+    seqOpt (if c then some r else n) k = if c then r else seqOpt n k := by
+  cases c <;> rfl
+
+theorem eager_select_trapping_arm_unsound :
+    ∃ (c : Bool) (x y : Nat),
+      (if c then some x else if y = 0 then none else some (x / y)) ≠
+      (if y = 0 then none else some (if c then x else x / y)) :=
+  ⟨true, 1, 0, by decide⟩
+
+def x64SetReg (regs : Nat → BitVec 64) (r : Nat) (v : BitVec 64) : Nat → BitVec 64 :=
+  fun k => if k = r then v else regs k
+
+def x64Cmov (s : (Nat → BitVec 64) × Bool) (dst src : Nat) : (Nat → BitVec 64) × Bool :=
+  (if s.2 then x64SetReg s.1 dst (s.1 src) else s.1, s.2)
+
+theorem x64_cmp_first_cmov_sound (regs : Nat → BitVec 64) (a b vm vn : BitVec 64)
+    (l t2 : Nat) (hneq : l ≠ t2) :
+    let s0 := (regs, a.slt b)
+    let s1 := (x64SetReg s0.1 l vn, s0.2)
+    let s2 := (x64SetReg s1.1 t2 vm, s1.2)
+    let s3 := x64Cmov s2 l t2
+    s3.1 l = if a.slt b then vm else vn := by
+  cases h : a.slt b <;> simp [x64Cmov, x64SetReg, hneq]
+
+theorem x64_cmp_first_cond_inc_sound (regs : Nat → BitVec 64) (a b : BitVec 64)
+    (l vr : Nat) (hneq : l ≠ vr) :
+    let f := a.slt b
+    let bval := if f then 1#64 else 0#64
+    let s1 := x64SetReg regs l bval
+    let res := s1 l + s1 vr
+    res = regs vr + (if f then 1#64 else 0#64) := by
+  dsimp [x64SetReg]
+  simp only [↓reduceIte, Ne.symm hneq]
+  rw [BitVec.add_comm]
+
+theorem x64_materialize_before_cmp_clobber_unsound :
+    ∃ (a : BitVec 64), a.slt 0#64 = true ∧ (if a.slt 0#64 then a else a) ≠ 0#64 :=
+  ⟨0xffffffffffffffff#64, by decide, by decide⟩
+
+theorem idx_op_assign_single_eval_sound {σ : Type} (s0 : σ)
+    (addrOf : σ → Nat × σ) (mem : σ → Nat → BitVec 64)
+    (setMem : σ → Nat → BitVec 64 → σ) (op : BitVec 64 → BitVec 64 → BitVec 64) (v : BitVec 64) :
+    (let p := addrOf s0
+     setMem p.2 p.1 (op (mem p.2 p.1) v)) =
+    setMem (addrOf s0).2 (addrOf s0).1 (op (mem (addrOf s0).2 (addrOf s0).1) v) := rfl
+
+theorem idx_op_assign_double_eval_unsound :
+    let next (st : Nat) : Nat × Nat := (st, st + 1)
+    let readMem (i : Nat) : Nat := if i = 0 then 10 else 20
+    let singleAddr := (next 0).1
+    let singleWrite := (singleAddr, readMem singleAddr + 1)
+    let (rAddr, st1) := next 0
+    let (wAddr, _st2) := next st1
+    let doubleWrite := (wAddr, readMem rAddr + 1)
+    singleWrite ≠ doubleWrite := by
+  decide
+
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``while_liveness_lfp_fixed,
@@ -363,7 +453,19 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``pure_minmax_csel_sound,
     ``impure_minmax_dedup_unsound,
     ``x64_neg_add_eq_sub,
-    ``x64_commute_sub_unsound
+    ``x64_commute_sub_unsound,
+    ``signbit_add_involutive,
+    ``signed_bias_const_rhs_lt_iff_slt,
+    ``signed_bias_const_lhs_lt_iff_slt,
+    ``unbias_without_bias_unsound,
+    ``if_assign_select_sound,
+    ``guard_return_nodup_sound,
+    ``eager_select_trapping_arm_unsound,
+    ``x64_cmp_first_cmov_sound,
+    ``x64_cmp_first_cond_inc_sound,
+    ``x64_materialize_before_cmp_clobber_unsound,
+    ``idx_op_assign_single_eval_sound,
+    ``idx_op_assign_double_eval_unsound
   ]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"
