@@ -1,4 +1,4 @@
-// Thin Metal 3.2 / 4.0 device context, library/pipeline compilation, barriers & sync.
+// Thin Metal 3.2 / 4.0 / 4.1 device context, library/pipeline compilation, barriers & sync.
 #include "sys_metal_internal.h"
 
 #include <stdarg.h>
@@ -129,6 +129,20 @@ uint64_t fire_sys_metal_open(void) {
     return 0;
 }
 
+static int metal_msl41_enabled(void) {
+    const char *env = getenv("FIRE_METAL_MSL40");
+    if (env && strcmp(env, "1") == 0) return 0;
+#if defined(__MAC_27_0)
+    if (@available(macOS 27.0, *)) return 1;
+#endif
+    return 0;
+}
+
+static int metal_fast_math_enabled(void) {
+    const char *env = getenv("FIRE_METAL_FAST_MATH");
+    return (env && strcmp(env, "1") == 0) ? 1 : 0;
+}
+
 uint64_t fire_sys_metal_load_lib(uint64_t ctx, uint64_t path_h, uint64_t path_off, uint64_t path_len, uint64_t ver) {
     if (ver != 3 && ver != 4) fire_sys_fatal("Metal.loadLib version must be 3 or 4");
     if (@available(macOS 26.0, *)) {
@@ -149,8 +163,17 @@ uint64_t fire_sys_metal_load_lib(uint64_t ctx, uint64_t path_h, uint64_t path_of
                 NSString *src = [NSString stringWithContentsOfFile:nsPath encoding:NSUTF8StringEncoding error:&err];
                 if (!src) { fire_metal_set_errf("Failed reading %s: %s", path, err.localizedDescription.UTF8String ?: "read error"); return 0; }
                 MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
-                opts.languageVersion = (ver == 4) ? MTLLanguageVersion4_0 : MTLLanguageVersion3_2;
-                opts.mathMode = MTLMathModeSafe;
+                if (ver == 4) {
+                    opts.languageVersion = MTLLanguageVersion4_0;
+#if defined(__MAC_27_0)
+                    if (@available(macOS 27.0, *)) {
+                        if (metal_msl41_enabled()) opts.languageVersion = MTLLanguageVersion4_1;
+                    }
+#endif
+                } else {
+                    opts.languageVersion = MTLLanguageVersion3_2;
+                }
+                opts.mathMode = metal_fast_math_enabled() ? MTLMathModeRelaxed : MTLMathModeSafe;
                 lib = [c->device newLibraryWithSource:src options:opts error:&err];
                 if (!lib) { fire_metal_set_errf("Metal compile failed (%s): %s", path, err.localizedDescription.UTF8String ?: "compile error"); return 0; }
             }
@@ -293,9 +316,12 @@ uint64_t fire_sys_metal_info(uint64_t ctx, uint64_t which) {
         FireMetalCtx *c = fire_metal_get_ctx(ctx);
         if (!c) return 0;
         if (which == 0) {
-            static const MTLGPUFamily fams[] = { MTLGPUFamilyApple11, MTLGPUFamilyApple10, MTLGPUFamilyApple9, MTLGPUFamilyApple8, MTLGPUFamilyApple7, MTLGPUFamilyApple6 };
-            static const uint64_t ids[] = { 11, 10, 9, 8, 7, 6 };
-            for (size_t i = 0; i < 6; ++i) if ([c->device supportsFamily:fams[i]]) return ids[i];
+#if defined(__MAC_27_0)
+            if ([c->device supportsFamily:MTLGPUFamilyApple11]) return 11;
+#endif
+            static const MTLGPUFamily fams[] = { MTLGPUFamilyApple10, MTLGPUFamilyApple9, MTLGPUFamilyApple8, MTLGPUFamilyApple7, MTLGPUFamilyApple6 };
+            static const uint64_t ids[] = { 10, 9, 8, 7, 6 };
+            for (size_t i = 0; i < 5; ++i) if ([c->device supportsFamily:fams[i]]) return ids[i];
             return 0;
         }
         if (which == 1) return c->device.supportsRaytracing ? 1u : 0u;
@@ -304,6 +330,7 @@ uint64_t fire_sys_metal_info(uint64_t ctx, uint64_t which) {
         if (which == 4) return c->device.hasUnifiedMemory ? 1u : 0u;
         if (which == 5) return (uint64_t)c->device.currentAllocatedSize;
         if (which == 6) return (uint64_t)c->device.maxThreadsPerThreadgroup.width;
+        if (which == 7) return (metal_msl41_enabled() && [c->device supportsFamily:MTLGPUFamilyApple10]) ? 1u : 0u;
     } return 0;
 }
 
