@@ -16,6 +16,9 @@
 //                              bit 1 (2): BLOCKWISE (iOS18 shift_scale vs affine)
 //                              bit 2 (4): UNSCALED (no 1/8 input, 8x output factor)
 //                              bit 3 (8): FORCE_RECOMPILE (rebuild cached model)
+//                              bit 4 (16): PRELOAD_BATCH (parallel warm load of
+//                                          reserved=n_keys u64 cache_keys appended
+//                                          after cache_dir; returns preloaded count)
 //  12       4   H              hidden channels (input/output [1, H, 1, S] fp16)
 //  16       4   F              FFN intermediate channels (F_ane)
 //  20       4   S              sequence/chunk spatial width
@@ -51,6 +54,7 @@ enum {
     FIRE_FANE_FLAG_BLOCKWISE = 1u << 1,
     FIRE_FANE_FLAG_UNSCALED = 1u << 2,
     FIRE_FANE_FLAG_FORCE_RECOMPILE = 1u << 3,
+    FIRE_FANE_FLAG_PRELOAD_BATCH = 1u << 4,
     FIRE_ANE_BIND_BYTES = 16u
 };
 

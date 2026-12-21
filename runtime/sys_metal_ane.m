@@ -10,7 +10,12 @@
 #include "sys_metal_ane_mil.h"
 #include "sys_metal_internal.h"
 
-enum { FIRE_ANE_MAX_MODELS = 256, FIRE_ANE_MAX_JOBS = 256, FIRE_ANE_MAX_BINDS = 32 };
+enum {
+    FIRE_ANE_MAX_MODELS = 256,
+    FIRE_ANE_MAX_JOBS = 256,
+    FIRE_ANE_MAX_BINDS = 32,
+    FIRE_ANE_PRELOAD_WORKERS = 8
+};
 
 typedef struct {
     MLModel *model;
@@ -18,6 +23,21 @@ typedef struct {
     NSArray<NSArray<NSNumber *> *> *in_shapes, *out_shapes;
     NSString *temp_path;
 } FireAneModel;
+
+typedef struct {
+    uint64_t key;
+    NSString *path;
+    FireAneModel model;
+} FireAnePreloadEntry;
+
+typedef struct {
+    uint64_t key;
+    NSString *path;
+    NSURL *url;
+    FireAneModel model;
+    int ok;
+    char err[256];
+} FireAnePreloadSlot;
 
 typedef struct {
     CVPixelBufferRef pb;
@@ -41,6 +61,8 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     id<MTLSharedEvent> done_event;
     uint64_t job_seq, contiguous_done, tmp_counter;
     FireAneModel models[FIRE_ANE_MAX_MODELS];
+    FireAnePreloadEntry preloads[FIRE_ANE_MAX_MODELS];
+    int preload_cnt;
     FireAneBuf bufs[FIRE_METAL_MAX_BUFS];
     FireAneJob jobs[FIRE_ANE_MAX_JOBS];
 } FireAneState;
@@ -63,6 +85,15 @@ static void release_model_slot(FireAneModel *m) {
     if (m->temp_path) { [[NSFileManager defaultManager] removeItemAtPath:m->temp_path error:nil]; m->temp_path = nil; }
 }
 
+static void clear_preloads(FireAneState *st) API_AVAILABLE(macos(26.0)) {
+    for (int i = 0; i < st->preload_cnt; ++i) {
+        release_model_slot(&st->preloads[i].model);
+        st->preloads[i].path = nil;
+        st->preloads[i].key = 0;
+    }
+    st->preload_cnt = 0;
+}
+
 static void ane_cleanup_cb(void *raw, uint64_t buf_h) {
     if (!raw) return;
     if (@available(macOS 26.0, *)) { @autoreleasepool {
@@ -76,6 +107,7 @@ static void ane_cleanup_cb(void *raw, uint64_t buf_h) {
             return;
         }
         for (int i = 0; i < FIRE_ANE_MAX_JOBS; ++i) { if (st->jobs[i].seq && !st->jobs[i].waited) drain_job(&st->jobs[i]); st->jobs[i].sem = nil; }
+        clear_preloads(st);
         for (int i = 1; i < FIRE_ANE_MAX_MODELS; ++i) release_model_slot(&st->models[i]);
         for (int i = 1; i < FIRE_METAL_MAX_BUFS; ++i) release_buf_slot(&st->bufs[i]);
         st->ev_listener = nil; st->done_event = nil; st->ane_queue = nil;
@@ -98,20 +130,18 @@ static FireAneState *ane_ensure_state(FireMetalCtx *c) API_AVAILABLE(macos(26.0)
     return st;
 }
 
-static uint64_t register_mlmodel(FireAneState *st, NSURL *url, NSString *temp_path) API_AVAILABLE(macos(26.0)) {
-    int slot = 0;
-    for (int i = 1; i < FIRE_ANE_MAX_MODELS; ++i) if (!st->models[i].model) { slot = i; break; }
-    if (!slot) {
-        if (temp_path) [[NSFileManager defaultManager] removeItemAtPath:temp_path error:nil];
-        fire_metal_set_err("ANE model table full"); return 0;
-    }
+// Thread-safe CoreML model load helper: NEVER calls fire_sys_store_*,
+// NEVER calls fire_metal_set_err* (_Thread_local), NEVER touches st->* or c->*.
+static int build_ane_model_from_url(NSURL *url, NSString *temp_path, FireAneModel *out,
+                                    char *err_buf, size_t err_cap) API_AVAILABLE(macos(26.0)) {
     MLModelConfiguration *cfg = [[MLModelConfiguration alloc] init];
     cfg.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
     NSError *err = nil;
     MLModel *model = [MLModel modelWithContentsOfURL:url configuration:cfg error:&err];
     if (!model) {
-        if (temp_path) [[NSFileManager defaultManager] removeItemAtPath:temp_path error:nil];
-        fire_metal_set_errf("CoreML load failed: %s", err.localizedDescription.UTF8String ?: "unknown"); return 0;
+        if (err_buf && err_cap > 0)
+            snprintf(err_buf, err_cap, "CoreML load failed: %s", err.localizedDescription.UTF8String ?: "unknown");
+        return 0;
     }
     NSDictionary<NSString *, MLFeatureDescription *> *inD = model.modelDescription.inputDescriptionsByName;
     NSDictionary<NSString *, MLFeatureDescription *> *outD = model.modelDescription.outputDescriptionsByName;
@@ -121,8 +151,150 @@ static uint64_t register_mlmodel(FireAneState *st, NSURL *url, NSString *temp_pa
     NSMutableArray<NSArray<NSNumber *> *> *outS = [NSMutableArray arrayWithCapacity:outN.count];
     for (NSString *k in inN) [inS addObject:(inD[k].multiArrayConstraint.shape ?: @[])];
     for (NSString *k in outN) [outS addObject:(outD[k].multiArrayConstraint.shape ?: @[])];
-    st->models[slot] = (FireAneModel){ model, inN, outN, inS, outS, temp_path };
+    *out = (FireAneModel){ model, inN, outN, inS, outS, temp_path };
+    return 1;
+}
+
+static uint64_t register_loaded_model(FireAneState *st, FireAneModel *m) API_AVAILABLE(macos(26.0)) {
+    int slot = 0;
+    for (int i = 1; i < FIRE_ANE_MAX_MODELS; ++i) if (!st->models[i].model) { slot = i; break; }
+    if (!slot) {
+        release_model_slot(m);
+        fire_metal_set_err("ANE model table full");
+        return 0;
+    }
+    st->models[slot] = *m;
+    *m = (FireAneModel){0};
     return (uint64_t)slot;
+}
+
+static uint64_t register_mlmodel(FireAneState *st, NSURL *url, NSString *temp_path) API_AVAILABLE(macos(26.0)) {
+    int slot = 0;
+    for (int i = 1; i < FIRE_ANE_MAX_MODELS; ++i) if (!st->models[i].model) { slot = i; break; }
+    if (!slot) {
+        if (temp_path) [[NSFileManager defaultManager] removeItemAtPath:temp_path error:nil];
+        fire_metal_set_err("ANE model table full"); return 0;
+    }
+    FireAneModel m = {0};
+    char err_buf[256] = {0};
+    if (!build_ane_model_from_url(url, temp_path, &m, err_buf, sizeof(err_buf))) {
+        if (temp_path) [[NSFileManager defaultManager] removeItemAtPath:temp_path error:nil];
+        fire_metal_set_err(err_buf[0] ? err_buf : "CoreML load failed");
+        return 0;
+    }
+    st->models[slot] = m;
+    return (uint64_t)slot;
+}
+
+static uint64_t claim_preloaded_model(FireAneState *st, uint64_t key, NSString *cPath) API_AVAILABLE(macos(26.0)) {
+    if (!cPath || st->preload_cnt <= 0) return 0;
+    for (int i = 0; i < st->preload_cnt; ++i) {
+        if (st->preloads[i].key == key && st->preloads[i].model.model &&
+            st->preloads[i].path && [st->preloads[i].path isEqualToString:cPath]) {
+            FireAneModel m = st->preloads[i].model;
+            st->preloads[i].model = (FireAneModel){0};
+            st->preloads[i].path = nil;
+            st->preloads[i].key = 0;
+            return register_loaded_model(st, &m);
+        }
+    }
+    return 0;
+}
+
+static uint64_t preload_fane_batch(FireAneState *st, const FireFaneHeader *h,
+                                   const uint8_t *spec, uint64_t spec_len) API_AVAILABLE(macos(26.0)) {
+    uint32_t n_keys = h->reserved;
+    if (!n_keys || n_keys > FIRE_ANE_MAX_MODELS) {
+        fire_metal_set_err("FANE PRELOAD_BATCH n_keys out of range"); return 0;
+    }
+    if (!h->cache_dir_len || h->cache_dir_len > 1024) {
+        fire_metal_set_err("FANE PRELOAD_BATCH requires non-empty cache_dir"); return 0;
+    }
+    uint64_t keys_off = FIRE_FANE_HDR_BYTES + (uint64_t)h->cache_dir_len;
+    if (keys_off > spec_len || (uint64_t)n_keys * 8ull > spec_len - keys_off) {
+        fire_metal_set_err("FANE PRELOAD_BATCH keys array out of bounds"); return 0;
+    }
+    NSString *cDir = [[NSString alloc] initWithBytes:spec + FIRE_FANE_HDR_BYTES length:h->cache_dir_len encoding:NSUTF8StringEncoding];
+    if (!cDir) { fire_metal_set_err("FANE invalid UTF-8 cache_dir"); return 0; }
+
+    clear_preloads(st);
+
+    FireAnePreloadSlot *slots = (FireAnePreloadSlot *)calloc(n_keys, sizeof(FireAnePreloadSlot));
+    if (!slots) { fire_metal_set_err("OOM FANE preload slots"); return 0; }
+
+    // Phase 1 (caller thread only): resolve cached paths before spawning workers.
+    NSFileManager *fm = [NSFileManager defaultManager];
+    const uint8_t *keys_ptr = spec + keys_off;
+    size_t n_valid = 0;
+    for (uint32_t i = 0; i < n_keys; ++i) {
+        uint64_t k = 0;
+        memcpy(&k, keys_ptr + (size_t)i * 8u, 8u);
+        NSString *cPath = [cDir stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"fane_%016llx.mlmodelc", (unsigned long long)k]];
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:cPath isDirectory:&isDir] && isDir) {
+            slots[i].key = k;
+            slots[i].path = cPath;
+            slots[i].url = [NSURL fileURLWithPath:cPath];
+            n_valid++;
+        }
+    }
+
+    if (n_valid == 0) {
+        free(slots);
+        return 0;
+    }
+
+    // Phase 2 (workers): strictly thread-safe CoreML loads into disjoint slots[idx].
+    size_t n_workers = (n_valid < (size_t)FIRE_ANE_PRELOAD_WORKERS) ? n_valid : (size_t)FIRE_ANE_PRELOAD_WORKERS;
+    if (n_workers <= 1) {
+        for (uint32_t i = 0; i < n_keys; ++i) {
+            if (!slots[i].url) continue;
+            @autoreleasepool {
+                if (build_ane_model_from_url(slots[i].url, nil, &slots[i].model, slots[i].err, sizeof(slots[i].err)))
+                    slots[i].ok = 1;
+            }
+        }
+    } else {
+        _Atomic size_t next_idx = 0;
+        _Atomic size_t *next_ptr = &next_idx;
+        dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+        dispatch_apply(n_workers, q, ^(size_t worker_id) {
+            (void)worker_id;
+            while (1) {
+                size_t idx = atomic_fetch_add_explicit(next_ptr, 1, memory_order_relaxed);
+                if (idx >= (size_t)n_keys) break;
+                if (!slots[idx].url) continue;
+                @autoreleasepool {
+                    if (build_ane_model_from_url(slots[idx].url, nil, &slots[idx].model,
+                                                 slots[idx].err, sizeof(slots[idx].err))) {
+                        slots[idx].ok = 1;
+                    }
+                }
+            }
+        });
+    }
+
+    // Phase 3 (caller thread only): commit loaded models to st->preloads[] and clean up.
+    int out_cnt = 0;
+    char first_err[256] = {0};
+    for (uint32_t i = 0; i < n_keys; ++i) {
+        if (slots[i].ok) {
+            st->preloads[out_cnt].key = slots[i].key;
+            st->preloads[out_cnt].path = slots[i].path;
+            st->preloads[out_cnt].model = slots[i].model;
+            out_cnt++;
+        } else if (slots[i].err[0] && !first_err[0]) {
+            memcpy(first_err, slots[i].err, sizeof(first_err));
+        }
+        slots[i].model = (FireAneModel){0};
+        slots[i].path = nil;
+        slots[i].url = nil;
+    }
+    free(slots);
+    st->preload_cnt = out_cnt;
+    if (out_cnt == 0 && first_err[0]) fire_metal_set_err(first_err);
+    return (uint64_t)out_cnt;
 }
 
 static const void *resolve_weight(FireMetalCtx *c, uint64_t ctx, const uint8_t *spec, uint64_t spec_len,
@@ -147,12 +319,17 @@ static uint64_t load_fane_spec(FireMetalCtx *c, FireAneState *st, uint64_t ctx,
     if (h.cache_dir_len > 1024 || FIRE_FANE_HDR_BYTES + (uint64_t)h.cache_dir_len > spec_len) {
         fire_metal_set_err("FANE cache_dir_len out of bounds"); return 0;
     }
+    if (h.flags & FIRE_FANE_FLAG_PRELOAD_BATCH) return preload_fane_batch(st, &h, spec, spec_len);
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *cDir = nil, *cPath = nil;
     if (h.cache_dir_len > 0) {
         cDir = [[NSString alloc] initWithBytes:spec + FIRE_FANE_HDR_BYTES length:h.cache_dir_len encoding:NSUTF8StringEncoding];
         if (!cDir) { fire_metal_set_err("FANE invalid UTF-8 cache_dir"); return 0; }
         cPath = [cDir stringByAppendingPathComponent:[NSString stringWithFormat:@"fane_%016llx.mlmodelc", (unsigned long long)h.cache_key]];
+    }
+    if (cPath && !(h.flags & FIRE_FANE_FLAG_FORCE_RECOMPILE)) {
+        uint64_t pre = claim_preloaded_model(st, h.cache_key, cPath);
+        if (pre) return pre;
     }
     BOOL isDir = NO, cached = (cPath && [fm fileExistsAtPath:cPath isDirectory:&isDir] && isDir);
     if (h.flags & FIRE_FANE_FLAG_CACHE_ONLY) return cached ? register_mlmodel(st, [NSURL fileURLWithPath:cPath], nil) : 0;
