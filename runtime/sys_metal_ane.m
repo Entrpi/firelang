@@ -12,7 +12,7 @@
 
 enum {
     FIRE_ANE_MAX_MODELS = 256,
-    FIRE_ANE_MAX_JOBS = 256,
+    FIRE_ANE_MAX_JOBS = 4096,
     FIRE_ANE_MAX_BINDS = 32,
     FIRE_ANE_PRELOAD_WORKERS = 8
 };
@@ -496,9 +496,13 @@ uint64_t fire_sys_metal_ane_submit(uint64_t ctx, uint64_t ane_h, uint64_t bind_s
             if (had_open && waitVal > 0) [c->queue waitForEvent:c->event value:waitVal];
         }
 
-        uint64_t jseq = ++st->job_seq;
+        uint64_t jseq = st->job_seq + 1;
         FireAneJob *job = &st->jobs[(jseq - 1) % FIRE_ANE_MAX_JOBS];
-        if (job->seq && !job->waited && !drain_job(job)) return 0;
+        if (job->seq && !job->waited) {
+            if (!drain_job(job)) return 0;
+            if (!job->ok) { fire_metal_set_err(job->err[0] ? job->err : "ANE prediction failed"); return 0; }
+        }
+        st->job_seq = jseq;
         if (!job->sem) job->sem = dispatch_semaphore_create(0);
         job->seq = jseq; job->ane_h = ane_h; job->waited = 0; job->ok = 0; job->err[0] = '\0';
         atomic_store_explicit(&job->state, 1, memory_order_release);
