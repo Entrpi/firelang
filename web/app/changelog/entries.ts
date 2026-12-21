@@ -29,11 +29,53 @@ const RELEASES_BASE = 'https://github.com/justrach/firelang/releases/tag/';
 
 export const changelog: ReleaseEntry[] = [
   {
+    version: '0.0.3.12',
+    tag: 'v0.0.3.12',
+    date: '21 December 2026',
+    isoDate: '2026-12-21',
+    latest: true,
+    title: 'Cross-OS SIMD byte idioms, Slice/ByteBuf register-loop promotion & inlining, and 180 audited Lean 4 proofs',
+    summary:
+      'Lands generic x86-64 SSE2 and ARM64 NEON byte-slice/fill lowering across all six OS/CPU targets, Slice/MutSlice and linear ByteBuf register-loop promotion with zero-frame inner-loop inlining and destination coalescing, a thread-local ByteBuf pool with ByteBuf.fill/reserve/push64 and bytesWordsLt, zero-frame volatile-only register safety fixes on x86-64, and six new Lean 4 soundness modules (180 audited compiler-pass theorems across 11 modules; 14 proofs/*.lean files total).',
+    metrics: [
+      { label: 'Lean 4 theorems', value: '180 audited' },
+      { label: 'Lean modules', value: '14 / 14' },
+      { label: 'Drop-in parity', value: '192 / 192' },
+      { label: 'SIMD & loop targets', value: '6 OS×CPU' },
+    ],
+    highlights: [
+      {
+        category: 'Compiler',
+        title: 'Cross-OS x86-64 SSE2 and ARM64 NEON byte-slice & fill lowering',
+        detail:
+          'Adds bootstrap/xbytes.fire for generic SSE2 byteFind, byteFindEither, byteEqual, byteCopy, and 32B-unrolled fill64 with Win64 volatile XMM0..XMM5 discipline, alongside ARM64 NEON byte/word fill parity across macOS, Linux, and Windows on x64 and ARM64.',
+      },
+      {
+        category: 'Compiler',
+        title: 'Slice/MutSlice and linear ByteBuf register-loop promotion, inner-loop inlining & coalescing',
+        detail:
+          'Adds a 16-bit cell(259) busy GPR mask, secondary %r14 slice pinning, preheader invariant hoisting with cell(283) pin mask, transitive scale-8 alias liveness, conditional caller-save framing, zero-frame promoted-ByteBuf inner loop inlining with peeled capacity guards, and destination coalescing. Also fixes in-place axpy2 SSE2 mulpd/movupd dispatch (lqLM) and hardens xlF/xlFreeAD so zero-frame x86-64 loops only allocate volatile registers.',
+      },
+      {
+        category: 'Runtime',
+        title: 'Thread-local ByteBuf pool, ByteBuf.fill/reserve/push64 & bytesWordsLt',
+        detail:
+          'Adds a bounded _Thread_local LIFO ByteBuf pool (with zero-frame warm len==0 fast path), ByteBuf.fill, ByteBuf.reserve, and ByteBuf.push64 to runtime/os.{h,c} (439 lines) and the merged full Win32 runtime/os_win.c, preserving all v0.0.3.10/v0.0.3.11 features (#106, #108, #109).',
+      },
+      {
+        category: 'Formal Proofs',
+        title: 'Six new model-level Lean 4 modules (180 audited compiler-pass theorems across 14 files)',
+        detail:
+          'Adds SimdBytes.lean, LoopReg.lean, LoopInline.lean, LoopBranchBuf.lean, LoopCoalesce.lean, and SliceBufLoop.lean alongside LoopLowering.lean (180 Lean.collectAxioms-audited compiler-pass theorems across 11 modules; 14 proofs/*.lean files with 234 total theorem declarations and zero sorry/admit/axiom).',
+      },
+    ],
+    releaseUrl: RELEASES_BASE + 'v0.0.3.12',
+  },
+  {
     version: '0.0.3.11',
     tag: 'v0.0.3.11',
     date: '20 December 2026',
     isoDate: '2026-12-20',
-    latest: true,
     title: 'Native Fire tools for macOS, Linux and Windows',
     summary: 'The x64 and ARM64 kits now build fgrep, ffd, fdu, fjq and fawk from the same checked Fire sources. The utilities run without a Fire installation.',
     highlights: [

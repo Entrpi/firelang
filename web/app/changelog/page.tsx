@@ -45,7 +45,10 @@ export default function Changelog() {
             obligations replayed with <code>./fire verify</code> are dual-checked in stock Lean 4 (
             <code>proofs/Replay.lean</code>). The new Lean 4 modules (
             <code>JumpThread.lean</code>, <code>BranchCse.lean</code>, <code>X64Probe.lean</code>,{' '}
-            <code>CodegenSafety.lean</code>, <code>LoopLowering.lean</code>)
+            <code>CodegenSafety.lean</code>, <code>LoopLowering.lean</code>,{' '}
+            <code>SimdBytes.lean</code>, <code>LoopReg.lean</code>, <code>LoopInline.lean</code>,{' '}
+            <code>LoopBranchBuf.lean</code>, <code>LoopCoalesce.lean</code>,{' '}
+            <code>SliceBufLoop.lean</code>)
             are <strong>model-level</strong> proofs of pass invariants and counterexamples—they do
             not yet verify the full self-hosted compiler (<code>bootstrap/*.fire</code>, trusted{' '}
             <code>--system</code> mode). Every pure-Fire CLI discloses its thin C runtime imports (
