@@ -62,13 +62,33 @@ FireByteBuf *fire_os_arg_copy(uint64_t i, FireByteBuf *dst) {
 }
 _Noreturn void fire_os_exit(uint64_t code) { fflush(NULL); exit((int)(code & 0xffU)); }
 
-FireByteBuf *fire_os_buf_alloc(uint64_t len) {
+#ifdef _MSC_VER
+#define FIRE_TLS __declspec(thread)
+#else
+#define FIRE_TLS _Thread_local
+#endif
+typedef struct { FireByteBuf *b[8]; uint32_t n; } BufPool;
+static FIRE_TLS BufPool g_pool;
+
+static FireByteBuf *buf_alloc_fill(uint64_t len, int val) {
     if (len > FIRE_OS_MAX_BYTES) os_fatal("ByteBuf size overflow");
+    BufPool *pl = &g_pool;
+    if (len <= 65536 && pl->n > 0) {
+        FireByteBuf *b = pl->b[--pl->n];
+        if (len > b->cap) { uint8_t *p = realloc(b->data, (size_t)len); if (!p) os_fatal("cannot allocate ByteBuf data"); b->data = p; b->cap = len; }
+        if (len > 0) memset(b->data, val, (size_t)len);
+        b->len = len; b->error = 0; return b;
+    }
     FireByteBuf *b = calloc(1, sizeof(FireByteBuf));
     if (!b) os_fatal("cannot allocate ByteBuf");
-    if (len > 0) { if (!(b->data = calloc(1, (size_t)len))) os_fatal("cannot allocate ByteBuf data"); b->len = b->cap = len; }
+    if (len > 0) { if (!(b->data = val ? malloc((size_t)len) : calloc(1, (size_t)len))) os_fatal("cannot allocate ByteBuf data"); if (val) memset(b->data, val, (size_t)len); b->len = b->cap = len; }
     return b;
 }
+FireByteBuf *fire_os_buf_alloc(uint64_t len) {
+    if (len == 0 && g_pool.n > 0) { FireByteBuf *b = g_pool.b[--g_pool.n]; b->len = 0; b->error = 0; return b; }
+    return buf_alloc_fill(len, 0);
+}
+FireByteBuf *fire_os_buf_fill(uint64_t len, uint64_t v) { return buf_alloc_fill(len, (int)(v & 0xffU)); }
 uint64_t fire_os_buf_len(const FireByteBuf *b) { if (!b) os_fatal("null ByteBuf"); return b->len; }
 uint64_t fire_os_buf_cap(const FireByteBuf *b) { if (!b) os_fatal("null ByteBuf"); return b->cap; }
 FireByteBuf *fire_os_buf_grow(FireByteBuf *b, uint64_t n) {
@@ -76,10 +96,21 @@ FireByteBuf *fire_os_buf_grow(FireByteBuf *b, uint64_t n) {
     if (n <= b->len) return b;
     buf_ensure_cap(b, n); memset(b->data + b->len, 0, (size_t)(n - b->len)); b->len = n; return b;
 }
+FireByteBuf *fire_os_buf_reserve(FireByteBuf *b, uint64_t cap) {
+    if (!b || cap > FIRE_OS_MAX_BYTES) os_fatal("ByteBuf reserve invalid");
+    if (cap > b->cap || b->error) buf_ensure_cap(b, cap);
+    return b;
+}
 FireByteBuf *fire_os_buf_trunc(FireByteBuf *b, uint64_t n) {
     if (!b || n > b->len) os_fatal("ByteBuf truncate out of bounds"); b->len = n; return b;
 }
-uint64_t fire_os_buf_free(FireByteBuf *b) { if (b) { if (b->error) UnmapViewOfFile(b->data); else free(b->data); free(b); } return 0; }
+uint64_t fire_os_buf_free(FireByteBuf *b) {
+    if (!b) return 0;
+    BufPool *pl = &g_pool;
+    if (!b->error && b->cap > 0 && b->cap <= 65536 && pl->n < 8) { pl->b[pl->n++] = b; return 0; }
+    if (b->error) UnmapViewOfFile(b->data); else free(b->data);
+    free(b); return 0;
+}
 uint64_t fire_os_buf_get(const FireByteBuf *b, uint64_t i) {
     if (!b || i >= b->len) os_fatal("ByteBuf index out of bounds"); return (uint64_t)b->data[i];
 }
@@ -95,6 +126,12 @@ FireByteBuf *fire_os_buf_copy(FireByteBuf *dst, uint64_t d, const FireBytes *src
 FireByteBuf *fire_os_buf_push(FireByteBuf *b, uint64_t byte) {
     if (!b || b->len >= FIRE_OS_MAX_BYTES) os_fatal("ByteBuf push overflow");
     buf_ensure_cap(b, b->len + 1); b->data[b->len++] = (uint8_t)(byte & 0xffU); return b;
+}
+FireByteBuf *fire_os_buf_push64(FireByteBuf *b, uint64_t val) {
+    if (!b || b->len > FIRE_OS_MAX_BYTES - 8) os_fatal("ByteBuf push64 overflow");
+    buf_ensure_cap(b, b->len + 8);
+    memcpy(b->data + b->len, &val, 8);
+    b->len += 8; return b;
 }
 FireByteBuf *fire_os_buf_append(FireByteBuf *b, const FireBytes *src) {
     if (!b || !src || (src->len > 0 && !src->ptr)) os_fatal("ByteBuf append invalid");

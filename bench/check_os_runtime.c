@@ -117,7 +117,7 @@ static void test_cli(void) {
 static void test_bytebuf(void) {
     CHECK(fire_os_buf_free(NULL) == 0);
     FireByteBuf *b = fire_os_buf_alloc(0);
-    CHECK(fire_os_buf_len(b) == 0 && fire_os_buf_cap(b) == 0);
+    CHECK(fire_os_buf_len(b) == 0 && b->error == 0 && (fire_os_buf_cap(b) == 0 ? b->data == NULL : b->data != NULL));
 
     b = fire_os_buf_grow(b, 10);
     CHECK(fire_os_buf_len(b) == 10 && fire_os_buf_cap(b) >= 10);
@@ -622,7 +622,7 @@ static void test_wave3a_os(const char *root) {
     /* 0-byte regular file */
     efd = expect_ok(fire_os_open(&fb_empty, FIRE_O_RDONLY, 0));
     FireByteBuf *eb = (FireByteBuf *)(uintptr_t)expect_ok(fire_os_map_file(efd));
-    CHECK(eb->len == 0 && eb->cap == 0 && eb->error == 0);
+    CHECK(eb->len == 0 && eb->error == 0 && (eb->cap == 0 ? eb->data == NULL : eb->data != NULL));
     CHECK(fire_os_buf_free(eb) == 0 && fire_os_close(efd) == 0);
 
     /* Pipe + dir + bad fd fallbacks */

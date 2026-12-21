@@ -98,9 +98,11 @@ _Noreturn void fire_os_exit(uint64_t code);
 
 /* ByteBuf */
 FireByteBuf *fire_os_buf_alloc(uint64_t len);
+FireByteBuf *fire_os_buf_fill(uint64_t len, uint64_t byte_val);
 uint64_t fire_os_buf_len(const FireByteBuf *buf);
 uint64_t fire_os_buf_cap(const FireByteBuf *buf);
 FireByteBuf *fire_os_buf_grow(FireByteBuf *buf, uint64_t new_len);
+FireByteBuf *fire_os_buf_reserve(FireByteBuf *buf, uint64_t min_cap);
 FireByteBuf *fire_os_buf_trunc(FireByteBuf *buf, uint64_t new_len);
 uint64_t fire_os_buf_free(FireByteBuf *buf);
 uint64_t fire_os_buf_get(const FireByteBuf *buf, uint64_t index);
@@ -108,6 +110,7 @@ FireByteBuf *fire_os_buf_set(FireByteBuf *buf, uint64_t index, uint64_t value);
 FireByteBuf *fire_os_buf_copy(FireByteBuf *dst, uint64_t dst_off,
                               const FireBytes *src, uint64_t src_off, uint64_t n);
 FireByteBuf *fire_os_buf_push(FireByteBuf *b, uint64_t byte);
+FireByteBuf *fire_os_buf_push64(FireByteBuf *b, uint64_t val);
 FireByteBuf *fire_os_buf_append(FireByteBuf *b, const FireBytes *src);
 uint64_t fire_os_buf_get64(const FireByteBuf *b, uint64_t word_idx);
 FireByteBuf *fire_os_buf_set64(FireByteBuf *b, uint64_t word_idx, uint64_t val);

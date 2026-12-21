@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """End-to-end tests for pure-Fire OS CLIs (Cli, Io, Dir, ByteBuf, Stat, lit, Float, --axioms)."""
+import argparse
 from pathlib import Path
 import os
 import platform
@@ -1596,7 +1597,687 @@ partial def main() : u64 :=
     run_target_variants(work, 'jt_guards', src, check_jt)
 
 
+BYTEBUF_POOL_PROGRAM = r'''partial def fillPat(b: MutBytes, i: u64, n: u64, v: u64) : u64
+  requires n <= byteLen(b) && v < 256
+:=
+  if i >= n then 0 else
+  let _w := byteSet(b, i, v);
+  fillPat(b, i + 1, n, v)
+
+partial def allZero(b: Bytes, i: u64, n: u64) : bool
+  requires n <= byteLen(b)
+:=
+  if i >= n then true else
+  if byteGet(b, i) != 0 then false else
+  allZero(b, i + 1, n)
+
+partial def checkPoolPair(a: u64, b: u64) : bool
+  requires a <= 131072 && b <= 131072
+:=
+  let b1 := byteBuf(a);
+  let l1 := byteBufLen(b1);
+  let c1 := byteBufCap(b1);
+  let z1 := allZero(byteBufBytes(b1), 0, l1);
+  let _f1 := fillPat(byteBufMutBytes(b1), 0, l1, 165);
+  let lastOk := if l1 = 0 then true else byteBufGet(b1, l1 - 1) = 165;
+  let _d1 := byteBufDrop(b1);
+  let b2 := byteBuf(b);
+  let l2 := byteBufLen(b2);
+  let c2 := byteBufCap(b2);
+  let z2 := allZero(byteBufBytes(b2), 0, l2);
+  let _f2 := fillPat(byteBufMutBytes(b2), 0, l2, 90);
+  let _d2 := byteBufDrop(b2);
+  l1 = a && c1 >= a && z1 && lastOk && l2 = b && c2 >= b && z2
+
+partial def checkZeroCap() : bool :=
+  let d := byteBuf(792);
+  let dl := byteBufLen(d);
+  let _fd := fillPat(byteBufMutBytes(d), 0, dl, 165);
+  let _dd := byteBufDrop(d);
+  let z := byteBuf(0);
+  let ok0 := byteBufLen(z) = 0;
+  let z1 := byteBufPush(z, 165);
+  let ok1 := byteBufLen(z1) = 1 && byteBufGet(z1, 0) = 165;
+  let _dz := byteBufDrop(z1);
+  let n := byteBuf(792);
+  let ok2 := byteBufLen(n) = 792 && byteBufCap(n) >= 792 && allZero(byteBufBytes(n), 0, 792);
+  let _dn := byteBufDrop(n);
+  ok0 && ok1 && ok2
+
+partial def checkGrowTrunc() : bool :=
+  let b := byteBuf(16);
+  let bl := byteBufLen(b);
+  let _fb := fillPat(byteBufMutBytes(b), 0, bl, 165);
+  let b1 := byteBufGrow(b, 792);
+  let b1l := byteBufLen(b1);
+  let ok1 := b1l = 792 && (if b1l >= 16 then byteBufGet(b1, 15) = 165 && allZero(byteBufBytes(b1), 16, 792) else false);
+  let _fb1 := fillPat(byteBufMutBytes(b1), 0, b1l, 165);
+  let _db1 := byteBufDrop(b1);
+  let r := byteBuf(512);
+  let ok2 := byteBufLen(r) = 512 && allZero(byteBufBytes(r), 0, 512);
+  let r1 := byteBufGrow(r, 1000);
+  let r1l := byteBufLen(r1);
+  let ok3 := r1l = 1000 && allZero(byteBufBytes(r1), 0, 1000);
+  let _fr1 := fillPat(byteBufMutBytes(r1), 0, r1l, 165);
+  let r2 := byteBufGrow(r1, 70000);
+  let ok4 := byteBufLen(r2) = 70000 && byteBufCap(r2) >= 70000 && allZero(byteBufBytes(r2), 1000, 70000);
+  let _dr2 := byteBufDrop(r2);
+  let t := byteBuf(792);
+  let tl := byteBufLen(t);
+  let _ft := fillPat(byteBufMutBytes(t), 0, tl, 165);
+  let t1 := byteBufTrunc(t, 4);
+  let _dt1 := byteBufDrop(t1);
+  let u := byteBuf(792);
+  let ok5 := byteBufLen(u) = 792 && allZero(byteBufBytes(u), 0, 792);
+  let _du := byteBufDrop(u);
+  let s := byteBuf(64);
+  let ok6 := byteBufLen(s) = 64 && allZero(byteBufBytes(s), 0, 64);
+  let _ds := byteBufDrop(s);
+  ok1 && ok2 && ok3 && ok4 && ok5 && ok6
+
+partial def checkOverflow() : bool :=
+  let a0 := byteBuf(64); let a1 := byteBuf(64); let a2 := byteBuf(64); let a3 := byteBuf(64);
+  let a4 := byteBuf(64); let a5 := byteBuf(64); let a6 := byteBuf(64); let a7 := byteBuf(64);
+  let a8 := byteBuf(64); let a9 := byteBuf(64); let a10 := byteBuf(64); let a11 := byteBuf(64);
+  let _f0 := fillPat(byteBufMutBytes(a0), 0, 64, 165);
+  let _f1 := fillPat(byteBufMutBytes(a1), 0, 64, 165);
+  let _f2 := fillPat(byteBufMutBytes(a2), 0, 64, 165);
+  let _f3 := fillPat(byteBufMutBytes(a3), 0, 64, 165);
+  let _f4 := fillPat(byteBufMutBytes(a4), 0, 64, 165);
+  let _f5 := fillPat(byteBufMutBytes(a5), 0, 64, 165);
+  let _f6 := fillPat(byteBufMutBytes(a6), 0, 64, 165);
+  let _f7 := fillPat(byteBufMutBytes(a7), 0, 64, 165);
+  let _f8 := fillPat(byteBufMutBytes(a8), 0, 64, 165);
+  let _f9 := fillPat(byteBufMutBytes(a9), 0, 64, 165);
+  let _f10 := fillPat(byteBufMutBytes(a10), 0, 64, 165);
+  let _f11 := fillPat(byteBufMutBytes(a11), 0, 64, 165);
+  let _d0 := byteBufDrop(a0); let _d1 := byteBufDrop(a1); let _d2 := byteBufDrop(a2); let _d3 := byteBufDrop(a3);
+  let _d4 := byteBufDrop(a4); let _d5 := byteBufDrop(a5); let _d6 := byteBufDrop(a6); let _d7 := byteBufDrop(a7);
+  let _d8 := byteBufDrop(a8); let _d9 := byteBufDrop(a9); let _d10 := byteBufDrop(a10); let _d11 := byteBufDrop(a11);
+  let b0 := byteBuf(64); let b1 := byteBuf(64); let b2 := byteBuf(64); let b3 := byteBuf(64);
+  let b4 := byteBuf(64); let b5 := byteBuf(64); let b6 := byteBuf(64); let b7 := byteBuf(64);
+  let b8 := byteBuf(64); let b9 := byteBuf(64); let b10 := byteBuf(64); let b11 := byteBuf(64);
+  let ok := allZero(byteBufBytes(b0), 0, 64) && allZero(byteBufBytes(b1), 0, 64) &&
+            allZero(byteBufBytes(b2), 0, 64) && allZero(byteBufBytes(b3), 0, 64) &&
+            allZero(byteBufBytes(b4), 0, 64) && allZero(byteBufBytes(b5), 0, 64) &&
+            allZero(byteBufBytes(b6), 0, 64) && allZero(byteBufBytes(b7), 0, 64) &&
+            allZero(byteBufBytes(b8), 0, 64) && allZero(byteBufBytes(b9), 0, 64) &&
+            allZero(byteBufBytes(b10), 0, 64) && allZero(byteBufBytes(b11), 0, 64);
+  let _e0 := byteBufDrop(b0); let _e1 := byteBufDrop(b1); let _e2 := byteBufDrop(b2); let _e3 := byteBufDrop(b3);
+  let _e4 := byteBufDrop(b4); let _e5 := byteBufDrop(b5); let _e6 := byteBufDrop(b6); let _e7 := byteBufDrop(b7);
+  let _e8 := byteBufDrop(b8); let _e9 := byteBufDrop(b9); let _e10 := byteBufDrop(b10); let _e11 := byteBufDrop(b11);
+  ok
+
+def openRo(p: Bytes) : u64 uses [Io] :=
+  try Io.open(p, Io.O_RDONLY, 0)
+  catch Io.Missing then 999999 catch Io.Denied then 999999
+  catch Io.Invalid then 999999 catch Io.Failure then 999999
+
+partial def mapFileOrEmpty(fd: u64) : ByteBuf uses [Io] :=
+  try Io.mapFile(fd)
+  catch Io.Denied then byteBuf(0)
+  catch Io.Invalid then byteBuf(0)
+  catch Io.Failure then byteBuf(0)
+
+def closeTry(fd: u64) : u64 uses [Io] :=
+  try Io.close(fd) catch Io.Invalid then 1 catch Io.Failure then 1
+
+partial def checkMmapDrop() : bool uses [Io] :=
+  let fd := openRo(lit("dirty_map.bin"));
+  if fd >= 999990 then false else
+  let mb := mapFileOrEmpty(fd);
+  let ok0 := byteBufLen(mb) = 1024 && byteBufCap(mb) = 0;
+  let _dm := byteBufDrop(mb);
+  let b := byteBuf(1024);
+  let ok1 := byteBufLen(b) = 1024 && byteBufCap(b) >= 1024 && allZero(byteBufBytes(b), 0, 1024);
+  let _db := byteBufDrop(b);
+  let mb2 := mapFileOrEmpty(fd);
+  let _cl := closeTry(fd);
+  if byteBufLen(mb2) < 5 then (let _dm2 := byteBufDrop(mb2); false) else
+  let mb3 := byteBufTrunc(mb2, 5);
+  let mb4 := byteBufPush(mb3, 165);
+  let ok2 := byteBufLen(mb4) = 6 && byteBufCap(mb4) >= 6;
+  let _dm4 := byteBufDrop(mb4);
+  let b2 := byteBuf(64);
+  let ok3 := byteBufLen(b2) = 64 && allZero(byteBufBytes(b2), 0, 64);
+  let _db2 := byteBufDrop(b2);
+  ok0 && ok1 && ok2 && ok3
+
+partial def main() : u64 uses [Io] :=
+  if !checkPoolPair(0, 0) then 1 else
+  if !checkPoolPair(1, 1) then 2 else
+  if !checkPoolPair(7, 7) then 3 else
+  if !checkPoolPair(64, 64) then 4 else
+  if !checkPoolPair(792, 792) then 5 else
+  if !checkPoolPair(65536, 65536) then 6 else
+  if !checkPoolPair(65537, 65537) then 7 else
+  if !checkPoolPair(131072, 131072) then 8 else
+  if !checkPoolPair(1, 7) then 9 else
+  if !checkPoolPair(7, 64) then 10 else
+  if !checkPoolPair(64, 792) then 11 else
+  if !checkPoolPair(792, 65536) then 12 else
+  if !checkPoolPair(1, 65536) then 13 else
+  if !checkPoolPair(65536, 792) then 14 else
+  if !checkPoolPair(792, 64) then 15 else
+  if !checkPoolPair(64, 7) then 16 else
+  if !checkPoolPair(7, 1) then 17 else
+  if !checkPoolPair(65536, 65537) then 18 else
+  if !checkPoolPair(65537, 131072) then 19 else
+  if !checkPoolPair(131072, 65536) then 20 else
+  if !checkZeroCap() then 21 else
+  if !checkGrowTrunc() then 22 else
+  if !checkOverflow() then 23 else
+  if !checkMmapDrop() then 24 else 0
+'''
+
+
+POOL_C_TEST = r'''#include "os.h"
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
+
+typedef struct {
+    int tid;
+    const char *map_path;
+} ThreadArg;
+
+static void *thread_worker(void *arg) {
+    ThreadArg *ta = (ThreadArg *)arg;
+    static const uint64_t sizes[] = {0, 1, 7, 64, 792, 4096, 65536, 65537, 131072};
+    enum { NS = sizeof(sizes) / sizeof(sizes[0]), LIVE = 10 };
+
+    /* Verify exact LIFO pooling for this thread independent of other threads. */
+    FireByteBuf *saved[8];
+    for (int i = 0; i < 8; ++i) {
+        saved[i] = fire_os_buf_alloc(128);
+        CHECK(saved[i]->len == 128 && saved[i]->cap == 128 && saved[i]->error == 0);
+        memset(saved[i]->data, 0xA5, 128);
+    }
+    FireByteBuf *extra0 = fire_os_buf_alloc(128);
+    FireByteBuf *extra1 = fire_os_buf_alloc(128);
+    for (int i = 0; i < 8; ++i) CHECK(fire_os_buf_free(saved[i]) == 0);
+    /* Pool is now full (8). Overflow frees, plus >65536 / cap==0 / mmap must not disturb saved[0..7]. */
+    CHECK(fire_os_buf_free(extra0) == 0);
+    CHECK(fire_os_buf_free(extra1) == 0);
+    FireByteBuf *big1 = fire_os_buf_alloc(65537);
+    memset(big1->data, 0xA5, 65537);
+    CHECK(fire_os_buf_free(big1) == 0);
+    FireByteBuf *big2 = fire_os_buf_alloc(131072);
+    memset(big2->data, 0xA5, 131072);
+    CHECK(fire_os_buf_free(big2) == 0);
+    FireByteBuf *z = fire_os_buf_alloc(0);
+#if FIRE_TEST_REQUIRE_R5
+    CHECK(z->len == 0 && z->cap >= 128 && z->data != NULL && z->error == 0);
+#else
+    CHECK(z->len == 0 && z->error == 0 && (z->cap == 0 ? z->data == NULL : z->data != NULL));
+#endif
+    CHECK(fire_os_buf_free(z) == 0);
+
+    FireBytes mp = {(const uint8_t *)ta->map_path, (uint64_t)strlen(ta->map_path)};
+    FireBuffer *op = fire_os_open(&mp, FIRE_O_RDONLY, 0);
+    CHECK(op->words[1] == 0);
+    uint64_t fd = op->words[0];
+    free(op);
+    FireBuffer *mr = fire_os_map_file(fd);
+    CHECK(mr->words[1] == 0);
+    FireByteBuf *mb = (FireByteBuf *)(uintptr_t)mr->words[0];
+    free(mr);
+    CHECK(mb->len == 1024 && mb->cap == 0 && mb->error == 1024);
+    CHECK(fire_os_buf_free(mb) == 0);
+    CHECK(fire_os_close(fd) == 0);
+
+    for (int i = 7; i >= 0; --i) {
+        FireByteBuf *p = fire_os_buf_alloc(128);
+        CHECK(p == saved[i]);
+        CHECK(p->len == 128 && p->cap == 128 && p->error == 0);
+        for (size_t j = 0; j < 128; ++j) CHECK(p->data[j] == 0);
+        saved[i] = p;
+    }
+    for (int i = 0; i < 8; ++i) CHECK(fire_os_buf_free(saved[i]) == 0);
+
+    /* Concurrent stress across sizes 0..131072 with unique thread/iter fill pattern. */
+    for (uint64_t iter = 0; iter < 4000; ++iter) {
+        FireByteBuf *live[LIVE];
+        uint64_t lsizes[LIVE];
+        for (int k = 0; k < LIVE; ++k) {
+            uint64_t n = sizes[(iter + (uint64_t)k + (uint64_t)ta->tid) % NS];
+            lsizes[k] = n;
+            live[k] = fire_os_buf_alloc(n);
+            CHECK(live[k]->len == n && live[k]->error == 0);
+            if (n == 0) {
+                CHECK(live[k]->len == 0 && (live[k]->cap == 0 ? live[k]->data == NULL : live[k]->data != NULL));
+            } else {
+                CHECK(live[k]->cap >= n && live[k]->data != NULL);
+                for (uint64_t j = 0; j < n; ++j) {
+                    if (live[k]->data[j] != 0) { fprintf(stderr, "dirty byte tid=%d n=%llu j=%llu\n", ta->tid, (unsigned long long)n, (unsigned long long)j); exit(2); }
+                }
+                uint8_t pat = (uint8_t)(((ta->tid * 37u) + (uint32_t)iter + (uint32_t)k) | 1u);
+                memset(live[k]->data, pat, (size_t)n);
+            }
+        }
+        for (int k = LIVE - 1; k >= 0; --k) {
+            uint64_t n = lsizes[k];
+            if (n > 0) {
+                uint8_t pat = (uint8_t)(((ta->tid * 37u) + (uint32_t)iter + (uint32_t)k) | 1u);
+                CHECK(live[k]->data[0] == pat && live[k]->data[n - 1] == pat);
+            }
+            CHECK(fire_os_buf_free(live[k]) == 0);
+        }
+    }
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    CHECK(argc == 2);
+    /* Grow reuse on a fresh 64-byte pooled buffer (pool starts empty): 64 -> 128 reallocs and zeroes. */
+    FireByteBuf *b_keep = fire_os_buf_alloc(64);
+    CHECK(b_keep->len == 64 && b_keep->cap == 64 && b_keep->error == 0);
+    memset(b_keep->data, 0xA5, 64);
+    CHECK(fire_os_buf_free(b_keep) == 0);
+    /* Ensure >65536 bypasses the pool without replacing b_keep. */
+    FireByteBuf *b_over = fire_os_buf_alloc(65537);
+    memset(b_over->data, 0xA5, 65537);
+    CHECK(fire_os_buf_free(b_over) == 0);
+    FireByteBuf *b_pop = fire_os_buf_alloc(128);
+    CHECK(b_pop == b_keep && b_pop->len == 128 && b_pop->cap == 128 && b_pop->error == 0);
+    for (size_t j = 0; j < 128; ++j) CHECK(b_pop->data[j] == 0);
+    CHECK(fire_os_buf_free(b_pop) == 0);
+
+    /* Verify 65536 boundary pooling and shrink/grow reuse (cap stays 65536). */
+    FireByteBuf *b64k = fire_os_buf_alloc(65536);
+    CHECK(b64k == b_pop && b64k->cap == 65536);
+    memset(b64k->data, 0xA5, 65536);
+    CHECK(fire_os_buf_free(b64k) == 0);
+    FireByteBuf *b_small = fire_os_buf_alloc(7);
+    CHECK(b_small == b64k && b_small->len == 7 && b_small->cap == 65536 && b_small->error == 0);
+    for (size_t j = 0; j < 7; ++j) CHECK(b_small->data[j] == 0);
+    b_small = fire_os_buf_grow(b_small, 792);
+    for (size_t j = 0; j < 792; ++j) CHECK(b_small->data[j] == 0);
+    CHECK(fire_os_buf_free(b_small) == 0);
+    FireByteBuf *b_tiny = fire_os_buf_alloc(792);
+    CHECK(b_tiny == b64k && b_tiny->cap == 65536);
+    for (size_t j = 0; j < 792; ++j) CHECK(b_tiny->data[j] == 0);
+    CHECK(fire_os_buf_free(b_tiny) == 0);
+
+    /* Four concurrent threads with independent _Thread_local pools. */
+    pthread_t th[4];
+    ThreadArg args[4];
+    for (int i = 0; i < 4; ++i) {
+        args[i].tid = i + 1;
+        args[i].map_path = argv[1];
+        CHECK(pthread_create(&th[i], NULL, thread_worker, &args[i]) == 0);
+    }
+    for (int i = 0; i < 4; ++i) CHECK(pthread_join(th[i], NULL) == 0);
+#if FIRE_TEST_REQUIRE_R5
+    /* Round 5: fire_os_buf_fill + fire_os_buf_push64 across cap boundaries. */
+    FireByteBuf *f0 = fire_os_buf_fill(0, 0xFF);
+    CHECK(f0->len == 0 && f0->error == 0);
+    CHECK(fire_os_buf_free(f0) == 0);
+    FireByteBuf *f792 = fire_os_buf_fill(792, 255);
+    CHECK(f792->len == 792 && f792->cap >= 792 && f792->error == 0);
+    for (size_t j = 0; j < 792; ++j) CHECK(f792->data[j] == 255);
+    CHECK(fire_os_buf_free(f792) == 0);
+    FireByteBuf *f100 = fire_os_buf_fill(100, 0x15a);
+    CHECK(f100->len == 100 && f100->cap >= 100 && f100->error == 0);
+    for (size_t j = 0; j < 100; ++j) CHECK(f100->data[j] == 0x5a);
+    CHECK(fire_os_buf_free(f100) == 0);
+    uint64_t bnds[] = {0, 7, 8, 63, 64, 65, 792};
+    for (size_t bi = 0; bi < sizeof(bnds) / sizeof(bnds[0]); ++bi) {
+        FireByteBuf *pb = fire_os_buf_fill(bnds[bi], 0x33);
+        uint64_t want_w = 0x1122334455667788ULL ^ (uint64_t)bi;
+        pb = fire_os_buf_push64(pb, want_w);
+        CHECK(pb->len == bnds[bi] + 8 && pb->cap >= bnds[bi] + 8 && pb->error == 0);
+        for (size_t j = 0; j < bnds[bi]; ++j) CHECK(pb->data[j] == 0x33);
+        uint64_t got_w = 0;
+        memcpy(&got_w, pb->data + bnds[bi], 8);
+        CHECK(got_w == want_w);
+        CHECK(fire_os_buf_free(pb) == 0);
+    }
+#endif
+#if FIRE_TEST_REQUIRE_R7
+    /* Round 7: fire_os_buf_reserve (warm inline hit, cold realloc, mmap copy-on-reserve, len preservation). */
+    FireByteBuf *rb = fire_os_buf_alloc(64);
+    uint64_t rb_cap = rb->cap;
+    CHECK(rb_cap >= 64);
+    memset(rb->data, 0x42, 64);
+    rb->len = 16;
+    uint8_t *old_ptr = rb->data;
+    rb = fire_os_buf_reserve(rb, 32);
+    CHECK(rb->data == old_ptr && rb->len == 16 && rb->cap == rb_cap && rb->error == 0);
+    for (size_t j = 0; j < 16; ++j) CHECK(rb->data[j] == 0x42);
+    uint64_t grow_req = rb_cap + 512;
+    rb = fire_os_buf_reserve(rb, grow_req);
+    CHECK(rb->len == 16 && rb->cap >= grow_req && rb->error == 0);
+    for (size_t j = 0; j < 16; ++j) CHECK(rb->data[j] == 0x42);
+    CHECK(fire_os_buf_free(rb) == 0);
+
+    FireBytes rmp = {(const uint8_t *)argv[1], (uint64_t)strlen(argv[1])};
+    FireBuffer *rop = fire_os_open(&rmp, FIRE_O_RDONLY, 0);
+    CHECK(rop->words[1] == 0);
+    uint64_t rfd = rop->words[0];
+    free(rop);
+    FireBuffer *rmr = fire_os_map_file(rfd);
+    CHECK(rmr->words[1] == 0);
+    FireByteBuf *rmb = (FireByteBuf *)(uintptr_t)rmr->words[0];
+    free(rmr);
+    CHECK(rmb->len == 1024 && rmb->cap == 0 && rmb->error == 1024);
+    rmb = fire_os_buf_reserve(rmb, 0);
+    CHECK(rmb->len == 1024 && rmb->error == 0 && rmb->cap >= 1024);
+    for (size_t j = 0; j < 1024; ++j) CHECK(rmb->data[j] == 0xA5);
+    rmb = fire_os_buf_reserve(rmb, 2048);
+    CHECK(rmb->len == 1024 && rmb->error == 0 && rmb->cap >= 2048);
+    for (size_t j = 0; j < 1024; ++j) CHECK(rmb->data[j] == 0xA5);
+    CHECK(fire_os_buf_free(rmb) == 0);
+    CHECK(fire_os_close(rfd) == 0);
+#endif
+    return 0;
+}
+'''
+
+R5_BYTEBUF_PROGRAM = r'''
+partial def allEq(b: Bytes, i: u64, n: u64, v: u64) : bool
+  requires n <= byteLen(b) && v < 256
+:=
+  if i >= n then true else
+  if byteGet(b, i) != v then false else
+  allEq(b, i + 1, n, v)
+
+partial def fillPat(b: MutBytes, i: u64, n: u64, v: u64) : u64
+  requires n <= byteLen(b) && v < 256
+:=
+  if i >= n then 0 else
+  let _w := byteSet(b, i, v);
+  fillPat(b, i + 1, n, v)
+
+partial def pushMany64(b: ByteBuf, i: u64, n: u64) : ByteBuf
+  requires n <= 1024
+:=
+  if i >= n || byteBufLen(b) > 17592186044408 then b else
+  let w := Bit.add(72623859790382848, i);
+  pushMany64(byteBufPush64(b, w), Bit.add(i, 1), n)
+
+partial def verifyMany64(b: Bytes, i: u64, n: u64) : bool
+  requires n <= 1024 && byteLen(b) = n * 8
+:=
+  if i >= n then true else
+  let want := Bit.add(72623859790382848, i);
+  if byteGet64(b, Bit.shl(i, 3)) != want then false else
+  verifyMany64(b, Bit.add(i, 1), n)
+
+partial def get64At(b: Bytes, off: u64) : u64 :=
+  if byteLen(b) < 8 || off > Bit.sub(byteLen(b), 8) then 0 else byteGet64(b, off)
+
+partial def checkR5ZeroReuse() : bool :=
+  let d := byteBuf(792);
+  let _fd := fillPat(byteBufMutBytes(d), 0, 792, 165);
+  let _dd := byteBufDrop(d);
+  let z0 := byteBuf(0);
+  let ok0 := byteBufLen(z0) = 0 && byteBufCap(z0) >= 792;
+  let z1 := byteBufPush(z0, 90);
+  let z2 := byteBufPush64(z1, 1234605616436508552);
+  let ok1 := byteBufLen(z2) = 9 && byteBufGet(z2, 0) = 90 && get64At(byteBufBytes(z2), 1) = 1234605616436508552;
+  let _dz := byteBufDrop(z2);
+  ok0 && ok1
+
+partial def checkR5Fill() : bool :=
+  let d := byteBuf(792);
+  let _fd := fillPat(byteBufMutBytes(d), 0, 792, 165);
+  let _dd := byteBufDrop(d);
+  let a := byteBufFill(792, 255);
+  let ok1 := byteBufLen(a) = 792 && byteBufCap(a) >= 792 && allEq(byteBufBytes(a), 0, 792, 255);
+  let _da := byteBufDrop(a);
+  let b := byteBufFill(100, 90);
+  let ok2 := byteBufLen(b) = 100 && byteBufCap(b) >= 100 && allEq(byteBufBytes(b), 0, 100, 90);
+  let _db := byteBufDrop(b);
+  let c := byteBufFill(0, 255);
+  let ok3 := byteBufLen(c) = 0;
+  let _dc := byteBufDrop(c);
+  let e := byteBufFill(16, 346);
+  let ok4 := byteBufLen(e) = 16 && allEq(byteBufBytes(e), 0, 16, 90);
+  let _de := byteBufDrop(e);
+  ok1 && ok2 && ok3 && ok4
+
+partial def checkR5Push64Grow() : bool :=
+  let b0 := pushMany64(byteBuf(0), 0, 200);
+  let ok1 := byteBufLen(b0) = 1600 && byteBufCap(b0) >= 1600 && verifyMany64(byteBufBytes(b0), 0, 200);
+  let _db0 := byteBufDrop(b0);
+  let full := byteBufFill(792, 51);
+  let g := byteBufPush64(full, 18364758544493064720);
+  let ok2 := byteBufLen(g) = 800 && byteBufCap(g) >= 800 &&
+             allEq(byteBufBytes(g), 0, 792, 51) &&
+             get64At(byteBufBytes(g), 792) = 18364758544493064720;
+  let _dg := byteBufDrop(g);
+  let u0 := byteBufPush(byteBuf(0), 171);
+  let u1 := byteBufPush64(u0, 1147797409030816545);
+  let ok3 := byteBufLen(u1) = 9 && byteBufGet(u1, 0) = 171 && get64At(byteBufBytes(u1), 1) = 1147797409030816545;
+  let _du := byteBufDrop(u1);
+  ok1 && ok2 && ok3
+
+partial def main() : u64 :=
+  if !checkR5ZeroReuse() then 1 else
+  if !checkR5Fill() then 2 else
+  if !checkR5Push64Grow() then 3 else 0
+'''
+
+
+def test_r5_bytebuf(work):
+    def check_r5(exe, prefix):
+        res = subprocess.run([*prefix, str(exe)], capture_output=True, text=True)
+        assert res.returncode == 0, f'{prefix} r5_bytebuf failed ({res.returncode}):\n{res.stdout}\n{res.stderr}'
+
+    run_target_variants(work, 'r5_bytebuf', R5_BYTEBUF_PROGRAM, check_r5)
+
+    r5_path = work / 'r5_bytebuf-host.fire'
+    ax = run_firec(['--axioms', str(r5_path)])
+    assert ax.returncode == 0, f'r5_bytebuf --axioms failed:\n{ax.stderr}\n{ax.stdout}'
+    for sym in ('fire_os_buf_fill', 'fire_os_buf_push64'):
+        assert re.search(rf'{sym}.*standard:\s*runtime/os\.c', ax.stdout), (
+            f'missing standard runtime/os.c classification for {sym}:\n{ax.stdout}'
+        )
+
+
+R7_SLICE_RESERVE_PROGRAM = r'''
+partial def allEq(b: Bytes, i: u64, n: u64, v: u64) : bool
+  requires n <= byteLen(b) && v < 256
+:=
+  if i >= n then true else
+  if byteGet(b, i) != v then false else
+  allEq(b, i + 1, n, v)
+
+def lookupByWord(rows: Bytes, parent: Bytes, count: u64) : u64
+  requires count >= 1 && count <= 268435455
+    && byteLen(rows) = 32
+    && byteLen(parent) = count * 8
+    && bytesWordsLt(rows, count)
+:=
+  let v := byteGet64(rows, 8);
+  byteGet64(parent, Bit.shl(v, 3))
+
+def openRoR7(p: Bytes) : u64 uses [Io] :=
+  try Io.open(p, Io.O_RDONLY, 0)
+  catch Io.Missing then 999999 catch Io.Denied then 999999
+  catch Io.Invalid then 999999 catch Io.Failure then 999999
+
+partial def mapFileR7(fd: u64) : ByteBuf uses [Io] :=
+  try Io.mapFile(fd)
+  catch Io.Denied then byteBuf(0)
+  catch Io.Invalid then byteBuf(0)
+  catch Io.Failure then byteBuf(0)
+
+def closeR7(fd: u64) : u64 uses [Io] :=
+  try Io.close(fd) catch Io.Invalid then 1 catch Io.Failure then 1
+
+def checkLt(s: Bytes, lim: u64) : bool := bytesWordsLt(s, lim)
+
+def callLookup(rows: Bytes, parent: Bytes, count: u64) : bool
+  requires count >= 1 && count <= 268435455 && byteLen(rows) = 32 && byteLen(parent) = count * 8
+:=
+  if bytesWordsLt(rows, count) then lookupByWord(rows, parent, count) = 777 else false
+
+def checkBytesWordsLt() : u64 :=
+  let e := byteBuf(0);
+  if !checkLt(byteBufBytes(e), 0) || !checkLt(byteBufBytes(e), 10) then (let _d := byteBufDrop(e); 1) else
+  let _de := byteBufDrop(e);
+  let u7 := byteBuf(7);
+  let u9 := byteBuf(9);
+  let u15 := byteBuf(15);
+  let unOk := !checkLt(byteBufBytes(u7), 100) &&
+              !checkLt(byteBufBytes(u9), 100) &&
+              !checkLt(byteBufBytes(u15), 100);
+  let _d7 := byteBufDrop(u7);
+  let _d9 := byteBufDrop(u9);
+  let _d15 := byteBufDrop(u15);
+  if !unOk then 2 else
+  let okb := byteBufSet64(byteBufSet64(byteBufSet64(byteBuf(24), 0, 0), 1, 1), 2, 99);
+  let badEq := !checkLt(byteBufBytes(okb), 99);
+  let goodLt := checkLt(byteBufBytes(okb), 100);
+  let _dok := byteBufDrop(okb);
+  if !badEq || !goodLt then 3 else
+  let cross := byteBufSet64(byteBufSet64(byteBuf(16), 0, 0), 1, 1);
+  let crossOk := checkLt(byteBufBytes(cross), 256);
+  let _dc := byteBufDrop(cross);
+  if !crossOk then 4 else
+  let rows := byteBufSet64(byteBufSet64(byteBufSet64(byteBufSet64(byteBuf(32), 0, 0), 1, 2), 2, 1), 3, 0);
+  let par := byteBufSet64(byteBufFill(32, 0), 2, 777);
+  let z3Ok := callLookup(byteBufBytes(rows), byteBufBytes(par), 4);
+  let _dr := byteBufDrop(rows);
+  let _dp := byteBufDrop(par);
+  if !z3Ok then 5 else 0
+
+partial def checkReserveHeap() : u64 :=
+  let warm := byteBuf(792);
+  let _dw := byteBufDrop(warm);
+  let z0 := byteBufReserve(byteBuf(0), 128);
+  let okWarm := byteBufLen(z0) = 0 && byteBufCap(z0) >= 792;
+  let _dz0 := byteBufDrop(z0);
+  if !okWarm then 10 else
+  let c0 := byteBufReserve(byteBuf(0), 2048);
+  let okCold := byteBufLen(c0) = 0 && byteBufCap(c0) >= 2048;
+  let _dc0 := byteBufDrop(c0);
+  if !okCold then 11 else
+  let f0 := byteBufFill(16, 65);
+  let f1 := byteBufReserve(f0, 512);
+  let okLen := byteBufLen(f1) = 16 && byteBufCap(f1) >= 512 && allEq(byteBufBytes(f1), 0, 16, 65);
+  let f2 := byteBufReserve(f1, 0);
+  let okZero := byteBufLen(f2) = 16 && byteBufCap(f2) >= 512 && allEq(byteBufBytes(f2), 0, 16, 65);
+  let _df := byteBufDrop(f2);
+  if !okLen || !okZero then 12 else 0
+
+partial def checkReserveMmap() : u64 uses [Io] :=
+  let fd := openRoR7(lit("mapped_r7.txt"));
+  if fd >= 999990 then 20 else
+  let mb := mapFileR7(fd);
+  let _cl := closeR7(fd);
+  if byteBufLen(mb) != 11 || byteBufCap(mb) != 0 then (let _d := byteBufDrop(mb); 21) else
+  let mr := byteBufReserve(mb, 64);
+  let okHdr := byteBufLen(mr) = 11 && byteBufCap(mr) >= 64 &&
+               byteBufGet(mr, 0) = 104 && byteBufGet(mr, 10) = 100;
+  let mp := byteBufPush(mr, 33);
+  let okPush := okHdr && byteBufLen(mp) = 12 && byteBufGet(mp, 11) = 33;
+  let _dm := byteBufDrop(mp);
+  if !okPush then 22 else 0
+
+partial def main() : u64 uses [Io] :=
+  let r1 := checkBytesWordsLt();
+  if r1 != 0 then r1 else
+  let r2 := checkReserveHeap();
+  if r2 != 0 then r2 else
+  checkReserveMmap()
+'''
+
+R7_NEG_UNALIGNED = r'''def badUnaligned(s: Bytes, par: Bytes, count: u64) : u64
+  requires count >= 1 && count <= 268435455
+    && byteLen(s) = 16
+    && byteLen(par) = count * 8
+    && bytesWordsLt(s, count)
+:=
+  let v := byteGet64(s, 1);
+  byteGet64(par, Bit.shl(v, 3))
+'''
+
+R7_NEG_MISSING_PRED = r'''def badMissingPred(s: Bytes, par: Bytes, count: u64) : u64
+  requires count >= 1 && count <= 268435455
+    && byteLen(s) = 32
+    && byteLen(par) = count * 8
+:=
+  let v := byteGet64(s, 8);
+  byteGet64(par, Bit.shl(v, 3))
+'''
+
+
+def test_r7_slice_and_reserve(work):
+    rdir = work / 'r7_sandbox'
+    rdir.mkdir()
+    (rdir / 'mapped_r7.txt').write_bytes(b'hello-world')
+
+    def check_r7(exe, prefix):
+        res = subprocess.run([*prefix, str(exe)], cwd=str(rdir), capture_output=True, text=True)
+        assert res.returncode == 0, f'{prefix} r7_slice_reserve failed ({res.returncode}):\n{res.stdout}\n{res.stderr}'
+
+    run_target_variants(work, 'r7_slice_reserve', R7_SLICE_RESERVE_PROGRAM, check_r7)
+
+    r7_path = work / 'r7_slice_reserve-host.fire'
+    ax = run_firec(['--axioms', str(r7_path)])
+    assert ax.returncode == 0, f'r7_slice_reserve --axioms failed:\n{ax.stderr}\n{ax.stdout}'
+    assert re.search(r'fire_os_buf_reserve.*standard:\s*runtime/os\.c', ax.stdout), (
+        f'missing standard runtime/os.c classification for fire_os_buf_reserve:\n{ax.stdout}'
+    )
+
+    for label, bad_src in (
+        ('r7_neg_unaligned', R7_NEG_UNALIGNED),
+        ('r7_neg_missing_pred', R7_NEG_MISSING_PRED),
+    ):
+        bp = work / f'{label}.fire'
+        bp.write_text(bad_src)
+        res = run_firec(['check', str(bp)])
+        assert res.returncode != 0, f'{label} unexpectedly passed Z3 check!'
+        assert 'cannot prove' in (res.stderr + res.stdout).lower(), (
+            f'{label} failed for unexpected reason:\n{res.stderr}\n{res.stdout}'
+        )
+
+
+def test_bytebuf_pool(work, require_r5=False, require_r7=False):
+    pdir = work / 'pool_sandbox'
+    pdir.mkdir()
+    map_path = pdir / 'dirty_map.bin'
+    map_path.write_bytes(b'\xA5' * 1024)
+
+    def check_pool(exe, prefix):
+        res = subprocess.run([*prefix, str(exe)], cwd=str(pdir), capture_output=True, text=True)
+        assert res.returncode == 0, f'{prefix} bytebuf_pool failed ({res.returncode}):\n{res.stdout}\n{res.stderr}'
+
+    run_target_variants(work, 'bytebuf_pool', BYTEBUF_POOL_PROGRAM, check_pool)
+
+    cc = shutil.which('clang') or shutil.which('cc')
+    if cc and os.name == 'posix':
+        c_src = work / 'test_pool_mt.c'
+        c_exe = work / 'test_pool_mt'
+        c_src.write_text(POOL_C_TEST)
+        res = subprocess.run(
+            [cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread',
+             f'-DFIRE_TEST_REQUIRE_R5={1 if require_r5 else 0}',
+             f'-DFIRE_TEST_REQUIRE_R7={1 if require_r7 else 0}',
+             '-I', str(ROOT / 'runtime'), str(ROOT / 'runtime' / 'os.c'), str(c_src), '-o', str(c_exe)],
+            capture_output=True, text=True,
+        )
+        assert res.returncode == 0, f'pool C test compile failed:\n{res.stderr}'
+        run = subprocess.run([str(c_exe), str(map_path)], capture_output=True, text=True)
+        assert run.returncode == 0, f'pool C test failed ({run.returncode}):\n{run.stderr}'
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--require-r5', action='store_true',
+                        help='Strictly test Round 5 byteBuf(0) warm-pool reuse, byteBufFill, and inline byteBufPush64.')
+    parser.add_argument('--require-r7', action='store_true',
+                        help='Strictly test Round 7 bytesWordsLt (incl. Z3 erasure & negative rejections) and byteBufReserve.')
+    args = parser.parse_args()
     assert r'''a\nb\tc\rd\\e\"f\0g''' != ''
     (ROOT / '.fire-build').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / '.fire-build', prefix='fire-os-test-') as td:
@@ -1604,6 +2285,11 @@ def main():
         test_cli_entrypoints(work)
         test_io_dir_stat(work)
         test_bytebuf_lit_float(work)
+        test_bytebuf_pool(work, require_r5=args.require_r5, require_r7=args.require_r7)
+        if args.require_r5:
+            test_r5_bytebuf(work)
+        if args.require_r7:
+            test_r7_slice_and_reserve(work)
         test_wave3a(work)
         test_wave3b(work)
         test_jump_thread_guards(work)
@@ -1617,7 +2303,9 @@ def main():
         platform.system() == 'Darwin' and platform.machine() == 'arm64'
     ) else ''
     linux_msg = ', linux-x64 + linux-arm64 cross-links' if linux_ok else ''
-    print(f'PASS: pure-Fire OS runtime suite (Cli, Io, Dir, ByteBuf, Stat, lit, Float, parFor, negative checks, --axioms{rosetta_msg}{linux_msg})')
+    r5_msg = ', R5 byteBuf(0)/Fill/Push64' if args.require_r5 else ''
+    r7_msg = ', R7 bytesWordsLt/Reserve' if args.require_r7 else ''
+    print(f'PASS: pure-Fire OS runtime suite (Cli, Io, Dir, ByteBuf, Stat, lit, Float, parFor, negative checks, --axioms{rosetta_msg}{linux_msg}{r5_msg}{r7_msg})')
 
 
 if __name__ == '__main__':

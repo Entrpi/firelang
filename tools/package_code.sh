@@ -32,7 +32,7 @@ mkdir "$work/docs"
 cp docs/fire-code.md "$work/docs/"
 # Optional portable driver and preview lab; not on the native agent path.
 mkdir "$work/proofs"
-for name in Replay Extract Frame JumpThread BranchCse X64Probe CodegenSafety LoopLowering; do
+for name in Replay Extract Frame JumpThread BranchCse X64Probe CodegenSafety LoopLowering SimdBytes LoopReg LoopInline LoopBranchBuf LoopCoalesce SliceBufLoop; do
     cp "proofs/$name.lean" "$work/proofs/"
 done
 cp "$(command -v z3)" "$work/lib/z3"
@@ -43,7 +43,7 @@ for name in agent answer anthropic base codegraff codemode codetext context demo
     cp "harness/$name.fire" "$work/harness/"
 done
 for name in archive.py fixtures.py lab.py policy.py worker.js worker.sb; do cp "harness/lab/$name" "$work/harness/lab/"; done
-for name in arm array atomics bytebuf bytesum canonical climb console core errors fold frame generate grid gridarm grideval gridmetal heap heap_proof heapcode leaf loop mapcode matrix nat neon neon_bytes object operand ownership parallel parse proof proofcache rootarm scalar services slice threshold tool_eval types wave while x64 xbytesum xfunction xgenerate xgrid xinterval xloop xobject xscalar; do
+for name in arm array atomics bytebuf bytesum canonical climb console core errors fold frame generate grid gridarm grideval gridmetal heap heap_proof heapcode leaf loop mapcode matrix nat neon neon_bytes object operand ownership parallel parse proof proofcache rootarm scalar services slice threshold tool_eval types wave while x64 xbytes xbytesum xfunction xgenerate xgrid xinterval xloop xobject xscalar; do
     cp "bootstrap/$name.fire" "$work/bootstrap/"
 done
 mkdir "$work/runtime/tools"
