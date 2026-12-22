@@ -120,7 +120,8 @@ def build_fixtures(root):
     # GNU grep reads 98304 bytes at a time: a NUL byte in the second block leaves the first one text.
     (root / 'nul_second.bin').write_bytes(b'needle near\n' + b'filler line\n' * 8200 + b'needle\0far\nneedle last\n')
     (root / 'nul_quiet.bin').write_bytes(b'needle near\n' + b'filler line\n' * 30000 + b'odd\0line\n')
-    (root / 'nul_owed.bin').write_bytes(b'filler line\n' * 8190 + b'needle\nafter one\nafter two\nafter three\n' + b'\0\nneedle last\n')
+    # The match ends the first block; its context is in the second one, which has a NUL byte further on.
+    (root / 'nul_owed.bin').write_bytes(b'filler line\n' * 8191 + b'xxxx needle\n' + b'filler line\n' * 100 + b'\0\nlast\n')
     (root / 'records.nul').write_bytes(b'rec one\nmore\0rec two\0other\0rec three')
 
     # Text for -w, -o and the regex corners.
@@ -164,8 +165,9 @@ def build_fixtures(root):
     links = root / 'links'
     links.mkdir()
     (links / 'here').symlink_to('.')
-    (links / 'null').symlink_to('/dev/null')
     (links / 'file').write_bytes(b'hit\n')
+    (root / 'devices').mkdir()
+    (root / 'devices' / 'null').symlink_to('/dev/null')
     broken = root / 'broken'
     broken.mkdir()
     (broken / 'self.c').symlink_to('self.c')
@@ -234,7 +236,7 @@ def more_cases():
         ['-f', 'no_such_patterns', 'multi_b.txt'], ['foo', '-n', 'multi_a.txt'], ['-nie', 'FOO', 'multi_a.txt'], ['-cv', 'foo', 'multi_a.txt'],
         ['--line-buffered', 'foo', 'multi_a.txt'], ['--color=never', 'foo', 'multi_a.txt'], ['-U', 'one', 'crlf.txt'], ['-e', 'one$', 'crlf.txt'],
         ['-c', '-f', 'no_patterns', 'multi_a.txt'], ['-L', '-f', 'no_patterns', 'multi_a.txt'], ['-f', 'proj', 'multi_a.txt'],
-        ['-d', 'other', 'foo', 'multi_a.txt'], ['-R', '-c', 'hit', 'links/null'],
+        ['-d', 'other', 'foo', 'multi_a.txt'], ['-R', '-c', 'hit', 'devices/null'],
         # Color
         ['--color=always', 'foo', 'multi_a.txt'], ['--color=always', '-n', '-b', '-H', '-T', 'foo', 'sample.txt'], ['--colour=always', '-o', '-b', 'foo', 'sample.txt'],
         ['--color=always', '-i', 'alpha', 'sample.txt'], ['--color=always', '-v', 'foo', 'multi_a.txt'], ['--color=always', '-c', 'foo', 'multi_a.txt', 'miss.txt'],
@@ -293,7 +295,7 @@ def more_cases():
         ['-r', '--include=[[=l=]]*', 'hit', 'names'], ['-r', '--include=[[.-.]]*', 'hit', 'names'], ['-r', r'--include=[\]]*', 'hit', 'names'],
         ['-r', '--include=[]a]*', 'hit', 'names'], ['-r', '--include=[!]a]*', 'hit', 'names'], ['-r', '--include=[[]x]', 'hit', 'names'], ['-r', '--include=[x', 'hit', 'names'],
         ['-r', '--include=*\\', 'hit', 'names'], ['-r', '--include=x\\', 'hit', 'names'],
-        ['-R', 'hit', 'links'], ['-R', '-c', 'hit', 'links'], ['-R', 'hit', 'broken'], ['-r', 'hit', 'broken'], ['-R', '-s', 'hit', 'broken'],
+        ['-R', 'hit', 'links'], ['-R', '-c', 'hit', 'links'], ['-R', '-c', 'hit', 'devices'], ['-r', '-c', 'hit', 'devices'], ['-R', '-D', 'skip', '-c', 'hit', 'devices'], ['-R', 'hit', 'broken'], ['-r', 'hit', 'broken'], ['-R', '-s', 'hit', 'broken'],
         ['-R', '--include=*.h', 'hit', 'broken'],
         ['--dereference-recursive', '-l', 'bak', 'proj/lib/gen'], ['-r', 'never', 'proj'], ['-r', '-q', 'hit', 'proj'],
     ]
@@ -322,6 +324,44 @@ def check_redirected(ref_grep, candidate, work, env):
         got = (cand.returncode, cand.stdout, len(cand.stderr.splitlines()))
         if want != got:
             raise AssertionError(f'{args} {redirect}: expected {want}, got {got}\nref_err={ref.stderr[:200]!r}\ncand_err={cand.stderr[:200]!r}')
+    return len(cases)
+
+
+def check_denied(ref_grep, candidate, root, env):
+    """Files and directories without read permission; as root the tools run as another user."""
+    root.chmod(0o755)
+    work = root / 'denied'
+    work.mkdir()
+    tool = root / 'candidate'
+    shutil.copy(candidate, tool)
+    tool.chmod(0o755)
+    (work / 'closed').mkdir()
+    (work / 'closed' / 'file').write_bytes(b'hit\n')
+    (work / 'open').write_bytes(b'hit\n')
+    (work / 'secret').write_bytes(b'hit\n')
+    (work / 'secret').chmod(0)
+    (work / 'link').symlink_to('closed/file')
+    # names can be listed but not examined
+    (work / 'listed' / 'sub').mkdir(parents=True)
+    (work / 'listed' / 'file').write_bytes(b'hit\n')
+    (work / 'listed' / 'link').symlink_to('file')
+    (work / 'listed').chmod(0o444)
+    (work / 'closed').chmod(0)
+    other = {'user': 65534, 'group': 65534, 'extra_groups': []} if os.geteuid() == 0 else {}
+    cases = [['-R', 'hit', '.'], ['-r', 'hit', '.'], ['-R', '-s', 'hit', '.'], ['hit', 'link', 'open', 'secret'], ['-R', '--exclude=link', 'hit', '.'],
+             ['-R', '--exclude=secret', '--exclude-dir=closed', 'hit', '.'], ['-R', '-c', '--include=open', 'hit', '.'], ['-l', '-r', 'hit', 'closed', 'open'],
+             ['-r', '--include=file', 'hit', 'listed'], ['-r', '--exclude-dir=sub', 'hit', 'listed'], ['-R', '--exclude-dir=sub', 'hit', 'listed']]
+    try:
+        for args in cases:
+            results = []
+            for binary in (ref_grep, tool):
+                run = subprocess.run([str(binary), *args], cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, **other)
+                results.append((run.returncode, sorted(run.stdout.splitlines()), sorted(messages(run.stderr))))
+            if results[0] != results[1]:
+                raise AssertionError(f'{args} without permission: expected {results[0]}, got {results[1]}')
+    finally:
+        (work / 'closed').chmod(0o700)
+        (work / 'listed').chmod(0o700)
     return len(cases)
 
 
@@ -454,6 +494,7 @@ def run_suite(candidate):
 
         if gnu and not rg_mode:
             passed += check_redirected(ref_grep, candidate, work, env)
+            passed += check_denied(ref_grep, candidate, root, env)
 
     if not gnu:
         print(f'NOTE: {ref_grep} is not GNU grep; skipped the {len(more_cases())} cases about GNU features.')

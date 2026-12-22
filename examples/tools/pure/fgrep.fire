@@ -3991,7 +3991,9 @@ partial def walk(a: MutBytes, io: ByteBuf, log: Bytes, dir: u64, ents: ByteBuf, 
   let from := if depth < DEEP() then dir else Io.cwd;
   let path := if depth < DEEP() then subBuf(byteBufBytes(ents), o + 9, next) else nameOf(a);
   let follow := if byteGet64(a, O_RECUR()) = 2 then 1 else 0;
-  let look := tag = 0 || (tag = 10 && follow = 1);
+  -- links are skipped without -R, and names decide about directories, but not if the entry cannot be
+  -- examined: that is an error of a plain file
+  let look := tag = 0 || tag = 10 || (tag = 4 && byteGet64(a, G_GLOBS()) != 0);
   let kind := if look then statAt(a, from, byteBufBytes(path), follow) else tag;
   let end0 := Bit.add(NAME_LO(), byteGet64(a, F_NAME()));
   if look && kind = 0 then (
