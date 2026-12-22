@@ -27,7 +27,7 @@ FireMetalCtx *fire_metal_get_ctx(uint64_t h) API_AVAILABLE(macos(26.0)) {
 
 void fire_metal_wait_sig(FireMetalCtx *c, uint64_t sig) API_AVAILABLE(macos(26.0)) {
     if (!sig) return;
-    for (uint64_t spins = 0; spins < 2000000ull; ++spins)
+    for (uint64_t spins = 0; spins < 8192ull; ++spins)
         if (c->event.signaledValue >= sig) return;
     for (int tries = 0; tries < 24 && c->event.signaledValue < sig; ++tries) {
         if ([c->event waitUntilSignaledValue:sig timeoutMS:5000]) return;

@@ -18,10 +18,21 @@ enum {
 };
 
 typedef struct {
+    uint32_t in_buf_h;
+    uint32_t out_buf_h;
+    MLMultiArray *in_arr;
+    MLMultiArray *out_arr;
+    MLDictionaryFeatureProvider *in_prov;
+    MLPredictionOptions *opts;
+} FireAneBindCache;
+
+typedef struct {
     MLModel *model;
     NSArray<NSString *> *in_names, *out_names;
     NSArray<NSArray<NSNumber *> *> *in_shapes, *out_shapes;
     NSString *temp_path;
+    FireAneBindCache bind_cache[2];
+    uint8_t bind_cache_next;
 } FireAneModel;
 
 typedef struct {
@@ -76,11 +87,42 @@ static int drain_job(FireAneJob *job) {
     return 1;
 }
 
+static void clear_model_bind_cache(FireAneModel *m) {
+    for (int i = 0; i < 2; ++i) {
+        m->bind_cache[i].in_buf_h = 0;
+        m->bind_cache[i].out_buf_h = 0;
+        m->bind_cache[i].in_arr = nil;
+        m->bind_cache[i].out_arr = nil;
+        m->bind_cache[i].in_prov = nil;
+        m->bind_cache[i].opts = nil;
+    }
+    m->bind_cache_next = 0;
+}
+
+static void invalidate_bind_cache_for_buf(FireAneState *st, uint32_t buf_h) API_AVAILABLE(macos(26.0)) {
+    if (!st || !buf_h) return;
+    for (int i = 1; i < FIRE_ANE_MAX_MODELS; ++i) {
+        FireAneModel *m = &st->models[i];
+        if (!m->model) continue;
+        for (int k = 0; k < 2; ++k) {
+            if (m->bind_cache[k].in_buf_h == buf_h || m->bind_cache[k].out_buf_h == buf_h) {
+                m->bind_cache[k].in_buf_h = 0;
+                m->bind_cache[k].out_buf_h = 0;
+                m->bind_cache[k].in_arr = nil;
+                m->bind_cache[k].out_arr = nil;
+                m->bind_cache[k].in_prov = nil;
+                m->bind_cache[k].opts = nil;
+            }
+        }
+    }
+}
+
 static void release_buf_slot(FireAneBuf *b) {
     if (!b->pb) return;
     b->arr = nil; b->shape = nil; CVPixelBufferRelease(b->pb); b->pb = NULL;
 }
 static void release_model_slot(FireAneModel *m) {
+    clear_model_bind_cache(m);
     m->model = nil; m->in_names = nil; m->in_shapes = nil; m->out_names = nil; m->out_shapes = nil;
     if (m->temp_path) { [[NSFileManager defaultManager] removeItemAtPath:m->temp_path error:nil]; m->temp_path = nil; }
 }
@@ -102,6 +144,7 @@ static void ane_cleanup_cb(void *raw, uint64_t buf_h) {
             if (buf_h < FIRE_METAL_MAX_BUFS && st->bufs[buf_h].pb) {
                 for (int i = 0; i < FIRE_ANE_MAX_JOBS; ++i)
                     if (st->jobs[i].seq && !st->jobs[i].waited) drain_job(&st->jobs[i]);
+                invalidate_bind_cache_for_buf(st, (uint32_t)buf_h);
                 release_buf_slot(&st->bufs[buf_h]);
             }
             return;
@@ -151,7 +194,9 @@ static int build_ane_model_from_url(NSURL *url, NSString *temp_path, FireAneMode
     NSMutableArray<NSArray<NSNumber *> *> *outS = [NSMutableArray arrayWithCapacity:outN.count];
     for (NSString *k in inN) [inS addObject:(inD[k].multiArrayConstraint.shape ?: @[])];
     for (NSString *k in outN) [outS addObject:(outD[k].multiArrayConstraint.shape ?: @[])];
-    *out = (FireAneModel){ model, inN, outN, inS, outS, temp_path };
+    *out = (FireAneModel){0};
+    out->model = model; out->in_names = inN; out->out_names = outN;
+    out->in_shapes = inS; out->out_shapes = outS; out->temp_path = temp_path;
     return 1;
 }
 
@@ -436,7 +481,8 @@ uint64_t fire_sys_metal_ane_alloc_buf(uint64_t ctx, uint64_t width, uint64_t hei
     return 0;
 }
 
-static MLMultiArray *prepare_array(FireAneBuf *ab, NSArray<NSNumber *> *wantShape) {
+static MLMultiArray *prepare_array(FireAneState *st, uint32_t buf_h, FireAneBuf *ab,
+                                   NSArray<NSNumber *> *wantShape) API_AVAILABLE(macos(26.0)) {
     if (wantShape.count > 0) {
         uint64_t w = wantShape.lastObject.unsignedLongLongValue, h = 1;
         for (NSUInteger i = 0; i + 1 < wantShape.count; ++i) h *= wantShape[i].unsignedLongLongValue;
@@ -449,6 +495,7 @@ static MLMultiArray *prepare_array(FireAneBuf *ab, NSArray<NSNumber *> *wantShap
             MLMultiArray *na = [[MLMultiArray alloc] initWithPixelBuffer:CVPixelBufferRetain(ab->pb) shape:wantShape];
             if (!na) { CVPixelBufferRelease(ab->pb); fire_metal_set_err("aneSubmit MLMultiArray reshape failed"); return nil; }
             ab->arr = na; ab->shape = wantShape;
+            invalidate_bind_cache_for_buf(st, buf_h);
         }
     }
     return ab->arr;
@@ -468,26 +515,72 @@ uint64_t fire_sys_metal_ane_submit(uint64_t ctx, uint64_t ane_h, uint64_t bind_s
         }
         const uint8_t *binds = (const uint8_t *)fire_sys_store_ptr(bind_store, bind_off, need, 0);
         FireAneModel *m = &st->models[ane_h];
-        NSMutableDictionary<NSString *, id> *inD = [NSMutableDictionary dictionary], *outD = [NSMutableDictionary dictionary];
-        for (uint64_t i = 0; i < bind_count; ++i) {
-            uint32_t buf_h = 0, is_out = 0; uint64_t idx = 0;
-            memcpy(&buf_h, binds + i * 16, 4); memcpy(&is_out, binds + i * 16 + 4, 4); memcpy(&idx, binds + i * 16 + 8, 8);
-            if (!buf_h || buf_h >= FIRE_METAL_MAX_BUFS || !st->bufs[buf_h].pb || is_out > 1) {
-                fire_metal_set_err("aneSubmit invalid ANE buffer handle or direction"); return 0;
+        MLDictionaryFeatureProvider *inProv = nil;
+        MLPredictionOptions *opts = nil;
+
+        // Fast 2-slot cache for standard 1-in/1-out (idx=0 in, idx=0 out) submits.
+        if (bind_count == 2 && m->in_names.count >= 1 && m->out_names.count >= 1) {
+            uint32_t b0 = 0, o0 = 0, b1 = 0, o1 = 0;
+            uint64_t i0 = 0, i1 = 0;
+            memcpy(&b0, binds, 4); memcpy(&o0, binds + 4, 4); memcpy(&i0, binds + 8, 8);
+            memcpy(&b1, binds + 16, 4); memcpy(&o1, binds + 20, 4); memcpy(&i1, binds + 24, 8);
+            uint32_t in_bh = 0, out_bh = 0;
+            if (o0 == 0 && i0 == 0 && o1 == 1 && i1 == 0) { in_bh = b0; out_bh = b1; }
+            else if (o0 == 1 && i0 == 0 && o1 == 0 && i1 == 0) { in_bh = b1; out_bh = b0; }
+            if (in_bh && out_bh && in_bh < FIRE_METAL_MAX_BUFS && out_bh < FIRE_METAL_MAX_BUFS &&
+                st->bufs[in_bh].pb && st->bufs[out_bh].pb) {
+                MLMultiArray *inArr = prepare_array(st, in_bh, &st->bufs[in_bh], m->in_shapes[0]);
+                MLMultiArray *outArr = inArr ? prepare_array(st, out_bh, &st->bufs[out_bh], m->out_shapes[0]) : nil;
+                if (!inArr || !outArr) return 0;
+                for (int k = 0; k < 2; ++k) {
+                    if (m->bind_cache[k].in_buf_h == in_bh && m->bind_cache[k].out_buf_h == out_bh &&
+                        m->bind_cache[k].in_arr == inArr && m->bind_cache[k].out_arr == outArr &&
+                        m->bind_cache[k].in_prov && m->bind_cache[k].opts) {
+                        inProv = m->bind_cache[k].in_prov;
+                        opts = m->bind_cache[k].opts;
+                        break;
+                    }
+                }
+                if (!inProv) {
+                    NSError *err = nil;
+                    inProv = [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{ m->in_names[0]: inArr } error:&err];
+                    if (!inProv) { fire_metal_set_errf("aneSubmit feature provider failed: %s", err.localizedDescription.UTF8String ?: "error"); return 0; }
+                    opts = [[MLPredictionOptions alloc] init];
+                    opts.outputBackings = @{ m->out_names[0]: outArr };
+                    int slot = (int)(m->bind_cache_next & 1u);
+                    m->bind_cache[slot].in_buf_h = in_bh;
+                    m->bind_cache[slot].out_buf_h = out_bh;
+                    m->bind_cache[slot].in_arr = inArr;
+                    m->bind_cache[slot].out_arr = outArr;
+                    m->bind_cache[slot].in_prov = inProv;
+                    m->bind_cache[slot].opts = opts;
+                    m->bind_cache_next ^= 1u;
+                }
             }
-            NSArray<NSString *> *names = is_out ? m->out_names : m->in_names;
-            NSArray<NSArray<NSNumber *> *> *shapes = is_out ? m->out_shapes : m->in_shapes;
-            if (idx >= names.count) { fire_metal_set_err("aneSubmit feature slot_idx out of range"); return 0; }
-            MLMultiArray *arr = prepare_array(&st->bufs[buf_h], shapes[(NSUInteger)idx]);
-            if (!arr) return 0;
-            (is_out ? outD : inD)[names[(NSUInteger)idx]] = arr;
         }
 
-        NSError *err = nil;
-        MLDictionaryFeatureProvider *inProv = [[MLDictionaryFeatureProvider alloc] initWithDictionary:inD error:&err];
-        if (!inProv) { fire_metal_set_errf("aneSubmit feature provider failed: %s", err.localizedDescription.UTF8String ?: "error"); return 0; }
-        MLPredictionOptions *opts = [[MLPredictionOptions alloc] init];
-        if (outD.count > 0) opts.outputBackings = outD;
+        if (!inProv) {
+            NSMutableDictionary<NSString *, id> *inD = [NSMutableDictionary dictionary], *outD = [NSMutableDictionary dictionary];
+            for (uint64_t i = 0; i < bind_count; ++i) {
+                uint32_t buf_h = 0, is_out = 0; uint64_t idx = 0;
+                memcpy(&buf_h, binds + i * 16, 4); memcpy(&is_out, binds + i * 16 + 4, 4); memcpy(&idx, binds + i * 16 + 8, 8);
+                if (!buf_h || buf_h >= FIRE_METAL_MAX_BUFS || !st->bufs[buf_h].pb || is_out > 1) {
+                    fire_metal_set_err("aneSubmit invalid ANE buffer handle or direction"); return 0;
+                }
+                NSArray<NSString *> *names = is_out ? m->out_names : m->in_names;
+                NSArray<NSArray<NSNumber *> *> *shapes = is_out ? m->out_shapes : m->in_shapes;
+                if (idx >= names.count) { fire_metal_set_err("aneSubmit feature slot_idx out of range"); return 0; }
+                MLMultiArray *arr = prepare_array(st, buf_h, &st->bufs[buf_h], shapes[(NSUInteger)idx]);
+                if (!arr) return 0;
+                (is_out ? outD : inD)[names[(NSUInteger)idx]] = arr;
+            }
+
+            NSError *err = nil;
+            inProv = [[MLDictionaryFeatureProvider alloc] initWithDictionary:inD error:&err];
+            if (!inProv) { fire_metal_set_errf("aneSubmit feature provider failed: %s", err.localizedDescription.UTF8String ?: "error"); return 0; }
+            opts = [[MLPredictionOptions alloc] init];
+            if (outD.count > 0) opts.outputBackings = outD;
+        }
 
         uint64_t waitVal = 0;
         if (wait_gpu != 0) {
