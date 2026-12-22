@@ -2037,6 +2037,11 @@ def _guard_f64s(*xs: float) -> bytes:
     return struct.pack(f'<{len(xs)}d', *xs)
 
 
+def _guard_f64(x: float) -> int:
+    """Bits of one f64."""
+    return struct.unpack('<Q', struct.pack('<d', x))[0]
+
+
 def _guard_rows(n: int, words: dict[int, int]) -> bytes:
     """n little-endian u64 words, zero except at the given indexes."""
     return _guard_u64s(*(words.get(i, 0) for i in range(n)))
@@ -2463,6 +2468,42 @@ partial def main(acc: u64, q: u64) : u64 :=
   if v1 > 0 then 0 else
   main(acc, q)
 ''', [((0, 1), 0), ((7, 9), 0)]),
+    'overflow_test': ('''
+partial def main(i: u64, n: u64, a: u64, b: u64) : u64 :=
+  if i >= n then a else
+  let s := Bit.add(a, b);
+  if s < a then a else
+  main(Bit.add(i, 1), n, Bit.add(a, 1), s)
+''', [((0, 1, 3, 2**64 - 1), 3), ((0, 5, 4, 9), 9), ((0, 0, 4, 9), 4)]),
+    # Float homes move in parallel too: a swap, a shift, and a result placed early in a home still read.
+    'float_swap': ('''
+partial def main(i: u64, n: u64, a: u64, b: u64) : u64 :=
+  if i >= n then Float.sub(a, b) else
+  main(Bit.add(i, 1), n, b, a)
+''', [((0, k, _guard_f64(5.0), _guard_f64(3.0)), _guard_f64(-2.0 if k % 2 else 2.0)) for k in range(4)]),
+    'float_shift': ('''
+partial def main(i: u64, n: u64, a: u64, b: u64, c: u64) : u64 :=
+  if i >= n then Float.add(a, b) else
+  let x := Float.add(Float.mul(a, b), c);
+  main(Bit.add(i, 1), n, x, a, c)
+''', [((0, 1, *map(_guard_f64, (3.0, 5.0, 7.0))), _guard_f64(25.0)), ((0, 2, *map(_guard_f64, (3.0, 5.0, 7.0))), _guard_f64(95.0))]),
+    'float_early_home': ('''
+partial def main(i: u64, n: u64, a: u64, b: u64, c: u64) : u64 :=
+  if i >= n then Float.add(a, b) else
+  let x := Float.mul(c, c);
+  let y := Float.add(a, x);
+  main(Bit.add(i, 1), n, x, y, c)
+''', [((0, 1, *map(_guard_f64, (3.0, 5.0, 7.0))), _guard_f64(101.0)), ((0, 2, *map(_guard_f64, (3.0, 5.0, 7.0))), _guard_f64(147.0))]),
+    # ARM64: a comparison constant loaded in one arm is not loaded in the other.
+    'compare_constant': ('''
+partial def main(i: u64, n: u64, a: u64, b: u64, k: u64) : u64 :=
+  if i >= n then Float.add(a, 0) else
+  let v := a;
+  let o := Bit.add(k, n);
+  if o < k then Float.sub(a, (if Float.cmp(0, 13830554455654793216) = 1 then v else 0)) else
+  main(Bit.add(i, 1), n, (if Float.cmp(v, 13830554455654793216) = 0 then 0 else b), b, k)
+''', [((0, 4, _guard_f64(-0.5), _guard_f64(-0.75), 1), _guard_f64(-0.75)), ((0, 4, _guard_f64(-2.0), _guard_f64(-0.75), 1), _guard_f64(-0.75)),
+      ((0, 1, _guard_f64(-2.0), _guard_f64(-0.75), 1), 0), ((0, 1, _guard_f64(-2.0), _guard_f64(-0.75), 2**64 - 1), _guard_f64(-2.0))]),
 }
 
 
