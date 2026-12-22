@@ -151,6 +151,12 @@ def pinned():
         'stale-xmm-parameter': Program('n a b', checked=False, inputs=small,
             source='if n = 0 then b else main(n - 1, 0, a)',
             ref='if (!n) return b; u64 t = a; n--; a = 0; b = t;'),
+        # x64 freed the XMM register of a let when an unused second name for it ended.
+        'shared-xmm-let': Program('i n a b s t', doubles=True,
+            inputs='x[0] = 0; x[1] = rnd() % 9; x[2] = dbl(3); x[3] = dbl(5); x[4] = dbl(7); x[5] = dbl(2);',
+            source='''if i >= n then a else let v := Float.mul(t, a); let w := v;
+  main(i + 1, n, s, a, v, t)''',
+            ref='if (i >= n) return a; u64 v = fmul(t, a); i++; b = a; a = s; s = v;'),
         # x64 tested bounds once for the last index and evaluated `d` from a byte it had not loaded.
         'decimal-parser': Program('i stop acc', 'a', inputs='digits(a1); x[0] = rnd() % 3; x[1] = rnd() % 40; x[2] = 0;',
             source='''if i >= stop || i >= byteLen(a) then acc else
