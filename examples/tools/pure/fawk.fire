@@ -978,45 +978,6 @@ partial def makeKey(m: MutBytes, k: u64, v: u64) : u64
         textKey(m, k, t);
   if k = 1 then makeKey(m, k, never()) else r
 
--- Normalizes the value v as an array key like makeKey, reading short whole numbers in place. Starts
--- with p = 0; [p, e) is what is left of the text and acc the value of the digits so far, or the hash
--- word once v is never(). Only the usual form of a number counts, so "05", "-0" and "-" are text.
-partial def hashKey(m: MutBytes, k: u64, v: u64, p: u64, e: u64, acc: u64) : u64
-  requires okMem(byteLen(m), k)
-:=
-  if v = never() then acc else
-  if p < e then
-    let d := Bit.sub(byteGet(m, Bit.and(p, k)), 48);
-    let n := Bit.add(Bit.mul(acc, 10), d);
-    if d < 10 && (n != 0 || Bit.add(p, 1) = e) then hashKey(m, k, v, Bit.add(p, 1), e, n)
-    else
-      let s := byteGet64(m, sKey());
-      if Bit.and(d, 255) = 253 && p = spanOff(s) then hashKey(m, k, v, Bit.add(p, 1), e, 0) -- a minus
-      else
-        let h := hashBytes(m, k, spanOff(s), spanLen(s), spanLen(s));
-        hashKey(m, k, never(), 0, 0, h)
-  else if p != 0 then
-    let s := byteGet64(m, sKey());
-    if byteGet(m, Bit.and(spanOff(s), k)) != 45 then
-      let q := byteSet64(m, sKey(), acc);
-      hashKey(m, k, never(), 0, 0, intHash(acc))
-    else if acc != 0 then
-      let q := byteSet64(m, sKey(), Bit.sub(0, acc));
-      hashKey(m, k, never(), 0, 0, intHash(Bit.sub(0, acc)))
-    else
-      let h := textKey(m, k, s);
-      hashKey(m, k, never(), 0, 0, h)
-  else if v < tagStr() then
-    let h := makeKey(m, k, v);
-    hashKey(m, k, never(), 0, 0, h)
-  else
-    let s := Bit.xor(byteGet64(m, Bit.and(v, k)), 0); -- the xor makes the compiler load it once
-    let q := byteSet64(m, sKey(), s);
-    if Bit.sub(spanLen(s), 1) < 16 then hashKey(m, k, v, spanOff(s), Bit.add(spanOff(s), spanLen(s)), 0)
-    else
-      let h := textKey(m, k, s);
-      hashKey(m, k, never(), 0, 0, h)
-
 partial def keyDiff(m: MutBytes, k: u64, a: u64, b: u64) : u64
   requires okMem(byteLen(m), k)
 :=
@@ -1040,6 +1001,66 @@ partial def arrFind(m: MutBytes, k: u64, a: u64, h: u64, at: u64) : u64
       if d = 0 then Bit.add(e, 8) else arrFind(m, k, a, h, Bit.add(at, 1))
     else arrFind(m, k, a, h, Bit.add(at, 1))
   else arrFind(m, k, a, h, Bit.add(at, 1))
+
+-- Hash word of the key findCell looked for last.
+def sKeyHash() : u64 := 1520
+def sKeyEnd() : u64 := 1528  -- end of its text while findCell reads it
+
+-- Address of the value cell of a[v], or 0. Leaves the normalized key in sKey and its hash word in
+-- sKeyHash. Reads short whole numbers in place, and only the usual form of a number counts, so "05",
+-- "-0" and "-" are text. Starts with p = never(). While the key is read, p is the next byte of its text and
+-- acc the value of its digits so far. Then v is never(), acc the hash word and p the place in the
+-- index to look at. At last a is 0 and p the result.
+partial def findCell(m: MutBytes, k: u64, a: u64, v: u64, p: u64, acc: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if a = 0 then p else
+  if v = never() then
+    let w := byteGet64(m, Bit.and(Bit.add(byteGet64(m, Bit.and(a, k)), Bit.shl(Bit.and(p, byteGet64(m, Bit.and(Bit.add(a, 8), k))), 3)), k));
+    if w = 0 then
+      let q := byteSet64(m, sKeyHash(), acc);
+      findCell(m, k, 0, v, 0, 0)
+    else if Bit.shr(w, 32) != Bit.and(acc, low32()) then findCell(m, k, a, v, Bit.add(p, 1), acc)
+    else
+      let entry := Bit.add(byteGet64(m, Bit.and(Bit.add(a, 16), k)), Bit.mul(Bit.sub(Bit.and(w, low32()), 1), 24));
+      if byteGet64(m, Bit.and(Bit.add(entry, 16), k)) != acc then findCell(m, k, a, v, Bit.add(p, 1), acc)
+      else if byteGet64(m, Bit.and(entry, k)) = byteGet64(m, sKey()) then findCell(m, k, 0, v, Bit.add(entry, 8), 0)
+      else if acc >= intKey() then findCell(m, k, a, v, Bit.add(p, 1), acc)
+      else
+        let d := keyDiff(m, k, byteGet64(m, Bit.and(entry, k)), byteGet64(m, sKey()));
+        if d = 0 then findCell(m, k, 0, v, Bit.add(entry, 8), 0) else findCell(m, k, a, v, Bit.add(p, 1), acc)
+  else if p < byteGet64(m, sKeyEnd()) then
+    let d := Bit.sub(byteGet(m, Bit.and(p, k)), 48);
+    let n := Bit.add(Bit.mul(acc, 10), d);
+    if d < 10 && (n != 0 || Bit.add(p, 1) = byteGet64(m, sKeyEnd())) then findCell(m, k, a, v, Bit.add(p, 1), n)
+    else
+      let s := byteGet64(m, sKey());
+      if Bit.and(d, 255) = 253 && p = spanOff(s) then findCell(m, k, a, v, Bit.add(p, 1), 0) -- a minus
+      else
+        let h := hashBytes(m, k, spanOff(s), spanLen(s), spanLen(s));
+        findCell(m, k, a, never(), h, h)
+  else if p != never() then
+    let s := byteGet64(m, sKey());
+    if byteGet(m, Bit.and(spanOff(s), k)) != 45 then
+      let q := byteSet64(m, sKey(), acc);
+      findCell(m, k, a, never(), intHash(acc), intHash(acc))
+    else if acc != 0 then
+      let q := byteSet64(m, sKey(), Bit.sub(0, acc));
+      findCell(m, k, a, never(), intHash(Bit.sub(0, acc)), intHash(Bit.sub(0, acc)))
+    else
+      let h := textKey(m, k, s);
+      findCell(m, k, a, never(), h, h)
+  else if v < tagStr() then
+    let h := makeKey(m, k, v);
+    findCell(m, k, a, never(), h, h)
+  else
+    let s := Bit.xor(byteGet64(m, Bit.and(v, k)), 0); -- the xor makes the compiler load it once
+    let q := byteSet64(m, sKey(), s);
+    let q2 := byteSet64(m, sKeyEnd(), Bit.add(spanOff(s), spanLen(s)));
+    if Bit.sub(spanLen(s), 1) < 16 then findCell(m, k, a, v, spanOff(s), 0)
+    else
+      let h := textKey(m, k, s);
+      findCell(m, k, a, never(), h, h)
 
 partial def indexPut(m: MutBytes, k: u64, index: u64, mask: u64, at: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
@@ -1113,9 +1134,12 @@ partial def arrCell(m: MutBytes, k: u64, a: u64, v: u64) : u64
 :=
   if v = never() then 0 else
   let r := if k != 0 then
-      let h := hashKey(m, k, v, 0, 0, 0);
-      let c := arrFind(m, k, a, h, h);
-      if c != 0 then c else arrInsert(m, k, a, h)
+      let c := findCell(m, k, a, v, never(), 0);
+      if c != 0 then c
+      else
+        let h := Bit.xor(byteGet64(m, sKeyHash()), 0); -- the xor makes the compiler load it here
+        let new := arrInsert(m, k, a, h);
+        new
     else 0;
   if k = 1 then arrCell(m, k, a, never()) else r
 
@@ -3556,7 +3580,7 @@ def oJump() : u64 := 7      -- to a
 def oJbool() : u64 := 8     -- to a if truth of b is x
 def oMove() : u64 := 9      -- variable a = b
 def oRef() : u64 := 10      -- temporary a = b, sharing string bytes
-def oField() : u64 := 11    -- a = field number b
+def oField() : u64 := 11    -- a = field number b; or, if x is not 0, print it like oOut with x - 1
 def oFieldNum() : u64 := 12 -- a = number of field b; for x = 1 the text if it is not a numeric string
 def oNext() : u64 := 13     -- fetch a record and go to a; falls through at the end of the input
 def oOut() : u64 := 14      -- print b, then OFS if x is 1 or ORS if it is 2
@@ -4097,7 +4121,7 @@ partial def fetchNumber(m: MutBytes, k: u64, slot: u64, x: u64) : u64
 :=
   let p := Bit.add(codeBase(), Bit.shl(Bit.sub(byteGet64(m, sCode()), 1), 3));
   let w := ld(m, k, p);
-  if Bit.and(w, 255) = oField() && Bit.and(Bit.shr(w, 16), 65535) = slot then st(m, k, p, Bit.add(w, Bit.add(Bit.shl(x, 8), 1))) else slot
+  if Bit.and(w, 65535) = oField() && Bit.and(Bit.shr(w, 16), 65535) = slot then st(m, k, p, Bit.add(w, Bit.add(Bit.shl(x, 8), 1))) else slot
 
 -- Operand i of node n is in `slot`: only its number matters to arithmetic.
 partial def typedOperand(m: MutBytes, k: u64, n: u64, i: u64, slot: u64) : u64
@@ -4270,6 +4294,16 @@ partial def isSimple(m: MutBytes, k: u64, n: u64) : bool
     (a = fnLength() || a = fnSubstr() || a = fnIndex() || a = fnLower() || a = fnUpper() || a = fnInt()) && isSimple(m, k, b)
   else false
 
+-- Prints the value in slot v and what x says after it. If v was just fetched from a field and nothing
+-- else can jump here, the instruction that fetches it prints it as well.
+partial def genOut(m: MutBytes, k: u64, x: u64, v: u64, alone: bool) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let p := Bit.add(codeBase(), Bit.shl(Bit.sub(byteGet64(m, sCode()), 1), 3));
+  let w := ld(m, k, p);
+  if alone && Bit.and(w, 65535) = oField() && Bit.and(Bit.shr(w, 16), 65535) = v then st(m, k, p, Bit.add(w, Bit.shl(Bit.add(x, 1), 8)))
+  else emit(m, k, oOut(), x, 0, v, 0)
+
 -- Prints list n; `at` is the first of the temporaries holding its values, or 0 to evaluate here.
 partial def genPrint(m: MutBytes, k: u64, n: u64, at: u64) : u64
   requires okMem(byteLen(m), k)
@@ -4277,7 +4311,7 @@ partial def genPrint(m: MutBytes, k: u64, n: u64, at: u64) : u64
   if n = 0 then 0 else
   let v := if at = 0 then gen(m, k, gValue(), partA(m, k, n), 0) else at;
   let rest := partB(m, k, n);
-  let q := emit(m, k, oOut(), if rest = 0 then 2 else 1, 0, v, 0);
+  let q := genOut(m, k, if rest = 0 then 2 else 1, v, at = 0);
   genPrint(m, k, rest, if at = 0 then 0 else Bit.add(at, 1))
 
 partial def genOutput(m: MutBytes, k: u64, n: u64) : u64
@@ -4294,7 +4328,7 @@ partial def genOutput(m: MutBytes, k: u64, n: u64) : u64
   let target := if kind = 0 then 0 else gen(m, k, gValue(), partC(m, k, n), 0);
   let q2 := if kind = 0 then 0 else emit(m, k, oRedirect(), if kind = 62 then 0 else if kind = 124 then 2 else 1, 0, target, 0);
   let q3 := if isF then emit(m, k, oOut(), 0, 0, text, 0)
-    else if list = 0 then emit(m, k, oOut(), 2, 0, newest(m, k, oField(), 0, 0, 0), 0)
+    else if list = 0 then genOut(m, k, 2, newest(m, k, oField(), 0, 0, 0), true)
     else genPrint(m, k, list, at);
   if kind = 0 then 0 else emit(m, k, oUnredirect(), 0, 0, 0, 0)
 
@@ -4458,7 +4492,7 @@ partial def genDefault(m: MutBytes, k: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let base := byteGet64(m, sTemp());
-  let q := emit(m, k, oOut(), 2, 0, newest(m, k, oField(), 0, 0, 0), 0);
+  let q := genOut(m, k, 2, newest(m, k, oField(), 0, 0, 0), true);
   settle(m, k, base)
 
 partial def genRules(m: MutBytes, k: u64, n: u64) : u64
@@ -6227,16 +6261,6 @@ partial def moveOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
     else 0;
   if k = 1 then moveOp(m, k, never(), w) else r
 
-partial def fieldOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
-  requires okMem(byteLen(m), k)
-:=
-  if !spare(m, k, 4096) then stop(m, k, pc, exitGrow()) else
-  let v := fieldValue(m, k, Bit.and(Bit.shr(w, 32), 65535));
-  if v = never() then stop(m, k, pc, exitGrow()) else
-  let n := if Bit.and(w, 255) = oField() then v else numericOf(m, k, v);
-  let q := byteSet64(m, slotA(w), if n != tagUninit() then n else if extra(w) = 1 then v else numOf(m, k, v));
-  Bit.add(pc, 8)
-
 -- Number in [p, e), of at most 19 bytes, if it is digits with at most one point and perhaps a minus
 -- sign, else never(). The quotient is exact arithmetic on two exact numbers, so it rounds once.
 -- s counts the digits after the point, plus one, in its low 6 bits; 64: negative, 128: any digit.
@@ -6431,6 +6455,21 @@ partial def outOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
     else 0;
   if k = 1 then outOp(m, k, never(), w) else r
 
+-- Fetches a field, or its number, when that takes more than looking it up; oField prints it if x is not 0.
+partial def fieldOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if !spare(m, k, 4096) then stop(m, k, pc, exitGrow()) else
+  let v := fieldValue(m, k, Bit.and(Bit.shr(w, 32), 65535));
+  if v = never() then stop(m, k, pc, exitGrow()) else
+  if Bit.and(w, 255) = oField() && extra(w) != 0 then
+    let q := byteSet64(m, slotA(w), v);
+    outOp(m, k, pc, Bit.or(Bit.or(oOut(), Bit.shl(Bit.sub(extra(w), 1), 8)), Bit.shl(Bit.and(Bit.shr(w, 16), 65535), 32)))
+  else
+  let n := if Bit.and(w, 255) = oField() then v else numericOf(m, k, v);
+  let q := byteSet64(m, slotA(w), if n != tagUninit() then n else if extra(w) = 1 then v else numOf(m, k, v));
+  Bit.add(pc, 8)
+
 -- 1 if the text of the value in slot b matches the regex in slot c.
 partial def matches(m: MutBytes, k: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
@@ -6507,8 +6546,7 @@ partial def inOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
 :=
   if pc = never() then 0 else
   let r := if k != 0 then
-      let h := hashKey(m, k, byteGet64(m, slotC(w)), 0, 0, 0);
-      let cell := arrFind(m, k, Bit.and(byteGet64(m, slotB(w)), k), h, h);
+      let cell := findCell(m, k, Bit.and(byteGet64(m, slotB(w)), k), byteGet64(m, slotC(w)), never(), 0);
       let q := byteSet64(m, slotA(w), if cell = 0 then 0 else 4607182418800017408);
       Bit.add(pc, 8)
     else 0;
@@ -6679,9 +6717,18 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
       let i := Bit.and(Bit.shr(w, 32), 65535);
       if i <= byteGet64(m, sSplit()) && byteGet64(m, sAssigned()) = 0 then
         let at := Bit.add(byteGet64(m, sFields()), Bit.shl(i, 3));
-        if Bit.and(w, 255) = 11 then
+        if Bit.and(w, 65535) = 11 then
           let q := byteSet64(m, slotA(w), Bit.or(at, 18445336698825998336));
           run(m, k, Bit.add(pc, 8))
+        else if Bit.and(w, 255) = 11 then
+          let s := byteGet64(m, Bit.and(at, k));
+          let e := Bit.add(byteGet64(m, sOutPos()), spanLen(s));
+          if Bit.add(e, byteGet64(m, sOutSep() - 8 + Bit.and(extra(w), 3) * 16)) <= byteGet64(m, sOutEnd()) then
+            let q := putText(m, k, byteGet64(m, sOutPos()), spanOff(s), Bit.add(spanOff(s), spanLen(s)), Bit.sub(extra(w), 1));
+            run(m, k, Bit.add(pc, 8))
+          else
+            let p := fieldOp(m, k, pc, w);
+            run(m, k, p)
         else
           let s := byteGet64(m, Bit.and(at, k));
           let v := shortNum(m, k, spanOff(s), Bit.add(spanOff(s), if spanLen(s) < 20 then spanLen(s) else 0), 0, 0);
@@ -6749,8 +6796,7 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
         run(m, k, p)
     else if Bit.and(w, 255) = 16 then
       if extra(w) = 1 then
-        let h := hashKey(m, k, byteGet64(m, slotB(w)), 0, 0, 0);
-        let cell := arrFind(m, k, Bit.and(byteGet64(m, slotA(w)), k), h, h);
+        let cell := findCell(m, k, Bit.and(byteGet64(m, slotA(w)), k), byteGet64(m, slotB(w)), never(), 0);
         let v := byteGet64(m, slotC(w));
         if cell != 0 && v < 18444773748872577024 && byteGet64(m, Bit.and(cell, k)) < 18444773748872577024 then
           let q := byteSet64(m, Bit.and(cell, k), Float.add(byteGet64(m, Bit.and(cell, k)), v));
