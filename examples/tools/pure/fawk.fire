@@ -63,6 +63,10 @@ def sOutCur() : u64 := 280  -- selected output stream record
 def sOfs() : u64 := 288     -- private copies of OFS and ORS, as spans
 def sOrs() : u64 := 296
 def sOutSep() : u64 := 1296 -- what follows printed text, by the x of oOut: first 8 bytes and length
+def sSkipAt() : u64 := 1360 -- queue of the records found, as spans: next one, end, start
+def sSkipEnd() : u64 := 1368
+def sSkipBuf() : u64 := 1376
+def sScan() : u64 := 1384   -- how records are found: 0 at a byte, 4 in the queue, else like sRsMode
 def sNr() : u64 := 304      -- NR and FNR as integers
 def sFnr() : u64 := 312
 def sKey() : u64 := 320     -- normalized array key: span or integer
@@ -90,10 +94,10 @@ def sTmp1() : u64 := 488
 def sTmp2() : u64 := 496
 def sErrText() : u64 := 504 -- message of exitFatal, a span
 def sErrArg() : u64 := 512
-def sSkipLit() : u64 := 520 -- literal every interesting record contains, or 0
+def sSkipLit() : u64 := 520 -- literal without which a record cannot matter to the program, or 0
 def sSkipOff() : u64 := 528 -- offset of its rarest byte
-def sSkipNl() : u64 := 536  -- 1 when skipped records still have to be counted
-def sAhead() : u64 := 544   -- input position up to which sSkipLit is known to be absent or handled
+def sSkipFrom() : u64 := 536 -- input up to here has been searched for it
+def sSkipTail() : u64 := 544 -- end of the last complete record in the input buffer
 def sNumAcc() : u64 := 552  -- results of scanDigits: digits as an integer, their counts, where it stopped
 def sNumCnt() : u64 := 560
 def sNumEnd() : u64 := 568
@@ -132,7 +136,7 @@ def exitOpenOut() : u64 := 6
 def exitClose() : u64 := 7
 def exitFlushAll() : u64 := 8
 def exitTime() : u64 := 9
-def exitSkip() : u64 := 10   -- advance the input to the next record holding sSkipLit
+def exitSkip() : u64 := 10   -- search the input for more records holding sSkipLit
 def exitNextFile() : u64 := 11 -- the main input's current file has ended
 
 -- ---------------------------------------------------------------------------------------------
@@ -1926,6 +1930,7 @@ def highs() : u64 := 9259542123273814144    -- 0x80 in every byte
 def lows() : u64 := 9187201950435737471     -- 0x7f in every byte
 
 -- Exact marks (0x80) for the zero bytes of x.
+def zeroMarks(x: u64) : u64 := Bit.and(Bit.sub(x, 72340172838076673), Bit.xor(18446744073709551615, x))
 def zeroBytes(x: u64) : u64 :=
   Bit.and(Bit.xor(Bit.or(Bit.add(Bit.and(x, lows()), lows()), x), never()), highs())
 
@@ -2775,7 +2780,7 @@ def sRulesEnd() : u64 := 760
 def sBegins() : u64 := 768   -- first and last statement sequence of the BEGIN rules, then of END
 def sEnds() : u64 := 784
 def sCalls() : u64 := 848    -- list of all calls: nList nodes
-def sUses() : u64 := 856     -- bits: 1 getline, 2 NR or FNR, 4 a write to $0 or fields
+def sUses() : u64 := 856     -- bits: 1 getline, 2 NR or FNR, 4 a write to $0 or fields, 8 a write to RS
 
 -- Global slots are handed out downwards, frames upwards.
 def slotTop() : u64 := 65535
@@ -3636,10 +3641,14 @@ partial def appendsTo(m: MutBytes, k: u64, n: u64, y: u64) : bool
   let l := partA(m, k, n);
   if kindOf(m, k, l) = nVar() then partA(m, k, l) = y else appendsTo(m, k, l, y)
 
+def skipQueue() : u64 := 16384 -- bytes in the queue of records to run the rules on
+
 -- Special variables tell the interpreter when they change.
 partial def hook(m: MutBytes, k: u64, slot: u64) : u64
   requires okMem(byteLen(m), k)
-:= if slot >= slotFs() && slot <= slotSubsep() then emit(m, k, oHook(), 0, slot, 0, 0) else 0
+:=
+  let q := if slot = slotRs() then noteUse(m, k, 8) else 0;
+  if slot >= slotFs() && slot <= slotSubsep() then emit(m, k, oHook(), 0, slot, 0, 0) else 0
 
 partial def snapIf(m: MutBytes, k: u64, slot: u64, n: u64, later: u64) : u64
   requires okMem(byteLen(m), k)
@@ -4406,6 +4415,83 @@ partial def typeCalls(m: MutBytes, k: u64, list: u64, news: u64) : u64
   let one := typeArgs(m, k, ld(m, k, Bit.add(partA(m, k, call), yParams())), partB(m, k, call));
   typeCalls(m, k, partB(m, k, list), Bit.or(news, one))
 
+-- True if evaluating n changes nothing and cannot fail.
+partial def isHarmless(m: MutBytes, k: u64, n: u64) : bool
+  requires okMem(byteLen(m), k)
+:=
+  let t := kindOf(m, k, n);
+  let a := partA(m, k, n);
+  let b := partB(m, k, n);
+  if n = 0 || t = nNum() || t = nStr() || t = nVar() || t = nRe() then true
+  else if t = nField() then isPlain(m, k, a)
+  else if t = nMatch() then isHarmless(m, k, a) && (kindOf(m, k, b) = nRe() || kindOf(m, k, b) = nStr())
+  else if t = nCmp() || t = nConcat() || t = nAnd() || t = nOr() || t = nList() || (t = nArith() && partC(m, k, n) < 4) then
+    isHarmless(m, k, a) && isHarmless(m, k, b)
+  else if t = nGroup() || t = nNeg() || t = nPlus() || t = nNot() then isHarmless(m, k, a)
+  else if t = nBuiltin() then
+    (a = fnLength() || a = fnSubstr() || a = fnIndex() || a = fnLower() || a = fnUpper() || a = fnInt()) && isHarmless(m, k, b)
+  else false
+
+partial def regexLiteral(m: MutBytes, k: u64, slot: u64) : u64
+  requires okMem(byteLen(m), k)
+:= let re := byteGet64(m, Bit.and(slot, 65535) * 8); if re = 0 || re = tagUninit() then 0 else ld(m, k, Bit.add(re, rxLit()))
+
+-- Text a record must contain for condition n to be true, or 0 if none is known. Evaluating n on a
+-- record without it must do nothing else: whatever runs before the test for it has to be harmless.
+partial def neededText(m: MutBytes, k: u64, n: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let t := kindOf(m, k, n);
+  let a := partA(m, k, n);
+  let b := partB(m, k, n);
+  let tb := kindOf(m, k, b);
+  if n = 0 then 0
+  else if t = nGroup() then neededText(m, k, a)
+  else if t = nRe() then regexLiteral(m, k, constRegex(m, k, a))
+  else if t = nMatch() then
+    (if partC(m, k, n) = 0 && kindOf(m, k, a) = nField() && isPlain(m, k, partA(m, k, a)) && (tb = nRe() || tb = nStr()) then
+       regexLiteral(m, k, constRegex(m, k, partA(m, k, b))) else 0)
+  else if t = nCmp() then
+    (if partC(m, k, n) = 2 && kindOf(m, k, a) = nField() && isPlain(m, k, partA(m, k, a)) && tb = nStr() then partA(m, k, b) else 0)
+  else if t = nAnd() then
+    let x := neededText(m, k, a);
+    if x != 0 then x else if isHarmless(m, k, a) then neededText(m, k, b) else 0
+  else 0
+
+-- The text needed by every rule from n on; `have` is what the rules before need.
+partial def commonText(m: MutBytes, k: u64, n: u64, have: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if n = 0 then have else
+  let s := if partD(m, k, n) != 0 then 0 else neededText(m, k, partA(m, k, n));
+  if spanLen(s) = 0 || (have != 0 && !sameName(m, k, s, have)) then 0 else commonText(m, k, partC(m, k, n), s)
+
+-- True if the instructions from p to e look at the current record.
+partial def readsRecord(m: MutBytes, k: u64, p: u64, e: u64) : bool
+  requires okMem(byteLen(m), k)
+:=
+  if p >= e then false else
+  let w := ld(m, k, p);
+  let op := Bit.and(w, 255);
+  if op = oField() || op = oFieldNum() || op = oFieldAt() || op = oSetField() || (op = oCount() && Bit.and(Bit.shr(w, 8), 255) = 0) then true
+  else readsRecord(m, k, Bit.add(p, 8), e)
+
+partial def scanMode(m: MutBytes, k: u64) : u64
+  requires okMem(byteLen(m), k)
+:= byteSet64(m, sScan(), if byteGet64(m, sRsMode()) = 0 && byteGet64(m, sSkipLit()) != 0 then 4 else byteGet64(m, sRsMode()))
+
+-- Decides whether records can be skipped without running the rules: all rules need the same text,
+-- nobody counts records or reads them by other means, and the END rules do not look at the last one.
+partial def planSkip(m: MutBytes, k: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let s := if Bit.and(byteGet64(m, sUses()), 11) != 0 || byteGet64(m, sSynErr()) != 0 then 0 else commonText(m, k, byteGet64(m, sRules()), 0);
+  let q0 := if s = 0 || readsRecord(m, k, byteGet64(m, sEndPc()), Bit.add(codeBase(), Bit.shl(byteGet64(m, sCode()), 3))) then 0 else
+    (let q1 := byteSet64(m, sSkipOff(), rarest(m, k, s, 0, 0, 0));
+     let q2 := byteSet64(m, sSkipBuf(), alloc(m, k, skipQueue()));
+     byteSet64(m, sSkipLit(), s));
+  scanMode(m, k)
+
 partial def genProgram(m: MutBytes, k: u64) : u64
   requires okMem(byteLen(m), k)
 :=
@@ -4431,7 +4517,8 @@ partial def genProgram(m: MutBytes, k: u64) : u64
   let r2 := genAll(m, k, ends);
   let r3 := emit(m, k, oExit(), 2, 0, 0, 0);
   let r4 := byteSet64(m, sSlotUp(), byteGet64(m, sTempTop()));
-  genFuncs(m, k, byteGet64(m, sFuncs()))
+  let r5 := genFuncs(m, k, byteGet64(m, sFuncs()));
+  planSkip(m, k)
 
 -- ---------------------------------------------------------------------------------------------
 -- Building text
@@ -5291,7 +5378,7 @@ partial def refreshFs(m: MutBytes, k: u64) : u64
   let q5 := separator(m, k, span(p, Bit.sub(Bit.add(p2, 3), p)), sFsMode(), sFsPat());
   release(m, k, p)
 
-partial def refreshRs(m: MutBytes, k: u64) : u64
+partial def readRs(m: MutBytes, k: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let s := textOf(m, k, byteGet64(m, slotRs() * 8), sNumBuf());
@@ -5303,6 +5390,19 @@ partial def refreshRs(m: MutBytes, k: u64) : u64
   else
     let q2 := byteSet64(m, sRsMode(), rsRegex());
     byteSet64(m, sRsPat(), regexFor(m, k, s))
+
+partial def refreshRs(m: MutBytes, k: u64) : u64
+  requires okMem(byteLen(m), k)
+:= let q := readRs(m, k); scanMode(m, k)
+
+-- Forgets the records queued: reading goes on at sInPos.
+partial def resetSkip(m: MutBytes, k: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let q0 := byteSet64(m, sSkipAt(), 0);
+  let q1 := byteSet64(m, sSkipEnd(), 0);
+  let q2 := byteSet64(m, sSkipFrom(), byteGet64(m, sInPos()));
+  byteSet64(m, sSkipTail(), byteGet64(m, sInPos()))
 
 def sOfsText() : u64 := 1096 -- owned strings behind sOfs and sOrs
 def sOrsText() : u64 := 1104
@@ -5823,6 +5923,7 @@ partial def nextFileOp(m: MutBytes, k: u64) : u64
   let q1 := byteSet64(m, sInPos(), byteGet64(m, sInEnd()));
   let q2 := byteSet64(m, sInScan(), byteGet64(m, sInEnd()));
   let q3 := byteSet64(m, sInEof(), 1);
+  let q4 := resetSkip(m, k);
   byteGet64(m, sNextPc())
 
 partial def assignOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
@@ -5969,19 +6070,6 @@ partial def shortNum(m: MutBytes, k: u64, p: u64, e: u64, acc: u64, s: u64) : u6
     let v := Float.div(Float.fromI64(acc), byteGet64(m, sPow10() + Bit.and(s, 63) * 8 - 8));
     shortNum(m, k, never(), 0, Bit.or(v, Bit.shl(Bit.and(s, 64), 57)), 0)
 
-partial def nextSlow(m: MutBytes, k: u64, pc: u64) : u64
-  requires okMem(byteLen(m), k)
-:=
-  let s := scanRecord(m, k, byteGet64(m, sInScan()));
-  if s != 0 then
-    let q1 := byteSet64(m, sNr(), Bit.add(byteGet64(m, sNr()), 1));
-    let q2 := byteSet64(m, sFnr(), Bit.add(byteGet64(m, sFnr()), 1));
-    let q3 := loadRecord(m, k, s);
-    target(byteGet64(m, Bit.and(pc, k)))
-  else if byteGet64(m, sDone()) = 1 then Bit.add(pc, 8)
-  else if byteGet64(m, sInEof()) = 0 then refill(m, k, pc)
-  else if detachRecord(m, k) = 0 then stop(m, k, pc, exitGrow()) else stop(m, k, pc, exitNextFile())
-
 -- Drops what the previous record left behind.
 partial def tidy(m: MutBytes, k: u64) : u64
   requires okMem(byteLen(m), k)
@@ -6006,6 +6094,41 @@ partial def takeRecord(m: MutBytes, k: u64, pc: u64, q: u64) : u64
   let code := byteGet64(m, Bit.and(pc, k));
   if k = 1 then takeRecord(m, k, never(), q) else target(code)
 
+partial def nextSlow(m: MutBytes, k: u64, pc: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let queued := byteGet64(m, sScan()) = 4;
+  if queued && byteGet64(m, sSkipFrom()) < byteGet64(m, sSkipTail()) then stop(m, k, pc, exitSkip()) else
+  -- An empty queue leaves the start of an incomplete record.
+  let q0 := if queued && byteGet64(m, sInPos()) < byteGet64(m, sSkipTail()) then (let q1 := byteSet64(m, sInScan(), byteGet64(m, sSkipTail())); byteSet64(m, sInPos(), byteGet64(m, sSkipTail()))) else 0;
+  if queued && byteGet64(m, sInEof()) = 0 then refill(m, k, pc) else
+  let s := scanRecord(m, k, byteGet64(m, sInScan()));
+  if s != 0 then
+    let q2 := byteSet64(m, sNr(), Bit.add(byteGet64(m, sNr()), 1));
+    let q3 := byteSet64(m, sFnr(), Bit.add(byteGet64(m, sFnr()), 1));
+    let q4 := loadRecord(m, k, s);
+    target(byteGet64(m, Bit.and(pc, k)))
+  else if byteGet64(m, sDone()) = 1 then Bit.add(pc, 8)
+  else if byteGet64(m, sInEof()) = 0 then refill(m, k, pc)
+  else if detachRecord(m, k) = 0 then stop(m, k, pc, exitGrow()) else stop(m, k, pc, exitNextFile())
+
+-- Takes the next record from the queue; other ways of finding records are left to nextSlow.
+partial def nextQueued(m: MutBytes, k: u64, pc: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if pc = never() then 0 else
+  let at := byteGet64(m, sSkipAt());
+  let r := if at < byteGet64(m, sSkipEnd()) then
+      let s := byteGet64(m, Bit.and(at, k));
+      let q0 := byteSet64(m, sSkipAt(), Bit.add(at, 8));
+      let q1 := byteSet64(m, sInPos(), spanOff(s));
+      let to := takeRecord(m, k, pc, Bit.add(spanOff(s), spanLen(s)));
+      to
+    else
+      let to := nextSlow(m, k, pc);
+      to;
+  if k = 1 then nextQueued(m, k, never()) else r
+
 -- Fetches the next record, searching for its end from p.
 partial def nextOp(m: MutBytes, k: u64, pc: u64, p: u64) : u64
   requires okMem(byteLen(m), k)
@@ -6013,16 +6136,17 @@ partial def nextOp(m: MutBytes, k: u64, pc: u64, p: u64) : u64
   if p = never() then pc else
   if p < byteGet64(m, sInEnd()) then
     let x := Bit.xor(byteGet64(m, Bit.and(p, k)), byteGet64(m, sRsPat()));
-    let z := zeroBytes(x);
-    if z = 0 then nextOp(m, k, pc, Bit.add(p, 8))
+    let y := Bit.xor(byteGet64(m, Bit.and(Bit.add(p, 8), k)), byteGet64(m, sRsPat()));
+    if Bit.and(Bit.or(zeroMarks(x), zeroMarks(y)), 9259542123273814144) = 0 then nextOp(m, k, pc, Bit.add(p, 16))
     else
-      let q := Bit.add(p, firstMark(z));
-      if q < byteGet64(m, sInEnd()) then
+      let z := zeroBytes(x);
+      let q := if z = 0 then Bit.add(p, 8) else Bit.add(p, firstMark(z));
+      if z != 0 && q < byteGet64(m, sInEnd()) then
         let to := takeRecord(m, k, pc, q);
         nextOp(m, k, to, never())
       else nextOp(m, k, pc, q)
   else
-    let to := nextSlow(m, k, pc);
+    let to := nextQueued(m, k, pc);
     nextOp(m, k, to, never())
 
 -- Text printed by an oOut instruction, and the separator after it.
@@ -6360,7 +6484,7 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
         let p := fieldOp(m, k, pc, w);
         run(m, k, p)
     else if Bit.and(w, 255) = 13 then
-      let p := nextOp(m, k, pc, if byteGet64(m, sRsMode()) = 0 then byteGet64(m, sInScan()) else byteGet64(m, sInEnd()));
+      let p := nextOp(m, k, pc, if byteGet64(m, sScan()) = 0 then byteGet64(m, sInScan()) else byteGet64(m, sInEnd()));
       run(m, k, p)
     else
       let v := byteGet64(m, slotB(w));
@@ -6674,7 +6798,13 @@ partial def startFile(m: MutBytes, k: u64, fd: u64) : u64
   let q2 := byteSet64(m, sInScan(), byteGet64(m, sInBuf()));
   let q3 := byteSet64(m, sInEnd(), byteGet64(m, sInBuf()));
   let q4 := if fd = never() then byteSet64(m, sDone(), 1) else byteSet64(m, sFnr(), 0);
+  let q5 := resetSkip(m, k);
   byteSet64(m, sInEof(), if fd = never() then 1 else 0)
+
+-- End of the last byte c in [lo, p), or 0.
+partial def lastByte(m: MutBytes, k: u64, p: u64, lo: u64, c: u64) : u64
+  requires okMem(byteLen(m), k)
+:= if p <= lo then 0 else if byteGet(m, Bit.and(Bit.sub(p, 1), k)) = c then p else lastByte(m, k, Bit.sub(p, 1), lo, c)
 
 -- Moves the unread bytes to the start of the selected input buffer, doubling it when they fill
 -- more than half; 0 if the arena must grow first.
@@ -6750,6 +6880,80 @@ partial def fill(mem: ByteBuf, lo: u64, hi: u64, fd: u64) : ByteBuf uses [Io] :=
   else if n = 0 then setWord(mem, sInEof(), 1)
   else setWord(mem, sInEnd(), Bit.add(lo, n))
 
+-- First position in [i, stop) holding byte c, else stop.
+partial def byteFind(b: Bytes, i: u64, stop: u64, c: u64) : u64 :=
+  if i >= stop || i >= byteLen(b) then stop else
+  if byteGet(b, i) = c then i else
+  byteFind(b, i + 1, stop, c)
+
+-- Start of the record holding position p, not before lo.
+partial def lineStart(b: Bytes, p: u64, lo: u64, sep: u64) : u64 :=
+  if p <= lo || p > byteLen(b) || p = 0 then p else
+  if byteGet(b, p - 1) = sep then p else lineStart(b, p - 1, lo, sep)
+
+partial def sameText(b: Bytes, p: u64, q: u64, n: u64) : bool :=
+  if n = 0 then true else
+  if p >= byteLen(b) || q >= byteLen(b) then false else
+  if byteGet(b, p) != byteGet(b, q) then false else sameText(b, Bit.add(p, 1), Bit.add(q, 1), n - 1)
+
+-- First occurrence of text s in [i, stop), else stop. c is its byte at offset off.
+partial def findText(b: Bytes, s: u64, off: u64, c: u64, i: u64, stop: u64) : u64 :=
+  let r := byteFind(b, Bit.add(i, off), stop, c);
+  let at := Bit.sub(r, off);
+  if r >= stop || Bit.add(at, spanLen(s)) > stop then stop
+  else if sameText(b, at, spanOff(s), spanLen(s)) then at
+  else findText(b, s, off, c, Bit.add(at, 1), stop)
+
+partial def putWord(out: MutBytes, at: u64, v: u64) : u64 :=
+  if byteLen(out) >= 8 && at <= byteLen(out) - 8 then byteSet64(out, at, v) else 0
+
+-- Puts the spans of the records in [i, stop) that contain text s into out from byte `at` on; the
+-- first word becomes the position reached. sep is the separator + 256 * the rarest byte's offset.
+partial def findRecords(b: Bytes, out: MutBytes, s: u64, sep: u64, i: u64, stop: u64, at: u64) : u64 :=
+  if i >= stop || Bit.add(at, 8) > byteLen(out) then (let q := putWord(out, 0, i); at) else
+  let off := Bit.shr(sep, 8);
+  let r := Bit.add(spanOff(s), off);
+  let hit := if r < byteLen(b) then findText(b, s, off, byteGet(b, r), i, stop) else stop;
+  if hit >= stop then findRecords(b, out, s, sep, stop, stop, at) else
+  let lo := lineStart(b, hit, i, Bit.and(sep, 255));
+  let hi := byteFind(b, hit, stop, Bit.and(sep, 255));
+  let q := putWord(out, at, span(lo, Bit.sub(hi, lo)));
+  findRecords(b, out, s, sep, Bit.add(hi, 1), stop, Bit.add(at, 8))
+
+-- Takes note of input appended to the buffer from position p on: where its last record ends.
+partial def noteInput(m: MutBytes, k: u64, p: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if byteGet64(m, sScan()) != 4 then 0 else
+  let q0 := byteSet64(m, sSkipFrom(), byteGet64(m, sInPos()));
+  let e := lastByte(m, k, byteGet64(m, sInEnd()), p, Bit.and(byteGet64(m, sRsPat()), 255));
+  byteSet64(m, sSkipTail(), if e = 0 then byteGet64(m, sInPos()) else e)
+
+partial def took(m: MutBytes, k: u64, n: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let buf := byteGet64(m, sSkipBuf());
+  let q0 := byteSet64(m, sSkipFrom(), ld(m, k, buf));
+  let q1 := byteSet64(m, sSkipAt(), Bit.add(buf, 8));
+  byteSet64(m, sSkipEnd(), Bit.add(buf, n))
+
+partial def copyInto(mem: ByteBuf, at: u64, b: Bytes, n: u64) : ByteBuf :=
+  if n <= byteLen(b) && at <= byteBufLen(mem) && n <= byteBufLen(mem) - at then byteBufCopy(mem, at, b, 0, n) else mem
+
+-- Refills the queue of records to run the rules on.
+partial def search(mem: ByteBuf, k: u64) : ByteBuf :=
+  let from := word(byteBufBytes(mem), sSkipFrom());
+  let stop := word(byteBufBytes(mem), sSkipTail());
+  if from >= stop || !okMem(byteBufLen(mem), k) then mem else
+  let out := byteBuf(skipQueue());
+  let sep := Bit.or(Bit.shl(word(byteBufBytes(mem), sSkipOff()), 8), Bit.and(word(byteBufBytes(mem), sRsPat()), 255));
+  let n := findRecords(byteBufBytes(mem), byteBufMutBytes(out), word(byteBufBytes(mem), sSkipLit()), sep, from, stop, 8);
+  let buf := word(byteBufBytes(mem), sSkipBuf());
+  let next := copyInto(mem, buf, byteBufBytes(out), n);
+  if !okMem(byteBufLen(next), k) then next else
+  let q := took(byteBufMutBytes(next), k, n);
+  next
+
 -- Empties the buffer of output stream s and returns the span that has to be written.
 partial def takeOutput(m: MutBytes, k: u64, s: u64) : u64
   requires okMem(byteLen(m), k)
@@ -6819,6 +7023,19 @@ partial def clock() : u64 uses [Io] :=
   let c := closeFd(fd);
   if q = 0 then statMtime(s) else 0
 
+-- Whether the kernel has /proc, which tells Linux from the BSDs and macOS.
+partial def hasProc() : bool uses [Io] :=
+  let fd := openPath(lit("/proc/self/stat"), Io.O_RDONLY);
+  let q := closeFd(fd);
+  fd != never()
+
+-- The awks of Linux call standard input "-", those of the BSDs leave FILENAME empty.
+partial def nameStdin(m: MutBytes, k: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let q := byteSet(m, sScratch(), 45);
+  storeText(m, k, slotFilename() * 8, span(sScratch(), 1), 1)
+
 partial def discard(mem: ByteBuf) : u64 := 0
 
 -- Runs the program: the interpreter until it needs something, then that, until it is done.
@@ -6842,8 +7059,12 @@ partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
     let fd := word(byteBufBytes(mem), sInFd());
     let tty := word(byteBufBytes(mem), sTty());
     if ok = 0 then drive(enlarge(mem, biggerMask(k, need)), biggerMask(k, need))
-    else if tty = 1 then drive(fill(flushAll(mem, k), lo, hi, fd), k)
-    else drive(fill(mem, lo, hi, fd), k)
+    else
+      let full := fill(if tty = 1 then flushAll(mem, k) else mem, lo, hi, fd);
+      if !okMem(byteBufLen(full), k) then (let gone := discard(full); 2) else
+      let w := noteInput(byteBufMutBytes(full), k, lo);
+      drive(search(full, k), k)
+  else if why = exitSkip() then drive(search(mem, k), k)
   else if why = exitFlush() then
     let out := word(byteBufBytes(mem), sOutCur());
     let t := takeOutput(byteBufMutBytes(mem), k, out);
@@ -6860,6 +7081,7 @@ partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
       let gone := complain(flushAll(mem, k), lit("fatal: cannot open file for reading"), name);
       2
     else
+      let named := if name = 1 && hasProc() then nameStdin(byteBufMutBytes(mem), k) else 0;
       let w := startFile(byteBufMutBytes(mem), k, fd);
       drive(mem, k)
   else if why = exitOpenIn() || why = exitOpenOut() then
@@ -6955,12 +7177,6 @@ partial def loadProgramFile(mem: ByteBuf, path: Bytes) : ByteBuf uses [Io] :=
   let full := readProgram(mem, fd);
   let c := closeFd(fd);
   full
-
--- Whether the kernel has /proc, which tells Linux from the BSDs and macOS.
-partial def hasProc() : bool uses [Io] :=
-  let fd := openPath(lit("/proc/self/stat"), Io.O_RDONLY);
-  let q := closeFd(fd);
-  fd != never()
 
 -- Handles the options from argument i on; operands are left for `operands`.
 partial def options(mem: ByteBuf, k: u64, i: u64, haveProg: u64) : ByteBuf uses [Cli, Io] :=
