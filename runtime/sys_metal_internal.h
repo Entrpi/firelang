@@ -169,6 +169,9 @@ void fire_metal_track(FireMetalCtx *c, id<MTLAllocation> object) API_AVAILABLE(m
 void fire_metal_retire(FireMetalCtx *c, id<MTLAllocation> object) API_AVAILABLE(macos(26.0));
 void fire_metal_flush_residency(FireMetalCtx *c) API_AVAILABLE(macos(26.0));
 
+// sys_metal_src.m: the text with its quoted includes in place, or nil after setting the error.
+NSString *fire_metal_expand_includes(NSString *path, NSString *text);
+
 // sys_metal_rt.m
 int fire_metal_free_accel_slot(FireMetalCtx *c) API_AVAILABLE(macos(26.0));
 int fire_metal_settle_accels(FireMetalCtx *c) API_AVAILABLE(macos(26.0));

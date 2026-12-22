@@ -98,6 +98,8 @@ uint64_t fire_sys_metal_load_lib(uint64_t ctx, uint64_t path_h, uint64_t path_of
             } else {
                 NSString *src = [NSString stringWithContentsOfFile:nsPath encoding:NSUTF8StringEncoding error:&err];
                 if (!src) { fire_metal_set_errf("Failed reading %s: %s", path, err.localizedDescription.UTF8String ?: "read error"); return 0; }
+                src = fire_metal_expand_includes(nsPath, src);
+                if (!src) return 0;
                 MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
                 opts.languageVersion = (ver == 4) ? MTLLanguageVersion4_0 : MTLLanguageVersion3_2;
                 opts.mathMode = MTLMathModeSafe;

@@ -243,7 +243,8 @@ if [ "$kind" = program ] || [ "$kind" = tune ] || [ "$kind" = evolve ]; then
         runtime_object sys_metal_core -O2 -fobjc-arc -c "$root/runtime/sys_metal_core.m"
         runtime_object sys_metal_queue -O2 -fobjc-arc -c "$root/runtime/sys_metal_queue.m"
         runtime_object sys_metal_buf -O2 -fobjc-arc -c "$root/runtime/sys_metal_buf.m"
-        set -- "$@" "$bridge/sys_metal_core.o" "$bridge/sys_metal_queue.o" "$bridge/sys_metal_buf.o"
+        runtime_object sys_metal_src -O2 -fobjc-arc -c "$root/runtime/sys_metal_src.m"
+        set -- "$@" "$bridge/sys_metal_core.o" "$bridge/sys_metal_queue.o" "$bridge/sys_metal_buf.o" "$bridge/sys_metal_src.o"
         if [ "$sys_metal_tex" = yes ]; then
             runtime_object sys_metal_tex -O2 -fobjc-arc -c "$root/runtime/sys_metal_tex.m"
             set -- "$@" "$bridge/sys_metal_tex.o"

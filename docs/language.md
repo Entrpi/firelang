@@ -497,6 +497,18 @@ Each side can have up to 16,384 texels, or 32,768 when `Metal.info(ctx, 0)` is a
 
 `Metal.texAllocRgba8` and `Metal.texUploadRgba8` are the older names for format 71. That upload ignores extra bytes. `python3 -B bench/check_metal_residency.py` also runs the [test](../tests/metal_textures.fire) for all formats.
 
+### Metal shaders in several files
+
+`Metal.loadLib` expands every `#include "name"` in a `.metal` source before it compiles it. The name is relative to the file that has the include, and included files can include others.
+
+- An include means the same as to the offline `metal` compiler. `#if` can skip it, and a file goes in once if it has `#pragma once` or an include guard, and every time if it has neither.
+- Includes can't leave the directory of the file that you load, be it with `..`, an absolute path or a symbolic link. So load a file at the top of your shader directory.
+- A file can't include itself, not even through other files. Includes can be 32 deep and the whole source can have 16 MiB.
+- Compiler errors name the file and line of the mistake. An include that breaks a rule is an error at its own line, such as `shaders/light.metal:3:2: error: Cannot include "scene.metal": include cycle`.
+- `#include <name>` and names that don't exist go to the compiler as they are, and it reports the missing file. So do `#import` and `__has_include`, which can't see your files.
+
+The [include probe](../tests/metal_includes.fire) prints 42 on success. `python3 -B bench/check_metal_includes.py` compares the expansion of random files with the C preprocessor, without a GPU.
+
 ### Tuning a checked map program
 
 ```sh
