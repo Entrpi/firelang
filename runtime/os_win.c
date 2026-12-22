@@ -16,10 +16,15 @@ static uint64_t g_argc;
 static const char *const *g_argv;
 static _Noreturn void os_fatal(const char *s) { fprintf(stderr, "Fire os: %s\n", s); fflush(stderr); _Exit(EXIT_FAILURE); }
 
+#ifdef _MSC_VER
+#define FIRE_TLS __declspec(thread)
+#else
+#define FIRE_TLS _Thread_local
+#endif
+/* Generated code reads both words right after the call and never frees the pair. */
 static FireBuffer *make_pair(uint64_t v, uint64_t err) {
-    FireBuffer *p = calloc(1, sizeof(FireBuffer) + 2 * sizeof(uint64_t));
-    if (!p) os_fatal("cannot allocate result pair");
-    p->length = 2; p->words[0] = v; p->words[1] = err; return p;
+    static FIRE_TLS uint64_t pair[4] = {2, 0, 0, 0};
+    pair[2] = v; pair[3] = err; return (FireBuffer *)pair;
 }
 
 static void buf_ensure_cap(FireByteBuf *b, uint64_t need) {
@@ -62,11 +67,6 @@ FireByteBuf *fire_os_arg_copy(uint64_t i, FireByteBuf *dst) {
 }
 _Noreturn void fire_os_exit(uint64_t code) { fflush(NULL); exit((int)(code & 0xffU)); }
 
-#ifdef _MSC_VER
-#define FIRE_TLS __declspec(thread)
-#else
-#define FIRE_TLS _Thread_local
-#endif
 typedef struct { FireByteBuf *b[8]; uint32_t n; } BufPool;
 static FIRE_TLS BufPool g_pool;
 
@@ -145,14 +145,10 @@ static uint8_t *buf_word_ptr(const FireByteBuf *b, uint64_t wi) {
     return b->data + wi * 8;
 }
 uint64_t fire_os_buf_get64(const FireByteBuf *b, uint64_t wi) {
-    const uint8_t *p = buf_word_ptr(b, wi); uint64_t v = 0;
-    for (int i = 0; i < 8; ++i) v |= (uint64_t)p[i] << (i * 8);
-    return v;
+    uint64_t v; memcpy(&v, buf_word_ptr(b, wi), 8); return v;
 }
 FireByteBuf *fire_os_buf_set64(FireByteBuf *b, uint64_t wi, uint64_t val) {
-    uint8_t *p = buf_word_ptr(b, wi);
-    for (int i = 0; i < 8; ++i) p[i] = (uint8_t)(val >> (i * 8));
-    return b;
+    memcpy(buf_word_ptr(b, wi), &val, 8); return b;
 }
 
 /* Never expose raw process handles as Fire integers. Directory streams own

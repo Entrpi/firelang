@@ -9,7 +9,7 @@ This document specifies the implemented standalone pure-Fire CLI runtime, compil
 1. **Runtime linkage ([bootstrap/link.sh](../bootstrap/link.sh) and [firec](../firec))**:
    - When an object imports any `fire_os_*` (macOS `_fire_os_*`) symbol, `link.sh` (and `--target` cross-linking in `firec`) compiles and links [runtime/os.c](../runtime/os.c) (`-std=c11 -O2 -pthread` on Linux; `-std=c11 -O2` with `-lSystem` on macOS).
    - When an object imports any `fire_f64_*` (macOS `_fire_f64_*`) symbol, `link.sh` (and `firec`) compiles and links [runtime/float.c](../runtime/float.c) (`-std=c11 -O2 -lm` on Linux; `-std=c11 -O2` on macOS).
-   - `Io`/`Dir` pair-returning ops return `FireBuffer *` (`[value, error]`, unpacked via `get` and auto-dropped via `fire_heap_drop`), so existing `fire_heap_*` detection automatically links [runtime/heap.c](../runtime/heap.c). Neither `runtime/os.c` nor `runtime/float.c` depends on `heap.c` or each other at link time.
+   - `Io`/`Dir` pair-returning ops return `FireBuffer *` (`[value, error]`, unpacked inline). The pair is one thread-local record that the next `Io` or `Dir` call on the same thread overwrites, so nothing is allocated or freed. Neither `runtime/os.c` nor `runtime/float.c` depends on `heap.c` or each other at link time.
    - On Linux x86-64, a `program` whose undefined symbols are a libc-shaped subset (`write`, `read`, `exit`, `malloc`/`calloc`/`free`, `strlen`, `printf`, … — no `fire_*` / `__gmp`) is linked with `ld -nostdlib -static -e _start` against the syscall runtime assembled by [bootstrap/linux_rt.py](../bootstrap/linux_rt.py). `_start` reads `argc`/`argv` off the stack; allocation is a bump pointer over anonymous `mmap` with LIFO `free`. The image has no `PT_INTERP` and maps neither `libc.so.6` nor `ld-linux`. Programs that import `fire_os_*` / `fire_heap_*` / `fire_f64_*` still take the gcc + allowlisted shim path above.
 2. **Process entry & `argv` initialization (`bootstrap/generate.fire`, `bootstrap/xfunction.fire`)**:
    - Global slot `114` tracks whether `[Cli]` (or any `Cli.*` operation) is used in the program.
@@ -47,7 +47,7 @@ The ambient `#eval` mask in `bootstrap/types.fire` is `16383` (covering `Console
 | `12` | `Io.Failure` | `FIRE_OS_ERR_FAILURE` | `EIO`, `EMFILE`, `ENFILE`, `ENOSPC`, `EPIPE`, `ENOMEM`, `EEXIST`, `EAGAIN`, other `errno` |
 
 **Payload & Tail-Call Lowering**:
-- **Value-returning throwing ops (`errPayload = 1`)**: return `FireBuffer *` (`[value, errId]`). `errUnpack` reads `words[0]`, `errDispatch` checks `words[1]`, and ownership auto-drops the temporary pair via `fire_heap_drop`.
+- **Value-returning throwing ops (`errPayload = 1`)**: return `FireBuffer *` (`[value, errId]`). `errUnpack` reads `words[0]`, `errDispatch` checks `words[1]`. Generated code copies both words right after the call; the pair is thread-local runtime storage, so its drop emits nothing.
 - **Status-only throwing ops (`errPayload = 0`)**: return `uint64_t` directly (`0` = ok, `9..12` = error ID) with **zero** heap allocation.
 - In `partial def` (and any non-throwing `def`), `let x := try call(...) catch ...; body` drops the transient `[value, errId]` pair immediately at the end of the `try` expression before `body` executes, preserving zero-stack self-tail recursion (`readLoop`, `readdir` loops) without leaking memory.
 
@@ -165,7 +165,14 @@ When `cell(120) != 0` (`ctz` used), `smQuery` emits the `fire_ctz` prelude and r
 
 ### 4.6 `parFor` Worker Capabilities (`bootstrap/atomics.fire`)
 
-`atomWorker` and `atomFor` accept `(u64, Atomics) -> u64` workers declaring any subset of `[Atomic, Files.Read, Io, Dir]` (bitmask `864`) when the caller holds every capability bit used by the worker.
+`atomWorker` and `atomFor` accept `(u64, Atomics) -> u64` workers declaring any subset of `[Atomic, Files.Read, Io, Dir]` (bitmask `864`) when the caller holds every capability bit used by the worker. Inside a `partial def`, `parFor(owner, n, worker, threads)` also accepts a `partial def` worker. It lowers to `fire_heap_for_threads`, which runs exactly `min(threads, n)` lanes on ordinary threads with 8 MiB stacks (never on a dispatch pool, because lanes may block). `Cli` stays out of workers: it exits the process.
+
+What a worker shares with the others:
+
+- **Words** only through atomic instructions. File descriptors and directory handles are plain `u64` values, so one worker may pass them to another through an atomic word. The runtime checks both at every use: a directory handle is `generation << 32 | fd`, and a closed or invented one is `Io.Invalid`. An `Io.close` on a descriptor that a directory stream owns is `Io.Invalid` too. Using a descriptor after another worker closed it is a logic error, not a memory error: the kernel answers for whatever file has that number now.
+- **No `ByteBuf`.** Workers cannot capture or share one. Each thread keeps up to eight freed buffers for reuse and releases them when it ends.
+- **No runtime lock** on the common path. `runtime/os.c` keeps one slot per descriptor, so opening, reading and closing different directories never contend.
+- **Standard output.** A single `Io.write` may be split or interleaved by the kernel. Take a lock word around it, as `examples/parallel_walk.fire` does.
 
 ### 4.7 Generic Frame-Free Loop & NEON Byte Idioms (`bootstrap/loop.fire`, `bootstrap/neon_bytes.fire`)
 

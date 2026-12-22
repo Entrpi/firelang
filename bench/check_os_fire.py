@@ -1854,11 +1854,9 @@ static void *thread_worker(void *arg) {
     FireBuffer *op = fire_os_open(&mp, FIRE_O_RDONLY, 0);
     CHECK(op->words[1] == 0);
     uint64_t fd = op->words[0];
-    free(op);
     FireBuffer *mr = fire_os_map_file(fd);
     CHECK(mr->words[1] == 0);
     FireByteBuf *mb = (FireByteBuf *)(uintptr_t)mr->words[0];
-    free(mr);
     CHECK(mb->len == 1024 && mb->cap == 0 && mb->error == 1024);
     CHECK(fire_os_buf_free(mb) == 0);
     CHECK(fire_os_close(fd) == 0);
@@ -1992,11 +1990,9 @@ int main(int argc, char **argv) {
     FireBuffer *rop = fire_os_open(&rmp, FIRE_O_RDONLY, 0);
     CHECK(rop->words[1] == 0);
     uint64_t rfd = rop->words[0];
-    free(rop);
     FireBuffer *rmr = fire_os_map_file(rfd);
     CHECK(rmr->words[1] == 0);
     FireByteBuf *rmb = (FireByteBuf *)(uintptr_t)rmr->words[0];
-    free(rmr);
     CHECK(rmb->len == 1024 && rmb->cap == 0 && rmb->error == 1024);
     rmb = fire_os_buf_reserve(rmb, 0);
     CHECK(rmb->len == 1024 && rmb->error == 0 && rmb->cap >= 1024);

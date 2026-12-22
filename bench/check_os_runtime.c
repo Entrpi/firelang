@@ -40,7 +40,6 @@ static uint64_t unwrap_pair(FireBuffer *pair, uint64_t *err_out) {
     CHECK(pair != NULL && pair->length == 2 && pair->error == 0);
     uint64_t v = pair->words[0];
     if (err_out) *err_out = pair->words[1];
-    free(pair);
     return v;
 }
 
@@ -423,6 +422,48 @@ static void test_threads(const char *root) {
     for (int i = 0; i < N; ++i) CHECK(pthread_join(th[i], NULL) == 0);
 }
 
+/* Streams on many threads at once: each handle works only until its closedir, and
+   only closedir may release the descriptor, whichever thread reuses the number. */
+static void *stream_worker(void *arg) {
+    FireBytes path = cbytes(arg);
+    FireByteBuf *name = fire_os_buf_alloc(0);
+    uint64_t stale = 0;
+    for (int round = 0; round < 2000; ++round) {
+        uint64_t handle;
+        if (round % 2) {
+            handle = expect_ok(fire_os_opendir(&path));
+        } else {
+            uint64_t fd = expect_ok(fire_os_open(&path, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0));
+            handle = expect_ok(fire_os_fdopendir(fd));
+            expect_err(fire_os_fdopendir(fd), FIRE_OS_ERR_INVALID);
+            CHECK(expect_ok(fire_os_dirfd(handle)) == fd);
+        }
+        CHECK(handle != 0 && handle != stale);
+        CHECK(fire_os_close(expect_ok(fire_os_dirfd(handle))) == FIRE_OS_ERR_INVALID);
+        CHECK(expect_ok(fire_os_readdir(handle, name)) != 0);
+        CHECK(fire_os_closedir(handle) == 0);
+        CHECK(fire_os_closedir(handle) == FIRE_OS_ERR_INVALID);
+        expect_err(fire_os_readdir(handle, name), FIRE_OS_ERR_INVALID);
+        expect_err(fire_os_readdir(handle + (UINT64_C(1) << 40), name), FIRE_OS_ERR_INVALID);
+        stale = handle;
+    }
+    CHECK(fire_os_buf_free(name) == 0); /* the thread's pool frees it at exit */
+    return NULL;
+}
+
+static void test_streams(char *root) {
+    enum { N = 8 };
+    pthread_t th[N];
+    for (int i = 0; i < N; ++i) CHECK(pthread_create(&th[i], NULL, stream_worker, root) == 0);
+    for (int i = 0; i < N; ++i) CHECK(pthread_join(th[i], NULL) == 0);
+    FireByteBuf *name = fire_os_buf_alloc(0);
+    expect_err(fire_os_readdir(0, name), FIRE_OS_ERR_INVALID);
+    expect_err(fire_os_readdir(UINT64_MAX, name), FIRE_OS_ERR_INVALID);
+    expect_err(fire_os_readdir((UINT64_C(1) << 32) | 2147483647, name), FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_closedir(1) == FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_buf_free(name) == 0);
+}
+
 static void cleanup_dir(const char *root) {
     FireBytes fb = cbytes(root);
     uint64_t dh = expect_ok(fire_os_opendir(&fb));
@@ -758,6 +799,7 @@ int main(void) {
     test_dir(root);
     test_wave3a_os(root);
     test_threads(root);
+    test_streams(root);
     cleanup_dir(root);
 
     printf("check_os_runtime: all tests passed\n");

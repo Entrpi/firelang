@@ -27,11 +27,11 @@
 enum { FIRE_VREG = 1, FIRE_VLNK = 5 }; /* documented fsobj_type_t values from getattrlist(2) */
 #endif
 
-enum { DIR_CHUNK = 64, DIR_CHUNKS = 256, DIR_MAX = DIR_CHUNK * DIR_CHUNKS, BULK_CAP = 65536 };
-typedef struct { pthread_mutex_t lock; DIR *dp; int fd; uint32_t gen; } DirSlot;
+enum { DIR_CHUNK = 64, DIR_CHUNKS = 1024, BULK_CAP = 65536 };
+/* One slot per descriptor, so threads on different descriptors never contend. */
+typedef struct { pthread_mutex_t lock; DIR *dp; uint32_t gen; } DirSlot;
 static uint64_t g_argc;
 static const char *const *g_argv;
-static pthread_mutex_t g_dir_lock = PTHREAD_MUTEX_INITIALIZER;
 static DirSlot *g_dir_chunks[DIR_CHUNKS];
 
 static _Noreturn void os_fatal(const char *s) { fprintf(stderr, "Fire os: %s\n", s); fflush(stderr); _Exit(EXIT_FAILURE); }
@@ -49,10 +49,10 @@ static uint64_t clamp_err(uint64_t err, int allow_missing, int allow_denied) {
     if (err == FIRE_OS_ERR_DENIED && !allow_denied) return FIRE_OS_ERR_FAILURE;
     return err;
 }
+/* Generated code reads both words right after the call and never frees the pair. */
 static FireBuffer *make_pair(uint64_t v, uint64_t err) {
-    FireBuffer *p = calloc(1, sizeof(FireBuffer) + 2 * sizeof(uint64_t));
-    if (!p) os_fatal("cannot allocate result pair");
-    p->length = 2; p->words[0] = v; p->words[1] = err; return p;
+    static _Thread_local uint64_t pair[4] = {2, 0, 0, 0};
+    pair[2] = v; pair[3] = err; return (FireBuffer *)pair;
 }
 static FireBuffer *invalid(void) { return make_pair(0, FIRE_OS_ERR_INVALID); }
 static uint64_t path_to_cstr(const FireBytes *path, char stack[4096], char **out) {
@@ -91,10 +91,20 @@ _Noreturn void fire_os_exit(uint64_t code) { fflush(NULL); exit((int)(code & 0xf
 
 /* ByteBuf */
 typedef struct { FireByteBuf *b[8]; uint32_t n; } BufPool;
-static _Thread_local BufPool g_pool;
+static _Thread_local BufPool *g_pool;
+static pthread_key_t g_pool_key;
+static pthread_once_t g_pool_once = PTHREAD_ONCE_INIT;
+static void pool_drain(void *p) { BufPool *pl = p; while (pl->n) { FireByteBuf *b = pl->b[--pl->n]; free(b->data); free(b); } free(pl); }
+static void pool_key(void) { if (pthread_key_create(&g_pool_key, pool_drain)) os_fatal("cannot create thread key"); }
+static BufPool *pool_open(void) { /* the key frees a worker's spare buffers when its thread ends */
+    BufPool *pl = calloc(1, sizeof(*pl)); pthread_once(&g_pool_once, pool_key);
+    if (!pl || pthread_setspecific(g_pool_key, pl)) os_fatal("cannot allocate buffer pool");
+    return (g_pool = pl);
+}
+static inline BufPool *pool(void) { return g_pool ? g_pool : pool_open(); }
 static FireByteBuf *buf_alloc_fill(uint64_t len, int val) {
     if (len > FIRE_OS_MAX_BYTES) os_fatal("ByteBuf size overflow");
-    BufPool *pl = &g_pool;
+    BufPool *pl = pool();
     if (len <= BULK_CAP && pl->n > 0) {
         FireByteBuf *b = pl->b[--pl->n];
         if (len > b->cap) { uint8_t *p = realloc(b->data, (size_t)len); if (!p) os_fatal("cannot allocate ByteBuf data"); b->data = p; b->cap = len; }
@@ -106,7 +116,8 @@ static FireByteBuf *buf_alloc_fill(uint64_t len, int val) {
     return b;
 }
 FireByteBuf *fire_os_buf_alloc(uint64_t len) {
-    if (len == 0 && g_pool.n > 0) { FireByteBuf *b = g_pool.b[--g_pool.n]; b->len = 0; b->error = 0; return b; }
+    BufPool *pl = pool();
+    if (len == 0 && pl->n > 0) { FireByteBuf *b = pl->b[--pl->n]; b->len = 0; b->error = 0; return b; }
     return buf_alloc_fill(len, 0);
 }
 FireByteBuf *fire_os_buf_fill(uint64_t len, uint64_t v) { return buf_alloc_fill(len, (int)(v & 0xffU)); }
@@ -125,7 +136,7 @@ FireByteBuf *fire_os_buf_reserve(FireByteBuf *b, uint64_t cap) {
 FireByteBuf *fire_os_buf_trunc(FireByteBuf *b, uint64_t n) { if (!b || n > b->len) os_fatal("ByteBuf truncate out of bounds"); b->len = n; return b; }
 uint64_t fire_os_buf_free(FireByteBuf *b) {
     if (!b) return 0;
-    BufPool *pl = &g_pool;
+    BufPool *pl = pool();
     if (!b->error && b->cap > 0 && b->cap <= BULK_CAP && pl->n < 8) { pl->b[pl->n++] = b; return 0; }
     if (b->error) munmap(b->data, (size_t)b->error); else free(b->data);
     free(b); return 0;
@@ -182,20 +193,23 @@ FireBuffer *fire_os_openat(uint64_t dirfd, const FireBytes *path, uint64_t flags
     return (fd < 0) ? make_pair(0, map_errno(saved)) : make_pair((uint64_t)fd, 0);
 }
 FireBuffer *fire_os_open(const FireBytes *p, uint64_t f, uint64_t m) { return fire_os_openat(FIRE_OS_AT_FDCWD, p, f, m); }
-static int dir_owns_fd_locked(int fd) {
-    for (uint32_t c = 0; c < DIR_CHUNKS; ++c) {
-        DirSlot *ch = g_dir_chunks[c]; if (!ch) continue;
-        for (uint32_t i = 0; i < DIR_CHUNK; ++i) if (ch[i].dp && ch[i].fd == fd) return 1;
+static DirSlot *dir_slot(int fd, int create) {
+    if (fd < 0 || fd >= DIR_CHUNK * DIR_CHUNKS) return NULL;
+    DirSlot **at = &g_dir_chunks[fd / DIR_CHUNK], *ch = __atomic_load_n(at, __ATOMIC_ACQUIRE);
+    if (!ch && create) {
+        DirSlot *fresh = calloc(DIR_CHUNK, sizeof(*fresh)); if (!fresh) return NULL;
+        for (int i = 0; i < DIR_CHUNK; ++i) { pthread_mutex_init(&fresh[i].lock, NULL); fresh[i].gen = 1; }
+        if (__atomic_compare_exchange_n(at, &ch, fresh, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) ch = fresh; else free(fresh);
     }
-    return 0;
+    return ch ? &ch[fd % DIR_CHUNK] : NULL;
 }
 uint64_t fire_os_close(uint64_t fd) {
     if (fd <= 2 || fd > (uint64_t)INT_MAX) return FIRE_OS_ERR_INVALID;
-    pthread_mutex_lock(&g_dir_lock);
-    if (dir_owns_fd_locked((int)fd)) { pthread_mutex_unlock(&g_dir_lock); return FIRE_OS_ERR_INVALID; }
-    int rc = close((int)fd), saved = errno;
-    pthread_mutex_unlock(&g_dir_lock);
-    return rc ? clamp_err(map_errno(saved), 0, 0) : 0;
+    DirSlot *s = dir_slot((int)fd, 1);
+    if (s) pthread_mutex_lock(&s->lock);
+    int owned = s && s->dp, rc = owned ? 0 : close((int)fd), saved = errno; /* only closedir may close a stream's fd */
+    if (s) pthread_mutex_unlock(&s->lock);
+    return owned ? FIRE_OS_ERR_INVALID : rc ? clamp_err(map_errno(saved), 0, 0) : 0;
 }
 
 static FireBuffer *do_io(int kind, uint64_t fd, void *buf, uint64_t len, uint64_t off) {
@@ -269,62 +283,48 @@ uint64_t fire_os_lstat(const FireBytes *p, FireStat *out) { return fire_os_fstat
 uint64_t fire_os_isatty(uint64_t fd) { return (fd <= (uint64_t)INT_MAX && isatty((int)fd) == 1) ? 1ULL : 0ULL; }
 
 /* Dir */
-static DirSlot *dir_alloc_chunk(uint32_t c) {
-    DirSlot *ch = calloc(DIR_CHUNK, sizeof(DirSlot));
-    if (!ch) return NULL;
-    for (uint32_t i = 0; i < DIR_CHUNK; ++i) { pthread_mutex_init(&ch[i].lock, NULL); ch[i].fd = -1; ch[i].gen = 1; }
-    return (g_dir_chunks[c] = ch);
-}
-static FireBuffer *dir_wrap_locked(DIR *dp, int saved, int allow_missing, int allow_denied) {
-    if (!dp) { pthread_mutex_unlock(&g_dir_lock); return make_pair(0, clamp_err(map_errno(saved), allow_missing, allow_denied)); }
-    for (uint32_t c = 0; c < DIR_CHUNKS; ++c) {
-        DirSlot *ch = g_dir_chunks[c] ? g_dir_chunks[c] : dir_alloc_chunk(c);
-        if (!ch) break;
-        for (uint32_t i = 0; i < DIR_CHUNK; ++i) if (!ch[i].dp) {
-            ch[i].dp = dp; ch[i].fd = dirfd(dp);
-            uint64_t h = ((uint64_t)ch[i].gen << 16) | (uint64_t)(c * DIR_CHUNK + i);
-            pthread_mutex_unlock(&g_dir_lock); return make_pair(h, 0);
-        }
-    }
-    pthread_mutex_unlock(&g_dir_lock); closedir(dp);
-    return make_pair(0, FIRE_OS_ERR_FAILURE);
-}
-static DirSlot *dir_acquire(uint64_t h, int release) {
-    uint32_t idx = (uint32_t)(h & 0xffffU), gen = (uint32_t)((h >> 16) & 0xffffffffU);
-    if ((h >> 48) != 0 || !gen || idx >= DIR_MAX) return NULL;
-    pthread_mutex_lock(&g_dir_lock);
-    DirSlot *ch = g_dir_chunks[idx / DIR_CHUNK], *s = ch ? &ch[idx % DIR_CHUNK] : NULL;
-    if (!s) { pthread_mutex_unlock(&g_dir_lock); return NULL; }
+/* A handle is generation << 32 | fd: a closed or invented one never matches its slot. */
+static DirSlot *dir_acquire(uint64_t h) {
+    DirSlot *s = (h & 0xffffffffU) > INT_MAX ? NULL : dir_slot((int)(h & 0xffffffffU), 0);
+    if (!s) return NULL;
     pthread_mutex_lock(&s->lock);
-    if (!s->dp || s->gen != gen) { pthread_mutex_unlock(&s->lock); pthread_mutex_unlock(&g_dir_lock); return NULL; }
-    if (!release) pthread_mutex_unlock(&g_dir_lock);
-    return s;
+    if (s->dp && s->gen == h >> 32) return s;
+    pthread_mutex_unlock(&s->lock); return NULL;
+}
+static FireBuffer *dir_adopt(DirSlot *s, int fd, DIR *dp, int saved) {
+    s->dp = dp;
+    uint64_t h = ((uint64_t)s->gen << 32) | (uint64_t)fd;
+    pthread_mutex_unlock(&s->lock);
+    return dp ? make_pair(h, 0) : make_pair(0, clamp_err(map_errno(saved), 0, 0));
 }
 FireBuffer *fire_os_opendir(const FireBytes *path) {
     char stack[4096], *cpath = NULL; uint64_t perr = path_to_cstr(path, stack, &cpath);
     if (perr) return make_pair(0, perr);
     DIR *dp = opendir(cpath); int saved = errno;
     if (cpath != stack) free(cpath);
-    pthread_mutex_lock(&g_dir_lock);
-    return dir_wrap_locked(dp, saved, 1, 1);
+    if (!dp) return make_pair(0, map_errno(saved));
+    int fd = dirfd(dp); DirSlot *s = dir_slot(fd, 1);
+    if (s) { pthread_mutex_lock(&s->lock); if (!s->dp) return dir_adopt(s, fd, dp, 0); pthread_mutex_unlock(&s->lock); }
+    closedir(dp); return make_pair(0, FIRE_OS_ERR_FAILURE);
 }
 FireBuffer *fire_os_fdopendir(uint64_t fd) {
-    if (fd <= 2 || fd > (uint64_t)INT_MAX) return make_pair(0, FIRE_OS_ERR_INVALID);
-    pthread_mutex_lock(&g_dir_lock);
-    if (dir_owns_fd_locked((int)fd)) { pthread_mutex_unlock(&g_dir_lock); return make_pair(0, FIRE_OS_ERR_INVALID); }
-    DIR *dp = fdopendir((int)fd); int saved = errno;
-    return dir_wrap_locked(dp, saved, 0, 0);
+    if (fd <= 2 || fd > (uint64_t)INT_MAX) return invalid();
+    DirSlot *s = dir_slot((int)fd, 1); if (!s) return make_pair(0, FIRE_OS_ERR_FAILURE);
+    pthread_mutex_lock(&s->lock);
+    if (s->dp) { pthread_mutex_unlock(&s->lock); return invalid(); }
+    DIR *dp = fdopendir((int)fd);
+    return dir_adopt(s, (int)fd, dp, errno);
 }
 FireBuffer *fire_os_dirfd(uint64_t h) {
-    DirSlot *s = dir_acquire(h, 0);
-    if (!s) return make_pair(0, FIRE_OS_ERR_INVALID);
+    DirSlot *s = dir_acquire(h);
+    if (!s) return invalid();
     int fd = dirfd(s->dp); pthread_mutex_unlock(&s->lock);
-    return (fd < 0) ? make_pair(0, FIRE_OS_ERR_INVALID) : make_pair((uint64_t)fd, 0);
+    return (fd < 0) ? invalid() : make_pair((uint64_t)fd, 0);
 }
 FireBuffer *fire_os_readdir(uint64_t h, FireByteBuf *out) {
-    if (!out) return make_pair(0, FIRE_OS_ERR_INVALID);
-    out->len = 0; DirSlot *s = dir_acquire(h, 0);
-    if (!s) return make_pair(0, FIRE_OS_ERR_INVALID);
+    if (!out) return invalid();
+    out->len = 0; DirSlot *s = dir_acquire(h);
+    if (!s) return invalid();
     errno = 0; struct dirent *de = readdir(s->dp); int saved = errno;
     if (!de) { pthread_mutex_unlock(&s->lock); return saved ? make_pair(0, clamp_err(map_errno(saved), 0, 0)) : make_pair(0, 0); }
     uint64_t n = strlen(de->d_name), tag = 1ULL + (uint64_t)(unsigned char)de->d_type;
@@ -398,7 +398,7 @@ static uint64_t readbulk_apple(int dfd, FireByteBuf *dst, uint64_t *err) {
 /* A readdir batch under BULK_CAP bytes is the last one. */
 FireBuffer *fire_os_dir_readbulk(uint64_t h, FireByteBuf *dst) {
     if (!dst) return invalid();
-    dst->len = 0; DirSlot *s = dir_acquire(h, 0);
+    dst->len = 0; DirSlot *s = dir_acquire(h);
     if (!s) return invalid();
     uint64_t count = 0, err = 0;
 #ifdef __APPLE__
@@ -437,12 +437,11 @@ FireBuffer *fire_os_dir_readnames(uint64_t fd, FireByteBuf *dst) {
     return err ? make_pair(0, clamp_err(map_errno(err), 0, 0)) : make_pair(count, 0);
 }
 uint64_t fire_os_closedir(uint64_t h) {
-    DirSlot *s = dir_acquire(h, 1);
+    DirSlot *s = dir_acquire(h);
     if (!s) return FIRE_OS_ERR_INVALID;
-    DIR *dp = s->dp; s->dp = NULL; s->fd = -1;
+    DIR *dp = s->dp; s->dp = NULL;
     if (++s->gen == 0) s->gen = 1;
+    int rc = closedir(dp), saved = errno; /* before unlocking: the fd may be reused at once */
     pthread_mutex_unlock(&s->lock);
-    int rc = closedir(dp), saved = errno;
-    pthread_mutex_unlock(&g_dir_lock);
     return rc == 0 ? 0 : clamp_err(map_errno(saved), 0, 0);
 }

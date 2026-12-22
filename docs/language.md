@@ -156,7 +156,7 @@ def invertBytes(b: Buffer) : Buffer
 
 `all(buf, predicate)` is a compile-time-only `bool` in `requires`, `ensures` and theorems. Use a named `Buffer` or `View`, or a buffer `result`, and an earlier pure, total `u64 → bool` predicate without preconditions. Fire proves the predicate for every valid index without a runtime scan. Empty buffers satisfy `all`.
 
-Both maps are available in checked native total definitions and `#eval`. They do not expose raw pointers, arbitrary heap object graphs or unrestricted threads. See [buffer contracts](../examples/buffer_contracts.fire) and the [safety model](../SECURITY.md).
+Both maps are available in checked native definitions and `#eval`. A `partial def` may take, own, update and return a `Buffer` in the same way; only its termination is unproved. They do not expose raw pointers, arbitrary heap object graphs or unrestricted threads. See [buffer contracts](../examples/buffer_contracts.fire) and the [safety model](../SECURITY.md).
 
 ### Atomic counters
 
@@ -172,13 +172,17 @@ def histogram(n: u64) : Buffer uses [Atomic]
 := parFor(buffer(16), n, tally)
 ```
 
-- `parFor(owner, n, worker)` consumes a unique, unborrowed owner, calls `worker(i, counters)` for every `i < n` on up to eight native threads (dispatched via `dispatch_apply_f` on macOS, with pure ARM64 workers compiled inline to frame-free `RangeFn` loops via `fire_heap_for_range`), joins them and returns the owner. The worker is an earlier total `(u64, Atomics) → u64` definition that uses at most `Atomic` and `Files.Read`, handles all `Files.*` errors locally, and requires the caller to declare every service the worker uses. Fire proves its requirements for every index below `n`.
+- `parFor(owner, n, worker)` consumes a unique, unborrowed owner, calls `worker(i, counters)` for every `i < n` on up to eight native threads (dispatched via `dispatch_apply_f` on macOS, with pure ARM64 workers compiled inline to frame-free `RangeFn` loops via `fire_heap_for_range`), joins them and returns the owner. The worker is an earlier total `(u64, Atomics) → u64` definition that uses at most `Atomic`, `Files.Read`, `Io` and `Dir`, handles every error itself, and requires the caller to declare every service the worker uses. Fire proves its requirements for every index below `n`.
+- `parFor(owner, n, worker, threads)` runs on exactly `min(threads, n)` threads, up to 1,024. The calling thread is one of them and each has an 8 MiB stack. Every thread takes one contiguous range of indices, so `parFor(b, n, worker, n)` gives each index its own thread. If the system refuses a thread, the caller runs the remaining indices itself, one after another: an index must not wait for a later index to start. Inside a `partial def`, this form also accepts a **`partial def` worker**: it may loop, recurse, walk directories and read files. A total caller still needs a total worker. See [a parallel `find`](../examples/parallel_walk.fire) for a shared work queue.
+- `atomicWait(c, i, seen)` sleeps until word `i` differs from `seen` and returns the word it saw. It may never return, so only a `partial def` can use it. `atomicWake(c, i)` wakes the sleepers after a change; without it they may sleep through the change. Load the word first and pass that value as `seen`: a change between the two is then never missed.
 - `atomicAdd(c, i, x)`, `atomicSub(c, i, x)`, `atomicAnd(c, i, x)`, `atomicOr(c, i, x)`, `atomicXor(c, i, x)`, `atomicMax(c, i, x)`, `atomicMin(c, i, x)` and `atomicSwap(c, i, x)` update word `i` and return its previous value. Addition and subtraction wrap modulo 2^64. `atomicStore(c, i, x)` atomically stores `x` at word `i` and returns `x`. `atomicCas(c, i, expected, desired)` stores `desired` only if the word equals `expected` and returns the previous value, so it succeeded exactly when that equals `expected`. `atomicLoad(c, i)` reads the word. Every index needs a proof that `i < len(c)`.
 - `len(c)` and passing `c` to another `(…, Atomics)` function are allowed. `get`, `set`, `borrow`, storing or returning `Atomics`, and atomics in contracts or theorems are rejected. Every caller up to `#eval` declares `uses [Atomic]`.
 - Each operation compiles inline (and frame-free in registers on ARM64 when scalar) to sequentially consistent hardware instructions with no lock or runtime call: `LDADDAL`, `LDCLRAL`, `LDSETAL`, `LDEORAL`, `LDUMAXAL`, `LDUMINAL`, `SWPAL`, `CASAL`, `LDAR` and `STLR` on Apple Silicon (using zero-register writeback `xzr` on single pure discarded constant-index RMW workers), an `LDAXR`/`STLXR` loop (`STLR` for stores) on other ARM64 targets, and `XCHG`, `LOCK XADD` or `LOCK CMPXCHG` on x86-64.
 - The prover treats every atomic result as unknown, because other workers can change the word at any time. Two loads of the same word are different values. The owner returned by `parFor` keeps its length, but its words are unknown until you read them.
 
-`bench/check_atomics.py` checks the rejected programs, exact totals under contention and the instructions emitted for each target.
+A worker that never returns proves nothing: `parFor` does not return either, so no statement about its result is ever reached. The result of a partial call is an unknown value to the prover, a theorem cannot mention one, and what a worker did to the shared words is unknown after the join.
+
+`bench/check_atomics.py` checks the rejected programs, exact totals under contention, thread counts and the instructions emitted for each target. `bench/check_parallel_walk.py` compares the parallel walk with `find`.
 
 ### Wrapping `Bit.*` operations
 
