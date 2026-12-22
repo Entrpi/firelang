@@ -365,7 +365,7 @@ FIRE_BACKEND=metal FIRE_TRACE=1 ./firec run examples/distances.fire
 ```
 
 - `range(n)` starts at zero and excludes `n` (literal, up to 16,777,216). Lists accept up to 4,096 unsigned 32-bit literals. Use `.sum()` for more than 4,096 outputs. A sum requires proof that each output fits 32 bits, so the bounded total fits `u64`.
-- For eligible arithmetic and comparisons the compiler emits a four-lane NEON loop and a Metal shader directly from the checked expression. Unsupported expressions or wide results keep the scalar implementation. Automatic mode prefers scalar below 32 items, then NEON. It tries Metal for at least 1,048,576 items with an estimated 536,870,912 or more lane instructions. The runtime handles any scalar tail and sums on CPU.
+- For eligible arithmetic and comparisons the compiler emits a four-lane NEON loop and a Metal shader directly from the checked expression. Unsupported expressions or wide results keep the scalar implementation. Automatic mode prefers scalar below 32 items, then NEON. It tries Metal for at least 1,048,576 items with an estimated 4,294,967,296 or more lane instructions. The runtime handles any scalar tail and sums on CPU. A NEON `.sum()` over a range spreads across all CPU cores, in auto mode and with `FIRE_BACKEND=neon`. Scalar maps stay on one core.
 - `FIRE_BACKEND=auto|scalar|neon|metal` sets a preference. `FIRE_TRACE=1` reports the actual backend on stderr. Unavailable Metal or failed dispatch falls back to CPU. Thresholds are heuristics, not a guarantee: first-use GPU pipeline compilation can outweigh the savings. Compare **built** executables, not `./firec run` compile times.
 
 ### Proof-guided optimization of bounded loops
