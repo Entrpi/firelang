@@ -509,13 +509,13 @@ def check_disasm(tmp):
     _, snames_pf = elf64_info(elf_pf)
     assert any(s.startswith('.rodata') for s in snames_pf), f'expected .rodata retained when printf used: {snames_pf}'
 
-    # 9. Round 4: non-exponential guard20, conditional inc SETcc+MOVZX+ADD, and clamp0 signed CMP 0.
+    # 9. Round 4: non-exponential guard20, conditional inc LEA+CMOVcc, and clamp0 signed CMP 0.
     obj_g20, _ = disasm(UNIT_GUARD20, ['--linux-x64'], tmp, 'g20_x64')
     assert obj_g20.stat().st_size < 4096, f'guard20 blew up object size: {obj_g20.stat().st_size}'
     _, x_inc = disasm(UNIT_COND_INC, ['--linux-x64'], tmp, 'inc_x64')
     x_inc_loop = x_inc.split('\tret')[1]
-    assert 'sub\trsp,' not in x_inc_loop and '\tset' in x_inc_loop and 'movzx' in x_inc_loop, (
-        f'expected branchless SETcc+MOVZX+ADD in x64 countLt:\n{x_inc_loop}'
+    assert 'sub\trsp,' not in x_inc_loop and '\tcmov' in x_inc_loop and '\tlea\t' in x_inc_loop, (
+        f'expected branchless LEA+CMOVcc in x64 countLt:\n{x_inc_loop}'
     )
     _, x_cl0 = disasm(UNIT_CLAMP0, ['--linux-x64'], tmp, 'cl0_x64')
     x_cl0_loop = x_cl0.split('\tret')[0]
