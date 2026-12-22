@@ -47,10 +47,11 @@ partial def rK(e:u64,v:u64):u64:=let n:=alloc(14);let t:=alloc(3);let a:=put(n,1
 partial def rB(n:u64,g:bool):u64:=let o:=cell(n);if o<17||o>20 then 0 else let c:=cell(cell(n+2))=1;let v:=cell(n+(if c then 3 else 2));let k:=a5(cell(n+(if c then 2 else 3)));let p:=if!c then o else if o<19 then o+2 else o-2;let q:=if g then 37-p else p;if cell(v)!=5||cell(v+6)!=1||k>4000||(q=17&&k=0)then 0 else v*16384+(if q=19 then k+1 else if q=17 then k-1 else k)*2+(if q<19 then 1 else 0)
 partial def rF(e:u64):u64:=let o:=cell(e);if o!=21&&o!=22 then 0 else let x:=cell(e+2);let h:=cell(x)=o;let y:=cell(e+3);let a:=rB(if h then cell(x+3)else x,o=22);let b:=rB(y,o=22);let v:=b/16384;if a=0||b=0||a%2=b%2||cell(a/16384+7)!=cell(v+7)then 0 else let l:=(if a%2=0 then a else b)/2%8192;let u:=(if a%2=0 then b else a)/2%8192;if l=0||l>u then 0 else let s:=alloc(14);let k:=put(v+5,rK(e,l));let p:=put(s,143)+put(s+1,cell(e+1))+put(s+2,v)+put(s+6,1);let d:=if h then y else e;let q:=put(d,if o=22 then 19 else 18)+put(d+2,s)+put(d+3,rK(e,u-l));if h then put(e+2,cell(x+2))else 0
 -- Loops take a let in front of an expression, not inside it. If the first operand
--- that is not a variable or literal is let t:=a;b, then e(..,let t:=a;b,..) is
--- let t:=a;e(..,b,..). A length does not count: a may change it.
+-- that is more than arithmetic on variables and literals is let t:=a;b, then
+-- e(..,let t:=a;b,..) is let t:=a;e(..,b,..). A length counts: a may change it.
 partial def rD(n:u64,a:u64,b:u64):u64:=if n=0 then 0 else(if cell(n)=5&&cell(n+7)=a then put(n+7,b)else 0)+rD(cell(n+2),a,b)+rD(cell(n+3),a,b)+rD(cell(n+4),a,b)+rD(cell(n+5),a,b)
-partial def rQ(e:u64,q:u64):u64:=let a:=cell(q);if a=0 then 0 else if cell(a)<6&&cell(a)!=4 then rQ(e,if q=e+2&&cell(e)>=10&&cell(e)<=20 then e+3 else a+5)else q
+partial def rP(a:u64):bool:=let o:=cell(a);o<6&&o!=4||o>=10&&o<=20&&rP(cell(a+2))&&rP(cell(a+3))||(o=142||o=143)&&rP(cell(a+2))&&rP(lBRs(a))
+partial def rQ(e:u64,q:u64):u64:=let a:=cell(q);if a=0 then 0 else if rP(a)then rQ(e,if q=e+2&&cell(e)>=10&&cell(e)<=20 then e+3 else a+5)else q
 partial def rC(n:u64,e:u64,i:u64):u64:=if i=14 then 0 else(if i=5 then 0 else put(n+i,cell(e+i)))+rC(n,e,i+1)
 partial def rH(e:u64):u64:=let o:=cell(e);if cell(294)=0||!((o>=6&&o<=20)||o=44||o=45||o=82||o=83||o=88||o=89||o=121||o=122||o=127||(o>=132&&o<=144))then 0 else let q:=if o>=7&&o<=9 then e+2 else rQ(e,e+2);let l:=if q=0 then 0 else cell(q);if l=0||cell(l)!=7 then 0 else let b:=cell(l+3);let n:=alloc(14);let c:=put(b+5,cell(l+5))+put(q,b)+rC(n,e,0)+(if o=7 then rD(cell(e+3),e,n)else 0)+rD(b,l,e);put(e,7)+put(e+2,cell(l+2))+put(e+3,n)+put(e+4,0)+put(e+7,0)+put(e+8,0)
 -- Walk every checked word function so tiny helpers inline into large

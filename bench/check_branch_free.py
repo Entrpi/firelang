@@ -29,6 +29,10 @@ SHAPES = {
 partial def main(b: Bytes, i: u64, s: u64) : u64 :=
   if i >= byteLen(b) then s else main(b, i + 1, if isDigit(byteGet(b, i)) then Bit.add(s, 1) else s)
 """,
+    'letters': """def isLetter(c: u64) : bool := (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c = 95
+partial def main(b: Bytes, i: u64, s: u64) : u64 :=
+  if i >= byteLen(b) then s else main(b, i + 1, if isLetter(byteGet(b, i)) then Bit.add(s, 1) else s)
+""",
     'count others': """partial def main(b: Bytes, i: u64, s: u64) : u64 :=
   if i >= byteLen(b) then s else let c := byteGet(b, i); main(b, i + 1, if c < 48 || 57 < c then s else Bit.sub(s, 3))
 """,
@@ -66,7 +70,7 @@ FAULTS = [
     ('bounds on two variables', '||cell(a/16384+7)!=cell(v+7)', ' ', None),
     ('helper loses its else', '+put(e+4,foldCopy(cell(j+4),0,false,k))', '', None),
     ('moved binding', '+rD(b,l,e);put(e,7)', ';put(e,7)', None),
-    ('binding overtakes a length', 'if cell(a)<6&&cell(a)!=4 then rQ(e,', 'if y3(a)then rQ(e,', None),
+    ('binding overtakes a length', 'if rP(a)then rQ(e,', 'if rP(a)||y3(a)then rQ(e,', None),
     ('any small step is one', 'lStp(e)&&loopAddImm(cell(e))&&a5(b9(e))=1', 'lStp(e)&&loopAddImm(cell(e))&&a5(b9(e))<9', True),
     ('x64 step down', '4294967296-k', 'k', False),
     ('x64 other arm', 'else if xlStp(no)then xlLSp(cd,no,m,l,i,false)', 'else if xlStp(no)then xlLSp(cd,no,m,l,i,true)', False),
@@ -212,9 +216,10 @@ def shapes(compiler):
                 calls = len(re.findall(rb'\xe8..\x00\x00|\xe8..\xff\xff', code, re.S))
                 jumps = len(re.findall(rb'\x0f[\x80-\x8f]', code))
                 selects = len(re.findall(rb'[\x48-\x4f]\x0f[\x40-\x4f]', code))
-            if calls != 1 or not selects or jumps > SHAPE_JUMPS:
+            # Alternatives that are not one range still take a jump each.
+            if calls != 1 or (name != 'letters' and (not selects or jumps > SHAPE_JUMPS)):
                 raise SystemExit(f'{name}, {target}: {calls} calls, {jumps} conditional jumps, {selects} selects')
-    print(f'{len(SHAPES)} loops compile without calls or jumps on their data, on ARM64 and x86-64', flush=True)
+    print(f'{len(SHAPES)} loops compile without calls, and without jumps on ranges, on ARM64 and x86-64', flush=True)
 
 
 # The rest of the object is the loop's own test and the wrapper of the export,
