@@ -26,8 +26,8 @@ partial def same(a:u64,b:u64):bool:=ce(a+1)=ce(b+1)&&sys_memcmp(source()+pos(a),
 partial def tokenString(a:u64):u64:=let b:=ce(a+1);let c:=newBytes(b+1);sys_memcpy(c,source()+pos(a),b)
 partial def wordDigits(a:u64,c:u64,b:u64):u64:=if a=c then b else let d:=src(a);if d=95 then wordDigits(a+1,c,b)else if b>1844674407370955161||b=1844674407370955161&&d>53 then aC(a,"literal does not fit in u64")else wordDigits(a+1,c,b*10+d-48)
 partial def aA(a:u64):u64:=if ce(a+1)=0 then ce(a+2)else wordDigits(pos(a),pos(a)+ce(a+1),0)
-partial def newSolver():u64:=let a:=sys_Z3_mk_config();let b:=sys_Z3_mk_context(a);let c:=sys_Z3_del_config(a);put(154,b)
-partial def solve(b:u64):u64:=let c:=if ce(154)=0 then newSolver()else ce(154);let a:=sys_Z3_eval_smtlib2_string(c,b);if sys_strncmp(a,"unsat",5)=0&&byte(a,5)=10&&byte(a,6)=0 then 1 else if sys_strncmp(a,"sat",3)=0&&byte(a,3)=10&&byte(a,4)=0 then 2 else 0
+partial def newSolver(d:u64):u64:=let a:=sys_Z3_mk_config();let b:=sys_Z3_mk_context(a);let c:=sys_Z3_del_config(a);put(d,b)
+partial def solve(b:u64):u64:=let c:=if ce(154)=0 then newSolver(154)else ce(154);let a:=sys_Z3_eval_smtlib2_string(c,b);if sys_strncmp(a,"unsat",5)=0&&byte(a,5)=10&&byte(a,6)=0 then 1 else if sys_strncmp(a,"sat",3)=0&&byte(a,3)=10&&byte(a,4)=0 then 2 else 0
 partial def readSource(d:u64,a:u64,b:u64):u64:=if a>b then aC(a,"source exceeds 512 KiB")else let c:=sys_read(0,d+a,b+1-a);if c=0 then a else if c>b+1-a then aC(a,"cannot read input")else readSource(d,a+c,b)
 partial def targetId(a:u64):u64:=if a=0 then 6 else if qK(a,"--macos-arm64")=0 then 0 else if qK(a,"--linux-x64")=0 then 1 else if qK(a,"--windows-x64")=0 then 2 else if qK(a,"--macos-x64")=0 then 3 else if qK(a,"--linux-arm64")=0 then 4 else if qK(a,"--windows-arm64")=0 then 5 else 6
 partial def aO():bool:=ce(5)>=1&&ce(5)<=3

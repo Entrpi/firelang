@@ -44,7 +44,9 @@ jobs:
         run: python3 -B bench/check_miscompiled.py
       - name: False claims must be rejected
         if: ${{ !cancelled() }}
-        run: python3 -B bench/check_false_claims.py
+        run: |
+          python3 -B bench/check_false_claims.py
+          python3 -B bench/check_int_proof.py
       - name: Random loops against a Python model
         if: ${{ !cancelled() }}
         run: |
