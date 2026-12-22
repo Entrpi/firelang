@@ -267,6 +267,57 @@ ARGUMENTS = [
 ]
 
 
+# Programs run with --slurp, where only the parts of a document that the program
+# looks at are kept.
+SLURPED = [
+    'length',
+    'map(.a) | length',
+    'map(.a.b) | length',
+    '.[] | .a',
+    '.[] | (.a?, .b?)',
+    'map(select(.a) | .b)',
+    'map(select(.a == null)) | length',
+    'map(select(.a == "x"))',
+    '.[0], .[-1].a',
+    '.[] | keys',
+    '.[] | .b? | length',
+    '.[] | .b? | type',
+    '.[] | .b[]? | .c?',
+    '.[] | try .a.b catch .',
+    '.[] | .["a long key of more than sixteen bytes"]',
+    '[.[] | {a, n: (.b? | length)}]',
+    '.[] | .a as $x | [$x, (.b? | type)]',
+    '"\\(.[1]) and \\(.[] | .a)"',
+    'reduce .[] as $d (0; . + ($d.b? | length))',
+    'def f: .a; .[] | f',
+    'first(.[] | .b)',
+    'map(has("a"))',
+    'map(.a) | input_line_number',
+    '.a',
+]
+SLURP_TEXT = [
+    b'',
+    b'{"a":1,"b":[{"c":[1,"x"]},{"c":{}}]}\n{"a":"x","b":{"c":"\\u0000"}}\n{"b":"","a":null}\n',
+    b'{"b":{"b":1},"a":[1],"b":"\xc3\xa9","\\u0061":{"b":[true,"",{}]}}{"a long key of more than sixteen bytes":[[],{"":""}]}',
+    b'{"a":"' + b'z\\n' * 60000 + b'","b":[1,{"c":2}]}\n' + b'{"a":{"b":[1.50,1e1000]},"b":[],"pad":"0123456789"}\n' * 5000,
+    b'{"a":1}\n{"a":[1,\n',
+    b'{"a":1}\n[1] nul\n',
+]
+
+# Values that do not fit the output buffer, reused after backtracking.
+LARGE = [
+    '[.a, .b]',
+    '{x: .a, y: .b}',
+    '[.a, .b, .b] | tojson | length',
+    '"\\(.b) \\(.b[])"',
+    '"\\([.b] | .[]) \\(1, 2) \\(.b)" | length',
+    '[.b[], .a, .c]',
+    '.',
+    '[.a, .c] | map(length)',
+    '.c, [.c]',
+]
+
+
 def random_value(rng, depth):
     """A JSON value that jq prints back, with keys and strings that need care."""
     words = ['', 'a', 'b', 'c', 'd', 'name', 'x,y', 'é', 'a\nb', '"q"', '\u007f', '10', '2015-03-05T23:51:47Z']
@@ -452,6 +503,18 @@ def run_suite(candidate):
         for args in ARGUMENTS:
             agree('arguments', args, b'')
             passed += 1
+
+        for documents in SLURP_TEXT:
+            for program in SLURPED:
+                agree('slurp', ['-s', '-c', program], documents)
+                passed += 1
+
+        for unit in (b'x', b'q\\"', b'\x7f', b'\\u00e9'):
+            document = b'{"a":"' + unit * 50000 + b'","b":[1,{"c":"' + unit * 3000 + b'"}],"c":' + b'7' * 40 + b'}'
+            for program in LARGE:
+                for flags in (['-c'], ['--tab', '-S']):
+                    agree('large value', flags + [program], document)
+                    passed += 1
 
         rng = random.Random(4099)
         for _ in range(400):
