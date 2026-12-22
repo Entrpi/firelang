@@ -187,13 +187,79 @@ theorem duplicate_arm_overwrite_unsound :
   refine ⟨1, ⟨0, 0, 0⟩, ?_⟩
   decide
 
+-- Theorem 6 (xloop.fire xlThRec keep-store / xlTG): a hop to arm `body` may leave
+-- the old value in `param` when `body` never reads it.
+def IgnoresParam (body : State → Outcome) : Prop :=
+  ∀ s p, body { s with param := p } = body s
+
+theorem skipStore_unread_sound (body : State → Outcome) (h : IgnoresParam body)
+    (stale next : Nat) (s : State) :
+    body { s with param := stale } = body { s with param := next } :=
+  (h s stale).trans (h s next).symm
+
+-- Negative Counterexample 7 (arm_reads_state): an arm that returns `param`
+-- observes the skipped store.
+theorem skipStore_read_unsound :
+    ∃ (body : State → Outcome) (stale next : Nat) (s : State),
+      body { s with param := stale } ≠ body { s with param := next } :=
+  ⟨fun s => .exit s.param, 2, 1, ⟨0, 0, 0⟩, by decide⟩
+
+-- An arm `if g then exit x else rest`, and what remains when its label sits
+-- behind the guard (loop.fire `172+k`, xloop.fire xlThBind after a length peel).
+def guardedArm (g : State → Bool) (x : Nat) (rest : State → Outcome) : State → Outcome :=
+  fun s => if g s then .exit x else rest s
+
+-- Theorem 8: hopping behind the guard is sound only for states that pass it.
+theorem hopBehindGuard_sound_iff (g : State → Bool) (x : Nat) (rest : State → Outcome)
+    (s : State) (hrest : rest s ≠ .exit x) :
+    rest s = guardedArm g x rest s ↔ g s = false := by
+  unfold guardedArm
+  cases h : g s with
+  | true => simp [hrest]
+  | false => simp
+
+-- Negative Counterexample 9 (arm_length_guard, arm_back_edge_guard): arm 0 hops
+-- into arm 1 behind `len < 8`; the guard never ran, and `acc` stands for the read.
+def lenLoop (len : Nat) : Loop where
+  preamble := []
+  dispatch :=
+    [ ⟨.eqParam 0, fun s => .tail ⟨1, s.idx, s.acc⟩⟩
+    , ⟨.eqParam 1, guardedArm (fun _ => decide (len < 8)) 5 (fun s => .exit (s.acc + 100))⟩ ]
+  fallback := fun s => .exit s.idx
+
+def lenBadTbl : JumpTable
+  | 1 => some (fun s => .exit (s.acc + 100))
+  | _ => none
+
+theorem hopBehindGuard_unsound :
+    ∃ n s, evalThreaded (lenLoop 0) lenBadTbl n s ≠ evalLoop (lenLoop 0) n s := by
+  refine ⟨2, ⟨0, 7, 0⟩, ?_⟩
+  decide
+
+-- Theorem 10 (loop.fire lSk/lCe): skipping a guard needs that same guard decided
+-- false on this path. Counterexample: another slice's length guard decides nothing.
+theorem skipKnownGuard_sound (g : State → Bool) (x : Nat) (rest : State → Outcome)
+    (s : State) (hknown : g s = false) : guardedArm g x rest s = rest s := by
+  simp [guardedArm, hknown]
+
+theorem skipOtherGuard_unsound :
+    ∃ (g₁ g₂ : State → Bool) (rest : State → Outcome) (s : State),
+      g₁ s = false ∧ guardedArm g₂ 7 rest s ≠ rest s :=
+  ⟨fun _ => false, fun _ => true, fun s => .exit s.acc, ⟨0, 0, 0⟩, by decide, by decide⟩
+
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``jumpThread_topLevel_sound,
     ``jumpThread_catchall_sound,
     ``mutGuard_bypass_unsound,
     ``neq_as_eq_unsound,
-    ``duplicate_arm_overwrite_unsound
+    ``duplicate_arm_overwrite_unsound,
+    ``skipStore_unread_sound,
+    ``skipStore_read_unsound,
+    ``hopBehindGuard_sound_iff,
+    ``hopBehindGuard_unsound,
+    ``skipKnownGuard_sound,
+    ``skipOtherGuard_unsound
   ]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"

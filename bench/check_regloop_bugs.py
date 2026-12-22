@@ -22,6 +22,12 @@ Covers:
        - inline_expand: unpacked 8-arg 4-slice bfsOuterLoop + expandNeighbors
        - inline_live_outer: inner mutated param initialized from a live outer register
        - inline_early_ret: inner helper with early return must NOT exit outer loop
+  8. Loop guard soundness (GUARD_KERNELS): a guard on anything an iteration changes stays in
+     the loop, hops between state arms keep the arm's guards, stores and exit values, and
+     packed or let-addressed loads and stores hit the right bytes. Expected results are worked
+     out by hand, slices end at a guard page, and the accumulator guard must be present in
+     every emitted loop of all 6 targets. Executes on Darwin and on Linux (ARM64 under
+     qemu-aarch64 when an x86-64 host has it).
 
 Cross-target object validation covers all 6 targets:
   macos-arm64, linux-arm64, windows-arm64, macos-x64, linux-x64, windows-x64.
@@ -2020,6 +2026,507 @@ def run_r8_tests(firec: Path, dis_cmd: list[str], work: Path, missing_r8: list[s
                 assert r.returncode == 0, f'{target} {name} exited {r.returncode}: {r.stdout} {r.stderr}'
 
 
+GUARD_SEN = 1000
+
+
+def _guard_u64s(*xs: int) -> bytes:
+    return struct.pack(f'<{len(xs)}Q', *(x & (2**64 - 1) for x in xs))
+
+
+def _guard_f64s(*xs: float) -> bytes:
+    return struct.pack(f'<{len(xs)}d', *xs)
+
+
+def _guard_rows(n: int, words: dict[int, int]) -> bytes:
+    """n little-endian u64 words, zero except at the given indexes."""
+    return _guard_u64s(*(words.get(i, 0) for i in range(n)))
+
+
+# name -> (source, [(args, expected value)]); `expected` is worked out by hand from the source, never
+# taken from another Fire mode. A slice argument is bytes, or (bytes, bytes-after) when the kernel writes it.
+GUARD_KERNELS: dict[str, tuple[str, list[tuple[tuple, int]]]] = {
+    # x64 preheader probe: a guard on an accumulator is not a bound on the counter.
+    'acc_guard': ('''
+partial def main(i: u64, n: u64, acc: u64, x: u64) : u64 :=
+  if i >= n then acc else
+  if acc > 1000 then 7 else
+  main(Bit.add(i, 1), n, Bit.add(acc, x), x)
+''', [((0, 40, 0, 1), 40), ((0, 40, 0, 1000), 7), ((0, 3, 0, 1000), 7), ((0, 2, 0, 1000), 2000), ((0, 0, 5000, 1), 5000)]),
+    # parseDecLoop: the digit and overflow guards read a byte loaded in the same iteration.
+    'parse_dec': ('''
+partial def main(s: Bytes, i: u64, stop: u64, acc: u64) : u64 :=
+  if i >= stop || i >= byteLen(s) then acc else
+  let c := byteGet(s, i);
+  if c < 48 || c > 57 then 18446744073709551615 else
+  let d := c - 48;
+  if acc > 1844674407370955160 then 18446744073709551614 else
+  main(s, i + 1, stop, acc * 10 + d)
+''', [((b'', 0, 9, 0), 0), ((b'7', 0, 1, 0), 7), ((b'12345', 0, 5, 0), 12345), ((b'12345', 0, 3, 0), 123), ((b'12x45', 0, 5, 0), 2**64 - 1),
+      ((b'18446744073709551609', 0, 20, 0), 18446744073709551609), ((b'99999999999999999999999', 0, 23, 0), 2**64 - 2)]),
+    # The bound itself moves, and a guarded parameter changes only on the other tail.
+    'moving_bound': ('''
+partial def main(s: Bytes, i: u64, n: u64) : u64 :=
+  if i >= n then 5 else
+  if n > byteLen(s) then 9 else
+  if byteGet(s, i) = 1 then main(s, Bit.add(i, 1), Bit.add(n, 100)) else
+  main(s, Bit.add(i, 1), n)
+''', [((bytes(16), 0, 16), 5), ((bytes(4) + b'\1' + bytes(11), 0, 8), 9), ((bytes(4), 0, 5), 9)]),
+    'other_tail': ('''
+partial def main(i: u64, n: u64, k: u64) : u64 :=
+  if i >= n then k else
+  if k > 1000 then 7 else
+  if i = 4 then main(Bit.add(i, 1), n, 5000) else
+  main(Bit.add(i, 1), n, k)
+''', [((0, 4, 3), 3), ((0, 5, 3), 5000), ((0, 9, 3), 7), ((0, 9, 3000), 7)]),
+    # Scaling the largest index may wrap; probing it must not admit a wild access.
+    'scaled_wrap': ('''
+partial def main(s: Bytes, i: u64, n: u64, acc: u64) : u64 :=
+  if i >= n then acc else
+  let o := Bit.shl(i, 3);
+  if byteLen(s) < 8 || o > Bit.sub(byteLen(s), 8) then 7 else
+  main(s, Bit.add(i, 1), n, Bit.add(acc, byteGet64(s, o)))
+''', [((_guard_u64s(1, 2, 3), 0, 3, 0), 6), ((_guard_u64s(1, 2, 3), 0, 2**61 + 1, 0), 7), ((_guard_u64s(1, 2, 3), 0, 2**64 - 1, 0), 7)]),
+    # Nothing behind an earlier exit may run early: a zero divisor, an out-of-range load.
+    'spec_div': ('''
+partial def main(i: u64, n: u64, d: u64, acc: u64) : u64 :=
+  if i >= n then acc else
+  if d = 0 then 3 else
+  if acc / d > 100 then 9 else
+  main(Bit.add(i, 1), n, d, Bit.add(acc, 1))
+''', [((0, 5, 0, 0), 3), ((0, 5, 2, 0), 5), ((0, 900, 2, 0), 9)]),
+    'spec_load': ('''
+partial def main(s: Bytes, i: u64, n: u64, acc: u64) : u64 :=
+  if i >= n then acc else
+  if i < byteLen(s) then
+    let c := byteGet(s, i) + 1;
+    if c > 200 then 6 else main(s, i + 1, n, Bit.add(acc, c))
+  else 77
+''', [((b'\1\2\3', 0, 3, 0), 9), ((b'\1\2\3', 0, 1 << 40, 0), 77), ((b'\1\xff\3', 0, 3, 0), 6), ((b'', 0, 1 << 60, 0), 77)]),
+    # A let bound above the header must be refreshed before the header and the exits read it.
+    'header_let': ('''
+partial def main(i: u64, acc: u64, k: u64, j: u64) : u64 :=
+  let p := Bit.add(acc, 1);
+  let q := Bit.add(p, k);
+  if q > 1000 then p else
+  main(Bit.add(i, 1), q, k, j)
+''', [((0, 0, 1000, 0), 1), ((0, 0, 499, 0), 1001), ((0, 2000, 0, 0), 2001)]),
+    # Packed axpy: both offsets are checked, the exit value is the guard's, state beyond the offsets survives.
+    'axpy_guards': ('''
+partial def main(c: MutBytes, b: Bytes, x: u64, y: u64, j: u64, n: u64, a: u64) : u64
+  requires byteLen(c) >= 1032 && byteLen(b) >= 264
+:=
+  if j >= n then 0 else
+  if x > 1024 || y > 256 then 5 else
+  let w := byteSet64(c, x, Float.add(byteGet64(c, x), Float.mul(a, byteGet64(b, y))));
+  main(c, b, Bit.add(x, 8), Bit.add(y, 8), Bit.add(j, 1), n, a)
+''', [((( _guard_f64s(*([1.0] * 129)), _guard_f64s(*([3.0] * n + [1.0] * (129 - n)))), _guard_f64s(*([1.0] * 33)),
+        0, 0, 0, n, 0x4000000000000000), 0) for n in (0, 1, 5, 7, 8, 9, 17, 33)]
+     + [(((_guard_f64s(*([1.0] * 129)), _guard_f64s(*([3.0] * 33 + [1.0] * 96))), _guard_f64s(*([1.0] * 33)),
+        0, 0, 0, 40, 0x4000000000000000), 5)]),
+    'axpy_state': ('''
+partial def main(c: MutBytes, b: Bytes, x: u64, y: u64, j: u64, a: u64, z: u64) : u64
+  requires byteLen(c) >= 1032 && byteLen(b) >= 1032
+:=
+  if j >= 32 then z else
+  if x > 1024 || y > 1024 then z else
+  let w := byteSet64(c, x, Float.add(byteGet64(c, x), Float.mul(a, byteGet64(b, y))));
+  main(c, b, Bit.add(x, 8), Bit.add(y, 8), Bit.add(j, 1), a, Bit.add(z, 3))
+''', [(((_guard_f64s(*([1.0] * 129)), _guard_f64s(*([3.0] * 32 + [1.0] * 97))), _guard_f64s(*([1.0] * 129)),
+        0, 0, 0, 0x4000000000000000, 0), 96)]),
+    # Let-bound byte offsets: displacement folded once, a base with no later use still read from its register.
+    'let_offset': ('''
+partial def main(r: MutBytes, w: u64, f: u64) : u64
+  requires byteLen(r) >= 176
+:=
+  if f = 0 then 0 else
+  let o := Bit.add(Bit.and(w, 7), 1);
+  let x := byteSet64(r, o, 72623859790382856);
+  main(r, w, Bit.sub(f, 1))
+''', [(((bytes(176), b'\0' * (o + 1) + bytes(range(8, 0, -1)) + b'\0' * (167 - o)), o, 1), 0) for o in range(8)]),
+    'let_remat': ('''
+partial def main(r: MutBytes, w0: u64, fuel: u64) : u64
+  requires byteLen(r) >= 32768
+:=
+  if fuel = 0 then w0 else
+  let w := byteGet64(r, Bit.and(w0, 4095) * 8);
+  let op := Bit.and(w, 255);
+  let a := Bit.and(Bit.shr(w, 8), 4095) * 8;
+  let b := Bit.and(Bit.shr(w, 20), 4095) * 8;
+  let c := Bit.and(Bit.shr(w, 32), 4095) * 8;
+  if op = 0 then
+    let x := byteSet64(r, a, Float.add(byteGet64(r, b), byteGet64(r, c)));
+    main(r, Bit.add(w0, 1), fuel - 1)
+  else w0
+''', [(((_guard_u64s(256 + 2 * 1048576 + 3 * 4294967296, 0) + _guard_f64s(20.0, 3.0) + bytes(32736),
+         _guard_u64s(256 + 2 * 1048576 + 3 * 4294967296) + _guard_f64s(23.0, 20.0, 3.0) + bytes(32736)), 0, 1), 1)]),
+    'let_scaled32': ('''
+partial def main(r: Bytes, x: u64, f: u64) : u64
+  requires byteLen(r) >= 176
+:=
+  if f = 0 then x else
+  let m := Bit.and(f, 7);
+  let o := Bit.shl(m, 3);
+  main(r, Bit.add(x, byteGet32(r, o)), Bit.sub(f, 1))
+''', [((_guard_u64s(*range(100, 122)), 0, 3), 101 + 102 + 103)]),
+    # The eighth integer argument arrives on the stack.
+    'arg8_carry': ('''
+partial def main(a: u64, b: u64, acc: u64, f: u64, w: u64, x: u64, k: u64, fl: u64) : u64 :=
+  let m := acc;
+  if f < 1 then m else
+  main(a, b, k, Bit.sub(f, 1), w, x, fl, fl)
+''', [((1, 2, 3, 0, 5, 6, 7, 8), 3), ((1, 2, 3, 1, 5, 6, 7, 8), 7), ((1, 2, 3, 2, 5, 6, 7, 8), 8), ((1, 2, 3, 9, 5, 6, 7, 8), 8)]),
+    # ARM64: one hoisted length guard does not decide another, nor the same guard in a sibling arm.
+    'second_length': ('''
+partial def main(s: Bytes, t: Bytes, i: u64, n: u64, acc: u64) : u64 :=
+  let q := Bit.add(i, 1);
+  if byteLen(s) < 8 || i >= n then acc else
+  if byteLen(t) < 16 || i > Bit.sub(byteLen(t), 8) then 7 else
+  main(s, t, q, n, Bit.add(acc, byteGet64(t, i)))
+''', [((bytes(8), b'\1\1', 0, 1, 5), 7), ((bytes(8), b'', 0, 1, 5), 7), ((bytes(1), bytes(16), 0, 1, 5), 5), ((bytes(8), b'\1' + bytes(15), 0, 9, 5), 6)]),
+    'sibling_arms': ('''
+partial def main(s: Bytes, t: Bytes, i: u64, n: u64, acc: u64) : u64 :=
+  let q := Bit.add(i, 1);
+  if i >= n then acc else
+  if acc > 1000 then
+    (if byteLen(t) < 16 || i > Bit.sub(byteLen(t), 8) then 0 else
+    main(s, t, q, n, Bit.add(1, byteGet64(t, i))))
+  else
+    (if byteLen(t) < 16 || i > Bit.sub(byteLen(t), 8) then 0 else
+    main(s, t, q, n, Bit.add(2, byteGet64(t, i))))
+''', [((b'', b'\1\1', 0, 1, 5), 0), ((b'', b'\1\1', 0, 1, 5000), 0), ((b'', bytes(16), 0, 1, 5), 2), ((b'', bytes(16), 0, 1, 5000), 1), ((b'', bytes(16), 0, 99, 5), 0)]),
+    # ARM64: the shortcut to an inner header must not step over a guard on another parameter.
+    'outer_guard': ('''
+partial def main(i: u64, n: u64, k: u64) : u64 :=
+  if n <= i then
+    if k > 255 then 0 else
+    main(0, n, k)
+  else
+    2
+''', [((99, 9, 5), 2), ((99, 9, 500), 0), ((3, 9, 5), 2)]),
+    # ARM64: a third pinned slice, a parked product read as an argument, a float store through a reloaded base.
+    'third_slice': ('''
+partial def main(r: MutBytes, s: Bytes, t: Bytes, w: u64, f: u64) : u64
+  requires byteLen(r) >= 176 && byteLen(s) >= 176 && byteLen(t) >= 176
+:=
+  if f = 0 then w else
+  let h := byteGet64(t, 0);
+  main(r, s, t, h, Bit.sub(f, 1))
+''', [((bytes(176), bytes(176), _guard_u64s(77) + bytes(168), 1, 2), 77), ((bytes(176), bytes(176), _guard_u64s(77) + bytes(168), 1, 0), 1)]),
+    'parked_product': ('''
+partial def main(i: u64, k: u64, q: u64) : u64 :=
+  if i != 5 then main(Bit.add(i, 1), Bit.mul(i, 24), k) else
+  if q > 1000 then 0 else
+  Bit.add(k, q)
+''', [((5, 1, 2), 3), ((4, 1, 2), 97), ((3, 1, 2), 96 + 72), ((0, 1, 2), 96 + 72)]),
+    'float_store_base': ('''
+partial def main(s: MutBytes, i: u64) : u64
+  requires byteLen(s) >= 176
+:=
+  let o := Bit.shl(Bit.and(i, 7), 3);
+  let w := byteSet64(s, o, Float.mul(byteGet64(s, 8), byteGet64(s, Bit.add(Bit.and(i, 7), 16))));
+  i
+''', [(((_guard_f64s(9.0, 2.0) + b'\0' + _guard_f64s(3.5) + bytes(151),
+         _guard_f64s(9.0, 7.0) + b'\0' + _guard_f64s(3.5) + bytes(151)), 1), 1)]),
+    # State dispatch. A hop to an arm may drop neither the arm's own guards, nor their exit values, nor
+    # a store the arm goes on to read; and only the dispatch chain itself provides hop targets.
+    'arm_length_guard': ('''
+partial def main(t: Bytes, i: u64, st: u64) : u64 :=
+  if st = 0 then main(t, i, 1) else
+  if st = 1 then
+    (if byteLen(t) < 8 then 5 else
+    main(t, byteGet64(t, 0), 2))
+  else i
+''', [((b'', 7, 0), 5), ((b'\1\1', 7, 0), 5), ((b'', 7, 1), 5), ((_guard_u64s(77), 7, 0), 77), ((_guard_u64s(77), 7, 9), 7)]),
+    'arm_back_edge_guard': ('''
+partial def main(t: Bytes, i: u64, st: u64) : u64 :=
+  if st = 3 then
+    if byteLen(t) < 16 then 0 else
+    main(t, byteGet64(t, 8), 4)
+  else
+    if st = 4 then i else
+    main(t, Bit.add(i, 1), 3)
+''', [((b'', 7, 0), 0), ((b'\1', 7, 9), 0), ((b'', 7, 3), 0), ((_guard_u64s(9, 5), 7, 0), 5), ((b'', 7, 4), 7)]),
+    'arm_reads_state': ('''
+partial def main(s: Bytes, i: u64, st: u64) : u64 :=
+  if st = 0 then main(s, i, st) else
+  if byteLen(s) <= i then st else
+  main(s, Bit.add(i, 1), 1)
+''', [((bytes(3), 0, 2), 1), ((bytes(3), 3, 2), 2), ((b'', 0, 6), 6)]),
+    'mixed_chain': ('''
+partial def main(a: u64, b: u64) : u64 :=
+  if a = 0 then (if b > 5 then 11 else main(3, b)) else
+  if b = 1 then (if a > 5 then 12 else main(a, 7)) else
+  if a = 4 then main(0, 1) else b
+''', [((4, 0), 7), ((4, 2), 7), ((0, 1), 7), ((0, 6), 11), ((9, 1), 12), ((3, 2), 2)]),
+    'nested_test': ('''
+partial def main(i: u64, j: u64, st: u64) : u64 :=
+  if st = 1 then
+    if j > 3 then i else
+    main(Bit.add(i, 1), Bit.add(j, 1), 2)
+  else
+    if j > 50 then
+      if st = 1 then main(9, 0, 3) else main(Bit.add(i, 100), 0, 1)
+    else
+      if st = 2 then main(Bit.add(i, 10), j, 1) else
+      if st = 3 then 33 else
+      main(i, j, 1)
+''', [((0, 0, 0), 44), ((0, 0, 1), 44), ((0, 0, 2), 54), ((0, 4, 1), 0), ((0, 51, 7), 144), ((0, 0, 3), 33)]),
+    'hop_over_hop': ('''
+partial def main(i: u64, st: u64) : u64 :=
+  if st = 0 then main(i, 3) else
+  if st = 8 then main(Bit.add(i, 1), 1) else
+  if st = 3 then
+    if i > 4 then i else
+    main(Bit.add(i, 1), st)
+  else
+    main(i, 0)
+''', [((3, 1), 5), ((0, 0), 5), ((9, 8), 10), ((7, 3), 7), ((0, 12), 5)]),
+    'dead_hop_label': ('''
+partial def main(i: u64, st: u64) : u64 :=
+  if st = 0 then main(i, 1) else
+  if i < 1 then 6 else
+  main(Bit.sub(i, 1), st)
+''', [((0, 4), 6), ((0, 0), 6), ((5, 0), 6), ((5, 1), 6)]),
+    'only_free_state': ('''
+partial def main(i: u64, st: u64) : u64 :=
+  if st = 0 then main(Bit.add(i, 1), 1) else
+  if st = 1 then main(Bit.add(i, 1), 2) else
+  if st = 2 then main(Bit.add(i, 1), 9) else
+  if st = 4 then main(Bit.add(i, 1), 5) else
+  if st = 5 then main(Bit.add(i, 1), 6) else
+  if st = 6 then main(Bit.add(i, 1), 7) else
+  if st = 7 then main(Bit.add(i, 1), 8) else
+  if i >= 12 then st else
+  main(Bit.add(i, 1), 3)
+''', [((0, 9), 3), ((11, 9), 3), ((12, 9), 9), ((11, 2), 9), ((0, 0), 3), ((9, 4), 8)]),
+    # A parked parameter takes a literal; a counter advances by a parameter the same step replaces.
+    'parked_literal': ('''
+partial def main(s: Bytes, t: Bytes, i: u64, n: u64, j: u64, k: u64, st: u64) : u64 :=
+  if k > 0 then main(s, t, i, n, j, 0, st) else
+  if j > byteLen(t) then j else
+  main(s, t, i, n, Bit.add(j, 1), k, 0)
+''', [((b'\2\1', b'\0\1', 8, 1, 1, 0, 1), 3), ((b'\2\1', b'\0\1', 8, 1, 3, 0, 1), 3), ((b'\2\1', bytes(24), 8, 1, 3, 50, 1), 25)]),
+    'step_by_param': ('''
+partial def main(i: u64, acc: u64) : u64 :=
+  if acc >= i then i else
+  main(Bit.add(i, 1), Bit.add(acc, i))
+''', [((1, 0), 3), ((5, 0), 7), ((5, 5), 5), ((100, 1), 101)]),
+    # Products of a counter and a literal kept in a register: they belong to one counter, one factor.
+    'copied_counter': ('''
+partial def main(m: MutBytes, i: u64, j: u64, acc: u64) : u64
+  requires byteLen(m) >= 280
+:=
+  if i >= 5 then acc else
+  if j >= 5 then main(m, i + 1, i + 1, acc) else
+  let s := byteSet64(m, j * 56, Bit.add(byteGet64(m, j * 56), 1));
+  main(m, i, j + 1, Bit.add(acc, byteGet64(m, i * 56)))
+''', [(((bytes(280), _guard_rows(35, {0: 1, 7: 2, 14: 3, 21: 4, 28: 5})), 0, 0, 0), 35)]),
+    'two_factors': ('''
+partial def main(m: MutBytes, i: u64, j: u64) : u64
+  requires byteLen(m) >= 280
+:=
+  if i >= 1 then j else
+  if j >= 4 then main(m, 1, j) else
+  let s := byteSet64(m, j * 56, byteGet64(m, Bit.mul(j, 24)));
+  main(m, i, Bit.add(j, 1))
+''', [(((_guard_rows(35, {0: 5, 3: 6, 6: 7, 9: 8}), _guard_rows(35, {0: 5, 3: 6, 6: 7, 7: 6, 9: 8, 14: 7, 21: 8})), 0, 0), 4)]),
+    # The register holding a loaded value or an address is busy until its last use, cached or not.
+    'value_outlives_cache': ('''
+partial def main(m: MutBytes, i: u64, j: u64, acc: u64) : u64
+  requires byteLen(m) >= 352
+:=
+  if i >= 1 then acc else
+  if j >= 2 then main(m, Bit.add(i, 1), 0, acc) else
+  let v := byteGet64(m, 24);
+  let s := byteSet64(m, Bit.mul(j, 24), 5);
+  let w := byteGet64(m, 40);
+  let t := byteSet64(m, 48, v);
+  main(m, i, Bit.add(j, 1), Bit.add(acc, Bit.mul(v, Bit.add(w, 3))))
+''', [(((_guard_rows(44, {3: 7, 5: 10}), _guard_rows(44, {0: 5, 3: 5, 5: 10, 6: 7})), 0, 0, 0), 182)]),
+    'let_outlives_cache': ('''
+partial def main(m: MutBytes, i: u64, j: u64, acc: u64) : u64
+  requires byteLen(m) >= 128
+:=
+  if i >= 2 then acc else
+  if j >= 2 then main(m, i + 1, 0, acc) else
+  let p := j * 56;
+  let v := if i > 0 && j > 0 then byteGet64(m, i * 24) else 5;
+  let w := byteGet64(m, i * 40);
+  main(m, i, j + 1, Bit.add(acc, Bit.add(Bit.mul(p, 3), Bit.add(v, w))))
+''', [((_guard_rows(16, {0: 1, 3: 100, 5: 1000}), 0, 0, 0), 2453)]),
+    'address_outlives_cache': ('''
+partial def main(m: MutBytes, i: u64, j: u64) : u64
+  requires byteLen(m) >= 128
+:=
+  if i > 0 then 0 else
+  if j >= 2 then main(m, 1, j) else
+  let s := byteSet64(m, Bit.mul(j, 56), (if i < 1 then byteGet64(m, Bit.mul(i, 56)) else 0));
+  main(m, i, Bit.add(j, 1))
+''', [(((_guard_rows(16, {0: 9, 7: 4}), _guard_rows(16, {0: 9, 7: 9})), 0, 0), 0)]),
+    'rewound_product': ('''
+partial def main(m: MutBytes, i: u64, j: u64, acc: u64) : u64
+  requires byteLen(m) >= 72
+:=
+  if i >= 2 then acc else
+  if j > 0 then main(m, Bit.add(i, 1), 0, Bit.add(acc, 1)) else
+  let v := Float.add(byteGet64(m, Bit.mul(j, 56)), (if i < 1 then 0 else 4607182418800017408));
+  main(m, i, 1, Bit.add(acc, v))
+''', [((_guard_f64s(2.0, *[0.0] * 8), 0, 0, 0), 9225623836668461058)]),
+    'temporary_index': ('''
+partial def main(m: MutBytes, i: u64, j: u64, w: u64) : u64
+  requires byteLen(m) >= 192
+:=
+  if i >= 1 then w else
+  if j >= 2 then main(m, 1, j, w) else
+  let s := byteSet64(m, ((i * 16) + 8), byteGet64(m, Bit.add(0, 8)));
+  let t := byteSet64(m, ((j * 16) + 24), Bit.add(byteGet64(m, Bit.add(16, 24)), w));
+  main(m, i, Bit.add(j, 1), w)
+''', [(((_guard_rows(24, {1: 3, 3: 5, 5: 7}), _guard_rows(24, {1: 3, 3: 107, 5: 107})), 0, 0, 100), 100)]),
+    # A field load leaves the inner loop only past that loop's own guard, never past an `if`, and
+    # only if no store in the loop can hit it.
+    'guarded_field': ('''
+partial def main(m: MutBytes, i: u64, j: u64) : u64
+  requires byteLen(m) >= 128
+:=
+  if i >= 4095 then 0 else
+  if j >= 4 then main(m, i + 1000, 0) else
+  let v := if i >= 1 then 0 else byteGet64(m, i * 3584);
+  let s := byteSet64(m, j * 24 + 8, Float.add(v, byteGet64(m, j * 24)));
+  main(m, i, j + 1)
+''', [(((_guard_f64s(*[1.0] * 16), _guard_f64s(*[1.0] * 16)), 0, 0), 0),
+      (((_guard_f64s(3.0, 9.0, *[1.0] * 14), _guard_f64s(3.0, 3.0, *[1.0] * 14)), 0, 0), 0)]),
+    'zero_trip_field': ('''
+partial def main(m: MutBytes, i: u64, j: u64) : u64
+  requires byteLen(m) >= 128 && (i < 1 || j >= 4)
+:=
+  if i >= 4095 then 0 else
+  if j >= 4 then (if i >= 1 then main(m, 4095, j) else main(m, 4000, 9)) else
+  let v := Float.add(byteGet64(m, i * 3584), byteGet64(m, j * 24));
+  let s := byteSet64(m, j * 24 + 8, v);
+  main(m, i, j + 1)
+''', [(((_guard_f64s(*[1.0] * 16), _guard_f64s(1.0, 2.0, 1.0, 1.0, 2.0, 1.0, 1.0, 2.0, 1.0, 1.0, 2.0, *[1.0] * 5)), 0, 0), 0)]),
+    'aliased_field': ('''
+partial def main(m: MutBytes, i: u64, j: u64, k: u64) : u64
+  requires byteLen(m) >= 192
+:=
+  if i >= 1 then 0 else
+  if j >= 2 then main(m, 1, j, k) else
+  if k >= 1 then main(m, i, Bit.add(j, 1), k) else
+  let s := byteSet64(m, (Bit.mul(i, 16) + 16), 0);
+  let t := byteSet64(m, (j * 16), byteGet64(m, Bit.mul(j, 16)));
+  main(m, i, j, 1)
+''', [(((_guard_rows(24, {0: 1, 2: 7, 4: 9}), _guard_rows(24, {0: 1, 4: 9})), 0, 1, 0), 0),
+      (((_guard_rows(24, {0: 1, 2: 7, 4: 9}), _guard_rows(24, {0: 1, 4: 9})), 0, 0, 0), 0)]),
+}
+
+
+def _guard_c_driver(names: list[str]) -> str:
+    """One process per case, guard pages after every slice: an access past the end is a crash, not luck."""
+    decls, calls = [], []
+    for name in names:
+        src = GUARD_KERNELS[name][0]
+        params = re.search(r'main\(([^)]*)\)', src).group(1).split(',')
+        kinds = ['s' if 'Bytes' in p else 'u' for p in params]
+        decls.append(f'extern R guard_{name}({", ".join("const S*" if k == "s" else "uint64_t" for k in kinds)});')
+        args = ', '.join(f'&s[{i}]' if k == 's' else f'u[{i}]' for i, k in enumerate(kinds))
+        calls.append(f'  if(!strcmp(k,"{name}"))return guard_{name}({args});')
+    return '\n'.join([
+        '#include <stdint.h>', '#include <stdio.h>', '#include <stdlib.h>', '#include <string.h>',
+        '#include <unistd.h>', '#include <sys/mman.h>',
+        'typedef struct{uint64_t value,ok;}R; typedef struct{unsigned char*ptr;uint64_t len;}S;',
+        *decls,
+        'static R call(const char*k,const S*s,const uint64_t*u){', *calls, '  _exit(90);}',
+        r'''
+int main(int argc,char**argv){
+  S s[8]={{0}}; uint64_t u[8]={0}; long page=sysconf(_SC_PAGESIZE);
+  for(int i=2;i<argc&&i<10;i++){
+    if(argv[i][0]!='b'){u[i-2]=strtoull(argv[i],0,10);continue;}
+    size_t n=strlen(argv[i]+1)/2,m=(n+page-1)/page*page;
+    unsigned char*p=mmap(0,m+page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
+    if(p==MAP_FAILED||mprotect(p+m,page,PROT_NONE))return 91;
+    p+=m-n; for(size_t j=0;j<n;j++){unsigned x;sscanf(argv[i]+1+2*j,"%2x",&x);p[j]=x;}
+    s[i-2]=(S){p,n};
+  }
+  alarm(5);
+  R r=call(argv[1],s,u);
+  printf("%llu %llu",(unsigned long long)r.value,(unsigned long long)r.ok);
+  for(int i=2;i<argc&&i<10;i++)if(argv[i][0]=='b'){putchar(' ');putchar('b');for(uint64_t j=0;j<s[i-2].len;j++)printf("%02x",s[i-2].ptr[j]);}
+  return 0;
+}''',
+    ])
+
+
+def guard_native_targets() -> list[tuple[str, list[str], list[str]]]:
+    """(target, compiler, launcher) for every target this host can execute."""
+    system, machine = platform.system(), platform.machine()
+    if system == 'Darwin' and machine == 'arm64':
+        out = [('macos-arm64', ['cc', '-arch', 'arm64'], [])]
+        if subprocess.run(['arch', '-x86_64', 'true'], capture_output=True).returncode == 0:
+            out.append(('macos-x64', ['cc', '-arch', 'x86_64'], ['arch', '-x86_64']))
+        return out
+    if system == 'Linux' and machine in ('x86_64', 'amd64'):
+        out = [('linux-x64', ['cc'], [])]
+        qemu, cross = shutil.which('qemu-aarch64-static') or shutil.which('qemu-aarch64'), shutil.which('aarch64-linux-gnu-gcc')
+        if qemu and cross:
+            out.append(('linux-arm64', [cross, '-static'], [qemu]))
+        return out
+    if system == 'Linux' and machine in ('aarch64', 'arm64'):
+        return [('linux-arm64', ['cc'], [])]
+    return []
+
+
+def innermost_loops(body: str) -> list[str]:
+    """Text of each backward-branch range that contains no other one."""
+    insns = parse_insns(body)
+    br_re = re.compile(r'\b(?:j[a-z]+|b(?:\.[a-z]+)?|cbn?z\s+[xw]\d+,|tbn?z\s+[xw]\d+,\s*#\w+,)\s+(?:0x)?([0-9a-fA-F]+)\b', re.I)
+    spans = [(int(m.group(1), 16), a) for a, t in insns if (m := br_re.search(t)) and int(m.group(1), 16) <= a]
+    inner = [s for s in spans if not any(o != s and s[0] <= o[0] and o[1] <= s[1] for o in spans)]
+    return ['\n'.join(t for a, t in insns if lo <= a <= hi) for lo, hi in inner]
+
+
+def run_guard_tests(firec: Path, dis_cmd: list[str], work: Path, rows: list[str]) -> None:
+    """A guard may leave a loop only when no iteration can change what it decides."""
+    imm_re = re.compile(rf'[$#](?:0x0*{GUARD_SEN:x}|{GUARD_SEN})\b', re.I)
+    native = {t: (cc, run) for t, cc, run in guard_native_targets()}
+    for target in TARGETS:
+        objs = []
+        for name, (src, _) in GUARD_KERNELS.items():
+            obj, info = compile_obj(firec, work, f'guard-{name}', src, target, ['--lib', f'guard_{name}'])
+            objs.append(obj)
+            if name != 'acc_guard':
+                continue
+            loops = innermost_loops(extract_loop_body(disassemble(dis_cmd, obj), f'guard_{name}'))
+            assert loops, f'{target} {name}: no loop found'
+            for loop in loops:
+                assert imm_re.search(loop), f'{target} {name}: a loop runs without the acc > {GUARD_SEN} guard:\n{loop}'
+            rows.append(f'  {target:13s} {info["format"]:8s} {name:22s} {info["text_size"]:5d} B  GUARD-IN-EVERY-LOOP({len(loops)})')
+        if target not in native:
+            continue
+        cc, launch = native[target]
+        driver, exe = work / 'guard-driver.c', work / f'guard-{target}'
+        driver.write_text(_guard_c_driver(list(GUARD_KERNELS)))
+        subprocess.run([*cc, '-std=gnu11', '-O1', str(driver), *map(str, objs), '-o', str(exe)], check=True)
+        total, bad = 0, []
+        for name, (_, cases) in GUARD_KERNELS.items():
+            for args, want in cases:
+                before = [a[0] if isinstance(a, tuple) else a for a in args]
+                after = [a[1] if isinstance(a, tuple) else a for a in args]
+                argv = ['b' + a.hex() if isinstance(a, bytes) else str(a) for a in before]
+                expect = ' '.join([str(want), '1', *('b' + a.hex() for a in after if isinstance(a, bytes))])
+                res = subprocess.run([*launch, str(exe), name, *argv], capture_output=True, text=True, timeout=30)
+                total += 1
+                if res.returncode != 0 or res.stdout != expect:
+                    shown = [a if len(a) < 48 else a[:45] + '...' for a in argv]
+                    got = f'exit {res.returncode}' if res.returncode else res.stdout[:80]
+                    bad.append(f'{name}({", ".join(shown)}): got {got}, want {expect[:80]}')
+        assert not bad, f'{target}: {len(bad)}/{total} guard cases wrong:\n  ' + '\n  '.join(bad)
+        rows.append(f'  {target:13s} {"native":8s} {"guard soundness":22s} {total:5d} cases ({len(GUARD_KERNELS)} kernels) OK')
+    if 'linux-arm64' not in native and 'macos-arm64' not in native:
+        print('SKIP native ARM64 guard cases (needs an ARM64 host, or qemu-aarch64 with aarch64-linux-gnu-gcc)')
+    if not native:
+        print(f'SKIP native guard cases on {platform.system()} {platform.machine()}')
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firec', type=Path, default=DEFAULT_FIREC,
@@ -2360,6 +2867,7 @@ def main() -> int:
         if args.require_r7:
             run_r7_bytebuf_tests(firec, dis_cmd, work, missing_r7, rows)
         run_r8_tests(firec, dis_cmd, work, missing_r8, rows)
+        run_guard_tests(firec, dis_cmd, work, rows)
 
         print('REGLOOP CROSS-TARGET MATRIX (6 targets):')
         for row in rows:

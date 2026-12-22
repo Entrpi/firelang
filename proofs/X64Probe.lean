@@ -149,6 +149,42 @@ theorem xlProbe_skip_second_bound_unsound :
     ∃ (len stop i : Nat), i < stop ∧ ¬ (i < len) :=
   ⟨10, 100, 10, by omega⟩
 
+-- Theorem 10 (xloop.fire xlMn/xlBC): a guard `f v > b` whose left side is
+-- nondecreasing in the counter and whose right side is loop-invariant is decided
+-- by one test at the largest counter value.
+theorem xlProbe_monotone_guard_sound (f : Nat → Nat) (hi b v : Nat)
+    (hmono : ∀ x y, x ≤ y → y ≤ hi → f x ≤ f y)
+    (hprobe : ¬ f hi > b) (hv : v ≤ hi) : ¬ f v > b := by
+  have h := hmono v hi hv (Nat.le_refl hi)
+  omega
+
+-- Theorem 11 (xlProbe `counter-max <= 0x7fffffff`): below that limit `v * 8 + c`
+-- with a literal `c < 4096` does not wrap, so it is nondecreasing in `v`.
+theorem xlProbe_scaled_nowrap_mono (hi c x y : Nat)
+    (hhi : hi ≤ 0x7fffffff) (hc : c < 4096) (hxy : x ≤ y) (hy : y ≤ hi) :
+    (x * 8 + c) % 2 ^ 64 ≤ (y * 8 + c) % 2 ^ 64 := by
+  omega
+
+-- Negative Counterexample 12 (fgrep parseDecLoop SIGSEGV): `acc > 1000` is false
+-- when tested before the loop, and true once the loop has replaced `acc`.
+def accLoop (x : Nat) : Nat → Nat → Nat
+  | 0, acc => acc
+  | n + 1, acc => if acc > 1000 then 7 else accLoop x n (acc + x)
+
+def accLoopProbed (x : Nat) : Nat → Nat → Nat
+  | 0, acc => acc
+  | n + 1, acc => accLoopProbed x n (acc + x)
+
+theorem xlProbe_accumulator_guard_unsound :
+    ∃ x n acc, ¬ acc > 1000 ∧ accLoopProbed x n acc ≠ accLoop x n acc :=
+  ⟨1000, 3, 0, by decide, by decide⟩
+
+-- Negative Counterexample 13 (scaled_wrap): with `hi = 2^61` the probed offset
+-- wraps to 0 and passes, while `v = 3` is out of a 24-byte slice.
+theorem xlProbe_scaled_wrap_unsound :
+    ∃ hi v : Nat, v ≤ hi ∧ ¬ (hi * 8) % 2 ^ 64 > 16 ∧ (v * 8) % 2 ^ 64 > 16 :=
+  ⟨2 ^ 61, 3, by decide, by decide, by decide⟩
+
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``encodePush_decode_roundtrip,
@@ -159,7 +195,11 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``xInvoke_gprHome_not_nat_sound,
     ``xInvoke_gprHome_as_nat_unsound,
     ``xlProbe_or_bounds_sound,
-    ``xlProbe_skip_second_bound_unsound
+    ``xlProbe_skip_second_bound_unsound,
+    ``xlProbe_monotone_guard_sound,
+    ``xlProbe_scaled_nowrap_mono,
+    ``xlProbe_accumulator_guard_unsound,
+    ``xlProbe_scaled_wrap_unsound
   ]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"
