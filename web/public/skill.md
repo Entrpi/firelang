@@ -38,6 +38,15 @@ To author a library: `fire pkg init mykit`, edit `mykit/src/main.fire`, `descrip
 2. Check every intermediate operation. A `u64` must stay between 0 and 2^64 − 1. Guard subtraction against underflow and division or remainder against zero.
 3. Add a boundary case with `#eval`. Use `theorem` for a claim about all inputs, not just the examples.
 
+A loop is a `partial def` that calls itself in tail position; checked Fire has no `while`. Write the loop invariant as `requires` and the result as `ensures`. For a partial definition `ensures` means "if it returns", and callers can rely on it:
+
+```fire
+partial def find(b: Bytes, i: u64, c: u64) : u64
+  requires i <= byteLen(b)
+  ensures i <= result && result <= byteLen(b)
+:= if i = byteLen(b) then i else if byteGet(b, i) = c then i else find(b, i + 1, c)
+```
+
 Example: advance a ring cursor without returning an out-of-bounds index. See `examples/ring.fire`.
 
 ```fire

@@ -127,6 +127,25 @@ fire build --release   # target/release/hello or hello.exe
 
 `fire rules` lists all ten warnings. `fire rules F301` explains one, and `fire rules --json` exposes the catalog to editors. The rules cover unused parameters and bindings, incomplete or redundant contracts, suspicious conditions and recursion. No source is executed. These two commands require Python 3.9+; release kits bundle the Z3 executable for lint. A checkout or standalone `fire.pyz` needs `z3` on `PATH`.
 
+### Loops
+
+Fire has no `while` in checked code. A loop is a `partial def` that calls itself in tail position. The compiler turns it into a jump, so it uses no stack. `partial` means that Fire does not prove that the loop ends.
+
+```fire
+partial def find(b: Bytes, i: u64, c: u64) : u64
+  requires i <= byteLen(b)
+  ensures i <= result && result <= byteLen(b)
+  ensures result = byteLen(b) || byteGet(b, result) = c
+:= if i = byteLen(b) then i
+  else if byteGet(b, i) = c then i
+  else find(b, i + 1, c)
+```
+
+- `requires` is the loop invariant. Fire proves it for the first call and for every recursive call, and may use it in the body. Here it makes `byteGet(b, i)` and `i + 1` safe without extra tests.
+- `ensures` states what holds **if the loop returns**. Fire proves it on each return path and may use it for the recursive calls on that path. Callers get it too: after `let i := find(b, 0, 58)`, the test `i < byteLen(b)` is enough for `byteGet(b, i)`. Without `ensures`, a caller knows nothing about the result.
+- State it for a returned buffer as well, such as `ensures byteBufLen(result) = n`. It saves the caller a length test.
+- A partial definition cannot be called in a contract or theorem, and one with a `MutByteBuf` or `MutStat` parameter cannot have `ensures`. Contracts cannot read the bytes of a `MutBytes`.
+
 ### Owned buffers and parallel updates
 
 Run `./fire run examples/ownership.fire` from a source checkout. Fire proves that the [example](../examples/ownership.fire) returns `42` for every nonzero length if allocation succeeds. Try changing `buffer(n)` in the destination to `input`: the compiler rejects the overlapping read and write before running any workers.

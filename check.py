@@ -54,7 +54,7 @@ class Checker:
 
     def definition(self, d):
         if d.partial and d.ensures:
-            raise FireError(d.pos, 'partial definitions cannot promise postconditions')
+            raise FireError(d.pos, 'the portable checker does not support postconditions on partial definitions; use the native fire check')
         for i, clause in enumerate(d.requires):
             term = self.expr(clause, 'bool').smt
             self.solver.define(f'pre_{i}_{d.name}', 'bool', term)
