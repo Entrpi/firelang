@@ -220,7 +220,7 @@ partial def zeroWords(m: MutBytes, k: u64, p: u64, e: u64, v: u64) : u64
   zeroWords(m, k, Bit.add(p, 8), e, v)
 
 -- Low n bytes of a word, for n < 8.
-def lowMask(n: u64) : u64 := Bit.sub(Bit.shl(1, Bit.and(Bit.shl(n, 3), 63)), 1)
+def lowMask(n: u64) : u64 := Bit.xor(Bit.shl(never(), Bit.and(Bit.shl(n, 3), 63)), never())
 
 -- 0 when the n bytes at a and b are equal.
 partial def diffWords(m: MutBytes, k: u64, a: u64, b: u64, n: u64) : u64
@@ -910,7 +910,7 @@ partial def hashBytes(m: MutBytes, k: u64, p: u64, n: u64, h: u64) : u64
     let x := Bit.mul(Bit.xor(h, w), hashMul());
     hashBytes(m, k, Bit.add(p, 8), Bit.sub(n, 8), Bit.xor(x, Bit.shr(x, 29)))
   else
-    let y := Bit.mul(Bit.xor(h, Bit.and(w, lowMask(n))), hashMul());
+    let y := Bit.mul(Bit.xor(h, Bit.shl(w, Bit.sub(64, Bit.shl(n, 3)))), hashMul()); -- the n bytes that count
     hashBytes(m, k, p, 0, Bit.xor(y, Bit.shr(y, 29)))
 
 -- Value of a canonical unsigned decimal integer, or never().
@@ -964,31 +964,41 @@ partial def makeKey(m: MutBytes, k: u64, v: u64) : u64
         textKey(m, k, t);
   if k = 1 then makeKey(m, k, never()) else r
 
--- Normalizes the value v as an array key like makeKey, reading the digits of short whole numbers in
--- place. Starts with p = 0; [p, e) is what is left of the digits and acc their value so far, or the
--- hash word once v is never().
+-- Normalizes the value v as an array key like makeKey, reading short whole numbers in place. Starts
+-- with p = 0; [p, e) is what is left of the text and acc the value of the digits so far, or the hash
+-- word once v is never(). Only the usual form of a number counts, so "05", "-0" and "-" are text.
 partial def hashKey(m: MutBytes, k: u64, v: u64, p: u64, e: u64, acc: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if v = never() then acc else
   if p < e then
     let d := Bit.sub(byteGet(m, Bit.and(p, k)), 48);
-    if d < 10 then hashKey(m, k, v, Bit.add(p, 1), e, Bit.add(Bit.mul(acc, 10), d))
+    let n := Bit.add(Bit.mul(acc, 10), d);
+    if d < 10 && (n != 0 || Bit.add(p, 1) = e) then hashKey(m, k, v, Bit.add(p, 1), e, n)
     else
       let s := byteGet64(m, sKey());
-      let h := hashBytes(m, k, spanOff(s), spanLen(s), spanLen(s));
-      hashKey(m, k, never(), 0, 0, h)
+      if Bit.and(d, 255) = 253 && p = spanOff(s) then hashKey(m, k, v, Bit.add(p, 1), e, 0) -- a minus
+      else
+        let h := hashBytes(m, k, spanOff(s), spanLen(s), spanLen(s));
+        hashKey(m, k, never(), 0, 0, h)
   else if p != 0 then
-    let q := byteSet64(m, sKey(), acc);
-    hashKey(m, k, never(), 0, 0, intHash(acc))
+    let s := byteGet64(m, sKey());
+    if byteGet(m, Bit.and(spanOff(s), k)) != 45 then
+      let q := byteSet64(m, sKey(), acc);
+      hashKey(m, k, never(), 0, 0, intHash(acc))
+    else if acc != 0 then
+      let q := byteSet64(m, sKey(), Bit.sub(0, acc));
+      hashKey(m, k, never(), 0, 0, intHash(Bit.sub(0, acc)))
+    else
+      let h := textKey(m, k, s);
+      hashKey(m, k, never(), 0, 0, h)
   else if v < tagStr() then
     let h := makeKey(m, k, v);
     hashKey(m, k, never(), 0, 0, h)
   else
     let s := Bit.xor(byteGet64(m, Bit.and(v, k)), 0); -- the xor makes the compiler load it once
     let q := byteSet64(m, sKey(), s);
-    let c := Bit.sub(byteGet(m, Bit.and(spanOff(s), k)), 48);
-    if Bit.sub(c, 1) < 9 && Bit.sub(spanLen(s), 1) < 16 then hashKey(m, k, v, spanOff(s), Bit.add(spanOff(s), spanLen(s)), 0)
+    if Bit.sub(spanLen(s), 1) < 16 then hashKey(m, k, v, spanOff(s), Bit.add(spanOff(s), spanLen(s)), 0)
     else
       let h := textKey(m, k, s);
       hashKey(m, k, never(), 0, 0, h)
@@ -6387,26 +6397,6 @@ partial def putSlow(m: MutBytes, k: u64, pc: u64, w: u64) : u64
     else 0;
   if k = 1 then putSlow(m, k, never(), w) else r
 
--- Updates a number in place; everything else goes to putSlow.
-partial def putOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
-  requires okMem(byteLen(m), k)
-:=
-  if pc = never() then 0 else
-  let r := if extra(w) != 0 then
-      let h := hashKey(m, k, byteGet64(m, slotB(w)), 0, 0, 0);
-      let cell := arrFind(m, k, Bit.and(byteGet64(m, slotA(w)), k), h, h);
-      let v := byteGet64(m, slotC(w));
-      if cell != 0 && v < tagUninit() && byteGet64(m, Bit.and(cell, k)) < tagUninit() && extra(w) = 1 then
-        let q := byteSet64(m, Bit.and(cell, k), Float.add(byteGet64(m, Bit.and(cell, k)), v));
-        Bit.add(pc, 8)
-      else
-        let to := putSlow(m, k, pc, w);
-        to
-    else
-      let to := putSlow(m, k, pc, w);
-      to;
-  if k = 1 then putOp(m, k, never(), w) else r
-
 partial def getOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
 :=
@@ -6646,8 +6636,19 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
       let p := jmatchOp(m, k, pc, w);
       run(m, k, p)
     else if Bit.and(w, 255) = 16 then
-      let p := putOp(m, k, pc, w);
-      run(m, k, p)
+      if extra(w) = 1 then
+        let h := hashKey(m, k, byteGet64(m, slotB(w)), 0, 0, 0);
+        let cell := arrFind(m, k, Bit.and(byteGet64(m, slotA(w)), k), h, h);
+        let v := byteGet64(m, slotC(w));
+        if cell != 0 && v < 18444773748872577024 && byteGet64(m, Bit.and(cell, k)) < 18444773748872577024 then
+          let q := byteSet64(m, Bit.and(cell, k), Float.add(byteGet64(m, Bit.and(cell, k)), v));
+          run(m, k, Bit.add(pc, 8))
+        else
+          let p := putSlow(m, k, pc, w);
+          run(m, k, p)
+      else
+        let p := putSlow(m, k, pc, w);
+        run(m, k, p)
     else if Bit.and(w, 255) = 17 then
       let p := getOp(m, k, pc, w);
       run(m, k, p)

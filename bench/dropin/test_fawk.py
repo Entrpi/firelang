@@ -79,6 +79,19 @@ def run_suite(candidate):
             'END { printf "sum=%.2f\\n", total }\n'
         )
 
+        (work / 'lib.awk').write_text('function twice(x) { return 2 * x }\n')
+        (work / 'use.awk').write_text(
+            '# comment\n'
+            'BEGIN {\n'
+            '  print twice(21), \\\n'
+            '    "x"\n'
+            '  if (1)\n'
+            '    print "one"\n'
+            '  else\n'
+            '    print "two"\n'
+            '}\n'
+        )
+
         # Large variable-width file (>1 MiB) to exercise buffered streaming without uniform rows
         rows = []
         for i in range(30000):
@@ -155,7 +168,109 @@ def run_suite(candidate):
 
             # Explicit exit status
             ('explicit BEGIN exit code', ['BEGIN { print "bye"; exit 7 }'], None),
+
+            # User functions, recursion, local and array parameters
+            ('recursive function and locals',
+             ['function f(n) { return n < 2 ? 1 : n * f(n - 1) } '
+              'function g(a, b, t) { t = a; a = b; b = t; return a "-" b } '
+              'BEGIN { x = 1; print f(10), g("p", "q"), x, t }'], None),
+            ('array passed by reference',
+             ['function fill(a, n, i) { for (i = 1; i <= n; i++) a[i] = i * i } '
+              'BEGIN { fill(sq, 5); print sq[1], sq[5], length(sq) }'], None),
+
+            # getline in the forms that need no other process, close, output files
+            ('getline var < file and close',
+             ['BEGIN { while ((getline l < "file2.txt") > 0) n++; close("file2.txt"); '
+              'getline l < "file2.txt"; print n, l; print (getline l < "no_such_file") }'], None),
+            ('plain getline updates NR and $0',
+             ['NR == 1 { getline; print NR, $1 } NR == 3 { getline v; print NR, $1, v }', 'file1.txt'], None),
+            ('print > file, >> file and reread',
+             ['BEGIN { print "a" > "out.tmp"; print "b" > "out.tmp"; close("out.tmp"); print "c" >> "out.tmp"; '
+              'close("out.tmp"); while ((getline l < "out.tmp") > 0) printf "%s;", l; print "" }'], None),
+
+            # Ranges, next, exit in a rule, END after exit
+            ('range patterns', ['/beta/,/gamma/ { print NR ": " $1 } NR == 2, NR == 2 { print "one" }', 'file1.txt'], None),
+            ('next and exit run END', ['/beta/ { next } /delta/ { exit 3 } { print $1 } END { print "end", NR }', 'file1.txt'], None),
+            ('do while and nested break', ['BEGIN { do { i++; if (i == 4) break } while (i < 10); print i }'], None),
+
+            # RS: single character, paragraph mode, and assignment between files
+            ('RS single character', ['BEGIN { RS = ";" } { print NR ":" $1 }', '-'], b'a b;c d;e'),
+            ('RS paragraph mode', ['BEGIN { RS = "" } { print NR ":" NF ":" $1 ":" $NF }', '-'], b'\n\na b\nc d\n\n\n\ne f\n\n'),
+            ('RS paragraph mode keeps newline a separator',
+             ['BEGIN { RS = ""; FS = ":" } { print NF; for (i = 1; i <= NF; i++) print "[" $i "]" }', '-'], b'a:b\nc:d\n\ne\n'),
+            ('assignment operands between files', ['{ print v, $1 }', 'v=1', 'file2.txt', 'v=two', 'file2.txt'], None),
+            ('last line without a newline', ['{ print NR, $0 } END { print NR }', '-'], b'a\nb'),
+
+            # Values: string, number and numeric string
+            ('fields compare as numbers, strings as text',
+             ['{ print ($1 < $2), ($1 "" < $2 ""), ($1 == 10), ($1 == "10") }', '-'], b'10 9\n10.0 10\n abc 5\n1e1 +10\n'),
+            ('uninitialised values', ['BEGIN { print (x == 0), (x == ""), length(x), x + 0, "[" x "]"; if (!x) print "false" }'], None),
+            ('string constants are true, numeric strings by value',
+             ['{ if ($1) print "t"; else print "f"; if ("0") print "t" }', '-'], b'0\n0.0\n1\na\n'),
+            ('CONVFMT and OFMT', ['BEGIN { CONVFMT = "%.2g"; OFMT = "%.3f"; a = 3.14159; b = a ""; print b, a, 17, 17 "" }'], None),
+            ('integral values print as integers', ['BEGIN { print 1e6, 100000 * 100000, 2 ^ 31, 0.1 + 0.2, (1e300 * 10 > 1), -0.5 }'], None),
+            ('operator precedence', ['BEGIN { print 2 ^ 3 ^ 2, -2 ^ 2, 1 - 1 - 1, 7 % 4 * 2, 1 " " 2 + 3 }'], None),
+            ('increment and compound assignment',
+             ['BEGIN { a = 5; print a++ + ++a, a--, --a; a += 2; a -= 1; a *= 3; a /= 2; a %= 7; a ^= 2; print a }'], None),
+            ('increment of a field', ['{ $2++; $3 -= 1; print; print $2 * 2 }', '-'], b'a 1 5\nb 2.5 x\n'),
+
+            # Fields
+            ('NF assignment', ['{ NF = 2; print; NF = 4; print; $6 = "z"; print; print NF }', '-'], b'a b c d\n'),
+            ('assigning $0 splits again', ['{ $0 = "x y z"; print NF, $2; $3 = ""; print; print NF }', '-'], b'a\n'),
+            ('fields after an assignment', ['{ $2 = "B"; print $1, $4; print $0; print NF }', '-'], b'a b c d e\n'),
+            ('computed field numbers', ['{ i = 1; print $i++, i, $(i + 1), $NF - 1, $(NF - 1) }', '-'], b'3 4 5 6\n'),
+            ('FS change applies to the next record', ['{ FS = ":"; print $1 }', '-'], b'a:b c\nd:e f\n'),
+            ('tab FS keeps empty fields', ['-F\t', '{ print NF, $2, $3 }', '-'], b'a\t\tb\n\t\t\n x \ty\n'),
+
+            # Arrays
+            ('keys of every length',
+             ['{ s = ""; for (i = 1; i <= 24; i++) { s = s "k"; c[s] = i } for (i = 1; i <= 24; i++) { t = t "k"; n += c[t]; '
+              'delete c[t] } print n, length(c); for (k in c) print "left", k }', '-'], b'x\n'),
+            ('numbers and their usual text name one element',
+             ['BEGIN { a[1] = "x"; a["01"] = "y"; a[-5] = "z"; print a["1"], a[01], a["01"], a["-5"], a[0.5 + 0.5], ("-05" in a), ("1.0" in a) }'], None),
+            ('fields as keys', ['{ c[$1]++ } END { print c[7], c["07"], c[-7], c["-0"], c[0], c["a"] }', '-'],
+             b'7\n07\n-7\n7\n-0\n0\na\n-7\n'),
+            ('SUBSEP and (i, j) in a', ['BEGIN { a["x", 1] = 5; for (k in a) { split(k, p, SUBSEP); print p[1], p[2] } print (("x", 1) in a), (("x", 2) in a) }'], None),
+            ('delete a whole array', ['BEGIN { a[1]; a[2]; delete a; print length(a); a[3] = 1; print length(a) }'], None),
+            ('string values appended in an array', ['{ s[$1] = s[$1] $2 "," } END { print s["a"]; print s["b"] }', '-'], b'a 1\nb 2\na 3\na 4\n'),
+
+            # String functions
+            ('index, match, RSTART, RLENGTH',
+             ['BEGIN { print index("foobar", "bar"), index("x", "y"), match("xaab", /a+/), RSTART, RLENGTH, match("x", /q/), RSTART, RLENGTH }'], None),
+            ('toupper and tolower', ['BEGIN { print toupper("aBc-9z"), tolower("AbC-9Z") }'], None),
+            ('substr edges', ['BEGIN { s = "hello"; print substr(s, 0), substr(s, 0, 2), substr(s, 2, 100), "[" substr(s, 9) "]" }'], None),
+            ('split with a regex, blanks and an empty string',
+             ['BEGIN { print split("a1b22c", p, /[0-9]+/), p[3]; print split("  x  y ", p), p[1], p[2]; print split("", p), length(p) }'], None),
+            ('& and backslash in replacements',
+             ['BEGIN { s = "hello"; gsub(/l/, "[&]", s); print s; gsub(/\\[l\\]/, "\\\\&", s); print s; t = "aaa"; print gsub(/x*/, "-", t), t }'], None),
+            ('sub on a field rebuilds $0', ['{ n = gsub(/o/, "0", $2); print n, $0; sub(/^a/, "A"); print $1 }', '-'], b'a  foo   b\na bar c\n'),
+            ('gsub with a longer and a shorter text',
+             ['{ gsub(/[0-9]+/, "<number>"); print; gsub(/<number>/, ""); print }', '-'], b'a1b22c333\n12345\nnone\n'),
+            ('gsub with anchors and classes', ['{ gsub(/^[ \\t]+|[ \\t]+$/, ""); print "[" $0 "]" }', '-'], b'  a b \t\n\t\nx\n'),
+
+            # Regular expressions
+            ('dynamic regex from a string', ['{ r = "^" $1 "$"; print ("abc" ~ r), $1 ~ "b" }', '-'], b'a.c\nb\nabcd\n'),
+            ('interval, alternation, classes', ['/^(ab){2}$|^[[:digit:]]{2,3}$|x\\.y|[^]a-z]$/', '-'], b'abab\nab\n12\n1234\nx.y\nxzy\nA\n]\n'),
+            ('regex across a needed literal', ['/lib.*[.]so$/ && !/tmp/ { print NR }', '-'], b'/lib/a.so\n/lib/a.so.1\n/bin/lib\n/tmp/lib/b.so\nlib.so\n'),
+
+            # printf
+            ('printf conversions',
+             ['BEGIN { printf "%5s|%-5s|%.2s|%c|%c|%d|%i|%o|%x|%X|%u|%e|%G|%%\\n", "ab", "ab", "abc", 65, "hello", -7.9, 3, 8, 255, 255, 7, 12345.678, 0.0001 }'], None),
+            ('printf * width and precision', ['BEGIN { printf "%*d|%-*d|%.*f\\n", 6, 42, 6, 42, 2, 3.14159 }'], None),
+            ('print with a parenthesised list and >', ['BEGIN { print("a", "b"); print (1 > 2) ? "y" : "n"; print "x" (3 > 2) }'], None),
+
+            # Environment and arguments
+            ('ARGV and ARGC', ['BEGIN { for (i = 1; i < ARGC; i++) print i, ARGV[i]; exit }', 'one', 'x=2', '--three'], None),
+            ('ARGV changes choose the inputs', ['BEGIN { ARGV[1] = ""; ARGV[2] = "file2.txt" } { print FILENAME, $1 }', 'file1.txt', 'none'], None),
+            ('several -f files share functions', ['-f', 'lib.awk', '-f', 'use.awk'], None),
+            ('exit code from END', ['END { exit NR }', 'file1.txt'], None),
         ]
+
+        # The OS shim has no call for the environment, so fawk can only read it where /proc has it.
+        if Path('/proc/self/environ').exists():
+            cases.append(('ENVIRON', ['BEGIN { print ENVIRON["LC_ALL"], length(ENVIRON["no_such_name"]) }'], None))
+        else:
+            print('test_fawk: skipped ENVIRON, which fawk leaves empty on this system')
 
         passed = 0
         for label, args, stdin_data in cases:
