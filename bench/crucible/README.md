@@ -6,6 +6,8 @@ The 16 tasks were written for this benchmark. Each is a stdin to stdout program 
 
 Languages: Fire, Rust, Zig, Go, and Rattle when its compiler is available.
 
+Results: [December 2026](results/2026-12/README.md). Fire came last in track A.
+
 ## Rules, fixed before the first measurement
 
 This section was committed before any model was run or any language was scored. Later changes are listed at the end with the reason.
