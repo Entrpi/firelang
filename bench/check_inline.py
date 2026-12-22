@@ -2,21 +2,26 @@
 
 Regression for a self-tail loop that called a four-instruction helper and was
 compiled on the stack-frame path: the call survived and every loop variable
-lived in memory. Run from the checkout root on Apple Silicon:
+lived in memory. Run from the checkout root on macOS or Linux:
 
     python3 -B bench/check_inline.py
     python3 -B bench/check_inline.py --x64  # Rosetta on Apple Silicon
+
+Linux on x64 also checks ARM64 code if a cross compiler and QEMU are installed.
 """
 import argparse
 import json
+import math
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess as sp
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FIREC = ROOT/'.fire-build/firec'
+RUNTIME = [ROOT/'runtime/heap.c', ROOT/'runtime/os.c', ROOT/'runtime/float.c']
 M = 1 << 32
 
 RING = '''def next(i: u64, n: u64) : u64
@@ -34,12 +39,12 @@ BELOW = '''def below(a: u64, b: u64) : bool := a < b
 
 def pick(a: u64, b: u64) : u64 := if below(a, b) then a else b
 '''
-# Over the helper node budget (16), so the call must survive.
+# Over the helper node budget (32), so the call must survive.
 LARGE = '''def halves(a: u64, b: u64) : u64 := a / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 + b / 2
 
 def twice(a: u64, b: u64) : u64 := halves(a, b) / 2 + halves(b, a) / 2
 '''
-# A compound argument used once is substituted (a+a is not duplicated).
+# A compound argument used once is substituted.
 COMPOUND = '''def bump(a: u64) : u64
   requires a < 1000
 := a * 3 + 1
@@ -48,7 +53,8 @@ def outer(a: u64) : u64
   requires a < 500
 := bump(a + a)
 '''
-# Branching, let-bound, and multi-use compound arguments must stay calls.
+# Branching, let-bound and multi-use arguments become a let in front of the body:
+# the call goes away and nothing is evaluated twice.
 IF_ARG = '''def inc(c: u64) : u64
   requires c < 100
 := c + 1
@@ -72,6 +78,47 @@ MULTI_USE = '''def dbl(a: u64) : u64
 def outer(a: u64) : u64
   requires a < 250
 := dbl(a + 1)
+'''
+# Arguments with effects: the first is used twice and last, the third never. The
+# read must see the byte from before both writes, and both writes must happen.
+ORDER = '''def mix(a: u64, b: u64, c: u64) : u64 := bitAdd(b, bitAdd(bitMul(a, 100), bitMul(a, 1000)))
+
+partial def effects(m: MutBytes) : u64
+  requires byteLen(m) = 8
+:=
+  let x := mix(byteGet(m, 0), byteSet(m, 0, 7), byteSet(m, 1, byteGet(m, 0) + 1));
+  bitAdd(bitMul(x, 10000), bitAdd(byteGet(m, 0) * 100, byteGet(m, 1)))
+
+partial def order(first: u64) : u64
+  requires first < 256
+:= let b := byteBufSet64(byteBuf(8), 0, first);
+   effects(byteBufMutBytes(b))
+'''
+# The body stores before it uses the argument, so the read must come first.
+STORE_FIRST = '''def replace(m: MutBytes, old: u64) : u64
+  requires byteLen(m) = 8
+:= let v := byteSet(m, 0, 7); bitAdd(bitMul(old, 10), v)
+
+def exchangeIn(m: MutBytes) : u64
+  requires byteLen(m) = 8
+:= replace(m, byteGet(m, 0))
+
+partial def exchange(first: u64) : u64
+  requires first < 256
+:= let b := byteBufSet64(byteBuf(8), 0, first);
+   exchangeIn(byteBufMutBytes(b))
+'''
+# The argument reads the buffer that the helper then receives and writes: the read comes first.
+READ_FIRST = '''def shift(old: u64, b: ByteBuf) : ByteBuf
+  requires byteBufLen(b) = 8
+:= let c := byteBufSet(b, 0, 7);
+   if byteBufLen(c) = 8 then byteBufSet(c, 1, old) else c
+
+partial def shifted(first: u64) : u64
+  requires first < 256
+:= let b := byteBufSet64(byteBuf(8), 0, first);
+   let c := if byteBufLen(b) = 8 then shift(byteBufGet(b, 0), b) else b;
+   if byteBufLen(c) >= 2 then bitAdd(bitMul(byteBufGet(c, 0), 1000), byteBufGet(c, 1)) else 1
 '''
 # Inlined single-use slice reads must preserve their index sibling chain.
 BYTE_GET_ARG = '''def isA(c: u64) : bool := c = 65
@@ -98,6 +145,59 @@ def runGet64(off: u64) : u64
   requires off <= 8
 := pickByte(lit("01234567A1234567"), off)
 '''
+# Loops with helpers of several shapes: an argument that reads memory, a statement that
+# may store, a value from a let and a store, and arithmetic on floats behind a branch.
+# Copying a helper must not cost its caller the register loop pass: with the call or
+# with the copy, none of these loops may keep its variables in a frame.
+LOOPS = '''def lower(c: u64) : u64 := if c >= 65 && c <= 90 then c + 32 else c
+partial def words(m: MutBytes, i: u64, w: u64) : u64
+  requires byteLen(m) = 64
+:= if i >= 64 then w else words(m, i + 1, Bit.add(Bit.mul(w, 31), lower(byteGet(m, i))))
+
+partial def put(m: MutBytes, o: u64, v: u64) : u64 := if o < byteLen(m) then byteSet(m, o, Bit.and(v, 255)) else 0
+partial def digits(m: MutBytes, o: u64, v: u64) : u64
+  requires byteLen(m) = 64
+:= if v = 0 then o else
+   let z := put(m, o, 48 + v % 10);
+   digits(m, Bit.add(o, 1), v / 10)
+
+partial def next(m: MutBytes, i: u64) : u64
+  requires byteLen(m) = 64
+:= let j := Bit.and(i, 63); if byteGet(m, j) = 0 then byteSet(m, j, 1) else byteGet(m, j)
+partial def chain(m: MutBytes, i: u64, n: u64) : u64
+  requires byteLen(m) = 64
+:= if n = 0 then i else chain(m, Bit.add(Bit.mul(i, 5), next(m, i)), n - 1)
+
+partial def root(n: u64) : u64 := Float.toI64(Float.sqrt(Float.fromU64(n)))
+partial def roots(n: u64, w: u64) : u64 := if n = 0 then w else
+  if n % 3 = 0 then roots(n - 1, Bit.add(w, 1)) else
+  let r := if w % 2 = 0 then w else root(n);
+  roots(n - 1, Bit.add(Bit.mul(w, 3), r))
+
+partial def start(k: u64) : u64 :=
+  let b := byteBufSet64(byteBuf(64), 0, 5208492444341520724);
+  if byteBufLen(b) != 64 then 0 else
+  if k = 0 then words(byteBufMutBytes(b), 0, 7) else if k = 1 then digits(byteBufMutBytes(b), 0, 987654321) else
+  if k = 2 then chain(byteBufMutBytes(b), 0, 90) else roots(20, 1)
+#eval start(0)
+#eval start(1)
+#eval start(2)
+#eval start(3)
+'''
+
+
+def loop_values():
+    m = bytearray((5208492444341520724).to_bytes(8, 'little') + bytes(56))
+    w, i, r = 7, 0, 1
+    for c in m:
+        w = (w * 31 + (c + 32 if 65 <= c <= 90 else c)) % 2**64
+    for _ in range(90):
+        j = i % 64
+        m[j] = m[j] or 1
+        i = (i * 5 + m[j]) % 2**64
+    for n in range(20, 0, -1):
+        r = r + 1 if n % 3 == 0 else r * 3 + (r if r % 2 == 0 else math.isqrt(n))
+    return [w, 9, i, r]
 
 
 def spin(k, n, i=0, acc=0):
@@ -120,49 +220,96 @@ CASES = [
                           ((a // (1 << 16) + b // 2) // 2 + (b // (1 << 16) + a // 2) // 2))
                          for a, b in [(0, 0), (9, 5), (18446744073709551615, 18446744073709551615)]]),
     ('compound', COMPOUND, 1, [(f'outer({a})', (a + a) * 3 + 1) for a in [0, 1, 499]]),
-    ('if_arg', IF_ARG, 0, [('pickInc(0)', 2), ('pickInc(5)', 6), ('pickInc(49)', 50)]),
-    ('let_arg', LET_ARG, 0, [('letInc(0)', 2), ('letInc(5)', 7), ('letInc(48)', 50)]),
-    ('multi_use', MULTI_USE, 0, [('outer(0)', 2), ('outer(5)', 12), ('outer(249)', 500)]),
-    ('byte_get_arg', BYTE_GET_ARG, 1, [('runByte(0)', 7), ('runByte(1)', 42)]),
-    ('byte_get64_arg', BYTE_GET64_ARG, 1, [('runGet64(0)', 48), ('runGet64(8)', 65)]),
+    ('if_arg', IF_ARG, 1, [('pickInc(0)', 2), ('pickInc(5)', 6), ('pickInc(49)', 50)]),
+    ('let_arg', LET_ARG, 1, [('letInc(0)', 2), ('letInc(5)', 7), ('letInc(48)', 50)]),
+    ('multi_use', MULTI_USE, 1, [('outer(0)', 2), ('outer(5)', 12), ('outer(249)', 500)]),
+    ('order', ORDER, 1, [('order(3)', 33070708), ('order(9)', 99070708)]),
+    ('store_first', STORE_FIRST, 2, [('exchange(3)', 37), ('exchange(9)', 97)]),
+    ('read_first', READ_FIRST, 1, [('shifted(3)', 7003), ('shifted(200)', 7200)]),
+    ('byte_get_arg', BYTE_GET_ARG, 3, [('runByte(0)', 7), ('runByte(1)', 42)]),
+    ('byte_get64_arg', BYTE_GET64_ARG, 3, [('runGet64(0)', 48), ('runGet64(8)', 65)]),
 ]
 
 
-def calls(obj):
-    text = sp.check_output(['/usr/bin/otool', '-tv', obj], text=True)
-    return len(re.findall(r'\t(?:bl|callq)\t', text)), text
+def disassemble(obj):
+    tool = ['/usr/bin/otool', '-tv'] if platform.system() == 'Darwin' else ['llvm-objdump', '-d', '--no-show-raw-insn']
+    return sp.check_output([*tool, obj], text=True)
+
+
+def calls(text):
+    return len(re.findall(r'\t(?:bl|callq)\t', text))
+
+
+def frame_loops(text):
+    """Backward jumps inside functions that set up a frame."""
+    framed, count = False, 0
+    for line in text.splitlines():
+        found = re.match(r'\s*([0-9a-f]+):?\s+([a-z.]+)\s*(.*)$', line)
+        if not found:
+            continue
+        at, op, args = found.groups()
+        if re.fullmatch(r'%rsp, %rbp|x29, sp', args) and op.startswith('mov'):
+            framed = True
+        elif op in ('ret', 'retq'):
+            framed = False
+        elif framed and re.match(r'j|b$|b\.|cb|tb', op):
+            target = re.search(r'0x([0-9a-f]+)(?: <.*>)?$', args)
+            count += bool(target) and int(target[1], 16) <= int(at, 16)
+    return count
+
+
+def variants(x64):
+    """Compiler flags, link command and runner."""
+    host = 'x64' if x64 or platform.machine() == 'x86_64' else 'arm64'
+    if platform.system() == 'Darwin':
+        yield host, '--macos-' + host, ['cc', '-arch', 'x86_64' if host == 'x64' else host], []
+        return
+    if not shutil.which('llvm-objdump'):
+        raise SystemExit('check_inline requires llvm-objdump')
+    yield host, '--linux-' + host, ['cc'], []
+    cross, qemu = shutil.which('aarch64-linux-gnu-gcc'), shutil.which('qemu-aarch64-static')
+    if host == 'x64' and cross and qemu:
+        yield 'arm64', '--linux-arm64', [cross, '-static'], [qemu]
+
+
+def check(tmp, arch, flag, link, runner):
+    report = {}
+    for name, body, copied, evals in CASES:
+        source = (body + ''.join(f'#eval {call}\n' for call, _ in evals)).encode()
+        obj, exe = Path(tmp)/'case.o', Path(tmp)/'case'
+        obj.write_bytes(sp.check_output([FIREC, flag], input=source, timeout=60))
+        sp.run([*link, obj, *RUNTIME, '-pthread', '-lm', '-o', exe], check=True)
+        out = sp.check_output([*runner, exe], text=True, timeout=30)
+        want = ''.join(f'{call} = {value}\n' for call, value in evals)
+        assert out == want, f'{arch} {name}: got {out!r}, want {want!r}'
+        text = disassemble(obj)
+        obj.write_bytes(sp.check_output([FIREC, flag, '--reference'], input=source, timeout=60))
+        optimized, reference = calls(text), calls(disassemble(obj))
+        assert reference - optimized == copied, f'{arch} {name}: {reference} reference calls, {optimized} optimized'
+        report[name] = dict(evals=len(evals), reference_calls=reference, optimized_calls=optimized)
+        if name == 'ring':
+            # ARM64 prepends console routines. Inspect the actual back edge,
+            # not the first return in the object or the #eval data.
+            blocks = re.split(r'\tretq?\n', text)
+            back = '\tjne\t' if arch == 'x64' else '\tcbnz\tx0,'
+            loop = next(block for block in blocks if back in block and 'sp' not in block)
+            assert not re.search(r'\t(?:bl|callq|udiv|divq|pushq)\t', loop), loop
+    obj, exe = Path(tmp)/'loops.o', Path(tmp)/'loops'
+    obj.write_bytes(sp.check_output([FIREC, flag], input=LOOPS.encode(), timeout=60))
+    sp.run([*link, obj, *RUNTIME, '-pthread', '-lm', '-o', exe], check=True)
+    out = [int(line.rpartition(' ')[2]) for line in sp.check_output([*runner, exe], text=True, timeout=30).splitlines()]
+    assert out == loop_values(), f'{arch} loops: got {out}, want {loop_values()}'
+    left = frame_loops(disassemble(obj))
+    assert not left, f'{arch}: {left} loops of LOOPS keep their variables in a frame'
+    report['loops'] = dict(evals=len(out), frame_loops=left)
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--x64', action='store_true')
-    args = parser.parse_args()
-    if platform.system() != 'Darwin':
-        raise SystemExit('check_inline requires macOS otool')
-    arch = 'x64' if args.x64 or platform.machine() == 'x86_64' else 'arm64'
-    compiler = [FIREC, '--macos-' + arch]
-    report = {}
     with tempfile.TemporaryDirectory() as tmp:
-        for name, body, copied, evals in CASES:
-            source = body + ''.join(f'#eval {call}\n' for call, _ in evals)
-            obj, exe = Path(tmp)/'case.o', Path(tmp)/'case'
-            obj.write_bytes(sp.check_output(compiler, input=source.encode(), timeout=60))
-            sp.run(['cc', '-arch', 'x86_64' if arch == 'x64' else arch, obj, '-o', exe], check=True)
-            out = sp.check_output([exe], text=True, timeout=30)
-            want = ''.join(f'{call} = {value}\n' for call, value in evals)
-            assert out == want, f'{name}: got {out!r}, want {want!r}'
-            optimized, text = calls(obj)
-            obj.write_bytes(sp.check_output([*compiler, '--reference'], input=source.encode(), timeout=60))
-            reference, _ = calls(obj)
-            assert reference - optimized == copied, f'{name}: {reference} reference calls, {optimized} optimized'
-            report[name] = dict(evals=len(evals), reference_calls=reference, optimized_calls=optimized)
-            if name == 'ring':
-                # ARM64 prepends console routines. Inspect the actual back edge,
-                # not the first return in the object or the #eval data.
-                blocks = re.split(r'\tretq?\n', text)
-                back = '\tjne\t' if arch == 'x64' else '\tcbnz\tx0,'
-                loop = next(block for block in blocks if back in block and 'sp' not in block)
-                assert not re.search(r'\t(?:bl|callq|udiv|divq|pushq)\t', loop), loop
+        report = {way[0]: check(tmp, *way) for way in variants(parser.parse_args().x64)}
     print(json.dumps(report, indent=2))
 
 

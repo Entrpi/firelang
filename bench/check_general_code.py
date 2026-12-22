@@ -612,6 +612,29 @@ def captured_lets():
     return source, want
 
 
+def constants():
+    """Helpers with constant arguments: the compiler computes these results itself."""
+    big = 2**63 + 5
+    pairs = [(4, 5), (5, 5), (6, 5), (0, 1), (big, 5), (5, big), (big, big), (MASK, 1)]
+    ops = {'<': lambda a, b: a < b, '<=': lambda a, b: a <= b, '>': lambda a, b: a > b, '>=': lambda a, b: a >= b,
+           '=': lambda a, b: a == b, '!=': lambda a, b: a != b,
+           'Bit.add': lambda a, b: a + b, 'Bit.sub': lambda a, b: a - b, 'Bit.mul': lambda a, b: a * b,
+           'Bit.and': lambda a, b: a & b, 'Bit.or': lambda a, b: a | b, 'Bit.xor': lambda a, b: a ^ b,
+           '/': lambda a, b: a // b, '%': lambda a, b: a % b}
+    source, want = '', []
+    for n, (op, f) in enumerate(ops.items()):
+        needs = ' requires y > 0' if op in '/%' else ''
+        body = f'{op}(x, y)' if op.startswith('Bit') else f'x {op} y' if needs else f'if x {op} y then 1 else 0'
+        source += f'def c{n}(x: u64, y: u64) : u64{needs} := {body}\ndef cs{n}(k: u64) : u64 :=\n'
+        k = 0
+        for i, (x, y) in enumerate(pairs):
+            source += f'  let k{i} := Bit.add(Bit.mul({f"k{i - 1}" if i else "k"}, 3), c{n}({x}, {y}));\n'
+            k = 3 * k + (int(f(x, y)) & MASK) & MASK
+        source += f'  k{len(pairs) - 1}\n#eval cs{n}(0)\n'
+        want.append(str(k))
+    return source, want
+
+
 # The ARM64 loop pass keeps a product a*7 for later in a register. It must forget it when a gets a new value.
 PRODUCTS = """partial def mix(a: u64, b: u64) : u64 := Bit.add(Bit.mul(a, 7), b)
 partial def products(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64) : u64 :=
@@ -732,7 +755,7 @@ def spilled_values():
 
 FIXED = {'moved offsets': moved_offsets, 'connectives': connectives, 'captured lets': captured_lets,
          'parked products': parked_products, 'unused stores': unused_store, 'operand order': operand_order,
-         'spilled values': spilled_values}
+         'spilled values': spilled_values, 'constants': constants}
 
 
 def variants():
