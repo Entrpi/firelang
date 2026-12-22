@@ -474,7 +474,32 @@ def captured_lets():
     return source, want
 
 
-FIXED = {'moved offsets': moved_offsets, 'connectives': connectives, 'captured lets': captured_lets}
+# The ARM64 loop pass keeps a product a*7 for later in a register. It must forget it when a gets a new value.
+PRODUCTS = """partial def mix(a: u64, b: u64) : u64 := Bit.add(Bit.mul(a, 7), b)
+partial def products(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64) : u64 :=
+  if n = 0 then mix(mix(mix(mix(mix(mix(mix(mix(1, n), a), b), c), d), e), f), g) else
+  if d % 4 = 0 then products(n - 1, e, 255, n, f, g, e, e) else products(n - 1, e, 1099511627776, d, a, c, 2, 943)
+partial def nested(n: u64, a: u64, b: u64) : u64 :=
+  if n = 0 then
+    let z := (let x := Bit.add(a, 1); Bit.add(Bit.mul(x, 7), x));
+    let w := Bit.mul(z, 7);
+    Bit.add(z, w)
+  else if a % 4 = 0 then nested(n - 1, b, a) else nested(n - 1, a, b)
+#eval products(1, 341122, 18446744073709551615, 100, 18446744073709551615, 3, 7, 65535)
+#eval nested(3, 1, 2)
+"""
+
+
+def parked_products():
+    """The program and its expected output."""
+    a = 1
+    for v in (0, 3, 2**40, MASK, 341122, 100, 2, 943):
+        a = 7 * a + v & MASK
+    return PRODUCTS, [str(a), str(8 * 2 + 7 * (8 * 2))]
+
+
+FIXED = {'moved offsets': moved_offsets, 'connectives': connectives, 'captured lets': captured_lets,
+         'parked products': parked_products}
 
 
 def variants():

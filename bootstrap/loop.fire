@@ -58,7 +58,7 @@ let w:=if cell(f)=13 then a5(cell(f+3))else 0;let sh:=if w=8 then 3 else if w=16
 -- No guarded load, call, or other effect can be speculated by this rule.
 partial def lIn(e:u64):bool:=cell(e)=10&&cell(cell(e+2))=5&&a5(cell(e+3))=1&&cell(e+6)=1
 partial def loopChoice(yes:u64,no:u64,r:u64,C:u64):u64:=if lIn(no)&&leafAtom(yes)then(let a:=if a5(yes)=0 then 31 else aB(yes,r);let b:=loopRef(cell(no+2));let c:=emit(2592080896+b*65536+C*4096+a*32+r);r)else if!leafAtom(yes)||!leafAtom(no)then 32 else let x:=a5(yes);let y:=a5(no);if x<=1&&y<=1&&x!=y then(let c:=armSet(r,if x=0 then b3(C)else C);r)else let a:=if x=0 then 31 else aB(yes,r);let b:=if y=0 then 31 else aB(no,aU(r,a));if a=32||b=32 then 32 else let c:=emit(2592079872+b*65536+C*4096+a*32+r);r
-partial def lKv(v:u64,a:bool):u64:=loopKillPtr(v)+(if a then(if cell(192)=v+1 then put(192,0)else 0)+(if cell(166)=v+1 then put(166,0)else 0)+(if cell(226)=v+1 then put(226,255)+loopKillPtr(16)else 0)+(if cell(190)=v+1 then put(190,255)+loopKillPtr(17)else 0)else 0)
+partial def lKv(v:u64,a:bool):u64:=loopKillPtr(v)+(if a then(if cell(192)=v+1 then put(192,0)else 0)+(if cell(166)=v+1 then put(166,0)else 0)else 0)
 -- Parameter home v may take a new value when nothing in c reads what it holds.
 partial def lFr(v:u64,c:u64):bool:=v<8&&v+1!=cell(221)&&v+1!=cell(182)&&!aQ(c,v)
 partial def lCo(val:u64,c:u64,d:u64,et:u64):u64:=if cell(val)!=8||val=cell(210)then 32 else let el:=cell(val+4);if el=0||cell(el)!=5||bC(el)!=32 then 32 else let vn:=cell(el+7);let vr:=loopRef(el);if aQ(c,vr)then 32 else if et!=0&&cell(et)=vn&&cell(et+1)=vr&&cell(vn+13)=vr&&!lHe(cell(et+2),vr)then 33+vr else if lFr(vr,c)&&!lHe(et,vr)&&(cell(vn)!=7||cell(vn+13)=vr)then(let pm:=lPm2(cell(d+2),vr);if pm!=0&&!sliceIsAny(cell(pm+1))then vr else 32)else 32
@@ -129,8 +129,8 @@ partial def lPi(e:u64):u64:=if e=0 then 0 else if cell(e)=7 then lPi(cell(e+3))e
 -- True if `ref` is read as a scalar, not only as a scaled 8-byte index.
 partial def lRa(a:u64,b:u64):bool:=if a=0 then false else lRr(a,b)||lRa(cell(a+5),b)
 partial def lRr(e:u64,d:u64):bool:=if e=0 then false else let f:=cell(e);if f<=4 then false else if f=5 then cell(e+7)=d else if f=7 then lRr(cell(e+2),d)||lRr(cell(e+3),d)else if f=8 then lRr(cell(e+2),d)||lRr(cell(e+3),d)||lRr(cell(e+4),d)else if f=9 then lRr(cell(e+2),d)else if f=132||f=133 then(let g:=cell(e+2);let a:=cell(g+5);let b:=cell(a+5);let h:=if cell(a)=10&&loopIdxK(a,8)!=0 then cell(a+2)else a;let c:=loopScaleOf(h,8);lRr(g,d)||(if c=0 then lRr(a,d)else cell(h)!=5&&lRr(c,d))||lRr(b,d))else if f=6||(f>=34&&f<=41)||sliceIsOp(f)||bitIsOp(f)||atomIsAny(f)||bbIsOp(f)then lRa(cell(e+2),d)else if f>=15&&f<=20&&lOb(e)=d then false else if f>=10&&f<=23 then lRr(cell(e+2),d)||lRr(cell(e+3),d)else true
--- Drop body-ptr CSE that used packed-mul slot 16 or 17.
-partial def loopKillPtr(b:u64):u64:=let a:=if cell(189)=b+1 then put(188,0)else 0;if cell(217)=b+1 then put(216,0)else 0
+-- Register b gets a new value: drop the products and body pointers that used it.
+partial def loopKillPtr(b:u64):u64:=let a:=if cell(189)=b+1 then put(188,0)else 0;let c:=if cell(226)=b+1 then put(226,255)+loopKillPtr(16)else 0;let d:=if cell(190)=b+1 then put(190,255)+loopKillPtr(17)else 0;if cell(217)=b+1 then put(216,0)else 0
 -- `p += 1` on a parked `p*K` (x16/x17) and its body pointer: add #K.
 partial def lXb(k:u64,d:u64):u64:=let a:=if cell(239)=d+1 then lIx(0)else 0;emit(2432696320+k*1024+d*33)
 partial def lBm(b:u64,k:u64):u64:=if k=0||k>=4096 then 0 else let a:=emit(2432696320+k*1024+b*33);let c:=if cell(189)=b+1 then lXb(k,cell(184))else 0;if cell(217)=b+1 then lXb(k,cell(184)+1)else 0
