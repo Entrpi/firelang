@@ -232,6 +232,8 @@ Run `./fire run examples/ring.fire` from a trusted checkout (`.\firec.cmd run ex
 
 On macOS, native `fire build` can skip an unchanged build. It checks SHA-256 fingerprints of the source, existing executable, compiler, driver and runtime files, plus the profile and toolchain metadata. Build records are scoped to the output path and profile. Editing the source runs the proofs again, even if its timestamp is unchanged. An identical checked object can skip relinking if the binary and all other fingerprints still match. Map builds compile independent runtime files in parallel and reuse matching objects from the compiler's private `.fire-build/cache`. Set `FIRE_CACHE=0` to bypass both caches. By default `fire check` always checks the source, and `fire run` never launches a previously built executable. For eligible declarations, including throwing functions, buffers and service wrappers, opt into [incremental checking](proof-cache.md) with `fire check --incremental --json`.
 
+On macOS and Linux, checking a source of 4 KiB or more uses up to 16 of the CPUs the process may run on. The result does not depend on how many. Set `FIRE_JOBS=N` to choose the number of workers for a source of any size, or `FIRE_JOBS=1` for a single process.
+
 To compare warm builds with Cargo and Zig 0.17, run `python3 bench/builds.py --functions 1 32 --rounds 6` on macOS. It times no-ops separately from changing one function's result and runs each output outside the timer. These are small, single-file programs; the timings do not measure per-function compilation or equivalent compiler guarantees.
 
 On Linux or macOS:
