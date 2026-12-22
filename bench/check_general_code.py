@@ -393,6 +393,62 @@ class Gen:
             loops.append((f'r{name}', ['u64'] * len(names), 'u64', run, True))
         return source, loops
 
+    def crowded(self, count):
+        """Loops with many live variables and calls of a function that is too large to be copied into them."""
+        rng, source, loops = self.rng, '', []
+        for i in range(count):
+            name, names = f'c{i}', ['p0', 'p1', 'p2', 'p3'][:rng.randint(1, 4)]
+            scope, size, lets = [(n, 'u64') for n in ['n', *names]], rng.randint(1, 2), []
+
+            def value(depth):
+                kind = rng.random()
+                if depth <= 0 or kind < .3:
+                    return self.leaf('u64', scope)
+                a, b, c, d = (value(depth - 1) for _ in range(4))
+                op = rng.choice(list(ARITHMETIC if kind < .85 else COMPARE))
+                if kind < .85:
+                    return f'{op}({a[0]}, {b[0]})', lambda env: ARITHMETIC[op](a[1](env), b[1](env)) & MASK
+                return (f'(if {a[0]} {op} {b[0]} then {c[0]} else {d[0]})',
+                        lambda env: c[1](env) if COMPARE[op](a[1](env), b[1](env)) else d[1](env))
+
+            def arm(calls):
+                if rng.random() > calls:
+                    return value(1)
+                args = [value(1) for _ in range(6)]
+                return f'mix({", ".join(a[0] for a in args)})', lambda env: mix(*[a[1](env) for a in args])
+            for j in range(rng.randint(1, 6)):
+                x = value(size)
+                if rng.random() < .45:
+                    op, a, b, c, d = rng.choice(list(COMPARE)), value(1), value(1), arm(1), arm(.4)
+                    if rng.random() < .5:
+                        c, d = d, c
+                    x = (f'if {a[0]} {op} {b[0]} then {c[0]} else {d[0]}',
+                         lambda env, op=op, a=a, b=b, c=c, d=d: (c if COMPARE[op](a[1](env), b[1](env)) else d)[1](env))
+                lets.append((f'v{j}', x))
+                scope.append((f'v{j}', 'u64'))
+            pairs = [(n, rng.choice(scope)[0]) for n in names[1:]]
+            total = names[0]
+            for v, _ in lets:
+                total = f'Bit.xor(Bit.add({total}, 1), {v})'
+            steps = [total, *(f'Bit.add({n}, {v})' for n, v in pairs)]
+            head = ', '.join(f'{n}: u64' for n in names)
+            source += (f'partial def {name}l(n: u64, {head}) : u64 :=\n  if n = 0 then {names[0]} else\n'
+                       + ''.join(f'  let {v} := {x[0]};\n' for v, x in lets) + f'  {name}l(n - 1, {", ".join(steps)})\n'
+                       f'partial def {name}({head}) : u64 := {name}l(9, {", ".join(names)})\n')
+
+            def run(m, *args, names=names, lets=lets, pairs=pairs):
+                env = {**dict(zip(names, args)), 'n': 9}
+                while env['n']:
+                    for v, x in lets:
+                        env[v] = x[1](env)
+                    a = env[names[0]]
+                    for v, _ in lets:
+                        a = (a + 1 & MASK) ^ env[v]
+                    env = {**{n: env[n] + env[v] & MASK for n, v in pairs}, names[0]: a, 'n': env['n'] - 1}
+                return env[names[0]]
+            loops.append((name, ['u64'] * len(names), 'u64', run, False))
+        return source, loops
+
     def start(self, name, kinds, kind):
         """A wrapper that #eval can call: its result depends on every byte that `name` leaves behind."""
         head, args = ', '.join(f'p{i}: {k}' for i, k in enumerate(kinds)), ''.join(f', p{i}' for i in range(len(kinds)))
@@ -406,7 +462,9 @@ class Gen:
         source += text
         for _ in range(count):
             source += self.function(depth)
-        self.functions += loops
+        text, more = self.crowded(8)
+        source += MIX + text
+        self.functions += loops + more
         for name, kinds, kind, run, memory in self.functions:
             source += self.start(name, kinds, kind) if memory else ''
             for _ in range(6):
@@ -635,8 +693,46 @@ def operand_order():
     return ORDER, want
 
 
+# The x64 loop pass moves a variable to an XMM register when the arguments of a call need its general one.
+# The call then brought its own result back in that XMM register.
+MIX = """partial def mix(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) : u64 :=
+  if a = 12345678 then mix(b, c, d, e, f, a) else
+  Bit.mul(Bit.add(a, Bit.mul(Bit.add(b, Bit.mul(Bit.add(c, Bit.mul(Bit.add(d, Bit.mul(Bit.add(e, Bit.mul(f, 3)), 3)), 3)), 3)), 3)), 1000003)
+"""
+SPILLED = MIX + """partial def loop(n: u64, p: u64, q: u64, r: u64) : u64 :=
+  if n = 0 then p else
+  let a := Bit.add(p, q); let c := Bit.mul(q, r); let e := Bit.xor(a, c); let f := Bit.add(e, a);
+  let b := if p < q then mix(1, 2, 3, 4, 5, f) else a;
+  loop(n - 1, Bit.add(b, r), Bit.add(a, c), Bit.xor(e, Bit.add(f, r)))
+#eval loop(9, 5, 1000003, 77)
+#eval loop(20, 18446744073709551615, 3, 4)
+"""
+
+
+def mix(*args):
+    r = 0
+    for x in reversed(args):
+        r = 3 * r + x
+    return r * 1000003 & MASK
+
+
+def spilled_values():
+    """The program and its expected output."""
+    want = []
+    for n, p, q, r in ((9, 5, 1000003, 77), (20, MASK, 3, 4)):
+        for _ in range(n):
+            a, c = p + q & MASK, q * r & MASK
+            e = a ^ c
+            f = e + a & MASK
+            b = mix(1, 2, 3, 4, 5, f) if p < q else a
+            p, q, r = b + r & MASK, a + c & MASK, e ^ (f + r & MASK)
+        want.append(str(p))
+    return SPILLED, want
+
+
 FIXED = {'moved offsets': moved_offsets, 'connectives': connectives, 'captured lets': captured_lets,
-         'parked products': parked_products, 'unused stores': unused_store, 'operand order': operand_order}
+         'parked products': parked_products, 'unused stores': unused_store, 'operand order': operand_order,
+         'spilled values': spilled_values}
 
 
 def variants():
