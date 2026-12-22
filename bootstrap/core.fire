@@ -6,7 +6,9 @@ partial def digit(a:u64):bool:=48<=a&&a<=57
 partial def say(a:u64):u64:=sys_write(2,a,length(a))
 partial def sayNumber(a:u64):u64:=let b:=if a>=10 then sayNumber(a/10)else 0;sys_write(2,"0123456789"+a%10,1)
 partial def aC(a:u64,b:u64):u64:=failNamed(a,b,0,0)
-partial def failNamed(b:u64,c:u64,a:u64,d:u64):u64:=let e:=say("firec: byte ");let f:=sayNumber(b);let g:=say(": ");let h:=say(c);let i:=if a=0 then 0 else let i:=say(a);say(d);let j:=setByte(rtRoot()+8*40,0,10);let k:=sys_write(2,rtRoot()+8*40,1);sys_exit(1)
+partial def sayAt(i:u64,b:u64,l:u64,s:u64):u64:=if i<b&&i<size()then(let n:=src(i)=10;sayAt(i+1,b,if n then l+1 else l,if n then i+1 else s))else let a:=say(" (line ");let c:=sayNumber(l);let d:=say(", column ");let e:=sayNumber(b-s+1);let f:=say("): ");sayLine(s,s)
+partial def sayLine(s:u64,i:u64):u64:=if i<size()&&src(i)!=10 then sayLine(s,i+1)else sys_write(2,source()+s,i-s)
+partial def failNamed(b:u64,c:u64,a:u64,d:u64):u64:=let e:=say("firec: byte ");let f:=sayNumber(b);let g:=say(": ");let h:=say(c);let i:=if a=0 then 0 else let i:=say(a);say(d);let k:=if size()=0 then 0 else sayAt(0,b,1,0);let j:=setByte(rtRoot()+8*40,0,10);let l:=sys_write(2,rtRoot()+8*40,1);sys_exit(1)
 partial def proofNote(a:u64,b:u64):u64:=if cell(7)=0 then 0 else let c:=say("fire-proof ");let d:=sayNumber(pos(cell(a+1)));let e:=say(" ");let f:=say(b);let g:=setByte(rtRoot()+8*40,0,10);sys_write(2,rtRoot()+8*40,1)
 partial def newBytes(b:u64):u64:=let a:=sys_calloc(1,b);if a=0 then aC(0,"out of memory")else a
 partial def cell(a:u64):u64:=if a>=8388608 then aC(0,"invalid arena read")else rtLoad(rtRoot()+a*8)
