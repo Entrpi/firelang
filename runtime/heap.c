@@ -161,13 +161,14 @@ static void join(Thread thread) {
 // Threads outlive the map that started them, because starting them costs more
 // than most maps. `busy` admits one map at a time and `lock` guards the rest.
 // A worker joins only while `open`, and the caller waits only for those that
-// joined. One that wakes late, or that a fork left behind, delays nobody.
+// joined, so one that wakes late delays nobody.
 static struct {
     pthread_mutex_t busy, lock;
     pthread_cond_t opened, idle;
     Slice job; // Fixed while a worker is active. Blocks of `step` cover it.
     uint64_t step, blocks, active, threads;
     int open;
+    sigset_t mask, all; // Callbacks see the caller's signals. Idle workers take none.
     _Atomic uint64_t next;
 } pool = {.busy = PTHREAD_MUTEX_INITIALIZER, .lock = PTHREAD_MUTEX_INITIALIZER,
           .opened = PTHREAD_COND_INITIALIZER, .idle = PTHREAD_COND_INITIALIZER};
@@ -189,7 +190,9 @@ static void *worker(void *unused) {
         while (!pool.open) pthread_cond_wait(&pool.opened, &pool.lock);
         ++pool.active;
         pthread_mutex_unlock(&pool.lock);
+        pthread_sigmask(SIG_SETMASK, &pool.mask, NULL);
         claim_blocks();
+        pthread_sigmask(SIG_SETMASK, &pool.all, NULL);
         pthread_mutex_lock(&pool.lock);
         pool.open = 0; // Every block is claimed.
         if (!--pool.active) pthread_cond_signal(&pool.idle);
@@ -197,18 +200,30 @@ static void *worker(void *unused) {
     return NULL;
 }
 
+// A fork copies the pool but not its threads, one of which may hold the lock.
+// The child therefore starts again with an empty pool.
+static void reset_in_child(void) {
+    pthread_mutex_init(&pool.busy, NULL);
+    pthread_mutex_init(&pool.lock, NULL);
+    pthread_cond_init(&pool.opened, NULL);
+    pthread_cond_init(&pool.idle, NULL);
+    pool.threads = pool.active = 0;
+    pool.open = 0;
+}
+
 // The caller holds `busy`. Missing threads only leave it more blocks to run.
 static void add_threads(uint64_t want) {
+    static int guarded; // A child keeps the handler too.
     pthread_attr_t attr;
-    sigset_t all, old;
-    if (pool.threads >= want || pthread_attr_init(&attr)) return;
+    if (pool.threads >= want) return;
+    if (!guarded && pthread_atfork(NULL, NULL, reset_in_child)) return;
+    guarded = 1;
+    if (pthread_attr_init(&attr)) return;
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
-    // An idle worker must not take a signal meant for the program's threads.
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &old);
+    pthread_sigmask(SIG_SETMASK, &pool.all, NULL); // A new thread copies this.
     for (pthread_t t; pool.threads < want && !pthread_create(&t, &attr, worker, NULL);) ++pool.threads;
-    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    pthread_sigmask(SIG_SETMASK, &pool.mask, NULL);
     pthread_attr_destroy(&attr);
 }
 
@@ -216,6 +231,8 @@ static void share(const Slice *job, uint64_t count) {
     enum { BLOCKS_EACH = 4 }; // Uneven blocks still finish together.
     const uint64_t n = job->end - job->first;
     pthread_mutex_lock(&pool.lock);
+    pthread_sigmask(SIG_BLOCK, NULL, &pool.mask);
+    sigfillset(&pool.all);
     pool.job = *job;
     pool.step = n / (count * BLOCKS_EACH) + 1;
     pool.blocks = (n - 1) / pool.step + 1;
@@ -273,7 +290,7 @@ static FireBuffer *map_ranges(FireBuffer *dst, const FireBuffer *src, MapFn fn, 
 #else
     // The length says little about the work: a callback may take a nanosecond
     // or read a file. Run growing blocks here until their pace shows that the
-    // rest outlasts waking the pool. A map inside a worker finds it busy.
+    // rest outlasts waking the pool. While another map has it, ask again later.
     enum { FIRST_BLOCK = 16, SETTLED = 4000, WORTH_WAKING = 40000 }; // Elements, then ns.
     Slice rest = {dst, src, fn, each, range, 0, n};
     if (count < 2) {

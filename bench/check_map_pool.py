@@ -4,8 +4,9 @@
 A C harness calls the real runtime. Every index must run exactly once, for
 short, long, cheap, costly and uneven maps, alone, nested and from several
 threads at once. On Linux it also checks the worker pool: cheap maps start no
-thread, costly ones share a fixed set, idle workers block signals and a forked
-child still finishes. ThreadSanitizer repeats the run where it is available.
+thread, costly ones share a fixed set, callbacks keep the caller's signal mask,
+idle workers block signals, and a forked child gets a pool of its own, even when
+it may not start every thread. ThreadSanitizer repeats the run where it is available.
 Each planted fault must fail, which shows that these checks can.
 """
 from __future__ import annotations
@@ -45,7 +46,15 @@ FireBuffer *fire_heap_for_range(FireBuffer *, uint64_t, void (*)(uint64_t, FireB
 // cannot change which maps look worth sharing.
 static _Atomic uint64_t clock_ns;
 static _Atomic int threads;
+static int allowed = 1000; // Thread creation fails after this many.
 #ifdef COUNT_THREADS
+// A worker holds the lock on its way to sleep. Lingering there makes that
+// moment long enough for the main thread to fork in the middle of it.
+static _Atomic int linger;
+int lingering_wait(pthread_cond_t *c, pthread_mutex_t *m) {
+    if (linger) usleep(300);
+    return pthread_cond_wait(c, m);
+}
 int callback_clock(clockid_t id, struct timespec *t) {
     (void)id;
     const uint64_t ns = clock_ns;
@@ -53,6 +62,7 @@ int callback_clock(clockid_t id, struct timespec *t) {
     return 0;
 }
 int counted_create(pthread_t *t, const pthread_attr_t *a, void *(*f)(void *), void *x) {
+    if (threads >= allowed) return 11;
     ++threads;
     return pthread_create(t, a, f, x);
 }
@@ -70,6 +80,8 @@ static uint64_t costly(uint64_t x) { return work(x, 2000); }
 static uint64_t mark(uint64_t i, FireBuffer *b) { ++clock_ns; return __atomic_fetch_add(&b->words[i], 1, __ATOMIC_SEQ_CST); }
 static void marks(uint64_t i, FireBuffer *b, uint64_t end) { while (i < end) mark(i++, b); }
 static uint64_t slowMark(uint64_t i, FireBuffer *b) { return work(i, 2000) ^ mark(i, b); }
+// Claims to be slow but is not, so its map ends before late workers arrive.
+static uint64_t briefMark(uint64_t i, FireBuffer *b) { clock_ns += 2000; return mark(i, b); }
 static uint64_t lateMark(uint64_t i, FireBuffer *b) { return mark(i, b) ^ (i * 4 > b->length ? work(i, 4000) : 0); }
 
 static void once(const char *what, FireBuffer *b, uint64_t n) {
@@ -108,6 +120,14 @@ static uint64_t here(uint64_t i, FireBuffer *b) {
     return slowMark(i, b);
 }
 
+static _Atomic int wrong_masks;
+static uint64_t maskMark(uint64_t i, FireBuffer *b) {
+    sigset_t mask;
+    pthread_sigmask(SIG_BLOCK, NULL, &mask);
+    if (!sigismember(&mask, SIGUSR2) || sigismember(&mask, SIGTERM)) ++wrong_masks;
+    return slowMark(i, b);
+}
+
 int main(void) {
     const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
     const uint64_t sizes[] = {0, 1, 511, 1023, 1024, 1025, 4096, 5456, 5457, 20011};
@@ -127,19 +147,38 @@ int main(void) {
     for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
 #ifdef COUNT_THREADS
     NEED(threads <= 7, "%d threads started, expected at most 7", threads);
-    // A signal sent to the process must wait for a thread that accepts it.
+    // Callbacks see the caller's signal mask, on every thread.
     sigset_t one, pending;
+    sigemptyset(&one); sigaddset(&one, SIGUSR2);
+    pthread_sigmask(SIG_BLOCK, &one, NULL);
+    for (int i = 0; i < 50; i++) once("masked parFor", fire_heap_for(fire_heap_new(1024), 1024, maskMark), 1024);
+    NEED(!wrong_masks, "%d callbacks ran with another signal mask", wrong_masks);
+    // A signal sent to the process must wait for a thread that accepts it.
     sigemptyset(&one); sigaddset(&one, SIGUSR1);
     pthread_sigmask(SIG_BLOCK, &one, NULL);
     kill(getpid(), SIGUSR1); usleep(20000);
     sigpending(&pending);
     NEED(sigismember(&pending, SIGUSR1) == 1, "an idle worker took a signal");
 #ifndef SANITIZED
-    // The child has no workers, only their count. It must still finish.
-    const pid_t child = fork();
-    if (!child) { alarm(8); all_forms(5456); fflush(stdout); _exit(0); }
-    int status = 1;
-    NEED(waitpid(child, &status, 0) == child && status == 0, "a map after fork failed (status %d)", status);
+    // Fork while workers of the last map may still be on their way to sleep. The
+    // child has none of them. It must finish, and start threads if it is allowed.
+    for (int i = 0; i < 150; i++) {
+        linger = 1;
+        once("parFor before fork", fire_heap_for(fire_heap_new(1024), 1024, briefMark), 1024);
+        const pid_t child = fork();
+        if (!child) {
+            alarm(5);
+            linger = 0;
+            threads = 0;
+            allowed = i % 3 ? 1000 : i % 2 * 2; // None, two or all.
+            once("parFor after fork", fire_heap_for(fire_heap_new(1024), 1024, slowMark), 1024);
+            if (cpus > 2) NEED(allowed < 1000 ? threads == allowed : threads > 1, "a child started %d threads", threads);
+            if (i % 50 == 1) all_forms(5456);
+            _exit(0);
+        }
+        int status = 1;
+        NEED(waitpid(child, &status, 0) == child && status == 0, "fork %d: a map in the child failed (status %d)", i, status);
+    }
 #endif
 #endif
     puts("ok");
@@ -153,13 +192,16 @@ FAULTS = [
     ('drop the last block', 'pool.blocks = (n - 1) / pool.step + 1;', 'pool.blocks = (n - 1) / pool.step;'),
     ('run a block past its end', 'if (s.end - s.first > pool.step) s.end = s.first + pool.step;', 's.end = s.first + pool.step;'),
     ('admit two maps at once', '!pthread_mutex_trylock(&pool.busy)', '(pthread_mutex_trylock(&pool.busy), 1)'),
-    ('start threads for every map', 'pool.threads >= want ||', 'pool.threads -= pool.threads,'),
+    ('start threads for every map', 'if (pool.threads >= want) return;', 'pool.threads = 0;'),
     ('wake the pool for every map', 'if (spent >= SETTLED &&', 'if (spent + SETTLED >= SETTLED || '),
     ('never wake the pool', 'if (spent >= SETTLED &&', 'if (spent + 1 < 1 &&'),
     ('wait for a worker to join', 'add_threads(count - 1);',
      'add_threads(count - 1); pthread_mutex_lock(&pool.lock); '
      'while (pool.open && !pool.active) pthread_cond_wait(&pool.idle, &pool.lock); pthread_mutex_unlock(&pool.lock);'),
-    ('let workers take signals', 'sigfillset(&all);', 'sigemptyset(&all);'),
+    ('let idle workers take signals', 'pthread_sigmask(SIG_SETMASK, &pool.all, NULL);\n        pthread_mutex_lock', 'pthread_mutex_lock'),
+    ('block signals in callbacks', 'pthread_sigmask(SIG_SETMASK, &pool.mask, NULL);\n        claim_blocks', 'claim_blocks'),
+    ('share the pool with a child', 'if (!guarded && pthread_atfork(NULL, NULL, reset_in_child)) return;', ''),
+    ('copy a held lock into a child', '    pthread_mutex_init(&pool.lock, NULL);\n', ''),
 ]
 
 
@@ -173,7 +215,7 @@ def build_and_run(work: Path, name: str, source: str, sanitize: bool = False, li
     if sanitize:
         cc += ['-g', '-fsanitize=thread', '-DSANITIZED']
     count = ['-DCOUNT_THREADS'] if POOL else []
-    swap = ['-Dpthread_create=counted_create', '-Dclock_gettime=callback_clock'] if POOL else []
+    swap = ['-Dpthread_create=counted_create', '-Dclock_gettime=callback_clock', '-Dpthread_cond_wait=lingering_wait'] if POOL else []
     subprocess.run([*cc, *swap, '-c', str(here / 'heap.c'), '-o', str(here / 'heap.o')], check=True, capture_output=True)
     subprocess.run([*cc, *count, str(here / 'main.c'), str(here / 'heap.o'), '-o', str(here / 'run')], check=True, capture_output=True)
     command = [str(here / 'run')]
