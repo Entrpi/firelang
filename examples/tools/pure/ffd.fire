@@ -207,6 +207,8 @@ def cSizeAt() : u64 := 15
 def cPrefix() : u64 := 16      -- --strip-cwd-prefix: 0 auto, 1 always, 2 never
 def cCase() : u64 := 17        -- 0 smart, 1 sensitive, 2 insensitive
 def cKind() : u64 := 18        -- how patterns are written: regex, glob, text or whole
+def cEnds() : u64 := 19        -- how many -e extensions, and the word that begins their list
+def cEndAt() : u64 := 20
 def cThreads() : u64 := 7      -- -j, which is checked but does not matter: one thread walks
 def cStrings() : u64 := 256    -- byte offset of the tagged strings from the command line
 
@@ -1610,16 +1612,15 @@ def charEnds(s: Bytes, end: u64) : bool :=
   (last < 128 && last != 10) || (last >= 128 && last < 192 &&
     (scanChar(s, Bit.sub(end, 2), end) = 2 || scanChar(s, Bit.sub(end, 3), end) = 3 || scanChar(s, Bit.sub(end, 4), end) = 4))
 
--- Whether s[i..end) is some text, a dot, and one of the extensions listed in cfg from `t` on.
-partial def extensionFits(cfg: Bytes, t: u64, s: Bytes, i: u64, end: u64) : bool :=
-  let tag := byteAt(cfg, t);
-  if tag = 0 then false else
-  let from := Bit.add(t, 1);
-  let stop := nulFrom(cfg, from);
-  let n := Bit.sub(stop, from);
+-- Whether s[i..end) is some text, a dot, and one of the `count` extensions listed from word `k` of
+-- cfg on. A word of the list has the offset of an extension above bit 32 and its length below.
+partial def extensionFits(cfg: Bytes, k: u64, count: u64, s: Bytes, i: u64, end: u64) : bool :=
+  if count = 0 then false else
+  let w := at(cfg, k);
+  let n := Bit.and(w, 4294967295);
   let dot := Bit.sub(Bit.sub(end, n), 1);
-  if tag = 101 && Bit.sub(end, i) >= Bit.add(n, 2) && byteAt(s, dot) = 46 && charEnds(s, dot) && equalFold(s, Bit.add(dot, 1), cfg, from, n) then true
-  else extensionFits(cfg, Bit.add(stop, 1), s, i, end)
+  if Bit.sub(end, i) >= Bit.add(n, 2) && byteAt(s, dot) = 46 && charEnds(s, dot) && equalFold(s, Bit.add(dot, 1), cfg, Bit.shr(w, 32), n) then true
+  else extensionFits(cfg, Bit.add(k, 1), count - 1, s, i, end)
 
 partial def sizeFits(cfg: Bytes, i: u64, end: u64, size: u64) : bool :=
   if i >= end then true else
@@ -1934,7 +1935,7 @@ partial def decideAll(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i:
   if v = 1 || hidden || t = typeLoop() then
     decideAll(byteBufSet64(names, i, Bit.or(w, leaf() + noLine())), cfg, a, q, d, next, count, bits)
   else
-  let wanted := Bit.and(Bit.shr(bits, Bit.and(t, 15) + 40), 1) != 0 && (Bit.and(bits, bExtensions()) = 0 || extensionFits(cfg, cStrings(), byteBufBytes(names), from, stop));
+  let wanted := Bit.and(Bit.shr(bits, Bit.and(t, 15) + 40), 1) != 0 && (Bit.and(bits, bExtensions()) = 0 || extensionFits(cfg, at(cfg, cEndAt()), at(cfg, cEnds()), byteBufBytes(names), from, stop));
   let r := if !wanted then toFailure() else if Bit.and(bits, bMatch()) = 0 then toMatch() 
            else if Bit.and(bits, bFullPath()) != 0 then matchPath(d, cfg, a, q, byteBufBytes(names), i)
            else matches(d, cfg, byteBufBytes(names), from, stop, 0);
@@ -2099,6 +2100,12 @@ partial def addSizes(cfg: ByteBuf, k: u64) : ByteBuf uses [Cli, Io] :=
   let n := sizeOf(byteBufBytes(s), if c = 43 || c = 45 then 1 else 0);
   let e := if n = none() then usage(lit("invalid value '"), byteBufBytes(s), lit("' for '--size <size>': not a valid size constraint")) else 0;
   addSizes(pushWord(pushWord(cfg, if c = 43 then 0 else if c = 45 then 1 else 2), n), Bit.add(k, 1))
+
+partial def addExtensions(cfg: ByteBuf, k: u64) : ByteBuf :=
+  let from := stringAt(byteBufBytes(cfg), cStrings(), 101, k);
+  if from = 0 then put(cfg, cEnds(), k) else
+  let n := Bit.sub(nulFrom(byteBufBytes(cfg), from), from);
+  addExtensions(pushWord(cfg, Bit.or(Bit.shl(from, 32), n)), Bit.add(k, 1))
 
 -- Dates and durations: --changed-within and --changed-before.
 
@@ -2916,7 +2923,9 @@ partial def settle(cfg: ByteBuf) : ByteBuf uses [Cli, Io, Dir] :=
   let c0 := align(push(put(bit(bit(cfg, bHidden(), hidden), bNoIgnore(), noIgnore), cKind(), kind), 0));
   let sizes := wordCount(byteBufBytes(c0));
   let c1 := addSizes(put(c0, cSizeAt(), sizes), 0);
-  let c2 := addTime(addTime(c1, 119, cAfter(), 1), 98, cBefore(), 2);
+  let ends := wordCount(byteBufBytes(c1));
+  let c1b := addExtensions(put(c1, cEndAt(), ends), 0);
+  let c2 := addTime(addTime(c1b, 119, cAfter(), 1), 98, cBefore(), 2);
   let c3 := lastString(lastString(c2, 67, cWhere(), true), 121, cSeparator(), false);
   let where := pathTo(byteBufBytes(c3), lit(""), lit(""));
   let e1 := if kindAt(byteBufBytes(where)) = 4 then 0 else fail(lit("The '--base-directory' path is not a directory."), lit(""), lit(""));
