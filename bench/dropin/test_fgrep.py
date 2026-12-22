@@ -100,6 +100,143 @@ def build_fixtures(root):
     (sub / 'deep.txt').write_bytes(b'miss\nrec_hit deep\n')
     (sub / 'other.txt').write_bytes(b'no match here\n')
 
+    # Binary input: NUL bytes before, after and far from the matches.
+    (root / 'nul_first.bin').write_bytes(b'\0\0head\nneedle one\nneedle two\n')
+    (root / 'nul_last.bin').write_bytes(b'needle one\nplain\nneedle two\n' + b'x\0y needle\n')
+    (root / 'nul_far.bin').write_bytes(b'needle near\n' + b'filler line\n' * 40000 + b'needle\0far needle\nneedle last\n')
+    (root / 'nul_only.bin').write_bytes(b'one\0two\0three\nfour\n')
+    (root / 'records.nul').write_bytes(b'rec one\nmore\0rec two\0other\0rec three')
+
+    # Text for -w, -o and the regex corners.
+    (root / 'words.txt').write_bytes(
+        b'1  ba  a.\nba a\n a  \nxba  \n b yaaA1a\nfoo_bar foo-bar foo\nabab abcabc aa bb\n'
+        b'a{1}b a+b a|b (a) [a] a\\b\n\n^start$ end$\n\ttab here\nx1y2z3\ncafe\xcc\x81 \xff end\n')
+    # Dense matches, long lines and lines that cross every buffer boundary.
+    (root / 'dense.txt').write_bytes(b''.join(b'%d foo,foo;bar%s\n' % (i, b'.' * (i % 97)) for i in range(20000)))
+    (root / 'long.txt').write_bytes(b'ab ' * 300000 + b'needle\n' + b'c' * 700000 + b'\nneedle' + b'd' * 5)
+    (root / 'crlf.txt').write_bytes(b'one\r\ntwo\r\n')
+    (root / 'patterns').write_bytes(b'foo\nneedle\n')
+    (root / 'no_patterns').write_bytes(b'')
+
+    src = root / 'proj'
+    (src / 'lib' / 'gen').mkdir(parents=True)
+    (src / '.hidden').mkdir()
+    (src / 'build').mkdir()
+    (src / 'main.c').write_bytes(b'int hit;\nint miss;\n')
+    (src / 'main.h').write_bytes(b'extern int hit;\n')
+    (src / 'README').write_bytes(b'nothing\n')
+    (src / 'lib' / 'util.c').write_bytes(b'hit();\n')
+    (src / 'lib' / 'gen' / 'util.c.bak').write_bytes(b'hit bak\n')
+    (src / '.hidden' / 'x.c').write_bytes(b'hidden hit\n')
+    (src / 'build' / 'main.o').write_bytes(b'\x7fELF\0hit\n')
+    (src / 'link.c').symlink_to('main.c')
+    (src / 'lib' / 'loop').symlink_to('..')
+
+
+def messages(stderr):
+    """The messages without the name of the program that each one starts with."""
+    return [line.partition(b': ')[2] for line in stderr.splitlines()]
+
+
+def more_cases():
+    """GNU grep features beyond the portable subset, as (label, args, stdin, sort_for_dir, grep_only)."""
+    one = [
+        # Binary input: `FILE: binary file matches` goes to stderr.
+        ['needle', 'nul_first.bin'], ['needle', 'nul_last.bin'], ['needle', 'nul_far.bin'],
+        ['-n', 'needle', 'nul_far.bin'], ['-c', 'needle', 'nul_far.bin'], ['-c', 'needle', 'nul_last.bin'],
+        ['-c', 'far', 'nul_far.bin'], ['-c', '^far', 'nul_far.bin'], ['-c', 'needle$', 'nul_far.bin'],
+        ['-c', '-v', 'needle', 'nul_far.bin'], ['-v', 'needle', 'nul_last.bin'], ['-o', 'needle', 'nul_last.bin'],
+        ['-c', 'one.two', 'nul_only.bin'], ['-l', 'three', 'nul_only.bin'], ['-q', 'three', 'nul_only.bin'],
+        ['-a', 'needle', 'nul_far.bin'], ['--text', '-n', 'e', 'nul_only.bin'], ['-a', '-o', 'e.t', 'nul_only.bin'],
+        ['-I', 'needle', 'nul_first.bin', 'multi_a.txt'], ['-I', '-c', 'needle', 'nul_last.bin'],
+        ['--binary-files=without-match', 'foo', 'nul_first.bin', 'multi_a.txt'],
+        ['--binary-files=text', 'needle', 'nul_last.bin'], ['--binary-files=binary', 'four', 'nul_only.bin'],
+        ['--binary-files=other', 'four', 'nul_only.bin'], ['-m', '1', 'needle', 'nul_last.bin'],
+        ['-L', 'needle', 'nul_far.bin', 'multi_a.txt'], ['-I', '-L', 'needle', 'nul_far.bin', 'multi_a.txt'],
+        # NUL-terminated records and names
+        ['-z', 'rec', 'records.nul'], ['-z', '-c', '^more', 'records.nul'], ['-z', '-o', 'rec t[a-z]*', 'records.nul'],
+        ['-z', '-v', 'rec', 'records.nul'], ['-l', '-Z', 'foo', 'multi_a.txt', 'multi_b.txt'],
+        ['-Z', '-n', 'foo', 'multi_a.txt', 'multi_b.txt'], ['--null', '-c', 'foo', 'multi_a.txt', 'miss.txt'],
+        # File lists and names
+        ['-L', 'foo', 'multi_a.txt', 'miss.txt', 'multi_b.txt'], ['-L', 'never', 'miss.txt'],
+        ['-L', '-q', 'foo', 'miss.txt'], ['-c', '-l', 'foo', 'multi_a.txt', 'miss.txt'], ['-L', '-l', 'foo', 'multi_a.txt', 'miss.txt'],
+        ['-h', 'foo', 'multi_a.txt', 'multi_b.txt'], ['-H', 'foo', 'multi_a.txt'], ['-H', '-c', 'foo', 'multi_a.txt'],
+        ['-H', '-h', 'foo', 'multi_a.txt'], ['--with-filename', '-n', 'foo', 'multi_a.txt'],
+        ['--no-filename', 'foo', 'multi_a.txt', 'multi_b.txt'],
+        # Messages
+        ['-s', 'foo', 'no_such_file', 'multi_a.txt'], ['-s', '-q', 'foo', 'no_such_file', 'multi_a.txt'],
+        ['-q', 'foo', 'no_such_file', 'multi_a.txt'], ['foo', 'proj'], ['-s', 'foo', 'proj'],
+        # Offsets, tabs, limits
+        ['-b', 'foo', 'multi_a.txt'], ['-b', '-o', 'foo', 'sample.txt'], ['-b', '-n', '-H', 'needle', 'large.txt'],
+        ['-T', 'foo', 'multi_a.txt', 'multi_b.txt'], ['-T', '-n', '-b', 'foo', 'multi_a.txt'], ['--initial-tab', 'foo', 'sample.txt'],
+        ['-m', '0', 'foo', 'multi_a.txt'], ['-m', '2', '-c', 'foo', 'multi_a.txt'], ['-m', '1', '-A', '1', 'foo', 'multi_a.txt'],
+        ['-m', '1', '-v', 'foo', 'multi_a.txt'], ['--max-count=2', '-o', 'foo', 'sample.txt'], ['-m', 'x', 'foo', 'multi_a.txt'],
+        # Context
+        ['-2', 'CTX_HIT_ONE', 'sample.txt'], ['-A', '1', '--group-separator=##', 'CTX_HIT', 'sample.txt'],
+        ['-A', '1', '--no-group-separator', 'CTX_HIT', 'sample.txt'], ['-C', '1', '-v', 'foo', 'multi_a.txt', 'multi_b.txt'],
+        ['-A', '1', '-o', 'CTX', 'sample.txt'], ['-B', '1', '-c', 'CTX', 'sample.txt'], ['-C', '2', '-n', '-b', '-H', 'q$', 'sample.txt'],
+        ['-A', '3', 'needle', 'long.txt', 'multi_a.txt'], ['-A', '-1', 'foo', 'multi_a.txt'], ['-B', '1000000', '-m', '1', 'item42', 'sample.txt'],
+        # Long forms
+        ['--fixed-strings', '--ignore-case', '--line-number', 'ALPHA', 'sample.txt'], ['--extended-regexp', '--count', 'a|b', 'sample.txt'],
+        ['--basic-regexp', '--invert-match', 'a', 'sample.txt'], ['--word-regexp', '--only-matching', 'foo', 'sample.txt'],
+        ['--line-regexp', '--regexp=exact_line', 'sample.txt'], ['--files-with-matches', 'foo', 'multi_a.txt', 'miss.txt'],
+        ['--files-without-match', 'foo', 'multi_a.txt', 'miss.txt'], ['--quiet', 'foo', 'multi_a.txt'], ['--silent', 'zz', 'multi_a.txt'],
+        ['--no-messages', 'foo', 'no_such_file'], ['--after-context=1', '--before-context=1', 'CTX_HIT_ONE', 'sample.txt'],
+        ['--context=1', 'CTX_HIT', 'sample.txt'], ['--byte-offset', 'foo', 'multi_b.txt'], ['--no-ignore-case', '-i', 'ALPHA', 'sample.txt'],
+        ['-i', '--no-ignore-case', 'ALPHA', 'sample.txt'], ['--ignore', 'ALPHA', 'sample.txt'], ['--file=patterns', 'multi_a.txt', 'large.txt'],
+        ['-f', 'no_patterns', 'multi_a.txt'], ['-v', '-f', 'no_patterns', 'multi_a.txt'], ['-f', 'patterns', '-e', 'baz', 'multi_b.txt'],
+        ['-f', 'no_such_patterns', 'multi_b.txt'], ['foo', '-n', 'multi_a.txt'], ['-nie', 'FOO', 'multi_a.txt'], ['-cv', 'foo', 'multi_a.txt'],
+        ['--line-buffered', 'foo', 'multi_a.txt'], ['--color=never', 'foo', 'multi_a.txt'], ['-U', 'one', 'crlf.txt'], ['-e', 'one$', 'crlf.txt'],
+        # Patterns
+        ['', 'multi_a.txt'], ['-F', '', 'multi_a.txt'], ['-w', '', 'words.txt'], ['-x', '', 'words.txt'], ['-c', '^$', 'words.txt'],
+        ['-e', 'foo', '-e', '', 'multi_a.txt'], ['foo\nbar', 'multi_a.txt'], ['-F', 'foo\nbaz', 'multi_a.txt', 'multi_b.txt'],
+        [r'\(ab\)\1', 'words.txt'], [r'\(a\)\(b\)\1\2', 'words.txt'], ['-E', r'(abc|ab)\1', 'words.txt'], ['-o', r'\(.\)\1', 'words.txt'],
+        ['-E', '-w', r'(a)\1', 'words.txt'], ['-E', '-x', r'(.*)\1', 'words.txt'], ['-E', '-i', r'(a)\1', 'words.txt'], [r'\(a\)\2', 'words.txt'],
+        [r'a\+b', 'words.txt'], ['a+b', 'words.txt'], ['-E', 'a+b', 'words.txt'], ['-E', r'a\+b', 'words.txt'], [r'a\|b', 'words.txt'], ['a|b', 'words.txt'],
+        [r'a\{2\}', 'words.txt'], ['a{1}', 'words.txt'], ['-E', 'a{1}b', 'words.txt'], ['-E', 'a{,2}b', 'words.txt'], ['-E', 'a{2,}', 'words.txt'],
+        ['-E', 'a{2,1}', 'words.txt'], ['-E', 'a{', 'words.txt'], ['-E', '(a', 'words.txt'], ['-E', 'a)', 'words.txt'], [r'\(a', 'words.txt'], [r'a\)', 'words.txt'],
+        ['-E', '()', 'words.txt'], ['-E', 'a||b', 'words.txt'], ['*a', 'words.txt'], ['-E', '*a', 'words.txt'], ['-E', '(^a|b$)', 'words.txt'],
+        ['a^b', 'words.txt'], ['a$b', 'words.txt'], ['^^start', 'words.txt'], [r'\^start\$', 'words.txt'], ['end$$', 'words.txt'],
+        [r'\bfoo\b', 'words.txt'], [r'\Bba', 'words.txt'], [r'\<foo\>', 'words.txt'], [r'foo\>-', 'words.txt'], [r'\w\W\w', 'words.txt'], [r'\s\S', 'words.txt'],
+        ['[]a]', 'words.txt'], ['[^]a]', 'words.txt'], ['[a-]', 'words.txt'], ['[[:alpha:][:digit:]]*$', 'words.txt'], ['[[:upper:]]', 'words.txt'],
+        ['[:alpha:]', 'words.txt'], ['[[:nope:]]', 'words.txt'], ['[z-a]', 'words.txt'], [r'[\\]', 'words.txt'], ['[[.a.]]', 'words.txt'], ['[[=a=]]', 'words.txt'],
+        ['-E', '[0-9][a-z]', '-o', 'words.txt'], ['.', '-c', 'words.txt'], ['-F', 'a+b', 'words.txt'], ['-F', '-x', 'ba a', 'words.txt'], ['a\\', 'words.txt'],
+        ['-P', 'foo(?=-)', 'no_such_file'],
+        # -w and -o together
+        ['-w', '-o', '-b', '-e', 'ba', '-e', ' ', 'words.txt'], ['-w', '-o', '-b', '-E', 'ba| ', 'words.txt'], ['-w', '-o', '-b', '-E', 'b |.?', 'words.txt'],
+        ['-w', '-o', '-F', '-i', '-e', 'A', '-e', ' ', 'words.txt'], ['-w', '-x', '-o', 'ba a', 'words.txt'], ['-o', '-v', 'foo', 'words.txt'],
+        ['-o', 'x*', 'words.txt'], ['-o', '-i', 'A', 'words.txt'], ['-w', 'foo', 'words.txt'], ['-w', '-c', 'a', 'words.txt'],
+        # Dense matches, long lines, buffer boundaries
+        ['-c', 'foo', 'dense.txt'], ['-c', '-v', 'foo', 'dense.txt'], ['-n', 'foo', 'dense.txt'], ['-o', 'foo', 'dense.txt'], ['-c', '-v', '7', 'dense.txt'],
+        ['-n', '-v', '-E', '[13579] foo', 'dense.txt'], ['-c', '-w', 'bar', 'dense.txt'], ['-c', '-i', 'FOO;BAR', 'dense.txt'],
+        ['-c', '-E', '^1.*9 foo|,foo;bar$', 'dense.txt'], ['-n', '-E', '[0-9]+9999 |bar$', 'dense.txt'], ['-c', 'bar.$', 'dense.txt'],
+        ['-c', 'needle', 'long.txt'], ['-b', '-o', 'needle', 'long.txt'], ['-c', '-E', '^c+$', 'long.txt'], ['-n', 'needled*$', 'long.txt'],
+        ['-m', '3', '-n', 'needle', 'large.txt'], ['-c', '-E', 'q$|exact$', 'large.txt'],
+    ]
+    cases = [(' '.join(repr(a) if '\n' in a or not a else a for a in args), args, None, False, True) for args in one]
+
+    tree = [
+        ['-r', 'hit', 'proj'], ['-R', 'hit', 'proj'], ['-r', '-l', 'hit', 'proj'], ['-r', '-L', 'hit', 'proj'], ['-r', '-c', 'hit', 'proj'],
+        ['-r', '-n', '-I', 'hit', 'proj'], ['-r', '-h', 'hit', 'proj'], ['-r', 'hit'], ['-r', 'hit', '.'], ['-r', 'hit', 'proj/', 'multi_a.txt'],
+        ['-r', '--include=*.c', 'hit', 'proj'], ['-r', '--include=*.c', '--include=*.h', 'hit', 'proj'], ['-r', '--include', 'main.*', 'hit', 'proj'],
+        ['-r', '--exclude=*.c', 'hit', 'proj'], ['-r', '--exclude=main*', '--include=*.c', 'hit', 'proj'], ['-r', '--exclude=lib', 'hit', 'proj'],
+        ['-r', '--exclude-dir=lib', 'hit', 'proj'], ['-r', '--exclude-dir=.hidden', '--exclude-dir=build', 'hit', 'proj'],
+        ['-r', '--exclude-dir=gen', 'hit', 'proj'], ['-r', '--exclude-dir=proj', 'hit', 'proj'], ['-r', '--exclude-dir=l*', 'hit', 'proj'],
+        ['--include=*.c', 'hit', 'proj/main.c', 'proj/main.h'], ['--exclude=*.c', 'hit', 'proj/main.c', 'proj/main.h'],
+        ['-d', 'recurse', 'hit', 'proj'], ['-d', 'skip', 'foo', 'proj', 'multi_a.txt'], ['--directories=recurse', '-w', 'hit', 'proj'],
+        ['-r', 'hit', 'proj/link.c', 'proj/lib/loop'], ['--recursive', '--files-with-matches', '--null', 'hit', 'proj/lib'],
+        ['--dereference-recursive', '-l', 'bak', 'proj/lib/gen'], ['-r', 'never', 'proj'], ['-r', '-q', 'hit', 'proj'],
+    ]
+    cases += [(' '.join(args), args, None, True, True) for args in tree]
+
+    stdin = [
+        (['-c', 'x'], b'x\ny\nx'), (['-H', 'x'], b'x\n'), (['--label=in', '-H', 'x'], b'x\n'), (['--label=in', '-c', 'x', '-', 'multi_a.txt'], b'x\n'),
+        (['x'], b'a\0x\n'), (['-l', 'x'], b'x\n'), (['-n', 'x', '-'], b'q\n' * 100000 + b'x\n'), (['-f', '-', 'multi_a.txt'], b'bar\n'),
+        (['-r', 'x', '-'], b'x\n'), (['x', '-', '-'], b'x\n'), ([], b''), (['-E'], b''), (['-A', '1', 'x'], b'x\ny'),
+    ]
+    cases += [('stdin: ' + ' '.join(args), args, data, False, True) for args, data in stdin]
+    return cases
+
 
 def run_suite(candidate):
     ref_grep = find_ref_grep()
@@ -185,6 +322,7 @@ def run_suite(candidate):
             ('invalid regex -> exit 2', ['[unclosed', 'sample.txt'], None, False, False),
             ('invalid flag -> exit 2', ['--bogus-fgrep-flag-xyz', 'sample.txt'], None, False, False),
         ]
+        cases += more_cases()
 
         passed = 0
         skipped_rg = 0
@@ -203,11 +341,11 @@ def run_suite(candidate):
                 )
 
             if ref.returncode == 2:
-                if not cand.stderr:
-                    raise AssertionError(f'{label}: expected non-empty stderr on exit 2')
-            else:
-                if cand.stderr:
-                    raise AssertionError(f'{label}: unexpected stderr on rc={cand.returncode}: {cand.stderr[:200]!r}')
+                # -s reports the error by the exit code alone
+                if bool(cand.stderr) != bool(ref.stderr):
+                    raise AssertionError(f'{label}: stderr on exit 2: expected {ref.stderr[:200]!r}, got {cand.stderr[:200]!r}')
+            elif messages(cand.stderr) != messages(ref.stderr):
+                raise AssertionError(f'{label}: stderr on rc={cand.returncode}: expected {ref.stderr[:200]!r}, got {cand.stderr[:200]!r}')
 
             # For rg multi-file runs without -j 1, worker scheduling can reorder files.
             multi_file_rg = rg_mode and any(not a.startswith('-') for a in args[2:])
