@@ -67,6 +67,107 @@ theorem advances(i: u64, n: u64) :
 
 `i < n` implies `n` is positive and `i + 1` fits. The two evaluations should return 7 and 0. Together the theorems cover wrapping and forward progress at every positive capacity.
 
+## Read standard input, write standard output
+
+A program with input is `partial def main() : u64 uses [Io]`. Its result is the exit status (0 to 255). There are no strings, structs, tuples, arrays, `for`, `while`, `match` or `return`: use byte buffers, several parameters, and loops. The body of a definition is one expression: `let x := e; rest`, `if c then a else b`, `&&`, `||`, `!`. Define a function above its first use. At most 8 parameters. Names are unique within a function. A constant is `def limit() : u64 := 1024`.
+
+| Operation | Meaning and proof duty |
+|---|---|
+| `byteBuf(n)` | New owned buffer of `n` zero bytes, `n <= 2^44` |
+| `byteBufLen(b)`, `byteBufGet(b, i)` | Length; byte `i`, needs `i < byteBufLen(b)` |
+| `byteBufSet(b, i, x)`, `byteBufPush(b, x)` | Take `b`, return the changed buffer. A push needs length `< 2^44` |
+| `byteBufGet64(b, w)`, `byteBufSet64(b, w, x)` | 64-bit word number `w` (**not** a byte offset), needs `w * 8 + 8 <= byteBufLen(b)`. Use it for arrays of `u64` |
+| `byteBufAppend(b, s)`, `byteBufGrow(b, n)`, `byteBufTrunc(b, n)` | Add a slice; make the length at least `n`; cut it to `n` |
+| `byteBufDrop(b)` | Free now. Needed for an owned local before a self-call, otherwise the loop uses stack |
+| `byteBufBytes(b)`, `byteBufSlice(b, lo, hi)` | Read-only `Bytes`. Needs `lo <= hi <= byteBufLen(b)` |
+| `byteBufMutBytes(b)`, `byteBufMut(b, lo, hi)` | Writable `MutBytes`; use it directly as a call argument |
+| `lit("text\n")` | `Bytes` of a constant ASCII text. Bind it with `let` before `byteLen` |
+| `byteLen(s)`, `byteGet(s, i)`, `byteSlice(s, lo, hi)`, `byteSet(m, i, x)` | On `Bytes`; `byteSet` on `MutBytes`. `byteGet64(s, i)` takes a **byte** offset |
+| `Io.read(Io.stdin, m)`, `Io.write(Io.stdout, s)` | Bytes moved, 0 at the end. May move fewer than asked. Throw `Io.Denied`, `Io.Invalid`, `Io.Failure` |
+| `Bit.add`, `Bit.sub`, `Bit.mul`, `Bit.and`, `Bit.or`, `Bit.xor`, `Bit.shl`, `Bit.shr` | Wrap instead of asking for a proof. A shift needs a count `< 64`. Signed values are two's complement |
+
+An owned buffer moves: after `let c := byteBufPush(b, 1)`, use `c`, not `b`. If one branch passes `b` on, the other must return or drop it. A helper that only reads takes `Bytes`.
+
+After `let x := try f() catch E then v;`, the handler leaves the **whole function** with `v`; `v` is not bound to `x`. Put each fallible call in a small function, as below.
+
+This program is `examples/stdin.fire`. Copy its first four functions for input and output.
+
+```fire
+-- Sum the decimal numbers on standard input: `printf '12 x 30\n' | ./stdin`
+-- prints `2 numbers, sum 42`. Any byte that is not a digit is a separator.
+
+-- A handler that follows `let` leaves the whole function, so each fallible
+-- call sits in a small function of its own. 0 stands for end of file or error.
+def readSome(dst: MutBytes) : u64 uses [Io]
+  ensures result <= byteLen(dst)
+:= try Io.read(Io.stdin, dst)
+  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+def writeSome(s: Bytes) : u64 uses [Io]
+  ensures result <= byteLen(s)
+:= try Io.write(Io.stdout, s)
+  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def readAll(b: ByteBuf) : ByteBuf uses [Io] :=
+  let n := byteBufLen(b);
+  if n > 1000000000 then b
+  else
+    let g := byteBufGrow(b, n + 65536);
+    let got := readSome(byteBufMut(g, n, n + 65536));
+    let t := byteBufTrunc(g, n + got);
+    if got = 0 then t else readAll(t)
+
+-- True when all of s[at..] was written.
+partial def writeAll(s: Bytes, at: u64) : bool uses [Io]
+  requires at <= byteLen(s)
+:= if at = byteLen(s) then true
+  else
+    let n := writeSome(byteSlice(s, at, byteLen(s)));
+    if n = 0 then false else writeAll(s, at + n)
+
+-- x in decimal, at most k digits. A u64 needs 20.
+partial def pushNumber(b: ByteBuf, x: u64, k: u64) : ByteBuf
+  requires byteBufLen(b) <= 1000000 && k <= 20
+  ensures byteBufLen(result) <= byteBufLen(b) + k
+:= if k = 0 then b
+  else if x < 10 then byteBufPush(b, 48 + x)
+  else byteBufPush(pushNumber(b, x / 10, k - 1), 48 + x % 10)
+
+def digit(c: u64) : bool := c >= 48 && c <= 57
+
+-- One past the number that starts at i.
+partial def numberEnd(s: Bytes, i: u64) : u64
+  requires i <= byteLen(s)
+  ensures i <= result && result <= byteLen(s)
+:= if i < byteLen(s) && digit(byteGet(s, i)) then numberEnd(s, i + 1) else i
+
+-- Value of the digits s[i..j], modulo 2^64.
+partial def number(s: Bytes, i: u64, j: u64, x: u64) : u64
+  requires i <= j && j <= byteLen(s)
+:= if i = j then x
+  else number(s, i + 1, j, Bit.add(Bit.mul(x, 10), Bit.sub(byteGet(s, i), 48)))
+
+partial def report(count: u64, sum: u64) : u64 uses [Io] :=
+  let a := pushNumber(byteBuf(0), count, 20);
+  let b := byteBufAppend(a, lit(" numbers, sum "));
+  let c := byteBufPush(pushNumber(b, sum, 20), 10);
+  if writeAll(byteBufBytes(c), 0) then 0 else 1
+
+partial def scan(s: Bytes, i: u64, count: u64, sum: u64) : u64 uses [Io]
+  requires i <= byteLen(s) && count <= i
+:= if i = byteLen(s) then report(count, sum)
+  else if digit(byteGet(s, i)) then
+    let j := numberEnd(s, i + 1);
+    scan(s, j, count + 1, Bit.add(sum, number(s, i, j, 0)))
+  else scan(s, i + 1, count, sum)
+
+partial def main() : u64 uses [Io] :=
+  let input := readAll(byteBuf(0));
+  scan(byteBufBytes(input), 0, 0, 0)
+```
+
+If a proof fails, the message names the line. Add the missing fact as a `requires` on the loop, an `ensures` on the function that produced the value, or an `if` that handles the other case.
+
 ### Keep contracts honest
 
 - **Do not weaken the spec to pass:** Never turn a failing `fire check` green by weakening `ensures`, strengthening `requires`, deleting `theorem`s, or switching to `partial def` / `--system` unless explicitly asked. Fix the implementation or clarify the intended domain first.

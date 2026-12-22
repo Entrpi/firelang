@@ -114,6 +114,7 @@ Exact `ByteBuf`, `Stat`, and `lit` operations:
 | `92` | `byteBufCopy(dst: ByteBuf, dOff: u64, src: Bytes, sOff: u64, n: u64) : ByteBuf` | Moves `dst`, borrows `src`; req in-bounds spans | `fire_os_buf_copy` |
 | `93` | `byteBufDrop(b: ByteBuf) : u64` | Consumes `b` explicitly | `fire_os_buf_free` (`munmap` if `error > 0`) |
 | `94` | `byteBufSlice(b: ByteBuf, lo: u64, hi: u64) : Bytes` | Shared borrow of named `b`; req `lo <= hi <= byteBufLen(b)` | Stack `{ data + lo, hi - lo }` |
+| `94` | `byteSlice(s: Bytes, lo: u64, hi: u64) : Bytes` | Part of a named slice; req `lo <= hi <= byteLen(s)`. A loop cannot pass it to itself | Stack `{ ptr + lo, hi - lo }` |
 | `95` | `byteBufMut(b: ByteBuf, lo: u64, hi: u64) : MutBytes` | Exclusive mutable borrow of named `b`; req `lo <= hi <= byteBufLen(b)` | Stack `{ data + lo, hi - lo }` |
 | `96` | `mutBuf(b: ByteBuf) : MutByteBuf` | Exclusive mutable borrow of named `b` | Passes `b` pointer |
 | `97` | `byteBufPush(b: ByteBuf, byte: u64) : ByteBuf` | Moves `b`, appends 1 byte; req `byteBufLen(b) < 2^44` | Inline fast path (`len < cap`), else `fire_os_buf_push` |
@@ -197,22 +198,26 @@ These optimizations are completely general (zero benchmark-shape matchers):
 
 ## 6. Example Pure-Fire Standalone CLI
 
+`examples/stdin.fire` is a complete program: it reads all input, handles partial writes and reports write errors. A program with arguments:
+
 ```fire
-partial def writeAll(fd: u64, s: Bytes, off: u64) : u64 uses [Io]
-  requires off <= byteLen(s)
-:=
-  if off = byteLen(s) then 0 else
-  let n := try Io.write(fd, s)
-           catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0;
-  if n = 0 || n > byteLen(s) - off then 1 else writeAll(fd, s, off + n)
+def writeSome(s: Bytes) : u64 uses [Io]
+  ensures result <= byteLen(s)
+:= try Io.write(Io.stdout, s)
+  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def writeAll(s: Bytes, at: u64) : u64 uses [Io]
+  requires at <= byteLen(s)
+:= if at = byteLen(s) then 0
+  else
+    let n := writeSome(byteSlice(s, at, byteLen(s)));
+    if n = 0 then 1 else writeAll(s, at + n)
 
 partial def main() : u64 uses [Cli, Io] :=
-  let out := byteBuf(0);
-  let out2 := byteBufAppend(out, lit("argc="));
-  let f := Float.fromU64(Cli.argc());
-  let rc := Float.format(f, lit("%.0f"), mutBuf(out2));
-  let out3 := if byteBufLen(out2) < 1048576 then byteBufPush(out2, 10) else out2;
-  if rc != 0 then 2 else writeAll(Io.stdout, byteBufBytes(out3), 0)
+  let out := byteBufAppend(byteBuf(0), lit("argc="));
+  let rc := Float.format(Float.fromU64(Cli.argc()), lit("%.0f"), mutBuf(out));
+  let line := if byteBufLen(out) < 1000 then byteBufPush(out, 10) else out;
+  if rc != 0 then 2 else writeAll(byteBufBytes(line), 0)
 ```
 Build & inspect trust manifest:
 ```sh

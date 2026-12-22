@@ -146,6 +146,8 @@ partial def find(b: Bytes, i: u64, c: u64) : u64
 - State it for a returned buffer as well, such as `ensures byteBufLen(result) = n`. It saves the caller a length test.
 - A partial definition cannot be called in a contract or theorem, and one with a `MutByteBuf` or `MutStat` parameter cannot have `ensures`. Contracts cannot read the bytes of a `MutBytes`.
 
+A program that reads input is a loop too. See `examples/stdin.fire`, and the operation table in [the skill file](../web/public/skill.md).
+
 ### Owned buffers and parallel updates
 
 Run `./fire run examples/ownership.fire` from a source checkout. Fire proves that the [example](../examples/ownership.fire) returns `42` for every nonzero length if allocation succeeds. Try changing `buffer(n)` in the destination to `input`: the compiler rejects the overlapping read and write before running any workers.
