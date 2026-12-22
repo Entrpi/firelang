@@ -157,6 +157,12 @@ def pinned():
             source='''if i >= n then a else let v := Float.mul(t, a); let w := v;
   main(i + 1, n, s, a, v, t)''',
             ref='if (i >= n) return a; u64 v = fmul(t, a); i++; b = a; a = s; s = v;'),
+        'shared-xmm-let-used': Program('i n a b s t', doubles=True,
+            inputs='x[0] = 0; x[1] = rnd() % 5; x[2] = dbl(3); x[3] = dbl(5); x[4] = dbl(7); x[5] = dbl(2);',
+            source='''if i >= n then Float.add(a, b) else let v := Float.mul(t, a); let w := v; let x := Float.add(w, b);
+  let y := Float.add(s, t); main(i + 1, n, Float.add(v, y), Float.mul(x, y), s, t)''',
+            ref='''if (i >= n) return fadd(a, b); u64 v = fmul(t, a); u64 y = fadd(s, t);
+b = fmul(fadd(v, b), y); a = fadd(v, y); i++;'''),
         # x64 tested bounds once for the last index and evaluated `d` from a byte it had not loaded.
         'decimal-parser': Program('i stop acc', 'a', inputs='digits(a1); x[0] = rnd() % 3; x[1] = rnd() % 40; x[2] = 0;',
             source='''if i >= stop || i >= byteLen(a) then acc else
