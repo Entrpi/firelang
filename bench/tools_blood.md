@@ -1,10 +1,23 @@
 # Compare the five Fire utilities with Blood
 
-On Apple Silicon, start from the same setup as [the Fire utility suite](../examples/tools/README.md#reproduce-the-comparison). Use the local bootstrapped compiler, cJSON, Python 3.9 or newer, macOS command line tools, ripgrep, fd, jq and the system versions of find, stat and awk.
+> **Notice — Retired Historical Synthetic Experiment**
+>
+> The December 2026 comparison recorded below is a **retired historical synthetic experiment** and is **not** a valid apples-to-apples benchmark. Specifically:
+> - **Subset CLIs vs. full drop-ins:** The benchmarked Fire tools implemented narrow command subsets with harness output normalizations (replacing `\t` with space for `fdu`, comparing regular-file byte totals against `find + stat + awk` instead of `du`, literal-only `fgrep`, no `.gitignore`/regex in `ffd`, <1 MiB single-value `fjq`, unsigned integer `sum($N)`/`{print $N}` in `fawk`), rather than drop-in parity with `bgrep`, `bfd`, `bdu`, `bjq`, `bawk`, or upstream tools.
+> - **Benchmark-tuned fast paths & synthetic uniform fixtures:** Both the tools and compiler (`bootstrap/neon_bytes.fire`) included fast paths specialized for the uniform test inputs (`sensor,21\nsensor,20\n`, compact single-key JSON, flat generated trees).
+> - **Unmatched concurrency:** `fawk` and single-file `fgrep` dispatched up to 12 worker threads on single-file sequential inputs against single-threaded reference and Blood runs.
+> - **C driver architecture:** The executables ran `main()`, CLI parsing, I/O, threading, and private Darwin directory calls inside a ~3,000-line C driver (`examples/tools/core/tools_os.c`) calling Fire `--lib` kernels rather than standalone pure-Fire programs.
+> - **Go release kits:** Non-Apple-Silicon release kits (and 0.0.3.2 across all targets) shipped portable Go implementations (`tools/portable/`) rather than native Fire binaries.
+>
+> See [`AGENTS.md`](../AGENTS.md) for Fire's mandatory benchmarking rules and Path 2 commitment to true standalone pure-Fire drop-in CLIs on held-out non-uniform corpora with matched concurrency.
+
+On Apple Silicon, start from the same setup as [the Fire utility suite](../examples/tools/README.md#reproduce-the-comparison). Use the local bootstrapped compiler, Python 3.9 or newer, macOS command line tools, ripgrep, fd, jq and the system versions of find, stat and awk.
 
 ```sh
-python3 -B bench/tools_blood.py     # 14 workloads, 30 rounds
-python3 -B bench/scale_blood.py     # 7 larger ones, 6 rounds
+# Hard-blocked without --allow-retired-synthetic (AGENTS.md rules 4, 12).
+# Do not cite these numbers. Use bench/dropin/ instead.
+python3 -B bench/tools_blood.py --allow-retired-synthetic     # 14 workloads, 30 rounds
+python3 -B bench/scale_blood.py --allow-retired-synthetic     # 7 larger ones, 6 rounds
 python3 -B bench/tool_scorecard.py dist/bench/Fire-vs-Blood.json dist/bench/Fire-vs-Blood.html
 ```
 

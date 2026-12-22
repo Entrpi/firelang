@@ -2,94 +2,47 @@
 -- Only evaluate closed word arithmetic. Never enter another function, inspect
 -- memory, or speculate across a branch. Parameter P[3] and expression E[13]
 -- are scratch until register assignment; a failed attempt changes no code.
-partial def foldArgs(p: u64, arg: u64, atoms: bool) : bool :=
-  if p = 0 then arg = 0 else
-  if arg = 0 || cell(p + 1) != 1 || (cell(arg) != 1 && (!atoms || cell(arg) != 5)) then false else
-  let value := put(p + 3, if atoms then arg else wordValue(cell(arg + 1)));
-  foldArgs(cell(p + 2), cell(arg + 5), atoms)
-
-partial def foldWord(e: u64) : bool :=
-  let op := cell(e);
-  if cell(e + 6) != 1 then false else
-  if op = 1 || op = 5 then (
-    let value := put(e + 13, if op = 1 then wordValue(cell(e + 1)) else loopRef(e));
-    true) else
-  if op != 7 && (op < 10 || op > 14) then false else
-  let a := cell(e + 2);
-  let b := cell(e + 3);
-  if !foldWord(a) then false else
-  let x := cell(a + 13);
-  let bind := if op = 7 then put(e + 13, x) else 0;
-  if !foldWord(b) then false else
-  let y := cell(b + 13);
-  if op >= 13 && y = 0 then false else
-  let value := put(e + 13, if op = 7 then y else if op = 10 then x + y else
-    if op = 11 then x - y else if op = 12 then x * y else if op = 13 then x / y else x % y);
-  true
-
-partial def foldCall(e: u64, d: u64) : bool :=
-  if cell(d + 3) != 1 || !foldArgs(cell(d + 2), cell(e + 2), false) || !foldWord(cell(d + 6)) then false else
-  -- A synthetic zero-length decimal token keeps the source position but
-  -- carries the computed u64 directly. Preserve the argument-list link.
-  let token := alloc(3);
-  let at := put(token, pos(cell(e + 1)));
-  let value := put(token + 2, cell(cell(d + 6) + 13));
-  let literalOp := put(e, 1);
-  let number := put(e + 1, token);
-  let args := put(e + 2, 0);
-  let callee := put(e + 7, 0);
-  true
-
+partial def y1(p:u64,b:u64,c:bool):bool:=if p=0 then b=0 else if b=0||cell(p+1)!=1||(cell(b)!=1&&(!c||cell(b)!=5))then false else let a:=put(p+3,if c then b else aA(cell(b+1)));y1(cell(p+2),cell(b+5),c)
+partial def ZY(e:u64):bool:=let f:=cell(e);if cell(e+6)!=1 then false else if f=1||f=5 then(let c:=put(e+13,if f=1 then aA(cell(e+1))else loopRef(e));true)else if f!=7&&(f<10||f>14)then false else let a:=cell(e+2);let b:=cell(e+3);if!ZY(a)then false else let x:=cell(a+13);let d:=if f=7 then put(e+13,x)else 0;if!ZY(b)then false else let y:=cell(b+13);if f>=13&&y=0 then false else let c:=put(e+13,if f=7 then y else if f=10 then x+y else if f=11 then x-y else if f=12 then x*y else if f=13 then x/y else x%y);true
+-- A synthetic zero-length decimal b keeps the source position but
+-- carries the computed u64 directly. Preserve the argument-list link.
 -- Count down a node budget, rejecting non-word trees. In a candidate
 -- helper also exclude bindings, calls, strings, branches and memory.
-partial def foldRoom(e: u64, n: u64, helper: bool) : u64 :=
-  if e = 0 || n = 0 then n else
-  let op := cell(e);
-  if op >= 30 || cell(e + 6) > 2 || (helper && op != 1 && op != 5 && (op < 10 || op > 20)) then 0 else
-  let a := foldRoom(cell(e + 2), n - 1, helper);
-  let b := foldRoom(cell(e + 3), a, helper);
-  let c := foldRoom(cell(e + 4), b, helper);
-  foldRoom(cell(e + 5), c, helper)
-
--- No local bindings in the helper: E[7] identifies the exact parameter
--- whose P[3] holds the caller's atom. Clone every use with its own scratch
--- slots, never the atom's sibling link. Only the call keeps its E[5].
-partial def foldCopy(srcNode: u64, dst: u64) : u64 :=
-  if srcNode = 0 then 0 else
-  let from := if cell(srcNode) = 5 then loopRef(srcNode) else srcNode;
-  let e := if dst = 0 then alloc(14) else dst;
-  let op := put(e, cell(from));
-  let token := put(e + 1, cell(from + 1));
-  let left := put(e + 2, foldCopy(cell(from + 2), 0));
-  let right := put(e + 3, foldCopy(cell(from + 3), 0));
-  let ty := put(e + 6, cell(from + 6));
-  let ref := put(e + 7, cell(from + 7));
-  let mode := put(e + 8, cell(from + 8));
-  e
-
-partial def foldInline(e: u64, d: u64) : bool :=
-  let body := cell(d + 6);
-  if cell(d + 2) = 0 || cell(body) < 10 || foldRoom(body, 6, true) = 0 ||
-     !foldArgs(cell(d + 2), cell(e + 2), true) then false else
-  let copy := foldCopy(body, e);
-  true
-
--- Checked inlining (PR #9), after proofs and before either backend binds
--- registers. The call discharged the helper's requirements, so E[8] still
--- holds after atom substitution. Leave the original definition available.
-partial def foldChecked(e: u64) : u64 :=
-  if e = 0 then 0 else
-  let callee := if cell(e) = 6 then cell(e + 7) else 0;
-  let copied := callee != 0 && cell(callee) <= 2 && cell(callee + 13) = 0 && cell(callee + 15) = 0 && foldInline(e, callee);
-  let left := if copied then 0 else foldChecked(cell(e + 2));
-  let right := if copied then 0 else foldChecked(cell(e + 3));
-  let alt := foldChecked(cell(e + 4));
-  foldChecked(cell(e + 5))
-
--- Reserve room for frame fallback. Skip maps, grids and non-word trees.
-partial def foldCheckedAll(d: u64) : u64 :=
-  if d = 0 then 0 else
-  let body := cell(d + 6);
-  let small := cell(d) <= 2 && cell(d + 13) = 0 && cell(d + 15) = 0 && foldRoom(body, 161, false) != 0;
-  let copied := if small then foldChecked(body) else 0;
-  foldCheckedAll(cell(d + 7))
+-- Wrapping bit ops (136..144) are word trees with an argument list at E[2].
+partial def foldCall(e:u64,d:u64):bool:=if cell(d+3)!=1||!y1(cell(d+2),cell(e+2),false)||!ZY(cell(d+6))then false else let b:=alloc(3);let a:=put(b,pos(cell(e+1)));let c:=put(b+2,cell(cell(d+6)+13));let f:=put(e,1);let g:=put(e+1,b);let h:=put(e+2,0);let i:=put(e+7,0);true
+-- Non-helper walks may include ByteBuf, float, wrapping bit ops and lets so
+-- tiny helpers (slot, mix, ...) are still inlined into those bodies.
+partial def y2(a:u64):bool:=a=1||a=5||(a>=10&&a<=22)||(a>=136&&a<=144)
+partial def foldWalkOk(a:u64):bool:=a<30||a=86||a=88||a=89||a=121||a=122||a=127||(a>=136&&a<=144)||a=146
+-- Argument lists live in E[2] for calls, slice/ByteBuf reads, Float.* and bit ops.
+partial def foldRoom(e:u64,n:u64,d:bool):u64:=if e=0||n=0 then n else let f:=cell(e);let g:=cell(e+6);if(g>2&&g!=12)||(d&&!y2(f))||(!d&&!foldWalkOk(f))then 0 else let a:=foldRoom(cell(e+2),n-1,d);let b:=foldRoom(cell(e+3),a,d);let c:=foldRoom(cell(e+4),b,d);foldRoom(cell(e+5),c,d)
+partial def foldSibOp(a:u64):bool:=a=6||a=44||a=82||a=86||a=87||a=88||a=121||a=127||a=132||a=134||(a>=136&&a<=144)||a=146
+-- Substitute only refs to this helper's parameters. Outer-function refs
+-- keep their binders. Sibling links always come from the helper tree so
+-- bitMul(x, 8) keeps the 8 after x is replaced.
+partial def ZM(p:u64,b:u64):bool:=if p=0||b=0 then false else p=b||ZM(cell(p+2),b)
+partial def foldCopy(j:u64,m:u64,l:bool,k:u64):u64:=if j=0 then 0 else let b:=if cell(j)=5 then cell(j+7)else 0;if ZM(k,b)then(let e:=foldCopy(cell(b+3),m,false,0);let a:=if l then put(e+5,foldCopy(cell(j+5),0,true,k))else 0;e)else let e:=if m=0 then alloc(14)else m;let a:=cell(j);let n:=put(e,a);let c:=put(e+1,cell(j+1));let d:=put(e+2,foldCopy(cell(j+2),0,foldSibOp(a),k));let f:=put(e+3,foldCopy(cell(j+3),0,false,k));let o:=put(e+6,cell(j+6));let h:=put(e+7,cell(j+7));let g:=put(e+8,cell(j+8));let i:=if l then put(e+5,foldCopy(cell(j+5),0,true,k))else 0;e
+partial def y0(e:u64,p:u64):u64:=if e=0 then 0 else(if cell(e)=5&&cell(e+7)=p then 1 else 0)+y0(cell(e+2),p)+y0(cell(e+3),p)+y0(cell(e+5),p)
+partial def y3(e:u64):bool:=let o:=cell(e);o=1||o=2||o=3||o=5||((o=43||o=81||o=84||o=86||o=87)&&cell(cell(e+2))=5)
+-- Bind each helper parameter to an atom, cheap length op, or single-use pure
+-- expression. wordOob(i, byteBufLen(a)) inlines; if/let/MutBytes/multi-use stay calls.
+partial def foldOk(e:u64,w:bool):bool:=if e=0 then true else let o:=cell(e);let a:=if cell(e+6)=3 then false else if o=1||o=2||o=3||o=5 then true else if o=9||o=43||o=81||o=84||o=86||o=87||o=99 then foldOk(cell(e+2),false)else if o>=10&&o<=23 then foldOk(cell(e+2),false)&&foldOk(cell(e+3),false)else if o=44||o=88||o=121||(o>=136&&o<=144)||(o=127&&cell(e+8)!=15)then foldOk(cell(e+2),true)else if o=82||o=132||o=134||o=146 then cell(cell(e+2)+6)=9&&foldOk(cell(e+2),true)else false;a&&(!w||foldOk(cell(e+5),true))
+partial def foldBind(p:u64,c:u64,b:u64):bool:=if p=0 then c=0 else if c=0||cell(p+1)>2||cell(c+6)>2 then false else if!y3(c)&&(y0(b,p)>1||!foldOk(c,false))then false else let a:=put(p+3,c);foldBind(cell(p+2),cell(c+5),b)
+partial def Zq(p:u64):u64:=if p=0 then 0 else let a:=alloc(2);let v:=put(a,cell(p+3));let b:=put(a+1,Zq(cell(p+2)));a
+partial def Z8(p:u64,a:u64):u64:=if p=0 then 0 else let v:=put(p+3,cell(a));Z8(cell(p+2),cell(a+1))
+-- Fold arguments first so slotI() becomes a literal before wordOob inlines.
+partial def foldInline(e:u64,d:u64):bool:=let b:=cell(d+6);let c:=cell(d+2);if c=0||cell(b)<10||foldRoom(b,16,true)=0 then false else let f:=Zq(c);if!foldBind(c,cell(e+2),b)then(let a:=Z8(c,f);false)else let g:=foldCopy(b,e,false,c);let a:=Z8(c,f);true
+-- Walk every checked word function so tiny helpers inline into large
+-- ByteBuf/float loops too. Skip maps, grids and captured environments.
+partial def Zb(e:u64):u64:=if e=0 then 0 else let a:=Zb(cell(e+2));let b:=Zb(cell(e+3));let d:=Zb(cell(e+4));let f:=Zb(cell(e+5));let c:=if cell(e)=6 then cell(e+7)else 0;let g:=c!=0&&cell(c)<=2&&cell(c+13)=0&&cell(c+15)=0&&(foldCall(e,c)||foldInline(e,c));0
+-- System-mode constant folding & small pure helper inlining.
+partial def foldCheckedAll(d:u64):u64:=if d=0 then 0 else let a:=cell(d+6);let b:=cell(d)<=2&&cell(d+13)=0&&cell(d+15)=0;let c:=if b then Zb(a)else 0;foldCheckedAll(cell(d+7))
+partial def Zr(t:u64):bool:=a6(t,"rtLoad")||a6(t,"rtByte")||a6(t,"rtHalf")||a6(t,"rtWord")
+partial def Z2(e:u64,b:u64,a:bool):u64:=if e=0||b=0 then b else let d:=cell(e);if cell(e+6)>2 then 0 else if d=1||d=2||d=3||d=5 then(if a then Z2(cell(e+5),b-1,true)else b-1)else if d=6 then(if cell(e+7)!=0||!Zr(cell(e+1))then 0 else let c:=Z2(cell(e+2),b-1,true);if c!=0&&a then Z2(cell(e+5),c,true)else c)else if d=8 then(let c:=Z2(cell(e+2),b-1,false);let f:=if c=0 then 0 else Z2(cell(e+3),c,false);let g:=if f=0 then 0 else Z2(cell(e+4),f,false);if g!=0&&a then Z2(cell(e+5),g,true)else g)else if d=9 then(let c:=Z2(cell(e+2),b-1,false);if c!=0&&a then Z2(cell(e+5),c,true)else c)else if d>=10&&d<=22 then(let c:=Z2(cell(e+2),b-1,false);let f:=if c=0 then 0 else Z2(cell(e+3),c,false);if f!=0&&a then Z2(cell(e+5),f,true)else f)else if d>=136&&d<=144 then(let c:=Z2(cell(e+2),b-1,true);if c!=0&&a then Z2(cell(e+5),c,true)else c)else 0
+partial def ZN(p:u64,b:u64):bool:=if p=0 then b=0 else if b=0||cell(p+1)>2||cell(b+6)>2 then false else let c:=cell(b);if c!=1&&c!=2&&c!=3&&c!=5 then false else let a:=put(p+3,b);ZN(cell(p+2),cell(b+5))
+partial def Zc(k:u64,m:u64,l:bool):u64:=if k=0 then 0 else let a:=cell(k)=5;let b:=if a then loopRef(k)else k;let f:=cell(b);let e:=if m=0 then alloc(14)else m;let r:=put(e,f);let c:=put(e+1,cell(b+1));let n:=put(e+2,if a then 0 else Zc(cell(b+2),0,f=6||(f>=136&&f<=144)));let o:=put(e+3,if a then 0 else Zc(cell(b+3),0,false));let p:=put(e+4,if a then 0 else Zc(cell(b+4),0,false));let q:=if l then put(e+5,Zc(cell(k+5),0,true))else 0;let s:=put(e+6,cell(b+6));let g:=put(e+7,cell(b+7));let d:=put(e+8,cell(b+8));let h:=put(e+11,0);let i:=put(e+12,0);let j:=put(e+13,0);e
+partial def ZX(e:u64,d:u64,l:u64,k:u64):bool:=if d=0||cell(d)>2||cell(d+3)>2||cell(d+13)!=0||cell(d+15)!=0 then false else let b:=cell(d+6);let h:=cell(b);if cell(d+2)=0&&h>=1&&h<=3 then(let o:=put(e,h);let t:=put(e+1,cell(b+1));let a:=put(e+2,0);let c:=put(e+7,0);true)else if foldCall(e,d)then true else if d=l||cell(d+2)=0 then false else let i:=rtLoad(k);if i=0 then false else let f:=Z2(b,13,false);if f=0 then false else let g:=13-f;if g>i||!ZN(cell(d+2),cell(e+2))then false else let j:=rtStore(k,i-g);let m:=Zc(b,e,false);true
+partial def Z4(e:u64,n:u64):u64:=if e=0||n>=340 then n else let a:=cell(e);if a<=5 then Z4(cell(e+5),n+1)else let b:=Z4(cell(e+2),n+1);let c:=if a=7||(a>=8&&a<=23)||a=31 then Z4(cell(e+3),b)else b;let d:=if a=8 then Z4(cell(e+4),c)else c;Z4(cell(e+5),d)
+partial def Zd(e:u64,c:u64,b:u64):u64:=if e=0 then 0 else let d:=cell(e);let f:=if d>=6 then Zd(cell(e+2),c,b)else 0;let g:=if d=7||(d>=8&&d<=23)||d=31 then Zd(cell(e+3),c,b)else 0;let h:=if d=8 then Zd(cell(e+4),c,b)else 0;let a:=if d=6&&cell(e+7)!=0 then ZX(e,cell(e+7),c,b)else false;Zd(cell(e+5),c,b)
+partial def Zf(d:u64,e:u64):u64:=if d=0 then 0 else let a:=if cell(d)<=2&&cell(d+13)=0&&cell(d+15)=0 then(let c:=Z4(cell(d+6),0);let b:=rtStore(e,if c<340 then 340-c else 0);Zd(cell(d+6),d,e))else 0;Zf(cell(d+7),e)
+partial def foldSystemAll(d:u64):u64:=let a:=rtRoot()+alloc(1)*8;let b:=Zf(d,a);Zf(d,a)

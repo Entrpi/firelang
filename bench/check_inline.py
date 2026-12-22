@@ -34,12 +34,12 @@ BELOW = '''def below(a: u64, b: u64) : bool := a < b
 
 def pick(a: u64, b: u64) : u64 := if below(a, b) then a else b
 '''
-# Seven nodes: over the helper budget, so the call must survive.
-LARGE = '''def halves(a: u64, b: u64) : u64 := a / 2 + b / 2
+# Over the helper node budget (16), so the call must survive.
+LARGE = '''def halves(a: u64, b: u64) : u64 := a / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 + b / 2
 
 def twice(a: u64, b: u64) : u64 := halves(a, b) / 2 + halves(b, a) / 2
 '''
-# A compound argument is not an atom: copying it could duplicate work.
+# A compound argument used once is substituted (a+a is not duplicated).
 COMPOUND = '''def bump(a: u64) : u64
   requires a < 1000
 := a * 3 + 1
@@ -47,6 +47,56 @@ COMPOUND = '''def bump(a: u64) : u64
 def outer(a: u64) : u64
   requires a < 500
 := bump(a + a)
+'''
+# Branching, let-bound, and multi-use compound arguments must stay calls.
+IF_ARG = '''def inc(c: u64) : u64
+  requires c < 100
+:= c + 1
+
+def pickInc(x: u64) : u64
+  requires x < 50
+:= inc(if x = 0 then 1 else x)
+'''
+LET_ARG = '''def inc(c: u64) : u64
+  requires c < 100
+:= c + 1
+
+def letInc(x: u64) : u64
+  requires x < 50
+:= inc(let y := x + 1; y)
+'''
+MULTI_USE = '''def dbl(a: u64) : u64
+  requires a < 500
+:= a + a
+
+def outer(a: u64) : u64
+  requires a < 250
+:= dbl(a + 1)
+'''
+# Inlined single-use slice reads must preserve their index sibling chain.
+BYTE_GET_ARG = '''def isA(c: u64) : bool := c = 65
+
+def id(x: u64) : u64 := x
+
+def checkAt(s: Bytes, i: u64) : u64
+  requires i < byteLen(s)
+:= let t := id(i); if isA(byteGet(s, t)) then 42 else 7
+
+def runByte(i: u64) : u64
+  requires i < 2
+:= checkAt(lit("BA"), i)
+'''
+BYTE_GET64_ARG = '''def lo8(x: u64) : u64 := bitAnd(x, 255)
+
+def id(x: u64) : u64 := x
+
+def pickByte(s: Bytes, off: u64) : u64
+  requires byteLen(s) >= 8 && off <= byteLen(s) - 8
+:= let o := id(off); lo8(byteGet64(s, o))
+
+def runGet64(off: u64) : u64
+  requires off <= 8
+:= pickByte(lit("01234567A1234567"), off)
 '''
 
 
@@ -66,9 +116,15 @@ CASES = [
         for i, n in [(M-2, M+3), (2**64-3, 2**64-1)]]),
     ('bool', BELOW, 1, [(f'pick({a}, {b})', min(a, b))
                         for a, b in [(0, 0), (1, 2), (2, 1), (18446744073709551615, 0), (7, 18446744073709551615)]]),
-    ('large', LARGE, 0, [(f'twice({a}, {b})', (a // 2 + b // 2) // 2 * 2)
+    ('large', LARGE, 0, [(f'twice({a}, {b})',
+                          ((a // (1 << 16) + b // 2) // 2 + (b // (1 << 16) + a // 2) // 2))
                          for a, b in [(0, 0), (9, 5), (18446744073709551615, 18446744073709551615)]]),
-    ('compound', COMPOUND, 0, [(f'outer({a})', (a + a) * 3 + 1) for a in [0, 1, 499]]),
+    ('compound', COMPOUND, 1, [(f'outer({a})', (a + a) * 3 + 1) for a in [0, 1, 499]]),
+    ('if_arg', IF_ARG, 0, [('pickInc(0)', 2), ('pickInc(5)', 6), ('pickInc(49)', 50)]),
+    ('let_arg', LET_ARG, 0, [('letInc(0)', 2), ('letInc(5)', 7), ('letInc(48)', 50)]),
+    ('multi_use', MULTI_USE, 0, [('outer(0)', 2), ('outer(5)', 12), ('outer(249)', 500)]),
+    ('byte_get_arg', BYTE_GET_ARG, 1, [('runByte(0)', 7), ('runByte(1)', 42)]),
+    ('byte_get64_arg', BYTE_GET64_ARG, 1, [('runGet64(0)', 48), ('runGet64(8)', 65)]),
 ]
 
 

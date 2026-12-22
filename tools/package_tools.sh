@@ -1,4 +1,4 @@
 #!/bin/sh
-# Offline packaging; Windows builders can invoke the same Python entry point.
+# Offline cross-build from a bootstrapped Fire checkout with Zig on PATH.
 set -eu
 exec python3 -I "$(dirname "$0")/portable/package.py" "$@"

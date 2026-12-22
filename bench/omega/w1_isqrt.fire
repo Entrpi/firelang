@@ -1,0 +1,42 @@
+partial def refine(x: u64, y: u64, q: u64) : u64
+  requires y > 0 && y <= 4294967296
+:= if q >= y then y else
+  let half := (q + y) / 2;
+  let next := if half > 0 then half else 1;
+  refine(x, next, x / next)
+
+partial def isqrt(x: u64) : u64 :=
+  if x < 2 then x else
+  let y :=
+    if x < 4294967296 then
+      (if x < 65536 then
+        (if x < 256 then
+          (if x < 16 then (if x < 4 then 2 else 4) else (if x < 64 then 8 else 16))
+        else
+          (if x < 4096 then (if x < 1024 then 32 else 64) else (if x < 16384 then 128 else 256)))
+      else
+        (if x < 16777216 then
+          (if x < 1048576 then (if x < 262144 then 512 else 1024) else (if x < 4194304 then 2048 else 4096))
+        else
+          (if x < 268435456 then (if x < 67108864 then 8192 else 16384) else (if x < 1073741824 then 32768 else 65536))))
+    else
+      (if x < 281474976710656 then
+        (if x < 1099511627776 then
+          (if x < 68719476736 then (if x < 17179869184 then 131072 else 262144) else (if x < 274877906944 then 524288 else 1048576))
+        else
+          (if x < 17592186044416 then (if x < 4398046511104 then 2097152 else 4194304) else (if x < 70368744177664 then 8388608 else 16777216)))
+      else
+        (if x < 72057594037927936 then
+          (if x < 4503599627370496 then (if x < 1125899906842624 then 33554432 else 67108864) else (if x < 18014398509481984 then 134217728 else 268435456))
+        else
+          (if x < 1152921504606846976 then (if x < 288230376151711744 then 536870912 else 1073741824) else (if x < 4611686018427387904 then 2147483648 else 4294967296))));
+  refine(x, y, x / y)
+
+partial def run(i: u64, n: u64, s: u64, acc: u64) : u64
+  requires i <= n && n <= 100000000 && s < 2147483648 && acc < 1000000007
+:= if i = n then acc else
+  let ns := (s * 1103515245 + 12345) % 2147483648;
+  let x := ns * 1000003 + i;
+  run(i + 1, n, ns, (acc + (isqrt(x) % 1000000007)) % 1000000007)
+
+#eval run(0, 5000000, 42, 0)

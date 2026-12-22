@@ -1,0 +1,86 @@
+om2
+global abuf uchar 65536
+
+fn adler64 state ulong to ulong
+  a = ulong 0
+  b = ulong 0
+  c = ulong 0
+  d = ulong 0
+  e = ulong 0
+  f = ulong 0
+  g = ulong 0
+  h = ulong 0
+  tot = ulong 0
+  p = ulong 0
+  while lt p 65536 bound 8192
+    a = add a ulong get abuf p
+    b = add b ulong get abuf add p 1
+    c = add c ulong get abuf add p 2
+    d = add d ulong get abuf add p 3
+    e = add e ulong get abuf add p 4
+    f = add f ulong get abuf add p 5
+    g = add g ulong get abuf add p 6
+    h = add h ulong get abuf add p 7
+    t1 = add add a b add c d
+    t2 = add add e f add g h
+    tot = add tot add t1 t2
+    p = add p 8
+  end
+  a0 = and state 65535
+  b0 = shr state 16
+  t1 = add add a b add c d
+  t2 = add add e f add g h
+  s1 = add a0 add t1 t2
+  w1 = add add b mul c 2 add mul d 3 mul e 4
+  w2 = add add mul f 5 mul g 6 mul h 7
+  wsum = sub mul tot 8 add w1 w2
+  s2 = add add b0 mul 65536 a0 wsum
+  ret add rem s1 65521 shl rem s2 65521 16
+end
+
+fn run_adler to ulong
+  st = ulong 1
+  for k ulong 1000 bound 1000
+    st = adler64 st
+  end
+  ret st
+end
+
+fn put_u64 v ulong to void
+  b = new uchar 32 0
+  i = ulong 0
+  if eq v 0
+    put b 0 48
+    i = ulong 1
+  else
+    while gt v 0 bound 32
+      put b i uchar add 48 rem v 10
+      v = div v 10
+      i = add i 1
+    end
+  end
+  o = new uchar 33 0
+  for j ulong i bound 32
+    put o j get b sub sub i 1 j
+  end
+  put o i 10
+  w = write 1 o 0 add i 1
+end
+
+fn main to int
+  for i ulong 65536
+    put abuf i uchar and add mul i 37 13 255
+  end
+  s0 = run_adler
+  put_u64 s0
+  for r ulong 9
+    t0 = monons
+    s = run_adler
+    dt = sub monons t0
+    if ne s s0
+      ret 9
+    end
+    put_u64 ulong dt
+  end
+  ret 0
+end

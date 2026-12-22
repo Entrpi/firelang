@@ -106,7 +106,7 @@ The harness uses a disposable directory and exits inside the POSIX writer at eac
 
 ## Native quickstart for macOS, Linux and Windows
 
-With Fire 0.0.3.5 on your `PATH`, start a project in a new directory:
+With Fire 0.0.3.12 on your `PATH`, start a project in a new directory:
 
 ```sh
 fire --version
@@ -180,6 +180,16 @@ def histogram(n: u64) : Buffer uses [Atomic]
 
 `bench/check_atomics.py` checks the rejected programs, exact totals under contention and the instructions emitted for each target.
 
+### Wrapping `Bit.*` operations
+
+Checked `+`, `-` and `*` on `u64` must prove they stay in range. `Bit.add`, `Bit.sub` and `Bit.mul` are wrapping modulo 2^64 (SMT `bvadd` / `bvsub` / `bvmul`) and compile to `ADD`/`SUB`/`MUL` (ARM64) or `add`/`sub`/`imul` (x64). They sit next to the bitwise ops:
+
+- `Bit.and`, `Bit.or`, `Bit.xor`
+- `Bit.shl`, `Bit.shr` (logical; a constant distance below 64 becomes UBFM / SHR)
+- `ctz` (count trailing zeros; 64 when the word is 0)
+
+On x64 the scalar backend keeps the left operand in `RAX` and the right operand in `R8+r` with REX.B, so `Bit.mul` is `IMUL RAX, r8` — never `IMUL RAX, RAX`. `bench/check_bit_wrap.py` checks wraparound identities for `Bit.add` / `Bit.sub` / `Bit.mul` and that a frame-free `Float.sqrt` loop emits a legal `fsqrt` (not the unallocated 1-source encoding `0x1E62C000`).
+
 ### Parallel agent worktrees
 
 In a trusted Git checkout with a committed project, start at the checkout root:
@@ -199,13 +209,13 @@ On PowerShell use `$worker = firec.cmd worktree add parser` and `firec.cmd -C $w
 Use a **trusted** release directory with the installer, `VERSION`, `SHA256SUMS` and the archive for your OS and CPU. The installer verifies the archive before extracting it, refuses to replace an installation and does not change shell startup files. Checksums detect corruption, not a malicious replacement of the release. Example from this checkout with a local `dist/native` build:
 
 ```sh
-/bin/sh dist/native/install.sh --prefix "$HOME/.local/fire-0.0.3.5"
-export PATH="$HOME/.local/fire-0.0.3.5/bin:$PATH"
+/bin/sh dist/native/install.sh --prefix "$HOME/.local/fire-0.0.3.12"
+export PATH="$HOME/.local/fire-0.0.3.12/bin:$PATH"
 ```
 
 ```powershell
-.\dist\native\install.ps1 -Prefix "$HOME\fire-0.0.3.5"
-$env:Path = "$HOME\fire-0.0.3.5\bin;$env:Path"
+.\dist\native\install.ps1 -Prefix "$HOME\fire-0.0.3.12"
+$env:Path = "$HOME\fire-0.0.3.12\bin;$env:Path"
 ```
 
 Kits include the native compiler, Z3 and the portable linter, not a linker. For `build`, `run`, `test` with examples and `doctor`, install Xcode Command Line Tools on macOS, `cc` and binutils on Linux, or Zig on Windows. Linux also needs compatible glibc and libstdc++; Windows needs the corresponding Visual C++ v14 Redistributable and 64-bit PowerShell. macOS kits are ad-hoc signed, not notarized. Release builds use pinned Z3 4.15.4 archives; Linux x64 targets glibc 2.39 and ARM64 targets glibc 2.34. Build from source with your system libraries for older hosts.
@@ -248,7 +258,7 @@ On Windows:
 
 Both bootstrap paths first produce the current compiler from source, using either the installed compiler or the C11 seed. The driver then compares the stage 2 and 3 objects byte for byte before installing `.fire-build/firec` (`firec.exe` on Windows). This checks reproducibility before linking and signing, not correctness. `./bootstrap/build.sh` automatically selects an installed compiler or the seed.
 
-The compiler itself uses a trusted systems dialect with memory primitives, foreign calls and wrapping words. **Only use `--system` and `--system-scalar` on trusted sources.** Ordinary `./firec` programs go through proof checking. See [SECURITY.md](../SECURITY.md) for this distinction and runtime limits. This first implementation accepts up to eight function arguments, 256 KiB of checked source (512 KiB in trusted system mode) and 4,080 bytes per generated frame. Errors identify source byte offsets. `./firec port` uses the [Zig and Rust translator](tools.md#port-rust-and-zig-functions-to-checked-fire) with the self-hosted checker on Unix; on Windows, pass `--native-check`. Linting, Wasm, Zig library export, C output and counterexample models still use the optional Python tooling.
+The compiler itself uses a trusted systems dialect with memory primitives, foreign calls and wrapping words. **Only use `--system` and `--system-scalar` on trusted sources.** In that dialect, `while cond { stmts }; rest` desugars to a tail-recursive helper. Inside the body, `x := e` introduces or rebinds a local, `x += e` (and `-=`, `*=`, `/=`, `%=`) updates in place, `e[i]` / `e[[i]]` are byte / word indexing, `return e` exits, and parameter and result `: u64` annotations may be omitted. Use assignment, not `let`. Ordinary `./firec` programs go through proof checking. See [SECURITY.md](../SECURITY.md) for this distinction and runtime limits. This first implementation accepts up to eight function arguments, 512 KiB of source (in both checked and trusted system modes) and 4,080 bytes per generated frame. Errors identify source byte offsets. `./firec port` uses the [Zig and Rust translator](tools.md#port-rust-and-zig-functions-to-checked-fire) with the self-hosted checker on Unix; on Windows, pass `--native-check`. Linting, Wasm, Zig library export, C output and counterexample models still use the optional Python tooling.
 
 ### Native build flags and verification
 
@@ -381,6 +391,31 @@ The older explicit `@grid` spelling below still works. It expresses the optimize
 - The vector subset supports parameters, literals up to 255, shallow addition and `if` increments of 1 or 0 guarded by comparisons of parameters joined with `&&`. Fire generates scalar and eight-lane SIMD sweeps (NEON on ARM64, SSE2 on x64) and a Metal shader on Apple Silicon. The checker proves preconditions and `result <= row + column` for every cell under the predecessor bounds. This proves the cell fits, not that the chosen rule computes the intended algorithm.
 - Automatic mode uses scalar below 65,536 cells and SIMD from there, trying Metal at 200 million cells if available. `FIRE_BACKEND=simd` requests the CPU vector path on either architecture. Use `FIRE_TRACE=1` to check which backend ran. CPU-only builds link the C scheduler; Apple Silicon builds also link the Objective-C bridge.
 
+### Profiling explicit Metal dispatches
+
+On macOS 26 with Metal 4, a program using the `Metal` capability can record GPU timestamps inside a batch. Allocate a different index `i < 64` for each marker. The first marker allocates a counter heap on the context.
+
+| Call | Behavior |
+|---|---|
+| `Metal.stat(ctx, 64 + i)` | Encode a precise GPU timestamp after preceding work. Returns 1 on success, 0 on failure or reuse before sync. |
+| `Metal.sync(ctx)` | Wait for the batch and make its recorded timestamps available. |
+| `Metal.stat(ctx, 128 + i)` | Read the completed device timestamp in nanoseconds. Returns 0 for an absent, pending or unavailable sample. |
+
+For example, mark indices 0, 1 and 2 around two phases. Sync once at the end and read selectors 128, 129 and 130. Check for nonzero, ordered values before subtracting adjacent timestamps. The first successful marker after a sync clears the previous samples. The device clock has its own origin, so compare only values from the same context.
+
+Keep `Metal.barrier` between dependent dispatches. Precise timestamps can perturb scheduling. Use them for diagnosis and time uninstrumented runs separately for throughput. Dispatches that fill the parameter arena automatically commit and continue in a new command buffer. The queue waits for the previous GPU work at that boundary without requiring an extra CPU sync.
+
+Run the [timestamp](../tests/metal_timestamps.fire) and [rollover](../tests/metal_rollover.fire) probes from the checkout root. Each prints a result of 42 on success.
+
+```sh
+./fire run tests/metal_timestamps.fire
+./fire run tests/metal_rollover.fire
+./fire axioms tests/metal_timestamps.fire
+./fire axioms tests/metal_rollover.fire
+```
+
+Fire checks the caller's contracts. The Objective-C service, Metal shader, driver and GPU results remain trusted. These probes use the existing `fire_sys_metal_stat` service symbol.
+
 ### Tuning a checked map program
 
 ```sh
@@ -408,6 +443,23 @@ FIRE_TRACE=1 .fire-build/evolved
 The default is three generations of up to three new plans each. Set `FIRE_EVOLVE_GENERATIONS` (1–8) and `FIRE_EVOLVE_SEED` (1–4294967295, default 42) to vary the search. A seed controls random choices, not timing noise or past runs. The local `.fire-build/evolution/` archive records the latest lineage and carries forward up to three plans for the same object, hardware and OS. They must pass fresh measurements and scalar output checks. A challenger needs at least 3% lower median time than **both** automatic execution and the tuner’s choice in a separate six-launch comparison.
 
 Prefer `tune` for small programs. On one M4 Pro run of this example, `tune` took 4.98 s to build versus 8.61 s for `evolve`. Across 12 alternating launches per executable, median runtimes were 9.27 and 9.23 ms respectively: no meaningful improvement. Evolution may be useful when several maps interact through GPU startup or buffer reuse; it does not guarantee a faster executable.
+
+### Checked systems runtime and standalone CLIs
+
+Ordinary checked Fire now includes a capability-gated systems runtime for building standalone native CLIs and systems programs directly via `./firec build` (no `--system` or `--lib` driver required):
+
+- **Owned & stack buffers**: `ByteBuf` (affine owned byte buffer, allowed in `def` and `partial def`, auto-dropped on scope exit), `MutByteBuf` (`mutBuf(b)` exclusive borrow), `Stat` (8-word stack-local stat record), `MutStat` (`mutStat(st)`), and `lit("...")` (zero-alloc static ASCII byte slices with exact `byteLen`).
+- **OS services (`uses [Cli, Io, Dir]`)**: `Cli.{argc,arg,argCopy,exit}`, `Io.{open,openat,close,read,pread,write,mapFile,getcwd,fstat,lstat,fstatat,isatty}`, and `Dir.{opendir,fdopendir,dirfd,readdir,readbulk,closedir}` with typed `try ... catch` error handling (`Io.Missing`, `Io.Denied`, `Io.Invalid`, `Io.Failure`).
+- **Handle-based Store, Clock, F32, and Metal 3/4 services**:
+  - `Store.*` (`uses [Store]`): bounds-checked byte/word store handles (`Store.{alloc,free,len,lit,u8,setU8,u16,setU16,u32,setU32,u64,setU64,word,setWord,word32,setWord32,copy,cmp,fromView,cmpView,copyView,crc32,adler32,base64,fnv1a64}`), plus `Files.{mmapOpen,mmapLen,mmapCopy,mmapU64,mmapClose,readStore,exists,decodeImageStore}` (up to 256 concurrent mmaps) and `Disk.{openWrite,writeStore,closeWrite,mkdirs}`.
+  - `Clock.ns()` (`uses [Clock]`): monotonic nanosecond timestamp.
+  - `F32.*`: IEEE-754 binary32 bit operations (`F32.{add,sub,mul,div,sqrt,rsqrtU32Bits,rsqrtProdBits,sin,cos,tan,atan2,acos,pow,exp,floor,abs,neg,min,max,lt,le,fromI64,fromU64,toI64,toU64,f16Bits}`) plus Store-backed `F32.parseStoreBits` and `F32.formatStore`.
+  - `Metal.*` (`uses [Metal]`, macOS 26.0+ Apple Silicon): Metal 3.2 / Metal 4.0 compute, textures, and hardware raytracing (`Metal.{open,loadLib,pipeline,alloc,mmapBuf,zero,writeU32,writeU64,readU32,upload,download,setBuf,setParam,dispatch,barrier,sync,stat,info,close,errorStore,deviceNameStore,freeBuf,bufGpuAddr,texAllocRgba8,texUploadRgba8,setTex,texFree,accelBuildTriangles,accelBuildInstances,setAccel,accelFree}`). Z3 proves shader version (`3` or `4`), buffer/accel slot `< 11`, texture slot `< 8`, and param index `< 16`. `Metal.loadLib` compiles `.metal` sources or loads precompiled `.metallib` archives directly when the path ends with `.metallib`. Limits: 32 libraries, 512 PSOs, 8,192 buffers per context. `Metal.info(ctx, which)` queries GPU family (`0`), raytracing (`1`), Apple7+ (`2`), `recommendedMaxWorkingSetSize` (`3`), `hasUnifiedMemory` (`4`), live `currentAllocatedSize` (`5`), and `maxThreadsPerThreadgroup.width` (`6`). `Metal.stat(ctx, which)` queries M3/M4 dispatches (`0`/`1`), barriers (`2`), commits (`3`), tracked VRAM bytes (`4`), `maxBufferLength` (`5`), triggers an async non-blocking commit (`6`), or polls GPU completion without blocking (`7`).
+- **Metal 4 compute primitives (`uses [Metal]`, macOS 26+)**: `Metal.allocPrivate(ctx, bytes)` allocates GPU-private (`MTLResourceStorageModePrivate`) buffers (CPU `readU32`/`writeU32`/`writeU64`/`upload`/`download` safely return `0`), `Metal.copyBuf(ctx, dst, dstOff, src, srcOff, bytes)` encodes inline `MTL4ComputeCommandEncoder` buffer copies, `Metal.zero` encodes GPU `fillBuffer` on private buffers or open encoders, `Metal.setParams(ctx, store, off, len)` uploads up to 256 bytes (64 `u32` words; `Metal.setParam` accepts index `< 64`), `Metal.dispatchIndirect(ctx, pso, indBuf, indOff, tx, ty, tz)` encodes indirect threadgroup dispatches (`Metal.stat(ctx, 8)` counts them), and `Metal.barrier` synchronizes `MTLStageDispatch | MTLStageBlit` when a GPU copy or fill precedes the barrier and always orders before both stages.
+- **Pure word/byte/float primitives**: `byteGet64`/`byteSet64`/`byteGet32`/`byteSet32`, `Float.*` (IEEE-754 binary64 bits with hardware-inlined ARM64/SSE2 ops), and the [wrapping `Bit.*` / `bit*` / `ctz` ops](#wrapping-bit-operations) (`bitAnd`/`Bit.and` through `bitAdd`/`Bit.add`, `bitSub`/`Bit.sub`, `bitMul`/`Bit.mul`, with Z3 `b < 64` shift obligations and exact 6-step `fire_ctz`).
+- **Standalone entry & trust manifest**: A checked program with a 0-argument `main() : u64` and no `#eval` compiles directly to a standalone executable whose exit status is `main()`'s return value. Run `./firec --axioms FILE.fire` (or `fire axioms`) to verify proofs and print every imported external runtime symbol (`runtime/os.c`, `runtime/float.c`, `runtime/heap.c`, etc.).
+
+These checked Fire programs are **proved by Z3** on top of thin, **unproved** generic C11 OS/float/heap shims (`runtime/os.c`, `runtime/float.c`, `runtime/heap.c`), distinct from trusted `--system` mode (used by the self-hosted compiler and `fnav`). See the [native CLI runtime specification](native-cli-runtime.md) and [standalone drop-in CLIs](../examples/tools/README.md).
 
 ## WebAssembly for checked functions
 
@@ -442,4 +494,4 @@ node examples/wasm.mjs ring.wasm              # checks wrapping and invalid inpu
 
 Both `./firec wasm` and `./fire wasm` use the Python checker, Z3 and [a direct Wasm emitter](../wasm.py), not LLVM or the native bootstrap. The ring module is 67 bytes with no imports or linear memory. For a literal power-of-two divisor the Wasm emitter uses a bit mask; otherwise it uses the checker's proved compare/reset or conditional subtraction when available instead of `%`. Modules declaring `Console.Write` import `fire.printWord(i64) -> void`; `--ts` supplies it via `console.log` with unsigned decimal formatting. Each total function is exported by name. `u64` uses `i64` (JavaScript `BigInt`, decode unsigned results with `BigInt.asUintN(64, value)`); `bool` uses `i32` 0 or 1. Invalid booleans and failed preconditions trap. Theorems and `#eval` are checked but not run by the module. No `nat`, `partial`, parallel maps, system code or WASI yet.
 
-Ordinary Fire is statically typed and checks arithmetic, call requirements and stated postconditions at compile time. These are not typed effects or a proof of the compiler itself. The native agent and CLI examples below use a separate, **trusted systems profile with unchecked memory and foreign calls**. See [SECURITY.md](../SECURITY.md).
+Ordinary Fire is statically typed and checks arithmetic, call requirements and stated postconditions at compile time. These are not typed effects or a proof of the compiler itself. The five standalone drop-in CLIs (`fdu`, `ffd`, `fgrep`, `fjq`, `fawk`) use checked Fire on top of thin unproved generic C11 shims (`runtime/os.c`, `runtime/float.c`, `runtime/heap.c`); only `fnav` and the self-hosted compiler use the separate, **trusted `--system` profile with unchecked memory and foreign calls**. See [SECURITY.md](../SECURITY.md).

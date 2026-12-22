@@ -28,7 +28,7 @@ mkdir "$release"
 
 # Only listed drivers, release metadata, binaries and runtimes are shipped.
 # In particular, never recurse through the checkout or copy a build directory.
-drivers='firec firec.cmd bootstrap/driver.ps1 bootstrap/windows.ps1 bootstrap/link.sh bootstrap/build-cache.sh bootstrap/proofcache.c bootstrap/console.tbd bootstrap/project.sh bootstrap/project.ps1 VERSION LICENSE runtime/heap.c runtime/heap.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/metal.m runtime/metal.h runtime/plan.h runtime/parallel.m bench/levenshtein.m'
+drivers='firec firec.cmd bootstrap/driver.ps1 bootstrap/windows.ps1 bootstrap/link.sh bootstrap/linux_rt.py bootstrap/sys-codec-runtime.sh bootstrap/build-cache.sh bootstrap/proofcache.c bootstrap/console.tbd bootstrap/project.sh bootstrap/project.ps1 VERSION LICENSE runtime/heap.c runtime/heap.h runtime/os.c runtime/os.h runtime/os_win.c runtime/float.c runtime/float.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/metal.m runtime/metal.h runtime/plan.h runtime/parallel.m runtime/sys_services.h runtime/sys_store.c runtime/sys_io.c runtime/sys_math.c runtime/sys_codec.fire runtime/sys_codec_abi.c runtime/sys_image.m runtime/sys_metal_internal.h runtime/sys_metal_core.m runtime/sys_metal_buf.m runtime/sys_metal_rt.m bench/levenshtein.m'
 # The arm64 kit links tools from a single static archive. Its trusted
 # build inputs are part of the release consistency check, not the kit.
 tool_inputs='bootstrap/tools-runtime.sh examples/tools/core/bytes.fire examples/tools/core/grep.fire examples/tools/core/awk.fire examples/tools/core/jq.fire examples/tools/core/tree.fire examples/tools/core/tools_os.c'
@@ -38,7 +38,7 @@ shasum -a 256 .fire-build/firec bootstrap/*.fire bootstrap/packages.go $drivers 
 cp VERSION tools/install.sh tools/install.ps1 "$release/"
 python3 -I tools/package_fire.py "$release/fire.pyz" >/dev/null
 chmod 755 "$release/install.sh"
-cat bootstrap/*.fire > "$work/compiler.fire"
+LC_ALL=C sed '/^[[:blank:]]*--/d' bootstrap/*.fire > "$work/compiler.fire"
 for target in macos-arm64 macos-x64 linux-arm64 linux-x64 windows-arm64 windows-x64; do
     echo "Packaging Fire $version for $target"
     name=fire-$version-$target

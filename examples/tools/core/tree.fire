@@ -71,13 +71,6 @@ partial def treeLe32(buf: Bytes, p: u64) : u64 :=
   byteGet(buf, p) + byteGet(buf, p + 1) * 256 +
   byteGet(buf, p + 2) * 65536 + byteGet(buf, p + 3) * 16777216
 
-partial def treeLe64(buf: Bytes, p: u64) : u64 :=
-  let bLen := byteLen(buf);
-  if bLen > 17592186044416 || bLen < 8 || p > bLen - 8 then 0 else
-  let lo := treeLe32(buf, p);
-  let hi := treeLe32(buf, p + 4);
-  if lo <= 4294967295 && hi <= 4294967295 then lo + hi * 4294967296 else 0
-
 partial def treePushEntry(entries: MutWords, st: AtomicWords, nameOff: u64, nameLen: u64, kind: u64) : bool uses [Atomic]
   requires atomicLen(st) >= 10
 :=
@@ -100,37 +93,17 @@ partial def treeOutPath(buf: Bytes, nOff: u64, nLen: u64, pre: Bytes, out: MutBy
   let used := atomicLoad(st, 1);
   if bLen > 17592186044416 || pLen > 17592186044416 || cap > 17592186044416 then 2 else
   if nOff > bLen || nLen > bLen - nOff || nLen > 17592186044416 then 2 else
-  let need := pLen + nLen + 1;
+  let pathLen := pLen + nLen;
+  let need := pathLen + 1;
   if need > cap then 2 else
-  if used > cap || need > cap - used then 1 else
+  if used > cap then 1 else
+  let endPos := used + need;
+  if endPos > cap then 1 else
   let cp0 := byteCopy(pre, 0, out, used, pLen);
   let cp1 := byteCopy(buf, nOff, out, used + pLen, nLen);
-  let lf := byteSet(out, used + pLen + nLen, 10);
-  let s1 := atomicStore(st, 1, used + need);
+  let lf := byteSet(out, endPos - 1, 10);
+  let s1 := atomicStore(st, 1, endPos);
   0
-
--- Validate a single Darwin getattrlistbulk record starting at r.
--- Returns record size (>= 40) if header valid, or 0 after setting st[2]=errCode (1/2/3).
-partial def treeDarwinRecCheck(buf: Bytes, r: u64, lim: u64, st: AtomicWords) : u64 uses [Atomic]
-  requires atomicLen(st) >= 10
-  requires lim <= 17592186044416 && lim <= byteLen(buf)
-:=
-  if r > lim || lim - r < 40 then (let e := atomicStore(st, 2, 1); 0) else
-  let rLen := treeLe32(buf, r);
-  if rLen < 40 || rLen > lim - r then (let e := atomicStore(st, 2, 2); 0) else
-  let refLow := treeLe32(buf, r + 28);
-  if refLow > rLen then (let e := atomicStore(st, 2, 3); 0) else
-  let nOff := 28 + refLow;
-  let nSz := treeLe32(buf, r + 32);
-  if byteGet(buf, r + 4) % 2 = 0 || nOff < 40 || nOff >= rLen || nSz < 2 || nSz > rLen - nOff then (
-    let e := atomicStore(st, 2, 3);
-    0
-  ) else
-  let nameEnd := r + nOff + nSz;
-  if nameEnd = 0 || nameEnd > lim || byteGet(buf, nameEnd - 1) != 0 then (
-    let e := atomicStore(st, 2, 3);
-    0
-  ) else rLen
 
 partial def treeDarwinDuLoop(buf: Bytes, wBuf: Words, subDirs: MutWords, st: AtomicWords, r: u64, leftSkip: u64, acc: u64) : u64 uses [Atomic]
   requires atomicLen(st) >= 10
@@ -247,7 +220,8 @@ partial def treeDarwinFdCountLoop(buf: Bytes, wBuf: Words, pat: Bytes, subDirs: 
     3
   ) else
   let namePos := r + 21;
-  if byteGet(buf, namePos + nLen) != 0 then (
+  let nameEnd := namePos + nLen;
+  if nameEnd >= lim || byteGet(buf, nameEnd) != 0 then (
     let w3 := atomicStore(st, 3, cnt);
     let e := atomicStore(st, 2, 3);
     3
@@ -313,7 +287,8 @@ partial def treeDarwinFdPathLoop(buf: Bytes, wBuf: Words, pat: Bytes, pre: Bytes
     3
   ) else
   let namePos := r + 21;
-  if byteGet(buf, namePos + nLen) != 0 then (
+  let nameEnd := namePos + nLen;
+  if nameEnd >= lim || byteGet(buf, nameEnd) != 0 then (
     let s0 := atomicStore(st, 0, r);
     let s1 := atomicStore(st, 1, used);
     let e := atomicStore(st, 2, 3);
@@ -330,22 +305,24 @@ partial def treeDarwinFdPathLoop(buf: Bytes, wBuf: Words, pat: Bytes, pre: Bytes
     let patLen := byteLen(pat);
     let hit := if patLen = 0 then namePos else byteSearch(buf, namePos, namePos + nLen, pat);
     if hit >= namePos + nLen then treeDarwinFdPathLoop(buf, wBuf, pat, pre, out, subDirs, st, baseSkip + used * 1048576 + r + rLen) else
-    let need := pLen + nLen + 1;
+    let pathLen := pLen + nLen;
+    let need := pathLen + 1;
     if need > cap then (
       let s0 := atomicStore(st, 0, r + rLen);
       let s1 := atomicStore(st, 1, used);
       let s6 := atomicStore(st, 6, namePos);
       let s7 := atomicStore(st, 7, nLen);
       2
-    ) else if used > cap || need > cap - used then (
+    ) else if used > cap || used + need > cap then (
       let s0 := atomicStore(st, 0, r);
       let s1 := atomicStore(st, 1, used);
       1
     ) else (
+      let endPos := used + need;
       let cp0 := byteCopy(pre, 0, out, used, pLen);
       let cp1 := byteCopy(buf, namePos, out, used + pLen, nLen);
-      let lf := byteSet(out, used + pLen + nLen, 10);
-      treeDarwinFdPathLoop(buf, wBuf, pat, pre, out, subDirs, st, baseSkip + (used + need) * 1048576 + r + rLen)
+      let lf := byteSet(out, endPos - 1, 10);
+      treeDarwinFdPathLoop(buf, wBuf, pat, pre, out, subDirs, st, baseSkip + endPos * 1048576 + r + rLen)
     )
   ) else if dType = 4 || dType = 0 then (
     let kTag := if dType = 4 then 1 else 2;
@@ -368,7 +345,8 @@ partial def treeDarwinFdLoop(buf: Bytes, pat: Bytes, pre: Bytes, out: MutBytes, 
   let nLen := treeLe16(buf, r + 18);
   if rLen < 22 || rLen > lim - r || nLen > rLen - 22 then (let e := atomicStore(st, 2, 2); 3) else
   let namePos := r + 21;
-  if byteGet(buf, namePos + nLen) != 0 then (let e := atomicStore(st, 2, 3); 3) else
+  let nameEnd := namePos + nLen;
+  if nameEnd >= lim || byteGet(buf, nameEnd) != 0 then (let e := atomicStore(st, 2, 3); 3) else
   let inoZero := treeLe32(buf, r) = 0 && treeLe32(buf, r + 4) = 0;
   let dot := treeIsDot(buf, namePos, nLen);
   let skipH := flags % 2 != 0;
@@ -430,9 +408,11 @@ partial def treeLinuxCheckRec(buf: Bytes, r: u64, lim: u64, st: AtomicWords) : u
 :=
   if r > lim || lim - r < 20 then (let e := atomicStore(st, 2, 1); 0) else
   let reclen := treeLe16(buf, r + 16);
-  if reclen < 20 || reclen > lim - r then (let e := atomicStore(st, 2, 2); 0) else
-  let nul := byteFind(buf, r + 19, r + reclen, 0);
-  if nul < r + 19 || nul >= r + reclen then (let e := atomicStore(st, 2, 3); 0) else
+  if reclen < 20 || reclen > lim then (let e := atomicStore(st, 2, 2); 0) else
+  let recEnd := r + reclen;
+  if recEnd > lim then (let e := atomicStore(st, 2, 2); 0) else
+  let nul := byteFind(buf, r + 19, recEnd, 0);
+  if nul < r + 19 || nul >= recEnd then (let e := atomicStore(st, 2, 3); 0) else
   reclen
 
 partial def treeLinuxLoop(buf: Bytes, pat: Bytes, pre: Bytes, out: MutBytes, entries: MutWords, st: AtomicWords, mode: u64, flags: u64) : u64 uses [Atomic]

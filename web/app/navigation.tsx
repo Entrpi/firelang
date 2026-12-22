@@ -6,7 +6,7 @@ import { Playground } from './examples';
 
 const links = [ ['overview', 'Overview'], ['examples', 'Examples'], ['docs', 'Docs'], ['renderer', 'Renderer'] ];
 
-export default function Navigation({ page = 'home' }: { page?: 'home' | 'packages' | 'blog' }) {
+export default function Navigation({ page = 'home' }: { page?: 'home' | 'packages' | 'blog' | 'changelog' }) {
   const home = page === 'home';
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState('overview');
@@ -29,6 +29,7 @@ export default function Navigation({ page = 'home' }: { page?: 'home' | 'package
         {links.map(([id, title]) => <a key={id} href={`${home ? '' : '/'}#${id}`} aria-current={home && id === active ? 'location' : undefined} onClick={() => setOpen(false)}>{title}</a>)}
         <a href="/packages" aria-current={page === 'packages' ? 'page' : undefined} onClick={() => setOpen(false)}>Packages</a>
         <a href="/blog" aria-current={page === 'blog' ? 'page' : undefined} onClick={() => setOpen(false)}>Blog</a>
+        <a href="/changelog" aria-current={page === 'changelog' ? 'page' : undefined} onClick={() => setOpen(false)}>Changelog</a>
       </nav>
       <div className="actions"><Playground /><button className="menu" aria-controls="links" aria-expanded={open} aria-label="Toggle navigation" onClick={() => setOpen(!open)}>{open ? <X /> : <Menu />}</button></div>
     </div>

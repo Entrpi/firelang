@@ -1,0 +1,97 @@
+om2
+global abuf uchar 65536
+global out_s ulong 2
+
+fn adler4k base ulong s1 ulong s2 ulong to void
+  requires le base 61440
+  vs1 = vsplat v4u32 0
+  vps1 = vsplat v4u32 0
+  c0l = vsplat v8u16 0
+  c0h = vsplat v8u16 0
+  c1l = vsplat v8u16 0
+  c1h = vsplat v8u16 0
+  p = base
+  for j ulong 128
+    x0 = vload v16u8 abuf p
+    x1 = vload v16u8 abuf add p 16
+    vps1 = vadd vps1 vs1
+    t = vadd vaddlp x0 vaddlp x1
+    vs1 = vadalp vs1 t
+    c0l = vaddwl c0l x0
+    c0h = vaddwh c0h x0
+    c1l = vaddwl c1l x1
+    c1h = vaddwh c1h x1
+    p = add p 32
+  end
+  s2 = add s2 mul 4096 s1
+  s2 = add s2 shl vaddv vps1 5
+  s1 = add s1 vaddv vs1
+  s2 = add s2 add mul ulong vext c0l 0 32 add mul ulong vext c0l 1 31 add mul ulong vext c0l 2 30 mul ulong vext c0l 3 29
+  s2 = add s2 add mul ulong vext c0l 4 28 add mul ulong vext c0l 5 27 add mul ulong vext c0l 6 26 mul ulong vext c0l 7 25
+  s2 = add s2 add mul ulong vext c0h 0 24 add mul ulong vext c0h 1 23 add mul ulong vext c0h 2 22 mul ulong vext c0h 3 21
+  s2 = add s2 add mul ulong vext c0h 4 20 add mul ulong vext c0h 5 19 add mul ulong vext c0h 6 18 mul ulong vext c0h 7 17
+  s2 = add s2 add mul ulong vext c1l 0 16 add mul ulong vext c1l 1 15 add mul ulong vext c1l 2 14 mul ulong vext c1l 3 13
+  s2 = add s2 add mul ulong vext c1l 4 12 add mul ulong vext c1l 5 11 add mul ulong vext c1l 6 10 mul ulong vext c1l 7 9
+  s2 = add s2 add mul ulong vext c1h 0 8 add mul ulong vext c1h 1 7 add mul ulong vext c1h 2 6 mul ulong vext c1h 3 5
+  s2 = add s2 add mul ulong vext c1h 4 4 add mul ulong vext c1h 5 3 add mul ulong vext c1h 6 2 ulong vext c1h 7
+  put out_s 0 s1
+  put out_s 1 s2
+end
+
+fn adler64 state ulong to ulong
+  s1 = and state 65535
+  s2 = shr state 16
+  for bi ulong 16
+    adler4k shl bi 12 s1 s2
+    s1 = get out_s 0
+    s2 = get out_s 1
+  end
+  ret add rem s1 65521 shl rem s2 65521 16
+end
+
+fn run_adler to ulong
+  st = ulong 1
+  for k ulong 1000 bound 1000
+    st = adler64 st
+  end
+  ret st
+end
+
+fn put_u64 v ulong to void
+  b = new uchar 32 0
+  i = ulong 0
+  if eq v 0
+    put b 0 48
+    i = ulong 1
+  else
+    while gt v 0 bound 32
+      put b i uchar add 48 rem v 10
+      v = div v 10
+      i = add i 1
+    end
+  end
+  o = new uchar 33 0
+  for j ulong i bound 32
+    put o j get b sub sub i 1 j
+  end
+  put o i 10
+  w = write 1 o 0 add i 1
+end
+
+fn main to int
+  for i ulong 65536
+    put abuf i uchar and add mul i 37 13 255
+  end
+  s0 = run_adler
+  put_u64 s0
+  for r ulong 9 bound 9
+    t0 = monons
+    s = run_adler
+    dt = sub monons t0
+    if ne s s0
+      ret 9
+    end
+    put_u64 ulong dt
+  end
+  ret 0
+end

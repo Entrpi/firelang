@@ -1,0 +1,161 @@
+om2
+global fbuf uchar 65536
+global peq ulong 4096
+global pm ulong 32
+global woff ulong 128
+global wlen ulong 128
+global nwords ulong 1
+
+fn myers_dp boff ulong blen ulong nw ulong lastbit ulong score ulong to ulong
+  requires lt boff 64512
+  requires le blen 1024
+  requires le nw 16
+  for i ulong blen bound 1024
+    cbase = shl ulong get fbuf add boff i 4
+    phin = ulong 1
+    mhin = ulong 0
+    ph = ulong 0
+    mh = ulong 0
+    for k ulong nw bound 16
+      xv = get peq and add cbase k 4095
+      pvk = get pm k
+      xh = and xv pvk
+      xh = add xh pvk
+      xh = add xh mhin
+      xh = xor xh pvk
+      xv = or xv get pm add k 16
+      xh = or xh xv
+      ph = or xh pvk
+      ph = not ph
+      ph = or get pm add k 16 ph
+      mh = and pvk xh
+      xh = shl ph 1
+      xh = or xh phin
+      pvk = shl mh 1
+      pvk = or pvk mhin
+      put pm k or pvk not or xv xh
+      put pm add k 16 and xh xv
+      phin = shr ph 63
+      mhin = shr mh 63
+    end
+    if ne and ph lastbit 0
+      score = add score 1
+    end
+    if ne and mh lastbit 0
+      score = sub score 1
+    end
+  end
+  ret score
+end
+
+fn lev_myers aoff ulong alen ulong boff ulong blen ulong to ulong
+  if gt alen blen
+    ret lev_myers boff blen aoff alen
+  end
+  if eq alen 0
+    ret blen
+  end
+  if or ge aoff 64512 or ge boff 64512 or gt alen 1024 gt blen 1024
+    ret 0
+  end
+  nw = shr add alen 63 6
+  for j ulong alen bound 1024
+    ch = ulong get fbuf add aoff j
+    idx = add shl ch 4 shr j 6
+    put peq idx or get peq idx shl ulong 1 and j 63
+  end
+  for k ulong nw bound 16
+    put pm k 18446744073709551615
+    put pm add k 16 0
+  end
+  lastbit = shl ulong 1 and sub alen 1 63
+  score = myers_dp boff blen nw lastbit alen
+  for j ulong alen bound 1024
+    ch = ulong get fbuf add aoff j
+    put peq add shl ch 4 shr j 6 0
+  end
+  ret score
+end
+
+fn run_all to ulong
+  nw = get nwords 0
+  tot = ulong 0
+  for i ulong nw bound 128
+    ao = get woff i
+    al = get wlen i
+    j = add i 1
+    while lt j nw bound 128
+      tot = add tot lev_myers ao al get woff j get wlen j
+      j = add j 1
+    end
+  end
+  ret tot
+end
+
+fn put_u64 v ulong to void
+  b = new uchar 32 0
+  i = ulong 0
+  if eq v 0
+    put b 0 48
+    i = ulong 1
+  else
+    while gt v 0 bound 32
+      put b i uchar add 48 rem v 10
+      v = div v 10
+      i = add i 1
+    end
+  end
+  o = new uchar 33 0
+  for j ulong i bound 32
+    put o j get b sub sub i 1 j
+  end
+  put o i 10
+  w = write 1 o 0 add i 1
+end
+
+fn main to int
+  path = new uchar 256 0
+  pl = argread 1 path 0 255
+  if le pl 0
+    ret 2
+  end
+  fd = fopen path 0 ulong pl 0 0
+  if lt fd 0
+    ret 3
+  end
+  n = read int fd fbuf 0 65536
+  zc = fclose int fd
+  if le n 0
+    ret 4
+  end
+  nw = ulong 0
+  st = ulong 0
+  for k ulong ulong n bound 65536
+    if eq get fbuf k 10
+      if gt k st
+        put woff nw st
+        put wlen nw sub k st
+        nw = add nw 1
+      end
+      st = add k 1
+    end
+  end
+  if gt ulong n st
+    put woff nw st
+    put wlen nw sub ulong n st
+    nw = add nw 1
+  end
+  put nwords 0 nw
+  s0 = run_all
+  put_u64 s0
+  for r ulong 9 bound 9
+    t0 = monons
+    s = run_all
+    dt = sub monons t0
+    if ne s s0
+      ret 9
+    end
+    put_u64 ulong dt
+  end
+  ret 0
+end

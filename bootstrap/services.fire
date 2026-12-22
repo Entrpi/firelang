@@ -1,119 +1,35 @@
--- D[15] is a set of capabilities in checked definitions. Only #eval is a
--- service root. No user spelling can access the raw lock or unlock calls.
-partial def serviceList(mask: u64) : u64 :=
-  let t := pGlobal();
-  let bit := if isTok(t, "Console.Write") then 1 else if isTok(t, "Disk.Read") then 2 else
-    if isTok(t, "Disk.Write") then 4 else if isTok(t, "Disk.Test") then 8 else
-    if isTok(t, "Lock") then 16 else if isTok(t, "Atomic") then 32 else if isTok(t, "Files.Read") then 64 else
-    fail(pos(t), "unknown service; expected Console.Write, Disk.Read, Disk.Write, Disk.Test, Lock, Atomic or Files.Read");
-  if mask / bit % 2 != 0 then fail(pos(t), "duplicate service") else
-  if pEat(",") then serviceList(mask + bit) else
-  let close := pNeed("]", "expected ']' after services");
-  mask + bit
-
-partial def serviceAllows(needed: u64, have: u64) : bool :=
-  needed = 0 || (needed % 2 <= have % 2 && serviceAllows(needed / 2, have / 2))
-
-partial def serviceOp(t: u64) : u64 :=
-  if isTok(t, "Disk.save") then 51 else if isTok(t, "Disk.read") then 52 else
-  if isTok(t, "Disk.fault") then 53 else if isTok(t, "Disk.write") then 56 else
-  if isTok(t, "Disk.load") then 57 else if isTok(t, "Disk.remove") then 58 else
-  if isTok(t, "Files.countLines") then 70 else if isTok(t, "Files.sumColumn") then 71 else
-  if isTok(t, "Files.sumCsv") then 72 else if isTok(t, "Files.fileBytes") then 73 else
-  if isTok(t, "Files.countFiles") then 74 else if isTok(t, "Files.jsonCount") then 75 else
-  if isTok(t, "Files.jsonSum") then 76 else 0
-
--- Files.* read the tree below the working directory through the trusted
--- tool runtime. Each returns an owned [value, error] pair, like a throwing
--- u64 definition, with the reserved Files.* error IDs 5..8.
-partial def filesOp(op: u64) : bool := op >= 70 && op <= 76
-
--- Paths and literals are Views of byte words. Column numbers are words.
-partial def filesArgs(t: u64, a: u64, env: u64, op: u64, i: u64) : u64 :=
-  let arity := if op = 73 then 1 else 2;
-  if a = 0 || i = arity then (if a = 0 && i = arity then 0 else fail(pos(t), "wrong number of file arguments")) else
-  let word := i = 1 && (op = 71 || op = 72);
-  let arg := tyExpr(a, env, if word then 1 else 5);
-  filesArgs(t, cell(a + 5), env, op, i + 1)
-
--- Column numbers start at 1. Prove it, like any other call requirement.
-partial def filesProve(e: u64) : u64 :=
-  let op := serviceCall(e);
-  if op != 71 && op != 72 then 0 else
-  let mark := smStart();
-  let head := smText("(bvugt ");
-  let column := smTerm(cell(cell(e + 2) + 5));
-  let close := smText(" (_ bv0 64))");
-  let proof := smProve(mark, e, "cannot prove column >= 1");
-  proofNote(e, "Column number proved positive")
-
--- sumColumn and sumCsv share one runtime entry with a separator byte.
-partial def serviceExtra(op: u64) : u64 :=
-  if op = 71 || op = 72 then imm(2, if op = 72 then 44 else 0) else 0
-
-partial def xServiceExtra(op: u64) : u64 :=
-  if op = 71 || op = 72 then xImmReg(xArgReg(2), if op = 72 then 44 else 0) else 0
-
-partial def serviceCall(e: u64) : u64 :=
-  if cell(e + 8) >= 51 then cell(e + 8) else serviceOp(cell(e + 1))
-
-partial def serviceCheck(e: u64) : u64 :=
-  let op := serviceCall(e);
-  let needed := if filesOp(op) then 64 else if op = 51 || op = 56 || op = 58 then 4 else if op = 52 || op = 57 then 2 else if op = 53 then 8 else 16;
-  let at := pos(cell(e + 1));
-  if cell(103) / needed % 2 = 0 then fail(at, if needed = 64 then "operation requires uses [Files.Read]" else if needed = 4 then "operation requires uses [Disk.Write]" else
-    if needed = 2 then "operation requires uses [Disk.Read]" else if op = 53 then "Disk.fault requires uses [Disk.Test]" else
-    "with lock requires uses [Lock]") else
-  if filesOp(op) && cell(e + 8) != op then fail(at, "file operation requires error handling") else
-  if (op = 51 || op >= 56) && cell(e + 8) != op then fail(at, "disk operation requires error handling") else 0
-
-partial def serviceViews(t: u64, a: u64, env: u64, arity: u64) : u64 :=
-  if a = 0 || arity = 0 then (if a = 0 && arity = 0 then 0 else fail(pos(t), "wrong number of file arguments")) else
-  let view := tyExpr(a, env, 5);
-  serviceViews(t, cell(a + 5), env, arity - 1)
-
-partial def serviceSymbol(op: u64) : u64 :=
-  if filesOp(op) then (
-    if !targetFiles() then fail(0, "Files operations require macOS arm64 or Linux (x64/arm64)") else
-    if op = 70 then "fire_tools_lines" else if op = 73 then "fire_tools_size" else
-    if op = 74 then "fire_tools_names" else if op = 75 then "fire_tools_jcount" else
-    if op = 76 then "fire_tools_jsum" else "fire_tools_column") else
-  if targetWindows() then fail(0, "disk and lock services require POSIX") else
-  if op = 51 then "fire_disk_save" else if op = 52 then "fire_disk_read" else
-  if op = 53 then "fire_disk_fault" else if op = 54 then "fire_disk_lock" else if op = 55 then "fire_disk_unlock" else
-  if op = 56 then "fire_disk_write" else if op = 57 then "fire_disk_load" else if op = 58 then "fire_disk_remove" else fail(0, "unknown service operation")
-
--- Calls with identical arguments can return different values. Never encode
--- them as applications of the same mathematical function. Each call site
--- sees an arbitrary result, including calls through effectful wrappers.
-partial def hasMutSlice(p: u64) : bool :=
-  p != 0 && (cell(p + 1) = 7 || cell(p + 1) = 10 || hasMutSlice(cell(p + 2)))
-
-partial def serviceOpaque(e: u64) : bool :=
-  let d := cell(e + 7);
-  if d = 0 then serviceCall(e) != 0 else cell(d + 15) >= 2 || hasMutSlice(cell(d + 2))
-
-partial def serviceRecord(e: u64) : u64 :=
-  let link := alloc(2);
-  let expr := put(link, e);
-  let next := put(link + 1, cell(112));
-  put(112, link)
-
-partial def servicePair(e: u64) : bool :=
-  let d := cell(e + 7);
-  (d != 0 && cell(d + 16) != 0 && cell(d + 18) <= 2) || (d = 0 && filesOp(serviceCall(e)))
-
-partial def servicePrelude(link: u64) : u64 :=
-  if link = 0 then 0 else
-  let e := cell(link);
-  let head := smName("(declare-const io", e);
-  let space := smChar(32);
-  let sort := if servicePair(e) then smText("(Array (_ BitVec 64) (_ BitVec 64))") else smSort(cell(e + 6));
-  let close := smText(") ");
-  servicePrelude(cell(link + 1))
-
-partial def serviceTerm(e: u64) : u64 :=
-  if cell(e + 6) = 3 then (let value := smName("(nsub io", e); smText(" 0)")) else
-  if !servicePair(e) then smName("io", e) else
-  let value := smName("(heap (_ bv2 64) io", e);
-  smText(")")
+partial def qT(a:u64):u64:=a2(a)
+partial def qM(a:u64,b:u64):u64:=aV(a,b)
+partial def serviceList(c:u64):u64:=let a:=pGlobal();let b:=svP(a,1,"Console.Write","Disk.Read","Disk.Write","Disk.Test","Lock","Atomic")+svP(a,64,"Files.Read","Cli","Io","Dir","Clock","Metal")+svP(a,4096,"Store","Console.Read",0,0,0,0);if b=0 then aC(pos(a),"unknown service; expected Console.Write, Disk.Read, Disk.Write, Disk.Test, Lock, Atomic, Files.Read, Cli, Io, Dir, Clock, Metal, Store or Console.Read")else if c/b%2!=0 then aC(pos(a),"duplicate service")else if pEat(",")then serviceList(c+b)else let d:=qN("]","expected ']' after services");c+b
+partial def serviceAllows(a:u64,b:u64):bool:=a=0||a%2<=b%2&&serviceAllows(a/2,b/2)
+partial def svK(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,h:u64):u64:=if c!=0&&a6(a,c)then b else if d!=0&&a6(a,d)then b+1 else if e!=0&&a6(a,e)then b+2 else if f!=0&&a6(a,f)then b+3 else if g!=0&&a6(a,g)then b+4 else if h!=0&&a6(a,h)then b+5 else 0
+partial def svS(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,h:u64):u64:=if a<b||a>=b+6 then 0 else if a=b then c else if a=b+1 then d else if a=b+2 then e else if a=b+3 then f else if a=b+4 then g else h
+partial def svP(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64,h:u64):u64:=if c!=0&&a6(a,c)then b else if d!=0&&a6(a,d)then b*2 else if e!=0&&a6(a,e)then b*4 else if f!=0&&a6(a,f)then b*8 else if g!=0&&a6(a,g)then b*16 else if h!=0&&a6(a,h)then b*32 else 0
+partial def sysServiceOp(a:u64):bool:=a>=200&&a<=306
+partial def serviceOpF32(a:u64):u64:=svK(a,200,"F32.rsqrtU32Bits","F32.rsqrtProdBits","F32.parseStoreBits","F32.add","F32.sub","F32.mul")+svK(a,206,"F32.div","F32.sqrt","F32.sin","F32.cos","F32.tan","F32.atan2")+svK(a,212,"F32.acos","F32.pow","F32.exp","F32.floor","F32.abs","F32.neg")+svK(a,218,"F32.min","F32.max","F32.lt","F32.le","F32.fromI64","F32.fromU64")+svK(a,224,"F32.toI64","F32.toU64","F32.formatStore","F32.f16Bits",0,0)
+partial def serviceOpMetal(a:u64):u64:=svK(a,272,"Metal.open","Metal.loadLib","Metal.pipeline","Metal.alloc","Metal.mmapBuf","Metal.zero")+svK(a,278,"Metal.writeU32","Metal.writeU64","Metal.readU32","Metal.upload","Metal.download","Metal.setBuf")+svK(a,284,"Metal.setParam","Metal.dispatch","Metal.barrier","Metal.sync","Metal.stat","Metal.close")+svK(a,290,"Metal.errorStore","Metal.info","Metal.deviceNameStore","Metal.freeBuf","Metal.bufGpuAddr","Metal.texAllocRgba8")+svK(a,296,"Metal.texUploadRgba8","Metal.setTex","Metal.texFree","Metal.accelBuildTriangles","Metal.accelBuildInstances","Metal.setAccel")+svK(a,302,"Metal.accelFree","Metal.allocPrivate","Metal.copyBuf","Metal.dispatchIndirect","Metal.setParams",0)
+partial def serviceOpSys(a:u64):u64:=let b:=svK(a,228,"Cli.argStore","Clock.ns","Console.writeStore","Console.writeView","Console.exit","Console.readLineStore")+svK(a,234,"Console.flush","Store.alloc","Store.free","Store.len","Store.u8","Store.setU8")+svK(a,240,"Store.u16","Store.setU16","Store.u32","Store.setU32","Store.u64","Store.setU64")+svK(a,246,"Store.word","Store.setWord","Store.word32","Store.setWord32","Store.copy","Store.cmp")+svK(a,252,"Store.fromView","Store.cmpView","Store.copyView","Store.lit","Store.crc32","Store.adler32")+svK(a,258,"Store.base64","Store.fnv1a64","Files.mmapOpen","Files.mmapLen","Files.mmapCopy","Files.mmapU64")+svK(a,264,"Files.mmapClose","Files.readStore","Files.exists","Files.decodeImageStore","Disk.openWrite","Disk.writeStore")+(if a6(a,"Disk.closeWrite")then 270 else 0)+if a6(a,"Disk.mkdirs")then 271 else 0;if b!=0 then b else let c:=serviceOpF32(a);if c!=0 then c else serviceOpMetal(a)
+partial def serviceOp(a:u64):u64:=let b:=svK(a,51,"Disk.save","Disk.read","Disk.fault",0,0,0)+svK(a,56,"Disk.write","Disk.load","Disk.remove",0,0,0)+svK(a,70,"Files.countLines","Files.sumColumn","Files.sumCsv","Files.fileBytes","Files.countFiles","Files.jsonCount")+if a6(a,"Files.jsonSum")then 76 else 0;if b!=0 then b else let c:=osOp(a);if c!=0 then c else serviceOpSys(a)
+partial def filesOp(a:u64):bool:=a>=70&&a<=76
+partial def filesArgs(d:u64,a:u64,e:u64,b:u64,c:u64):u64:=let f:=if b=73 then 1 else 2;if a=0||c=f then if a=0&&c=f then 0 else aC(pos(d),"wrong number of file arguments")else let g:=c=1&&(b=71||b=72);let h:=tyExpr(a,e,if g then 1 else 5);filesArgs(d,cell(a+5),e,b,c+1)
+partial def serviceNthArg(a:u64,b:u64):u64:=if b=0||a=0 then a else serviceNthArg(cell(a+5),b-1)
+partial def serviceProveClause(a:u64,b:u64,c:u64,d:u64,e:u64,f:u64):u64:=let g:=bE();let h:=a2(c);let i:=aD(b);let j:=a2(d);let k:=bD(g,a,e);proofNote(a,f)
+partial def filesProve(b:u64):u64:=let a:=b7(b);let c:=cell(b+2);if a=51||a=52||a=54 then serviceProveClause(b,c,"(bvult "," (_ bv256 64))","cannot prove Disk slot < 256","Disk slot proved < 256")else if a=71||a=72 then serviceProveClause(b,cell(c+5),"(bvugt "," (_ bv0 64))","cannot prove column >= 1","Column number proved positive")else if a=230||a=231 then serviceProveClause(b,c,"(let ((sv ",")) (or (= sv (_ bv1 64)) (= sv (_ bv2 64))))","cannot prove Console fd is 1 or 2","Console fd proved 1 or 2")else if a=273 then serviceProveClause(b,serviceNthArg(c,4),"(let ((sv ",")) (or (= sv (_ bv3 64)) (= sv (_ bv4 64))))","cannot prove Metal version is 3 or 4","Metal version proved 3 or 4")else if a=283||a=301 then serviceProveClause(b,serviceNthArg(c,1),"(bvult "," (_ bv11 64))","cannot prove Metal buffer slot < 11","Metal slot proved < 11")else if a=297 then serviceProveClause(b,serviceNthArg(c,1),"(bvult "," (_ bv8 64))","cannot prove Metal texture slot < 8","Metal texture slot proved < 8")else if a=284 then serviceProveClause(b,serviceNthArg(c,1),"(bvult "," (_ bv64 64))","cannot prove Metal param index < 64","Metal param index proved < 64")else 0
+partial def serviceExtra(a:u64):u64:=if a=71||a=72 then imm(2,if a=72 then 44 else 0)else if a=101 then imm(1,0)else 0
+partial def xServiceExtra(a:u64):u64:=if a=71||a=72 then bF(bB(2),if a=72 then 44 else 0)else if a=101 then bF(bB(1),0)else 0
+partial def b7(a:u64):u64:=if cell(a+8)>=51 then cell(a+8)else serviceOp(cell(a+1))
+partial def serviceNeed(a:u64):u64:=if a=202||a=226||a>=235&&a<=259 then 4096 else if a>=200&&a<=227 then 0 else if a=228 then 4224 else if a=229 then 1024 else if a=230 then 4097 else if a=231||a=232||a=234 then 1 else if a=233 then 12288 else if a=260||a=262||a=265||a=266||a=267 then 4160 else if a=261||a=263||a=264 then 64 else if a=268||a=269||a=271 then 4100 else if a=270 then 4 else if a=273 then 6208 else if a=274||a=281||a=282||a=290||a=292||a=296||a=300||a=306 then 6144 else if a=276 then 2112 else if a>=272&&a<=306 then 2048 else if osAnyOp(a)then osCap(a)else if filesOp(a)then 64 else if a=51||a=56||a=58 then 4 else if a=52||a=57 then 2 else if a=53 then 8 else 16
+partial def serviceCheck(d:u64):u64:=let c:=b7(d);let a:=serviceNeed(c);let e:=pos(cell(d+1));let b:=cell(103);if a!=0&&!serviceAllows(a,b)then aC(e,if a%2>b%2 then"operation requires uses [Console.Write]"else if a/2%2>b/2%2 then"operation requires uses [Disk.Read]"else if a/4%2>b/4%2 then"operation requires uses [Disk.Write]"else if a/8%2>b/8%2 then"Disk.fault requires uses [Disk.Test]"else if a/16%2>b/16%2 then"with lock requires uses [Lock]"else if a/64%2>b/64%2 then"operation requires uses [Files.Read]"else if a/128%2>b/128%2 then"operation requires uses [Cli]"else if a/256%2>b/256%2 then"operation requires uses [Io]"else if a/512%2>b/512%2 then"operation requires uses [Dir]"else if a/1024%2>b/1024%2 then"operation requires uses [Clock]"else if a/2048%2>b/2048%2 then"operation requires uses [Metal]"else if a/4096%2>b/4096%2 then"operation requires uses [Store]"else"operation requires uses [Console.Read]")else let f:=if sysServiceOp(c)then put(104,1)else 0;let g:=if a/128%2!=0 then put(114,1)else 0;if(osPairOp(c)||osStatusOp(c))&&cell(d+8)!=c then aC(e,"OS operation requires error handling")else if filesOp(c)&&cell(d+8)!=c then aC(e,"file operation requires error handling")else if(c=51||c>=56&&c<=58)&&cell(d+8)!=c then aC(e,"disk operation requires error handling")else 0
+partial def serviceArity(a:u64):u64:=if a=229||a=234||a=272||a=290 then 0 else if a=200||a>=207&&a<=210||a=212||a>=214&&a<=217||a>=222&&a<=227||a=228||a=232||a=233||a>=235&&a<=237||a=252||a=261||a=264||a=270||a=286||a=287||a=289||a=292 then 1 else if a=201||a>=203&&a<=206||a=211||a=213||a>=218&&a<=221||a=231||a=238||a=240||a=242||a=244||a=246||a=248||a=255||a=263||a=275||a=276||a=288||a=291||a=293||a=294||a=298||a=302||a=303 then 2 else if a=202||a=239||a=241||a=243||a=245||a=247||a=249||a=254||a>=256&&a<=259||a=260||a>=265&&a<=268||a=271||a=280||a=284||a=295||a=297||a=301 then 3 else if a=230||a=253||a=269||a=277||a=278||a=279||a=283||a=306 then 4 else if a=250||a=251||a=262||a=273||a=274||a=296||a=299||a=300 then 5 else if a=281||a=282||a=304 then 6 else if a=305 then 7 else 8
+partial def serviceArgs(d:u64,c:u64,e:u64,b:u64,a:u64):u64:=let f:=serviceArity(b);if c=0||a=f then if c=0&&a=f then 0 else aC(pos(d),"wrong number of arguments")else let g:=if b=231&&a=1||b=252&&a=0||b=253&&a=3||b=254&&a=2 then 5 else 1;let h:=if b=255&&a=0&&(cell(c)!=4||cell(c+8)!=255)then aC(pos(d),"Store.lit requires an ASCII string literal")else 0;let i:=tyExpr(c,e,g);serviceArgs(d,cell(c+5),e,b,a+1)
+partial def serviceViews(c:u64,a:u64,d:u64,b:u64):u64:=if a=0||b=0 then if a=0&&b=0 then 0 else aC(pos(c),"wrong number of file arguments")else let e:=tyExpr(a,d,5);serviceViews(c,cell(a+5),d,b-1)
+partial def serviceSymbolF32(a:u64):u64:=if a>=200&&a<=226 then svS(a,200,"fire_sys_f32_rsqrt_bits","fire_sys_f32_rsqrt_prod_bits","fire_sys_f32_parse_store_bits","fire_sys_f32_add","fire_sys_f32_sub","fire_sys_f32_mul")+svS(a,206,"fire_sys_f32_div","fire_sys_f32_sqrt","fire_sys_f32_sin","fire_sys_f32_cos","fire_sys_f32_tan","fire_sys_f32_atan2")+svS(a,212,"fire_sys_f32_acos","fire_sys_f32_pow","fire_sys_f32_exp","fire_sys_f32_floor","fire_sys_f32_abs","fire_sys_f32_neg")+svS(a,218,"fire_sys_f32_min","fire_sys_f32_max","fire_sys_f32_lt","fire_sys_f32_le","fire_sys_f32_from_i64","fire_sys_f32_from_u64")+svS(a,224,"fire_sys_f32_to_i64","fire_sys_f32_to_u64","fire_sys_f32_format_store",0,0,0)else"fire_sys_f32_to_f16_bits"
+partial def serviceSymbolMetal(a:u64):u64:=if a>=272&&a<=305 then svS(a,272,"fire_sys_metal_open","fire_sys_metal_load_lib","fire_sys_metal_pipeline","fire_sys_metal_alloc","fire_sys_metal_mmap_buf","fire_sys_metal_zero")+svS(a,278,"fire_sys_metal_write_u32","fire_sys_metal_write_u64","fire_sys_metal_read_u32","fire_sys_metal_upload","fire_sys_metal_download","fire_sys_metal_set_buf")+svS(a,284,"fire_sys_metal_set_param","fire_sys_metal_dispatch","fire_sys_metal_barrier","fire_sys_metal_sync","fire_sys_metal_stat","fire_sys_metal_close")+svS(a,290,"fire_sys_metal_error_store","fire_sys_metal_info","fire_sys_metal_device_name_store","fire_sys_metal_free_buf","fire_sys_metal_buf_gpu_addr","fire_sys_metal_tex_alloc_rgba8")+svS(a,296,"fire_sys_metal_tex_upload_rgba8","fire_sys_metal_set_tex","fire_sys_metal_tex_free","fire_sys_metal_accel_build_triangles","fire_sys_metal_accel_build_instances","fire_sys_metal_set_accel")+svS(a,302,"fire_sys_metal_accel_free","fire_sys_metal_alloc_private","fire_sys_metal_copy_buf","fire_sys_metal_dispatch_indirect",0,0)else"fire_sys_metal_set_params"
+partial def serviceSymbolSys(a:u64):u64:=if a<=227 then serviceSymbolF32(a)else if a>=272 then serviceSymbolMetal(a)else if a>=228&&a<=270 then svS(a,228,"fire_sys_cli_arg_store","fire_sys_clock_ns","fire_sys_console_write_store","fire_sys_console_write_view","fire_sys_console_exit","fire_sys_console_read_line_store")+svS(a,234,"fire_sys_console_flush","fire_sys_store_alloc","fire_sys_store_free","fire_sys_store_len","fire_sys_store_u8","fire_sys_store_set_u8")+svS(a,240,"fire_sys_store_u16","fire_sys_store_set_u16","fire_sys_store_u32","fire_sys_store_set_u32","fire_sys_store_u64","fire_sys_store_set_u64")+svS(a,246,"fire_sys_store_word","fire_sys_store_set_word","fire_sys_store_word32","fire_sys_store_set_word32","fire_sys_store_copy","fire_sys_store_cmp")+svS(a,252,"fire_sys_store_from_view","fire_sys_store_cmp_view","fire_sys_store_copy_view","fire_sys_store_lit","fire_sys_store_crc32","fire_sys_store_adler32")+svS(a,258,"fire_sys_store_base64","fire_sys_store_fnv1a64","fire_sys_mmap_open","fire_sys_mmap_len","fire_sys_mmap_copy","fire_sys_mmap_u64")+svS(a,264,"fire_sys_mmap_close","fire_sys_read_store","fire_sys_file_exists","fire_sys_decode_image_store","fire_sys_file_open_write","fire_sys_file_write_store")+if a=270 then"fire_sys_file_close_write"else 0 else"fire_sys_dir_mkdirs"
+partial def serviceSymbol(a:u64):u64:=if sysServiceOp(a)then if(a=228||a=229||a=233||a>=260&&a<=271)&&b5()then aC(0,"POSIX mmap/disk services require macOS or Linux")else if(a=267||a>=272&&a<=306)&&!targetMac()then aC(0,"Metal services require macOS")else serviceSymbolSys(a)else if osAnyOp(a)then osSymbol(a)else if filesOp(a)then if targetFiles()then if a>=73&&a<=76 then svS(a,73,"fire_tools_size","fire_tools_names","fire_tools_jcount","fire_tools_jsum",0,0)else if a=70 then"fire_tools_lines"else"fire_tools_column"else aC(0,"Files operations require macOS arm64 or Linux (x64/arm64)")else if b5()then aC(0,"disk and lock services require POSIX")else if a>=51&&a<=58 then svS(a,51,"fire_disk_save","fire_disk_read","fire_disk_fault","fire_disk_lock","fire_disk_unlock","fire_disk_write")+svS(a,57,"fire_disk_load","fire_disk_remove",0,0,0,0)else aC(0,"unknown service operation")
+partial def hasMutSlice(a:u64):bool:=a!=0&&(cell(a+1)=7||cell(a+1)=10||cell(a+1)=13||cell(a+1)=15||hasMutSlice(cell(a+2)))
+partial def serviceOpaque(b:u64):bool:=let a:=cell(b+7);if a=0 then b7(b)!=0 else cell(a+15)>=2||cell(a+11)=2||hasMutSlice(cell(a+2))
+partial def serviceRecord(b:u64):u64:=let a:=alloc(2);let c:=put(a,b);let d:=put(a+1,cell(112));put(112,a)
+partial def servicePair(a:u64):bool:=let b:=cell(a+7);cell(a)=6&&(b!=0&&cell(b+16)!=0&&cell(b+18)<=2||b=0&&(filesOp(b7(a))||osPairOp(b7(a))))
+partial def servicePrelude(b:u64):u64:=if b=0 then 0 else let a:=cell(b);let c:=cell(a)=6&&cell(a+7)=0&&b7(a)=100;let d:=if c then 0 else let d:=qM("(declare-const io",a);let e:=smChar(32);let f:=if servicePair(a)then qT("(Array (_ BitVec 64) (_ BitVec 64))")else smSort(cell(a+6));let g:=qT(") ");if cell(a+6)=12 then smByteBufBoundsNamed(true,a)else if sliceIsAny(cell(a+6))then let h:=qM("(assert (bvule (wlen io",a);qT(") (_ bv17592186044416 64))) ")else 0;servicePrelude(cell(b+1))
+partial def serviceTerm(a:u64):u64:=if cell(a+7)=0&&b7(a)=100 then qT("fire_argc")else if cell(a+6)=3 then let b:=qM("(nsub io",a);qT(" 0)")else if servicePair(a)then let b:=qM("(heap (_ bv2 64) io",a);qT(")")else qM("io",a)

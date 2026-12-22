@@ -5,7 +5,7 @@ description: Write, check, and build Fire language functions. Use for .fire file
 
 # Fire for coding agents
 
-Use an installed Fire 0.0.2.1 toolchain or a trusted checkout. The website playground runs precompiled examples, not a compiler.
+Use an installed Fire 0.0.3.12 toolchain or a trusted checkout. The website playground runs precompiled examples, not a compiler.
 
 ## Start a project
 
@@ -57,6 +57,11 @@ theorem advances(i: u64, n: u64) :
 ```
 
 `i < n` implies `n` is positive and `i + 1` fits. The two evaluations should return 7 and 0. Together the theorems cover wrapping and forward progress at every positive capacity.
+
+### Keep contracts honest
+
+- **Do not weaken the spec to pass:** Never turn a failing `fire check` green by weakening `ensures`, strengthening `requires`, deleting `theorem`s, or switching to `partial def` / `--system` unless explicitly asked. Fix the implementation or clarify the intended domain first.
+- **Break-the-body mutation check:** Verify nontrivial contracts by deliberately breaking the function body (for example, returning `0` or dropping `% n` in `next`, or omitting a boundary guard) — or adding an edge-case `theorem` — and confirming `fire check` rejects the broken code before restoring the real implementation.
 
 ## Check before executing
 

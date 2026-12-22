@@ -9,7 +9,7 @@ Keep this repository private. The editor grammar alone does not register Fire on
 
 ## Sample candidates
 
-- `examples/tools/fawk.fire`: a working field-processing CLI with recursive parsing and overflow checks. Prefer this over tutorial snippets.
+- `examples/tools/core/awk.fire`: checked Fire field projection and reduction with recursive parsing, preconditions, atomic state updates, and overflow checks. Prefer this over tutorial snippets.
 - `examples/buffer_contracts.fire`: refinement types, ownership, parallel mapping and postconditions in one short image-processing routine.
 - `bench/bounce.fire`: recursive simulation and proofs. Use only after reviewing the adaptation and preserving the upstream notice in `bench/bounce.md`.
 

@@ -1,0 +1,3416 @@
+-- Pure-Fire drop-in replacement for fd (ffd).
+-- Standalone checked Fire using Cli, Io, Dir, ByteBuf, Stat, and lit(...).
+-- Compiled directly via `./firec build examples/tools/pure/ffd.fire -o ffd`.
+
+-- === Section 1: Pure Scalar & Byte Helpers ===
+
+def minU64(a: u64, b: u64) : u64
+  ensures result <= a && result <= b
+:= if a < b then a else b
+
+def maxU64(a: u64, b: u64) : u64
+  ensures result >= a && result >= b
+:= if a > b then a else b
+
+def isDigit(c: u64) : bool := c >= 48 && c <= 57
+
+def isUpper(c: u64) : bool := c >= 65 && c <= 90
+
+def toLower(c: u64) : u64
+  ensures result <= 255
+:=
+  if c >= 65 && c <= 90 then c + 32
+  else if c <= 255 then c else c % 256
+
+def isWordByte(c: u64) : bool :=
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c = 95
+
+def isSpaceByte(c: u64) : bool :=
+  c = 32 || (c >= 9 && c <= 13)
+
+def hexVal(c: u64) : u64
+  ensures result <= 16
+:=
+  if c >= 48 && c <= 57 then c - 48
+  else if c >= 65 && c <= 70 then c - 55
+  else if c >= 97 && c <= 102 then c - 87
+  else 16
+
+def hasFlag(flags: u64, bit: u64) : bool
+  requires bit > 0
+:= (flags / bit) % 2 != 0
+
+def setFlag(flags: u64, bit: u64) : u64
+  requires bit > 0
+  requires flags <= 1048575
+  requires bit <= 1048575
+  ensures result <= 2097150
+:= if (flags / bit) % 2 != 0 then flags else flags + bit
+
+def clearFlag(flags: u64, bit: u64) : u64
+  requires bit > 0
+:= if (flags / bit) % 2 != 0 then flags - bit else flags
+
+def isExecMode(mode: u64) : bool :=
+  (mode / 64) % 2 != 0 || (mode / 8) % 2 != 0 || mode % 2 != 0
+
+def bytesEqFold(a: u64, b: u64) : bool :=
+  toLower(a) = toLower(b)
+
+theorem toLowerIdempotent(c: u64) :
+  c <= 255 → toLower(toLower(c)) = toLower(c) := by decide
+
+theorem execModeCheck(m: u64) :
+  m = 493 → isExecMode(m) := by decide
+
+-- Canonical NEON-accelerated byte kernels (matching bootstrap/neon_bytes.fire)
+partial def byteFind(buf: Bytes, i: u64, stop: u64, target: u64) : u64 :=
+  if i >= stop || i >= byteLen(buf) then stop else
+  if byteGet(buf, i) = target then i else
+  byteFind(buf, i + 1, stop, target)
+
+partial def byteFind2(buf: Bytes, i: u64, stop: u64, delta: u64, b0: u64, b1: u64) : u64 :=
+  if i >= stop || i >= byteLen(buf) || delta >= byteLen(buf) - i then stop else
+  if byteGet(buf, i) = b0 && byteGet(buf, i + delta) = b1 then i else
+  byteFind2(buf, i + 1, stop, delta, b0, b1)
+
+partial def byteCopy(src: Bytes, sOff: u64, dst: MutBytes, dOff: u64, n: u64) : u64 :=
+  if n = 0 || sOff >= byteLen(src) || dOff >= byteLen(dst) then n else
+  let w := byteSet(dst, dOff, byteGet(src, sOff));
+  byteCopy(src, sOff + 1, dst, dOff + 1, n - 1)
+
+partial def byteEqual(a: Bytes, aOff: u64, b: Bytes, bOff: u64, n: u64) : bool :=
+  if n = 0 then true else
+  if aOff >= byteLen(a) || bOff >= byteLen(b) then false else
+  if byteGet(a, aOff) != byteGet(b, bOff) then false else
+  byteEqual(a, aOff + 1, b, bOff + 1, n - 1)
+
+partial def byteEqualFold(a: Bytes, aOff: u64, b: Bytes, bOff: u64, n: u64) : bool :=
+  if n = 0 then true else
+  if aOff >= byteLen(a) || bOff >= byteLen(b) then false else
+  if toLower(byteGet(a, aOff)) != toLower(byteGet(b, bOff)) then false else
+  byteEqualFold(a, aOff + 1, b, bOff + 1, n - 1)
+
+partial def byteFindRev(buf: Bytes, lo: u64, hi: u64, ch: u64) : u64 :=
+  if hi <= lo || hi > byteLen(buf) then lo else
+  let j := hi - 1;
+  if byteGet(buf, j) = ch then j + 1 else byteFindRev(buf, lo, j, ch)
+
+partial def byteSearch2Span(buf: Bytes, pos: u64, lim: u64, pat: Bytes, pOff: u64, pLen: u64) : u64
+  requires pLen >= 2
+  requires pOff <= byteLen(pat)
+  requires pLen <= byteLen(pat) - pOff
+:=
+  if pos >= lim || lim > byteLen(buf) || pLen > lim - pos then lim else
+  let b0 := byteGet(pat, pOff);
+  let b1 := byteGet(pat, pOff + pLen - 1);
+  let delta := pLen - 1;
+  let searchEnd := lim - delta;
+  let cand := byteFind2(buf, pos, searchEnd, delta, b0, b1);
+  if cand >= searchEnd || cand >= lim - delta then lim else
+  if pLen = 2 then cand else
+  if byteEqual(buf, cand + 1, pat, pOff + 1, pLen - 2) then cand else
+  byteSearch2Span(buf, cand + 1, lim, pat, pOff, pLen)
+
+partial def byteSearchSpan(buf: Bytes, start: u64, stop: u64, pat: Bytes, pOff: u64, pLen: u64) : bool
+  requires pOff <= byteLen(pat)
+  requires pLen <= byteLen(pat) - pOff
+:=
+  let bLen := byteLen(buf);
+  let lim := if stop < bLen then stop else bLen;
+  if pLen = 0 then true else
+  if start >= lim || pLen > lim - start then false else
+  if pLen = 1 then byteFind(buf, start, lim, byteGet(pat, pOff)) < lim else
+  byteSearch2Span(buf, start, lim, pat, pOff, pLen) < lim
+
+partial def byteSearchFoldSpan(buf: Bytes, pos: u64, lim: u64, pat: Bytes, pOff: u64, pLen: u64) : bool
+  requires pOff <= byteLen(pat)
+  requires pLen <= byteLen(pat) - pOff
+:=
+  let bLen := byteLen(buf);
+  let endLim := if lim < bLen then lim else bLen;
+  if pLen = 0 then true else
+  if pos >= endLim || pLen > endLim - pos then false else
+  if byteEqualFold(buf, pos, pat, pOff, pLen) then true else
+  byteSearchFoldSpan(buf, pos + 1, endLim, pat, pOff, pLen)
+
+def bytesGetU32(b: Bytes, off: u64) : u64
+  ensures result < 4294967296
+:=
+  let n := byteLen(b);
+  if n < 4 || off > n - 4 then 0 else
+  byteGet32(b, off) % 4294967296
+
+def bytesGetU64At(b: Bytes, off: u64) : u64 :=
+  let n := byteLen(b);
+  if n < 8 || off > n - 8 then 0 else
+  byteGet64(b, off)
+
+def bytesGetU64(b: Bytes, wordIdx: u64) : u64 :=
+  if wordIdx > 2199023255551 then 0 else
+  bytesGetU64At(b, wordIdx * 8)
+
+def mbGetU32(m: MutBytes, off: u64) : u64
+  ensures result < 4294967296
+:=
+  let n := byteLen(m);
+  if n < 4 || off > n - 4 then 0 else
+  byteGet32(m, off) % 4294967296
+
+def mbWrite32(m: MutBytes, off: u64, v: u64) : u64 :=
+  let n := byteLen(m);
+  if n < 4 || off > n - 4 then 0 else
+  byteSet32(m, off, v)
+
+def mbGetU64(m: MutBytes, off: u64) : u64 :=
+  let n := byteLen(m);
+  if n < 8 || off > n - 8 then 0 else
+  byteGet64(m, off)
+
+def mbWrite64(m: MutBytes, off: u64, v: u64) : u64 :=
+  let n := byteLen(m);
+  if n < 8 || off > n - 8 then 0 else
+  byteSet64(m, off, v)
+
+def bbPushSafe(b: ByteBuf, ch: u64) : ByteBuf :=
+  if byteBufLen(b) >= 17592186044416 then b else byteBufPush(b, ch % 256)
+
+def bbAppendSafe(b: ByteBuf, s: Bytes) : ByteBuf :=
+  if byteBufLen(b) > 17592186044416 - byteLen(s) then b else byteBufAppend(b, s)
+
+def bbAppendSliceSafe(b: ByteBuf, s: Bytes, lo: u64, hi: u64) : ByteBuf
+  requires lo <= hi
+  requires hi <= byteLen(s)
+:=
+  let n := hi - lo;
+  let cur := byteBufLen(b);
+  if n = 0 || cur > 17592186044416 - n then b else
+  let b1 := byteBufGrow(b, cur + n);
+  if cur <= byteBufLen(b1) && n <= byteBufLen(b1) - cur && lo <= byteLen(s) && n <= byteLen(s) - lo then
+    byteBufCopy(b1, cur, s, lo, n)
+  else b1
+
+def bufFromSlice(s: Bytes, lo: u64, hi: u64) : ByteBuf
+  requires lo <= hi
+  requires hi <= byteLen(s)
+:= bbAppendSliceSafe(byteBuf(0), s, lo, hi)
+
+def bbPush32(b: ByteBuf, v: u64) : ByteBuf :=
+  let cur := byteBufLen(b);
+  if cur > 17592186044416 - 4 then b else
+  let b1 := byteBufPush(b, v % 256);
+  let b2 := byteBufPush(b1, (v / 256) % 256);
+  let b3 := byteBufPush(b2, (v / 65536) % 256);
+  byteBufPush(b3, (v / 16777216) % 256)
+
+def bbPush64(b: ByteBuf, v: u64) : ByteBuf :=
+  let cur := byteBufLen(b);
+  if cur > 17592186044416 - 8 then b else
+  let b1 := bbPush32(b, v % 4294967296);
+  bbPush32(b1, v / 4294967296)
+
+def bbWrite32At(b: ByteBuf, off: u64, v: u64) : ByteBuf :=
+  let n := byteBufLen(b);
+  if n < 4 || off > n - 4 then b else
+  let b1 := byteBufSet(b, off, v % 256);
+  let b2 := byteBufSet(b1, off + 1, (v / 256) % 256);
+  let b3 := byteBufSet(b2, off + 2, (v / 65536) % 256);
+  byteBufSet(b3, off + 3, (v / 16777216) % 256)
+
+def bbWrite64At(b: ByteBuf, off: u64, v: u64) : ByteBuf :=
+  let n := byteBufLen(b);
+  if n < 8 || off > n - 8 then b else
+  if off % 8 = 0 then byteBufSet64(b, off / 8, v) else
+  let b1 := bbWrite32At(b, off, v % 4294967296);
+  bbWrite32At(b1, off + 4, v / 4294967296)
+
+def bbTruncSafe(b: ByteBuf, n: u64) : ByteBuf :=
+  if n <= byteBufLen(b) then byteBufTrunc(b, n) else b
+
+partial def bytesEqLit(a: Bytes, b: Bytes) : bool :=
+  let n := byteLen(a);
+  n = byteLen(b) && byteEqual(a, 0, b, 0, n)
+
+partial def parseU64Range(s: Bytes, i: u64, stop: u64, acc: u64) : u64
+  requires stop <= byteLen(s)
+:=
+  if i >= stop then acc else
+  let c := byteGet(s, i);
+  if c < 48 || c > 57 then 18446744073709551615 else
+  let d := c - 48;
+  if acc > 1844674407370955160 || (acc = 1844674407370955160 && d > 5) then 18446744073709551614 else
+  parseU64Range(s, i + 1, stop, acc * 10 + d)
+
+partial def parseU64(s: Bytes) : u64 :=
+  let n := byteLen(s);
+  if n = 0 then 18446744073709551615 else parseU64Range(s, 0, n, 0)
+
+-- === Section 2: OS & I/O Safe Wrappers ===
+
+def writeOnceSafe(fd: u64, s: Bytes) : u64 uses [Io] :=
+  try Io.write(fd, s)
+  catch Io.Denied then 0
+  catch Io.Invalid then 0
+  catch Io.Failure then 0
+
+partial def writeBufTail(fd: u64, buf: ByteBuf, off: u64, total: u64) : u64 uses [Io]
+  requires off <= total
+  requires total <= byteBufLen(buf)
+:=
+  if off >= total then (let d := byteBufDrop(buf); 0) else
+  let n := writeOnceSafe(fd, byteBufSlice(buf, off, total));
+  if n = 0 || n > total - off then (let d := byteBufDrop(buf); 1) else
+  writeBufTail(fd, buf, off + n, total)
+
+partial def writeAll(fd: u64, s: Bytes) : u64 uses [Io] :=
+  let len := byteLen(s);
+  if len = 0 then 0 else
+  let n := writeOnceSafe(fd, s);
+  if n = len then 0 else
+  if n = 0 || n > len then 1 else
+  let tmp := bbAppendSliceSafe(byteBuf(0), s, n, len);
+  let tLen := byteBufLen(tmp);
+  writeBufTail(fd, tmp, 0, tLen)
+
+partial def writeErr(s: Bytes) : u64 uses [Io] := writeAll(Io.stderr, s)
+
+partial def writeErr3(a: Bytes, b: Bytes, c: Bytes) : u64 uses [Io] :=
+  let w0 := writeAll(Io.stderr, a);
+  let w1 := writeAll(Io.stderr, b);
+  writeAll(Io.stderr, c)
+
+def openRoFile(p: Bytes) : u64 uses [Io] :=
+  try Io.open(p, Io.O_RDONLY, 0)
+  catch Io.Missing then 18446744073709551615
+  catch Io.Denied then 18446744073709551614
+  catch Io.Invalid then 18446744073709551613
+  catch Io.Failure then 18446744073709551612
+
+def openatRoFile(dfd: u64, p: Bytes) : u64 uses [Io] :=
+  try Io.openat(dfd, p, Io.O_RDONLY, 0)
+  catch Io.Missing then 18446744073709551615
+  catch Io.Denied then 18446744073709551614
+  catch Io.Invalid then 18446744073709551613
+  catch Io.Failure then 18446744073709551612
+
+def openDirFd(p: Bytes, follow: bool) : u64 uses [Io] :=
+  let fl := Io.O_RDONLY + Io.O_DIRECTORY + (if follow then 0 else Io.O_NOFOLLOW);
+  try Io.open(p, fl, 0)
+  catch Io.Missing then 18446744073709551615
+  catch Io.Denied then 18446744073709551614
+  catch Io.Invalid then 18446744073709551613
+  catch Io.Failure then 18446744073709551612
+
+def openatDirFd(dfd: u64, p: Bytes, follow: bool) : u64 uses [Io] :=
+  let fl := Io.O_RDONLY + Io.O_DIRECTORY + (if follow then 0 else Io.O_NOFOLLOW);
+  try Io.openat(dfd, p, fl, 0)
+  catch Io.Missing then 18446744073709551615
+  catch Io.Denied then 18446744073709551614
+  catch Io.Invalid then 18446744073709551613
+  catch Io.Failure then 18446744073709551612
+
+def closeSafe(fd: u64) : u64 uses [Io] :=
+  try Io.close(fd)
+  catch Io.Invalid then 1
+  catch Io.Failure then 1
+
+def readOnceSafe(fd: u64, dst: MutBytes) : u64 uses [Io] :=
+  try Io.read(fd, dst)
+  catch Io.Denied then 0
+  catch Io.Invalid then 0
+  catch Io.Failure then 0
+
+def fstatOk(fd: u64, out: MutStat) : bool uses [Io] :=
+  let rc := try Io.fstat(fd, out)
+            catch Io.Invalid then false
+            catch Io.Failure then false;
+  rc = 0
+
+def lstatOk(p: Bytes, out: MutStat) : bool uses [Io] :=
+  let rc := try Io.lstat(p, out)
+            catch Io.Missing then false
+            catch Io.Denied then false
+            catch Io.Invalid then false
+            catch Io.Failure then false;
+  rc = 0
+
+def fstatatOk(dfd: u64, p: Bytes, out: MutStat, flags: u64) : bool uses [Io] :=
+  let rc := try Io.fstatat(dfd, p, out, flags)
+            catch Io.Missing then false
+            catch Io.Denied then false
+            catch Io.Invalid then false
+            catch Io.Failure then false;
+  rc = 0
+
+def opendirSafe(p: Bytes) : u64 uses [Dir] :=
+  try Dir.opendir(p)
+  catch Io.Missing then 0
+  catch Io.Denied then 0
+  catch Io.Invalid then 0
+  catch Io.Failure then 0
+
+def fdopendirSafe(fd: u64) : u64 uses [Dir] :=
+  try Dir.fdopendir(fd)
+  catch Io.Invalid then 0
+  catch Io.Failure then 0
+
+def dirfdSafe(d: u64) : u64 uses [Dir] :=
+  try Dir.dirfd(d)
+  catch Io.Invalid then 18446744073709551615
+
+def getcwdOk(dst: MutByteBuf) : bool uses [Io] :=
+  let rc := try Io.getcwd(dst)
+            catch Io.Invalid then false
+            catch Io.Failure then false;
+  rc = 0
+
+def readdirSafe(d: u64, out: MutByteBuf) : u64 uses [Dir] :=
+  try Dir.readdir(d, out)
+  catch Io.Invalid then 0
+  catch Io.Failure then 0
+
+def closedirSafe(d: u64) : u64 uses [Dir] :=
+  try Dir.closedir(d)
+  catch Io.Invalid then 1
+  catch Io.Failure then 1
+
+partial def readFileLoop(fd: u64, acc: ByteBuf, iters: u64) : ByteBuf uses [Io] :=
+  let cur := byteBufLen(acc);
+  if cur >= 16777216 || iters >= 65536 then acc else
+  let grown := byteBufGrow(acc, cur + 8192);
+  let r := readOnceSafe(fd, byteBufMut(grown, cur, cur + 8192));
+  if r = 0 || r > 8192 then byteBufTrunc(grown, cur) else
+  readFileLoop(fd, byteBufTrunc(grown, cur + r), iters + 1)
+
+partial def readAllFromFd(fd: u64) : ByteBuf uses [Io] :=
+  readFileLoop(fd, byteBuf(0), 0)
+
+-- === Section 3: Thompson NFA Regex Compiler & Simulator ===
+
+def nfaNone() : u64 := 4294967295
+
+def nfaSetErr(nb: ByteBuf, code: u64, at: u64) : ByteBuf :=
+  let b1 := bbWrite32At(nb, 0, code);
+  bbWrite32At(b1, 4, at)
+
+def nfaAddState(nb: ByteBuf, op: u64, o1: u64, o2: u64, arg: u64) : ByteBuf :=
+  let cnt := bytesGetU32(byteBufBytes(nb), 16);
+  if cnt >= 32768 then (
+    let errAt := bytesGetU32(byteBufBytes(nb), 8);
+    nfaSetErr(nb, 8, errAt)
+  ) else
+  let nb1 := bbPush32(nb, op);
+  let nb2 := bbPush32(nb1, o1);
+  let nb3 := bbPush32(nb2, o2);
+  let nb4 := bbPush32(nb3, arg);
+  bbWrite32At(nb4, 16, cnt + 1)
+
+def nfaPatchOut1(nb: ByteBuf, st: u64, target: u64) : ByteBuf :=
+  let cnt := bytesGetU32(byteBufBytes(nb), 16);
+  if st >= cnt || st > 32768 then nb else
+  bbWrite32At(nb, 64 + st * 16 + 4, target)
+
+def nfaPatchOp(nb: ByteBuf, st: u64, op: u64) : ByteBuf :=
+  let cnt := bytesGetU32(byteBufBytes(nb), 16);
+  if st >= cnt || st > 32768 then nb else
+  bbWrite32At(nb, 64 + st * 16, op)
+
+def frameRead(fs: Bytes, fieldOff: u64) : u64 :=
+  let n := byteLen(fs);
+  if n < 40 || fieldOff > 36 then 0 else
+  bytesGetU32(fs, n - 40 + fieldOff)
+
+def frameWrite(fs: ByteBuf, fieldOff: u64, val: u64) : ByteBuf :=
+  let n := byteBufLen(fs);
+  if n < 40 || fieldOff > 36 then fs else
+  bbWrite32At(fs, n - 40 + fieldOff, val)
+
+def framePushNew(fs: ByteBuf, savedFlags: u64) : ByteBuf :=
+  let none := nfaNone();
+  let f1 := bbPush32(fs, savedFlags);
+  let f2 := bbPush32(f1, none);
+  let f3 := bbPush32(f2, none);
+  let f4 := bbPush32(f3, 0);
+  let f5 := bbPush32(f4, none);
+  let f6 := bbPush32(f5, none);
+  let f7 := bbPush32(f6, 0);
+  let f8 := bbPush32(f7, none);
+  let f9 := bbPush32(f8, none);
+  bbPush32(f9, 0)
+
+def frameSetLast(fs: ByteBuf, st: u64, en: u64, mn: u64) : ByteBuf :=
+  let f1 := frameWrite(fs, 28, st);
+  let f2 := frameWrite(f1, 32, en);
+  frameWrite(f2, 36, mn)
+
+def frameSetSeq(fs: ByteBuf, st: u64, en: u64, mn: u64) : ByteBuf :=
+  let f1 := frameWrite(fs, 16, st);
+  let f2 := frameWrite(f1, 20, en);
+  frameWrite(f2, 24, mn)
+
+def frameSetAlt(fs: ByteBuf, st: u64, en: u64, mn: u64) : ByteBuf :=
+  let f1 := frameWrite(fs, 4, st);
+  let f2 := frameWrite(f1, 8, en);
+  frameWrite(f2, 12, mn)
+
+def clsMarkByte(cb: ByteBuf, baseOff: u64, ch: u64, icase: bool) : ByteBuf :=
+  let c := ch % 256;
+  let n := byteBufLen(cb);
+  if n < 256 || baseOff > n - 256 then cb else
+  let c1 := byteBufSet(cb, baseOff + c, 1);
+  if !icase then c1 else
+  let fold := if c >= 65 && c <= 90 then c + 32 else if c >= 97 && c <= 122 then c - 32 else c;
+  byteBufSet(c1, baseOff + fold, 1)
+
+partial def clsMarkRange(cb: ByteBuf, baseOff: u64, lo: u64, hi: u64, icase: bool) : ByteBuf :=
+  if lo > hi || lo > 255 then cb else
+  let c1 := clsMarkByte(cb, baseOff, lo, icase);
+  if lo = 255 then c1 else clsMarkRange(c1, baseOff, lo + 1, hi, icase)
+
+partial def clsMarkPred(cb: ByteBuf, baseOff: u64, c: u64, kind: u64, neg: bool) : ByteBuf :=
+  if c > 255 then cb else
+  let hit := if kind = 1 then isDigit(c) else if kind = 2 then isWordByte(c) else isSpaceByte(c);
+  let keep := if neg then !hit else hit;
+  let c1 := if keep then clsMarkByte(cb, baseOff, c, false) else cb;
+  if c = 255 then c1 else clsMarkPred(c1, baseOff, c + 1, kind, neg)
+
+def clsSetStatus(cb: ByteBuf, err: u64, errPos: u64, nextIdx: u64, neg: u64) : ByteBuf :=
+  let c1 := bbWrite32At(cb, 0, err);
+  let c2 := bbWrite32At(c1, 4, errPos);
+  let c3 := bbWrite32At(c2, 8, nextIdx);
+  bbWrite32At(c3, 12, neg)
+
+def clsReadItem(pat: Bytes, i: u64, lim: u64) : u64
+  requires lim <= byteLen(pat)
+:=
+  if i >= lim || i > 1048576 then 500 else
+  let c := byteGet(pat, i);
+  if c != 92 then (i + 1) * 65536 + 1024 + c else
+  if i + 1 >= lim then 501 else
+  let e := byteGet(pat, i + 1);
+  if e = 100 then (i + 2) * 65536 + 256 else
+  if e = 68 then (i + 2) * 65536 + 257 else
+  if e = 119 then (i + 2) * 65536 + 258 else
+  if e = 87 then (i + 2) * 65536 + 259 else
+  if e = 115 then (i + 2) * 65536 + 260 else
+  if e = 83 then (i + 2) * 65536 + 261 else
+  if e = 110 then (i + 2) * 65536 + 1024 + 10 else
+  if e = 114 then (i + 2) * 65536 + 1024 + 13 else
+  if e = 116 then (i + 2) * 65536 + 1024 + 9 else
+  if e = 102 then (i + 2) * 65536 + 1024 + 12 else
+  if e = 118 then (i + 2) * 65536 + 1024 + 11 else
+  if e = 48 then (i + 2) * 65536 + 1024 + 0 else
+  if e = 120 && i + 3 < lim then (
+    let h0 := hexVal(byteGet(pat, i + 2));
+    let h1 := hexVal(byteGet(pat, i + 3));
+    if h0 < 16 && h1 < 16 then (i + 4) * 65536 + 1024 + (h0 * 16 + h1)
+    else (i + 2) * 65536 + 1024 + e
+  ) else (i + 2) * 65536 + 1024 + e
+
+partial def clsApplyShorthand(cb: ByteBuf, baseOff: u64, code: u64) : ByteBuf :=
+  if code = 256 then clsMarkPred(cb, baseOff, 0, 1, false) else
+  if code = 257 then clsMarkPred(cb, baseOff, 0, 1, true) else
+  if code = 258 then clsMarkPred(cb, baseOff, 0, 2, false) else
+  if code = 259 then clsMarkPred(cb, baseOff, 0, 2, true) else
+  if code = 260 then clsMarkPred(cb, baseOff, 0, 3, false) else
+  clsMarkPred(cb, baseOff, 0, 3, true)
+
+partial def clsParseLoop(pat: Bytes, i: u64, lim: u64, startPos: u64, first: bool, icase: bool, baseOff: u64, cb: ByteBuf) : ByteBuf
+  requires lim <= byteLen(pat)
+:=
+  if i >= lim then clsSetStatus(cb, 1, startPos, i, 0) else
+  let ch := byteGet(pat, i);
+  if ch = 93 && !first then bbWrite32At(cb, 8, i + 1) else
+  let it := clsReadItem(pat, i, lim);
+  let code := it % 1024;
+  if code = 500 || code = 501 then clsSetStatus(cb, 6, i, i, 0) else
+  let nextI := it / 65536;
+  let isSingle := (it / 1024) % 2 != 0;
+  if !isSingle then (
+    let c1 := clsApplyShorthand(cb, baseOff, code);
+    clsParseLoop(pat, nextI, lim, startPos, false, icase, baseOff, c1)
+  ) else
+  let cByte := code % 256;
+  if nextI + 1 < lim && byteGet(pat, nextI) = 45 && byteGet(pat, nextI + 1) != 93 then (
+    let it2 := clsReadItem(pat, nextI + 1, lim);
+    let code2 := it2 % 1024;
+    if code2 = 500 || code2 = 501 then clsSetStatus(cb, 6, nextI + 1, nextI + 1, 0) else
+    let isSingle2 := (it2 / 1024) % 2 != 0;
+    if !isSingle2 then clsSetStatus(cb, 7, i, nextI + 1, 0) else
+    let cByte2 := code2 % 256;
+    if cByte > cByte2 then clsSetStatus(cb, 7, i, i, 0) else
+    let c1 := clsMarkRange(cb, baseOff, cByte, cByte2, icase);
+    clsParseLoop(pat, it2 / 65536, lim, startPos, false, icase, baseOff, c1)
+  ) else (
+    let c1 := clsMarkByte(cb, baseOff, cByte, icase);
+    clsParseLoop(pat, nextI, lim, startPos, false, icase, baseOff, c1)
+  )
+
+partial def parseCharClass(pat: Bytes, openPos: u64, icase: bool, cb: ByteBuf) : ByteBuf :=
+  let lim := byteLen(pat);
+  if openPos >= lim then clsSetStatus(cb, 1, openPos, openPos, 0) else
+  let neg := openPos + 1 < lim && byteGet(pat, openPos + 1) = 94;
+  let bodyStart := openPos + (if neg then 2 else 1);
+  let curLen := byteBufLen(cb);
+  if curLen < 64 || curLen > 17592186044416 - 256 then clsSetStatus(cb, 8, openPos, openPos, 0) else
+  let clsIdx := (curLen - 64) / 256;
+  let cb1 := byteBufGrow(cb, curLen + 256);
+  let cb2 := clsSetStatus(cb1, 0, 0, bodyStart, if neg then 1 else 0);
+  let cb3 := bbWrite32At(cb2, 16, clsIdx);
+  clsParseLoop(pat, bodyStart, lim, openPos, true, icase, curLen, cb3)
+
+def nfaNewCharClass(nb: ByteBuf, clsIdx: u64, neg: u64) : ByteBuf :=
+  nfaAddState(nb, 5, nfaNone(), neg, clsIdx)
+
+partial def clsPushBuiltin(cb: ByteBuf, code: u64) : ByteBuf :=
+  let curLen := byteBufLen(cb);
+  if curLen < 64 || curLen > 17592186044416 - 256 then clsSetStatus(cb, 8, 0, 0, 0) else
+  let clsIdx := (curLen - 64) / 256;
+  let cb1 := byteBufGrow(cb, curLen + 256);
+  let cb2 := bbWrite32At(cb1, 16, clsIdx);
+  let cb3 := bbWrite32At(cb2, 12, 0);
+  clsApplyShorthand(cb3, curLen, code)
+
+partial def nfaCloneLoop(nb: ByteBuf, idx: u64, origEnd: u64, minS: u64, delta: u64) : ByteBuf :=
+  if idx >= origEnd || idx > 32768 then nb else
+  let base := 64 + idx * 16;
+  if base > byteBufLen(nb) || 16 > byteBufLen(nb) - base then nb else
+  let op := bytesGetU32(byteBufBytes(nb), base);
+  let rawO1 := bytesGetU32(byteBufBytes(nb), base + 4);
+  let rawO2 := bytesGetU32(byteBufBytes(nb), base + 8);
+  let arg := bytesGetU32(byteBufBytes(nb), base + 12);
+  let o1 := if rawO1 >= minS && rawO1 < origEnd && rawO1 <= 32768 && delta <= 32768 then rawO1 + delta else rawO1;
+  let o2 := if op = 2 && rawO2 >= minS && rawO2 < origEnd && rawO2 <= 32768 && delta <= 32768 then rawO2 + delta else rawO2;
+  let nb1 := nfaAddState(nb, op, o1, o2, arg);
+  if bytesGetU32(byteBufBytes(nb1), 0) != 0 then nb1 else
+  nfaCloneLoop(nb1, idx + 1, origEnd, minS, delta)
+
+def nfaConcatLastToSeq(nb: ByteBuf, seqS: u64, seqE: u64, lastS: u64) : ByteBuf :=
+  if seqS = nfaNone() || lastS = nfaNone() then nb else nfaPatchOut1(nb, seqE, lastS)
+
+def flushLastToSeq(fs: ByteBuf) : ByteBuf :=
+  let lastS := frameRead(byteBufBytes(fs), 28);
+  if lastS = nfaNone() then fs else
+  let lastE := frameRead(byteBufBytes(fs), 32);
+  let lastM := frameRead(byteBufBytes(fs), 36);
+  let seqS := frameRead(byteBufBytes(fs), 16);
+  let seqE := frameRead(byteBufBytes(fs), 20);
+  let seqM := frameRead(byteBufBytes(fs), 24);
+  let fs1 := if seqS = nfaNone() then frameSetSeq(fs, lastS, lastE, lastM)
+             else frameSetSeq(fs, seqS, lastE, minU64(seqM, lastM));
+  frameSetLast(fs1, nfaNone(), nfaNone(), 0)
+
+def flushSeqToAltNfa(nb: ByteBuf, seqS: u64, seqE: u64, altS: u64, altE: u64) : ByteBuf :=
+  if seqS = nfaNone() && altS = nfaNone() then
+    nfaAddState(nb, 1, nfaNone(), 0, 0)
+  else if seqS = nfaNone() then (
+    let e := bytesGetU32(byteBufBytes(nb), 16);
+    let nb1 := nfaAddState(nb, 1, nfaNone(), 0, 0);
+    let nb2 := nfaAddState(nb1, 2, altS, e, 0);
+    let nb3 := nfaAddState(nb2, 1, nfaNone(), 0, 0);
+    let e2 := e + 2;
+    let nb4 := nfaPatchOut1(nb3, e, e2);
+    nfaPatchOut1(nb4, altE, e2)
+  ) else if altS = nfaNone() then nb
+  else (
+    let s := bytesGetU32(byteBufBytes(nb), 16);
+    let nb1 := nfaAddState(nb, 2, altS, seqS, 0);
+    let e := s + 1;
+    let nb2 := nfaAddState(nb1, 1, nfaNone(), 0, 0);
+    let nb3 := nfaPatchOut1(nb2, altE, e);
+    nfaPatchOut1(nb3, seqE, e)
+  )
+
+def flushSeqToAltFrames(fs: ByteBuf, origCnt: u64) : ByteBuf :=
+  if origCnt > 65536 then fs else
+  let seqS := frameRead(byteBufBytes(fs), 16);
+  let seqE := frameRead(byteBufBytes(fs), 20);
+  let seqM := frameRead(byteBufBytes(fs), 24);
+  let altS := frameRead(byteBufBytes(fs), 4);
+  let altE := frameRead(byteBufBytes(fs), 8);
+  let altM := frameRead(byteBufBytes(fs), 12);
+  let fs1 := if seqS = nfaNone() && altS = nfaNone() then frameSetAlt(fs, origCnt, origCnt, origCnt)
+             else if seqS = nfaNone() then frameSetAlt(fs, origCnt + 1, origCnt + 2, minU64(altM, origCnt))
+             else if altS = nfaNone() then frameSetAlt(fs, seqS, seqE, seqM)
+             else frameSetAlt(fs, origCnt, origCnt + 1, minU64(altM, seqM));
+  frameSetSeq(fs1, nfaNone(), nfaNone(), 0)
+
+def nfaWrapSimpleQuant(nb: ByteBuf, qKind: u64, lS: u64, lE: u64, lM: u64) : ByteBuf :=
+  let cnt := bytesGetU32(byteBufBytes(nb), 16);
+  if qKind = 1 then (
+    let nb1 := nfaAddState(nb, 2, lS, cnt + 1, 0);
+    let nb2 := nfaAddState(nb1, 1, nfaNone(), 0, 0);
+    let nb3 := nfaPatchOut1(nb2, lE, cnt + 1);
+    let nb4 := bbWrite32At(nb3, 20, cnt);
+    let nb5 := bbWrite32At(nb4, 24, cnt + 1);
+    bbWrite32At(nb5, 28, lM)
+  ) else if qKind = 2 then (
+    let nb1 := nfaAddState(nb, 2, lS, cnt + 1, 0);
+    let nb2 := nfaAddState(nb1, 1, nfaNone(), 0, 0);
+    let nb3 := nfaPatchOut1(nb2, lE, cnt);
+    let nb4 := bbWrite32At(nb3, 20, cnt);
+    let nb5 := bbWrite32At(nb4, 24, cnt + 1);
+    bbWrite32At(nb5, 28, lM)
+  ) else (
+    let nb1 := nfaAddState(nb, 2, lS, cnt + 1, 0);
+    let nb2 := nfaAddState(nb1, 1, nfaNone(), 0, 0);
+    let nb3 := nfaPatchOut1(nb2, lE, cnt);
+    let nb4 := bbWrite32At(nb3, 20, lS);
+    let nb5 := bbWrite32At(nb4, 24, cnt + 1);
+    bbWrite32At(nb5, 28, lM)
+  )
+
+partial def nfaRepeatRequired(nb: ByteBuf, origEnd: u64, lS: u64, lE: u64, lM: u64, rem: u64, accS: u64, accE: u64) : ByteBuf :=
+  if rem = 0 || bytesGetU32(byteBufBytes(nb), 0) != 0 then (
+    let nb1 := bbWrite32At(nb, 20, accS);
+    bbWrite32At(nb1, 24, accE)
+  ) else
+  let curCnt := bytesGetU32(byteBufBytes(nb), 16);
+  if curCnt < lM || origEnd <= lM || lS > 32768 || lE > 32768 then nb else
+  let delta := curCnt - lM;
+  let nb1 := nfaCloneLoop(nb, lM, origEnd, lM, delta);
+  if bytesGetU32(byteBufBytes(nb1), 0) != 0 then nb1 else
+  let cS := lS + delta;
+  let cE := lE + delta;
+  let nb2 := if accS = nfaNone() then nb1 else nfaPatchOut1(nb1, accE, cS);
+  let nextS := if accS = nfaNone() then cS else accS;
+  nfaRepeatRequired(nb2, origEnd, lS, lE, lM, rem - 1, nextS, cE)
+
+partial def nfaRepeatOptional(nb: ByteBuf, origEnd: u64, lS: u64, lE: u64, lM: u64, rem: u64, accS: u64, accE: u64) : ByteBuf :=
+  if rem = 0 || bytesGetU32(byteBufBytes(nb), 0) != 0 then (
+    let nb1 := bbWrite32At(nb, 20, accS);
+    bbWrite32At(nb1, 24, accE)
+  ) else
+  let curCnt := bytesGetU32(byteBufBytes(nb), 16);
+  if curCnt < lM || origEnd <= lM || lS > 32768 || lE > 32768 then nb else
+  let delta := curCnt - lM;
+  let nb1 := nfaCloneLoop(nb, lM, origEnd, lM, delta);
+  if bytesGetU32(byteBufBytes(nb1), 0) != 0 then nb1 else
+  let nb2 := nfaWrapSimpleQuant(nb1, 1, lS + delta, lE + delta, lM);
+  let optS := bytesGetU32(byteBufBytes(nb2), 20);
+  let optE := bytesGetU32(byteBufBytes(nb2), 24);
+  let nb3 := if accS = nfaNone() then nb2 else nfaPatchOut1(nb2, accE, optS);
+  let nextS := if accS = nfaNone() then optS else accS;
+  nfaRepeatOptional(nb3, origEnd, lS, lE, lM, rem - 1, nextS, optE)
+
+partial def nfaApplyBoundedRepeat(nb: ByteBuf, m: u64, n: u64, hasMax: bool, lS: u64, lE: u64, lM: u64) : ByteBuf :=
+  let origEnd := bytesGetU32(byteBufBytes(nb), 16);
+  let span := if origEnd >= lM then origEnd - lM else 0;
+  let extra := if hasMax && n > m then n - m else if !hasMax then 1 else 0;
+  if m > 1000 || extra > 1000 || (span > 0 && (m + extra) > 16384 / span) then (
+    let errAt := bytesGetU32(byteBufBytes(nb), 8);
+    nfaSetErr(nb, 8, errAt)
+  ) else if hasMax && m = 0 && n = 0 then (
+    let s := bytesGetU32(byteBufBytes(nb), 16);
+    let nb1 := nfaAddState(nb, 1, nfaNone(), 0, 0);
+    let nb2 := bbWrite32At(nb1, 20, s);
+    let nb3 := bbWrite32At(nb2, 24, s);
+    bbWrite32At(nb3, 28, lM)
+  ) else if !hasMax && m = 0 then (
+    nfaWrapSimpleQuant(nb, 2, lS, lE, lM)
+  ) else if !hasMax && m = 1 then (
+    nfaWrapSimpleQuant(nb, 3, lS, lE, lM)
+  ) else if hasMax && m = 0 && n = 1 then (
+    nfaWrapSimpleQuant(nb, 1, lS, lE, lM)
+  ) else (
+    let reqCopies := if m > 0 then m - 1 else 0;
+    let initS := if m > 0 then lS else nfaNone();
+    let initE := if m > 0 then lE else nfaNone();
+    let nb1 := nfaRepeatRequired(nb, origEnd, lS, lE, lM, reqCopies, initS, initE);
+    if bytesGetU32(byteBufBytes(nb1), 0) != 0 then nb1 else
+    let rS := bytesGetU32(byteBufBytes(nb1), 20);
+    let rE := bytesGetU32(byteBufBytes(nb1), 24);
+    if !hasMax then (
+      let curCnt := bytesGetU32(byteBufBytes(nb1), 16);
+      if curCnt < lM || lS > 32768 || lE > 32768 then nb1 else
+      let delta := curCnt - lM;
+      let nb2 := nfaCloneLoop(nb1, lM, origEnd, lM, delta);
+      if bytesGetU32(byteBufBytes(nb2), 0) != 0 then nb2 else
+      let nb3 := nfaWrapSimpleQuant(nb2, 2, lS + delta, lE + delta, lM);
+      let sS := bytesGetU32(byteBufBytes(nb3), 20);
+      let sE := bytesGetU32(byteBufBytes(nb3), 24);
+      let nb4 := if rS = nfaNone() then nb3 else nfaPatchOut1(nb3, rE, sS);
+      let nb5 := bbWrite32At(nb4, 20, if rS = nfaNone() then sS else rS);
+      let nb6 := bbWrite32At(nb5, 24, sE);
+      bbWrite32At(nb6, 28, lM)
+    ) else (
+      let optCopies := if n >= m then n - m else 0;
+      let nb2 := nfaRepeatOptional(nb1, origEnd, lS, lE, lM, optCopies, rS, rE);
+      bbWrite32At(nb2, 28, lM)
+    )
+  )
+
+partial def parseBraceQuant(pat: Bytes, i: u64, lim: u64, nb: ByteBuf) : ByteBuf
+  requires lim <= byteLen(pat)
+:=
+  if i >= lim then nfaSetErr(nb, 5, i) else
+  let bracePos := i;
+  let commaOrClose := byteFind(pat, i + 1, lim, 125);
+  if commaOrClose >= lim || commaOrClose < i + 1 then nfaSetErr(nb, 5, bracePos) else
+  let commaPos := byteFind(pat, i + 1, commaOrClose, 44);
+  if commaPos >= i + 1 && commaPos < commaOrClose then (
+    let m := parseU64Range(pat, i + 1, commaPos, 0);
+    if commaPos = i + 1 || m >= 1000000 then nfaSetErr(nb, 5, bracePos) else
+    let hasMax := commaPos + 1 < commaOrClose;
+    let n := if hasMax then parseU64Range(pat, commaPos + 1, commaOrClose, 0) else 0;
+    if hasMax && (n >= 1000000 || m > n) then nfaSetErr(nb, 5, bracePos) else
+    let after := if commaOrClose + 1 < lim && byteGet(pat, commaOrClose + 1) = 63 then commaOrClose + 2 else commaOrClose + 1;
+    let nb1 := bbWrite32At(nb, 8, after);
+    let nb2 := bbWrite32At(nb1, 20, m);
+    let nb3 := bbWrite32At(nb2, 24, n);
+    bbWrite32At(nb3, 28, if hasMax then 1 else 0)
+  ) else (
+    let m := parseU64Range(pat, i + 1, commaOrClose, 0);
+    if commaOrClose = i + 1 || m >= 1000000 then nfaSetErr(nb, 5, bracePos) else
+    let after := if commaOrClose + 1 < lim && byteGet(pat, commaOrClose + 1) = 63 then commaOrClose + 2 else commaOrClose + 1;
+    let nb1 := bbWrite32At(nb, 8, after);
+    let nb2 := bbWrite32At(nb1, 20, m);
+    let nb3 := bbWrite32At(nb2, 24, m);
+    bbWrite32At(nb3, 28, 1)
+  )
+
+partial def parseGroupFlags(pat: Bytes, i: u64, lim: u64, flags: u64, neg: bool) : u64
+  requires lim <= byteLen(pat)
+  requires flags <= 31
+:=
+  if i >= lim || i > 1048576 then 0 else
+  let c := byteGet(pat, i);
+  if c = 58 then flags * 65536 + 1 * 4096 + (i + 1) else
+  if c = 41 then flags * 65536 + 2 * 4096 + (i + 1) else
+  if c = 45 then (if neg then 0 else parseGroupFlags(pat, i + 1, lim, flags, true)) else
+  let bit := if c = 105 then 1 else if c = 115 then 2 else if c = 109 then 4 else if c = 85 then 8 else if c = 120 then 16 else 0;
+  if bit = 0 then 0 else
+  let nf := if neg then clearFlag(flags, bit) else setFlag(flags, bit);
+  parseGroupFlags(pat, i + 1, lim, nf, neg)
+
+def nfaAddAtom(nb: ByteBuf, op: u64, o2: u64, arg: u64) : ByteBuf :=
+  let s := bytesGetU32(byteBufBytes(nb), 16);
+  let nb1 := nfaAddState(nb, op, nfaNone(), o2, arg);
+  let nb2 := bbWrite32At(nb1, 20, s);
+  let nb3 := bbWrite32At(nb2, 24, s);
+  bbWrite32At(nb3, 28, s)
+
+def compileEscapeAtom(pat: Bytes, i: u64, lim: u64, flags: u64, nb: ByteBuf, clsIdx: u64) : ByteBuf
+  requires lim <= byteLen(pat)
+:=
+  if i >= lim || 1 >= lim - i then nfaSetErr(nb, 6, i) else
+  let e := byteGet(pat, i + 1);
+  let ic := if flags % 2 != 0 then 1 else 0;
+  if e = 100 || e = 68 || e = 119 || e = 87 || e = 115 || e = 83 then
+    let nb1 := bbWrite32At(nb, 8, i + 2);
+    nfaAddAtom(nb1, 5, 0, clsIdx)
+  else if e = 98 || e = 66 then
+    let nb1 := bbWrite32At(nb, 8, i + 2);
+    nfaAddAtom(nb1, 8, 0, if e = 66 then 1 else 0)
+  else if e = 65 then
+    let nb1 := bbWrite32At(nb, 8, i + 2);
+    nfaAddAtom(nb1, 6, 0, 2)
+  else if e = 122 then
+    let nb1 := bbWrite32At(nb, 8, i + 2);
+    nfaAddAtom(nb1, 7, 0, 2)
+  else if e = 120 && 3 < lim - i then (
+    let h0 := hexVal(byteGet(pat, i + 2));
+    let h1 := hexVal(byteGet(pat, i + 3));
+    if h0 < 16 && h1 < 16 then
+      let nb1 := bbWrite32At(nb, 8, i + 4);
+      nfaAddAtom(nb1, 3, ic, h0 * 16 + h1)
+    else nfaSetErr(nb, 6, i)
+  ) else (
+    let ch := if e = 110 then 10 else if e = 114 then 13 else if e = 116 then 9 else
+              if e = 102 then 12 else if e = 118 then 11 else if e = 48 then 0 else e;
+    let nb1 := bbWrite32At(nb, 8, i + 2);
+    nfaAddAtom(nb1, 3, ic, ch)
+  )
+
+def escShorthandCode(e: u64) : u64 :=
+  if e = 100 then 256 else if e = 68 then 257 else
+  if e = 119 then 258 else if e = 87 then 259 else
+  if e = 115 then 260 else if e = 83 then 261 else 0
+
+partial def skipExtWs(pat: Bytes, i: u64, lim: u64) : u64
+  requires lim <= byteLen(pat)
+:=
+  if i >= lim then lim else
+  let c := byteGet(pat, i);
+  if isSpaceByte(c) then skipExtWs(pat, i + 1, lim) else
+  if c = 35 then (
+    let nl := byteFind(pat, i + 1, lim, 10);
+    if nl < lim then skipExtWs(pat, nl + 1, lim) else lim
+  ) else i
+
+def nfaStepAtomConcat(nb: ByteBuf, fsData: Bytes) : ByteBuf :=
+  nfaConcatLastToSeq(nb, frameRead(fsData, 16), frameRead(fsData, 20), frameRead(fsData, 28))
+
+def nfaFlushSeqAltStep(nb: ByteBuf, fsData: Bytes) : ByteBuf :=
+  flushSeqToAltNfa(nb, frameRead(fsData, 16), frameRead(fsData, 20), frameRead(fsData, 4), frameRead(fsData, 8))
+
+def frameSetLastFromNb(fs: ByteBuf, nbData: Bytes) : ByteBuf :=
+  frameSetLast(fs, bytesGetU32(nbData, 20), bytesGetU32(nbData, 24), bytesGetU32(nbData, 28))
+
+def compileRegexFinish(nb: ByteBuf, cb: ByteBuf, fs: ByteBuf) : ByteBuf :=
+  if byteBufLen(fs) != 40 then (
+    let errAt := frameRead(byteBufBytes(fs), 36);
+    let d1 := byteBufDrop(cb); let d2 := byteBufDrop(fs);
+    nfaSetErr(nb, 2, errAt)
+  ) else (
+    let nb0 := nfaStepAtomConcat(nb, byteBufBytes(fs));
+    let fs1 := flushLastToSeq(fs);
+    let origCnt := bytesGetU32(byteBufBytes(nb0), 16);
+    let nb1 := nfaFlushSeqAltStep(nb0, byteBufBytes(fs1));
+    let fs2 := flushSeqToAltFrames(fs1, origCnt);
+    let rootS := frameRead(byteBufBytes(fs2), 4);
+    let rootE := frameRead(byteBufBytes(fs2), 8);
+    let matchSt := bytesGetU32(byteBufBytes(nb1), 16);
+    let nb2 := nfaAddState(nb1, 0, nfaNone(), 0, 0);
+    let nb2a := if rootE = nfaNone() then nb2 else nfaPatchOut1(nb2, rootE, matchSt);
+    let nb3 := bbWrite32At(nb2a, 20, if rootS = nfaNone() then matchSt else rootS);
+    let clsOff := byteBufLen(nb3);
+    let nb4 := bbWrite32At(nb3, 24, clsOff);
+    let cbLen := byteBufLen(cb);
+    let nb5 := if cbLen > 64 then bbAppendSliceSafe(nb4, byteBufBytes(cb), 64, cbLen) else nb4;
+    let d1 := byteBufDrop(cb); let d2 := byteBufDrop(fs2);
+    nb5
+  )
+
+def compileCloseParenFs(fs1: ByteBuf, origCnt: u64) : ByteBuf :=
+  let fs2 := flushSeqToAltFrames(fs1, origCnt);
+  let grpS := frameRead(byteBufBytes(fs2), 4);
+  let grpE := frameRead(byteBufBytes(fs2), 8);
+  let grpM := frameRead(byteBufBytes(fs2), 12);
+  let fsLen := byteBufLen(fs2);
+  let fs3 := if fsLen >= 40 then bbTruncSafe(fs2, fsLen - 40) else fs2;
+  frameSetLast(fs3, grpS, grpE, grpM)
+
+def compileQuantSimpleNb(c: u64, pat: Bytes, i: u64, lim: u64, nb: ByteBuf, fsData: Bytes) : ByteBuf
+  requires lim <= byteLen(pat)
+:=
+  if i >= lim then nb else
+  let qKind := if c = 63 then 1 else if c = 42 then 2 else 3;
+  let nb1 := nfaWrapSimpleQuant(nb, qKind, frameRead(fsData, 28), frameRead(fsData, 32), frameRead(fsData, 36));
+  let after := if i + 1 < lim && byteGet(pat, i + 1) = 63 then i + 2 else i + 1;
+  bbWrite32At(nb1, 8, after)
+
+def compilePlainAtomNb(c: u64, i: u64, flags: u64, nb: ByteBuf, fsData: Bytes) : ByteBuf :=
+  if i > 17592186044416 then nb else
+  let nb0 := nfaStepAtomConcat(nb, fsData);
+  let ml := if (flags / 4) % 2 != 0 then 1 else 0;
+  let da := if (flags / 2) % 2 != 0 then 1 else 0;
+  let ic := if flags % 2 != 0 then 1 else 0;
+  let nb1 := if c = 46 then nfaAddAtom(nb0, 4, 0, da)
+             else if c = 94 then nfaAddAtom(nb0, 6, 0, ml)
+             else if c = 36 then nfaAddAtom(nb0, 7, 0, ml)
+             else nfaAddAtom(nb0, 3, ic, c);
+  bbWrite32At(nb1, 8, i + 1)
+
+partial def compileRegexLoop(pat: Bytes, nb: ByteBuf, cb: ByteBuf, fs: ByteBuf) : ByteBuf :=
+  if bytesGetU32(byteBufBytes(nb), 0) != 0 then (let d1 := byteBufDrop(cb); let d2 := byteBufDrop(fs); nb) else
+  let lim := byteLen(pat);
+  let rawI := bytesGetU32(byteBufBytes(nb), 8);
+  let flags := bytesGetU32(byteBufBytes(nb), 12);
+  let i := if (flags / 16) % 2 != 0 then skipExtWs(pat, rawI, lim) else rawI;
+  if i >= lim then compileRegexFinish(nb, cb, fs) else
+  let c := byteGet(pat, i);
+  if c = 40 then (
+    let nb0 := nfaStepAtomConcat(nb, byteBufBytes(fs));
+    let fs1 := flushLastToSeq(fs);
+    if i + 1 < lim && byteGet(pat, i + 1) = 63 then (
+      let gp := parseGroupFlags(pat, i + 2, lim, flags % 32, false);
+      let gMode := (gp / 4096) % 16;
+      if gMode = 0 then (let d1 := byteBufDrop(cb); let d2 := byteBufDrop(fs1); nfaSetErr(nb0, 9, i)) else
+      let nb1 := bbWrite32At(bbWrite32At(nb0, 8, gp % 4096), 12, gp / 65536);
+      let fs2 := if gMode = 1 then framePushNew(fs1, flags) else fs1;
+      compileRegexLoop(pat, nb1, cb, fs2)
+    ) else (
+      let nb1 := bbWrite32At(nb0, 8, i + 1);
+      compileRegexLoop(pat, nb1, cb, framePushNew(fs1, flags))
+    )
+  ) else if c = 41 then (
+    if byteBufLen(fs) <= 40 then (let d1 := byteBufDrop(cb); let d2 := byteBufDrop(fs); nfaSetErr(nb, 3, i)) else (
+      let savedFl := frameRead(byteBufBytes(fs), 0);
+      let nb0 := nfaStepAtomConcat(nb, byteBufBytes(fs));
+      let fs1 := flushLastToSeq(fs);
+      let origCnt := bytesGetU32(byteBufBytes(nb0), 16);
+      let nb1 := nfaFlushSeqAltStep(nb0, byteBufBytes(fs1));
+      let fs2 := compileCloseParenFs(fs1, origCnt);
+      let nb2 := bbWrite32At(bbWrite32At(nb1, 8, i + 1), 12, savedFl);
+      compileRegexLoop(pat, nb2, cb, fs2)
+    )
+  ) else if c = 124 then (
+    let nb0 := nfaStepAtomConcat(nb, byteBufBytes(fs));
+    let fs1 := flushLastToSeq(fs);
+    let origCnt := bytesGetU32(byteBufBytes(nb0), 16);
+    let nb1 := nfaFlushSeqAltStep(nb0, byteBufBytes(fs1));
+    let fs2 := flushSeqToAltFrames(fs1, origCnt);
+    compileRegexLoop(pat, bbWrite32At(nb1, 8, i + 1), cb, fs2)
+  ) else if c = 63 || c = 42 || c = 43 then (
+    let lS := frameRead(byteBufBytes(fs), 28);
+    if lS = nfaNone() then (let d1 := byteBufDrop(cb); let d2 := byteBufDrop(fs); nfaSetErr(nb, 4, i)) else
+    let nb1 := compileQuantSimpleNb(c, pat, i, lim, nb, byteBufBytes(fs));
+    let fs1 := frameSetLastFromNb(fs, byteBufBytes(nb1));
+    compileRegexLoop(pat, nb1, cb, fs1)
+  ) else if c = 123 then (
+    let lS := frameRead(byteBufBytes(fs), 28);
+    if lS = nfaNone() then (let d1 := byteBufDrop(cb); let d2 := byteBufDrop(fs); nfaSetErr(nb, 4, i)) else
+    let nb1 := parseBraceQuant(pat, i, lim, nb);
+    if bytesGetU32(byteBufBytes(nb1), 0) != 0 then (let d1 := byteBufDrop(cb); let d2 := byteBufDrop(fs); nb1) else
+    let m := bytesGetU32(byteBufBytes(nb1), 20);
+    let n := bytesGetU32(byteBufBytes(nb1), 24);
+    let hasMax := bytesGetU32(byteBufBytes(nb1), 28) != 0;
+    let lE := frameRead(byteBufBytes(fs), 32);
+    let lM := frameRead(byteBufBytes(fs), 36);
+    let nb2 := nfaApplyBoundedRepeat(nb1, m, n, hasMax, lS, lE, lM);
+    let fs1 := frameSetLastFromNb(fs, byteBufBytes(nb2));
+    compileRegexLoop(pat, nb2, cb, fs1)
+  ) else if c = 91 then (
+    let nb0 := nfaStepAtomConcat(nb, byteBufBytes(fs));
+    let fs1 := flushLastToSeq(fs);
+    let cb1 := parseCharClass(pat, i, flags % 2 != 0, cb);
+    if bytesGetU32(byteBufBytes(cb1), 0) != 0 then (
+      let nbErr := nfaSetErr(nb0, bytesGetU32(byteBufBytes(cb1), 0), bytesGetU32(byteBufBytes(cb1), 4));
+      let d1 := byteBufDrop(cb1); let d2 := byteBufDrop(fs1);
+      nbErr
+    ) else (
+      let s := bytesGetU32(byteBufBytes(nb0), 16);
+      let nb1 := nfaNewCharClass(nb0, bytesGetU32(byteBufBytes(cb1), 16), bytesGetU32(byteBufBytes(cb1), 12));
+      let nb2 := bbWrite32At(nb1, 8, bytesGetU32(byteBufBytes(cb1), 8));
+      compileRegexLoop(pat, nb2, cb1, frameSetLast(fs1, s, s, s))
+    )
+  ) else if c = 92 then (
+    let nb0 := nfaStepAtomConcat(nb, byteBufBytes(fs));
+    let fs1 := flushLastToSeq(fs);
+    let sh := if i + 1 < lim then escShorthandCode(byteGet(pat, i + 1)) else 0;
+    let cb1 := if sh != 0 then clsPushBuiltin(cb, sh) else cb;
+    let clsIdx := if sh != 0 then bytesGetU32(byteBufBytes(cb1), 16) else 0;
+    let nb1 := compileEscapeAtom(pat, i, lim, flags, nb0, clsIdx);
+    let fs2 := frameSetLastFromNb(fs1, byteBufBytes(nb1));
+    compileRegexLoop(pat, nb1, cb1, fs2)
+  ) else (
+    let nb1 := compilePlainAtomNb(c, i, flags, nb, byteBufBytes(fs));
+    let fs1 := flushLastToSeq(fs);
+    let fs2 := frameSetLastFromNb(fs1, byteBufBytes(nb1));
+    compileRegexLoop(pat, nb1, cb, fs2)
+  )
+
+partial def compileRegex(pat: Bytes, icase: bool, dotall: bool) : ByteBuf :=
+  let initFlags := (if icase then 1 else 0) + (if dotall then 2 else 0);
+  let nb := bbWrite32At(byteBuf(64), 12, initFlags);
+  let cb := byteBuf(64);
+  let fs := framePushNew(byteBuf(0), initFlags);
+  compileRegexLoop(pat, nb, cb, fs)
+
+partial def globConvertBracket(g: Bytes, i: u64, lim: u64, first: bool, out: ByteBuf) : ByteBuf
+  requires lim <= byteLen(g)
+:=
+  if i >= lim then bbWrite32At(out, 0, 1) else
+  let c := byteGet(g, i);
+  if first && c = 33 then globConvertBracket(g, i + 1, lim, false, bbPushSafe(out, 94)) else
+  if c = 93 && !first then bbWrite32At(bbPushSafe(out, 93), 4, i + 1) else
+  if c = 92 && i + 1 < lim then
+    let out1 := bbPushSafe(bbPushSafe(out, 92), byteGet(g, i + 1));
+    globConvertBracket(g, i + 2, lim, false, out1)
+  else
+  globConvertBracket(g, i + 1, lim, false, bbPushSafe(out, c))
+
+partial def globToRegexLoop(g: Bytes, i: u64, lim: u64, fullPath: bool, braceDepth: u64, out: ByteBuf) : ByteBuf
+  requires lim <= byteLen(g)
+:=
+  if bytesGetU32(byteBufBytes(out), 0) != 0 then out else
+  if i >= lim then bbPushSafe(out, 36) else
+  let c := byteGet(g, i);
+  if c = 92 then (
+    if i + 1 >= lim then bbPushSafe(bbPushSafe(out, 92), 92) else
+    let e := byteGet(g, i + 1);
+    let needEsc := e = 46 || e = 43 || e = 40 || e = 41 || e = 124 || e = 94 || e = 36 || e = 42 || e = 63 || e = 91 || e = 92 || e = 123 || e = 125;
+    let out1 := if needEsc then bbPushSafe(out, 92) else out;
+    globToRegexLoop(g, i + 2, lim, fullPath, braceDepth, bbPushSafe(out1, e))
+  ) else if c = 42 then (
+    if i + 1 < lim && byteGet(g, i + 1) = 42 then (
+      if i + 2 < lim && byteGet(g, i + 2) = 47 then
+        let out1 := bbAppendSafe(out, lit("(?:.*/)?"));
+        globToRegexLoop(g, i + 3, lim, fullPath, braceDepth, out1)
+      else
+        let out1 := bbAppendSafe(out, lit(".*"));
+        globToRegexLoop(g, i + 2, lim, fullPath, braceDepth, out1)
+    ) else (
+      let out1 := if fullPath then bbAppendSafe(out, lit("[^/]*")) else bbAppendSafe(out, lit(".*"));
+      globToRegexLoop(g, i + 1, lim, fullPath, braceDepth, out1)
+    )
+  ) else if c = 63 then (
+    let out1 := if fullPath then bbAppendSafe(out, lit("[^/]")) else bbPushSafe(out, 46);
+    globToRegexLoop(g, i + 1, lim, fullPath, braceDepth, out1)
+  ) else if c = 91 then (
+    let out1 := bbPushSafe(out, 91);
+    let out2 := globConvertBracket(g, i + 1, lim, true, out1);
+    if bytesGetU32(byteBufBytes(out2), 0) != 0 then out2 else
+    let nextI := bytesGetU32(byteBufBytes(out2), 4);
+    globToRegexLoop(g, nextI, lim, fullPath, braceDepth, out2)
+  ) else if c = 123 then (
+    if braceDepth >= 65536 then bbWrite32At(out, 0, 1) else
+    let out1 := bbAppendSafe(out, lit("(?:"));
+    globToRegexLoop(g, i + 1, lim, fullPath, braceDepth + 1, out1)
+  ) else if c = 44 && braceDepth > 0 then (
+    let out1 := bbPushSafe(out, 124);
+    globToRegexLoop(g, i + 1, lim, fullPath, braceDepth, out1)
+  ) else if c = 125 && braceDepth > 0 then (
+    let out1 := bbPushSafe(out, 41);
+    globToRegexLoop(g, i + 1, lim, fullPath, braceDepth - 1, out1)
+  ) else (
+    let needEsc := c = 46 || c = 43 || c = 40 || c = 41 || c = 124 || c = 94 || c = 36 || c = 93 || c = 123 || c = 125;
+    let out1 := if needEsc then bbPushSafe(out, 92) else out;
+    globToRegexLoop(g, i + 1, lim, fullPath, braceDepth, bbPushSafe(out1, c))
+  )
+
+partial def compileGlob(g: Bytes, icase: bool, fullPath: bool) : ByteBuf :=
+  let tmp := byteBuf(8);
+  let hdr := bbAppendSafe(tmp, lit("^"));
+  let rx := globToRegexLoop(g, 0, byteLen(g), fullPath, 0, hdr);
+  if bytesGetU32(byteBufBytes(rx), 0) != 0 then (
+    let err := bbWrite32At(byteBuf(64), 0, 1);
+    let d := byteBufDrop(rx);
+    err
+  ) else (
+    let nb := if byteBufLen(rx) >= 8 then compileRegex(byteBufSlice(rx, 8, byteBufLen(rx)), icase, true)
+              else bbWrite32At(byteBuf(64), 0, 1);
+    let d := byteBufDrop(rx);
+    nb
+  )
+
+def spanPack(off: u64, len: u64) : u64
+  requires off < 4294967296
+  requires len < 4294967296
+:= off + len * 4294967296
+
+def spanOff(sp: u64) : u64
+  ensures result < 4294967296
+:= sp % 4294967296
+
+def spanLen(sp: u64) : u64
+  ensures result < 4294967296
+:= sp / 4294967296
+
+def vByteLenScr(scr: MutBytes) : u64 :=
+  (mbGetU32(scr, 68) % 4294967296) + (if mbGetU32(scr, 80) != 0 then 1 else 0) + (mbGetU32(scr, 76) % 4294967296)
+
+def vByteGetScr(partA: Bytes, partB: Bytes, scr: MutBytes, idx: u64) : u64 :=
+  let aOff := mbGetU32(scr, 64) % 4294967296;
+  let aLen := mbGetU32(scr, 68) % 4294967296;
+  let bOff := mbGetU32(scr, 72) % 4294967296;
+  let bLen := mbGetU32(scr, 76) % 4294967296;
+  let hasSep := mbGetU32(scr, 80) != 0;
+  if idx < aLen then (
+    let pA := byteLen(partA);
+    if aOff <= pA && idx < pA - aOff then (
+      let pos := aOff + idx;
+      if pos < pA then byteGet(partA, pos) else 0
+    ) else 0
+  ) else if hasSep && idx = aLen then 47
+  else (
+    let skip := aLen + (if hasSep then 1 else 0);
+    let bIdx := if idx >= skip then idx - skip else 0;
+    let pB := byteLen(partB);
+    if bIdx < bLen && bOff <= pB && bIdx < pB - bOff then (
+      let pos := bOff + bIdx;
+      if pos < pB then byteGet(partB, pos) else 0
+    ) else 0
+  )
+
+def scrSeenOff(st: u64) : u64
+  requires st <= 32768
+:= 96 + st * 4
+
+def scrPushEps(scr: MutBytes, st: u64) : u64 :=
+  let nStates := mbGetU32(scr, 20);
+  if st >= nStates || nStates > 32768 then 0 else
+  let gen := mbGetU32(scr, 0);
+  let sOff := scrSeenOff(st);
+  if sOff > byteLen(scr) || 4 > byteLen(scr) - sOff then 0 else
+  if mbGetU32(scr, sOff) = gen then 0 else
+  let w0 := mbWrite32(scr, sOff, gen);
+  let sc := mbGetU32(scr, 12);
+  let epsOff := mbGetU32(scr, 44);
+  if sc >= nStates || epsOff > byteLen(scr) || nStates * 4 > byteLen(scr) - epsOff then 0 else
+  let w1 := mbWrite32(scr, epsOff + sc * 4, st);
+  mbWrite32(scr, 12, sc + 1)
+
+def nfaCheckAnchor(op: u64, arg: u64, pos: u64, totalLen: u64, partA: Bytes, partB: Bytes, scr: MutBytes) : bool :=
+  if op = 6 then (
+    if arg = 1 then pos = 0 || (pos > 0 && pos <= totalLen && vByteGetScr(partA, partB, scr, pos - 1) = 10)
+    else pos = 0
+  ) else if op = 7 then (
+    if arg = 1 then pos >= totalLen || vByteGetScr(partA, partB, scr, pos) = 10
+    else pos >= totalLen
+  ) else (
+    let prevW := pos > 0 && pos <= totalLen && isWordByte(vByteGetScr(partA, partB, scr, pos - 1));
+    let curW := pos < totalLen && isWordByte(vByteGetScr(partA, partB, scr, pos));
+    if arg = 0 then prevW != curW else prevW = curW
+  )
+
+partial def nfaEpsDrain(cfg: Bytes, partA: Bytes, partB: Bytes, pos: u64, dstIsNext: u64, scr: MutBytes) : u64 :=
+  let sc := mbGetU32(scr, 12);
+  if sc = 0 then 0 else
+  let epsOff := mbGetU32(scr, 44);
+  let nStates := mbGetU32(scr, 20);
+  if nStates > 32768 || sc > nStates || epsOff > byteLen(scr) || nStates * 4 > byteLen(scr) - epsOff then 0 else
+  let st := mbGetU32(scr, epsOff + (sc - 1) * 4);
+  let wSc := mbWrite32(scr, 12, sc - 1);
+  let nfaOff := mbGetU32(scr, 16);
+  if st >= nStates || nfaOff > byteLen(cfg) || (st + 1) * 16 > byteLen(cfg) - nfaOff then
+    nfaEpsDrain(cfg, partA, partB, pos, dstIsNext, scr)
+  else
+  let base := nfaOff + st * 16;
+  let op := bytesGetU32(cfg, base);
+  let o1 := bytesGetU32(cfg, base + 4);
+  let o2 := bytesGetU32(cfg, base + 8);
+  let arg := bytesGetU32(cfg, base + 12);
+  if op = 0 then (
+    let wM := mbWrite32(scr, 32, 1);
+    0
+  ) else if op = 1 then (
+    let p := scrPushEps(scr, o1);
+    nfaEpsDrain(cfg, partA, partB, pos, dstIsNext, scr)
+  ) else if op = 2 then (
+    let p1 := scrPushEps(scr, o1);
+    let p2 := scrPushEps(scr, o2);
+    nfaEpsDrain(cfg, partA, partB, pos, dstIsNext, scr)
+  ) else if op >= 6 && op <= 8 then (
+    let tLen := vByteLenScr(scr);
+    let p := if nfaCheckAnchor(op, arg, pos, tLen, partA, partB, scr) then scrPushEps(scr, o1) else 0;
+    nfaEpsDrain(cfg, partA, partB, pos, dstIsNext, scr)
+  ) else (
+    let listOff := mbGetU32(scr, if dstIsNext != 0 then 40 else 36);
+    let cntOff := if dstIsNext != 0 then 8 else 4;
+    let cnt := mbGetU32(scr, cntOff);
+    let p := if cnt < nStates && listOff <= byteLen(scr) && nStates * 4 <= byteLen(scr) - listOff then (
+      let ws := mbWrite32(scr, listOff + cnt * 4, st);
+      mbWrite32(scr, cntOff, cnt + 1)
+    ) else 0;
+    nfaEpsDrain(cfg, partA, partB, pos, dstIsNext, scr)
+  )
+
+def nfaMatchChar(cfg: Bytes, op: u64, o2: u64, arg: u64, clsBase: u64, ch: u64) : bool :=
+  if op = 3 then (
+    if o2 != 0 then toLower(ch) = toLower(arg) else ch = arg
+  ) else if op = 4 then (
+    if arg = 1 then true else ch != 10
+  ) else if op = 5 then (
+    let cByte := ch % 256;
+    let hit := arg <= 32768 && clsBase <= byteLen(cfg) && arg * 256 + cByte < byteLen(cfg) - clsBase &&
+               byteGet(cfg, clsBase + arg * 256 + cByte) != 0;
+    if o2 != 0 then !hit else hit
+  ) else false
+
+partial def nfaStepCurr(cfg: Bytes, idx: u64, currCnt: u64, ch: u64, scr: MutBytes) : u64 :=
+  if idx >= currCnt || mbGetU32(scr, 32) != 0 then 0 else
+  let currOff := mbGetU32(scr, 36);
+  let nStates := mbGetU32(scr, 20);
+  if nStates > 32768 || currCnt > nStates || currOff > byteLen(scr) || currCnt * 4 > byteLen(scr) - currOff then 0 else
+  let st := mbGetU32(scr, currOff + idx * 4);
+  let nfaOff := mbGetU32(scr, 16);
+  let clsBase := mbGetU32(scr, 28);
+  let ok := if st < nStates && nfaOff <= byteLen(cfg) && (st + 1) * 16 <= byteLen(cfg) - nfaOff then (
+    let base := nfaOff + st * 16;
+    let op := bytesGetU32(cfg, base);
+    let o1 := bytesGetU32(cfg, base + 4);
+    let o2 := bytesGetU32(cfg, base + 8);
+    let arg := bytesGetU32(cfg, base + 12);
+    if nfaMatchChar(cfg, op, o2, arg, clsBase, ch) then scrPushEps(scr, o1) else 0
+  ) else 0;
+  nfaStepCurr(cfg, idx + 1, currCnt, ch, scr)
+
+partial def nfaClearSeen(scr: MutBytes, i: u64, nStates: u64) : u64
+  requires nStates <= 32768
+:=
+  if i >= nStates || 96 + i * 4 + 4 > byteLen(scr) then 0 else
+  let w := mbWrite32(scr, 96 + i * 4, 0);
+  nfaClearSeen(scr, i + 1, nStates)
+
+partial def nfaNextGen(scr: MutBytes, nStates: u64) : u64
+  requires nStates <= 32768
+:=
+  let g := mbGetU32(scr, 0);
+  if g >= 4000000000 then
+    let cl := nfaClearSeen(scr, 0, nStates);
+    mbWrite32(scr, 0, 1)
+  else mbWrite32(scr, 0, g + 1)
+
+partial def nfaSimLoop(cfg: Bytes, partA: Bytes, partB: Bytes, pos: u64, totalLen: u64, scr: MutBytes) : bool :=
+  if mbGetU32(scr, 32) != 0 then true else
+  let anchored := mbGetU32(scr, 56) != 0;
+  let currCnt := mbGetU32(scr, 4);
+  if pos >= totalLen then false else
+  if anchored && currCnt = 0 then false else
+  let nStates := mbGetU32(scr, 20);
+  if nStates > 32768 then false else
+  let ng := nfaNextGen(scr, nStates);
+  let wNext := mbWrite32(scr, 8, 0);
+  let wSc := mbWrite32(scr, 12, 0);
+  let ch := vByteGetScr(partA, partB, scr, pos);
+  let stp := nfaStepCurr(cfg, 0, currCnt, ch, scr);
+  let addStart := if !anchored then scrPushEps(scr, mbGetU32(scr, 24)) else 0;
+  let drn := nfaEpsDrain(cfg, partA, partB, pos + 1, 1, scr);
+  if mbGetU32(scr, 32) != 0 then true else
+  let cOff := mbGetU32(scr, 36);
+  let nOff := mbGetU32(scr, 40);
+  let sw1 := mbWrite32(scr, 36, nOff);
+  let sw2 := mbWrite32(scr, 40, cOff);
+  let sw3 := mbWrite32(scr, 4, mbGetU32(scr, 8));
+  nfaSimLoop(cfg, partA, partB, pos + 1, totalLen, scr)
+
+partial def nfaMatch(cfg: Bytes, patHdrOff: u64, partA: Bytes, aSpan: u64, partB: Bytes, bSpan: u64, hasSep: bool, scr: MutBytes) : bool :=
+  if patHdrOff > byteLen(cfg) || 56 > byteLen(cfg) - patHdrOff then false else
+  let nfaOff := bytesGetU64At(cfg, patHdrOff + 16);
+  let nStates := bytesGetU64At(cfg, patHdrOff + 24);
+  let nStart := bytesGetU64At(cfg, patHdrOff + 32);
+  let clsBase := bytesGetU64At(cfg, patHdrOff + 40);
+  let anchored := bytesGetU64At(cfg, patHdrOff + 48);
+  if nStates = 0 || nStates > 32768 || 96 + nStates * 16 > byteLen(scr) then false else
+  let w0 := mbWrite32(scr, 16, nfaOff);
+  let w1 := mbWrite32(scr, 20, nStates);
+  let w2 := mbWrite32(scr, 24, nStart);
+  let w3 := mbWrite32(scr, 28, clsBase);
+  let w4 := mbWrite32(scr, 32, 0);
+  let w5 := mbWrite32(scr, 36, 96 + nStates * 4);
+  let w6 := mbWrite32(scr, 40, 96 + nStates * 8);
+  let w7 := mbWrite32(scr, 44, 96 + nStates * 12);
+  let w8 := mbWrite32(scr, 56, anchored);
+  let w9 := mbWrite32(scr, 4, 0);
+  let w10 := mbWrite32(scr, 12, 0);
+  let wa0 := mbWrite32(scr, 64, spanOff(aSpan));
+  let wa1 := mbWrite32(scr, 68, spanLen(aSpan));
+  let wb0 := mbWrite32(scr, 72, spanOff(bSpan));
+  let wb1 := mbWrite32(scr, 76, spanLen(bSpan));
+  let whs := mbWrite32(scr, 80, if hasSep then 1 else 0);
+  let ng := nfaNextGen(scr, nStates);
+  let ps := scrPushEps(scr, nStart);
+  let drn := nfaEpsDrain(cfg, partA, partB, 0, 0, scr);
+  if mbGetU32(scr, 32) != 0 then true else
+  let totalLen := vByteLenScr(scr);
+  nfaSimLoop(cfg, partA, partB, 0, totalLen, scr)
+
+-- === Section 3b: General Lazy DFA Cache (up to 128 NFA states, 128 DFA states) ===
+-- Layout (total 148672 bytes):
+--   [0..64): header (0:eligible, 8:numStates, 16:nfaOff, 24:nStates, 32:clsBase, 40:anchored, 48:flags)
+--   [64..192): matchEnd[128]
+--   [192..320): matchMid[128]
+--   [320..448): startMaskRest[128]
+--   [448..576): tmpMask[128]
+--   [576..1088): epsStack[128] (u32)
+--   [1088..17472): stateMasks[128][128]
+--   [17472..148544): trans[128][256] (u32: 0=miss, 1=dead, 2..127=live, 1073741824+sid=matchMid, 1073741823=overflow)
+--   [148544..148672): endSeen[128]
+
+partial def dfaCheckEligible(cfg: Bytes, nfaOff: u64, i: u64, nStates: u64) : bool :=
+  if i >= nStates then true else
+  if nStates > 128 || nfaOff > byteLen(cfg) || (i + 1) * 16 > byteLen(cfg) - nfaOff then false else
+  let base := nfaOff + i * 16;
+  let op := bytesGetU32(cfg, base);
+  let arg := bytesGetU32(cfg, base + 12);
+  if op = 8 then false else
+  if (op = 6 || op = 7) && arg != 0 then false else
+  dfaCheckEligible(cfg, nfaOff, i + 1, nStates)
+
+def dfaPushState(dfa: MutBytes, maskOff: u64, stackCntOff: u64, st: u64, nStates: u64) : u64 :=
+  if st >= nStates || nStates > 128 || byteLen(dfa) < 148672 then 0 else
+  if maskOff > 148672 - 128 || stackCntOff > 148672 - 4 then 0 else
+  if byteGet(dfa, maskOff + st) != 0 then 0 else
+  let wm := byteSet(dfa, maskOff + st, 1);
+  let sc := byteGet32(dfa, stackCntOff);
+  if sc >= 128 then 0 else
+  let ws := byteSet32(dfa, 576 + sc * 4, st);
+  byteSet32(dfa, stackCntOff, sc + 1)
+
+partial def dfaEpsClose(cfg: Bytes, dfa: MutBytes, nfaOff: u64, nStates: u64, maskOff: u64, allowStart: bool, allowEnd: bool, hitMatch: u64) : u64 :=
+  if byteLen(dfa) < 148672 || nStates > 128 then hitMatch else
+  let sc := byteGet32(dfa, 56);
+  if sc = 0 then hitMatch else
+  if sc > 128 then hitMatch else
+  let st := byteGet32(dfa, 576 + (sc - 1) * 4);
+  let wSc := byteSet32(dfa, 56, sc - 1);
+  if st >= nStates || nfaOff > byteLen(cfg) || (st + 1) * 16 > byteLen(cfg) - nfaOff then
+    dfaEpsClose(cfg, dfa, nfaOff, nStates, maskOff, allowStart, allowEnd, hitMatch)
+  else
+  let base := nfaOff + st * 16;
+  let op := bytesGetU32(cfg, base);
+  let o1 := bytesGetU32(cfg, base + 4);
+  let o2 := bytesGetU32(cfg, base + 8);
+  let arg := bytesGetU32(cfg, base + 12);
+  if op = 0 then
+    dfaEpsClose(cfg, dfa, nfaOff, nStates, maskOff, allowStart, allowEnd, 1)
+  else if op = 1 then (
+    let p := dfaPushState(dfa, maskOff, 56, o1, nStates);
+    dfaEpsClose(cfg, dfa, nfaOff, nStates, maskOff, allowStart, allowEnd, hitMatch)
+  ) else if op = 2 then (
+    let p1 := dfaPushState(dfa, maskOff, 56, o1, nStates);
+    let p2 := dfaPushState(dfa, maskOff, 56, o2, nStates);
+    dfaEpsClose(cfg, dfa, nfaOff, nStates, maskOff, allowStart, allowEnd, hitMatch)
+  ) else if op = 6 then (
+    let p := if allowStart && arg = 0 then dfaPushState(dfa, maskOff, 56, o1, nStates) else 0;
+    dfaEpsClose(cfg, dfa, nfaOff, nStates, maskOff, allowStart, allowEnd, hitMatch)
+  ) else if op = 7 then (
+    let p := if allowEnd && arg = 0 then dfaPushState(dfa, maskOff, 56, o1, nStates) else 0;
+    dfaEpsClose(cfg, dfa, nfaOff, nStates, maskOff, allowStart, allowEnd, hitMatch)
+  ) else
+    dfaEpsClose(cfg, dfa, nfaOff, nStates, maskOff, allowStart, allowEnd, hitMatch)
+
+partial def dfaClearBytes(dfa: MutBytes, off: u64, n: u64) : u64 :=
+  if n = 0 || n > 148672 || byteLen(dfa) < 148672 || off > 148672 - n then 0 else
+  if n >= 8 then (
+    let w := byteSet64(dfa, off, 0);
+    dfaClearBytes(dfa, off + 8, n - 8)
+  ) else (
+    let w := byteSet(dfa, off, 0);
+    dfaClearBytes(dfa, off + 1, n - 1)
+  )
+
+partial def dfaCopyBytes(dfa: MutBytes, dst: u64, src: u64, n: u64) : u64 :=
+  if n = 0 || n > 148672 || byteLen(dfa) < 148672 || dst > 148672 - n || src > 148672 - n then 0 else
+  if n >= 8 then (
+    let w := byteSet64(dfa, dst, byteGet64(dfa, src));
+    dfaCopyBytes(dfa, dst + 8, src + 8, n - 8)
+  ) else (
+    let w := byteSet(dfa, dst, byteGet(dfa, src));
+    dfaCopyBytes(dfa, dst + 1, src + 1, n - 1)
+  )
+
+partial def dfaMasksEqual(dfa: MutBytes, a: u64, b: u64, n: u64) : bool :=
+  if n = 0 then true else
+  if n > 148672 || byteLen(dfa) < 148672 || a > 148672 - n || b > 148672 - n then false else
+  if n >= 8 then (
+    if byteGet64(dfa, a) != byteGet64(dfa, b) then false else
+    dfaMasksEqual(dfa, a + 8, b + 8, n - 8)
+  ) else (
+    if byteGet(dfa, a) != byteGet(dfa, b) then false else
+    dfaMasksEqual(dfa, a + 1, b + 1, n - 1)
+  )
+
+partial def dfaMaskIsEmpty(dfa: MutBytes, off: u64, n: u64) : bool :=
+  if n = 0 then true else
+  if n > 148672 || byteLen(dfa) < 148672 || off > 148672 - n then true else
+  if n >= 8 then (
+    if byteGet64(dfa, off) != 0 then false else
+    dfaMaskIsEmpty(dfa, off + 8, n - 8)
+  ) else (
+    if byteGet(dfa, off) != 0 then false else
+    dfaMaskIsEmpty(dfa, off + 1, n - 1)
+  )
+
+partial def dfaSeedStackFromMask(dfa: MutBytes, maskOff: u64, i: u64, nStates: u64) : u64 :=
+  if i >= nStates || nStates > 128 || byteLen(dfa) < 148672 || maskOff > 148672 - 128 then 0 else
+  let hit := if byteGet(dfa, maskOff + i) != 0 then (
+    let sc := byteGet32(dfa, 56);
+    if sc < 128 then (
+      let ws := byteSet32(dfa, 576 + sc * 4, i);
+      byteSet32(dfa, 56, sc + 1)
+    ) else 0
+  ) else 0;
+  dfaSeedStackFromMask(dfa, maskOff, i + 1, nStates)
+
+partial def dfaCheckEndMatch(cfg: Bytes, dfa: MutBytes, nfaOff: u64, nStates: u64, srcMaskOff: u64) : u64 :=
+  if byteLen(dfa) < 148672 || nStates > 128 || srcMaskOff > 148672 - 128 then 0 else
+  let c0 := dfaCopyBytes(dfa, 148544, srcMaskOff, 128);
+  let ws := byteSet32(dfa, 56, 0);
+  let sd := dfaSeedStackFromMask(dfa, 148544, 0, nStates);
+  dfaEpsClose(cfg, dfa, nfaOff, nStates, 148544, false, true, 0)
+
+partial def dfaStepMask(cfg: Bytes, dfa: MutBytes, nfaOff: u64, clsBase: u64, nStates: u64, srcMaskOff: u64, ch: u64, i: u64) : u64 :=
+  if i >= nStates || nStates > 128 || byteLen(dfa) < 148672 || srcMaskOff > 148672 - 128 then 0 else
+  let hit := if byteGet(dfa, srcMaskOff + i) != 0 && nfaOff <= byteLen(cfg) && (i + 1) * 16 <= byteLen(cfg) - nfaOff then (
+    let base := nfaOff + i * 16;
+    let op := bytesGetU32(cfg, base);
+    let o1 := bytesGetU32(cfg, base + 4);
+    let o2 := bytesGetU32(cfg, base + 8);
+    let arg := bytesGetU32(cfg, base + 12);
+    if nfaMatchChar(cfg, op, o2, arg, clsBase, ch) then dfaPushState(dfa, 448, 56, o1, nStates) else 0
+  ) else 0;
+  dfaStepMask(cfg, dfa, nfaOff, clsBase, nStates, srcMaskOff, ch, i + 1)
+
+partial def dfaFindExisting(dfa: MutBytes, k: u64, numStates: u64, maskBytes: u64) : u64 :=
+  if k >= numStates || k >= 128 || maskBytes > 128 then 0 else
+  if dfaMasksEqual(dfa, 448, 1088 + k * 128, maskBytes) then k else
+  dfaFindExisting(dfa, k + 1, numStates, maskBytes)
+
+partial def dfaMaskHasMatch(cfg: Bytes, dfa: MutBytes, nfaOff: u64, nStates: u64, maskOff: u64, i: u64) : u64 :=
+  if i >= nStates || nStates > 128 || byteLen(dfa) < 148672 || maskOff > 148672 - 128 then 0 else
+  if byteGet(dfa, maskOff + i) != 0 && nfaOff <= byteLen(cfg) && (i + 1) * 16 <= byteLen(cfg) - nfaOff && bytesGetU32(cfg, nfaOff + i * 16) = 0 then 1 else
+  dfaMaskHasMatch(cfg, dfa, nfaOff, nStates, maskOff, i + 1)
+
+partial def dfaComputeTrans(cfg: Bytes, dfa: MutBytes, sid: u64, ch: u64) : u64 :=
+  if byteLen(dfa) < 148672 || sid < 2 || sid >= 128 || ch > 255 then 1073741823 else
+  let numStates := byteGet64(dfa, 8);
+  let nfaOff := byteGet64(dfa, 16);
+  let nStates := byteGet64(dfa, 24);
+  let clsBase := byteGet64(dfa, 32);
+  let anchored := byteGet64(dfa, 40);
+  if nStates = 0 || nStates > 128 || numStates > 128 then 1073741823 else
+  let cl := if anchored = 0 then dfaCopyBytes(dfa, 448, 320, 128) else dfaClearBytes(dfa, 448, 128);
+  let ws := byteSet32(dfa, 56, 0);
+  let stp := dfaStepMask(cfg, dfa, nfaOff, clsBase, nStates, 1088 + sid * 128, ch, 0);
+  let isMid0 := if anchored = 0 then byteGet(dfa, 192) else 0;
+  let isMid := dfaEpsClose(cfg, dfa, nfaOff, nStates, 448, false, false, isMid0);
+  let transOff := 17472 + sid * 1024 + ch * 4;
+  if dfaMaskIsEmpty(dfa, 448, nStates) then (
+    let wt := byteSet32(dfa, transOff, 1);
+    1
+  ) else (
+    let found := dfaFindExisting(dfa, 2, numStates, nStates);
+    if found >= 2 && found < 128 then (
+      let raw := if byteGet(dfa, 192 + found) != 0 then 1073741824 + found else found;
+      let wt := byteSet32(dfa, transOff, raw);
+      raw
+    ) else if numStates >= 128 then (
+      1073741823
+    ) else (
+      let cp := dfaCopyBytes(dfa, 1088 + numStates * 128, 448, 128);
+      let midBit := if isMid != 0 || dfaMaskHasMatch(cfg, dfa, nfaOff, nStates, 448, 0) != 0 then 1 else 0;
+      let wm := byteSet(dfa, 192 + numStates, midBit);
+      let endBit := if midBit != 0 then 1 else dfaCheckEndMatch(cfg, dfa, nfaOff, nStates, 448);
+      let we := byteSet(dfa, 64 + numStates, endBit);
+      let wn := byteSet64(dfa, 8, numStates + 1);
+      let raw := if midBit != 0 then 1073741824 + numStates else numStates;
+      let wt := byteSet32(dfa, transOff, raw);
+      raw
+    )
+  )
+
+partial def dfaStep(cfg: Bytes, dfa: MutBytes, sid: u64, ch: u64) : u64 :=
+  if byteLen(dfa) < 148672 || sid < 2 || sid >= 128 || ch > 255 then 1073741823 else
+  let raw := byteGet32(dfa, 17472 + sid * 1024 + ch * 4);
+  if raw != 0 then raw else dfaComputeTrans(cfg, dfa, sid, ch)
+
+partial def dfaRunBytes(cfg: Bytes, dfa: MutBytes, sid: u64, buf: Bytes, i: u64, stop: u64) : u64
+  requires stop <= byteLen(buf)
+:=
+  if i >= stop || sid = 1 || sid >= 1073741823 then sid else
+  if byteLen(dfa) < 148672 || sid < 2 || sid >= 128 then 1073741823 else
+  let ch := byteGet(buf, i);
+  let raw := byteGet32(dfa, 17472 + sid * 1024 + ch * 4);
+  let next := if raw != 0 then raw else dfaComputeTrans(cfg, dfa, sid, ch);
+  dfaRunBytes(cfg, dfa, next, buf, i + 1, stop)
+
+partial def dfaInitInto(cfg: Bytes, patHdrOff: u64, m: MutBytes) : u64 :=
+  let cLen := byteLen(cfg);
+  if patHdrOff > cLen || 64 > cLen - patHdrOff || byteLen(m) < 148672 then 0 else
+  let mi := bytesGetU64At(cfg, patHdrOff + 56);
+  let mode := mi % 8;
+  if mode = 1 then 0 else
+  let nfaOff := bytesGetU64At(cfg, patHdrOff + 16);
+  let nStates := bytesGetU64At(cfg, patHdrOff + 24);
+  let nStart := bytesGetU64At(cfg, patHdrOff + 32);
+  let clsBase := bytesGetU64At(cfg, patHdrOff + 40);
+  let anchored := bytesGetU64At(cfg, patHdrOff + 48);
+  if nStates = 0 || nStates > 128 || nStart >= nStates || !dfaCheckEligible(cfg, nfaOff, 0, nStates) then 0 else
+  let w0 := byteSet64(m, 0, 1);
+  let w1 := byteSet64(m, 8, 3);
+  let w2 := byteSet64(m, 16, nfaOff);
+  let w3 := byteSet64(m, 24, nStates);
+  let w4 := byteSet64(m, 32, clsBase);
+  let w5 := byteSet64(m, 40, anchored);
+  let sr := if anchored = 0 then (
+    let ws0 := byteSet32(m, 56, 0);
+    let p0 := dfaPushState(m, 320, 56, nStart, nStates);
+    let h0 := dfaEpsClose(cfg, m, nfaOff, nStates, 320, false, false, 0);
+    byteSet(m, 192, h0)
+  ) else 0;
+  let ws1 := byteSet32(m, 56, 0);
+  let p1 := dfaPushState(m, 1088 + 2 * 128, 56, nStart, nStates);
+  let mid2 := dfaEpsClose(cfg, m, nfaOff, nStates, 1088 + 2 * 128, true, false, 0);
+  let wm2 := byteSet(m, 192 + 2, mid2);
+  let end2 := if mid2 != 0 then 1 else dfaCheckEndMatch(cfg, m, nfaOff, nStates, 1088 + 2 * 128);
+  let we2 := byteSet(m, 64 + 2, end2);
+  let wf := byteSet64(m, 48, if end2 != 0 then 1 else 0);
+  1
+
+partial def dfaDirStartState(cfg: Bytes, dfa: MutBytes, absDir: Bytes, aOff: u64, aLen: u64) : u64
+  requires aOff <= byteLen(absDir)
+  requires aLen <= byteLen(absDir) - aOff
+:=
+  if byteLen(dfa) < 148672 || byteGet64(dfa, 0) = 0 then 0 else
+  if byteGet(dfa, 192 + 2) != 0 then 1073741824 else
+  let s1 := dfaRunBytes(cfg, dfa, 2, absDir, aOff, aOff + aLen);
+  if s1 = 1 || s1 >= 1073741823 then s1 else
+  dfaStep(cfg, dfa, s1, 47)
+
+partial def dfaMatchFromState(cfg: Bytes, dfa: MutBytes, startSt: u64, buf: Bytes, off: u64, len: u64) : u64
+  requires off <= byteLen(buf)
+  requires len <= byteLen(buf) - off
+:=
+  -- returns: 1 = match, 0 = no match, 2 = fallback to NFA
+  if byteLen(dfa) < 148672 || startSt = 0 || startSt = 1073741823 then 2 else
+  if startSt >= 1073741824 then 1 else
+  if startSt = 1 then 0 else
+  if startSt >= 128 then 2 else
+  let sEnd := dfaRunBytes(cfg, dfa, startSt, buf, off, off + len);
+  if sEnd >= 1073741824 then 1 else
+  if sEnd = 1 then 0 else
+  if sEnd = 1073741823 || sEnd < 2 || sEnd >= 128 then 2 else
+  if byteGet(dfa, 64 + sEnd) != 0 then 1 else 0
+
+-- === Section 4: Gitignore / Ignore Rules & Glob Matching ===
+
+partial def globBracketLoop(pat: Bytes, p: u64, pEnd: u64, ch: u64, first: bool, neg: bool, hit: bool) : u64
+  requires pEnd <= byteLen(pat)
+:=
+  if p >= pEnd || p > 1048576 then 0 else
+  let c := byteGet(pat, p);
+  if c = 93 && !first then (p + 1) * 2 + (if (if neg then !hit else hit) then 1 else 0) else
+  let c1 := if c = 92 && p + 1 < pEnd then byteGet(pat, p + 1) else c;
+  let nextP := if c = 92 && p + 1 < pEnd then p + 2 else p + 1;
+  if nextP + 1 < pEnd && byteGet(pat, nextP) = 45 && byteGet(pat, nextP + 1) != 93 then (
+    let c2 := if byteGet(pat, nextP + 1) = 92 && nextP + 2 < pEnd then byteGet(pat, nextP + 2) else byteGet(pat, nextP + 1);
+    let after := if byteGet(pat, nextP + 1) = 92 && nextP + 2 < pEnd then nextP + 3 else nextP + 2;
+    let inR := ch >= c1 && ch <= c2;
+    globBracketLoop(pat, after, pEnd, ch, false, neg, hit || inR)
+  ) else (
+    globBracketLoop(pat, nextP, pEnd, ch, false, neg, hit || (ch = c1))
+  )
+
+partial def globMatchBracket(pat: Bytes, p: u64, pEnd: u64, ch: u64) : u64
+  requires pEnd <= byteLen(pat)
+:=
+  if p >= pEnd || 1 >= pEnd - p then 0 else
+  let c1 := byteGet(pat, p + 1);
+  let neg := c1 = 33 || c1 = 94;
+  globBracketLoop(pat, p + (if neg then 2 else 1), pEnd, ch, true, neg, false)
+
+partial def segGlobMatchLoop(pat: Bytes, pOff: u64, pEnd: u64, txt: Bytes, tOff: u64, tEnd: u64, starP: u64, starT: u64) : bool
+  requires pEnd <= byteLen(pat)
+  requires tEnd <= byteLen(txt)
+:=
+  if tOff < tEnd then (
+    if pOff < pEnd then (
+      let pc := byteGet(pat, pOff);
+      let tc := byteGet(txt, tOff);
+      if pc = 42 then
+        segGlobMatchLoop(pat, pOff + 1, pEnd, txt, tOff, tEnd, pOff + 1, tOff)
+      else if pc = 63 then
+        segGlobMatchLoop(pat, pOff + 1, pEnd, txt, tOff + 1, tEnd, starP, starT)
+      else if pc = 91 then (
+        let res := globMatchBracket(pat, pOff, pEnd, tc);
+        if res != 0 && res % 2 = 1 then
+          segGlobMatchLoop(pat, res / 2, pEnd, txt, tOff + 1, tEnd, starP, starT)
+        else if starP != 18446744073709551615 && starT < tEnd then
+          segGlobMatchLoop(pat, starP, pEnd, txt, starT + 1, tEnd, starP, starT + 1)
+        else false
+      ) else if pc = 92 && pOff + 1 < pEnd then (
+        if byteGet(pat, pOff + 1) = tc then
+          segGlobMatchLoop(pat, pOff + 2, pEnd, txt, tOff + 1, tEnd, starP, starT)
+        else if starP != 18446744073709551615 && starT < tEnd then
+          segGlobMatchLoop(pat, starP, pEnd, txt, starT + 1, tEnd, starP, starT + 1)
+        else false
+      ) else if pc = tc then
+        segGlobMatchLoop(pat, pOff + 1, pEnd, txt, tOff + 1, tEnd, starP, starT)
+      else if starP != 18446744073709551615 && starT < tEnd then
+        segGlobMatchLoop(pat, starP, pEnd, txt, starT + 1, tEnd, starP, starT + 1)
+      else false
+    ) else if starP != 18446744073709551615 && starT < tEnd then
+      segGlobMatchLoop(pat, starP, pEnd, txt, starT + 1, tEnd, starP, starT + 1)
+    else false
+  ) else if pOff < pEnd && byteGet(pat, pOff) = 42 then
+    segGlobMatchLoop(pat, pOff + 1, pEnd, txt, tOff, tEnd, starP, starT)
+  else pOff >= pEnd
+
+partial def segGlobMatch(pat: Bytes, pOff: u64, pEnd: u64, txt: Bytes, tOff: u64, tEnd: u64) : bool
+  requires pEnd <= byteLen(pat)
+  requires tEnd <= byteLen(txt)
+:=
+  if pOff > pEnd || tOff > tEnd then false else
+  segGlobMatchLoop(pat, pOff, pEnd, txt, tOff, tEnd, 18446744073709551615, 0)
+
+def vDataLen(aSpan: u64, bSpan: u64) : u64 :=
+  spanLen(aSpan) + 1 + spanLen(bSpan)
+
+def vDataGet2(partA: Bytes, aSpan: u64, partB: Bytes, bSpan: u64, idx: u64) : u64 :=
+  let aOff := spanOff(aSpan);
+  let aLen := spanLen(aSpan);
+  let bOff := spanOff(bSpan);
+  let bLen := spanLen(bSpan);
+  let pALen := byteLen(partA);
+  let pBLen := byteLen(partB);
+  if idx < aLen then (
+    if aOff <= pALen && idx < pALen - aOff then (
+      let pos := aOff + idx;
+      if pos < pALen then byteGet(partA, pos) else 0
+    ) else 0
+  ) else if idx = aLen then 47
+  else (
+    let bIdx := idx - aLen - 1;
+    if bIdx < bLen && bOff <= pBLen && bIdx < pBLen - bOff then (
+      let pos := bOff + bIdx;
+      if pos < pBLen then byteGet(partB, pos) else 0
+    ) else 0
+  )
+
+partial def vSegEnd2(partA: Bytes, aSpan: u64, partB: Bytes, bSpan: u64, i: u64, totalLen: u64) : u64 :=
+  if i >= totalLen then totalLen else
+  if vDataGet2(partA, aSpan, partB, bSpan, i) = 47 then i else
+  vSegEnd2(partA, aSpan, partB, bSpan, i + 1, totalLen)
+
+partial def vSegGlobMatch2(pat: Bytes, pSpan: u64, partA: Bytes, aSpan: u64, partB: Bytes, bSpan: u64, tOff: u64, tEnd: u64) : bool :=
+  let pOff := spanOff(pSpan);
+  let pEnd := pOff + spanLen(pSpan);
+  if pEnd > byteLen(pat) || pOff > pEnd || tOff > tEnd then false else
+  let aOff := spanOff(aSpan);
+  let aLen := spanLen(aSpan);
+  let bOff := spanOff(bSpan);
+  let bLen := spanLen(bSpan);
+  let pALen := byteLen(partA);
+  let pBLen := byteLen(partB);
+  if tEnd <= aLen then (
+    if aOff <= pALen && tEnd <= pALen - aOff then (
+      let gHi := aOff + tEnd;
+      if gHi <= pALen then segGlobMatch(pat, pOff, pEnd, partA, aOff + tOff, gHi) else false
+    ) else false
+  ) else (
+    let sepOff := aLen + 1;
+    if tOff >= sepOff then (
+      let relLo := tOff - sepOff;
+      let relHi := tEnd - sepOff;
+      if relHi <= bLen && bOff <= pBLen && relHi <= pBLen - bOff then (
+        let gHi := bOff + relHi;
+        if gHi <= pBLen then segGlobMatch(pat, pOff, pEnd, partB, bOff + relLo, gHi) else false
+      ) else false
+    ) else false
+  )
+
+def isPatDStar(pat: Bytes, pOff: u64, pSegEnd: u64) : bool
+  requires pOff <= pSegEnd
+  requires pSegEnd <= byteLen(pat)
+:= pSegEnd - pOff = 2 && byteGet(pat, pOff) = 42 && byteGet(pat, pOff + 1) = 42
+
+partial def pathGlobLoop2(pat: Bytes, pOff: u64, pEnd: u64, partA: Bytes, aSpan: u64, partB: Bytes, bSpan: u64, tState: u64) : bool
+  requires pEnd <= byteLen(pat)
+  requires pEnd < 1048576
+:=
+  let tOff := tState % 1048576;
+  let starP := (tState / 1048576) % 1048576;
+  let starT := (tState / 1099511627776) % 1048576;
+  let totalLen := vDataLen(aSpan, bSpan);
+  if totalLen >= 1048576 then false else
+  if tOff < totalLen then (
+    if pOff < pEnd then (
+      let pSl := byteFind(pat, pOff, pEnd, 47);
+      let pSegEnd := if pSl >= pOff && pSl <= pEnd then pSl else pEnd;
+      if isPatDStar(pat, pOff, pSegEnd) then (
+        let nextP := if pSegEnd < pEnd then pSegEnd + 1 else pEnd;
+        if nextP >= pEnd then true else
+        pathGlobLoop2(pat, nextP, pEnd, partA, aSpan, partB, bSpan, tOff + nextP * 1048576 + tOff * 1099511627776)
+      ) else (
+        let tSegRaw := vSegEnd2(partA, aSpan, partB, bSpan, tOff, totalLen);
+        let tSegEnd := if tSegRaw >= tOff && tSegRaw <= totalLen then tSegRaw else totalLen;
+        if pSegEnd >= pOff && pSegEnd - pOff < 4294967296 && pOff < 4294967296 &&
+           vSegGlobMatch2(pat, spanPack(pOff, pSegEnd - pOff), partA, aSpan, partB, bSpan, tOff, tSegEnd) then (
+          let nextP := if pSegEnd < pEnd then pSegEnd + 1 else pEnd;
+          let nextT := if tSegEnd < totalLen then tSegEnd + 1 else totalLen;
+          if tSegEnd = totalLen && nextP < pEnd then (
+            if starP != 1048575 && starT <= totalLen then (
+              let stRaw := vSegEnd2(partA, aSpan, partB, bSpan, starT, totalLen);
+              let stSegEnd := if stRaw >= starT && stRaw <= totalLen then stRaw else totalLen;
+              let nStarT := if stSegEnd < totalLen then stSegEnd + 1 else totalLen;
+              pathGlobLoop2(pat, starP, pEnd, partA, aSpan, partB, bSpan, nStarT + starP * 1048576 + nStarT * 1099511627776)
+            ) else false
+          ) else if nextT = totalLen && nextP < pEnd then (
+            false
+          ) else (
+            pathGlobLoop2(pat, nextP, pEnd, partA, aSpan, partB, bSpan, nextT + starP * 1048576 + starT * 1099511627776)
+          )
+        ) else if starP != 1048575 && starT < totalLen then (
+          let stRaw := vSegEnd2(partA, aSpan, partB, bSpan, starT, totalLen);
+          let stSegEnd := if stRaw >= starT && stRaw <= totalLen then stRaw else totalLen;
+          let nStarT := if stSegEnd < totalLen then stSegEnd + 1 else totalLen;
+          pathGlobLoop2(pat, starP, pEnd, partA, aSpan, partB, bSpan, nStarT + starP * 1048576 + nStarT * 1099511627776)
+        ) else false
+      )
+    ) else if starP != 1048575 && starT < totalLen then (
+      let stRaw := vSegEnd2(partA, aSpan, partB, bSpan, starT, totalLen);
+      let stSegEnd := if stRaw >= starT && stRaw <= totalLen then stRaw else totalLen;
+      let nStarT := if stSegEnd < totalLen then stSegEnd + 1 else totalLen;
+      pathGlobLoop2(pat, starP, pEnd, partA, aSpan, partB, bSpan, nStarT + starP * 1048576 + nStarT * 1099511627776)
+    ) else false
+  ) else pOff >= pEnd
+
+partial def pathGlobMatch2(pat: Bytes, pOff: u64, pEnd: u64, partA: Bytes, aSpan: u64, partB: Bytes, bSpan: u64, relStart: u64) : bool
+  requires pEnd <= byteLen(pat)
+:=
+  let totalLen := vDataLen(aSpan, bSpan);
+  if relStart >= totalLen || totalLen >= 1048570 || pEnd >= 1048570 then false else
+  pathGlobLoop2(pat, pOff, pEnd, partA, aSpan, partB, bSpan, relStart + 1048575 * 1048576)
+
+partial def igTrimTrailingSpaces(buf: Bytes, lo: u64, hi: u64) : u64
+  requires lo <= hi
+  requires hi <= byteLen(buf)
+:=
+  if hi <= lo then lo else
+  let c := byteGet(buf, hi - 1);
+  if c = 32 then (
+    if hi - 1 > lo && byteGet(buf, hi - 2) = 92 then hi
+    else igTrimTrailingSpaces(buf, lo, hi - 1)
+  ) else hi
+
+partial def igHasWild(buf: Bytes, i: u64, stop: u64) : bool
+  requires stop <= byteLen(buf)
+:=
+  if i >= stop then false else
+  let c := byteGet(buf, i);
+  if c = 42 || c = 63 || c = 91 || c = 92 then true else igHasWild(buf, i + 1, stop)
+
+partial def igHasSlash(buf: Bytes, i: u64, stop: u64) : bool
+  requires stop <= byteLen(buf)
+:= byteFind(buf, i, stop, 47) < stop
+
+partial def igCopyUnescapeSpace(src: Bytes, i: u64, stop: u64, dst: ByteBuf) : ByteBuf
+  requires stop <= byteLen(src)
+:=
+  if i >= stop then dst else
+  let c := byteGet(src, i);
+  if c = 92 && i + 1 < stop && byteGet(src, i + 1) = 32 then
+    igCopyUnescapeSpace(src, i + 2, stop, bbPushSafe(dst, 32))
+  else
+    igCopyUnescapeSpace(src, i + 1, stop, bbPushSafe(dst, c))
+
+partial def pushIgnoreRule(buf: Bytes, rawLo: u64, rawHi: u64, relStart: u64, out: ByteBuf) : ByteBuf
+  requires rawLo <= rawHi
+  requires rawHi <= byteLen(buf)
+:=
+  let hi0 := if rawHi > rawLo && byteGet(buf, rawHi - 1) = 13 then rawHi - 1 else rawHi;
+  if hi0 <= rawLo then out else
+  let first := byteGet(buf, rawLo);
+  if first = 35 then out else
+  let hi := minU64(igTrimTrailingSpaces(buf, rawLo, hi0), hi0);
+  if hi <= rawLo then out else
+  let neg := first = 33;
+  let s0 := if neg then rawLo + 1 else
+            if first = 92 && rawLo + 1 < hi && (byteGet(buf, rawLo + 1) = 35 || byteGet(buf, rawLo + 1) = 33) then rawLo + 1
+            else rawLo;
+  if s0 >= hi then out else
+  let dirOnly := byteGet(buf, hi - 1) = 47 && !(hi - 1 > s0 && byteGet(buf, hi - 2) = 92);
+  let e0 := if dirOnly then hi - 1 else hi;
+  if s0 >= e0 then out else
+  let leadSlash := byteGet(buf, s0) = 47;
+  let s1 := if leadSlash then s0 + 1 else s0;
+  if s1 >= e0 then out else
+  let anch := leadSlash || igHasSlash(buf, s1, e0);
+  let wild := igHasWild(buf, s1, e0);
+  let flags := (if neg then 1 else 0) + (if dirOnly then 2 else 0) + (if anch then 4 else 0) + (if wild then 8 else 0);
+  let o1 := bbPush64(out, flags);
+  let o2 := bbPush64(o1, relStart);
+  let lenOff := byteBufLen(o2);
+  if lenOff > 17592186044416 - 64 then o2 else
+  let o3 := bbPush64(o2, 0);
+  let o4 := igCopyUnescapeSpace(buf, s1, e0, o3);
+  let afterLen := byteBufLen(o4);
+  if afterLen < lenOff + 8 || afterLen - (lenOff + 8) > 1048576 then o4 else
+  let patLen := afterLen - (lenOff + 8);
+  let o5 := bbWrite64At(o4, lenOff, patLen);
+  let recSize := 24 + patLen + 8;
+  bbPush64(o5, recSize)
+
+partial def parseIgnoreLines(buf: Bytes, pos: u64, lim: u64, relStart: u64, out: ByteBuf) : ByteBuf
+  requires lim <= byteLen(buf)
+:=
+  if pos >= lim then out else
+  let nl := byteFind(buf, pos, lim, 10);
+  let lineEnd := if nl >= pos && nl <= lim then nl else lim;
+  let out1 := pushIgnoreRule(buf, pos, lineEnd, relStart, out);
+  if lineEnd >= lim then out1 else parseIgnoreLines(buf, lineEnd + 1, lim, relStart, out1)
+
+partial def igRuleMatches2(rules: Bytes, recStart: u64, partA: Bytes, aSpan: u64, partB: Bytes, bSpan: u64, isDir: bool) : bool :=
+  let rLen := byteLen(rules);
+  if recStart > rLen || 32 > rLen - recStart then false else
+  let flags := bytesGetU64At(rules, recStart);
+  let relStart := bytesGetU64At(rules, recStart + 8);
+  let patLen := bytesGetU64At(rules, recStart + 16);
+  let patOff := recStart + 24;
+  if patOff > rLen || patLen > rLen - patOff then false else
+  let dirOnly := (flags / 2) % 2 != 0;
+  if dirOnly && !isDir then false else
+  let anchored := (flags / 4) % 2 != 0;
+  let wild := (flags / 8) % 2 != 0;
+  if !anchored then (
+    let bOff := spanOff(bSpan);
+    let bLen := spanLen(bSpan);
+    let dLen := byteLen(partB);
+    if bOff > dLen || bLen > dLen - bOff then false else
+    if !wild then patLen = bLen && byteEqual(rules, patOff, partB, bOff, patLen)
+    else segGlobMatch(rules, patOff, patOff + patLen, partB, bOff, bOff + bLen)
+  ) else (
+    pathGlobMatch2(rules, patOff, patOff + patLen, partA, aSpan, partB, bSpan, relStart)
+  )
+
+partial def scanIgnoreRev2(rules: Bytes, posLo: u64, partA: Bytes, aSpan: u64, partB: Bytes, bSpan: u64, isDir: bool) : u64 :=
+  let lo := spanOff(posLo);
+  let pos := spanLen(posLo);
+  let rLen := byteLen(rules);
+  if lo > rLen || pos > rLen || pos < lo || pos - lo < 32 then 0 else
+  let recSize := bytesGetU64At(rules, pos - 8);
+  if recSize < 32 || recSize > pos - lo then 0 else
+  let recStart := pos - recSize;
+  if igRuleMatches2(rules, recStart, partA, aSpan, partB, bSpan, isDir) then (
+    let flags := bytesGetU64At(rules, recStart);
+    if flags % 2 != 0 then 2 else 1
+  ) else if lo < 4294967296 && recStart < 4294967296 then
+    scanIgnoreRev2(rules, spanPack(lo, recStart), partA, aSpan, partB, bSpan, isDir)
+  else 0
+
+-- === Section 5: Canonical Root Path Resolution & Ancestor Ignore Loading ===
+
+partial def findEntryByIno(dfd: u64, d: u64, targetDev: u64, targetIno: u64, nameBuf: ByteBuf) : ByteBuf uses [Io, Dir] :=
+  let tag := readdirSafe(d, mutBuf(nameBuf));
+  if tag = 0 then bbTruncSafe(nameBuf, 0) else
+  let nLen := byteBufLen(nameBuf);
+  if nLen = 0 then findEntryByIno(dfd, d, targetDev, targetIno, nameBuf) else
+  let isDot := (nLen = 1 && byteBufGet(nameBuf, 0) = 46) ||
+               (nLen = 2 && byteBufGet(nameBuf, 0) = 46 && byteBufGet(nameBuf, 1) = 46);
+  if isDot then findEntryByIno(dfd, d, targetDev, targetIno, nameBuf) else
+  let st := statNew();
+  let ok := fstatatOk(dfd, byteBufBytes(nameBuf), mutStat(st), Io.AT_SYMLINK_NOFOLLOW);
+  if ok && statDev(st) = targetDev && statIno(st) = targetIno then nameBuf
+  else findEntryByIno(dfd, d, targetDev, targetIno, nameBuf)
+
+partial def walkUpRootLoop(curFd: u64, curDev: u64, curIno: u64, iters: u64, nameBuf: ByteBuf, revBuf: ByteBuf) : ByteBuf uses [Io, Dir] :=
+  if iters >= 4096 then (
+    let c0 := closeSafe(curFd); let d0 := byteBufDrop(nameBuf); revBuf
+  ) else
+  let pFd := openatDirFd(curFd, lit(".."), true);
+  let c0 := closeSafe(curFd);
+  if pFd >= 18446744073709551610 then (let d0 := byteBufDrop(nameBuf); revBuf) else
+  let pSt := statNew();
+  if !fstatOk(pFd, mutStat(pSt)) then (
+    let c1 := closeSafe(pFd); let d0 := byteBufDrop(nameBuf); revBuf
+  ) else
+  let pDev := statDev(pSt);
+  let pIno := statIno(pSt);
+  if pDev = curDev && pIno = curIno then (
+    let c1 := closeSafe(pFd); let d0 := byteBufDrop(nameBuf); revBuf
+  ) else
+  let nextFd := openatDirFd(pFd, lit("."), true);
+  let d := fdopendirSafe(pFd);
+  if d = 0 then (
+    let c1 := closeSafe(pFd);
+    let c2 := if nextFd < 18446744073709551610 then closeSafe(nextFd) else 0;
+    let d0 := byteBufDrop(nameBuf);
+    revBuf
+  ) else
+  let dfd := dirfdSafe(d);
+  let nb := if dfd < 18446744073709551610 then findEntryByIno(dfd, d, curDev, curIno, nameBuf)
+            else bbTruncSafe(nameBuf, 0);
+  let cl := closedirSafe(d);
+  let nLen := byteBufLen(nb);
+  if nLen = 0 || nextFd >= 18446744073709551610 then (
+    let c2 := if nextFd < 18446744073709551610 then closeSafe(nextFd) else 0;
+    let d0 := byteBufDrop(nb);
+    revBuf
+  ) else
+  let r1 := bbAppendSafe(revBuf, byteBufBytes(nb));
+  let r2 := bbPush32(r1, nLen);
+  walkUpRootLoop(nextFd, pDev, pIno, iters + 1, nb, r2)
+
+partial def reverseComponents(rev: Bytes, pos: u64, out: ByteBuf) : ByteBuf
+  requires pos <= byteLen(rev)
+:=
+  if pos < 4 then out else
+  let nLen := bytesGetU32(rev, pos - 4);
+  if nLen > pos - 4 then out else
+  let compStart := pos - 4 - nLen;
+  let o1 := bbPushSafe(out, 47);
+  let o2 := bbAppendSliceSafe(o1, rev, compStart, pos - 4);
+  reverseComponents(rev, compStart, o2)
+
+partial def resolveAbsPath(rootFd: u64) : ByteBuf uses [Io, Dir] :=
+  let dupFd := openatDirFd(rootFd, lit("."), true);
+  if dupFd >= 18446744073709551610 then bbAppendSafe(byteBuf(0), lit("/")) else
+  let st := statNew();
+  if !fstatOk(dupFd, mutStat(st)) then (let c := closeSafe(dupFd); bbAppendSafe(byteBuf(0), lit("/"))) else
+  let rev := walkUpRootLoop(dupFd, statDev(st), statIno(st), 0, byteBuf(64), byteBuf(0));
+  let rLen := byteBufLen(rev);
+  if rLen = 0 then (let d := byteBufDrop(rev); bbAppendSafe(byteBuf(0), lit("/"))) else
+  let out := reverseComponents(byteBufBytes(rev), rLen, byteBuf(0));
+  let d := byteBufDrop(rev);
+  out
+
+partial def loadIgnoreByPath(dirPath: Bytes, dOff: u64, dLen: u64, fname: Bytes, relStart: u64, ig: ByteBuf) : ByteBuf uses [Io]
+  requires dOff <= byteLen(dirPath)
+  requires dLen <= byteLen(dirPath) - dOff
+:=
+  let pBuf := bbAppendSliceSafe(byteBuf(0), dirPath, dOff, dOff + dLen);
+  let pBuf1 := if byteBufLen(pBuf) > 1 then bbPushSafe(pBuf, 47) else pBuf;
+  let pBuf2 := bbAppendSafe(pBuf1, fname);
+  let fd := openRoFile(byteBufBytes(pBuf2));
+  let dp := byteBufDrop(pBuf2);
+  if fd >= 18446744073709551610 then ig else
+  let content := readAllFromFd(fd);
+  let cl := closeSafe(fd);
+  let cLen := byteBufLen(content);
+  let ig1 := parseIgnoreLines(byteBufBytes(content), 0, cLen, relStart, ig);
+  let dc := byteBufDrop(content);
+  ig1
+
+def hasGitInDir(dirPath: Bytes, dOff: u64, dLen: u64) : bool uses [Io]
+  requires dOff <= byteLen(dirPath)
+  requires dLen <= byteLen(dirPath) - dOff
+:=
+  let pBuf := bbAppendSliceSafe(byteBuf(0), dirPath, dOff, dOff + dLen);
+  let pBuf1 := if byteBufLen(pBuf) > 1 then bbPushSafe(pBuf, 47) else pBuf;
+  let pBuf2 := bbAppendSafe(pBuf1, lit(".git"));
+  let st := statNew();
+  let ok := lstatOk(byteBufBytes(pBuf2), mutStat(st));
+  let dp := byteBufDrop(pBuf2);
+  ok
+
+partial def findGitRootLen(absPath: Bytes, aOff: u64, len: u64) : u64 uses [Io]
+  requires aOff <= byteLen(absPath)
+  requires len <= byteLen(absPath) - aOff
+:=
+  if len = 0 then 0 else
+  if hasGitInDir(absPath, aOff, len) then len else
+  if len <= 1 then 0 else
+  let sl := byteFindRev(absPath, aOff, aOff + len, 47);
+  let relSl := if sl >= aOff && sl <= aOff + len then sl - aOff else 0;
+  let nextLen := if relSl > 1 then relSl - 1 else if relSl = 1 then 1 else 0;
+  if nextLen >= len then 0 else findGitRootLen(absPath, aOff, nextLen)
+
+partial def collectAncLens(absPath: Bytes, aOff: u64, len: u64, out: ByteBuf) : ByteBuf
+  requires aOff <= byteLen(absPath)
+  requires len <= byteLen(absPath) - aOff
+:=
+  if len <= 1 then out else
+  let sl := byteFindRev(absPath, aOff, aOff + len, 47);
+  let relSl := if sl >= aOff && sl <= aOff + len then sl - aOff else 0;
+  let pLen := if relSl > 1 then relSl - 1 else 1;
+  let out1 := bbPush32(out, pLen);
+  if pLen <= 1 || pLen >= len then out1 else collectAncLens(absPath, aOff, pLen, out1)
+
+partial def loadAncestorsLoop(absPath: Bytes, aOff: u64, ancLens: Bytes, idx: u64, gitRootLen: u64, noVcs: bool, ig: ByteBuf) : ByteBuf uses [Io]
+  requires aOff <= byteLen(absPath)
+:=
+  if idx < 4 || idx > byteLen(ancLens) then ig else
+  let pLen := bytesGetU32(ancLens, idx - 4);
+  if pLen > byteLen(absPath) - aOff then ig else
+  let relStart := if pLen <= 1 then 1 else pLen + 1;
+  let ig0 := if !noVcs && gitRootLen > 0 && pLen = gitRootLen
+             then loadIgnoreByPath(absPath, aOff, pLen, lit(".git/info/exclude"), relStart, ig) else ig;
+  let ig1 := if !noVcs && gitRootLen > 0 && pLen >= gitRootLen
+             then loadIgnoreByPath(absPath, aOff, pLen, lit(".gitignore"), relStart, ig0) else ig0;
+  let ig2 := loadIgnoreByPath(absPath, aOff, pLen, lit(".ignore"), relStart, ig1);
+  let ig3 := loadIgnoreByPath(absPath, aOff, pLen, lit(".fdignore"), relStart, ig2);
+  loadAncestorsLoop(absPath, aOff, ancLens, idx - 4, gitRootLen, noVcs, ig3)
+
+partial def loadDirIgnoreOpenAt(dfd: u64, fname: Bytes, relStart: u64, ig: ByteBuf) : ByteBuf uses [Io] :=
+  let fd := openatRoFile(dfd, fname);
+  if fd >= 18446744073709551610 then ig else
+  let content := readAllFromFd(fd);
+  let cl := closeSafe(fd);
+  let cLen := byteBufLen(content);
+  let ig1 := parseIgnoreLines(byteBufBytes(content), 0, cLen, relStart, ig);
+  let dc := byteBufDrop(content);
+  ig1
+
+-- === Section 6: Directory Entry Filtering, Formatting, and Worklist Loop ===
+
+def checkDirEmpty(dfd: u64, name: Bytes, nameBuf: ByteBuf) : bool uses [Io, Dir] :=
+  let cfd := openatDirFd(dfd, name, false);
+  if cfd >= 18446744073709551610 then (let d := byteBufDrop(nameBuf); false) else
+  let cd := fdopendirSafe(cfd);
+  if cd = 0 then (let c := closeSafe(cfd); let d := byteBufDrop(nameBuf); false) else
+  let t1 := readdirSafe(cd, mutBuf(nameBuf));
+  let isEmpty := if t1 = 0 then true else (
+    let l1 := byteBufLen(nameBuf);
+    let d1 := (l1 = 1 && byteBufGet(nameBuf, 0) = 46) || (l1 = 2 && byteBufGet(nameBuf, 0) = 46 && byteBufGet(nameBuf, 1) = 46);
+    if !d1 then false else (
+      let t2 := readdirSafe(cd, mutBuf(nameBuf));
+      if t2 = 0 then true else (
+        let l2 := byteBufLen(nameBuf);
+        let d2 := (l2 = 1 && byteBufGet(nameBuf, 0) = 46) || (l2 = 2 && byteBufGet(nameBuf, 0) = 46 && byteBufGet(nameBuf, 1) = 46);
+        if !d2 then false else readdirSafe(cd, mutBuf(nameBuf)) = 0
+      )
+    )
+  );
+  let cl := closedirSafe(cd);
+  let d := byteBufDrop(nameBuf);
+  isEmpty
+
+def typeMatches(typeMask: u64, kind: u64, extra: u64) : bool :=
+  if typeMask = 0 then true else
+  let baseMask := typeMask % 128;
+  let wantExec := (typeMask / 128) % 2 != 0;
+  let wantEmpty := (typeMask / 256) % 2 != 0;
+  let baseHit := (kind = 8 && baseMask % 2 != 0) ||
+                 (kind = 4 && (baseMask / 2) % 2 != 0) ||
+                 (kind = 10 && (baseMask / 4) % 2 != 0) ||
+                 (kind = 12 && (baseMask / 8) % 2 != 0) ||
+                 (kind = 1 && (baseMask / 16) % 2 != 0) ||
+                 (kind = 6 && (baseMask / 32) % 2 != 0) ||
+                 (kind = 2 && (baseMask / 64) % 2 != 0);
+  let execHit := wantExec && kind = 8 && extra % 2 != 0;
+  let isEmpty := (extra / 2) % 2 != 0;
+  if wantEmpty then (
+    if !isEmpty then (baseHit || execHit) else
+    let hasF := baseMask % 2 != 0;
+    let hasD := (baseMask / 2) % 2 != 0;
+    if !hasF && !hasD && !wantExec then (kind = 8 || kind = 4)
+    else (hasF && kind = 8) || (hasD && kind = 4) || execHit
+  ) else baseHit || execHit
+
+partial def extListMatch(cfg: Bytes, pos: u64, rem: u64, name: Bytes, eOffInName: u64, eLenInName: u64) : bool
+  requires eOffInName <= byteLen(name)
+  requires eLenInName <= byteLen(name) - eOffInName
+:=
+  let cLen := byteLen(cfg);
+  if rem = 0 || pos > cLen || 2 > cLen - pos then false else
+  let eLen := byteGet(cfg, pos) + byteGet(cfg, pos + 1) * 256;
+  let eOff := pos + 2;
+  if eLen > cLen - eOff then false else
+  if eLen = eLenInName && byteEqualFold(cfg, eOff, name, eOffInName, eLen) then true else
+  extListMatch(cfg, eOff + eLen, rem - 1, name, eOffInName, eLenInName)
+
+partial def extMatches(cfg: Bytes, dirData: Bytes, nOff: u64, nLen: u64) : bool
+  requires nOff <= byteLen(dirData)
+  requires nLen <= byteLen(dirData) - nOff
+:=
+  let extCnt := bytesGetU64(cfg, 16);
+  if extCnt = 0 then true else
+  if nLen = 0 then false else
+  let nEnd := nOff + nLen;
+  let dotEnd := byteFindRev(dirData, nOff, nEnd, 46);
+  if dotEnd <= nOff + 1 || dotEnd > nEnd then false else
+  let extOff := bytesGetU64(cfg, 15);
+  let eLen := nEnd - dotEnd;
+  let dLen := byteLen(dirData);
+  if dotEnd <= dLen && eLen <= dLen - dotEnd then
+    extListMatch(cfg, extOff, extCnt, dirData, dotEnd, eLen)
+  else false
+
+-- Pattern header record (64 bytes each):
+--   0: patOff, 8: patLen, 16: nfaOff, 24: nfaStates, 32: nfaStart, 40: clsBase, 48: anchored, 56: modeAndIcase (mode + icase*8)
+partial def evalPatternRec2(cfg: Bytes, recOff: u64, partA: Bytes, aSpan: u64, partB: Bytes, bSpan: u64, hasSep: bool, scr: MutBytes) : bool :=
+  let cLen := byteLen(cfg);
+  if recOff > cLen || 64 > cLen - recOff then false else
+  let pOff := bytesGetU64At(cfg, recOff);
+  let pLen := bytesGetU64At(cfg, recOff + 8);
+  let mi := bytesGetU64At(cfg, recOff + 56);
+  let mode := mi % 8;
+  let icase := (mi / 8) % 2 != 0;
+  if pLen = 0 && mode != 2 then true else
+  if pOff > cLen || pLen > cLen - pOff then false else
+  if mode = 1 then (
+    if !hasSep then (
+      let bOff := spanOff(bSpan);
+      let bLen := spanLen(bSpan);
+      let dLen := byteLen(partB);
+      if bOff > dLen || bLen > dLen - bOff then false else
+      if icase then byteSearchFoldSpan(partB, bOff, bOff + bLen, cfg, pOff, pLen)
+      else byteSearchSpan(partB, bOff, bOff + bLen, cfg, pOff, pLen)
+    ) else (
+      let aOff := spanOff(aSpan);
+      let aLen := spanLen(aSpan);
+      let bOff := spanOff(bSpan);
+      let bLen := spanLen(bSpan);
+      let pALen := byteLen(partA);
+      let pBLen := byteLen(partB);
+      let totalLen := aLen + 1 + bLen;
+      if pLen > totalLen || totalLen > 1048576 || aOff > pALen || aLen > pALen - aOff || bOff > pBLen || bLen > pBLen - bOff then false else
+      let tmp := bbAppendSliceSafe(byteBuf(0), partA, aOff, aOff + aLen);
+      let tmp1 := bbPushSafe(tmp, 47);
+      let tmp2 := bbAppendSliceSafe(tmp1, partB, bOff, bOff + bLen);
+      let tLen := byteBufLen(tmp2);
+      let hit := if icase then byteSearchFoldSpan(byteBufBytes(tmp2), 0, tLen, cfg, pOff, pLen)
+                 else byteSearchSpan(byteBufBytes(tmp2), 0, tLen, cfg, pOff, pLen);
+      let dt := byteBufDrop(tmp2);
+      hit
+    )
+  ) else nfaMatch(cfg, recOff, partA, aSpan, partB, bSpan, hasSep, scr)
+
+partial def evalAndPatterns2(cfg: Bytes, offRem: u64, partA: Bytes, aSpan: u64, partB: Bytes, bSpan: u64, hasSep: bool, scr: MutBytes) : bool :=
+  let off := spanOff(offRem);
+  let rem := spanLen(offRem);
+  if rem = 0 then true else
+  if off > byteLen(cfg) || 64 > byteLen(cfg) - off then false else
+  if !evalPatternRec2(cfg, off, partA, aSpan, partB, bSpan, hasSep, scr) then false else
+  if off + 64 >= 4294967296 then false else
+  evalAndPatterns2(cfg, spanPack(off + 64, rem - 1), partA, aSpan, partB, bSpan, hasSep, scr)
+
+partial def isEntryIgnored2(cfg: Bytes, ig: Bytes, partA: Bytes, aSpan: u64, partB: Bytes, bSpan: u64, isDir: bool) : bool :=
+  let cLen := byteLen(cfg);
+  let exclOff := bytesGetU64(cfg, 17);
+  let exclEnd := bytesGetU64(cfg, 18);
+  let ex := if exclOff < exclEnd && exclEnd <= cLen && exclOff < 4294967296 && exclEnd < 4294967296 then
+              scanIgnoreRev2(cfg, spanPack(exclOff, exclEnd), partA, aSpan, partB, bSpan, isDir)
+            else 0;
+  if ex = 1 then true else if ex = 2 then false else
+  let flags := bytesGetU64(cfg, 0);
+  if hasFlag(flags, 2) then false else
+  let igLen := byteLen(ig);
+  let igRes := if igLen >= 32 && igLen < 4294967296 then
+                 scanIgnoreRev2(ig, spanPack(0, igLen), partA, aSpan, partB, bSpan, isDir)
+               else 0;
+  if igRes = 1 then true else if igRes = 2 then false else
+  let igFileOff := bytesGetU64(cfg, 26);
+  let igFileEnd := bytesGetU64(cfg, 27);
+  if igFileOff < igFileEnd && igFileEnd <= cLen && igFileOff < 4294967296 && igFileEnd < 4294967296 then
+    scanIgnoreRev2(cfg, spanPack(igFileOff, igFileEnd), partA, aSpan, partB, bSpan, isDir) = 1
+  else false
+
+partial def appendPathSep(out: ByteBuf, s: Bytes, i: u64, stop: u64, sep: Bytes, sOff: u64, sLen: u64) : ByteBuf
+  requires stop <= byteLen(s)
+  requires sOff <= byteLen(sep)
+  requires sLen <= byteLen(sep) - sOff
+:=
+  if i >= stop then out else
+  let sl := byteFind(s, i, stop, 47);
+  let lim := if sl >= i && sl <= stop then sl else stop;
+  let o1 := bbAppendSliceSafe(out, s, i, lim);
+  if lim >= stop then o1 else
+  appendPathSep(bbAppendSliceSafe(o1, sep, sOff, sOff + sLen), s, lim + 1, stop, sep, sOff, sLen)
+
+partial def appendDisplayPath2(cfg: Bytes, out: ByteBuf, hdr: Bytes, dSpan: u64, bulk: Bytes, nSpan: u64, isDir: bool) : ByteBuf :=
+  let cLen := byteLen(cfg);
+  let hLen := byteLen(hdr);
+  let bLen := byteLen(bulk);
+  let dispOff := spanOff(dSpan);
+  let dispLen := spanLen(dSpan);
+  let nOff := spanOff(nSpan);
+  let nLen := spanLen(nSpan);
+  if dispOff > hLen || dispLen > hLen - dispOff || nOff > bLen || nLen > bLen - nOff then out else
+  let dispEnd := dispOff + dispLen;
+  let nEnd := nOff + nLen;
+  if dispEnd > hLen || nEnd > bLen then out else
+  let flags := bytesGetU64(cfg, 0);
+  let sepOff := bytesGetU64(cfg, 22);
+  let sepLen := bytesGetU64(cfg, 23);
+  let customSep := sepLen > 0 && sepOff <= cLen && sepLen <= cLen - sepOff && !(sepLen = 1 && byteGet(cfg, sepOff) = 47);
+  let o1 := if !customSep then (
+              let o0 := bbAppendSliceSafe(out, hdr, dispOff, dispEnd);
+              bbAppendSliceSafe(o0, bulk, nOff, nEnd)
+            ) else (
+              let oa := appendPathSep(out, hdr, dispOff, dispEnd, cfg, sepOff, sepLen);
+              bbAppendSliceSafe(oa, bulk, nOff, nEnd)
+            );
+  let o2 := if isDir then (
+              if !customSep then bbPushSafe(o1, 47)
+              else bbAppendSliceSafe(o1, cfg, sepOff, sepOff + sepLen)
+            ) else o1;
+  bbPushSafe(o2, if hasFlag(flags, 128) then 0 else 10)
+
+partial def flushOutBuf(outBuf: ByteBuf) : ByteBuf uses [Io] :=
+  let n := byteBufLen(outBuf);
+  if n = 0 then outBuf else
+  let w := writeAll(Io.stdout, byteBufBytes(outBuf));
+  byteBufTrunc(outBuf, 0)
+
+def childPushOff(childOut: MutBytes, val: u64) : u64 :=
+  let cLen := byteLen(childOut);
+  if cLen < 64 || cLen > 17592186044416 then 0 else
+  let cnt := byteGet64(childOut, 0);
+  let cap := (cLen - 64) / 16;
+  if cnt >= cap || 64 + cnt * 8 + 8 > cLen then 0 else
+  let w0 := byteSet64(childOut, 64 + cnt * 8, val);
+  byteSet64(childOut, 0, cnt + 1)
+
+def childPushOverflow(childOut: MutBytes, val: u64) : u64 :=
+  let cLen := byteLen(childOut);
+  if cLen < 64 || cLen > 17592186044416 then 0 else
+  let ovCnt := byteGet64(childOut, 40);
+  let cap := (cLen - 64) / 16;
+  let ovBase := 64 + cap * 8;
+  if ovCnt >= cap || ovBase + ovCnt * 8 + 8 > cLen then 0 else
+  let w0 := byteSet64(childOut, ovBase + ovCnt * 8, val);
+  byteSet64(childOut, 40, ovCnt + 1)
+
+-- Compact surviving entry format inside survBuf[64..):
+--   Header [0..64): 0:d, 8:dfd, 16:igFlags, 24:matchKind, 32:dfaDirSt, 40:rootDev, 48:noIgn, 56:flags
+--   Each entry: [meta: u64, name bytes...]
+--     meta = kind + extra*256 + matchRes*65536 + nLen*4294967296
+--     matchRes: 0=no-emit, 1=matched, 2=needs-NFA/and
+
+def survSetIgBit(survBuf: ByteBuf, bit: u64) : ByteBuf
+  requires bit > 0 && bit <= 15
+:=
+  if byteBufLen(survBuf) < 64 then survBuf else
+  let prev := bytesGetU64At(byteBufBytes(survBuf), 16);
+  if prev > 15 then survBuf else
+  bbWrite64At(survBuf, 16, setFlag(prev, bit))
+
+partial def survCheckIgName(survBuf: ByteBuf, name: Bytes, kind: u64) : ByteBuf :=
+  let nLen := byteLen(name);
+  if nLen < 4 || nLen > 10 || byteGet(name, 0) != 46 then survBuf else
+  if nLen = 4 && byteGet32(name, 0) = 1953064750 && kind = 4 then survSetIgBit(survBuf, 8)
+  else if bytesEqLit(name, lit(".gitignore")) then survSetIgBit(survBuf, 1)
+  else if bytesEqLit(name, lit(".ignore")) then survSetIgBit(survBuf, 2)
+  else if bytesEqLit(name, lit(".fdignore")) then survSetIgBit(survBuf, 4)
+  else survBuf
+
+partial def readDirEntriesFast(cfg: Bytes, hdr: Bytes, patBuf: MutBytes, nameBuf: ByteBuf, survBuf: ByteBuf) : ByteBuf uses [Io, Dir] :=
+  if byteBufLen(survBuf) < 64 then (let dn := byteBufDrop(nameBuf); survBuf) else
+  let d := bytesGetU64At(byteBufBytes(survBuf), 0);
+  let tag := readdirSafe(d, mutBuf(nameBuf));
+  if tag = 0 then (let dn := byteBufDrop(nameBuf); survBuf) else
+  let nLen := byteBufLen(nameBuf);
+  if nLen = 0 || nLen >= 4294967296 then readDirEntriesFast(cfg, hdr, patBuf, nameBuf, survBuf) else
+  let b0 := byteBufGet(nameBuf, 0);
+  let isDot := (nLen = 1 && b0 = 46) || (nLen = 2 && b0 = 46 && byteBufGet(nameBuf, 1) = 46);
+  if isDot then readDirEntriesFast(cfg, hdr, patBuf, nameBuf, survBuf) else
+  let rawType := tag - 1;
+  if rawType = 14 then readDirEntriesFast(cfg, hdr, patBuf, nameBuf, survBuf) else
+  let flags := bytesGetU64At(byteBufBytes(survBuf), 56);
+  let hidden := hasFlag(flags, 1);
+  let noIgn := bytesGetU64At(byteBufBytes(survBuf), 48) != 0;
+  let dfd := bytesGetU64At(byteBufBytes(survBuf), 8);
+  let follow := hasFlag(flags, 256);
+  let typeMask := bytesGetU64(cfg, 7);
+  let needExec := hasFlag(typeMask, 128);
+  let needEmpty := hasFlag(typeMask, 256);
+  let oneFs := hasFlag(flags, 1024);
+  let needStat := rawType = 0 || (follow && rawType = 10) || (needExec && rawType = 8) || (needEmpty && rawType = 8) || (oneFs && rawType = 4);
+  let st := statNew();
+  let stOk := if needStat then (
+    let ok0 := fstatatOk(dfd, byteBufBytes(nameBuf), mutStat(st), if follow then 0 else Io.AT_SYMLINK_NOFOLLOW);
+    if ok0 then true else if follow then fstatatOk(dfd, byteBufBytes(nameBuf), mutStat(st), Io.AT_SYMLINK_NOFOLLOW) else false
+  ) else false;
+  let kind := if needStat && stOk then statKind(st) else rawType;
+  let surv1 := if !noIgn && b0 = 46 && nLen >= 4 && nLen <= 10 then survCheckIgName(survBuf, byteBufBytes(nameBuf), kind) else survBuf;
+  if !hidden && b0 = 46 then readDirEntriesFast(cfg, hdr, patBuf, nameBuf, surv1) else
+  let hLen := byteLen(hdr);
+  if hLen < 64 then (let dn := byteBufDrop(nameBuf); surv1) else
+  let rawDepth := bytesGetU64At(hdr, 0);
+  if rawDepth >= 1048575 then (let dn := byteBufDrop(nameBuf); surv1) else
+  let childDepth := rawDepth + 1;
+  let minD := bytesGetU64(cfg, 4);
+  let maxD := bytesGetU64(cfg, 5);
+  let isDir := kind = 4;
+  let rootDev := bytesGetU64At(byteBufBytes(surv1), 40);
+  let diffDev := isDir && oneFs && stOk && statDev(st) != rootDev;
+  let depthOk := childDepth >= minD && childDepth <= maxD;
+  let isExec := kind = 8 && needExec && stOk && isExecMode(statMode(st));
+  let emptyReg := kind = 8 && needEmpty && stOk && statSize(st) = 0;
+  let emptyDir := isDir && needEmpty && depthOk && checkDirEmpty(dfd, byteBufBytes(nameBuf), byteBuf(64));
+  let extra := (if isExec then 1 else 0) + (if emptyReg || emptyDir then 2 else 0) + (if diffDev then 4 else 0);
+  let typeOk := depthOk && typeMatches(typeMask, kind, extra);
+  let extOk := if typeOk then extMatches(cfg, byteBufBytes(nameBuf), 0, nLen) else false;
+  let matchKind := bytesGetU64At(byteBufBytes(surv1), 24);
+  let matchRes := if !extOk then 0
+                  else if matchKind = 0 then 1
+                  else if matchKind = 1 then (
+                    let r := dfaMatchFromState(cfg, patBuf, bytesGetU64At(byteBufBytes(surv1), 32), byteBufBytes(nameBuf), 0, nLen);
+                    if r = 1 then 1 else if r = 2 then 2 else 0
+                  ) else if matchKind = 3 && !hasFlag(flags, 32) then (
+                    let recOk := evalPatternRec2(cfg, 256, hdr, 0, byteBufBytes(nameBuf), spanPack(0, nLen), false, patBuf);
+                    if recOk then 1 else 0
+                  ) else 2;
+  let keepDir := isDir && childDepth < maxD && !diffDev;
+  if !keepDir && matchRes = 0 then readDirEntriesFast(cfg, hdr, patBuf, nameBuf, surv1) else
+  let meta := (kind % 256) + (extra % 256) * 256 + (matchRes % 4) * 65536 + nLen * 4294967296;
+  let surv2 := bbPush64(surv1, meta);
+  let surv3 := bbAppendSafe(surv2, byteBufBytes(nameBuf));
+  readDirEntriesFast(cfg, hdr, patBuf, nameBuf, surv3)
+
+partial def processSurvEntries(cfg: Bytes, ig: Bytes, hdr: Bytes, surv: Bytes, patBuf: MutBytes, childOut: MutBytes, outBuf: ByteBuf, off: u64) : ByteBuf uses [Io] :=
+  if byteLen(childOut) < 64 then outBuf else
+  let sLen := byteGet64(childOut, 56);
+  if sLen > byteLen(surv) || off > sLen || 8 > sLen - off then outBuf else
+  let meta := bytesGetU64At(surv, off);
+  let kind := meta % 256;
+  let extra := (meta / 256) % 256;
+  let matchRes := (meta / 65536) % 4;
+  let nLen := meta / 4294967296;
+  let nOff := off + 8;
+  if nLen > sLen - nOff || nOff >= 4294967296 || nLen >= 4294967296 then outBuf else
+  let nextOff := nOff + nLen;
+  let hLen := byteLen(hdr);
+  if hLen < 64 then outBuf else
+  let absOff := bytesGetU64At(hdr, 40);
+  let absLen := bytesGetU64At(hdr, 48);
+  let rawDepth := bytesGetU64At(hdr, 0);
+  if absOff > hLen || absLen > hLen - absOff || absOff >= 4294967296 || absLen >= 4294967296 || rawDepth >= 1048575 then outBuf else
+  let isDir := kind = 4;
+  let hasAnyIg := byteGet64(childOut, 32) != 0;
+  let absPassLen := if absLen = 1 && byteGet(hdr, absOff) = 47 then 0 else absLen;
+  let aSpanAbs := spanPack(absOff, absPassLen);
+  let bSpan := spanPack(nOff, nLen);
+  let dirIgnored := if isDir && hasAnyIg then isEntryIgnored2(cfg, ig, hdr, aSpanAbs, surv, bSpan, true) else false;
+  if isDir && dirIgnored then processSurvEntries(cfg, ig, hdr, surv, patBuf, childOut, outBuf, nextOff) else
+  let childDepth := rawDepth + 1;
+  let maxD := bytesGetU64(cfg, 5);
+  let diffDev := (extra / 4) % 2 != 0;
+  let pushDir := if isDir && childDepth < maxD && !diffDev then childPushOff(childOut, off) else 0;
+  if matchRes = 0 then processSurvEntries(cfg, ig, hdr, surv, patBuf, childOut, outBuf, nextOff) else
+  let flags := bytesGetU64(cfg, 0);
+  let fullP := hasFlag(flags, 32);
+  let pASpan := if fullP then aSpanAbs else 0;
+  let hitNow := if matchRes = 1 then 1
+                else if byteGet64(childOut, 16) = 1 then 2
+                else (
+                  let mainOk := evalPatternRec2(cfg, 256, hdr, pASpan, surv, bSpan, fullP, patBuf);
+                  if !mainOk then 0 else
+                  let andCnt := bytesGetU64(cfg, 20);
+                  let andOff := bytesGetU64(cfg, 19);
+                  if andCnt = 0 then 1 else
+                  if andOff < 4294967296 && andCnt < 4294967296 && evalAndPatterns2(cfg, spanPack(andOff, andCnt), hdr, pASpan, surv, bSpan, fullP, patBuf) then 1 else 0
+                );
+  if hitNow = 0 then processSurvEntries(cfg, ig, hdr, surv, patBuf, childOut, outBuf, nextOff) else
+  let fileIgnored := if !isDir && hasAnyIg then isEntryIgnored2(cfg, ig, hdr, aSpanAbs, surv, bSpan, false) else false;
+  if fileIgnored then processSurvEntries(cfg, ig, hdr, surv, patBuf, childOut, outBuf, nextOff) else
+  if hitNow = 2 then (
+    let po := childPushOverflow(childOut, off);
+    processSurvEntries(cfg, ig, hdr, surv, patBuf, childOut, outBuf, nextOff)
+  ) else
+  let prevMatches := byteGet64(childOut, 48);
+  let nextMatches := if prevMatches < 17592186044416 then prevMatches + 1 else prevMatches;
+  let wm := byteSet64(childOut, 48, nextMatches);
+  let quiet := hasFlag(flags, 2048);
+  let maxRes := bytesGetU64(cfg, 6);
+  let dispOff := bytesGetU64At(hdr, 24);
+  let dispLen := bytesGetU64At(hdr, 32);
+  let dispValid := dispOff <= hLen && dispLen <= hLen - dispOff && dispOff < 4294967296 && dispLen < 4294967296;
+  if quiet || (maxRes > 0 && nextMatches >= maxRes) then (
+    if !quiet && dispValid then
+      appendDisplayPath2(cfg, outBuf, hdr, spanPack(dispOff, dispLen), surv, bSpan, isDir)
+    else outBuf
+  ) else
+  let out1 := if dispValid then
+                appendDisplayPath2(cfg, outBuf, hdr, spanPack(dispOff, dispLen), surv, bSpan, isDir)
+              else outBuf;
+  let out2 := if byteBufLen(out1) >= 65536 then flushOutBuf(out1) else out1;
+  processSurvEntries(cfg, ig, hdr, surv, patBuf, childOut, out2, nextOff)
+
+partial def emitOverflowEntries(cfg: Bytes, ig: Bytes, hdr: Bytes, surv: Bytes, scr: MutBytes, childData: Bytes, outBuf: ByteBuf, idx: u64) : ByteBuf uses [Io] :=
+  let cLen := byteLen(childData);
+  if cLen < 64 || cLen > 17592186044416 then outBuf else
+  let ovCnt := bytesGetU64At(childData, 40);
+  if idx >= ovCnt || idx >= cLen / 8 then outBuf else
+  let cap := (cLen - 64) / 16;
+  let ovBase := 64 + cap * 8;
+  if idx >= cap || ovBase + idx * 8 + 8 > cLen then outBuf else
+  let off := bytesGetU64At(childData, ovBase + idx * 8);
+  let sLen := byteLen(surv);
+  let hLen := byteLen(hdr);
+  if off > sLen || 8 > sLen - off || hLen < 64 then emitOverflowEntries(cfg, ig, hdr, surv, scr, childData, outBuf, idx + 1) else
+  let meta := bytesGetU64At(surv, off);
+  let kind := meta % 256;
+  let nLen := meta / 4294967296;
+  let nOff := off + 8;
+  let absOff := bytesGetU64At(hdr, 40);
+  let absLen := bytesGetU64At(hdr, 48);
+  if nLen > sLen - nOff || absOff > hLen || absLen > hLen - absOff || absOff >= 4294967296 || absLen >= 4294967296 || nOff >= 4294967296 || nLen >= 4294967296 then
+    emitOverflowEntries(cfg, ig, hdr, surv, scr, childData, outBuf, idx + 1)
+  else
+  let flags := bytesGetU64(cfg, 0);
+  let fullP := hasFlag(flags, 32);
+  let absPassLen := if absLen = 1 && byteGet(hdr, absOff) = 47 then 0 else absLen;
+  let pASpan := if fullP then spanPack(absOff, absPassLen) else 0;
+  let bSpan := spanPack(nOff, nLen);
+  let hit := evalPatternRec2(cfg, 256, hdr, pASpan, surv, bSpan, fullP, scr);
+  let out1 := if !hit then outBuf else (
+    let prevM := mbGetU64(scr, 48);
+    let nextM := if prevM < 17592186044416 then prevM + 1 else prevM;
+    let wm := mbWrite64(scr, 48, nextM);
+    let dispOff := bytesGetU64At(hdr, 24);
+    let dispLen := bytesGetU64At(hdr, 32);
+    if dispOff <= hLen && dispLen <= hLen - dispOff && dispOff < 4294967296 && dispLen < 4294967296 && !hasFlag(flags, 2048) then
+      appendDisplayPath2(cfg, outBuf, hdr, spanPack(dispOff, dispLen), surv, bSpan, kind = 4)
+    else outBuf
+  );
+  emitOverflowEntries(cfg, ig, hdr, surv, scr, childData, out1, idx + 1)
+
+def pushEnterFrame2(work: ByteBuf, depthFlags: u64, rootDev: u64, hdr: Bytes, dSpan: u64, aSpan: u64, bulk: Bytes, nSpan: u64) : ByteBuf :=
+  let depth := depthFlags % 1048576;
+  let rootFlags := depthFlags / 1048576;
+  let hSize := byteLen(hdr);
+  let bSize := byteLen(bulk);
+  let dispOff := spanOff(dSpan);
+  let dispLen := spanLen(dSpan);
+  let absOff := spanOff(aSpan);
+  let absLen := spanLen(aSpan);
+  let nOff := spanOff(nSpan);
+  let nLen := spanLen(nSpan);
+  if dispOff > hSize || dispLen > hSize - dispOff || absOff > hSize || absLen > hSize - absOff || nOff > bSize || nLen > bSize - nOff ||
+     dispLen > 1048576 || absLen > 1048576 || nLen > 1048576 then work else
+  let dLen := dispLen + nLen + 1;
+  let absRootOnly := absLen = 1 && byteGet(hdr, absOff) = 47;
+  let aLen := (if absRootOnly then 1 else absLen + 1) + nLen;
+  let startOff := byteBufLen(work);
+  let w0 := bbPush64(work, 2);
+  let w1 := bbPush64(w0, depth);
+  let w2 := bbPush64(w1, rootFlags);
+  let w3 := bbPush64(w2, rootDev);
+  let w4 := bbPush64(w3, dLen);
+  let w5 := bbPush64(w4, aLen);
+  let w5a := bbAppendSliceSafe(w5, hdr, dispOff, dispOff + dispLen);
+  let w5b := bbAppendSliceSafe(w5a, bulk, nOff, nOff + nLen);
+  let w6 := bbPushSafe(w5b, 47);
+  let w7 := if absRootOnly then bbAppendSliceSafe(bbPushSafe(w6, 47), bulk, nOff, nOff + nLen)
+            else bbAppendSliceSafe(bbPushSafe(bbAppendSliceSafe(w6, hdr, absOff, absOff + absLen), 47), bulk, nOff, nOff + nLen);
+  let endLen := byteBufLen(w7);
+  let fSize := if endLen >= startOff && endLen - startOff <= 17592186044416 then endLen - startOff + 8 else 56;
+  bbPush64(w7, fSize)
+
+partial def pushSavedChildDirs(hdr: Bytes, surv: Bytes, childData: Bytes, cnt: u64, idx: u64, work: ByteBuf) : ByteBuf :=
+  if idx >= cnt then work else
+  let cLen := byteLen(childData);
+  let hLen := byteLen(hdr);
+  let sLen := byteLen(surv);
+  if cLen > 17592186044416 || idx >= cLen / 8 || 64 + idx * 8 + 8 > cLen || hLen < 64 then work else
+  let off := bytesGetU64At(childData, 64 + idx * 8);
+  if off > sLen || 8 > sLen - off then pushSavedChildDirs(hdr, surv, childData, cnt, idx + 1, work) else
+  let meta := bytesGetU64At(surv, off);
+  let nLen := meta / 4294967296;
+  let nOff := off + 8;
+  let dispOff := bytesGetU64At(hdr, 24);
+  let dispLen := bytesGetU64At(hdr, 32);
+  let absOff := bytesGetU64At(hdr, 40);
+  let absLen := bytesGetU64At(hdr, 48);
+  let rawDepth := bytesGetU64At(hdr, 0);
+  let rootFlags := bytesGetU64At(hdr, 8);
+  let rootDev := bytesGetU64At(hdr, 16);
+  if nLen > sLen - nOff || dispOff > hLen || dispLen > hLen - dispOff || absOff > hLen || absLen > hLen - absOff ||
+     dispOff >= 4294967296 || dispLen >= 4294967296 || absOff >= 4294967296 || absLen >= 4294967296 || nOff >= 4294967296 || nLen >= 4294967296 ||
+     rawDepth >= 1048575 || rootFlags >= 4194304 then
+    pushSavedChildDirs(hdr, surv, childData, cnt, idx + 1, work)
+  else
+  let work1 := pushEnterFrame2(work, (rawDepth + 1) + rootFlags * 1048576, rootDev, hdr, spanPack(dispOff, dispLen), spanPack(absOff, absLen), surv, spanPack(nOff, nLen));
+  pushSavedChildDirs(hdr, surv, childData, cnt, idx + 1, work1)
+
+def pushRootFrame(work: ByteBuf, rootFlags: u64, rootDev: u64, dispPrefix: Bytes, absDir: Bytes) : ByteBuf :=
+  let dLen := byteLen(dispPrefix);
+  let aLen := byteLen(absDir);
+  let startOff := byteBufLen(work);
+  let w0 := bbPush64(work, 2);
+  let w1 := bbPush64(w0, 0);
+  let w2 := bbPush64(w1, rootFlags);
+  let w3 := bbPush64(w2, rootDev);
+  let w4 := bbPush64(w3, dLen);
+  let w5 := bbPush64(w4, aLen);
+  let w6 := bbAppendSafe(w5, dispPrefix);
+  let w7 := bbAppendSafe(w6, absDir);
+  let endLen := byteBufLen(w7);
+  let fSize := if endLen >= startOff && endLen - startOff <= 17592186044416 then endLen - startOff + 8 else 56;
+  bbPush64(w7, fSize)
+
+def pushExitFrame(work: ByteBuf, prevIgLen: u64, prevAncLen: u64) : ByteBuf :=
+  let w0 := bbPush64(work, 1);
+  let w1 := bbPush64(w0, prevIgLen);
+  let w2 := bbPush64(w1, prevAncLen);
+  bbPush64(w2, 32)
+
+partial def ancHasPair(anc: Bytes, pos: u64, dev: u64, ino: u64) : bool :=
+  let aLen := byteLen(anc);
+  if pos > aLen || 16 > aLen - pos then false else
+  if bytesGetU64At(anc, pos) = dev && bytesGetU64At(anc, pos + 8) = ino then true else
+  ancHasPair(anc, pos + 16, dev, ino)
+
+partial def loadCurDirIgnores(cfg: Bytes, dfd: u64, dirData: Bytes, aOff: u64, aLen: u64, ig: ByteBuf) : ByteBuf uses [Io]
+  requires aOff <= byteLen(dirData)
+  requires aLen <= byteLen(dirData) - aOff
+:=
+  let flags := bytesGetU64(cfg, 0);
+  if hasFlag(flags, 2) then ig else
+  let rootFlags := bytesGetU64At(dirData, 8);
+  let inGitRepo := rootFlags % 2 != 0;
+  let noVcs := hasFlag(flags, 4);
+  let igFlags := bytesGetU32(dirData, 56);
+  let relStart := if aLen <= 1 then 1 else if aLen < 1048576 then aLen + 1 else 1048576;
+  let ig0 := if !noVcs && inGitRepo && (igFlags / 8) % 2 != 0 then
+               loadIgnoreByPath(dirData, aOff, aLen, lit(".git/info/exclude"), relStart, ig) else ig;
+  let ig1 := if !noVcs && inGitRepo && igFlags % 2 != 0 then
+               loadDirIgnoreOpenAt(dfd, lit(".gitignore"), relStart, ig0) else ig0;
+  let ig2 := if (igFlags / 2) % 2 != 0 then
+               loadDirIgnoreOpenAt(dfd, lit(".ignore"), relStart, ig1) else ig1;
+  if (igFlags / 4) % 2 != 0 then
+    loadDirIgnoreOpenAt(dfd, lit(".fdignore"), relStart, ig2) else ig2
+
+def prepareDirBufFromFrame(work: Bytes, frameStart: u64, dirBuf: ByteBuf) : ByteBuf
+  requires frameStart <= byteLen(work)
+  requires 48 <= byteLen(work) - frameStart
+:=
+  let wLen := byteLen(work);
+  let depth := bytesGetU64At(work, frameStart + 8);
+  let rootFlags := bytesGetU64At(work, frameStart + 16);
+  let rootDev := bytesGetU64At(work, frameStart + 24);
+  let dLen := bytesGetU64At(work, frameStart + 32);
+  let aLen := bytesGetU64At(work, frameStart + 40);
+  let payOff := frameStart + 48;
+  if dLen > wLen - payOff || aLen > wLen - payOff - dLen || dLen > 1048576 || aLen > 1048576 then byteBufTrunc(dirBuf, 0) else
+  let s0 := payOff + dLen;
+  let s1 := s0 + aLen;
+  if s0 > wLen || s1 > wLen || payOff > s0 || s0 > s1 then byteBufTrunc(dirBuf, 0) else
+  let d0 := byteBufTrunc(dirBuf, 0);
+  let d1 := bbPush64(d0, depth);
+  let d2 := bbPush64(d1, rootFlags);
+  let d3 := bbPush64(d2, rootDev);
+  let d4 := bbPush64(d3, 64);
+  let d5 := bbPush64(d4, dLen);
+  let d6 := bbPush64(d5, 64 + dLen);
+  let d7 := bbPush64(d6, aLen);
+  let d8 := bbPush32(d7, 0);
+  let d9 := bbPush32(d8, 64 + dLen + aLen);
+  let d10 := bbAppendSliceSafe(d9, work, payOff, s0);
+  bbAppendSliceSafe(d10, work, s0, s1)
+
+partial def setupDepth0Ignores(cfg: Bytes, dirData: Bytes, ig: ByteBuf) : ByteBuf uses [Io] :=
+  let flags := bytesGetU64(cfg, 0);
+  if hasFlag(flags, 2) || hasFlag(flags, 8) then ig else
+  let rootFlags := bytesGetU64At(dirData, 8);
+  let gitRootLen := rootFlags / 2;
+  let noVcs := hasFlag(flags, 4);
+  let absOff := bytesGetU64At(dirData, 40);
+  let absLen := bytesGetU64At(dirData, 48);
+  let dLen := byteLen(dirData);
+  if absOff > dLen || absLen > dLen - absOff then ig else
+  let ancLens := collectAncLens(dirData, absOff, absLen, byteBuf(0));
+  let ancSize := byteBufLen(ancLens);
+  let ig1 := loadAncestorsLoop(dirData, absOff, byteBufBytes(ancLens), ancSize, gitRootLen, noVcs, ig);
+  let d := byteBufDrop(ancLens);
+  ig1
+
+partial def walkCleanup(work: ByteBuf, ig: ByteBuf, outBuf: ByteBuf, nameBuf: ByteBuf, dirBuf: ByteBuf, anc: ByteBuf, bulkBuf: ByteBuf, rc: u64) : u64 uses [Io] :=
+  let out1 := flushOutBuf(outBuf);
+  let d0 := byteBufDrop(work); let d1 := byteBufDrop(ig); let d2 := byteBufDrop(out1);
+  let d3 := byteBufDrop(nameBuf); let d4 := byteBufDrop(dirBuf); let d5 := byteBufDrop(anc);
+  let d6 := byteBufDrop(bulkBuf);
+  rc
+
+partial def walkOpenDirChecked(cfg: Bytes, hdr: Bytes, depth: u64) : u64 uses [Io, Dir] :=
+  let absOff := bytesGetU64At(hdr, 40);
+  let absLen := bytesGetU64At(hdr, 48);
+  let dbLen := byteLen(hdr);
+  if absOff > dbLen || absLen > dbLen - absOff then 18446744073709551615 else
+  let absEnd := absOff + absLen;
+  if absOff > absEnd || absEnd > dbLen then 18446744073709551615 else
+  let flags := bytesGetU64(cfg, 0);
+  let follow := hasFlag(flags, 256);
+  let pBuf := bufFromSlice(hdr, absOff, absEnd);
+  let fd := openDirFd(byteBufBytes(pBuf), follow || depth = 0);
+  let se := if fd >= 18446744073709551610 && hasFlag(flags, 4096) then
+              writeErr3(lit("[fd error]: "), byteBufBytes(pBuf), lit(": cannot open directory\n"))
+            else 0;
+  let dp := byteBufDrop(pBuf);
+  fd
+
+partial def walkLoadDirIgnores(cfg: Bytes, dfd: u64, depth: u64, db2Data: Bytes, ig: ByteBuf) : ByteBuf uses [Io] :=
+  let ig0 := if depth = 0 then setupDepth0Ignores(cfg, db2Data, ig) else ig;
+  if dfd >= 18446744073709551610 then ig0 else
+  let aOff2 := bytesGetU64At(db2Data, 40);
+  let aLen2 := bytesGetU64At(db2Data, 48);
+  let db2Len := byteLen(db2Data);
+  if aOff2 <= db2Len && aLen2 <= db2Len - aOff2 then
+    loadCurDirIgnores(cfg, dfd, db2Data, aOff2, aLen2, ig0)
+  else ig0
+
+def cfgHasAnyIgnore(cfg: Bytes, ig: Bytes) : bool :=
+  let cLen := byteLen(cfg);
+  let exclOff := bytesGetU64(cfg, 17);
+  let exclEnd := bytesGetU64(cfg, 18);
+  let hasExcl := exclOff < exclEnd && exclEnd <= cLen;
+  let noIgn := hasFlag(bytesGetU64(cfg, 0), 2);
+  let igFileOff := bytesGetU64(cfg, 26);
+  let igFileEnd := bytesGetU64(cfg, 27);
+  hasExcl || (!noIgn && (byteLen(ig) >= 32 || (igFileOff < igFileEnd && igFileEnd <= cLen)))
+
+def cfgMainMatchKind(cfg: Bytes) : u64 :=
+  if byteLen(cfg) < 320 then 0 else
+  let pLen := bytesGetU64At(cfg, 256 + 8);
+  let mode := bytesGetU64At(cfg, 256 + 56) % 8;
+  let dfaLen := bytesGetU64At(cfg, 248);
+  if pLen = 0 && mode != 2 then 0
+  else if mode = 1 then 3
+  else if dfaLen >= 148672 then 1
+  else 2
+
+partial def computeDfaDirSt(cfg: Bytes, hdr: Bytes, anc: MutBytes, fullP: bool) : u64 :=
+  if byteLen(cfg) < 320 then 0 else
+  if !fullP then 2 else
+  let hLen := byteLen(hdr);
+  if hLen < 64 then 0 else
+  let absOff := bytesGetU64At(hdr, 40);
+  let absLen := bytesGetU64At(hdr, 48);
+  if absOff > hLen || absLen > hLen - absOff then 0 else
+  let absPassLen := if absLen = 1 && byteGet(hdr, absOff) = 47 then 0 else absLen;
+  if absPassLen > hLen - absOff then 0 else
+  dfaDirStartState(cfg, anc, hdr, absOff, absPassLen)
+
+def initSurvHdr(s0: ByteBuf, d: u64, dfd: u64, matchKind: u64, dfaDirSt: u64, rootDev: u64, noIgn: u64, flags: u64) : ByteBuf :=
+  let s1 := byteBufGrow(byteBufTrunc(s0, 0), 64);
+  if byteBufLen(s1) < 64 then s1 else
+  let w0 := bbWrite64At(s1, 0, d);
+  let w1 := bbWrite64At(w0, 8, dfd);
+  let w2 := bbWrite64At(w1, 16, 0);
+  let w3 := bbWrite64At(w2, 24, matchKind);
+  let w4 := bbWrite64At(w3, 32, dfaDirSt);
+  let w5 := bbWrite64At(w4, 40, rootDev);
+  let w6 := bbWrite64At(w5, 48, noIgn);
+  bbWrite64At(w6, 56, flags)
+
+def initChildCtx(ch0: ByteBuf, dfd: u64, matchKind: u64, dfaDirSt: u64, hasAnyIg: u64, prevMatches: u64, survLen: u64) : ByteBuf :=
+  let maxEst := if survLen <= 17592186044416 / 4 then survLen / 8 + 1 else 1;
+  let childCap := 64 + maxEst * 16;
+  let ch1 := byteBufGrow(byteBufTrunc(ch0, 0), childCap);
+  if byteBufLen(ch1) < 64 then ch1 else
+  let w0 := bbWrite64At(ch1, 0, 0);
+  let w1 := bbWrite64At(w0, 8, dfd);
+  let w2 := bbWrite64At(w1, 16, matchKind);
+  let w3 := bbWrite64At(w2, 24, dfaDirSt);
+  let w4 := bbWrite64At(w3, 32, hasAnyIg);
+  let w5 := bbWrite64At(w4, 40, 0);
+  let w6 := bbWrite64At(w5, 48, prevMatches);
+  bbWrite64At(w6, 56, survLen)
+
+partial def walkOpenDirHandle(cfg: Bytes, hdr: Bytes, depth: u64) : u64 uses [Io, Dir] :=
+  let absOff := bytesGetU64At(hdr, 40);
+  let absLen := bytesGetU64At(hdr, 48);
+  let dbLen := byteLen(hdr);
+  if absOff > dbLen || absLen > dbLen - absOff then 0 else
+  let absEnd := absOff + absLen;
+  if absOff > absEnd || absEnd > dbLen then 0 else
+  let flags := bytesGetU64(cfg, 0);
+  let pBuf := bufFromSlice(hdr, absOff, absEnd);
+  let d := opendirSafe(byteBufBytes(pBuf));
+  let se := if d = 0 && hasFlag(flags, 4096) then
+              writeErr3(lit("[fd error]: "), byteBufBytes(pBuf), lit(": cannot open directory\n"))
+            else 0;
+  let dp := byteBufDrop(pBuf);
+  d
+
+partial def walkLoop(cfg: Bytes, work: ByteBuf, ig: ByteBuf, outBuf: ByteBuf, nameBuf: ByteBuf, dirBuf: ByteBuf, anc: ByteBuf, survBuf: ByteBuf) : u64 uses [Io, Dir] :=
+  let cLen := byteLen(cfg);
+  if cLen < 320 then walkCleanup(work, ig, outBuf, nameBuf, dirBuf, anc, survBuf, 1) else
+  let maxNfa := minU64(bytesGetU64At(cfg, 240), 65536);
+  let nfaScrLen := 96 + maxNfa * 16;
+  let dfaLen := if bytesGetU64At(cfg, 248) = 148672 then 148672 else 0;
+  let scrLen := nfaScrLen + dfaLen;
+  let wLen := byteBufLen(work);
+  if wLen < 8 then (
+    let matches := if nfaScrLen >= 56 && 56 <= byteBufLen(anc) then bytesGetU64At(byteBufBytes(anc), 48) else 0;
+    let quiet := hasFlag(bytesGetU64(cfg, 0), 2048);
+    walkCleanup(work, ig, outBuf, nameBuf, dirBuf, anc, survBuf, if quiet && matches = 0 then 1 else 0)
+  ) else
+  let fSize := bytesGetU64At(byteBufBytes(work), wLen - 8);
+  if fSize < 32 || fSize > wLen then walkCleanup(work, ig, outBuf, nameBuf, dirBuf, anc, survBuf, 0) else
+  let fStart := wLen - fSize;
+  let fType := bytesGetU64At(byteBufBytes(work), fStart);
+  if fType = 1 then (
+    let prevIgLen := bytesGetU64At(byteBufBytes(work), fStart + 8);
+    let prevAncLen := bytesGetU64At(byteBufBytes(work), fStart + 16);
+    let work1 := byteBufTrunc(work, fStart);
+    walkLoop(cfg, work1, bbTruncSafe(ig, prevIgLen), outBuf, nameBuf, dirBuf, bbTruncSafe(anc, maxU64(prevAncLen, scrLen)), survBuf)
+  ) else if fSize < 56 then (
+    walkLoop(cfg, byteBufTrunc(work, fStart), ig, outBuf, nameBuf, dirBuf, anc, survBuf)
+  ) else (
+    let prevIgLen := byteBufLen(ig);
+    let prevAncLen := byteBufLen(anc);
+    let db1 := prepareDirBufFromFrame(byteBufBytes(work), fStart, dirBuf);
+    let work1 := byteBufTrunc(work, fStart);
+    let depth := bytesGetU64At(byteBufBytes(db1), 0);
+    if depth >= bytesGetU64(cfg, 5) then
+      walkLoop(cfg, work1, ig, outBuf, nameBuf, db1, anc, survBuf)
+    else
+    let flags := bytesGetU64(cfg, 0);
+    let follow := hasFlag(flags, 256);
+    let fd := walkOpenDirChecked(cfg, byteBufBytes(db1), depth);
+    if fd >= 18446744073709551610 then
+      walkLoop(cfg, work1, ig, outBuf, nameBuf, db1, anc, survBuf)
+    else
+    let st := statNew();
+    let stOk := if follow then fstatOk(fd, mutStat(st)) else false;
+    let isLoop := follow && stOk && scrLen <= byteBufLen(anc) && ancHasPair(byteBufBytes(anc), scrLen, statDev(st), statIno(st));
+    if isLoop then (
+      let c := closeSafe(fd);
+      walkLoop(cfg, work1, ig, outBuf, nameBuf, db1, anc, survBuf)
+    ) else
+    let anc1 := if follow && stOk then bbPush64(bbPush64(anc, statDev(st)), statIno(st)) else anc;
+    let d := fdopendirSafe(fd);
+    if d = 0 then (
+      let c := closeSafe(fd);
+      walkLoop(cfg, work1, ig, outBuf, nameBuf, db1, bbTruncSafe(anc1, prevAncLen), survBuf)
+    ) else
+    let dfd := dirfdSafe(d);
+    let noIgn := hasFlag(flags, 2);
+    let matchKind := cfgMainMatchKind(cfg);
+    let fullP := hasFlag(flags, 32);
+    let dfaDirSt := if matchKind = 1 && dfaLen = 148672 && scrLen <= byteBufLen(anc1) then
+                      computeDfaDirSt(cfg, byteBufBytes(db1), byteBufMut(anc1, nfaScrLen, scrLen), fullP)
+                    else 0;
+    let rootDev := if byteBufLen(db1) >= 24 then bytesGetU64At(byteBufBytes(db1), 16) else 0;
+    let s0 := initSurvHdr(survBuf, d, dfd, matchKind, dfaDirSt, rootDev, if noIgn then 1 else 0, flags);
+    let surv1 := if matchKind = 1 && dfaLen = 148672 && scrLen <= byteBufLen(anc1) then
+                   readDirEntriesFast(cfg, byteBufBytes(db1), byteBufMut(anc1, nfaScrLen, scrLen), byteBuf(64), s0)
+                 else if nfaScrLen <= byteBufLen(anc1) then
+                   readDirEntriesFast(cfg, byteBufBytes(db1), byteBufMut(anc1, 0, nfaScrLen), byteBuf(64), s0)
+                 else s0;
+    let survLen := byteBufLen(surv1);
+    if survLen <= 64 then (
+      let cl := closedirSafe(d);
+      walkLoop(cfg, work1, ig, outBuf, nameBuf, db1, bbTruncSafe(anc1, prevAncLen), surv1)
+    ) else
+    let igF := bytesGetU64At(byteBufBytes(surv1), 16);
+    let db2 := if !noIgn && igF != 0 && byteBufLen(db1) >= 60 then bbWrite32At(db1, 56, igF % 65536) else db1;
+    let ig1 := if !noIgn && (depth = 0 || igF != 0) then walkLoadDirIgnores(cfg, dfd, depth, byteBufBytes(db2), ig) else ig;
+    let cl := closedirSafe(d);
+    let hasAnyIg := if cfgHasAnyIgnore(cfg, byteBufBytes(ig1)) then 1 else 0;
+    let prevMatches := if nfaScrLen >= 56 && 56 <= byteBufLen(anc1) then bytesGetU64At(byteBufBytes(anc1), 48) else 0;
+    let ch1 := initChildCtx(nameBuf, dfd, matchKind, dfaDirSt, hasAnyIg, prevMatches, survLen);
+    let chLen := byteBufLen(ch1);
+    let out1 := if matchKind = 1 && dfaLen = 148672 && scrLen <= byteBufLen(anc1) && chLen >= 64 then
+                  processSurvEntries(cfg, byteBufBytes(ig1), byteBufBytes(db2), byteBufBytes(surv1), byteBufMut(anc1, nfaScrLen, scrLen), byteBufMut(ch1, 0, chLen), outBuf, 64)
+                else if nfaScrLen <= byteBufLen(anc1) && chLen >= 64 then
+                  processSurvEntries(cfg, byteBufBytes(ig1), byteBufBytes(db2), byteBufBytes(surv1), byteBufMut(anc1, 0, nfaScrLen), byteBufMut(ch1, 0, chLen), outBuf, 64)
+                else outBuf;
+    let newMatches := if byteBufLen(ch1) >= 64 then bytesGetU64At(byteBufBytes(ch1), 48) else prevMatches;
+    let anc2 := if nfaScrLen >= 56 && 56 <= byteBufLen(anc1) then bbWrite64At(anc1, 48, newMatches) else anc1;
+    let ovCnt := if byteBufLen(ch1) >= 64 then bytesGetU64At(byteBufBytes(ch1), 40) else 0;
+    let out2 := if ovCnt > 0 && nfaScrLen <= byteBufLen(anc2) then
+                  emitOverflowEntries(cfg, byteBufBytes(ig1), byteBufBytes(db2), byteBufBytes(surv1), byteBufMut(anc2, 0, nfaScrLen), byteBufBytes(ch1), out1, 0)
+                else out1;
+    let matches := if nfaScrLen >= 56 && 56 <= byteBufLen(anc2) then bytesGetU64At(byteBufBytes(anc2), 48) else 0;
+    let quiet := hasFlag(flags, 2048);
+    let maxRes := bytesGetU64(cfg, 6);
+    if (quiet && matches > 0) || (maxRes > 0 && matches >= maxRes) then
+      walkCleanup(work1, ig1, out2, ch1, db2, anc2, surv1, 0)
+    else
+    let work2 := if byteBufLen(ig1) > prevIgLen || byteBufLen(anc2) > prevAncLen then
+                   pushExitFrame(work1, prevIgLen, prevAncLen) else work1;
+    let childCnt := if byteBufLen(ch1) >= 64 then bytesGetU64At(byteBufBytes(ch1), 0) else 0;
+    let work3 := pushSavedChildDirs(byteBufBytes(db2), byteBufBytes(surv1), byteBufBytes(ch1), childCnt, 0, work2);
+    walkLoop(cfg, work3, ig1, out2, ch1, db2, anc2, surv1)
+  )
+
+-- === Section 7: CLI Parsing, Config Assembly & Entrypoint ===
+
+partial def parseTypeVal(s: Bytes) : u64 :=
+  if bytesEqLit(s, lit("f")) || bytesEqLit(s, lit("file")) then 1 else
+  if bytesEqLit(s, lit("d")) || bytesEqLit(s, lit("dir")) || bytesEqLit(s, lit("directory")) then 2 else
+  if bytesEqLit(s, lit("l")) || bytesEqLit(s, lit("symlink")) then 4 else
+  if bytesEqLit(s, lit("s")) || bytesEqLit(s, lit("socket")) then 8 else
+  if bytesEqLit(s, lit("p")) || bytesEqLit(s, lit("pipe")) then 16 else
+  if bytesEqLit(s, lit("b")) || bytesEqLit(s, lit("block-device")) then 32 else
+  if bytesEqLit(s, lit("c")) || bytesEqLit(s, lit("char-device")) then 64 else
+  if bytesEqLit(s, lit("x")) || bytesEqLit(s, lit("executable")) then 128 else
+  if bytesEqLit(s, lit("e")) || bytesEqLit(s, lit("empty")) then 256 else 0
+
+partial def patHasUpperScan(pat: Bytes, i: u64, n: u64) : bool
+  requires n <= byteLen(pat)
+:=
+  if i >= n then false else
+  let c := byteGet(pat, i);
+  if c = 92 then (if 1 < n - i then patHasUpperScan(pat, i + 2, n) else false) else
+  if isUpper(c) then true else patHasUpperScan(pat, i + 1, n)
+
+def patternNeedsDotWarn(pat: Bytes, mode: u64, hidden: bool) : bool :=
+  if hidden || mode = 1 then false else
+  let n := byteLen(pat);
+  if n = 0 then false else
+  if mode = 2 then byteGet(pat, 0) = 46 else
+  (n >= 2 && byteGet(pat, 0) = 92 && byteGet(pat, 1) = 46) ||
+  (n >= 3 && byteGet(pat, 0) = 94 && byteGet(pat, 1) = 92 && byteGet(pat, 2) = 46)
+
+partial def printHelp() : u64 uses [Io] :=
+  writeAll(Io.stdout, lit("A program to find entries in your filesystem\n\nUsage: ffd [OPTIONS] [pattern] [path]...\n\nOptions:\n  -H, --hidden            Include hidden files and directories\n  -I, --no-ignore         Do not respect .gitignore/.ignore/.fdignore\n  -u, --unrestricted      Unrestricted search (-H -I)\n  -s, --case-sensitive    Case-sensitive search\n  -i, --ignore-case       Case-insensitive search\n  -g, --glob              Glob-based search\n  -F, --fixed-strings     Fixed-string search\n  -a, --absolute-path     Show absolute paths\n  -p, --full-path         Match pattern against full path\n  -0, --print0            Separate results by NUL\n  -L, --follow            Follow symbolic links\n  -d, --max-depth <N>     Limit traversal depth\n  -t, --type <filetype>   Filter by type (f, d, l, s, p, b, c, x, e)\n  -e, --extension <ext>   Filter by extension\n  -E, --exclude <pat>     Exclude entries matching glob\n  -j, --threads <N>       Number of threads\n  -q, --quiet             Quiet mode (exit 0 if match, 1 otherwise)\n  -h, --help              Print help\n  -V, --version           Print version\n"))
+
+def cliPushItem(cli: ByteBuf, kind: u64, s: Bytes) : ByteBuf :=
+  let c1 := bbPush64(cli, kind);
+  let c2 := bbPush64(c1, byteLen(s));
+  bbAppendSafe(c2, s)
+
+def cliPushSlice(cli: ByteBuf, kind: u64, s: Bytes, lo: u64, hi: u64) : ByteBuf
+  requires lo <= hi && hi <= byteLen(s)
+:=
+  let c1 := bbPush64(cli, kind);
+  let c2 := bbPush64(c1, hi - lo);
+  bbAppendSliceSafe(c2, s, lo, hi)
+
+partial def cliFail(cli: ByteBuf, code: u64, msg: Bytes) : ByteBuf uses [Io] :=
+  let w := writeErr(msg);
+  bbWrite64At(cli, 224, code)
+
+def cliSetHeaderFlag(cli: ByteBuf, bit: u64, on: bool) : ByteBuf :=
+  let f := bytesGetU64At(byteBufBytes(cli), 0);
+  if f > 1048575 || bit = 0 || bit > 1048575 then cli else
+  let f1 := if on then setFlag(f, bit) else clearFlag(f, bit);
+  bbWrite64At(cli, 0, f1)
+
+def sbItemKind(fKind: u64) : u64 :=
+  if fKind = 11 then 3 else if fKind = 12 then 4 else if fKind = 13 then 7 else
+  if fKind = 14 then 2 else if fKind = 15 then 5 else if fKind = 16 then 6 else 8
+
+partial def cliApplyValFlag(cli: ByteBuf, fKind: u64, val: Bytes) : ByteBuf uses [Io] :=
+  if fKind >= 11 then (
+    let c1 := if fKind = 14 then bbWrite64At(cli, 216, 1) else cli;
+    cliPushItem(c1, sbItemKind(fKind), val)
+  ) else if fKind = 1 then (
+    let tBit := parseTypeVal(val);
+    if tBit = 0 then cliFail(cli, 2, lit("error: invalid value for '--type <filetype>'\n")) else
+    let oldM := bytesGetU64At(byteBufBytes(cli), 56);
+    if oldM <= 1048575 && tBit <= 1048575 then bbWrite64At(cli, 56, setFlag(oldM, tBit)) else cli
+  ) else if fKind = 2 || fKind = 3 || fKind = 4 then (
+    let n := parseU64(val);
+    if n >= 18446744073709551614 then cliFail(cli, 2, lit("error: invalid depth value\n")) else
+    if fKind = 2 then bbWrite64At(cli, 40, n)
+    else if fKind = 3 then bbWrite64At(cli, 32, n)
+    else bbWrite64At(bbWrite64At(cli, 32, n), 40, n)
+  ) else if fKind = 5 then (
+    let n := parseU64(val);
+    if n = 0 || n >= 18446744073709551614 then cliFail(cli, 2, lit("error: invalid value for '--threads <num>'\n")) else
+    bbWrite64At(cli, 72, n)
+  ) else if fKind = 6 then (
+    let n := parseU64(val);
+    if n >= 18446744073709551614 then cliFail(cli, 2, lit("error: invalid value for '--max-results'\n")) else
+    bbWrite64At(cli, 48, n)
+  ) else if fKind = 7 then (
+    if bytesEqLit(val, lit("auto")) || bytesEqLit(val, lit("always")) || bytesEqLit(val, lit("never")) then cli
+    else cliFail(cli, 2, lit("error: invalid value for '--color'\n"))
+  ) else if fKind = 8 then (
+    if bytesEqLit(val, lit("auto")) then bbWrite64At(cli, 64, 0)
+    else if bytesEqLit(val, lit("always")) then bbWrite64At(cli, 64, 1)
+    else if bytesEqLit(val, lit("never")) then bbWrite64At(cli, 64, 2)
+    else cliFail(cli, 2, lit("error: invalid value for '--strip-cwd-prefix'\n"))
+  ) else cli
+
+def cliShortValKind(c: u64) : u64 :=
+  if c = 116 then 1 else if c = 100 then 2 else if c = 106 then 5 else if c = 99 then 7 else
+  if c = 101 then 11 else if c = 69 then 12 else if c = 67 then 13 else 0
+
+partial def cliApplyShortBool(cli: ByteBuf, c: u64) : ByteBuf uses [Io] :=
+  if c = 72 then cliSetHeaderFlag(cli, 1, true) else
+  if c = 73 then cliSetHeaderFlag(cli, 2, true) else
+  if c = 117 then cliSetHeaderFlag(cliSetHeaderFlag(cli, 1, true), 2, true) else
+  if c = 115 then bbWrite64At(cli, 16, 2) else
+  if c = 105 then bbWrite64At(cli, 16, 1) else
+  if c = 103 then (
+    let cf := bytesGetU64At(byteBufBytes(cli), 200);
+    if cf % 2 != 0 then cliFail(cli, 2, lit("error: the argument '--fixed-strings' cannot be used with '--glob'\n")) else
+    let cf1 := if cf <= 1048575 then setFlag(cf, 2) else cf;
+    bbWrite64At(bbWrite64At(cli, 8, 2), 200, cf1)
+  ) else if c = 70 then (
+    let cf := bytesGetU64At(byteBufBytes(cli), 200);
+    if (cf / 2) % 2 != 0 then cliFail(cli, 2, lit("error: the argument '--fixed-strings' cannot be used with '--glob'\n")) else
+    let cf1 := if cf <= 1048575 then setFlag(cf, 1) else cf;
+    bbWrite64At(bbWrite64At(cli, 8, 1), 200, cf1)
+  ) else if c = 112 then cliSetHeaderFlag(cli, 32, true) else
+  if c = 97 then cliSetHeaderFlag(cli, 64, true) else
+  if c = 48 then cliSetHeaderFlag(cli, 128, true) else
+  if c = 76 then cliSetHeaderFlag(cli, 256, true) else
+  if c = 113 then cliSetHeaderFlag(cli, 2048, true) else
+  if c = 49 then bbWrite64At(cli, 48, 1) else
+  if c = 104 then (let h := printHelp(); bbWrite64At(cli, 224, 100)) else
+  if c = 86 then (let v := writeAll(Io.stdout, lit("ffd 10.4.2\n")); bbWrite64At(cli, 224, 100)) else
+  cliFail(cli, 2, lit("error: unexpected argument found\n"))
+
+partial def cliLongValKind(name: Bytes) : u64 :=
+  if bytesEqLit(name, lit("type")) then 1 else
+  if bytesEqLit(name, lit("max-depth")) || bytesEqLit(name, lit("maxdepth")) then 2 else
+  if bytesEqLit(name, lit("min-depth")) then 3 else
+  if bytesEqLit(name, lit("exact-depth")) then 4 else
+  if bytesEqLit(name, lit("threads")) then 5 else
+  if bytesEqLit(name, lit("max-results")) then 6 else
+  if bytesEqLit(name, lit("color")) then 7 else
+  if bytesEqLit(name, lit("strip-cwd-prefix")) then 8 else
+  if bytesEqLit(name, lit("extension")) then 11 else
+  if bytesEqLit(name, lit("exclude")) then 12 else
+  if bytesEqLit(name, lit("base-directory")) then 13 else
+  if bytesEqLit(name, lit("search-path")) then 14 else
+  if bytesEqLit(name, lit("and")) then 15 else
+  if bytesEqLit(name, lit("ignore-file")) then 16 else
+  if bytesEqLit(name, lit("path-separator")) then 17 else 0
+
+partial def cliApplyLongBool(cli: ByteBuf, name: Bytes) : ByteBuf uses [Io] :=
+  if bytesEqLit(name, lit("hidden")) then cliSetHeaderFlag(cli, 1, true) else
+  if bytesEqLit(name, lit("no-hidden")) then cliSetHeaderFlag(cli, 1, false) else
+  if bytesEqLit(name, lit("no-ignore")) then cliSetHeaderFlag(cli, 2, true) else
+  if bytesEqLit(name, lit("ignore")) then cliSetHeaderFlag(cli, 2, false) else
+  if bytesEqLit(name, lit("no-ignore-vcs")) then cliSetHeaderFlag(cli, 4, true) else
+  if bytesEqLit(name, lit("ignore-vcs")) then cliSetHeaderFlag(cli, 4, false) else
+  if bytesEqLit(name, lit("no-ignore-parent")) then cliSetHeaderFlag(cli, 8, true) else
+  if bytesEqLit(name, lit("no-require-git")) then cliSetHeaderFlag(cli, 16, true) else
+  if bytesEqLit(name, lit("require-git")) then cliSetHeaderFlag(cli, 16, false) else
+  if bytesEqLit(name, lit("unrestricted")) then cliSetHeaderFlag(cliSetHeaderFlag(cli, 1, true), 2, true) else
+  if bytesEqLit(name, lit("ignore-case")) then bbWrite64At(cli, 16, 1) else
+  if bytesEqLit(name, lit("case-sensitive")) then bbWrite64At(cli, 16, 2) else
+  if bytesEqLit(name, lit("glob")) then cliApplyShortBool(cli, 103) else
+  if bytesEqLit(name, lit("fixed-strings")) then cliApplyShortBool(cli, 70) else
+  if bytesEqLit(name, lit("regex")) then bbWrite64At(bbWrite64At(cli, 8, 0), 200, 0) else
+  if bytesEqLit(name, lit("full-path")) then cliSetHeaderFlag(cli, 32, true) else
+  if bytesEqLit(name, lit("absolute-path")) then cliSetHeaderFlag(cli, 64, true) else
+  if bytesEqLit(name, lit("relative-path")) then cliSetHeaderFlag(cli, 64, false) else
+  if bytesEqLit(name, lit("print0")) then cliSetHeaderFlag(cli, 128, true) else
+  if bytesEqLit(name, lit("follow")) then cliSetHeaderFlag(cli, 256, true) else
+  if bytesEqLit(name, lit("no-follow")) then cliSetHeaderFlag(cli, 256, false) else
+  if bytesEqLit(name, lit("prune")) then cliSetHeaderFlag(cli, 512, true) else
+  if bytesEqLit(name, lit("one-file-system")) then cliSetHeaderFlag(cli, 1024, true) else
+  if bytesEqLit(name, lit("quiet")) || bytesEqLit(name, lit("has-results")) then cliSetHeaderFlag(cli, 2048, true) else
+  if bytesEqLit(name, lit("show-errors")) then cliSetHeaderFlag(cli, 4096, true) else
+  if bytesEqLit(name, lit("help")) then cliApplyShortBool(cli, 104) else
+  if bytesEqLit(name, lit("version")) then cliApplyShortBool(cli, 86) else
+  cliFail(cli, 2, lit("error: unexpected argument found\n"))
+
+partial def parseShortCluster(arg: Bytes, j: u64, nextI: u64, cli: ByteBuf) : ByteBuf uses [Cli, Io] :=
+  if bytesGetU64At(byteBufBytes(cli), 224) != 0 || j >= byteLen(arg) then bbWrite64At(cli, 232, nextI) else
+  let c := byteGet(arg, j);
+  let vk := cliShortValKind(c);
+  if vk = 0 then (
+    let cli1 := cliApplyShortBool(cli, c);
+    parseShortCluster(arg, j + 1, nextI, cli1)
+  ) else (
+    let aLen := byteLen(arg);
+    if j + 1 < aLen then (
+      let valBuf := bufFromSlice(arg, j + 1, aLen);
+      let cli1 := cliApplyValFlag(cli, vk, byteBufBytes(valBuf));
+      let dv := byteBufDrop(valBuf);
+      bbWrite64At(cli1, 232, nextI)
+    ) else if nextI < Cli.argc() then (
+      let vb := Cli.arg(nextI);
+      let cli1 := cliApplyValFlag(cli, vk, byteBufBytes(vb));
+      let dv := byteBufDrop(vb);
+      bbWrite64At(cli1, 232, nextI + 1)
+    ) else (
+      cliFail(cli, 2, lit("error: a value is required for option\n"))
+    )
+  )
+
+partial def cliHandleArg(i: u64, arg: Bytes, cli: ByteBuf) : ByteBuf uses [Cli, Io] :=
+  if i >= Cli.argc() then cli else
+  let aLen := byteLen(arg);
+  let endDD := bytesGetU64At(byteBufBytes(cli), 208) != 0;
+  if endDD || aLen <= 1 || byteGet(arg, 0) != 45 then
+    bbWrite64At(cliPushItem(cli, 1, arg), 232, i + 1)
+  else if aLen = 2 && byteGet(arg, 1) = 45 then
+    bbWrite64At(bbWrite64At(cli, 208, 1), 232, i + 1)
+  else if byteGet(arg, 1) = 45 then (
+    let eqPos := byteFind(arg, 2, aLen, 61);
+    let eqClamped := if eqPos >= 2 && eqPos <= aLen then eqPos else aLen;
+    let nameBuf := bufFromSlice(arg, 2, eqClamped);
+    let vk := cliLongValKind(byteBufBytes(nameBuf));
+    if vk = 0 then (
+      let cli1 := if eqClamped < aLen then (
+        let dn := byteBufDrop(nameBuf);
+        cliFail(cli, 2, lit("error: unexpected argument found\n"))
+      ) else (
+        let cTmp := cliApplyLongBool(cli, byteBufBytes(nameBuf));
+        let dn := byteBufDrop(nameBuf);
+        cTmp
+      );
+      bbWrite64At(cli1, 232, i + 1)
+    ) else (
+      let dn := byteBufDrop(nameBuf);
+      if eqClamped < aLen then (
+        let valBuf := bufFromSlice(arg, eqClamped + 1, aLen);
+        let cli1 := cliApplyValFlag(cli, vk, byteBufBytes(valBuf));
+        let dv := byteBufDrop(valBuf);
+        bbWrite64At(cli1, 232, i + 1)
+      ) else if vk = 8 then (
+        bbWrite64At(bbWrite64At(cli, 64, 1), 232, i + 1)
+      ) else if i + 1 < Cli.argc() then (
+        let vb := Cli.arg(i + 1);
+        let cli1 := cliApplyValFlag(cli, vk, byteBufBytes(vb));
+        let dv := byteBufDrop(vb);
+        bbWrite64At(cli1, 232, i + 2)
+      ) else cliFail(cli, 2, lit("error: a value is required for option\n"))
+    )
+  ) else parseShortCluster(arg, 1, i + 1, cli)
+
+partial def parseCliArgs(i: u64, cli: ByteBuf) : ByteBuf uses [Cli, Io] :=
+  if bytesGetU64At(byteBufBytes(cli), 224) != 0 || i >= Cli.argc() then cli else
+  let ab := Cli.arg(i);
+  let cli1 := cliHandleArg(i, byteBufBytes(ab), cli);
+  let da := byteBufDrop(ab);
+  let nextI := bytesGetU64At(byteBufBytes(cli1), 232);
+  if nextI <= i then cli1 else parseCliArgs(nextI, cli1)
+
+-- Count items of specific kind in cli[256..len).
+partial def cliCountKind(cliData: Bytes, pos: u64, wantKind: u64, acc: u64) : u64 :=
+  let n := byteLen(cliData);
+  if pos > n || 16 > n - pos then acc else
+  let k := bytesGetU64At(cliData, pos);
+  let len := bytesGetU64At(cliData, pos + 8);
+  let pOff := pos + 16;
+  if len > n - pOff || acc > 17592186044416 then acc else
+  let add := if k = wantKind then 1 else 0;
+  cliCountKind(cliData, pOff + len, wantKind, acc + add)
+
+-- Find Nth item of kind in cliData[256..len). Returns item start offset (at length word+8 = data), or 0 if absent.
+partial def cliFindNthKind(cliData: Bytes, pos: u64, wantKind: u64, idx: u64) : u64 :=
+  let n := byteLen(cliData);
+  if pos > n || 16 > n - pos then 0 else
+  let k := bytesGetU64At(cliData, pos);
+  let len := bytesGetU64At(cliData, pos + 8);
+  let pOff := pos + 16;
+  if len > n - pOff then 0 else
+  if k = wantKind then (
+    if idx = 0 then pos + 8 else cliFindNthKind(cliData, pOff + len, wantKind, idx - 1)
+  ) else cliFindNthKind(cliData, pOff + len, wantKind, idx)
+
+-- Compile a single pattern (patBytes) and append pattern record + NFA into cfgBuf.
+-- Writes 64-byte pattern record at recOff inside cfgBuf. Updates maxStates at cfg[240].
+partial def compileAndAppendPattern(patBytes: Bytes, mode: u64, caseMode: u64, fullPath: bool, hidden: bool, recOff: u64, cfg: ByteBuf) : ByteBuf uses [Io] :=
+  if recOff > 17592186044416 - 64 then cfg else
+  let pLen := byteLen(patBytes);
+  let icase := if caseMode = 1 then true else if caseMode = 2 then false else !patHasUpperScan(patBytes, 0, pLen);
+  if patternNeedsDotWarn(patBytes, mode, hidden) then (
+    let w := writeErr(lit("[fd error]: The pattern(s) seems to only match files with a leading dot, but hidden files are filtered by default. Consider adding -H/--hidden to search hidden files as well or adjust your search pattern(s).\n"));
+    bbWrite64At(cfg, 224, 1)
+  ) else
+  let patOff := byteBufLen(cfg);
+  let c1 := bbAppendSafe(cfg, patBytes);
+  let c2 := bbWrite64At(c1, recOff, patOff);
+  let c3 := bbWrite64At(c2, recOff + 8, pLen);
+  let mi := (mode % 8) + (if icase then 8 else 0);
+  let c4 := bbWrite64At(c3, recOff + 56, mi);
+  if mode = 1 || (mode = 0 && pLen = 0) then c4 else
+  let nb := if mode = 2 then compileGlob(patBytes, icase, fullPath) else compileRegex(patBytes, icase, false);
+  let err := bytesGetU32(byteBufBytes(nb), 0);
+  if err != 0 then (
+    let w := writeErr(lit("[fd error]: regex parse error\n"));
+    let d := byteBufDrop(nb);
+    bbWrite64At(c4, 224, 1)
+  ) else (
+    let nStates := bytesGetU32(byteBufBytes(nb), 16);
+    let nStart := bytesGetU32(byteBufBytes(nb), 20);
+    let relCls := bytesGetU32(byteBufBytes(nb), 24);
+    let nbLen := byteBufLen(nb);
+    let baseOff := byteBufLen(c4);
+    if baseOff < 64 || baseOff > 17592186044416 || relCls < 64 || nbLen < 64 then (let d := byteBufDrop(nb); bbWrite64At(c4, 224, 1)) else
+    let nfaOff := baseOff;
+    let absCls := baseOff + (relCls - 64);
+    let c5 := bbAppendSliceSafe(c4, byteBufBytes(nb), 64, nbLen);
+    let d := byteBufDrop(nb);
+    let c6 := bbWrite64At(c5, recOff + 16, nfaOff);
+    let c7 := bbWrite64At(c6, recOff + 24, nStates);
+    let c8 := bbWrite64At(c7, recOff + 32, nStart);
+    let c9 := bbWrite64At(c8, recOff + 40, absCls);
+    let c10 := bbWrite64At(c9, recOff + 48, if mode = 2 then 1 else 0);
+    let prevMax := bytesGetU64At(byteBufBytes(c10), 240);
+    bbWrite64At(c10, 240, maxU64(prevMax, nStates))
+  )
+
+partial def appendAllExts(cliData: Bytes, pos: u64, cfg: ByteBuf, cnt: u64) : ByteBuf :=
+  let n := byteLen(cliData);
+  if pos > n || 16 > n - pos then bbWrite64At(cfg, 128, cnt) else
+  let k := bytesGetU64At(cliData, pos);
+  let len := bytesGetU64At(cliData, pos + 8);
+  let pOff := pos + 16;
+  if len > n - pOff || cnt >= 17592186044416 then bbWrite64At(cfg, 128, cnt) else
+  if k != 3 then appendAllExts(cliData, pOff + len, cfg, cnt) else
+  let stripDot := len > 0 && byteGet(cliData, pOff) = 46;
+  let eStart := if stripDot then pOff + 1 else pOff;
+  let eLen := if stripDot then len - 1 else len;
+  let eEnd := eStart + eLen;
+  if eStart > eEnd || eEnd > n then bbWrite64At(cfg, 128, cnt) else
+  let c1 := bbPushSafe(bbPushSafe(cfg, eLen % 256), eLen / 256);
+  let c2 := bbAppendSliceSafe(c1, cliData, eStart, eEnd);
+  appendAllExts(cliData, pOff + len, c2, cnt + 1)
+
+partial def appendAllExcludes(cliData: Bytes, pos: u64, cfg: ByteBuf) : ByteBuf :=
+  let n := byteLen(cliData);
+  if pos > n || 16 > n - pos then cfg else
+  let k := bytesGetU64At(cliData, pos);
+  let len := bytesGetU64At(cliData, pos + 8);
+  let pOff := pos + 16;
+  if len > n - pOff then cfg else
+  let pEnd := pOff + len;
+  if pEnd > n then cfg else
+  let cfg1 := if k = 4 && pOff <= pEnd && pEnd <= n then pushIgnoreRule(cliData, pOff, pEnd, 0, cfg) else cfg;
+  appendAllExcludes(cliData, pEnd, cfg1)
+
+partial def appendAllIgFiles(cliData: Bytes, pos: u64, cfg: ByteBuf) : ByteBuf uses [Io] :=
+  let n := byteLen(cliData);
+  if pos > n || 16 > n - pos then cfg else
+  let k := bytesGetU64At(cliData, pos);
+  let len := bytesGetU64At(cliData, pos + 8);
+  let pOff := pos + 16;
+  if len > n - pOff then cfg else
+  let pEnd := pOff + len;
+  if pEnd > n then cfg else
+  if k != 6 then appendAllIgFiles(cliData, pEnd, cfg) else
+  let pBuf := bufFromSlice(cliData, pOff, pEnd);
+  let fd := openRoFile(byteBufBytes(pBuf));
+  let dp := byteBufDrop(pBuf);
+  let cfg1 := if fd >= 18446744073709551610 then cfg else (
+    let content := readAllFromFd(fd);
+    let cl := closeSafe(fd);
+    let cOut := parseIgnoreLines(byteBufBytes(content), 0, byteBufLen(content), 0, cfg);
+    let dc := byteBufDrop(content);
+    cOut
+  );
+  appendAllIgFiles(cliData, pEnd, cfg1)
+
+partial def compileAndLoop(cliData: Bytes, pos: u64, mode: u64, caseMode: u64, fullPath: bool, hidden: bool, recOff: u64, cfg: ByteBuf) : ByteBuf uses [Io] :=
+  if bytesGetU64At(byteBufBytes(cfg), 224) != 0 then cfg else
+  let n := byteLen(cliData);
+  if pos > n || 16 > n - pos then cfg else
+  let k := bytesGetU64At(cliData, pos);
+  let len := bytesGetU64At(cliData, pos + 8);
+  let pOff := pos + 16;
+  if len > n - pOff then cfg else
+  let pEnd := pOff + len;
+  if pEnd > n then cfg else
+  if k != 5 then compileAndLoop(cliData, pEnd, mode, caseMode, fullPath, hidden, recOff, cfg) else
+  if recOff > 17592186044416 - 64 then cfg else
+  let pBuf := bufFromSlice(cliData, pOff, pEnd);
+  let cfg1 := compileAndAppendPattern(byteBufBytes(pBuf), mode, caseMode, fullPath, hidden, recOff, cfg);
+  let dp := byteBufDrop(pBuf);
+  compileAndLoop(cliData, pEnd, mode, caseMode, fullPath, hidden, recOff + 64, cfg1)
+
+partial def buildFinalCfg(cliData: Bytes) : ByteBuf uses [Io] :=
+  let cfg0 := byteBufGrow(byteBuf(0), 320); -- 0..255 header + 256..319 main pattern rec
+  if byteLen(cliData) < 256 || byteBufLen(cfg0) < 256 then cfg0 else
+  let cfg1 := byteBufCopy(cfg0, 0, cliData, 0, 256);
+  let cfg1a := bbWrite64At(bbWrite64At(cfg1, 176, 0), 184, 0);
+  let cfg1b := bbWrite64At(bbWrite64At(cfg1a, 192, 0), 200, 0);
+  let cfg2 := bbWrite64At(cfg1b, 224, 0);
+  let cfg3 := bbWrite64At(cfg2, 240, 0);
+  let flags := bytesGetU64(cliData, 0);
+  let mode := bytesGetU64(cliData, 1);
+  let caseMode := bytesGetU64(cliData, 2);
+  let fullPath := hasFlag(flags, 32);
+  let hidden := hasFlag(flags, 1);
+  let usedSp := bytesGetU64At(cliData, 216) != 0;
+  let posCnt := cliCountKind(cliData, 256, 1, 0);
+  if usedSp && posCnt > 1 then cliFail(cfg3, 2, lit("error: unexpected argument found\n")) else
+  let andCnt := minU64(cliCountKind(cliData, 256, 5, 0), 1024);
+  let andOff := byteBufLen(cfg3);
+  if andOff > 1073741824 then cfg3 else
+  let cfg4 := byteBufGrow(cfg3, andOff + andCnt * 64);
+  let cfg5 := bbWrite64At(bbWrite64At(cfg4, 152, andOff), 160, andCnt);
+  let patLenOff := if posCnt > 0 then cliFindNthKind(cliData, 256, 1, 0) else 0;
+  let cfg6 := if patLenOff != 0 then (
+    let plen := bytesGetU64At(cliData, patLenOff);
+    let cLen := byteLen(cliData);
+    if patLenOff <= cLen && 8 <= cLen - patLenOff && plen <= cLen - (patLenOff + 8) then (
+      let pDataOff := patLenOff + 8;
+      let pDataEnd := pDataOff + plen;
+      if pDataOff <= pDataEnd && pDataEnd <= cLen then (
+        let pBuf := bufFromSlice(cliData, pDataOff, pDataEnd);
+        let cOut := compileAndAppendPattern(byteBufBytes(pBuf), mode, caseMode, fullPath, hidden, 256, cfg5);
+        let dp := byteBufDrop(pBuf);
+        cOut
+      ) else compileAndAppendPattern(lit(""), mode, caseMode, fullPath, hidden, 256, cfg5)
+    ) else compileAndAppendPattern(lit(""), mode, caseMode, fullPath, hidden, 256, cfg5)
+  ) else compileAndAppendPattern(lit(""), mode, caseMode, fullPath, hidden, 256, cfg5);
+  if bytesGetU64At(byteBufBytes(cfg6), 224) != 0 then cfg6 else
+  let cfg7 := compileAndLoop(cliData, 256, mode, caseMode, fullPath, hidden, andOff, cfg6);
+  if bytesGetU64At(byteBufBytes(cfg7), 224) != 0 then cfg7 else
+  let extOff := byteBufLen(cfg7);
+  let cfg8 := appendAllExts(cliData, 256, bbWrite64At(cfg7, 120, extOff), 0);
+  let exclOff := byteBufLen(cfg8);
+  let cfg9 := appendAllExcludes(cliData, 256, bbWrite64At(cfg8, 136, exclOff));
+  let exclEnd := byteBufLen(cfg9);
+  let cfg10 := bbWrite64At(cfg9, 144, exclEnd);
+  let igFOff := byteBufLen(cfg10);
+  let cfg11 := appendAllIgFiles(cliData, 256, bbWrite64At(cfg10, 208, igFOff));
+  let igFEnd := byteBufLen(cfg11);
+  let cfg12 := bbWrite64At(cfg11, 216, igFEnd);
+  let sepLenOff := cliFindNthKind(cliData, 256, 8, 0);
+  let cfg13 := if sepLenOff != 0 then (
+    let slen := bytesGetU64At(cliData, sepLenOff);
+    let sOff := byteBufLen(cfg12);
+    let cLen := byteLen(cliData);
+    if sepLenOff <= cLen && 8 <= cLen - sepLenOff && slen <= cLen - (sepLenOff + 8) then (
+      let sDataOff := sepLenOff + 8;
+      let sDataEnd := sDataOff + slen;
+      if sDataOff <= sDataEnd && sDataEnd <= cLen then
+        bbWrite64At(bbWrite64At(bbAppendSliceSafe(cfg12, cliData, sDataOff, sDataEnd), 176, sOff), 184, slen)
+      else cfg12
+    ) else cfg12
+  ) else cfg12;
+  let bdLenOff := cliFindNthKind(cliData, 256, 7, 0);
+  let cfg14 := if bdLenOff != 0 then (
+    let blen := bytesGetU64At(cliData, bdLenOff);
+    let bOff := byteBufLen(cfg13);
+    let cLen := byteLen(cliData);
+    if bdLenOff <= cLen && 8 <= cLen - bdLenOff && blen <= cLen - (bdLenOff + 8) then (
+      let bDataOff := bdLenOff + 8;
+      let bDataEnd := bDataOff + blen;
+      if bDataOff <= bDataEnd && bDataEnd <= cLen then
+        bbWrite64At(bbWrite64At(bbAppendSliceSafe(cfg13, cliData, bDataOff, bDataEnd), 192, bOff), 200, blen)
+      else cfg13
+    ) else cfg13
+  ) else cfg13;
+  let dfaOk := if byteBufLen(cfg14) >= 320 && andCnt = 0 then (
+    let mpLen := bytesGetU64At(byteBufBytes(cfg14), 256 + 8);
+    let mpMode := bytesGetU64At(byteBufBytes(cfg14), 256 + 56) % 8;
+    let mpNfaOff := bytesGetU64At(byteBufBytes(cfg14), 256 + 16);
+    let mpNStates := bytesGetU64At(byteBufBytes(cfg14), 256 + 24);
+    let mpNStart := bytesGetU64At(byteBufBytes(cfg14), 256 + 32);
+    mpMode != 1 && !(mpMode = 0 && mpLen = 0) &&
+    mpNStates >= 1 && mpNStates <= 128 && mpNStart < mpNStates &&
+    dfaCheckEligible(byteBufBytes(cfg14), mpNfaOff, 0, mpNStates)
+  ) else false;
+  bbWrite64At(cfg14, 248, if dfaOk then 148672 else 0)
+
+partial def trimTrailSlashes(s: Bytes, n: u64) : u64
+  requires n <= byteLen(s)
+:=
+  if n <= 1 then n else
+  if byteGet(s, n - 1) = 47 then trimTrailSlashes(s, n - 1) else n
+
+partial def makeDispPrefix(rawRoot: Bytes, absPath: Bytes, absFlag: bool, print0: bool, stripMode: u64) : ByteBuf :=
+  if absFlag then (
+    let b := bbAppendSafe(byteBuf(0), absPath);
+    if byteBufLen(b) > 1 then bbPushSafe(b, 47) else b
+  ) else if bytesEqLit(rawRoot, lit(".")) then (
+    if stripMode = 1 || (stripMode = 0 && !print0) then byteBuf(0)
+    else bbAppendSafe(byteBuf(0), lit("./"))
+  ) else if bytesEqLit(rawRoot, lit("./")) || bytesEqLit(rawRoot, lit("./.")) then (
+    if stripMode = 1 then byteBuf(0) else bbAppendSafe(byteBuf(0), lit("./"))
+  ) else (
+    let tLenRaw := trimTrailSlashes(rawRoot, byteLen(rawRoot));
+    let tLen := minU64(tLenRaw, byteLen(rawRoot));
+    let b := bbAppendSliceSafe(byteBuf(0), rawRoot, 0, tLen);
+    if tLen = 1 && byteGet(rawRoot, 0) = 47 then b else bbPushSafe(b, 47)
+  )
+
+partial def buildOpenPath(cfg: Bytes, rawRoot: Bytes) : ByteBuf :=
+  let bdOff := bytesGetU64(cfg, 24);
+  let bdLen := bytesGetU64(cfg, 25);
+  let cLen := byteLen(cfg);
+  if bdLen = 0 || bdOff > cLen || bdLen > cLen - bdOff || bdOff + bdLen > cLen || (byteLen(rawRoot) > 0 && byteGet(rawRoot, 0) = 47) then
+    bbAppendSafe(byteBuf(0), rawRoot)
+  else (
+    let bdEnd := bdOff + bdLen;
+    if bdOff > bdEnd || bdEnd > cLen then bbAppendSafe(byteBuf(0), rawRoot) else
+    let b0 := bbAppendSliceSafe(byteBuf(0), cfg, bdOff, bdEnd);
+    if bytesEqLit(rawRoot, lit(".")) then b0 else
+    let b1 := if byteBufLen(b0) > 1 then bbPushSafe(b0, 47) else b0;
+    bbAppendSafe(b1, rawRoot)
+  )
+
+partial def hasSlashSlice(s: Bytes, i: u64, stop: u64) : bool
+  requires stop <= byteLen(s)
+:= byteFind(s, i, stop, 47) < stop
+
+partial def resolveAbsPathFast(cfg: Bytes, fd: u64, rawRoot: Bytes, cwdData: Bytes) : ByteBuf uses [Io, Dir] :=
+  let bdLen := bytesGetU64(cfg, 25);
+  let cLen := byteLen(cwdData);
+  let isDot := bytesEqLit(rawRoot, lit(".")) || bytesEqLit(rawRoot, lit("./")) || bytesEqLit(rawRoot, lit("./."));
+  if bdLen = 0 && isDot && cLen > 0 then
+    bbAppendSafe(byteBuf(0), cwdData)
+  else (
+    let opBuf := buildOpenPath(cfg, rawRoot);
+    let oLen := byteBufLen(opBuf);
+    let simpleRel := oLen > 0 && byteBufGet(opBuf, 0) != 47 &&
+                     !hasSlashSlice(byteBufBytes(opBuf), 0, oLen) &&
+                     !bytesEqLit(byteBufBytes(opBuf), lit(".")) &&
+                     !bytesEqLit(byteBufBytes(opBuf), lit(".."));
+    if simpleRel && cLen > 0 then (
+      let st := statNew();
+      let ok := lstatOk(byteBufBytes(opBuf), mutStat(st));
+      if ok && statKind(st) = 4 then (
+        let b0 := bbAppendSafe(byteBuf(0), cwdData);
+        let b1 := if byteBufLen(b0) > 1 then bbPushSafe(b0, 47) else b0;
+        let b2 := bbAppendSafe(b1, byteBufBytes(opBuf));
+        let dop := byteBufDrop(opBuf);
+        b2
+      ) else (
+        let dop := byteBufDrop(opBuf);
+        resolveAbsPath(fd)
+      )
+    ) else (
+      let dop := byteBufDrop(opBuf);
+      resolveAbsPath(fd)
+    )
+  )
+
+partial def enqueueOneRoot(cfg: Bytes, rawRoot: Bytes, work: ByteBuf, cwdData: Bytes) : ByteBuf uses [Io, Dir] :=
+  let opBuf := buildOpenPath(cfg, rawRoot);
+  let fd := openDirFd(byteBufBytes(opBuf), true);
+  let dop := byteBufDrop(opBuf);
+  if fd >= 18446744073709551610 then (
+    let w := writeErr3(lit("[fd error]: Search path '"), rawRoot, lit("' is not a directory.\n"));
+    work
+  ) else
+  let st := statNew();
+  let ok := fstatOk(fd, mutStat(st));
+  let rootDev := if ok then statDev(st) else 0;
+  let absBuf := resolveAbsPathFast(cfg, fd, rawRoot, cwdData);
+  let cl := closeSafe(fd);
+  let flags := bytesGetU64(cfg, 0);
+  let noIgn := hasFlag(flags, 2);
+  let noReqGit := hasFlag(flags, 16);
+  let gitRootLen := if noIgn then 0 else if noReqGit then 1 else findGitRootLen(byteBufBytes(absBuf), 0, byteBufLen(absBuf));
+  let safeGitLen := if gitRootLen > 1048576 then 0 else gitRootLen;
+  let rootFlags := (if safeGitLen > 0 then 1 else 0) + safeGitLen * 2;
+  let dispBuf := makeDispPrefix(rawRoot, byteBufBytes(absBuf), hasFlag(flags, 64), hasFlag(flags, 128), bytesGetU64(cfg, 8));
+  let work1 := pushRootFrame(work, rootFlags, rootDev, byteBufBytes(dispBuf), byteBufBytes(absBuf));
+  let d0 := byteBufDrop(dispBuf);
+  let d1 := byteBufDrop(absBuf);
+  work1
+
+partial def enqueueRootsRev(cfg: Bytes, cliData: Bytes, wantKind: u64, skipFirst: u64, idx: u64, work: ByteBuf, cwdData: Bytes) : ByteBuf uses [Io, Dir] :=
+  if idx = 0 || idx > 1048576 || skipFirst > 1048576 then work else
+  let lenOff := cliFindNthKind(cliData, 256, wantKind, idx - 1 + skipFirst);
+  let work1 := if lenOff != 0 then (
+    let rLen := bytesGetU64At(cliData, lenOff);
+    let cLen := byteLen(cliData);
+    if lenOff <= cLen && 8 <= cLen - lenOff && rLen <= cLen - (lenOff + 8) then (
+      let rDataOff := lenOff + 8;
+      let rDataEnd := rDataOff + rLen;
+      if rDataOff <= rDataEnd && rDataEnd <= cLen then (
+        let rBuf := bufFromSlice(cliData, rDataOff, rDataEnd);
+        let w1 := enqueueOneRoot(cfg, byteBufBytes(rBuf), work, cwdData);
+        let dr := byteBufDrop(rBuf);
+        w1
+      ) else work
+    ) else work
+  ) else work;
+  enqueueRootsRev(cfg, cliData, wantKind, skipFirst, idx - 1, work1, cwdData)
+
+partial def runSearch(cfg: Bytes, cliData: Bytes) : u64 uses [Io, Dir] :=
+  let bdOff := bytesGetU64(cfg, 24);
+  let bdLen := bytesGetU64(cfg, 25);
+  let cLen := byteLen(cfg);
+  let bdOk := if bdLen = 0 || bdOff > cLen || bdLen > cLen - bdOff then true else (
+    let bdEnd := bdOff + bdLen;
+    if bdOff > bdEnd || bdEnd > cLen then true else
+    let bdBuf := bufFromSlice(cfg, bdOff, bdEnd);
+    let fd := openDirFd(byteBufBytes(bdBuf), true);
+    if fd >= 18446744073709551610 then (
+      let w := writeErr3(lit("[fd error]: Cannot change directory to '"), byteBufBytes(bdBuf), lit("'\n"));
+      let db := byteBufDrop(bdBuf);
+      false
+    ) else (
+      let db := byteBufDrop(bdBuf);
+      let c := closeSafe(fd);
+      true
+    )
+  );
+  if !bdOk then 1 else
+  let cwd0 := byteBuf(0);
+  let cwdOk := getcwdOk(mutBuf(cwd0));
+  let cwdBuf := if cwdOk then cwd0 else byteBufTrunc(cwd0, 0);
+  let usedSp := bytesGetU64At(cliData, 216) != 0;
+  let posCnt := cliCountKind(cliData, 256, 1, 0);
+  let spCnt := cliCountKind(cliData, 256, 2, 0);
+  let work0 := byteBuf(0);
+  let work1 := if usedSp then enqueueRootsRev(cfg, cliData, 2, 0, spCnt, work0, byteBufBytes(cwdBuf))
+               else if posCnt <= 1 then enqueueOneRoot(cfg, lit("."), work0, byteBufBytes(cwdBuf))
+               else enqueueRootsRev(cfg, cliData, 1, 1, posCnt - 1, work0, byteBufBytes(cwdBuf));
+  let dcwd := byteBufDrop(cwdBuf);
+  if byteBufLen(work1) = 0 then (
+    let w := writeErr(lit("[fd error]: No valid search paths given.\n"));
+    let d := byteBufDrop(work1);
+    1
+  ) else
+  let maxNfa := minU64(bytesGetU64At(cfg, 240), 65536);
+  let nfaScrLen := 96 + maxNfa * 16;
+  let dfaLen := if cLen >= 320 && bytesGetU64At(cfg, 248) = 148672 then 148672 else 0;
+  let scrLen := nfaScrLen + dfaLen;
+  let anc := byteBuf(scrLen);
+  let initOk := if dfaLen >= 148672 && scrLen <= byteBufLen(anc) then
+                  dfaInitInto(cfg, 256, byteBufMut(anc, nfaScrLen, scrLen))
+                else 0;
+  walkLoop(cfg, work1, byteBuf(0), byteBuf(0), byteBuf(0), byteBuf(64), anc, byteBuf(0))
+
+partial def main() : u64 uses [Cli, Io, Dir] :=
+  let cli0 := bbWrite64At(byteBuf(256), 40, 18446744073709551615);
+  let cli1 := bbWrite64At(cli0, 72, 1);
+  let cli2 := parseCliArgs(1, cli1);
+  let err := bytesGetU64At(byteBufBytes(cli2), 224);
+  if err != 0 then (
+    let d := byteBufDrop(cli2);
+    if err = 100 then 0 else err
+  ) else
+  let cfg := buildFinalCfg(byteBufBytes(cli2));
+  let cfgErr := bytesGetU64At(byteBufBytes(cfg), 224);
+  if cfgErr != 0 then (
+    let d0 := byteBufDrop(cfg); let d1 := byteBufDrop(cli2);
+    cfgErr
+  ) else
+  let rc := runSearch(byteBufBytes(cfg), byteBufBytes(cli2));
+  let d0 := byteBufDrop(cfg); let d1 := byteBufDrop(cli2);
+  rc

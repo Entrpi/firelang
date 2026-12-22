@@ -1,0 +1,19 @@
+def advance(i: u64, stride: u64, n: u64) : u64
+  requires i < n && stride < n && n <= 9223372036854775808
+  ensures result < n
+:= (i + stride) % n
+
+def stepVal(idx: u64, acc: u64) : u64
+  requires idx < 1009 && acc < 1000000007
+  ensures result < 1000000007
+:= let mix := (idx * 2654435761 + 17) % 65536;
+   (acc + mix + (idx % 31)) % 1000000007
+
+partial def run(iters: u64, idx: u64, acc: u64) : u64
+  requires idx < 1009 && acc < 1000000007
+:= if iters = 0 then acc else
+   let nidx := advance(idx, 32, 1009);
+   let nacc := stepVal(idx, acc);
+   run(iters - 1, nidx, nacc)
+
+#eval run(20000000, 0, 0)

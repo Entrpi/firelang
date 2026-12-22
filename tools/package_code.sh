@@ -11,7 +11,7 @@ work=$(mktemp -d "$(dirname "$out")/.fire-kit.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir "$work/bin" "$work/.fire-build" "$work/lib" "$work/harness" "$work/harness/lab" \
-      "$work/bootstrap" "$work/examples" "$work/examples/tools" "$work/examples/tools/core" "$work/examples/tools/nav" "$work/bench" "$work/runtime"
+      "$work/bootstrap" "$work/examples" "$work/examples/tools" "$work/examples/tools/core" "$work/examples/tools/pure" "$work/examples/tools/nav" "$work/bench" "$work/runtime"
 cp .fire-build/code .fire-build/fire-deadline "$work/bin/"
 for name in fgrep ffd fdu fjq fawk fnav; do cp ".fire-build/tools/$name" "$work/bin/"; done
 cp .fire-build/firec "$work/.fire-build/"
@@ -32,7 +32,9 @@ mkdir "$work/docs"
 cp docs/fire-code.md "$work/docs/"
 # Optional portable driver and preview lab; not on the native agent path.
 mkdir "$work/proofs"
-cp proofs/Replay.lean "$work/proofs/"
+for name in Replay Extract Frame JumpThread BranchCse X64Probe CodegenSafety LoopLowering SimdBytes LoopReg LoopInline LoopBranchBuf LoopCoalesce SliceBufLoop; do
+    cp "proofs/$name.lean" "$work/proofs/"
+done
 cp "$(command -v z3)" "$work/lib/z3"
 cp fire syntax.py check.py proof.py verify.py lint.py backend.py native.py leaf.py arm64.py macho.py darwin.py \
    zig_port.py zig_bindings.py wasm.py wasm_bindings.py "$work/"
@@ -41,22 +43,23 @@ for name in agent answer anthropic base codegraff codemode codetext context demo
     cp "harness/$name.fire" "$work/harness/"
 done
 for name in archive.py fixtures.py lab.py policy.py worker.js worker.sb; do cp "harness/lab/$name" "$work/harness/lab/"; done
-for name in arm array atomics canonical climb console core errors fold frame generate grid gridarm grideval gridmetal heap heap_proof heapcode leaf loop mapcode matrix nat neon neon_bytes object operand ownership parallel parse proof proofcache rootarm scalar services slice threshold tool_eval types wave x64 xfunction xgenerate xgrid xinterval xloop xobject xscalar; do
+for name in arm array atomics bytebuf bytesum canonical climb console core errors fold frame generate grid gridarm grideval gridmetal heap heap_proof heapcode leaf loop mapcode matrix nat neon neon_bytes object operand ownership parallel parse proof proofcache rootarm scalar services slice threshold tool_eval types wave while x64 xbytes xbytesum xfunction xgenerate xgrid xinterval xloop xobject xscalar; do
     cp "bootstrap/$name.fire" "$work/bootstrap/"
 done
 mkdir "$work/runtime/tools"
 for name in bytes column common count du_bulk_darwin du_bulk_linux find jcount jsum library lines names select size sum sys_darwin sys_linux; do cp "runtime/tools/$name.fire" "$work/runtime/tools/"; done
 cp runtime/tools/linux_sys.c "$work/runtime/tools/"
-cp bootstrap/tools-runtime.sh bootstrap/link.sh bootstrap/build-cache.sh bootstrap/proofcache.c bootstrap/console.tbd bootstrap/project.sh bootstrap/tune.py "$work/bootstrap/"
-cp runtime/heap.c runtime/heap.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/cache.c runtime/deadline.c runtime/http.c runtime/chatgpt.c runtime/websocket.m runtime/metal.h runtime/metal.m runtime/parallel.m runtime/plan.h runtime/tune.m "$work/runtime/"
+cp bootstrap/tools-runtime.sh bootstrap/link.sh bootstrap/linux_rt.py bootstrap/sys-codec-runtime.sh bootstrap/build-cache.sh bootstrap/proofcache.c bootstrap/console.tbd bootstrap/project.sh bootstrap/tune.py "$work/bootstrap/"
+cp runtime/heap.c runtime/heap.h runtime/os.c runtime/os.h runtime/os_win.c runtime/float.c runtime/float.h runtime/disk.c runtime/distances.c runtime/grid.h runtime/cache.c runtime/deadline.c runtime/http.c runtime/chatgpt.c runtime/websocket.m runtime/metal.h runtime/metal.m runtime/parallel.m runtime/plan.h runtime/tune.m runtime/sys_services.h runtime/sys_store.c runtime/sys_io.c runtime/sys_math.c runtime/sys_codec.fire runtime/sys_codec_abi.c runtime/sys_image.m runtime/sys_metal_internal.h runtime/sys_metal_core.m runtime/sys_metal_buf.m runtime/sys_metal_rt.m "$work/runtime/"
 cp bench/eval_providers.py bench/eval_responses.py bench/eval_interactions.py bench/eval_anthropic.py bench/eval_codemode.py bench/eval_swarm.py bench/eval_auto_swarm.py bench/eval_swarm_edit.py "$work/bench/"
 cp bench/climb_codemode.py bench/climb_swarm.py bench/climb_swarm_edit.py bench/code_walkthrough.py "$work/bench/"
 cp bench/diagonal.fire bench/levenshtein.fire bench/metal.fire bench/pairs.fire bench/levenshtein.m "$work/bench/"
 cp examples/broken.fire examples/queens.fire examples/ring.fire "$work/examples/"
-cp examples/tools/parallel.s examples/tools/search.s examples/tools/sample.csv examples/tools/sample.json examples/tools/README.md "$work/examples/tools/"
+cp examples/tools/sample.csv examples/tools/sample.json examples/tools/README.md "$work/examples/tools/"
 for name in bytes grep awk jq tree; do cp "examples/tools/core/$name.fire" "$work/examples/tools/core/"; done
 cp examples/tools/core/tools_os.c "$work/examples/tools/core/"
-for name in fgrep ffd fdu fjq fawk fnav fault tree du_scan du_worker grep_worker use million; do cp "examples/tools/$name.fire" "$work/examples/tools/"; done
+for name in fdu ffd fgrep fjq fawk; do cp "examples/tools/pure/$name.fire" "$work/examples/tools/pure/"; done
+for name in fnav fault tree use million; do cp "examples/tools/$name.fire" "$work/examples/tools/"; done
 for name in index query rank proof climb; do cp "examples/tools/nav/$name.fire" "$work/examples/tools/nav/"; done
 cp "$(pkg-config --variable=libdir libcjson)/../LICENSE" "$work/lib/cjson-LICENSE"
 # Only the compiler needs the solver. Relocate the linked dylib and re-sign

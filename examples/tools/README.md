@@ -10,38 +10,45 @@ Choose a `fire-tools` archive from the [release assets](https://github.com/justr
 | macOS | `fire-tools-VERSION-macos-CPU.tar.gz` |
 | Windows | `fire-tools-VERSION-windows-CPU.zip` |
 
-Compare the archive's SHA-256 with the entry in a trusted release `SHA256SUMS` before extracting it. Use `sha256sum FILE` on Linux, `shasum -a 256 FILE` on macOS or `Get-FileHash FILE -Algorithm SHA256` in PowerShell. Each archive unpacks to one directory named after the archive without its extension, containing five independent binaries (`.exe` on Windows), `VERSION`, `LICENSE`, an optional dependency notice (`LICENSE-Go.txt` on non-native Go kits) and a second `SHA256SUMS` for the contents. Run the tools in place or copy just the commands you need. Use explicit paths if your system already has an `fgrep`.
+**Check the version.** **v0.0.3.11** and the [source build](#build-or-test-the-archives) provide native Fire tools for all six targets. In v0.0.3.10, only the Apple Silicon macOS kit used Fire. The other five used Go, with different command syntax and behavior. Releases through v0.0.3.2 used Go for all six.
+
+Compare the archive's SHA-256 with the entry in a trusted release `SHA256SUMS` before extracting it. Use `sha256sum FILE` on Linux, `shasum -a 256 FILE` on macOS or `Get-FileHash FILE -Algorithm SHA256` in PowerShell. Each archive unpacks to one directory named after the archive without its extension, containing five independent binaries (`.exe` on Windows), `VERSION`, `LICENSE` and a second `SHA256SUMS` for the contents. Run the tools in place or copy just the commands you need. No Fire installation is required. Use explicit paths if your system already has an `fgrep`.
+
+For native Fire archives, replace `VERSION` with the version in the filename:
 
 ```sh
-# Linux x64 example, from the directory containing the verified download
-tar -xzf fire-tools-0.1.0-linux-x64.tar.gz
-printf 'ring,17\nstride,25\n' | ./fire-tools-0.1.0-linux-x64/fawk -F , 'sum($2)'  # 42
+# Linux x64
+tar -xzf fire-tools-VERSION-linux-x64.tar.gz
+printf 'ring,17\nstride,25\n' | ./fire-tools-VERSION-linux-x64/fawk -F , '{s+=$2} END {print s}'  # 42
 ```
 
 ```powershell
 # Windows x64 example
-Expand-Archive .\fire-tools-0.1.0-windows-x64.zip -DestinationPath .
-'{"items":[{"name":"ring"}]}' | .\fire-tools-0.1.0-windows-x64\fjq.exe -r '.items[].name'
+Expand-Archive .\fire-tools-VERSION-windows-x64.zip -DestinationPath .
+'{"items":[{"name":"ring"}]}' | .\fire-tools-VERSION-windows-x64\fjq.exe -r '.items[].name'
 ```
 
-The release workflow builds the Apple Silicon macOS kit from these Fire sources, with ARM64 helpers and pure Fire JSON parsing. The other five targets use [portable Go implementations](../../tools/portable). Releases through 0.0.3.2 used Go for all six. No Fire, Go or external C JSON installation is needed to run either kit. Windows paths use native separators; the walkers skip reparse points, including junctions. The Go `fjq` uses double precision, whereas the native Fire `fjq` keeps exact JSON number tokens for serialization while checking IEEE-754 double overflow bounds. `fnav` and the compiler's `tools.*` operations are not part of the kit.
+The archives do not include `fnav` or the compiler's `tools.*` operations.
 
 ### Build or test the archives
 
-With a local Go 1.24+ toolchain and Python 3.9+ (standard libraries only), run from the repository root:
+Use a POSIX build host with a bootstrapped `./firec`, Zig 0.15.2 and Python 3.9+. Install the [compiler dependencies](../../README.md#build-from-a-checkout), then run from the Firelang repository root with a **new** output directory:
 
 ```sh
-./tools/package_tools.sh dist/portable-tools --macos-arm64 go
-(cd dist/portable-tools && shasum -a 256 -c SHA256SUMS)  # or sha256sum -c SHA256SUMS
+sh bootstrap/build.sh --seed
+sh tools/package_tools.sh dist/utilities
+(cd dist/utilities && shasum -a 256 -c SHA256SUMS)  # or sha256sum -c SHA256SUMS
 ```
 
-On Windows, use `py -3 -I tools/portable/package.py dist/portable-tools`. Go builds run offline with cgo disabled. The packager requires a **new** output directory and writes six archives, `VERSION` and `SHA256SUMS`.
+The packager runs `./firec build --release --target` for each of the five `examples/tools/pure/*.fire` programs on `macos-x64`, `macos-arm64`, `linux-x64`, `linux-arm64`, `windows-x64` and `windows-arm64`. It writes six native archives, `VERSION` and `SHA256SUMS`. There is no Go fallback.
 
-On Apple Silicon, the default is `--macos-arm64 fire`. Install the compiler dependencies and Xcode command line tools, then run `sh bootstrap/build.sh --seed` and `sh tools/package_tools.sh dist/utilities --macos-arm64 fire`. The native binaries target the build host's macOS major version. Other hosts default to Go and cannot request the Fire build.
+On each target, extract the matching archive and run this command from the checkout, replacing `EXTRACTED_DIR` with the directory containing the binaries:
 
-To compare extracted kits, run `python3 bench/scale_tools.py OLD_DIR NEW_DIR`. It checks the answers on 100 MB and 1 GB inputs, a 100,000-file tree and a JSON document just under the 1 MiB limit. Use `--quick` for smaller fixtures. With limited disk space, `--stream-largest` pipes ten copies of the smaller text file through `cat` for the larger run. The reported pipe times include the producer and are not regular-file read times.
+```sh
+python3 -I tools/portable/smoke.py EXTRACTED_DIR
+```
 
-After extracting the archive for your machine, run `python3 -I tools/portable/smoke.py EXTRACTED_DIR` (or `py -3 -I` on Windows) to check its manifest and exercise all five tools. On Unix, the `examples/tools/test_*.py` suites also accept the extracted directory as their first argument.
+On Windows, use `py -3 -I tools/portable/smoke.py EXTRACTED_DIR`. Despite its historical path, the script checks the manifest and exercises only the five native Fire tools. For Unix conformance checks, see [the differential test suites](#conformance-and-held-out-benchmark).
 
 For x64 Linux or Windows guest checks, [the Daytona runner](../../tools/daytona_tools.py) takes the archives in `dist/portable-tools`, verifies the checksums, and sends only the five executables and synthetic fixtures to private, network-blocked sandboxes. It checks for sandbox destruction and writes a sanitized report to `.fire-build/portable-tools/daytona.json`. This is optional and may incur compute charges. Use the hidden terminal prompt or `DAYTONA_API_KEY`, never a key in the command line. Omit `--os windows` to run both guests.
 
@@ -49,7 +56,9 @@ For x64 Linux or Windows guest checks, [the Daytona runner](../../tools/daytona_
 uv run --no-project --python 3.13 --with 'daytona[v0-sdk]==2.12.0' python -I -B tools/daytona_tools.py --os windows
 ```
 
-### Measure the portable tools
+### Historical Go measurements
+
+`bench/scale_tools.py` and the measurements below concern the old Go kits, not the native Fire archives.
 
 See the [head-to-head benchmark and reproduction commands](../../bench/tool_arena.md) for the standalone binaries, native Fire, Blood, standard CLI tools and indexed FSearch. The newer portable `fgrep -c` uses up to ten workers on a single large regular file, splits only after newlines and falls back to streaming if it cannot read stable, complete sections.
 
@@ -59,31 +68,40 @@ On a POSIX host, compare two or more **extracted** kits of the same architecture
 
 ## Native Fire build and command reference
 
-Build on Apple Silicon (with macOS Command Line Tools) or Linux (`x86_64` / `aarch64`) using the bootstrapped compiler (no external JSON C library required). From the repository root:
+Build all five standalone pure-Fire drop-in CLIs (`fgrep`, `ffd`, `fdu`, `fjq`, `fawk`) plus `fnav` on Apple Silicon (with macOS Command Line Tools) or Linux (`x86_64` / `aarch64`) using the bootstrapped compiler (zero `tools_os.c`, zero `--lib`, zero `--system` for the five CLIs, no external JSON C library). From the repository root:
 
 ```sh
 ./examples/tools/build.sh
 t=.fire-build/tools
-"$t/fgrep" -n requires examples/ring.fire
-"$t/ffd" .fire examples
-"$t/fdu" examples/tools
-"$t/fjq" -r '.items[].name' examples/tools/sample.json  # ring, then stride
-"$t/fawk" -F , 'sum($2)' examples/tools/sample.csv     # 42
+"$t/fgrep" -n -F requires examples/ring.fire
+"$t/fgrep" -E 'requires|ensures' examples/ring.fire
+"$t/ffd" -e fire examples
+"$t/fdu" -s -k examples/tools
+"$t/fjq" -r '.items[].name' examples/tools/sample.json          # ring, then stride
+"$t/fjq" -r '.missing' examples/tools/sample.json              # null
+"$t/fawk" -F , '{s+=$2} END {print s}' examples/tools/sample.csv  # 42
 "$t/fnav" around harness capture
 "$t/fnav" callpath harness 'agentLoop procWait'
 "$t/fnav" context bootstrap parse
 ./firec code --demo-tools  # all six through the offline agent
 ```
 
-These are focused utilities, not drop-in replacements for the full tools below. The build uses the trusted `--system` profile, [shared Fire helpers](../../harness/base.fire), POSIX/Darwin OS APIs and pure Fire JSON parsing. The executables implement the operations rather than calling the reference commands.
+To cross-build static musl Linux binaries of the five pure-Fire CLIs (`aarch64` or `x86_64`, requires `zig`):
 
-- `fgrep [-cln] [--] PATTERN [FILE ...]` searches for one byte literal, not a regular expression. No file or `-` reads stdin. List matching files (`-l`), count matching lines (`-c`) or number lines (`-n`). Exit status: 0 match, 1 no match, 2 error.
-- `ffd [LITERAL] [DIR]` matches substrings of regular file names, not the whole path. Run `ffd` without arguments to list all regular files under `.`. `fdu [DIR]` sums logical bytes per regular file entry, not allocated blocks. Both include hidden entries, skip symlink entries and limit recursion depth to 64. Use a trusted root path.
-- `fjq [-r] FILTER [FILE|-]` selects from **one** JSON value using `.key`, `[0]` and array iteration `[]`. `-r` emits unquoted strings. Missing keys and invalid indexes are errors. Input is limited to 1 MiB and 64 nested containers. Strictly validates RFC 8259 UTF-8, UTF-16 surrogates, `\u0000` rejection and IEEE-754 double overflow while preserving exact integer slices.
-- `fawk [-F CHAR] '{print $N}' [FILE|-]` prints a field. Use `'sum($N)'` to add unsigned decimal integers instead. `$1` is the first field; `$0` is the entire line. Missing or empty fields print blank and add zero. Split on whitespace runs or a literal byte with `-F`; no CSV quoting, regex or general awk expressions. Invalid or overflowing sums fail.
-- `fnav ACTION DIR QUERY` (native build only) builds a fresh in-memory index of `.fire` declarations and same-line calls, ignoring strings and `--` comments. `around` shows matching declarations and callers, one location per caller (32 results). `callpath` finds a shortest path between unambiguous names. `context` ranks up to eight matching declarations and their callers by identifier fragment. `status` accepts an empty query. This is lexical navigation, not type resolution. Duplicate names are left out of the graph, so choose a narrower directory when needed.
+```sh
+FIRE_LINUX_ARCH=aarch64 ./examples/tools/build_linux.sh  # or FIRE_LINUX_ARCH=x86_64
+```
 
-`fnav` and the agent-specific `--workspace` forms of `ffd` and `fdu` skip hidden names, dependency/output directories and links. The agent sends file snapshots to the other tools on stdin. See [Fire Code](../../README.md#fire-code--a-terminal-coding-agent-in-fire) for the ranking experiment and approval rules.
+Both `examples/tools/build.sh` and `examples/tools/build_linux.sh` invoke `./firec build --release [--target linux-arm64|linux-x64] examples/tools/pure/<tool>.fire -o "$out/<tool>"` in parallel for `fgrep`, `ffd`, `fdu`, `fjq`, and `fawk` on top of the thin generic C11 shims in `runtime/os.c` (403 lines; `runtime/os.h` 134 lines), `runtime/float.c` (152 lines; `runtime/float.h` 24 lines), and `runtime/heap.c` (220 lines). Stripped `bootstrap/*.fire` size is **457,068 bytes** (`< 524,288` B; stage 2 and stage 3 compiler objects are byte-identical under `sh bootstrap/build.sh --seed`). `examples/tools/build.sh` also builds `fnav` separately in `--system` mode (using `harness/base.fire`, `runtime/tools/sys_*.fire`, `fault.fire`, `tree.fire`, and `nav/*.fire`, plus `runtime/tools/linux_sys.c` on Linux); `build_linux.sh` builds only the five pure-Fire CLIs (both `linux-arm64` and `linux-x64` cross-builds verified for all 5 CLIs).
+
+- `fgrep` (`examples/tools/pure/fgrep.fire`, 170,567 bytes): ERE regular expressions (`-E`/default) and `-F` fixed-string matching, `-i`, `-v`, `-w`, `-x`, `-c`, `-l`, `-n`, `-o`, `-q`, `-m`, `-A`/`-B`/`-C`, `-r`, `-e`, `--`, stdin `-`, and exit codes `0` (match), `1` (no match), `2` (error).
+- `ffd` (`examples/tools/pure/ffd.fire`, 160,286 bytes): regex search (plus `-F`/`-g`), `-H`/`--hidden`, `-I`/`--no-ignore`, `-t f|d|l`, `-e`, `-i`/`-s`/smart-case, `-d N`, `-p`, and `.gitignore` filtering with negation.
+- `fdu` (`examples/tools/pure/fdu.fire`, 32,415 bytes): tab-separated `<size>\t<path>\n` output, directory totals, cross-directory hardlink inode deduplication, `-s`, `-k`, `-a`, `-c`, `-d N`, and GNU-compatible `-b` apparent bytes.
+- `fjq` (`examples/tools/pure/fjq.fire`, 257,613 bytes): returns `null` on missing keys or out-of-range array indices (not exit 2), handles documents > 1 MiB, streams NDJSON, and supports `-r`, `-c`, `-e`, `-s`, `-n`, `-S`, `|`, `,`, `select`, `map`, `length`, `keys`, `type`, `has`, and `{}`/`[]` constructors.
+- `fawk` (`examples/tools/pure/fawk.fire`, 261,372 bytes): POSIX awk syntax with float, negative-number, and non-numeric string-to-0 coercion semantics, `-F`, `-v`, `-f`, `BEGIN`/`END`, pattern-action rules, associative arrays, `if`/`else`/`while`/`for`, `print`/`printf`, and string built-ins (`length`, `substr`, `split`, `sub`, `gsub`).
+- `fnav ACTION DIR QUERY` (native `build.sh` only, `--system`) builds a fresh in-memory index of `.fire` declarations and same-line calls, ignoring strings and `--` comments. `around` shows matching declarations and callers, one location per caller (32 results). `callpath` finds a shortest path between unambiguous names. `context` ranks up to eight matching declarations and their callers by identifier fragment. `status` accepts an empty query. This is lexical navigation, not type resolution. Duplicate names are left out of the graph, so choose a narrower directory when needed.
+
+See [Fire Code](../../README.md#fire-code--a-terminal-coding-agent-in-fire) for the ranking experiment and approval rules.
 
 ## Call the tools in a Fire program
 
@@ -138,38 +156,48 @@ def ringRows() : u64 uses [Files.Read]
 - Every caller up to `#eval` declares `uses [Files.Read]`. `parFor` workers may combine `uses [Atomic, Files.Read]` when they catch all `Files.*` errors locally and the caller also declares `Files.Read`; library builds avoid `strerror` so concurrent callers and threads stay race-free. Paths, literals and substrings are borrowed `View`s of byte words, for example `borrow(bytes("rows.txt"))`. Column numbers are words, and the compiler must prove they are at least 1.
 - Each call returns a value or one of the reserved errors, which the caller must `catch` or declare in `throws`. The program keeps running either way. Nothing is printed. `fileBytes` cannot report `Files.Invalid`, so declaring or catching it there is rejected.
 - `Files.Missing`: a path component does not exist. `Files.Denied`: an empty, hidden (`.name`) or absolute component, a control byte or a word above 255 in the path, a symbolic link, the wrong kind of file, or a permission error, including one found deep in a walk. `Files.Invalid`: a literal containing LF or a word above 255, a substring containing NUL, or a malformed number, NUL byte or `u64` overflow in a summed column. `Files.Failure`: any other I/O error, or directories nested deeper than 64.
-- These use the same scanners as the command-line tools, including the parallel reads, vector line counter and bulk directory scan, under the same limits. Hidden entries are skipped and links are never followed. `"."` names the working directory for the two directory walks. Allocation failure still ends the process.
+- These use the checked `examples/tools/core/*.fire` (`--lib`) scanners assembled by `bootstrap/tools-runtime.sh` with the slimmed `examples/tools/core/tools_os.c` (1,847 lines; matching/formatting/parallel-dispatch logic removed from C; retired `FIRE_TOOL_*` CLI drivers removed), separate from the standalone pure-Fire CLIs in `examples/tools/pure/`. Hidden entries are skipped and links are never followed. `"."` names the working directory for the two directory walks. Allocation failure still ends the process.
 - `findFiles` and `selectJson` remain top-level `#eval` printers.
 - Apple Silicon and Linux (`linux-x64`, `linux-arm64`): macOS x64 and Windows targets reject `Files.*` when compiling to native code. `bench/check_files.py` checks the rejected programs, answers on generated trees (including the parallel paths), every error, an error from a worker thread, and that repeated failures leak no descriptors.
 
-## Optimized paths on Apple Silicon and Linux
+## Trust and Axiom Transparency (`AGENTS.md` Rule 10)
 
-The tools keep the stream and workspace interfaces. The [three-way benchmark](../../bench/tools_blood.md) compares these implementations against the previous timings, the five Blood tools and the reference commands.
+Keep the four tool implementations and their trust boundaries distinct:
 
-- `fgrep -c` uses an ARM64 NEON helper on Apple Silicon / Linux ARM64 or an SSE2 helper on Linux x86-64 to count lines containing literals of one to four bytes. A large, single regular file can be split at newlines for parallel reads (`dispatch_apply_f` on Apple Silicon, `pthreads` on Linux). Pipes, longer patterns, failed partitions and detected file changes keep the streaming path.
-- `ffd` uses directory entry types where available and batches path output. `fdu` reads logical sizes in batches (`getattrlistbulk` on Apple Silicon, `fdopendir`/`fstatat` batches on Linux) and can scan up to three subdirectories concurrently. Both tools retain the separate restricted walk for `--workspace`.
-- `fjq -r` collects simple ASCII string projections as it parses compact input. It only emits after validating the complete document. The pure Fire RFC 8259 parser with 64 KiB slab allocation handles escapes, non-ASCII text, UTF-16 surrogates, exact integer slices and more complex filters.
-- `fawk` checks the delimiter and line layout of every record in a block. When the layout is uniform it can process a column across the block. Otherwise it uses the row parser, which also handles overflows and reports line numbers.
+1. **Five standalone pure-Fire drop-in CLIs (`examples/tools/pure/{fdu,ffd,fgrep,fjq,fawk}.fire`)** — compiled directly via `./firec build --release` (`mode: checked`, `proof: verified`) on top of thin, **unproved** generic C11 shims: `runtime/os.c` on macOS and Linux or `runtime/os_win.c` on Windows, plus `runtime/float.c` and `runtime/heap.c`. Zero `tools_os.c`, zero `--lib`, zero `--system`. The historical `runtime/os.c` symbol counts below were verified on `136a751` (with the `fold.fire`, `loop.fire`, `xloop.fire`, `xgenerate.fire`, and `generate.fire` fixes in this commit) with `./firec --axioms examples/tools/pure/<tool>.fire` (at `d05db42`, each imported 1 extra `runtime/heap.c` symbol: `15`/`25`/`23`/`19`/`20`):
 
-Run the checks from the repository root.
+   | CLI | Source bytes | Mode / Proof | Capabilities | `external_symbols` | `non_standard_symbols` |
+   |---|---:|---|---|---|---:|
+   | `fdu` | 32,415 | `checked` / `verified` | `Io, Dir, Cli` | 14 (13 `runtime/os.c`, 1 `runtime/heap.c`) | `none` |
+   | `ffd` | 160,286 | `checked` / `verified` | `Io, Dir, Cli` | 24 (23 `runtime/os.c`, 1 `runtime/heap.c`) | `none` |
+   | `fgrep` | 170,567 | `checked` / `verified` | `Io, Dir, Cli` | 22 (21 `runtime/os.c`, 1 `runtime/heap.c`) | `none` |
+   | `fjq` | 257,613 | `checked` / `verified` | `Io, Cli` | 18 (15 `runtime/os.c`, 2 `runtime/float.c`, 1 `runtime/heap.c`) | `none` |
+   | `fawk` | 261,372 | `checked` / `verified` | `Io, Cli` | 19 (14 `runtime/os.c`, 4 `runtime/float.c`, 1 `runtime/heap.c`) | `none` |
+
+2. **`fnav` (`examples/tools/fnav.fire`)** — built by `examples/tools/build.sh` in trusted **`--system`** mode (skips proof checking except for `rank.fire` + `proof.fire` checked separately with `--check`; links `runtime/tools/linux_sys.c` on Linux). Never present `fnav` as formally proved Fire.
+3. **`Files.*` / `#eval tools.*` library runtime (`bootstrap/tools-runtime.sh`)** — links Z3-proved checked `examples/tools/core/*.fire` `--lib` modules alongside the slimmed, **unproved** 1,847-line `examples/tools/core/tools_os.c` (syscall/thread/allocation wrapper only; matching, formatting, and grep/awk parallel dispatch live in checked Fire; retired `FIRE_TOOL_*` CLI drivers removed). Not linked into `hbench` or `examples/tools/pure/*`.
+4. **Historical portable Go kits** — separate Go implementations used for Linux, Windows and Intel macOS in v0.0.3.10. Never present portable Go archives as native Fire benchmark results.
+
+## Conformance and held-out benchmark
+
+Run the strict differential drop-in suites against the built native pure-Fire binaries:
 
 ```sh
 ./examples/tools/build.sh
-for test in examples/tools/test_*.py; do python3 -B "$test" || exit 1; done
+for tool in fdu ffd fgrep fjq fawk; do
+    python3 -B "bench/dropin/test_${tool}.py" ".fire-build/tools/$tool" || exit 1
+done
+python3 -B bench/dropin/test_realworld_fuzz.py --tools-dir .fire-build/tools
 ```
 
-## Reproduce the comparison
+Run the held-out, non-uniform, matched-concurrency 3-way benchmark runner (see [`bench/dropin/README.md`](../../bench/dropin/README.md) and the recorded Apple Silicon `--threads 1 --seed 20261231` Fire vs Blood vs Host Reference results in [`bench/dropin/results_macos_arm64.json`](../../bench/dropin/results_macos_arm64.json)):
 
-Run `python3 -B bench/tools.py` with `rg`, `fd`, `jq`, BSD `stat`, `find` and `awk` on PATH. It builds the examples, generates local fixtures, warms each command twice, then alternates order over ten measured pairs. The clock includes startup and collecting stdout, not building, generating fixtures or checking answers. Every result must match its expected output (paths sorted for `ffd`).
+```sh
+python3 -B bench/dropin/bench_normalized.py --candidate-dir .fire-build/tools --threads 1
+# Optional 3-way run with Blood drop-in binaries:
+python3 -B bench/dropin/bench_normalized.py --candidate-dir .fire-build/tools --blood-dir /tmp/blood-bin --threads 1 --rounds 6 --warmups 2 --seed 20261231 --out bench/dropin/results_macos_arm64.json
+```
 
-Historical Apple M4 Pro medians from before the utility optimizations
+Historical verification on frozen `d05db42` (`v0.0.3.7` + Wave 3): `bench/dropin/test_*.py` **192/192** passed (`fdu` 36, `ffd` 36, `fgrep` 51, `fjq` 42, `fawk` 27), `./firec code --demo-tools` passed, staged native `tools/portable/smoke.py` passed, and both `linux-arm64` and `linux-x64` cross-builds succeeded for all 5 CLIs. On untouched held-out `--seed 20261231` (`--threads 1`, `rounds=6`, `warmups=2`), pure Fire matches reference/oracle SHA-256 on **17/17** workloads, beats **16/16** timed host references (`1.08x`–`24.40x`), and beats Blood (`bawk 0.1.1`, `bdu 0.1.1`, `bfd 0.1.2`, `bgrep 0.1.7`, `bjq 0.1.1`) on **12/15** exact-parity 3-way workloads (virtual tie `1.00x` on `awk-access-filter-sum`; `0.97x` on `grep-long-literal-1t` and `fd-noignore-glob`). Known `bdu 0.1.1` differences (`du-posix-depth-c` defaulting to 1K vs POSIX 512B; `du-apparent-bytes` omitting directory `st_size`) are reported verbatim as `eq_blood: false` in `results_macos_arm64.json`.
 
-| Workload | Fire | Reference | Reference / Fire |
-|---|---:|---:|---:|
-| `fgrep` count literal in 262,144 lines | 5.85 ms | `rg -F -c` 6.63 ms | 1.13× |
-| `ffd` list 1,200 matching files | 7.61 ms | `fd -F` 8.89 ms | 1.17× |
-| `fdu` sum 1,200 regular file sizes | 6.01 ms | `find` + `stat` + `awk` 13.85 ms | 2.31× |
-| `fjq` select 12,000 string values | 7.35 ms | `jq -r` 9.47 ms | 1.29× |
-| `fawk` sum the second field of 200,000 rows | 13.33 ms | `awk` 46.69 ms | 3.50× |
-
-The size comparison uses a multi-process pipeline because `du` counts different things. These small, warm, synthetic workloads favor specialized tools. They are **not** Blood's corpus, timings or binaries, and do not establish general speed or feature parity.
+The older `bench/tools.py` harness and [three-way comparison](../../bench/tools_blood.md) are **retired historical synthetic experiments** (see the notice at the top of `bench/tools_blood.md` for why they were not apples-to-apples).

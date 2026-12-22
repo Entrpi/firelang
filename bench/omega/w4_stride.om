@@ -1,0 +1,55 @@
+om2
+fn advance i long stride long n long to long
+  requires ge i 0
+  requires lt i n
+  requires ge stride 0
+  requires lt stride n
+  requires le n 1000000
+  ensures ge result 0
+  ensures lt result n
+  ret rem add i stride n
+end
+
+fn stepVal idx long acc long to long
+  requires ge idx 0
+  requires lt idx 1009
+  requires ge acc 0
+  requires lt acc 1000000007
+  ensures ge result 0
+  ensures lt result 1000000007
+  mix = rem add mul idx 2654435761 17 65536
+  ret rem add add acc mix rem idx 31 1000000007
+end
+
+fn put_u64 v ulong to void
+  b = new uchar 32 0
+  i = ulong 0
+  if eq v 0
+    put b 0 48
+    i = ulong 1
+  else
+    while gt v 0 bound 32
+      put b i uchar add 48 rem v 10
+      v = div v 10
+      i = add i 1
+    end
+  end
+  o = new uchar 33 0
+  for j ulong i bound 32
+    put o j get b sub sub i 1 j
+  end
+  put o i 10
+  w = write 1 o 0 add i 1
+end
+
+fn main to int
+  idx = long 0
+  acc = long 0
+  for it ulong 20000000
+    nidx = advance idx 32 1009
+    acc = stepVal idx acc
+    idx = nidx
+  end
+  put_u64 ulong acc
+  ret 0
+end
