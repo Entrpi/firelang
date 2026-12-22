@@ -404,7 +404,77 @@ def connectives():
     return source, want
 
 
-FIXED = {'moved offsets': moved_offsets, 'connectives': connectives}
+# A let keeps its value when the memory that it was read from changes afterwards. Address modes that scale an index
+# looked through the let and computed its value again: they read the new contents, or repeated an effect.
+def captured_lets():
+    """Lets used as a scaled offset or as a bit after a write to what they were read from."""
+    source = """partial def tick(c: MutBytes) : u64 requires byteLen(c) = 8 :=
+  let x := byteGet(c, 0);
+  let u := byteSet(c, 0, Bit.add(x, 1));
+  x
+"""
+    want, n = [], 0
+    data = [0x0102030405060708 * (i + 1) for i in range(8)]
+    fill = ''.join(f'  let b{i + 1} := byteBufSet64(b{i}, {i}, {w});\n' for i, w in enumerate(data))
+    values = {'byteGet(c, 0)': lambda v: v, 'Bit.and(byteGet(c, 0), 3)': lambda v: v & 3, 'tick(c)': lambda v: v, 'q': lambda v: v}
+    scales = {'Bit.mul({}, 8)': lambda v: 8 * v, 'Bit.shl({}, 3)': lambda v: 8 * v, 'Bit.mul(Bit.sub({}, 1), 8)': lambda v: 8 * v - 8,
+              'Bit.mul({}, 4)': lambda v: 4 * v}
+    accesses = {'byteGet64(s, off)': (8, False), 'byteGet32(s, off)': (4, False), 'byteSet64(s, off, k)': (8, True),
+                'byteSet32(s, off, k)': (4, True)}
+
+    def add(params, body, args, run):
+        """f runs body on 64 bytes s, whose words are data, and 8 bytes c, which start with 2."""
+        nonlocal source, n
+        source += (f'partial def f{n}(s: MutBytes, c: MutBytes{params}) : u64 requires byteLen(c) = 8 :=\n{body}'
+                   f'partial def g{n}() : u64 :=\n  let b0 := byteBuf(64);\n{fill}  let d := byteBufSet64(byteBuf(8), 0, 2);\n'
+                   f'  if byteBufLen(d) = 8 then f{n}(byteBufMutBytes(b8), byteBufMutBytes(d){args}) else 5\n#eval g{n}()\n')
+        want.append(str(run(bytearray(b''.join(w.to_bytes(8, 'little') for w in data)), bytearray([2])) & MASK))
+        n += 1
+
+    for value, scale, access, loop in itertools.product(values, scales, accesses, (False, True)):
+        (size, store), rounds = accesses[access], 3 if loop else 1
+
+        def run(s, c, value=value, scale=scale, size=size, store=store, rounds=rounds):
+            k = 0
+            for _ in range(rounds):
+                q = c[0]
+                off, c[0] = scales[scale](values[value](q)) & MASK, q + 1 + (value == 'tick(c)')
+                if off > 56:
+                    got = 999
+                elif store:
+                    got = k & 256**size - 1
+                    s[off:off + size] = got.to_bytes(size, 'little')
+                else:
+                    got = int.from_bytes(s[off:off + size], 'little')
+                w = q ^ 21
+                k = 31 * k + got + w * (w + 1) & MASK
+            return k
+        add(', i: u64, k: u64' if loop else ', k: u64',
+            ('  if i = 0 then k else\n' if loop else '') + '  let q := byteGet(c, 0);\n  let w := Bit.xor(q, 21);\n'
+            f'  let off := {scale.format(value)};\n  let u := byteSet(c, 0, Bit.add(byteGet(c, 0), 1));\n'
+            '  let x := Bit.add(w, 1);\n  let y := Bit.mul(w, x);\n'
+            f'  let r := if byteLen(s) >= 8 && off <= byteLen(s) - 8 then {access} else 999;\n  '
+            + (f'f{n}(s, c, i - 1, ' if loop else '(') + 'Bit.add(Bit.add(Bit.mul(k, 31), r), y))\n', ', 3, 0' if loop else ', 0', run)
+    for shift, named, setting in itertools.product(('{} / 8', 'Bit.shr({}, 3)'), (False, True), (False, True)):
+        def run(s, c, setting=setting):
+            k = 0
+            for j in range(90, 0, -1):
+                b = s[j // 8]
+                s[j // 8] = b ^ 255
+                if setting:
+                    s[j // 8] = b | 1 << j % 8
+                k = 3 * k + (s[j // 8] if setting else b >> j % 8 & 1) & MASK
+            return k
+        bit = 'm' if named else 'Bit.and(j, 7)'
+        add(', j: u64, k: u64',
+            f'  if j = 0 then k else\n  let i := {shift.format("j")};\n  if i >= byteLen(s) then 999 else\n'
+            + ('  let m := Bit.and(j, 7);\n' if named else '') + '  let b := byteGet(s, i);\n  let u := byteSet(s, i, Bit.xor(b, 255));\n'
+            + (f'  let r := byteSet(s, i, Bit.or(b, Bit.shl(1, {bit})));\n' if setting else f'  let r := Bit.and(Bit.shr(b, {bit}), 1);\n')
+            + f'  f{n}(s, c, j - 1, Bit.add(Bit.mul(k, 3), r))\n', ', 90, 0', run)
+    return source, want
+
+
+FIXED = {'moved offsets': moved_offsets, 'connectives': connectives, 'captured lets': captured_lets}
 
 
 def variants():

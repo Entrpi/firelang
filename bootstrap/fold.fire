@@ -13,6 +13,8 @@ partial def foldCall(e:u64,d:u64):bool:=if cell(d+3)!=1||!y1(cell(d+2),cell(e+2)
 -- Non-helper walks may include ByteBuf, float, wrapping bit ops and lets so
 -- tiny helpers (slot, mix, ...) are still inlined into those bodies.
 partial def y2(a:u64):bool:=a=1||a=5||(a>=10&&a<=22)||(a>=136&&a<=144)
+-- The same with lengths that never change: computing it again gives the same value.
+partial def foldPure(e:u64):bool:=e=0||(let o:=cell(e);y2(o)||o=43||o=81||o=84)&&cell(e+6)!=3&&foldPure(cell(e+2))&&foldPure(cell(e+3))&&foldPure(cell(e+5))
 partial def foldWalkOk(a:u64):bool:=a<30||a=86||a=88||a=89||a=121||a=122||a=127||(a>=136&&a<=144)||a=146||a>153
 -- Argument lists live in E[2] for calls, slice/ByteBuf reads, Float.* and bit ops.
 partial def foldRoom(e:u64,n:u64,d:bool):u64:=if e=0||n=0 then n else let f:=cell(e);let g:=cell(e+6);if(g>2&&g!=12)||(d&&!y2(f))||(!d&&!foldWalkOk(f))then 0 else let a:=foldRoom(cell(e+2),n-1,d);let b:=foldRoom(cell(e+3),a,d);let c:=foldRoom(cell(e+4),b,d);foldRoom(cell(e+5),c,d)

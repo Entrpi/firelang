@@ -85,8 +85,9 @@ if op=10&&cell(f)=12 then(let b:=aB(cell(f+2),j);if b=32 then 32 else let c:=aB(
 -- alias it after the flags have been produced.
 let l:=aW(cell(f+2),j);if l=32 then 32 else let m:=if a5(cell(f+3))=0 then l else b3(l);let n:=emit(2592080896+a*65568+m*4096+r);r)else let b:=aB(f,j);if b=32 then 32 else let l:=wordOp(op,cell(e+8),r,a,b);r
 partial def lSi(e:u64,a:u64):u64:=if a<=1||e=0 then 0 else if cell(e)=12&&cell(e+6)<=2 then(let k:=cell(e+(if leafFlip(e)then 2 else 3));if cell(k)=1&&cell(k+6)!=3&&aA(cell(k+1))=a then leafBase(e)else 0)else if cell(e)=144&&cell(e+6)<=2&&a5(cell(cell(e+2)+5))=a then cell(e+2)else if cell(e)=139&&cell(e+6)<=2&&a5(cell(cell(e+2)+5))<64&&scalarShift(a,0)=a5(cell(cell(e+2)+5))then cell(e+2)else 0
--- One let: `off:= i*8` used as a 64-bit index still scales from i.
-partial def loopScaleOf(e:u64,b:u64):u64:=let s:=lSi(e,b);if s!=0 then s else if cell(e)!=5 then 0 else let a:=cell(e+7);if cell(a)!=7 then 0 else lSi(cell(a+2),b)
+-- One let: `off:= i*8` used as a 64-bit index still scales from the variable i, which aQ
+-- keeps. Any other value would be computed again, after writes that follow the let.
+partial def loopScaleOf(e:u64,b:u64):u64:=let s:=lSi(e,b);if s!=0||b!=8||cell(e)!=5 then s else let a:=cell(e+7);let c:=if cell(a)=7 then lSi(cell(a+2),b)else 0;if c!=0&&cell(c)=5 then c else 0
 -- Constant byte offset: a literal index, or the `+ k` of `x+k`.
 -- 0 means "do not fold" (including a literal 0, which uses [ptr, idx]).
 partial def loopIdxK(d:u64,w:u64):u64:=let a:=if cell(d)=1&&cell(d+6)!=3 then a5(d)else 0;let b:=if a=0&&cell(d)=10&&cell(cell(d+3))=1&&cell(cell(d+3)+6)!=3 then a5(cell(d+3))else 0;let c:=if a=0&&b=0&&cell(d)=142 then a5(cell(cell(d+2)+5))else 0;let k:=if a!=0 then a else if b!=0 then b else c;if k!=0&&k!=4096&&k%w=0&&k/w<4096 then k else 0
