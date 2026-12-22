@@ -124,14 +124,14 @@ def c_body(t, p):
 class Program:
     """bufs are 'm' (MutBytes) or 'a' (Bytes). inputs is a C statement setting x[] and lengths."""
     def __init__(self, params, bufs='', checked=True, body=None, source=None, ref=None, helpers='', c_helpers='',
-                 inputs='', doubles=False):
+                 inputs='', doubles=False, need=''):
         self.params, self.bufs, self.checked = params.split(), list(bufs), checked
         self.body, self.source, self.ref = body, source, ref
-        self.helpers, self.c_helpers, self.inputs, self.doubles = helpers, c_helpers, inputs, doubles
+        self.helpers, self.c_helpers, self.inputs, self.doubles, self.need = helpers, c_helpers, inputs, doubles, need
 
     def fire(self):
         types = [f'{b}: {"MutBytes" if b == "m" else "Bytes"}' for b in self.bufs] + [f'{x}: u64' for x in self.params]
-        need = ''.join(f'\n  requires byteLen({b}) >= 512' for b in self.bufs) if self.doubles else ''
+        need = ''.join(f'\n  requires byteLen({b}) >= 512' for b in self.bufs) if self.doubles else self.need and f'\n  requires {self.need}'
         text = self.source or fire_body(self.body, self)
         return f'{self.helpers}partial def main({", ".join(types)}) : u64{need}\n:=\n  {text}\n'
 
@@ -267,6 +267,15 @@ if (1 > p) {p = ch; q = r = 0;} else {p = p * 31 + p * 9223372036854775807ull; q
             source='''if n = 0 then st else if r > n then main(a, 1, Bit.add(q, 1), Bit.mul(q, 16), Bit.sub(n, 1), r)
   else main(a, 1, 1, 0, Bit.sub(n, 1), p)''',
             ref='if (!n) return st; if (r > n) {st = q * 16; q++; p = 1;} else {r = p; p = q = 1; st = 0;} n--;'),
+        # x64 skipped `i`, then used the address of its syntax node as a register number. Whether that
+        # worked depended on the address, so put unrelated functions of several sizes in front.
+        **{f'bit-set-{k}': Program('j stop p', 'm', inputs='m1.n = 40; x[0] = rnd() % 9; x[1] = 319 - rnd() % 99; x[2] = 1 + rnd() % 20;',
+            helpers=''.join(f'def unrelated{i}(a: u64) : u64 := {"a" if i % 2 else "a / 2"}\n' for i in range(k)),
+            need='byteLen(m) > stop / 8', source='''if j > stop then 0 else let i := Bit.shr(j, 3);
+  let w := byteSet(m, i, Bit.or(byteGet(m, i), Bit.shl(1, Bit.and(j, 7))));
+  let n := Bit.add(j, p); if n < j then 0 else main(m, n, stop, p)''',
+            ref='if (j > stop) return 0; m->p[j >> 3] |= 1 << (j & 7); if (j + p < j) return 0; j += p;')
+           for k in range(8)},
     }
 
 

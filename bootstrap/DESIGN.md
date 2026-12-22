@@ -73,6 +73,7 @@ Offsets in **words**: field 2 of node n is `cell(n + 2)`. Zero terminates every 
 Register loops keep every parameter in a register and turn the self-call into parallel moves. These rules hold in both backends unless a target is named. `bench/check_loop_codegen.py` compares compiled loops with C and pins a program for each.
 
 - **Moves.** An argument that reads a parameter this call changes is copied before any parameter is written, whether its home is a GPR or an XMM register. A value of 32 means "no register" and is never encoded. On ARM64, x16 and x17 only cache `p * K` for addressing.
+- **Unplaced lets (x64).** `E[13]` of a let is 32 until the let gets a register. The prover leaves a node address there, so a let that `xlB` skips must not keep it.
 - **Shared registers.** A let can name the same register as a parameter or another let. Reuse it only when all of them are dead.
 - **Spills (x64).** A value moves to XMM only in code that every path executes, and every name for it moves too (`cell(285)`). An exit restores the locations it found.
 - **Bounds probe (x64).** `xlProbe` tests a bound once, with the index at its last value, and the loop then omits it. `xlSG` allows that only when the left side cannot shrink or wrap below that value and everything else is invariant. A limit on a value that changes, such as an accumulator, stays in the loop.
