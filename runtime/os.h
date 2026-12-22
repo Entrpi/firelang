@@ -128,6 +128,7 @@ uint64_t fire_os_fstat(uint64_t fd, FireStat *out);
 uint64_t fire_os_lstat(const FireBytes *path, FireStat *out);
 uint64_t fire_os_fstatat(uint64_t dirfd, const FireBytes *path, FireStat *out, uint64_t flags);
 uint64_t fire_os_isatty(uint64_t fd);
+uint64_t fire_os_cpus(void);
 
 /* Dir */
 FireBuffer *fire_os_opendir(const FireBytes *path);

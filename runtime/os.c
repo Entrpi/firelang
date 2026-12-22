@@ -4,8 +4,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 #else
-#define _DEFAULT_SOURCE
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #endif
 #include "os.h"
 #include <dirent.h>
@@ -13,6 +12,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,6 +86,14 @@ FireByteBuf *fire_os_arg_copy(uint64_t i, FireByteBuf *dst) {
     if (dst) { out->len = 0; buf_ensure_cap(out, n); }
     if (n > 0) memcpy(out->data, s, (size_t)n);
     out->len = n; out->error = 0; return out;
+}
+/* The processors this process may run on. */
+uint64_t fire_os_cpus(void) {
+#ifdef __linux__
+    cpu_set_t set;
+    if (sched_getaffinity(0, sizeof(set), &set) == 0) return (uint64_t)CPU_COUNT(&set);
+#endif
+    long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (uint64_t)n : 1;
 }
 _Noreturn void fire_os_exit(uint64_t code) { fflush(NULL); exit((int)(code & 0xffU)); }
 

@@ -30,7 +30,7 @@ Capabilities in `D[15]` (`uses [...]`):
 |---:|---|---|
 | `1`..`64` | `Console.Write`, `Disk.Read`, `Disk.Write`, `Disk.Test`, `Lock`, `Atomic`, `Files.Read` | Existing capabilities |
 | `128` | `Cli` | `Cli.argc`, `Cli.arg`, `Cli.argCopy`, `Cli.exit` |
-| `256` | `Io` | `Io.open`, `Io.openat`, `Io.close`, `Io.read`, `Io.pread`, `Io.write`, `Io.mapFile`, `Io.getcwd`, `Io.fstat`, `Io.lstat`, `Io.fstatat`, `Io.isatty` |
+| `256` | `Io` | `Io.open`, `Io.openat`, `Io.close`, `Io.read`, `Io.pread`, `Io.write`, `Io.mapFile`, `Io.getcwd`, `Io.fstat`, `Io.lstat`, `Io.fstatat`, `Io.isatty`, `Io.cpus` |
 | `512` | `Dir` | `Dir.opendir`, `Dir.fdopendir`, `Dir.dirfd`, `Dir.readdir`, `Dir.readbulk`, `Dir.readnames`, `Dir.closedir` |
 
 The ambient `#eval` mask in `bootstrap/types.fire` is `16383` (covering `Console.Write` through `Dir` plus PR #28 services), and the proof query buffer is `8 MiB` (`bootstrap/proof.fire`). Pure `Io.*` constants, `ByteBuf` ops, `Stat` ops, `lit(...)`, `Bit.*`/`bit*`/`ctz`, and `Float.*` require no capability.
@@ -93,6 +93,7 @@ Folded at type-checking time to literal `u64` (`op = 1`) nodes (usable in pure f
 | `128` | `Io.mapFile(fd: u64) : ByteBuf` (non-regular -> `Io.Invalid`; 0-byte -> empty heap; else `MAP_PRIVATE` COW mmap with `cap=0, error=size`) | `Io` | `Io.Denied, Io.Invalid, Io.Failure` | `12` | `fire_os_map_file` |
 | `129` | `Dir.readbulk(dir: u64, dst: MutByteBuf) : u64` (`0`=EOF, else entry count; 8-byte-aligned 64-byte headers `[kind,mode,nlink,dev,ino,size,blocks,nameLen]` + zero-padded name; macOS uses public `getattrlistbulk(2)` with `fstatat` for `VDIR`/unusual entries; Linux uses `readdir`+`fstatat`; `.` and `..` are left out) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_dir_readbulk` |
 | `148` | `Dir.readnames(fd: u64, dst: MutByteBuf) : u64` (takes an open directory descriptor, not a `Dir` handle, and appends all of its entries that have not been read yet to `dst`, whose length has to be a multiple of 8; returns their count; each entry is one word `d_type + 256 * nameLen` then the name, zero-padded to 8 bytes; `.` and `..` are left out; `d_type` is `0` where the filesystem does not report it; the descriptor stays open and at its end) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_dir_readnames` |
+| `149` | `Io.cpus() : u64` (processors this process may run on: the affinity mask on Linux, the online count elsewhere; never 0) | `Io` | — | — | `fire_os_cpus` |
 
 ### 4.3 Types (`12..15`), `ByteBuf`, `Stat`, and `lit("...")`
 

@@ -526,12 +526,68 @@ def test_parfor_os(work):
     run_target_variants(work, 'parfor_os', PARFOR_OS_PROGRAM, check_pf)
 
 
+# Io, Dir and a sleeping worker in one program, and Io.cpus under a CPU affinity mask.
+WAIT_OS_PROGRAM = '''
+def names(fd: u64, out: MutByteBuf) : u64 uses [Dir] :=
+  try Dir.readnames(fd, out) catch Io.Invalid then 0 catch Io.Failure then 0
+
+def openHere() : u64 uses [Io] :=
+  try Io.open(lit("."), Io.O_RDONLY + Io.O_DIRECTORY, 0)
+  catch Io.Missing then 0 catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+def closeIt(fd: u64) : u64 uses [Io] :=
+  try Io.close(fd) catch Io.Invalid then 1 catch Io.Failure then 1
+
+-- Worker 0 waits for the count that worker 1 finds.
+partial def w(i: u64, c: Atomics) : u64 uses [Atomic, Io, Dir] requires len(c) = 3 :=
+  if i = 0 then
+    let seen := atomicWait(c, 0, 0);
+    atomicStore(c, 1, seen)
+  else
+    let fd := openHere();
+    let b := byteBuf(0);
+    let n := names(fd, mutBuf(b));
+    let x := closeIt(fd);
+    let s := atomicStore(c, 0, Bit.add(Bit.mul(n, 1000), byteBufLen(b)));
+    let k := atomicStore(c, 2, Io.cpus());
+    atomicWake(c, 0)
+
+partial def main() : u64 uses [Atomic, Io, Dir, Cli] :=
+  let out := parFor(buffer(3), 2, w, 2);
+  if len(out) != 3 then 1 else
+  if get(out, 1) != 1016 then 2 else
+  if get(out, 2) != Io.cpus() then 3 else
+  if Cli.argc() < 2 then 0 else get(out, 2)
+'''
+
+
+def test_wait_with_os(work):
+    pdir = work / 'wait_sandbox'
+    pdir.mkdir()
+    (pdir / 'one').write_bytes(b'')
+
+    def check_wait(exe, prefix):
+        res = subprocess.run([*prefix, str(exe)], cwd=str(pdir), capture_output=True, text=True, timeout=60)
+        assert res.returncode == 0, f'{prefix} wait with OS calls failed ({res.returncode}): {res.stderr}'
+        if hasattr(os, 'sched_getaffinity'):
+            cpus = sorted(os.sched_getaffinity(0))
+            for take in (1, len(cpus)):
+                res = subprocess.run([*prefix, str(exe), 'count'], cwd=str(pdir), capture_output=True, timeout=60,
+                                     preexec_fn=lambda: os.sched_setaffinity(0, cpus[:take]))
+                assert res.returncode == take, f'{prefix} Io.cpus: {res.returncode} of {take}'
+
+    run_target_variants(work, 'wait_os', WAIT_OS_PROGRAM, check_wait)
+
+
 NEGATIVE_CASES = [
     ('Cli without cap',
      'def main() : u64 := Cli.argc()',
      'requires uses [Cli]'),
     ('Io without cap',
      'def main() : u64 := Io.isatty(0)',
+     'requires uses [Io]'),
+    ('Io.cpus without cap',
+     'def main() : u64 := Io.cpus()',
      'requires uses [Io]'),
     ('Dir without cap',
      'def main() : u64 := try Dir.closedir(0) catch Io.Invalid then 0 catch Io.Failure then 0',
@@ -2323,6 +2379,7 @@ def main():
         test_wave3c(work)
         test_wave3d(work)
         test_parfor_os(work)
+        test_wait_with_os(work)
         test_negative_cases()
         test_target_constant()
         test_axioms(work)

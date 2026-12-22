@@ -1,10 +1,10 @@
--- 148 atomicWait and 149 atomicWake are runtime calls (heapcode.fire), the rest inline.
-partial def atomIsWait(a:u64):bool:=a=148||a=149
+-- 150 atomicWait and 151 atomicWake are runtime calls (heapcode.fire), the rest inline.
+partial def atomIsWait(a:u64):bool:=a=150||a=151
 partial def atomIsOp(a:u64):bool:=a>=64&&a<=68||a>=75&&a<=80||atomIsWait(a)
 partial def atomIsAny(a:u64):bool:=a=63||atomIsOp(a)
-partial def atomOp(a:u64):u64:=svK(a,63,"parFor","atomicLoad","atomicAdd","atomicMax","atomicMin","atomicCas")+svK(a,75,"atomicStore","atomicSwap","atomicSub","atomicAnd","atomicOr","atomicXor")+svK(a,148,"atomicWait","atomicWake",0,0,0,0)
+partial def atomOp(a:u64):u64:=svK(a,63,"parFor","atomicLoad","atomicAdd","atomicMax","atomicMin","atomicCas")+svK(a,75,"atomicStore","atomicSwap","atomicSub","atomicAnd","atomicOr","atomicXor")+svK(a,150,"atomicWait","atomicWake",0,0,0,0)
 partial def atomEffect(a:u64):u64:=if cell(107)!=0 then aC(pos(a),"atomic operations cannot appear in contracts or theorems")else if cell(103)/32%2=0 then aC(pos(a),"atomic operations require uses [Atomic]")else 0
-partial def atomCall(a:u64,f:u64,c:u64):u64:=let d:=cell(a+1);let b:=cell(a+2);let g:=atomEffect(d);let e:=if cell(b)=5 then tyExpr(b,f,0)else 0;if cell(b)!=5||e!=8&&(e!=11||atomIsWait(c))then aC(pos(d),"expected a named Atomics value or AtomicWords slice")else if c=148&&cell(101)=0 then aC(pos(d),"atomicWait may never return; use a partial definition")else let h:=if e=11 then put(108,1)else put(106,1);let i:=tyArgs(d,cell(b+5),0,f,if c=64||c=149 then 1 else if c=68 then 3 else 2,0);let j:=put(a,c);let k:=serviceRecord(a);1
+partial def atomCall(a:u64,f:u64,c:u64):u64:=let d:=cell(a+1);let b:=cell(a+2);let g:=atomEffect(d);let e:=if cell(b)=5 then tyExpr(b,f,0)else 0;if cell(b)!=5||e!=8&&(e!=11||atomIsWait(c))then aC(pos(d),"expected a named Atomics value or AtomicWords slice")else if c=150&&cell(101)=0 then aC(pos(d),"atomicWait may never return; use a partial definition")else let h:=if e=11 then put(108,1)else put(106,1);let i:=tyArgs(d,cell(b+5),0,f,if c=64||c=151 then 1 else if c=68 then 3 else 2,0);let j:=put(a,c);let k:=serviceRecord(a);1
 -- A partial caller may lend its owner to a partial worker: a worker that never
 -- returns leaves parFor unreturned too, so nothing after the join is ever claimed.
 -- A total caller still needs a total worker, or it would not be total itself.

@@ -324,6 +324,7 @@ uint64_t fire_os_fstatat(uint64_t d, const FireBytes *p, FireStat *out, uint64_t
     return h == INVALID_HANDLE_VALUE ? winerr(err) : stat_handle(h, out);
 }
 uint64_t fire_os_lstat(const FireBytes *p, FireStat *out) { return fire_os_fstatat(FIRE_OS_AT_FDCWD, p, out, FIRE_AT_SYMLINK_NOFOLLOW); }
+uint64_t fire_os_cpus(void) { DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS); return n ? n : 1; }
 uint64_t fire_os_isatty(uint64_t fd) {
     HANDLE h = borrow(fd); DWORD mode;
     if (h == INVALID_HANDLE_VALUE) return 0;
