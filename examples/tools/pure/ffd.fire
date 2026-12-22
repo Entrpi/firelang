@@ -944,9 +944,11 @@ partial def glob(rx: ByteBuf, pat: Bytes, start: u64, depth: u64) : ByteBuf :=
   let edge := before = 47 || (depth > 0 && (before = 44 || before = 123));
   -- As in globset, `**` as a whole alternative is no more than `*`.
   let last := before = 47 && (next + 1 >= byteLen(pat) || (depth > 0 && (after = 44 || after = 125)));
+  -- `**/` alone is about everything too.
+  let whole := i = 0 && after = 47 && byteLen(pat) = 3;
   if c = 42 && byteAt(pat, next) = 42 && edge && (last || after = 47) then
     -- The slash before `**` has been emitted, so only what may come between it and the next.
-    if last then glob(emitStar(put(rx, rPos(), next + 1), anyNewline()), pat, start, depth) else
+    if last || whole then glob(emitStar(put(rx, rPos(), if whole then 3 else next + 1), anyNewline()), pat, start, depth) else
     let r1 := emit(emitStar(put(rx, rPos(), next + 2), anyNewline()), opRange(), 47 + 47 * 256);
     glob(repeat(r1, here, 0, 1), pat, start, depth)
   else if c = 42 then glob(emitStar(put(rx, rPos(), next), anyNewline() + anyInName()), pat, start, depth)
@@ -1419,6 +1421,28 @@ partial def braceAt(s: Bytes, i: u64, depth: u64, want: u64) : u64 :=
   else if c = 44 && depth = 0 && want = 1 then i
   else braceAt(s, i + 1, depth, want)
 
+def isStar(s: Bytes, i: u64) : bool := byteAt(s, i) = 42 && byteAt(s, Bit.sub(i, 1)) != 92
+
+-- The part before a brace; two stars at its end are no more than one.
+partial def headOf(b: ByteBuf) : ByteBuf :=
+  let n := byteBufLen(b);
+  if n > 1 && isStar(byteBufBytes(b), n - 1) && isStar(byteBufBytes(b), n - 2) then headOf(byteBufTrunc(b, n - 1)) else b
+
+-- Append s[from..end), an alternative or what follows the braces. Stars do not make a `**` with
+-- stars on the other side of a brace, and in globset a `**` right after a brace is one only if it
+-- begins an alternative and has a slash after it. One at the end of an alternative takes at least
+-- one name, whatever comes next.
+partial def joinPart(before: ByteBuf, s: Bytes, from: u64, end: u64, follows: bool) : ByteBuf :=
+  let m := byteBufLen(before);
+  let open := follows && from < end && m > 2 && equalAt(byteBufBytes(before), m - 3, lit("/**"), 0);
+  let to := if open then append(before, lit("/*")) else before;
+  let n := byteBufLen(to);
+  let starred := n > 0 && isStar(byteBufBytes(to), n - 1);
+  let stars := if byteAt(s, from) = 42 && from < end then Bit.add(lastStar(s, from), 1) else from;
+  let one := Bit.sub(stars, from) > 1 && (follows || stars >= end);
+  let begin := if starred then stars else if one then Bit.sub(stars, 1) else from;
+  if begin >= end then to else appendRange(to, s, begin, end - begin)
+
 -- Add a rule for each way to choose the alternatives in `s`. `i` is where the next alternative of
 -- the first group begins, or 0 to look for that group.
 partial def expand(a: ByteBuf, block: u64, s: Bytes, flags: u64, strict: bool, i: u64) : ByteBuf :=
@@ -1430,9 +1454,8 @@ partial def expand(a: ByteBuf, block: u64, s: Bytes, flags: u64, strict: bool, i
   let end := braceAt(s, from, 0, 1);
   if byteAt(s, open) = 125 || close = none() || end = none() || at(byteBufBytes(a), aRules()) > 4096 then put(a, aBad(), 1) else
   let a1 := if end = from then a else
-    let t1 := appendRange(byteBuf(0), s, 0, open);
-    let t2 := appendRange(t1, s, from, Bit.sub(end, from));
-    let t3 := appendRange(t2, s, Bit.add(close, 1), Bit.sub(byteLen(s), Bit.add(close, 1)));
+    let t2 := joinPart(headOf(appendRange(byteBuf(0), s, 0, open)), s, from, end, false);
+    let t3 := joinPart(t2, s, Bit.add(close, 1), byteLen(s), true);
     expand(a, block, byteBufBytes(t3), flags, strict, 0);
   if end >= close then a1 else expand(a1, block, s, flags, strict, Bit.add(end, 1))
 
@@ -1442,9 +1465,10 @@ partial def addPattern(a: ByteBuf, block: u64, s: Bytes, i: u64, end: u64, flags
   let from := if anchored then Bit.add(i, 1) else i;
   let dirOnly := end > from && byteAt(s, Bit.sub(end, 1)) = 47;
   let cut := if !dirOnly then end else if end > Bit.add(from, 1) && byteAt(s, Bit.sub(end, 2)) = 92 then Bit.sub(end, 2) else Bit.sub(end, 1);
-  let anywhere := !anchored && find(s, from, cut, 47) = cut;
-  -- A pattern with nothing in it, such as `!` alone or an empty -E, is about every entry.
-  let every := cut <= from && !anchored;
+  -- A pattern with nothing in it, such as `!` alone or an empty -E, is about every entry. So is
+  -- `**/`, once the slash that stands for directories is gone.
+  let every := (cut <= from && !anchored) || (Bit.sub(cut, from) = 3 && equalAt(s, from, lit("**/"), 0));
+  let anywhere := every || (!anchored && find(s, from, cut, 47) = cut);
   let p := if every then push(byteBuf(0), 42) else appendRange(byteBuf(0), s, from, if cut < from then 0 else Bit.sub(cut, from));
   expand(a, block, byteBufBytes(p), Bit.or(flags, Bit.or(if dirOnly then uDirOnly() else 0, if anywhere then uAnywhere() else 0)), strict, 0)
 

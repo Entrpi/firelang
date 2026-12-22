@@ -138,7 +138,10 @@ def build_ignore_fixtures(root, home):
     # Patterns with a class that takes a slash, with an escaped slash, and with nothing in them.
     write(root / 'odd/.gitignore', 'a[!x]*\nb[.-0]c*\nd\\/e\n')
     write(root / 'none/.ignore', '*\n!\n')
-    for name in ('odd/a/q', 'odd/ab/q', 'odd/ax/q', 'odd/b/c1', 'odd/b.c', 'odd/d/e', 'odd/d/f', 'odd/q/a/z', 'none/f', 'none/g/h'):
+    write(root / 'dirs/.ignore', '**//\n')
+    write(root / 'stars/.ignore', '**\n!/{b,*}*\n!{x,**}/k**\n')
+    for name in ('odd/a/q', 'odd/ab/q', 'odd/ax/q', 'odd/b/c1', 'odd/b.c', 'odd/d/e', 'odd/d/f', 'odd/q/a/z', 'none/f', 'none/g/h',
+                 'dirs/f', 'dirs/g/h', 'stars/f', 'stars/bf', 'stars/a/f', 'stars/a/k', 'stars/a/b/k', 'stars/k'):
         write(root / name)
     for name in (',dir/f', '.-dir/f', '..dir/f'):
         write(root / name)
@@ -195,7 +198,7 @@ IGNORE_PLACES = [
     ('.', ['.', 'links/ld', 'nested/../sub']), ('nested/sub', ['']), ('.', ['-L']), ('.', ['-a', '.', 'links/ld', 'sub/..']), ('.', ['-0']), ('..', []),
 ]
 EXCLUDES = [
-    ['*.txt'], ['sub'], ['sub/'], ['/sub'], ['sub/*.txt'], ['/s*'], ['**/x'], ['x/'], ['{a,b}*'], ['*.t[xy]t', '!keep*'], ['sizes/s?'], ['order/**'],
+    ['*.txt'], ['sub'], ['sub/'], ['/sub'], ['sub/*.txt'], ['/s*'], ['**/x'], ['x/'], ['{a,b}*'], ['{sub,order}/{**}/f'], ['{sub/**,order/**}/f'], ['{order,sub}/**{,/x}'], ['{*,}*.{o,txt}'], ['*.t[xy]t', '!keep*'], ['sizes/s?'], ['order/**'],
     [''], [' '], ['!'], ['#hash'], ['!bang'], ['-dash'], ['sub/x/deep_up.txt'], ['*[ab]'], ['a{b'], ['[ab'], ['*'], ['.git'],
 ]
 REGEXES = [
@@ -210,7 +213,7 @@ BAD_REGEXES = ['[a-', '(a', 'a)', '*a', 'a{3,1}', '\\', r'\q', '[z-a]', r'[\d-z]
 GLOBS = [
     '*.txt', '*.{txt,o}', '?c?', '[ab]c*', '**/*.txt', 'sub/**', '**/sub/**', '*/x', '{,a}c1', '[!a]*', '[^a]c*', '*.TXT', '.h*', r'\*', '{a,{b,c}}*', '**',
     '*', 's**4', '*[0-4]', 'keep.?', '[a-]*', '[]a]*', 'É*', '??.txt', '{sub,q}/**/*', '**/work/**/s1', 'a**/b', '{**/s1,s2}',
-    '{x,**}b', '{x,**}?[!]]b',
+    '{x,**}b', '{x,**}?[!]]b', '**/',
 ]
 BAD_GLOBS = ['[a', '{a', 'a}', 'a\\']
 SIZES = ['1k', '+1k', '-1k', '1ki', '+1ki', '-1kb', '+0b', '0b', '+1m', '+2MB', '-2mib', '999B', '+1g', '-1t']
