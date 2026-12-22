@@ -2468,6 +2468,43 @@ partial def main(acc: u64, q: u64) : u64 :=
   if v1 > 0 then 0 else
   main(acc, q)
 ''', [((0, 1), 0), ((7, 9), 0)]),
+    # x64: a promoted ByteBuf length lives in a register that a push advances; a let keeps the value it read.
+    'buf_len_let': ('''
+partial def lp(b: ByteBuf, s: Bytes, i: u64, n: u64) : ByteBuf
+  requires byteLen(s) <= 1024
+:=
+  if byteLen(s) + 8 > byteBufCap(b) then b else
+  if i >= n || byteBufLen(b) > byteLen(s) then b else
+  let v := byteBufLen(b);
+  let b1 := byteBufPush64(b, 5);
+  let b2 := if byteBufLen(b1) >= 8 then byteBufSet64(b1, 0, v) else b1;
+  lp(b2, s, Bit.add(i, 1), n)
+
+partial def main(s: Bytes, n: u64, k: u64) : u64
+  requires byteLen(s) <= 1024 && k <= 8
+:=
+  let b := lp(byteBufReserve(byteBuf(0), 2048), s, 0, n);
+  let r := if byteBufLen(b) >= k * 8 + 8 then byteBufGet64(b, k) else 99;
+  let d := byteBufDrop(b);
+  r
+''', [((bytes(64), 5, 0), 32), ((bytes(64), 1, 0), 0), ((bytes(64), 5, 4), 5), ((bytes(64), 5, 5), 99), ((bytes(16), 9, 0), 16)]),
+    'buf_len_arg': ('''
+partial def lp(b: ByteBuf, s: Bytes, i: u64, n: u64, p: u64) : ByteBuf
+  requires byteLen(s) <= 1024
+:=
+  if byteLen(s) + 8 > byteBufCap(b) then b else
+  if i >= n || byteBufLen(b) > byteLen(s) then b else
+  let v := byteBufLen(b);
+  lp(byteBufPush64(b, p), s, Bit.add(i, 1), n, v)
+
+partial def main(s: Bytes, n: u64, k: u64) : u64
+  requires byteLen(s) <= 1024 && k <= 8
+:=
+  let b := lp(byteBufReserve(byteBuf(0), 2048), s, 0, n, 77);
+  let r := if byteBufLen(b) >= k * 8 + 8 then byteBufGet64(b, k) else 99;
+  let d := byteBufDrop(b);
+  r
+''', [((bytes(64), 5, 0), 77), ((bytes(64), 5, 1), 0), ((bytes(64), 5, 2), 8), ((bytes(64), 5, 4), 24), ((bytes(64), 5, 5), 99)]),
     'overflow_test': ('''
 partial def main(i: u64, n: u64, a: u64, b: u64) : u64 :=
   if i >= n then a else
@@ -2626,7 +2663,8 @@ def run_guard_tests(firec: Path, dis_cmd: list[str], work: Path, rows: list[str]
         cc, launch = native[target]
         driver, exe = work / 'guard-driver.c', work / f'guard-{target}'
         driver.write_text(_guard_c_driver(list(GUARD_KERNELS)))
-        subprocess.run([*cc, '-std=gnu11', '-O1', str(driver), *map(str, objs), '-o', str(exe)], check=True)
+        subprocess.run([*cc, '-std=gnu11', '-O1', str(driver), *map(str, objs), str(ROOT / 'runtime' / 'os.c'),
+                        str(ROOT / 'runtime' / 'heap.c'), '-o', str(exe)], check=True)
         total, bad = 0, []
         for name, (_, cases) in GUARD_KERNELS.items():
             for args, want in cases:
