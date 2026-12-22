@@ -2494,6 +2494,40 @@ partial def main(i: u64, n: u64, a: u64, b: u64, c: u64) : u64 :=
   let y := Float.add(a, x);
   main(Bit.add(i, 1), n, x, y, c)
 ''', [((0, 1, *map(_guard_f64, (3.0, 5.0, 7.0))), _guard_f64(101.0)), ((0, 2, *map(_guard_f64, (3.0, 5.0, 7.0))), _guard_f64(147.0))]),
+    # x64: `if x = 0 then 0 else x - 1` borrows only at 0; the eighth parameter has no register to do it in.
+    'saturating_step': ('''
+partial def main(i: u64, n: u64, a: u64, b: u64) : u64 :=
+  if i >= n then b else
+  main(Bit.add(i, 1), n, Bit.and(i, (if a = 0 then 0 else Bit.sub(a, 1))), a)
+''', [((1, 5, 100, 100), 0), ((0, 1, 9, 5), 9), ((7, 9, 1, 5), 0), ((7, 10, 0, 5), 0)]),
+    'saturating_swap': ('''
+partial def main(i: u64, n: u64, a: u64, b: u64) : u64 :=
+  if i >= n then b else
+  main(Bit.add(i, 1), n, b, (if a = 0 then 0 else Bit.sub(a, 1)))
+''', [((0, 1, a, 9), max(a - 1, 0)) for a in (0, 1, 2, 5)] + [((0, 2, 7, b), max(b - 1, 0)) for b in (0, 1, 2)]),
+    'saturating_stacked': ('''
+partial def main(i: u64, n: u64, a: u64, b: u64, c: u64, d: u64, r: u64, k: u64) : u64 :=
+  if i >= n then r else
+  let v := k;
+  main(Bit.add(i, 1), n, a, b, c, d, Bit.add(v, (if k = 0 then 0 else Bit.sub(k, 1))), k)
+''', [((0, 3, 2, 3, 4, 5, 6, 9), 17), ((0, 3, 2, 3, 4, 5, 6, 0), 0), ((0, 3, 2, 3, 4, 5, 6, 1), 1), ((3, 3, 2, 3, 4, 5, 6, 1), 6)]),
+    # x64: a comparison used as a value writes only its destination. The four outcomes are 0, 1, 2 and 3.
+    'compare_value': ('''
+partial def main(i: u64, n: u64, a: u64, b: u64, r: u64) : u64 :=
+  if i >= n then r else
+  let z := 0;
+  if Float.cmp(a, b) = 0 then z else
+  main(Bit.add(i, 1), n, a, b, Bit.add(z, Bit.add(Bit.shl(Float.cmp(a, b), 4), Float.cmp(b, a))))
+''', [((0, 2, _guard_f64(x), _guard_f64(y), 9), w) for x, y, w in ((1.0, 2.0, 0), (2.0, 1.0, 32), (2.0, 2.0, 17), (float('nan'), 2.0, 51))]),
+    'compare_beside': ('''
+partial def main(m: MutBytes, i: u64, n: u64, a: u64, b: u64) : u64
+  requires byteLen(m) >= 64
+:=
+  if i >= n then b else
+  let z := 0;
+  if Float.cmp(b, b) = 0 then z else
+  main(m, Bit.add(i, 1), n, z, a)
+''', [(((bytes(64), bytes(64)), 0, n, _guard_f64(3.0), _guard_f64(5.0)), w) for n, w in ((0, _guard_f64(5.0)), (1, _guard_f64(3.0)), (2, 0), (5, 0))]),
     # ARM64: a comparison constant loaded in one arm is not loaded in the other.
     'compare_constant': ('''
 partial def main(i: u64, n: u64, a: u64, b: u64, k: u64) : u64 :=
