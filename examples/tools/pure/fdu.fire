@@ -395,22 +395,22 @@ def statAt(dir: u64, name: Bytes, out: MutStat, follow: bool) : u64 uses [Io] :=
   catch Io.Failure then 12
 
 -- What openDir returns: a descriptor or, on macOS, where Dir.readbulk needs one, a stream
--- handle, which is above 65535. An error id comes with noDir() added.
-def noDir() : u64 := 4294967296
+-- handle, which is above 65535 and below 2^63. An error id comes with noDir() added.
+def noDir() : u64 := 9223372036854775808
 def isStream(d: u64) : bool := d > 65535
 
 -- A handler's value is the result of the whole function, not of the `let`.
 def openDir(at: u64, path: Bytes, follow: bool, stream: bool) : u64 uses [Io, Dir] :=
   let flags := Io.O_RDONLY + Io.O_DIRECTORY + (if follow then 0 else Io.O_NOFOLLOW);
   let fd := try Io.openat(at, path, flags, 0)
-            catch Io.Missing then 4294967296 + 9
-            catch Io.Denied then 4294967296 + 10
-            catch Io.Invalid then 4294967296 + 11
-            catch Io.Failure then 4294967296 + 12;
+            catch Io.Missing then 9223372036854775808 + 9
+            catch Io.Denied then 9223372036854775808 + 10
+            catch Io.Invalid then 9223372036854775808 + 11
+            catch Io.Failure then 9223372036854775808 + 12;
   if !stream then fd else
   try Dir.fdopendir(fd)
-  catch Io.Invalid then (let c := closeFd(fd); 4294967296 + 11)
-  catch Io.Failure then (let c := closeFd(fd); 4294967296 + 12)
+  catch Io.Invalid then (let c := closeFd(fd); 9223372036854775808 + 11)
+  catch Io.Failure then (let c := closeFd(fd); 9223372036854775808 + 12)
 
 def dirFd(d: u64) : u64 uses [Dir] :=
   if !isStream(d) then d else
@@ -968,8 +968,8 @@ partial def parseArgs(cfg: ByteBuf, i: u64, options: bool) : ByteBuf uses [Cli, 
   let skip := setting(byteBufBytes(c), cSkipArg());
   parseArgs(cfgSet(c, cSkipArg(), 0), if skip != 0 then i + 2 else i + 1, options)
 
--- GNU du takes its unit from the environment when no flag sets one. Fire has no getenv, so on
--- Linux read the process's own environment block; elsewhere the platform default applies.
+-- du takes its unit from the environment when no flag sets one: GNU du from the first of three
+-- variables that is set, BSD du from BLOCKSIZE, which is at least 512 there.
 
 partial def envValue(env: Bytes, i: u64, name: Bytes) : u64 :=
   if i >= byteLen(env) then none() else
@@ -977,24 +977,22 @@ partial def envValue(env: Bytes, i: u64, name: Bytes) : u64 :=
   let end := nulFrom(env, i);
   if end >= byteLen(env) then none() else envValue(env, end + 1, name)
 
-partial def unitFromEnv(cfg: ByteBuf) : ByteBuf uses [Io] :=
-  if setting(byteBufBytes(cfg), cBlockSet()) != 0 then cfg
-  else if isMac() then cfgSet(cfg, cBlock(), 512)
-  else if !isLinux() then cfg
-  else
-  let fd := openRead(lit("/proc/self/environ"));
-  if fd = none() then cfg else
-  let env := readAll(fd, byteBuf(0));
-  let c := closeFd(fd);
-  let posix := envValue(byteBufBytes(env), 0, lit("POSIXLY_CORRECT="));
-  let base := cfgSet(cfg, cBlock(), if posix != none() then 512 else 1024);
-  let v1 := envValue(byteBufBytes(env), 0, lit("DU_BLOCK_SIZE="));
-  let v2 := if v1 != none() then v1 else envValue(byteBufBytes(env), 0, lit("BLOCK_SIZE="));
+partial def unitFromEnv(cfg: ByteBuf) : ByteBuf uses [Cli, Io] :=
+  if setting(byteBufBytes(cfg), cBlockSet()) != 0 then cfg else
+  let env := byteBuf(0);
+  let n := Cli.environ(mutBuf(env));
+  let posix := isMac() || envValue(byteBufBytes(env), 0, lit("POSIXLY_CORRECT=")) != none();
+  let base := cfgSet(cfg, cBlock(), if posix then 512 else 1024);
+  let v1 := if isMac() then none() else envValue(byteBufBytes(env), 0, lit("DU_BLOCK_SIZE="));
+  let v2 := if v1 != none() || isMac() then v1 else envValue(byteBufBytes(env), 0, lit("BLOCK_SIZE="));
   let v3 := if v2 != none() then v2 else envValue(byteBufBytes(env), 0, lit("BLOCKSIZE="));
   if v3 > byteBufLen(env) then base else
   let end := nulFrom(byteBufBytes(env), v3);
   if end < v3 || end > byteBufLen(env) then base else
-  setBlockSize(base, byteBufSlice(env, v3, end))
+  let set := setBlockSize(base, byteBufSlice(env, v3, end));
+  if !isMac() then set
+  else if setting(byteBufBytes(set), cBlockSet()) = 0 || setting(byteBufBytes(set), cBlock()) < 512 then cfgSet(cfgSet(set, cBlock(), 512), cSuffix(), 0)
+  else cfgSet(set, cSuffix(), 0)
 
 -- Settings that depend on more than one option.
 partial def settle(cfg: ByteBuf) : ByteBuf uses [Cli, Io] :=
