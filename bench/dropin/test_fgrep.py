@@ -2,9 +2,11 @@
 import argparse
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import tempfile
+import time
 
 
 def resolve_bin(arg):
@@ -101,6 +103,26 @@ def build_fixtures(root):
     (sub / 'other.txt').write_bytes(b'no match here\n')
 
 
+def check_pattern_scaling(candidate):
+    """32 times the patterns must not take anywhere near 32 times as long."""
+    rng = random.Random(11)
+    words = [''.join(rng.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(7)) for _ in range(1600)]
+    text = '\n'.join(' '.join(rng.choice(words)[:6] for _ in range(8)) for _ in range(20000)).encode()
+    for mode, suffix in (('-F', 'q'), ('-E', 'q+')):
+        best = {}
+        for count in (50, 1600):
+            args = [str(candidate), mode, '-c'] + [arg for word in words[:count] for arg in ('-e', word + suffix)]
+            for _ in range(3):
+                start = time.perf_counter()
+                result = subprocess.run(args, input=text, capture_output=True, timeout=60)
+                elapsed = time.perf_counter() - start
+                best[count] = min(best.get(count, elapsed), elapsed)
+                if result.returncode not in (0, 1) or result.stderr:
+                    raise AssertionError(f'{mode} with {count} patterns: rc {result.returncode} {result.stderr[:200]!r}')
+        if best[1600] > 12 * best[50]:
+            raise AssertionError(f'{mode}: 1600 patterns took {best[1600]:.2f} s, 50 took {best[50]:.2f} s')
+
+
 def run_suite(candidate):
     ref_grep = find_ref_grep()
     rg_mode = is_ripgrep(candidate)
@@ -115,6 +137,16 @@ def run_suite(candidate):
         env = make_env(home)
 
         # Tuple: (label, args, stdin_data, sort_for_dir, grep_only)
+        rng = random.Random(7)
+        words = [''.join(rng.choice('abcdef') for _ in range(rng.randint(2, 6))) + rng.choice(['', '', '1']) for _ in range(400)]
+        (work / 'words.txt').write_text('\n'.join(' '.join(rng.choice(words) + rng.choice(['', 'Q', '_'])
+                                                           for _ in range(rng.randint(0, 6))) for _ in range(600)) + '\n')
+        (work / 'edges.txt').write_text('ab b\nabb bb\nb_b\na b c\nabc\nc c\n\nbbb\n-b-\nca\nb c')
+        (work / 'dense.txt').write_text('\n'.join(''.join(rng.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(300)) + rng.choice(['', ' xy'])
+                                                  for _ in range(200)) + '\n')
+        many_fixed = [arg for word in words[:120] for arg in ('-e', word[:4])]
+        many_regex = [arg for word in words[:120] for arg in ('-e', word[:3] + '[0-9_]+')]
+
         cases = [
             # Fixed-string needles: 1B, 3B, 12B, 32B + large buffer / no-EOL
             ('-F 1B needle', ['-F', 'q', 'sample.txt'], None, False, False),
@@ -173,6 +205,27 @@ def run_suite(candidate):
             ('-- pattern starting with dash', ['-F', '--', '-leading_dash_option', 'sample.txt'], None, False, False),
             ('-e pattern starting with dash', ['-F', '-e', '-leading_dash_option', 'sample.txt'], None, False, False),
 
+            # One automaton searches for every pattern at once
+            ('-F many patterns', ['-F', '-n', *many_fixed, 'words.txt'], None, False, False),
+            ('-F many patterns -o', ['-F', '-o', *many_fixed, 'words.txt'], None, False, False),
+            ('-F many patterns -w', ['-F', '-w', *many_fixed, 'words.txt'], None, False, False),
+            ('-F many patterns -i -v', ['-F', '-i', '-v', '-c', *many_fixed, 'words.txt'], None, False, False),
+            ('-F with an empty pattern', ['-F', '-c', '-e', 'zzzz', '-e', '', 'words.txt'], None, False, False),
+            ('-F -x with several patterns', ['-F', '-x', '-n', '-e', words[3], '-e', words[70], 'words.txt'], None, False, False),
+            ('-E many patterns', ['-E', '-n', *many_regex, 'words.txt'], None, False, True),
+            ('-E many patterns -o', ['-E', '-o', *many_regex, 'words.txt'], None, False, True),
+            ('-w regex', ['-E', '-w', '-n', '[a-f]+[0-9]?', 'words.txt'], None, False, True),
+            ('end anchor before start anchor', ['-E', '-n', 'zz|$^', 'edges.txt'], None, False, True),
+            ('-w after a longer word', ['-E', '-w', '-c', 'b+', 'edges.txt'], None, False, True),
+            ('-w -o next to other matches', ['-E', '-w', '-o', '-n', 'a+|b', 'edges.txt'], None, False, True),
+            ('-w at the end of a line', ['-E', '-w', '-n', 'c$|^a', 'edges.txt'], None, False, True),
+            ('anchors inside alternatives', ['-E', '-o', '-n', '^a|b$|c c', 'edges.txt'], None, False, True),
+            ('-o prefers the longest match', ['-E', '-o', 'a|ab|abc|b c', 'edges.txt'], None, False, True),
+            # More states than the automaton can hold at once
+            ('state table refills', ['-E', '-c', '[a-m][a-z]{11}[n-z]', 'dense.txt'], None, False, True),
+            ('state table refills -o', ['-E', '-o', '[a-m][a-z]{11}[n-z]', 'dense.txt'], None, False, True),
+            ('state table refills -w', ['-E', '-w', '-c', '([a-m][a-z]{9}[n-z] ?)+', 'dense.txt'], None, False, True),
+
             # Stdin & empty file
             ('stdin implicit', ['-F', 'needle'], b'miss\nneedle one\nmiss2\nneedle two\n', False, False),
             ('stdin explicit -', ['-n', '-F', 'needle', '-'], b'first\nneedle line\n', False, False),
@@ -224,6 +277,10 @@ def run_suite(candidate):
                     f'expected={ref.stdout[:300]!r}\ngot     ={cand.stdout[:300]!r}'
                 )
             passed += 1
+
+    if not candidate.samefile(ref_grep):  # BSD grep takes 32 times as long
+        check_pattern_scaling(candidate)
+        passed += 1
 
     if rg_mode:
         print(f'NOTE: candidate is ripgrep (rg); skipped {skipped_rg} POSIX-grep-only cases '

@@ -78,12 +78,6 @@ def isCntrl(c: u64) : bool := c < 32 || c = 127
 
 def isPunct(c: u64) : bool := isGraph(c) && !isAlnum(c)
 
-partial def byteEqualFold(a: Bytes, aOff: u64, b: Bytes, bOff: u64, n: u64) : bool :=
-  if n = 0 then true else
-  if aOff >= byteLen(a) || bOff >= byteLen(b) then false else
-  if toLower(byteGet(a, aOff)) != toLower(byteGet(b, bOff)) then false else
-  byteEqualFold(a, aOff + 1, b, bOff + 1, n - 1)
-
 partial def strEq(a: Bytes, b: Bytes) : bool :=
   let la := byteLen(a);
   let lb := byteLen(b);
@@ -1457,462 +1451,461 @@ partial def checkMustBOL(prog: Bytes, nfaOff: u64, nid: u64, depth: u64) : bool 
   else false
 
 -- ============================================================================
--- Section 5: Thompson NFA Simulator
+-- Section 5: Lazy DFA
 -- ============================================================================
+-- One automaton answers "does this line match" (AUTO_LINE). With -o a second
+-- one finds the longest match at a position (AUTO_LONG). Both share a buffer.
+--
+-- A state is a set of NFA nodes that wait for the next byte: CHAR, ANY, CLASS,
+-- and EOL or EOW, which wait to see what follows. A line automaton may start a
+-- match at every byte, so the nodes reached from the root belong to every
+-- state. They are kept once, in the root lists, and left out of the states.
+--
+-- An entry of the transition table is the offset of the next state's row, which
+-- is a multiple of 1024. Smaller offsets are codes: 0 is not computed yet, 1024
+-- is a dead end and 2048 is a match. AUTO_LONG adds 1 when the match may end
+-- after the byte and 2 when it may end before it. When the table or the node
+-- lists are full, the automaton forgets all states but the current one.
+--
+-- Header words at AUTO_LINE and AUTO_LONG:
+--   0 first row, 1 max states, 2 states, 3 state info, 4 hash slots, 5 hash
+--   mask, 6 node lists, 7 list capacity, 8 list words used, 9 no restart (only
+--   the start position begins a match), 10 longest, 11..13 start entries,
+--   14..15 row of the state without nodes of its own (after a word character or
+--   the like, after any other byte)
+-- Words shared by both, at 128:
+--   0 has BOW or EOW, 1 has EOL or EOW, 2..3 root lists, 4..5 their lengths,
+--   6 root membership bytes, 7..8 root lists match at the end of the line, 9
+--   number of NFA nodes
+-- State info: list start, list length, flags, matches at the end of the line.
+-- Flags: 1 start of line, 2 after a non-word byte, 4 a match may end here.
+def AUTO_LINE() : u64 := 0
+def AUTO_LONG() : u64 := 64
 
+-- Offsets are computed with wrapping arithmetic; every access checks its bounds.
+def word(off: u64, k: u64) : u64 := Bit.add(off, Bit.mul(k, 4))
+
+def dGet(d: MutBytes, off: u64) : u64 :=
+  if byteLen(d) >= 4 && off <= byteLen(d) - 4 then byteGet32(d, off) else 0
+
+def dSet(d: MutBytes, off: u64, v: u64) : u64 :=
+  if byteLen(d) >= 4 && off <= byteLen(d) - 4 then writeU32(d, off, v) else 0
+
+def hGet(d: MutBytes, h: u64, i: u64) : u64 :=
+  if h <= 64 && i < 16 && byteLen(d) >= 4096 then byteGet32(d, h + i * 4) else 0
+
+def hSet(d: MutBytes, h: u64, i: u64, v: u64) : u64 :=
+  if h <= 64 && i < 16 && byteLen(d) >= 4096 then writeU32(d, h + i * 4, v) else 0
+
+def rGet(d: MutBytes, i: u64) : u64 :=
+  if i < 16 && byteLen(d) >= 4096 then byteGet32(d, 128 + i * 4) else 0
+
+def rSet(d: MutBytes, i: u64, v: u64) : u64 :=
+  if i < 16 && byteLen(d) >= 4096 then writeU32(d, 128 + i * 4, v) else 0
+
+def infoOff(d: MutBytes, h: u64, row: u64) : u64 :=
+  let base := hGet(d, h, 0);
+  let info := hGet(d, h, 3);
+  if row < base || row > 4294967295 then info else Bit.add(info, (row - base) / 1024 * 16)
+
+-- One generation of the simulator: an empty list, an empty worklist.
 partial def simZeroSeen(work: MutBytes, seenOff: u64, k: u64, numNodes: u64) : u64 :=
   if k >= numNodes || numNodes > 1000000 || seenOff > byteLen(work) || k * 4 + 4 > byteLen(work) - seenOff then 0 else
   let w := writeU32(work, seenOff + k * 4, 0);
   simZeroSeen(work, seenOff, k + 1, numNodes)
 
-partial def simNextGen(work: MutBytes) : u64 :=
+partial def simBegin(work: MutBytes) : u64 :=
+  let uc := simSet(work, 0, 0);
+  let uw := simSet(work, 2, 0);
+  let um := simSet(work, 4, 0);
   let g := simGet(work, 3);
-  if g < 4000000000 then (let u := simSet(work, 3, g + 1); g + 1) else (
+  if g < 4000000000 then simSet(work, 3, g + 1) else (
     let z := simZeroSeen(work, simGet(work, 8), 0, simGet(work, 10));
-    let u := simSet(work, 3, 1);
-    1
+    simSet(work, 3, 1)
   )
 
-def simPushWork(work: MutBytes, nid: u64, numNodes: u64, gen: u64, seenOff: u64, workOff: u64) : u64 :=
-  if nid >= numNodes || numNodes > 1000000 || seenOff > byteLen(work) || workOff > byteLen(work) then 0 else
-  if nid * 4 + 4 > byteLen(work) - seenOff then 0 else
-  let sPos := seenOff + nid * 4;
-  if readU32Mut(work, sPos) = gen then 0 else
-  let ws := writeU32(work, sPos, gen);
-  let wCnt := simGet(work, 2);
-  if wCnt >= numNodes || wCnt * 4 + 4 > byteLen(work) - workOff then 0 else
-  let wPos := workOff + wCnt * 4;
-  let wp := writeU32(work, wPos, nid);
-  simSet(work, 2, wCnt + 1)
+-- Marks a node as seen in this generation; false when it already was.
+def simMark(work: MutBytes, nid: u64) : bool :=
+  let seenOff := simGet(work, 8);
+  if nid >= simGet(work, 10) || nid >= 1000000 || seenOff > byteLen(work) || nid * 4 + 4 > byteLen(work) - seenOff then false else
+  let gen := simGet(work, 3);
+  if readU32Mut(work, seenOff + nid * 4) = gen then false else
+  let w := writeU32(work, seenOff + nid * 4, gen);
+  true
 
-partial def nfaCloseLoop(prog: Bytes, work: MutBytes, line: Bytes, lStart: u64, lEnd: u64, pos: u64) : u64
-  requires lStart <= pos && pos <= lEnd && lEnd <= byteLen(line)
-:=
+-- slot 0 appends to the node list, slot 2 to the worklist, slot 1 to the next list.
+def simAppend(work: MutBytes, slot: u64, nid: u64) : u64 :=
+  let off := simGet(work, if slot = 0 then 5 else if slot = 1 then 6 else 7);
+  let cnt := simGet(work, slot);
+  if cnt >= simGet(work, 10) || cnt >= 1000000 || off > byteLen(work) || cnt * 4 + 4 > byteLen(work) - off then 0 else
+  let w := writeU32(work, off + cnt * 4, nid);
+  simSet(work, slot, cnt + 1)
+
+def simPush(work: MutBytes, nid: u64) : u64 :=
+  if simMark(work, nid) then simAppend(work, 2, nid) else 0
+
+def simNode(work: MutBytes, list: u64, k: u64) : u64 :=
+  let off := simGet(work, list);
+  if k >= 1000000 || off > byteLen(work) || k * 4 + 4 > byteLen(work) - off then 4294967295 else
+  readU32Mut(work, off + k * 4)
+
+-- Follows every edge that takes no byte. ctx says what is known about this
+-- position: 1 start of line, 2 after a non-word byte or at the start of the
+-- line, 4 before a non-word byte or at the end of the line, 8 end of line.
+partial def closeNodes(prog: Bytes, work: MutBytes, ctx: u64) : u64 :=
   let wCnt := simGet(work, 2);
   if wCnt = 0 then 0 else
-  let numNodes := simGet(work, 10);
+  let uw := simSet(work, 2, wCnt - 1);
+  let nid := simNode(work, 7, wCnt - 1);
   let nfaOff := simGet(work, 13);
-  let workOff := simGet(work, 7);
-  let curOff := simGet(work, 5);
-  let seenOff := simGet(work, 8);
-  let gen := simGet(work, 3);
-  let nw := wCnt - 1;
-  let uw := simSet(work, 2, nw);
-  if numNodes > 1000000 || nw >= numNodes || workOff > byteLen(work) || nw * 4 + 4 > byteLen(work) - workOff then 0 else
-  let wPos := workOff + nw * 4;
-  let nid := readU32Mut(work, wPos);
-  if nid >= numNodes then nfaCloseLoop(prog, work, line, lStart, lEnd, pos) else
   let op := nfaNodeOp(prog, nfaOff, nid);
-  if op = 0 then (
-    let um := simSet(work, 4, 1);
-    nfaCloseLoop(prog, work, line, lStart, lEnd, pos)
-  ) else if op <= 3 then (
-    let cCnt := simGet(work, 0);
-    let ac := if cCnt < numNodes && curOff <= byteLen(work) && cCnt * 4 + 4 <= byteLen(work) - curOff then (
-                let wc := writeU32(work, curOff + cCnt * 4, nid);
-                simSet(work, 0, cCnt + 1)
-              ) else 0;
-    nfaCloseLoop(prog, work, line, lStart, lEnd, pos)
-  ) else if op = 4 then (
-    let o2 := nfaNodeOut2(prog, nfaOff, nid);
-    let o1 := nfaNodeOut1(prog, nfaOff, nid);
-    let p2 := simPushWork(work, o2, numNodes, gen, seenOff, workOff);
-    let p1 := simPushWork(work, o1, numNodes, gen, seenOff, workOff);
-    nfaCloseLoop(prog, work, line, lStart, lEnd, pos)
-  ) else if op = 5 then (
-    let p := if pos = lStart then simPushWork(work, nfaNodeOut1(prog, nfaOff, nid), numNodes, gen, seenOff, workOff) else 0;
-    nfaCloseLoop(prog, work, line, lStart, lEnd, pos)
-  ) else if op = 6 then (
-    let p := if pos = lEnd then simPushWork(work, nfaNodeOut1(prog, nfaOff, nid), numNodes, gen, seenOff, workOff) else 0;
-    nfaCloseLoop(prog, work, line, lStart, lEnd, pos)
-  ) else if op = 7 then (
-    let ok := pos = lStart || !isWordChar(byteGet(line, pos - 1));
-    let p := if ok then simPushWork(work, nfaNodeOut1(prog, nfaOff, nid), numNodes, gen, seenOff, workOff) else 0;
-    nfaCloseLoop(prog, work, line, lStart, lEnd, pos)
-  ) else if op = 8 then (
-    let ok := pos = lEnd || !isWordChar(byteGet(line, pos));
-    let p := if ok then simPushWork(work, nfaNodeOut1(prog, nfaOff, nid), numNodes, gen, seenOff, workOff) else 0;
-    nfaCloseLoop(prog, work, line, lStart, lEnd, pos)
-  ) else (
-    let p := simPushWork(work, nfaNodeOut1(prog, nfaOff, nid), numNodes, gen, seenOff, workOff);
-    nfaCloseLoop(prog, work, line, lStart, lEnd, pos)
-  )
+  let u := if op = 0 then simSet(work, 4, 1)
+           else if op <= 3 then simAppend(work, 0, nid)
+           else if op = 4 then (
+             let p2 := simPush(work, nfaNodeOut2(prog, nfaOff, nid));
+             simPush(work, nfaNodeOut1(prog, nfaOff, nid))
+           ) else if op = 5 then (if ctx % 2 != 0 then simPush(work, nfaNodeOut1(prog, nfaOff, nid)) else 0)
+           else if op = 6 then (if ctx / 8 % 2 != 0 then simPush(work, nfaNodeOut1(prog, nfaOff, nid)) else simAppend(work, 0, nid))
+           else if op = 7 then (if ctx / 2 % 2 != 0 then simPush(work, nfaNodeOut1(prog, nfaOff, nid)) else 0)
+           else if op = 8 then (if ctx / 4 % 2 != 0 then simPush(work, nfaNodeOut1(prog, nfaOff, nid)) else simAppend(work, 0, nid))
+           else simPush(work, nfaNodeOut1(prog, nfaOff, nid));
+  closeNodes(prog, work, ctx)
 
-partial def nfaStepBytesLoop(prog: Bytes, work: MutBytes, k: u64, cCnt: u64, c: u64, cFold: u64) : u64 :=
+-- Appends the successors of cur[k..cCnt) on byte c to the next list.
+partial def stepNodes(prog: Bytes, work: MutBytes, k: u64, cCnt: u64, c: u64) : u64 :=
   if k >= cCnt || k >= 1000000 then 0 else
-  let numNodes := simGet(work, 10);
+  let nid := simNode(work, 5, k);
   let nfaOff := simGet(work, 13);
-  let clsOff := simGet(work, 14);
-  let curOff := simGet(work, 5);
-  let nextOff := simGet(work, 6);
-  if curOff > byteLen(work) || k * 4 + 4 > byteLen(work) - curOff then 0 else
-  let cPos := curOff + k * 4;
-  let nid := readU32Mut(work, cPos);
   let op := nfaNodeOp(prog, nfaOff, nid);
   let arg := nfaNodeArg(prog, nfaOff, nid);
-  let hit := if op = 1 then cFold = arg
+  let clsOff := simGet(work, 14);
+  let hit := if op = 1 then (if simGet(work, 12) != 0 then toLower(c) else c) = arg
              else if op = 2 then c != 10
              else if op = 3 then (
                arg < 100000 && c < 256 && clsOff <= byteLen(prog) &&
                arg * 256 + c < byteLen(prog) - clsOff &&
                byteGet(prog, clsOff + arg * 256 + c) != 0
              ) else false;
-  let addN := if hit then (
-                let nCnt := simGet(work, 1);
-                if nCnt < numNodes && numNodes <= 1000000 && nextOff <= byteLen(work) && nCnt * 4 + 4 <= byteLen(work) - nextOff then (
-                  let wn := writeU32(work, nextOff + nCnt * 4, nfaNodeOut1(prog, nfaOff, nid));
-                  simSet(work, 1, nCnt + 1)
-                ) else 0
-              ) else 0;
-  nfaStepBytesLoop(prog, work, k + 1, cCnt, c, cFold)
+  let a := if hit then simAppend(work, 1, nfaNodeOut1(prog, nfaOff, nid)) else 0;
+  stepNodes(prog, work, k + 1, cCnt, c)
 
-partial def simSeedNextToWork(work: MutBytes, k: u64, nCnt: u64, numNodes: u64, gen: u64, nextOff: u64, seenOff: u64, workOff: u64) : u64 :=
-  if k >= nCnt || k >= 1000000 || nextOff > byteLen(work) || k * 4 + 4 > byteLen(work) - nextOff then 0 else
-  let nPos := nextOff + k * 4;
-  let nid := readU32Mut(work, nPos);
-  let p := simPushWork(work, nid, numNodes, gen, seenOff, workOff);
-  simSeedNextToWork(work, k + 1, nCnt, numNodes, gen, nextOff, seenOff, workOff)
+partial def pushNext(work: MutBytes, k: u64, nCnt: u64) : u64 :=
+  if k >= nCnt || k >= 1000000 then 0 else
+  let p := simPush(work, simNode(work, 6, k));
+  pushNext(work, k + 1, nCnt)
 
-partial def nfaUnanchoredLoop(prog: Bytes, work: MutBytes, line: Bytes, lStart: u64, lEnd: u64, pos: u64, mustBOL: u64) : bool
-  requires lStart <= pos && pos <= lEnd && lEnd <= byteLen(line)
-:=
-  let numNodes := simGet(work, 10);
-  let rootStart := simGet(work, 11);
-  let gen := simNextGen(work);
-  let uc := simSet(work, 0, 0);
-  let uw := simSet(work, 2, 0);
-  let um := simSet(work, 4, 0);
-  let seenOff := simGet(work, 8);
-  let workOff := simGet(work, 7);
-  let nextOff := simGet(work, 6);
-  let nCnt := simGet(work, 1);
-  let s1 := simSeedNextToWork(work, 0, nCnt, numNodes, gen, nextOff, seenOff, workOff);
-  let s2 := if pos = lStart || mustBOL = 0 then simPushWork(work, rootStart, numNodes, gen, seenOff, workOff) else 0;
-  let cl := nfaCloseLoop(prog, work, line, lStart, lEnd, pos);
-  if simGet(work, 4) != 0 then true else
-  let curCnt := simGet(work, 0);
-  if pos >= lEnd || (mustBOL != 0 && curCnt = 0) then false else
-  let c := byteGet(line, pos);
-  let ig := simGet(work, 12);
-  let cFold := if ig != 0 then toLower(c) else c;
-  let un := simSet(work, 1, 0);
-  let st := nfaStepBytesLoop(prog, work, 0, curCnt, c, cFold);
-  nfaUnanchoredLoop(prog, work, line, lStart, lEnd, pos + 1, mustBOL)
+-- Copies dfa[off..off + 4 * cnt) to the node list.
+partial def loadList(dfa: MutBytes, work: MutBytes, off: u64, k: u64, cnt: u64) : u64 :=
+  if k >= cnt || k >= 1000000 then 0 else
+  let a := simAppend(work, 0, dGet(dfa, word(off, k)));
+  loadList(dfa, work, off, k + 1, cnt)
 
-partial def nfaMatchLine(prog: Bytes, work: MutBytes, line: Bytes, lStart: u64, lEnd: u64) : bool
-  requires lStart <= lEnd && lEnd <= byteLen(line)
-:=
-  let un := simSet(work, 1, 0);
-  nfaUnanchoredLoop(prog, work, line, lStart, lEnd, lStart, cfgGet(prog, 21))
+-- Adds the nodes of another state that this one does not hold yet.
+partial def uniteList(dfa: MutBytes, work: MutBytes, off: u64, k: u64, cnt: u64) : u64 :=
+  if k >= cnt || k >= 1000000 then 0 else
+  let nid := dGet(dfa, word(off, k));
+  let a := if simMark(work, nid) then simAppend(work, 0, nid) else 0;
+  uniteList(dfa, work, off, k + 1, cnt)
 
-partial def nfaAnchoredLoop(prog: Bytes, work: MutBytes, line: Bytes, lStart: u64, lEnd: u64, pos: u64, startPos: u64, bestEndPlusOne: u64) : u64
-  requires lStart <= startPos && startPos <= pos && pos <= lEnd && lEnd <= byteLen(line)
-:=
-  let numNodes := simGet(work, 10);
-  let rootStart := simGet(work, 11);
-  let gen := simNextGen(work);
-  let uc := simSet(work, 0, 0);
-  let uw := simSet(work, 2, 0);
-  let um := simSet(work, 4, 0);
-  let seenOff := simGet(work, 8);
-  let workOff := simGet(work, 7);
-  let nextOff := simGet(work, 6);
-  let nCnt := simGet(work, 1);
-  let s1 := simSeedNextToWork(work, 0, nCnt, numNodes, gen, nextOff, seenOff, workOff);
-  let s2 := if pos = startPos then simPushWork(work, rootStart, numNodes, gen, seenOff, workOff) else 0;
-  let cl := nfaCloseLoop(prog, work, line, lStart, lEnd, pos);
-  let nextBest := if simGet(work, 4) != 0 then pos + 1 else bestEndPlusOne;
-  let curCnt := simGet(work, 0);
-  if pos >= lEnd || curCnt = 0 then nextBest else
-  let c := byteGet(line, pos);
-  let ig := simGet(work, 12);
-  let cFold := if ig != 0 then toLower(c) else c;
-  let un := simSet(work, 1, 0);
-  let st := nfaStepBytesLoop(prog, work, 0, curCnt, c, cFold);
-  nfaAnchoredLoop(prog, work, line, lStart, lEnd, pos + 1, startPos, nextBest)
-
-partial def nfaMatchAt(prog: Bytes, work: MutBytes, line: Bytes, lStart: u64, lEnd: u64, startPos: u64) : u64
-  requires lStart <= startPos && startPos <= lEnd && lEnd <= byteLen(line)
-:=
-  let un := simSet(work, 1, 0);
-  nfaAnchoredLoop(prog, work, line, lStart, lEnd, startPos, startPos, 0)
-
--- ============================================================================
--- Section 5b: General Lazy DFA (<= 253 active states, 64 KiB L1-resident table)
--- ============================================================================
--- dfa layout (header at offset 65792):
---   [0..65536)     : u8 trans[state * 256 + byte] (0=unknown, 1=DEAD, 2=MATCH, 3..253=state, 255=fallback)
---   [65536..65792) : u8 acceptEOL[state]
---   [65792..65856) : 8 u64s: 0=numStates, 1=bitsWords, 2=bitStride, 3=hasEOL,
---                            4=startBOL, 5=mustBOL, 6=bitsBase(65856), 7=numNodes
---   [65856..)      : bitsets for states 0..255 (slot 255 is scratch)
-
-def pow2(b: u64) : u64 :=
-  let r0 := if (b / 32) % 2 != 0 then 4294967296 else 1;
-  let r1 := if (b / 16) % 2 != 0 then r0 * 65536 else r0;
-  let r2 := if (b / 8) % 2 != 0 then r1 * 256 else r1;
-  let r3 := if (b / 4) % 2 != 0 then r2 * 16 else r2;
-  let r4 := if (b / 2) % 2 != 0 then r3 * 4 else r3;
-  if b % 2 != 0 then r4 * 2 else r4
-
-def dfaMetaGet(dfa: MutBytes, idx: u64) : u64 :=
-  if idx < 8 && byteLen(dfa) >= 65856 then byteGet64(dfa, 65792 + idx * 8) else 0
-
-def dfaMetaSet(dfa: MutBytes, idx: u64, v: u64) : u64 :=
-  if idx < 8 && byteLen(dfa) >= 65856 then (let w := byteSet64(dfa, 65792 + idx * 8, v); 0) else 0
-
--- Returns 0 if ineligible (contains BOW/EOW), 1 if eligible w/o EOL, 3 if eligible w/ EOL.
-partial def dfaCheckEligibleLoop(prog: Bytes, nfaOff: u64, id: u64, numNodes: u64, hasEol: u64) : u64 :=
-  if id >= numNodes then (if hasEol != 0 then 3 else 1) else
-  let op := nfaNodeOp(prog, nfaOff, id);
-  if op = 7 || op = 8 then 0
-  else dfaCheckEligibleLoop(prog, nfaOff, id + 1, numNodes, if op = 6 then 1 else hasEol)
-
-partial def dfaCloseLoop(prog: Bytes, work: MutBytes, atBOL: u64, atEOL: u64) : u64 :=
-  let wCnt := simGet(work, 2);
-  if wCnt = 0 then 0 else
-  let numNodes := simGet(work, 10);
+-- Pushes what follows each node of the list that waits for the next position.
+partial def pushWaiting(dfa: MutBytes, prog: Bytes, work: MutBytes, off: u64, k: u64, cnt: u64, eol: u64) : u64 :=
+  if k >= cnt || k >= 1000000 then 0 else
+  let nid := dGet(dfa, word(off, k));
   let nfaOff := simGet(work, 13);
-  let workOff := simGet(work, 7);
-  let curOff := simGet(work, 5);
-  let seenOff := simGet(work, 8);
-  let gen := simGet(work, 3);
-  let nw := wCnt - 1;
-  let uw := simSet(work, 2, nw);
-  if numNodes > 2048 || nw >= numNodes || workOff > byteLen(work) || nw * 4 + 4 > byteLen(work) - workOff then 0 else
-  let nid := readU32Mut(work, workOff + nw * 4);
-  if nid >= numNodes then dfaCloseLoop(prog, work, atBOL, atEOL) else
   let op := nfaNodeOp(prog, nfaOff, nid);
-  if op = 0 then (
-    let um := simSet(work, 4, 1);
-    dfaCloseLoop(prog, work, atBOL, atEOL)
-  ) else if op <= 3 || (op = 6 && atEOL = 0) then (
-    let ac := if atEOL = 0 then (
-                let cCnt := simGet(work, 0);
-                if cCnt < numNodes && curOff <= byteLen(work) && cCnt * 4 + 4 <= byteLen(work) - curOff then (
-                  let wc := writeU32(work, curOff + cCnt * 4, nid);
-                  simSet(work, 0, cCnt + 1)
-                ) else 0
-              ) else 0;
-    dfaCloseLoop(prog, work, atBOL, atEOL)
-  ) else if op = 4 then (
-    let p2 := simPushWork(work, nfaNodeOut2(prog, nfaOff, nid), numNodes, gen, seenOff, workOff);
-    let p1 := simPushWork(work, nfaNodeOut1(prog, nfaOff, nid), numNodes, gen, seenOff, workOff);
-    dfaCloseLoop(prog, work, atBOL, atEOL)
-  ) else if op = 5 then (
-    let p := if atBOL != 0 then simPushWork(work, nfaNodeOut1(prog, nfaOff, nid), numNodes, gen, seenOff, workOff) else 0;
-    dfaCloseLoop(prog, work, atBOL, atEOL)
-  ) else if op = 6 then (
-    let p := simPushWork(work, nfaNodeOut1(prog, nfaOff, nid), numNodes, gen, seenOff, workOff);
-    dfaCloseLoop(prog, work, atBOL, atEOL)
-  ) else (
-    let p := simPushWork(work, nfaNodeOut1(prog, nfaOff, nid), numNodes, gen, seenOff, workOff);
-    dfaCloseLoop(prog, work, atBOL, atEOL)
-  )
+  let p := if op = 8 || (op = 6 && eol != 0) then simPush(work, nfaNodeOut1(prog, nfaOff, nid)) else 0;
+  pushWaiting(dfa, prog, work, off, k + 1, cnt, eol)
+
+partial def matchesAtEnd(dfa: MutBytes, prog: Bytes, work: MutBytes, off: u64, cnt: u64, flags: u64) : u64 :=
+  if rGet(dfa, 1) = 0 then 0 else
+  let g := simBegin(work);
+  let p := pushWaiting(dfa, prog, work, off, 0, cnt, 1);
+  let cl := closeNodes(prog, work, flags % 4 + 12);
+  simGet(work, 4)
 
 partial def dfaZeroWords(dfa: MutBytes, off: u64, nWords: u64) : u64 :=
   if nWords = 0 || off > byteLen(dfa) || 8 > byteLen(dfa) - off then 0 else
   let w := byteSet64(dfa, off, 0);
   dfaZeroWords(dfa, off + 8, nWords - 1)
 
-partial def dfaCopyWords(dfa: MutBytes, dstOff: u64, srcOff: u64, nWords: u64) : u64 :=
-  if nWords = 0 || dstOff > byteLen(dfa) || srcOff > byteLen(dfa) ||
-     8 > byteLen(dfa) - dstOff || 8 > byteLen(dfa) - srcOff then 0 else
-  let w := byteSet64(dfa, dstOff, byteGet64(dfa, srcOff));
-  dfaCopyWords(dfa, dstOff + 8, srcOff + 8, nWords - 1)
+-- The nodes of the list that the root lists do not cover, and an order-free hash.
+partial def keepNodes(dfa: MutBytes, work: MutBytes, skip: u64, dst: u64, k: u64, kept: u64, hash: u64) : u64 :=
+  if k >= simGet(work, 0) || k >= 1000000 || kept > 1000000 then Bit.or(Bit.shl(Bit.shr(hash, 32), 32), kept) else
+  let nid := simNode(work, 5, k);
+  let inOff := Bit.add(rGet(dfa, 6), nid);
+  let covered := skip != 0 && inOff < byteLen(dfa) && Bit.and(byteGet(dfa, inOff), skip) != 0;
+  if covered then keepNodes(dfa, work, skip, dst, k + 1, kept, hash) else
+  let w := dSet(dfa, word(dst, kept), nid);
+  let m := Bit.mul(Bit.add(nid, 1), 11400714819323198485);
+  keepNodes(dfa, work, skip, dst, k + 1, kept + 1, Bit.add(hash, Bit.mul(Bit.xor(m, Bit.shr(m, 29)), 13787848793156543929)))
 
-partial def dfaEqWords(dfa: MutBytes, aOff: u64, bOff: u64, nWords: u64) : bool :=
-  if nWords = 0 then true else
-  if aOff > byteLen(dfa) || bOff > byteLen(dfa) ||
-     8 > byteLen(dfa) - aOff || 8 > byteLen(dfa) - bOff then false else
-  if byteGet64(dfa, aOff) != byteGet64(dfa, bOff) then false else
-  dfaEqWords(dfa, aOff + 8, bOff + 8, nWords - 1)
-
-partial def dfaBuildBitsFromCur(dfa: MutBytes, baseOff: u64, bitStride: u64, work: MutBytes, k: u64, cCnt: u64) : u64 :=
-  if k >= cCnt || k >= 2048 then 0 else
-  let curOff := simGet(work, 5);
-  if curOff > byteLen(work) || k * 4 + 4 > byteLen(work) - curOff then 0 else
-  let nid := readU32Mut(work, curOff + k * 4);
-  let wIdx := nid / 64;
-  let bOff := wIdx * 8;
-  let u := if bOff <= bitStride && 8 <= bitStride - bOff && baseOff <= byteLen(dfa) && bOff + 8 <= byteLen(dfa) - baseOff then (
-             let p := pow2(nid % 64);
-             let old := byteGet64(dfa, baseOff + bOff);
-             if (old / p) % 2 = 0 then (let ws := byteSet64(dfa, baseOff + bOff, old + p); 0) else 0
-           ) else 0;
-  dfaBuildBitsFromCur(dfa, baseOff, bitStride, work, k + 1, cCnt)
-
-partial def dfaFindStateLoop(dfa: MutBytes, s: u64, numStates: u64, scratchOff: u64, bitBase: u64, bitStride: u64, bitsWords: u64) : u64 :=
-  if s >= numStates || s >= 254 || bitStride > 256 || bitBase > 1048576 then 0 else
-  if dfaEqWords(dfa, bitBase + s * bitStride, scratchOff, bitsWords) then s else
-  dfaFindStateLoop(dfa, s + 1, numStates, scratchOff, bitBase, bitStride, bitsWords)
-
-partial def dfaExpandWordToCur(work: MutBytes, w: u64, baseNid: u64, b: u64, numNodes: u64, curOff: u64) : u64 :=
-  if w = 0 || b >= 64 || numNodes > 2048 || baseNid >= numNodes || baseNid + b >= numNodes then 0 else
-  let u := if (w % 2) != 0 then (
-             let cCnt := simGet(work, 0);
-             if cCnt < numNodes && curOff <= byteLen(work) && cCnt * 4 + 4 <= byteLen(work) - curOff then (
-               let wc := writeU32(work, curOff + cCnt * 4, baseNid + b);
-               simSet(work, 0, cCnt + 1)
-             ) else 0
-           ) else 0;
-  dfaExpandWordToCur(work, w / 2, baseNid, b + 1, numNodes, curOff)
-
-partial def dfaLoadStateToCur(dfa: MutBytes, stateOff: u64, bitsWords: u64, wIdx: u64, work: MutBytes, numNodes: u64, curOff: u64) : u64 :=
-  if wIdx >= bitsWords || bitsWords > 32 || numNodes > 2048 || stateOff > byteLen(dfa) || wIdx * 8 + 8 > byteLen(dfa) - stateOff then 0 else
-  let w := byteGet64(dfa, stateOff + wIdx * 8);
-  let e := if w != 0 then dfaExpandWordToCur(work, w, wIdx * 64, 0, numNodes, curOff) else 0;
-  dfaLoadStateToCur(dfa, stateOff, bitsWords, wIdx + 1, work, numNodes, curOff)
-
-partial def dfaExpandWordToWork(work: MutBytes, w: u64, baseNid: u64, b: u64, numNodes: u64, gen: u64, seenOff: u64, workOff: u64) : u64 :=
-  if w = 0 || b >= 64 || numNodes > 2048 || baseNid >= numNodes || baseNid + b >= numNodes then 0 else
-  let p := if (w % 2) != 0 then simPushWork(work, baseNid + b, numNodes, gen, seenOff, workOff) else 0;
-  dfaExpandWordToWork(work, w / 2, baseNid, b + 1, numNodes, gen, seenOff, workOff)
-
-partial def dfaLoadStateToWork(dfa: MutBytes, stateOff: u64, bitsWords: u64, wIdx: u64, work: MutBytes, numNodes: u64, gen: u64) : u64 :=
-  if wIdx >= bitsWords || bitsWords > 32 || numNodes > 2048 || stateOff > byteLen(dfa) || wIdx * 8 + 8 > byteLen(dfa) - stateOff then 0 else
-  let w := byteGet64(dfa, stateOff + wIdx * 8);
-  let e := if w != 0 then dfaExpandWordToWork(work, w, wIdx * 64, 0, numNodes, gen, simGet(work, 8), simGet(work, 7)) else 0;
-  dfaLoadStateToWork(dfa, stateOff, bitsWords, wIdx + 1, work, numNodes, gen)
-
-partial def dfaComputeAcceptEOL(dfa: MutBytes, prog: Bytes, work: MutBytes, state: u64, atBOL: u64) : u64 :=
-  if dfaMetaGet(dfa, 3) = 0 then 0 else
-  let bitsWords := dfaMetaGet(dfa, 1);
-  let bitStride := dfaMetaGet(dfa, 2);
-  let bitBase := dfaMetaGet(dfa, 6);
-  let numNodes := dfaMetaGet(dfa, 7);
-  if state >= 256 || bitStride > 256 || bitBase > 1048576 || numNodes > 2048 || bitsWords > 32 then 0 else
-  let gen := simNextGen(work);
-  let uc := simSet(work, 0, 0);
-  let uw := simSet(work, 2, 0);
-  let um := simSet(work, 4, 0);
-  let ld := dfaLoadStateToWork(dfa, bitBase + state * bitStride, bitsWords, 0, work, numNodes, gen);
-  let cl := dfaCloseLoop(prog, work, atBOL, 1);
-  if simGet(work, 4) != 0 then 1 else 0
-
-partial def dfaInternCur(dfa: MutBytes, prog: Bytes, work: MutBytes, atBOL: u64) : u64 :=
-  if simGet(work, 4) != 0 then 2 else
-  let cCnt := simGet(work, 0);
-  if cCnt = 0 then 1 else
-  let numStates := dfaMetaGet(dfa, 0);
-  let bitsWords := dfaMetaGet(dfa, 1);
-  let bitStride := dfaMetaGet(dfa, 2);
-  let bitBase := dfaMetaGet(dfa, 6);
-  if bitBase > 1048576 || bitBase > byteLen(dfa) || bitStride > 256 || bitsWords > 32 || 256 * bitStride > byteLen(dfa) - bitBase then 255 else
-  let scratchOff := bitBase + 255 * bitStride;
-  let z := dfaZeroWords(dfa, scratchOff, bitsWords);
-  let bld := dfaBuildBitsFromCur(dfa, scratchOff, bitStride, work, 0, cCnt);
-  let found := dfaFindStateLoop(dfa, 3, numStates, scratchOff, bitBase, bitStride, bitsWords);
-  if found >= 3 then found else
-  if numStates >= 254 || numStates < 3 then 255 else
-  let dstOff := bitBase + numStates * bitStride;
-  let cp := dfaCopyWords(dfa, dstOff, scratchOff, bitsWords);
-  let accEol := dfaComputeAcceptEOL(dfa, prog, work, numStates, atBOL);
-  let wa := if 65536 + numStates < byteLen(dfa) then (let w := byteSet(dfa, 65536 + numStates, accEol); 0) else 0;
-  let wn := dfaMetaSet(dfa, 0, numStates + 1);
-  numStates
-
-partial def dfaComputeTrans(dfa: MutBytes, prog: Bytes, work: MutBytes, state: u64, c: u64) : u64
-  requires byteLen(dfa) >= 65856 && state >= 3 && state < 254 && c < 256
-:=
-  let bitsWords := dfaMetaGet(dfa, 1);
-  let bitStride := dfaMetaGet(dfa, 2);
-  let mustBOL := dfaMetaGet(dfa, 5);
-  let bitBase := dfaMetaGet(dfa, 6);
-  let numNodes := dfaMetaGet(dfa, 7);
-  if bitBase > 1048576 || bitStride > 256 || bitsWords > 32 || numNodes > 2048 then 255 else
-  let rootStart := simGet(work, 11);
-  let curOff := simGet(work, 5);
-  let nextOff := simGet(work, 6);
+partial def allSeen(dfa: MutBytes, work: MutBytes, off: u64, k: u64, cnt: u64) : bool :=
+  if k >= cnt || k >= 1000000 then true else
+  let nid := dGet(dfa, word(off, k));
   let seenOff := simGet(work, 8);
-  let workOff := simGet(work, 7);
-  let ig := simGet(work, 12);
-  let cFold := if ig != 0 then toLower(c) else c;
-  let uc0 := simSet(work, 0, 0);
-  let un0 := simSet(work, 1, 0);
-  let ld := dfaLoadStateToCur(dfa, bitBase + state * bitStride, bitsWords, 0, work, numNodes, curOff);
-  let cCnt := simGet(work, 0);
-  let st := nfaStepBytesLoop(prog, work, 0, cCnt, c, cFold);
-  let gen := simNextGen(work);
-  let uc1 := simSet(work, 0, 0);
-  let uw1 := simSet(work, 2, 0);
-  let um1 := simSet(work, 4, 0);
-  let nCnt := simGet(work, 1);
-  let s1 := simSeedNextToWork(work, 0, nCnt, numNodes, gen, nextOff, seenOff, workOff);
-  let s2 := if mustBOL = 0 then simPushWork(work, rootStart, numNodes, gen, seenOff, workOff) else 0;
-  let cl := dfaCloseLoop(prog, work, 0, 0);
-  let ns := dfaInternCur(dfa, prog, work, 0);
-  let wt := if ns < 256 then (let w := byteSet(dfa, state * 256 + c, ns); 0) else 0;
-  ns
+  if nid >= 1000000 || seenOff > byteLen(work) || nid * 4 + 4 > byteLen(work) - seenOff then false else
+  if readU32Mut(work, seenOff + nid * 4) != simGet(work, 3) then false else
+  allSeen(dfa, work, off, k + 1, cnt)
 
--- Frame-free ARM64 hot loop: scans buf[pos..endPos) through the 64 KiB transition table.
--- Returns (state << 56) | pos. On cache miss, returns (prevState << 56) | missPos (missPos < endPos).
-partial def dfaScanLoop(dfa: MutBytes, buf: Bytes, pos: u64, endPos: u64, state: u64) : u64
-  requires byteLen(dfa) >= 65536 && pos <= endPos && endPos <= byteLen(buf) && endPos <= 17592186044416 && state < 256
-:=
-  if pos >= endPos then state * 72057594037927936 + pos else
-  let c := byteGet(buf, pos);
-  let ns := byteGet(dfa, state * 256 + c);
-  if ns = 0 then state * 72057594037927936 + pos else
-  if ns <= 2 then ns * 72057594037927936 + (pos + 1) else
-  if ns = 255 then 255 * 72057594037927936 + pos else
-  dfaScanLoop(dfa, buf, pos + 1, endPos, ns)
+-- The hash slot that holds this set, or the empty slot where it belongs. Two
+-- sets of one size are equal when all nodes of one are in the other.
+partial def findState(dfa: MutBytes, work: MutBytes, h: u64, slot: u64, cnt: u64, flags: u64, steps: u64) : u64 :=
+  let mask := hGet(dfa, h, 5);
+  let pos := word(hGet(dfa, h, 4), Bit.and(slot, mask));
+  let row := dGet(dfa, pos);
+  if row = 0 || steps > mask then pos else
+  let info := infoOff(dfa, h, row);
+  if dGet(dfa, word(info, 1)) = cnt && dGet(dfa, word(info, 2)) = flags && allSeen(dfa, work, dGet(dfa, info), 0, cnt) then pos else
+  findState(dfa, work, h, Bit.add(slot, 1), cnt, flags, Bit.add(steps, 1))
 
-partial def dfaMatchLoop(dfa: MutBytes, prog: Bytes, work: MutBytes, line: Bytes, lStart: u64, pos: u64, lEnd: u64, state: u64) : bool
-  requires byteLen(dfa) >= 65856 && lStart <= pos && pos <= lEnd && lEnd <= byteLen(line) && lEnd <= 17592186044416 && state < 256
+-- The entry for the nodes listed and seen in this generation.
+partial def internState(dfa: MutBytes, h: u64, prog: Bytes, work: MutBytes, flags: u64, skip: u64) : u64 :=
+  let dst := word(hGet(dfa, h, 6), hGet(dfa, h, 8));
+  let packed := keepNodes(dfa, work, skip, dst, 0, 0, flags);
+  let cnt := packed % 4294967296;
+  let ends := if flags >= 4 then 1 else 0;
+  if cnt = 0 && hGet(dfa, h, 9) != 0 then 1024 + ends else
+  let pos := findState(dfa, work, h, Bit.shr(packed, 32), cnt, flags, 0);
+  let found := dGet(dfa, pos);
+  if found != 0 then Bit.add(found, ends) else
+  let n := hGet(dfa, h, 2);
+  if n >= hGet(dfa, h, 1) || n >= 1048576 then 0 else
+  let row := Bit.add(hGet(dfa, h, 0), n * 1024);
+  let info := infoOff(dfa, h, row);
+  let w0 := dSet(dfa, pos, row);
+  let w1 := dSet(dfa, info, dst);
+  let w2 := dSet(dfa, word(info, 1), cnt);
+  let w3 := dSet(dfa, word(info, 2), flags);
+  let w4 := hSet(dfa, h, 2, n + 1);
+  let w5 := hSet(dfa, h, 8, Bit.add(hGet(dfa, h, 8), cnt));
+  let rootEnds := if hGet(dfa, h, 9) = 0 && flags % 2 = 0 then rGet(dfa, 7 + flags / 2 % 2) else 0;
+  let w6 := dSet(dfa, word(info, 3), if rootEnds != 0 then 1 else matchesAtEnd(dfa, prog, work, dst, cnt, flags));
+  Bit.add(row, ends)
+
+-- Room for the states and lists that one step or one start can add.
+def hasRoom(dfa: MutBytes, h: u64, work: MutBytes) : bool :=
+  Bit.add(hGet(dfa, h, 2), 4) <= hGet(dfa, h, 1) &&
+  Bit.add(hGet(dfa, h, 8), Bit.mul(simGet(work, 10), 4)) <= hGet(dfa, h, 7)
+
+partial def clearStates(dfa: MutBytes, h: u64) : u64 :=
+  let z0 := dfaZeroWords(dfa, hGet(dfa, h, 0), Bit.mul(hGet(dfa, h, 2), 128));
+  let z1 := dfaZeroWords(dfa, hGet(dfa, h, 4), Bit.add(hGet(dfa, h, 5), 1) / 2);
+  let u0 := hSet(dfa, h, 2, 0);
+  let u1 := hSet(dfa, h, 8, 0);
+  let u2 := hSet(dfa, h, 11, 0);
+  let u3 := hSet(dfa, h, 12, 0);
+  let u4 := hSet(dfa, h, 13, 0);
+  let u5 := hSet(dfa, h, 14, 0);
+  hSet(dfa, h, 15, 0)
+
+-- The entry for the start of a match: at a line start (2), after a non-word
+-- byte (1) or after a word character (0).
+partial def startEntry(dfa: MutBytes, h: u64, prog: Bytes, work: MutBytes, kind: u64) : u64 :=
+  if kind > 2 then 0 else
+  let known := hGet(dfa, h, 11 + kind);
+  if known != 0 then known else
+  let r := if hasRoom(dfa, h, work) then 0 else clearStates(dfa, h);
+  let g := simBegin(work);
+  let after := if kind != 0 && rGet(dfa, 0) != 0 then 2 else 0;
+  let flags := after + (if kind = 2 then 1 else 0);
+  let p := simPush(work, simGet(work, 11));
+  let cl := closeNodes(prog, work, flags);
+  let hit := simGet(work, 4) != 0;
+  let e := if hit && hGet(dfa, h, 10) = 0 then 2048
+           else internState(dfa, h, prog, work, flags + (if hit then 4 else 0), 0);
+  let w := hSet(dfa, h, 11 + kind, e);
+  e
+
+-- Forgets every state except the one at row and returns its new row.
+partial def forgetStates(dfa: MutBytes, h: u64, prog: Bytes, work: MutBytes, row: u64) : u64 :=
+  let info := infoOff(dfa, h, row);
+  let flags := dGet(dfa, word(info, 2));
+  let g := simBegin(work);
+  let ld := uniteList(dfa, work, dGet(dfa, info), 0, dGet(dfa, word(info, 1)));
+  let z := clearStates(dfa, h);
+  let e := internState(dfa, h, prog, work, flags, 0);
+  e - e % 4
+
+-- The row of the state whose only nodes are the root's.
+partial def rootRow(dfa: MutBytes, h: u64, prog: Bytes, work: MutBytes, after: u64) : u64 :=
+  if after > 1 then 0 else
+  let known := hGet(dfa, h, 14 + after);
+  if known != 0 then known else
+  let r := if hasRoom(dfa, h, work) then 0 else clearStates(dfa, h);
+  let g := simBegin(work);
+  let row := internState(dfa, h, prog, work, after * 2, 0);
+  let w := hSet(dfa, h, 14 + after, row);
+  row
+
+-- Computes and stores the transition of a state on byte c. There is room for
+-- the states it creates; stepState sees to that.
+partial def fillEntry(dfa: MutBytes, h: u64, prog: Bytes, work: MutBytes, row: u64, c: u64) : u64 :=
+  let info := infoOff(dfa, h, row);
+  let off := dGet(dfa, info);
+  let cnt := dGet(dfa, word(info, 1));
+  let flags := dGet(dfa, word(info, 2));
+  let after := flags / 2 % 2;
+  let restarts := hGet(dfa, h, 9) = 0;
+  let isRoot := restarts && cnt = 0 && flags % 2 = 0;
+  -- What the root's own nodes lead to is one more transition, shared by all.
+  let rRow := if restarts && flags % 2 = 0 && !isRoot then rootRow(dfa, h, prog, work, after) else 0;
+  let rKnown := if rRow != 0 && c < 256 then dGet(dfa, word(rRow, c)) else 0;
+  let rEntry := if rRow != 0 && rKnown = 0 then fillEntry(dfa, h, prog, work, rRow, c) else rKnown;
+  let sOff := if isRoot then rGet(dfa, 2 + after) else off;
+  let sCnt := if isRoot then rGet(dfa, 4 + after) else cnt;
+  let hasWord := rGet(dfa, 0) != 0;
+  let nonWord := hasWord && !isWordChar(c);
+  let longest := hGet(dfa, h, 10) != 0;
+  let un := simSet(work, 1, 0);
+  -- c shows that EOW nodes hold here, which can end a match before c.
+  let g0 := simBegin(work);
+  let p0 := if nonWord then pushWaiting(dfa, prog, work, sOff, 0, sCnt, 0) else 0;
+  let cl0 := closeNodes(prog, work, flags % 4 + 4);
+  let before := simGet(work, 4) != 0;
+  let st0 := stepNodes(prog, work, 0, simGet(work, 0), c);
+  let n0 := simGet(work, 1);
+  let g1 := simBegin(work);
+  let ld := loadList(dfa, work, sOff, 0, sCnt);
+  let s0 := pushNext(work, 0, n0);
+  let un1 := simSet(work, 1, 0);
+  let st1 := stepNodes(prog, work, 0, simGet(work, 0), c);
+  let uc := simSet(work, 0, 0);
+  let s1 := pushNext(work, 0, simGet(work, 1));
+  let nAfter := if nonWord then 1 else 0;
+  let cl1 := closeNodes(prog, work, nAfter * 2);
+  let ends := simGet(work, 4) != 0;
+  let e := if !longest && (before || ends || rEntry = 2048) then 2048 else (
+             let rInfo := infoOff(dfa, h, rEntry);
+             let u := if rEntry >= 4096 then uniteList(dfa, work, dGet(dfa, rInfo), 0, dGet(dfa, word(rInfo, 1))) else 0;
+             internState(dfa, h, prog, work, nAfter * 2 + (if ends then 4 else 0), if restarts then 1 + nAfter else 0)
+           );
+  let stored := if e <= 4294967000 then e + (if longest && before then 2 else 0) else 0;
+  let w := if c < 256 then dSet(dfa, word(row, c), stored) else 0;
+  stored
+
+-- The next entry, with low bits as described above. The row of the current
+-- state may move, so callers continue from the entry only.
+partial def stepState(dfa: MutBytes, h: u64, prog: Bytes, work: MutBytes, row: u64, c: u64) : u64 :=
+  let known := if c < 256 then dGet(dfa, word(row, c)) else 0;
+  if known != 0 then known else
+  let at := if hasRoom(dfa, h, work) then row else forgetStates(dfa, h, prog, work, row);
+  fillEntry(dfa, h, prog, work, at, c)
+
+-- Hot loop: follows known transitions from buf[pos]. Returns the code or row
+-- number of the last state in the high bits and the position it stopped at.
+partial def dfaScanLoop(dfa: MutBytes, buf: Bytes, pos: u64, endPos: u64, row: u64, last: u64) : u64
+  requires byteLen(dfa) >= 1024 && last <= byteLen(dfa) - 1024 && last <= 536870911 && row <= last && pos <= endPos && endPos <= byteLen(buf) && endPos <= 17592186044416
 :=
-  if state = 2 then true else
-  if state = 1 then false else
-  if state = 255 then nfaMatchLine(prog, work, line, lStart, lEnd) else
-  let res := dfaScanLoop(dfa, line, pos, lEnd, state);
-  let rState := res / 72057594037927936;
-  let rPos := res % 72057594037927936;
-  if rState = 2 then true else
-  if rState = 1 then false else
-  if rState = 255 then nfaMatchLine(prog, work, line, lStart, lEnd) else
-  if rPos >= lEnd then (rState < 256 && byteGet(dfa, 65536 + rState) != 0) else
-  if rState >= 3 && rState < 254 && rPos >= lStart then (
-    let ns := dfaComputeTrans(dfa, prog, work, rState, byteGet(line, rPos));
-    if ns < 256 then dfaMatchLoop(dfa, prog, work, line, lStart, rPos + 1, lEnd, ns)
-    else nfaMatchLine(prog, work, line, lStart, lEnd)
-  ) else nfaMatchLine(prog, work, line, lStart, lEnd)
+  if pos >= endPos then row / 1024 * 35184372088832 + pos else
+  let e := byteGet32(dfa, row + byteGet(buf, pos) * 4);
+  if e < 4096 then (if e = 0 then row / 1024 * 35184372088832 + pos else e / 1024 * 35184372088832 + pos) else
+  if e > last then pos else
+  dfaScanLoop(dfa, buf, pos + 1, endPos, e, last)
+
+partial def dfaRunLine(dfa: MutBytes, prog: Bytes, work: MutBytes, line: Bytes, pos: u64, lEnd: u64, entry: u64) : bool
+  requires pos <= lEnd && lEnd <= byteLen(line) && lEnd <= 17592186044416
+:=
+  if entry < 4096 then entry = 2048 else
+  if byteLen(dfa) < 1024 then false else
+  let last := if byteLen(dfa) > 536870911 then 536869887 else byteLen(dfa) - 1024;
+  if entry > last then false else
+  let res := dfaScanLoop(dfa, line, pos, lEnd, entry, last);
+  let row := res / 35184372088832 * 1024;
+  let at := res % 35184372088832;
+  if row < 4096 then row = 2048 else
+  if at >= lEnd then dGet(dfa, word(infoOff(dfa, AUTO_LINE(), row), 3)) != 0 else
+  if at < pos then false else
+  dfaRunLine(dfa, prog, work, line, at + 1, lEnd, stepState(dfa, AUTO_LINE(), prog, work, row, byteGet(line, at)))
 
 partial def dfaMatchLine(dfa: MutBytes, prog: Bytes, work: MutBytes, line: Bytes, lStart: u64, lEnd: u64) : bool
   requires lStart <= lEnd && lEnd <= byteLen(line) && lEnd <= 17592186044416
 :=
-  if byteLen(dfa) < 65856 then nfaMatchLine(prog, work, line, lStart, lEnd) else
-  let startBOL := dfaMetaGet(dfa, 4);
-  if startBOL = 2 then true else
-  if startBOL = 1 then false else
-  if startBOL >= 3 && startBOL < 254 then dfaMatchLoop(dfa, prog, work, line, lStart, lStart, lEnd, startBOL)
-  else nfaMatchLine(prog, work, line, lStart, lEnd)
+  dfaRunLine(dfa, prog, work, line, lStart, lEnd, startEntry(dfa, AUTO_LINE(), prog, work, 2))
 
-partial def initDfaBuf(prog: Bytes, work: MutBytes, numNodes: u64, rootS: u64, nfaOff: u64, mustBOL: u64) : ByteBuf :=
-  if numNodes = 0 || numNodes > 2048 || nfaOff > byteLen(prog) then byteBuf(0) else
-  let elig := dfaCheckEligibleLoop(prog, nfaOff, 0, numNodes, 0);
-  if elig = 0 then byteBuf(0) else
-  let hasEol := if elig = 3 then 1 else 0;
-  let bitsWords := (numNodes + 63) / 64;
-  let bitStride := bitsWords * 8;
-  let bitBase := 65856;
-  let dfaBuf := byteBuf(bitBase + 256 * bitStride);
-  if byteBufLen(dfaBuf) < bitBase + 256 * bitStride then dfaBuf else
-  let um0 := dfaMetaSet(byteBufMutBytes(dfaBuf), 0, 3);
-  let um1 := dfaMetaSet(byteBufMutBytes(dfaBuf), 1, bitsWords);
-  let um2 := dfaMetaSet(byteBufMutBytes(dfaBuf), 2, bitStride);
-  let um3 := dfaMetaSet(byteBufMutBytes(dfaBuf), 3, hasEol);
-  let um5 := dfaMetaSet(byteBufMutBytes(dfaBuf), 5, mustBOL);
-  let um6 := dfaMetaSet(byteBufMutBytes(dfaBuf), 6, bitBase);
-  let um7 := dfaMetaSet(byteBufMutBytes(dfaBuf), 7, numNodes);
-  let gen := simNextGen(work);
-  let uc := simSet(work, 0, 0);
-  let uw := simSet(work, 2, 0);
-  let um := simSet(work, 4, 0);
-  let p := simPushWork(work, rootS, numNodes, gen, simGet(work, 8), simGet(work, 7));
-  let cl := dfaCloseLoop(prog, work, 1, 0);
-  let startBOL := dfaInternCur(byteBufMutBytes(dfaBuf), prog, work, 1);
-  let us := dfaMetaSet(byteBufMutBytes(dfaBuf), 4, startBOL);
-  dfaBuf
+-- Whether a match can still start at pos or later in the line.
+partial def dfaMatchFrom(dfa: MutBytes, prog: Bytes, work: MutBytes, line: Bytes, pos: u64, lEnd: u64, kind: u64) : bool
+  requires pos <= lEnd && lEnd <= byteLen(line) && lEnd <= 17592186044416
+:=
+  let e := if kind = 2 || hGet(dfa, AUTO_LINE(), 9) != 0 then startEntry(dfa, AUTO_LINE(), prog, work, kind)
+           else rootRow(dfa, AUTO_LINE(), prog, work, if rGet(dfa, 0) != 0 then kind else 0);
+  dfaRunLine(dfa, prog, work, line, pos, lEnd, e)
+
+-- End of the longest match plus one, or best.
+partial def dfaLongestLoop(dfa: MutBytes, prog: Bytes, work: MutBytes, line: Bytes, pos: u64, lEnd: u64, row: u64, best: u64) : u64
+  requires pos <= lEnd && lEnd <= byteLen(line) && lEnd <= 17592186044416
+:=
+  if row < 4096 then best else
+  if pos >= lEnd then (if dGet(dfa, word(infoOff(dfa, AUTO_LONG(), row), 3)) != 0 then lEnd + 1 else best) else
+  let e := stepState(dfa, AUTO_LONG(), prog, work, row, byteGet(line, pos));
+  dfaLongestLoop(dfa, prog, work, line, pos + 1, lEnd, e - e % 4, if e % 2 != 0 then pos + 2 else if e / 2 % 2 != 0 then pos + 1 else best)
+
+partial def markRoot(dfa: MutBytes, off: u64, k: u64, cnt: u64, bit: u64) : u64 :=
+  if k >= cnt || k >= 1000000 then 0 else
+  let at := Bit.add(rGet(dfa, 6), dGet(dfa, word(off, k)));
+  let w := if at < byteLen(dfa) then byteSet(dfa, at, Bit.or(byteGet(dfa, at), bit)) else 0;
+  markRoot(dfa, off, k + 1, cnt, bit)
+
+partial def rootLists(dfa: MutBytes, prog: Bytes, work: MutBytes, after: u64) : u64 :=
+  if after > 1 then 0 else
+  let g := simBegin(work);
+  let p := simPush(work, simGet(work, 11));
+  let cl := closeNodes(prog, work, after * 2);
+  let off := rGet(dfa, 2 + after);
+  let n := keepNodes(dfa, work, 0, off, 0, 0, 0) % 4294967296;
+  let w := rSet(dfa, 4 + after, n);
+  let m := markRoot(dfa, off, 0, n, 1 + after);
+  rSet(dfa, 7 + after, matchesAtEnd(dfa, prog, work, off, n, after * 2))
+
+-- 1 when the pattern has BOW or EOW, plus 2 when it has EOL or EOW.
+partial def scanNodeKinds(prog: Bytes, nfaOff: u64, id: u64, numNodes: u64, acc: u64) : u64 :=
+  if id >= numNodes then acc else
+  let op := nfaNodeOp(prog, nfaOff, id);
+  scanNodeKinds(prog, nfaOff, id + 1, numNodes, if op = 7 then Bit.or(acc, 1) else if op = 8 then 3 else if op = 6 then Bit.or(acc, 2) else acc)
+
+-- Hash slots: a power of two, at least twice the number of states.
+def slotsFor(states: u64) : u64 :=
+  if states <= 8192 then 16384 else if states <= 16384 then 32768 else if states <= 32768 then 65536 else 131072
+
+def initAuto(d: MutBytes, h: u64, row: u64, info: u64, hash: u64, list: u64, states: u64) : u64 :=
+  let w0 := hSet(d, h, 0, row);
+  let w1 := hSet(d, h, 1, states);
+  let w2 := hSet(d, h, 3, info);
+  let w3 := hSet(d, h, 4, hash);
+  let w4 := hSet(d, h, 5, Bit.sub(slotsFor(states), 1));
+  let w5 := hSet(d, h, 6, list);
+  hSet(d, h, 7, Bit.add(Bit.mul(rGet(d, 9), 8), Bit.mul(states, 128)))
+
+-- Untouched pages of the buffer cost nothing, so every table has its full size.
+partial def initDfaBuf(prog: Bytes, work: MutBytes, numNodes: u64, nfaOff: u64, mustBOL: u64, longest: bool) : ByteBuf :=
+  if numNodes = 0 || numNodes > 1000000 then byteBuf(0) else
+  -- A list of strings visits up to one state per node; anything that needs more
+  -- than this many states starts over from time to time.
+  let states := if numNodes <= 4096 then 4096 else if numNodes >= 65536 then 65536 else numNodes;
+  let slots := slotsFor(states);
+  let autos := if longest then 2 else 1;
+  let listWords := numNodes * 8 + states * 128;
+  let rows := autos * states * 1024;
+  let infos := 4096 + rows;
+  let hashes := infos + autos * states * 16;
+  let lists := hashes + autos * slots * 4;
+  let roots := lists + autos * listWords * 4;
+  let buf := byteBuf(roots + numNodes * 12 + 1024);
+  let k := scanNodeKinds(prog, nfaOff, 0, numNodes, 0);
+  let r0 := rSet(byteBufMutBytes(buf), 0, k % 2);
+  let r1 := rSet(byteBufMutBytes(buf), 1, k / 2);
+  let r2 := rSet(byteBufMutBytes(buf), 2, roots);
+  let r3 := rSet(byteBufMutBytes(buf), 3, roots + numNodes * 4);
+  let r4 := rSet(byteBufMutBytes(buf), 6, roots + numNodes * 8);
+  let r5 := rSet(byteBufMutBytes(buf), 9, numNodes);
+  let a0 := initAuto(byteBufMutBytes(buf), AUTO_LINE(), 4096, infos, hashes, lists, states);
+  let a1 := hSet(byteBufMutBytes(buf), AUTO_LINE(), 9, mustBOL);
+  let a2 := if longest then initAuto(byteBufMutBytes(buf), AUTO_LONG(), 4096 + states * 1024, infos + states * 16,
+                                     hashes + slots * 4, lists + listWords * 4, states) else 0;
+  let a3 := if longest then hSet(byteBufMutBytes(buf), AUTO_LONG(), 9, 1) else 0;
+  let a4 := if longest then hSet(byteBufMutBytes(buf), AUTO_LONG(), 10, 1) else 0;
+  let l0 := if mustBOL = 0 then rootLists(byteBufMutBytes(buf), prog, work, 0) else 0;
+  let l1 := if mustBOL = 0 && k % 2 != 0 then rootLists(byteBufMutBytes(buf), prog, work, 1) else 0;
+  buf
 
 -- ============================================================================
 -- Section 6: Fixed-String Matchers & Output Formatting
@@ -2010,75 +2003,11 @@ partial def searchLitFromCfg(buf: Bytes, pos: u64, lim: u64, prog: Bytes) : u64
   let pp := cfgGet(prog, 38);
   searchLitLoop(buf, pos, lim, prog, nOff, nLen, pp)
 
-partial def fixedAtFits(line: Bytes, lStart: u64, lEnd: u64, pos: u64, prog: Bytes, pOff: u64, pLen: u64, wordM: u64) : bool
-  requires lStart <= pos && pos <= lEnd && lEnd <= byteLen(line)
-:=
-  let ig := cfgGet(prog, 1);
-  if pLen > lEnd - pos || pOff > byteLen(prog) || pLen > byteLen(prog) - pOff then false else
-  let wordOk := wordM = 0 || (
-    pLen > 0 &&
-    (pos = lStart || !isWordChar(byteGet(line, pos - 1))) &&
-    (pos + pLen = lEnd || !isWordChar(byteGet(line, pos + pLen)))
-  );
-  if !wordOk then false else
-  if ig != 0 then byteEqualFold(line, pos, prog, pOff, pLen)
-  else byteEqual(line, pos, prog, pOff, pLen)
-
-partial def fixedSingleLineLoop(prog: Bytes, pIdx: u64, line: Bytes, lStart: u64, lEnd: u64, pos: u64) : bool
-  requires lStart <= pos && pos <= lEnd && lEnd <= byteLen(line)
-:=
-  let metaBase := cfgGet(prog, 32);
-  if pIdx >= 1000000 || metaBase > byteLen(prog) || pIdx * 16 + 16 > byteLen(prog) - metaBase then false else
-  let metaOff := metaBase + pIdx * 16;
-  let pOff := readU64(prog, metaOff);
-  let pLen := readU64(prog, metaOff + 8);
-  let lineM := cfgGet(prog, 4);
-  let wordM := cfgGet(prog, 3);
-  let ig := cfgGet(prog, 1);
-  if lineM != 0 then (
-    pLen = lEnd - lStart && fixedAtFits(line, lStart, lEnd, lStart, prog, pOff, pLen, wordM)
-  ) else if pLen = 0 then (
-    wordM = 0
-  ) else if pLen > lEnd - pos then false
-  else if ig = 0 && wordM = 0 then (
-    if pLen = 1 && pOff < byteLen(prog) then byteFind(line, pos, lEnd, byteGet(prog, pOff)) < lEnd
-    else (
-      let pp := pickBestPair(prog, pOff, pLen);
-      searchLitLoop(line, pos, lEnd, prog, pOff, pLen, pp) < lEnd
-    )
-  ) else (
-    if fixedAtFits(line, lStart, lEnd, pos, prog, pOff, pLen, wordM) then true
-    else fixedSingleLineLoop(prog, pIdx, line, lStart, lEnd, pos + 1)
-  )
-
-partial def fixedAnyPatLoop(prog: Bytes, pIdx: u64, patCnt: u64, line: Bytes, lStart: u64, lEnd: u64) : bool
-  requires lStart <= lEnd && lEnd <= byteLen(line)
-:=
-  if pIdx >= patCnt || pIdx >= 1000000 then false else
-  if fixedSingleLineLoop(prog, pIdx, line, lStart, lEnd, lStart) then true
-  else fixedAnyPatLoop(prog, pIdx + 1, patCnt, line, lStart, lEnd)
-
 partial def lineMatches(prog: Bytes, dfa: MutBytes, work: MutBytes, line: Bytes, lStart: u64, lEnd: u64) : bool
   requires lStart <= lEnd && lEnd <= byteLen(line) && lEnd <= 17592186044416
 :=
-  if cfgGet(prog, 0) = 2 then fixedAnyPatLoop(prog, 0, cfgGet(prog, 18), line, lStart, lEnd)
+  if cfgGet(prog, 0) = 2 && cfgGet(prog, 23) != 0 then searchLitFromCfg(line, lStart, lEnd, prog) < lEnd
   else dfaMatchLine(dfa, prog, work, line, lStart, lEnd)
-
-partial def fixedLongestAtLoop(prog: Bytes, pIdx: u64, patCnt: u64, line: Bytes, lStart: u64, lEnd: u64, pos: u64, best: u64) : u64
-  requires lStart <= pos && pos <= lEnd && lEnd <= byteLen(line)
-:=
-  if pIdx >= patCnt || pIdx >= 1000000 then best else
-  let metaBase := cfgGet(prog, 32);
-  if metaBase > byteLen(prog) || pIdx * 16 + 16 > byteLen(prog) - metaBase then best else
-  let metaOff := metaBase + pIdx * 16;
-  let pOff := readU64(prog, metaOff);
-  let pLen := readU64(prog, metaOff + 8);
-  let lineM := cfgGet(prog, 4);
-  let wordM := cfgGet(prog, 3);
-  let ok := if lineM != 0 then (pos = lStart && pLen = lEnd - lStart && fixedAtFits(line, lStart, lEnd, pos, prog, pOff, pLen, wordM))
-            else fixedAtFits(line, lStart, lEnd, pos, prog, pOff, pLen, wordM);
-  let nb := if ok && pLen <= 17592186044416 && pLen + 1 > best then pLen + 1 else best;
-  fixedLongestAtLoop(prog, pIdx + 1, patCnt, line, lStart, lEnd, pos, nb)
 
 partial def emitLinePrefix(out: ByteBuf, showFile: u64, fname: Bytes, showNum: u64, lineNum: u64, sepCh: u64) : ByteBuf :=
   let o1 := if showFile != 0 then bufPushSafe(bufAppendSafe(out, fname), sepCh) else out;
@@ -2091,33 +2020,34 @@ partial def emitLineFormatted(out: ByteBuf, prog: Bytes, fname: Bytes, line: Byt
   let o2 := bufAppendSlice(o1, line, lStart, lEnd - lStart);
   bufPushSafe(o2, 10)
 
-partial def emitOnlyMatchesLoop(prog: Bytes, work: MutBytes, line: Bytes, lStart: u64, lEnd: u64, pos: u64, fname: Bytes, out: ByteBuf) : ByteBuf
-  requires lStart <= pos && pos <= lEnd && lEnd <= byteLen(line)
+-- Start of the first non-empty match at pos or later, or lEnd. The end of the
+-- longest match there goes to state slot 14; slot 13 is the start of the line.
+partial def seekMatch(prog: Bytes, dfa: MutBytes, work: MutBytes, line: Bytes, pos: u64, lEnd: u64) : u64
+  requires pos <= lEnd && lEnd <= byteLen(line) && lEnd <= 17592186044416
+:=
+  if pos >= lEnd then lEnd else
+  let firstOff := cfgGet(prog, 31);
+  let hasFirst := firstOff <= byteLen(prog) && 256 < byteLen(prog) - firstOff;
+  if hasFirst && byteGet(prog, firstOff + 256) = 0 && byteGet(prog, firstOff + byteGet(line, pos)) = 0 then
+    seekMatch(prog, dfa, work, line, pos + 1, lEnd)
+  else
+  let kind := if pos = stGet(work, 13) then 2 else if pos > 0 && isWordChar(byteGet(line, pos - 1)) then 0 else 1;
+  let e := startEntry(dfa, AUTO_LONG(), prog, work, kind);
+  let res := dfaLongestLoop(dfa, prog, work, line, pos, lEnd, e - e % 4, 0);
+  if res > pos + 1 then (let w := stSet(work, 14, res - 1); pos)
+  else seekMatch(prog, dfa, work, line, pos + 1, lEnd)
+
+partial def emitOnlyMatchesLoop(prog: Bytes, dfa: MutBytes, work: MutBytes, line: Bytes, lEnd: u64, pos: u64, fname: Bytes, out: ByteBuf) : ByteBuf
+  requires pos <= lEnd && lEnd <= byteLen(line) && lEnd <= 17592186044416
 :=
   if pos >= lEnd then out else
-  let isFixed := cfgGet(prog, 0) = 2;
-  let lineNum := stGet(work, 4);
-  if !isFixed then (
-    let firstOff := cfgGet(prog, 31);
-    let hasFirst := firstOff <= byteLen(prog) && 256 < byteLen(prog) - firstOff;
-    let canEmpty := !hasFirst || byteGet(prog, firstOff + 256) != 0;
-    let c := byteGet(line, pos);
-    let canStart := canEmpty || (c < 256 && byteGet(prog, firstOff + c) != 0);
-    if !canStart then emitOnlyMatchesLoop(prog, work, line, lStart, lEnd, pos + 1, fname, out) else
-    let res := nfaMatchAt(prog, work, line, lStart, lEnd, pos);
-    if res > pos + 1 && res - 1 <= lEnd then (
-      let endM := res - 1;
-      let o1 := emitLineFormatted(out, prog, fname, line, pos, endM, lineNum, 58);
-      emitOnlyMatchesLoop(prog, work, line, lStart, lEnd, endM, fname, o1)
-    ) else emitOnlyMatchesLoop(prog, work, line, lStart, lEnd, pos + 1, fname, out)
-  ) else (
-    let res := fixedLongestAtLoop(prog, 0, cfgGet(prog, 18), line, lStart, lEnd, pos, 0);
-    if res > 1 && res - 1 <= lEnd - pos then (
-      let mLen := res - 1;
-      let o1 := emitLineFormatted(out, prog, fname, line, pos, pos + mLen, lineNum, 58);
-      emitOnlyMatchesLoop(prog, work, line, lStart, lEnd, pos + mLen, fname, o1)
-    ) else emitOnlyMatchesLoop(prog, work, line, lStart, lEnd, pos + 1, fname, out)
-  )
+  let kind := if pos = stGet(work, 13) then 2 else if pos > 0 && isWordChar(byteGet(line, pos - 1)) then 0 else 1;
+  if !dfaMatchFrom(dfa, prog, work, line, pos, lEnd, kind) then out else
+  let start := seekMatch(prog, dfa, work, line, pos, lEnd);
+  let stop := stGet(work, 14);
+  if start < pos || start >= lEnd || stop <= start || stop > lEnd then out else
+  let o1 := emitLineFormatted(out, prog, fname, line, start, stop, stGet(work, 4), 58);
+  emitOnlyMatchesLoop(prog, dfa, work, line, lEnd, stop, fname, o1)
 
 def ctxPopOldest(ctx: Bytes, work: MutBytes) : u64 :=
   let head := stGet(work, 9);
@@ -2396,40 +2326,8 @@ partial def emitFixedToIoBufLoop(prog: Bytes, buf: Bytes, pos: u64, lim: u64,
   let rb1 := ioOutAppendNumLineSlice(ioBuf, work, matchLine, showNum, buf, lStart, lEnd - lStart);
   emitFixedToIoBufLoop(prog, buf, nextPos, lim, rb1, work, nextLine)
 
-partial def countRegexReqLitFastLoop(prog: Bytes, dfa: MutBytes, work: MutBytes, buf: Bytes,
-                                     pos: u64, lim: u64, startBOL: u64, acc: u64) : u64
-  requires pos <= lim && lim <= byteLen(buf) && lim <= 17592186044416 && byteLen(prog) >= 320 && byteLen(dfa) >= 65856 && startBOL >= 3 && startBOL < 254
-:=
-  if pos >= lim then acc else
-  let nOff := byteGet64(prog, 24 * 8);
-  let nLen := byteGet64(prog, 25 * 8);
-  let pp := byteGet64(prog, 38 * 8);
-  let hit := searchLitLoop(buf, pos, lim, prog, nOff, nLen, pp);
-  if hit < pos || hit >= lim then acc else
-  let after := if nLen <= lim - hit then hit + nLen else lim;
-  let lf := byteFind(buf, after, lim, 10);
-  let lEnd := if lf >= after && lf < lim then lf else lim;
-  let nextPos := if lEnd < lim then lEnd + 1 else lim;
-  let lStartRaw := byteFindRev(buf, pos, hit, 10);
-  let lStart := if lStartRaw >= pos && lStartRaw <= hit then lStartRaw else pos;
-  let res := dfaScanLoop(dfa, buf, lStart, lEnd, startBOL);
-  let rState := res / 72057594037927936;
-  let matched := if rState = 2 then true
-                 else if rState = 1 then false
-                 else (
-                   let rPos := res % 72057594037927936;
-                   if rPos >= lEnd then (rState < 256 && byteGet(dfa, 65536 + rState) != 0)
-                   else if rState >= 3 && rState < 254 && rPos >= lStart then (
-                     let ns := dfaComputeTrans(dfa, prog, work, rState, byteGet(buf, rPos));
-                     if ns < 256 then dfaMatchLoop(dfa, prog, work, buf, lStart, rPos + 1, lEnd, ns)
-                     else nfaMatchLine(prog, work, buf, lStart, lEnd)
-                   ) else nfaMatchLine(prog, work, buf, lStart, lEnd)
-                 );
-  let nAcc := if matched && acc < 17592186044416 then acc + 1 else acc;
-  countRegexReqLitFastLoop(prog, dfa, work, buf, nextPos, lim, startBOL, nAcc)
-
-partial def countRegexReqLitFallback(prog: Bytes, dfa: MutBytes, work: MutBytes, buf: Bytes,
-                                     pos: u64, lim: u64, acc: u64) : u64
+partial def countRegexReqLitLoop(prog: Bytes, dfa: MutBytes, work: MutBytes, buf: Bytes,
+                                 pos: u64, lim: u64, acc: u64) : u64
   requires pos <= lim && lim <= byteLen(buf) && lim <= 17592186044416 && byteLen(prog) >= 320
 :=
   if pos >= lim then acc else
@@ -2446,17 +2344,7 @@ partial def countRegexReqLitFallback(prog: Bytes, dfa: MutBytes, work: MutBytes,
   let lStart := if lStartRaw >= pos && lStartRaw <= hit then lStartRaw else pos;
   let matched := dfaMatchLine(dfa, prog, work, buf, lStart, lEnd);
   let nAcc := if matched && acc < 17592186044416 then acc + 1 else acc;
-  countRegexReqLitFallback(prog, dfa, work, buf, nextPos, lim, nAcc)
-
-partial def countRegexReqLitLoop(prog: Bytes, dfa: MutBytes, work: MutBytes, buf: Bytes,
-                                 pos: u64, lim: u64, acc: u64) : u64
-  requires pos <= lim && lim <= byteLen(buf) && lim <= 17592186044416 && byteLen(prog) >= 320
-:=
-  if byteLen(dfa) >= 65856 then (
-    let startBOL := dfaMetaGet(dfa, 4);
-    if startBOL >= 3 && startBOL < 254 then countRegexReqLitFastLoop(prog, dfa, work, buf, pos, lim, startBOL, acc)
-    else countRegexReqLitFallback(prog, dfa, work, buf, pos, lim, acc)
-  ) else countRegexReqLitFallback(prog, dfa, work, buf, pos, lim, acc)
+  countRegexReqLitLoop(prog, dfa, work, buf, nextPos, lim, nAcc)
 
 -- Fast path for single-literal -F or single-reqLit regex when !invert, !onlyMatch, no context
 partial def processChunkFastLoop(prog: Bytes, dfa: MutBytes, buf: Bytes, pos: u64, lim: u64, fname: Bytes, out: ByteBuf, work: MutBytes) : ByteBuf uses [Io]
@@ -2581,7 +2469,8 @@ partial def processChunkLinesLoop(prog: Bytes, dfa: MutBytes, buf: Bytes, pos: u
                 then bufAppendSafe(out, lit("--\n")) else out;
       let o1 := if cfgGet(prog, 8) != 0 && !inv then (
                   let uTmp := stSet(work, 4, lineNum);
-                  let om := emitOnlyMatchesLoop(prog, work, buf, pos, lEnd, pos, fname, o0);
+                  let uLs := stSet(work, 13, pos);
+                  let om := emitOnlyMatchesLoop(prog, dfa, work, buf, lEnd, pos, fname, o0);
                   let uTmp2 := stSet(work, 4, if lineNum < 17592186044416 then lineNum + 1 else lineNum);
                   om
                 ) else emitLineFormatted(o0, prog, fname, buf, pos, lEnd, lineNum, 58);
@@ -2643,7 +2532,8 @@ partial def processChunkCtxLoop(prog: Bytes, dfa: MutBytes, buf: Bytes, pos: u64
     let uR1 := stSet(work, 9, 0);
     let o2 := if cfgGet(prog, 8) != 0 && !inv then (
                 let uTmp := stSet(work, 4, lineNum);
-                let om := emitOnlyMatchesLoop(prog, work, buf, pos, lEnd, pos, fname, o1);
+                let uLs := stSet(work, 13, pos);
+                let om := emitOnlyMatchesLoop(prog, dfa, work, buf, lEnd, pos, fname, o1);
                 let uTmp2 := stSet(work, 4, if lineNum < 17592186044416 then lineNum + 1 else lineNum);
                 om
               ) else emitLineFormatted(o1, prog, fname, buf, pos, lEnd, lineNum, 58);
@@ -3294,6 +3184,31 @@ partial def compileAllRegexLoop(subPats: Bytes, off: u64, nfa: ByteBuf, cls: Mut
             );
   compileAllRegexLoop(subPats, start + plen, n2, cls, cs, aux)
 
+-- One chain of CHAR nodes per string; every chain ends at node 0. A string
+-- without bytes cannot match a word.
+partial def compileFixedChars(subPats: Bytes, off: u64, stop: u64, nfa: ByteBuf, ig: u64) : ByteBuf :=
+  if off >= stop || off >= byteLen(subPats) then nfa else
+  let c := byteGet(subPats, off);
+  let next := if off + 1 >= stop then 0 else byteBufLen(nfa) / 16 + 1;
+  compileFixedChars(subPats, off + 1, stop, nfaEmit(nfa, 1, if ig != 0 then toLower(c) else c, next, 4294967295), ig)
+
+partial def compileFixedLoop(subPats: Bytes, off: u64, nfa: ByteBuf, root: u64, ig: u64, wordM: u64, aux: MutBytes) : ByteBuf
+  requires byteLen(aux) >= 64
+:=
+  if off >= byteLen(subPats) || 8 > byteLen(subPats) - off then (
+    let w := writeU64(aux, 32, root);
+    nfa
+  ) else
+  let plen := readU64(subPats, off);
+  let start := off + 8;
+  if plen > byteLen(subPats) - start then nfa else
+  if plen = 0 && wordM != 0 then compileFixedLoop(subPats, start, nfa, root, ig, wordM, aux) else
+  let first := if plen = 0 then 0 else byteBufLen(nfa) / 16;
+  let n1 := compileFixedChars(subPats, start, start + plen, nfa, ig);
+  let split := byteBufLen(n1) / 16;
+  let n2 := if root = 4294967295 then n1 else nfaEmit(n1, 4, 0, root, first);
+  compileFixedLoop(subPats, start + plen, n2, if root = 4294967295 then first else split, ig, wordM, aux)
+
 def finalizeRegexNfa(nfa: ByteBuf, rootS: u64, rootE: u64, wordM: u64, lineM: u64, outRoots: MutBytes) : ByteBuf
   requires byteLen(outRoots) >= 16
 :=
@@ -3415,7 +3330,7 @@ partial def initWorkAndRun(p4: ByteBuf, posIdxs: ByteBuf, posStart: u64, posCnt:
   let chkB := if reqLen = 3 && reqOffInProg <= byteBufLen(p6c) && chkOff < byteBufLen(p6c) - reqOffInProg
               then byteBufGet(p6c, reqOffInProg + chkOff) else 0;
   let p6d := bufSetU64(p6c, 39 * 8, chkOff + chkB * 256);
-  let mBol := if mode != 2 && checkMustBOL(byteBufBytes(p6d), nfaOff, rootS, 0) then 1 else 0;
+  let mBol := if checkMustBOL(byteBufBytes(p6d), nfaOff, rootS, 0) then 1 else 0;
   let p7 := bufSetU64(p6d, 21 * 8, mBol);
 
   let stride := (if numNodes > 0 then numNodes else 1) * 4;
@@ -3431,9 +3346,8 @@ partial def initWorkAndRun(p4: ByteBuf, posIdxs: ByteBuf, posStart: u64, posCnt:
   let us8 := simSet(byteBufMutBytes(workBuf), 13, nfaOff);
   let us9 := simSet(byteBufMutBytes(workBuf), 14, clsOff);
 
-  let p8 := if mode != 2 then populateFirstChars(p7, firstOff, nfaOff, clsOff, rootS, numNodes, ig) else p7;
-  let dfaBuf := if mode != 2 then initDfaBuf(byteBufBytes(p8), byteBufMutBytes(workBuf), numNodes, rootS, nfaOff, mBol)
-                else byteBuf(0);
+  let p8 := populateFirstChars(p7, firstOff, nfaOff, clsOff, rootS, numNodes, ig);
+  let dfaBuf := initDfaBuf(byteBufBytes(p8), byteBufMutBytes(workBuf), numNodes, nfaOff, mBol, cfgGet(byteBufBytes(p8), 8) != 0);
   dispatchAndExit(p8, dfaBuf, posIdxs, workBuf, posStart, posCnt, isRecur)
 
 def setProgOffsets(cfg: MutBytes, reqOffInProg: u64, firstOff: u64, patMetaOff: u64,
@@ -3517,14 +3431,16 @@ partial def runMain(cfgBuf: ByteBuf, rawPats: ByteBuf, posIdxs: ByteBuf, posStar
   let uAux0 := writeU64(byteBufMutBytes(aux), 32, 4294967295);
   let uAux1 := writeU64(byteBufMutBytes(aux), 40, 4294967295);
   let nfa0 := if mode != 2 then compileAllRegexLoop(byteBufBytes(subPats), 0, byteBuf(0), byteBufMutBytes(clsTmp), byteBufMutBytes(cs), byteBufMutBytes(aux))
-              else byteBuf(0);
-  let compileErr := csGet(byteBufMutBytes(cs), 72) != 0;
+              else compileFixedLoop(byteBufBytes(subPats), 0, nfaEmit(byteBuf(0), 9, 0, 4294967295, 4294967295), 4294967295, ig, wordM, byteBufMutBytes(aux));
+  let uAux2 := if mode = 2 then writeU64(byteBufMutBytes(aux), 40, 0) else 0;
+  let tooLarge := byteBufLen(nfa0) / 16 > 999990;
+  let compileErr := csGet(byteBufMutBytes(cs), 72) != 0 || tooLarge;
   let rawClsUsed := csGet(byteBufMutBytes(cs), 80);
   let clsUsed := if rawClsUsed <= 100000 then rawClsUsed else 100000;
   let dCs := byteBufDrop(cs);
   let dSub := byteBufDrop(subPats);
   if compileErr then (
-    let e := writeErrLit(lit("fgrep: invalid regular expression\n"));
+    let e := writeErrLit(if tooLarge then lit("fgrep: pattern list too large\n") else lit("fgrep: invalid regular expression\n"));
     let d1 := byteBufDrop(nfa0); let d2 := byteBufDrop(clsTmp); let d3 := byteBufDrop(aux);
     let d4 := byteBufDrop(patData2); let d5 := byteBufDrop(patMeta);
     let d6 := byteBufDrop(cfgBuf); let d7 := byteBufDrop(posIdxs);
@@ -3533,10 +3449,9 @@ partial def runMain(cfgBuf: ByteBuf, rawPats: ByteBuf, posIdxs: ByteBuf, posStar
     let outRoots := byteBuf(16);
     let auxRS := readU64Mut(byteBufMutBytes(aux), 32);
     let auxRE := readU64Mut(byteBufMutBytes(aux), 40);
-    let nfa1 := if mode != 2 then finalizeRegexNfa(nfa0, auxRS, auxRE, wordM, lineM, byteBufMutBytes(outRoots))
-                else nfa0;
+    let nfa1 := finalizeRegexNfa(nfa0, auxRS, auxRE, wordM, lineM, byteBufMutBytes(outRoots));
     let dAux := byteBufDrop(aux);
-    let rootS := if mode != 2 then readU64Mut(byteBufMutBytes(outRoots), 0) else 0;
+    let rootS := readU64Mut(byteBufMutBytes(outRoots), 0);
     let dRoots := byteBufDrop(outRoots);
     let rawNodes := byteBufLen(nfa1) / 16;
     let numNodes := if rawNodes <= 1000000 then rawNodes else 1000000;
