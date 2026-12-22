@@ -47,10 +47,6 @@ REJECTED = [
     ('reserved name',
      'def Files.countLines(x: u64) : u64 := x',
      'reserved service operation'),
-    ('partial definition',
-     'partial def f() : u64 uses [Files.Read] := let p := bytes("a");\n'
-     '  try Files.fileBytes(borrow(p)) catch Files.Missing then 0 catch Files.Denied then 0 catch Files.Failure then 0',
-     'heap operations require a total definition'),
     ('parFor worker uses Files.Read without caller effect',
      'def w(i: u64, c: Atomics) : u64 uses [Atomic, Files.Read] requires len(c) = 1 :=\n'
      '  let p := bytes("a");\n'
@@ -62,7 +58,7 @@ REJECTED = [
      'def w(i: u64, c: Atomics) : u64 uses [Files.Read] throws [Files.Missing, Files.Denied, Files.Failure] requires len(c) = 1 :=\n'
      '  let p := bytes("a"); try Files.fileBytes(borrow(p))\n'
      'def h(n: u64) : Buffer uses [Atomic, Files.Read] := parFor(buffer(1), n, w)',
-     'parFor requires a total (u64, Atomics) to u64 worker'),
+     'parFor requires a (u64, Atomics) to u64 worker'),
     ('jsonCount missing effect',
      'def f() : u64 throws [Files.Missing, Files.Denied, Files.Invalid, Files.Failure] :=\n'
      '  let p := bytes("a"); let w := bytes("."); try Files.jsonCount(borrow(p), borrow(w))',

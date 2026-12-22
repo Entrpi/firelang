@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Programs that Fire 0.0.3.12 accepted and compiled wrongly, with the value they should print.
+"""Programs that Fire 0.0.3.12, or a version since then, accepted and compiled wrongly, with the value they should print.
 
 bench/miscompiled/*.fire hold one program each: `-- expect:` has the values, checked against
 --reference and by hand or in Python. They run on the host, and with --arm64 on the Linux

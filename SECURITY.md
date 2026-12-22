@@ -177,9 +177,20 @@ A miscompile is a program that `fire check` accepts, rightly, and that the compi
 | x86-64 | `Bit.add(7, p)` in front of the test was computed once for the whole loop, although `p` changes | Wrong result |
 | x86-64 | `p * 24` was computed in one branch and only read in the other | Reads outside the buffer |
 | ARM64 | The register that remembers the last 64-bit word read or written was also the register of a name | Wrong result |
+| x86-64 | `let w := a + b; if w < a then 0 else f(i - 1, w)`, an ordinary overflow test, jumped back without changing any loop variable | Endless loop |
+| x86-64 | The same test reused the register of `a` while another name or the next round still needed it | Wrong result, endless loop |
+| ARM64 | In `if a \|\| b then ...` the arm used an address computed for `b`, which is not computed when `a` holds | Reads and writes outside the buffer |
+| ARM64 | `x * 3 + x * 56` computed both products in one register | Wrong result |
+| ARM64 | `i * 12` was taken from a register that the test in between had used for `z * 24` | Reads and writes at the wrong place |
+| ARM64 | A loop with a guard on a value that does not change, `if n > 50 then 0`, jumped back behind that guard, and so also behind every `let` and test in front of it | Wrong result, endless loop |
+| x86-64, ARM64 | `let at := Bit.mul(i, 8); if i >= n then s else if at > byteLen(b) - 8 then s else ...` compared `i` instead of `i * 8` with the length on ARM64, and crashed on x86-64 | Reads and writes outside the buffer |
+| ARM64 | The address of `b[8 + 1]` was remembered for a temporary register and used again for `b[12 + 1]` | Reads the wrong byte |
+| ARM64 | A loop with many live values jumped back to the start of the function, which saves registers on the stack | Crash after many rounds |
 | x86-64, ARM64 | `a + b * c` in floating point was rounded once, which the checker does not know | Wrong last digit; code that was proved dead could run |
 
-All are fixed on the development branch. `bench/check_miscompiled.py` runs 61 programs that were wrong. `bench/check_x64_miscompiles.py`, `bench/check_x64_peephole.py`, `bench/fuzz_regloop.py` and `bench/fuzz_loops.py` look for new ones with random programs. `.github/workflows/codegen.yml` runs them on x86-64 and ARM64 Linux.
+All are fixed on the development branch. `bench/check_miscompiled.py` runs 73 programs that were wrong. `bench/check_x64_miscompiles.py`, `bench/check_x64_peephole.py`, `bench/fuzz_regloop.py` and `bench/fuzz_loops.py` look for new ones with random programs. `.github/workflows/codegen.yml` runs them on x86-64 and ARM64 Linux.
+
+In December 2026, `fuzz_loops.py` ran 2,000 random loops through 0.0.3.12 on each processor, using only what that version accepts: 73 were wrong on x86-64 and 64 on ARM64. The development version then got none of 38,400 wrong on either. That is evidence, not proof: the last fault before that took 28,800 loops to appear.
 
 In 0.0.3.12, `./firec --reference` avoids most of them: it proves the same and does not use the loop optimizer. It does not avoid the ones with `ctz` and with a `nat` `if`.
 

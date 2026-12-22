@@ -54,15 +54,45 @@ def CacheValid (ms : MState) (c : CseCache) : Prop :=
   (∀ h, c.hoist = some h →
     ms.mem ((ms.reg h.destReg).toNat + h.off) = h.val)
 
--- Theorem 1: Saving branch-local CSE caches before `then` and restoring them
--- before a mutually exclusive `else` preserves CacheValid AND keeps pre-branch
--- hoisted f64 / body-pointer entries intact (Option B: loopSaveCse/loopRestCse).
-theorem branch_save_restore_preserves_valid (ms : MState) (c : CseCache)
-    (hvalid : CacheValid ms c) (_thenEffect : MState → CseCache → Prop) :
-    let saved := c
-    let restored := saved
-    CacheValid ms restored ∧ restored.hoist = c.hoist :=
-  ⟨hvalid, rfl⟩
+/-- Keep an entry only if it is the same before and after the test (`lMq`). -/
+def keep {A : Type} [DecidableEq A] (a b : Option A) : Option A := if a = b then a else none
+
+/-- `lMt`: what the record from before a test may still say after it. -/
+def meet (before after : CseCache) : CseCache :=
+  ⟨keep before.imm after.imm, keep before.ptr after.ptr, keep before.hoist after.hoist⟩
+
+theorem keep_some {A : Type} [DecidableEq A] {a b : Option A} {x : A}
+    (h : keep a b = some x) : a = some x ∧ b = some x := by
+  unfold keep at h
+  split at h
+  · rename_i he; exact ⟨h, he ▸ h⟩
+  · cases h
+
+-- Theorem 1: a test runs code. It takes the machine from one state to another, and each state has a
+-- cache that is right for it. The meet of the two is right in both, so it may be used in the `else`
+-- arm, in the `then` arm, and in an arm that is reached from the middle of `a || b`. What an arm does
+-- to the cache while it is compiled does not matter for the other arm, which starts from `meet` again.
+theorem branch_meet_valid (msA msB : MState) (before after : CseCache)
+    (hA : CacheValid msA before) (hB : CacheValid msB after) :
+    CacheValid msA (meet before after) ∧ CacheValid msB (meet before after) := by
+  obtain ⟨a1, a2, a3⟩ := hA
+  obtain ⟨b1, b2, b3⟩ := hB
+  exact ⟨⟨fun e h => a1 e (keep_some h).1, fun e h => a2 e (keep_some h).1, fun e h => a3 e (keep_some h).1⟩,
+    ⟨fun e h => b1 e (keep_some h).2, fun e h => b2 e (keep_some h).2, fun e h => b3 e (keep_some h).2⟩⟩
+
+-- Negative Counterexample 1 (Fire up to December 2026): the record from before the test is not right after
+-- it. The test needed register 16 for `z * 24`, and the arm still took `i * 12` from there. Here register
+-- 9 is the sum of registers 1 and 2 before the test, and of 1 and 3 after it.
+theorem restore_without_meet_unsound :
+    ∃ (msA msB : MState) (before after : CseCache),
+      CacheValid msA before ∧ CacheValid msB after ∧ ¬ CacheValid msB before := by
+  refine ⟨⟨fun r => if r = 9 then 5 else if r = 2 then 5 else 0, fun _ => 0⟩,
+    ⟨fun r => if r = 9 then 7 else if r = 2 then 5 else if r = 3 then 7 else 0, fun _ => 0⟩,
+    ⟨none, some ⟨1, 2, 9⟩, none⟩, ⟨none, some ⟨1, 3, 9⟩, none⟩, ?_, ?_, ?_⟩
+  · exact ⟨fun _ h => (by cases h), fun p h => (by cases h; decide), fun _ h => (by cases h)⟩
+  · exact ⟨fun _ h => (by cases h), fun p h => (by cases h; decide), fun _ h => (by cases h)⟩
+  · intro h
+    exact absurd (h.2.1 _ rfl) (by decide)
 
 -- Negative Counterexample 2 (02_nbody RESULT=0): clearing ptrCache while leaving
 -- hoistF64Cache populated lets register 21 be reallocated to &body[j] and return
@@ -287,7 +317,7 @@ theorem inline_resubst_capture_unsound :
     evalI env 0 (substCapture 3 0 arg body) ≠ evalI env 0 (substNoCapture 0 arg body) := by
   decide
 
--- Model 9 (loopFloatD d-register live-range preservation): evaluating a rhs
+-- Model 9 (lFd d-register live-range preservation): evaluating a rhs
 -- operand into register `fd` (with lhs live in `d < fd`) must only clobber
 -- registers `>= fd`. Falling back to `loopExpr` / `bbLoopFloat` at `fd > 0`
 -- overwrites `d0` (used as the accumulator), turning `sum + (-v)` into `(-v) + (-v)`.
@@ -315,7 +345,8 @@ theorem floatD_clobber_d0_unsound :
 
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
-    ``branch_save_restore_preserves_valid,
+    ``branch_meet_valid,
+    ``restore_without_meet_unsound,
     ``partial_clear_breaks_hoist_validity,
     ``width_mismatch_cse_unsound,
     ``scratch_clobber_store_addr_unsound,

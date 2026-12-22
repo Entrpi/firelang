@@ -1,5 +1,8 @@
 // A checked owner and its read-only views share one pointer. Fire controls
 // their lifetimes; the runtime checks allocation sizes, indices and map shapes.
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE // clock_gettime with -std=c11
+#endif
 #include "heap.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,6 +11,7 @@
 #else
 #include <unistd.h>
 #include <stdatomic.h>
+#include <time.h>
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
 #else
@@ -120,33 +124,58 @@ static uint64_t processors(void) {
 #endif
 }
 
-#ifdef __APPLE__
-typedef struct {
-    FireBuffer *dst;
-    const FireBuffer *src;
-    MapFn fn;
-    ForFn each;
-    RangeFn range;
-    uint64_t n;
-    uint64_t count;
-} DispatchJob;
-
-static void dispatch_chunk(void *ctx, size_t idx) {
-    const DispatchJob *j = ctx;
-    const uint64_t step = j->n / j->count;
-    const uint64_t first = (uint64_t)idx * step;
-    const uint64_t end = ((uint64_t)idx + 1 == j->count) ? j->n : first + step;
-    map_slice(&(Slice){j->dst, j->src, j->fn, j->each, j->range, first, end});
-}
-#else
+static uint64_t nanoseconds(void) {
 #ifdef _WIN32
+    LARGE_INTEGER ticks, rate;
+    QueryPerformanceCounter(&ticks);
+    QueryPerformanceFrequency(&rate);
+    return (uint64_t)((double)ticks.QuadPart * 1e9 / (double)rate.QuadPart);
+#else
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t)) fatal("no clock");
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+#endif
+}
+
+// Every thread takes the next block of indices until none is left, so one
+// that gets expensive indices takes fewer blocks.
+typedef struct {
+    Slice all;
+    uint64_t step;
+#ifdef _WIN32
+    volatile LONG64 next;
+#else
+    _Atomic uint64_t next;
+#endif
+} Job;
+
+static void take_blocks(Job *job) {
+    for (;;) {
+        Slice s = job->all;
+#ifdef _WIN32
+        s.first = (uint64_t)InterlockedExchangeAdd64(&job->next, (LONG64)job->step);
+#else
+        s.first = atomic_fetch_add_explicit(&job->next, job->step, memory_order_relaxed);
+#endif
+        if (s.first >= s.end) return;
+        if (s.end - s.first > job->step) s.end = s.first + job->step;
+        map_slice(&s);
+    }
+}
+
+#ifdef __APPLE__
+static void dispatch_worker(void *job, size_t idx) {
+    (void)idx;
+    take_blocks(job);
+}
+#elif defined(_WIN32)
 typedef HANDLE Thread;
-static DWORD WINAPI worker(LPVOID arg) {
-    map_slice(arg);
+static DWORD WINAPI worker(LPVOID job) {
+    take_blocks(job);
     return 0;
 }
-static int start(Thread *thread, Slice *slice) {
-    *thread = CreateThread(NULL, 0, worker, slice, 0, NULL);
+static int start(Thread *thread, Job *job) {
+    *thread = CreateThread(NULL, 0, worker, job, 0, NULL);
     return *thread != NULL;
 }
 static void join(Thread thread) {
@@ -155,17 +184,17 @@ static void join(Thread thread) {
 }
 #else
 typedef pthread_t Thread;
-static void *worker(void *arg) {
-    map_slice(arg);
+static void *worker(void *job) {
+    take_blocks(job);
     return NULL;
 }
-static int start(Thread *thread, Slice *slice) {
+static int start(Thread *thread, Job *job) {
     pthread_attr_t attr;
     int rc;
     if (pthread_attr_init(&attr) != 0)
-        return pthread_create(thread, NULL, worker, slice) == 0;
+        return pthread_create(thread, NULL, worker, job) == 0;
     (void)pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
-    rc = pthread_create(thread, &attr, worker, slice);
+    rc = pthread_create(thread, &attr, worker, job);
     pthread_attr_destroy(&attr);
     return rc == 0;
 }
@@ -173,42 +202,41 @@ static void join(Thread thread) {
     if (pthread_join(thread, NULL)) fatal("worker join failed");
 }
 #endif
-#endif
 
+// Each index is given to one thread. A pure callback reads and writes only its
+// own index, so it can safely map a buffer in place.
 static FireBuffer *map_ranges(FireBuffer *dst, const FireBuffer *src, MapFn fn, ForFn each, RangeFn range, uint64_t n) {
-    // Include the caller in the budget. Each worker reads and writes only
-    // its own indices, so a pure callback can safely map a buffer in place.
-    enum { MAX_THREADS = 8, MIN_WORDS = 512 };
-    uint64_t count = n / MIN_WORDS;
+    enum { MAX_THREADS = 16, BLOCKS = 8, ALONE = 50000 };
+    uint64_t count = processors(), done = 0;
+    if (count > MAX_THREADS) count = MAX_THREADS;
     if (count > 1) {
-        const uint64_t cpus = processors();
-        if (count > cpus) count = cpus;
-        if (count > MAX_THREADS) count = MAX_THREADS;
+        // Starting the threads takes about as long as this work alone, whose
+        // cost per index is unknown. A short job therefore starts none.
+        const uint64_t begin = nanoseconds();
+        for (uint64_t step = 1; done < n && nanoseconds() - begin < ALONE; step *= 2) {
+            const uint64_t end = n - done > step ? done + step : n;
+            map_slice(&(Slice){dst, src, fn, each, range, done, end});
+            done = end;
+        }
+        if (count > n - done) count = n - done;
     }
-#ifdef __APPLE__
-    if (count > 1) {
-        DispatchJob job = {dst, src, fn, each, range, n, count};
-        dispatch_apply_f((size_t)count, DISPATCH_APPLY_AUTO, &job, dispatch_chunk);
+    if (count < 2) {
+        if (done < n) map_slice(&(Slice){dst, src, fn, each, range, done, n});
         return dst;
     }
-    map_slice(&(Slice){dst, src, fn, each, range, 0, n});
-    return dst;
+    Job job = {{dst, src, fn, each, range, done, n}, (n - done) / (count * BLOCKS), done};
+    if (!job.step) job.step = 1;
+#ifdef __APPLE__
+    dispatch_apply_f((size_t)count, DISPATCH_APPLY_AUTO, &job, dispatch_worker);
 #else
     Thread threads[MAX_THREADS - 1];
-    Slice slices[MAX_THREADS - 1];
-    uint64_t started = 0, first = 0;
-    while (started + 1 < count) {
-        const uint64_t end = first + n / count;
-        slices[started] = (Slice){dst, src, fn, each, range, first, end};
-        if (!start(&threads[started], &slices[started])) break;
-        first = end;
-        ++started;
-    }
-    // If a launch fails, the caller covers the entire unclaimed suffix.
-    map_slice(&(Slice){dst, src, fn, each, range, first, n});
+    uint64_t started = 0;
+    while (started + 1 < count && start(&threads[started], &job)) ++started;
+    // The caller works too, and does everything if no thread could start.
+    take_blocks(&job);
     while (started) join(threads[--started]);
-    return dst;
 #endif
+    return dst;
 }
 
 FireBuffer *fire_heap_map(FireBuffer *dst, const FireBuffer *src, MapFn fn) {

@@ -138,7 +138,7 @@ def batch(firec, rt, work, rng, loops, st):
             t = time.time(); subprocess.run(['cc', o, *rt, '-lm', '-pthread', '-o', work / 'a'], check=True, capture_output=True)
             st['link_s'] += time.time() - t
             t = time.time()
-            try: q = subprocess.run([work / 'a'], capture_output=True, text=True, timeout=20); rc = q.returncode; out = q.stdout
+            try: q = subprocess.run([work / 'a'], capture_output=True, text=True, errors='replace', timeout=20); rc = q.returncode; out = q.stdout
             except subprocess.TimeoutExpired as x: rc = 'timeout'; out = (x.stdout or b'').decode()
             st['run_s'] += time.time() - t
             got[len(mode)] = ([y.rsplit(' = ', 1)[-1] for y in out.splitlines()], rc)

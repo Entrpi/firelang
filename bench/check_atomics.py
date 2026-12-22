@@ -39,16 +39,17 @@ REJECTED = [
     ('escaping Atomics',
      'def w(c: Atomics) : Atomics := c',
      'a borrowed slice or View cannot escape its scope'),
-    ('Atomics in a partial definition',
-     'partial def w(i: u64, c: Atomics) : u64 := i',
-     'heap parameters require a total definition'),
+    ('A partial worker in a total definition',
+     'partial def w(i: u64, c: Atomics) : u64 := i\n'
+     'def f(n: u64) : Buffer uses [Atomic] := parFor(buffer(1), n, w)',
+     'worker (total, unless the caller is a partial def)'),
     ('pure worker',
      'def w(i: u64) : u64 := i\ndef h(n: u64) : Buffer uses [Atomic] := parFor(buffer(1), n, w)',
-     'parFor requires a total (u64, Atomics) to u64 worker'),
+     'parFor requires a (u64, Atomics) to u64 worker'),
     ('worker with another effect',
      'def w(i: u64, c: Atomics) : u64 uses [Atomic, Console.Write] := printWord(i)\n'
      'def h(n: u64) : Buffer uses [Atomic] := parFor(buffer(1), n, w)',
-     'parFor requires a total (u64, Atomics) to u64 worker'),
+     'parFor requires a (u64, Atomics) to u64 worker'),
     ('worker requirement on an index',
      'def w(i: u64, c: Atomics) : u64 uses [Atomic] requires i < 10 requires len(c) = 1 := atomicAdd(c, 0, i)\n'
      'def h() : Buffer uses [Atomic] := parFor(buffer(1), 11, w)',
@@ -192,6 +193,41 @@ def bitCheck(n: u64, slot: u64) : u64 uses [Atomic] :=
 '''
 
 
+# Workers and callers with loops of their own.
+LOOPS = '''
+partial def spread(i: u64, c: Atomics) : u64 uses [Atomic]
+  requires len(c) = 16
+:= bins(0, i, c)
+partial def bins(j: u64, i: u64, c: Atomics) : u64 uses [Atomic]
+  requires len(c) = 16
+:= if j >= 40 then 0 else
+  let q := atomicAdd(c, Bit.add(i, j) % 16, 1);
+  bins(j + 1, i, c)
+partial def squares(i: u64, c: Atomics) : u64 uses [Atomic]
+  requires i < len(c)
+:= atomicStore(c, i, sumTo(0, 1000 + i % 7, 0))
+partial def sumTo(i: u64, n: u64, s: u64) : u64 :=
+  if i >= n then s else sumTo(i + 1, n, Bit.add(s, Bit.mul(i, i)))
+partial def fill(b: Buffer, i: u64) : Buffer
+  ensures len(result) = len(b)
+:= if i >= len(b) then b else fill(set(b, i, Bit.mul(i, 3) % 100), i + 1)
+partial def total(v: View, i: u64, s: u64) : u64 :=
+  if i >= len(v) then s else total(v, i + 1, Bit.add(s, get(v, i)))
+partial def run(which: u64) : u64 uses [Atomic] :=
+  let b := if which = 0 then parFor(buffer(16), 5000, spread) else
+           if which = 1 then parFor(buffer(2000), 2000, squares) else fill(buffer(50), 0);
+  total(borrow(b), 0, 0)
+#eval run(0)
+#eval run(1)
+#eval run(2)
+'''
+
+
+def expected_loops():
+    return ['run(0) = 200000', f'run(1) = {sum(j * j for i in range(2000) for j in range(1000 + i % 7))}',
+            f'run(2) = {sum(i * 3 % 100 for i in range(50))}']
+
+
 def expected_stress():
     values = [i * 7919 % 1_000_003 + 1 for i in range(1_000_000)]
     return [
@@ -256,6 +292,8 @@ def check_native(work):
     for _ in range(5):
         got = subprocess.check_output([str(stress)], text=True).splitlines()
         assert got == want, (got, want)
+    loops = subprocess.check_output([str(build(work, 'loops', LOOPS))], text=True).splitlines()
+    assert loops == expected_loops(), loops
     if platform.machine() == 'arm64' and platform.system() == 'Darwin':
         text = disassembly(stress)
         for ins in ('ldaddal', 'ldumaxal', 'lduminal', 'casal', 'ldar',

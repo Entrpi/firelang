@@ -12,6 +12,6 @@ partial def cgNatOp(op:u64,dst:u64,a:u64,b:u64,small:bool):u64:=if op>=15 then l
 -- sxtw x0,w0
 let d:=emit(2470476800);
 -- cmp x0,xzr
-let e:=emit(3944677407);let f:=armSet(9,armCondition(op,true));aH(9,dst)else let g:=aE(0,dst);let x:=aE(1,a);let y:=cgNatArg(b,2,small);let fn:=if small then(if op=10 then"__gmpz_add_ui"else if op=11 then"__gmpz_sub_ui"else if op=12 then"__gmpz_mul_ui"else if op=13 then"__gmpz_fdiv_q_ui"else"__gmpz_fdiv_r_ui")else if op=10 then"__gmpz_add"else if op=11 then"__gmpz_sub"else if op=12 then"__gmpz_mul"else if op=13 then"__gmpz_fdiv_q"else"__gmpz_mod";let h:=external(fn);if op!=11 then 0 else let i:=aE(0,dst);let j:=imm(1,0);let o:=external("__gmpz_cmp_ui");let k:=emit(0);let l:=aE(0,dst);let m:=imm(1,0);let n:=external("__gmpz_set_ui");
+let e:=emit(3944677407);let f:=armSet(9,aCc(op,true));aH(9,dst)else let g:=aE(0,dst);let x:=aE(1,a);let y:=cgNatArg(b,2,small);let fn:=if small then(if op=10 then"__gmpz_add_ui"else if op=11 then"__gmpz_sub_ui"else if op=12 then"__gmpz_mul_ui"else if op=13 then"__gmpz_fdiv_q_ui"else"__gmpz_fdiv_r_ui")else if op=10 then"__gmpz_add"else if op=11 then"__gmpz_sub"else if op=12 then"__gmpz_mul"else if op=13 then"__gmpz_fdiv_q"else"__gmpz_mod";let h:=external(fn);if op!=11 then 0 else let i:=aE(0,dst);let j:=imm(1,0);let o:=external("__gmpz_cmp_ui");let k:=emit(0);let l:=aE(0,dst);let m:=imm(1,0);let n:=external("__gmpz_set_ui");
 -- tbz w0,#31,done
 patch(k,922222592+(pc()-k)*32)

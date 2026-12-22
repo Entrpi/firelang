@@ -1,6 +1,6 @@
 -- Lower the checked recurrence, not the input source text. Metal uses
 -- unsigned arithmetic and the same parameter order and per-cell bounds.
-partial def gridMetalExpr(e:u64):u64:=let a:=ce(e);if a=1 then(let n:=smNumber(a5(e));a2("u"))else if a=5 then(let i:=loopRef(e);a2(if i=0 then"d"else if i=1 then"u"else if i=2 then"l"else if i=3 then"x"else"y"))else let c:=smChar(40);let b:=gridMetalExpr(ce(e+2));let d:=a2(if a=8 then"?"else if a=21 then"&&"else parSymbol(a));let f:=gridMetalExpr(ce(e+3));let g:=if a!=8 then 0 else(let g:=smChar(58);gridMetalExpr(ce(e+4)));smChar(41)
+partial def gridMetalExpr(e:u64):u64:=let a:=ce(e);if a=1 then(let n:=smNumber(a5(e));a2("u"))else if a=5 then(let i:=lRf(e);a2(if i=0 then"d"else if i=1 then"u"else if i=2 then"l"else if i=3 then"x"else"y"))else let c:=smChar(40);let b:=gridMetalExpr(ce(e+2));let d:=a2(if a=8 then"?"else if a=21 then"&&"else parSymbol(a));let f:=gridMetalExpr(ce(e+3));let g:=if a!=8 then 0 else(let g:=smChar(58);gridMetalExpr(ce(e+4)));smChar(41)
 -- One SIMD group per pair. Lane t computes W columns of row tick-t;
 -- every lane participates in the shuffle, including pipeline fill/drain.
 -- Guard padded columns so the proof domain also holds for partial strips.

@@ -25,7 +25,7 @@ TIMEOUT = {
     '04_mandelbrot': 180,
     '05_quicksort': 90,
 }
-# Unallocated 1-source FP encoding previously emitted for FSQRT in loopFloatD.
+# Unallocated 1-source FP encoding previously emitted for FSQRT in lFd.
 BAD_FSQRT = 0x1E62C000
 GOOD_FSQRT = 0x1E61C000  # fsqrt d0, d0
 # ldr Xt, [Xn, Xm, lsl #3]  (option=LSL, S=1 on 64-bit)
@@ -470,7 +470,7 @@ partial def fnegAccum(st: MutBytes, i: u64, n: u64) : u64
   let _ := byteSet64(st, 0, Float.add(byteGet64(st, 0), if isNeg then Float.neg(v) else v));
   fnegAccum(st, i + 1, n)
 
--- Regression for loopFloatD rr-first Float.div clobbering d1.
+-- Regression for lFd rr-first Float.div clobbering d1.
 partial def fdivTree(st: MutBytes, i: u64, n: u64) : u64
   requires byteLen(st) >= 32 && n <= 1000
 :=

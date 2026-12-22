@@ -33,6 +33,15 @@ GROW = '''def grow(b: ByteBuf, n: u64) : u64 uses [Io]
 '''
 MUL = 'def mul(a: u64, b: u64) : u64 := if {} then a * b else 0\n'
 MAX = 18446744073709551615
+# A call in an arm of an `if`: its promise holds after the `if`, but only where that arm ran.
+ARM = '''partial def never(x: u64) : u64
+  ensures result < 1 && 1 < result
+:= never(Bit.add(x, 1))
+partial def small(x: u64) : u64
+  ensures result < 10
+:= if x < 10 then x else small(x - 10)
+partial def f(k: u64) : u64 ensures {} := let n := {}; {}
+'''
 ACCEPT = {
     'service': READ + '''def two(b: ByteBuf) : u64 uses [Io]
   requires byteBufLen(b) = 100
@@ -54,6 +63,8 @@ def g(n: u64) : u64 uses [Atomic]
   ensures result = 7
 := put(byteBufMutBytes(b), 7)
 ''',
+    'call in an arm': ARM.format('result < 10', 'if k > 5 then small(k) else 3', 'n'),
+    'calls in nested arms': ARM.format('result < 12', 'if k > 5 then small(k) else (if k > 2 then small(k) + 2 else 1)', 'n'),
     'unused let': LEN + '''def g(b: ByteBuf) : u64
   requires byteBufLen(b) = 100
   ensures result <= 100
@@ -74,6 +85,16 @@ REJECT = {
   ensures result <= 99
 := rd(byteBufMutBytes(b))
 ''',
+    'other arm of an if': ARM.format('result = 7', 'if k > 5 then never(k) else 0', 'n'),
+    'arm without the promise': ARM.format('result < 10', 'if k > 5 then small(k) else 50', 'n'),
+    'then arm without it': ARM.format('result < 10', 'if k > 5 then 50 else small(k)', 'n'),
+    'arm of an inner if': ARM.format('result = 7', 'if k > 5 then (if k > 8 then never(k) else 1) else 0', 'n'),
+    'arm of an inner let': ARM.format('result = 7', 'if k > 5 then (let z := if k > 8 then never(k) else 1; z) else 0', 'n'),
+    'negated arm': ARM.format('result = 7', 'if !(k > 5) then 0 else (if k = 9 then never(k) else 2)', 'n'),
+    'skipped by &&': ARM.format('result = 7', 'k > 5 && never(k) = 0', 'if n then 7 else 3'),
+    'skipped by ||': ARM.format('result = 7', 'k > 5 || never(k) = 0', 'if n then 7 else 3'),
+    'used in a second if': ARM.format('result = 7', 'if k > 5 then never(k) else 0', 'let m := if n > 5 then 1 else n; m'),
+    'call in a condition': ARM.format('result = 7', 'if (if k > 5 then never(k) else 0) = 1 then 7 else 8', 'n'),
     'false service promise': READ.replace('<= byteLen', '< byteLen'),
     'false slice promise': SET.replace('0, x); x', '0, x); 0'),
     # `b` in a promise is the buffer that was passed, not what the body made of it.
