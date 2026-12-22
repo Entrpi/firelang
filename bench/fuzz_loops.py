@@ -2,11 +2,11 @@
 """Random self-calling loops against a Python model, on x86-64 and (under qemu) ARM64.
 
 fuzz_regloop.py writes loops with fixed limits and one name per value. This one writes what it
-leaves out: limits and strides that change, several cursors in one guard, `let w := p`, values
-picked by `if`, parameters that are only passed on or swapped, resets, more live values than
-registers, a base added to the counter, a ByteBuf that the loop hands on, and unused functions in
-front, which move the syntax tree. The model evaluates the
-same tree, so it does not depend on --reference.
+leaves out: limits and strides that change, several cursors in one guard, names bound in front of
+it, a second self-call behind a compound test, `let w := p`, values picked by `if`, parameters that
+are only passed on or swapped, resets, more live values than registers, 8, 32 and 64-bit accesses,
+a base added to the counter, a ByteBuf that the loop hands on, and unused functions in front, which
+move the syntax tree. The model evaluates the same tree, so it does not depend on --reference.
 
 usage: fuzz_loops.py [--seed N] [--batches N] [--loops N] [--arm64] [--firec PATH] [--keep DIR]
 """
@@ -36,6 +36,7 @@ partial def hash(b: Bytes, i: u64, h: u64) : u64 :=
 OPS = {'add': lambda a, b: a + b & M, 'sub': lambda a, b: a - b & M, 'mul': lambda a, b: a * b & M,
        'xor': lambda a, b: a ^ b, 'and': lambda a, b: a & b, 'or': lambda a, b: a | b,
        'shl': lambda a, b: a << b & M, 'shr': lambda a, b: a >> b}
+WIDTH = {'': 1, '32': 4, '64': 8}
 CMP = {'>': lambda a, b: a > b, '<': lambda a, b: a < b, '=': lambda a, b: a == b, '>=': lambda a, b: a >= b,
        '<=': lambda a, b: a <= b, '!=': lambda a, b: a != b}
 
@@ -60,6 +61,10 @@ def text(e):
         return f'byteGet{e[1]}(m, {text(e[2])})'
     if k == 'word':
         return f'byteBufGet{e[1]}(m, {text(e[2])})'
+    if k == 'cmp':
+        return f'{text(e[2])} {e[1]} {text(e[3])}'
+    if k == '&&' or k == '||':
+        return f'({text(e[1])} {k} {text(e[2])})'
     return f'Bit.{k}({text(e[1])}, {text(e[2])})'
 
 
@@ -78,11 +83,17 @@ def value(e, env, m):
     if k == 'bind':
         return value(e[3], env | {e[1]: value(e[2], env, m)}, m)
     if k == 'get' or k == 'word':
-        w = 8 if e[1] else 1
+        w = WIDTH[e[1]]
         i = value(e[2], env, m) * (w if k == 'word' else 1)
         if i + w > len(m):
             raise Stray(text(e))
         return int.from_bytes(m[i:i + w], 'little')
+    if k == 'cmp':
+        return CMP[e[1]](value(e[2], env, m), value(e[3], env, m))
+    if k == '&&':
+        return value(e[1], env, m) and value(e[2], env, m)
+    if k == '||':
+        return value(e[1], env, m) or value(e[2], env, m)
     return OPS[k](value(e[1], env, m), value(e[2], env, m))
 
 
@@ -94,14 +105,21 @@ class Loop:
         s.down = r.random() < .4                    # counts i to 0, else i up to a limit
         s.vs = ['i', 'n'] + ['j', 'q', 'p', 't'][:r.choice([1, 2, 2, 3, 4])]
         s.tests = []                                # each: ('>=', a, b) that leaves the loop
-        s.body = []                                 # ('let', name, e), ('set', width, at, e) or ('leave', op, a, b)
+        s.body = []                                 # ('let', name, e), ('set', width, at, e), ('leave', test)
+                                                    # or ('fork', test, body, arguments): a second self-call
         env = [('v', v) for v in s.vs]
+        s.head = []                                 # ('let', name, e) in front of the tests, which may use the name
+        for q in range(r.choice([0, 0, 0, 1, 1, 2])):
+            s.head.append(('let', f'd{q}', s.index() if r.random() < .7 else s.expr(env)))
+            env.append(('v', f'd{q}'))
+        s.late = r.random() < .5
+        first = list(env)
         reads = []
         for _ in range(r.choice([0, 1, 1, 2])):
             at = s.index()
             wide = r.random() < .35
             s.tests.append((at, wide))
-            reads.append((at, '64' if wide else ''))
+            reads.append((at, '64' if wide and s.buf else r.choice(['64', '32']) if wide else ''))
         acc = ('add', ('mul', ('v', 's'), ('c', 31)), r.choice(env))
         for q in range(r.choice([0, 1, 1, 2, 3])):
             x = r.random()
@@ -111,7 +129,21 @@ class Loop:
             if r.random() < .15:                    # `let w := a + b; if w < a then ...`, as after an overflow
                 a, b = r.choice(env[:-1]), r.choice(env[:-1])
                 s.body[-1] = ('let', f'w{q}', ('add', a, b))
-                s.body.append(('leave', '<', ('v', f'w{q}'), r.choice([a, b])))
+                s.body.append(('leave', ('cmp', '<', ('v', f'w{q}'), r.choice([a, b]))))
+        if r.random() < .15:
+            s.body.append(('leave', s.test(env, reads)))
+        if r.random() < .3:
+            more, body = list(env), []
+            for q in range(r.choice([0, 1, 2])):
+                body.append(('let', f'f{q}', s.pick(more) if r.random() < .5 else s.expr(more)))
+                more.append(('v', f'f{q}'))
+            sum = ('add', ('mul', ('v', 's'), ('c', 29)), r.choice(more))
+            for at, w in [] if s.buf else reads:
+                if r.random() < .5:
+                    body.append(('set', w, at, r.choice(more + [('c', 66)])))
+                else:
+                    sum = ('add', sum, ('get', w, at))
+            s.body.append(('fork', s.test(env, reads), body, s.arguments(more, sum)))
         writes = []
         for at, w in reads if s.buf else []:
             q = f'r{len(writes)}'
@@ -124,7 +156,20 @@ class Loop:
                 s.body.append(('set', w, at, r.choice(env + [('c', 65)])))
             else:
                 acc = ('add', acc, ('get', w, at))
-        s.tail = []
+        s.copies = not s.buf and r.random() < .15   # loads many values, then stores them: more than fit in registers
+        if s.copies:
+            w = r.choice(['', '32', '64'])
+            k = r.randrange(3, 1 + SIZE // max(4, WIDTH[w]))
+            step = lambda: ('c', WIDTH[w] * r.randrange(SIZE // WIDTH[w]))
+            s.body += [('let', f'g{q}', ('get', w, step())) for q in range(k)]
+            env += [('v', f'g{q}') for q in range(k)]
+            s.body += [('set', r.choice([w, w, w, '', '32', '64']), ('c', 8 * r.randrange(SIZE // 8)), ('v', f'g{q}')) for q in range(k)]
+        s.tail = s.arguments(env, acc)
+        s.split = r.random() < .4
+        s.extra = (r.choice(CMP_SOME), r.choice(first), ('c', r.choice([7, 40, 999]))) if r.random() < .2 else None
+
+    def arguments(s, env, acc):
+        r, tail = s.r, []
         for v in s.vs:
             x = r.random()
             if v == 'i':
@@ -141,14 +186,22 @@ class Loop:
                 e = ('add', r.choice(env), ('c', r.choice([1, 1, 2, 3, 8])))
             else:
                 e = s.expr(env)
-            s.tail.append(e)
-        s.tail.append(acc)
-        s.split = r.random() < .4
-        s.extra = (r.choice(CMP_SOME), r.choice(env[:len(s.vs)]), ('c', r.choice([7, 40, 999]))) if r.random() < .2 else None
+            tail.append(e)
+        tail.append(acc)
+        return tail
+
+    def test(s, env, reads):
+        r = s.r
+        side = lambda: ('get' if not s.buf else 'word', *reversed(r.choice(reads))) if reads and r.random() < .3 else r.choice(env) if r.random() < .8 else s.expr(env)
+        one = lambda: ('cmp', r.choice(CMP_SOME), side(), ('c', r.choice([0, 1, 7, 50])) if r.random() < .5 else side())
+        t = one()
+        for _ in range(r.choice([0, 1, 1, 2])):
+            t = (r.choice(['&&', '||']), *r.sample([t, one()], 2))
+        return t
 
     def index(s):
         r = s.r
-        v = ('v', r.choice([v for v in s.vs if v != 'n'] + ['i']))
+        v = ('v', r.choice([v for v in s.vs if v != 'n'] + ['i'] + 3 * [b[1] for b in s.head]))
         c = r.choice([1, 2, 3, 7, 8, 12, 24])
         base = ('v', r.choice(s.vs))
         return r.choice([v, v, v, ('add', v, base), ('add', base, v), ('add', ('c', c), v), ('add', base, ('mul', v, ('c', c))),
@@ -178,7 +231,7 @@ class Loop:
         kind = 'ByteBuf' if s.buf else 'MutBytes'
         size = 'byteBufLen(m)' if s.buf else 'byteLen(m)'
         out = f'partial def L{n}(m: {kind}, {", ".join(v + ": u64" for v in s.vs)}, s: u64) : {"ByteBuf" if s.buf else "u64"}\n'
-        out += ':=\n' if s.buf else '  requires byteLen(m) >= 8\n:=\n'
+        out += ':=\n' if s.buf else f'  requires byteLen(m) >= {SIZE if s.copies else 8}\n:=\n'
         t = ['i = 0' if s.down else 'i >= n']
         for at, wide in s.tests:
             if wide and s.buf:
@@ -187,13 +240,23 @@ class Loop:
                 t.append(f'{text(at)} > {size} - 8' if wide else f'{text(at)} >= {size}')
         if s.extra:
             t.append(f'{text(s.extra[1])} {s.extra[0]} {text(s.extra[2])}')
-        for c in t if s.split else [' || '.join(t)]:
+        head = ''.join(f'  let {q} := {text(e)};\n' for _, q, e in s.head)
+        for k, c in enumerate(t if s.split else [' || '.join(t)]):
+            out += head if k == (s.late and len(t) > 1 and s.split) else ''
             out += f'  if {c} then {"m" if s.buf else "s"} else\n'
-        for q, b in enumerate(s.body):
-            if b[0] == 'leave':
-                out += f'  if {text(b[2])} {b[1]} {text(b[3])} then {"m" if s.buf else "s"} else\n'
-                continue
-            out += f'  let {b[1]} := {text(b[2])};\n' if b[0] == 'let' else f'  let _{q} := byteSet{b[1]}(m, {text(b[2])}, {text(b[3])});\n'
+        def lines(body, tag='_'):
+            for q, b in enumerate(body):
+                if b[0] == 'leave':
+                    yield f'  if {text(b[1])} then {"m" if s.buf else "s"} else\n'
+                elif b[0] == 'fork':
+                    yield f'  if {text(b[1])} then\n'
+                    yield from ('  ' + x for x in lines(b[2], '_f'))
+                    yield f'    L{n}(m, {", ".join(map(text, b[3]))})\n  else\n'
+                elif b[0] == 'let':
+                    yield f'  let {b[1]} := {text(b[2])};\n'
+                else:
+                    yield f'  let {tag}{q} := byteSet{b[1]}(m, {text(b[2])}, {text(b[3])});\n'
+        out += ''.join(lines(s.body))
         m = 'm'
         for _, w, at, e in s.writes:
             m = f'byteBufSet{w}({m}, {text(at)}, {text(e)})'
@@ -226,28 +289,33 @@ class Loop:
         for _ in range(STEPS):
             if env['i'] == 0 if s.down else env['i'] >= env['n']:
                 break
+            for _, q, e in s.head:
+                env[q] = value(e, env, m)
             if any((value(at, env, m) >= SIZE // 8 if s.buf else value(at, env, m) > SIZE - 8) if wide else value(at, env, m) >= SIZE
                    for at, wide in s.tests):
                 break
             if s.extra and CMP[s.extra[0]](value(s.extra[1], env, m), s.extra[2][1]):
                 break
+            body, tail, writes = list(s.body), s.tail, s.writes
             left = False
-            for b in s.body:
+            while body and not left:
+                b = body.pop(0)
                 if b[0] == 'leave':
-                    left = CMP[b[1]](value(b[2], env, m), value(b[3], env, m))
-                    if left:
-                        break
+                    left = value(b[1], env, m)
+                elif b[0] == 'fork':
+                    if value(b[1], env, m):
+                        body, tail, writes = list(b[2]), b[3], []
                 elif b[0] == 'let':
                     env[b[1]] = value(b[2], env, m)
                 else:
-                    i, w, v = value(b[2], env, m), 8 if b[1] else 1, value(b[3], env, m)
+                    i, w, v = value(b[2], env, m), WIDTH[b[1]], value(b[3], env, m)
                     m[i:i + w] = (v & (1 << 8 * w) - 1).to_bytes(w, 'little')
             if left:
                 break
-            at = [(value(i, env, m) * (8 if w else 1), 8 if w else 1, value(v, env, m)) for _, w, i, v in s.writes]
+            at = [(value(i, env, m) * WIDTH[w], WIDTH[w], value(v, env, m)) for _, w, i, v in writes]
             for i, w, v in at:                      # no value of the call reads the buffer
                 m[i:i + w] = (v & (1 << 8 * w) - 1).to_bytes(w, 'little')
-            new = [value(e, env, m) for e in s.tail]
+            new = [value(e, env, m) for e in tail]
             env = dict(zip(s.vs + ['s'], new))
         else:
             return None                             # too long: use other arguments
@@ -266,7 +334,7 @@ def swap(x, old, new):
 
 def trees(x):
     if isinstance(x, (tuple, list)):
-        if x and x[0] in ('v', 'c', 'plus', 'div', 'if', 'bind', 'get', 'word', *OPS):
+        if x and x[0] in ('v', 'c', 'plus', 'div', 'if', 'bind', 'get', 'word', 'cmp', '&&', '||', *OPS):
             yield x
         for y in x:
             yield from trees(y)
@@ -284,10 +352,15 @@ def smaller(l):
         yield variant(split=True)
     for k, (at, wide) in enumerate(l.tests):
         body = [b for b in l.body if not (b[0] == 'set' and b[2] == at)]
-        body, tail = [swap(x, ('get', '64' if wide else '', at), ('c', 5)) for x in (body, l.tail)]
-        body = swap(body, ('word', '64' if wide else '', at), ('c', 5))
+        tail = l.tail
+        for w in WIDTH:
+            body, tail = [swap(swap(x, ('get', w, at), ('c', 5)), ('word', w, at), ('c', 5)) for x in (body, tail)]
         yield variant(tests=l.tests[:k] + l.tests[k + 1:], body=body, tail=tail, writes=[w for w in l.writes if w[2] != at])
     for k, b in enumerate(l.body):
+        if b[0] == 'fork':
+            yield variant(body=l.body[:k] + b[2], tail=b[3])
+            for q in range(len(b[2])):
+                yield variant(body=l.body[:k] + [('fork', b[1], b[2][:q] + b[2][q + 1:], b[3])] + l.body[k + 1:])
         if b[0] != 'let':
             yield variant(body=l.body[:k] + l.body[k + 1:])
         else:
@@ -296,9 +369,14 @@ def smaller(l):
                 yield variant(body=l.body[:k] + rest[0], tail=rest[1], writes=rest[2])
     for k in range(len(l.writes)):
         yield variant(writes=l.writes[:k] + l.writes[k + 1:])
-    parts = {'tests': l.tests, 'body': l.body, 'writes': l.writes, 'tail': l.tail}
+    for k, b in enumerate(l.head):
+        for new in [b[2], ('v', 'i')]:
+            rest = {q: swap(getattr(l, q), ('v', b[1]), new) for q in ('tests', 'body', 'writes', 'tail', 'extra')}
+            yield variant(head=l.head[:k] + swap(l.head[k + 1:], ('v', b[1]), new), **rest)
+    parts = {'head': l.head, 'tests': l.tests, 'body': l.body, 'writes': l.writes, 'tail': l.tail}
     for old in sorted(set(trees(list(parts.values()))), key=lambda x: -len(str(x))):
-        new = [x for x in old if isinstance(x, tuple)] + [('c', 1), ('v', 'i')] if old[0] not in 'vc' else [('v', 'i')] if old[0] == 'v' else []
+        parts_of = [x for x in old if isinstance(x, tuple)]
+        new = parts_of if old[0] in ('&&', '||') else [] if old[0] == 'cmp' else parts_of + [('c', 1), ('v', 'i')] if old[0] not in 'vc' else [('v', 'i')] if old[0] == 'v' else []
         for x in new:
             if x != old:
                 yield variant(**{k: swap(v, old, x) for k, v in parts.items()})
