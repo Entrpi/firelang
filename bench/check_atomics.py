@@ -396,7 +396,10 @@ def check_native(work):
             'expected real return register when value is read'
         assert 'ldaxr' not in text and 'stlxr' not in text
         # Verify atomic workers compile frame-free (no stack prologue before ret).
-        for chunk in re.split(r'\n[^\n]*\bret\b[^\n]*', text):
+        # Only the Fire object: a runtime function may use the same instructions.
+        obj = work / 'stress.o'
+        obj.write_bytes(compile_program(STRESS).stdout)
+        for chunk in re.split(r'\n[^\n]*\bret\b[^\n]*', disassembly(obj)):
             if re.search(r'\b(ldaddal|ldumaxal|lduminal|casal|swpal|ldclral|ldsetal|ldeoral)\b', chunk):
                 assert not re.search(r'\bstp\s+x29,\s*x30\b', chunk), f'atomic worker spilled frame:\n{chunk}'
     elif platform.system() == 'Linux':

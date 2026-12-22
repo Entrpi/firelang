@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check owned storage in partial definitions: a self-tail call may reuse the
-frame only when no argument borrows from that frame or from an owner it frees."""
+frame only when no argument borrows from that frame or from an owner it frees,
+and Buffers may be moved, returned and dropped there."""
 from pathlib import Path
 import platform
 import shutil
@@ -47,6 +48,46 @@ partial def lens(n: u64, b: ByteBuf, s: Bytes, acc: u64) : u64 :=
   else lens(n - 1, byteBuf(5), s, acc)
 #eval lens(5, byteBuf(5), lit("1234567"), 0)
 ''', ['75432']),
+    ('Buffers moved, borrowed and dropped by partial loops', '''
+partial def fillLoop(b: Buffer, i: u64, n: u64) : u64 :=
+  if i < n && i < len(b) then fillLoop(set(b, i, Bit.mul(i, i)), i + 1, n)
+  else let r := if len(b) > 3 then get(b, 3) else 0; let d := drop(b); r
+partial def sumView(v: View, i: u64, acc: u64) : u64 :=
+  if i < len(v) then sumView(v, i + 1, Bit.add(acc, get(v, i))) else acc
+partial def outer(n: u64, acc: u64) : u64 :=
+  if n = 0 then acc else
+  let b := buffer(n);
+  let c := if n > 1 then set(b, 1, n) else b;
+  let s := sumView(borrow(c), 0, 0);
+  outer(n - 1, Bit.add(acc, s))
+partial def swapOut(n: u64, b: Buffer) : u64 :=
+  if n = 0 then (if 0 < len(b) then get(b, 0) else 999) else
+  swapOut(n - 1, set(buffer(4), 0, n))
+partial def esc(n: u64, b: Buffer, v: View) : u64 :=
+  if n = 0 then (if 0 < len(v) then get(v, 0) else 999) else
+  let c := set(buffer(100000), 0, 7);
+  if n = 1 then esc(n - 1, c, borrow(b)) else esc(n - 1, c, borrow(v))
+partial def escMain(n: u64) : u64 := let a := set(buffer(9), 0, 1); esc(n, set(buffer(100000), 0, 65), borrow(a))
+#eval fillLoop(buffer(10), 0, 9)
+#eval outer(10, 0)
+#eval swapOut(5, buffer(1))
+#eval escMain(3)
+''', ['9', '54', '1', '7']),
+    ('Buffers returned by partial loops', '''
+partial def fill(b: Buffer, i: u64, n: u64) : Buffer :=
+  if i < n && i < len(b) then fill(set(b, i, Bit.mul(i, i)), i + 1, n) else b
+partial def fresh(n: u64, b: Buffer) : Buffer :=
+  if n = 0 then b else let d := drop(b); fresh(n - 1, set(buffer(3), 0, n))
+partial def pick(n: u64, a: Buffer, b: Buffer) : Buffer :=
+  if n = 0 then (let d := drop(b); a) else pick(n - 1, b, a)
+partial def sum(v: View, i: u64, acc: u64) : u64 := if i < len(v) then sum(v, i + 1, Bit.add(acc, get(v, i))) else acc
+partial def go(n: u64) : u64 :=
+  let a := fill(buffer(n), 0, n); let s := sum(borrow(a), 0, 0);
+  let f := fresh(3, a); let t := sum(borrow(f), 0, 0);
+  let p := pick(n, f, set(buffer(2), 1, 50)); Bit.add(Bit.mul(1000000, s), Bit.add(Bit.mul(1000, t), sum(borrow(p), 0, 0)))
+#eval go(10)
+#eval go(11)
+''', ['285001001', '385001050']),
 ]
 
 
@@ -78,7 +119,7 @@ def main():
         for what, src, want in RUNS:
             for name, got in run_program(Path(td), src):
                 assert got == want, f'{what} ({name}): got {got}, want {want}'
-    print(f'PASS: {len(RUNS)} self-tail borrow cases on {", ".join(names)}')
+    print(f'PASS: {len(RUNS)} cases on {", ".join(names)}')
 
 
 if __name__ == '__main__':
