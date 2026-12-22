@@ -104,7 +104,10 @@ def build_fixtures(root):
 
 
 def check_pattern_scaling(candidate):
-    """32 times the patterns must not take anywhere near 32 times as long."""
+    """32 times the patterns must not take anywhere near 32 times as long.
+
+    Half a second is allowed on top, so a loaded machine cannot fail the check;
+    searching for one pattern after another takes several seconds."""
     rng = random.Random(11)
     words = [''.join(rng.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(7)) for _ in range(1600)]
     text = '\n'.join(' '.join(rng.choice(words)[:6] for _ in range(8)) for _ in range(20000)).encode()
@@ -119,7 +122,7 @@ def check_pattern_scaling(candidate):
                 best[count] = min(best.get(count, elapsed), elapsed)
                 if result.returncode not in (0, 1) or result.stderr:
                     raise AssertionError(f'{mode} with {count} patterns: rc {result.returncode} {result.stderr[:200]!r}')
-        if best[1600] > 12 * best[50]:
+        if best[1600] > 12 * best[50] + 0.5:
             raise AssertionError(f'{mode}: 1600 patterns took {best[1600]:.2f} s, 50 took {best[50]:.2f} s')
 
 
