@@ -3700,6 +3700,12 @@ partial def onPath(a: MutBytes, k: u64, dev: u64, ino: u64) : bool :=
 -- open directories do not use up the descriptors.
 def DEEP() : u64 := 200
 
+-- Where the entry at o ends, or NONE() after the last one.
+partial def entryEnd(ents: Bytes, o: u64) : u64 :=
+  if o >= byteLen(ents) || byteLen(ents) - o < 9 then NONE() else
+  let n := rd64(ents, o + 1);
+  if n > byteLen(ents) then NONE() else Bit.add(o, Bit.add(n, 9))
+
 -- Nothing more to print: output is closed, or -q has its answer.
 def finished(a: MutBytes) : bool
   requires byteLen(a) >= AR()
@@ -3727,11 +3733,9 @@ partial def walk(a: MutBytes, io: ByteBuf, log: Bytes, dir: u64, ents: ByteBuf, 
       i3
     )
   ) else
-  if o >= byteBufLen(ents) || byteBufLen(ents) - o < 9 || finished(a) then (let d := byteBufDrop(ents); io) else
+  let next := entryEnd(byteBufBytes(ents), o);
+  if o > BIG() || next > byteBufLen(ents) || next < o + 9 || finished(a) then (let d := byteBufDrop(ents); io) else
   let tag := at(byteBufBytes(ents), o);
-  let len := rd64(byteBufBytes(ents), o + 1);
-  if len > byteBufLen(ents) - o - 9 then (let d := byteBufDrop(ents); io) else
-  let next := o + 9 + len;
   if !setName(a, base, byteBufSlice(ents, o + 9, next)) then walk(a, io, log, dir, ents, next, base, depth) else
   let from := if depth < DEEP() then dir else Io.cwd;
   let path := if depth < DEEP() then subBuf(byteBufBytes(ents), o + 9, next) else nameOf(a);
