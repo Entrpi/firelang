@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""Differential fuzzer for ordinary code generation: random expressions, branches,
+calls, byte stores and self-tail loops must give the values that a Python model of
+the language gives. Half of the loops are large and permute their arguments, which
+suits the frame path; the others are small scans that a register loop pass takes,
+and load and store at offsets that they compute or have loaded."""
+from pathlib import Path
+import argparse
+import itertools
+import platform
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+FIREC = ROOT / '.fire-build/firec'
+RUNTIME = [str(ROOT / 'runtime' / name) for name in ('heap.c', 'os.c', 'float.c')]
+MASK = 2**64 - 1
+TEXT = b'fire and stone'
+WORDS = [0, 1, 2, 7, 63, 64, 127, 128, 255, 256, 2**31 - 1, 2**31, 2**32 - 1, 2**32, 2**63, MASK]
+# Added to an index: around the limits of 8-bit, 12-bit and 32-bit displacements, and negative.
+OFFSETS = [0, 1, 3, 4, 8, 12, 16, 56, 60, 64, 120, 127, 128, 255, 256, 4095, 4096, 2**31 - 8, 2**31, 2**32, 2**63,
+           MASK, MASK - 3, MASK - 7, MASK - 127, MASK - 128, 2**64 - 2**31]
+SUFFIX = {1: '', 4: '32', 8: '64'}
+LOADS = """def load8(b: Bytes, o: u64) : u64 := if o < byteLen(b) then byteGet(b, o) else 300
+def load32(b: Bytes, o: u64) : u64 := if byteLen(b) >= 4 && o <= byteLen(b) - 4 then byteGet32(b, o) else 301
+def load64(b: Bytes, o: u64) : u64 := if byteLen(b) >= 8 && o <= byteLen(b) - 8 then byteGet64(b, o) else 302
+"""
+ARITHMETIC = {'Bit.add': lambda a, b: a + b, 'Bit.sub': lambda a, b: a - b, 'Bit.mul': lambda a, b: a * b,
+              'Bit.and': lambda a, b: a & b, 'Bit.or': lambda a, b: a | b, 'Bit.xor': lambda a, b: a ^ b}
+COMPARE = {'<': lambda a, b: a < b, '<=': lambda a, b: a <= b, '>': lambda a, b: a > b,
+           '>=': lambda a, b: a >= b, '=': lambda a, b: a == b, '!=': lambda a, b: a != b}
+
+
+class Gen:
+    """Every method returns (source text, function from an environment to the value)."""
+
+    def __init__(self, seed):
+        self.rng = random.Random(seed)
+        self.functions = []  # name, parameter types, result type, Python function, takes memory
+        self.names = 0
+
+    def fresh(self):
+        self.names += 1
+        return f'v{self.names}'
+
+    def leaf(self, kind, scope):
+        names = [name for name, k in scope if k == kind]
+        if names and self.rng.random() < .75:
+            name = self.rng.choice(names)
+            return name, lambda env: env[name]
+        value = self.rng.choice(WORDS) if kind == 'u64' else self.rng.random() < .5
+        return (str(value) if kind == 'u64' else str(value).lower()), lambda env: value
+
+    def call(self, scope, depth, kind):
+        options = [f for f in self.functions if f[2] == kind and (not f[4] or ('m', 'MutBytes') in scope)]
+        if not options:
+            return self.leaf(kind, scope)
+        name, kinds, _, run, memory = self.rng.choice(options)
+        args = [self.expr(k, scope, depth - 1) for k in kinds]
+        return (f'{name}({", ".join(["m"] * memory + [a[0] for a in args])})',
+                lambda env: run(env.get('m'), *[a[1](env) for a in args]))
+
+    def memory(self, scope, depth):
+        """Reads and writes make the order and the number of evaluations visible."""
+        i = self.rng.randrange(8)
+        if self.rng.random() < .5:
+            return f'byteGet(m, {i})', lambda env: env['m'][i]
+        a = self.expr('u64', scope, depth - 1)
+
+        def store(env):
+            env['m'][i] = value = a[1](env) & 255
+            return value
+        return f'byteSet(m, {i}, Bit.and({a[0]}, 255))', store
+
+    def expr(self, kind, scope, depth):
+        rng = self.rng
+        if depth <= 0 or rng.random() < .12:
+            return self.leaf(kind, scope)
+        pick = rng.random()
+        if pick < .18:
+            c, a, b = self.expr('bool', scope, depth - 1), self.expr(kind, scope, depth - 1), self.expr(kind, scope, depth - 1)
+            return f'(if {c[0]} then {a[0]} else {b[0]})', lambda env: a[1](env) if c[1](env) else b[1](env)
+        if pick < .36:
+            name, k = self.fresh(), rng.choice(['u64', 'u64', 'bool'])
+            a = self.expr(k, scope, depth - 1)
+            b = self.expr(kind, scope + [(name, k)], depth - 1)
+            return f'(let {name} := {a[0]}; {b[0]})', lambda env: b[1]({**env, name: a[1](env)})
+        if pick < .52:
+            return self.call(scope, depth, kind)
+        if kind == 'bool':
+            if pick < .7:
+                op = rng.choice(list(COMPARE))
+                a, b = self.expr('u64', scope, depth - 1), self.expr('u64', scope, depth - 1)
+                return f'({a[0]} {op} {b[0]})', lambda env: COMPARE[op](a[1](env), b[1](env))
+            a, b = self.expr('bool', scope, depth - 1), self.expr('bool', scope, depth - 1)
+            if pick < .76:
+                return f'(!{a[0]})', lambda env: not a[1](env)
+            if pick < .79:
+                return f'({a[0]} = {b[0]})', lambda env: a[1](env) == b[1](env)
+            if pick < .86:
+                return f'({a[0]} -> {b[0]})', lambda env: not a[1](env) or b[1](env)
+            if pick < .93:
+                return f'({a[0]} && {b[0]})', lambda env: a[1](env) and b[1](env)
+            return f'({a[0]} || {b[0]})', lambda env: a[1](env) or b[1](env)
+        if ('m', 'MutBytes') in scope and rng.random() < .4:
+            return self.memory(scope, depth)
+        a = self.expr('u64', scope, depth - 1)
+        if pick < .6:
+            n = rng.choice([0, 1, 5, 31, 32, 63])
+            left = rng.random() < .5
+            return (f'Bit.{"shl" if left else "shr"}({a[0]}, {n})',
+                    lambda env: (a[1](env) << n) & MASK if left else a[1](env) >> n)
+        if pick < .68:
+            n, op = rng.choice([1, 3, 10, 256, 2**32]), rng.choice('/%*')
+            if op == '*':
+                return f'({a[0]} % 65536 * {n})', lambda env: a[1](env) % 65536 * n
+            return f'({a[0]} {op} {n})', lambda env: a[1](env) // n if op == '/' else a[1](env) % n
+        if pick < .76 and ('text', 'Bytes') in scope:
+            name = self.fresh()
+            return (f'(let {name} := {a[0]} % 16; if {name} < byteLen(text) then byteGet(text, {name}) else 300)',
+                    lambda env: TEXT[i] if (i := a[1](env) % 16) < len(TEXT) else 300)
+        op, b = rng.choice(list(ARITHMETIC)), self.expr('u64', scope, depth - 1)
+        return f'{op}({a[0]}, {b[0]})', lambda env: ARITHMETIC[op](a[1](env), b[1](env)) & MASK
+
+    def index(self, scope, lets=None):
+        """An offset: a variable, moved, masked or scaled. With `lets`, some steps are bound there."""
+        rng, x = self.rng, self.leaf('u64', scope)
+
+        def moved(x, k):
+            form, sign = rng.choice([('Bit.add({}, {})', 1), ('Bit.add({1}, {0})', 1), ('Bit.sub({}, {})', -1)])
+            return form.format(x[0], k), lambda env: x[1](env) + sign * k & MASK
+
+        def step(x):
+            if lets is None or rng.random() < .6:
+                return x
+            name = self.fresh()
+            lets.append(f'let {name} := {x[0]}; ')
+            return name, x[1]
+        shape = rng.random()
+        if shape < .2:
+            x = step((f'Bit.and({x[0]}, 63)', lambda env, x=x[1]: x(env) & 63))
+        elif shape < .4:
+            if rng.random() < .5:
+                x = step(moved(x, rng.choice([1, 1, 2, 5])))
+            text = rng.choice(['Bit.mul({}, 8)', 'Bit.mul(8, {})', 'Bit.shl({}, 3)', 'Bit.mul({}, 24)', 'Bit.shl({}, 2)'])
+            scale = {'24)': 24, ' 2)': 4}.get(text[-3:], 8)
+            x = step((text.format(x[0]), lambda env, x=x[1]: x(env) * scale & MASK))
+        for _ in range(rng.choice([0, 1, 1, 1, 2])):
+            x = step(moved(x, rng.choice(OFFSETS[:12] if rng.random() < .7 else OFFSETS)))
+        return x
+
+    def load(self, scope, place):
+        """A guarded load from b: through helpers, or with the offset bound or repeated in guard and load.
+        Returns bindings for the statement in front of it too. The loop passes take a let there or in an
+        arm of an if, but not in an operand."""
+        rng, lets = self.rng, []
+        size, shape = rng.choice([1, 4, 4, 8]), rng.random()
+        helpers, bound = shape < .3 and not self.stores, place != 'operand' and shape < .75
+        at = self.index(scope, lets if bound and not helpers else None)
+        name, miss = SUFFIX[size], {1: 300, 4: 301, 8: 302}[size]
+
+        def read(env, i, n=size):
+            return int.from_bytes(env['b'][i:i + n], 'little')
+        if helpers:  # one or two levels of helpers
+            helper, inner = f'load{8 * size}', lambda i: i
+            if place == 'arm' and rng.random() < .6:
+                helper, inner = rng.choice([h for h in self.helpers if h[2] == size])[:2]
+            if place != 'arm':
+                at = self.leaf('u64', scope)
+            return '', f'{helper}(b, {at[0]})', lambda env: read(env, i) if (i := inner(at[1](env))) <= 64 - size else miss
+        i = self.fresh() if bound else at[0]
+        bind = ''.join(lets) + (f'let {i} := {at[0]}; ' if bound else '')
+        if rng.random() < .25:  # two loads under one guard
+            text = (f'if byteLen(b) >= {size + 4} && {i} <= byteLen(b) - {size + 4} then '
+                    f'Bit.xor(byteGet{name}(b, {i}), byteGet32(b, Bit.add({i}, {size}))) else {miss}')
+            run = lambda env: read(env, j) ^ read(env, j + size, 4) if (j := at[1](env)) <= 60 - size else miss
+        else:
+            text = f'if byteLen(b) >= {size} && {i} <= byteLen(b) - {size} then byteGet{name}(b, {i}) else {miss}'
+            run = lambda env: read(env, j) if (j := at[1](env)) <= 64 - size else miss
+        return (bind, f'({text})', run) if place == 'statement' else ('', f'({bind}{text})', run)
+
+    def small(self, scope, depth, place='operand'):
+        rng, pick = self.rng, self.rng.random()
+        if depth == 0 or pick < .15:
+            return self.leaf('u64', scope)
+        if pick < .55:
+            return self.load(scope, place)[1:]
+        inner = place if pick >= .8 else 'arm'
+        a, b = self.small(scope, depth - 1, inner), self.small(scope, depth - 1, inner)
+        if pick < .8:
+            op, x, n = rng.choice(list(COMPARE)), self.leaf('u64', scope), rng.choice([0, 1, 7, 8, 31, 63, 300, 301])
+            return f'(if {x[0]} {op} {n} then {a[0]} else {b[0]})', lambda env: a[1](env) if COMPARE[op](x[1](env), n) else b[1](env)
+        a, b = self.small(scope, depth - 1), self.small(scope, depth - 1)
+        op = rng.choice(list(ARITHMETIC))
+        return f'{op}({a[0]}, {b[0]})', lambda env: ARITHMETIC[op](a[1](env), b[1](env)) & MASK
+
+    def scan(self, name):
+        """A small loop over 64 bytes, and a start function that fills them. Many words are small offsets."""
+        rng, store = self.rng, None
+        self.stores = rng.random() < .35
+        scope, step, body, binds = [('o', 'u64'), ('acc', 'u64'), ('x', 'u64')], rng.choice([1, 1, 4, 4, 8, 3]), '', []
+        for q in 'qr'[:rng.choice([1, 1, 2])]:
+            bind, text, run = self.load(scope if binds or rng.random() < .3 else scope[:1], 'statement')
+            body += f'  {bind}let {q} := {text};\n'
+            binds.append((q, run))
+            scope += [(q, 'u64')] * 3
+        value, next_x = self.small(scope, 2), self.leaf('u64', scope if rng.random() < .5 else [('x', 'u64')])
+        mix = rng.choice(['Bit.add', 'Bit.xor'])
+        again = f'{name}(b, Bit.add(o, {step}), stop, {mix}(acc, {value[0]}), {next_x[0]})'
+        if self.stores:
+            at, v, size, p = self.index(scope), self.leaf('u64', scope), rng.choice([1, 4, 8]), self.fresh()
+            store = at[1], v[1], size
+            bind, p = (f'let {p} := {at[0]};\n  ', p) if rng.random() < .6 else ('', at[0])
+            again = (f'{bind}if byteLen(b) >= {size} && {p} <= byteLen(b) - {size} then\n    let u := byteSet'
+                     f'{SUFFIX[size]}(b, {p}, {v[0]});\n    {again}\n  else {name}(b, Bit.add(o, {step}), stop, acc, x)')
+        words = [rng.choice([rng.randrange(64), rng.randrange(64), rng.getrandbits(32)]) for _ in range(16)]
+        data = b''.join(w.to_bytes(4, 'little') for w in words)
+        text = (f'partial def {name}(b: {"MutBytes" if store else "Bytes"}, o: u64, stop: u64, acc: u64, x: u64) : u64 :=\n'
+                f'  if o >= stop then acc else\n{body}  {again}\n'
+                f'partial def s{name}(stop: u64, acc: u64, x: u64) : u64 :=\n  let b0 := byteBuf(64);\n')
+        text += ''.join(f'  let b{i + 1} := byteBufSet64(b{i}, {i}, {int.from_bytes(data[8 * i:8 * i + 8], "little")});\n' for i in range(8))
+        text += f'  let r0 := {name}({"byteBufMutBytes" if store else "byteBufBytes"}(b8), 0, stop, acc, x);\n'
+        text += ''.join(f'  let r{i + 1} := Bit.add(Bit.mul(r{i}, 31), byteBufGet64(b8, {i}));\n' for i in range(8)) + '  r8\n'
+
+        def run(stop, acc, x):
+            env = {'b': bytearray(data), 'o': 0, 'acc': acc, 'x': x}
+            while env['o'] < stop:
+                for q, load in binds:
+                    env[q] = load(env)
+                more = {'o': env['o'] + step}
+                if store:
+                    at, size = store[0](env), store[2]
+                    if at > 64 - size:
+                        env.update(more)
+                        continue
+                    env['b'][at:at + size] = (store[1](env) & 2**(8 * size) - 1).to_bytes(size, 'little')
+                more.update(acc=ARITHMETIC[mix](env['acc'], value[1](env)) & MASK, x=next_x[1](env))
+                env.update(more)
+            r = env['acc']
+            for i in range(8):
+                r = r * 31 + int.from_bytes(env['b'][8 * i:8 * i + 8], 'little') & MASK
+            return r
+        return text, run
+
+    def scans(self, count):
+        self.helpers = []
+        source = LOADS
+        for size in (1, 4, 8):
+            for level in range(3):
+                k, name = self.rng.choice(OFFSETS), f'next{8 * size}x{level}'
+                source += f'def {name}(b: Bytes, q: u64) : u64 := load{8 * size}(b, Bit.add(q, {k}))\n'
+                self.helpers.append((name, lambda i, k=k: i + k & MASK, size))
+        want = []
+        for n in range(count):
+            text, run = self.scan(f'scan{n}')
+            source += text
+            for _ in range(6):
+                args = self.rng.choice([0, 1, 5, 16, 60, 64]), self.rng.choice(WORDS), self.rng.choice(WORDS[:8] + [self.rng.randrange(64)])
+                source += f'#eval sscan{n}({", ".join(map(str, args))})\n'
+                want.append(str(run(*args)))
+        return source, want
+
+    def function(self, depth):
+        rng, name = self.rng, f'f{len(self.functions)}'
+        kinds = [rng.choice(['u64', 'u64', 'u64', 'bool']) for _ in range(rng.randint(0, 7))]
+        kind = rng.choice(['u64', 'u64', 'bool'])
+        memory = rng.random() < .4
+        scope = [(f'p{i}', k) for i, k in enumerate(kinds)]
+        names = [n for n, _ in scope]
+        scope += [('m', 'MutBytes')] * memory
+        head = ', '.join(['m: MutBytes'] * memory + [f'{n}: {k}' for n, k in zip(names, kinds)])
+        need = '\n  requires byteLen(m) = 8' if memory else ''
+        shape = rng.random()
+        if shape < .5 or not kinds:  # straight-line body
+            body = self.expr(kind, scope, depth)
+            text = f'partial def {name}({head}) : {kind}{need} :=\n  {body[0]}\n'
+            run = lambda m, *args: body[1]({**dict(zip(names, args)), 'm': m})
+        else:  # a self-tail loop; the arguments permute and mix the parameters
+            owner = rng.choice([None, None, 'Buffer', 'ByteBuf'])
+            inner = scope + [('n', 'u64'), ('text', 'Bytes')]
+            stop = self.expr('bool', inner, depth - 2)
+            steps = [[self.leaf(k, inner) if rng.random() < .5 else self.expr(k, inner, depth - 2) for k in kinds]
+                     for _ in range(2)]
+            choose, last = self.expr('bool', inner, depth - 3), self.expr(kind, inner, depth - 2)
+            store = self.expr('u64', inner, depth - 3)
+            new, length, get, put = {'Buffer': ('buffer', 'len', 'get', 'set'), None: ('', '', '', '')}.get(
+                owner, ('byteBuf', 'byteBufLen', 'byteBufGet', 'byteBufSet'))
+            guard, own, end = 'n = 0', '', last[0]
+            if owner:
+                guard = f'n = 0 || n >= {length}(b)'
+                own = f'{put}(b, n, Bit.and({store[0]}, 255)), '
+                word = f'(if 3 < {length}(b) then {get}(b, 3) else 0)'
+                end = f'{word} = 7' if kind == 'bool' else f'Bit.add({last[0]}, {word})'
+                end = f'(let r := {end}; let d := {"drop(b)" if owner == "Buffer" else "byteBufDrop(b)"}; r)'
+            calls = [f'{name}l(n - 1, text, {own}{", ".join(["m"] * memory + [a[0] for a in step])})' for step in steps]
+            text = (f'partial def {name}l(n: u64, text: Bytes, {f"b: {owner}, " if owner else ""}{head}) : {kind}{need} :=\n'
+                    f'  if {guard} || {stop[0]} then {end} else\n  if {choose[0]} then {calls[0]} else {calls[1]}\n'
+                    f'partial def {name}({head}) : {kind}{need} := {name}l(6, lit("{TEXT.decode()}"), '
+                    f'{new + "(8), " if owner else ""}{", ".join(["m"] * memory + names)})\n')
+            if len(kinds) + memory > (5 if owner else 6):
+                return self.function(depth)
+
+            def run(m, *args):
+                env, data = {**dict(zip(names, args)), 'n': 6, 'm': m}, bytearray(8)
+                while env['n'] and not stop[1](env):
+                    step = steps[0] if choose[1](env) else steps[1]
+                    if owner:
+                        data[env['n']] = store[1](env) & 255
+                    env = {**dict(zip(names, [a[1](env) for a in step])), 'n': env['n'] - 1, 'm': m}
+                if not owner:
+                    return last[1](env)
+                return data[3] == 7 if kind == 'bool' else (last[1](env) + data[3]) & MASK
+        self.functions.append((name, kinds, kind, run, memory))
+        return text
+
+    def start(self, name, kinds, kind):
+        """A wrapper that #eval can call: its result depends on every byte that `name` leaves behind."""
+        head, args = ', '.join(f'p{i}: {k}' for i, k in enumerate(kinds)), ''.join(f', p{i}' for i in range(len(kinds)))
+        word = f'(if {name}(byteBufMutBytes(b){args}) then 1 else 0)' if kind == 'bool' else f'{name}(byteBufMutBytes(b){args})'
+        return (f'partial def t{name}({head}) : u64 :=\n  let b := byteBufSet64(byteBuf(8), 0, 1234567890123456789);\n'
+                f'  let r := {word}; Bit.xor(r, byteBufGet64(b, 0))\n')
+
+    def program(self, count=5, depth=5):
+        source, want = self.scans(6)
+        for _ in range(count):
+            source += self.function(depth)
+        for name, kinds, kind, run, memory in self.functions:
+            source += self.start(name, kinds, kind) if memory else ''
+            for _ in range(6):
+                args = [self.rng.choice(WORDS + [self.rng.getrandbits(64)]) if k == 'u64' else self.rng.random() < .5
+                        for k in kinds]
+                source += f'#eval {"t" * memory}{name}({", ".join(str(a).lower() for a in args)})\n'
+                m = bytearray((1234567890123456789).to_bytes(8, 'little'))
+                value = run(m, *args)
+                want.append(str(int(value) ^ int.from_bytes(m, 'little') if memory else value).lower())
+        return source, want
+
+
+# An offset that a helper receives as base + constant, tested in its guard and used by its loads. A loop
+# pass once added the constant twice: to the register for the guard and again in the address of the load.
+# Of two constants it took the small one for the displacement and for the base as well.
+MOVED = LOADS + """def pair(b: Bytes, o: u64) : u64 :=
+  if byteLen(b) >= 12 && o <= byteLen(b) - 12 then Bit.xor(byteGet32(b, o), byteGet64(b, Bit.add(o, 4))) else 303
+def next(b: Bytes, q: u64) : u64 := load32(b, Bit.add(q, 8))
+def afterNext(b: Bytes, q: u64) : u64 := next(b, Bit.add(q, 4))
+"""
+
+
+def moved_offsets():
+    """The program and its expected output. Byte i of the buffer is i, except that the first word is 7."""
+    data = (7).to_bytes(4, 'little') + bytes(range(4, 64))
+
+    def get(at, size, miss):
+        return int.from_bytes(data[at:at + size], 'little') if (at := at & MASK) <= 64 - size else miss
+
+    def pair(at):
+        return get(at, 4, 0) ^ get(at + 4, 8, 0) if at & MASK <= 52 else 303
+    cases = [('next(b, q)', lambda q, x: get(q + 8, 4, 301)), ('afterNext(b, q)', lambda q, x: get(q + 12, 4, 301)),
+             ('pair(b, Bit.add(q, 8))', lambda q, x: pair(q + 8)), ('pair(b, Bit.sub(q, 4))', lambda q, x: pair(q - 4))]
+    for size, miss in ((1, 300), (4, 301), (8, 302)):
+        load = f'load{8 * size}'
+        for k in (1, 8, 127, 128, 2**31, MASK - 3, MASK - 127, MASK - 128):
+            cases.append((f'{load}(b, Bit.add(x, {k}))', lambda q, x, k=k, size=size, miss=miss: get(x + k, size, miss)))
+        for a, k in ((2, MASK), (8, MASK - 3), (3, 2)):
+            cases.append((f'{load}(b, Bit.add({a}, {k}))', lambda q, x, at=a + k, size=size, miss=miss: get(at, size, miss)))
+        for scaled in ('Bit.mul(q, 8)', 'Bit.shl(q, 3)', 'Bit.mul(8, q)'):
+            cases.append((f'{load}(b, Bit.sub({scaled}, 40))', lambda q, x, size=size, miss=miss: get(8 * q - 40, size, miss)))
+            cases.append((f'{load}(b, Bit.add({scaled}, 1))', lambda q, x, size=size, miss=miss: get(8 * q + 1, size, miss)))
+    source, want = MOVED, []
+    fill = ''.join(f'  let b{i + 1} := byteBufSet64(b{i}, {i}, {int.from_bytes(data[8 * i:8 * i + 8], "little")});\n' for i in range(8))
+    for n, (text, value) in enumerate(cases):
+        source += (f'partial def sum{n}(b: Bytes, o: u64, stop: u64, x: u64, acc: u64) : u64 :=\n  if o >= stop then acc else\n'
+                   f'  let q := load32(b, o);\n  sum{n}(b, Bit.add(o, 4), stop, x, Bit.add(acc, if q = 7 then {text} else 1))\n'
+                   f'partial def run{n}(x: u64) : u64 :=\n  let b0 := byteBuf(64);\n{fill}  sum{n}(byteBufBytes(b8), 0, 8, x, 0)\n')
+        for x in {0, 7, *(20 - k & MASK for k in (127, 128, 2**31, MASK - 3, MASK - 127, MASK - 128) if str(k) in text)}:
+            source += f'#eval run{n}({x})\n'
+            want.append(str(value(7, x) + 1 & MASK))
+    return source, want
+
+
+def connectives():
+    """Truth tables of two nested connectives, negated or not, as a condition and as a value."""
+    ops = {'&&': lambda a, b: a and b, '||': lambda a, b: a or b, '->': lambda a, b: not a or b}
+    source, want = '', []
+    for n, (outer, inner, left, flip) in enumerate(itertools.product(ops, ops, (True, False), range(8))):
+        inside = f'(x > 3 {inner} y < 3)'
+        inside, other = ('!' if flip & 1 else '') + inside, ('!' if flip & 2 else '') + '(z = 3)'
+        text = ('!' if flip & 4 else '') + (f'({inside} {outer} {other})' if left else f'({other} {outer} {inside})')
+        source += f'def if{n}(x: u64, y: u64, z: u64) : u64 := if {text} then 1 else 0\n'
+        source += f'def is{n}(x: u64, y: u64, z: u64) : bool := {text}\n'
+        source += f'def all{n}(k: u64) : u64 :=\n'
+        for i in range(8):
+            args = f'{4 - (i & 1)}, {2 + (i >> 1 & 1)}, {3 + (i >> 2 & 1)}'
+            source += f'  let k{i} := Bit.add(Bit.mul({f"k{i - 1}" if i else "k"}, 4), if{n}({args}) + (if is{n}({args}) then 2 else 0));\n'
+        source += f'  k7\n#eval all{n}(0)\n'
+        k = 0
+        for i in range(8):
+            a, b = ops[inner](not i & 1, not i & 2) != bool(flip & 1), (not i & 4) != bool(flip & 2)
+            k = 4 * k + 3 * (ops[outer](*((a, b) if left else (b, a))) != bool(flip & 4))
+        want.append(str(k))
+    return source, want
+
+
+FIXED = {'moved offsets': moved_offsets, 'connectives': connectives}
+
+
+def variants():
+    """Every way this host can run one checked program."""
+    cc = shutil.which('clang') or shutil.which('gcc')
+    yield 'native', [], [cc], []
+    yield 'reference', ['--reference'], [cc], []
+    cross, qemu = shutil.which('aarch64-linux-gnu-gcc'), shutil.which('qemu-aarch64-static')
+    if platform.machine() == 'x86_64' and cross and qemu:
+        yield 'linux-arm64', ['--linux-arm64'], [cross, '-static'], [qemu]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--programs', type=int, default=30)
+    parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--compiler', type=Path, default=FIREC)
+    args = parser.parse_args()
+    ways, rejected, checked = list(variants()), 0, 0
+    with tempfile.TemporaryDirectory() as tmp:
+        obj, exe, src = Path(tmp, 'p.o'), Path(tmp, 'p'), Path(tmp, 'p.fire')
+        for seed in [*FIXED, *range(args.seed, args.seed + args.programs)]:
+            source, want = FIXED[seed]() if seed in FIXED else Gen(seed).program()
+            src.write_text(source)
+            for name, flags, link, runner in ways:
+                for _ in range(4):  # Z3 4.15.4 itself sometimes dies with an assertion on the same input
+                    got = subprocess.run([str(args.compiler), *flags], input=source.encode(), capture_output=True, timeout=300)
+                    if b'ASSERTION VIOLATION' not in got.stderr:
+                        break
+                if got.returncode:
+                    message = got.stderr.decode().strip()
+                    if 'frame exceeds' not in message:
+                        sys.exit(f'{source}\nseed {seed} {name}: {message}')
+                    rejected += 1
+                    break
+                obj.write_bytes(got.stdout)
+                subprocess.run([*link, str(obj), *RUNTIME, '-pthread', '-lm', '-o', str(exe)], check=True)
+                out = subprocess.run([*runner, str(exe)], capture_output=True, text=True, timeout=60)
+                lines = [line.rpartition(' = ')[2] for line in out.stdout.splitlines()]
+                if out.returncode or lines != want:
+                    bad = [i for i, w in enumerate(want) if i >= len(lines) or lines[i] != w]
+                    evals = [line for line in source.splitlines() if line.startswith('#eval')]
+                    detail = [f'{evals[i]} wants {want[i]}, got {lines[i] if i < len(lines) else "nothing"}' for i in bad[:5]]
+                    sys.exit('\n'.join([source, f'seed {seed} {name} exit {out.returncode}', *detail]))
+                checked += len(want)
+    print(f'PASS: {checked} results of {", ".join(FIXED)} and {args.programs - rejected} random programs match the model on '
+          f'{", ".join(w[0] for w in ways)}')
+
+
+if __name__ == '__main__':
+    main()

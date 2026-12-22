@@ -5,7 +5,8 @@ import Lean.Util.CollectAxioms
 -- Model-level Lean 4 soundness theorems and negative counterexamples for
 -- Round 4 loop, addressing, inlining, and SIMD fill invariants:
 --   * bootstrap/xloop.fire (x86-64 SIB scale-8 for Bit.shl(idx, 3) / idx * 8,
---     and zero-frame inline leaf-loop lowering xlInlineLoop)
+--     constant offsets folded once, and zero-frame inline leaf-loop lowering
+--     xlInlineLoop)
 --   * bootstrap/loop.fire (zero-frame inline leaf-loop lowering loopInlineCall,
 --     and short-circuit compound || / && guard rotation in loopEmit)
 --   * bootstrap/xbytes.fire (32-byte unrolled SSE2 fill64 with 16B and 8B tails)
@@ -42,6 +43,50 @@ theorem sib_scale8_trunc32_unsound :
     bad = 0#64 ∧
     spec = 0x8_0000_0000#64 ∧
     bad ≠ spec := by
+  decide
+
+/-! ## 1b. A constant offset is applied once (`xlDO`/`xlDB` in `xloop.fire`)
+
+An index `i = x + k` may reach an access in two ways: as the parts `x` and `k`, when `k` becomes the
+displacement of the address, or as a register that already holds `x + k`, when a let bound it. `xlDO`
+and `xlDB` look through the let and still report `k`, so each user must ask which of the two it has. -/
+
+/-- What the index register holds: the part `x`, or the whole index `x + k`. -/
+inductive Held
+  | part
+  | whole
+
+def Held.register (h : Held) (x k : BitVec 64) : BitVec 64 :=
+  match h with
+  | .part => x
+  | .whole => x + k
+
+/-- The invariant: the displacement is `k` for a part and 0 for a whole index. -/
+def Held.displacement (h : Held) (k : BitVec 64) : BitVec 64 :=
+  match h with
+  | .part => k
+  | .whole => 0#64
+
+/-- Soundness 1b: with that displacement the address is `base + (x + k) * scale`, for each scale and for
+    offsets that wrap. A scaled index has its displacement scaled as well (`(x - 1) * 8` gives -8). -/
+theorem offset_once_sound (h : Held) (base x k scale : BitVec 64) :
+    base + h.register x k * scale + h.displacement k * scale = base + (x + k) * scale := by
+  cases h with
+  | part => simp only [Held.register, Held.displacement, BitVec.add_mul]; ac_rfl
+  | whole => simp [Held.register, Held.displacement]
+
+/-- Folding `k` although the register holds the whole index gives the right address only for `k = 0`. -/
+theorem offset_twice_iff (base x k : BitVec 64) :
+    base + Held.whole.register x k + k = base + (x + k) ↔ k = 0#64 := by
+  simp [Held.register]
+
+/-- Negative Counterexample 1b: for `x = 7`, `k = 8` in a slice of 19 bytes the guard tests offset 15
+    and passes, and the load of 4 bytes then uses offset 23, outside the slice. -/
+theorem offset_twice_unsound :
+    let x := 7#64
+    let k := 8#64
+    let len := 19#64
+    Held.whole.register x k ≤ len - 4#64 ∧ ¬ Held.whole.register x k + k ≤ len - 4#64 := by
   decide
 
 /-! ## 2. Zero-Frame Inline Leaf-Loop Lowering (`loop.fire` & `xloop.fire`) -/
@@ -644,6 +689,9 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``sib_scale8_shl_eq_mul,
     ``sib_scale8_trunc32_unsound,
+    ``offset_once_sound,
+    ``offset_twice_iff,
+    ``offset_twice_unsound,
     ``inlineLeafLoop_sound,
     ``inlineLeafLoop_alias_mut_clobbers_outer_unsound,
     ``inlineLeafLoop_early_ret_exits_outer_unsound,

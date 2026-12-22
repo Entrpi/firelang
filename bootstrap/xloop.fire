@@ -111,7 +111,7 @@ partial def xlMemory(e:u64,i:u64):u64:=let t:=xl1(e);let a:=a6(t,"rtByte")||a6(t
 partial def xlKn(e:u64):bool:=e!=0&&cell(e)=1&&xl6(e)!=3
 partial def xlKV(e:u64):u64:=aA(xl1(e))
 -- Pinned get64 with a constant byte offset. Base 12/14; offset in cell 232.
-partial def xlLO(e:u64,a:u64):u64:=let u:=xlU(e);if xlKn(u)then(let v:=xlKV(u);if v>=268435456||v*a>=2147483648 then 18446744073709551615 else v*a)else let g:=xlDO(e);let b:=xlDB(e);if!xlKn(b)then 18446744073709551615 else let v:=xlKV(b);if v>=268435456||g>=2147483648||v*a>=2147483648-g then 18446744073709551615 else v*a+g
+partial def xlLO(e:u64,a:u64):u64:=let b:=xlDB(e);if!xlKn(b)then 18446744073709551615 else let v:=xlKV(b);if v>=268435328 then 18446744073709551615 else(v+xlDO(e))*a
 partial def xlCG(e:u64):u64:=let c:=cell(e);if cell(282)=1&&c=87&&xlCC(e+2)=5&&xl6(xl2(e))=12 then(let s:=put(232,16);xlHome(0))else if c!=121&&c!=132 then 32 else let a:=xlPinB(xl2(e));if a=32 then 32 else let b:=xlLO(xl5(xl2(e)),if c=121 then 8 else 1);if b=18446744073709551615 then 32 else let s:=put(232,b);a
 partial def xlHB():u64:=cell(269)%16
 partial def xlHO():u64:=cell(269)/16
@@ -160,9 +160,10 @@ partial def xlBtLoad(e:u64,i:u64):u64:=let d:=xlT(i);let b:=xlT(if d=32 then i e
 partial def xlOrBit(d:u64,i:u64):u64:=let b:=xlT(i);let a:=xlT(if b=32 then i else xlN(i,b));if b=32||a=32||b=d||a=d||b=a then 32 else let z:=aN(51,b,b);let c:=aF(a,d);let m:=aX(136,a,7);let e:=xBtReg(true,b,a);let f:=aF(a,d);let g:=a3(72+a/8,193,232+a%8);let n:=a7(3);let o:=xOrSib8(b,12,a);0
 -- or(byteGet(s, shr(j,3)), shl(1, and(j,7))) → bit index j (BTS).
 partial def xlBtsIdx(c:u64,i:u64,d:u64):u64:=let v:=xlU(c);if cell(v)!=137 then 0 else let h:=xl2(v);let k:=xl5(h);let a:=xlU(h);let b:=xlU(k);let g:=if cell(a)=82||cell(a)=88 then a else if cell(b)=82||cell(b)=88 then b else 0;let e:=if g=a then b else a;if g=0||cell(e)!=139||xlLS(e+2)!=1 then 0 else let j:=xlAnd7(xl5(xl2(e)));let f:=xlShr3(d);if j=0||f=0||!xlSR(xl2(g),i)then 0 else if xlSR(j,f)||j=f then j else 0
--- `x + k` with k < 128: displacement. Word add (10) or Bit.add (142).
+-- `x + k` with k < 128, also behind a let: k is the displacement and xlDB(e) is x. An access that
+-- takes a let variable from its register has x + k there already and must not add k again.
 partial def xlDO(e:u64):u64:=let u:=xlU(e);if cell(u)=10 then(if xlLS(u+3)<128 then xlLS(u+3)else if xlLS(u+2)<128 then xlLS(u+2)else 0)else if cell(u)!=142 then 0 else let a:=xl2(u);let b:=xl5(a);if cell(b)=1&&xlSm(b)<128 then xlSm(b)else if cell(a)=1&&xlSm(a)<128 then xlSm(a)else 0
-partial def xlDB(e:u64):u64:=let u:=xlU(e);if xlDO(e)=0 then u else if cell(u)=10 then(if xlLS(u+3)<128 then xl2(u)else xl3(u))else let a:=xl2(u);if xlCC(a+5)=1 then a else xl5(a)
+partial def xlDB(e:u64):u64:=let u:=xlU(e);if xlDO(e)=0 then u else if cell(u)=10 then(if xlLS(u+3)<128 then xl2(u)else xl3(u))else let a:=xl2(u);let b:=xl5(a);if cell(b)=1&&xlSm(b)<128 then a else b
 -- param * k (word or Bit.mul). Returns the param ref, k in cell(232) scratch.
 partial def xlMulP(e:u64):u64:=let u:=xlU(e);let o:=cell(u);if o!=12&&o!=144 then 0 else let a:=xl2(u);let b:=if o=12 then xl3(u)else xl5(a);let x:=xlSm(b);let y:=xlSm(a);if cell(a)=5&&xlCC(a+7)!=7&&x<4096 then(let k:=put(232,x);a)else if cell(b)=5&&xlCC(b+7)!=7&&y<4096 then(let k:=put(232,y);b)else 0
 -- CSE param*k into one pinned GPR (cell 265=gpr, 266=param, 267=k).

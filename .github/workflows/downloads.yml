@@ -73,6 +73,7 @@ jobs:
           "$host_z3/bin/z3" --version
       - run: /bin/sh bootstrap/build.sh --seed
       - run: python -B bench/check_inline.py
+      - run: python -B bench/check_general_code.py
       - run: python -B bench/check_word_mem.py --arm64-only
       - run: python -B bench/check_indexed_mem.py
       - run: python -B bench/check_call_loop.py
