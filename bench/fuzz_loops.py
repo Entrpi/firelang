@@ -11,6 +11,8 @@ same tree, so it does not depend on --reference.
 usage: fuzz_loops.py [--seed N] [--batches N] [--loops N] [--arm64] [--firec PATH] [--keep DIR]
 """
 import argparse
+import copy
+import platform
 import random
 import subprocess
 import sys
@@ -52,7 +54,7 @@ def text(e):
         return f'{text(e[1])} / {e[2]}'
     if k == 'if':
         return f'if {text(e[2])} {e[1]} {text(e[3])} then {text(e[4])} else {text(e[5])}'
-    if k == 'let':
+    if k == 'bind':
         return f'(let {e[1]} := {text(e[2])}; {text(e[3])})'
     if k == 'get':
         return f'byteGet{e[1]}(m, {text(e[2])})'
@@ -73,7 +75,7 @@ def value(e, env, m):
         return value(e[1], env, m) // e[2]
     if k == 'if':
         return value(e[4] if CMP[e[1]](value(e[2], env, m), value(e[3], env, m)) else e[5], env, m)
-    if k == 'let':
+    if k == 'bind':
         return value(e[3], env | {e[1]: value(e[2], env, m)}, m)
     if k == 'get' or k == 'word':
         w = 8 if e[1] else 1
@@ -87,11 +89,12 @@ def value(e, env, m):
 class Loop:
     def __init__(s, r, n):
         s.r, s.n, s.names = r, n, 0
+        s.products = r.random() < .25               # many products by constants, which compilers cache
         s.buf = r.random() < .3                     # takes and returns a ByteBuf, else writes a MutBytes
         s.down = r.random() < .4                    # counts i to 0, else i up to a limit
         s.vs = ['i', 'n'] + ['j', 'q', 'p', 't'][:r.choice([1, 2, 2, 3, 4])]
         s.tests = []                                # each: ('>=', a, b) that leaves the loop
-        s.body = []                                 # ('let', name, e) or ('set', width, at, e)
+        s.body = []                                 # ('let', name, e), ('set', width, at, e) or ('leave', op, a, b)
         env = [('v', v) for v in s.vs]
         reads = []
         for _ in range(r.choice([0, 1, 1, 2])):
@@ -105,6 +108,10 @@ class Loop:
             e = r.choice(env) if x < .3 else s.pick(env) if x < .75 else s.expr(env)
             s.body.append(('let', f'w{q}', e))
             env.append(('v', f'w{q}'))
+            if r.random() < .15:                    # `let w := a + b; if w < a then ...`, as after an overflow
+                a, b = r.choice(env[:-1]), r.choice(env[:-1])
+                s.body[-1] = ('let', f'w{q}', ('add', a, b))
+                s.body.append(('leave', '<', ('v', f'w{q}'), r.choice([a, b])))
         writes = []
         for at, w in reads if s.buf else []:
             q = f'r{len(writes)}'
@@ -124,6 +131,8 @@ class Loop:
                 e = ('plus', 'i', '-') if s.down else ('plus', 'i', '+') if x < .85 else ('add', ('v', 'i'), ('c', 1))
             elif x < (.5 if v == 'n' else .25):
                 e = ('v', v)
+            elif s.products and x < .8:
+                e = s.expr(env)
             elif x < .7:
                 e = r.choice(env)
             elif x < .8:
@@ -148,12 +157,14 @@ class Loop:
 
     def expr(s, env, deep=2):
         r = s.r
+        if s.products and r.random() < .6:
+            return ('mul', r.choice(env), ('c', r.choice([3, 5, 7, 24, 56])))
         if deep and r.random() < .25:               # a name inside an expression, whose register is free afterwards
             z = f'z{s.names}'
             s.names += 1
             k = ('c', r.choice([8, 24, 56]))
             of = ('add', ('mul', ('v', z), k), ('mul', ('v', z), k)) if r.random() < .5 else ('mul', ('v', z), k)
-            return ('let', z, s.expr(env, deep - 1), r.choice([of, s.expr(env + [('v', z)], deep - 1)]))
+            return ('bind', z, s.expr(env, deep - 1), r.choice([of, s.expr(env + [('v', z)], deep - 1)]))
         o = r.choice(['add', 'add', 'xor', 'mul', 'sub', 'and', 'or', 'shr'])
         return (o, r.choice(env), ('c', r.choice([1, 3, 13])) if o == 'shr' else r.choice([r.choice(env), ('c', r.choice([1, 2, 3, 10, 24]))]))
 
@@ -179,6 +190,9 @@ class Loop:
         for c in t if s.split else [' || '.join(t)]:
             out += f'  if {c} then {"m" if s.buf else "s"} else\n'
         for q, b in enumerate(s.body):
+            if b[0] == 'leave':
+                out += f'  if {text(b[2])} {b[1]} {text(b[3])} then {"m" if s.buf else "s"} else\n'
+                continue
             out += f'  let {b[1]} := {text(b[2])};\n' if b[0] == 'let' else f'  let _{q} := byteSet{b[1]}(m, {text(b[2])}, {text(b[3])});\n'
         m = 'm'
         for _, w, at, e in s.writes:
@@ -217,12 +231,19 @@ class Loop:
                 break
             if s.extra and CMP[s.extra[0]](value(s.extra[1], env, m), s.extra[2][1]):
                 break
+            left = False
             for b in s.body:
-                if b[0] == 'let':
+                if b[0] == 'leave':
+                    left = CMP[b[1]](value(b[2], env, m), value(b[3], env, m))
+                    if left:
+                        break
+                elif b[0] == 'let':
                     env[b[1]] = value(b[2], env, m)
                 else:
                     i, w, v = value(b[2], env, m), 8 if b[1] else 1, value(b[3], env, m)
                     m[i:i + w] = (v & (1 << 8 * w) - 1).to_bytes(w, 'little')
+            if left:
+                break
             at = [(value(i, env, m) * (8 if w else 1), 8 if w else 1, value(v, env, m)) for _, w, i, v in s.writes]
             for i, w, v in at:                      # no value of the call reads the buffer
                 m[i:i + w] = (v & (1 << 8 * w) - 1).to_bytes(w, 'little')
@@ -234,6 +255,70 @@ class Loop:
         for b in m:
             h = (h ^ b) * 1099511628211 & M
         return h
+
+
+def swap(x, old, new):
+    """x with every subtree equal to `old` replaced, so that an index and its bounds test stay alike."""
+    if x == old:
+        return new
+    return type(x)(swap(y, old, new) for y in x) if isinstance(x, (tuple, list)) else x
+
+
+def trees(x):
+    if isinstance(x, (tuple, list)):
+        if x and x[0] in ('v', 'c', 'plus', 'div', 'if', 'bind', 'get', 'word', *OPS):
+            yield x
+        for y in x:
+            yield from trees(y)
+
+
+def smaller(l):
+    """Simpler variants of a loop: without a part, or with an expression replaced by a part of itself."""
+    def variant(**parts):
+        n = copy.copy(l)
+        n.__dict__.update(parts)
+        return n
+    if l.extra:
+        yield variant(extra=None)
+    if not l.split:
+        yield variant(split=True)
+    for k, (at, wide) in enumerate(l.tests):
+        body = [b for b in l.body if not (b[0] == 'set' and b[2] == at)]
+        body, tail = [swap(x, ('get', '64' if wide else '', at), ('c', 5)) for x in (body, l.tail)]
+        body = swap(body, ('word', '64' if wide else '', at), ('c', 5))
+        yield variant(tests=l.tests[:k] + l.tests[k + 1:], body=body, tail=tail, writes=[w for w in l.writes if w[2] != at])
+    for k, b in enumerate(l.body):
+        if b[0] != 'let':
+            yield variant(body=l.body[:k] + l.body[k + 1:])
+        else:
+            for new in [b[2], ('c', 1)]:
+                rest = [swap(x, ('v', b[1]), new) for x in (l.body[k + 1:], l.tail, l.writes)]
+                yield variant(body=l.body[:k] + rest[0], tail=rest[1], writes=rest[2])
+    for k in range(len(l.writes)):
+        yield variant(writes=l.writes[:k] + l.writes[k + 1:])
+    parts = {'tests': l.tests, 'body': l.body, 'writes': l.writes, 'tail': l.tail}
+    for old in sorted(set(trees(list(parts.values()))), key=lambda x: -len(str(x))):
+        new = [x for x in old if isinstance(x, tuple)] + [('c', 1), ('v', 'i')] if old[0] not in 'vc' else [('v', 'i')] if old[0] == 'v' else []
+        for x in new:
+            if x != old:
+                yield variant(**{k: swap(v, old, x) for k, v in parts.items()})
+
+
+def shrink(loop, args, wrong):
+    """The smallest loop, by greedy steps, that is still compiled wrongly for these arguments."""
+    size = lambda l: len(l.source())
+    progress = True
+    while progress:
+        progress = False
+        for l in smaller(loop):
+            try:
+                want = l.model(args) if size(l) < size(loop) or l.split != loop.split else None
+            except (Stray, KeyError, OverflowError):
+                continue
+            if want is not None and wrong(l, want):
+                loop, progress = l, True
+                break
+    return loop, loop.model(args)
 
 
 CMP_SOME = ['>', '<', '=', '>=', '!=']
@@ -276,7 +361,7 @@ def main():
     ap.add_argument('--loops', type=int, default=12)
     ap.add_argument('--arm64', action='store_true', help='also run the Linux ARM64 code under qemu-aarch64')
     ap.add_argument('--firec', type=Path, default=FIREC, help='compiler to test')
-    ap.add_argument('--keep', type=Path, help='write each failing program here')
+    ap.add_argument('--keep', type=Path, help='write each failing program here, cut down')
     a = ap.parse_args()
     cpus = [False] + ([True] if a.arm64 else [])
     r = random.Random(a.seed)
@@ -311,10 +396,18 @@ def main():
                         if 'prove' not in got and 'inconclusive' not in got:
                             print(got, src, sep='\n')
                     elif got != want:
-                        name = f'{"arm64" if arm64 else "x64"}_{a.seed}_{b}_{one[0].n}'
+                        name = f'{"arm64" if arm64 else platform.machine()}_{a.seed}_{b}_{one[0].n}'
                         bad.append(name)
                         print(f'{name}: got {got}, want {want}')
                         if a.keep:
+                            def wrong(l, h, args=None):
+                                src, want = program([(l, [(args or first, h)])], unused)
+                                got = build_and_run(a.firec, src, arm64, tmp)
+                                return got != want and not (isinstance(got, str) and got.startswith('rejected'))
+                            first = next((x for x, h in one[1] if wrong(one[0], h, x)), None)
+                            if first:
+                                l, h = shrink(one[0], first, wrong)
+                                src, want = program([(l, [(first, h)])], unused)
                             a.keep.mkdir(parents=True, exist_ok=True)
                             (a.keep / f'{name}.fire').write_text(f'-- expect: {" ".join(want)}\n{src}')
     print(f'seed {a.seed}: {done} loops, {len(bad)} wrong, {rejected} rejected by the checker')

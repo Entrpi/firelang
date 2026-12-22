@@ -102,7 +102,7 @@ def compile_c(name: str, cexe: Path) -> None:
             cc_bin = os.environ.get('CC') or shutil.which('clang') or 'clang'
         else:
             cc_bin = os.environ.get('CC') or shutil.which('clang') or shutil.which('gcc') or 'cc'
-        cc = [cc_bin, '-std=c11', '-O3', str(csrc), '-o', str(cexe)]
+        cc = [cc_bin, '-std=c11', '-O3', '-ffp-contract=off', str(csrc), '-o', str(cexe)]
         if name.startswith('02_'):
             cc.append('-lm')
     check_call(cc, f'c {name}')

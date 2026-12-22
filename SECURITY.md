@@ -167,10 +167,12 @@ A miscompile is a program that `fire check` accepts, rightly, and that the compi
 | x86-64, ARM64 | A value that only some paths set was read from a register that was never set | Crash, or right only by chance: an unused function elsewhere in the file could break a correct program |
 | x86-64, ARM64 | Two names for one value shared a register, and one was overwritten while the other was still needed | Wrong result, reads outside the buffer |
 | ARM64 | `x * 8` was remembered for a temporary `x`, and used for the next value in the same register | Bounds test on the wrong number, writes outside the buffer |
+| ARM64 | `f(i + 1, i * 3)` could pass `(i + 1) * 3`; a name could live in the register that caches products, where the next product replaced it | Wrong result |
+| ARM64 | `let w := a + b; if w < a then ...` overwrote `a`, which the rest of the loop still used | Wrong result |
 | x86-64 | With more live values than registers, a value was saved for one of its names only | Wrong result |
 | x86-64, ARM64 | `a + b * c` in floating point was rounded once, which the checker does not know | Wrong last digit; code that was proved dead could run |
 
-All are fixed on the development branch. `bench/check_miscompiled.py` runs 50 programs that were wrong. `bench/check_x64_miscompiles.py`, `bench/check_x64_peephole.py`, `bench/fuzz_regloop.py` and `bench/fuzz_loops.py` look for new ones with random programs. `.github/workflows/codegen.yml` runs them on x86-64 and ARM64 Linux.
+All are fixed on the development branch. `bench/check_miscompiled.py` runs 53 programs that were wrong. `bench/check_x64_miscompiles.py`, `bench/check_x64_peephole.py`, `bench/fuzz_regloop.py` and `bench/fuzz_loops.py` look for new ones with random programs. `.github/workflows/codegen.yml` runs them on x86-64 and ARM64 Linux.
 
 In 0.0.3.12, `./firec --reference` avoids most of them: it proves the same and does not use the loop optimizer. It does not avoid the ones with `ctz` and with a `nat` `if`.
 
