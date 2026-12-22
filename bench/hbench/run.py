@@ -109,7 +109,7 @@ def compile_c(name: str, out: Path) -> None:
             cc = os.environ.get('CC') or shutil.which('clang') or shutil.which('gcc') or shutil.which('cc')
         if not cc:
             raise SystemExit('no C compiler (zig cc / clang / gcc)')
-        cmd = [cc, '-std=c11', '-O3', str(src), '-o', str(out)]
+        cmd = [cc, '-std=c11', '-O3', '-ffp-contract=off', str(src), '-o', str(out)]
         if name.startswith('02_'):
             cmd.append('-lm')
     r = subprocess.run(cmd, capture_output=True, text=True)
