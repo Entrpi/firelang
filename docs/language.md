@@ -194,6 +194,42 @@ Checked `+`, `-` and `*` on `u64` must prove they stay in range. `Bit.add`, `Bit
 
 On x64 the scalar backend keeps the left operand in `RAX` and the right operand in `R8+r` with REX.B, so `Bit.mul` is `IMUL RAX, r8` — never `IMUL RAX, RAX`. `bench/check_bit_wrap.py` checks wraparound identities for `Bit.add` / `Bit.sub` / `Bit.mul` and that a frame-free `Float.sqrt` loop emits a legal `fsqrt` (not the unallocated 1-source encoding `0x1E62C000`).
 
+### Byte masks
+
+A byte mask compares 64 bytes of a slice at once and returns one bit for each:
+
+- `byteEqMask(s, i, c)`: bit `j` is set exactly when `s[i + j] = c`. No byte equals a `c` above 255, so the mask is then 0.
+- `byteLtMask(s, i, c)`: bit `j` is set exactly when `s[i + j] < c`, unsigned. Every byte is below a `c` above 255, so all 64 bits are then set.
+
+`s` is a named `Bytes` or `MutBytes`. Each call needs a proof of `byteLen(s) >= 64 && i <= byteLen(s) - 64`. Masks of several bytes combine with `Bit.or`, and a range is `Bit.xor(byteLtMask(s, i, hi + 1), byteLtMask(s, i, lo))`.
+
+This loop stores the position of every line end. `m` holds the hits of the block before `i` that are still to be stored: `ctz(m)` is the first one, and `Bit.and(m, Bit.sub(m, 1))` removes it.
+
+```lean
+partial def lineEnds(b: Bytes, i: u64, m: u64, out: MutBytes, n: u64) : u64 :=
+  if m = 0 then
+    if byteLen(b) < 64 || i > byteLen(b) - 64 then n else
+    lineEnds(b, i + 64, byteEqMask(b, i, 10), out, n)
+  else if byteLen(out) < 8 || n > byteLen(out) - 8 then n else
+  let w := byteSet64(out, n, Bit.add(Bit.sub(i, 64), ctz(m)));
+  lineEnds(b, i, Bit.and(m, Bit.sub(m, 1)), out, Bit.add(n, 8))
+```
+
+It covers whole blocks. Test the last `byteLen(b) % 64` bytes one at a time, or with the block at `byteLen(b) - 64`, whose mask shifted right by `64 - byteLen(b) % 64` holds only the bytes that are left. Keep the loop over blocks and the loop over bits in one function, as here: it then runs in registers. Call the masks in that loop itself, because a helper that takes a slice is a real call. A literal `c` below 256 is the cheapest, because its vector is set once before the loop.
+
+The number of set bits needs no operation of its own. This runs in registers in the same loop:
+
+```lean
+let p := Bit.sub(m, Bit.and(Bit.shr(m, 1), 6148914691236517205));
+let q := Bit.add(Bit.and(p, 3689348814741910323), Bit.and(Bit.shr(p, 2), 3689348814741910323));
+let r := Bit.and(Bit.add(q, Bit.shr(q, 4)), 1085102592571150095);
+let count := Bit.shr(Bit.mul(r, 72340172838076673), 56);
+```
+
+To the prover a mask is an unknown word. Two masks of a `MutBytes` are two unknown words, because the bytes can change between them, even when nothing changes. The mask of a `Bytes` depends on the slice, `i` and `c` only, and nothing relates it to `byteGet`. So neither operation can be used in a contract or a theorem, and a value that needs a bound has to be tested: from `m != 0` alone Fire proves `ctz(m) < 64`, which is enough for `byteGet(b, i + ctz(m))`.
+
+`bench/check_byte_masks.py` compares both operations with byte-by-byte C, and [SimdBytes.lean](../proofs/SimdBytes.lean) proves what each bit means for the x64 and the ARM64 instructions.
+
 ### Parallel agent worktrees
 
 In a trusted Git checkout with a committed project, start at the checkout root:
@@ -460,7 +496,7 @@ Ordinary checked Fire now includes a capability-gated systems runtime for buildi
   - `F32.*`: IEEE-754 binary32 bit operations (`F32.{add,sub,mul,div,sqrt,rsqrtU32Bits,rsqrtProdBits,sin,cos,tan,atan2,acos,pow,exp,floor,abs,neg,min,max,lt,le,fromI64,fromU64,toI64,toU64,f16Bits}`) plus Store-backed `F32.parseStoreBits` and `F32.formatStore`.
   - `Metal.*` (`uses [Metal]`, macOS 26.0+ Apple Silicon): Metal 3.2 / Metal 4.0 compute, textures, and hardware raytracing (`Metal.{open,loadLib,pipeline,alloc,mmapBuf,zero,writeU32,writeU64,readU32,upload,download,setBuf,setParam,dispatch,barrier,sync,stat,info,close,errorStore,deviceNameStore,freeBuf,bufGpuAddr,texAllocRgba8,texUploadRgba8,setTex,texFree,accelBuildTriangles,accelBuildInstances,setAccel,accelFree}`). Z3 proves shader version (`3` or `4`), buffer/accel slot `< 11`, texture slot `< 8`, and param index `< 16`. `Metal.loadLib` compiles `.metal` sources or loads precompiled `.metallib` archives directly when the path ends with `.metallib`. Limits: 32 libraries, 512 PSOs, 8,192 buffers per context. `Metal.info(ctx, which)` queries GPU family (`0`), raytracing (`1`), Apple7+ (`2`), `recommendedMaxWorkingSetSize` (`3`), `hasUnifiedMemory` (`4`), live `currentAllocatedSize` (`5`), and `maxThreadsPerThreadgroup.width` (`6`). `Metal.stat(ctx, which)` queries M3/M4 dispatches (`0`/`1`), barriers (`2`), commits (`3`), tracked VRAM bytes (`4`), `maxBufferLength` (`5`), triggers an async non-blocking commit (`6`), or polls GPU completion without blocking (`7`).
 - **Metal 4 compute primitives (`uses [Metal]`, macOS 26+)**: `Metal.allocPrivate(ctx, bytes)` allocates GPU-private (`MTLResourceStorageModePrivate`) buffers (CPU `readU32`/`writeU32`/`writeU64`/`upload`/`download` safely return `0`), `Metal.copyBuf(ctx, dst, dstOff, src, srcOff, bytes)` encodes inline `MTL4ComputeCommandEncoder` buffer copies, `Metal.zero` encodes GPU `fillBuffer` on private buffers or open encoders, `Metal.setParams(ctx, store, off, len)` uploads up to 256 bytes (64 `u32` words; `Metal.setParam` accepts index `< 64`), `Metal.dispatchIndirect(ctx, pso, indBuf, indOff, tx, ty, tz)` encodes indirect threadgroup dispatches (`Metal.stat(ctx, 8)` counts them), and `Metal.barrier` synchronizes `MTLStageDispatch | MTLStageBlit` when a GPU copy or fill precedes the barrier and always orders before both stages.
-- **Pure word/byte/float primitives**: `byteGet64`/`byteSet64`/`byteGet32`/`byteSet32`, `Float.*` (IEEE-754 binary64 bits with hardware-inlined ARM64/SSE2 ops), and the [wrapping `Bit.*` / `bit*` / `ctz` ops](#wrapping-bit-operations) (`bitAnd`/`Bit.and` through `bitAdd`/`Bit.add`, `bitSub`/`Bit.sub`, `bitMul`/`Bit.mul`, with Z3 `b < 64` shift obligations and exact 6-step `fire_ctz`).
+- **Pure word/byte/float primitives**: `byteGet64`/`byteSet64`/`byteGet32`/`byteSet32`, the [byte masks](#byte-masks) `byteEqMask`/`byteLtMask`, `Float.*` (IEEE-754 binary64 bits with hardware-inlined ARM64/SSE2 ops), and the [wrapping `Bit.*` / `bit*` / `ctz` ops](#wrapping-bit-operations) (`bitAnd`/`Bit.and` through `bitAdd`/`Bit.add`, `bitSub`/`Bit.sub`, `bitMul`/`Bit.mul`, with Z3 `b < 64` shift obligations and exact 6-step `fire_ctz`).
 - **Standalone entry & trust manifest**: A checked program with a 0-argument `main() : u64` and no `#eval` compiles directly to a standalone executable whose exit status is `main()`'s return value. Run `./firec --axioms FILE.fire` (or `fire axioms`) to verify proofs and print every imported external runtime symbol (`runtime/os.c`, `runtime/float.c`, `runtime/heap.c`, etc.).
 
 These checked Fire programs are **proved by Z3** on top of thin, **unproved** generic C11 OS/float/heap shims (`runtime/os.c`, `runtime/float.c`, `runtime/heap.c`), distinct from trusted `--system` mode (used by the self-hosted compiler and `fnav`). See the [native CLI runtime specification](native-cli-runtime.md) and [standalone drop-in CLIs](../examples/tools/README.md).

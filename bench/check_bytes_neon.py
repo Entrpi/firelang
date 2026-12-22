@@ -45,6 +45,8 @@ ALLOWED_NEON_BYTES_DEFS = {
     # byteFind, byteFindEither and byteFind2 share one matcher (xbFd in
     # xbytes.fire, both CPUs) and this one emitter.
     'nbFindCmp', 'nbFindAdv', 'nbTo', 'nbFindCore', 'nbEmitFind',
+    # byteEqMask and byteLtMask for any slice, index and byte (ops 154 and 155).
+    'nbMask',
     'nbCmpRemDelta', 'nbFind2HasDelta', 'nbFind2GuardOk',
     'nbCopyLoops', 'nbEmitByteCopy', 'nbCopyArgsOk', 'nbLenGuard', 'nbCopyG', 'nbByteCopy',
     'nbEqualLoop', 'nbEmitByteEqual', 'nbByteEqual',

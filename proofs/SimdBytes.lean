@@ -1044,6 +1044,131 @@ theorem tailStep_no_shift_unsound :
     scalarFindFuel v 16 8 8 = 16 := by
   decide
 
+/-! ## Byte masks (`byteEqMask`, `byteLtMask`: `xbMl`/`xbMg`, `nbMask`)
+
+    One lane compares a slice byte with the low 8 bits of the byte operand. The
+    guard on operands above 255 is what makes that the comparison of the source. -/
+
+/-- x64 `byteEqMask`: PCMPEQB, PMOVMSKB, joined; then `cmp c,256; sbb; and`. -/
+def eqMask (buf : Nat → UInt8) (i c : Nat) : Nat :=
+  if c < 256 then join64 (fun k => buf (i + k) == UInt8.ofNat c) else 0
+
+/-- x64 `byteLtMask`: PMINUB, PCMPEQB give "at least c", joined and guarded in the
+    same way; the last step inverts all 64 bits. -/
+def ltMask (buf : Nat → UInt8) (i c : Nat) : Nat :=
+  (2 ^ 64 - 1) ^^^ (if c < 256 then
+    join64 (fun k => min (buf (i + k)).toNat (UInt8.ofNat c).toNat == (UInt8.ofNat c).toNat) else 0)
+
+/-- Soundness 10: bit `j` of `byteEqMask` is set exactly when `j < 64` and byte
+    `i + j` equals `c`, for every 64-bit `c`. -/
+theorem eqMask_testBit (buf : Nat → UInt8) (i c j : Nat) :
+    (eqMask buf i c).testBit j = (decide (j < 64) && decide ((buf (i + j)).toNat = c)) := by
+  unfold eqMask
+  by_cases hc : c < 256
+  · simp only [hc, ↓reduceIte, join64_testBit, uint8_eq_ofNat_iff _ _ hc]
+    by_cases h : (buf (i + j)).toNat = c <;> simp [h]
+  · have h : (buf (i + j)).toNat ≠ c := by have := (buf (i + j)).toNat_lt; omega
+    simp [hc, h]
+
+/-- Soundness 11: bit `j` of `byteLtMask` is set exactly when `j < 64` and byte
+    `i + j` is below `c`, for every 64-bit `c`. -/
+theorem ltMask_testBit (buf : Nat → UInt8) (i c j : Nat) :
+    (ltMask buf i c).testBit j = (decide (j < 64) && decide ((buf (i + j)).toNat < c)) := by
+  unfold ltMask
+  rw [Nat.testBit_xor, Nat.testBit_two_pow_sub_one]
+  by_cases hj : j < 64
+  · by_cases hc : c < 256
+    · have hm : c % 256 = c := Nat.mod_eq_of_lt hc
+      simp only [hc, ↓reduceIte, join64_testBit, hj, decide_true, Bool.true_and,
+        UInt8.toNat_ofNat', Nat.reducePow, hm]
+      by_cases h : (buf (i + j)).toNat < c
+      · have : min (buf (i + j)).toNat c ≠ c := by omega
+        simp [h, this]
+      · have : min (buf (i + j)).toNat c = c := by omega
+        simp [h, this]
+    · have h : (buf (i + j)).toNat < c := by have := (buf (i + j)).toNat_lt; omega
+      simp [hc, hj, h]
+  · by_cases hc : c < 256 <;> simp [hc, hj, join64_testBit]
+
+/-- Soundness 12: the proof obligation of a mask keeps all 64 loaded bytes inside
+    the slice, and no address wraps for a slice of at most 2^44 bytes. -/
+theorem mask_block_in_bounds (v : Nat → Bool) (len i : Nat)
+    (hlen : 64 ≤ len) (hi : i ≤ len - 64) (hmax : len ≤ 2 ^ 44) :
+    (loadLanes v len i 64).isSome = true ∧ i + 63 < len ∧ i + 63 < 2 ^ 64 := by
+  have h : i + 64 ≤ len := by omega
+  refine ⟨?_, by omega, by omega⟩
+  simp [loadLanes, h]
+
+/-- NEON `sri vd.16b, vn.16b, #k` on one byte: keep the top `k` bits of `d`. -/
+def sriByte (d n : BitVec 8) (k : Nat) : BitVec 8 := (d &&& ~~~(0xFF#8 >>> k)) ||| (n >>> k)
+
+/-- A NEON compare result: all ones or all zeros. -/
+def laneByte (b : Bool) : BitVec 8 := if b then 0xFF#8 else 0#8
+
+/-- `ld4` puts byte `4*l + r` in lane `l` of register `r`. The SRI steps of `nbMask`
+    on one lane of the four compare results leave their bits twice, `r = 0` lowest. -/
+def packLane (r0 r1 r2 r3 : Bool) : BitVec 8 :=
+  let hi := sriByte (sriByte (laneByte r3) (laneByte r2) 1) (sriByte (laneByte r1) (laneByte r0) 1) 2
+  sriByte hi hi 4
+
+/-- `shrn vd.8b, vn.8h, #4` on one halfword. -/
+def shrn4 (hi lo : BitVec 8) : BitVec 8 := ((hi ++ lo) >>> 4).setWidth 8
+
+private theorem shrn4_packLane (a b c d e f g h : Bool) :
+    shrn4 (packLane e f g h) (packLane a b c d) =
+      BitVec.ofBoolListLE [a, b, c, d, e, f, g, h] := by
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;> cases g <;> cases h <;> rfl
+
+/-- Bit `j` of the D register that `nbMask` moves to the result. -/
+def neonMaskBit (p : Nat → Bool) (j : Nat) : Bool :=
+  let l := 2 * (j / 8)
+  (shrn4 (packLane (p (4 * (l + 1))) (p (4 * (l + 1) + 1)) (p (4 * (l + 1) + 2)) (p (4 * (l + 1) + 3)))
+    (packLane (p (4 * l)) (p (4 * l + 1)) (p (4 * l + 2)) (p (4 * l + 3)))).getLsbD (j % 8)
+
+/-- Soundness 13: the NEON packing puts the compare result of byte `j` in bit `j`,
+    so ARM64 and x64 return the same word. -/
+theorem neonMaskBit_eq (p : Nat → Bool) (j : Nat) : neonMaskBit p j = p j := by
+  have hj : j = 8 * (j / 8) + j % 8 := by omega
+  have ht : j % 8 < 8 := by omega
+  unfold neonMaskBit
+  simp only [shrn4_packLane]
+  generalize j / 8 = m at hj ⊢
+  generalize j % 8 = t at hj ht ⊢
+  subst hj
+  have cases8 : t = 0 ∨ t = 1 ∨ t = 2 ∨ t = 3 ∨ t = 4 ∨ t = 5 ∨ t = 6 ∨ t = 7 := by omega
+  rcases cases8 with h | h | h | h | h | h | h | h <;> subst h <;>
+    simp [BitVec.ofBoolListLE] <;> congr 1 <;> omega
+
+/-- Counterexample 8: without the guard above 255, `c = 256 + 88` matches byte 88. -/
+theorem eqMask_wide_byte_unsound :
+    let buf : Nat → UInt8 := fun _ => 88
+    (join64 (fun k => buf (0 + k) == UInt8.ofNat (256 + 88))).testBit 0 = true ∧
+    (eqMask buf 0 (256 + 88)).testBit 0 = false := by
+  decide
+
+/-- Counterexample 9: without it, nothing is below `c = 256`, although every byte is. -/
+theorem ltMask_wide_byte_unsound :
+    let buf : Nat → UInt8 := fun _ => 88
+    ((2 ^ 64 - 1) ^^^ join64 (fun k => min (buf (0 + k)).toNat (UInt8.ofNat 256).toNat ==
+      (UInt8.ofNat 256).toNat)).testBit 0 = false ∧
+    (ltMask buf 0 256).testBit 0 = true := by
+  decide
+
+/-- Counterexample 10: `i ≤ len - 64` alone wraps for a slice of 10 bytes. It holds
+    for `i = 0`, and the load leaves the slice. -/
+theorem mask_no_min_length_unsound :
+    (0 : UInt64) ≤ (10 : UInt64) - 64 ∧ loadLanes (fun _ => true) 10 0 64 = none := by
+  decide
+
+/-- Counterexample 11: the prover must not use one unknown word for a mask inside a
+    total function. The masks of blocks 0 and 64 differ, and so do the masks of one
+    block before and after a store. -/
+theorem mask_one_word_unsound :
+    let buf : Nat → UInt8 := fun k => if k = 64 then 1 else 0
+    (eqMask buf 0 1 ≠ eqMask buf 64 1) ∧
+    (eqMask buf 64 1 ≠ eqMask (fun k => if k = 64 then 0 else buf k) 64 1) := by
+  decide
+
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``mask16_testBit,
@@ -1074,7 +1199,15 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``scanFind2_first_hit,
     ``scanSteps_short_guard_unsound,
     ``scanFind2_no_delta_clamp_unsound,
-    ``tailStep_no_shift_unsound
+    ``tailStep_no_shift_unsound,
+    ``eqMask_testBit,
+    ``ltMask_testBit,
+    ``mask_block_in_bounds,
+    ``neonMaskBit_eq,
+    ``eqMask_wide_byte_unsound,
+    ``ltMask_wide_byte_unsound,
+    ``mask_no_min_length_unsound,
+    ``mask_one_word_unsound
   ]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"

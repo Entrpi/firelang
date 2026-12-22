@@ -34,6 +34,8 @@ for (const [name, help] of Object.entries({
   atomicMax: 'atomicMax(counters, i, x) atomically keeps the larger value and returns the previous one. Requires Atomic.',
   atomicMin: 'atomicMin(counters, i, x) atomically keeps the smaller value and returns the previous one. Requires Atomic.',
   atomicCas: 'atomicCas(counters, i, expected, desired) stores desired only if the word equals expected; returns the previous value. Requires Atomic.',
+  byteEqMask: 'byteEqMask(bytes, i, c) compares 64 bytes at once: bit j is set when bytes[i + j] = c. Requires i <= byteLen(bytes) - 64.',
+  byteLtMask: 'byteLtMask(bytes, i, c) compares 64 bytes at once: bit j is set when bytes[i + j] < c. Requires i <= byteLen(bytes) - 64.',
   'Files.countLines': 'Files.countLines(path, literal) counts lines containing the literal. Requires Files.Read and try.',
   'Files.sumColumn': 'Files.sumColumn(path, column) sums a whitespace-separated decimal column (column >= 1). Requires Files.Read and try.',
   'Files.sumCsv': 'Files.sumCsv(path, column) sums a comma-separated decimal column (column >= 1). Requires Files.Read and try.',

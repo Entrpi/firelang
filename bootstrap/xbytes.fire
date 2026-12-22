@@ -15,7 +15,8 @@ partial def xbStR(a:u64,b:u64,c:u64):u64:=if a=0||b=0 then 32 else let d:=cell(a
 partial def xbSk(a:u64,e:u64,f:u64,c:u64,g:bool):bool:=let d:=cell(a);let b:=if d=17&&qC(cell(a+3),c)then cell(a+2)else if d=19&&qC(cell(a+2),c)then cell(a+3)else 0;b!=0&&(cell(b)=11||cell(b)=143)&&xbYd(cell(b+2),f,g)&&xbPR(b9(b),e)
 partial def xbF0(a:u64,b:u64):bool:=cell(a)=15&&(xbPR(cell(a+2),b)&&qC(cell(a+3),0)||xbPR(cell(a+3),b)&&qC(cell(a+2),0))
 partial def xbDq(h:bool,c:u64,b:u64,a:u64,d:u64):u64:=let i:=a7(243);let e:=64+c/8*4+(if a=32 then 0 else a/8*2)+b/8;let j:=if e=64 then 0 else a7(e);let k:=bA(15,if h then 127 else 111);let f:=d!=0||b%8=5;let g:=a=32&&b%8=4;let l:=a7((if f then 64 else 0)+c%8*8+if a<32||g then 4 else b%8);let m:=if a<32 then a7(a%8*8+b%8)else if g then a7(36)else 0;if f then a7(d)else 0
-partial def xbBB(a:u64,b:u64):u64:=let c:=a7(102);let d:=if b>=8 then a7(65)else 0;let e:=qX(15,110,192+a*8+b%8);let f:=aG(96,a,a);let g:=aG(97,a,a);let h:=aG(112,a,a);a7(0)
+partial def xbMd(a:u64,b:u64):u64:=let c:=a7(102);let d:=if b>=8 then a7(65)else 0;qX(15,110,192+a*8+b%8)
+partial def xbBB(a:u64,b:u64):u64:=let e:=xbMd(a,b);let f:=aG(96,a,a);let g:=aG(97,a,a);let h:=aG(112,a,a);a7(0)
 partial def xbBQ(a:u64,b:u64):u64:=let c:=xlMQ(true,a,b);xlPd(108,a,a)
 partial def xbP3(a:u64,b:u64,c:u64):u64:=let d:=if a!=0 then aS(a)else 0;let e:=if b!=0 then aS(b)else 0;if c!=0 then aS(c)else 0
 partial def xbSt2(d:u64,b:u64,c:u64,a:u64,e:u64):u64:=let f:=aX(10,d,16);let g:=if b<32 then aX(10,b,16)else 0;let h:=if c<32 then aX(11,c,a)else 0;let i:=aX(11,10,a);let j:=aX(15,10,a);xPatch(a9(131),e)
@@ -24,6 +25,13 @@ partial def xbSt2(d:u64,b:u64,c:u64,a:u64,e:u64):u64:=let f:=aX(10,d,16);let g:=
 -- Kinds m: 0 system rtByte scan, 1 byteFind, 2 byteFindEither, 3 byteFind2.
 -- xmm x := 0xff where one of the 16 positions at b+o hits. xmm0 and xmm1
 -- hold the wanted bytes, xmm4 is scratch, l is the delta register.
+-- Bit j of h = byte j of the 64 bytes at p+q equals the byte in x (o=154), or is
+-- at least that byte, unsigned (o=155: min(s,c)=c). Lane f is 16 bytes; t and y
+-- are temporaries.
+partial def xbMl(o:u64,p:u64,q:u64,h:u64,t:u64,x:u64,y:u64,f:u64):u64:=if f>3 then 0 else let a:=xbDq(false,y,p,q,f*16);let b:=if o=154 then 0 else aG(218,y,x);let c:=aG(116,y,x);let r:=if f=0 then h else t;let d:=a7(102);let e:=if r<8 then 0 else a7(68);let g:=qX(15,215,192+r%8*8+y);let i:=if f=0 then 0 else(let i:=xlSh(t,224,f*16);aN(11,h,t));xbMl(o,p,q,h,t,x,y,f+1)
+-- The byte c (32 = a literal below 256) can be above 255: no byte equals it, all
+-- are below it. xbMl has "at least" for o=155, so the last step inverts it.
+partial def xbMg(o:u64,h:u64,t:u64,c:u64):u64:=let a:=if c=32 then 0 else(let a:=aX(15,c,256);let b:=aN(27,t,t);aN(35,h,t));if o=154 then 0 else a3(72+h/8,247,208+h%8)
 partial def xbCm(x:u64,b:u64,o:u64,m:u64,l:u64):u64:=let a:=xbDq(false,x,b,32,o);let e:=if m<2 then 0 else if m=2 then aG(111,4,x)else xbDq(false,4,b,l,o);let c:=aG(116,x,0);if m<2 then 0 else let d:=aG(116,4,1);aG(if m=2 then 235 else 219,x,4)
 partial def xbCo(o:u64,m:u64,l:u64):u64:=let a:=xbCm(3,11,o,m,l);aG(235,2,3)
 -- rax |= hits of the 16 positions at r11+o, as bits o..o+15

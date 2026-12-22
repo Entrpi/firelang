@@ -13,10 +13,10 @@ partial def foldCall(e:u64,d:u64):bool:=if cell(d+3)!=1||!y1(cell(d+2),cell(e+2)
 -- Non-helper walks may include ByteBuf, float, wrapping bit ops and lets so
 -- tiny helpers (slot, mix, ...) are still inlined into those bodies.
 partial def y2(a:u64):bool:=a=1||a=5||(a>=10&&a<=22)||(a>=136&&a<=144)
-partial def foldWalkOk(a:u64):bool:=a<30||a=86||a=88||a=89||a=121||a=122||a=127||(a>=136&&a<=144)||a=146
+partial def foldWalkOk(a:u64):bool:=a<30||a=86||a=88||a=89||a=121||a=122||a=127||(a>=136&&a<=144)||a=146||a>153
 -- Argument lists live in E[2] for calls, slice/ByteBuf reads, Float.* and bit ops.
 partial def foldRoom(e:u64,n:u64,d:bool):u64:=if e=0||n=0 then n else let f:=cell(e);let g:=cell(e+6);if(g>2&&g!=12)||(d&&!y2(f))||(!d&&!foldWalkOk(f))then 0 else let a:=foldRoom(cell(e+2),n-1,d);let b:=foldRoom(cell(e+3),a,d);let c:=foldRoom(cell(e+4),b,d);foldRoom(cell(e+5),c,d)
-partial def foldSibOp(a:u64):bool:=a=6||a=44||a=82||a=86||a=87||a=88||a=121||a=127||a=132||a=134||(a>=136&&a<=144)||a=146
+partial def foldSibOp(a:u64):bool:=a=6||a=44||a=82||a=86||a=87||a=88||a=121||a=127||a=132||a=134||(a>=136&&a<=144)||a=146||a>153
 -- Substitute only refs to this helper's parameters. Outer-function refs
 -- keep their binders. Sibling links always come from the helper tree so
 -- bitMul(x, 8) keeps the 8 after x is replaced.
@@ -26,7 +26,7 @@ partial def y0(e:u64,p:u64):u64:=if e=0 then 0 else(if cell(e)=5&&cell(e+7)=p th
 partial def y3(e:u64):bool:=let o:=cell(e);o=1||o=2||o=3||o=5||((o=43||o=81||o=84||o=86||o=87)&&cell(cell(e+2))=5)
 -- Bind each helper parameter to an atom, cheap length op, or single-use pure
 -- expression. wordOob(i, byteBufLen(a)) inlines; if/let/MutBytes/multi-use stay calls.
-partial def foldOk(e:u64,w:bool):bool:=if e=0 then true else let o:=cell(e);let a:=if cell(e+6)=3 then false else if o=1||o=2||o=3||o=5 then true else if o=9||o=43||o=81||o=84||o=86||o=87||o=99 then foldOk(cell(e+2),false)else if o>=10&&o<=23 then foldOk(cell(e+2),false)&&foldOk(cell(e+3),false)else if o=44||o=88||o=121||(o>=136&&o<=144)||(o=127&&cell(e+8)!=15)then foldOk(cell(e+2),true)else if o=82||o=132||o=134||o=146 then cell(cell(e+2)+6)=9&&foldOk(cell(e+2),true)else false;a&&(!w||foldOk(cell(e+5),true))
+partial def foldOk(e:u64,w:bool):bool:=if e=0 then true else let o:=cell(e);let a:=if cell(e+6)=3 then false else if o=1||o=2||o=3||o=5 then true else if o=9||o=43||o=81||o=84||o=86||o=87||o=99 then foldOk(cell(e+2),false)else if o>=10&&o<=23 then foldOk(cell(e+2),false)&&foldOk(cell(e+3),false)else if o=44||o=88||o=121||(o>=136&&o<=144)||(o=127&&cell(e+8)!=15)then foldOk(cell(e+2),true)else if o=82||o=132||o=134||o=146||o>153 then cell(cell(e+2)+6)=9&&foldOk(cell(e+2),true)else false;a&&(!w||foldOk(cell(e+5),true))
 partial def foldBind(p:u64,c:u64,b:u64):bool:=if p=0 then c=0 else if c=0||cell(p+1)>2||cell(c+6)>2 then false else if!y3(c)&&(y0(b,p)>1||!foldOk(c,false))then false else let a:=put(p+3,c);foldBind(cell(p+2),cell(c+5),b)
 partial def Zq(p:u64):u64:=if p=0 then 0 else let a:=alloc(2);let v:=put(a,cell(p+3));let b:=put(a+1,Zq(cell(p+2)));a
 partial def Z8(p:u64,a:u64):u64:=if p=0 then 0 else let v:=put(p+3,cell(a));Z8(cell(p+2),cell(a+1))
