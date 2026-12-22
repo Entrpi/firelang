@@ -2188,8 +2188,7 @@ partial def writeBlock(out: ByteBuf, off: u64, end: u64) : ByteBuf uses [Io] :=
   let n := writeOnce(Io.stdout, byteBufSlice(out, off, end));
   if n = 0 || n > end - off then put(out, oFailed(), 1) else writeBlock(out, off + n, end)
 
--- Write the lines out.
-partial def flush(cfg: Bytes, out: ByteBuf) : ByteBuf uses [Io] :=
+partial def putLines(cfg: Bytes, out: ByteBuf) : ByteBuf uses [Io] :=
   let sep := at(cfg, cSeparator());
   let end := at(byteBufBytes(out), oEnd());
   let o1 := if sep = 0 then writeBlock(out, oLines(), end) else
@@ -2200,10 +2199,18 @@ partial def flush(cfg: Bytes, out: ByteBuf) : ByteBuf uses [Io] :=
     let d := byteBufDrop(l2);
     put(out, oFailed(), failed);
   let all := Bit.add(at(byteBufBytes(o1), oWritten()), Bit.sub(end, oLines()));
-  -- fd only says so when it fails before the end, which is after its buffer of 8192 bytes.
-  let quiet := at(byteBufBytes(o1), oFailed()) = 0 || all <= 8192;
-  let m := if quiet then 0 else say(lit("[fd error]: Could not write to output"), lit(""), lit(""));
   put(put(o1, oEnd(), oLines()), oWritten(), all)
+
+-- fd only says that it could not write when it fails before the end, which is after its buffer of
+-- 8192 bytes.
+partial def sayLost(out: Bytes) : u64 uses [Io] :=
+  if at(out, oFailed()) = 0 || at(out, oWritten()) <= 8192 then 0 else say(lit("[fd error]: Could not write to output"), lit(""), lit(""))
+
+-- Write the lines out.
+partial def flush(cfg: Bytes, out: ByteBuf) : ByteBuf uses [Io] :=
+  let o1 := putLines(cfg, out);
+  let m := sayLost(byteBufBytes(o1));
+  o1
 
 -- Copy s[from..end), and up to 31 bytes more if there is room for them on both sides.
 partial def copyText(out: MutBytes, to: u64, s: Bytes, from: u64, end: u64) : u64 :=
@@ -3001,11 +3008,15 @@ def unlock(c: Atomics, i: u64) : u64 uses [Atomic] requires i < len(c) :=
 
 -- Lines.
 
+-- When they can't be written, it takes what all workers have to know whether to say so. That is left
+-- to the caller, for which hWritten() also counts what comes after the first failure.
 partial def flushShared(c: Atomics, cfg: Bytes, out: ByteBuf) : ByteBuf uses [Atomic, Io] requires len(c) >= 2097152 :=
   if at(byteBufBytes(out), oEnd()) <= oLines() then out else
   let l := lock(c, hPrint());
-  let o1 := if atomicLoad(c, hFailed()) != 0 then put(put(out, oFailed(), 1), oEnd(), oLines())
-            else flush(cfg, put(out, oWritten(), atomicLoad(c, hWritten())));
+  let before := atomicLoad(c, hWritten());
+  let all := Bit.add(before, Bit.sub(at(byteBufBytes(out), oEnd()), oLines()));
+  let o1 := if atomicLoad(c, hFailed()) != 0 then put(put(put(out, oFailed(), 1), oWritten(), all), oEnd(), oLines())
+            else putLines(cfg, put(out, oWritten(), before));
   let failed := at(byteBufBytes(o1), oFailed());
   let w := atomicStore(c, hWritten(), at(byteBufBytes(o1), oWritten()));
   let e := if failed = 0 then 0 else Bit.or(atomicStore(c, hFailed(), 1), atomicStore(c, hStop(), 1));
@@ -3403,8 +3414,12 @@ partial def fork(cfg: Bytes, arena: ByteBuf, names: ByteBuf, out: ByteBuf, dfa: 
   let few := at(byteBufBytes(o1), oCount()) <= 1000;
   let end := at(byteBufBytes(o1), oEnd());
   let o2 := if few && count > 1000 then unsorted(o1, bits) else if count > 1000 then o1 else gather(trunc(o1, end), borrow(done), kept, wordOf(borrow(done), hKept()));
-  let o3 := put(put(put(o2, oCount(), count), oFailed(), wordOf(borrow(done), hFailed())), oWritten(), wordOf(borrow(done), hWritten()));
+  let failed := wordOf(borrow(done), hFailed());
+  -- What is left from before there were threads will not be written after a failure, but it counts.
+  let written := Bit.add(wordOf(borrow(done), hWritten()), if failed = 0 then 0 else Bit.sub(end, oLines()));
+  let o3 := put(put(put(o2, oCount(), count), oFailed(), failed), oWritten(), written);
   let d5 := drop(done);
+  let m := sayLost(byteBufBytes(o3));
   finish(cfg, o3, bits)
 
 -- Go on with record `q`: visit its directory if it was not read yet, else deal with what is left.

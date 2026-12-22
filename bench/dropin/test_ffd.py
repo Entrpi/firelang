@@ -631,7 +631,9 @@ def thread_suite(candidate, ref_fd, base):
                 passed += 1
 
     # Few descriptors: deep down there are more directories open than that. To find out whether a
-    # directory is empty takes one more than to read the one it is in.
+    # directory is empty takes one more than to read the one it is in. On macOS, reading takes one
+    # more as well.
+    more_to_read = 1 if platform.system() == 'Darwin' else 0
     place = base / 'descriptors'
     place.mkdir()
     for branch in range(12):
@@ -639,8 +641,8 @@ def thread_suite(candidate, ref_fd, base):
         for depth in range(0, 40, 3):
             for more in ('p', 'q'):
                 (place / f'b{branch}' / 'x' / '/'.join(f'd{k}' for k in range(depth)) / more).mkdir()
-    for limit in (4, 5, 6, 9, 16, 40):
-        for args in (['-u'], [], *([['-u', '-t', 'e']] if limit > 4 else [])):
+    for limit in (*(x + more_to_read for x in (4, 5, 6)), 9, 16, 40):
+        for args in (['-u'], [], *([['-u', '-t', 'e']] if limit > 4 + more_to_read else [])):
             check(args, place, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit)))
 
     # Paths that are too long for the system, and messages that a pipe does not keep together.
@@ -693,14 +695,20 @@ def thread_suite(candidate, ref_fd, base):
             path.chmod(0o755)
     run = plain
 
-    # Output that cannot be written, or that nobody wants.
+    # Output that cannot be written, or that nobody wants. In the second place there is enough of it
+    # for a message, but not from each thread.
     place = base / 'threads' / 'one' / 'work'
+    small = base / 'small'
+    for number in range(300):
+        write(small / f'a{number % 30}' / f'dir{number}' / 'file')
+        for more in range(3):
+            write(small / f'a{number % 30}' / f'dir{number}' / f'file{more}')
     if os.path.exists('/dev/full'):
-        for count in THREADS:
+        for count, where in [(x, place) for x in THREADS] + [(x, small) for x in THREADS * 6]:
             with open('/dev/full', 'wb') as full:
-                done = subprocess.run([str(candidate), *count, '-u'], cwd=place, env=env, stdin=subprocess.DEVNULL, stdout=full, stderr=subprocess.PIPE, timeout=60)
+                done = subprocess.run([str(candidate), *count, '-u'], cwd=where, env=env, stdin=subprocess.DEVNULL, stdout=full, stderr=subprocess.PIPE, timeout=60)
             if done.returncode != 1 or done.stderr.count(b'\n') != 1 or not done.stderr.startswith(b'[fd error]: Could not write to output'):
-                raise AssertionError(f'threads: {count!r} to /dev/full: rc={done.returncode}, err={done.stderr!r}')
+                raise AssertionError(f'threads: {count!r} to /dev/full in {where.name}: rc={done.returncode}, err={done.stderr!r}')
             passed += 1
     for count in THREADS:
         ends = [subprocess.run([str(x), *count, '-u'], cwd=place, env=env, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60, preexec_fn=lambda: os.close(1))
