@@ -110,7 +110,7 @@ def build_fixtures(root):
     # Text for -w, -o and the regex corners.
     (root / 'words.txt').write_bytes(
         b'1  ba  a.\nba a\n a  \nxba  \n b yaaA1a\nfoo_bar foo-bar foo\nabab abcabc aa bb\n'
-        b'a{1}b a+b a|b (a) [a] a\\b\n\n^start$ end$\n\ttab here\nx1y2z3\ncafe\xcc\x81 \xff end\n')
+        b'abAB aBab xX\na{1}b a+b a|b (a) [a] a\\b\n\n^start$ end$\n\ttab here\nx1y2z3\ncafe\xcc\x81 \xff end\n')
     # Dense matches, long lines and lines that cross every buffer boundary.
     (root / 'dense.txt').write_bytes(b''.join(b'%d foo,foo;bar%s\n' % (i, b'.' * (i % 97)) for i in range(20000)))
     (root / 'long.txt').write_bytes(b'ab ' * 300000 + b'needle\n' + b'c' * 700000 + b'\nneedle' + b'd' * 5)
@@ -191,7 +191,8 @@ def more_cases():
         ['', 'multi_a.txt'], ['-F', '', 'multi_a.txt'], ['-w', '', 'words.txt'], ['-x', '', 'words.txt'], ['-c', '^$', 'words.txt'],
         ['-e', 'foo', '-e', '', 'multi_a.txt'], ['foo\nbar', 'multi_a.txt'], ['-F', 'foo\nbaz', 'multi_a.txt', 'multi_b.txt'],
         [r'\(ab\)\1', 'words.txt'], [r'\(a\)\(b\)\1\2', 'words.txt'], ['-E', r'(abc|ab)\1', 'words.txt'], ['-o', r'\(.\)\1', 'words.txt'],
-        ['-E', '-w', r'(a)\1', 'words.txt'], ['-E', '-x', r'(.*)\1', 'words.txt'], ['-E', '-i', r'(a)\1', 'words.txt'], [r'\(a\)\2', 'words.txt'],
+        ['-E', '-w', r'(a)\1', 'words.txt'], ['-E', '-x', r'(.*)\1', 'words.txt'], ['-E', '-i', r'(a)\1', 'words.txt'],
+        ['-i', '-o', r'\(ab\)\1', 'words.txt'], ['-o', r'\(ab\)\1', 'words.txt'], ['-E', '-i', '-o', r'(.)\1', 'words.txt'], [r'\(a\)\2', 'words.txt'],
         [r'a\+b', 'words.txt'], ['a+b', 'words.txt'], ['-E', 'a+b', 'words.txt'], ['-E', r'a\+b', 'words.txt'], [r'a\|b', 'words.txt'], ['a|b', 'words.txt'],
         [r'a\{2\}', 'words.txt'], ['a{1}', 'words.txt'], ['-E', 'a{1}b', 'words.txt'], ['-E', 'a{,2}b', 'words.txt'], ['-E', 'a{2,}', 'words.txt'],
         ['-E', 'a{2,1}', 'words.txt'], ['-E', 'a{', 'words.txt'], ['-E', '(a', 'words.txt'], ['-E', 'a)', 'words.txt'], [r'\(a', 'words.txt'], [r'a\)', 'words.txt'],

@@ -2130,6 +2130,14 @@ partial def findRefs(a: MutBytes, q: u64, stop: u64, n: u64) : u64 :=
   let u := p32(a, Bit.add(REFS(), Bit.mul(n, 4)), qX(a, q));
   findRefs(a, Bit.add(q, 16), stop, n + 1)
 
+def lower(c: u64) : u64 := if c >= 65 && c <= 90 then Bit.or(c, 32) else c
+
+-- Are b[x .. x+n) and b[y .. y+n) equal when the case of letters does not count?
+partial def sameLetters(b: Bytes, x: u64, y: u64, n: u64) : bool :=
+  if n = 0 then true else
+  if lower(at(b, x)) != lower(at(b, y)) then false else
+  sameLetters(b, Bit.add(x, 1), Bit.add(y, 1), n - 1)
+
 -- Continue at node q and position pos; q = 0 resumes the newest record. Returns the largest accepting
 -- position + 1 found, with best as the start value; with O_ONLY off the first one ends the search.
 partial def btRun(a: MutBytes, b: Bytes, q: u64, pos: u64, sp: u64, best: u64, le: u64) : u64
@@ -2176,7 +2184,8 @@ partial def btRun(a: MutBytes, b: Bytes, q: u64, pos: u64, sp: u64, best: u64, l
     let lo := g64(a, capSlot(a, Bit.mul(x, 2)));
     let hi := g64(a, capSlot(a, Bit.add(Bit.mul(x, 2), 1)));
     let n := Bit.sub(hi, lo);
-    let ok := lo != UNSET() && hi != UNSET() && lo <= hi && pos <= le && n <= Bit.sub(le, pos) && sameBytes(b, lo, b, pos, n);
+    let fits := lo != UNSET() && hi != UNSET() && lo <= hi && pos <= le && n <= Bit.sub(le, pos);
+    let ok := fits && (if byteGet64(a, O_ICASE()) = 0 then sameBytes(b, lo, b, pos, n) else sameLetters(b, lo, pos, n));
     btRun(a, b, if ok then out else 0, Bit.add(pos, if ok then n else 0), sp, best, le)
   )
   else btRun(a, b, out, pos, sp, best, le)
