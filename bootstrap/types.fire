@@ -9,7 +9,7 @@ partial def tyIndex(d:u64):u64:=if d=0 then 0 else let b:=tyRegister(d);tyIndex(
 -- Scope is a linked stack of the actual binding records. A let starts with
 -- op 7; a parameter starts with a token index (always at least 1024).
 partial def tyLocal(t:u64,a:u64):u64:=if a=0 then 0 else if ce(a)=7 then if t=ce(a+1)||(ce(t+1)!=0&&same(t,ce(a+1)))then a else tyLocal(t,ce(a+11))else if same(t,ce(a))then a else tyLocal(t,ce(a+5))
-partial def tyBind(t:u64,a:u64,b:u64):u64:=if a6(t,"result")||tyLocal(t,a)!=0 then aC(pos(t),"reserved or duplicate binding")else put(b,a)
+partial def tyBind(t:u64,a:u64,b:u64):u64:=if a6(t,"result")||(tyLocal(t,a)!=0&&!a6(t,"_"))then aC(pos(t),"reserved or duplicate binding")else put(b,a)
 partial def tyParams(p:u64,a:u64):u64:=if p=0 then a else let b:=tyBind(ce(p),a,p+5);let c:=if slAny(ce(p+1))then put(108,1)else 0;let d:=if ce(p+1)=12||ce(p+1)=13 then put(113,1)else 0;let e:=if ce(p+1)=14||ce(p+1)=15 then put(118,1)else 0;tyParams(ce(p+2),p)
 -- Global 101 permits partial calls; 102 holds the type of result only in
 -- postconditions. A let variable has the type of its value, not its body.

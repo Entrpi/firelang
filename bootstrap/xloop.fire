@@ -62,10 +62,11 @@ partial def xlXm(r:u64):bool:=r>=16&&r<32
 partial def xlP2(n:u64):u64:=if n=0 then 1 else xlP2(n-1)*2
 partial def xlFT(a:u64,n:u64):u64:=if n>=(if aP()then 6 else 16)then 32 else if a/xlP2(n)%2=0 then n else xlFT(a,n+1)
 partial def xlAX():u64:=let n:=xlFT(ce(240),0);if n=32 then 32 else let a:=put(240,ce(240)+xlP2(n));n+16
-partial def xlFX(r:u64):u64:=if r<16 then 0 else let n:=r-16;let b:=xlP2(n);let a:=if ce(240)/b%2=1 then ce(240)-b else ce(240);put(240,a+if ce(242)/b%2=1&&a/b%2=0 then b else 0)
+partial def xlFX(r:u64):u64:=if r<16||xlLR(ce(241),r)then 0 else let n:=r-16;let b:=xlP2(n);let a:=if ce(240)/b%2=1 then ce(240)-b else ce(240);put(240,a+if ce(242)/b%2=1&&a/b%2=0 then b else 0)
 partial def xlPU(e:u64):u64:=let c:=alloc(2);let a:=put(c,e)+put(c+1,ce(241));put(241,c)
-partial def xlKL(d:u64,e:u64):u64:=if d=0 then 0 else let a:=ce(d);let c:=xlKL(xl1(d),e);if xlUR(e,a)then(let b:=put(d+1,c);d)else let f:=if xlLR(c,ce(a+13))then 0 else xlFX(ce(a+13));c
-partial def xlDD(e:u64):u64:=put(241,xlKL(ce(241),e))
+partial def xlKL(d:u64,e:u64):u64:=if d=0 then 0 else let a:=ce(d);let c:=xlKL(xl1(d),e);if xlUR(e,a)then(let b:=put(d+1,c);let r:=ce(a+13);let m:=if xlXm(r)&&ce(240)/xlP2(r-16)%2=0 then put(240,ce(240)+xlP2(r-16))else 0;d)else let f:=if xlLR(c,ce(a+13))then 0 else xlFX(ce(a+13));c
+-- Two names can share a register: `let b := a`. It is free when no name in the list needs it.
+partial def xlDD(e:u64):u64:=let l:=ce(241);let z:=put(241,0);put(241,xlKL(l,e))
 -- Track used GPR lets the same way as XMM so overflow reuse will not clobber.
 partial def xlBind(e:u64,v:u64,f:u64):u64:=if xlUR(f,e)&&(xlXm(v)||v<16)then xlPU(e)else if xlXm(v)then xlFX(v)else 0
 -- MOVQ xmm, gpr (toXmm) or MOVQ gpr, xmm. xmm is 0..15.

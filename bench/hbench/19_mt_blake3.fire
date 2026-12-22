@@ -47,61 +47,44 @@ def start(s: MutBytes, counter: u64, flags: u64) : u64
    let v8 := byteSet32(s, 56, 64);
    byteSet32(s, 60, flags)
 
--- One step is one round, with its message at p. The message of round r of block b is
--- at 64 + b * 512 + r * 64. The step at a multiple of 512 ends the compression:
--- out[8..16] := st[8..16] ^ cv, cv := st[0..8] ^ st[8..16], and st for the next block.
--- The step at 7680 is followed by block 15, which has flags = 2.
--- r12 and r8 are the factors that rotate by 12 and by 8.
-partial def rounds(s: MutBytes, p: u64, r12: u64, r8: u64) : u64
+-- The end of a compression, two words at a time: out[8..16] := st[8..16] ^ cv,
+-- cv := st[0..8] ^ st[8..16], and st for the next block. Block 15 follows at p = 7680
+-- and has flags = 2.
+def feed(s: MutBytes, p: u64) : u64
   requires byteLen(s) = 8712
-:= if p > 8192 then 0
-   else if p % 512 = 0 then
-   let h0 := byteGet32(s, 32);
-   let o0 := byteSet32(s, 8288, Bit.xor(h0, byteGet32(s, 8256)));
-   let n0 := Bit.xor(h0, byteGet32(s, 0));
-   let c0 := byteSet32(s, 8256, n0);
-   let w0 := byteSet32(s, 0, n0);
-   let h1 := byteGet32(s, 36);
-   let o1 := byteSet32(s, 8292, Bit.xor(h1, byteGet32(s, 8260)));
-   let n1 := Bit.xor(h1, byteGet32(s, 4));
-   let c1 := byteSet32(s, 8260, n1);
-   let w1 := byteSet32(s, 4, n1);
-   let h2 := byteGet32(s, 40);
-   let o2 := byteSet32(s, 8296, Bit.xor(h2, byteGet32(s, 8264)));
-   let n2 := Bit.xor(h2, byteGet32(s, 8));
-   let c2 := byteSet32(s, 8264, n2);
-   let w2 := byteSet32(s, 8, n2);
-   let h3 := byteGet32(s, 44);
-   let o3 := byteSet32(s, 8300, Bit.xor(h3, byteGet32(s, 8268)));
-   let n3 := Bit.xor(h3, byteGet32(s, 12));
-   let c3 := byteSet32(s, 8268, n3);
-   let w3 := byteSet32(s, 12, n3);
-   let h4 := byteGet32(s, 48);
-   let o4 := byteSet32(s, 8304, Bit.xor(h4, byteGet32(s, 8272)));
-   let n4 := Bit.xor(h4, byteGet32(s, 16));
-   let c4 := byteSet32(s, 8272, n4);
-   let w4 := byteSet32(s, 16, n4);
-   let h5 := byteGet32(s, 52);
-   let o5 := byteSet32(s, 8308, Bit.xor(h5, byteGet32(s, 8276)));
-   let n5 := Bit.xor(h5, byteGet32(s, 20));
-   let c5 := byteSet32(s, 8276, n5);
-   let w5 := byteSet32(s, 20, n5);
-   let h6 := byteGet32(s, 56);
-   let o6 := byteSet32(s, 8312, Bit.xor(h6, byteGet32(s, 8280)));
-   let n6 := Bit.xor(h6, byteGet32(s, 24));
-   let c6 := byteSet32(s, 8280, n6);
-   let w6 := byteSet32(s, 24, n6);
-   let h7 := byteGet32(s, 60);
-   let o7 := byteSet32(s, 8316, Bit.xor(h7, byteGet32(s, 8284)));
-   let n7 := Bit.xor(h7, byteGet32(s, 28));
-   let c7 := byteSet32(s, 8284, n7);
-   let w7 := byteSet32(s, 28, n7);
+:= let h0 := byteGet64(s, 32);
+   let o0 := byteSet64(s, 8288, Bit.xor(h0, byteGet64(s, 8256)));
+   let n0 := Bit.xor(h0, byteGet64(s, 0));
+   let c0 := byteSet64(s, 8256, n0);
+   let w0 := byteSet64(s, 0, n0);
+   let h1 := byteGet64(s, 40);
+   let o1 := byteSet64(s, 8296, Bit.xor(h1, byteGet64(s, 8264)));
+   let n1 := Bit.xor(h1, byteGet64(s, 8));
+   let c1 := byteSet64(s, 8264, n1);
+   let w1 := byteSet64(s, 8, n1);
+   let h2 := byteGet64(s, 48);
+   let o2 := byteSet64(s, 8304, Bit.xor(h2, byteGet64(s, 8272)));
+   let n2 := Bit.xor(h2, byteGet64(s, 16));
+   let c2 := byteSet64(s, 8272, n2);
+   let w2 := byteSet64(s, 16, n2);
+   let h3 := byteGet64(s, 56);
+   let o3 := byteSet64(s, 8312, Bit.xor(h3, byteGet64(s, 8280)));
+   let n3 := Bit.xor(h3, byteGet64(s, 24));
+   let c3 := byteSet64(s, 8280, n3);
+   let w3 := byteSet64(s, 24, n3);
    let i0 := byteSet64(s, 32, 13503953895726638695);
    let i1 := byteSet64(s, 40, 11912009169889063794);
    let i2 := byteSet64(s, 48, byteGet64(s, 8320));
    let i3 := byteSet32(s, 56, 64);
-   let i4 := byteSet32(s, 60, if p = 7680 then 2 else 0);
-   rounds(s, p + 64, r12, r8)
+   byteSet32(s, 60, if p = 7680 then 2 else 0)
+
+-- One step is one round, with its message at p. The message of round r of block b is
+-- at 64 + b * 512 + r * 64. The step at a multiple of 512 ends the compression.
+-- r12 and r8 are the factors that rotate by 12 and by 8.
+partial def rounds(s: MutBytes, p: u64, r12: u64, r8: u64) : u64
+  requires byteLen(s) = 8712
+:= if p > 8192 then 0
+   else if p % 512 = 0 then let f := feed(s, p); rounds(s, p + 64, r12, r8)
    else
    -- b, the row that the next G waits for, stays in lets for the whole round.
    let b0_0 := byteGet32(s, 16);

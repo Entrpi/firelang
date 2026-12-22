@@ -188,11 +188,20 @@ A miscompile is a program that `fire check` accepts, rightly, and that the compi
 | x86-64, ARM64 | `let at := Bit.mul(i, 8); if i >= n then s else if at > byteLen(b) - 8 then s else ...` compared `i` instead of `i * 8` with the length on ARM64, and crashed on x86-64 | Reads and writes outside the buffer |
 | ARM64 | The address of `b[8 + 1]` was remembered for a temporary register and used again for `b[12 + 1]` | Reads the wrong byte |
 | ARM64 | A loop with many live values jumped back to the start of the function, which saves registers on the stack | Crash after many rounds |
+| ARM64 | `let dx := Float.sub(p[i], q[j]); let dy := Float.sub(p[i + 1], q[j + 1])`: the four numbers were loaded through two registers that nothing had set | Crash |
+| ARM64 | A number read at `i * 56` stayed in a register while the inner loop wrote to the same place through another index | Wrong result |
+| ARM64 | A floating-point expression with more nested operations than registers was given up halfway: its code was dropped, but not the note that a register had the address of a row | Crash |
+| ARM64 | When each arm of an `if` passed a different floating-point `let` on as `t`, both lets got the register of `t` | Wrong result |
+| ARM64 | The address of a second row shared its register with numbers that did not fit elsewhere | Wrong result, reads and writes at the wrong place |
+| ARM64 | The jump back to an inner loop skipped `j * 56`, which only a step of 1 kept up to date | Wrong result, reads and writes at the wrong place |
+| x86-64 | After `let b := a` for a floating-point `a`, the register of both was free as soon as `a` was not used any more | Wrong result |
 | x86-64, ARM64 | `a + b * c` in floating point was rounded once, which the checker does not know | Wrong last digit; code that was proved dead could run |
 
-All are fixed on the development branch. `bench/check_miscompiled.py` runs 75 programs that were wrong. `bench/check_x64_miscompiles.py`, `bench/check_x64_peephole.py`, `bench/fuzz_regloop.py` and `bench/fuzz_loops.py` look for new ones with random programs. `.github/workflows/codegen.yml` runs them on x86-64 and ARM64 Linux.
+All are fixed on the development branch. `bench/check_miscompiled.py` runs 83 programs that were wrong. `bench/check_x64_miscompiles.py`, `bench/check_x64_peephole.py`, `bench/fuzz_regloop.py`, `bench/fuzz_loops.py` and `bench/fuzz_float.py` look for new ones with random programs. `.github/workflows/codegen.yml` runs them on x86-64 and ARM64 Linux.
 
-In December 2026, `fuzz_loops.py` ran 2,000 random loops through 0.0.3.12 on each processor, using only what that version accepts: 73 were wrong on x86-64 and 64 on ARM64. The development version then got none of 38,400 wrong on either. After that the fuzzer learned more kinds of loops (32-bit remainders, reads in the call that moves a buffer, more values than registers) and found two more faults on x86-64, both also in 0.0.3.12. Since they were fixed, none of 24,000 has been wrong on either. That is evidence, not proof.
+In December 2026, `fuzz_loops.py` ran 2,000 random loops through 0.0.3.12 on each processor, using only what that version accepts: 73 were wrong on x86-64 and 64 on ARM64. The development version then got none of 38,400 wrong on either. After that the fuzzer learned more kinds of loops (32-bit remainders, reads in the call that moves a buffer, more values than registers) and found two more faults on x86-64, both also in 0.0.3.12. Since they were fixed, none of 24,000 has been wrong on either.
+
+None of those loops had floating-point tables. When the ray tracer of hbench crashed on ARM64, `fuzz_float.py` was written for them: of 500 random loops, 0.0.3.12 had 77 wrong on x86-64 and 147 on ARM64. With those faults fixed, longer runs with deeper expressions found four more on ARM64, in about one loop of 5,000. Since these were fixed too, none of 8,000 loops was wrong on ARM64, and none of 14,000 on x86-64. That is evidence, not proof. The two ARM64 passes behind most of the first faults were written for one benchmark (n-body) and are gone, not repaired.
 
 In 0.0.3.12, `./firec --reference` avoids most of them: it proves the same and does not use the loop optimizer. It does not avoid the ones with `ctz` and with a `nat` `if`.
 
