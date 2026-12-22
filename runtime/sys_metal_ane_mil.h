@@ -19,6 +19,10 @@
 //                              bit 4 (16): PRELOAD_BATCH (parallel warm load of
 //                                          reserved=n_keys u64 cache_keys appended
 //                                          after cache_dir; returns preloaded count)
+//                              bit 5 (32): COMPACT_SILU (gate-first tanh-SiLU +
+//                                          2-block F split for F >= 4096 to avoid
+//                                          ANE 32 MB SRAM cliff; when UNSCALED=0,
+//                                          outputs y/8 directly for free GPU *8 join)
 //  12       4   H              hidden channels (input/output [1, H, 1, S] fp16)
 //  16       4   F              FFN intermediate channels (F_ane)
 //  20       4   S              sequence/chunk spatial width
@@ -55,6 +59,7 @@ enum {
     FIRE_FANE_FLAG_UNSCALED = 1u << 2,
     FIRE_FANE_FLAG_FORCE_RECOMPILE = 1u << 3,
     FIRE_FANE_FLAG_PRELOAD_BATCH = 1u << 4,
+    FIRE_FANE_FLAG_COMPACT_SILU = 1u << 5,
     FIRE_ANE_BIND_BYTES = 16u
 };
 
@@ -92,6 +97,7 @@ bool fire_ane_build_swiglu_w8_pkg(const char *pkg_dir,
                                   const void *wg_i8, const void *sg_f16,
                                   const void *wu_i8, const void *su_f16,
                                   const void *wd_i8, const void *sd_f16,
-                                  bool use_blockwise, bool unscaled);
+                                  bool use_blockwise, bool unscaled,
+                                  bool compact_silu);
 
 #endif

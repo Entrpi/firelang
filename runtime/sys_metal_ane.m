@@ -352,7 +352,8 @@ static uint64_t load_fane_spec(FireMetalCtx *c, FireAneState *st, uint64_t ctx,
     NSString *pkg = [(cDir ?: NSTemporaryDirectory()) stringByAppendingPathComponent:
         [NSString stringWithFormat:@".fane_tmp_%d_%llu.mlpackage", (int)getpid(), (unsigned long long)(++st->tmp_counter)]];
     if (!fire_ane_build_swiglu_w8_pkg(pkg.UTF8String, (int64_t)h.S, (int64_t)h.H, (int64_t)h.F,
-            wg, sg, wu, su, wd, sd, (h.flags & FIRE_FANE_FLAG_BLOCKWISE) != 0, (h.flags & FIRE_FANE_FLAG_UNSCALED) != 0)) {
+            wg, sg, wu, su, wd, sd, (h.flags & FIRE_FANE_FLAG_BLOCKWISE) != 0,
+            (h.flags & FIRE_FANE_FLAG_UNSCALED) != 0, (h.flags & FIRE_FANE_FLAG_COMPACT_SILU) != 0)) {
         [fm removeItemAtPath:pkg error:nil]; fire_metal_set_err("FANE failed writing .mlpackage"); return 0;
     }
     NSURL *comp = [MLModel compileModelAtURL:[NSURL fileURLWithPath:pkg] error:&err];
