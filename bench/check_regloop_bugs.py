@@ -2657,6 +2657,18 @@ partial def main(m: MutBytes, i: u64, n: u64, a: u64, b: u64) : u64
   if Float.cmp(b, b) = 0 then z else
   main(m, Bit.add(i, 1), n, z, a)
 ''', [(((bytes(64), bytes(64)), 0, n, _guard_f64(3.0), _guard_f64(5.0)), w) for n, w in ((0, _guard_f64(5.0)), (1, _guard_f64(3.0)), (2, 0), (5, 0))]),
+    # ARM64: a loaded word must not be parked in the register that holds the address of the store it is for.
+    'store_address': ('''
+partial def main(m: MutBytes, i: u64, j: u64, k: u64) : u64
+  requires byteLen(m) >= 64
+:=
+  if i > 0 then 0 else
+  if j >= 1 then main(m, 1, j, k) else
+  if k > 0 then main(m, i, 1, k) else
+  let u := byteSet64(m, Bit.add(j * 56, 40), Float.mul((if j < 1 then byteGet64(m, 40) else 0), 4611686018427387904));
+  main(m, i, j, 1)
+''', [(((struct.pack('<8d', *range(8)), struct.pack('<8d', 0, 1, 2, 3, 4, 10, 6, 7)), 0, 0, 0), 0),
+      (((struct.pack('<8d', *range(8)), struct.pack('<8d', *range(8))), 0, 0, 1), 0)]),
     # ARM64: a comparison constant loaded in one arm is not loaded in the other.
     'compare_constant': ('''
 partial def main(i: u64, n: u64, a: u64, b: u64, k: u64) : u64 :=
