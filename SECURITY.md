@@ -131,6 +131,49 @@ The source parser, Zig translation, type checker, SMT encoding, optimization rul
 
 Time, memory use and information flow are not proved. Partial code can spin or exhaust the stack. Even terminating computations can allocate enormous numbers or leak secrets through timing. The optional `python3 fire` CLI limits input to 262,144 characters and bounds symbolic term growth. Z3 has a per-query timeout and memory budget; there is a 30-second proof deadline checked at solver calls. `python3 fire run` times out the native child after 10 seconds. Direct `./fire run` uses `./firec` and has no such deadline. Built executables have no such limit. These are guardrails, **not isolation**.
 
+## False claims that the checker accepted
+
+In 0.0.3.12 `fire check` accepted some false claims about byte buffers and about calls into the runtime. An accepted claim removes a runtime check, so a checked program could read or write outside a buffer. This is worse than a miscompile: the guarantee itself was missing.
+
+| Up to 0.0.3.12 | What the checker believed |
+|---|---|
+| `byteBufSet`, `byteBufPush` and similar in a `def` | The bytes that are stored do not matter: `rd(x) = rd(0)` was a theorem |
+| `byteBufFill(n, v)` | Has the bytes of `byteBuf(n)` |
+| A `def` that reads a view of its buffer | Gives the same value for every buffer |
+| `byteBufCap` | A new buffer has the capacity that was asked for. It can have more, when memory is used again |
+| A view in a `requires` clause | Holds in a recursive call because it held before |
+| `F32.*` in a `def` | Gives the same bits for every argument: `F32.fromU64(1) = F32.fromU64(2)` |
+| `Console.write*` in a `def` | Returns the same value for every argument |
+| `parMap` with a callback that uses a buffer or `F32.*` | All results are equal |
+
+These are fixed on the development branch. `bench/check_false_claims.py` has the programs. `byteBufCap` and views can no longer be used in contracts, and a parallel callback cannot read `byteBufCap`. We found these by looking for them for a few hours, so assume that there are more.
+
+## Known miscompiles
+
+A miscompile is a program that `fire check` accepts, rightly, and that the compiler then translates wrongly. The proof covers the source, so it does not help.
+
+| Up to 0.0.3.12 | What went wrong | Effect |
+|---|---|---|
+| x86-64 | Bounds tested once before a loop although they did not depend on its counter, ran backwards, or wrapped | Reads and writes outside the buffer |
+| x86-64 | Length test dropped in a loop with a state variable where another state had not made it | Reads and writes outside the buffer |
+| ARM64 | The same, for a test that does not change in the loop | Reads and writes outside the buffer |
+| x86-64 | A cached `j * k` was used for another multiplier, was one step behind after `walk(m, i + 1, i + 1)`, or replaced a stride that was still needed | Writes to the wrong place, also outside the buffer |
+| x86-64 | `else loop(a, 0, 0)` kept the old index; jumps between states went to the wrong address | Wrong result, crash or endless loop |
+| x86-64, ARM64 | The new values of loop variables overwrote each other: `let w := p`, a floating-point swap, a reset to a constant, `Bit.shl(1, k)` | Wrong result |
+| x86-64 | `Float.cmp` and `ctz` overwrote a register in use; the eighth parameter was not loaded | Wrong result |
+| x86-64 | The value of `byteSet64` and the condition of a `nat` `if` | Wrong result |
+| ARM64 | Nested floating-point expressions of depth four or more | Wrong result |
+| x86-64 | Bounds tested once before a loop that changes its own limit | Writes outside the buffer |
+| x86-64, ARM64 | A value that only some paths set was read from a register that was never set | Crash, or right only by chance: an unused function elsewhere in the file could break a correct program |
+| x86-64, ARM64 | Two names for one value shared a register, and one was overwritten while the other was still needed | Wrong result, reads outside the buffer |
+| ARM64 | `x * 8` was remembered for a temporary `x`, and used for the next value in the same register | Bounds test on the wrong number, writes outside the buffer |
+| x86-64 | With more live values than registers, a value was saved for one of its names only | Wrong result |
+| x86-64, ARM64 | `a + b * c` in floating point was rounded once, which the checker does not know | Wrong last digit; code that was proved dead could run |
+
+All are fixed on the development branch. `bench/check_miscompiled.py` runs 50 programs that were wrong. `bench/check_x64_miscompiles.py`, `bench/check_x64_peephole.py`, `bench/fuzz_regloop.py` and `bench/fuzz_loops.py` look for new ones with random programs. `.github/workflows/codegen.yml` runs them on x86-64 and ARM64 Linux.
+
+In 0.0.3.12, `./firec --reference` avoids most of them: it proves the same and does not use the loop optimizer. It does not avoid the ones with `ctz` and with a `nat` `if`.
+
 ## Before relying on it
 
 1. Specify both input constraints and the desired result. Review the contract as carefully as the code. A correct range does not imply a correct answer.

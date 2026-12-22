@@ -106,7 +106,7 @@ Exact `ByteBuf`, `Stat`, and `lit` operations:
 |---:|---|---|---|
 | `85` | `byteBuf(n: u64) : ByteBuf` | Allocates zeroed `n` bytes; req `n <= 2^44` | `fire_os_buf_alloc` |
 | `86` | `byteBufLen(b: ByteBuf) : u64` | Shared borrow of named `b` | Inline `[b + 8]` (ARM64 + x64) |
-| `87` | `byteBufCap(b: ByteBuf) : u64` | Shared borrow of named `b` | Inline `[b + 16]` (ARM64 + x64) |
+| `87` | `byteBufCap(b: ByteBuf) : u64` | Shared borrow of named `b`; not in contracts or theorems | Inline `[b + 16]` (ARM64 + x64) |
 | `88` | `byteBufGet(b: ByteBuf, i: u64) : u64` | Shared borrow of named `b`; req `i < byteBufLen(b)` | Inline `ldrb` / `movzx` (ARM64 + x64) |
 | `89` | `byteBufSet(b: ByteBuf, i: u64, v: u64) : ByteBuf` | Moves `b`, returns `b`; req `i < byteBufLen(b)` | Inline `strb` / `mov byte` (ARM64 + x64) |
 | `90` | `byteBufGrow(b: ByteBuf, n: u64) : ByteBuf` | Moves `b`; ensures `len >= n`; req `n <= 2^44` | `fire_os_buf_grow` |
@@ -134,7 +134,7 @@ Exact `ByteBuf`, `Stat`, and `lit` operations:
 
 ### 4.4 Pure IEEE-754 `Float.*` Operations (`runtime/float.h`, `runtime/float.c`)
 
-All `Float.*` values are `u64` IEEE-754 binary64 bit patterns and require no capability. Hardware-inlined on ARM64 (both `bbEmit` and frame-free `loopExpr`: `fromI64`, `fromU64`, `toI64`, `add`, `sub`, `mul`, `div`, `neg`, `sqrt`, `floor`, `cmp`) and on x64 (`fromI64`, `fromU64`, `toI64`, `add`, `sub`, `mul`, `div`, `neg`, `sqrt`, `floor`, `cmp` via SSE2); remaining ops call `runtime/float.c`. Frame-free ARM64 `loopFloatD` keeps a `Float.*` tree in `d0`–`d7`, fuses `add(mul(a,b), c)` to `FMADD` (`0x1F400000`) and `sub` of a mul to `FMSUB`/`FNMSUB` (`0x1F408000` / `0x1F608000`), and emits 1-source `FNEG`/`FSQRT`/`FRINTM` as `0x1E614000` / `0x1E61C000` / `0x1E654000` (the `Rm` field must stay zero; `0x1E62C000` is unallocated and traps):
+All `Float.*` values are `u64` IEEE-754 binary64 bit patterns and require no capability. Hardware-inlined on ARM64 (both `bbEmit` and frame-free `loopExpr`: `fromI64`, `fromU64`, `toI64`, `add`, `sub`, `mul`, `div`, `neg`, `sqrt`, `floor`, `cmp`) and on x64 (`fromI64`, `fromU64`, `toI64`, `add`, `sub`, `mul`, `div`, `neg`, `sqrt`, `floor`, `cmp` via SSE2); remaining ops call `runtime/float.c`. Frame-free ARM64 `loopFloatD` keeps a `Float.*` tree in `d0`–`d7`, rounds every `Float.mul` and `Float.add` separately (no fused multiply-add, which would round once and give a different value), and emits 1-source `FNEG`/`FSQRT`/`FRINTM` as `0x1E614000` / `0x1E61C000` / `0x1E654000` (the `Rm` field must stay zero; `0x1E62C000` is unallocated and traps):
 - `Float.fromI64(x: u64) : u64`, `Float.fromU64(x: u64) : u64`, `Float.toI64(bits: u64) : u64` (NaN -> `0`, saturates to `[INT64_MIN, INT64_MAX]`)
 - `Float.add(a: u64, b: u64) : u64`, `Float.sub(a, b)`, `Float.mul(a, b)`, `Float.div(a, b)`, `Float.mod(a, b)`, `Float.pow(a, b)`
 - `Float.neg(a: u64) : u64`, `Float.sqrt(a: u64) : u64`, `Float.floor(a: u64) : u64`
@@ -177,15 +177,19 @@ These optimizations are completely general (zero benchmark-shape matchers):
 
 ## 5. Z3 SMT Modeling (`bootstrap/bytebuf.fire`, `bootstrap/proof.fire`)
 
-`ByteBuf` is modeled without `(Array ...)` extensionality or `forall` quantifiers using a 3-field BV64 datatype:
+`ByteBuf` is modeled without `(Array ...)` extensionality or `forall` quantifiers. A buffer is its length and a word that stands for its bytes:
 ```smt2
-(declare-datatypes () ((ByteBuf (bb (bblen (_ BitVec 64)) (bbcap (_ BitVec 64)) (bbseq (_ BitVec 64))))))
+(declare-datatypes () ((ByteBuf (bb (bblen (_ BitVec 64)) (bbseq (_ BitVec 64))))))
+(declare-fun bbcap ((_ BitVec 64)) (_ BitVec 64))
+(declare-fun bbmut ((_ BitVec 64) ByteBuf (_ BitVec 64) (_ BitVec 64)) (_ BitVec 64))
+(declare-fun bbcat ((_ BitVec 64) ByteBuf Words (_ BitVec 64) (_ BitVec 64) (_ BitVec 64)) (_ BitVec 64))
 (declare-fun bbget (ByteBuf (_ BitVec 64)) (_ BitVec 64))
 (declare-fun bbget64 (ByteBuf (_ BitVec 64)) (_ BitVec 64))
-(declare-fun bbcapsalt ((_ BitVec 64)) (_ BitVec 64))
 ```
-- **Bounds**: Every `ByteBuf` parameter and mutable result satisfies `(bvule (bblen b) (_ bv17592186044416 64))` (`2^44`) and `(bvule (bbcap b) (_ bv17592186044416 64))`. (`bblen <= bbcap` is intentionally **not** assumed because mmap-backed buffers from `Io.mapFile` carry `cap = 0` and `error = size` so inline `byteBufPush` promotes safely on write.)
-- **In-place mutation tracking**: `mutBuf(b)`, `byteBufMut(b, ...)`, `byteBufMutBytes(b)`, and `mutStat(st)` advance the variable's SMT binding ID (joining across `if` / short-circuit branches) so Z3 never equates pre-mutation and post-mutation contents or lengths, while `byteBufMut` preserves `bblen` and `bbcap`.
+- **Bytes after a write**: `(bbmut OP old x y)` depends on the operation, the old buffer and *both operands*, so buffers that differ only in the stored value stay different. `bbcat` does the same for copies from another slice. Nothing says what a read after a write returns, so Fire cannot prove that a byte just stored is the byte read back.
+- **Capacity**: `byteBufCap` depends on what the allocator reuses, so every read is a new unknown, `(bbcap node)`, bounded by `2^44`. It is not usable in contracts and theorems, and a function that reads it is opaque there.
+- **Bounds**: Every `ByteBuf` parameter and mutable result satisfies `(bvule (bblen b) (_ bv17592186044416 64))` (`2^44`).
+- **In-place mutation tracking**: `mutBuf(b)`, `byteBufMut(b, ...)`, `byteBufMutBytes(b)`, and `mutStat(st)` advance the variable's SMT binding ID (joining across `if` / short-circuit branches) so Z3 never equates pre-mutation and post-mutation contents or lengths, while `byteBufMut` preserves `bblen`.
 - **I/O & `Cli` post-facts**:
   - `Cli.argc()` maps to constant `fire_argc`; `Cli.arg`/`Cli.argCopy` check `(bvult i fire_argc)`.
   - `Io.read`/`Io.pread` assert `(bvule (select ioN (_ bv0 64)) (wlen dst))`; `Io.write` asserts `(bvule (select ioN (_ bv0 64)) (wlen src))`.
