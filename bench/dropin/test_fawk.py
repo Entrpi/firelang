@@ -100,6 +100,9 @@ def run_suite(candidate):
             rows.append(f'r{i} {pad} {val} tail_{i % 5}\n')
         (work / 'varlog.txt').write_text(''.join(rows))
 
+        burst = [f'{"mark" if i < 6000 or i % 997 == 0 else "word"} {i} {"y" * (i % 50)}\n' for i in range(40000)]
+        (work / 'burst.txt').write_text(''.join(burst))
+
         cases = [
             # -F single char + regex FS
             ('-F single char', ['-F', ',', '{print $1, $2}', 'mixed.csv'], None),
@@ -165,6 +168,11 @@ def run_suite(candidate):
             # Large >1 MiB variable-width input
             ('large >1 MiB variable-width log sum + count',
              ['$3 + 0 > 0 { pos++; s += $3 } END { printf "%d %.2f\\n", pos, s }', 'varlog.txt'], None),
+
+            # Rules that all need one text, which is common first and rare later, then the reverse
+            ('needed text common, then rare', ['/mark/ { n++; s = s substr($1, 1, 1) } END { print n, length(s) }', 'burst.txt'], None),
+            ('needed text rare, then common', ['/7777|tail_3/ { print $1 }', 'varlog.txt'], None),
+            ('needed text with a field test', ['$4 == "tail_2" && /r2[0-9]*5 / { print $1, NF }', 'varlog.txt', 'burst.txt'], None),
 
             # Explicit exit status
             ('explicit BEGIN exit code', ['BEGIN { print "bye"; exit 7 }'], None),
