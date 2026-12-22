@@ -1,10 +1,10 @@
 name: Native codegen
 on:
   pull_request:
-    paths: ['bootstrap/**', 'runtime/**', 'bench/check_loop_codegen.py', '.github/workflows/native.yml']
+    paths: ['bootstrap/**', 'runtime/**', 'bench/check_loop_codegen.py', 'bench/check_integer_proofs.py', '.github/workflows/native.yml']
   push:
     branches: [main]
-    paths: ['bootstrap/**', 'runtime/**', 'bench/check_loop_codegen.py', '.github/workflows/native.yml']
+    paths: ['bootstrap/**', 'runtime/**', 'bench/check_loop_codegen.py', 'bench/check_integer_proofs.py', '.github/workflows/native.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,3 +31,4 @@ jobs:
           for name in LIBRARY_PATH LD_LIBRARY_PATH; do echo "$name=$RUNNER_TEMP/z3/z3/lib" >> "$GITHUB_ENV"; done
       - run: sh bootstrap/build.sh --seed
       - run: python -B bench/check_loop_codegen.py
+      - run: python -B bench/check_integer_proofs.py
