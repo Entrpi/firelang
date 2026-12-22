@@ -1875,6 +1875,8 @@ def initAuto(d: MutBytes, h: u64, row: u64, info: u64, hash: u64, list: u64, sta
   let w5 := hSet(d, h, 6, list);
   hSet(d, h, 7, Bit.add(Bit.mul(rGet(d, 9), 8), Bit.mul(states, 128)))
 
+def perAuto(longest: bool, n: u64) : u64 := if longest then Bit.add(n, n) else n
+
 -- Untouched pages of the buffer cost nothing, so every table has its full size.
 partial def initDfaBuf(prog: Bytes, work: MutBytes, numNodes: u64, nfaOff: u64, mustBOL: u64, longest: bool) : ByteBuf :=
   if numNodes = 0 || numNodes > 1000000 then byteBuf(0) else
@@ -1882,25 +1884,23 @@ partial def initDfaBuf(prog: Bytes, work: MutBytes, numNodes: u64, nfaOff: u64, 
   -- than this many states starts over from time to time.
   let states := if numNodes <= 4096 then 4096 else if numNodes >= 65536 then 65536 else numNodes;
   let slots := slotsFor(states);
-  let autos := if longest then 2 else 1;
-  let listWords := numNodes * 8 + states * 128;
-  let rows := autos * states * 1024;
-  let infos := 4096 + rows;
-  let hashes := infos + autos * states * 16;
-  let lists := hashes + autos * slots * 4;
-  let roots := lists + autos * listWords * 4;
-  let buf := byteBuf(roots + numNodes * 12 + 1024);
+  let listBytes := numNodes * 32 + states * 512;
+  let infos := Bit.add(4096, perAuto(longest, states * 1024));
+  let hashes := Bit.add(infos, perAuto(longest, states * 16));
+  let lists := Bit.add(hashes, perAuto(longest, slots * 4));
+  let roots := Bit.add(lists, perAuto(longest, listBytes));
+  let buf := byteBuf(Bit.add(roots, numNodes * 12 + 1024));
   let k := scanNodeKinds(prog, nfaOff, 0, numNodes, 0);
   let r0 := rSet(byteBufMutBytes(buf), 0, k % 2);
   let r1 := rSet(byteBufMutBytes(buf), 1, k / 2);
   let r2 := rSet(byteBufMutBytes(buf), 2, roots);
-  let r3 := rSet(byteBufMutBytes(buf), 3, roots + numNodes * 4);
-  let r4 := rSet(byteBufMutBytes(buf), 6, roots + numNodes * 8);
+  let r3 := rSet(byteBufMutBytes(buf), 3, Bit.add(roots, numNodes * 4));
+  let r4 := rSet(byteBufMutBytes(buf), 6, Bit.add(roots, numNodes * 8));
   let r5 := rSet(byteBufMutBytes(buf), 9, numNodes);
   let a0 := initAuto(byteBufMutBytes(buf), AUTO_LINE(), 4096, infos, hashes, lists, states);
   let a1 := hSet(byteBufMutBytes(buf), AUTO_LINE(), 9, mustBOL);
-  let a2 := if longest then initAuto(byteBufMutBytes(buf), AUTO_LONG(), 4096 + states * 1024, infos + states * 16,
-                                     hashes + slots * 4, lists + listWords * 4, states) else 0;
+  let a2 := if longest then initAuto(byteBufMutBytes(buf), AUTO_LONG(), 4096 + states * 1024, Bit.add(infos, states * 16),
+                                     Bit.add(hashes, slots * 4), Bit.add(lists, listBytes), states) else 0;
   let a3 := if longest then hSet(byteBufMutBytes(buf), AUTO_LONG(), 9, 1) else 0;
   let a4 := if longest then hSet(byteBufMutBytes(buf), AUTO_LONG(), 10, 1) else 0;
   let l0 := if mustBOL = 0 then rootLists(byteBufMutBytes(buf), prog, work, 0) else 0;
