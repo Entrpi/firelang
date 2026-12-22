@@ -1715,22 +1715,30 @@ def oEnd() : u64 := 1
 def oNext() : u64 := 2
 def oLines() : u64 := 24
 
--- The first difference of two lines decides. The end comes before a slash and that before any
--- other byte, so paths compare name by name.
-partial def lineBefore(s: Bytes, i: u64, iEnd: u64, j: u64, jEnd: u64) : bool :=
-  if i <= iEnd && j <= jEnd && iEnd - i >= 8 && jEnd - j >= 8 && iEnd <= byteLen(s) && jEnd <= byteLen(s) && byteGet64(s, i) = byteGet64(s, j) then
-    lineBefore(s, i + 8, iEnd, j + 8, jEnd)
+-- The end of a line, its NUL, comes before a slash and that before any other byte, so paths
+-- compare name by name.
+def rank(c: u64) : u64 := if c = 0 then 0 else if c = 47 then 1 else Bit.add(c, 2)
+
+-- Whether the line at `i`, which ends at `iEnd`, comes before the line at `j` or is the same: the
+-- first difference decides.
+partial def lineBefore(s: Bytes, i: u64, iEnd: u64, j: u64) : bool :=
+  if i >= iEnd then true
+  else if byteLen(s) >= 8 && i <= byteLen(s) - 8 && j <= byteLen(s) - 8 then
+    let x := Bit.xor(byteGet64(s, i), byteGet64(s, j));
+    if x = 0 then lineBefore(s, i + 8, iEnd, j + 8) else
+    let k := Bit.shr(ctz(x), 3);
+    rank(byteAt(s, Bit.add(i, k))) <= rank(byteAt(s, Bit.add(j, k)))
   else
-  let a := if i >= iEnd then 0 else if byteAt(s, i) = 47 then 1 else Bit.add(byteAt(s, i), 2);
-  let b := if j >= jEnd then 0 else if byteAt(s, j) = 47 then 1 else Bit.add(byteAt(s, j), 2);
-  if a != b || a = 0 then a <= b else lineBefore(s, Bit.add(i, 1), iEnd, Bit.add(j, 1), jEnd)
+  let a := rank(byteAt(s, i));
+  let b := rank(byteAt(s, j));
+  if a != b then a < b else lineBefore(s, Bit.add(i, 1), iEnd, Bit.add(j, 1))
 
 -- Merge the sorted lines w[i..mid) and w[j..end) into w from `to` + i + j - mid on. A line is one
 -- word: where it begins, above bit 32, and where it ends.
 partial def merge(w: ByteBuf, s: Bytes, to: u64, i: u64, mid: u64, j: u64, end: u64) : ByteBuf :=
   let x := at(byteBufBytes(w), i);
   let y := at(byteBufBytes(w), j);
-  let left := i < mid && (j >= end || lineBefore(s, Bit.shr(x, 32), Bit.and(x, 4294967295), Bit.shr(y, 32), Bit.and(y, 4294967295)));
+  let left := i < mid && (j >= end || lineBefore(s, Bit.shr(x, 32), Bit.and(x, 4294967295), Bit.shr(y, 32)));
   if i >= mid && j >= end then w else
   let w1 := put(w, Bit.add(to, Bit.sub(Bit.add(i, j), mid)), if left then x else y);
   merge(w1, s, to, if left then Bit.add(i, 1) else i, mid, if left then j else Bit.add(j, 1), end)
