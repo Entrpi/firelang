@@ -137,6 +137,28 @@ native_program() {
     fi
 }
 
+# Start $work/main.o without linking it. Leaves the object if it needs more
+# than the standard runtimes. The caller then links as usual.
+run_from_memory() {
+    loader=$root/.fire-build/firerun
+    stale=no
+    for source in bootstrap/run.c runtime/heap.c runtime/heap.h runtime/os.c runtime/os.h runtime/float.c runtime/float.h; do
+        if [ ! "$loader" -nt "$root/$source" ]; then stale=yes; fi
+    done
+    if [ "$stale" = yes ]; then
+        # A read-only installation would build the helper for every run.
+        [ -w "$root/.fire-build" ] || return 0
+        # Another run may be starting the old helper, so replace it in one step.
+        if xcrun clang -O2 -fstack-protector-strong -Wl,-export_dynamic "$root/bootstrap/run.c" "$root/runtime/heap.c" \
+               "$root/runtime/os.c" "$root/runtime/float.c" -o "$work/firerun" 2>/dev/null; then
+            mv -f "$work/firerun" "$loader" || return 0
+        else return 0; fi
+    fi
+    status=0
+    "$loader" "$work/main.o" "$work/program" || status=$?
+    if [ ! -e "$work/main.o" ]; then exit "$status"; fi
+}
+
 if [ "$#" -eq 0 ]; then
     if [ "${0##*/}" = firec ] && [ -f "$root/harness/launch.sh" ]; then set -- code
     else set -- --help; fi
@@ -540,7 +562,16 @@ if [ -n "$target" ]; then
 else
     kind=program
     case $action in tune|evolve) kind=$action ;; esac
-    native_program "$input" "$kind"
+    # shellcheck disable=SC3028
+    case $action:$optimization:${OSTYPE:-}:${HOSTTYPE:-} in
+        run:dev:darwin*:arm64*)
+            if [ -f "$root/bootstrap/run.c" ]; then
+                "$compiler" < "$input" > "$work/main.o"
+                run_from_memory
+                FIRE_PROFILE=$optimization /bin/sh "$root/bootstrap/link.sh" "$kind" "$work/main.o" "$work/program"
+            else native_program "$input" "$kind"; fi ;;
+        *) native_program "$input" "$kind" ;;
+    esac
 fi
 if [ "$action" != run ]; then
     if [ -n "$cache" ]; then cache_save || :; fi
