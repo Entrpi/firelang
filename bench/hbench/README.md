@@ -44,7 +44,7 @@ Cold-process wall time, 1 warmup + 2 timed, median. `clang 21 -O3` is the paired
 
 Round-5 compiler work (not kernel matchers): scaled `LDR`/`STR` `[Xn, Xm, lsl #log2(width)]`; `*(2^a-2^b)` such as `56=64-8` as `LSL` + `SUB …, lsl`; `FMOV Dd, #imm8`; mixed-home `FMADD`/`FMSUB` into `d16..`; `FDIV` evaluates the divisor first. Round-4 work kept 8-arg tail-recursive state machines in `x19..x28` so `qs` is frame-free, d-home FMA, and stride-8 f64 axpy as four `ldr q` / `fmla.2d` / `str q` steps. Remaining gap vs clang is mostly `05_quicksort` partition/insertion vs C’s pointer Hoare loops, nbody offset rematerialization, and sieve wrap/`uxtb` on the bit-set.
 
-After these rounds Fire stopped using fused multiply-add: `FMADD`, `FMLA` and `VFMADD` round once where the proofs round twice, so a proved equality could be false in the program (`bench/check_float_rounding.py`). The timings above are from before that change, and the C baseline now has `-ffp-contract=off` too.
+After these rounds Fire stopped using fused multiply-add: `FMADD`, `FMLA` and `VFMADD` round once where the proofs round twice, so a proved equality could be false in the program (`bench/check_float.py`). The timings above are from before that change, and the C baseline now has `-ffp-contract=off` too.
 
 ## Linux x86_64 (PR #30, merged)
 

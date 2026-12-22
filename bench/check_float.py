@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Every Float operation rounds its own result, wherever it is compiled.
+"""Compiled Float code gives the results of its source, bit for bit.
 
-`fire check` treats Float.add(Float.mul(a, b), c) and the same expression with a
-named product as equal, because each operation is a function of its operands. A
-fused multiply-add rounds once instead of twice, so it makes a proved equality
-false. This check
-  1. runs functions whose contracts are proved, and compares with the contract,
+`fire check` treats a Float operation as a function of its operands. So each
+operation has to round its own result: a fused multiply-add rounds once instead
+of twice, and makes a proved equality false. And a loop has to compute every
+next value from the values of this round. This check
+  1. runs fixed programs: contracts that are proved, and past miscompiles,
   2. runs random Float code, in loops and outside, from registers and from
      memory, and compares every bit with a model that rounds after each operation,
   3. looks for fused instructions in the objects for all six native targets.
@@ -35,7 +35,7 @@ def bits(x):
 # first, and e * e when it is not.
 E1, E2 = bits(1 + 2.0 ** -52), bits(-(1 + 2.0 ** -51))
 
-PROVED = '''def one(a: u64, b: u64, c: u64) : u64 := Float.add(Float.mul(a, b), c)
+FIXED = '''def one(a: u64, b: u64, c: u64) : u64 := Float.add(Float.mul(a, b), c)
 def two(a: u64, b: u64, c: u64) : u64 := let m := Float.mul(a, b); Float.add(m, c)
 def less(a: u64, b: u64, c: u64) : u64 := Float.sub(c, Float.mul(a, b))
 def less2(a: u64, b: u64, c: u64) : u64 := let m := Float.mul(a, b); Float.sub(c, m)
@@ -53,11 +53,21 @@ partial def loop(i: u64, a: u64, b: u64, s: u64, t: u64) : u64 :=
 partial def deep(i: u64, a: u64, b: u64, s: u64) : u64 :=
   if i = 0 then s else deep(i - 1, a, b, Float.add(Float.add(b, s), Float.add(Float.add(b, s), Float.add(
     Float.add(b, s), Float.add(Float.add(b, s), Float.add(Float.add(b, s), a))))))
+partial def fib(i: u64, a: u64, b: u64) : u64 := if i = 0 then Float.add(a, 0) else fib(i - 1, b, Float.add(a, b))
+partial def swap(i: u64, a: u64, b: u64) : u64 := if i = 0 then Float.sub(a, b) else swap(i - 1, b, a)
+partial def keep(i: u64, a: u64, b: u64) : u64 :=
+  if i = 0 then Float.sub(a, b) else let v := Float.add(a, b); keep(i - 1, v, a)
+partial def select(i: u64, a: u64, b: u64) : u64 :=
+  if i = 0 then Float.add(a, b) else select(i - 1, b, (if Float.cmp(b, a) = 0 then b else a))
 #eval seven(%d, %d, %d, %d)
 #eval loop(1, %d, %d, %d, 0)
 #eval deep(1, %d, %d, %d)
-''' % (E1, E1, E2, E2 ^ 1 << 63, E1, E2, E1, bits(100.0), bits(1.0), bits(2.0))
-PROVED_RESULTS = ['7', '0', str(bits(115.0))]
+#eval fib(10, 0, %d)
+#eval swap(1, %d, %d)
+#eval keep(1, %d, %d)
+#eval select(1, %d, %d)
+''' % (E1, E1, E2, E2 ^ 1 << 63, E1, E2, E1, *map(bits, (100.0, 1.0, 2.0, 1.0, 5.0, 1.0, 5.0, 1.0, 3.0, 5.0)))
+FIXED_RESULTS = ['7', '0', *(str(bits(x)) for x in (115.0, 55.0, -4.0, 1.0, 8.0))]
 
 # The inner loop of a matrix product, which has a vector form.
 ROW = '''partial def row(c: MutBytes, b: MutBytes, coff: u64, boff: u64, j: u64, x: u64) : u64
@@ -113,7 +123,7 @@ class Code:
     """Random expressions, each a text and a function of the variables."""
 
     def __init__(self, r):
-        self.r, self.names, self.memory = r, 0, False
+        self.r, self.names, self.memory, self.scope = r, 0, False, list('abst')
 
     def leaf(self):
         r = self.r
@@ -126,7 +136,7 @@ class Code:
         if k == 11:
             c = r.choice([0.5, 1.0, -0.25, 0.1, 1 / 3])
             return str(bits(c)), lambda e: c
-        v = r.choice('abst')
+        v = r.choice(self.scope)
         return v, lambda e: e[v]
 
     def integer(self, d):
@@ -159,6 +169,22 @@ class Code:
             (x, f), (y, g) = self.leaf(), self.leaf()
             return f'Float.cmp({x}, {y}) = 0', lambda e: f(e) < g(e)
         return f'{v} = {a}', lambda e: e[v] == a
+
+    def step(self, name, d):
+        """The rest of a round: names, branches and the next a, b, s and t in any order."""
+        r = self.r
+        if d and r.random() < .55:
+            self.names += 1
+            v, (x, f) = f'v{self.names}', self.number(r.randrange(1, 3))
+            self.scope.append(v)
+            text, rest = self.step(name, d - 1)
+            self.scope.pop()
+            return f'let {v} := {x};\n  {text}', lambda e: rest({**e, v: f(e)})
+        if d and r.random() < .5:
+            (ct, c), (xt, x), (yt, y) = self.test(), self.step(name, d - 1), self.step(name, d - 1)
+            return f'if {ct} then {xt} else\n  {yt}', lambda e: x(e) if c(e) else y(e)
+        args = [self.leaf() if r.random() < .6 else self.number(r.randrange(1, 3)) for _ in range(4)]
+        return f'{name}(i + 1, n, {", ".join(t for t, _ in args)})', lambda e: [f(e) for _, f in args]
 
     def deep(self, d):
         """A tree that leans to one side, for the register allocation."""
@@ -210,8 +236,9 @@ def memory_loop(r, code, j):
         body += f'  let w{k} := byteSet64(m, {at * 8}, {text});\n'
     (st, s), (tt, t) = code.number(2), code.number(1)
     code.memory = False
+    end, last = r.choice([('Bit.xor(s, t)', lambda x, y: bits(x) ^ bits(y)), ('Float.add(s, t)', lambda x, y: bits(finite(x + y)))])
     source = (f'partial def g{j}(m: MutBytes, i: u64, n: u64, a: u64, b: u64, s: u64, t: u64) : u64 :=\n'
-              f'  if i >= n || byteLen(m) < 64 then Bit.xor(s, t) else\n  let o := Bit.shl(Bit.and(i, 7), 3);\n'
+              f'  if i >= n || byteLen(m) < 64 then {end} else\n  let o := Bit.shl(Bit.and(i, 7), 3);\n'
               f'  if o > byteLen(m) - 8 then 0 else\n{body}  g{j}(m, i + 1, n, a, b, {st}, {tt})\n'
               f'partial def f{j}(i: u64, n: u64, a: u64, b: u64, s: u64, t: u64) : u64 :=\n'
               f'  let v := byteBuf(64); let p := start(byteBufMutBytes(v), 0, a);\n'
@@ -225,10 +252,25 @@ def memory_loop(r, code, j):
                 e['m'][at] = f(e)
             e['s'], e['t'] = s(e), t(e)
             e['i'] += 1
-        x = bits(e['s']) ^ bits(e['t'])
+        x = last(e['s'], e['t'])
         for v in e['m']:
             x = (x * 31 + bits(v)) & M
         return x
+    return source, model
+
+
+def state_loop(code, j):
+    """A loop in which every number may change, and its model."""
+    r, name = code.r, f'f{j}'
+    (text, step), (et, end), (x, f), (y, g) = code.step(name, 4), code.number(2), code.leaf(), code.leaf()
+    leave, leaves = r.choice([('', lambda e: False), (f' || Float.cmp({x}, {y}) = 2', lambda e: f(e) > g(e))])
+    source = (f'partial def {name}(i: u64, n: u64, a: u64, b: u64, s: u64, t: u64) : u64 :=\n'
+              f'  if i >= n{leave} then {et} else\n  {text}\n')
+
+    def model(e):
+        while e['i'] < e['n'] and not leaves(e):
+            e = {'i': e['i'] + 1, 'n': e['n'], **dict(zip('abst', step(e)))}
+        return bits(end(e))
     return source, model
 
 
@@ -237,10 +279,14 @@ def program(seed, loops):
     r = random.Random(seed)
     code, source, evals, want = Code(r), HELPERS, [], []
     for j in range(loops):
-        kind = r.randrange(4)
+        kind = r.randrange(6)
+        # A state that is only used as a number stays in a floating-point register.
+        end, last = r.choice([('Bit.xor(s, t)', lambda x, y: bits(x) ^ bits(y)),
+                              ('Float.add(s, t)', lambda x, y: bits(finite(x + y))),
+                              ('Float.sub(s, Float.mul(t, a))', None)])
         (st, s), (tt, t) = code.deep(r.randrange(2, 8)) if j % 4 == 3 else code.number(3), code.number(r.randrange(3))
-        if kind == 3:
-            text, model = memory_loop(r, code, j)
+        if kind >= 3:
+            text, model = memory_loop(r, code, j) if kind == 3 else state_loop(code, j)
             source += text
         elif kind == 0:
             # Not a loop: the code generator with a frame.
@@ -249,16 +295,25 @@ def program(seed, loops):
             named, value = '', None
             if kind == 2:
                 (vt, value), (wt, w) = code.number(2), code.number(1)
-                named, st = f'let v := {vt}; ', f'Float.add(Float.mul(v, a), {wt})'
-                s = lambda e, w=w: finite(finite(e['v'] * e['a']) + w(e))
+                if j % 2:
+                    # The next s is a product and a sum, which may take over the register of s.
+                    (x, f), (y, g), (z, h) = code.leaf(), code.leaf(), r.choice([code.leaf(), ('s', lambda e: e['s'])])
+                    op, sign, turn = *r.choice([('add', 1), ('sub', -1)]), r.random() < .5
+                    vt = f'Float.{op}({z}, Float.mul({x}, {y}))' if turn else f'Float.{op}(Float.mul({x}, {y}), {z})'
+                    value = lambda e, f=f, g=g, h=h, sign=sign, turn=turn: finite(
+                        h(e) + sign * finite(f(e) * g(e)) if turn else finite(f(e) * g(e)) + sign * h(e))
+                    named, st, s = f'let v := {vt}; ', 'v', lambda e: e['v']
+                else:
+                    named, st = f'let v := {vt}; ', f'Float.add(Float.mul(v, a), {wt})'
+                    s = lambda e, w=w: finite(finite(e['v'] * e['a']) + w(e))
             source += (f'partial def f{j}(i: u64, n: u64, a: u64, b: u64, s: u64, t: u64) : u64 :=\n'
-                       f'  if i >= n then Bit.xor(s, t) else {named}f{j}(i + 1, n, a, b, {st}, {tt})\n')
+                       f'  if i >= n then {end} else {named}f{j}(i + 1, n, a, b, {st}, {tt})\n')
         for _ in range(4):
-            i, n = r.randrange(5), r.randrange(5, 90)
+            i, n = r.randrange(5), r.randrange(5, 90 if kind < 4 else 25)
             e = {'i': i, 'n': n, **{v: r.uniform(-1.2, 1.2) for v in 'abst'}}
             call = f'#eval f{j}({i}, {n}, ' + ', '.join(str(bits(e[v])) for v in 'abst') + ')'
             try:
-                if kind == 3:
+                if kind >= 3:
                     result = model(e)
                 elif kind == 0:
                     result = bits(s(e)) ^ bits(t(e))
@@ -268,7 +323,7 @@ def program(seed, loops):
                             e['v'] = value(e)
                         e['s'], e['t'] = s(e), t(e)
                         e['i'] += 1
-                    result = bits(e['s']) ^ bits(e['t'])
+                    result = last(e['s'], e['t']) if last else bits(finite(e['s'] - finite(e['t'] * e['a'])))
             except Skip:
                 continue
             evals.append(call)
@@ -276,23 +331,31 @@ def program(seed, loops):
     return source + '\n'.join(evals) + '\n', want
 
 
-def build_and_run(compiler, source, base):
-    r = subprocess.run([str(compiler)], input=source.encode(), capture_output=True, timeout=120)
+def build_and_run(compiler, source, base, rosetta=False):
+    target = ['--macos-x64'] if rosetta else []
+    r = subprocess.run([str(compiler), *target], input=source.encode(), capture_output=True, timeout=120)
     if r.returncode:
         return None, r.stderr.decode().strip()
     obj = base.with_suffix('.o')
     obj.write_bytes(r.stdout)
-    subprocess.run(['sh', str(ROOT / 'bootstrap/link.sh'), 'program', str(obj), str(base)], check=True, capture_output=True)
+    link = ['sh', str(ROOT / 'bootstrap/link.sh'), 'program', str(obj), str(base)]
+    if rosetta:
+        shims = [str(base.parent / f'{name}.x64.o') for name in SHIMS]
+        link = ['clang', '-arch', 'x86_64', str(obj), *shims, '-o', str(base)]
+    subprocess.run(link, check=True, capture_output=True)
     out = subprocess.run([str(base)], capture_output=True, text=True, timeout=30)
     obj.unlink()
     base.unlink()
     return [line.split()[-1] for line in out.stdout.splitlines() if line.strip()], f'exit {out.returncode}'
 
 
+SHIMS = ['os', 'heap', 'float']
+
+
 def run(job):
-    compiler, work, seed, loops = job
+    compiler, work, seed, loops, rosetta = job
     source, want = program(seed, loops)
-    got, note = build_and_run(compiler, source, work / f'p{seed}')
+    got, note = build_and_run(compiler, source, work / f'p{seed}', rosetta)
     if got is None:
         return seed, len(want), f'does not compile: {note}\n{source}'
     if got != want:
@@ -337,10 +400,11 @@ def main():
     parser.add_argument('--loops', type=int, default=8, help='functions per program')
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--jobs', type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument('--rosetta', action='store_true', help='on a Mac with Apple silicon, run the x86-64 code')
     args = parser.parse_args()
     failures = []
     kernels = [(p.stem, p.read_text()) for p in sorted((ROOT / 'bench/hbench').glob('*.fire'))]
-    sources = [('proved', PROVED), ('row', ROW), *kernels] + [(f'random {s}', program(s, args.loops)[0]) for s in range(12)]
+    sources = [('fixed', FIXED), ('row', ROW), *kernels] + [(f'random {s}', program(s, args.loops)[0]) for s in range(12)]
     for name, source in sources:
         for target in TARGETS:
             r = subprocess.run([str(args.compiler), f'--{target}'], input=source.encode(), capture_output=True, timeout=120)
@@ -351,14 +415,17 @@ def main():
     print(f'{len(sources)} programs for {len(TARGETS)} targets: {len(failures)} objects with fused instructions', flush=True)
     with tempfile.TemporaryDirectory(prefix='fire-rounding-') as work:
         work = Path(work)
-        checked = subprocess.run([str(args.compiler), '--check'], input=PROVED.encode(), capture_output=True, timeout=120)
+        for name in SHIMS if args.rosetta else []:
+            subprocess.run(['clang', '-arch', 'x86_64', '-O2', '-w', '-I', str(ROOT / 'runtime'), '-c',
+                            str(ROOT / f'runtime/{name}.c'), '-o', str(work / f'{name}.x64.o')], check=True)
+        checked = subprocess.run([str(args.compiler), '--check'], input=FIXED.encode(), capture_output=True, timeout=120)
         if checked.returncode:
             raise SystemExit(f'the contracts are not proved: {checked.stderr.decode().strip()}')
-        for name, source, want in (('proved', PROVED, PROVED_RESULTS), ('row', ROW, ['0'])):
-            got, note = build_and_run(args.compiler, source, work / name)
+        for name, source, want in (('fixed', FIXED, FIXED_RESULTS), ('row', ROW, ['0'])):
+            got, note = build_and_run(args.compiler, source, work / name, args.rosetta)
             if got != want:
                 failures.append(f'{name}: the program returns {got}, want {want} ({note})')
-        jobs = [(args.compiler, work, args.seed + i, args.loops) for i in range(args.count)]
+        jobs = [(args.compiler, work, args.seed + i, args.loops, args.rosetta) for i in range(args.count)]
         with ThreadPoolExecutor(args.jobs) as pool:
             ran = list(pool.map(run, jobs))
     wrong = [f'seed {seed}: {message}' for seed, _, message in ran if message]
@@ -367,7 +434,7 @@ def main():
     if failures:
         print('\n'.join(failures[:12]), file=sys.stderr)
         raise SystemExit(f'FAIL: {len(failures)} problems')
-    print('PASS: every Float operation rounds its own result')
+    print('PASS: Float code agrees with the model')
 
 
 if __name__ == '__main__':
