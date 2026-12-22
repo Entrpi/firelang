@@ -92,7 +92,7 @@ Folded at type-checking time to literal `u64` (`op = 1`) nodes (usable in pure f
 | `119` | `Io.getcwd(dst: MutByteBuf) : u64` | `Io` | `Io.Invalid, Io.Failure` | `0` | `fire_os_getcwd` |
 | `128` | `Io.mapFile(fd: u64) : ByteBuf` (non-regular -> `Io.Invalid`; 0-byte -> empty heap; else `MAP_PRIVATE` COW mmap with `cap=0, error=size`) | `Io` | `Io.Denied, Io.Invalid, Io.Failure` | `12` | `fire_os_map_file` |
 | `129` | `Dir.readbulk(dir: u64, dst: MutByteBuf) : u64` (`0`=EOF, else entry count; 8-byte-aligned 64-byte headers `[kind,mode,nlink,dev,ino,size,blocks,nameLen]` + zero-padded name; macOS uses public `getattrlistbulk(2)` with `fstatat` for `VDIR`/unusual entries; Linux uses `readdir`+`fstatat`; `.` and `..` are left out) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_dir_readbulk` |
-| `148` | `Dir.readnames(dir: u64, dst: MutByteBuf) : u64` (`0`=EOF, else entry count; each entry is one word `d_type + 256 * nameLen` then the name, zero-padded to 8 bytes; `.` and `..` are left out; `d_type` is `0` where the filesystem does not report it; a batch shorter than 64 KiB is the last one) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_dir_readnames` |
+| `148` | `Dir.readnames(fd: u64, dst: MutByteBuf) : u64` (takes an open directory descriptor, not a `Dir` handle, and appends all of its entries that have not been read yet to `dst`, whose length has to be a multiple of 8; returns their count; each entry is one word `d_type + 256 * nameLen` then the name, zero-padded to 8 bytes; `.` and `..` are left out; `d_type` is `0` where the filesystem does not report it; the descriptor stays open and at its end) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_dir_readnames` |
 
 ### 4.3 Types (`12..15`), `ByteBuf`, `Stat`, and `lit("...")`
 

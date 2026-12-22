@@ -377,10 +377,8 @@ FireBuffer *fire_os_readdir(uint64_t h, FireByteBuf *out) {
     ReleaseSRWLockExclusive(&lock); return ok ? make_pair(tag, 0) : failure();
 }
 static FireBuffer *dir_batch(uint64_t h, FireByteBuf *dst, int names) {
-    if (!dst) return invalid();
-    dst->len = 0;
     FireByteBuf name = {0}; uint64_t count = 0, err = 0;
-    while (dst->len < 65536) {
+    while (names || dst->len < 65536) {
         FireBuffer *r = fire_os_readdir(h, &name);
         uint64_t tag = r->words[0]; err = r->words[1]; free(r);
         if (!tag || err) break;
@@ -396,7 +394,20 @@ static FireBuffer *dir_batch(uint64_t h, FireByteBuf *dst, int names) {
     }
     free(name.data); return make_pair(err ? 0 : count, err);
 }
-FireBuffer *fire_os_dir_readbulk(uint64_t h, FireByteBuf *dst) { return dir_batch(h, dst, 0); }
-FireBuffer *fire_os_dir_readnames(uint64_t h, FireByteBuf *dst) { return dir_batch(h, dst, 1); }
+FireBuffer *fire_os_dir_readbulk(uint64_t h, FireByteBuf *dst) {
+    if (!dst) return invalid();
+    dst->len = 0; return dir_batch(h, dst, 0);
+}
+/* Appends all that is left of the open directory fd, which is a stream only for as long as that takes. */
+FireBuffer *fire_os_dir_readnames(uint64_t fd, FireByteBuf *dst) {
+    if (!dst || dst->len % 8) return invalid();
+    FireBuffer *r = fire_os_fdopendir(fd);
+    if (r->words[1]) return r;
+    free(r); r = dir_batch(DIR_TAG | fd, dst, 1);
+    AcquireSRWLockExclusive(&lock);
+    Slot *s = lookup(fd);
+    if (s) { free(s->buf); s->buf = NULL; s->next = NULL; }
+    ReleaseSRWLockExclusive(&lock); return r;
+}
 uint64_t fire_os_closedir(uint64_t h) { return finish(h ^ DIR_TAG, 1); }
 #endif

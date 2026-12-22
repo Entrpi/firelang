@@ -64,7 +64,7 @@ def fDev() : u64 := 5
 def fIno() : u64 := 6
 def fNext() : u64 := 7
 def fEnd() : u64 := 8
-def fDir() : u64 := 9          -- its open handle, or 0
+def fDir() : u64 := 9          -- what openDir returned for it, or none() once it is closed
 def fFd() : u64 := 10          -- the descriptor its subdirectories are opened from
 def fFdPath() : u64 := 11      -- and where in their paths the part relative to it starts
 def frameWords() : u64 := 12
@@ -394,30 +394,37 @@ def statAt(dir: u64, name: Bytes, out: MutStat, follow: bool) : u64 uses [Io] :=
   catch Io.Invalid then 11
   catch Io.Failure then 12
 
--- A directory handle (always above 65535), or an error id: a handler's value is the result of
--- the whole function, not of the `let`.
-def openDir(at: u64, path: Bytes, follow: bool) : u64 uses [Io, Dir] :=
+-- What openDir returns: a descriptor or, on macOS, where Dir.readbulk needs one, a stream
+-- handle, which is above 65535. An error id comes with noDir() added.
+def noDir() : u64 := 4294967296
+def isStream(d: u64) : bool := d > 65535
+
+-- A handler's value is the result of the whole function, not of the `let`.
+def openDir(at: u64, path: Bytes, follow: bool, stream: bool) : u64 uses [Io, Dir] :=
   let flags := Io.O_RDONLY + Io.O_DIRECTORY + (if follow then 0 else Io.O_NOFOLLOW);
   let fd := try Io.openat(at, path, flags, 0)
-            catch Io.Missing then 9
-            catch Io.Denied then 10
-            catch Io.Invalid then 11
-            catch Io.Failure then 12;
+            catch Io.Missing then 4294967296 + 9
+            catch Io.Denied then 4294967296 + 10
+            catch Io.Invalid then 4294967296 + 11
+            catch Io.Failure then 4294967296 + 12;
+  if !stream then fd else
   try Dir.fdopendir(fd)
-  catch Io.Invalid then (let c := closeFd(fd); 11)
-  catch Io.Failure then (let c := closeFd(fd); 12)
+  catch Io.Invalid then (let c := closeFd(fd); 4294967296 + 11)
+  catch Io.Failure then (let c := closeFd(fd); 4294967296 + 12)
 
 def dirFd(d: u64) : u64 uses [Dir] :=
+  if !isStream(d) then d else
   try Dir.dirfd(d) catch Io.Invalid then none()
 
-def closeDir(d: u64) : u64 uses [Dir] :=
+def closeDir(d: u64) : u64 uses [Io, Dir] :=
+  if !isStream(d) then closeFd(d) else
   try Dir.closedir(d)
   catch Io.Invalid then 0
   catch Io.Failure then 0
 
--- The next batch of names in `out`: 0 at the end, none() on an error.
-def readNames(d: u64, out: MutByteBuf) : u64 uses [Dir] :=
-  try Dir.readnames(d, out)
+-- Append the names in directory `fd`; none() on an error.
+def readNames(fd: u64, out: MutByteBuf) : u64 uses [Dir] :=
+  try Dir.readnames(fd, out)
   catch Io.Invalid then 18446744073709551615
   catch Io.Failure then 18446744073709551615
 
@@ -463,33 +470,28 @@ def scanned(arena: ByteBuf, sum: u64, err: u64) : ByteBuf :=
   if byteBufLen(arena) < 64 then arena else
   byteBufSet64(byteBufSet64(arena, aSum(), sum), aScanErr(), err)
 
--- A stat for each name from word `at` of the batch on.
-partial def scanNames(arena: ByteBuf, names: ByteBuf, at: u64, d: u64, dir: u64, sum: u64, bits: u64, dev: u64) : ByteBuf uses [Io, Dir] :=
+-- A stat for each of the names from word `at` on.
+partial def scanNames(arena: ByteBuf, names: ByteBuf, at: u64, fd: u64, sum: u64, bits: u64, dev: u64) : ByteBuf uses [Io] :=
   let len := byteBufLen(names);
   let more := len >= 16 && at <= (len - 16) / 8;
   let n := if more then byteBufGet64(names, at) / 256 else 0;
   let from := Bit.add(Bit.shl(at, 3), 8);
   if !more || from > len || n > len - from then
-    let done := len < 65536;
-    let got := if done then 0 else readNames(d, mutBuf(names));
-    let a := if got = none() then scanned(arena, sum, 12) else arena;
-    if done then
-      let dr := byteBufDrop(names);
-      if byteBufLen(a) >= 64 then byteBufSet64(a, aSum(), sum) else a
-    else scanNames(a, names, 0, d, dir, sum, bits, dev)
+    let d := byteBufDrop(names);
+    if byteBufLen(arena) >= 64 then byteBufSet64(arena, aSum(), sum) else arena
   else
   let after := at + 1 + (n + 7) / 8;
   let st := statNew();
-  let e := statAt(dir, byteBufSlice(names, from, from + n), mutStat(st), Bit.and(bits, 64) != 0);
+  let e := statAt(fd, byteBufSlice(names, from, from + n), mutStat(st), Bit.and(bits, 64) != 0);
   let kind := statKind(st);
   if e = 0 && bits < 4 && kind != 4 && statNlink(st) <= 1 then
     let size := if bits = 0 then Bit.mul(statBlocks(st), 512) else entrySize(bits, kind, statSize(st), 0);
-    scanNames(arena, names, after, d, dir, Bit.add(sum, size), bits, dev)
+    scanNames(arena, names, after, fd, Bit.add(sum, size), bits, dev)
   else if e = 0 && Bit.and(bits, bOneFs()) != 0 && statDev(st) != dev then
-    scanNames(arena, names, after, d, dir, sum, bits, dev)
+    scanNames(arena, names, after, fd, sum, bits, dev)
   else
     let a := addRecord(arena, byteBufSlice(names, from, from + n), st, e);
-    scanNames(a, names, after, d, dir, sum, bits, dev)
+    scanNames(a, names, after, fd, sum, bits, dev)
 
 -- Take one Dir.readbulk batch: the same choices, from records that come with their metadata.
 partial def scanBatch(arena: ByteBuf, bulk: Bytes, off: u64, sum: u64, bits: u64, dev: u64) : ByteBuf :=
@@ -516,16 +518,16 @@ partial def scanBatches(arena: ByteBuf, d: u64, sum: u64, bits: u64, dev: u64) :
   let more := if byteBufLen(a) >= 64 then byteBufGet64(a, aSum()) else 0;
   scanBatches(a, d, more, bits, dev)
 
--- The unit of work: append the records of the open directory `d` to the arena, set aSum to the
--- total of the entries that need no record and aScanErr to an error id or 0. It depends on
--- nothing but the directory, the option bits and the root's device, so directories can be
--- scanned in any order and by any worker that has its own arena.
+-- The unit of work: append the records of the open directory `d`, whose descriptor is `fd`, to
+-- the arena, set aSum to the total of the entries that need no record and aScanErr to an error
+-- id or 0. It depends on nothing but the directory, the option bits and the root's device, so
+-- directories can be scanned in any order and by any worker that has its own arena.
 partial def scanDir(arena: ByteBuf, d: u64, fd: u64, bits: u64, dev: u64) : ByteBuf uses [Io, Dir] :=
-  if isMac() && Bit.and(bits, bFollow()) = 0 then scanBatches(arena, d, 0, bits, dev)
+  if isStream(d) then scanBatches(arena, d, 0, bits, dev)
   else
     let names := byteBuf(0);
-    let got := readNames(d, mutBuf(names));
-    scanNames(scanned(arena, 0, if got = none() then 12 else 0), names, 0, d, fd, 0, bits, dev)
+    let got := readNames(fd, mutBuf(names));
+    scanNames(scanned(arena, 0, if got = none() then 12 else 0), names, 0, fd, 0, bits, dev)
 
 -- The traversal.
 
@@ -584,7 +586,7 @@ partial def openFrame(arena: ByteBuf, path: Bytes, prev: u64, rec: u64, bits: u6
   let dev := byteBufGet64(arena, rec + rDev());
   let ino := byteBufGet64(arena, rec + rIno());
   let rootDev := byteBufGet64(arena, aRootDev());
-  let opened := d >= 65536;
+  let opened := d < noDir();
   let fd := if opened then dirFd(d) else 0;
   let stays := opened && depth < 100;
   let base := if stays then fd else if prev = 0 then Io.cwd else byteBufGet64(arena, prev + fFd());
@@ -593,8 +595,8 @@ partial def openFrame(arena: ByteBuf, path: Bytes, prev: u64, rec: u64, bits: u6
   let a1 := byteBufPush64(byteBufPush64(byteBufPush64(arena, prev), n), depth);
   let a2 := byteBufPush64(byteBufPush64(byteBufPush64(a1, own), 0), dev);
   let a3 := byteBufPush64(byteBufPush64(byteBufPush64(a2, ino), f + frameWords()), 0);
-  let a4 := byteBufPush64(byteBufPush64(byteBufPush64(a3, if stays then d else 0), base), from);
-  let a5 := if opened then scanDir(a4, d, fd, bits, rootDev) else scanned(a4, 0, d);
+  let a4 := byteBufPush64(byteBufPush64(byteBufPush64(a3, if stays then d else none()), base), from);
+  let a5 := if opened then scanDir(a4, d, fd, bits, rootDev) else scanned(a4, 0, Bit.sub(d, noDir()));
   let c := if opened && !stays then closeDir(d) else 0;
   let end := byteBufLen(a5) / 8;
   if end < f + frameWords() then a5 else
@@ -662,7 +664,7 @@ partial def walkLoop(cfg: Bytes, path: ByteBuf, arena: ByteBuf, out: ByteBuf, se
       let keep := if prev = 0 || prev > len / 8 - 12 then 0 else byteBufGet64(arena, prev + fPathLen());
       let o := if print then emitLine(out, cfg, shown, byteBufBytes(path)) else out;
       let d := byteBufGet64(arena, f + fDir());
-      let c := if d != 0 then closeDir(d) else 0;
+      let c := if d != none() then closeDir(d) else 0;
       let a := credit(trunc(arena, f * 8), prev, fSub(), all);
       walkLoop(cfg, trunc(path, keep), a, o, seen, prev, 0, bits)
   else
@@ -688,7 +690,7 @@ partial def walkLoop(cfg: Bytes, path: ByteBuf, arena: ByteBuf, out: ByteBuf, se
       let at := if f = 0 then Io.cwd else byteBufGet64(arena, f + fFd());
       let from := if f = 0 then 0 else byteBufGet64(arena, f + fFdPath());
       let n := byteBufLen(path);
-      let d := openDir(at, byteBufSlice(path, if from <= n then from else 0, n), follow);
+      let d := openDir(at, byteBufSlice(path, if from <= n then from else 0, n), follow, isMac() && Bit.and(bits, bFollow()) = 0);
       let a := openFrame(arena, byteBufBytes(path), f, rec, bits, d);
       let e := if byteBufLen(a) < 96 then 12 else byteBufGet64(a, aScanErr());
       let bad := if e = 0 then 0 else report(lit("cannot read directory"), byteBufBytes(path), e);

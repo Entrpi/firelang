@@ -842,6 +842,10 @@ def readbulkTry(d: u64, dst: MutByteBuf) : u64 uses [Dir] :=
 def readnamesTry(d: u64, dst: MutByteBuf) : u64 uses [Dir] :=
   try Dir.readnames(d, dst) catch Io.Invalid then 0 catch Io.Failure then 0
 
+def opendirAt(p: Bytes) : u64 uses [Io] :=
+  try Io.openat(Io.cwd, p, Io.O_RDONLY + Io.O_DIRECTORY, 0) catch Io.Missing then 0 catch Io.Denied then 0
+  catch Io.Invalid then 0 catch Io.Failure then 0
+
 partial def bulkScan(d: u64, buf: ByteBuf, i: u64, cnt: u64, acc: u64) : u64 uses [Dir] :=
   if i = cnt then
     let next := readbulkTry(d, mutBuf(buf));
@@ -900,14 +904,14 @@ partial def main() : u64 uses [Cli, Io, Dir] :=
   if !okBulk || cdh != 0 then 18 else
 
   -- The directory holds one entry, mapped.txt: a regular file with a ten-byte name.
-  let nh := opendirTry(lit("."));
+  let nh := opendirAt(lit("."));
   let nb := byteBuf(0);
   let some := readnamesTry(nh, mutBuf(nb));
   let okName := some = 1 && byteBufLen(nb) = 24 && byteBufGet64(nb, 0) = 8 + 256 * 10 && byteBufGet(nb, 8) = 109;
   let rest := readnamesTry(nh, mutBuf(nb));
-  let cnh := closedirTry(nh);
+  let cnh := closeTry(nh);
   let stale := readnamesTry(nh, mutBuf(nb));
-  if !okName || rest != 0 || byteBufLen(nb) != 0 || cnh != 0 || stale != 0 then 19 else 0
+  if !okName || rest != 0 || byteBufLen(nb) != 24 || cnh != 0 || stale != 0 then 19 else 0
 '''
 
 

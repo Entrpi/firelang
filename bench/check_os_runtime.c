@@ -696,13 +696,11 @@ static void test_wave3a_os(const char *root) {
     }
     CHECK(total >= 7 && seen_map && seen_empty && seen_sparse && seen_fifo && seen_sub && seen_sym && seen_sticky);
     expect_err(fire_os_dir_readbulk(dh, NULL), FIRE_OS_ERR_INVALID);
-    expect_err(fire_os_dir_readnames(dh, NULL), FIRE_OS_ERR_INVALID);
     CHECK(fire_os_closedir(dh) == 0);
     expect_err(fire_os_dir_readbulk(dh, bulk), FIRE_OS_ERR_INVALID);
-    expect_err(fire_os_dir_readnames(dh, bulk), FIRE_OS_ERR_INVALID);
 
-    /* dir_readnames: the same entries with their d_type, in batches that end only after 64 KiB or at the end */
-    char p_many[512], p_one[800], long_name[201];
+    /* dir_readnames: the same entries with their d_type, all in one call, after what the buffer already holds */
+    char p_many[512], p_one[800], long_name[201]; FireBytes fb_dot = cbytes(".");
     join_path(p_many, sizeof(p_many), root, "many");
     CHECK(mkdir(p_many, 0755) == 0);
     memset(long_name, 'n', 200); long_name[200] = 0;
@@ -713,27 +711,30 @@ static void test_wave3a_os(const char *root) {
     }
     for (int pass = 0; pass < 2; ++pass) {
         FireBytes fb_dir = cbytes(pass ? p_many : root);
-        uint64_t nh = expect_ok(fire_os_opendir(&fb_dir)), nfd = expect_ok(fire_os_dirfd(nh)), entries = 0, batches = 0;
-        for (;;) {
-            uint64_t cnt = expect_ok(fire_os_dir_readnames(nh, bulk)), off = 0;
-            if (cnt == 0) { CHECK(bulk->len == 0); break; }
-            ++batches; entries += cnt;
-            for (uint64_t i = 0; i < cnt; ++i) {
-                uint64_t head; CHECK(off + 16 <= bulk->len); memcpy(&head, bulk->data + off, 8);
-                uint64_t nlen = head >> 8, pad = (nlen + 7ULL) & ~7ULL;
-                CHECK(nlen > 0 && off + 8 + pad <= bulk->len);
-                for (uint64_t z = nlen; z < pad; ++z) CHECK(bulk->data[off + 8 + z] == 0);
-                FireBytes nb = {bulk->data + off + 8, nlen}; FireStat st;
-                CHECK(!(nlen == 1 && nb.ptr[0] == '.') && !(nlen == 2 && nb.ptr[0] == '.' && nb.ptr[1] == '.'));
-                CHECK(fire_os_fstatat(nfd, &nb, &st, FIRE_AT_SYMLINK_NOFOLLOW) == 0);
-                CHECK((head & 255) == st.kind || (head & 255) == FIRE_DT_UNKNOWN);
-                off += 8 + pad;
-            }
-            CHECK(off == bulk->len);
-            if (bulk->len < 65536) { CHECK(expect_ok(fire_os_dir_readnames(nh, bulk)) == 0); break; }
+        uint64_t nfd = expect_ok(fire_os_open(&fb_dir, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0)), off = 8;
+        CHECK(fire_os_buf_trunc(bulk, 0) == bulk && fire_os_buf_push64(bulk, 42) == bulk);
+        uint64_t cnt = expect_ok(fire_os_dir_readnames(nfd, bulk)), first;
+        CHECK(cnt == (pass ? 700 : total + 1) && fire_os_buf_get64(bulk, 0) == 42 && bulk->len > (pass ? 65536 : 8));
+        for (uint64_t i = 0; i < cnt; ++i) {
+            uint64_t head; CHECK(off + 16 <= bulk->len); memcpy(&head, bulk->data + off, 8);
+            uint64_t nlen = head >> 8, pad = (nlen + 7ULL) & ~7ULL;
+            CHECK(nlen > 0 && off + 8 + pad <= bulk->len);
+            for (uint64_t z = nlen; z < pad; ++z) CHECK(bulk->data[off + 8 + z] == 0);
+            FireBytes nb = {bulk->data + off + 8, nlen}; FireStat st;
+            CHECK(!(nlen == 1 && nb.ptr[0] == '.') && !(nlen == 2 && nb.ptr[0] == '.' && nb.ptr[1] == '.'));
+            CHECK(fire_os_fstatat(nfd, &nb, &st, FIRE_AT_SYMLINK_NOFOLLOW) == 0);
+            CHECK((head & 255) == st.kind || (head & 255) == FIRE_DT_UNKNOWN);
+            off += 8 + pad;
         }
-        CHECK(entries == (pass ? 700 : total + 1) && batches == (pass ? 2 : 1));
-        CHECK(fire_os_closedir(nh) == 0);
+        CHECK(off == bulk->len);
+        /* the descriptor is at its end and still open */
+        CHECK(expect_ok(fire_os_dir_readnames(nfd, bulk)) == 0 && bulk->len == off);
+        first = expect_ok(fire_os_openat(nfd, &fb_dot, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0));
+        CHECK(fire_os_close(first) == 0 && fire_os_close(nfd) == 0);
+        expect_err(fire_os_dir_readnames(nfd, bulk), FIRE_OS_ERR_INVALID);
+        expect_err(fire_os_dir_readnames(nfd, NULL), FIRE_OS_ERR_INVALID);
+        CHECK(fire_os_buf_push(bulk, 1) == bulk);
+        expect_err(fire_os_dir_readnames(nfd, bulk), FIRE_OS_ERR_INVALID);
     }
     for (int i = 0; i < 700; ++i) {
         snprintf(p_one, sizeof(p_one), "%s/%03d%.*s", p_many, i, i % 200, long_name);
