@@ -21,7 +21,7 @@ partial def xlR(e:u64):u64:=loopRef(e)
 partial def xlCC(e:u64):u64:=cell(cell(e))
 partial def xlLS(e:u64):u64:=xlSm(cell(e))
 partial def xlUR(e:u64,a:u64):bool:=aQ(e,a)
-partial def xlHS(e:u64,d:u64):bool:=loopHasSelf(e,d)
+partial def xlHS(e:u64,d:u64):bool:=lHSf(e,d)
 partial def xlPinB(a:u64):u64:=if a=0||cell(a)!=5 then 32 else if cell(282)=1&&xl6(a)=12 then 12 else let p:=xl7(a);if cell(247)!=32&&p=cell(247)then 12 else if cell(234)!=32&&p=cell(234)then 14 else let r:=if cell(p)=7 then 32 else xl3(p);if r<16&&cell(277)/xlP2(r)%2=1 then r else 32
 -- Physical temp at bump index i. Compact (i>=8) is rax/r10/r11.
 partial def xlRaw(i:u64):u64:=if i>=8 then(if i=8 then 0 else if i<11 then i+1 else 32)else let n:=cell(245);if i=0 then 3 else if i=1 then 5 else if i=2 then(if n<=7||cell(270)!=0 then 11 else 0)else if cell(247)!=32 then(let u:=cell(234)=32&&cell(235)=0&&cell(236)!=14;let z:=cell(270)!=0;if i=3 then(if n<=7 then 0 else if u then 14 else if z then 0 else 32)else if i=4 then(if n>=8&&u&&z then 0 else if n<=6 then 10 else if u then 14 else 32)else if i=5 then(if n<=4 then(if aP()then 6 else 8)else if cell(243)=1 then xlHome(0)else if n<=6&&u then 14 else 32)else if i=6 then(if n<=5 then(if aP()then 7 else 9)else if n=6&&cell(243)=1&&u then 14 else 32)else if i=7&&n<=5&&u&&(n<=4||cell(243)=1)then 14 else 32)else if i=3 then 13 else if i=4 then 14 else if i=5 then 12 else if i=6&&(n<=7||cell(270)!=0)then 0 else if i=7&&n<=6 then 10 else 32

@@ -54,8 +54,8 @@ partial def aI(a:u64,t:u64,x:u64,y:u64,z:u64):u64:=let e:=alloc(14);let b:=put(e
 partial def pArgs(a:u64):u64:=let b:=put(a,pExpr(1));if pEat(",")then pArgs(b+5)else pNeed(")","expected ')' after arguments")
 -- bytes("...") is an owned buffer, never a pointer into the source. Use
 -- ordinary checked constructors for short literal names and messages.
-partial def pBytes(t:u64,a:u64,i:u64,n:u64):u64:=if i=n then a else let b:=put(a+5,errWord(t,i));let c:=put(b+5,errWord(t,src(pos(t)+1+i)));pBytes(t,errIntrinsic(t,37,a),i+1,n)
-partial def pByteLiteral():u64:=let a:=pTake();let b:=pNeed(")","expected one ASCII literal in bytes(...)");let n:=cell(a+1)-2;if n>64 then aC(pos(a),"byte literal exceeds 64 bytes; use buffer and set")else pBytes(a,errIntrinsic(a,34,errWord(a,n)),0,n)
+partial def pBytes(t:u64,a:u64,i:u64,n:u64):u64:=if i=n then a else let b:=put(a+5,errWord(t,i));let c:=put(b+5,errWord(t,src(pos(t)+1+i)));pBytes(t,tAe(t,37,a),i+1,n)
+partial def pByteLiteral():u64:=let a:=pTake();let b:=pNeed(")","expected one ASCII literal in bytes(...)");let n:=cell(a+1)-2;if n>64 then aC(pos(a),"byte literal exceeds 64 bytes; use buffer and set")else pBytes(a,tAe(a,34,errWord(a,n)),0,n)
 partial def pLitCopy(i:u64,a:u64,b:u64,c:u64):u64:=if i>=a then c else let d:=src(i);if d!=92 then(let w:=setByte(b,c,d);pLitCopy(i+1,a,b,c+1))else if i+1>=a then aC(i,"unterminated escape in string literal")else let e:=src(i+1);let f:=if e=110 then 10 else if e=116 then 9 else if e=114 then 13 else if e=92 then 92 else if e=34 then 34 else if e=48 then 0 else aC(i,"unsupported escape in lit(...)")+256;let w:=setByte(b,c,f);pLitCopy(i+2,a,b,c+1)
 partial def pLitLiteral():u64:=let a:=pTake();let b:=pNeed(")","expected ')' after string literal in lit(...)");let c:=cell(a+1)-2;let d:=newBytes(c+1);let n:=pLitCopy(pos(a)+1,pos(a)+1+c,d,0);let e:=aI(126,a,0,0,0);let f:=put(e+8,n);let g:=put(e+11,d);e
 partial def pStoreLit(a:u64):u64:=let b:=pTake();let c:=pNeed(")","expected one ASCII literal in Store.lit(...)");let e:=aI(4,b,0,0,0);let d:=put(e+8,255);let f:=put(e+5,errWord(b,cell(b+1)-2));aI(6,a,e,0,0)

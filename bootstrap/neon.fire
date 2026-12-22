@@ -3,7 +3,7 @@ partial def qQ(a:u64,b:u64):bool:=qP(a)&&qG(a)=b
 partial def qL(a:u64,b:u64):bool:=cell(a)=5&&cell(a+7)=b
 partial def qC(a:u64,b:u64):bool:=cell(a)=1&&cell(a+6)!=3&&aA(cell(a+1))=b
 partial def qG(a:u64):u64:=loopRef(a)
-partial def qS(a:u64,b:u64):bool:=loopHasSelf(a,b)
+partial def qS(a:u64,b:u64):bool:=lHSf(a,b)
 partial def qR(a:u64):bool:=let b:=put(250,a);false
 partial def qF(a:u64,b:u64,c:u64,d:u64,e:u64):u64:=let f:=nbCondBr(b,a,c);nbCondBr(d,a,e)
 partial def qA(a:u64,b:u64):u64:=let c:=emit(a);emit(b)
@@ -26,7 +26,7 @@ partial def neonExit(a:u64):u64:=patch(a,1409286147+(pc()-a)*32)
 partial def neonGuard(c:u64,d:u64,b:u64,a:u64):bool:=if b<a then let e:=qE(3405774856+b*32,3943179240,3666367752,3942655263+a*65536,0);let f:=neonGuard(c,d,b+1,a);let g:=neonExit(e);f else let e:=pc();neonBody(c,d,1,a)&&let f:=qA(3506446336+a*33,4043317279+a*32);let g:=emit(1409286146+(e-pc())%524288*32);true
 partial def neonMap(e:u64,f:u64):bool:=let c:=cell(e+8);let d:=cell(f+2);c>=3&&c<=8&&cell(d)=15&&let a:=c-1;neonParam(cell(d+2),a)&&a5(cell(d+3))=0&&let g:=cell(f+4);let b:=neonTail(g);cell(b)=6&&cell(b+7)=e&&neonStep(cell(b+2),0,10,2)&&let h:=qA(4043317279+a*32,0);let i:=qA(3547790345+a*32,0);let j:=neonGuard(g,cell(cell(b+2)+5),1,a);let k:=zeroHere(i,true);let l:=neonExit(h);j
 partial def neonIsParam(a:u64):bool:=qP(a)
-partial def neonIsParamReg(a:u64,b:u64):bool:=qQ(a,b)
+partial def nIPR(a:u64,b:u64):bool:=qQ(a,b)
 partial def neonIsLetRef(a:u64,b:u64):bool:=qL(a,b)
 partial def neonConst(a:u64,b:u64):bool:=qC(a,b)
 partial def neonIsStep(a:u64,b:u64,c:u64,d:u64):bool:=cell(a)=c&&(qQ(cell(a+2),b)&&qC(cell(a+3),d)||c=10&&qQ(cell(a+3),b)&&qC(cell(a+2),d))
