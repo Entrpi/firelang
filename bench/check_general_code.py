@@ -498,8 +498,26 @@ def parked_products():
     return PRODUCTS, [str(a), str(8 * 2 + 7 * (8 * 2))]
 
 
+# The ARM64 loop pass leaves out the result of a store when the store is the value of a let that nothing uses. A store
+# further inside such a let still needs its result.
+UNUSED = """partial def unused(m: MutBytes, n: u64, a: u64) : u64 requires byteLen(m) = 8 :=
+  if n = 0 then Bit.add(a, byteGet(m, 3)) else
+  let q := (let r := (let s := n; Bit.add(s, byteSet(m, 0, Bit.and(Bit.add(s, 1), 255)))); Bit.add(r, byteSet(m, 3, Bit.and(Bit.add(r, 1), 255))));
+  unused(m, n - 1, a)
+partial def start() : u64 :=
+  let b := byteBufSet64(byteBuf(8), 0, 5);
+  if byteBufLen(b) != 8 then 0 else unused(byteBufMutBytes(b), 9, 1)
+#eval start()
+"""
+
+
+def unused_store():
+    """The program and its expected output: in the last round r is 1 + 2, and byte 3 becomes r + 1."""
+    return UNUSED, [str(1 + (1 + 2) + 1)]
+
+
 FIXED = {'moved offsets': moved_offsets, 'connectives': connectives, 'captured lets': captured_lets,
-         'parked products': parked_products}
+         'parked products': parked_products, 'unused stores': unused_store}
 
 
 def variants():
