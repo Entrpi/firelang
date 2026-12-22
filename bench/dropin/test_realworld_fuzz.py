@@ -100,7 +100,11 @@ def assert_eq(label, cand_res, ref_res, sorted_out=False, check_stderr=False, st
 
 
 def apparent_du_oracle(cwd, args):
-    """Exact GNU `du -b` oracle: st_size for files, symlinks, dirs + hardlink dedup."""
+    """GNU `du -b` model (coreutils >= 9.2): st_size of regular files and symlinks, hardlink dedup.
+
+    Directories and other file types count 0. Before 9.2 GNU du also counted directory
+    st_size. `check_apparent_oracle` compares this model with the host du where it can.
+    """
     summarize = False
     emit_all = False
     total = False
@@ -143,11 +147,11 @@ def apparent_du_oracle(cwd, args):
                         lines.append(f'0\t{path_str}\n'.encode('utf-8', 'surrogateescape'))
                     return 0
                 seen.add(key)
-            size = st.st_size
+            size = st.st_size if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode) else 0
             if emit_root or (not summarize and emit_all and (max_depth is None or depth <= max_depth)):
                 lines.append(f'{size}\t{path_str}\n'.encode('utf-8', 'surrogateescape'))
             return size
-        size = st.st_size
+        size = 0
         base = path_str.rstrip('/') if path_str != '/' else '/'
         for name in os.listdir(Path(cwd) / path_str):
             child = f'{base}/{name}' if base != '/' else f'/{name}'
@@ -161,6 +165,22 @@ def apparent_du_oracle(cwd, args):
     if total:
         lines.append(f'{grand}\ttotal\n'.encode('utf-8'))
     return lines
+
+
+def host_du_counts_like_oracle(du, work):
+    """True when the host du has `-b` with coreutils >= 9.2 semantics (empty directory = 0)."""
+    empty = work / 'du_b_probe'
+    empty.mkdir()
+    r = subprocess.run([str(du), '-b', '-s', 'du_b_probe'], cwd=work, capture_output=True)
+    return r.returncode == 0 and r.stdout == b'0\tdu_b_probe\n'
+
+
+def check_apparent_oracle(du, cwd, args, env):
+    """Fail if the Python `du -b` model disagrees with the host GNU du on a real tree."""
+    ref = run(du, args, cwd, env)
+    model = b''.join(sorted(apparent_du_oracle(cwd, args)))
+    if ref.returncode != 0 or ref.stdout != model:
+        raise AssertionError(f'du -b oracle disagrees with host du on {args}: host={ref.stdout!r} model={model!r}')
 
 
 def gen_json_value(rng, depth):
@@ -815,6 +835,9 @@ def test_fdu(tools_dir, rng, env, work, quick):
     du = find_bin('/usr/bin/du', ('du',))
     if not du:
         raise SystemExit('reference du not found')
+    host_b = host_du_counts_like_oracle(du, work)
+    if not host_b:
+        print('fdu  : note: host du has no `-b` with coreutils >= 9.2 semantics; -b checked against the Python model only')
     t0 = time.monotonic()
     real_cases = 0
     fuzz_cases = 0
@@ -835,7 +858,9 @@ def test_fdu(tools_dir, rng, env, work, quick):
                 sorted_out=True,
             )
             real_cases += 1
-        # Apparent bytes (-b -s) checked against exact GNU `du -b` oracle.
+        # Apparent bytes (-b -s) checked against the GNU `du -b` model.
+        if host_b:
+            check_apparent_oracle(du, REPO_ROOT, ['-b', '-s', d], env)
         cand = run(fdu, ['-b', '-s', d], REPO_ROOT, env)
         if cand.returncode != 0:
             raise AssertionError(f'fdu real -b -s {d}: exit {cand.returncode} stderr={cand.stderr!r}')
@@ -865,6 +890,8 @@ def test_fdu(tools_dir, rng, env, work, quick):
                 verify_hardlink_du_invariants(f'fdu fuzz#{i} {fl}', cand.stdout, sort_lines(ref.stdout, f'fdu fuzz#{i} {fl} ref'), tdir)
             fuzz_cases += 1
         # Hardlink-dedup apparent-byte oracle checks.
+        if host_b:
+            check_apparent_oracle(du, tdir, ['-b', '-s', '.'], env)
         for bfl in [['-b', '-s'], ['-b', '-a', '-c']]:
             cand = run(fdu, [*bfl, '.'], tdir, env)
             if cand.returncode != 0:
