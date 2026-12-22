@@ -49,9 +49,9 @@ partial def ZQ():u64:=let a:=put(162,0);let b:=put(160,cell(151));let c:=a2("(pu
 -- solver on unknown. This changes the strategy, not the asserted formula.
 partial def smSolve(a:u64,m:u64):u64:=let n:=if m=154 then 161 else 294;let q:=if cell(n)!=0 then 0 else if m=154 then(let i:=solve(smWords(),m);solve(smCtz(),m))else solve(smInts(),m);let b:=cell(151);let c:=a2(a);let f:=a2(" (pop 1)");let g:=setByte(cell(150),cell(151),0);let d:=solve(cell(150)+cell(n),m);let e:=put(n,if d=0 then 0 else cell(160));let h:=put(151,b);d
 -- Unknown or malformed replies may have interrupted pop. Replay from e.
--- o: 1 is an optional rewrite, never retried. 2 needs a real model. Otherwise it
+-- o: 1 is an optional rewrite: a small budget, never retried. 2 needs a real model. Otherwise it
 -- is the message of an obligation. 159 != 0 keeps matrix proofs on bit-vectors.
-partial def smQuery(a:u64,o:u64):u64:=let i:=cell(155)!=0&&cell(159)=0;let t:=if i then smSolve("(check-sat)",293)else 0;let d:=if t=1||(i&&o=1)||(t=2&&o=2&&cell(295)=0)then t else smBits();let e:=put(151,a);d
+partial def smQuery(a:u64,o:u64):u64:=let i:=cell(155)!=0&&cell(159)=0;let t:=if i then smSolve(if o=1 then"(set-option :rlimit 300000) (check-sat) (set-option :rlimit 6000000)"else"(check-sat)",293)else 0;let d:=if t=1||(i&&o=1)||(t=2&&o=2&&cell(295)=0)then t else smBits();let e:=put(151,a);d
 partial def smBits():u64:=let b:=if cell(106)!=0||cell(108)!=0||cell(113)!=0||cell(118)!=0||cell(120)!=0 then 0 else if cell(159)=1 then(if cell(112)!=0 then 0 else"(check-sat-using (try-for (then simplify solve-eqs bit-blast sat) 50))")else if cell(155)=0 then 0 else if cell(112)=0 then"(check-sat-using (try-for (then simplify solve-eqs (using-params smt :bv.solver 2)) 40))"else"(check-sat-using (then simplify (if is-qfbv (try-for (then solve-eqs (using-params smt :bv.solver 2)) 40) fail)))";let c:=if b=0||sys_strlen(b)+8>8388608-cell(151)then 0 else smSolve(b,154);if c=0 then smSolve("(check-sat)",154)else c
 -- The integer BV tactic can report spurious counterexamples for arrays
 -- inside datatype-valued branches. Use the general solver for heap terms.
