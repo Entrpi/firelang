@@ -64,10 +64,13 @@ partial def xlFT(a:u64,n:u64):u64:=if n>=(if aP()then 6 else 16)then 32 else if 
 partial def xlAX():u64:=let n:=xlFT(cell(240),0);if n=32 then 32 else let a:=put(240,cell(240)+xlP2(n));n+16
 partial def xlFX(r:u64):u64:=if r<16 then 0 else let n:=r-16;let b:=xlP2(n);let a:=if cell(240)/b%2=1 then cell(240)-b else cell(240);put(240,a+if cell(242)/b%2=1&&a/b%2=0 then b else 0)
 partial def xlPU(e:u64):u64:=let c:=alloc(2);let a:=put(c,e)+put(c+1,cell(241));put(241,c)
-partial def xlKL(d:u64,e:u64):u64:=if d=0 then 0 else let a:=cell(d);let c:=xlKL(xl1(d),e);if xlUR(e,a)then(let b:=put(d+1,c);d)else let f:=xlFX(cell(a+13));c
+-- Two lets can share a register: let w:=v copies nothing. It is free only when
+-- no let that e still reads is in it.
+partial def xlLU(n:u64,r:u64,e:u64):bool:=n!=0&&(cell(cell(n)+13)=r&&xlUR(e,cell(n))||xlLU(xl1(n),r,e))
+partial def xlKL(d:u64,e:u64):u64:=if d=0 then 0 else let a:=cell(d);let c:=xlKL(xl1(d),e);if xlUR(e,a)then(let b:=put(d+1,c);d)else let f:=if xlLU(cell(241),cell(a+13),e)then 0 else xlFX(cell(a+13));c
 partial def xlDD(e:u64):u64:=put(241,xlKL(cell(241),e))
 -- Track used GPR lets the same way as XMM so overflow reuse will not clobber.
-partial def xlBind(e:u64,v:u64,f:u64):u64:=if xlUR(f,e)&&(xlXm(v)||v<16)then xlPU(e)else if xlXm(v)then xlFX(v)else 0
+partial def xlBind(e:u64,v:u64,f:u64):u64:=if xlUR(f,e)&&(xlXm(v)||v<16)then xlPU(e)else if xlXm(v)&&!xlLU(cell(241),v,f)then xlFX(v)else 0
 -- MOVQ xmm, gpr (toXmm) or MOVQ gpr, xmm. xmm is 0..15.
 partial def xlMQ(b:bool,c:u64,d:u64):u64:=let p:=a7(102);let a:=a7(72+c/8*4+d/8);let e:=bA(15,if b then 110 else 126);a7(192+c%8*8+d%8)
 partial def xlMovapd(d:u64,s:u64):u64:=let p:=a7(102);let a:=if d/8+s/8=0 then 0 else a7(64+d/8*4+s/8);let b:=bA(15,40);a7(192+d%8*8+s%8)
