@@ -229,7 +229,6 @@ partial def xlJF(e:u64,i:u64,h:u64):u64:=if(cell(e)=15||cell(e)=16)&&xlCC(e+2)=1
 -- 2^41-1 is the ByteBuf word-index guard used with 8*i+8 > len.
 partial def xlIsK(e:u64):bool:=cell(e)=1&&aA(xl1(e))=2199023255551
 partial def xlIL(e:u64):bool:=cell(e)=86||cell(e)=81
-partial def xlMI(e:u64):u64:=if cell(e)=19&&xlIsK(xl3(e))then xl2(e)else 0
 -- bitMul(x, 8) / x * 8 → x.
 partial def xlT8D(e:u64):u64:=if e=0 then 0 else let o:=cell(e);if o!=12&&o!=144&&o!=139 then 0 else let a:=xl2(e);let b:=if o=12 then xl3(e)else xl5(a);if o=139 then(if xlSm(b)=3 then a else 0)else if xlSm(b)=8 then a else if xlSm(a)=8 then b else 0
 partial def xlTimes8(e:u64):u64:=xlT8D(xlU(e))
