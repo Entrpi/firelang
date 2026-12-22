@@ -2657,6 +2657,26 @@ partial def main(m: MutBytes, i: u64, n: u64, a: u64, b: u64) : u64
   if Float.cmp(b, b) = 0 then z else
   main(m, Bit.add(i, 1), n, z, a)
 ''', [(((bytes(64), bytes(64)), 0, n, _guard_f64(3.0), _guard_f64(5.0)), w) for n, w in ((0, _guard_f64(5.0)), (1, _guard_f64(3.0)), (2, 0), (5, 0))]),
+    # x64: setting a bit in place gives no result, so it is only for a store whose result is unused, and
+    # only j >> 3 is the byte of bit j.
+    'bit_set_result': ('''
+partial def main(s: MutBytes, j: u64, k: u64) : u64 :=
+  if j < 3 then k else
+  let i := Bit.shr(j, 3);
+  if i >= byteLen(s) then 999 else
+  let u := byteSet(s, i, Bit.or(byteGet(s, i), Bit.shl(1, Bit.and(j, 7))));
+  main(s, Bit.sub(j, 1), Bit.add(Bit.mul(k, 3), u))
+''', [(((bytes((x * 37 + 11) & 255 for x in range(16)), bytes.fromhex('fb33557a9fc4e90e33587da2c7ec1136')), 9, 2), 73076),
+      (((bytes((x * 37 + 11) & 255 for x in range(16)), bytes.fromhex('fbff577a9fc4e90e33587da2c7ec1136')), 18, 1), 1974918038)]),
+    'bit_set_minus': ('''
+partial def main(s: MutBytes, j: u64, k: u64) : u64 :=
+  if j < 3 then k else
+  let i := j - 3;
+  if i >= byteLen(s) then 999 else
+  let u := byteSet(s, i, Bit.or(byteGet(s, i), Bit.shl(1, Bit.and(j, 7))));
+  main(s, Bit.sub(j, 1), Bit.add(Bit.mul(k, 3), 1))
+''', [(((bytes((x * 37 + 11) & 255 for x in range(16)), bytes.fromhex('0b30757a9fc5eb0e33587da2c7ec1136')), 9, 2), 5467),
+      (((bytes((x * 37 + 11) & 255 for x in range(16)), bytes.fromhex('0b30757a9fc5eb0e3b587de2c7ed1336')), 18, 1), 64570081)]),
     # ARM64: a loaded word must not be parked in the register that holds the address of the store it is for.
     'store_address': ('''
 partial def main(m: MutBytes, i: u64, j: u64, k: u64) : u64
