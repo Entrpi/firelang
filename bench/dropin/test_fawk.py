@@ -274,6 +274,35 @@ def run_suite(candidate):
             ('exit code from END', ['END { exit NR }', 'file1.txt'], None),
         ]
 
+        # Input is read in blocks of 64 bytes: put the ends of records and fields at every place in one.
+        blocks = {
+            'blanks.txt': ''.join(' ' * (i % 3) + 'a' * (i % 71) + ' \t'[i % 2] * (1 + i % 4) + 'b' * (i % 67) + ' 7\n' for i in range(600)),
+            'commas.csv': ''.join('a' * (i % 71) + ',' + 'b' * (i % 67) + ',' * (i % 3) + str(i) + '\n' for i in range(600)),
+            'texts.txt': ''.join('x' * i + 'lib/longname.so.1.2' + 'y' * (199 - i) + '\n' + 'x' * i + 'lib/longnamf.so.x\n' for i in range(200)),
+        }
+        for name, text in blocks.items():
+            (work / name).write_text(text)
+        in_blocks = [
+            ('first field', ['{ print $1 }', 'blanks.txt']),
+            ('last field', ['{ n[$NF]++ } END { print n[7], NR }', 'blanks.txt']),
+            ('all fields', ['{ $1 = $1; print NF, $0 }', 'blanks.txt']),
+            ('a field past the last', ['{ print $2, $5 "." }', 'blanks.txt']),
+            ('NF in END', ['END { print NF, $0 }', 'blanks.txt']),
+            ('commas', ['-F,', '{ print $2, NF; s += $NF } END { print s }', 'commas.csv']),
+            ('one byte ends fields and records', ['-F,', 'BEGIN { RS = "," } { print NF, $1 }', 'commas.csv']),
+            ('separator changed on the way', ['NR == 50 { FS = "," } NR == 90 { FS = "a" } { print NF, $2 }', 'commas.csv']),
+            ('short literal', ['/so.x/ { n++ } END { print n, NR }', 'texts.txt']),
+            ('long literal', ['/longname\\.so/ { print NR }', 'texts.txt']),
+            ('literal before a pattern', ['/lib\\/.*\\.so(\\.[0-9]+)+/ { print NR, length($0) }', 'texts.txt']),
+            ('literal in a field', ['$1 ~ /name\\.so\\.1/ { print index($0, "lib"), match($0, /so\\.[0-9]/) }', 'texts.txt']),
+            ('substitution', ['{ print gsub(/b+/, "<&>"), $0 }', 'blanks.txt']),
+        ]
+        cases += [('blocks: ' + label, args, None) for label, args in in_blocks]
+
+        # Powers and trigonometry are computed in fawk itself.
+        maths = 'BEGIN { for (i = -9; i <= 9; i++) print 2 ^ i, i ^ 3, (i / 4) ^ 5, sin(i / 2), cos(i / 2), atan2(i, 3), exp(i), log(i + 10) }'
+        cases.append(('maths', [maths], None))
+
         # The OS shim has no call for the environment, so fawk can only read it where /proc has it.
         if Path('/proc/self/environ').exists():
             cases.append(('ENVIRON', ['BEGIN { print ENVIRON["LC_ALL"], length(ENVIRON["no_such_name"]) }'], None))
