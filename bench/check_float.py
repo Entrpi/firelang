@@ -60,7 +60,7 @@ partial def keep(i: u64, a: u64, b: u64) : u64 :=
 partial def select(i: u64, a: u64, b: u64) : u64 :=
   if i = 0 then Float.add(a, b) else select(i - 1, b, (if Float.cmp(b, a) = 0 then b else a))
 partial def alias(i: u64, n: u64, a: u64, b: u64, s: u64, t: u64) : u64 :=
-  if i >= n then a else let v := Float.mul(t, a); let w := v; alias(i + 1, n, s, a, v, t)
+  if i >= n then a else let v := Float.mul(t, a); let w := v; alias(i + 1, n, v, Float.add(b, s), s, t)
 #eval seven(%d, %d, %d, %d)
 #eval loop(1, %d, %d, %d, 0)
 #eval deep(1, %d, %d, %d)
@@ -70,7 +70,7 @@ partial def alias(i: u64, n: u64, a: u64, b: u64, s: u64, t: u64) : u64 :=
 #eval select(1, %d, %d)
 #eval alias(0, 2, %d, %d, %d, %d)
 ''' % (E1, E1, E2, E2 ^ 1 << 63, E1, E2, E1, *map(bits, (100.0, 1.0, 2.0, 1.0, 5.0, 1.0, 5.0, 1.0, 3.0, 5.0, 3.0, 5.0, 7.0, 2.0)))
-FIXED_RESULTS = ['7', '0', *(str(bits(x)) for x in (115.0, 55.0, -4.0, 1.0, 8.0, 6.0))]
+FIXED_RESULTS = ['7', '0', *(str(bits(x)) for x in (115.0, 55.0, -4.0, 1.0, 8.0, 12.0))]
 
 # The inner loop of a matrix product, which has a vector form.
 ROW = '''partial def row(c: MutBytes, b: MutBytes, coff: u64, boff: u64, j: u64, x: u64) : u64
