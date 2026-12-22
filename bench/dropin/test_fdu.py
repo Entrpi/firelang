@@ -193,6 +193,7 @@ def build_fixtures(root):
     os.symlink('.', links / 'a' / 'self')
     os.symlink('a/b/data', links / 'to_file')
     os.symlink('../tree', links / 'to_tree')
+    os.symlink('../empty_dir', links / 'to_empty')
 
     odd = root / 'odd names'
     odd.mkdir()
@@ -213,7 +214,8 @@ GNU_FLAGS = [
     ['-k', '-L'], ['-k', '-L', '-a'], ['-k', '-L', '-l'], ['-k', '--dereference', '-c'],
     ['-m'], ['-m', '-a'], ['-h'], ['-h', '-a'], ['-h', '-a', '-l'], ['--si', '-a'], ['--human-readable'],
     ['-b'], ['-b', '-a'], ['--bytes', '-c'], ['--apparent-size', '-k', '-a'], ['--apparent-size', '-h', '-a'],
-    ['--inodes'], ['--inodes', '-a'], ['--inodes', '-S'], ['--inodes', '-c', '-h'],
+    ['--inodes'], ['--inodes', '-a'], ['--inodes', '-S'], ['--inodes', '-c', '-h'], ['--inodes', '-b'],
+    ['--inodes', '-BkB'], ['--inodes', '-a', '-BMiB'], ['--inodes', '-BM'],
     ['-B', '1'], ['-B1000'], ['-B', '1K', '-a'], ['-BK'], ['-BM', '-a'], ['-BMB'], ['-BkB'], ['-BKiB'], ['-Bk'],
     ['-B', '3KB'], ['-B', '0x400'], ['-B', '02000'], ['-B', 'human-readable', '-a'], ['-B', 'si', '-a'],
     ['--block-size=G'], ['--block-size=512', '-a'], ['--block-size', '100'],
@@ -232,7 +234,7 @@ GNU_FLAGS = [
 GNU_ROOTS = [
     ['tree'], ['hl_deep'], ['hl_a', 'hl_b'], ['tree/sub1', 'tree', 'tree/sub1/deep'], ['hl_deep/x', 'hl_deep'],
     ['hl_deep/f3', 'hl_deep', 'hl_deep/z/k3'], ['tree/', 'tree//'], ['links'], ['links/to_tree', 'tree'],
-    ['./odd names'], ['empty_dir'], ['tree/small.txt', 'tree/small.txt'],
+    ['./odd names'], ['empty_dir'], ['empty_dir//', 'hl_a/'], ['links/to_empty/'], ['tree/small.txt', 'tree/small.txt'],
 ]
 # Exit status and stdout only: the messages differ in the program name and some details.
 GNU_ERRORS = [
@@ -291,6 +293,32 @@ def run_gnu_cases(candidate, gnu_du, work, env):
     for extra in UNIT_ENVIRONMENTS:
         for args in (['tree'], ['-a', 'tree'], ['-k', 'tree'], ['--apparent-size', '-a', 'tree'], ['--inodes', 'tree']):
             passed += check(args, more_env=extra)
+    for args in (['tree', '-a'], ['-a', '--', 'tree', '-k'], ['-a', '--exclude=[^s]*', 'tree/sub1'], ['-a', '--exclude=[!s]*', 'tree/sub1']):
+        passed += check(args, more_env={'POSIXLY_CORRECT': '1'})
+
+    # Above 10,000 entries GNU du goes by inode, unless the filesystem is tmpfs or a network one.
+    large = work.parent / 'large'
+    large.mkdir()
+    for i in range(10100):
+        name = large / f'{i * 7919 % 10007:05d}{i}'
+        if i % 101 == 5:
+            name.mkdir()
+        elif i % 10 == 7:
+            os.link(last, name)
+        else:
+            name.write_bytes(b'l' * (i % 3))
+            last = name
+    for args in (['-k', '-a', 'large'], ['-k', 'large'], ['-k', '-a', '-L', '--exclude=*3', 'large']):
+        passed += check(args, cwd=work.parent)
+
+    # Output that cannot be written.
+    for args in (['tree'], ['-a', 'large'], ['--version'], ['nope']):
+        for redirect in ('> /dev/full', '>&-'):
+            codes = [subprocess.run(['sh', '-c', f'exec "$0" "$@" {redirect}', str(tool), *args], cwd=work.parent, env=env, stderr=subprocess.DEVNULL).returncode
+                     for tool in (gnu_du, candidate)]
+            if codes[0] != codes[1]:
+                raise AssertionError(f'{args!r} {redirect}: exit {codes[1]}, expected {codes[0]}')
+            passed += 1
 
     # Paths longer than PATH_MAX: both open directories relative to their parents.
     deep = work.parent / 'deep'
