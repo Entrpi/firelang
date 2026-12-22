@@ -292,8 +292,8 @@ def workloads(split, threads):
     grep('only-matching', ['-o', '-E', r'[A-Za-z0-9._-]+@[A-Za-z0-9.-]+', 'packages.txt'],
          ['-o', r'[A-Za-z0-9._-]+@[A-Za-z0-9.-]+', 'packages.txt'])
     # -I / rg's default: neither prints a "binary file matches" notice. -uu makes rg search what grep -r does.
-    grep('tree-list', ['-r', '-l', '-I', '-F', lit, 'tree'], ['-uu', '-l', '-F', lit, 'tree'], unordered=True)
-    grep('tree-lines', ['-r', '-I', '-F', rare, 'tree'], ['-uu', '--no-heading', '-F', rare, 'tree'], unordered=True)
+    grep('tree-list', ['-j', j, '-r', '-l', '-I', '-F', lit, 'tree'], ['-uu', '-l', '-F', lit, 'tree'], unordered=True)
+    grep('tree-lines', ['-j', j, '-r', '-I', '-F', rare, 'tree'], ['-uu', '--no-heading', '-F', rare, 'tree'], unordered=True)
 
     def fd(name, args):
         args = ['-j', j, *args]
@@ -308,7 +308,7 @@ def workloads(split, threads):
     fd('type-depth', ['-t', 'd', '-d', '4', '.', 'tree'])
 
     def du(name, args):
-        add('fdu', 'du-' + name, args, ['du', *args], blood=['-j', j, *args], unordered=True)
+        add('fdu', 'du-' + name, ['-j', j, *args], ['du', *args], unordered=True)
 
     du('summary', ['-s', '-k', 'tree'])
     du('directories', ['-k', 'tree'])
