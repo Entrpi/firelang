@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -574,6 +575,19 @@ static void test_float_parse_parity(void) {
 }
 
 static void test_wave3a_os(const char *root) {
+    /* now: seconds since the epoch */
+    uint64_t before = (uint64_t)time(NULL), now = fire_os_now();
+    CHECK(now >= before && now <= (uint64_t)time(NULL));
+
+    /* environ: every NAME=value with its NUL, after what the buffer already holds */
+    CHECK(setenv("FIRE_OS_TEST", "one two", 1) == 0);
+    FireByteBuf *env = fire_os_buf_push(fire_os_buf_alloc(0), 'x');
+    uint64_t vars = fire_os_environ(env), nuls = 0;
+    for (uint64_t k = 0; k < env->len; ++k) nuls += env->data[k] == 0;
+    CHECK(vars > 0 && nuls == vars && env->data[0] == 'x' && env->data[env->len - 1] == 0);
+    CHECK(memmem(env->data, env->len, "\0FIRE_OS_TEST=one two", 22) != NULL || strcmp((char *)env->data + 1, "FIRE_OS_TEST=one two") == 0);
+    fire_os_buf_free(env);
+
     /* getcwd */
     FireByteBuf *cwd = fire_os_buf_alloc(4);
     CHECK(fire_os_getcwd(cwd) == 0 && cwd->len > 0 && cwd->data[0] == '/');

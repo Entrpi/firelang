@@ -679,6 +679,13 @@ NEGATIVE_CASES = [
     ('Io.getcwd missing cap',
      'def main() : u64 := let b := byteBuf(0); try Io.getcwd(mutBuf(b)) catch Io.Invalid then 0 catch Io.Failure then 0',
      'requires uses [Io]'),
+    ('Io.now missing cap', 'def main() : u64 := Io.now()', 'requires uses [Io]'),
+    ('Cli.environ missing cap',
+     'def main() : u64 := let b := byteBuf(0); Cli.environ(mutBuf(b))',
+     'requires uses [Cli]'),
+    ('Cli.environ forgets the old length',
+     'def main() : u64 uses [Cli] := let b := byteBuf(0); let n := Cli.environ(mutBuf(b)); byteBufGet(b, 0)',
+     'cannot prove ByteBuf index < length'),
     ('Dir.readnames missing handlers',
      'def main() : u64 uses [Dir] := let b := byteBuf(0); Dir.readnames(0, mutBuf(b))',
      'unhandled error Io.Invalid'),
@@ -705,6 +712,23 @@ def test_negative_cases():
         res = subprocess.run([str(FIREC), '--check'], input=src + '\n', capture_output=True, text=True)
         assert res.returncode != 0, f'{name}: unexpectedly compiled cleanly'
         assert expected in res.stderr, f'{name}: expected {expected!r}, got {res.stderr.strip()!r}'
+
+
+def test_operation_numbers():
+    """No two operations of one family may share a number; a merge can introduce that silently."""
+    text = '\n'.join(f.read_text() for f in sorted((ROOT / 'bootstrap').glob('*.fire')))
+    families = {'nodes': ('arrOp', 'atomOp', 'bbMatchOp', 'bitOp', 'sliceOp'),
+                'services': ('osOp', 'serviceOp', 'serviceOpF32', 'serviceOpMetal', 'serviceOpSys')}
+    for family, tables in families.items():
+        seen = {}
+        for table in tables:
+            body = re.search(rf'^(?:partial )?def {table}\(.*$', text, re.M).group(0)
+            found = [(int(n), name) for name, n in re.findall(r'a6\(\w+,"([^"]+)"\)then (\d+)\b', body)]
+            for base, names in re.findall(r'svK\(\w+,(\d+),([^)]*)\)', body):
+                found += [(int(base) + i, n.strip('"')) for i, n in enumerate(names.split(',')) if n != '0']
+            assert len(found) >= 3, f'{table}: the pattern no longer matches the source'
+            for number, name in found:
+                assert seen.setdefault(number, name) == name, f'{family}: {name} and {seen[number]} are both {number}'
 
 
 def test_target_constant():
@@ -967,7 +991,18 @@ partial def main() : u64 uses [Cli, Io, Dir] :=
   let rest := readnamesTry(nh, mutBuf(nb));
   let cnh := closeTry(nh);
   let stale := readnamesTry(nh, mutBuf(nb));
-  if !okName || rest != 0 || byteBufLen(nb) != 24 || cnh != 0 || stale != 0 then 19 else 0
+  if !okName || rest != 0 || byteBufLen(nb) != 24 || cnh != 0 || stale != 0 then 19 else
+
+  let env := byteBufPush(byteBuf(0), 120);
+  let vars := Cli.environ(mutBuf(env));
+  if vars != 1 || byteBufLen(env) != 8 || byteBufGet(env, 0) != 120 || byteBufGet(env, 6) != 118 || byteBufGet(env, 7) != 0 then 20 else
+
+  -- A file made just before this program ran is no more than a day old.
+  let made := statNew();
+  let me := try Io.lstat(lit("mapped.txt"), mutStat(made))
+            catch Io.Missing then 21 catch Io.Denied then 21 catch Io.Invalid then 21 catch Io.Failure then 21;
+  let now := Io.now();
+  if now < statMtime(made) || now - statMtime(made) > 86400 then 22 else 0
 '''
 
 
@@ -977,7 +1012,7 @@ def test_wave3a(work):
     (wdir / 'mapped.txt').write_bytes(b'hello-world')
 
     def check_w3a(exe, prefix):
-        res = subprocess.run([*prefix, str(exe)], cwd=str(wdir), capture_output=True, text=True)
+        res = subprocess.run([*prefix, str(exe)], cwd=str(wdir), env={'NAME': 'v'}, capture_output=True, text=True)
         assert res.returncode == 0, f'{prefix} wave3a failed ({res.returncode}):\n{res.stdout}\n{res.stderr}'
         assert res.stdout == 'hello!', repr(res.stdout)
 
@@ -992,6 +1027,8 @@ def test_wave3a(work):
     assert 'fire_os_map_file [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'fire_os_dir_readbulk [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'fire_os_dir_readnames [standard: runtime/os.c]' in ax.stdout, ax.stdout
+    assert 'fire_os_environ [standard: runtime/os.c]' in ax.stdout, ax.stdout
+    assert 'fire_os_now [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'non_standard_symbols: none\n' in ax.stdout, ax.stdout
     # Pure inline ByteBuf + Float.* should emit no fire_f64_* / inline fire_os_buf_* calls
     pure_inl = work / 'pure_inl.fire'
@@ -2381,6 +2418,7 @@ def main():
         test_parfor_os(work)
         test_wait_with_os(work)
         test_negative_cases()
+        test_operation_numbers()
         test_target_constant()
         test_axioms(work)
         linux_ok = test_linux_cross_builds(work)

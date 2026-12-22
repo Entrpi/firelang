@@ -94,6 +94,7 @@ void fire_os_init_args(int argc, char **argv);
 uint64_t fire_os_argc(void);
 const char *fire_os_argv_raw(uint64_t index);
 FireByteBuf *fire_os_arg_copy(uint64_t index, FireByteBuf *dst);
+uint64_t fire_os_environ(FireByteBuf *dst);
 _Noreturn void fire_os_exit(uint64_t code);
 
 /* ByteBuf */
@@ -129,6 +130,7 @@ uint64_t fire_os_lstat(const FireBytes *path, FireStat *out);
 uint64_t fire_os_fstatat(uint64_t dirfd, const FireBytes *path, FireStat *out, uint64_t flags);
 uint64_t fire_os_isatty(uint64_t fd);
 uint64_t fire_os_cpus(void);
+uint64_t fire_os_now(void);
 
 /* Dir */
 FireBuffer *fire_os_opendir(const FireBytes *path);

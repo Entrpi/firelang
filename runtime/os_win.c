@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <windows.h>
 #include <shellapi.h>
 
@@ -286,6 +287,18 @@ static int utf8(FireByteBuf *b, const wchar_t *w, int len) {
     b->len = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, len, (char *)b->data, n, NULL, NULL);
     return b->len != 0;
 }
+uint64_t fire_os_environ(FireByteBuf *dst) {
+    wchar_t *all = GetEnvironmentStringsW(); uint64_t count = 0;
+    for (wchar_t *e = all; e && *e; e += wcslen(e) + 1) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, e, -1, NULL, 0, NULL, NULL);
+        if (*e == L'=' || n <= 0) continue; /* the per-drive directories are not variables */
+        uint64_t at = dst->len;
+        fire_os_buf_grow(dst, at + (uint64_t)n);
+        WideCharToMultiByte(CP_UTF8, 0, e, -1, (char *)dst->data + at, n, NULL, NULL); ++count;
+    }
+    if (all) FreeEnvironmentStringsW(all);
+    return count;
+}
 uint64_t fire_os_getcwd(FireByteBuf *dst) {
     if (!dst) return FIRE_OS_ERR_INVALID;
     DWORD n = GetCurrentDirectoryW(0, NULL);
@@ -325,6 +338,7 @@ uint64_t fire_os_fstatat(uint64_t d, const FireBytes *p, FireStat *out, uint64_t
 }
 uint64_t fire_os_lstat(const FireBytes *p, FireStat *out) { return fire_os_fstatat(FIRE_OS_AT_FDCWD, p, out, FIRE_AT_SYMLINK_NOFOLLOW); }
 uint64_t fire_os_cpus(void) { DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS); return n ? n : 1; }
+uint64_t fire_os_now(void) { return (uint64_t)time(NULL); }
 uint64_t fire_os_isatty(uint64_t fd) {
     HANDLE h = borrow(fd); DWORD mode;
     if (h == INVALID_HANDLE_VALUE) return 0;
