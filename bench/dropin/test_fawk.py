@@ -279,7 +279,11 @@ def run_suite(candidate):
             'blanks.txt': ''.join(' ' * (i % 3) + 'a' * (i % 71) + ' \t'[i % 2] * (1 + i % 4) + 'b' * (i % 67) + ' 7\n' for i in range(600)),
             'commas.csv': ''.join('a' * (i % 71) + ',' + 'b' * (i % 67) + ',' * (i % 3) + str(i) + '\n' for i in range(600)),
             'texts.txt': ''.join('x' * i + 'lib/longname.so.1.2' + 'y' * (199 - i) + '\n' + 'x' * i + 'lib/longnamf.so.x\n' for i in range(200)),
+            # Records of 16 bytes fill the input buffer the same way each time it is used again.
+            'same.txt': ''.join('k%07d %06d\n' % (i * 7919 % 1000003, i * 104729 % 1000003) for i in range(40000)),
         }
+        for i in (1, 2, 3):
+            blocks[f'key{i}.txt'] = f'k{i} {i + 10}\nx y\n'
         for name, text in blocks.items():
             (work / name).write_text(text)
         in_blocks = [
@@ -296,8 +300,32 @@ def run_suite(candidate):
             ('literal before a pattern', ['/lib\\/.*\\.so(\\.[0-9]+)+/ { print NR, length($0) }', 'texts.txt']),
             ('literal in a field', ['$1 ~ /name\\.so\\.1/ { print index($0, "lib"), match($0, /so\\.[0-9]/) }', 'texts.txt']),
             ('substitution', ['{ print gsub(/b+/, "<&>"), $0 }', 'blanks.txt']),
+            ('a key of two arrays', ['{ a[$1]++; b[$1] += $2; c[$2]++; d[$2] = $1 } END { for (k in a) { n++; s += b[k]; if (d[b[k] + 0] == "") m++ } for (k in d) { if (c[k] != 1) e++; t += substr(d[k], 2) * (k % 97) } print n, s, m + 0, e + 0, t }', 'same.txt']),
+            # The next key looked up is at the same place of the input buffer as the last one, over several
+            # files that start alike, then over one that fills the buffer several times.
+            ('a key per file', ['FNR == 1 { a[$1]++ } END { print a["k1"], a["k2"], a["k3"] }', 'key1.txt', 'key2.txt', 'key1.txt', 'key3.txt']),
+            ('a number per file', ['FNR == 1 { a[$2]++ } END { print a[11], a[12], a[13] }', 'key1.txt', 'key2.txt', 'key1.txt', 'key3.txt']),
+            ('a key per buffer', ['NR % 8192 == 1 { a[$1] = NR } END { for (k in a) t += a[k] * substr(k, 2); print t }', 'same.txt']),
+            ('a number per buffer', ['NR % 8192 == 1 { a[$2] = NR } END { for (k in a) t += a[k] * k; print t }', 'same.txt']),
+            ('keys from two inputs', ['{ a[$1]++; if ((getline x < "same.txt") > 0) { split(x, y); b[y[1]]++; if (y[1] != $1 || a[$1] != b[$1]) bad++ } } END { print NR, bad + 0 }', 'same.txt']),
+            ('gsub on a field and the record at the end', ['{ gsub(/[0-9]+/, "#", $2) } END { print; print NF, $1, $2 }', 'same.txt']),
         ]
         cases += [('blocks: ' + label, args, None) for label, args in in_blocks]
+
+        # fawk enlarges its memory as it goes: pass the first sizes of arrays, records, texts and operands.
+        (work / 'wide.txt').write_text(','.join(str(i) for i in range(300000)) + '\nx,y\n')
+        cases += [
+            ('large: numbers as keys', ['BEGIN { for (i = 0; i < 300000; i++) a[i] = i * i; for (i in a) s += a[i]; print s, length(a) }'], None),
+            ('large: texts as keys', ['BEGIN { for (i = 0; i < 300000; i++) a["key" i] = "v" i; for (k in a) n += length(a[k]); print n, length(a) }'], None),
+            ('large: counts', ['BEGIN { for (i = 0; i < 300000; i++) a[i % 150000]++; for (i in a) s += a[i]; print s, length(a) }'], None),
+            ('large: elements made by reading them', ['BEGIN { for (i = 0; i < 300000; i++) if (a[i] == "") n++; print n, length(a) }'], None),
+            ('large: split', ['{ n = split($0, a, ","); print n, a[1], a[n] }', 'wide.txt'], None),
+            ('large: fields', ['-F,', '{ $2 = "z"; print NF, $NF, length($0); for (i = 1; i <= NF; i++) s += $i; print s }', 'wide.txt'], None),
+            ('large: text', ['BEGIN { for (i = 0; i < 500000; i++) s = s "xy"; t = s s s; print length(t), index(t, "yy"), toupper(substr(t, 1500000, 4)) }'], None),
+            ('large: recursion', ['function d(n) { return n == 0 ? 0 : 1 + d(n - 1) } BEGIN { print d(50000) }'], None),
+            ('large: a record from standard input', ['{ n++ } END { print n, length($0), substr($0, 5000000) }'], b'x' * 5000001),
+            ('large: operands', ['BEGIN { print ARGC, length(ARGV), ARGV[1], ARGV[70000] }', *(f'x={i}' for i in range(70000))], None),
+        ]
 
         # Powers and trigonometry are computed in fawk itself.
         maths = 'BEGIN { for (i = -9; i <= 9; i++) print 2 ^ i, i ^ 3, (i / 4) ^ 5, sin(i / 2), cos(i / 2), atan2(i, 3), exp(i), log(i + 10) }'
