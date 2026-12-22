@@ -212,6 +212,20 @@ partial def release(m: MutBytes, k: u64, p: u64) : u64
   let q2 := byteSet64(m, sFree() + c * 8, p);
   if k = 1 then release(m, k, 0) else 0
 
+-- Makes the block at p fit n bytes without moving it, which is possible while it is the last one in the
+-- heap. Returns 1, or 0 if it stays as it was.
+partial def stretch(m: MutBytes, k: u64, p: u64, n: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let size := Bit.shr(byteGet64(m, Bit.and(Bit.sub(p, 8), k)), 8);
+  if Bit.add(p, size) != byteGet64(m, sHeap()) then 0 else
+  let c := classOf(n);
+  let e := Bit.add(p, classSize(c));
+  if classSize(c) < size || e > byteGet64(m, sLimit()) then 0 else
+  let q1 := byteSet64(m, Bit.and(Bit.sub(p, 8), k), Bit.or(Bit.shl(classSize(c), 8), c));
+  let q2 := byteSet64(m, sHeap(), e);
+  1
+
 -- Usable bytes of a block.
 def blockSize(m: MutBytes, k: u64, p: u64) : u64
   requires okMem(byteLen(m), k)
@@ -989,12 +1003,13 @@ partial def appendGrow(m: MutBytes, k: u64, at: u64, s: u64) : u64
   let p := Bit.and(byteGet64(m, Bit.and(at, k)), k);
   let old := byteGet64(m, Bit.and(p, k));
   let total := Bit.add(spanLen(old), spanLen(s));
-  let g := alloc(m, k, Bit.add(Bit.shl(total, 1), 16));
-  let q1 := fillBlock(m, k, g, old);
+  let stays := stretch(m, k, p, Bit.add(Bit.shl(total, 1), 16));
+  let g := if stays = 1 then p else alloc(m, k, Bit.add(Bit.shl(total, 1), 16));
+  let q1 := if stays = 1 then 0 else fillBlock(m, k, g, old);
   let q2 := copyWords(m, k, Bit.add(Bit.add(g, 8), spanLen(old)), spanOff(s), Bit.add(spanOff(s), spanLen(s)));
   let q3 := byteSet64(m, Bit.and(g, k), span(Bit.add(g, 8), total));
   let q4 := byteSet64(m, Bit.and(at, k), Bit.or(tagOwned(), g));
-  release(m, k, p)
+  if stays = 1 then 0 else release(m, k, p)
 
 -- Appends a span to the string variable at `at` in place, growing its block geometrically.
 partial def appendTo(m: MutBytes, k: u64, at: u64, s: u64) : u64
@@ -7752,10 +7767,12 @@ partial def makeSpace(m: MutBytes, k: u64) : u64
   let have := Bit.sub(end, pos);
   let grown := Bit.shl(have, 1) > cap;
   if grown && !spare(m, k, Bit.shl(cap, 2)) then 0 else
-  let to := if grown then alloc(m, k, Bit.add(Bit.shl(cap, 1), 16)) else buf;
+  let size := Bit.add(Bit.shl(cap, 1), 16);
+  let moves := grown && stretch(m, k, buf, size) = 0;
+  let to := if moves then alloc(m, k, size) else buf;
   -- A record that comes in many small reads stays where it is.
   let q0 := if to != pos then copyWords(m, k, to, pos, end) else 0;
-  let q1 := if grown then release(m, k, buf) else 0;
+  let q1 := if moves then release(m, k, buf) else 0;
   let q2 := byteSet64(m, sInBuf(), to);
   let q3 := byteSet64(m, sInCap(), if grown then Bit.shl(cap, 1) else cap);
   let q4 := byteSet64(m, sInPos(), to);
@@ -8047,15 +8064,6 @@ partial def standard(b: Bytes) : u64 :=
 
 partial def openInput(path: Bytes) : u64 uses [Io] := if standard(path) = 1 then 0 else openPath(path, Io.O_RDONLY)
 
--- Seconds since the epoch, taken from a file the kernel creates on the spot; 0 where there is none.
-partial def clock() : u64 uses [Io] :=
-  let fd := openPath(lit("/proc/self/stat"), Io.O_RDONLY);
-  if fd = never() then 0 else
-  let s := statNew();
-  let q := try Io.fstat(fd, mutStat(s)) catch Io.Invalid then 1 catch Io.Failure then 1;
-  let c := closeFd(fd);
-  if q = 0 then statMtime(s) else 0
-
 -- Whether the kernel has /proc, which tells Linux from the BSDs and macOS.
 partial def hasProc() : bool uses [Io] :=
   let fd := openPath(lit("/proc/self/stat"), Io.O_RDONLY);
@@ -8141,7 +8149,7 @@ partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
     let w := detach(byteBufMutBytes(done), k, s);
     drive(done, k)
   else if why = exitFlushAll() then drive(flushAll(mem, k), k)
-  else if why = exitTime() then drive(setWord(mem, sNow(), Float.fromU64(clock())), k)
+  else if why = exitTime() then drive(setWord(mem, sNow(), Float.fromU64(Io.now())), k)
   else if why = exitFatal() then
     let out := flushAll(mem, k);
     let text := word(byteBufBytes(out), sErrText());
@@ -8278,22 +8286,20 @@ partial def keepEnviron(mem: ByteBuf, p: u64, e: u64) : ByteBuf :=
   let at := fillEnviron(byteBufMutBytes(mem), k, p, e);
   if at = never() then mem else keepEnviron(enlarge(mem, biggerMask(k, 0)), at, e)
 
--- ENVIRON as the kernel shows it; empty where /proc does not exist.
-partial def readEnviron(mem: ByteBuf, fd: u64, lo: u64, hi: u64, at: u64) : ByteBuf uses [Io] :=
-  let n := if at < hi && hi <= byteBufLen(mem) then
-      readSome(fd, byteBufMut(mem, at, hi)) else 0;
-  if n != 0 && n != never() then readEnviron(mem, fd, lo, hi, Bit.add(at, n)) else
-  let c := closeFd(fd);
-  keepEnviron(mem, lo, at)
+partial def copyEnviron(mem: ByteBuf, vars: ByteBuf) : ByteBuf :=
+  let k := maskOf(byteBufLen(mem));
+  if !okMem(byteBufLen(mem), k) then mem else
+  let s := textBlock(byteBufMutBytes(mem), k, byteBufBytes(vars));
+  keepEnviron(mem, spanOff(s), Bit.add(spanOff(s), spanLen(s)))
 
-partial def environ(mem: ByteBuf) : ByteBuf uses [Io] :=
+-- Fills ENVIRON if the program uses it.
+partial def environ(mem: ByteBuf) : ByteBuf uses [Cli] :=
   let k := maskOf(byteBufLen(mem));
   if !okMem(byteBufLen(mem), k) then mem else
   if !usesEnviron(byteBufMutBytes(mem), k) then mem else
-  let fd := openPath(lit("/proc/self/environ"), Io.O_RDONLY);
-  if fd = never() then mem else
-  let p := alloc(byteBufMutBytes(mem), k, 2097152);
-  readEnviron(mem, fd, p, Bit.add(p, 2097152), p)
+  let vars := byteBuf(0);
+  let n := Cli.environ(mutBuf(vars));
+  copyEnviron(withRoom(mem, Bit.shl(byteBufLen(vars), 1)), vars)
 
 -- Sets everything up in an arena with mask k and runs; starts over with a larger one if the
 -- program does not fit.

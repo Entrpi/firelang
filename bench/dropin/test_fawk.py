@@ -354,15 +354,15 @@ def run_suite(candidate):
         ]
         (work / 'gaps.txt').write_text(''.join('w' * i + '\n' * (1 + i % 4) for i in range(200)) + 'end\n\n\n')
 
+        cases += [
+            ('environment', ['BEGIN { print ENVIRON["LC_ALL"], ENVIRON["PATH"], ("PATH" in ENVIRON), ("no such name" in ENVIRON), length(ENVIRON["no such name"]) }'], None),
+            ('srand: the time is the seed', ['BEGIN { srand(); t = srand(7); print (t > 1700000000), srand() }'], None),
+        ]
+
         # Powers and trigonometry are computed in fawk itself.
         maths = 'BEGIN { for (i = -9; i <= 9; i++) print 2 ^ i, i ^ 3, (i / 4) ^ 5, sin(i / 2), cos(i / 2), atan2(i, 3), exp(i), log(i + 10) }'
         cases.append(('maths', [maths], None))
 
-        # The OS shim has no call for the environment, so fawk can only read it where /proc has it.
-        if Path('/proc/self/environ').exists():
-            cases.append(('ENVIRON', ['BEGIN { print ENVIRON["LC_ALL"], length(ENVIRON["no_such_name"]) }'], None))
-        else:
-            print('test_fawk: skipped ENVIRON, which fawk leaves empty on this system')
 
         passed = 0
         for label, args, stdin_data in cases:
