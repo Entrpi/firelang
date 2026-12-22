@@ -17,12 +17,16 @@ several slices, with live words and floats around them, and the usual loop that
 stores the position of every set bit. REJECT and ACCEPT are programs for the
 prover: every block needs a bounds proof, and a mask is no use in a contract.
 
+Random loops mix masks, ctz, Bit operations, loads and conditions with up to four
+state words and four lets, and must give the same words as --lib-reference.
+
 --mutations also builds compilers with one guard broken each and requires that
 the driver fails on them.
 """
 from pathlib import Path
 import argparse
 import platform
+import random
 import shutil
 import subprocess
 import sys
@@ -158,6 +162,24 @@ partial def go(b: Bytes, i: u64, c: u64, a: u64) : u64 :=
 partial def shifts(w: u64, n: u64, a: u64) : u64 :=
   if n = 0 then a else shifts(Bit.add(w, w), n - 1, Bit.add(Bit.mul(a, 65), ctz(w)))
 partial def main(b: Bytes, c: u64, d: u64) : u64 := Bit.xor(go(b, 0, c, 0), shifts(d, 66, 0))
+'''),
+    # A mask that needs the register of t, which an earlier argument already names.
+    'spill': ('u64,u64', 'c, d', '1', 'ref_spill(s, c, d)', f'''
+partial def go(x: u64, z: u64, n: u64, i: u64, b: Bytes, w: u64, y: u64) : u64 :=
+  if n = 0 || {DONE} then w else
+  let t := 255;
+  if 8 < z then go(i + 14, x, n - 1, i + 64, b, i + 18, n) else
+  go(9, w, n - 1, i + 64, b, t, Bit.shl(Bit.sub(t, 1), Bit.and(byteEqMask(b, i, 4294967295), 63)))
+partial def main(b: Bytes, c: u64, d: u64) : u64 := go(d, 7, 99, 0, b, c, Bit.xor(c, d))
+'''),
+    # 1 << k where only one register is left for the result and for k.
+    'one_shl': ('u64,u64', 'c, d', '1', 'ref_one_shl(s, c, d)', f'''
+partial def go(b: Bytes, z: u64, w: u64, x: u64, i: u64, n: u64, y: u64) : u64 :=
+  if n = 0 || {DONE} then x else
+  let t := y;
+  let v := x;
+  go(b, w, 127, t, i + 1, n - 1, Bit.shl(1, 16))
+partial def main(b: Bytes, c: u64, d: u64) : u64 := go(b, 7, c, d, 0, 99, Bit.xor(c, d))
 '''),
     # The set bits of each mask, counted as docs/language.md shows.
     'count': ('u64', 'c', '1', 'ref_count(s, c)', f'''
@@ -396,6 +418,18 @@ static u64 ref_ctz(const Slice *s, u64 c, u64 d) {
   for (int k = 0; k < 66; k++, d += d) b = b * 65 + ref_ct(d);
   return a ^ b;
 }
+static u64 ref_spill(const Slice *s, u64 c, u64 d) {
+  u64 x = d, z = 7, w = c;
+  for (u64 i = 0, n = 99; n && has(s, i); i += 64, n--) {
+    u64 y = 8 < z; z = y ? x : w; x = y ? i + 14 : 9; w = y ? i + 18 : 255;
+  }
+  return w;
+}
+static u64 ref_one_shl(const Slice *s, u64 c, u64 d) {
+  u64 x = d, y = c ^ d;
+  for (u64 i = 0; has(s, i) && i < 99; i++) { x = y; y = 1 << 16; }
+  return x;
+}
 static u64 ref_count(const Slice *s, u64 c) {
   u64 n = 0;
   for (u64 i = 0; i < s->n / 64 * 64; i++) n += s->p[i] == c;
@@ -585,6 +619,8 @@ MUTATIONS = [
     ('xloop.fire', 'let s1:=xlHold(I)', 'let s1:=0', 'native'),
     ('xloop.fire', 'let s2:=xlHold(C)', 'let s2:=0', 'native'),
     ('xloop.fire', 'let s4:=xlHold(h)', 'let s4:=0', 'native'),
+    ('xloop.fire', 'let b:=xlSpL(cell(241),g,x)', 'let b:=put(e+13,x)', 'native'),
+    ('xloop.fire', 'let l:=xlH(h,32,b,i+1,1)', 'let l:=xlAG(aT(b,i+1),i+1)', 'native'),
     ('xloop.fire', 'let c:=aN(68,h,t);h', 'let c:=0;h', 'native'),
     ('neon_bytes.fire', '4043309087+261120+c*32', '4043309087+260096+c*32', 'linux-arm64'),
     ('neon_bytes.fire', '4043309087+261120+c*32', '4043309087+262144+c*32', 'linux-arm64'),
@@ -599,6 +635,105 @@ MUTATIONS = [
     ('slice.fire', 'smArg(cell(b+5));let g:=smArg(cell(cell(b+5)+5));a2(")"))else if(a=132', 'smArg(cell(cell(b+5)+5));let g:=smArg(cell(cell(b+5)+5));a2(")"))else if(a=132', 'prover'),
     ('slice.fire', 'if a=154 then"(weqm "else"(wltm "', '"(weqm "', 'prover'),
 ]
+
+
+# Random loops: masks, ctz and Bit operations while many registers are live.
+CONSTANTS = [0, 1, 2, 3, 5, 7, 8, 9, 10, 32, 63, 64, 127, 128, 129, 255, 256, 4095, 4096, 2**31 - 1, 2**31,
+             2**32 - 1, 2**32, 2**63, 2**64 - 2, 2**64 - 1, 0x5555555555555555]
+
+
+def random_expr(r, names, depth):
+    if depth == 0 or r.random() < .15:
+        return r.choice(names) if r.random() < .75 else str(r.choice(CONSTANTS))
+
+    def sub():
+        return random_expr(r, names, depth - 1)
+    kind = r.randrange(17)
+    if kind < 6:
+        op = ['and', 'or', 'xor', 'add', 'sub', 'mul'][kind]
+        return f'Bit.{op}({sub()}, {r.choice(CONSTANTS) if r.random() < .4 else sub()})'
+    if kind < 9:
+        return f'Bit.{r.choice(["shl", "shr"])}({sub()}, {r.randrange(64) if kind < 8 else f"Bit.and({sub()}, 63)"})'
+    if kind < 11:
+        return f'ctz({sub()})'
+    if kind == 11:
+        x = r.choice(names)
+        return f'Bit.and({x}, Bit.sub({x}, 1))'
+    if kind < 14:
+        return f'{r.choice(["byteEqMask", "byteLtMask"])}(b, i, {r.choice([0, 10, 97, 98, 255, 256]) if r.random() < .5 else sub()})'
+    if kind == 14:
+        return f'byteGet(b, i + {r.randrange(64)})'
+    if kind == 15:
+        return f'byteGet64(b, i + {r.randrange(57)})'
+    return f'(if {sub()} {r.choice(["<", "=", ">=", "!="])} {sub()} then {sub()} else {sub()})'
+
+
+def random_loop(seed):
+    r = random.Random(seed)
+    state = [f'x{k}' for k in range(r.randrange(1, 5))]
+    params = [('b', 'Bytes'), ('i', 'u64'), ('n', 'u64')] + [(x, 'u64') for x in state]
+    r.shuffle(params)
+    names, lets, step = state + ['i', 'n'], '', r.choice([1, 8, 13, 64])
+    for k in range(r.randrange(5)):
+        lets += f'  let t{k} := {random_expr(r, names, r.randrange(1, 4))};\n'
+        names = names + [f't{k}'] * 2
+
+    def call():
+        new = {'b': 'b', 'i': f'i + {step}', 'n': 'n - 1'} | {x: random_expr(r, names, r.randrange(1, 4)) for x in state}
+        return f'go({", ".join(new[p] for p, _ in params)})'
+    body = call()
+    if r.random() < .4:
+        body = f'if {random_expr(r, names, 2)} {r.choice(["<", "=", "!="])} {random_expr(r, names, 1)} then {body} else {call()}'
+    result = state[0]
+    for k, x in enumerate(state[1:]):
+        result = f'Bit.xor({result}, Bit.mul({x}, {2 * k + 3}))'
+    first = {'b': 'b', 'i': '0', 'n': 'n'} | dict(zip(state, ['c', 'd', 'Bit.xor(c, d)', '7']))
+    return (f'partial def go({", ".join(f"{p}: {t}" for p, t in params)}) : u64 :=\n'
+            f'  if n = 0 || {DONE} then {result} else\n{lets}  {body}\n'
+            f'partial def main(b: Bytes, n: u64, c: u64, d: u64) : u64 := go({", ".join(first[p] for p, _ in params)})\n')
+
+
+RANDOM_DRIVER = """#include <stdint.h>
+#include <stdio.h>
+typedef uint64_t u64;
+typedef struct { const uint8_t *p; u64 n; } Slice;
+typedef struct { u64 v, ok; } Res;
+@EXTERN@
+static Res (*const f[])(const Slice *, u64, u64, u64) = {@LIST@};
+int main(void) {
+  static uint8_t d[400];
+  static const u64 v[] = {0, 1, 64, 255, 1ull << 63, ~0ull, 0x123456789abcdefull}, turns[] = {0, 1, 3, 99};
+  u64 x = 88172645463325252ull;
+  for (int k = 0; k < 400; k++) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; d[k] = x % 5 ? 96 + x / 8 % 4 : x / 8; }
+  for (unsigned k = 0; k < sizeof f / sizeof *f; k++) {
+    u64 h = 0;
+    for (int l = 0; l < 390; l += l < 70 ? 23 : 131)
+      for (int t = 0; t < 4; t++) for (int a = 0; a < 7; a++) for (int c = 0; c < 7; c++) {
+        Slice s = {d + a, l};
+        Res r = f[k](&s, turns[t], v[a], v[c]);
+        h = h * 1000003 + r.v + r.ok;
+      }
+    printf("%016llx\\n", (unsigned long long)h);
+  }
+}
+"""
+
+
+def random_loops(firec, work, todo, first, count):
+    """The same programs from the scalar reference and from each optimizing target."""
+    programs, want = {k: random_loop(k) for k in range(first, first + count)}, None
+    source = RANDOM_DRIVER.replace('@EXTERN@', '\n'.join(f'extern Res k_{k}(const Slice *, u64, u64, u64);' for k in programs))
+    (work / 'random.c').write_text(source.replace('@LIST@', ', '.join(f'k_{k}' for k in programs)))
+    runs = [v for v in todo if v[0].startswith('reference')] + [v for v in todo if v[2] == '--lib' and v[1] != 'windows-x64']
+    for label, target, form, cc, launch, _ in runs:
+        objs = [compile_obj(firec, work, f'random-{k}', src, [f'--{target}', form, f'k_{k}']) for k, src in programs.items()]
+        subprocess.run([*cc, '-O1', str(work / 'random.c'), *map(str, objs), '-o', str(work / 'random')], check=True)
+        got = subprocess.run([*launch, str(work / 'random')], capture_output=True, text=True, check=True).stdout.split()
+        assert len(got) == count, label
+        want = want or got
+        for k, a, b in zip(programs, want, got):
+            assert a == b, f'{label}: random loop {k} differs from the reference\n{programs[k]}'
+    print(f'PASS random loops {first} to {first + count - 1}: ' + ', '.join(v[0] for v in runs), flush=True)
 
 
 def check_proofs(firec):
@@ -632,6 +767,8 @@ def main() -> int:
     parser.add_argument('--firec', type=Path, default=DEFAULT_FIREC)
     parser.add_argument('--mutations', action='store_true', help='also check that broken guards are caught')
     parser.add_argument('--first', type=int, default=0, help='number of the first mutation to run')
+    parser.add_argument('--random', type=int, default=40, help='number of random loops')
+    parser.add_argument('--seed', type=int, default=1, help='number of the first random loop')
     args = parser.parse_args()
     firec = args.firec.resolve()
     (ROOT / '.fire-build').mkdir(exist_ok=True)
@@ -643,6 +780,8 @@ def main() -> int:
             res = subprocess.run(build(firec, work, v, list(KERNELS)), capture_output=True, text=True)
             assert res.returncode == 0, f'{v[0]}: exit {res.returncode}: {res.stderr.strip()}'
             print(f'PASS {v[0]}: {res.stdout.strip()}', flush=True)
+        if args.random:
+            random_loops(firec, work, todo, args.seed, args.random)
         if args.mutations:
             sources = {p.name: p.read_text() for p in sorted((ROOT / 'bootstrap').glob('*.fire'))}
             for file, old, new, where in MUTATIONS[args.first:]:
