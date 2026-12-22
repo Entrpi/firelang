@@ -3967,8 +3967,7 @@ evalDirectROEmit(inp,hMem,pMem,ctx,nxt,res,out,depth+1)
 partial def recDescentPushChildren(h:ByteBuf,elOff:u64,i:u64,cnt:u64,isObj:bool,wl:u64):ByteBuf:=
 if i>=cnt||elOff>17592186044384 then setWordAt(h,24,wl)else
 let idx:=cnt-1-i;
-if idx>17592186044416/24||idx*24>17592186044384-elOff then setWordAt(h,24,wl)else
-let ch:=if isObj then readU64(byteBufBytes(h),elOff+idx*24+16)else readU64(byteBufBytes(h),elOff+idx*8);
+let ch:=readU64(byteBufBytes(h),Bit.add(elOff,if isObj then Bit.add(Bit.mul(idx,24),16)else Bit.mul(idx,8)));
 let h1:=appendStreamLink(h,0,ch);
 if byteBufLen(h1)<128||byteBufGet64(h1,2)!=0 then h1 else
 let nWl:=byteBufGet64(h1,3);
