@@ -1,0 +1,105 @@
+-- hbench 17_mt_matmul: c = a * b for 1024 x 1024 f64 matrices in i-k-j order; prints
+-- the trace of c and the sum of every 7th element, in millionths. Port of
+-- hlangdev/hbench 17_mt_matmul.c.
+--
+-- Differences from the C program:
+-- * C starts 16 threads and gives each 64 rows. parFor uses one thread per CPU, at
+--   most 16, and hands out blocks of rows as threads become free.
+-- * Threads share memory only as atomic words. They read a and b with atomicLoad, a
+--   plain load on x86-64, one element at a time. gcc uses vector loads here.
+-- * A row of c is added up in a private zeroed buffer of 8 KB and then copied to c
+--   with atomicStore. C sets the row of c to 0 and adds in c itself.
+-- * a, b and c are parts of one zeroed buffer (C: three mallocs), and parFor also
+--   fills a and b (C: the main thread).
+-- The operations on doubles are the same, in the same order.
+
+partial def pushNumber(b: ByteBuf, x: u64, k: u64) : ByteBuf
+  requires byteBufLen(b) <= 1000000 && k <= 20
+  ensures byteBufLen(result) <= byteBufLen(b) + k
+:= if k = 0 then b
+  else if x < 10 then byteBufPush(b, 48 + x)
+  else byteBufPush(pushNumber(b, x / 10, k - 1), 48 + x % 10)
+
+def writeSome(s: Bytes) : u64 uses [Io]
+  ensures result <= byteLen(s)
+:= try Io.write(Io.stdout, s)
+  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def writeAll(s: Bytes, at: u64) : bool uses [Io]
+  requires at <= byteLen(s)
+:= if at = byteLen(s) then true
+  else
+    let n := writeSome(byteSlice(s, at, byteLen(s)));
+    if n = 0 then false else writeAll(s, at + n)
+
+partial def pushSigned(b: ByteBuf, x: u64) : ByteBuf
+  requires byteBufLen(b) <= 1000
+  ensures byteBufLen(result) <= byteBufLen(b) + 21
+:= if x < 9223372036854775808 then pushNumber(b, x, 20)
+  else pushNumber(byteBufPush(b, 45), Bit.sub(0, x), 20)
+
+-- The words of the shared buffer m: a at 0, b at 1048576, c at 2097152, the
+-- trace at 3145728 and the sample at 3145729.
+
+-- (k % 1024 - 512) / 512: an element of a or b.
+def entry(k: u64) : u64 :=
+  let f512 := 4647714815446351872;
+  Float.div(Float.sub(Float.fromI64(k % 1024), f512), f512)
+
+-- Work item i: row i of a and of b.
+partial def fillRow(i: u64, m: Atomics, j: u64) : u64 uses [Atomic]
+  requires len(m) = 3145730 && i < 1024 && j <= 1024
+:= if j = 1024 then 0
+  else
+    let a := atomicStore(m, i * 1024 + j, entry(i * 131 + j * 17));
+    let b := atomicStore(m, 1048576 + i * 1024 + j, entry(i * 37 + j * 97));
+    fillRow(i, m, j + 1)
+
+partial def fill(i: u64, m: Atomics) : u64 uses [Atomic]
+  requires len(m) = 3145730 && i < 1024
+:= fillRow(i, m, 0)
+
+-- c[j..] += x * m[o + j..]
+partial def axpy(m: Atomics, c: MutBytes, o: u64, x: u64, j: u64) : u64 uses [Atomic]
+  requires len(m) = 3145730 && byteLen(c) = 8192 && o <= 2096128 && j <= 1024
+:= if j = 1024 then 0
+  else
+    let s := byteSet64(c, j * 8, Float.add(byteGet64(c, j * 8), Float.mul(x, atomicLoad(m, o + j))));
+    axpy(m, c, o, x, j + 1)
+
+partial def products(m: Atomics, c: MutBytes, i: u64, k: u64) : u64 uses [Atomic]
+  requires len(m) = 3145730 && byteLen(c) = 8192 && i < 1024 && k <= 1024
+:= if k = 1024 then 0
+  else
+    let r := axpy(m, c, 1048576 + k * 1024, atomicLoad(m, i * 1024 + k), 0);
+    products(m, c, i, k + 1)
+
+partial def store(m: Atomics, c: MutBytes, o: u64, j: u64) : u64 uses [Atomic]
+  requires len(m) = 3145730 && byteLen(c) = 8192 && o <= 3144704 && j <= 1024
+:= if j = 1024 then 0
+  else
+    let s := atomicStore(m, o + j, byteGet64(c, j * 8));
+    store(m, c, o, j + 1)
+
+-- Work item i: row i of c.
+partial def row(i: u64, m: Atomics) : u64 uses [Atomic]
+  requires len(m) = 3145730 && i < 1024
+:= let c := byteBuf(8192);
+  let p := products(m, byteBufMutBytes(c), i, 0);
+  store(m, byteBufMutBytes(c), 2097152 + i * 1024, 0)
+
+partial def sum(m: View, i: u64, s: u64, acc: u64) : u64
+  requires len(m) = 3145730 && i <= 3146753 && s <= 1025
+:= if i >= 3145728 || s = 0 then acc
+  else sum(m, i + s, s, Float.add(acc, get(m, i)))
+
+def millionths(x: u64) : u64 :=
+  let half := if Float.cmp(x, 0) = 0 then 13826050856027422720 else 4602678819172646912;
+  Float.toI64(Float.add(Float.mul(x, 4696837146684686336), half))
+
+partial def main() : u64 uses [Io, Atomic] :=
+  let m := parFor(parFor(buffer(3145730), 1024, fill), 1024, row);
+  let o1 := byteBufAppend(byteBuf(0), lit("RESULT="));
+  let o2 := byteBufPush(pushSigned(o1, millionths(sum(borrow(m), 2097152, 1025, 0))), 58);
+  let o3 := byteBufPush(pushSigned(o2, millionths(sum(borrow(m), 2097152, 7, 0))), 10);
+  if writeAll(byteBufBytes(o3), 0) then 0 else 1

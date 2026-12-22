@@ -29,6 +29,21 @@ HBENCH = (
     '03_matmul',
     '04_mandelbrot',
     '05_quicksort',
+    '06_sha256',
+    '07_hashmap',
+    '08_binary_trees',
+    '09_json_parse',
+    '10_dijkstra',
+    '11_fft',
+    '12_raytrace',
+    '13_lz77',
+    '14_blake3',
+    '15_regex_nfa',
+    '16_mt_mandelbrot',
+    '17_mt_matmul',
+    '18_mt_raytrace',
+    '19_mt_blake3',
+    '20_mt_binary_trees',
 )
 PURE_CLIS = ('fdu', 'ffd', 'fgrep', 'fjq', 'fawk')
 BOOTSTRAP_LIMIT = 524288

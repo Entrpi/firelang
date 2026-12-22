@@ -1,36 +1,28 @@
-# hbench 5-kernel suite (Fire vs C)
+# hbench: 20 kernels in Fire, C, Rust, Zig and Go
 
-Pure-Fire ports of the five `hlangdev/hbench` kernels that H published against Fire 0.0.3.6, plus the original C sources. Each program prints one `RESULT=` line. Fire and the host C compiler (`clang -O3` on Darwin, `cc -O3` elsewhere, `zig cc -O3 -ffp-contract=off` on Windows) must match **byte-for-byte**. `bench/check_hbench.py` checks that parity. Every process has a per-run timeout so a hung partition cannot pin the host.
+[hlangdev/hbench](https://github.com/hlangdev/hbench) is a public suite of 20 small programs. The Fire programs here are ports of its C programs. The C programs in `c/` are copies of the ones there (BSD-3-Clause, see [`c/LICENSE`](c/LICENSE)). Each program prints one `RESULT=` line, and Fire's must be the same as C's.
 
-| Kernel | Workload |
-|---|---|
-| `01_sieve` | Odd-only bit sieve, limit 100M |
-| `02_nbody` | 5-body f64 solar system, 20M steps of dt=0.01 |
-| `03_matmul` | 512×512 f64 i-k-j |
-| `04_mandelbrot` | 2048×2048, 256 iter, FNV-1a of the bitmap |
-| `05_quicksort` | Hoare u64, 2M SplitMix64 elements, insertion cutoff 16 |
+Each port starts with a list of what it does differently from C. Fire has no structs, no pointers, no `malloc` for single nodes, no float literals and no sine, and it checks indexes that it reads from memory.
 
-C kernels are copied from [hlangdev/hbench](https://github.com/hlangdev/hbench) (BSD-3-Clause) into `c/` (and duplicated at this directory’s top level). Fire programs live here and compile with `./fire build --release` or `./firec build --release` (`firec.cmd` on Windows).
+These are microbenchmarks for work on the compiler. They say little about whole programs: for those see [`bench/dropin/`](../dropin) and [`bench/crucible/`](../crucible).
 
 ## Run
 
-From the checkout root, after `sh bootstrap/build.sh --seed` or `.\bootstrap\build.ps1 -Seed`:
+After `sh bootstrap/build.sh --seed` (Windows: `.\bootstrap\build.ps1 -Seed`), from the root of the checkout:
 
 ```sh
-# RESULT= parity vs the host C compiler (also used in CI)
-python3 -B bench/check_hbench.py
-
-# Cold-process wall time: 1 warmup + 2 timed passes, median
-python3 -B bench/hbench/run.py
-python3 -B bench/hbench/run.py --json /tmp/hbench.json
-python3 -B bench/hbench/run.py --only 01_sieve --only 03_matmul
+python3 -B bench/check_hbench.py                          # same results as C? CI runs this too
+python3 -B bench/hbench/run.py                            # times of Fire and C
+python3 -B bench/hbench/run.py --upstream PATH/TO/hbench  # also the Rust, Zig and Go programs of the suite
 ```
 
-`run.py` builds into `.fire-build/hbench/` and prints a table. Lower is faster. Do not treat these numbers as held-out CLI drop-in results; they are microkernels for compiler/runtime hill-climbing (`AGENTS.md` rules 1, 5, 6 still apply: no benchmark-shape matchers, matched concurrency, no synthetic-only headlines).
+`run.py` starts each program once to warm up and then five times, always as a new process, and takes the median. The languages take turns. If two results differ it stops. C is built with `gcc -O3 -ffp-contract=off` (`clang` on macOS, `zig cc` on Windows), Rust with `rustc -C opt-level=3`, Zig with `-O ReleaseFast` and Go with `go build`, as the suite does. On Windows only kernels 01 to 15 have a C program that compiles, because the rest use POSIX threads.
 
-The H chart (Linux x86_64, AMD Ryzen 9 7950X, Fire 0.0.3.6) is the published before-number, not a number from this machine. That tree had no wrapping `Bit.add`/`Bit.sub`/`Bit.mul`, no LLVM, and `Float.*` went through `runtime/float.c`. This harness records C and Fire on the host CPU.
+## Earlier results, kernels 01 to 05
 
-## macOS M4 Pro (ARM64, Rounds 1–5)
+From older compilers, other machines and two timed runs instead of five. `Round 4` and so on count the passes over the compiler at that time. The H chart of 0.0.3.6 comes from an AMD Ryzen 9 7950X.
+
+### macOS M4 Pro (ARM64, Rounds 1–5)
 
 Cold-process wall time, 1 warmup + 2 timed, median. `clang 21 -O3` is the paired C baseline from the same run. Round-4 Fire times are the previous pass on this VM.
 
@@ -44,7 +36,7 @@ Cold-process wall time, 1 warmup + 2 timed, median. `clang 21 -O3` is the paired
 
 Round-5 compiler work (not kernel matchers): scaled `LDR`/`STR` `[Xn, Xm, lsl #log2(width)]`; `*(2^a-2^b)` such as `56=64-8` as `LSL` + `SUB …, lsl`; `FMOV Dd, #imm8`; mixed-home `FMADD`/`FMSUB` into `d16..`; `FDIV` evaluates the divisor first. Round-4 work kept 8-arg tail-recursive state machines in `x19..x28` so `qs` is frame-free, d-home FMA, and stride-8 f64 axpy as four `ldr q` / `fmla.2d` / `str q` steps. Remaining gap vs clang is mostly `05_quicksort` partition/insertion vs C’s pointer Hoare loops, nbody offset rematerialization, and sieve wrap/`uxtb` on the bit-set.
 
-## Linux x86_64 (PR #30, merged)
+### Linux x86_64 (PR #30, merged)
 
 Host: Linux x86_64, Intel Xeon (Cloud Agent VM). Protocol: 1 warmup + 2 timed cold processes. C is `cc -O3` (`-lm` for n-body). Exact `RESULT=` parity held on all five. “Before” is the first pass on that PR; “now” is the squash that landed on `main`.
 
@@ -58,7 +50,7 @@ Host: Linux x86_64, Intel Xeon (Cloud Agent VM). Protocol: 1 warmup + 2 timed co
 
 x64 compiler work (general, not benchmark-shaped): wrapping `bitAdd`/`bitSub`/`bitMul` in the scalar and register-loop paths (IMUL binds the destination register; the old encoding was `imul rax, rax`), ByteBuf `get`/`set`/`get64`/`set64`/`len` in register loops, XMM-resident f64, nested `if` / `||` / `Float.cmp` so early-exit loops stay frame-free, r12 ByteBuf data hoist, and inlined SSE2 `Float` add/sub/mul/div/neg/sqrt plus saturating `toI64` / `fromU64` / `cmp` / `floor`. Opcode map is shared with ARM64: 136..141 bit logic/shifts/ctz, 142 add, 143 sub, 144 mul.
 
-## Linux results (Round 4)
+### Linux results (Round 4)
 
 Same Xeon VM and protocol as Round 3 (PR #34). C is `cc -O3`. Exact `RESULT=` parity held on all five.
 
@@ -72,7 +64,7 @@ Same Xeon VM and protocol as Round 3 (PR #34). C is `cc -O3`. Exact `RESULT=` pa
 
 Round 4 compiler (general x64 register loops only): 4-wide `f64x2` axpy, `ucomisd`+`jbe` for `Float.cmp = 2` with hoisted float literals, param-stride induction (`j+p`), skip iv-independent leading bound-exits so Hoare `scanI` probes `i >= n`, `AND`/`OR`/`XOR` imm, `BTS` for `1<<x`, and `shl`/`lea` for `*2/3/4/5/8/9`.
 
-## Windows results (PR #31, merged)
+### Windows results (PR #31, merged)
 
 Host: Windows AMD64, Intel Xeon (Cloud Agent VM). Protocol: 1 warmup + 2 timed cold processes. C is `zig cc -O3 -ffp-contract=off`. Exact `RESULT=` parity held on all five.
 
