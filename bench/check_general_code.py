@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Differential fuzzer for ordinary code generation: random expressions, branches,
 calls, byte stores and self-tail loops must give the values that a Python model of
-the language gives. Half of the loops are large and permute their arguments, which
-suits the frame path; the others are small scans that a register loop pass takes,
-and load and store at offsets that they compute or have loaded."""
+the language gives. Some loops are large and permute their arguments, which suits
+the frame path. The others are small, for a register loop pass: scans that load
+and store at offsets that they compute or have loaded, and loops whose operands
+write memory or call functions that do."""
 from pathlib import Path
 import argparse
 import itertools
@@ -316,6 +317,82 @@ class Gen:
         self.functions.append((name, kinds, kind, run, memory))
         return text
 
+    def word(self, scope, depth, helpers):
+        """An expression without boolean values, which the register loop passes mostly refuse."""
+        rng, pick = self.rng, self.rng.random()
+        if depth <= 0 or pick < .1:
+            return self.leaf('u64', scope if rng.random() < .85 else [])
+        sub = [self.word(scope, depth - 1, helpers) for _ in range(4)]
+        a, b = sub[0][1], sub[1][1]
+        if pick < .4:
+            op = rng.choice(list(ARITHMETIC))
+            return f'{op}({sub[0][0]}, {sub[1][0]})', lambda env: ARITHMETIC[op](a(env), b(env)) & MASK
+        if pick < .65:
+            size = rng.choice([1, 1, 1, 4, 8])
+            mask, name, i = 8 - size, SUFFIX[size], self.leaf('u64', scope)
+            at = f'Bit.and({i[0]}, {mask})' if mask else '0'
+            if pick < .53:
+                return f'byteGet{name}(m, {at})', lambda env: int.from_bytes(env['m'][(k := i[1](env) & mask):k + size], 'little')
+            limit = 2**(8 * size) - 1
+
+            def store(env):
+                k = i[1](env) & mask
+                value = a(env) & limit
+                env['m'][k:k + size] = value.to_bytes(size, 'little')
+                return value
+            value = f'Bit.and({sub[0][0]}, 255)' if size == 1 else sub[0][0]
+            return f'byteSet{name}(m, {at}, {value})', store
+        if pick < .8 and helpers:
+            name, kinds, _, run, _ = rng.choice(helpers)
+            args = sub[:len(kinds)]
+            return f'{name}({", ".join(["m"] + [x[0] for x in args])})', lambda env: run(env['m'], *[x[1](env) for x in args])
+        if pick < .92:
+            op, c, d = rng.choice(list(COMPARE)), sub[2][1], sub[3][1]
+            return (f'(if {sub[0][0]} {op} {sub[1][0]} then {sub[2][0]} else {sub[3][0]})',
+                    lambda env: c(env) if COMPARE[op](a(env), b(env)) else d(env))
+        name = self.fresh()
+        c = self.word(scope + [(name, 'u64')] * 2, depth - 1, helpers)
+        return f'(let {name} := {sub[0][0]}; {c[0]})', lambda env: c[1]({**env, name: a(env)})
+
+    def effects(self, count):
+        """Small loops whose operands write memory, themselves or in helpers of every size."""
+        source, helpers, loops = '', [], []
+        for depth in (1, 2, 2, 5):  # the last one is mostly too large to be copied into its callers
+            name, names = f'h{len(helpers)}', [f'p{i}' for i in range(self.rng.randint(0, 2))]
+            body = self.word([(n, 'u64') for n in names], depth, helpers)
+            head = ', '.join(['m: MutBytes'] + [f'{n}: u64' for n in names])
+            i = self.rng.randrange(4)
+            source += (f'partial def {name}({head}) : u64\n  requires byteLen(m) = 8 :=\n  let r := {body[0]};\n'
+                       f'  Bit.add(r, byteSet(m, {i}, Bit.and(Bit.add(r, 1), 255)))\n')
+
+            def helper(m, *args, names=names, body=body, i=i):
+                r = body[1]({**dict(zip(names, args)), 'm': m})
+                m[i] = r + 1 & 255
+                return r + m[i] & MASK
+            helpers.append((name, ['u64'] * len(names), 'u64', helper, True))
+        for i in range(count):
+            name, names = f'e{i}', ['p0', 'p1', 'p2'][:self.rng.randint(1, 3)]
+            scope = [(n, 'u64') for n in ['n', *names]]
+            q, last = self.word(scope, 2, helpers), self.word(scope, 1, helpers)
+            inner = scope + [('q', 'u64')] * 2
+            op, x, y = self.rng.choice(list(COMPARE)), self.word(inner, 1, helpers), self.word(inner, 1, helpers)
+            steps = [[self.word(inner, self.rng.choice([0, 1, 2, 3]), helpers) for _ in names] for _ in range(2)]
+            calls = [f'{name}(n - 1, m, {", ".join(a[0] for a in step)})' for step in steps]
+            head = f'm: MutBytes, {", ".join(f"{n}: u64" for n in names)}'
+            source += (f'partial def {name}(n: u64, {head}) : u64\n  requires byteLen(m) = 8 :=\n'
+                       f'  if n = 0 then {last[0]} else\n  let q := {q[0]};\n  if {x[0]} {op} {y[0]} then {calls[0]} else {calls[1]}\n'
+                       f'partial def r{name}({head}) : u64\n  requires byteLen(m) = 8 := {name}(9, m, {", ".join(names)})\n')
+
+            def run(m, *args, names=names, q=q, op=op, x=x, y=y, last=last, steps=steps):
+                env = {**dict(zip(names, args)), 'n': 9, 'm': m}
+                while env['n']:
+                    env['q'] = q[1](env)
+                    step = steps[0] if COMPARE[op](x[1](env), y[1](env)) else steps[1]
+                    env = {**dict(zip(names, [a[1](env) for a in step])), 'n': env['n'] - 1, 'm': m}
+                return last[1](env)
+            loops.append((f'r{name}', ['u64'] * len(names), 'u64', run, True))
+        return source, loops
+
     def start(self, name, kinds, kind):
         """A wrapper that #eval can call: its result depends on every byte that `name` leaves behind."""
         head, args = ', '.join(f'p{i}: {k}' for i, k in enumerate(kinds)), ''.join(f', p{i}' for i in range(len(kinds)))
@@ -325,8 +402,11 @@ class Gen:
 
     def program(self, count=5, depth=5):
         source, want = self.scans(6)
+        text, loops = self.effects(8)
+        source += text
         for _ in range(count):
             source += self.function(depth)
+        self.functions += loops
         for name, kinds, kind, run, memory in self.functions:
             source += self.start(name, kinds, kind) if memory else ''
             for _ in range(6):
@@ -516,8 +596,47 @@ def unused_store():
     return UNUSED, [str(1 + (1 + 2) + 1)]
 
 
+# The x64 loop pass takes the second operand of a comparison first. Here the first one must be read or called before.
+ORDER = """partial def fill(m: MutBytes, v: u64) : u64 requires byteLen(m) = 8 :=
+  let a := byteSet(m, 0, Bit.and(v, 255)); let b := byteSet(m, 1, a); let c := byteSet(m, 2, b); let d := byteSet(m, 3, c);
+  let e := byteSet(m, 4, d); let f := byteSet(m, 5, e); let g := byteSet(m, 6, f); byteSet(m, 0, Bit.and(Bit.add(g, 1), 255))
+partial def first(m: MutBytes, n: u64, a: u64) : u64 requires byteLen(m) = 8 :=
+  if n = 0 then a else
+  let r := if n % 2 = 0 then 7 else (if byteGet(m, 0) < fill(m, Bit.mul(n, 37)) then 1 else 2);
+  first(m, n - 1, Bit.add(Bit.mul(a, 3), r))
+partial def second(m: MutBytes, n: u64, a: u64) : u64 requires byteLen(m) = 8 :=
+  if n = 0 then a else
+  let r := if n % 2 = 0 then 7 else (if fill(m, Bit.mul(n, 37)) < byteGet(m, Bit.and(n, 3)) then 1 else 2);
+  second(m, n - 1, Bit.add(Bit.mul(a, 3), r))
+partial def start(k: u64) : u64 :=
+  let b := byteBufSet64(byteBuf(8), 0, 5);
+  if byteBufLen(b) != 8 then 0 else if k = 0 then first(byteBufMutBytes(b), 21, 1) else second(byteBufMutBytes(b), 21, 1)
+#eval start(0)
+#eval start(1)
+"""
+
+
+def operand_order():
+    """The program and its expected output."""
+    want = []
+    for swap in (False, True):
+        m, a = [5] + 7 * [0], 1
+
+        def fill(v):
+            m[:7] = 7 * [v & 255]
+            m[0] = v + 1 & 255
+            return m[0]
+        for n in range(21, 0, -1):
+            x = 7
+            if n % 2:
+                x = 1 if (fill(37 * n) < m[n & 3] if swap else m[0] < fill(37 * n)) else 2
+            a = 3 * a + x
+        want.append(str(a))
+    return ORDER, want
+
+
 FIXED = {'moved offsets': moved_offsets, 'connectives': connectives, 'captured lets': captured_lets,
-         'parked products': parked_products, 'unused stores': unused_store}
+         'parked products': parked_products, 'unused stores': unused_store, 'operand order': operand_order}
 
 
 def variants():
