@@ -83,11 +83,11 @@ jobs:
       - run: python -B bench/check_neon_safety.py
       - run: python -B bench/check_checked_slices.py
       - run: python -B bench/check_atomics.py
-      - run: python -B bench/check_run.py
       - run: python -B bench/check_files.py
       - run: python -B bench/check_bytes_neon.py
       - run: python -B bench/check_checked_bytes_atomics.py
       - run: python -B bench/check_os_fire.py
+      - run: python -B bench/check_run.py
       - run: python -B bench/check_cross_os_simd.py
       - run: python -B bench/check_regloop_bugs.py --require-regloop --require-r4 --require-r5 --require-r6 --require-r7 --require-r8
       - run: python -B bench/check_bit_wrap.py
