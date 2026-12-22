@@ -275,7 +275,17 @@ def case_suite(agree, work):
     letters = sorted({*pairs, *pairs.values(), *'kKsS', '\u0130', '\u0131', '\u00df', '\u65e5'})
     for c in letters:
         write(place / f'{c}x')
+    # Numbered, as a file system may take two cases of a letter for the same name.
+    ends = work / 'case_ends'
+    ends.mkdir()
+    for i, c in enumerate(letters):
+        write(ends / f'{i}.{c}')
+        write(ends / f'{i}.{c}s')
     passed = 0
+    for c in (*'kKsS', '.k', 'ss', *letters[::29]):
+        agree('case', 'case_ends', ['-u', '-e', c])
+        agree('case', 'case_ends', ['-u', '-e', f'{c}S', '-e', 'none'])
+        passed += 2
     for part in (letters[i::23] for i in range(23)):
         agree('case', 'cases', ['-u', '-i', f'^({"|".join(part)})x'])
         agree('case', 'cases', ['-u', '-i', f'^[{"".join(part)}]x'])
@@ -406,7 +416,7 @@ def run_option_suite(candidate, ref_fd, base):
                 passed += 1
 
     # Up to 1000 results come out sorted, in the same order, however long the search takes.
-    for args in ([], ['-u', '-E', 'm*', '-E', 'cases'], ['-a', '-E', 'm*', '-E', 'cases'], ['-u', '.', 'order', 'sizes'], ['-0', '-u', '.', 'order'], ['-u', '-d', '3', '-E', 'm*', '-E', 'cases', '--', '.', '..', './odd', '-dd', ',dir', '.-dir', '..dir', '../work/odd']):
+    for args in ([], ['-u', '-E', 'm*', '-E', 'case*'], ['-a', '-E', 'm*', '-E', 'case*'], ['-u', '.', 'order', 'sizes'], ['-0', '-u', '.', 'order'], ['-u', '-d', '3', '-E', 'm*', '-E', 'case*', '--', '.', '..', './odd', '-dd', ',dir', '.-dir', '..dir', '../work/odd']):
         wait = ['--max-buffer-time', '100000', *args]
         ref = run_tool(ref_fd, wait, work, env)
         cand = run_tool(candidate, wait, work, env)
