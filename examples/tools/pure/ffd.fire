@@ -101,10 +101,11 @@ partial def wholeNumber(s: Bytes) : u64 :=
 
 -- OS calls. A handler's value is the result of the whole function, not of a `let`.
 
+-- Like the Rust library that fd uses, take a descriptor that is closed for one that swallows all.
 def writeOnce(fd: u64, s: Bytes) : u64 uses [Io] :=
   try Io.write(fd, s)
   catch Io.Denied then 0
-  catch Io.Invalid then 0
+  catch Io.Invalid then byteLen(s)
   catch Io.Failure then 0
 
 -- Write `b` from `off` on. The result is empty on success and `b` itself on failure.
@@ -209,6 +210,7 @@ def cCase() : u64 := 17        -- 0 smart, 1 sensitive, 2 insensitive
 def cKind() : u64 := 18        -- how patterns are written: regex, glob, text or whole
 def cEnds() : u64 := 19        -- how many -e extensions, and the word that begins their list
 def cEndAt() : u64 := 20
+def cLetters() : u64 := 23     -- the word that begins the class \w, if a pattern has \b and the like
 def cThreads() : u64 := 7      -- -j, which is checked but does not matter: one thread walks
 def cStrings() : u64 := 256    -- byte offset of the tagged strings from the command line
 
@@ -234,6 +236,7 @@ def bStats() : u64 := 131072      -- sizes, times, or types that take a stat hav
 def bStrip() : u64 := 262144      -- the paths begin without the "./" of the current directory
 def bMatch() : u64 := 524288      -- there are patterns
 def bRare() : u64 := 1048576      -- an option is on that `rarely` in the walk deals with
+def bMarks() : u64 := 2097152     -- a pattern looks at what is around it: see `marked`
 def typeShift() : u64 := 40       -- from this bit on: cTypes, but for what takes a stat
 
 
@@ -490,33 +493,53 @@ def escKind(e: u64) : u64 := Bit.and(Bit.shr(e, 32), 255)
 def escValue(e: u64) : u64 := Bit.and(e, 4294967295)
 def escNext(e: u64) : u64 := Bit.shr(e, 40)
 
--- The lower-case form of an upper-case letter of the Latin, Greek and Cyrillic blocks, else 0.
-def lowerOf(c: u64) : u64 :=
-  if (c >= 65 && c <= 90) || (c >= 192 && c <= 222 && c != 215) || (c >= 913 && c <= 939 && c != 930) || (c >= 1040 && c <= 1071) then c + 32
-  else if c >= 1024 && c <= 1039 then c + 80
-  else if c >= 256 && c < 312 && c % 2 = 0 && c != 304 then c + 1 else 0
+-- Upper and lower case, as Unicode's simple case folding has it. After `+20` the ranges are of
+-- characters whose other case is 20 (hex) further on, after `~20` of ones where it is 20 back,
+-- and after `/` of pairs of an upper-case letter and its other case.
+partial def upperCases() : ByteBuf :=
+  let t1 := append(byteBuf(0), lit("+20 41-5A C0-D6 D8-DE 391-3A1 3A3-3AB 410-42F FF21-FF3A 10D50-10D65 118A0-118BF 16E40-16E5F ~79 178 +D2 181 +CE 186 +CD 189-18A 193 +4F 18E +CA 18F +CB 190 +CF 194 +D3 "));
+  let t2 := append(t1, lit("196 19C +D1 197 +D5 19D +D6 19F +DA 1A6 1A9 1AE +D9 1B1-1B2 +DB 1B7 +2 1C4 1C7 1CA 1F1 ~61 1F6 ~38 1F7 ~82 220 3FD-3FF +2A2B 23A ~A3 23D +2A28 23E ~C3 243 +45 244 +47 "));
+  let t3 := append(t2, lit("245 +74 37F +26 386 +25 388-38A +40 38C 10C80-10CB2 +3F 38E-38F +8 3CF ~3C 3F4 ~7 3F9 1FEC +50 400-40F +F 4C0 +30 531-556 2C00-2C2F +1C60 10A0-10C5 10C7 10CD ~BC0 "));
+  let t4 := append(t3, lit("1C90-1CBA 1CBD-1CBF ~1DBF 1E9E ~8 1F08-1F0F 1F18-1F1D 1F28-1F2F 1F38-1F3F 1F48-1F4D 1F59 1F5B 1F5D 1F5F 1F68-1F6F 1FB8-1FB9 1FD8-1FD9 1FE8-1FE9 ~4A 1FBA-1FBB ~56 "));
+  let t5 := append(t4, lit("1FC8-1FCB ~64 1FDA-1FDB ~70 1FEA-1FEB ~80 1FF8-1FF9 ~7E 1FFA-1FFB ~1D5D 2126 ~20BF 212A ~2046 212B +1C 2132 +10 2160-216F +1A 24B6-24CF ~29F7 2C62 ~EE6 2C63 ~29E7 2C64 "));
+  let t6 := append(t5, lit("~2A1C 2C6D ~29FD 2C6E ~2A1F 2C6F ~2A1E 2C70 ~2A3F 2C7E-2C7F ~8A04 A77D ~A528 A78D ~A544 A7AA A7AE ~A54F A7AB ~A54B A7AC ~A541 A7AD ~A512 A7B0 ~A52A A7B1 ~A515 A7B2 +3A0 "));
+  let t7 := append(t6, lit("A7B3 ~30 A7C4 ~A543 A7C5 ~8A38 A7C6 ~A567 A7CB ~A641 A7DC +28 10400-10427 104B0-104D3 +27 10570-1057A 1057C-1058A 1058C-10592 10594-10595 +22 1E900-1E921 / 100-12F "));
+  let t8 := append(t7, lit("132-137 139-148 14A-177 179-17E 182-185 187-188 18B-18C 191-192 198-199 1A0-1A5 1A7-1A8 1AC-1AD 1AF-1B0 1B3-1B6 1B8-1B9 1BC-1BD 1CD-1DC 1DE-1EF 1F4-1F5 1F8-21F 222-233 "));
+  let t9 := append(t8, lit("23B-23C 241-242 246-24F 370-373 376-377 3D8-3EF 3F7-3F8 3FA-3FB 460-481 48A-4BF 4C1-4CE 4D0-52F 1C89-1C8A 1E00-1E95 1EA0-1EFF 2183-2184 2C60-2C61 2C67-2C6C 2C72-2C73 "));
+  let t10 := append(t9, lit("2C75-2C76 2C80-2CE3 2CEB-2CEE 2CF2-2CF3 A640-A66D A680-A69B A722-A72F A732-A76F A779-A77C A77E-A787 A78B-A78C A790-A793 A796-A7A9 A7B4-A7C3 A7C7-A7CA A7CC-A7CD A7D0-A7D1 "));
+  append(t10, lit("A7D6-A7DB A7F5-A7F6"))
 
-def upperOf(c: u64) : u64 :=
-  let near := if c >= 32 && lowerOf(c - 32) = c then c - 32 else 0;
-  let far := if c >= 80 && lowerOf(c - 80) = c then c - 80 else 0;
-  if near != 0 then near else if far != 0 then far else if c >= 1 && lowerOf(c - 1) = c then c - 1 else 0
+-- The same for characters that are not upper case, such as the long s, which goes with s.
+partial def sameLetters() : ByteBuf :=
+  let t1 := append(byteBuf(0), lit("+307 B5 ~10C 17F +74 345 ~1E 3D0 ~19 3D1 ~F 3D5 ~16 3D6 ~36 3F0 ~30 3F1 ~40 3F5 ~8 13F8-13FD 1F88-1F8F 1F98-1F9F 1FA8-1FAF ~184E 1C80 ~184D 1C81 ~1844 1C82 ~1842 "));
+  let t2 := append(t1, lit("1C83-1C84 ~1843 1C85 ~183C 1C86 ~1824 1C87 +89C3 1C88 ~3A 1E9B ~9 1FBC 1FCC 1FFC ~1C05 1FBE ~1C43 1FD3 ~1C33 1FE3 ~97D0 AB70-ABBF / 1C5-1C6 1C8-1C9 1CB-1CC 1F2-1F3 "));
+  append(t2, lit("3C2-3C3 FB05-FB06"))
 
-theorem caseGoesBothWays(c: u64) :
-  (lowerOf(c) = 0 || upperOf(lowerOf(c)) = c) = true && lowerOf(lowerOf(c)) = 0 := by decide
+-- The other member of the pair that `c` is in, if pairs begin at `first`.
+def partner(first: u64, c: u64) : u64 := if Bit.and(Bit.sub(c, first), 1) = 0 then Bit.add(c, 1) else Bit.sub(c, 1)
 
-partial def noteUpper(rx: ByteBuf, c: u64) : ByteBuf := if lowerOf(c) != 0 then put(rx, rUpper(), 1) else rx
+theorem partnersArePairs(first: u64, c: u64) :
+  first <= c && c < 1114112 → partner(first, partner(first, c)) = c && partner(first, c) != c && partner(first, c) >= first := by decide
 
--- A character as a program of its own.
-partial def emitChar(rx: ByteBuf, c: u64) : ByteBuf :=
-  let r0 := noteUpper(rx, c);
-  let other := if !has(at(byteBufBytes(r0), rFlags()), flagFold()) then 0 else if lowerOf(c) != 0 then lowerOf(c) else upperOf(c);
-  if other = 0 then emitUtf8(r0, c, c, utf8Tail(c), true)
-  else if c < 128 then emit(r0, opFold(), lower(c))
-  else
-    let start := wordCount(byteBufBytes(r0));
-    let r1 := openOr(emitUtf8(r0, c, c, utf8Tail(c), true), start);
-    let jump := Bit.sub(wordCount(byteBufBytes(r1)), 1);
-    closeOr(emitUtf8(r1, other, other, utf8Tail(other), true), jump)
+-- Whether `c` is an upper-case letter by the list t[i..]; `paired` after a `/`.
+partial def isListed(t: Bytes, i: u64, paired: bool, c: u64) : bool :=
+  if i >= byteLen(t) then false else
+  let end := find(t, i, byteLen(t), 32);
+  let dash := find(t, i, end, 45);
+  let next := Bit.add(end, 1);
+  let lo := hexNumber(t, i, dash, 0);
+  let hi := if dash < end then hexNumber(t, Bit.add(dash, 1), end, 0) else lo;
+  if hexValue(byteAt(t, i)) > 15 then isListed(t, next, byteAt(t, i) = 47, c)
+  else if c < lo || c > hi then isListed(t, next, paired, c)
+  else !paired || partner(lo, c) > c
+
+partial def isUpper(c: u64) : bool :=
+  if c < 128 then lower(c) != c else
+  let t := upperCases();
+  -- The dotted capital I has no simple other case, and Cherokee letters fold to the capitals.
+  c = 304 || (c >= 5024 && c <= 5109) || isListed(byteBufBytes(t), 0, false, c)
+
+partial def noteUpper(rx: ByteBuf, c: u64) : ByteBuf := if isUpper(c) then put(rx, rUpper(), 1) else rx
 
 -- The class s[i..] names, as in `alpha:]`: the length of that plus 256 times its number, or 0.
 partial def posixName(s: Bytes, i: u64) : u64 :=
@@ -598,15 +621,51 @@ partial def combine(a: ByteBuf, b: ByteBuf, op: u64) : ByteBuf :=
     let d := byteBufDrop(a);
     put(b, 0, both)
 
--- Add the other case of the characters c..hi.
-partial def addOtherCase(s: ByteBuf, c: u64, hi: u64) : ByteBuf :=
-  if c > hi || c > 1103 then s else
-  let other := if lowerOf(c) != 0 then lowerOf(c) else upperOf(c);
-  addOtherCase(if other = 0 then s else addChars(s, other, other), Bit.add(c, 1), hi)
+-- Add what of lo..hi is between `a` and `b`, moved up by `step`.
+partial def addShifted(s: ByteBuf, lo: u64, hi: u64, a: u64, b: u64, step: u64) : ByteBuf :=
+  let from := if lo < a then a else lo;
+  let to := if hi > b then b else hi;
+  if from > to then s else addChars(s, Bit.add(from, step), Bit.add(to, step))
 
+-- Add the other cases of the characters lo..hi that list t[i..] has. `step` is what its last word with
+-- a sign says, 0 after a `/`.
+partial def addCases(s: ByteBuf, t: Bytes, i: u64, step: u64, lo: u64, hi: u64) : ByteBuf :=
+  if i >= byteLen(t) then s else
+  let end := find(t, i, byteLen(t), 32);
+  let next := Bit.add(end, 1);
+  let sign := byteAt(t, i);
+  if hexValue(sign) > 15 then
+    let n := if sign = 47 then 0 else hexNumber(t, Bit.add(i, 1), end, 0);
+    addCases(s, t, next, if sign = 126 then Bit.sub(0, n) else n, lo, hi)
+  else
+  let dash := find(t, i, end, 45);
+  let a := hexNumber(t, i, dash, 0);
+  let b := if dash < end then hexNumber(t, Bit.add(dash, 1), end, 0) else a;
+  if step != 0 then
+    let there := addShifted(s, lo, hi, a, b, step);
+    addCases(addShifted(there, lo, hi, Bit.add(a, step), Bit.add(b, step), Bit.sub(0, step)), t, next, step, lo, hi)
+  else if lo > b || hi < a then addCases(s, t, next, step, lo, hi)
+  else
+    -- All of the pairs in between come with the partners of the first and the last.
+    let from := if lo <= a then a else partner(a, lo);
+    let to := if hi >= b then b else partner(a, hi);
+    addCases(addChars(addChars(s, from, from), to, to), t, next, step, lo, hi)
+
+partial def addAllCases(s: ByteBuf, set: Bytes, i: u64, upper: Bytes, same: Bytes) : ByteBuf :=
+  if i >= wordCount(set) then s else
+  let lo := at(set, i);
+  let hi := at(set, Bit.add(i, 1));
+  addAllCases(addCases(addCases(addChars(s, lo, hi), upper, 0, 0, lo, hi), same, 0, 0, lo, hi), set, Bit.add(i, 2), upper, same)
+
+-- Add lo..hi and, if `fold`, their other cases. Letters with more than two cases, like K, k and
+-- the sign for kelvin, need a second round.
 partial def addFolded(s: ByteBuf, lo: u64, hi: u64, fold: bool) : ByteBuf :=
-  let s1 := addChars(s, lo, hi);
-  if fold && lo <= hi then addOtherCase(s1, lo, hi) else s1
+  if !fold || lo > hi then addChars(s, lo, hi) else
+  let upper := upperCases();
+  let same := sameLetters();
+  let given := addChars(byteBuf(8), lo, hi);
+  let more := addAllCases(byteBuf(8), byteBufBytes(given), 1, byteBufBytes(upper), byteBufBytes(same));
+  addAllCases(s, byteBufBytes(more), 1, byteBufBytes(upper), byteBufBytes(same))
 
 -- Add the ranges listed in t[i..], in hex: `30-39 5F`.
 partial def addListed(s: ByteBuf, t: Bytes, i: u64, fold: bool) : ByteBuf :=
@@ -681,7 +740,7 @@ partial def readClass(left: ByteBuf, set: ByteBuf, op: u64, pat: Bytes, i: u64, 
   let wrong := if escKind(e) = escBad() || escKind(e) = escEdge() then badEscape()
                else if escKind(e) != escChar() || escKind(e2) != escChar() || escValue(e2) < escValue(e) then badRange() else 0;
   if wrong != 0 then readClass(left, atPlace(set, failedClass() + wrong), op, pat, i, on) else
-  let capital := lowerOf(escValue(e)) != 0 || lowerOf(escValue(e2)) != 0;
+  let capital := isUpper(escValue(e)) || isUpper(escValue(e2));
   let noted := if capital then put(set, 0, capitals()) else set;
   readClass(left, addFolded(noted, escValue(e), escValue(e2), fold), op, pat, escNext(e2), on)
 
@@ -700,6 +759,27 @@ partial def emitClass(rx: ByteBuf, set: Bytes) : ByteBuf :=
   let s := at(byteBufBytes(rx), rSets());
   let start := wordCount(byteBufBytes(rx));
   emitRanges(emit(newSet(rx), opSet(), s), set, 1, s, start)
+
+-- The characters of `set` from its word `i` on that are not ASCII as alternatives.
+partial def orCases(rx: ByteBuf, set: Bytes, i: u64, start: u64) : ByteBuf :=
+  if i >= wordCount(set) then rx
+  else orCases(if at(set, i) < 128 then rx else orUtf8(rx, start, at(set, i), at(set, Bit.add(i, 1))), set, Bit.add(i, 2), start)
+
+-- A character as a program of its own.
+partial def emitChar(rx: ByteBuf, c: u64) : ByteBuf :=
+  let r0 := noteUpper(rx, c);
+  let fold := has(at(byteBufBytes(r0), rFlags()), flagFold());
+  let small := lower(c);
+  if !fold || (c < 128 && (small < 97 || small > 122)) then emitUtf8(r0, c, c, utf8Tail(c), true)
+  -- Of the ASCII letters only these two have a third case.
+  else if c < 128 && small != 107 && small != 115 then emit(r0, opFold(), small)
+  else
+    let start := wordCount(byteBufBytes(r0));
+    let all := addFolded(byteBuf(8), c, c, true);
+    let ascii := lower(at(byteBufBytes(all), 1));
+    let rest := if ascii < 128 then all else combine(all, addChars(byteBuf(8), c, c), 45);
+    let r1 := if ascii < 128 then emit(r0, opFold(), ascii) else emitUtf8(r0, c, c, utf8Tail(c), true);
+    orCases(r1, byteBufBytes(rest), 1, start)
 
 -- `[` at rPos.
 partial def emitBracket(rx: ByteBuf, pat: Bytes) : ByteBuf :=
@@ -862,7 +942,8 @@ partial def glob(rx: ByteBuf, pat: Bytes, start: u64, depth: u64) : ByteBuf :=
   let after := byteAt(pat, next + 1);
   let before := if i = 0 then 47 else byteGet(pat, i - 1);
   let edge := before = 47 || (depth > 0 && (before = 44 || before = 123));
-  let last := next + 1 >= byteLen(pat) || (depth > 0 && (after = 44 || after = 125));
+  -- As in globset, `**` as a whole alternative is no more than `*`.
+  let last := before = 47 && (next + 1 >= byteLen(pat) || (depth > 0 && (after = 44 || after = 125)));
   if c = 42 && byteAt(pat, next) = 42 && edge && (last || after = 47) then
     -- The slash before `**` has been emitted, so only what may come between it and the next.
     if last then glob(emitStar(put(rx, rPos(), next + 1), anyNewline()), pat, start, depth) else
@@ -899,7 +980,7 @@ partial def glob(rx: ByteBuf, pat: Bytes, start: u64, depth: u64) : ByteBuf :=
 
 partial def anyUpper(s: Bytes, i: u64) : bool :=
   if i >= byteLen(s) then false
-  else if lowerOf(charAt(s, i)) != 0 then true
+  else if isUpper(charAt(s, i)) then true
   else anyUpper(s, Bit.add(i, charLength(byteGet(s, i))))
 
 -- Plain text.
@@ -950,8 +1031,24 @@ def sPattern() : u64 := 258
 def sCount() : u64 := 259
 def sSet() : u64 := 260
 
--- What an assertion sees on either side: the edge of the text, a newline, a letter, or another.
-def kindOf(c: u64) : u64 := if c > 255 then 0 else if c = 10 then 1 else if isWord(c) || c >= 128 then 2 else 3
+-- An assertion has to know whether a character is a letter before all of its bytes are there. So
+-- when a pattern has one, the text gets a mark before and one after each character that is not
+-- ASCII, which `marked` puts in. They are bytes that UTF-8 does not use.
+def markLetter() : u64 := 248
+def markOther() : u64 := 249
+def markAfter() : u64 := 2     -- added to these after the character
+def notUtf8() : u64 := 255
+
+-- What an assertion sees on either side: the edge of the text (0), a newline (1), a letter (2), an
+-- other character (3), or something that is not a place between characters (4).
+def kindOf(c: u64) : u64 :=
+  if c > 255 then 0 else if c = 10 then 1 else if isWord(c) || c = markLetter() then 2
+  else if c < 128 || c = markOther() then 3 else 4
+
+def kindBefore(c: u64) : u64 := if c < 128 || c > 255 then kindOf(c) else if c >= 250 && c <= 251 then kindOf(c - 2) else 4
+
+theorem nothingHoldsInsideACharacter(c: u64, d: u64) :
+  c >= 128 && c < 250 && d >= 128 && d < 248 → kindBefore(c) = 4 && kindOf(d) = 4 := by decide
 
 def holds(op: u64, arg: u64, before: u64, c: u64) : bool :=
   let after := kindOf(c);
@@ -960,7 +1057,7 @@ def holds(op: u64, arg: u64, before: u64, c: u64) : bool :=
   else
     let left := before = 2;
     let right := after = 2;
-    if arg = 0 then left != right else if arg = 1 then left = right else if arg = 2 then !left && right else left && !right
+    if arg = 0 then left != right else if arg = 1 then left = right && before != 4 && after != 4 else if arg = 2 then !left && right else left && !right
 
 def accepts(rx: Bytes, base: u64, op: u64, arg: u64, c: u64) : bool :=
   if c > 255 then false
@@ -998,7 +1095,10 @@ partial def follow(d: ByteBuf, cfg: Bytes, base: u64, low: u64, sp: u64, seen: u
   else if op >= opStart() && holds(op, arg, Bit.and(look, 255), c) then
     follow(put(d1, top, on), cfg, base, low, sp, seen, next, look)
   else
-    let d2 := if accepts(cfg, base, op, arg, c) then setBit(d1, next, on) else d1;
+    -- A mark is no part of the text: what waits for a byte goes on waiting, and an assertion at
+    -- the end of a character does until the mark after it tells what that was.
+    let mark := c >= markLetter() && c < 252 && (op < opStart() || c >= 250) && has(at(cfg, cBits()), bMarks());
+    let d2 := if mark then setBit(d1, next, pc) else if accepts(cfg, base, op, arg, c) then setBit(d1, next, on) else d1;
     follow(d2, cfg, base, low, top, seen, next, look)
 
 partial def clearWords(d: ByteBuf, i: u64, end: u64) : ByteBuf :=
@@ -1053,7 +1153,7 @@ partial def learn(d: ByteBuf, cfg: Bytes, s: u64, c: u64) : ByteBuf :=
   let d4 := listSet(if again then setBit(d3, next, rCode()) else d3, next, 0, size, new);
   let count := at(byteBufBytes(d4), Bit.add(new, sCount()));
   if count = 0 || c > 255 then put(d4, Bit.add(s, c), toFailure()) else
-  let after := if at(cfg, Bit.add(base, rLooks())) = 0 then 3 else kindOf(c);
+  let after := if at(cfg, Bit.add(base, rLooks())) = 0 then 3 else kindBefore(c);
   let d5 := put(put(d4, Bit.add(new, sKind()), after), Bit.add(new, sPattern()), base);
   let to := findState(byteBufBytes(d5), firstState(cfg), new);
   put(if to = new then put(d5, dEnd(), Bit.add(new, Bit.add(sSet(), count))) else d5, Bit.add(s, c), Bit.shl(to, 3))
@@ -1203,7 +1303,9 @@ partial def tokens(a: ByteBuf, block: u64, u: u64, s: Bytes, i: u64, sets: u64, 
   else if c = 63 then tokens(pushWord(a, tokAny()), block, u, s, next, sets, strict)
   else if c = 47 then tokens(put(pushWord(a, 47), Bit.add(u, uDir()), Bit.add(count, 1)), block, u, s, next, sets, strict)
   else if c = 92 then
-    if next >= byteLen(s) then put(a, aBad(), 1) else tokens(pushWord(a, d), block, u, s, next + 1, sets, strict)
+    if next >= byteLen(s) then put(a, aBad(), 1) else
+    let a1 := pushWord(a, d);
+    tokens(if d = 47 then put(a1, Bit.add(u, uDir()), Bit.add(count, 1)) else a1, block, u, s, next + 1, sets, strict)
   else if c = 91 then
     let end := bracketEnd(s, bracketItems(s, i), true);
     if end = none() then
@@ -1268,6 +1370,40 @@ partial def addRule(a: ByteBuf, block: u64, s: Bytes, flags: u64, strict: bool) 
   let a3 := if everywhere then put(a2, Bit.add(u, uFlags()), Bit.or(flags, uAnywhere())) else a2;
   place(put(a3, aRules(), Bit.add(n, 1)), block, u, 0)
 
+-- Whether one of the bracket items from `i` on takes a slash.
+partial def takesSlash(s: Bytes, i: u64, first: bool) : bool :=
+  let c := byteAt(s, i);
+  let end := globRange(s, i);
+  if i >= byteLen(s) || (c = 93 && !first) || end = 0 then false
+  else (c <= 47 && byteAt(s, Bit.sub(end, 1)) >= 47) || takesSlash(s, end, false)
+
+-- The next bracket expression from `i` on that takes a slash, such as `[!a]`, or none().
+partial def slashSet(s: Bytes, i: u64) : u64 :=
+  let c := byteAt(s, i);
+  if i >= byteLen(s) then none()
+  else if c != 91 then slashSet(s, if c = 92 then i + 2 else i + 1)
+  else
+  let from := bracketItems(s, i);
+  let end := bracketEnd(s, from, true);
+  if end = none() then slashSet(s, i + 1)
+  else if takesSlash(s, from, true) != (from = Bit.add(i, 2)) then i else slashSet(s, end)
+
+partial def lastStar(s: Bytes, i: u64) : u64 :=
+  if byteAt(s, i) = 42 && byteAt(s, Bit.add(i, 1)) = 42 then lastStar(s, Bit.add(i, 1)) else i
+
+-- Add `s` as rules in which only a slash takes a slash: for each bracket expression from `i` on
+-- that takes one, the rule with a slash in its place comes first.
+partial def addSlashed(a: ByteBuf, block: u64, s: Bytes, flags: u64, strict: bool, i: u64) : ByteBuf :=
+  let open := if at(byteBufBytes(a), aRules()) > 4096 then none() else slashSet(s, i);
+  if open = none() then addRule(a, block, s, flags, strict) else
+  let end := bracketEnd(s, bracketItems(s, open), true);
+  let rest := lastStar(s, end);
+  let head := if Bit.and(flags, uAnywhere()) != 0 then append(byteBuf(0), lit("**/")) else byteBuf(0);
+  let after := Bit.add(byteBufLen(head), Bit.add(open, 2));
+  let t := appendRange(append(appendRange(head, s, 0, open), lit("\\/")), s, rest, Bit.sub(byteLen(s), rest));
+  let a1 := if end >= byteLen(s) then a else addSlashed(a, block, byteBufBytes(t), Bit.and(flags, uNegated() + uDirOnly()), strict, after);
+  addSlashed(a1, block, s, flags, strict, end)
+
 -- The offset of the next `{` from `i` on (want = 0), or of what ends the alternative that begins
 -- there: a comma (want = 1 only) or the closing brace. none() if there is none.
 partial def braceAt(s: Bytes, i: u64, depth: u64, want: u64) : u64 :=
@@ -1288,7 +1424,7 @@ partial def braceAt(s: Bytes, i: u64, depth: u64, want: u64) : u64 :=
 partial def expand(a: ByteBuf, block: u64, s: Bytes, flags: u64, strict: bool, i: u64) : ByteBuf :=
   if at(byteBufBytes(a), aBad()) != 0 then a else
   let open := braceAt(s, 0, 0, 0);
-  if open = none() then addRule(a, block, s, flags, strict) else
+  if open = none() then addSlashed(a, block, s, flags, strict, 0) else
   let close := braceAt(s, Bit.add(open, 1), 0, 2);
   let from := if i = 0 then Bit.add(open, 1) else i;
   let end := braceAt(s, from, 0, 1);
@@ -1307,7 +1443,9 @@ partial def addPattern(a: ByteBuf, block: u64, s: Bytes, i: u64, end: u64, flags
   let dirOnly := end > from && byteAt(s, Bit.sub(end, 1)) = 47;
   let cut := if !dirOnly then end else if end > Bit.add(from, 1) && byteAt(s, Bit.sub(end, 2)) = 92 then Bit.sub(end, 2) else Bit.sub(end, 1);
   let anywhere := !anchored && find(s, from, cut, 47) = cut;
-  let p := appendRange(byteBuf(0), s, from, if cut < from then 0 else Bit.sub(cut, from));
+  -- A pattern with nothing in it, such as `!` alone or an empty -E, is about every entry.
+  let every := cut <= from && !anchored;
+  let p := if every then push(byteBuf(0), 42) else appendRange(byteBuf(0), s, from, if cut < from then 0 else Bit.sub(cut, from));
   expand(a, block, byteBufBytes(p), Bit.or(flags, Bit.or(if dirOnly then uDirOnly() else 0, if anywhere then uAnywhere() else 0)), strict, 0)
 
 partial def trimBlanks(s: Bytes, i: u64, end: u64) : u64 :=
@@ -1587,6 +1725,12 @@ def typeOf(mode: u64) : u64 := Bit.and(Bit.shr(mode, 12), 15)
 theorem modesGiveTypes(perm: u64) :
   perm < 4096 → typeOf(32768 + perm) = 8 && typeOf(16384 + perm) = 4 && typeOf(40960 + perm) = 10 := by decide
 
+-- Whether anybody may run it.
+def isExecutable(mode: u64) : bool := Bit.and(mode, 73) != 0
+
+theorem modesThatRun(m: u64) :
+  (m = 493 → isExecutable(m)) && (m = 420 → !isExecutable(m)) := by decide
+
 partial def equalFold(a: Bytes, i: u64, b: Bytes, j: u64, n: u64) : bool :=
   if n = 0 then true else if lower(byteAt(a, i)) != lower(byteAt(b, j)) then false
   else equalFold(a, Bit.add(i, 1), b, Bit.add(j, 1), n - 1)
@@ -1650,7 +1794,7 @@ partial def statFits(cfg: Bytes, dir: u64, path: Bytes, t: u64) : bool uses [Io,
   let e2 := statAt(dir, path, mutStat(own), follow);
   let e3 := if e2 = 0 then 0 else statAt(dir, path, mutStat(own), false);
   let mode := if e1 = 0 then statMode(target) else 0;
-  if has(types, typeExecutable()) && (Bit.and(mode, 73) = 0 && t != 4) then false
+  if has(types, typeExecutable()) && !isExecutable(mode) && t != 4 then false
   else if has(types, typeEmpty()) && !(if t = 4 then emptyDir(dir, path) else t = 8 && e3 = 0 && statSize(own) = 0) then false
   else if sizes != 0 && !(typeOf(mode) = 8 && e3 = 0 && sizeFits(cfg, from, Bit.add(from, Bit.shl(sizes, 1)), statSize(own))) then false
   else if e3 != 0 && times != 0 then false
@@ -1679,7 +1823,7 @@ partial def loops(cfg: Bytes, path: Bytes, end: u64, n: u64, dev: u64, ino: u64)
   else loops(cfg, path, if end = 0 then 0 else afterLast(path, 0, end - 1, 47), n - 1, dev, ino)
 
 def typeLost() : u64 := 256     -- -L found nothing at the other end
-def typeLoop() : u64 := 257     -- -L leads back to a directory above
+def typeLoop() : u64 := 257     -- -L leads back to a directory above or cannot follow a link
 
 -- The type of an entry the directory did not tell, or that of what a link leads to.
 partial def findType(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, t: u64, bits: u64) : u64 uses [Io] :=
@@ -1690,14 +1834,18 @@ partial def findType(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, t: u64,
   if k != 10 || !has(bits, bFollow()) then k else
   let st := statNew();
   let e2 := statAt(openFd(a, q), byteBufBytes(name), mutStat(st), true);
-  if e2 != 0 then typeLost()
-  else if typeOf(statMode(st)) != 4 then typeOf(statMode(st))
+  if e2 = 9 then typeLost()
+  else if e2 = 0 && typeOf(statMode(st)) != 4 then typeOf(statMode(st))
   else
     let n := at(a, Bit.add(q, qLength()));
     let prefix := appendRange(byteBuf(0), a, Bit.shl(Bit.add(q, qPrefix()), 3), n);
-    if !loops(cfg, byteBufBytes(prefix), n, at(a, Bit.add(q, qDepth())), statDev(st), statIno(st)) then 4 else
+    -- To compare the directory with those above, fd opens it, so it has to be readable.
+    let fd := if e2 = 0 then openDir(openFd(a, q), byteBufBytes(name), true) else noFd();
+    let c := if fd < noFd() then closeFd(fd) else 0;
+    if fd < noFd() && !loops(cfg, byteBufBytes(prefix), n, at(a, Bit.add(q, qDepth())), statDev(st), statIno(st)) then 4 else
     let p := entryPath(cfg, a, q, names, i);
-    let w := if has(bits, bShowErrors()) then say(lit("[fd error]: File system loop found: "), byteBufBytes(p), lit("")) else 0;
+    let w := if !has(bits, bShowErrors()) then 0
+             else say(lit("[fd error]: "), byteBufBytes(p), if fd < noFd() then lit(": File system loop found") else lit(": cannot follow this link"));
     typeLoop()
 
 partial def sameDevice(a: Bytes, q: u64, names: Bytes, i: u64) : bool uses [Io] :=
@@ -1715,41 +1863,53 @@ def oEnd() : u64 := 1
 def oNext() : u64 := 2
 def oLines() : u64 := 24
 
--- The end of a line, its NUL, comes before a slash and that before any other byte, so paths
--- compare name by name.
-def rank(c: u64) : u64 := if c = 0 then 0 else if c = 47 then 1 else Bit.add(c, 2)
+-- Whether a name ends before byte `i`. A NUL or slash is also what comes before a name.
+def isBound(s: Bytes, i: u64) : bool := byteAt(s, i) = 0 || byteAt(s, i) = 47
+
+-- Whether the dot at `i` belongs to a "." or "..".
+def isDots(s: Bytes, i: u64) : bool :=
+  let first := isBound(s, Bit.sub(i, 1));
+  if isBound(s, Bit.add(i, 1)) then first || (byteAt(s, Bit.sub(i, 1)) = 46 && isBound(s, Bit.sub(i, 2)))
+  else first && byteAt(s, Bit.add(i, 1)) = 46 && isBound(s, Bit.add(i, 2))
+
+-- The place of byte `i` in the order. The end of a line, its NUL, comes before a slash and that
+-- before any other byte, so paths compare name by name. With `dots`, "." and ".." come before all
+-- names; without, a "./" is there only because of the dash after it.
+def rank(s: Bytes, i: u64, dots: bool) : u64 :=
+  let c := byteAt(s, i);
+  if c = 0 then 0 else if c = 47 then 1 else if c = 46 && dots && isDots(s, i) then 2 else Bit.add(c, 3)
 
 -- Whether the line at `i`, which ends at `iEnd`, comes before the line at `j` or is the same: the
 -- first difference decides.
-partial def lineBefore(s: Bytes, i: u64, iEnd: u64, j: u64) : bool :=
+partial def lineBefore(s: Bytes, i: u64, iEnd: u64, j: u64, dots: bool) : bool :=
   if i >= iEnd then true
   else if byteLen(s) >= 8 && i <= byteLen(s) - 8 && j <= byteLen(s) - 8 then
     let x := Bit.xor(byteGet64(s, i), byteGet64(s, j));
-    if x = 0 then lineBefore(s, i + 8, iEnd, j + 8) else
+    if x = 0 then lineBefore(s, i + 8, iEnd, j + 8, dots) else
     let k := Bit.shr(ctz(x), 3);
-    rank(byteAt(s, Bit.add(i, k))) <= rank(byteAt(s, Bit.add(j, k)))
+    rank(s, Bit.add(i, k), dots) <= rank(s, Bit.add(j, k), dots)
   else
-  let a := rank(byteAt(s, i));
-  let b := rank(byteAt(s, j));
-  if a != b then a < b else lineBefore(s, Bit.add(i, 1), iEnd, Bit.add(j, 1))
+  let a := rank(s, i, dots);
+  let b := rank(s, j, dots);
+  if a != b then a < b else lineBefore(s, Bit.add(i, 1), iEnd, Bit.add(j, 1), dots)
 
 -- Merge the sorted lines w[i..mid) and w[j..end) into w from `to` + i + j - mid on. A line is one
 -- word: where it begins, above bit 32, and where it ends.
-partial def merge(w: ByteBuf, s: Bytes, to: u64, i: u64, mid: u64, j: u64, end: u64) : ByteBuf :=
+partial def merge(w: ByteBuf, s: Bytes, to: u64, i: u64, mid: u64, j: u64, end: u64, dots: bool) : ByteBuf :=
   let x := at(byteBufBytes(w), i);
   let y := at(byteBufBytes(w), j);
-  let left := i < mid && (j >= end || lineBefore(s, Bit.shr(x, 32), Bit.and(x, 4294967295), Bit.shr(y, 32)));
+  let left := i < mid && (j >= end || lineBefore(s, Bit.shr(x, 32), Bit.and(x, 4294967295), Bit.shr(y, 32), dots));
   if i >= mid && j >= end then w else
   let w1 := put(w, Bit.add(to, Bit.sub(Bit.add(i, j), mid)), if left then x else y);
-  merge(w1, s, to, if left then Bit.add(i, 1) else i, mid, if left then j else Bit.add(j, 1), end)
+  merge(w1, s, to, if left then Bit.add(i, 1) else i, mid, if left then j else Bit.add(j, 1), end, dots)
 
-partial def mergeAll(w: ByteBuf, s: Bytes, from: u64, to: u64, i: u64, n: u64, width: u64) : ByteBuf :=
+partial def mergeAll(w: ByteBuf, s: Bytes, from: u64, to: u64, i: u64, n: u64, width: u64, dots: bool) : ByteBuf :=
   if i >= n then w else
   let mid := if Bit.add(i, width) < n then Bit.add(i, width) else n;
   let end := if Bit.add(mid, width) < n then Bit.add(mid, width) else n;
   -- `to` is relative to the lines, which both begin at `from`.
-  let w1 := merge(w, s, Bit.sub(to, from), Bit.add(from, i), Bit.add(from, mid), Bit.add(from, mid), Bit.add(from, end));
-  mergeAll(w1, s, from, to, end, n, width)
+  let w1 := merge(w, s, Bit.sub(to, from), Bit.add(from, i), Bit.add(from, mid), Bit.add(from, mid), Bit.add(from, end), dots);
+  mergeAll(w1, s, from, to, end, n, width, dots)
 
 partial def collect(out: ByteBuf, w: Bytes, s: Bytes, i: u64, end: u64) : ByteBuf :=
   if i >= end then out else
@@ -1757,12 +1917,12 @@ partial def collect(out: ByteBuf, w: Bytes, s: Bytes, i: u64, end: u64) : ByteBu
   let line := appendRange(out, s, Bit.shr(x, 32), Bit.sub(Bit.and(x, 4294967295), Bit.shr(x, 32)));
   collect(push(line, 0), w, s, Bit.add(i, 1), end)
 
-partial def sortLines(w: ByteBuf, s: Bytes, from: u64, to: u64, n: u64, width: u64) : ByteBuf :=
+partial def sortLines(w: ByteBuf, s: Bytes, from: u64, to: u64, n: u64, width: u64, dots: bool) : ByteBuf :=
   if width >= n then
     let lines := collect(grow(byteBuf(0), oLines()), byteBufBytes(w), s, from, Bit.add(from, n));
     let d := byteBufDrop(w);
     lines
-  else sortLines(mergeAll(w, s, from, to, 0, n, width), s, to, from, n, Bit.shl(width, 1))
+  else sortLines(mergeAll(w, s, from, to, 0, n, width, dots), s, to, from, n, Bit.shl(width, 1), dots)
 
 -- The words of the lines of `s` from `from` on, each up to its NUL.
 partial def lineWords(w: ByteBuf, s: Bytes, from: u64, i: u64, n: u64) : ByteBuf :=
@@ -1785,8 +1945,8 @@ partial def endLines(b: ByteBuf, i: u64, end: u64, eol: u64) : ByteBuf :=
   let c := find(byteBufBytes(b), i, end, 0);
   endLines(if c < end then setByte(b, c, eol) else b, Bit.add(c, 1), end, eol)
 
--- Write the lines out. A failure counts as the last result there can be.
-partial def flush(cfg: Bytes, out: ByteBuf) : ByteBuf uses [Io] :=
+-- Write the lines out.
+partial def flush(cfg: Bytes, out: ByteBuf) : ByteBuf uses [Cli, Io] :=
   let sep := at(cfg, cSeparator());
   let size := byteBufLen(out);
   let count := at(byteBufBytes(out), oCount());
@@ -1796,8 +1956,8 @@ partial def flush(cfg: Bytes, out: ByteBuf) : ByteBuf uses [Io] :=
     let d := byteBufDrop(out);
     lines;
   let o2 := writeRange(Io.stdout, o1, oLines());
-  let failed := byteBufLen(o2) > 0;
-  put(put(grow(trunc(o2, 0), size), oCount(), if failed then none() else count), oEnd(), oLines())
+  let e := if byteBufLen(o2) > 0 then fail(lit("Could not write to output"), lit(""), lit("")) else 0;
+  put(put(grow(o2, size), oCount(), count), oEnd(), oLines())
 
 -- Leave word on where the lines end, how many more results may follow and which entry is next.
 def noteLines(out: ByteBuf, end: u64, left: u64, i: u64) : ByteBuf := put(put(put(out, oEnd(), end), oCount(), left), oNext(), i)
@@ -1825,7 +1985,7 @@ partial def writeLines(out: ByteBuf, prefix: Bytes, names: Bytes, i: u64, start:
   let o2 := byteBufSet(if dir then byteBufSet(o1, end, 47) else o1, last, eol);
   writeLines(if dashed then patch(o2, start, lit("./"), 0, 2) else o2, prefix, names, next, last + 1, left - 1, eol, dash)
 
-partial def report(out: ByteBuf, cfg: Bytes, prefix: Bytes, names: Bytes, i: u64, bits: u64) : ByteBuf uses [Io] :=
+partial def report(out: ByteBuf, cfg: Bytes, prefix: Bytes, names: Bytes, i: u64, bits: u64) : ByteBuf uses [Cli, Io] :=
   let most := at(cfg, cMaxResults());
   let before := at(byteBufBytes(out), oCount());
   let few := before <= 1000;
@@ -1837,9 +1997,11 @@ partial def report(out: ByteBuf, cfg: Bytes, prefix: Bytes, names: Bytes, i: u64
   let next := at(byteBufBytes(o1), oNext());
   let count := Bit.sub(limit, at(byteBufBytes(o1), oCount()));
   let end := at(byteBufBytes(o1), oEnd());
-  let o2 := put(o1, oCount(), count);
+  -- One result too many to sort: from here on lines end as they are written.
+  let past := few && count > 1000;
+  let o2 := put(if past then endLines(o1, oLines(), end, eol) else o1, oCount(), count);
   if next >= wordCount(names) || count >= most then o2
-  else if few && count > 1000 then report(endLines(o2, oLines(), end, eol), cfg, prefix, names, next, bits)
+  else if past then report(o2, cfg, prefix, names, next, bits)
   else
   let o3 := if few then o2 else flush(cfg, o2);
   let need := Bit.add(at(byteBufBytes(o3), oEnd()), Bit.add(n, Bit.add(nameLength(at(names, next)), 16)));
@@ -1897,15 +2059,39 @@ partial def fullPath(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64) : ByteB
   let p := if absolute then byteBuf(0) else appendRange(byteBuf(0), cfg, cwd, Bit.sub(nulFrom(cfg, cwd), cwd));
   appendRange(appendRange(p, a, Bit.add(prefix, skip), Bit.sub(n, skip)), names, nameAt(i), nameLen(names, i))
 
--- The same for the path of the entry at word `i`.
-partial def matchPath(d: Bytes, cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64) : u64 :=
-  let p := fullPath(cfg, a, q, names, i);
+-- Whether `c` is in the ranges that begin at word `i` of cfg, to its end.
+partial def inRanges(cfg: Bytes, i: u64, c: u64) : bool :=
+  if i >= wordCount(cfg) || at(cfg, i) > c then false else at(cfg, Bit.add(i, 1)) >= c || inRanges(cfg, Bit.add(i, 2), c)
+
+-- Append s[i..] with marks around the characters that are not ASCII.
+partial def marked(to: ByteBuf, cfg: Bytes, s: Bytes, i: u64) : ByteBuf :=
+  let n := scanChar(s, i, byteLen(s));
+  if i >= byteLen(s) then to
+  else if byteAt(s, i) < 128 then marked(push(to, byteAt(s, i)), cfg, s, i + 1)
+  else if n > 8 then marked(push(to, notUtf8()), cfg, s, i + 1)
+  else
+    let mark := if inRanges(cfg, at(cfg, cLetters()), charAt(s, i)) then markLetter() else markOther();
+    marked(push(appendRange(push(to, mark), s, i, n), mark + markAfter()), cfg, s, Bit.add(i, n))
+
+partial def isAscii(s: Bytes, i: u64, end: u64) : bool :=
+  if i >= end || i >= byteLen(s) then true else byteGet(s, i) < 128 && isAscii(s, i + 1, end)
+
+-- The text to match for the entry at word `i`: its name or path, with marks if need be.
+partial def textOf(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, bits: u64) : ByteBuf :=
+  let p := if has(bits, bFullPath()) then fullPath(cfg, a, q, names, i) else nameOf(names, i);
+  if !has(bits, bMarks()) then p else
+  let t := marked(byteBuf(0), cfg, byteBufBytes(p), 0);
+  let d := byteBufDrop(p);
+  t
+
+partial def matchText(d: Bytes, cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, bits: u64) : u64 :=
+  let p := textOf(cfg, a, q, names, i, bits);
   matches(d, cfg, byteBufBytes(p), 0, byteBufLen(p), 0)
 
 -- Learn the transition that entry needs, or start over when the table has grown too large. What
 -- one text can take goes on top of the 4 MB after which that happens.
 partial def teach(d: ByteBuf, cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, bits: u64) : ByteBuf :=
-  let p := if has(bits, bFullPath()) then fullPath(cfg, a, q, names, i) else nameOf(names, i);
+  let p := textOf(cfg, a, q, names, i, bits);
   let r := matches(byteBufBytes(d), cfg, byteBufBytes(p), 0, byteBufLen(p), 0);
   let state := Bit.shr(Bit.and(r, 4294967295), 3);
   let size := at(cfg, Bit.add(at(byteBufBytes(d), Bit.add(state, sPattern())), rSize()));
@@ -1945,7 +2131,8 @@ partial def decideAll(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i:
   else
   let wanted := Bit.and(Bit.shr(bits, Bit.and(t, 15) + 40), 1) != 0 && (Bit.and(bits, bExtensions()) = 0 || extensionFits(cfg, at(cfg, cEndAt()), at(cfg, cEnds()), byteBufBytes(names), from, stop));
   let r := if !wanted then toFailure() else if Bit.and(bits, bMatch()) = 0 then toMatch() 
-           else if Bit.and(bits, bFullPath()) != 0 then matchPath(d, cfg, a, q, byteBufBytes(names), i)
+           else if Bit.and(bits, bFullPath() + bMarks()) != 0 && !(Bit.and(bits, bFullPath()) = 0 && isAscii(byteBufBytes(names), from, stop)) then
+             matchText(d, cfg, a, q, byteBufBytes(names), i, bits)
            else matches(d, cfg, byteBufBytes(names), from, stop, 0);
   if r > toFailure() then pushWord(names, i) else
   let show := r = toMatch();
@@ -1967,24 +2154,24 @@ partial def openRecord(cfg: Bytes, a: Bytes, q: u64, prefix: ByteBuf, bits: u64)
   fd
 
 -- The first `n` lines, sorted and with the ends they are written with.
-partial def arranged(out: ByteBuf, n: u64, eol: u64) : ByteBuf :=
+partial def arranged(out: ByteBuf, n: u64, eol: u64, dots: bool) : ByteBuf :=
   let words := lineWords(grow(byteBuf(0), Bit.shl(n, 4)), byteBufBytes(out), oLines(), 0, n);
-  let lines := sortLines(words, byteBufBytes(out), 0, n, n, 1);
+  let lines := sortLines(words, byteBufBytes(out), 0, n, n, 1, dots);
   let end := byteBufLen(lines);
   let d := byteBufDrop(out);
   put(endLines(lines, oLines(), end, eol), oEnd(), end)
 
-partial def finish(cfg: Bytes, out: ByteBuf, code: u64, bits: u64) : u64 uses [Io] :=
+partial def finish(cfg: Bytes, out: ByteBuf, code: u64, bits: u64) : u64 uses [Cli, Io] :=
   let n := at(byteBufBytes(out), oCount());
   let few := n > 0 && n <= 1000 && !has(bits, bQuiet());
-  let o1 := if few then arranged(out, n, if has(bits, bPrint0()) then 0 else 10) else out;
+  let o1 := if few then arranged(out, n, if has(bits, bPrint0()) then 0 else 10, !has(bits, bStrip())) else out;
   let o2 := if has(bits, bQuiet()) then o1 else flush(cfg, o1);
   let d := byteBufDrop(o2);
   if has(bits, bQuiet()) && n = 0 then 1 else code
 
 -- One step: with `i` none(), to the next directory on the stack; otherwise decide about the
 -- entries of record `q` from word `i` of `names` on and then deal with them.
-partial def walk(cfg: Bytes, arena: ByteBuf, names: ByteBuf, out: ByteBuf, dfa: ByteBuf, i: u64, q: u64, bits: u64) : u64 uses [Io, Dir] :=
+partial def walk(cfg: Bytes, arena: ByteBuf, names: ByteBuf, out: ByteBuf, dfa: ByteBuf, i: u64, q: u64, bits: u64) : u64 uses [Cli, Io, Dir] :=
   if i = none() then
     let top := wordCount(byteBufBytes(arena));
     if top <= at(byteBufBytes(arena), aBottom()) || at(byteBufBytes(out), oCount()) >= at(cfg, cMaxResults()) then
@@ -2636,6 +2823,11 @@ partial def addPatterns(cfg: ByteBuf) : ByteBuf uses [Cli, Io] :=
   let c1 := put(put(zeros(cfg, n), cPatterns(), n), cPatternAt(), list);
   addPrograms(c1, 0, list, case = 2 || (case = 0 && upper = 0))
 
+-- Whether one of the patterns from the k-th on looks around.
+partial def anyLooks(cfg: Bytes, k: u64) : bool :=
+  if k >= at(cfg, cPatterns()) then false
+  else at(cfg, Bit.add(at(cfg, Bit.add(at(cfg, cPatternAt()), k)), rLooks())) != 0 || anyLooks(cfg, k + 1)
+
 -- Search roots.
 
 partial def kindAt(path: Bytes) : u64 uses [Io] :=
@@ -2956,7 +3148,12 @@ partial def settle(cfg: ByteBuf) : ByteBuf uses [Cli, Io, Dir] :=
   let kinds := Bit.shl(if all = 0 then 65535 else Bit.and(all, 65535), typeShift());
   let c6 := addPatterns(align(put(put(c5, cTypes(), all), cBits(), Bit.or(bits, more))));
   let match := if at(byteBufBytes(c6), cPatterns()) != 0 then bMatch() else 0;
-  put(c6, cBits(), Bit.or(Bit.or(bits, more), Bit.or(match, kinds)))
+  let marks := if anyLooks(byteBufBytes(c6), 0) then bMarks() else 0;
+  let c7 := put(c6, cBits(), Bit.or(Bit.or(bits, more), Bit.or(Bit.or(match, marks), kinds)));
+  if marks = 0 then c7 else
+  let letters := perlClass(119);
+  let end := wordCount(byteBufBytes(c7));
+  append(put(c7, cLetters(), Bit.add(end, 1)), byteBufBytes(letters))
 
 partial def main() : u64 uses [Cli, Io, Dir] :=
   let c0 := put(put(byteBuf(256), cMaxDepth(), none()), cMaxResults(), none());

@@ -135,6 +135,13 @@ def build_ignore_fixtures(root, home):
     write(root / 'wt/b.txt')
     write(home / 'git/ignore', '*.gglob\n')
     write(home / 'fd/ignore', '*.fglob\n')
+    # Patterns with a class that takes a slash, with an escaped slash, and with nothing in them.
+    write(root / 'odd/.gitignore', 'a[!x]*\nb[.-0]c*\nd\\/e\n')
+    write(root / 'none/.ignore', '*\n!\n')
+    for name in ('odd/a/q', 'odd/ab/q', 'odd/ax/q', 'odd/b/c1', 'odd/b.c', 'odd/d/e', 'odd/d/f', 'odd/q/a/z', 'none/f', 'none/g/h'):
+        write(root / name)
+    for name in (',dir/f', '.-dir/f', '..dir/f'):
+        write(root / name)
     write(root / 'extra.ign', 'ex1*\n/sub/x\n!g.gglob\nsub/keep.o\n')
     write(root / 'extra2.ign', '!ex1a\n')
     write(root / 'ex1')
@@ -155,7 +162,7 @@ def build_filter_fixtures(root):
     os.mkfifo(root / 'fifo')
     links = root / 'links'
     links.mkdir()
-    for name, target in (('ld', '../sizes'), ('lf', '../sizes/s1'), ('lb', 'missing'), ('loop', '..'), ('.hb', 'missing'), ('lx', '../exec/run')):
+    for name, target in (('ld', '../sizes'), ('lf', '../sizes/s1'), ('lb', 'missing'), ('loop', '..'), ('.hb', 'missing'), ('lx', '../exec/run'), ('self', 'self'), ('thru', '../sizes/s1/..')):
         os.symlink(target, links / name)
     for name in ('marked/CACHEDIR.TAG', 'marked/in', 'marked/s/in2', 'm2/.keep', 'm2/f', 'exts/.foo', 'exts/a.foo', 'exts/a.BAR', 'exts/a.tar.gz', 'exts/foo'):
         write(root / name)
@@ -167,6 +174,10 @@ def build_filter_fixtures(root):
     write(deep / 'bottom')
     for i in range(1100):
         write(root / 'many' / f'f{i:04d}')
+    for i in range(1001):
+        write(root / 'most' / f'g{i:04d}')
+    for name in ('\u2018q\u2019 \u2013 b', '\u2026', 'a\u20acb', '\u65e5a\u672c'):
+        write(root / 'marks' / name)
     try:
         write(Path(os.fsdecode(bytes(root) + b'/caf\xe9.txt')))
     except OSError:
@@ -185,7 +196,7 @@ IGNORE_PLACES = [
 ]
 EXCLUDES = [
     ['*.txt'], ['sub'], ['sub/'], ['/sub'], ['sub/*.txt'], ['/s*'], ['**/x'], ['x/'], ['{a,b}*'], ['*.t[xy]t', '!keep*'], ['sizes/s?'], ['order/**'],
-    ['#hash'], ['!bang'], ['-dash'], ['sub/x/deep_up.txt'], ['*[ab]'], ['a{b'], ['[ab'], ['*'], ['.git'],
+    [''], [' '], ['!'], ['#hash'], ['!bang'], ['-dash'], ['sub/x/deep_up.txt'], ['*[ab]'], ['a{b'], ['[ab'], ['*'], ['.git'],
 ]
 REGEXES = [
     'a', '^a', 'txt$', 'UPPER', 'upper', r'^[a-z]+\.txt$', '^.{4}$', '^.$', '[[:upper:]]', r'\d+', r'^\D+$', r'\w\.\w', r'\W', r'\bsp\b', 'é', '^é', '日',
@@ -193,11 +204,13 @@ REGEXES = [
     '(?x) a c # hi', '(?s)new.line', 'new.line', '^', '', 'a|', '(|a)c', 'a??c', r'\S+ \S+', r'[\w]c', '[a-e&&b-z]c', '[a-c--b]c', '^[a-f~~c-z]', r'\<sp\>',
     r'\Aa', r'c\z', '[]a]', r'[a\]]', r'[\d-]', 'a/b', r'\.pyc?$', '[à-ü]', '[^é]', '^[^é]+$', r'[^\x00-\x7F]', r'\x{e9}', '[[:^alpha:]]', '[^[:alpha:]]',
     '(a|ab)(c|bcd)(d*)', '((((a))))', 'a{0}c', '(?U)a+', r'\d{1,2}', 'a$$', 'f0001$', '[^A]', 'a\nb', r'caf.\.txt',
+    r'\b', r'\B', r'^\B', r'\W\b', r'\>.', r'\<é', r'é\b', r'.\Bb', r'\b\W+\b', '(?m:$)', r'\b{start}a',
 ]
 BAD_REGEXES = ['[a-', '(a', 'a)', '*a', 'a{3,1}', '\\', r'\q', '[z-a]', r'[\d-z]', '(?=a)', '(?<n', '(?', r'\1', '[a[b]', 'a{', '^\\.']
 GLOBS = [
     '*.txt', '*.{txt,o}', '?c?', '[ab]c*', '**/*.txt', 'sub/**', '**/sub/**', '*/x', '{,a}c1', '[!a]*', '[^a]c*', '*.TXT', '.h*', r'\*', '{a,{b,c}}*', '**',
     '*', 's**4', '*[0-4]', 'keep.?', '[a-]*', '[]a]*', 'É*', '??.txt', '{sub,q}/**/*', '**/work/**/s1', 'a**/b', '{**/s1,s2}',
+    '{x,**}b', '{x,**}?[!]]b',
 ]
 BAD_GLOBS = ['[a', '{a', 'a}', 'a\\']
 SIZES = ['1k', '+1k', '-1k', '1ki', '+1ki', '-1kb', '+0b', '0b', '+1m', '+2MB', '-2mib', '999B', '+1g', '-1t']
@@ -232,7 +245,7 @@ OTHERS = [
     ['-j', '2', 's1'], ['-j4'], ['-c', 'never', 's1'], ['--color=auto', 's1'], ['--hyperlink=never', 's1'], ['--no-follow', '-L'], ['-L', '--no-follow'],
     ['-a', 's1'], ['--relative-path', '-a', 's1'], ['-a', '--relative-path', 's1'], ['--', '-dash'], ['.', './-dd'], ['--max-buffer-time', '10', 's1'],
     ['-0', 's1'], ['-0', '.', 'sub'], ['-p', '^/'], ['-p', 'work/sub/x', '.', './sub'], ['-a', '-p', 'work/s'], ['--full-path', '-g', '**/sub/*.o'],
-    ['-u', '.', 'many'], ['.', 'many', 'sub'], ['.', 'sub', 'sub/x'], ['--unrestricted'], ['.', 'links/loop', '-d1'], ['-L', '.', 'links/loop', '-d', '2'],
+    ['-u', '.', 'many'], ['-u', '.', 'most'], ['-u', '--max-results=1001', '.', 'most'], ['-0', '.', 'most'], ['.', 'many', 'sub'], ['.', 'sub', 'sub/x'], ['--unrestricted'], ['.', 'links/loop', '-d1'], ['-L', '.', 'links/loop', '-d', '2'],
     ['-q'], ['-q', 'nothing_here'], ['-q', 's1', '-t', 'd'], ['--has-results', 's1'], ['--regex', '-g', '^s1$'], ['-g', '--regex', '^s1$'],
     ['-u', '.', 'deep'], ['-1', '^s1$'], ['--max-results=1', '^s1$'], ['--max-results', '1', '-1', '^s1$'],
 ]
@@ -245,6 +258,29 @@ SINCE_10_5_2 = [
     ['--exact', 's1'], ['--exact', 'S1'], ['--exact', '-i', 'S1'], ['--exact', 'a[1]'], ['-H', '--no-ignore-parent', '--ignore-parent'],
     ['-u', '--ignore'], ['-u', '--no-hidden'], ['--min-depth', '2', '-L', '-t', 'l', '-u'], ['(?i)upper', '--and', 'txt'], ['.', '-'],
 ]
+
+
+def case_suite(agree, work):
+    """Letters of all scripts in both cases. A wrong pair shows, as it is in different patterns."""
+    place = work / 'cases'
+    place.mkdir()
+    pairs = {}
+    for c in range(128, 0x2c00):
+        folded = chr(c).casefold()
+        if len(folded) == 1 and folded != chr(c) and not 0x1c80 <= c < 0x1cc0:
+            pairs[chr(c)] = folded
+    letters = sorted({*pairs, *pairs.values(), *'kKsS', '\u0130', '\u0131', '\u00df', '\u65e5'})
+    for c in letters:
+        write(place / f'{c}x')
+    passed = 0
+    for part in (letters[i::23] for i in range(23)):
+        agree('case', 'cases', ['-u', '-i', f'^({"|".join(part)})x'])
+        agree('case', 'cases', ['-u', '-i', f'^[{"".join(part)}]x'])
+        agree('case', 'cases', ['-u', f'{part[7]}x'])
+        agree('case', 'cases', ['-u', '-F', f'{part[11]}x'])
+        agree('case', 'cases', ['-u', '-i', f'^[{part[3]}-{part[5]}]x'])
+        passed += 5
+    return passed
 
 
 def option_cases():
@@ -354,9 +390,20 @@ def run_option_suite(candidate, ref_fd, base):
         print(f'test_ffd: skipped {len(SINCE_10_5_2)} checks of what fd 10.5.2 added; {ref_fd} is older')
 
     passed += zone_suite(agree, base)
+    passed += case_suite(agree, work)
+
+    # Output that cannot be written: a full disk is an error, a closed descriptor is not.
+    if os.path.exists('/dev/full'):
+        for args in ([], ['-1'], ['-u', '.', 'many'], ['-q'], ['nothing_here']):
+            for redirect in ('> /dev/full', '>&-'):
+                codes = [subprocess.run(['sh', '-c', f'exec "$0" "$@" {redirect}', str(tool), *args], cwd=work, env=env, stderr=subprocess.DEVNULL).returncode
+                         for tool in (ref_fd, candidate)]
+                if codes[0] != codes[1]:
+                    raise AssertionError(f'{args!r} {redirect}: expected rc={codes[0]}, got rc={codes[1]}')
+                passed += 1
 
     # Up to 1000 results come out sorted, in the same order, however long the search takes.
-    for args in ([], ['-u', '-E', 'many'], ['-a', '-E', 'many'], ['-u', '.', 'order', 'sizes'], ['-0', '-u', '.', 'order']):
+    for args in ([], ['-u', '-E', 'm*', '-E', 'cases'], ['-a', '-E', 'm*', '-E', 'cases'], ['-u', '.', 'order', 'sizes'], ['-0', '-u', '.', 'order'], ['-u', '-d', '3', '-E', 'm*', '-E', 'cases', '--', '.', '..', './odd', '-dd', ',dir', '.-dir', '..dir', '../work/odd']):
         wait = ['--max-buffer-time', '100000', *args]
         ref = run_tool(ref_fd, wait, work, env)
         cand = run_tool(candidate, wait, work, env)
