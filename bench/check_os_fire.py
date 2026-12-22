@@ -623,6 +623,9 @@ NEGATIVE_CASES = [
     ('Io.getcwd missing cap',
      'def main() : u64 := let b := byteBuf(0); try Io.getcwd(mutBuf(b)) catch Io.Invalid then 0 catch Io.Failure then 0',
      'requires uses [Io]'),
+    ('Dir.readnames missing handlers',
+     'def main() : u64 uses [Dir] := let b := byteBuf(0); Dir.readnames(0, mutBuf(b))',
+     'unhandled error Io.Invalid'),
     ('Dir.readbulk missing cap',
      'def main() : u64 := let b := byteBuf(0); try Dir.readbulk(0, mutBuf(b)) catch Io.Invalid then 0 catch Io.Failure then 0',
      'requires uses [Dir]'),
@@ -646,6 +649,16 @@ def test_negative_cases():
         res = subprocess.run([str(FIREC), '--check'], input=src + '\n', capture_output=True, text=True)
         assert res.returncode != 0, f'{name}: unexpectedly compiled cleanly'
         assert expected in res.stderr, f'{name}: expected {expected!r}, got {res.stderr.strip()!r}'
+
+
+def test_target_constant():
+    """`Io.target` folds to the id of the target being compiled for, in code and in proofs."""
+    targets = ('macos-arm64', 'linux-x64', 'windows-x64', 'macos-x64', 'linux-arm64', 'windows-arm64')
+    for want, target in enumerate(targets):
+        for claim in range(len(targets)):
+            src = f'def id() : u64 := Io.target\ntheorem t() : id() = {claim} := by decide\n#eval id()\n'
+            res = subprocess.run([str(FIREC), f'--{target}'], input=src.encode(), capture_output=True)
+            assert (res.returncode == 0) == (claim == want), f'Io.target on {target}, claim {claim}: {res.stderr!r}'
 
 
 def test_axioms(work):
@@ -826,6 +839,9 @@ def getcwdTry(dst: MutByteBuf) : u64 uses [Io] :=
 def readbulkTry(d: u64, dst: MutByteBuf) : u64 uses [Dir] :=
   try Dir.readbulk(d, dst) catch Io.Invalid then 0 catch Io.Failure then 0
 
+def readnamesTry(d: u64, dst: MutByteBuf) : u64 uses [Dir] :=
+  try Dir.readnames(d, dst) catch Io.Invalid then 0 catch Io.Failure then 0
+
 partial def bulkScan(d: u64, buf: ByteBuf, i: u64, cnt: u64, acc: u64) : u64 uses [Dir] :=
   if i = cnt then
     let next := readbulkTry(d, mutBuf(buf));
@@ -881,7 +897,17 @@ partial def main() : u64 uses [Cli, Io, Dir] :=
   let okBulk := cnt >= 1 && byteBufLen(bb) >= 64;
   let dbb := byteBufDrop(bb);
   let cdh := closedirTry(dh);
-  if !okBulk || cdh != 0 then 18 else 0
+  if !okBulk || cdh != 0 then 18 else
+
+  -- The directory holds one entry, mapped.txt: a regular file with a ten-byte name.
+  let nh := opendirTry(lit("."));
+  let nb := byteBuf(0);
+  let some := readnamesTry(nh, mutBuf(nb));
+  let okName := some = 1 && byteBufLen(nb) = 24 && byteBufGet64(nb, 0) = 8 + 256 * 10 && byteBufGet(nb, 8) = 109;
+  let rest := readnamesTry(nh, mutBuf(nb));
+  let cnh := closedirTry(nh);
+  let stale := readnamesTry(nh, mutBuf(nb));
+  if !okName || rest != 0 || byteBufLen(nb) != 0 || cnh != 0 || stale != 0 then 19 else 0
 '''
 
 
@@ -905,6 +931,7 @@ def test_wave3a(work):
     assert 'fire_os_getcwd [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'fire_os_map_file [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'fire_os_dir_readbulk [standard: runtime/os.c]' in ax.stdout, ax.stdout
+    assert 'fire_os_dir_readnames [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'non_standard_symbols: none\n' in ax.stdout, ax.stdout
     # Pure inline ByteBuf + Float.* should emit no fire_f64_* / inline fire_os_buf_* calls
     pure_inl = work / 'pure_inl.fire'
@@ -2297,6 +2324,7 @@ def main():
         test_wave3d(work)
         test_parfor_os(work)
         test_negative_cases()
+        test_target_constant()
         test_axioms(work)
         linux_ok = test_linux_cross_builds(work)
     rosetta_msg = ', macos-x64 Rosetta' if (
