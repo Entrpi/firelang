@@ -288,6 +288,7 @@ def more_cases():
         ['-r', '--exclude=*.c', 'hit', 'proj'], ['-r', '--exclude=main*', '--include=*.c', 'hit', 'proj'], ['-r', '--exclude=lib', 'hit', 'proj'],
         ['-r', '--exclude-dir=lib', 'hit', 'proj'], ['-r', '--exclude-dir=.hidden', '--exclude-dir=build', 'hit', 'proj'],
         ['-r', '--exclude-dir=gen', 'hit', 'proj'], ['-r', '--exclude-dir=proj', 'hit', 'proj'], ['-r', '--exclude-dir=l*', 'hit', 'proj'],
+        ['-r', '--exclude-dir=/', 'hit', 'proj/'], ['-r', '--exclude-dir=lib//', 'hit', 'proj/'],
         ['--include=*.c', 'hit', 'proj/main.c', 'proj/main.h'], ['--exclude=*.c', 'hit', 'proj/main.c', 'proj/main.h'],
         ['-d', 'recurse', 'hit', 'proj'], ['-d', 'skip', 'foo', 'proj', 'multi_a.txt'], ['--directories=recurse', '-w', 'hit', 'proj'],
         ['-r', 'hit', 'proj/link.c', 'proj/lib/loop'], ['--recursive', '--files-with-matches', '--null', 'hit', 'proj/lib'],

@@ -3844,8 +3844,9 @@ partial def glob(a: MutBytes, g: Bytes, gi: u64, ge: u64, i: u64, stop: u64, sta
 partial def nextSlash(a: MutBytes, i: u64, stop: u64) : u64 :=
   if i >= stop then stop else if g8(a, i) = 47 then i else nextSlash(a, i + 1, stop)
 
+-- End of g[lo .. hi) without trailing slashes; a lone slash stays.
 partial def trimSlash(g: Bytes, lo: u64, hi: u64) : u64 :=
-  if hi > lo && at(g, hi - 1) = 47 then trimSlash(g, lo, hi - 1) else hi
+  if hi > Bit.add(lo, 1) && at(g, hi - 1) = 47 then trimSlash(g, lo, hi - 1) else hi
 
 -- Does g[i .. ge) end in a backslash that escapes nothing? Such a pattern matches nothing if it has
 -- wildcards; without them the backslash stands for itself.
