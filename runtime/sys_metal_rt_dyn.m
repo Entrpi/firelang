@@ -1,0 +1,200 @@
+// Thin updatable acceleration structures: native Metal 4 builds and in-place refits in the compute encoder.
+#include "sys_metal_internal.h"
+
+#include <string.h>
+
+// Metal.accelBuild and Metal.accelUpdate read these u64 words from a Store.
+// An update must repeat the first HEAD words of the build.
+enum { KIND, COUNT, KEYS, POINTS, STRIDE, SOURCE, SOURCE_OFF, FLAGS, HEAD, INPUT = HEAD, INPUT_OFF, WORDS };
+enum { TRIANGLES = 1, INSTANCES };
+enum { REFIT, REBUILD, BUILD };
+_Static_assert(sizeof(((FireUpdatable *)0)->head) == HEAD * 8, "words that an update must repeat");
+typedef MTLIndirectAccelerationStructureInstanceDescriptor Placed API_AVAILABLE(macos(26.0));
+
+// Copies p.z 32-bit words per element between strides, and limits each to p.w.
+static NSString *const kGather =
+    @"#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "kernel void gather(device const uint *src [[buffer(0)]], device uint *dst [[buffer(1)]],\n"
+    "                   constant uint4 &p [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
+    "    for (uint w = 0; w < p.z; ++w) dst[ulong(i) * p.y + w] = min(src[ulong(i) * p.x + w], p.w);\n"
+    "}\n";
+
+static int fail(const char *msg) { fire_metal_set_err(msg); return 0; }
+
+static int ensure_gather(FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
+    if (c->gather_table) return 1;
+    NSError *err = nil;
+    id<MTLFunction> fn = [[c->device newLibraryWithSource:kGather options:nil error:&err] newFunctionWithName:@"gather"];
+    if (fn) c->gather = [c->device newComputePipelineStateWithFunction:fn error:&err];
+    MTL4ArgumentTableDescriptor *atd = [[MTL4ArgumentTableDescriptor alloc] init];
+    atd.maxBufferBindCount = 3;
+    if (c->gather) c->gather_table = [c->device newArgumentTableWithDescriptor:atd error:&err];
+    if (!c->gather_table) fire_metal_set_err(err.localizedDescription.UTF8String ?: "Acceleration structure setup failed");
+    return c->gather_table != nil;
+}
+
+// n elements of `size` bytes, `stride` bytes apart, must lie inside the buffer.
+static int in_buffer(FireMetalCtx *c, uint64_t h, uint64_t off, uint64_t n, uint64_t stride, uint64_t size) API_AVAILABLE(macos(26.0)) {
+    if (h == 0 || h >= FIRE_METAL_MAX_BUFS || !c->bufs[h]) return fail("Invalid buffer handle in acceleration structure input");
+    if (off % 4) return fail("Acceleration structure offsets must be multiples of 4");
+    uint64_t len = c->buf_lens[h];
+    if (off > len || len - off < size || n - 1 > (len - off - size) / stride) return fail("Acceleration structure input does not fit its buffer");
+    return 1;
+}
+
+static int read_words(FireMetalCtx *c, uint64_t store, uint64_t off, uint64_t *r) API_AVAILABLE(macos(26.0)) {
+    memcpy(r, fire_sys_store_ptr(store, off, WORDS * 8, 0), WORDS * 8);
+    if (r[KIND] != TRIANGLES && r[KIND] != INSTANCES) return fail("Unknown acceleration structure kind");
+    const int inst = r[KIND] == INSTANCES;
+    const uint64_t points = inst ? r[COUNT] : r[POINTS], size = inst ? sizeof(MTLPackedFloat4x3) : 12;
+    if (r[COUNT] == 0 || r[COUNT] > (inst ? 1000000 : 100000000)) return fail("Acceleration structure count out of range");
+    if (points == 0 || points > UINT32_MAX) return fail("Acceleration structure point count out of range");
+    if (r[KEYS] != 1) return fail("Acceleration structure keyframe count out of range");
+    if (r[FLAGS] != 0) return fail("Unknown acceleration structure flags");
+    if (r[STRIDE] % 4 || r[STRIDE] < size || r[STRIDE] > 65536) return fail("Invalid acceleration structure stride");
+    return in_buffer(c, r[INPUT], r[INPUT_OFF], points, r[STRIDE], size);
+}
+
+// What the structure keeps for its updates: a copy of the indices, or Metal's instance records.
+// The caller may free or change its own indices and instance words after the build.
+static id<MTLBuffer> make_own(FireMetalCtx *c, const uint64_t *r, uint64_t *holds) API_AVAILABLE(macos(26.0)) {
+    const uint64_t n = r[COUNT];
+    const int inst = r[KIND] == INSTANCES;
+    if (!inst && !in_buffer(c, r[SOURCE], r[SOURCE_OFF], n, 12, 12)) return nil;
+    const uint8_t *src = inst ? fire_sys_store_ptr(r[SOURCE], r[SOURCE_OFF], n * 16, 0) : NULL;
+    uint32_t w[4]; // options, mask, intersection function table offset, structure handle
+    for (uint64_t i = 0; inst && i < n; ++i) {
+        memcpy(w, src + i * 16, 16);
+        if (w[3] == 0 || w[3] >= FIRE_METAL_MAX_ACCELS || !c->accels[w[3]]) { fail("Invalid acceleration structure handle in instance"); return nil; }
+        if (w[0] > 15) { fail("Unknown instance options"); return nil; }
+        holds[w[3] / 64] |= 1ull << w[3] % 64;
+    }
+    // Structures that are built once may be replaced here, by copies with other ids. After this they stay.
+    if (inst && !fire_metal_settle_accels(c)) return nil;
+    MTLResourceID ids[FIRE_METAL_MAX_ACCELS];
+    for (uint64_t h = 1; h < FIRE_METAL_MAX_ACCELS; ++h) if (holds[h / 64] >> h % 64 & 1) ids[h] = c->accels[h].gpuResourceID;
+
+    id<MTLBuffer> own = [c->device newBufferWithLength:n * (inst ? sizeof(Placed) : 12)
+                                               options:inst ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate];
+    if (!own) fail("Failed allocating acceleration structure inputs");
+    for (uint64_t i = 0; own && inst && i < n; ++i) {
+        memcpy(w, src + i * 16, 16);
+        ((Placed *)own.contents)[i] = (Placed){ .options = w[0], .mask = w[1], .intersectionFunctionTableOffset = w[2],
+            .userID = (uint32_t)i, .accelerationStructureID = ids[w[3]] };
+    }
+    return own;
+}
+
+static MTL4AccelerationStructureDescriptor *describe(FireMetalCtx *c, id<MTLBuffer> own, const uint64_t *r) API_AVAILABLE(macos(26.0)) {
+    MTL4AccelerationStructureDescriptor *out;
+    if (r[KIND] == INSTANCES) {
+        MTL4InstanceAccelerationStructureDescriptor *d = [[MTL4InstanceAccelerationStructureDescriptor alloc] init];
+        d.instanceDescriptorBuffer = MTL4BufferRangeMake(own.gpuAddress, own.length);
+        d.instanceCount = (NSUInteger)r[COUNT];
+        out = d;
+    } else {
+        MTL4AccelerationStructureTriangleGeometryDescriptor *g = [[MTL4AccelerationStructureTriangleGeometryDescriptor alloc] init];
+        g.vertexBuffer = MTL4BufferRangeMake(c->buf_addrs[r[INPUT]] + r[INPUT_OFF], (r[POINTS] - 1) * r[STRIDE] + 12);
+        g.vertexStride = (NSUInteger)r[STRIDE];
+        g.indexBuffer = MTL4BufferRangeMake(own.gpuAddress, own.length);
+        g.indexType = MTLIndexTypeUInt32;
+        g.triangleCount = (NSUInteger)r[COUNT];
+        g.opaque = YES;
+        MTL4PrimitiveAccelerationStructureDescriptor *d = [[MTL4PrimitiveAccelerationStructureDescriptor alloc] init];
+        d.geometryDescriptors = @[g];
+        out = d;
+    }
+    out.usage = MTLAccelerationStructureUsageRefit;
+    return out;
+}
+
+// Records the work and returns. An update changes what a trace or a build may still be reading, so on
+// the GPU it waits for all earlier work. A new structure does too, once its copy of the inputs is made.
+static int encode(FireMetalCtx *c, id<MTLAccelerationStructure> accel, const FireUpdatable *u, const uint64_t *r, int op) API_AVAILABLE(macos(26.0)) {
+    const int inst = r[KIND] == INSTANCES, copy = inst || op == BUILD;
+    if (!ensure_gather(c) || !fire_metal_param_room(c, copy ? FIRE_METAL_PARAM_STRIDE : 0)) return 0;
+    const MTL4BufferRange scratch = fire_metal_take_scratch(c, op == REFIT ? u->refit_scratch : u->build_scratch, op != BUILD);
+    if (!scratch.bufferAddress) return c->lost ? 0 : fail("Failed allocating acceleration structure scratch memory");
+    if (!fire_metal_begin(c, op == BUILD ? FIRE_WORK_BUILD : FIRE_WORK_AFTER_BUILD)) return 0;
+    if (op == BUILD) { fire_metal_track(c, accel); fire_metal_track(c, u->own); }
+
+    id<MTL4ComputeCommandEncoder> enc = c->encoder;
+    id<MTLBuffer> own = u->own;
+    if (copy) {
+        // Fill `own`: every index once, or the transforms.
+        FireRingSlot *s = &c->slots[c->active_slot];
+        uint32_t idx[4] = { 3, 3, 3, (uint32_t)r[POINTS] - 1 };
+        uint32_t xf[4] = { (uint32_t)(r[STRIDE] / 4), sizeof(Placed) / 4, 12, UINT32_MAX };
+        memcpy(s->params_ptr + s->params_off, inst ? xf : idx, 16);
+        const uint64_t *from = r + (inst ? INPUT : SOURCE);
+        if (c->last_pso != c->gather) { [enc setComputePipelineState:c->gather]; c->last_pso = c->gather; }
+        [enc setArgumentTable:c->gather_table]; c->arg_table_bound = 0;
+        [c->gather_table setAddress:c->buf_addrs[from[0]] + from[1] atIndex:0];
+        [c->gather_table setAddress:own.gpuAddress atIndex:1];
+        [c->gather_table setAddress:s->params_gpu + s->params_off atIndex:2];
+        s->params_off += FIRE_METAL_PARAM_STRIDE;
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)r[COUNT], 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        if (!fire_metal_begin(c, FIRE_WORK_AFTER_BUILD)) return 0;
+    }
+    if (op == REFIT) [enc refitAccelerationStructure:accel descriptor:describe(c, own, r) destination:nil scratchBuffer:scratch];
+    else [enc buildAccelerationStructure:accel descriptor:describe(c, own, r) scratchBuffer:scratch];
+    return 1;
+}
+
+// The CPU must not overwrite an input before the command buffer being recorded has finished.
+static int note_read(FireMetalCtx *c, uint64_t h) API_AVAILABLE(macos(26.0)) {
+    c->buf_reads[h] = fire_metal_newest(c);
+    return c->buf_mapped[h];
+}
+
+// Call when the context knows the structure, because a GPU that stopped responding may still be using it.
+static int note_reads(FireMetalCtx *c, const uint64_t *r, int op) API_AVAILABLE(macos(26.0)) {
+    const int mapped = note_read(c, r[INPUT]) | (op == BUILD && r[KIND] != INSTANCES ? note_read(c, r[SOURCE]) : 0);
+    // The program may close a file mapping as soon as this returns.
+    return !mapped || fire_metal_wait(c, fire_metal_newest(c));
+}
+
+uint64_t fire_sys_metal_dyn_build(uint64_t ctx, uint64_t store, uint64_t off) {
+    if (@available(macOS 26.0, *)) {
+        @autoreleasepool {
+            FireMetalCtx *c = fire_metal_get_ctx(ctx);
+            if (!c || !c->device.supportsRaytracing) return fail("Raytracing unsupported");
+            uint64_t r[WORDS];
+            if (!read_words(c, store, off, r)) return 0;
+            const int slot = fire_metal_free_accel_slot(c);
+            if (!slot) return 0;
+            FireUpdatable u = {0};
+            memcpy(u.head, r, sizeof(u.head));
+            u.own = make_own(c, r, u.holds);
+            if (!u.own) return 0;
+            MTLAccelerationStructureSizes sizes = [c->device accelerationStructureSizesWithDescriptor:describe(c, u.own, r)];
+            u.build_scratch = sizes.buildScratchBufferSize;
+            u.refit_scratch = sizes.refitScratchBufferSize;
+            id<MTLAccelerationStructure> accel = [c->device newAccelerationStructureWithSize:sizes.accelerationStructureSize];
+            if (!accel) return fail("Failed allocating acceleration structure");
+            if (!encode(c, accel, &u, r, BUILD)) return 0;
+            c->accels[slot] = accel; c->updatable[slot] = u;
+            return note_reads(c, r, BUILD) ? (uint64_t)slot : 0;
+        }
+    }
+    return 0;
+}
+
+uint64_t fire_sys_metal_dyn_update(uint64_t ctx, uint64_t accel_h, uint64_t store, uint64_t off, uint64_t rebuild) {
+    if (@available(macOS 26.0, *)) {
+        @autoreleasepool {
+            FireMetalCtx *c = fire_metal_get_ctx(ctx);
+            if (!c) return 0;
+            if (accel_h == 0 || accel_h >= FIRE_METAL_MAX_ACCELS || !c->accels[accel_h]) return fail("Invalid acceleration structure handle");
+            const FireUpdatable *u = &c->updatable[accel_h];
+            if (!u->own) return fail("Metal.accelUpdate needs a structure from Metal.accelBuild");
+            uint64_t r[WORDS];
+            if (!read_words(c, store, off, r)) return 0;
+            if (memcmp(u->head, r, sizeof(u->head)) != 0) return fail("Metal.accelUpdate must keep the kind, counts, stride and source of the build");
+            const int op = rebuild ? REBUILD : REFIT;
+            return encode(c, c->accels[accel_h], u, r, op) && note_reads(c, r, op);
+        }
+    }
+    return 0;
+}

@@ -175,3 +175,15 @@ int fire_metal_commit(FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
         return 1;
     }
 }
+
+// Make room for constants in the command buffer being recorded, or submit it
+// and go on in the next one.
+int fire_metal_param_room(FireMetalCtx *c, size_t bytes) API_AVAILABLE(macos(26.0)) {
+    if (c->active_slot < 0 || c->slots[c->active_slot].params_off + bytes <= FIRE_METAL_PARAM_BYTES) return 1;
+    if (!fire_metal_commit(c)) return 0;
+    // Metal.barrier orders work within one encoder. A transparent
+    // parameter rollover must also order the next command buffer.
+    // It waits on the GPU so the CPU can keep encoding into the ring.
+    c->ordered = 1;
+    return 1;
+}

@@ -225,14 +225,7 @@ uint64_t fire_sys_metal_set_params(uint64_t ctx, uint64_t store_h, uint64_t byte
 }
 
 static int prepare_dispatch(FireMetalCtx *c, uint64_t pso_h) API_AVAILABLE(macos(26.0)) {
-    if (c->active_slot >= 0 && c->slots[c->active_slot].params_off + FIRE_METAL_PARAM_STRIDE > FIRE_METAL_PARAM_BYTES) {
-        if (!fire_metal_commit(c)) return 0;
-        // Metal.barrier orders work within one encoder. A transparent
-        // parameter rollover must also order the next command buffer.
-        // It waits on the GPU so the CPU can keep encoding into the ring.
-        c->ordered = 1;
-    }
-    if (!fire_metal_begin(c, FIRE_WORK_PROGRAM)) return 0;
+    if (!fire_metal_param_room(c, FIRE_METAL_PARAM_STRIDE) || !fire_metal_begin(c, FIRE_WORK_PROGRAM)) return 0;
     FireRingSlot *s = &c->slots[c->active_slot];
     memcpy(s->params_ptr + s->params_off, c->pending_u, sizeof(c->pending_u));
     [c->arg_table setAddress:(s->params_gpu + s->params_off) atIndex:FIRE_METAL_PARAM_SLOT];
