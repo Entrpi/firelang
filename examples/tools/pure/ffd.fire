@@ -1,23 +1,28 @@
 -- Pure-Fire drop-in replacement for `fd` (standalone checked Fire).
 --
 -- The walk is a stack of directory records in `arena`. Processing one directory reads its names,
--- works out which ignore rules hold inside it, prints the entries that match and pushes a record
--- for each subdirectory. It needs nothing but the settings, the record and the rule list the
--- record points to, so directories can be processed in any order.
+-- works out which ignore rules hold inside it, decides about each entry, writes the lines of those
+-- that match and pushes records for the subdirectories. It needs nothing but the settings, the
+-- record and the rule list the record points to, so directories can be processed in any order. One
+-- thread takes them in the order of fd -j1. In a tree with enough directories several workers share
+-- them, each with a stack of its own.
 --
 -- Sections: words and buffers, OS calls, patterns (regex and glob, compiled to a small program
--- and run as a lazily built DFA), ignore rules, entry filters, the walk, the command line.
+-- and run as a lazily built DFA), ignore rules, entry filters, the walk, several threads, the
+-- command line.
+--
+-- What isMac() chooses, among others the number of threads, was not tested on macOS.
 
 -- Words and buffers. The `at`/`put` helpers are for cold code: out of range reads as 0.
 
 def none() : u64 := 18446744073709551615
 def maxLen() : u64 := 17592186044416
 
-def wordCount(b: Bytes) : u64 := byteLen(b) / 8
+def wordCount(b: Bytes) : u64 := Bit.shr(byteLen(b), 3)
 
-def at(b: Bytes, i: u64) : u64 := if i < byteLen(b) / 8 then byteGet64(b, i * 8) else 0
+def at(b: Bytes, i: u64) : u64 := if i < Bit.shr(byteLen(b), 3) then byteGet64(b, i * 8) else 0
 
-def put(b: ByteBuf, i: u64, v: u64) : ByteBuf := if i < byteBufLen(b) / 8 then byteBufSet64(b, i, v) else b
+def put(b: ByteBuf, i: u64, v: u64) : ByteBuf := if i < Bit.shr(byteBufLen(b), 3) then byteBufSet64(b, i, v) else b
 
 def byteAt(b: Bytes, i: u64) : u64 := if i < byteLen(b) then byteGet(b, i) else 0
 
@@ -131,12 +136,16 @@ partial def usage(a: Bytes, b: Bytes, c: Bytes) : u64 uses [Cli, Io] :=
   let w := writeRange(Io.stderr, m2, 0);
   Cli.exit(2)
 
+-- The value openRead and openDir have on an error: this plus its id. 12 is what a lack of
+-- descriptors gives, and 13 stands for a path that is too long.
+def noFd() : u64 := 4294967296
+
 def openRead(at: u64, path: Bytes) : u64 uses [Io] :=
   try Io.openat(at, path, Io.O_RDONLY, 0)
-  catch Io.Missing then 18446744073709551615
-  catch Io.Denied then 18446744073709551615
-  catch Io.Invalid then 18446744073709551615
-  catch Io.Failure then 18446744073709551615
+  catch Io.Missing then 4294967296 + 9
+  catch Io.Denied then 4294967296 + 10
+  catch Io.Invalid then 4294967296 + 11
+  catch Io.Failure then 4294967296 + 12
 
 def closeFd(fd: u64) : u64 uses [Io] :=
   try Io.close(fd)
@@ -170,9 +179,6 @@ def currentDir(dst: MutByteBuf) : u64 uses [Io] :=
   catch Io.Invalid then 1
   catch Io.Failure then 1
 
--- A descriptor, or something above noFd(): an error id is added to it.
-def noFd() : u64 := 4294967296
-
 def openDir(at: u64, path: Bytes, follow: bool) : u64 uses [Io] :=
   try Io.openat(at, path, if follow then Io.O_RDONLY + Io.O_DIRECTORY else Io.O_RDONLY + Io.O_DIRECTORY + Io.O_NOFOLLOW, 0)
   catch Io.Missing then 4294967296 + 9
@@ -181,11 +187,12 @@ def openDir(at: u64, path: Bytes, follow: bool) : u64 uses [Io] :=
   catch Io.Failure then 4294967296 + 12
 
 -- Append the entries of directory `fd`: for each a word with its type and 256 times the length
--- of its name, then the name padded with zeros to whole words. None are added on an error.
+-- of its name, then the name padded with zeros to whole words. The value is how many there are, or
+-- none() on an error, before which some may have been added.
 def readNames(fd: u64, out: MutByteBuf) : u64 uses [Dir] :=
   try Dir.readnames(fd, out)
-  catch Io.Invalid then 0
-  catch Io.Failure then 0
+  catch Io.Invalid then none()
+  catch Io.Failure then none()
 
 -- The settings (`cfg`): words, then the strings they refer to, then the compiled patterns. They
 -- do not change once the walk begins.
@@ -211,7 +218,7 @@ def cKind() : u64 := 18        -- how patterns are written: regex, glob, text or
 def cEnds() : u64 := 19        -- how many -e extensions, and the word that begins their list
 def cEndAt() : u64 := 20
 def cLetters() : u64 := 23     -- the word that begins the class \w, if a pattern has \b and the like
-def cThreads() : u64 := 7      -- -j, which is checked but does not matter: one thread walks
+def cThreads() : u64 := 7      -- -j, or 0 to choose
 def cStrings() : u64 := 256    -- byte offset of the tagged strings from the command line
 
 -- cBits.
@@ -236,9 +243,25 @@ def bStats() : u64 := 131072      -- sizes, times, or types that take a stat hav
 def bStrip() : u64 := 262144      -- the paths begin without the "./" of the current directory
 def bMatch() : u64 := 524288      -- there are patterns
 def bRare() : u64 := 1048576      -- an option is on that `rarely` in the walk deals with
-def bMarks() : u64 := 2097152     -- a pattern looks at what is around it: see `marked`
+def bMarks() : u64 := 536870912    -- a pattern looks at what is around it: see `marked`
 def typeShift() : u64 := 40       -- from this bit on: cTypes, but for what takes a stat
 
+-- What the walk adds to them. Bits 24 and 25 are leaf() and noLine().
+def bListed() : u64 := 2097152     -- there are ignore rules for the directory at hand
+def bShallow() : u64 := 4194304    -- keep no directories open: descriptors are scarce
+def bFinal() : u64 := 8388608      -- a lack of descriptors is an error like any other
+def bShared() : u64 := 67108864    -- several threads walk
+def bAlone() : u64 := 134217728    -- never start any
+def bNotes() : u64 := 268435456    -- instead of bShowErrors(): messages have to wait for a lock
+
+-- Targets.
+def isMac() : bool := Io.target = 0 || Io.target = 3
+
+-- Whether readNames gave `n` for a lack of descriptors: only on macOS does it take one of its own.
+def unread(n: u64) : bool := n = none() && isMac()
+
+-- Whether the system would refuse a path of `n` bytes, which may lack its "./".
+def tooLong(n: u64, bits: u64) : bool := Bit.add(n, if has(bits, bStrip()) then 2 else 0) >= (if isMac() then 1024 else 4096)
 
 -- Patterns. A regex or a glob becomes a program, one instruction per word: the operation in the
 -- low byte and its argument above. Every instruction falls through to the next one unless it
@@ -657,10 +680,19 @@ partial def addAllCases(s: ByteBuf, set: Bytes, i: u64, upper: Bytes, same: Byte
   let hi := at(set, Bit.add(i, 1));
   addAllCases(addCases(addCases(addChars(s, lo, hi), upper, 0, 0, lo, hi), same, 0, 0, lo, hi), set, Bit.add(i, 2), upper, same)
 
+-- Add lo..hi, which is in ASCII, and the other cases. Only k and s have a third one, the sign for
+-- kelvin and the long s.
+partial def addAsciiCases(s: ByteBuf, lo: u64, hi: u64) : ByteBuf :=
+  let s1 := addShifted(addShifted(addChars(s, lo, hi), lo, hi, 65, 90, 32), lo, hi, 97, 122, Bit.sub(0, 32));
+  let s2 := if (lo <= 75 && hi >= 75) || (lo <= 107 && hi >= 107) then addChars(s1, 8490, 8490) else s1;
+  if (lo <= 83 && hi >= 83) || (lo <= 115 && hi >= 115) then addChars(s2, 383, 383) else s2
+
 -- Add lo..hi and, if `fold`, their other cases. Letters with more than two cases, like K, k and
 -- the sign for kelvin, need a second round.
 partial def addFolded(s: ByteBuf, lo: u64, hi: u64, fold: bool) : ByteBuf :=
-  if !fold || lo > hi then addChars(s, lo, hi) else
+  if !fold || lo > hi then addChars(s, lo, hi)
+  else if hi < 128 then addAsciiCases(s, lo, hi)
+  else
   let upper := upperCases();
   let same := sameLetters();
   let given := addChars(byteBuf(8), lo, hi);
@@ -1185,7 +1217,8 @@ partial def run(d: Bytes, text: Bytes, i: u64, end: u64, s: u64) : u64 :=
 -- `arena` is made of words: the state of the search, then directory records, rule lists and the
 -- compiled ignore files, stacked in the order they come up. All references are word offsets.
 
-def aExit() : u64 := 1
+def aWaiting() : u64 := 0      -- directories to go into that were not read yet
+def aHeld() : u64 := 1         -- directories the stack keeps open
 def aBlock() : u64 := 2        -- the ignore file compiled last, or 0 if it has no rules
 def aRules() : u64 := 3        -- rules in the block being compiled
 def aBad() : u64 := 4          -- a pattern was malformed
@@ -1193,6 +1226,11 @@ def aGlobal() : u64 := 5       -- the block of git's global excludes file
 def aBottom() : u64 := 6       -- where the stack begins
 def aCwd() : u64 := 7          -- the part of a prefix that is the current directory
 def aOwn() : u64 := 8          -- by class, the blocks of the directory at hand
+def aStarved() : u64 := 15     -- 1: there was no descriptor for a file or directory
+def aDone() : u64 := 16        -- how many directories were read before threads were started
+def aStuck() : u64 := 17       -- 1: what waits on the stack is too large to be given away
+def aLow() : u64 := 18         -- no directory of the stack waits below this
+def aSize() : u64 := 24        -- how many words this takes
 
 -- The classes of rules, strongest first.
 def kExclude() : u64 := 0      -- -E
@@ -1245,7 +1283,10 @@ def eTextLen() : u64 := 4
 def eSize() : u64 := 5
 
 -- A directory record; the prefix, which ends in a slash unless it is empty, is padded to whole
--- words and followed by the record's own offset, so the top of the stack can be found.
+-- words and followed by the record's own offset. Whenever something that belongs to the directory
+-- is put on top of it, that word comes last again, so the end of the stack tells whose turn it is.
+-- The first word is the state: 0 when it was not read yet, 1 when it was, or 2 plus the open
+-- directory.
 def qList() : u64 := 1
 def qDepth() : u64 := 2
 def qDevice() : u64 := 3       -- of the search root, for --one-file-system
@@ -1253,7 +1294,10 @@ def qLength() : u64 := 4
 def qBase() : u64 := 5         -- where the stack ends once the record is gone
 def qFd() : u64 := 6           -- the open directory the path is relative to
 def qFrom() : u64 := 7         -- and the offset in the prefix where that relative path begins
-def qPrefix() : u64 := 8
+def qNames() : u64 := 8        -- where its entries begin in `names`
+def qNext() : u64 := 9         -- and where the next one to deal with is
+def qOuter() : u64 := 10       -- the list it had before its own ignore files were read, or 0
+def qPrefix() : u64 := 11
 
 -- Compiling.
 
@@ -1500,7 +1544,7 @@ partial def addBlock(a: ByteBuf, s: Bytes) : ByteBuf :=
 
 partial def loadFile(a: ByteBuf, path: Bytes) : ByteBuf uses [Io] :=
   let fd := openRead(Io.cwd, path);
-  if fd = none() then put(a, aBlock(), 0) else
+  if fd >= noFd() then put(if fd = noFd() + 12 then put(a, aStarved(), 1) else a, aBlock(), 0) else
   let text := readAll(fd, byteBuf(0));
   let c := closeFd(fd);
   addBlock(a, byteBufBytes(text))
@@ -1570,17 +1614,33 @@ partial def lastRule(a: Bytes, e: u64, q: u64, u: u64, s: Bytes, from: u64, stop
   else lastRule(a, e, q, at(a, Bit.add(u, uNext())), s, from, stop, best)
 
 -- What the elements from `e` to `last` say about an entry: 0 nothing, 1 to ignore it, 2 not to.
-partial def verdict(a: Bytes, e: u64, last: u64, q: u64, s: Bytes, from: u64, stop: u64, kind: u64) : u64 :=
-  if e >= last || stop <= from then 0 else
-  let block := at(a, Bit.add(e, eBlock()));
-  let b1 := lastRule(a, e, q, at(a, block), s, from, stop, kind);
-  let two := Bit.sub(stop, from) >= 2;
-  let ends := if !two then 0 else at(a, Bit.add(block, Bit.add(tEnds(), slot(byteAt(s, Bit.sub(stop, 2)), byteAt(s, Bit.sub(stop, 1))))));
-  let b2 := lastRule(a, e, q, ends, s, from, stop, b1);
-  let starts := if !two then 0 else at(a, Bit.add(block, Bit.add(tStarts(), slot(byteAt(s, from), byteAt(s, Bit.add(from, 1))))));
-  let b3 := lastRule(a, e, q, starts, s, from, stop, b2);
-  if b3 <= 1 then verdict(a, Bit.add(e, eSize()), last, q, s, from, stop, kind)
+-- `ends` and `starts` are where a block has the lists for the name's last and first two bytes.
+partial def ask(a: Bytes, e: u64, last: u64, q: u64, s: Bytes, name: u64, slots: u64, kind: u64) : u64 :=
+  if e >= last || e > 2199023255551 || e * 8 + 16 > byteLen(a) then 0 else
+  let block := byteGet64(a, e * 8 + 8);
+  if block > 2199023255551 || block * 8 + 1032 > byteLen(a) then 0 else
+  let general := byteGet64(a, block * 8);
+  let ends := byteGet64(a, block * 8 + Bit.and(slots, 1016));
+  let starts := byteGet64(a, block * 8 + Bit.and(Bit.shr(slots, 16), 1016));
+  if Bit.or(general, Bit.or(ends, starts)) = 0 then ask(a, e + 5, last, q, s, name, slots, kind) else
+  let from := Bit.and(name, 4294967295);
+  let stop := Bit.shr(name, 32);
+  let b1 := lastRule(a, e, q, general, s, from, stop, kind);
+  let b2 := if slots = 0 then b1 else lastRule(a, e, q, ends, s, from, stop, b1);
+  let b3 := if slots = 0 then b2 else lastRule(a, e, q, starts, s, from, stop, b2);
+  if b3 <= 1 then ask(a, e + 5, last, q, s, name, slots, kind)
   else if Bit.and(at(a, Bit.add(Bit.shr(b3, 1), uFlags())), uNegated()) != 0 then 2 else 1
+
+-- What the list of record `q` says about the entry with the name s[from..from+n).
+partial def verdict(a: Bytes, q: u64, s: Bytes, from: u64, n: u64, kind: u64) : u64 :=
+  let stop := Bit.add(from, n);
+  let list := at(a, Bit.add(q, qList()));
+  let first := Bit.add(list, lFirst());
+  let last := Bit.add(first, Bit.mul(at(a, Bit.add(list, lCount())), eSize()));
+  let ends := Bit.add(tEnds(), slot(byteAt(s, Bit.sub(stop, 2)), byteAt(s, Bit.sub(stop, 1))));
+  let starts := Bit.add(tStarts(), slot(byteAt(s, from), byteAt(s, Bit.add(from, 1))));
+  let slots := if n < 2 then 0 else Bit.or(Bit.shl(ends, 3), Bit.shl(starts, 19));
+  ask(a, first, last, q, s, Bit.or(from, Bit.shl(stop, 32)), slots, kind)
 
 -- Paths.
 
@@ -1591,15 +1651,22 @@ partial def pathTo(cfg: Bytes, prefix: Bytes, name: Bytes) : ByteBuf :=
   let p := append(append(b, prefix), name);
   if byteBufLen(p) = 0 then push(p, 46) else p
 
--- The name of the entry at word `i` of a list of names, and the word after it.
-def nameLength(w: u64) : u64 := Bit.and(Bit.shr(w, 8), 4294967295)
-def nameLen(names: Bytes, i: u64) : u64 := nameLength(at(names, i))
-def nameAt(i: u64) : u64 := Bit.shl(Bit.add(i, 1), 3)
-def nameNext(i: u64, n: u64) : u64 := Bit.add(Bit.add(i, 1), Bit.shr(Bit.add(n, 7), 3))
+-- An entry of a list of names begins at some byte `i`: its word, then its name.
+def nameLength(w: u64) : u64 := Bit.and(Bit.shr(w, 8), 65535)
+def nameWord(names: Bytes, i: u64) : u64 := at(names, Bit.shr(i, 3))
+def nameLen(names: Bytes, i: u64) : u64 := nameLength(nameWord(names, i))
+def nameAt(i: u64) : u64 := Bit.add(i, 8)
+def nameNext(i: u64, n: u64) : u64 := Bit.add(i, Bit.and(Bit.add(n, 15), 131064))
 
 -- What is decided about an entry is added to its word: not to go into it, and not to print it.
-def leaf() : u64 := 1099511627776
-def noLine() : u64 := 2199023255552
+def leaf() : u64 := 16777216
+def noLine() : u64 := 33554432
+def elsewhere() : u64 := 67108864   -- for --one-file-system: it is not where the search began
+def starved() : u64 := 1       -- instead of these: there was no descriptor to find out with
+
+-- What decideNames says when it is done, plus where the last entry is. The word before the first
+-- entry is more than this, that of an entry less.
+def decided() : u64 := 4611686018427387904
 
 partial def entryPath(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64) : ByteBuf :=
   let where := if byteAt(a, Bit.shl(Bit.add(q, qPrefix()), 3)) = 47 then 0 else at(cfg, cWhere());
@@ -1611,28 +1678,61 @@ def nameOf(names: Bytes, i: u64) : ByteBuf := appendRange(byteBuf(0), names, nam
 
 -- Ignore rules, directory by directory.
 
+-- The names of the directories the walk is in are in one buffer, `names`, those read last at the
+-- end. It begins with these words. A word that no entry has comes before the names of each
+-- directory, so going through them backwards ends there.
+def nAnswer() : u64 := 0       -- what decideNames says
+def nBack() : u64 := 1         -- its `back` where it stopped
+def nDirs() : u64 := 2         -- how many directories there are to go into
+def nHeader() : u64 := 24      -- the size of these words
+
 def foundGit() : u64 := 1
 def foundJj() : u64 := 2
 def foundIgnore() : u64 := 4
 def foundFdignore() : u64 := 8
 def foundGitignore() : u64 := 16
 def foundGitFile() : u64 := 32     -- .git is a file that says where the repository is
+def foundGitLink() : u64 := 64     -- .git or .jj is a link, or the directory does not say what it is
+def foundJjLink() : u64 := 128
 
--- Which of the files that matter are among the names from word `i` on.
+-- Which of the files that matter are among the names from names[i..] on.
 partial def special(names: Bytes, i: u64, found: u64) : u64 :=
-  if i >= byteLen(names) / 8 then found else
-  let w := byteGet64(names, i * 8);
-  let n := w / 256;
+  if byteLen(names) < 16 || i > byteLen(names) - 16 then found else
+  let w := byteGet64(names, i);
+  let first := byteGet64(names, i + 8);
+  let n := nameLength(w);
   let next := nameNext(i, n);
-  let first := at(names, i + 1);
-  if first % 256 != 46 || n > 10 || n < 3 then special(names, next, found) else
-  let second := if n > 8 then at(names, i + 2) else 0;
-  let one := if first = 1953064750 && n = 4 then (if w % 256 = 8 then foundGit() + foundGitFile() else foundGit())
-             else if first = 6973998 && n = 3 then foundJj()
+  if Bit.and(first, 255) != 46 || n > 10 || n < 3 then special(names, next, found) else
+  let second := if n > 8 then at(names, Bit.shr(i, 3) + 2) else 0;
+  let t := Bit.and(w, 255);
+  let one := if first = 1953064750 && n = 4 then (if t = 8 then foundGit() + foundGitFile() else if t = 10 || t = 0 then foundGit() + foundGitLink() else foundGit())
+             else if first = 6973998 && n = 3 then (if t = 10 || t = 0 then foundJj() + foundJjLink() else foundJj())
              else if first = 28554795566983470 && n = 7 then foundIgnore()
              else if first = 8029468888270464814 && second = 25970 then foundGitignore()
              else if first = 8245930833167541806 && second = 101 then foundFdignore() else 0;
   special(names, next, Bit.or(found, one))
+
+-- The type of an entry as in a directory, from its mode.
+def typeOf(mode: u64) : u64 := Bit.and(Bit.shr(mode, 12), 15)
+
+theorem modesGiveTypes(perm: u64) :
+  perm < 4096 → typeOf(32768 + perm) = 8 && typeOf(16384 + perm) = 4 && typeOf(40960 + perm) = 10 := by decide
+
+-- The type of what is at `path`, or of what a link there leads to, or 0.
+partial def kindAt(path: Bytes) : u64 uses [Io] :=
+  let st := statNew();
+  let e := statAt(Io.cwd, path, mutStat(st), true);
+  if e = 0 then typeOf(statMode(st)) else 0
+
+-- What special() says once links are followed: one that leads nowhere does not count.
+partial def followed(cfg: Bytes, prefix: Bytes, found: u64) : u64 uses [Io] :=
+  if Bit.and(found, foundGitLink() + foundJjLink()) = 0 then found else
+  let gitPath := pathTo(cfg, prefix, lit(".git"));
+  let jjPath := pathTo(cfg, prefix, lit(".jj"));
+  let git := if has(found, foundGitLink()) then kindAt(byteBufBytes(gitPath)) else 4;
+  let jj := if has(found, foundJjLink()) then kindAt(byteBufBytes(jjPath)) else 4;
+  let f1 := if git = 0 then Bit.sub(found, foundGit()) else if git = 8 then Bit.or(found, foundGitFile()) else found;
+  if jj = 0 then Bit.sub(f1, foundJj()) else f1
 
 -- Whether `prefix` + `name` exists.
 partial def exists(cfg: Bytes, prefix: Bytes, name: Bytes) : bool uses [Io] :=
@@ -1647,10 +1747,11 @@ partial def loadNamed(a: ByteBuf, cfg: Bytes, prefix: Bytes, name: Bytes, class:
   let block := at(byteBufBytes(a1), aBlock());
   put(a1, Bit.add(aOwn(), class), block)
 
--- The first line of a file after `head`, or nothing.
+-- The first line of a file after `head`, or nothing, or a NUL if there was no descriptor for it.
 partial def firstLine(path: Bytes, head: Bytes) : ByteBuf uses [Io] :=
   let fd := openRead(Io.cwd, path);
-  if fd = none() then byteBuf(0) else
+  if fd = noFd() + 12 then push(byteBuf(0), 0) else
+  if fd >= noFd() then byteBuf(0) else
   let text := readAll(fd, byteBuf(0));
   let c := closeFd(fd);
   let end := find(byteBufBytes(text), 0, byteBufLen(text), 10);
@@ -1665,7 +1766,8 @@ partial def loadLinkedExclude(a: ByteBuf, cfg: Bytes, prefix: Bytes) : ByteBuf u
   let dir := push(firstLine(byteBufBytes(p), lit("gitdir: ")), 47);
   let d := pathTo(cfg, byteBufBytes(dir), lit("commondir"));
   let common := firstLine(byteBufBytes(d), lit(""));
-  if byteBufLen(common) = 0 then a else
+  if byteBufLen(common) = 0 then a
+  else if byteAt(byteBufBytes(dir), 0) = 0 || byteAt(byteBufBytes(common), 0) = 0 then put(a, aStarved(), 1) else
   let base := if byteAt(byteBufBytes(common), 0) = 46 then append(byteBuf(0), byteBufBytes(dir)) else byteBuf(0);
   let repository := append(base, byteBufBytes(common));
   loadNamed(a, cfg, byteBufBytes(repository), lit("/info/exclude"), kGitExclude())
@@ -1708,18 +1810,19 @@ partial def inherit(els: ByteBuf, a: Bytes, e: u64, last: u64, border: bool) : B
   let drop := border && (class = kGitignore() || class = kGitExclude());
   inherit(if drop then els else appendRange(els, a, Bit.shl(e, 3), 40), a, Bit.add(e, eSize()), last, border)
 
--- Give record `q` the list for the entries of its directory, whose names are `names`.
-partial def enter(a: ByteBuf, cfg: Bytes, names: Bytes, q: u64, bits: u64) : ByteBuf uses [Io] :=
-  let ignoring := has(bits, bRules()) && !has(bits, bNoIgnore());
-  let found := if ignoring then special(names, 0, 0) else 0;
-  if found = 0 then a else
+-- Give record `q`, which is on top, the list for the entries of its directory, names[i..].
+partial def enter(a: ByteBuf, cfg: Bytes, names: Bytes, i: u64, q: u64, bits: u64) : ByteBuf uses [Io] :=
+  if Bit.and(bits, bRules() + bNoIgnore()) != bRules() then a else
+  let there := special(names, i, 0);
+  if there = 0 then a else
+  let n := at(byteBufBytes(a), Bit.add(q, qLength()));
+  let prefix := appendRange(byteBuf(0), byteBufBytes(a), Bit.shl(Bit.add(q, qPrefix()), 3), n);
+  let found := followed(cfg, byteBufBytes(prefix), there);
   let list := at(byteBufBytes(a), Bit.add(q, qList()));
   let vcs := !has(bits, bNoVcs());
   let border := vcs && !has(bits, bNoRequireGit()) && Bit.and(found, 3) != 0;
   let before := at(byteBufBytes(a), Bit.add(list, lGit())) != 0;
   let git := vcs && (before || border);
-  let n := at(byteBufBytes(a), Bit.add(q, qLength()));
-  let prefix := appendRange(byteBuf(0), byteBufBytes(a), Bit.shl(Bit.add(q, qPrefix()), 3), n);
   let a1 := loadOwn(a, cfg, byteBufBytes(prefix), found, git);
   let e1 := ownElements(byteBuf(0), byteBufBytes(a1), kFdignore(), n, 0, 0);
   let changed := border || byteBufLen(e1) > 0;
@@ -1728,7 +1831,8 @@ partial def enter(a: ByteBuf, cfg: Bytes, names: Bytes, q: u64, bits: u64) : Byt
   let e2 := inherit(e1, byteBufBytes(a1), first, last, border);
   let e3 := if git && !before then pushElement(e2, kGitGlobal(), at(byteBufBytes(a1), aGlobal()), at(byteBufBytes(a1), aCwd()), 0, 0) else e2;
   let new := wordCount(byteBufBytes(a1));
-  if !changed then a1 else put(newList(a1, byteBufBytes(e3), git), Bit.add(q, qList()), new)
+  let a2 := if changed then put(put(newList(a1, byteBufBytes(e3), git), Bit.add(q, qList()), new), Bit.add(q, qOuter()), list) else a1;
+  pushWord(a2, q)
 
 -- Entry filters.
 
@@ -1742,12 +1846,6 @@ def typeBlock() : u64 := 64        -- 6
 def typeChar() : u64 := 4          -- 2
 def typeExecutable() : u64 := 65536
 def typeEmpty() : u64 := 131072
-
--- The type of an entry as in a directory, from its mode.
-def typeOf(mode: u64) : u64 := Bit.and(Bit.shr(mode, 12), 15)
-
-theorem modesGiveTypes(perm: u64) :
-  perm < 4096 → typeOf(32768 + perm) = 8 && typeOf(16384 + perm) = 4 && typeOf(40960 + perm) = 10 := by decide
 
 -- Whether anybody may run it.
 def isExecutable(mode: u64) : bool := Bit.and(mode, 73) != 0
@@ -1780,6 +1878,9 @@ def charEnds(s: Bytes, end: u64) : bool :=
   (last < 128 && last != 10) || (last >= 128 && last < 192 &&
     (scanChar(s, Bit.sub(end, 2), end) = 2 || scanChar(s, Bit.sub(end, 3), end) = 3 || scanChar(s, Bit.sub(end, 4), end) = 4))
 
+-- The bits that only bytes outside ASCII have.
+def highBits() : u64 := 9259542123273814144
+
 -- Where the last character of s[..end) begins, or none() if that is not valid UTF-8.
 def lastChar(s: Bytes, end: u64) : u64 :=
   if byteAt(s, Bit.sub(end, 1)) < 128 then Bit.sub(end, 1)
@@ -1798,15 +1899,28 @@ partial def beforeExtension(s: Bytes, i: u64, end: u64, cfg: Bytes, k: u64, n: u
   if a = none() || a < i || !isCase(cfg, Bit.add(k, Bit.mul(n - 1, 4)), charAt(s, a)) then none()
   else beforeExtension(s, i, a, cfg, k, n - 1)
 
--- Whether s[i..end) is some text, a dot, and one of the `count` extensions listed from word `k` of
--- cfg on.
-partial def extensionFits(cfg: Bytes, k: u64, count: u64, s: Bytes, i: u64, end: u64) : bool :=
-  if count = 0 then false else
-  let n := at(cfg, k);
-  let start := beforeExtension(s, i, end, cfg, Bit.add(k, 1), n);
+-- Whether s[i..end) is some text, a dot, and the extension of `n` characters at word `k` of cfg.
+partial def endFits(cfg: Bytes, k: u64, n: u64, s: Bytes, i: u64, end: u64) : bool :=
+  let start := beforeExtension(s, i, end, cfg, k, n);
   let dot := Bit.sub(start, 1);
-  if start != none() && Bit.sub(start, i) >= 2 && byteAt(s, dot) = 46 && charEnds(s, dot) then true
-  else extensionFits(cfg, Bit.add(k, Bit.add(1, Bit.mul(n, 4))), count - 1, s, i, end)
+  start != none() && Bit.sub(start, i) >= 2 && byteAt(s, dot) = 46 && charEnds(s, dot)
+
+-- Whether that goes for one of the `count` extensions listed from word `k` of cfg on. In the list
+-- are of each: how many characters it has, above bit 32, and how many bytes; its last bytes with
+-- the dot, as many as fit in a word, in lower case; the bits that differ between the cases of
+-- these; and the cases of each character. A letter outside ASCII may have cases of other lengths.
+partial def extensionFits(cfg: Bytes, k: u64, count: u64, s: Bytes, i: u64, end: u64) : bool :=
+  if count = 0 || k > 2199023255551 || k * 8 + 24 > byteLen(cfg) || end < 8 || end > byteLen(s) then false else
+  let w := byteGet64(cfg, k * 8);
+  let n := Bit.and(w, 4294967295);
+  let last := Bit.shr(byteGet64(s, end - 8), if n < 7 then 56 - n * 8 else 0);
+  let alike := Bit.or(last, byteGet64(cfg, k * 8 + 16)) = byteGet64(cfg, k * 8 + 8);
+  let ascii := Bit.and(Bit.or(last, byteGet64(cfg, k * 8 + 8)), highBits()) = 0;
+  let cases := Bit.add(k, 3);
+  let chars := Bit.shr(w, 32);
+  if alike && n < 8 && Bit.sub(end, i) >= Bit.add(n, 2) && charEnds(s, Bit.sub(Bit.sub(end, n), 1)) then true
+  else if (!ascii || (n >= 8 && alike)) && endFits(cfg, cases, chars, s, i, end) then true
+  else extensionFits(cfg, Bit.add(cases, Bit.shl(chars, 2)), count - 1, s, i, end)
 
 partial def sizeFits(cfg: Bytes, i: u64, end: u64, size: u64) : bool :=
   if i >= end then true else
@@ -1815,35 +1929,92 @@ partial def sizeFits(cfg: Bytes, i: u64, end: u64, size: u64) : bool :=
   if (kind = 0 && size < limit) || (kind = 1 && size > limit) || (kind = 2 && size != limit) then false
   else sizeFits(cfg, Bit.add(i, 2), end, size)
 
-partial def emptyDir(at: u64, path: Bytes) : bool uses [Io, Dir] :=
+-- Whether a directory is empty, as 0 or 1, or 2 if there was no descriptor to find out with.
+partial def emptyDir(at: u64, path: Bytes) : u64 uses [Io, Dir] :=
   let fd := openDir(at, path, true);
-  if fd >= noFd() then false else
+  if fd >= noFd() then (if fd = noFd() + 12 then 2 else 0) else
   let names := byteBuf(0);
   let n := readNames(fd, mutBuf(names));
   let c := closeFd(fd);
-  n = 0
+  if n = 0 then 1 else if unread(n) then 2 else 0
 
--- The filters that need more than the entry's name and type; `path` is relative to `dir`.
-partial def statFits(cfg: Bytes, dir: u64, path: Bytes, t: u64) : bool uses [Io, Dir] :=
+-- The filters that need more than the entry's name and type; `path` is relative to `dir`, and
+-- `long` says that the whole path is too long. The answer is the same as that of emptyDir.
+partial def statFits(cfg: Bytes, dir: u64, path: Bytes, t: u64, long: bool) : u64 uses [Io, Dir] :=
   let types := at(cfg, cTypes());
   let times := at(cfg, cTimes());
   let sizes := at(cfg, cSizes());
   let from := at(cfg, cSizeAt());
   let follow := has(at(cfg, cBits()), bFollow());
   let target := statNew();
-  let e1 := statAt(dir, path, mutStat(target), true);
+  let e1 := if long then 11 else statAt(dir, path, mutStat(target), true);
+  -- Only for a link that is not followed, or leads nowhere, is there more to ask.
+  let same := e1 = 0 && (follow || (t != 10 && t != 0));
   let own := statNew();
-  let e2 := statAt(dir, path, mutStat(own), follow);
-  let e3 := if e2 = 0 then 0 else statAt(dir, path, mutStat(own), false);
+  let e2 := if long then 11 else if same then 0 else statAt(dir, path, mutStat(own), false);
   let mode := if e1 = 0 then statMode(target) else 0;
-  if has(types, typeExecutable()) && !isExecutable(mode) && t != 4 then false
-  else if has(types, typeEmpty()) && !(if t = 4 then emptyDir(dir, path) else t = 8 && e3 = 0 && statSize(own) = 0) then false
-  else if sizes != 0 && !(typeOf(mode) = 8 && e3 = 0 && sizeFits(cfg, from, Bit.add(from, Bit.shl(sizes, 1)), statSize(own))) then false
-  else if e3 != 0 && times != 0 then false
-  else !(has(times, 1) && statMtime(own) <= at(cfg, cAfter())) && !(has(times, 2) && statMtime(own) >= at(cfg, cBefore()))
+  let size := if same then statSize(target) else statSize(own);
+  let time := if same then statMtime(target) else statMtime(own);
+  let empty := if !has(types, typeEmpty()) then 1 else if t != 4 then (if t = 8 && e2 = 0 && size = 0 then 1 else 0)
+               else if long then 0 else emptyDir(dir, path);
+  if has(types, typeExecutable()) && !isExecutable(mode) && t != 4 then 0
+  else if empty != 1 then empty
+  else if sizes != 0 && !(typeOf(mode) = 8 && e2 = 0 && sizeFits(cfg, from, Bit.add(from, Bit.shl(sizes, 1)), size)) then 0
+  else if e2 != 0 && times != 0 then 0
+  else if (has(times, 1) && time <= at(cfg, cAfter())) || (has(times, 2) && time >= at(cfg, cBefore())) then 0 else 1
 
 -- The descriptor of record `q` while its directory is open.
 def openFd(a: Bytes, q: u64) : u64 := Bit.sub(at(a, q), 2)
+
+-- Characters that fd writes as numbers in a message, since a terminal does something else than
+-- show them: control characters but for the tab, and most of those that only have to do with layout.
+def unseen(c: u64) : bool :=
+  (c < 32 && c != 9) || (c >= 127 && c < 160) || c = 173 || c = 6158 || (c >= 8203 && c <= 8207) || (c >= 8234 && c <= 8238) ||
+    (c >= 8288 && c <= 8303) || c = 65279 || (c >= 917504 && c <= 917631)
+
+partial def pushHex(b: ByteBuf, c: u64, digits: u64) : ByteBuf :=
+  if digits = 0 then b else
+  let d := Bit.and(Bit.shr(c, (digits - 1) % 16 * 4), 15);
+  pushHex(push(b, if d < 10 then d + 48 else d + 55), c, digits - 1)
+
+-- Append s[i..) for a message, with U+FFFD in place of what is not UTF-8.
+partial def pushShown(b: ByteBuf, s: Bytes, i: u64) : ByteBuf :=
+  if i >= byteLen(s) then b else
+  let n := scanChar(s, i, byteLen(s));
+  let c := if n < 8 then charAt(s, i) else 65533;
+  let b1 := if n >= 8 then push(push(push(b, 239), 191), 189)
+            else if !unseen(c) then appendRange(b, s, i, n)
+            else if c < 256 then pushHex(append(b, lit("\\x")), c, 2)
+            else push(pushHex(append(b, lit("\\u{")), c, if c < 65536 then 4 else 5), 125);
+  pushShown(b1, s, Bit.add(i, Bit.and(n, 7)))
+
+-- The directory `prefix` as it is in a message.
+partial def shownDir(prefix: Bytes, bits: u64) : ByteBuf :=
+  let path := pushShown(if has(bits, bStrip()) then append(byteBuf(0), lit("./")) else byteBuf(0), prefix, 0);
+  let n := byteBufLen(path);
+  if n > 1 then trunc(path, n - 1) else path
+
+partial def complain(prefix: Bytes, id: u64, bits: u64) : u64 uses [Io] :=
+  let shown := shownDir(prefix, bits);
+  say(lit("[fd error]: "), byteBufBytes(shown), if id = 9 then lit(": No such file or directory (os error 2)")
+    else if id = 10 then lit(": Permission denied (os error 13)") else if id = 12 then lit(": Too many open files (os error 24)")
+    else if id = 13 then (if isMac() then lit(": File name too long (os error 63)") else lit(": File name too long (os error 36)"))
+    else if id = 15 then lit(": Input/output error (os error 5)")
+    else if id = 14 then (if isMac() then lit(": Too many levels of symbolic links (os error 62)") else lit(": Too many levels of symbolic links (os error 40)"))
+    else lit(": Not a directory (os error 20)"))
+
+-- The path of the entry at names[i..] in the directory of record `q`, and a slash.
+partial def entryDir(a: Bytes, q: u64, names: Bytes, i: u64) : ByteBuf :=
+  let p := appendRange(byteBuf(0), a, Bit.shl(Bit.add(q, qPrefix()), 3), at(a, Bit.add(q, qLength())));
+  push(appendRange(p, names, nameAt(i), nameLen(names, i)), 47)
+
+-- Whether the path of that entry is too long for fd to look it up.
+def longEntry(a: Bytes, q: u64, names: Bytes, i: u64, bits: u64) : bool := tooLong(Bit.add(at(a, Bit.add(q, qLength())), nameLen(names, i)), bits)
+
+partial def complainOf(a: Bytes, q: u64, names: Bytes, i: u64, id: u64, bits: u64) : u64 uses [Io] :=
+  if !has(bits, bShowErrors()) then 0 else
+  let path := entryDir(a, q, names, i);
+  complain(byteBufBytes(path), id, bits)
 
 -- Whether one of the --ignore-contain names is in the directory `dir`, which ends in a slash.
 partial def contains(cfg: Bytes, dir: Bytes, t: u64) : bool uses [Io] :=
@@ -1854,18 +2025,18 @@ partial def contains(cfg: Bytes, dir: Bytes, t: u64) : bool uses [Io] :=
   if tag = 99 && exists(cfg, dir, byteBufBytes(name)) then true else contains(cfg, dir, Bit.add(stop, 1))
 
 -- Whether the directory with this identity is one of the `n` that path[0..end) ends in, the
--- last of which is the search root.
-partial def loops(cfg: Bytes, path: Bytes, end: u64, n: u64, dev: u64, ino: u64) : bool uses [Io] :=
-  if n = 0 then false else
+-- last of which is the search root: where the path of that one ends plus 1, or 0.
+partial def loops(cfg: Bytes, path: Bytes, end: u64, n: u64, dev: u64, ino: u64) : u64 uses [Io] :=
+  if n = 0 then 0 else
   let dir := appendRange(byteBuf(0), path, 0, end);
   let p := pathTo(cfg, byteBufBytes(dir), lit(""));
   let st := statNew();
   let e := statAt(Io.cwd, byteBufBytes(p), mutStat(st), true);
-  if e = 0 && statDev(st) = dev && statIno(st) = ino then true
+  if e = 0 && statDev(st) = dev && statIno(st) = ino then Bit.add(end, 1)
   else loops(cfg, path, if end = 0 then 0 else afterLast(path, 0, end - 1, 47), n - 1, dev, ino)
 
 def typeLost() : u64 := 256     -- -L found nothing at the other end
-def typeLoop() : u64 := 257     -- -L leads back to a directory above or cannot follow a link
+def typeBad() : u64 := 257      -- -L leads back to a directory above or to an error, which was said
 
 -- The type of an entry the directory did not tell, or that of what a link leads to.
 partial def findType(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, t: u64, bits: u64) : u64 uses [Io] :=
@@ -1875,35 +2046,58 @@ partial def findType(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, t: u64,
   let k := if t != 0 then t else if e1 = 0 then typeOf(statMode(own)) else 0;
   if k != 10 || !has(bits, bFollow()) then k else
   let st := statNew();
-  let e2 := statAt(openFd(a, q), byteBufBytes(name), mutStat(st), true);
+  let e2 := if longEntry(a, q, names, i, bits) then 13 else statAt(openFd(a, q), byteBufBytes(name), mutStat(st), true);
   if e2 = 9 then typeLost()
-  else if e2 = 0 && typeOf(statMode(st)) != 4 then typeOf(statMode(st))
+  else if e2 != 0 then
+    -- Mostly the link leads to itself. That there is a file where a directory should be looks the same.
+    let c := complainOf(a, q, names, i, if e2 = 11 then 14 else e2, bits);
+    typeBad()
+  else if typeOf(statMode(st)) != 4 then typeOf(statMode(st))
   else
+    -- fd opens the directory to compare it with those above.
+    let fd := if Bit.and(statMode(st), 292) = 292 then noFd() else openDir(openFd(a, q), byteBufBytes(name), true);
+    let closed := if fd < noFd() then closeFd(fd) else 0;
+    if fd = noFd() + 10 then
+      let c := complainOf(a, q, names, i, 10, bits);
+      typeBad()
+    else
     let n := at(a, Bit.add(q, qLength()));
     let prefix := appendRange(byteBuf(0), a, Bit.shl(Bit.add(q, qPrefix()), 3), n);
-    -- To compare the directory with those above, fd opens it, so it has to be readable.
-    let fd := if e2 = 0 then openDir(openFd(a, q), byteBufBytes(name), true) else noFd();
-    let c := if fd < noFd() then closeFd(fd) else 0;
-    if fd < noFd() && !loops(cfg, byteBufBytes(prefix), n, at(a, Bit.add(q, qDepth())), statDev(st), statIno(st)) then 4 else
-    let p := entryPath(cfg, a, q, names, i);
-    let w := if !has(bits, bShowErrors()) then 0
-             else say(lit("[fd error]: "), byteBufBytes(p), if fd < noFd() then lit(": File system loop found") else lit(": cannot follow this link"));
-    typeLoop()
+    let loop := loops(cfg, byteBufBytes(prefix), n, at(a, Bit.add(q, qDepth())), statDev(st), statIno(st));
+    if loop = 0 then 4 else if !has(bits, bShowErrors()) then typeBad() else
+    let path := entryDir(a, q, names, i);
+    let above := appendRange(byteBuf(0), byteBufBytes(prefix), 0, loop - 1);
+    let from := shownDir(byteBufBytes(path), bits);
+    let to := if loop = 1 then append(byteBuf(0), lit("./")) else shownDir(byteBufBytes(above), bits);
+    let text := append(append(from, lit(" points to an ancestor ")), byteBufBytes(to));
+    let w := say(lit("[fd error]: File system loop found: "), byteBufBytes(text), lit(""));
+    typeBad()
 
-partial def sameDevice(a: Bytes, q: u64, names: Bytes, i: u64) : bool uses [Io] :=
+partial def sameDevice(a: Bytes, q: u64, names: Bytes, i: u64, bits: u64) : bool uses [Io] :=
   let name := nameOf(names, i);
   let st := statNew();
-  let e := statAt(openFd(a, q), byteBufBytes(name), mutStat(st), true);
+  let e := if longEntry(a, q, names, i, bits) then 13 else statAt(openFd(a, q), byteBufBytes(name), mutStat(st), true);
+  let c := if e = 0 then 0 else complainOf(a, q, names, i, e, bits);
   e = 0 && statDev(st) = at(a, Bit.add(q, qDevice()))
 
--- Output. `out` begins with three words: how many results there are so far, where the lines end,
--- and the entry to go on with. fd sorts its output when there are at most 1000 results. Up to
--- then lines end in NUL, which no path contains, so they can still be told apart.
+-- Output. `out` begins with the words below, then come lines. fd sorts its output when there are
+-- at most 1000 results. Up to then lines end in NUL, which no path contains, so they can still be
+-- told apart.
 
-def oCount() : u64 := 0
-def oEnd() : u64 := 1
-def oNext() : u64 := 2
-def oLines() : u64 := 24
+def oCount() : u64 := 0        -- how many results there are so far
+def oLeft() : u64 := 1         -- how many more there may be
+def oEnd() : u64 := 2          -- where the lines end
+def oNext() : u64 := 3         -- the entry to go on with, or 0
+def oDir() : u64 := 4          -- the entry of the directory whose line is the last one, or 0
+def oFull() : u64 := 5         -- 1: there is no room for the next line
+def oFailed() : u64 := 6       -- 1: the lines could not be written
+def oWritten() : u64 := 7      -- how many bytes were written
+def oMe() : u64 := 8           -- the number of the worker
+def oBusy() : u64 := 9         -- 1: hBusy counts it
+def oLines() : u64 := 128
+
+-- How much to collect before it is written, once lines are not sorted any more.
+def blockSize() : u64 := 65536
 
 -- Whether a name ends before byte `i`. A NUL or slash is also what comes before a name.
 def isBound(s: Bytes, i: u64) : bool := byteAt(s, i) = 0 || byteAt(s, i) = 47
@@ -1987,103 +2181,416 @@ partial def endLines(b: ByteBuf, i: u64, end: u64, eol: u64) : ByteBuf :=
   let c := find(byteBufBytes(b), i, end, 0);
   endLines(if c < end then setByte(b, c, eol) else b, Bit.add(c, 1), end, eol)
 
+def eolOf(bits: u64) : u64 := if has(bits, bPrint0()) then 0 else 10
+
+partial def writeBlock(out: ByteBuf, off: u64, end: u64) : ByteBuf uses [Io] :=
+  if off >= end || end > byteBufLen(out) then out else
+  let n := writeOnce(Io.stdout, byteBufSlice(out, off, end));
+  if n = 0 || n > end - off then put(out, oFailed(), 1) else writeBlock(out, off + n, end)
+
 -- Write the lines out.
-partial def flush(cfg: Bytes, out: ByteBuf) : ByteBuf uses [Cli, Io] :=
+partial def flush(cfg: Bytes, out: ByteBuf) : ByteBuf uses [Io] :=
   let sep := at(cfg, cSeparator());
-  let size := byteBufLen(out);
-  let count := at(byteBufBytes(out), oCount());
   let end := at(byteBufBytes(out), oEnd());
-  let o1 := if sep = 0 then trunc(out, end) else
-    let lines := replaceSlashes(grow(byteBuf(0), oLines()), byteBufBytes(out), oLines(), end, cfg, sep);
-    let d := byteBufDrop(out);
-    lines;
-  let o2 := writeRange(Io.stdout, o1, oLines());
-  let e := if byteBufLen(o2) > 0 then fail(lit("Could not write to output"), lit(""), lit("")) else 0;
-  put(put(grow(o2, size), oCount(), count), oEnd(), oLines())
+  let o1 := if sep = 0 then writeBlock(out, oLines(), end) else
+    let l1 := replaceSlashes(byteBuf(oLines()), byteBufBytes(out), oLines(), end, cfg, sep);
+    let size := byteBufLen(l1);
+    let l2 := writeBlock(l1, oLines(), size);
+    let failed := at(byteBufBytes(l2), oFailed());
+    let d := byteBufDrop(l2);
+    put(out, oFailed(), failed);
+  let all := Bit.add(at(byteBufBytes(o1), oWritten()), Bit.sub(end, oLines()));
+  -- fd only says so when it fails before the end, which is after its buffer of 8192 bytes.
+  let quiet := at(byteBufBytes(o1), oFailed()) = 0 || all <= 8192;
+  let m := if quiet then 0 else say(lit("[fd error]: Could not write to output"), lit(""), lit(""));
+  put(put(o1, oEnd(), oLines()), oWritten(), all)
 
--- Leave word on where the lines end, how many more results may follow and which entry is next.
-def noteLines(out: ByteBuf, end: u64, left: u64, i: u64) : ByteBuf := put(put(put(out, oEnd(), end), oCount(), left), oNext(), i)
-
--- Add the lines of the entries from word `i` on, the first of them at `start`, until there are
--- `left` results more or no more room. `prefix` goes before each name. fd leaves out the "./" of
--- the current directory, but with `dash` not where the line would then look like an option.
-partial def writeLines(out: ByteBuf, prefix: Bytes, names: Bytes, i: u64, start: u64, left: u64, eol: u64, dash: bool) : ByteBuf :=
-  let from := nameAt(i);
-  if byteLen(names) < 8 || from > byteLen(names) || from < 8 || eol > 255 then noteLines(out, start, left, i) else
-  let w := byteGet64(names, from - 8);
-  let m := nameLength(w);
-  let next := nameNext(i, m);
-  if w >= noLine() then writeLines(out, prefix, names, next, start, left, eol, dash) else
-  let n := byteLen(prefix);
-  let room := byteBufLen(out);
-  let dashed := dash && byteAt(names, from) = 45;
-  let first := if dashed then Bit.add(start, 2) else start;
-  let mid := Bit.add(first, n);
-  let end := Bit.add(mid, m);
-  if left = 0 || first > room || n > room - first || m > byteLen(names) - from || mid > room || m > room - mid || end >= room || end + 1 >= room then noteLines(out, start, left, i) else
-  let o1 := byteBufCopy(byteBufCopy(out, first, prefix, 0, n), mid, names, from, m);
-  let dir := Bit.and(w, 255) = 4;
-  let last := if dir then end + 1 else end;
-  let o2 := byteBufSet(if dir then byteBufSet(o1, end, 47) else o1, last, eol);
-  writeLines(if dashed then patch(o2, start, lit("./"), 0, 2) else o2, prefix, names, next, last + 1, left - 1, eol, dash)
-
-partial def report(out: ByteBuf, cfg: Bytes, prefix: Bytes, names: Bytes, i: u64, bits: u64) : ByteBuf uses [Cli, Io] :=
-  let most := at(cfg, cMaxResults());
-  let before := at(byteBufBytes(out), oCount());
-  let few := before <= 1000;
-  let limit := if few && most > 1001 then 1001 else most;
-  let eol := if has(bits, bPrint0()) then 0 else 10;
-  let n := byteLen(prefix);
-  let start := at(byteBufBytes(out), oEnd());
-  let o1 := writeLines(out, prefix, names, i, start, Bit.sub(limit, before), if few then 0 else eol, has(bits, bStrip()) && n = 0);
-  let next := at(byteBufBytes(o1), oNext());
-  let count := Bit.sub(limit, at(byteBufBytes(o1), oCount()));
-  let end := at(byteBufBytes(o1), oEnd());
-  -- One result too many to sort: from here on lines end as they are written.
-  let past := few && count > 1000;
-  let o2 := put(if past then endLines(o1, oLines(), end, eol) else o1, oCount(), count);
-  if next >= wordCount(names) || count >= most then o2
-  else if past then report(o2, cfg, prefix, names, next, bits)
+-- Copy s[from..end), and up to 31 bytes more if there is room for them on both sides.
+partial def copyText(out: MutBytes, to: u64, s: Bytes, from: u64, end: u64) : u64 :=
+  if from >= end then 0
+  else if from > byteLen(s) || to > byteLen(out) then 0
+  else if byteLen(s) - from < 32 || byteLen(out) - to < 32 then
+    if byteLen(s) - from < 8 || byteLen(out) - to < 8 then 0 else
+    let w := byteSet64(out, to, byteGet64(s, from));
+    copyText(out, to + 8, s, from + 8, end)
   else
-  let o3 := if few then o2 else flush(cfg, o2);
-  let need := Bit.add(at(byteBufBytes(o3), oEnd()), Bit.add(n, Bit.add(nameLength(at(names, next)), 16)));
-  report(if few then grow(o3, Bit.shl(need, 1)) else if byteBufLen(o3) < need then grow(o3, need) else o3, cfg, prefix, names, next, bits)
+  let w0 := byteSet64(out, to, byteGet64(s, from));
+  let w1 := byteSet64(out, to + 8, byteGet64(s, from + 8));
+  let w2 := byteSet64(out, to + 16, byteGet64(s, from + 16));
+  let w3 := byteSet64(out, to + 24, byteGet64(s, from + 24));
+  copyText(out, to + 32, s, from + 32, end)
+
+-- What writeLines says when it stops.
+def noteLines(out: MutBytes, end: u64, left: u64, next: u64, dir: u64, full: u64) : u64 :=
+  if byteLen(out) < 64 then 0 else
+  let w1 := byteSet64(out, oEnd() * 8, end);
+  let w2 := byteSet64(out, oLeft() * 8, left);
+  let w3 := byteSet64(out, oNext() * 8, next);
+  let w4 := byteSet64(out, oDir() * 8, dir);
+  byteSet64(out, oFull() * 8, full)
+
+-- How writeLines is to write: the byte that ends a line and the flags below. fd leaves out the
+-- "./" of the current directory, but not where the line would then look like an option.
+def wDashes() : u64 := 256     -- look for names that begin with a dash
+def wDashed() : u64 := 512     -- the prefix begins with one
+def wStop() : u64 := 1024      -- stop after the line of a directory to go into
+
+def dashLength(style: u64, first: u64) : u64
+  ensures result <= 2
+:=
+  if Bit.and(style, wDashed()) != 0 || Bit.and(first, 255) = 45 then 2 else 0
+
+-- Go back from names[i..] over entries that get no line, up to one that does or may be gone into.
+partial def skipNames(names: Bytes, i: u64) : u64 :=
+  if byteLen(names) < 8 || i > byteLen(names) - 8 then i else
+  let w := byteGet64(names, i);
+  if Bit.and(w, decided() + noLine()) != noLine() then i
+  else if Bit.and(w, 255) = 4 then i
+  else skipNames(names, Bit.sub(i, Bit.shr(w, 32)))
+
+-- The bits of an entry that quickLines leaves to writeLines: it gets no line, its name has more
+-- than 31 bytes, or it is the word before the first entry.
+def slowEntry() : u64 := 4611686018477711360
+
+-- Write lines as long as nothing out of the ordinary comes up. What goes before each name is taken
+-- from out[from..from+n), where it is in the line before. The registers of a machine have to do
+-- for this loop, so it copies a fixed number of bytes, and what is too much gets overwritten.
+-- `ends` has what ends the line of a directory and, one byte up, that of anything else; above bit
+-- 16 it has 4 to stop after the line of a directory to go into, or 256. Returns where to go on,
+-- which is odd after such a line: where that entry is plus 1. oEnd() and oLeft() say how far it
+-- came if it wrote any line.
+partial def quickLines(out: MutBytes, names: Bytes, i: u64, to: u64, from: u64, n: u64, left: u64, ends: u64) : u64 :=
+  if byteLen(out) < 256 || n > 64 || left = 0 || byteLen(names) < 40 then i
+  else if i > byteLen(names) - 40 || to > byteLen(out) - 136 || from > to then i
+  else
+  let w := byteGet64(names, i);
+  if Bit.and(w, slowEntry()) != 0 then i
+  else
+  let c0 := byteSet64(out, to, byteGet64(out, from));
+  let c1 := byteSet64(out, to + 8, byteGet64(out, from + 8));
+  let c2 := byteSet64(out, to + 16, byteGet64(out, from + 16));
+  let c3 := byteSet64(out, to + 24, byteGet64(out, from + 24));
+  let c4 := byteSet64(out, to + 32, byteGet64(out, from + 32));
+  let c5 := byteSet64(out, to + 40, byteGet64(out, from + 40));
+  let c6 := byteSet64(out, to + 48, byteGet64(out, from + 48));
+  let c7 := byteSet64(out, to + 56, byteGet64(out, from + 56));
+  let mid := to + n;
+  let n0 := byteSet64(out, mid, byteGet64(names, i + 8));
+  let n1 := byteSet64(out, mid + 8, byteGet64(names, i + 16));
+  let n2 := byteSet64(out, mid + 16, byteGet64(names, i + 24));
+  let n3 := byteSet64(out, mid + 24, byteGet64(names, i + 32));
+  let end := mid + Bit.and(Bit.shr(w, 8), 31);
+  let e := byteSet64(out, end, if Bit.and(w, 255) = 4 then ends else Bit.shr(ends, 8));
+  let next := end + (if Bit.and(w, 255) = 4 then 2 else 1);
+  let r0 := byteSet64(out, oEnd() * 8, next);
+  let r1 := byteSet64(out, oLeft() * 8, left - 1);
+  if Bit.and(w, leaf() + 255) = Bit.shr(ends, 16) then i + 1
+  else quickLines(out, names, Bit.sub(i, Bit.shr(w, 32)), next, from, n, left - 1, ends)
+
+-- The same for longer paths.
+partial def longLines(out: MutBytes, names: Bytes, i: u64, to: u64, from: u64, n: u64, left: u64, ends: u64) : u64 :=
+  if byteLen(out) < 384 || n > 192 || left = 0 || byteLen(names) < 40 then i
+  else if i > byteLen(names) - 40 || to > byteLen(out) - 264 || from > to then i
+  else
+  let w := byteGet64(names, i);
+  if Bit.and(w, slowEntry()) != 0 then i
+  else
+  let c0 := byteSet64(out, to, byteGet64(out, from));
+  let c1 := byteSet64(out, to + 8, byteGet64(out, from + 8));
+  let c2 := byteSet64(out, to + 16, byteGet64(out, from + 16));
+  let c3 := byteSet64(out, to + 24, byteGet64(out, from + 24));
+  let c4 := byteSet64(out, to + 32, byteGet64(out, from + 32));
+  let c5 := byteSet64(out, to + 40, byteGet64(out, from + 40));
+  let c6 := byteSet64(out, to + 48, byteGet64(out, from + 48));
+  let c7 := byteSet64(out, to + 56, byteGet64(out, from + 56));
+  let c8 := byteSet64(out, to + 64, byteGet64(out, from + 64));
+  let c9 := byteSet64(out, to + 72, byteGet64(out, from + 72));
+  let c10 := byteSet64(out, to + 80, byteGet64(out, from + 80));
+  let c11 := byteSet64(out, to + 88, byteGet64(out, from + 88));
+  let c12 := byteSet64(out, to + 96, byteGet64(out, from + 96));
+  let c13 := byteSet64(out, to + 104, byteGet64(out, from + 104));
+  let c14 := byteSet64(out, to + 112, byteGet64(out, from + 112));
+  let c15 := byteSet64(out, to + 120, byteGet64(out, from + 120));
+  let c16 := byteSet64(out, to + 128, byteGet64(out, from + 128));
+  let c17 := byteSet64(out, to + 136, byteGet64(out, from + 136));
+  let c18 := byteSet64(out, to + 144, byteGet64(out, from + 144));
+  let c19 := byteSet64(out, to + 152, byteGet64(out, from + 152));
+  let c20 := byteSet64(out, to + 160, byteGet64(out, from + 160));
+  let c21 := byteSet64(out, to + 168, byteGet64(out, from + 168));
+  let c22 := byteSet64(out, to + 176, byteGet64(out, from + 176));
+  let c23 := byteSet64(out, to + 184, byteGet64(out, from + 184));
+  let mid := to + n;
+  let n0 := byteSet64(out, mid, byteGet64(names, i + 8));
+  let n1 := byteSet64(out, mid + 8, byteGet64(names, i + 16));
+  let n2 := byteSet64(out, mid + 16, byteGet64(names, i + 24));
+  let n3 := byteSet64(out, mid + 24, byteGet64(names, i + 32));
+  let end := mid + Bit.and(Bit.shr(w, 8), 31);
+  let e := byteSet64(out, end, if Bit.and(w, 255) = 4 then ends else Bit.shr(ends, 8));
+  let next := end + (if Bit.and(w, 255) = 4 then 2 else 1);
+  let r0 := byteSet64(out, oEnd() * 8, next);
+  let r1 := byteSet64(out, oLeft() * 8, left - 1);
+  if Bit.and(w, leaf() + 255) = Bit.shr(ends, 16) then i + 1
+  else longLines(out, names, Bit.sub(i, Bit.shr(w, 32)), next, from, n, left - 1, ends)
+
+-- With -L fd shows links that lead nowhere as soon as it has read their directory and in the order
+-- it has them, before anything else in it. Lines are written from the last entry back to the
+-- first, so those links are moved to the end and turned around. No other link is left with -L.
+def lostLink(w: u64) : bool := Bit.and(w, noLine() + 255) = 10
+
+partial def anyLost(names: Bytes, i: u64) : bool :=
+  let w := nameWord(names, i);
+  if w >= decided() || w = 0 then false else if lostLink(w) then true else anyLost(names, Bit.sub(i, Bit.shr(w, 32)))
+
+-- The first word of `b` becomes the size of the last entry in it.
+partial def addEntry(b: ByteBuf, names: Bytes, i: u64) : ByteBuf :=
+  let w := nameWord(names, i);
+  let size := Bit.sub(nameNext(i, nameLength(w)), i);
+  let back := at(byteBufBytes(b), 0);
+  put(appendRange(pushWord(b, Bit.or(Bit.and(w, 4294967295), Bit.shl(back, 32))), names, nameAt(i), Bit.sub(size, 8)), 0, size)
+
+partial def addOthers(b: ByteBuf, names: Bytes, i: u64) : ByteBuf :=
+  if i >= byteLen(names) then b else
+  let w := nameWord(names, i);
+  addOthers(if lostLink(w) then b else addEntry(b, names, i), names, nameNext(i, nameLength(w)))
+
+partial def addLost(b: ByteBuf, names: Bytes, i: u64) : ByteBuf :=
+  let w := nameWord(names, i);
+  if w >= decided() || w = 0 then b else
+  addLost(if lostLink(w) then addEntry(b, names, i) else b, names, Bit.sub(i, Bit.shr(w, 32)))
+
+-- That is for the entries from names[start..] to the one at names[last..].
+partial def lostFirst(names: ByteBuf, start: u64, last: u64) : ByteBuf :=
+  if !anyLost(byteBufBytes(names), last) then names else
+  let b0 := addOthers(pushWord(byteBuf(0), 8), byteBufBytes(names), start);
+  let b := addLost(b0, byteBufBytes(names), last);
+  let n1 := appendRange(trunc(names, start), byteBufBytes(b), 8, Bit.sub(byteBufLen(b), 8));
+  let end := byteBufLen(n1);
+  put(n1, nAnswer(), Bit.add(decided(), Bit.sub(end, at(byteBufBytes(b), 0))))
+
+-- What has to come after the last entry for that. It is not there before all is decided.
+def padded(names: ByteBuf) : ByteBuf :=
+  let n := byteBufLen(names);
+  grow(names, Bit.add(n, 32))
+
+partial def quick(out: MutBytes, names: Bytes, i: u64, to: u64, from: u64, n: u64, left: u64, style: u64) : u64 :=
+  let ends := Bit.or(Bit.or(47, Bit.shl(Bit.and(style, 255), 8)), if Bit.and(style, wStop()) != 0 then 262144 else 16777216);
+  if n > 64 then longLines(out, names, i, to, from, n, left, ends) else quickLines(out, names, i, to, from, n, left, ends)
+
+-- Add the lines of the entries from the one at names[i..] back to the first. `prefix` says what
+-- goes before each name: where it is in `a`, above bit 32, and its length.
+partial def writeLines(out: MutBytes, names: Bytes, a: Bytes, i: u64, to: u64, left: u64, style: u64, prefix: u64) : u64 :=
+  if byteLen(names) < 16 then noteLines(out, to, left, 0, 0, 0)
+  else if i > byteLen(names) - 16 then noteLines(out, to, left, 0, 0, 0) else
+  let w := byteGet64(names, i);
+  if w >= decided() then noteLines(out, to, left, 0, 0, 0) else
+  let next := Bit.sub(i, Bit.shr(w, 32));
+  if Bit.and(w, noLine()) != 0 then
+    if Bit.and(w, leaf() + 255) = 4 && Bit.and(style, wStop()) != 0 then noteLines(out, to, left, next, i, 0)
+    else writeLines(out, names, a, skipNames(names, next), to, left, style, prefix)
+  else
+  let first := byteGet64(names, i + 8);
+  let dash := if Bit.and(style, wDashes() + wDashed()) = 0 then 0 else dashLength(style, first);
+  let before := Bit.and(prefix, 65535) + dash;
+  let m := nameLength(w);
+  if left = 0 then noteLines(out, to, 0, i, 0, 0)
+  else if to > 17592186044416 then noteLines(out, to, left, i, 0, 1)
+  else if to + before + m + 16 > byteLen(out) then noteLines(out, to, left, i, 0, 1)
+  else
+  let c0 := if dash != 0 then byteSet64(out, to, 12078) else 0;
+  let start := Bit.shr(prefix, 32);
+  let c1 := copyText(out, to + dash, a, start, Bit.add(start, Bit.and(prefix, 65535)));
+  let mid := to + before;
+  let c2 := byteSet64(out, mid, first);
+  let c3 := if m > 8 then copyText(out, mid + 8, names, i + 16, i + 8 + m) else 0;
+  let end := mid + m;
+  if Bit.and(w, 255) = 4 then
+    let c4 := byteSet64(out, end, Bit.or(47, Bit.shl(Bit.and(style, 255), 8)));
+    if Bit.and(w, leaf()) = 0 && Bit.and(style, wStop()) != 0 then noteLines(out, end + 2, left - 1, next, i, 0)
+    else writeLines(out, names, a, next, end + 2, left - 1, style, prefix)
+  else
+  let c4 := byteSet64(out, end, Bit.and(style, 255));
+  if byteLen(out) < 64 || Bit.and(style, wDashes()) != 0 then writeLines(out, names, a, next, end + 1, left - 1, style, prefix) else
+  let r0 := byteSet64(out, oEnd() * 8, end + 1);
+  let r1 := byteSet64(out, oLeft() * 8, left - 1);
+  let on := quick(out, names, next, end + 1, to, before, left - 1, style);
+  if Bit.and(on, 1) != 0 then
+    let below := Bit.sub(on - 1, Bit.shr(nameWord(names, on), 32));
+    noteLines(out, byteGet64(out, oEnd() * 8), byteGet64(out, oLeft() * 8), below, on - 1, 0)
+  else
+  writeLines(out, names, a, on, byteGet64(out, oEnd() * 8), byteGet64(out, oLeft() * 8), style, prefix)
+
+-- From now on lines are not sorted: give those that are there the ends they are written with.
+partial def unsorted(out: ByteBuf, bits: u64) : ByteBuf :=
+  let end := at(byteBufBytes(out), oEnd());
+  grow(endLines(out, oLines(), end, eolOf(bits)), blockSize() + oLines() + 16)
+
+-- Add lines for the entries of directory `q` from the one at names[i..] back, up to where writeLines
+-- stops. Only lines that are not sorted have to be written before there is room again.
+partial def fill(out: ByteBuf, cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, bits: u64) : ByteBuf :=
+  if byteBufLen(out) < 64 || q > 2199023255551 || q * 8 + 96 > byteLen(a) then out else
+  let count := byteBufGet64(out, oCount());
+  let most := byteBufGet64(out, oLeft());
+  let start := byteBufGet64(out, oEnd());
+  let few := count <= 1000;
+  let left := if !few then most else if most > Bit.sub(1001, count) then Bit.sub(1001, count) else most;
+  let n := byteGet64(a, q * 8 + qLength() * 8);
+  let need := Bit.add(Bit.add(start, n), Bit.add(nameLen(names, i), 32));
+  let o1 := if need > byteBufLen(out) && (few || start = oLines()) then grow(out, Bit.shl(need, 1)) else out;
+  let where := q * 8 + qPrefix() * 8;
+  let dash := if Bit.and(bits, bStrip()) = 0 then 0 else if n = 0 then wDashes() else if byteGet(a, where) = 45 then wDashed() else 0;
+  let style := Bit.or(if few then 0 else eolOf(bits), Bit.or(dash, if Bit.and(bits, bShared()) != 0 then 0 else wStop()));
+  if byteBufLen(o1) < 64 then o1 else
+  let ready := byteBufSet64(byteBufSet64(o1, oEnd(), start), oLeft(), left);
+  -- `quick` takes the prefix from the line before; for the first one it is put there now.
+  let c := if dash != 0 then 0 else copyText(byteBufMutBytes(ready), start, a, where, Bit.add(where, n));
+  let on := if dash != 0 then i else quick(byteBufMutBytes(ready), names, i, start, start, n, left, style);
+  -- Mostly that was all, or all up to a directory to go into.
+  let entry := nameWord(names, on);
+  let dir := if Bit.and(on, 1) != 0 then on - 1 else 0;
+  let to := byteBufGet64(ready, oEnd());
+  let more := byteBufGet64(ready, oLeft());
+  let w := if dir != 0 then noteLines(byteBufMutBytes(ready), to, more, Bit.sub(dir, Bit.shr(entry, 32)), dir, 0)
+           else if entry >= decided() then noteLines(byteBufMutBytes(ready), to, more, 0, 0, 0)
+           else writeLines(byteBufMutBytes(ready), names, a, on, to, more, style, Bit.or(Bit.shl(where, 32), n));
+  let used := Bit.sub(left, byteBufGet64(ready, oLeft()));
+  let o2 := byteBufSet64(byteBufSet64(ready, oCount(), Bit.add(count, used)), oLeft(), Bit.sub(most, used));
+  -- That was all, unless there was no room or lines are not sorted from here on.
+  if !few then o2 else
+  let next := byteBufGet64(o2, oNext());
+  let stopped := next != 0 && byteBufGet64(o2, oDir()) = 0;
+  if Bit.add(count, used) > 1000 then
+    let o3 := unsorted(o2, bits);
+    if stopped && most > used then fill(o3, cfg, a, q, names, next, bits) else o3
+  else if stopped && byteBufGet64(o2, oFull()) != 0 then fill(o2, cfg, a, q, names, next, bits)
+  else o2
+
+-- The same, writing lines out as needed.
+partial def report(out: ByteBuf, cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, bits: u64) : ByteBuf uses [Io] :=
+  let o1 := fill(out, cfg, a, q, names, i, bits);
+  if at(byteBufBytes(o1), oFull()) = 0 then o1 else
+  let next := at(byteBufBytes(o1), oNext());
+  let o2 := flush(cfg, o1);
+  if at(byteBufBytes(o2), oFailed()) != 0 then o2 else report(o2, cfg, a, q, names, next, bits)
+
+-- The first `n` lines, sorted and with the ends they are written with.
+partial def arranged(out: ByteBuf, n: u64, eol: u64, dots: bool) : ByteBuf :=
+  let words := lineWords(grow(byteBuf(0), Bit.shl(n, 4)), byteBufBytes(out), oLines(), 0, n);
+  let lines := sortLines(words, byteBufBytes(out), 0, n, n, 1, dots);
+  let end := byteBufLen(lines);
+  let d := byteBufDrop(out);
+  put(endLines(lines, oLines(), end, eol), oEnd(), end)
+
+-- Write what is left. Returns the exit code.
+partial def finish(cfg: Bytes, out: ByteBuf, bits: u64) : u64 uses [Io] :=
+  let n := at(byteBufBytes(out), oCount());
+  let failed := at(byteBufBytes(out), oFailed()) != 0;
+  if has(bits, bQuiet()) then
+    let d := byteBufDrop(out);
+    if n = 0 then 1 else 0
+  else if failed then
+    let d := byteBufDrop(out);
+    1
+  else
+  let o1 := flush(cfg, if n > 0 && n <= 1000 then arranged(out, n, eolOf(bits), !has(bits, bStrip())) else out);
+  let code := at(byteBufBytes(o1), oFailed());
+  let d := byteBufDrop(o1);
+  code
 
 -- The walk.
+--
+-- The stack in `arena` holds the directories the walk is in and those that wait to be read. With
+-- one thread it only has the way down: once a directory has been read, lines are written up to the
+-- first directory to go into, whose record is pushed, and the names stay until all are dealt
+-- with. That is the order in which fd -j1 finds things. With several threads all lines are written
+-- at once and all directories to go into are pushed.
 
 -- The prefix of record `q`: the path of its directory as it is printed, with the slash after it.
 partial def prefixOf(a: Bytes, q: u64) : ByteBuf := appendRange(byteBuf(0), a, Bit.shl(Bit.add(q, qPrefix()), 3), at(a, Bit.add(q, qLength())))
 
--- Push an empty record for the directory `prefix` or, if there is an entry at word `i` of
--- `names`, for that entry in `prefix`. `base` is where the stack ends without it.
-partial def pushRecord(a: ByteBuf, base: u64, prefix: Bytes, names: Bytes, i: u64) : ByteBuf :=
-  let q := wordCount(byteBufBytes(a));
-  let n := byteLen(prefix);
-  let m := nameLen(names, i);
-  let length := if m = 0 then n else Bit.add(Bit.add(n, m), 1);
-  let start := Bit.shl(Bit.add(q, qPrefix()), 3);
-  let last := Bit.add(Bit.add(q, qPrefix()), Bit.shr(Bit.add(length, 7), 3));
-  let a1 := grow(a, Bit.shl(Bit.add(last, 1), 3));
-  let a2 := put(put(put(a1, Bit.add(q, qLength()), length), Bit.add(q, qBase()), base), last, q);
-  let a3 := patch(a2, start, prefix, 0, n);
-  if m = 0 then a3
-  else setByte(patch(a3, Bit.add(start, n), names, nameAt(i), m), Bit.add(start, Bit.add(n, m)), 47)
+-- The record on top of the stack, or 0.
+def topRecord(a: Bytes) : u64 :=
+  let end := Bit.shr(byteLen(a), 3);
+  if end < 16 then 0
+  else if end <= byteGet64(a, aBottom() * 8) then 0 else byteGet64(a, (end - 1) * 8)
 
--- Push a record for each directory among the entries from word `i` on that is to be gone into.
--- `fd` and `from` tell how to open them.
-partial def pushEntries(a: ByteBuf, q: u64, prefix: Bytes, names: Bytes, i: u64, fd: u64, from: u64) : ByteBuf :=
-  let name := nameAt(i);
-  if byteLen(names) < 8 || name > byteLen(names) || name < 8 then a else
-  let w := byteGet64(names, name - 8);
-  let next := nameNext(i, nameLength(w));
-  if Bit.and(w, leaf() + 255) != 4 then pushEntries(a, q, prefix, names, next, fd, from) else
-  let new := wordCount(byteBufBytes(a));
-  let list := at(byteBufBytes(a), Bit.add(q, qList()));
-  let depth := Bit.add(at(byteBufBytes(a), Bit.add(q, qDepth())), 1);
-  let dev := at(byteBufBytes(a), Bit.add(q, qDevice()));
-  let a1 := put(put(pushRecord(a, new, prefix, names, i), Bit.add(new, qList()), list), Bit.add(new, qDepth()), depth);
-  let a2 := put(put(put(a1, Bit.add(new, qDevice()), dev), Bit.add(new, qFd()), fd), Bit.add(new, qFrom()), from);
-  pushEntries(a2, q, prefix, names, next, fd, from)
+-- The record below `q`, or 0.
+def below(a: Bytes, q: u64) : u64 :=
+  let base := at(a, Bit.add(q, qBase()));
+  if base = 0 || base <= at(a, aBottom()) then 0 else at(a, base - 1)
+
+-- Where record `q` itself ends.
+def recordEnd(a: Bytes, q: u64) : u64 := Bit.add(Bit.add(q, qPrefix() + 1), Bit.shr(Bit.add(at(a, Bit.add(q, qLength())), 7), 3))
+
+-- Where the data of a record ends whose rule list is at `list`: that and the record's number, which
+-- follows it, are the last of it.
+def listEnd(a: Bytes, list: u64) : u64 := Bit.add(Bit.add(list, lFirst() + 1), Bit.mul(at(a, Bit.add(list, lCount())), eSize()))
+
+def add(a: ByteBuf, i: u64, n: u64) : ByteBuf :=
+  if i >= Bit.shr(byteBufLen(a), 3) then a else
+  let old := byteBufGet64(a, i);
+  byteBufSet64(a, i, Bit.add(old, n))
+
+-- Push a record with room for a prefix of `n` bytes. The stack is to end at `base` without it.
+partial def pushRecord(a: ByteBuf, n: u64, base: u64) : ByteBuf :=
+  let q := wordCount(byteBufBytes(a));
+  let last := Bit.add(Bit.add(q, qPrefix()), Bit.shr(Bit.add(n, 7), 3));
+  put(put(put(grow(a, Bit.shl(Bit.add(last, 1), 3)), Bit.add(q, qLength()), n), Bit.add(q, qBase()), base), last, q)
+
+-- Copy b[from..end), and up to 31 bytes more, to somewhere behind it.
+partial def copyInside(b: MutBytes, from: u64, to: u64, end: u64) : u64 :=
+  if from >= end || byteLen(b) < 32 || from > to then 0
+  else if to > byteLen(b) - 32 then
+    if to > byteLen(b) - 8 then 0 else
+    let w := byteSet64(b, to, byteGet64(b, from));
+    copyInside(b, from + 8, to + 8, end)
+  else
+  let w0 := byteSet64(b, to, byteGet64(b, from));
+  let w1 := byteSet64(b, to + 8, byteGet64(b, from + 8));
+  let w2 := byteSet64(b, to + 16, byteGet64(b, from + 16));
+  let w3 := byteSet64(b, to + 24, byteGet64(b, from + 24));
+  copyInside(b, from + 32, to + 32, end)
+
+-- Fill in the record of a directory: the prefix is that of record `q`, and the name has n bytes.
+def setChild(a: ByteBuf, q: u64, new: u64, n: u64) : ByteBuf :=
+  if q > 2199023255551 || q * 8 + 88 > byteBufLen(a) || new > 2199023255551 || new * 8 + 88 > byteBufLen(a) then a else
+  let state := byteBufGet64(a, q);
+  let length := byteBufGet64(a, q + qLength());
+  -- What is in a directory that was closed is opened from one further up.
+  let fd := if state >= 2 then state - 2 else byteBufGet64(a, q + qFd());
+  let from := if state >= 2 then length else byteBufGet64(a, q + qFrom());
+  let depth := Bit.add(byteBufGet64(a, q + qDepth()), 1);
+  let list := byteBufGet64(a, q + qList());
+  let dev := byteBufGet64(a, q + qDevice());
+  let a1 := byteBufSet64(byteBufSet64(a, new + qLength(), Bit.add(length, n)), new + qBase(), new);
+  let a2 := byteBufSet64(byteBufSet64(a1, new + qList(), list), new + qDevice(), dev);
+  byteBufSet64(byteBufSet64(byteBufSet64(a2, new + qDepth(), depth), new + qFd(), fd), new + qFrom(), from)
+
+-- Push a record for the directory with the name s[i..i+n) in that of record `q`.
+partial def pushChild(a: ByteBuf, q: u64, s: Bytes, i: u64, n: u64) : ByteBuf :=
+  let new := Bit.shr(byteBufLen(a), 3);
+  let length := at(byteBufBytes(a), Bit.add(q, qLength()));
+  let last := Bit.add(Bit.add(new, qPrefix()), Bit.shr(Bit.add(Bit.add(length, n), 8), 3));
+  let from := Bit.shl(Bit.add(q, qPrefix()), 3);
+  let to := Bit.shl(Bit.add(new, qPrefix()), 3);
+  let a1 := setChild(grow(a, Bit.shl(Bit.add(last, 1), 3)), q, new, Bit.add(n, 1));
+  let c := copyInside(byteBufMutBytes(a1), from, to, Bit.add(from, length));
+  let mid := Bit.add(to, length);
+  put(setByte(patch(a1, mid, s, i, n), Bit.add(mid, n), 47), last, new)
+
+-- Go back from names[i..] to a directory to go into, or to the word before the first entry.
+partial def dirBefore(names: Bytes, i: u64) : u64 :=
+  if byteLen(names) < 8 || i > byteLen(names) - 8 then i else
+  let w := byteGet64(names, i);
+  if Bit.and(w, leaf() + 255) = 4 then i
+  else if w >= decided() then i
+  else dirBefore(names, Bit.sub(i, Bit.shr(w, 32)))
+
+-- Push a record for each directory to go into among the entries from the one at names[i..] back.
+partial def pushDirs(a: ByteBuf, q: u64, names: Bytes, i: u64) : ByteBuf :=
+  let next := dirBefore(names, i);
+  let w := nameWord(names, next);
+  if w >= decided() || w = 0 then a else
+  pushDirs(pushChild(a, q, names, nameAt(next), nameLength(w)), q, names, Bit.sub(next, Bit.shr(w, 32)))
 
 -- Match text s[from..end) against the patterns from the k-th on: toMatch(), toFailure() or what
 -- `run` says when it needs to learn a transition.
@@ -2091,7 +2598,7 @@ partial def matches(d: Bytes, cfg: Bytes, s: Bytes, from: u64, end: u64, k: u64)
   let r := run(d, s, from, end, at(d, Bit.add(dStarts(), k)));
   if r != toMatch() || Bit.add(k, 1) >= at(cfg, cPatterns()) then r else matches(d, cfg, s, from, end, Bit.add(k, 1))
 
--- The absolute path of the entry at word `i`, for --full-path.
+-- The absolute path of the entry at names[i..], for --full-path.
 partial def fullPath(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64) : ByteBuf :=
   let prefix := Bit.shl(Bit.add(q, qPrefix()), 3);
   let n := at(a, Bit.add(q, qLength()));
@@ -2107,33 +2614,42 @@ partial def inRanges(cfg: Bytes, i: u64, c: u64) : bool :=
 
 -- Append s[i..] with marks around the characters that are not ASCII.
 partial def marked(to: ByteBuf, cfg: Bytes, s: Bytes, i: u64) : ByteBuf :=
-  let n := scanChar(s, i, byteLen(s));
   if i >= byteLen(s) then to
-  else if byteAt(s, i) < 128 then marked(push(to, byteAt(s, i)), cfg, s, i + 1)
-  else if n > 8 then marked(push(to, notUtf8()), cfg, s, i + 1)
+  else if byteGet(s, i) < 128 then marked(push(to, byteGet(s, i)), cfg, s, i + 1)
+  else
+  let n := scanChar(s, i, byteLen(s));
+  if n > 8 then marked(push(to, notUtf8()), cfg, s, i + 1)
   else
     let mark := if inRanges(cfg, at(cfg, cLetters()), charAt(s, i)) then markLetter() else markOther();
     marked(push(appendRange(push(to, mark), s, i, n), mark + markAfter()), cfg, s, Bit.add(i, n))
 
-partial def isAscii(s: Bytes, i: u64, end: u64) : bool :=
-  if i >= end || i >= byteLen(s) then true else byteGet(s, i) < 128 && isAscii(s, i + 1, end)
+-- Skip words of s[i..end), a name with the zeros after it or entries with their names, that are all
+-- ASCII. Four at a time, so it may stop a few words before the first one that is not.
+partial def skipAscii(s: Bytes, i: u64, end: u64) : u64 :=
+  if byteLen(s) < 8 || i > byteLen(s) - 8 || i >= end then i
+  else if byteLen(s) >= 32 && i <= byteLen(s) - 32 && i + 32 <= end then
+    let w := Bit.or(Bit.or(byteGet64(s, i), byteGet64(s, i + 8)), Bit.or(byteGet64(s, i + 16), byteGet64(s, i + 24)));
+    if Bit.and(w, highBits()) != 0 then i else skipAscii(s, i + 32, end)
+  else if Bit.and(byteGet64(s, i), highBits()) != 0 then i
+  else skipAscii(s, i + 8, end)
 
--- The text to match for the entry at word `i`: its name or path, with marks if need be.
+-- What to match for the entry at names[i..]: its name or path.
 partial def textOf(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, bits: u64) : ByteBuf :=
-  let p := if has(bits, bFullPath()) then fullPath(cfg, a, q, names, i) else nameOf(names, i);
-  if !has(bits, bMarks()) then p else
-  let t := marked(byteBuf(0), cfg, byteBufBytes(p), 0);
-  let d := byteBufDrop(p);
-  t
+  if Bit.and(bits, bFullPath()) != 0 then fullPath(cfg, a, q, names, i) else nameOf(names, i)
+
+-- The same with marks.
+partial def markedText(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, bits: u64) : ByteBuf :=
+  let p := textOf(cfg, a, q, names, i, bits);
+  marked(byteBuf(0), cfg, byteBufBytes(p), 0)
 
 partial def matchText(d: Bytes, cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, bits: u64) : u64 :=
-  let p := textOf(cfg, a, q, names, i, bits);
+  let p := if Bit.and(bits, bMarks()) != 0 then markedText(cfg, a, q, names, i, bits) else fullPath(cfg, a, q, names, i);
   matches(d, cfg, byteBufBytes(p), 0, byteBufLen(p), 0)
 
 -- Learn the transition that entry needs, or start over when the table has grown too large. What
 -- one text can take goes on top of the 4 MB after which that happens.
 partial def teach(d: ByteBuf, cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, bits: u64) : ByteBuf :=
-  let p := textOf(cfg, a, q, names, i, bits);
+  let p := if has(bits, bMarks()) then markedText(cfg, a, q, names, i, bits) else textOf(cfg, a, q, names, i, bits);
   let r := matches(byteBufBytes(d), cfg, byteBufBytes(p), 0, byteBufLen(p), 0);
   let state := Bit.shr(Bit.and(r, 4294967295), 3);
   let size := at(cfg, Bit.add(at(byteBufBytes(d), Bit.add(state, sPattern())), rSize()));
@@ -2141,131 +2657,822 @@ partial def teach(d: ByteBuf, cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64
   let j := Bit.shr(r, 32);
   learn(d, cfg, state, if j < byteBufLen(p) then byteAt(byteBufBytes(p), j) else 256)
 
--- What the rarer options add for the entry at word `i`, of type `t`, which so far is to be shown
--- or not: leaf() or noLine() or both.
+-- What the rarer options add for the entry at names[i..], of type `t`, which so far is to be shown
+-- or not: leaf() or noLine() or both. starved() if there were no descriptors to find out.
 partial def rarely(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, t: u64, shown: bool, bits: u64) : u64 uses [Io, Dir] :=
   let inside := has(bits, bContains()) && t = 4 && (let p := push(entryPath(cfg, a, q, names, i), 47); contains(cfg, byteBufBytes(p), cStrings()));
-  let show := shown && !inside && (!has(bits, bStats()) || (let name := nameOf(names, i); statFits(cfg, openFd(a, q), byteBufBytes(name), t)));
+  let long := longEntry(a, q, names, i, bits);
+  let fits := if !shown || inside then 0 else if !has(bits, bStats()) then 1 else (let name := nameOf(names, i); statFits(cfg, openFd(a, q), byteBufBytes(name), t, long));
+  if fits = 2 && !has(bits, bFinal()) then starved() else
+  let show := fits = 1;
   let early := at(a, Bit.add(q, qDepth())) < at(cfg, cMinDepth());
-  let enter := t = 4 && !inside && !(show && !early && has(bits, bPrune())) && (!has(bits, bOneSystem()) || sameDevice(a, q, names, i));
-  Bit.or(if show then 0 else noLine(), if enter then 0 else leaf())
+  let here := t = 4 && (!has(bits, bOneSystem()) || sameDevice(a, q, names, i, bits));
+  let enter := here && !inside && !(show && !early && has(bits, bPrune()));
+  Bit.or(if show then 0 else noLine(), if enter then 0 else if t = 4 && !here then leaf() + elsewhere() else leaf())
 
--- Decide about the entries from word `i` on. `count` is the number of elements in the
--- directory's list of rules. A word is added to `names`: none(), or the entry that needs a
--- transition the DFA has yet to learn.
-partial def decideAll(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i: u64, count: u64, bits: u64) : ByteBuf uses [Io, Dir] :=
-  if i >= byteBufLen(names) / 8 then pushWord(names, none()) else
-  let w := byteBufGet64(names, i);
+-- An entry that was decided about: its type, the length of its name, the flags leaf() and
+-- noLine(), and the size of the entry before it.
+def entryWord(t: u64, n: u64, flags: u64, back: u64) : u64 := Bit.or(Bit.or(t, Bit.shl(n, 8)), Bit.or(flags, Bit.shl(back, 32)))
+
+theorem entryWordsKeepTheirParts(t: u64, n: u64, back: u64) :
+  t < 256 && n < 65536 && back < 65536 →
+    Bit.and(entryWord(t, n, leaf(), back), 255) = t && nameLength(entryWord(t, n, leaf(), back)) = n &&
+    Bit.shr(entryWord(t, n, noLine(), back), 32) = back && Bit.and(entryWord(t, n, noLine(), back), leaf() + noLine()) = noLine() := by decide
+
+theorem flagsLeaveTheRestAlone(t: u64, n: u64, back: u64) :
+  t < 256 && n < 65536 && back < 65536 →
+    Bit.and(entryWord(t, n, leaf() + elsewhere(), back), leaf() + 255) = leaf() + t &&
+    Bit.and(entryWord(t, n, leaf() + elsewhere(), back), slowEntry()) = Bit.and(entryWord(t, n, leaf(), back), slowEntry()) &&
+    nameLength(entryWord(t, n, leaf() + elsewhere(), back)) = n && lostLink(entryWord(10, n, 0, back)) && !lostLink(entryWord(10, n, noLine() + leaf(), back)) := by decide
+
+-- At the end nAnswer() is decided() plus where the last entry is, which has `size` bytes, and
+-- nDirs() how many directories there are to go into.
+def noteDecided(names: MutBytes, i: u64, size: u64, dirs: u64) : u64 :=
+  if byteLen(names) < 24 then 0 else
+  let w := byteSet64(names, nDirs() * 8, dirs);
+  byteSet64(names, nAnswer() * 8, Bit.add(decided(), Bit.sub(i, size)))
+
+-- Decide about the entries from names[i..] on where only their types matter, and whether the first
+-- byte with `mask` is a dot. `kinds` has a bit for each type to show; `flags` goes for all, and
+-- `back` is as in decideAll. The registers of a machine have to do for this loop. Returns how far
+-- it came, which is up to an entry whose type is not known; nBack() has `back`.
+partial def decideTypes(names: MutBytes, i: u64, back: u64, kinds: u64, mask: u64, flags: u64) : u64 :=
+  if byteLen(names) < 24 || i > byteLen(names) - 16 then i else
+  let w := byteGet64(names, i);
+  let t := Bit.and(w, 255);
+  if t = 0 then i else
+  let size := Bit.and(Bit.add(Bit.and(Bit.shr(w, 8), 65535), 15), 131064);
+  let f := Bit.or(if Bit.and(byteGet64(names, i + 8), mask) = 46 then leaf() + noLine() else 0, if Bit.and(Bit.shr(kinds, Bit.and(w, 15)), 1) = 0 then Bit.or(flags, noLine()) else flags);
+  let on := Bit.add(Bit.shl(Bit.add(Bit.shr(back, 32), if Bit.or(t, Bit.and(f, leaf())) = 4 then 1 else 0), 32), size);
+  let s := byteSet64(names, i, Bit.or(Bit.or(Bit.and(w, 16777215), Bit.shl(back, 32)), f));
+  let r := byteSet64(names, nBack() * 8, on);
+  decideTypes(names, Bit.add(i, size), on, kinds, mask, flags)
+
+-- The answer if there were no descriptors for what is to be found out.
+def lacking() : u64 := 4611686018427387903
+
+-- Decide about the entries from names[i..] on. `back` is the size of the entry before that, plus
+-- 2^32 for each directory so far that is to be gone into. `bits` has leaf() or noLine() if that
+-- goes for all. The answer may also be where the entry is that needs a transition the DFA has yet
+-- to learn.
+partial def decideAll(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i: u64, back: u64, bits: u64) : ByteBuf uses [Io, Dir] :=
+  let k := Bit.shr(i, 3);
+  if byteBufLen(names) < 24 || k > 2199023255551 then names
+  else if k * 8 + 16 > byteBufLen(names) then
+    let e := noteDecided(byteBufMutBytes(names), i, Bit.and(back, 65535), Bit.shr(back, 32));
+    names
+  else
+  let w := byteBufGet64(names, k);
   let n := nameLength(w);
-  let next := nameNext(i, n);
-  let from := nameAt(i);
-  let stop := Bit.add(from, n);
+  let size := Bit.and(Bit.add(n, 15), 131064);
   let given := Bit.and(w, 255);
   let found := if given = 0 || (given = 10 && Bit.and(bits, bFollow()) != 0) then findType(cfg, a, q, byteBufBytes(names), i, given, bits) else given;
   let lost := found = typeLost();
   let t := if lost then 10 else found;
-  let v := if count = 0 || lost then 0 else
-           let first := Bit.add(at(a, Bit.add(q, qList())), lFirst());
-           verdict(a, first, Bit.add(first, Bit.mul(count, eSize())), q, byteBufBytes(names), from, stop, if t = 4 then 1 else 0);
-  let hidden := Bit.and(bits, bHidden()) = 0 && v = 0 && !lost && byteAt(byteBufBytes(names), from) = 46;
-  if v = 1 || hidden || t = typeLoop() then
-    decideAll(byteBufSet64(names, i, Bit.or(w, leaf() + noLine())), cfg, a, q, d, next, count, bits)
+  let v := if Bit.and(bits, bListed()) = 0 || lost then 0 else verdict(a, q, byteBufBytes(names), nameAt(i), n, if t = 4 then 1 else 0);
+  let before := Bit.and(back, 65535);
+  let on := Bit.or(Bit.shl(Bit.shr(back, 32), 32), size);
+  let hidden := Bit.and(byteBufGet64(names, k + 1), 255) = 46 && Bit.and(bits, bHidden()) = 0 && v = 0 && !lost;
+  if hidden || v = 1 || found = typeBad() then
+    decideAll(byteBufSet64(names, k, entryWord(given, n, leaf() + noLine(), before)), cfg, a, q, d, Bit.add(i, size), on, bits)
   else
-  let wanted := Bit.and(Bit.shr(bits, Bit.and(t, 15) + 40), 1) != 0 && (Bit.and(bits, bExtensions()) = 0 || extensionFits(cfg, at(cfg, cEndAt()), at(cfg, cEnds()), byteBufBytes(names), from, stop));
-  let r := if !wanted then toFailure() else if Bit.and(bits, bMatch()) = 0 then toMatch() 
-           else if Bit.and(bits, bFullPath() + bMarks()) != 0 && !(Bit.and(bits, bFullPath()) = 0 && isAscii(byteBufBytes(names), from, stop)) then
+  let from := nameAt(i);
+  let wanted := Bit.and(Bit.shr(bits, Bit.and(t, 15) + 40), 1) != 0 && (Bit.and(bits, bExtensions()) = 0 || extensionFits(cfg, at(cfg, cEndAt()), at(cfg, cEnds()), byteBufBytes(names), from, Bit.add(from, n)));
+  let r := if !wanted then toFailure() else if Bit.and(bits, bMatch()) = 0 then toMatch()
+           else if Bit.and(bits, bFullPath() + bMarks()) != 0 && (Bit.and(bits, bFullPath()) != 0 || skipAscii(byteBufBytes(names), from, Bit.add(from, n)) < Bit.add(from, n)) then
              matchText(d, cfg, a, q, byteBufBytes(names), i, bits)
-           else matches(d, cfg, byteBufBytes(names), from, stop, 0);
-  if r > toFailure() then pushWord(names, i) else
-  let show := r = toMatch();
-  let flags := if Bit.and(bits, bRare()) != 0 then rarely(cfg, a, q, byteBufBytes(names), i, t, show, bits) else if show then 0 else noLine();
-  let new := Bit.or(Bit.or(Bit.shl(n, 8), t), flags);
-  decideAll(if new = w then names else byteBufSet64(names, i, new), cfg, a, q, d, next, count, bits)
+           else matches(d, cfg, byteBufBytes(names), from, Bit.add(from, n), 0);
+  if r > toFailure() then byteBufSet64(byteBufSet64(names, nAnswer(), i), nBack(), back) else
+  let f := if Bit.and(bits, bRare()) != 0 then rarely(cfg, a, q, byteBufBytes(names), i, t, r = toMatch(), bits) else if r = toMatch() then 0 else noLine();
+  if f = starved() then byteBufSet64(names, nAnswer(), lacking()) else
+  let flags := Bit.or(f, Bit.and(bits, leaf() + noLine()));
+  let next := if t = 4 && Bit.and(flags, leaf()) = 0 then Bit.add(on, 4294967296) else on;
+  decideAll(byteBufSet64(names, k, entryWord(t, n, flags, before)), cfg, a, q, d, Bit.add(i, size), next, bits)
 
--- Open the directory of record `q`, whose prefix is `prefix`: a root by its path, others relative
--- to the deepest directory above that is open.
-partial def openRecord(cfg: Bytes, a: Bytes, q: u64, prefix: ByteBuf, bits: u64) : u64 uses [Io] :=
-  let n := byteBufLen(prefix);
-  let from := at(a, Bit.add(q, qFrom()));
-  let root := at(a, Bit.add(q, qFd())) = Io.cwd || from >= n;
-  let path := if root then pathTo(cfg, byteBufBytes(prefix), lit("")) else appendRange(byteBuf(0), byteBufBytes(prefix), from, n - 1 - from);
-  let fd := openDir(if root then Io.cwd else at(a, Bit.add(q, qFd())), byteBufBytes(path), root || has(bits, bFollow()));
-  if fd < noFd() || !has(bits, bShowErrors()) then fd else
-  let full := pathTo(cfg, byteBufBytes(prefix), lit(""));
-  let w := say(lit("[fd error]: "), byteBufBytes(full), if fd = noFd() + 10 then lit(": Permission denied (os error 13)") else lit(": cannot read this directory"));
-  fd
+-- What decideAll finds out one entry after the other can also be done for all entries of a directory
+-- at a time where there are no ignore rules and nothing else is out of the ordinary: first the
+-- types with decideTypes, then the extensions with fitEnds and then the patterns with fitNames,
+-- each of which puts noLine() on those that do not fit.
 
--- The first `n` lines, sorted and with the ends they are written with.
-partial def arranged(out: ByteBuf, n: u64, eol: u64, dots: bool) : ByteBuf :=
-  let words := lineWords(grow(byteBuf(0), Bit.shl(n, 4)), byteBufBytes(out), oLines(), 0, n);
-  let lines := sortLines(words, byteBufBytes(out), 0, n, n, 1, dots);
-  let end := byteBufLen(lines);
-  let d := byteBufDrop(out);
-  put(endLines(lines, oLines(), end, eol), oEnd(), end)
-
-partial def finish(cfg: Bytes, out: ByteBuf, code: u64, bits: u64) : u64 uses [Cli, Io] :=
-  let n := at(byteBufBytes(out), oCount());
-  let few := n > 0 && n <= 1000 && !has(bits, bQuiet());
-  let o1 := if few then arranged(out, n, if has(bits, bPrint0()) then 0 else 10, !has(bits, bStrip())) else out;
-  let o2 := if has(bits, bQuiet()) then o1 else flush(cfg, o1);
-  let d := byteBufDrop(o2);
-  if has(bits, bQuiet()) && n = 0 then 1 else code
-
--- One step: with `i` none(), to the next directory on the stack; otherwise decide about the
--- entries of record `q` from word `i` of `names` on and then deal with them.
-partial def walk(cfg: Bytes, arena: ByteBuf, names: ByteBuf, out: ByteBuf, dfa: ByteBuf, i: u64, q: u64, bits: u64) : u64 uses [Cli, Io, Dir] :=
-  if i = none() then
-    let top := wordCount(byteBufBytes(arena));
-    if top <= at(byteBufBytes(arena), aBottom()) || at(byteBufBytes(out), oCount()) >= at(cfg, cMaxResults()) then
-      let d1 := byteBufDrop(names);
-      let d2 := byteBufDrop(dfa);
-      let code := at(byteBufBytes(arena), aExit());
-      let d3 := byteBufDrop(arena);
-      finish(cfg, out, code, bits)
-    else
-    let r := at(byteBufBytes(arena), Bit.sub(top, 1));
-    if at(byteBufBytes(arena), r) != 0 then
-      let c := if at(byteBufBytes(arena), r) >= 2 then closeFd(openFd(byteBufBytes(arena), r)) else 0;
-      let base := at(byteBufBytes(arena), Bit.add(r, qBase()));
-      walk(cfg, trunc(arena, Bit.shl(base, 3)), names, out, dfa, i, 0, bits)
-    else
-    let prefix := prefixOf(byteBufBytes(arena), r);
-    let fd := openRecord(cfg, byteBufBytes(arena), r, prefix, bits);
-    let n1 := trunc(names, 0);
-    let e := if fd < noFd() then readNames(fd, mutBuf(n1)) else 0;
-    let a1 := enter(put(arena, r, if fd < noFd() then fd + 2 else 1), cfg, byteBufBytes(n1), r, bits);
-    walk(cfg, pushWord(a1, r), n1, out, dfa, 0, r, bits)
+-- Do that for the entries from names[i..] on whose last bytes are not `text`, once the bits in
+-- `cases` are set. `bytes` of them count, which are left when a word is shifted by `shift`. Returns
+-- where the first one is that takes a closer look. The registers of a machine have to do for this
+-- loop.
+partial def dropOthers(names: MutBytes, i: u64, text: u64, cases: u64, shift: u64, bytes: u64) : u64 :=
+  if byteLen(names) < 24 || i > byteLen(names) - 16 || shift > 56 then i else
+  let w := byteGet64(names, i);
+  let n := Bit.and(Bit.shr(w, 8), 65535);
+  if i + n > byteLen(names) - 8 then i else
+  let last := Bit.shr(byteGet64(names, i + n), shift);
+  let size := Bit.and(Bit.add(n, 15), 131064);
+  if n <= bytes then
+    let s := byteSet64(names, i, Bit.or(w, noLine()));
+    dropOthers(names, Bit.add(i, size), text, cases, shift, bytes)
+  else if Bit.or(last, cases) = text then
+    -- There has to be a character before the dot.
+    if Bit.sub(byteGet(names, i + n + 7 - bytes), 32) > 94 then i else dropOthers(names, Bit.add(i, size), text, cases, shift, bytes)
+  else if Bit.and(last, highBits()) != 0 then i
   else
-  let list := at(byteBufBytes(arena), Bit.add(q, qList()));
-  let count := if has(bits, bRules()) then at(byteBufBytes(arena), Bit.add(list, lCount())) else 0;
-  let depth := at(byteBufBytes(arena), Bit.add(q, qDepth()));
-  let n1 := decideAll(names, cfg, byteBufBytes(arena), q, byteBufBytes(dfa), i, count, bits);
-  let end := Bit.sub(wordCount(byteBufBytes(n1)), 1);
-  let j := at(byteBufBytes(n1), end);
-  let n2 := trunc(n1, Bit.shl(end, 3));
-  if j != none() then
-    let d1 := teach(dfa, cfg, byteBufBytes(arena), q, byteBufBytes(n2), j, bits);
-    walk(cfg, arena, n2, out, d1, j, q, bits)
+  let s := byteSet64(names, i, Bit.or(w, noLine()));
+  dropOthers(names, Bit.add(i, size), text, cases, shift, bytes)
+
+partial def fitEnds(names: ByteBuf, cfg: Bytes, i: u64) : ByteBuf :=
+  let first := at(cfg, cEndAt());
+  let count := at(cfg, cEnds());
+  let n := Bit.and(at(cfg, first), 4294967295);
+  let text := at(cfg, Bit.add(first, 1));
+  let next := if count != 1 || n > 7 || Bit.and(text, highBits()) != 0 then i else dropOthers(byteBufMutBytes(names), i, text, at(cfg, Bit.add(first, 2)), 56 - n * 8, n + 1);
+  let k := Bit.shr(next, 3);
+  if k > 2199023255551 || k * 8 + 16 > byteBufLen(names) then names else
+  let w := byteBufGet64(names, k);
+  let from := nameAt(next);
+  let fits := Bit.and(w, noLine()) != 0 || extensionFits(cfg, first, count, byteBufBytes(names), from, Bit.add(from, nameLength(w)));
+  fitEnds(if fits then names else byteBufSet64(names, k, Bit.or(w, noLine())), cfg, nameNext(next, nameLength(w)))
+
+-- Skip entries that get no line.
+partial def skipOthers(names: Bytes, i: u64) : u64 :=
+  if byteLen(names) < 8 || i > byteLen(names) - 8 then i else
+  let w := byteGet64(names, i);
+  if Bit.and(w, noLine()) = 0 then i else skipOthers(names, Bit.add(i, Bit.and(Bit.add(Bit.and(Bit.shr(w, 8), 65535), 15), 131064)))
+
+-- The answer is where the entry is that needs a transition the DFA has yet to learn, plus 1.
+partial def fitNames(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i: u64, bits: u64) : ByteBuf :=
+  let next := skipOthers(byteBufBytes(names), i);
+  let k := Bit.shr(next, 3);
+  if byteBufLen(names) < 24 || k > 2199023255551 || k * 8 + 16 > byteBufLen(names) then names else
+  let w := byteBufGet64(names, k);
+  let from := next + 8;
+  let n := Bit.and(Bit.shr(w, 8), 65535);
+  if byteLen(d) < 40 || byteLen(cfg) < 48 then names else
+  let r := if Bit.and(bits, bFullPath() + bMarks()) != 0 && (Bit.and(bits, bFullPath()) != 0 || skipAscii(byteBufBytes(names), from, Bit.add(from, n)) < Bit.add(from, n)) then
+             matchText(d, cfg, a, q, byteBufBytes(names), next, bits)
+           else if byteGet64(cfg, cPatterns() * 8) != 1 then matches(d, cfg, byteBufBytes(names), from, Bit.add(from, n), 0)
+           else run(d, byteBufBytes(names), from, Bit.add(from, n), byteGet64(d, dStarts() * 8));
+  let on := Bit.add(next, Bit.and(Bit.add(n, 15), 131064));
+  if r = toMatch() then fitNames(names, cfg, a, q, d, on, bits)
+  else if r = toFailure() then fitNames(byteBufSet64(names, k, Bit.or(w, noLine())), cfg, a, q, d, on, bits)
+  else byteBufSet64(names, nAnswer(), Bit.add(next, 1))
+
+-- What goes for all entries of directory `q`.
+def forAll(cfg: Bytes, a: Bytes, q: u64, bits: u64) : u64 :=
+  if q > 2199023255551 || q * 8 + 88 > byteLen(a) || byteLen(cfg) < 24 then 0 else
+  let depth := byteGet64(a, q * 8 + qDepth() * 8);
+  let list := byteGet64(a, q * 8 + qList() * 8);
+  let f1 := if depth >= byteGet64(cfg, cMaxDepth() * 8) then leaf() else 0;
+  let f2 := if depth < byteGet64(cfg, cMinDepth() * 8) then Bit.or(f1, noLine()) else f1;
+  if Bit.and(bits, bRules()) = 0 then f2 else if at(a, Bit.add(list, lCount())) = 0 then f2 else Bit.or(f2, bListed())
+
+-- Decide about the entries of directory `q` from names[i..] on, in the simplest way that will do.
+-- With i odd, all that is left is to match the names from names[i-1..] on.
+partial def decideNames(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i: u64, bits: u64) : ByteBuf uses [Io, Dir] :=
+  let all := Bit.or(bits, forAll(cfg, a, q, bits));
+  if byteBufLen(names) < 24 then names else
+  let back := byteBufGet64(names, nBack());
+  if Bit.and(all, bListed() + bRare() + bFollow()) != 0 then decideAll(names, cfg, a, q, d, i, back, all) else
+  let next := if Bit.and(i, 1) != 0 then byteBufLen(names)
+              else decideTypes(byteBufMutBytes(names), i, back, Bit.shr(bits, typeShift()), if Bit.and(bits, bHidden()) != 0 then 0 else 255, Bit.and(all, leaf() + noLine()));
+  if next < byteBufLen(names) then decideAll(names, cfg, a, q, d, i, back, all) else
+  let last := byteBufGet64(names, nBack());
+  let end := byteBufLen(names);
+  let e := noteDecided(byteBufMutBytes(names), end, Bit.and(last, 65535), Bit.shr(last, 32));
+  if Bit.and(bits, bMatch() + bExtensions()) = 0 then names else
+  let n1 := if Bit.and(bits, bExtensions()) = 0 || Bit.and(i, 1) != 0 then names else fitEnds(names, cfg, i);
+  if Bit.and(bits, bMatch()) = 0 then n1 else
+  let from := Bit.and(i, 18446744073709551614);
+  -- Most often all names are ASCII, and there is nothing to mark in them.
+  let plain := Bit.and(bits, bFullPath() + bMarks()) = bMarks() && skipAscii(byteBufBytes(n1), from, end) >= end;
+  fitNames(n1, cfg, a, q, d, from, if plain then Bit.sub(bits, bMarks()) else bits)
+
+-- How many directories the stack may keep open, so that what is in them can be opened without
+-- going through the whole path. macOS allows 256 descriptors by default.
+def mostHeld() : u64 := 16
+
+-- Close the directory of record `q` if it is open.
+partial def shut(a: ByteBuf, q: u64) : ByteBuf uses [Io] :=
+  if q >= Bit.shr(byteBufLen(a), 3) then a else
+  let state := byteBufGet64(a, q);
+  if state < 2 then a else
+  let c := closeFd(state - 2);
+  add(byteBufSet64(a, q, 1), aHeld(), none())
+
+-- The directory of record `q` was read and has `dirs` directories to go into. Keep it open for
+-- them, unless enough are open already.
+partial def hold(a: ByteBuf, q: u64, dirs: u64, bits: u64) : ByteBuf uses [Io] :=
+  if dirs = 0 then shut(a, q) else
+  let a1 := add(a, aWaiting(), dirs);
+  if Bit.and(bits, bShallow()) != 0 then shut(a1, q)
+  else if at(byteBufBytes(a1), aHeld()) > mostHeld() then shut(a1, q) else a1
+
+-- Drop record `q` and what is on top of it.
+partial def leave(a: ByteBuf, q: u64) : ByteBuf uses [Io] :=
+  if q > 2199023255551 || q * 8 + 88 > byteBufLen(a) then a else
+  let base := byteBufGet64(a, q + qBase());
+  if byteBufGet64(a, q) < 2 then trunc(a, Bit.shl(base, 3)) else trunc(shut(a, q), Bit.shl(base, 3))
+
+-- Close every directory from record `q` down. What is in them is then opened by its whole path.
+partial def release(a: ByteBuf, q: u64) : ByteBuf uses [Io] :=
+  if q = 0 then a else
+  let under := below(byteBufBytes(a), q);
+  release(put(put(shut(a, q), Bit.add(q, qFd()), Io.cwd), Bit.add(q, qFrom()), 0), under)
+
+-- Put record `q`, whose directory is being read, back to how it was before.
+partial def again(a: ByteBuf, q: u64) : ByteBuf uses [Io] :=
+  let list := at(byteBufBytes(a), Bit.add(q, qOuter()));
+  let end := recordEnd(byteBufBytes(a), q);
+  let a1 := put(put(trunc(shut(a, q), Bit.shl(end, 3)), q, 0), aStarved(), 0);
+  add(if list = 0 then a1 else put(a1, Bit.add(q, qList()), list), aWaiting(), 1)
+
+-- Note what openDir gave for record `q`. Without a descriptor aStarved is set, unless that is final.
+partial def opened(a: ByteBuf, cfg: Bytes, q: u64, fd: u64, bits: u64) : ByteBuf uses [Io] :=
+  if fd < noFd() then add(put(a, q, fd + 2), aHeld(), 1)
+  else if fd = noFd() + 12 && !has(bits, bFinal()) then put(a, aStarved(), 1)
+  else if !has(bits, bShowErrors()) then put(a, q, 1) else
+  let prefix := prefixOf(byteBufBytes(a), q);
+  let e := complain(byteBufBytes(prefix), fd - noFd(), bits);
+  put(a, q, 1)
+
+-- Open the directory of record `q`, relative to the deepest one above it that is open or by its
+-- whole path.
+partial def openRecord(a: ByteBuf, cfg: Bytes, q: u64, bits: u64) : ByteBuf uses [Io] :=
+  if q > 2199023255551 || q * 8 + 88 > byteBufLen(a) then a else
+  let start := q * 8 + qPrefix() * 8;
+  let n := byteBufGet64(a, q + qLength());
+  let dir := byteBufGet64(a, q + qFd());
+  let from := Bit.add(start, byteBufGet64(a, q + qFrom()));
+  let end := Bit.sub(Bit.add(start, n), 1);
+  let follow := Bit.and(bits, bFollow()) != 0 || byteBufGet64(a, q + qDepth()) = 1;
+  if n > 0 && tooLong(Bit.sub(n, 1), bits) then opened(a, cfg, q, noFd() + 13, bits)
+  else if dir = Io.cwd || Bit.and(bits, bShallow()) != 0 || from >= end || end > byteBufLen(a) then
+    let prefix := prefixOf(byteBufBytes(a), q);
+    let path := pathTo(cfg, byteBufBytes(prefix), lit(""));
+    opened(a, cfg, q, openDir(Io.cwd, byteBufBytes(path), follow), bits)
   else
-  let prefix := prefixOf(byteBufBytes(arena), q);
-  -- Far down a directory is not kept open; what is in it is opened from one further up.
-  let state := at(byteBufBytes(arena), q);
-  let close := state >= 2 && depth > 100;
-  let a1 := if close then put(arena, q, 1) else arena;
-  let above := at(byteBufBytes(a1), Bit.add(q, qFd()));
-  let from := at(byteBufBytes(a1), Bit.add(q, qFrom()));
-  let a2 := if depth >= at(cfg, cMaxDepth()) then a1
-            else pushEntries(a1, q, byteBufBytes(prefix), byteBufBytes(n2), 0, if close then above else Bit.sub(state, 2), if close then from else byteBufLen(prefix));
-  let c := if close then closeFd(Bit.sub(state, 2)) else 0;
-  -- A line that would begin with a dash gets the "./" back.
-  let dashed := has(bits, bStrip()) && byteAt(byteBufBytes(prefix), 0) = 45;
-  let shown := if !dashed then prefix else
-    let long := append(append(byteBuf(0), lit("./")), byteBufBytes(prefix));
-    let d := byteBufDrop(prefix);
-    long;
-  let o1 := if depth < at(cfg, cMinDepth()) then out else report(out, cfg, byteBufBytes(shown), byteBufBytes(n2), 0, bits);
-  let d2 := byteBufDrop(shown);
-  walk(cfg, a2, n2, o1, dfa, none(), 0, bits)
+  let fd := openDir(dir, byteBufSlice(a, from, end), follow);
+  opened(a, cfg, q, fd, bits)
+
+-- Whether to give up on a directory that could not be read to its end.
+def readFailed(n: u64, bits: u64) : bool := n = none() && (!isMac() || has(bits, bFinal()))
+
+partial def sayUnread(a: Bytes, q: u64, bits: u64) : u64 uses [Io] :=
+  if !has(bits, bShowErrors()) then 0 else
+  let prefix := prefixOf(a, q);
+  complain(byteBufBytes(prefix), if isMac() then 12 else 15, bits)
+
+-- Several threads.
+--
+-- The walk begins on one thread. Once there is enough to do, every directory that waits to be read
+-- is on the stack of one of several workers. A worker reads the directory on top of its stack,
+-- writes the lines into a buffer of its own and pushes what is to be gone into. When it has nothing
+-- left it says that it is idle, and a worker that has at least two directories waiting gives it
+-- the lower half of them: those were found first and tend to have the most below them.
+--
+-- Records and rules are referred to by where they are in the arena. So all workers begin with a
+-- copy of the arena as it was, which none of them changes. Rules that were read since then go to the
+-- same place in the other arena as they had in this one. The records that are given away follow
+-- after them, moved down over what was given away before.
+--
+-- hBusy counts the workers that have something to do. The last one to run out of it tells all others
+-- that this was it. No worker waits for one that did not start: a thread that could not be created
+-- is made up for by the caller, one worker after the other.
+
+-- What they share is one array of words. Words that are written often are 16 apart, so that they
+-- are not in the same line of a cache.
+def hTaken() : u64 := 0         -- 1: a worker has the stack the walk left behind
+def hBusy() : u64 := 16
+def hIdle() : u64 := 32         -- how many workers are idle
+def hResults() : u64 := 48      -- how many results there are, or more once that is --max-results
+def hStop() : u64 := 64         -- 1: there is no point in going on
+def hFailed() : u64 := 65       -- 1: lines could not be written
+def hShallow() : u64 := 66      -- 1: descriptors are scarce
+def hLoose() : u64 := 80        -- how many busy workers keep directories open all the same
+def hTurn() : u64 := 96         -- the lock of the one that may have a directory open
+def hPrint() : u64 := 112       -- the lock for writing lines and messages
+def hWritten() : u64 := 113     -- how many bytes were written
+def hKept() : u64 := 128        -- where the next lines to be sorted go
+def hSettings() : u64 := 144    -- where the settings are, and how many words
+def hArena() : u64 := 146       -- where the arena is, and how many words
+def hBottom() : u64 := 148      -- where the stack begins in it
+def hDfa() : u64 := 149         -- where the DFA is, and how many words
+def hMail() : u64 := 151        -- where the first mailbox is, and the size of each
+def hWorkers() : u64 := 153
+def hWho() : u64 := 160         -- a bit for each idle worker
+def hEnd() : u64 := 176
+
+-- A mailbox: 0 while nothing has come, 1 with a stack in it, 2 when all is done, or 3 while its
+-- worker sleeps. Then how many words there are and how many directories wait among them. From word
+-- mFirst() of the arena on they were mMoved() words further up.
+def mWords() : u64 := 1
+def mWaiting() : u64 := 2
+def mFirst() : u64 := 3
+def mMoved() : u64 := 4
+def mStack() : u64 := 16
+
+-- At most 1000 lines are sorted, and none is longer than two times 4096 bytes and a bit.
+def keptWords() : u64 := 1048576
+
+def loadAt(c: Atomics, i: u64) : u64 uses [Atomic] := if i < len(c) then atomicLoad(c, i) else 0
+def storeAt(c: Atomics, i: u64, v: u64) : u64 uses [Atomic] := if i < len(c) then atomicStore(c, i, v) else 0
+
+partial def loadWords(b: ByteBuf, c: Atomics, i: u64, end: u64) : ByteBuf uses [Atomic] :=
+  if i >= end || i >= len(c) || byteBufLen(b) > 17592180000000 then b else
+  loadWords(byteBufPush64(b, atomicLoad(c, i)), c, i + 1, end)
+
+-- The words at c[c[at]..), as many as c[at+1] says.
+partial def loadPart(c: Atomics, at: u64) : ByteBuf uses [Atomic] :=
+  let from := loadAt(c, at);
+  loadWords(byteBuf(0), c, from, Bit.add(from, loadAt(c, Bit.add(at, 1))))
+
+partial def storeWords(c: Atomics, s: Bytes, i: u64, end: u64, to: u64) : u64 uses [Atomic] :=
+  if i >= end || i > 2199023255551 || i * 8 + 8 > byteLen(s) then 0 else
+  let w := storeAt(c, to, byteGet64(s, i * 8));
+  storeWords(c, s, i + 1, end, Bit.add(to, 1))
+
+-- A lock is 0 when it is free, 1 when it is taken and 2 when others may be waiting for it.
+partial def lockSlowly(c: Atomics, i: u64) : u64 uses [Atomic] requires i < len(c) :=
+  if atomicSwap(c, i, 2) = 0 then 0 else
+  let w := atomicWait(c, i, 2);
+  lockSlowly(c, i)
+
+partial def lock(c: Atomics, i: u64) : u64 uses [Atomic] requires i < len(c) :=
+  if atomicCas(c, i, 0, 1) = 0 then 0 else lockSlowly(c, i)
+
+def unlock(c: Atomics, i: u64) : u64 uses [Atomic] requires i < len(c) :=
+  if atomicSwap(c, i, 0) = 2 then atomicWake(c, i) else 0
+
+-- Lines.
+
+partial def flushShared(c: Atomics, cfg: Bytes, out: ByteBuf) : ByteBuf uses [Atomic, Io] requires len(c) >= 2097152 :=
+  if at(byteBufBytes(out), oEnd()) <= oLines() then out else
+  let l := lock(c, hPrint());
+  let o1 := if atomicLoad(c, hFailed()) != 0 then put(put(out, oFailed(), 1), oEnd(), oLines())
+            else flush(cfg, put(out, oWritten(), atomicLoad(c, hWritten())));
+  let failed := at(byteBufBytes(o1), oFailed());
+  let w := atomicStore(c, hWritten(), at(byteBufBytes(o1), oWritten()));
+  let e := if failed = 0 then 0 else Bit.or(atomicStore(c, hFailed(), 1), atomicStore(c, hStop(), 1));
+  let u := unlock(c, hPrint());
+  o1
+
+-- How many of the entries from the one at names[i..] back get a line.
+partial def countLines(names: Bytes, i: u64, n: u64) : u64 :=
+  if byteLen(names) < 8 || i > byteLen(names) - 8 then n else
+  let w := byteGet64(names, i);
+  if w >= decided() then n else countLines(names, Bit.sub(i, Bit.shr(w, 32)), if Bit.and(w, noLine()) != 0 then n else Bit.add(n, 1))
+
+-- Set oLeft() to how many of these lines are to be written. The number of results is only of
+-- interest as long as they may have to be sorted, and when there is a limit.
+partial def claimLines(c: Atomics, cfg: Bytes, names: Bytes, i: u64, out: ByteBuf, bits: u64) : ByteBuf uses [Atomic] requires len(c) >= 2097152 :=
+  let most := at(cfg, cMaxResults());
+  let few := at(byteBufBytes(out), oCount()) <= 1000;
+  if !few && most = none() then put(out, oLeft(), most) else
+  let n := countLines(names, i, 0);
+  if n = 0 then put(out, oLeft(), 0) else
+  let before := atomicAdd(c, hResults(), n);
+  let all := Bit.add(before, n);
+  let left := if before >= most then 0 else if n > most - before then most - before else n;
+  let s := if all >= most then atomicStore(c, hStop(), 1) else 0;
+  let o1 := if few && all > 1000 && most > 1000 then put(unsorted(out, bits), oCount(), 1001) else out;
+  put(o1, oLeft(), left)
+
+partial def reportShared(c: Atomics, cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, out: ByteBuf, bits: u64) : ByteBuf uses [Atomic, Io] requires len(c) >= 2097152 :=
+  let o1 := fill(out, cfg, a, q, names, i, bits);
+  if at(byteBufBytes(o1), oFull()) = 0 then o1 else
+  let next := at(byteBufBytes(o1), oNext());
+  let o2 := flushShared(c, cfg, o1);
+  if at(byteBufBytes(o2), oFailed()) != 0 then o2 else reportShared(c, cfg, a, q, names, next, o2, bits)
+
+-- The worker is done: leave the lines for the caller to sort, or write them.
+partial def endWork(c: Atomics, cfg: Bytes, out: ByteBuf, bits: u64) : u64 uses [Atomic, Io] requires len(c) >= 2097152 :=
+  let all := atomicLoad(c, hResults());
+  let few := at(byteBufBytes(out), oCount()) <= 1000;
+  if has(bits, bQuiet()) then byteBufDrop(out)
+  else if all > 1000 && at(cfg, cMaxResults()) > 1000 then
+    let o1 := flushShared(c, cfg, if few then unsorted(out, bits) else out);
+    byteBufDrop(o1)
+  else
+  let n := Bit.sub(at(byteBufBytes(out), oEnd()), oLines());
+  let words := Bit.shr(Bit.add(n, 7), 3);
+  if n = 0 then byteBufDrop(out) else
+  let to := atomicAdd(c, hKept(), Bit.add(words, 1));
+  let h := storeAt(c, to, n);
+  let w := storeWords(c, byteBufBytes(out), oLines() / 8, Bit.add(oLines() / 8, words), Bit.add(to, 1));
+  byteBufDrop(out)
+
+-- Giving and taking.
+
+-- The n-th record from the top, counting from 0, of those that wait to be read, or the first one
+-- after it that ends at word `limit` or before.
+partial def nthWaiting(a: Bytes, q: u64, n: u64, limit: u64) : u64 :=
+  if q = 0 then 0 else if at(a, q) != 0 then nthWaiting(a, below(a, q), n, limit)
+  else if n = 0 && recordEnd(a, q) <= limit then q
+  else nthWaiting(a, below(a, q), if n = 0 then 0 else n - 1, limit)
+
+-- The lowest record that waits, of those from `q` down to word `low`, or `last`.
+partial def lowestWaiting(a: Bytes, q: u64, low: u64, last: u64) : u64 :=
+  if q = 0 || q < low then last else lowestWaiting(a, below(a, q), low, if at(a, q) = 0 then q else last)
+
+-- The highest of the rule lists that those records refer to, or `list`.
+partial def highestList(a: Bytes, q: u64, low: u64, list: u64) : u64 :=
+  if q = 0 || q < low then list else
+  let own := at(a, Bit.add(q, qList()));
+  highestList(a, below(a, q), low, if at(a, q) = 0 && own > list then own else list)
+
+-- Record `q` and those below it down to word `low` were given to another worker.
+partial def given(a: ByteBuf, q: u64, low: u64) : ByteBuf :=
+  if q = 0 || q < low then a else
+  let under := below(byteBufBytes(a), q);
+  given(if at(byteBufBytes(a), q) = 0 then add(put(a, q, 1), aWaiting(), none()) else a, under, low)
+
+-- The stack up to word `end` came from another worker, which has its directories open, not us. What
+-- is above word `first` was `moved` words further up there.
+partial def taken(a: ByteBuf, end: u64, first: u64, moved: u64) : ByteBuf :=
+  if end = 0 || end <= at(byteBufBytes(a), aBottom()) then a else
+  let down := if end > first then moved else 0;
+  let q := Bit.sub(at(byteBufBytes(a), end - 1), down);
+  let base := Bit.sub(at(byteBufBytes(a), Bit.add(q, qBase())), down);
+  if base >= end then a else
+  let a1 := put(put(a, end - 1, q), Bit.add(q, qBase()), base);
+  let a2 := if at(byteBufBytes(a1), q) != 0 then put(a1, q, 1) else a1;
+  taken(put(put(a2, Bit.add(q, qFd()), Io.cwd), Bit.add(q, qFrom()), 0), base, first, moved)
+
+-- Pick an idle worker, which then counts as busy, or none().
+partial def pickIdle(c: Atomics, k: u64) : u64 uses [Atomic] requires len(c) >= 2097152 :=
+  if k >= 16 then none() else
+  let w := atomicLoad(c, hWho() + k);
+  if w = 0 then pickIdle(c, k + 1) else
+  let bit := Bit.and(w, Bit.sub(0, w));
+  let old := atomicAnd(c, hWho() + k, Bit.xor(bit, none()));
+  if Bit.and(old, bit) = 0 then pickIdle(c, k) else
+  let i := atomicSub(c, hIdle(), 1);
+  let b := atomicAdd(c, hBusy(), 1);
+  k * 64 + ctz(bit)
+
+-- Set the state of a mailbox, and wake its worker if it sleeps.
+def putBox(c: Atomics, box: u64, state: u64) : u64 uses [Atomic] :=
+  if box >= len(c) then 0 else if atomicSwap(c, box, state) = 3 then atomicWake(c, box) else 0
+
+-- Give the lowest `n` of the waiting directories to an idle worker, or as many as its mailbox takes.
+partial def give(c: Atomics, a: ByteBuf, n: u64) : ByteBuf uses [Atomic] requires len(c) >= 2097152 :=
+  let top := topRecord(byteBufBytes(a));
+  let bottom := at(byteBufBytes(a), aBottom());
+  let waiting := at(byteBufBytes(a), aWaiting());
+  let size := atomicLoad(c, hMail() + 1);
+  let lowest := lowestWaiting(byteBufBytes(a), top, at(byteBufBytes(a), aLow()), 0);
+  let from := at(byteBufBytes(a), Bit.add(lowest, qBase()));
+  let q := if n = 0 || lowest = 0 then 0 else nthWaiting(byteBufBytes(a), top, Bit.sub(waiting, n), Bit.sub(Bit.add(from, size), mStack()));
+  if q = 0 then put(a, aStuck(), 1) else
+  -- Rules in between can't be moved. If they are all below, what comes after them can.
+  let list := highestList(byteBufBytes(a), q, from, 0);
+  let first := if list < bottom then bottom else if list >= from then from else listEnd(byteBufBytes(a), list);
+  let end := recordEnd(byteBufBytes(a), q);
+  let rules := Bit.sub(first, bottom);
+  let words := Bit.add(rules, Bit.sub(end, from));
+  if Bit.add(words, mStack()) > size then give(c, a, n / 2) else
+  let who := pickIdle(c, 0);
+  if who = none() then a else
+  let box := Bit.add(atomicLoad(c, hMail()), Bit.mul(who, size));
+  let to := Bit.add(box, mStack());
+  let w1 := storeWords(c, byteBufBytes(a), bottom, first, to);
+  let w2 := storeWords(c, byteBufBytes(a), from, end, Bit.add(to, rules));
+  let a1 := given(a, q, from);
+  let n1 := storeAt(c, Bit.add(box, mWords()), words);
+  let n2 := storeAt(c, Bit.add(box, mWaiting()), Bit.sub(waiting, at(byteBufBytes(a1), aWaiting())));
+  let n3 := storeAt(c, Bit.add(box, mFirst()), first);
+  let n4 := storeAt(c, Bit.add(box, mMoved()), Bit.sub(from, first));
+  let s := putBox(c, box, 1);
+  put(a1, aLow(), end)
+
+-- Wait for something to come. To look again for as long as it takes to read a few directories is
+-- cheaper than to sleep: the next one with two of them waiting gives one away.
+partial def readBox(c: Atomics, box: u64, tries: u64) : u64 uses [Atomic] requires box < len(c) :=
+  let state := atomicLoad(c, box);
+  if state = 1 || state = 2 then state
+  else if tries > 0 then readBox(c, box, tries - 1)
+  else
+  let s := atomicCas(c, box, 0, 3);
+  let w := if s = 1 || s = 2 then s else atomicWait(c, box, 3);
+  readBox(c, box, 0)
+
+partial def endAll(c: Atomics, k: u64) : u64 uses [Atomic] requires len(c) >= 2097152 :=
+  if k >= atomicLoad(c, hWorkers()) then 0 else
+  let box := Bit.add(atomicLoad(c, hMail()), Bit.mul(k, atomicLoad(c, hMail() + 1)));
+  let s := putBox(c, box, 2);
+  endAll(c, k + 1)
+
+-- This worker keeps no directories open any more.
+def notLoose(c: Atomics) : u64 uses [Atomic] requires len(c) >= 2097152 :=
+  let n := atomicSub(c, hLoose(), 1);
+  if atomicLoad(c, hShallow()) != 0 then atomicWake(c, hLoose()) else 0
+
+-- Worker `me` has an empty stack. Return it with what the next one gives, or still empty when all
+-- is done.
+partial def nextStack(c: Atomics, a: ByteBuf, me: u64, busy: bool, bits: u64) : ByteBuf uses [Atomic] requires len(c) >= 2097152 :=
+  let box := Bit.add(atomicLoad(c, hMail()), Bit.mul(me, atomicLoad(c, hMail() + 1)));
+  if box >= len(c) || me >= 1024 then a else
+  let s := if busy then atomicStore(c, box, 0) else 0;
+  let l := if busy && !has(bits, bShallow()) then notLoose(c) else 0;
+  let w := atomicOr(c, hWho() + me / 64, Bit.shl(1, me % 64));
+  let i := atomicAdd(c, hIdle(), 1);
+  let e := if busy && atomicSub(c, hBusy(), 1) = 1 then endAll(c, 0) else 0;
+  if readBox(c, box, 20000) != 1 then a else
+  let l1 := if has(bits, bShallow()) then 0 else atomicAdd(c, hLoose(), 1);
+  let from := Bit.add(box, mStack());
+  let a1 := loadWords(a, c, from, Bit.add(from, loadAt(c, Bit.add(box, mWords()))));
+  let end := wordCount(byteBufBytes(a1));
+  let first := loadAt(c, Bit.add(box, mFirst()));
+  let a2 := taken(a1, end, first, loadAt(c, Bit.add(box, mMoved())));
+  put(put(put(a2, aWaiting(), loadAt(c, Bit.add(box, mWaiting()))), aLow(), first), aStuck(), 0)
+
+-- Messages.
+--
+-- A write to a pipe is only kept together up to 4096 bytes, and a message may have two long paths.
+-- So the workers find out what is wrong without a word, and then once more with bShowErrors() and
+-- the lock for writing.
+
+-- Whether there may be something to say about the entries from the one at names[i..] back.
+partial def suspicious(names: Bytes, i: u64, bits: u64) : bool :=
+  let w := nameWord(names, i);
+  let t := Bit.and(w, 255);
+  if w >= decided() || w = 0 then false
+  else if Bit.and(w, elsewhere()) != 0 || (has(bits, bFollow()) && (t = 10 || t = 0)) then true
+  else suspicious(names, Bit.sub(i, Bit.shr(w, 32)), bits)
+
+partial def sayWhy(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, bits: u64) : u64 uses [Io] :=
+  let w := nameWord(names, i);
+  let t := Bit.and(w, 255);
+  if w >= decided() || w = 0 then 0 else
+  let found := if has(bits, bFollow()) && (t = 10 || t = 0) then findType(cfg, a, q, names, i, t, bits) else 0;
+  let same := if Bit.and(w, elsewhere()) != 0 then sameDevice(a, q, names, i, bits) else true;
+  sayWhy(cfg, a, q, names, Bit.sub(i, Bit.shr(w, 32)), bits)
+
+partial def openShared(c: Atomics, a: ByteBuf, cfg: Bytes, q: u64, bits: u64) : ByteBuf uses [Atomic, Io] requires len(c) >= 2097152 :=
+  let a1 := openRecord(a, cfg, q, bits);
+  if !has(bits, bNotes()) || at(byteBufBytes(a1), q) != 1 then a1 else
+  let l := lock(c, hPrint());
+  let a2 := openRecord(put(a1, q, 0), cfg, q, Bit.or(bits, bShowErrors()));
+  let u := unlock(c, hPrint());
+  a2
+
+-- Wait until the other workers have closed what they keep open.
+partial def allClosed(c: Atomics) : u64 uses [Atomic] requires len(c) >= 2097152 :=
+  let n := atomicLoad(c, hLoose());
+  if n = 0 then 0 else
+  let w := atomicWait(c, hLoose(), n);
+  allClosed(c)
+
+-- One step of a worker, with `i` as in `walk`. When descriptors are scarce, the workers keep none
+-- and take turns, so that they get along with as many as one thread does.
+partial def work(c: Atomics, cfg: Bytes, arena: ByteBuf, names: ByteBuf, out: ByteBuf, dfa: ByteBuf, i: u64, bits: u64) : u64 uses [Atomic, Io, Dir]
+  requires len(c) >= 2097152
+:=
+  let q := topRecord(byteBufBytes(arena));
+  if i < lacking() then
+    let n1 := decideNames(names, cfg, byteBufBytes(arena), q, byteBufBytes(dfa), i, bits);
+    let answer := at(byteBufBytes(n1), nAnswer());
+    if answer = lacking() then work(c, cfg, arena, n1, out, dfa, answer, bits)
+    else if answer < decided() then
+      let d1 := teach(dfa, cfg, byteBufBytes(arena), q, byteBufBytes(n1), Bit.and(answer, 18446744073709551614), bits);
+      work(c, cfg, arena, n1, out, d1, answer, bits)
+    else
+    let last := answer - decided();
+    let dirs := at(byteBufBytes(n1), nDirs());
+    let some := has(bits, bNotes()) && suspicious(byteBufBytes(n1), last, bits);
+    let l := if some then lock(c, hPrint()) else 0;
+    let m := if some then sayWhy(cfg, byteBufBytes(arena), q, byteBufBytes(n1), last, Bit.or(bits, bShowErrors())) else 0;
+    let v := if some then unlock(c, hPrint()) else 0;
+    let a1 := hold(arena, q, dirs, bits);
+    let u := if has(bits, bShallow()) then unlock(c, hTurn()) else 0;
+    let n2 := padded(n1);
+    let o1 := claimLines(c, cfg, byteBufBytes(n2), last, out, bits);
+    let o2 := if at(byteBufBytes(o1), oLeft()) = 0 then o1 else reportShared(c, cfg, byteBufBytes(a1), q, byteBufBytes(n2), last, o1, bits);
+    let a2 := if dirs = 0 then leave(a1, q) else pushDirs(a1, q, byteBufBytes(n2), last);
+    work(c, cfg, a2, n2, o2, dfa, none(), bits)
+  else if i = lacking() then
+    let s := atomicStore(c, hShallow(), 1);
+    let a1 := release(again(arena, q), q);
+    let l := notLoose(c);
+    work(c, cfg, a1, names, out, dfa, none(), Bit.or(bits, bShallow() + bFinal()))
+  else if q = 0 then
+    let me := at(byteBufBytes(out), oMe());
+    let busy := at(byteBufBytes(out), oBusy()) != 0;
+    let a1 := nextStack(c, arena, me, busy, bits);
+    if topRecord(byteBufBytes(a1)) != 0 then work(c, cfg, a1, names, put(out, oBusy(), 1), dfa, i, bits) else
+    let d1 := byteBufDrop(names);
+    let d2 := byteBufDrop(dfa);
+    let d3 := byteBufDrop(a1);
+    endWork(c, cfg, out, bits)
+  else if atomicLoad(c, hStop()) != 0 then
+    let a1 := release(arena, q);
+    let bottom := at(byteBufBytes(a1), aBottom());
+    work(c, cfg, trunc(a1, Bit.shl(bottom, 3)), names, out, dfa, i, bits)
+  else if at(byteBufBytes(arena), q) != 0 then work(c, cfg, leave(arena, q), names, out, dfa, i, bits)
+  else if Bit.and(bits, bShallow()) = 0 && atomicLoad(c, hShallow()) != 0 then
+    let a1 := release(arena, q);
+    let l := notLoose(c);
+    work(c, cfg, a1, names, out, dfa, i, Bit.or(bits, bShallow() + bFinal()))
+  else
+  let waiting := at(byteBufBytes(arena), aWaiting());
+  let a0 := if waiting < 2 || atomicLoad(c, hIdle()) = 0 || at(byteBufBytes(arena), aStuck()) != 0 then arena else give(c, arena, waiting / 2);
+  let l := if has(bits, bShallow()) then Bit.add(lock(c, hTurn()), allClosed(c)) else 0;
+  let a1 := openShared(c, add(a0, aWaiting(), none()), cfg, q, bits);
+  let state := at(byteBufBytes(a1), q);
+  let start := nHeader() + 8;
+  let n1 := put(pushWord(trunc(names, nHeader()), none()), nBack(), 8);
+  let n := if state >= 2 then readNames(state - 2, mutBuf(n1)) else 0;
+  let some := has(bits, bNotes()) && readFailed(n, bits);
+  let k := if some then lock(c, hPrint()) else 0;
+  let m := if some then sayUnread(byteBufBytes(a1), q, Bit.or(bits, bShowErrors())) else 0;
+  let u := if some then unlock(c, hPrint()) else 0;
+  let a2 := enter(if unread(n) then put(a1, aStarved(), 1) else a1, cfg, byteBufBytes(n1), start, q, bits);
+  if at(byteBufBytes(a2), aStarved()) = 0 || has(bits, bFinal()) then work(c, cfg, a2, n1, out, dfa, start, bits)
+  else work(c, cfg, a2, n1, out, dfa, lacking(), bits)
+
+partial def worker(i: u64, c: Atomics) : u64 uses [Atomic, Io, Dir] requires len(c) >= 2097152 :=
+  let cfg := loadPart(c, hSettings());
+  let dfa := loadPart(c, hDfa());
+  let first := atomicSwap(c, hTaken(), 1) = 0;
+  let bottom := atomicLoad(c, hBottom());
+  let from := atomicLoad(c, hArena());
+  let arena := loadWords(byteBuf(0), c, from, Bit.add(from, if first then atomicLoad(c, hArena() + 1) else bottom));
+  let out := put(put(put(byteBuf(4096), oEnd(), oLines()), oMe(), i), oBusy(), if first then 1 else 0);
+  let bits := at(byteBufBytes(cfg), cBits());
+  let quietly := if has(bits, bShowErrors()) then Bit.or(Bit.xor(bits, bShowErrors()), bNotes()) else bits;
+  work(c, byteBufBytes(cfg), arena, byteBuf(nHeader()), out, dfa, none(), Bit.or(quietly, bShared()))
+
+-- Starting them.
+
+def wordOf(b: View, i: u64) : u64 := if i < len(b) then get(b, i) else 0
+def putShared(b: Buffer, i: u64, v: u64) : Buffer := if i < len(b) then set(b, i, v) else b
+
+partial def putWords(b: Buffer, s: Bytes, i: u64, end: u64, to: u64) : Buffer :=
+  if i >= end || i > 2199023255551 || i * 8 + 8 > byteLen(s) then b else
+  putWords(putShared(b, to, byteGet64(s, i * 8)), s, i + 1, end, Bit.add(to, 1))
+
+-- Whether there is enough to do for more than one thread. To start some takes as long as to read
+-- 100 to 200 directories. What waits is known to be left, and has more below it as a rule, so it
+-- counts for more than what was read already, which only says that the tree is not small. Without
+-- -j a tree of up to about 200 directories is left to one thread; who asks for threads gets them
+-- where they may pay off. A larger tree is shared after the first few directories.
+def enough(cfg: Bytes, a: Bytes) : bool :=
+  let waiting := at(a, aWaiting());
+  let read := at(a, aDone());
+  waiting >= 2 && (if at(cfg, cThreads()) != 0 then Bit.add(Bit.shl(waiting, 2), read) >= 128 else Bit.add(Bit.shl(waiting, 1), read) >= 256)
+
+-- With -j N it is that many. Otherwise one for each processor, but not more than are of use: above
+-- that, threads mostly wait for each other in the kernel. Gigabytes of ignore rules are not copied
+-- for each of them.
+def threadCount(cfg: Bytes, a: Bytes) : u64 uses [Io] :=
+  if byteLen(a) > 4294967296 then 1 else
+  let asked := at(cfg, cThreads());
+  let most := if asked != 0 then 1024 else if isMac() then 4 else 8;
+  let known := Bit.add(at(a, aWaiting()), at(a, aDone()));
+  let n := if asked != 0 then asked else Io.cpus();
+  let n1 := if n > most then most else n;
+  if n1 > known then known else n1
+
+-- Write the lines that are left for the entries of record `q` and those below it.
+partial def reportRest(out: ByteBuf, cfg: Bytes, a: Bytes, q: u64, names: Bytes, bits: u64) : ByteBuf uses [Io] :=
+  if q = 0 || at(byteBufBytes(out), oLeft()) = 0 || at(byteBufBytes(out), oFailed()) != 0 then out else
+  let o1 := if at(a, q) = 0 then out else report(out, cfg, a, q, names, at(a, Bit.add(q, qNext())), bits);
+  reportRest(o1, cfg, a, below(a, q), names, bits)
+
+-- Push all that waits at record `q` and below it once more, the lowest first.
+partial def pushRest(a: ByteBuf, q: u64, names: Bytes) : ByteBuf :=
+  if q = 0 then a else
+  let under := below(byteBufBytes(a), q);
+  let a1 := pushRest(a, under, names);
+  let next := at(byteBufBytes(a1), Bit.add(q, qNext()));
+  if at(byteBufBytes(a1), q) != 0 then pushDirs(a1, q, names, next) else
+  let new := wordCount(byteBufBytes(a1));
+  let end := recordEnd(byteBufBytes(a1), q);
+  let a2 := copyWords(a1, q, Bit.sub(end, q));
+  put(put(a2, Bit.add(new, qBase()), new), Bit.sub(Bit.add(new, Bit.sub(end, q)), 1), new)
+
+partial def gatherWords(out: ByteBuf, b: View, i: u64, end: u64) : ByteBuf :=
+  if i >= end || i >= len(b) then out else gatherWords(pushWord(out, get(b, i)), b, i + 1, end)
+
+-- Add the lines that the workers left.
+partial def gather(out: ByteBuf, b: View, i: u64, end: u64) : ByteBuf :=
+  let size := byteBufLen(out);
+  if i >= end then put(out, oEnd(), size) else
+  let n := wordOf(b, i);
+  let stop := Bit.add(size, n);
+  let next := Bit.add(Bit.add(i, 1), Bit.shr(Bit.add(n, 7), 3));
+  gather(trunc(gatherWords(out, b, i + 1, next), stop), b, next, end)
+
+partial def runAll(b: Buffer, threads: u64) : Buffer uses [Atomic, Io, Dir] := if len(b) < 2097152 then b else parFor(b, threads, worker, threads)
+
+-- Leave the rest of the walk to several threads. `q` is on top of the stack and was not read yet.
+partial def fork(cfg: Bytes, arena: ByteBuf, names: ByteBuf, out: ByteBuf, dfa: ByteBuf, threads: u64, q: u64, bits: u64) : u64 uses [Atomic, Io, Dir] :=
+  let o1 := reportRest(out, cfg, byteBufBytes(arena), q, byteBufBytes(names), Bit.or(bits, bShared()));
+  let under := below(byteBufBytes(arena), q);
+  let a1 := put(put(release(arena, q), Bit.add(q, qBase()), q), aStuck(), 0);
+  -- The record on top is the first one of the new stack.
+  let a2 := put(put(pushRest(a1, under, byteBufBytes(names)), aBottom(), q), aLow(), q);
+  let d1 := byteBufDrop(names);
+  let settings := align(append(byteBuf(0), cfg));
+  let n1 := wordCount(byteBufBytes(settings));
+  let n2 := wordCount(byteBufBytes(a2));
+  let n3 := at(byteBufBytes(dfa), dEnd());
+  let kept := Bit.add(Bit.add(hEnd(), n1), Bit.add(n2, n3));
+  let mail := Bit.and(Bit.add(kept, keptWords() + 15), 18446744073709551600);
+  let least := Bit.add(mail, Bit.mul(threads, 65536));
+  let size := if least < 2097152 then 2097152 else least;
+  let stop := at(byteBufBytes(o1), oLeft()) = 0 || at(byteBufBytes(o1), oFailed()) != 0;
+  -- threadCount keeps `size` far below that.
+  if stop || threads = 0 || size > 4294967295 then
+    let d2 := byteBufDrop(a2);
+    let d3 := byteBufDrop(dfa);
+    let d4 := byteBufDrop(settings);
+    finish(cfg, o1, bits)
+  else
+  let b0 := putWords(putWords(buffer(size), byteBufBytes(settings), 0, n1, hEnd()), byteBufBytes(a2), 0, n2, Bit.add(hEnd(), n1));
+  let b1 := putWords(b0, byteBufBytes(dfa), 0, n3, Bit.add(Bit.add(hEnd(), n1), n2));
+  let b2 := putShared(putShared(putShared(b1, hSettings(), hEnd()), hSettings() + 1, n1), hArena(), Bit.add(hEnd(), n1));
+  let b3 := putShared(putShared(putShared(b2, hArena() + 1, n2), hBottom(), q), hDfa(), Bit.add(Bit.add(hEnd(), n1), n2));
+  let b4 := putShared(putShared(b3, hDfa() + 1, n3), hKept(), kept);
+  let b5 := putShared(putShared(putShared(b4, hMail(), mail), hMail() + 1, Bit.and(Bit.sub(size, mail) / threads, 18446744073709551600)), hWorkers(), threads);
+  let b6 := putShared(putShared(b5, hBusy(), 1), hLoose(), 1);
+  let b7 := putShared(putShared(b6, hResults(), at(byteBufBytes(o1), oCount())), hWritten(), at(byteBufBytes(o1), oWritten()));
+  let d2 := byteBufDrop(a2);
+  let d3 := byteBufDrop(dfa);
+  let d4 := byteBufDrop(settings);
+  let done := runAll(b7, threads);
+  let most := at(cfg, cMaxResults());
+  let all := wordOf(borrow(done), hResults());
+  let count := if all > most then most else all;
+  let few := at(byteBufBytes(o1), oCount()) <= 1000;
+  let end := at(byteBufBytes(o1), oEnd());
+  let o2 := if few && count > 1000 then unsorted(o1, bits) else if count > 1000 then o1 else gather(trunc(o1, end), borrow(done), kept, wordOf(borrow(done), hKept()));
+  let o3 := put(put(put(o2, oCount(), count), oFailed(), wordOf(borrow(done), hFailed())), oWritten(), wordOf(borrow(done), hWritten()));
+  let d5 := drop(done);
+  finish(cfg, o3, bits)
+
+-- Go on with record `q`: visit its directory if it was not read yet, else deal with what is left.
+def goOn(a: Bytes, q: u64) : u64 :=
+  if q > 2199023255551 || q * 8 + 88 > byteLen(a) then none()
+  else if byteGet64(a, q * 8) = 0 then none() else Bit.add(decided(), byteGet64(a, q * 8 + qNext() * 8))
+
+-- One step for directory `q`, the one on top of the stack. With `i` none() it is read; with
+-- decided() and more its lines are written from names[i-decided()..] back to the first directory to
+-- go into; otherwise it is decided about its entries from names[i..] on.
+partial def walk(cfg: Bytes, arena: ByteBuf, names: ByteBuf, out: ByteBuf, dfa: ByteBuf, i: u64, q: u64, bits: u64) : u64 uses [Io, Dir, Atomic] :=
+  if q = 0 then
+    let d1 := byteBufDrop(names);
+    let d2 := byteBufDrop(dfa);
+    let d3 := byteBufDrop(arena);
+    finish(cfg, out, bits)
+  else if i = none() && Bit.and(bits, bAlone()) = 0 && enough(cfg, byteBufBytes(arena)) then
+    let threads := threadCount(cfg, byteBufBytes(arena));
+    if threads < 2 then walk(cfg, arena, names, out, dfa, i, q, Bit.or(bits, bAlone())) else fork(cfg, arena, names, out, dfa, threads, q, bits)
+  else if i = none() then
+    let a1 := openRecord(add(if Bit.and(bits, bAlone()) = 0 then add(arena, aDone(), 1) else arena, aWaiting(), none()), cfg, q, bits);
+    let state := at(byteBufBytes(a1), q);
+    let start := Bit.add(byteBufLen(names), 8);
+    let n1 := put(pushWord(names, none()), nBack(), 8);
+    let n := if state >= 2 then readNames(state - 2, mutBuf(n1)) else 0;
+    let m := if readFailed(n, bits) then sayUnread(byteBufBytes(a1), q, bits) else 0;
+    let a2 := enter(put(if unread(n) then put(a1, aStarved(), 1) else a1, Bit.add(q, qNames()), start), cfg, byteBufBytes(n1), start, q, bits);
+    if at(byteBufBytes(a2), aStarved()) = 0 || has(bits, bFinal()) then walk(cfg, a2, n1, out, dfa, start, q, bits)
+    else walk(cfg, a2, n1, out, dfa, lacking(), q, bits)
+  else if i < lacking() then
+    let n1 := decideNames(names, cfg, byteBufBytes(arena), q, byteBufBytes(dfa), i, bits);
+    let answer := at(byteBufBytes(n1), nAnswer());
+    if answer >= decided() then
+      let a1 := hold(arena, q, at(byteBufBytes(n1), nDirs()), bits);
+      let n2 := if has(bits, bFollow()) then lostFirst(n1, at(byteBufBytes(a1), Bit.add(q, qNames())), answer - decided()) else n1;
+      let last := at(byteBufBytes(n2), nAnswer());
+      walk(cfg, a1, padded(n2), out, dfa, if last < decided() then answer else last, q, bits)
+    else if answer = lacking() then walk(cfg, arena, n1, out, dfa, answer, q, bits)
+    else
+    let d1 := teach(dfa, cfg, byteBufBytes(arena), q, byteBufBytes(n1), Bit.and(answer, 18446744073709551614), bits);
+    walk(cfg, arena, n1, out, d1, answer, q, bits)
+  else if i = lacking() then
+    -- Start over with this directory, now that no others are kept open.
+    let start := at(byteBufBytes(arena), Bit.add(q, qNames()));
+    walk(cfg, release(again(arena, q), q), trunc(names, Bit.sub(start, 8)), out, dfa, none(), q, Bit.or(bits, bShallow() + bFinal() + bAlone()))
+  else
+  let o1 := fill(out, cfg, byteBufBytes(arena), q, byteBufBytes(names), i - decided(), bits);
+  if byteBufLen(o1) < 64 || q > 2199023255551 || q * 8 + 88 > byteBufLen(arena) then walk(cfg, arena, names, o1, dfa, i, 0, bits)
+  else if byteBufGet64(o1, oFull()) != 0 then
+    let next := byteBufGet64(o1, oNext());
+    let o2 := flush(cfg, o1);
+    let failed := at(byteBufBytes(o2), oFailed());
+    walk(cfg, arena, names, o2, dfa, Bit.add(decided(), next), if failed != 0 then 0 else q, bits)
+  else
+  let dir := byteBufGet64(o1, oDir());
+  let stop := byteBufGet64(o1, oLeft()) = 0 || byteBufGet64(o1, oFailed()) != 0;
+  if stop then walk(cfg, arena, names, o1, dfa, i, 0, bits)
+  else if dir != 0 then
+    let a1 := byteBufSet64(arena, q + qNext(), byteBufGet64(o1, oNext()));
+    let new := Bit.shr(byteBufLen(a1), 3);
+    let a2 := pushChild(a1, q, byteBufBytes(names), nameAt(dir), nameLen(byteBufBytes(names), dir));
+    walk(cfg, a2, names, o1, dfa, none(), new, bits)
+  else
+  let start := byteBufGet64(arena, q + qNames());
+  let a1 := leave(arena, q);
+  let top := topRecord(byteBufBytes(a1));
+  let on := goOn(byteBufBytes(a1), top);
+  walk(cfg, a1, trunc(names, Bit.sub(start, 8)), o1, dfa, on, top, bits)
 
 -- The command line. Options are named by one letter, which is also the tag of its strings.
 
@@ -2359,13 +3566,26 @@ partial def pushText(cfg: ByteBuf, i: u64, end: u64) : ByteBuf :=
 partial def countChars(s: Bytes, i: u64, end: u64, n: u64) : u64 :=
   if i >= end then n else countChars(s, Bit.add(i, charLength(byteAt(s, i))), end, Bit.add(n, 1))
 
--- List the extensions for extensionFits: how many characters, then four words for each.
+-- Up to eight bytes of s[i..] in lower case, or the bits that differ between the cases of them.
+partial def endWord(s: Bytes, i: u64, shift: u64, cases: bool) : u64 :=
+  if i >= byteLen(s) || shift > 56 then 0 else
+  let c := lower(byteAt(s, i));
+  let bits := if !cases then c else if c >= 97 && c <= 122 then 32 else 0;
+  Bit.or(Bit.shl(bits, shift), endWord(s, Bit.add(i, 1), Bit.add(shift, 8), cases))
+
+-- List the extensions for extensionFits.
 partial def addExtensions(cfg: ByteBuf, k: u64) : ByteBuf :=
   let from := stringAt(byteBufBytes(cfg), cStrings(), 101, k);
   if from = 0 then put(cfg, cEnds(), k) else
   let end := nulFrom(byteBufBytes(cfg), from);
-  let n := countChars(byteBufBytes(cfg), from, end, 0);
-  addExtensions(pushText(pushWord(cfg, n), from, end), Bit.add(k, 1))
+  let n := Bit.sub(end, from);
+  let text := appendRange(push(byteBuf(0), 46), byteBufBytes(cfg), from, n);
+  let first := if n < 8 then 0 else n - 7;
+  let last := endWord(byteBufBytes(text), first, 0, false);
+  let cases := endWord(byteBufBytes(text), first, 0, true);
+  let chars := countChars(byteBufBytes(cfg), from, end, 0);
+  let c1 := pushWord(pushWord(pushWord(cfg, Bit.or(Bit.shl(chars, 32), n)), last), cases);
+  addExtensions(pushText(c1, from, end), Bit.add(k, 1))
 
 -- Dates and durations: --changed-within and --changed-before.
 
@@ -2575,8 +3795,8 @@ partial def localZone() : ByteBuf uses [Cli, Io] :=
   let folder := if byteAt(byteBufBytes(value), from) = 47 then byteBuf(0) else append(byteBuf(0), lit("/usr/share/zoneinfo/"));
   let path := appendRange(folder, byteBufBytes(value), from, Bit.sub(byteBufLen(value), from));
   let fd := if i = none() then openRead(Io.cwd, lit("/etc/localtime"))
-            else if byteBufLen(value) <= from then none() else openRead(Io.cwd, byteBufBytes(path));
-  if fd = none() then value else
+            else if byteBufLen(value) <= from then noFd() else openRead(Io.cwd, byteBufBytes(path));
+  if fd >= noFd() then value else
   let z := readAll(fd, trunc(value, 0));
   let c := closeFd(fd);
   z
@@ -2654,7 +3874,7 @@ partial def typeNamed(s: Bytes) : u64 :=
 partial def help() : u64 uses [Cli, Io] :=
   let t1 := append(byteBuf(0), lit("Find entries in the file system by regex or glob.\n\nUsage: ffd [OPTIONS] [pattern] [path]...\n\nOptions:\n  -H, --hidden                 Search hidden files and directories\n  -I, --no-ignore              Do not respect .(git|fd)ignore files\n      --no-ignore-vcs          Do not respect .gitignore files\n      --no-ignore-parent       Do not respect ignore files of parent directories\n      --no-require-git         Respect .gitignore outside of git repositories too\n      --no-global-ignore-file  Do not respect fd's global ignore file\n  -u, --unrestricted           The same as '--no-ignore --hidden'\n  -s, --case-sensitive         Case-sensitive search (default: smart case)\n  -i, --ignore-case            Case-insensitive search (default: smart case)\n  -g, --glob                   Glob-based search (default: regular expression)\n      --regex                  Regular-expression based search (default)\n  -F, --fixed-strings          Treat the pattern as a literal string\n      --exact                  Match a literal string against the whole name\n"));
   let t2 := append(t1, lit("      --and <pattern>          Also require this pattern to match\n  -a, --absolute-path          Show absolute instead of relative paths\n  -L, --follow                 Follow symbolic links\n  -p, --full-path              Search full absolute path (default: filename only)\n  -0, --print0                 Separate results by the null character\n  -d, --max-depth <depth>      Set maximum search depth\n      --min-depth <depth>      Only show results at this depth or deeper\n      --exact-depth <depth>    Only show results at this depth\n  -E, --exclude <glob>         Exclude entries that match the glob pattern\n      --prune                  Do not search in directories that match\n  -t, --type <filetype>        Filter by type: file (f), directory (d), symlink (l), executable (x),\n                               empty (e), socket (s), pipe (p), char-device (c), block-device (b)\n  -e, --extension <ext>        Filter by extension\n  -S, --size <size>            Limit results based on the size of files, such as +10k or -1mi\n"));
-  let t3 := append(t2, lit("      --changed-within <when>  Only show what was modified after a date or within a duration\n      --changed-before <when>  Only show what was modified before that\n      --ignore-file <path>     Add an ignore file\n      --ignore-contain <name>  Ignore directories that contain an entry of this name\n  -j, --threads <num>          Accepted for compatibility\n      --max-results <count>    Limit the number of results\n  -1                           The same as '--max-results=1'\n  -q, --quiet                  Print nothing; exit with 0 if there is a result and with 1 if not\n      --show-errors            Show file system errors\n  -C, --base-directory <path>  Change the current directory\n      --path-separator <sep>   Print this instead of slashes\n      --search-path <path>     Search here instead of in the positional paths\n      --strip-cwd-prefix[=<when>]\n                               Whether to leave out './': auto, always or never\n      --one-file-system        Do not go into other file systems\n  -h, --help                   Print help\n  -V, --version                Print version\n"));
+  let t3 := append(t2, lit("      --changed-within <when>  Only show what was modified after a date or within a duration\n      --changed-before <when>  Only show what was modified before that\n      --ignore-file <path>     Add an ignore file\n      --ignore-contain <name>  Ignore directories that contain an entry of this name\n  -j, --threads <num>          How many threads to search with\n      --max-results <count>    Limit the number of results\n  -1                           The same as '--max-results=1'\n  -q, --quiet                  Print nothing; exit with 0 if there is a result and with 1 if not\n      --show-errors            Show file system errors\n  -C, --base-directory <path>  Change the current directory\n      --path-separator <sep>   Print this instead of slashes\n      --search-path <path>     Search here instead of in the positional paths\n      --strip-cwd-prefix[=<when>]\n                               Whether to leave out './': auto, always or never\n      --one-file-system        Do not go into other file systems\n  -h, --help                   Print help\n  -V, --version                Print version\n"));
   let w := writeRange(Io.stdout, t3, 0);
   Cli.exit(0)
 
@@ -2886,6 +4106,11 @@ partial def addPrograms(cfg: ByteBuf, n: u64, list: u64, fold: bool) : ByteBuf :
   let base := wordCount(byteBufBytes(cfg));
   addPrograms(append(put(cfg, Bit.add(list, n), base), byteBufBytes(rx)), Bit.add(n, 1), list, fold)
 
+-- Whether one of the patterns from the k-th on looks around.
+partial def anyLooks(cfg: Bytes, k: u64) : bool :=
+  if k >= at(cfg, cPatterns()) then false
+  else at(cfg, Bit.add(at(cfg, Bit.add(at(cfg, cPatternAt()), k)), rLooks())) != 0 || anyLooks(cfg, k + 1)
+
 partial def addPatterns(cfg: ByteBuf) : ByteBuf uses [Cli, Io] :=
   let count := stringCount(byteBufBytes(cfg), tagAnd(), 0);
   let main := stringAt(byteBufBytes(cfg), cStrings(), tagPositional(), 0);
@@ -2897,23 +4122,20 @@ partial def addPatterns(cfg: ByteBuf) : ByteBuf uses [Cli, Io] :=
   let case := at(byteBufBytes(cfg), cCase());
   let list := wordCount(byteBufBytes(cfg));
   let c1 := put(put(zeros(cfg, n), cPatterns(), n), cPatternAt(), list);
-  addPrograms(c1, 0, list, case = 2 || (case = 0 && upper = 0))
-
--- Whether one of the patterns from the k-th on looks around.
-partial def anyLooks(cfg: Bytes, k: u64) : bool :=
-  if k >= at(cfg, cPatterns()) then false
-  else at(cfg, Bit.add(at(cfg, Bit.add(at(cfg, cPatternAt()), k)), rLooks())) != 0 || anyLooks(cfg, k + 1)
+  let c2 := addPrograms(c1, 0, list, case = 2 || (case = 0 && upper = 0));
+  let marks := if anyLooks(byteBufBytes(c2), 0) then bMarks() else 0;
+  let bits := at(byteBufBytes(c2), cBits());
+  let c3 := put(c2, cBits(), Bit.or(bits, Bit.or(bMatch(), marks)));
+  if marks = 0 then c3 else
+  let letters := perlClass(119);
+  let end := wordCount(byteBufBytes(c3));
+  append(put(c3, cLetters(), Bit.add(end, 1)), byteBufBytes(letters))
 
 -- Search roots.
 
-partial def kindAt(path: Bytes) : u64 uses [Io] :=
-  let st := statNew();
-  let e := statAt(Io.cwd, path, mutStat(st), true);
-  if e = 0 then typeOf(statMode(st)) else 0
-
 -- The entry of directory `dir`, which ends in a slash, that is the given directory.
 partial def nameOfDir(dir: Bytes, names: Bytes, i: u64, dev: u64, ino: u64) : ByteBuf uses [Io] :=
-  if i >= wordCount(names) then byteBuf(0) else
+  if i >= byteLen(names) then byteBuf(0) else
   let n := nameLen(names, i);
   let p := appendRange(append(byteBuf(0), dir), names, nameAt(i), n);
   let st := statNew();
@@ -3043,8 +4265,8 @@ partial def excludesFile(s: Bytes, i: u64, home: Bytes) : ByteBuf :=
   else appendRange(byteBuf(0), s, v1, Bit.sub(e2, v1))
 
 partial def excludesFileOf(path: Bytes, home: Bytes) : ByteBuf uses [Io] :=
-  let fd := if byteLen(path) = 0 then none() else openRead(Io.cwd, path);
-  if fd = none() then byteBuf(0) else
+  let fd := if byteLen(path) = 0 then noFd() else openRead(Io.cwd, path);
+  if fd >= noFd() then byteBuf(0) else
   let s := readAll(fd, byteBuf(0));
   let c := closeFd(fd);
   excludesFile(byteBufBytes(s), 0, home)
@@ -3166,8 +4388,8 @@ partial def pushRoot(a: ByteBuf, cfg: Bytes, prefix: Bytes, first: Bytes) : Byte
   let a2 := aboveRules(a1, els, cfg, byteBufBytes(real), up, repo, Bit.shl(base, 3), n);
   let list := at(byteBufBytes(a2), aBlock());
   let q := wordCount(byteBufBytes(a2));
-  let a3 := put(put(pushRecord(a2, base, prefix, lit(""), 0), Bit.add(q, qList()), list), Bit.add(q, qDepth()), 1);
-  put(put(a3, Bit.add(q, qDevice()), if e = 0 then statDev(st) else 0), Bit.add(q, qFd()), Io.cwd)
+  let a3 := put(put(patch(pushRecord(a2, n, base), Bit.shl(Bit.add(q, qPrefix()), 3), prefix, 0, n), Bit.add(q, qList()), list), Bit.add(q, qDepth()), 1);
+  put(put(add(a3, aWaiting(), 1), Bit.add(q, qDevice()), if e = 0 then statDev(st) else 0), Bit.add(q, qFd()), Io.cwd)
 
 -- Push the roots, the last one first. all[0..end) are their prefixes, each with a NUL after it.
 partial def pushRoots(a: ByteBuf, cfg: Bytes, all: Bytes, end: u64) : ByteBuf uses [Io, Dir] :=
@@ -3214,7 +4436,7 @@ partial def settle(cfg: ByteBuf) : ByteBuf uses [Cli, Io, Dir] :=
   let all := if has(some, typeEmpty()) && !has(some, typeFile()) && !has(some, typeDir()) then Bit.or(some, typeFile() + typeDir()) else some;
   let rootless := rootAt(byteBufBytes(c4), 0) = 0;
   let prefix := at(byteBufBytes(c4), cPrefix());
-  let strip := rootless && (prefix = 1 || (prefix = 0 && !has(bits, bPrint0())));
+  let strip := rootless && !has(bits, bAbsolute()) && (prefix = 1 || (prefix = 0 && !has(bits, bPrint0())));
   let rules := !has(bits, bNoIgnore()) || stringAt(byteBufBytes(c4), cStrings(), tagExclude(), 0) != 0 || stringAt(byteBufBytes(c4), cStrings(), tagIgnoreFile(), 0) != 0;
   let stats := all >= typeExecutable() || at(byteBufBytes(c4), cSizes()) != 0 || at(byteBufBytes(c4), cTimes()) != 0;
   let rare := stats || has(bits, bContains()) || has(bits, bPrune()) || has(bits, bOneSystem());
@@ -3222,25 +4444,22 @@ partial def settle(cfg: ByteBuf) : ByteBuf uses [Cli, Io, Dir] :=
   let more := Bit.or(m1, if rare then bRare() else 0);
   let c5 := if has(bits, bQuiet()) then put(c4, cMaxResults(), 1) else c4;
   let kinds := Bit.shl(if all = 0 then 65535 else Bit.and(all, 65535), typeShift());
-  let c6 := addPatterns(align(put(put(c5, cTypes(), all), cBits(), Bit.or(bits, more))));
-  let match := if at(byteBufBytes(c6), cPatterns()) != 0 then bMatch() else 0;
-  let marks := if anyLooks(byteBufBytes(c6), 0) then bMarks() else 0;
-  let c7 := put(c6, cBits(), Bit.or(Bit.or(bits, more), Bit.or(Bit.or(match, marks), kinds)));
-  if marks = 0 then c7 else
-  let letters := perlClass(119);
-  let end := wordCount(byteBufBytes(c7));
-  append(put(c7, cLetters(), Bit.add(end, 1)), byteBufBytes(letters))
+  align(put(put(c5, cTypes(), all), cBits(), Bit.or(Bit.or(bits, more), kinds)))
 
-partial def main() : u64 uses [Cli, Io, Dir] :=
+partial def main() : u64 uses [Cli, Io, Dir, Atomic] :=
   let c0 := put(put(byteBuf(256), cMaxDepth(), none()), cMaxResults(), none());
-  let cfg := settle(parseArgs(c0, 1, true));
-  let given := rootAt(byteBufBytes(cfg), 0) != 0;
-  let roots := if given then rootPrefixes(byteBuf(0), byteBufBytes(cfg), 0) else push(rootPrefix(byteBufBytes(cfg), lit("")), 0);
+  let c1 := settle(parseArgs(c0, 1, true));
+  let given := rootAt(byteBufBytes(c1), 0) != 0;
+  let roots := if given then rootPrefixes(byteBuf(0), byteBufBytes(c1), 0) else push(rootPrefix(byteBufBytes(c1), lit("")), 0);
   let e := if byteBufLen(roots) = 0 then fail(lit("No valid search paths given."), lit(""), lit("")) else 0;
-  let a0 := sharedRules(byteBuf(128), byteBufBytes(cfg));
+  let cfg := addPatterns(c1);
+  let a0 := sharedRules(byteBuf(aSize() * 8), byteBufBytes(cfg));
   let bottom := wordCount(byteBufBytes(a0));
   let a1 := put(a0, aBottom(), bottom);
   let none1 := at(byteBufBytes(cfg), cMaxDepth()) = 0;
   let a2 := if none1 then a1 else pushRoots(a1, byteBufBytes(cfg), byteBufBytes(roots), byteBufLen(roots));
   let dfa := newDfa(byteBuf(0), byteBufBytes(cfg));
-  walk(byteBufBytes(cfg), a2, byteBuf(0), put(byteBuf(4096), oEnd(), oLines()), dfa, none(), 0, at(byteBufBytes(cfg), cBits()))
+  let out := put(put(byteBuf(4096), oEnd(), oLines()), oLeft(), at(byteBufBytes(cfg), cMaxResults()));
+  let top := topRecord(byteBufBytes(a2));
+  let alone := if at(byteBufBytes(cfg), cThreads()) = 1 then bAlone() else 0;
+  walk(byteBufBytes(cfg), a2, byteBuf(nHeader()), out, dfa, none(), top, Bit.or(at(byteBufBytes(cfg), cBits()), alone))
