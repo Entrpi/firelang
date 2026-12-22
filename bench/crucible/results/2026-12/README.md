@@ -1,6 +1,6 @@
 # Crucible, December 2026
 
-Three models of one family (small, medium, large) wrote the 16 programs in Fire, Rust, Zig and Go: 192 programs. **Fire came last.** Rust and Go programs were right every time, Zig programs all but once, Fire programs 43 times out of 48. Only 22 of the 48 were right at the first try, against 41 to 46 for the others, and the finished programs were slower.
+Three models of one family (small, medium, large) wrote the 16 programs in Fire, Rust, Zig and Go: 192 programs. **Fire came last.** Rust and Go programs were right every time, Zig programs all but once, Fire programs 43 times out of 48. Only 22 of the 48 were right at the first try, against 41 to 46 for the others, and the finished programs were slower. One thing went better: when random mistakes were planted in right programs, fewer of them stayed unnoticed in Fire (39%) than in the others (45% to 58%).
 
 Seed 1709474091, 16 tasks, 3 models.
 
@@ -97,6 +97,67 @@ large (median ratio 2.7×):
 | torus-blit | 523 ms | 228 ms | 295 ms | 293 ms | 2.3× |
 | trap-vm | 240 ms | 221 ms | 238 ms | 197 ms | 1.2× |
 
+## The Rust programs with Rattle
+
+[Rattle](https://github.com/anthropics/rattle) is a Rust compiler with machine-checked proofs. It built 47 of the 48 Rust programs, unchanged, and all 47 were correct on every hidden case. The time on the large case was 1.01 times that of `rustc` in the median, from 0.62 (`span-ledger`) to 1.70 (`leaky-hierarchy`). One program does not build: `trap-vm` by the large model needs `TryFrom<Box<[u64]>>` for `Box<[u64; 65536]>`, which Rattle's standard library does not have.
+
+So for this contest Rattle is in the same place as Rust, and Fire is as far behind it.
+
+Milliseconds on the large case, `rustc` / Rattle, median of 5 runs, one program at a time:
+
+| | small | medium | large |
+|---|---|---|---|
+| chunk-redactor | 431 / 434 | 378 / 350 | 188 / 181 |
+| edge-histogram | 1146 / 1152 | 356 / 345 | 131 / 134 |
+| exact-total | 191 / 226 | 217 / 212 | 122 / 136 |
+| leaky-hierarchy | 209 / 345 | 166 / 162 | 128 / 219 |
+| one-slip | 303 / 329 | 212 / 254 | 158 / 180 |
+| ouroboros-log | 443 / 407 | 569 / 538 | 376 / 407 |
+| photo-finish | 249 / 273 | 322 / 282 | 240 / 283 |
+| quarantine-shelf | 854 / 993 | 161 / 182 | 150 / 184 |
+| quota-sift | 277 / 289 | 275 / 256 | 196 / 196 |
+| residue-dividends | 141 / 191 | 112 / 110 | 99 / 98 |
+| seam-calendar | 197 / 185 | 136 / 123 | 98 / 101 |
+| smear-clock | 500 / 768 | 358 / 336 | 313 / 317 |
+| span-ledger | 182 / 112 | 215 / 139 | 138 / 97 |
+| tail-unpacker | 318 / 261 | 256 / 281 | 194 / 234 |
+| torus-blit | 944 / 920 | 339 / 259 | 234 / 248 |
+| trap-vm | 577 / 738 | 257 / 302 | 255 / does not build |
+
+This ran on another machine of the same kind (Xeon at 2.1 GHz, 4 CPUs), with rustc 1.97.0 and Rattle at commit `3237c149`, `-O3 --unproved`. Unproved means that the compiler was built without checking its proofs, so nothing here is a verified binary. The Rattle programs use AVX2 instructions; `rustc` and all others in this report compile for plain x86-64. Do not compare these times with the tables above.
+
+## Planted bugs
+
+`mutate.py` put 160 random mistakes into the large model's 16 programs of each language, one at a time, and ran the hidden cases. The large model was taken because all of its programs were right.
+
+**Fire lets the fewest of them through in silence: 39%, against 45% to 58%.** Compared with the two checked builds (Rust with overflow checks, Zig `ReleaseSafe`) the intervals overlap, so that much could be chance. The difference in kind is clear: Fire found all of its 66 while building, 44 because a proof failed and 22 because of types. Rust with overflow checks noticed as many (70), but 43 of those only when the program ran into them.
+
+Seed 1598791934, up to 2 edits of each of the 5 kinds in each program.
+
+|  | Fire | Rust | Rust, overflow checks | Zig ReleaseFast | Zig ReleaseSafe | Go |
+|---|---|---|---|---|---|---|
+| edits | 160 | 160 | 160 | 160 | 160 | 160 |
+| does not build | 66/160 = 41% [34, 49] | 27/160 = 17% [12, 23] | 27/160 = 17% [12, 23] | 26/160 = 16% [11, 23] | 26/160 = 16% [11, 23] | 20/160 = 12% [8, 19] |
+| stops with an error | 0/160 = 0% [0, 2] | 25/160 = 16% [11, 22] | 43/160 = 27% [21, 34] | 11/160 = 7% [4, 12] | 37/160 = 23% [17, 30] | 27/160 = 17% [12, 23] |
+| more than 10 s | 5/160 = 3% [1, 7] | 5/160 = 3% [1, 7] | 2/160 = 1% [0, 4] | 5/160 = 3% [1, 7] | 3/160 = 2% [1, 5] | 7/160 = 4% [2, 9] |
+| **silent: wrong output** | 62/160 = 39% [32, 46] | 93/160 = 58% [50, 65] | 78/160 = 49% [41, 56] | 93/160 = 58% [50, 65] | 72/160 = 45% [37, 53] | 86/160 = 54% [46, 61] |
+| no effect | 27/160 = 17% [12, 23] | 10/160 = 6% [3, 11] | 10/160 = 6% [3, 11] | 25/160 = 16% [11, 22] | 22/160 = 14% [9, 20] | 20/160 = 12% [8, 19] |
+
+Silent, by kind of edit:
+
+|  | Fire | Rust | Rust, overflow checks | Zig ReleaseFast | Zig ReleaseSafe | Go |
+|---|---|---|---|---|---|---|
+| limit | 13/32 | 18/32 | 14/32 | 20/32 | 16/32 | 14/32 |
+| condition | 20/32 | 22/32 | 22/32 | 24/32 | 22/32 | 26/32 |
+| sign | 11/32 | 22/32 | 16/32 | 23/32 | 11/32 | 20/32 |
+| number | 14/32 | 26/32 | 21/32 | 19/32 | 17/32 | 19/32 |
+| name | 4/32 | 5/32 | 5/32 | 7/32 | 6/32 | 7/32 |
+
+- Contracts were left alone, and the programs have only the contracts that they needed to build.
+- "No effect" is more common in Fire, probably because its programs test limits that cannot be reached, to satisfy the checker. Without those edits, silent are 47% in Fire, 52% in the two checked builds, 61% in Go, 62% in Rust and 69% in Zig `ReleaseFast`.
+- There were two edits of each kind per program, not the tool's default of eight, to save time. That was decided before the first result.
+- Fire was at commit `c56b686` here, not the frozen one. The unedited programs built and passed first in every language.
+
 ## What went wrong in Fire
 
 All five programs are wrong or slow by themselves. The contest compiler, the same compiler without its loop optimizer (`--reference`) and the later, corrected compiler give the same output for each, so no compiler fault is involved.
@@ -120,8 +181,9 @@ A proof covers the contract that was written, not the specification. None of the
 
 ## Files
 
-`small.json`, `medium.json` and `large.json` are the output of `grade.py`, `first/` holds the same for the first attempts, and `attempts.json` says for each attempt whether the examples passed. `programs.tar.xz` holds all 384 programs (`final/` and `first/`). The tables above come from:
+`small.json`, `medium.json` and `large.json` are the output of `grade.py`, `first/` holds the same for the first attempts, and `attempts.json` says for each attempt whether the examples passed. `programs.tar.xz` holds all 384 programs (`final/` and `first/`). `mistakes.json` has every planted bug with its place and what happened. The tables above come from:
 
 ```sh
 python3 bench/crucible/report.py bench/crucible/results/2026-12
+python3 bench/crucible/mistakes.py bench/crucible/results/2026-12/mistakes.json
 ```

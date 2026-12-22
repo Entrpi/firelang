@@ -1,0 +1,259 @@
+-- Sort an array of u64, or an array of (key, value) pairs of u64 by key, ascending.
+--   sortWords(v)    v is a ByteBuf with 8 bytes per u64, as in words.fire
+--   sortPairs(v)    v holds key, value, key, value, ... Stable: pairs with equal keys
+--                   keep their order. A last key without a value stays at the end.
+-- Both take the array and return it with the same length: let w := sortWords(v);
+-- Descending: read the result from its end. That also turns the order of pairs with equal
+-- keys around. To keep it, replace each key by Bit.xor(key, 0xffffffffffffffff) before and
+-- after the sort. Signed keys: the same with Bit.xor(key, 0x8000000000000000).
+-- Two keys: sortPairs looks at the first word of a pair only. To order pairs (a, b) by a,
+-- then by b, swap the words of each pair, sort, swap them back and sort again.
+-- Cost: a radix sort, O(n) for every input, so no choice of keys makes it slow. An array
+-- that is sorted already takes one look at each item.
+-- Limit: it needs a second buffer of the size of v while it runs.
+-- To use it, copy everything above the line "-- Example and test". A function that calls
+-- sortWords or sortPairs must be a `partial def`.
+
+-- An item is w words: its key, and for w = 2 its value. So the word at i + w - 1 is the
+-- value, or the key again. Positions count words, last is the position of the last item.
+
+-- The first item with a smaller key than the item before it. After last if none.
+partial def sortRun(v: MutBytes, i: u64, last: u64, w: u64, before: u64) : u64
+  requires last < byteLen(v) / 8
+:= if i > last then i
+  else
+    let key := byteGet64(v, i * 8);
+    if key < before then i else sortRun(v, Bit.add(i, w), last, w, key)
+
+-- Insertion sort. The item (key, x) came from i and goes to at or further down.
+partial def sortInsert(v: MutBytes, lo: u64, last: u64, w: u64,
+    i: u64, at: u64, key: u64, x: u64) : u64
+  requires last < byteLen(v) / 8 && w >= 1 && w <= byteLen(v) / 8 - last && at <= last
+:= let p := Bit.sub(at, w);
+  if p >= lo && p < at && byteGet64(v, p * 8) > key then
+    let _ := byteSet64(v, (at + w - 1) * 8, byteGet64(v, (p + w - 1) * 8));
+    let _ := byteSet64(v, at * 8, byteGet64(v, p * 8));
+    sortInsert(v, lo, last, w, i, p, key, x)
+  else
+    let _ := byteSet64(v, (at + w - 1) * 8, x);
+    let _ := byteSet64(v, at * 8, key);
+    let j := Bit.add(i, w);
+    if j > last then 0
+    else sortInsert(v, lo, last, w, j, j, byteGet64(v, j * 8), byteGet64(v, (j + w - 1) * 8))
+
+-- Sort the items from lo to last if that is quick: they are few or in order already.
+partial def sortShort(v: MutBytes, lo: u64, last: u64, w: u64) : bool
+  requires last < byteLen(v) / 8 && lo <= last && w >= 1 && w <= byteLen(v) / 8 - last
+:= let i := sortRun(v, lo, last, w, 0);
+  if i > last then true
+  else if last - lo >= 48 then false
+  else
+    let _ := sortInsert(v, lo, last, w, i, i, byteGet64(v, i * 8), byteGet64(v, (i + w - 1) * 8));
+    true
+
+-- The bits that are not the same in all keys.
+partial def sortDiff(v: MutBytes, i: u64, last: u64, w: u64, key: u64, diff: u64) : u64
+  requires last < byteLen(v) / 8
+:= if i > last then diff
+  else
+    let next := byteGet64(v, i * 8);
+    sortDiff(v, Bit.add(i, w), last, w, next, Bit.or(diff, Bit.xor(next, key)))
+
+-- The shift that leaves the 8 highest bits of diff.
+partial def sortShift(diff: u64, shift: u64) : u64
+  requires shift <= 56
+  ensures result <= 56
+:= if shift = 56 || Bit.shr(diff, shift) < 256 then shift else sortShift(diff, shift + 1)
+
+-- Add up the words of the items of each bucket. The bucket is the byte of the key at shift.
+partial def sortCount(v: MutBytes, count: MutBytes, i: u64, last: u64, w: u64, shift: u64) : u64
+  requires last < byteLen(v) / 8 && byteLen(count) = 2048 && shift < 64
+:= if i > last then 0
+  else
+    let c := Bit.and(Bit.shr(byteGet64(v, i * 8), shift), 255) * 8;
+    let _ := byteSet64(count, c, Bit.add(byteGet64(count, c), w));
+    sortCount(v, count, Bit.add(i, w), last, w, shift)
+
+-- Turn the sizes of the buckets into their starts.
+partial def sortStarts(count: MutBytes, d: u64, at: u64) : u64
+  requires byteLen(count) = 2048
+:= if d >= 256 then 0
+  else
+    let c := byteGet64(count, d * 8);
+    let _ := byteSet64(count, d * 8, at);
+    sortStarts(count, d + 1, Bit.add(at, c))
+
+-- Copy each item to its bucket. This turns the starts of the buckets into their ends.
+partial def sortMove(v: MutBytes, out: MutBytes, count: MutBytes,
+    i: u64, last: u64, w: u64, shift: u64) : u64
+  requires last < byteLen(v) / 8 && w >= 1 && w <= byteLen(v) / 8 - last
+  requires byteLen(out) = byteLen(v) && byteLen(count) = 2048 && shift < 64
+:= if i > last then 0
+  else
+    let key := byteGet64(v, i * 8);
+    let c := Bit.and(Bit.shr(key, shift), 255) * 8;
+    let at := byteGet64(count, c);
+    if at > last then 0  -- never: the counts add up
+    else
+      let _ := byteSet64(count, c, at + w);
+      let _ := byteSet64(out, (at + w - 1) * 8, byteGet64(v, (i + w - 1) * 8));
+      let _ := byteSet64(out, at * 8, key);
+      sortMove(v, out, count, i + w, last, w, shift)
+
+partial def sortCopy(v: MutBytes, out: MutBytes, i: u64, hi: u64) : u64
+  requires hi <= byteLen(v) / 8 && byteLen(out) = byteLen(v)
+:= if i >= hi then 0
+  else
+    let _ := byteSet64(out, i * 8, byteGet64(v, i * 8));
+    sortCopy(v, out, i + 1, hi)
+
+-- Sort the buckets d to 255, each on its own. Bucket d is v from lo to word d of ends. The
+-- result goes to v if home = 1, to out if home = 0. The same part of the other one is work
+-- space. Long buckets are divided again, by lower bits, so this goes at most 8 deep.
+partial def sortBuckets(v: MutBytes, out: MutBytes, ends: Bytes,
+    d: u64, lo: u64, w: u64, home: u64) : u64
+  requires byteLen(out) = byteLen(v) && byteLen(ends) = 2048 && home <= 1 && w >= 1 && w <= 2
+:= if d >= 256 then 0
+  else
+    let hi := byteGet64(ends, d * 8);
+    if hi > byteLen(v) / 8 || hi < w || hi - w < lo then  -- an empty bucket
+      sortBuckets(v, out, ends, d + 1, lo, w, home)
+    else
+      let last := hi - w;
+      let _ := if sortShort(v, lo, last, w) then
+          if home = 1 then 0 else sortCopy(v, out, lo, hi)
+        else
+          let shift := sortShift(sortDiff(v, lo, last, w, byteGet64(v, lo * 8), 0), 0);
+          let count := byteBuf(2048);
+          let _ := sortCount(v, byteBufMutBytes(count), lo, last, w, shift);
+          let _ := sortStarts(byteBufMutBytes(count), 0, lo);
+          let _ := sortMove(v, out, byteBufMutBytes(count), lo, last, w, shift);
+          sortBuckets(out, v, byteBufBytes(count), 0, lo, w, 1 - home);
+      sortBuckets(v, out, ends, d + 1, hi, w, home)
+
+partial def sortItems(v: ByteBuf, w: u64) : ByteBuf
+  requires w = 1 || w = 2
+  ensures byteBufLen(result) = byteBufLen(v)
+:= let n := byteBufLen(v) / 8;
+  if n < w then v
+  else
+    let last := n - n % w - w;
+    if sortShort(byteBufMutBytes(v), 0, last, w) then v
+    else
+      let out := byteBuf(byteBufLen(v));
+      let ends := byteBufSet64(byteBuf(2048), 255, last + w);
+      let _ := sortBuckets(byteBufMutBytes(v), byteBufMutBytes(out), byteBufBytes(ends), 255, 0, w, 1);
+      v
+
+partial def sortWords(v: ByteBuf) : ByteBuf
+  ensures byteBufLen(result) = byteBufLen(v)
+:= sortItems(v, 1)
+
+partial def sortPairs(v: ByteBuf) : ByteBuf
+  ensures byteBufLen(result) = byteBufLen(v)
+:= sortItems(v, 2)
+
+-- Example and test
+-- Input: lines of a letter and numbers. w sorts the numbers, p sorts them as pairs of key
+-- and value. Lines with another start are skipped, an empty array prints nothing.
+-- printf 'w 3 1 2\np 2 7 1 8 2 6\n' | ./sort
+-- prints 1 2 3 1 8 2 7 2 6
+
+-- Input and output, the same in all six files. readSome and writeSome return 0 at the end of
+-- the file and after an error.
+def readSome(dst: MutBytes) : u64 uses [Io]
+  ensures result <= byteLen(dst)
+:= try Io.read(Io.stdin, dst)
+  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+def writeSome(s: Bytes) : u64 uses [Io]
+  ensures result <= byteLen(s)
+:= try Io.write(Io.stdout, s)
+  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def readAll(b: ByteBuf) : ByteBuf uses [Io] :=
+  let n := byteBufLen(b);
+  if n > 1000000000 then b
+  else
+    let g := byteBufGrow(b, n + 65536);
+    let got := readSome(byteBufMut(g, n, n + 65536));
+    let t := byteBufTrunc(g, n + got);
+    if got = 0 then t else readAll(t)
+
+-- True when all of s[at..] was written.
+partial def writeAll(s: Bytes, at: u64) : bool uses [Io]
+  requires at <= byteLen(s)
+:= if at = byteLen(s) then true
+  else
+    let n := writeSome(byteSlice(s, at, byteLen(s)));
+    if n = 0 then false else writeAll(s, at + n)
+
+-- x in decimal, at most k digits. A u64 needs 20.
+partial def pushNumber(b: ByteBuf, x: u64, k: u64) : ByteBuf
+  requires byteBufLen(b) <= 0x80000000000 && k <= 20
+  ensures byteBufLen(result) <= byteBufLen(b) + k
+:= if k = 0 then b
+  else if x < 10 then byteBufPush(b, 48 + x)
+  else byteBufPush(pushNumber(b, x / 10, k - 1), 48 + x % 10)
+
+-- Append x and the byte end, 10 for a new line or 32 for a space.
+partial def print(out: ByteBuf, x: u64, end: u64) : ByteBuf :=
+  if byteBufLen(out) > 0x80000000000 then out
+  else byteBufPush(pushNumber(out, x, 20), end)
+
+def digit(c: u64) : bool := c >= 48 && c <= 57
+
+-- One past the number that starts at i.
+partial def numberEnd(s: Bytes, i: u64) : u64
+  requires i <= byteLen(s)
+  ensures i <= result && result <= byteLen(s)
+:= if i < byteLen(s) && digit(byteGet(s, i)) then numberEnd(s, i + 1) else i
+
+-- Value of the digits s[i..j], modulo 2^64.
+partial def number(s: Bytes, i: u64, j: u64, x: u64) : u64
+  requires i <= j && j <= byteLen(s)
+:= if i = j then x
+  else number(s, i + 1, j, Bit.add(Bit.mul(x, 10), Bit.sub(byteGet(s, i), 48)))
+
+-- The end of the line that starts at i: its newline, or the end of s if there is none.
+partial def lineEnd(s: Bytes, i: u64) : u64
+  requires i <= byteLen(s)
+  ensures i <= result && result <= byteLen(s)
+:= if i < byteLen(s) && byteGet(s, i) != 10 then lineEnd(s, i + 1) else i
+
+-- Append the numbers of s[i..] to v, 8 bytes each. Any byte that is not a digit separates.
+partial def numbers(s: Bytes, i: u64, v: ByteBuf) : ByteBuf
+  requires i <= byteLen(s)
+:= if i = byteLen(s) || byteBufLen(v) > 0x80000000000 then v
+  else if digit(byteGet(s, i)) then
+    let j := numberEnd(s, i + 1);
+    numbers(s, j, byteBufPush64(v, number(s, i, j, 0)))
+  else numbers(s, i + 1, v)
+
+-- Number k = 0, 1, ... of v, or 0 if there are fewer.
+def numberAt(v: Bytes, k: u64) : u64 := if k < byteLen(v) / 8 then byteGet64(v, k * 8) else 0
+
+-- The example program
+partial def printWords(v: Bytes, i: u64, out: ByteBuf) : ByteBuf :=
+  let n := byteLen(v) / 8;
+  if i >= n then out
+  else printWords(v, i + 1, print(out, numberAt(v, i), if i + 1 = n then 10 else 32))
+
+partial def answerSort(v: ByteBuf, c: u64, out: ByteBuf) : ByteBuf :=
+  let r := if c = 119 then sortWords(v)  -- w
+    else if c = 112 then sortPairs(v)  -- p
+    else byteBuf(0);
+  printWords(byteBufBytes(r), 0, out)
+
+-- Runs the lines of s from i on. out is the output so far.
+partial def runSort(s: Bytes, i: u64, out: ByteBuf) : ByteBuf :=
+  if i >= byteLen(s) then out
+  else
+    let end := lineEnd(s, i);
+    let v := numbers(byteSlice(s, i, end), 0, byteBuf(0));
+    runSort(s, end + 1, answerSort(v, byteGet(s, i), out))
+
+partial def main() : u64 uses [Io] :=
+  let input := readAll(byteBuf(0));
+  let out := runSort(byteBufBytes(input), 0, byteBuf(0));
+  if writeAll(byteBufBytes(out), 0) then 0 else 1

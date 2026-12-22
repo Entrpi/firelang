@@ -152,7 +152,7 @@ A definition may be used above the place where it is defined; the order in the f
 
 A loop can take and return a `Buffer`, and can take a `View` or `Atomics`.
 
-A program that reads input is a loop too. See `examples/stdin.fire`, and the operation table in [the skill file](../web/public/skill.md).
+A program that reads input is a loop too. See `examples/stdin.fire`, and the operation table in [the skill file](../web/public/skill.md). [`examples/cookbook`](../examples/cookbook) has an array, sorting, hash map, priority queue, ordered map and 128-bit arithmetic to copy.
 
 ### Owned buffers and parallel updates
 
@@ -286,6 +286,18 @@ On Windows:
 Both bootstrap paths first produce the current compiler from source, using either the installed compiler or the C11 seed. The driver then compares the stage 2 and 3 objects byte for byte before installing `.fire-build/firec` (`firec.exe` on Windows). This checks reproducibility before linking and signing, not correctness. `./bootstrap/build.sh` automatically selects an installed compiler or the seed.
 
 The compiler itself uses a trusted systems dialect with memory primitives, foreign calls and wrapping words. **Only use `--system` and `--system-scalar` on trusted sources.** In that dialect, `while cond { stmts }; rest` desugars to a tail-recursive helper. Inside the body, `x := e` introduces or rebinds a local, `x += e` (and `-=`, `*=`, `/=`, `%=`) updates in place, `e[i]` / `e[[i]]` are byte / word indexing, `return e` exits, and parameter and result `: u64` annotations may be omitted. Use assignment, not `let`. Ordinary `./firec` programs go through proof checking. See [SECURITY.md](../SECURITY.md) for this distinction and runtime limits. This first implementation accepts up to eight function arguments, 512 KiB of source (in both checked and trusted system modes) and 4,080 bytes per generated frame. Errors identify source byte offsets. `./firec port` uses the [Zig and Rust translator](tools.md#port-rust-and-zig-functions-to-checked-fire) with the self-hosted checker on Unix; on Windows, pass `--native-check`. Linting, Wasm, Zig library export, C output and counterexample models still use the optional Python tooling.
+
+#### A newer Z3 on Linux
+
+Fire works with the Z3 4.8.12 of Ubuntu 24.04, but large programs take much longer to check. `examples/tools/pure/fgrep.fire` took 34 s with it and 8 s with 4.15.4, and one 300-line program 140 s against 0.4 s. To build Fire with the Z3 from PyPI:
+
+```sh
+python3 -m venv ~/.z3
+~/.z3/bin/pip install z3-solver==4.15.4.0
+Z=$(echo ~/.z3/lib/python3*/site-packages/z3)
+export LIBRARY_PATH=$Z/lib LD_RUN_PATH=$Z/lib
+./bootstrap/build.sh --seed
+```
 
 ### Native build flags and verification
 

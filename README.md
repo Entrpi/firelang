@@ -140,7 +140,7 @@ Fire’s [self-hosted compiler](bootstrap/DESIGN.md) emits native code for ARM64
 | Host | Install first |
 | :-- | :-- |
 | macOS | Xcode Command Line Tools, then `brew install pkg-config z3` |
-| Debian or Ubuntu | `sudo apt install build-essential libz3-dev` |
+| Debian or Ubuntu | `sudo apt install build-essential libz3-dev`; Ubuntu 24.04 has an old Z3, [a newer one is much faster](docs/language.md#a-newer-z3-on-linux) |
 | Windows | PowerShell, Zig and a matching `libz3.dll` on `PATH` |
 
 ```sh

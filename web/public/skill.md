@@ -92,6 +92,10 @@ An owned buffer moves: after `let c := byteBufPush(b, 1)`, use `c`, not `b`. If 
 
 After `let x := try f() catch E then v;`, the handler leaves the **whole function** with `v`; `v` is not bound to `x`. Put each fallible call in a small function, as below.
 
+Fire has no standard library. `examples/cookbook` has tested blocks to copy: a growable array (`words.fire`), radix sort (`sort.fire`), hash map (`map.fire`), priority queue (`queue.fire`), ordered map (`ordered.fire`) and 128-bit arithmetic (`wide.fire`). Take one of these before you write your own. They need a version after 0.0.3.12.
+
+Every `let` in a function needs a name that is not used there yet. Only `_` may be used again. (Not in 0.0.3.12 and older.)
+
 This program is `examples/stdin.fire`. Copy its first four functions for input and output.
 
 ```fire

@@ -4,7 +4,7 @@ Crucible asks one question: **when a model writes a program in this language, ho
 
 The 16 tasks were written for this benchmark. Each is a stdin to stdout program with an exact byte-for-byte answer and a specification of one page. Ordinary tests miss the likely mistakes on purpose: joins between read chunks, sums above 2^64, equal timestamps, wrapped intervals, empty groups, races.
 
-Languages: Fire, Rust, Zig, Go, and Rattle when its compiler is available.
+Languages: Fire, Rust, Zig and Go. Rattle compiles Rust, so it gets the contest's Rust programs and is compared with `rustc`.
 
 Results: [December 2026](results/2026-12/README.md). Fire came last in track A.
 
@@ -16,7 +16,7 @@ This section was committed before any model was run or any language was scored. 
 2. **Tasks are validated without the author.** A second agent sees only `spec.md` and writes its own solution. It must agree with `ref.py` on all generated cases. Each of the 8 mutants in `mutants.json`, a plausible mistake, must fail at least one hidden case.
 3. **Hidden cases use a new random seed** drawn at grading time, after all submissions exist. The report records it.
 4. **No output normalization.** Exit status 0 and identical bytes, or the case fails.
-5. **Release builds** as each project documents them: `fire build --release`, `rustc -C opt-level=3` (edition 2024), `zig build-exe -O ReleaseFast`, `go build`, `rattle build -O3`. The seeded-bug track also builds Rust with `overflow-checks=on` and Zig with `ReleaseSafe`, because those are the settings a careful user would pick there.
+5. **Release builds** as each project documents them: `fire build --release`, `rustc -C opt-level=3` (edition 2024), `zig build-exe -O ReleaseFast`, `go build`. Rattle's compiler has to build itself first; without a checked build of all its proofs that is `--unproved`, so its theorems do not cover the programs measured here. The seeded-bug track also builds Rust with `overflow-checks=on` and Zig with `ReleaseSafe`, because those are the settings a careful user would pick there.
 6. **Every result is published**, including the ones Fire loses. There is no combined score. A combined score needs weights, and whoever picks the weights picks the winner.
 
 ## Track A: models
@@ -49,9 +49,9 @@ Rejecting a program is only worth something if the mistake matters. A rejected p
 
 - `perf` cases of the tasks, using programs that solved the task in every compared language and came from the same model with the same instructions. Languages are interleaved, 1 warmup and 5 timed runs, median.
 - [hbench](https://github.com/hlangdev/hbench) kernels, which are not ours, under that project's protocol.
-- Tasks from [gungnir](https://github.com/GustavoWidman/gungnir), also not ours, against its published Rust, Zig and Go references.
+- Build time and size of the contest programs.
 
-These are three separate tables. Timings are from a shared virtual machine, so differences under 5% mean nothing.
+These are separate tables. Tasks from [gungnir](https://github.com/GustavoWidman/gungnir) were planned as a third source and have not been run. Timings are from a shared virtual machine, so differences under 5% mean nothing.
 
 ## Not claimed
 

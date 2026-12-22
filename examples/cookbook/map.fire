@@ -1,0 +1,240 @@
+-- A hash map from u64 to u64. Every key and every value is allowed.
+--   mapNew()                              an empty map; byteBuf(0) is one too
+--   mapSet(m, key, value)                 key gets this value
+--   mapAdd(m, key, value)                 adds to the value, from 0 for a new key
+--   mapRemove(m, key)                     does nothing if the key is not there
+-- These take the map m and return it. The others read it as b = byteBufBytes(m):
+--   mapGet(b, key, default), mapHas(b, key), mapSize(b)
+--   mapKey(b, i), mapValue(b, i)          entry number i < mapSize(b); 0 for other i
+-- Example: let n := mapSet(m, k, Bit.mul(mapGet(byteBufBytes(m), k, 1), 2));
+-- The entries are in the order of insertion until the first mapRemove, which moves the
+-- last entry into the gap. To remove while you visit, go from the last entry to the first.
+-- Cost: O(1) on average for each call. The hash is fixed: someone who chooses the keys can
+-- make all of them collide, and then each call takes O(n). Do not use it for such keys.
+-- Memory: 32 to 64 bytes per entry of the largest size the map has had. mapRemove gives
+-- none back. Limits: 2^31 - 1 entries, more new keys are left out. mapAdd wraps at 2^64.
+-- To use it, copy everything above the line "-- Example and test". A function that calls
+-- mapSet, mapAdd, mapRemove, mapGet or mapHas must be a `partial def`.
+
+-- Word 0 is the size. Entry t = 1, 2, ... has its key in word 2t and its value in
+-- word 2t + 1. The words from cap to 2 * cap - 1 are an index with linear probing, at
+-- most half full: 0 in a free place, else hash << 32 | t. cap is a power of 2.
+def mapNew() : ByteBuf := byteBuf(0)
+def mapWord(b: Bytes, w: u64) : u64 := if w < byteLen(b) / 8 then byteGet64(b, w * 8) else 0
+def mapPut(m: ByteBuf, w: u64, x: u64) : ByteBuf
+  ensures byteBufLen(result) = byteBufLen(m)
+:= if w < byteBufLen(m) / 8 then byteBufSet64(m, w, x) else m
+
+def mapHash(key: u64) : u64 :=
+  let h := Bit.mul(key, 0x9e3779b97f4a7c15);
+  Bit.shr(Bit.mul(Bit.xor(h, Bit.shr(h, 32)), 0x9e3779b97f4a7c15), 32)
+def mapPlace(cap: u64, i: u64) : u64 := Bit.add(cap, Bit.and(i, Bit.sub(cap, 1)))
+def mapEntry(e: u64) : u64 := Bit.and(e, 0xffffffff)
+
+-- The entry t of key, or the free index word where it belongs, which is cap or more.
+-- h is the hash of key, and the search starts at place i = h.
+partial def mapSeek(b: Bytes, cap: u64, key: u64, h: u64, i: u64) : u64 :=
+  let p := mapPlace(cap, i);
+  let e := mapWord(b, p);
+  if e = 0 then p
+  else if Bit.shr(e, 32) = h && mapWord(b, Bit.mul(mapEntry(e), 2)) = key then mapEntry(e)
+  else mapSeek(b, cap, key, h, Bit.add(i, 1))
+
+partial def mapHas(b: Bytes, key: u64) : bool :=
+  let h := mapHash(key);
+  mapSeek(b, byteLen(b) / 16, key, h, h) < byteLen(b) / 16
+
+partial def mapGet(b: Bytes, key: u64, default: u64) : u64 :=
+  let h := mapHash(key);
+  let t := mapSeek(b, byteLen(b) / 16, key, h, h);
+  if t < byteLen(b) / 16 then byteGet64(b, t * 16 + 8) else default
+
+def mapSize(b: Bytes) : u64 := mapWord(b, 0)
+def mapKey(b: Bytes, i: u64) : u64 :=
+  if i < mapSize(b) then mapWord(b, Bit.add(Bit.mul(i, 2), 2)) else 0
+def mapValue(b: Bytes, i: u64) : u64 :=
+  if i < mapSize(b) then mapWord(b, Bit.add(Bit.mul(i, 2), 3)) else 0
+
+-- The first index word from place i on that contains e.
+partial def mapIndex(b: Bytes, cap: u64, e: u64, i: u64) : u64 :=
+  let p := mapPlace(cap, i);
+  if mapWord(b, p) = e then p else mapIndex(b, cap, e, Bit.add(i, 1))
+
+-- After doubling: enters the old index, words i to cap - 1, into the new one.
+partial def mapReindex(m: ByteBuf, cap: u64, i: u64) : ByteBuf :=
+  if i >= cap then m else
+  let b := byteBufBytes(m);
+  let e := mapWord(b, i);
+  if e = 0 then mapReindex(m, cap, i + 1) else
+  let p := mapIndex(b, cap, 0, Bit.shr(e, 32));
+  mapReindex(mapPut(m, p, e), cap, i + 1)
+
+-- Writes value, or the old value plus value. Doubles a full map and tries again.
+partial def mapStore(m: ByteBuf, key: u64, value: u64, add: bool) : ByteBuf :=
+  let cap := byteBufLen(m) / 16;
+  let h := mapHash(key);
+  let t := mapSeek(byteBufBytes(m), cap, key, h, h);
+  if t < cap then
+    let old := if add then byteBufGet64(m, t * 2 + 1) else 0;
+    byteBufSet64(m, t * 2 + 1, Bit.add(old, value))
+  else if cap = 0 then mapStore(byteBuf(128), key, value, add)
+  else
+    let n := Bit.add(byteBufGet64(m, 0), 1);
+    if n < cap / 2 && t < cap * 2 then
+      let a := byteBufSet64(byteBufSet64(m, n * 2, key), n * 2 + 1, value);
+      byteBufSet64(byteBufSet64(a, t, Bit.or(Bit.shl(h, 32), n)), 0, n)
+    else if cap > 0xffffffff then m
+    else mapStore(mapReindex(byteBufGrow(m, cap * 32), cap * 2, cap), key, value, add)
+
+partial def mapSet(m: ByteBuf, key: u64, value: u64) : ByteBuf :=
+  mapStore(m, key, value, false)
+partial def mapAdd(m: ByteBuf, key: u64, value: u64) : ByteBuf :=
+  mapStore(m, key, value, true)
+
+-- Frees index word gap. A later word p moves there if its search passes gap.
+partial def mapClose(m: ByteBuf, cap: u64, gap: u64, i: u64) : ByteBuf :=
+  let p := mapPlace(cap, i);
+  let e := mapWord(byteBufBytes(m), p);
+  if e = 0 then mapPut(m, gap, 0)
+  else if mapPlace(cap, Bit.sub(p, Bit.shr(e, 32))) < mapPlace(cap, Bit.sub(p, gap)) then
+    mapClose(m, cap, gap, Bit.add(i, 1))
+  else mapClose(mapPut(m, gap, e), cap, p, Bit.add(i, 1))
+
+-- Entry n, the last one, becomes entry t, then the index word p of key is freed.
+partial def mapRemove(m: ByteBuf, key: u64) : ByteBuf :=
+  let b := byteBufBytes(m);
+  let cap := byteLen(b) / 16;
+  let h := mapHash(key);
+  let t := mapSeek(b, cap, key, h, h);
+  let n := mapSize(b);
+  if t >= cap || n >= cap then m else
+  let p := mapIndex(b, cap, Bit.or(Bit.shl(h, 32), t), h);
+  let k := byteBufGet64(m, n * 2);
+  let v := byteBufGet64(m, n * 2 + 1);
+  let g := mapHash(k);
+  let q := mapIndex(b, cap, Bit.or(Bit.shl(g, 32), n), g);
+  let a := byteBufSet64(byteBufSet64(m, t * 2, k), t * 2 + 1, v);
+  let c := mapPut(mapPut(a, q, Bit.or(Bit.shl(g, 32), t)), 0, Bit.sub(n, 1));
+  mapClose(c, cap, p, Bit.add(p, 1))
+
+-- Example and test
+-- Input: a command on each line, a letter with its numbers. A missing number is 0, lines
+-- with another start are skipped.
+--   s k v  set    a k v  add    r k  remove    c  start again with an empty map
+-- These print something:
+--   g k d  value of k, or d     h k  1 if k is there, else 0    n  size
+--   e i    entry number i       v    all entries, one per line
+-- printf 's 5 7\na 5 1\na 6 2\ng 5\nr 5\nv\n' | ./map
+-- prints 8 6 2
+
+-- Input and output, the same in all six files. readSome and writeSome return 0 at the end of
+-- the file and after an error.
+def readSome(dst: MutBytes) : u64 uses [Io]
+  ensures result <= byteLen(dst)
+:= try Io.read(Io.stdin, dst)
+  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+def writeSome(s: Bytes) : u64 uses [Io]
+  ensures result <= byteLen(s)
+:= try Io.write(Io.stdout, s)
+  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def readAll(b: ByteBuf) : ByteBuf uses [Io] :=
+  let n := byteBufLen(b);
+  if n > 1000000000 then b
+  else
+    let g := byteBufGrow(b, n + 65536);
+    let got := readSome(byteBufMut(g, n, n + 65536));
+    let t := byteBufTrunc(g, n + got);
+    if got = 0 then t else readAll(t)
+
+-- True when all of s[at..] was written.
+partial def writeAll(s: Bytes, at: u64) : bool uses [Io]
+  requires at <= byteLen(s)
+:= if at = byteLen(s) then true
+  else
+    let n := writeSome(byteSlice(s, at, byteLen(s)));
+    if n = 0 then false else writeAll(s, at + n)
+
+-- x in decimal, at most k digits. A u64 needs 20.
+partial def pushNumber(b: ByteBuf, x: u64, k: u64) : ByteBuf
+  requires byteBufLen(b) <= 0x80000000000 && k <= 20
+  ensures byteBufLen(result) <= byteBufLen(b) + k
+:= if k = 0 then b
+  else if x < 10 then byteBufPush(b, 48 + x)
+  else byteBufPush(pushNumber(b, x / 10, k - 1), 48 + x % 10)
+
+-- Append x and the byte end, 10 for a new line or 32 for a space.
+partial def print(out: ByteBuf, x: u64, end: u64) : ByteBuf :=
+  if byteBufLen(out) > 0x80000000000 then out
+  else byteBufPush(pushNumber(out, x, 20), end)
+
+def digit(c: u64) : bool := c >= 48 && c <= 57
+
+-- One past the number that starts at i.
+partial def numberEnd(s: Bytes, i: u64) : u64
+  requires i <= byteLen(s)
+  ensures i <= result && result <= byteLen(s)
+:= if i < byteLen(s) && digit(byteGet(s, i)) then numberEnd(s, i + 1) else i
+
+-- Value of the digits s[i..j], modulo 2^64.
+partial def number(s: Bytes, i: u64, j: u64, x: u64) : u64
+  requires i <= j && j <= byteLen(s)
+:= if i = j then x
+  else number(s, i + 1, j, Bit.add(Bit.mul(x, 10), Bit.sub(byteGet(s, i), 48)))
+
+-- The end of the line that starts at i: its newline, or the end of s if there is none.
+partial def lineEnd(s: Bytes, i: u64) : u64
+  requires i <= byteLen(s)
+  ensures i <= result && result <= byteLen(s)
+:= if i < byteLen(s) && byteGet(s, i) != 10 then lineEnd(s, i + 1) else i
+
+-- Append the numbers of s[i..] to v, 8 bytes each. Any byte that is not a digit separates.
+partial def numbers(s: Bytes, i: u64, v: ByteBuf) : ByteBuf
+  requires i <= byteLen(s)
+:= if i = byteLen(s) || byteBufLen(v) > 0x80000000000 then v
+  else if digit(byteGet(s, i)) then
+    let j := numberEnd(s, i + 1);
+    numbers(s, j, byteBufPush64(v, number(s, i, j, 0)))
+  else numbers(s, i + 1, v)
+
+-- Number k = 0, 1, ... of v, or 0 if there are fewer.
+def numberAt(v: Bytes, k: u64) : u64 := if k < byteLen(v) / 8 then byteGet64(v, k * 8) else 0
+
+-- The example program
+partial def changeMap(m: ByteBuf, c: u64, x: u64, y: u64) : ByteBuf :=
+  if c = 115 then mapSet(m, x, y)  -- s
+  else if c = 97 then mapAdd(m, x, y)  -- a
+  else if c = 114 then mapRemove(m, x)  -- r
+  else if c = 99 then mapNew()  -- c
+  else m
+
+partial def printMap(b: Bytes, i: u64, out: ByteBuf) : ByteBuf :=
+  if i >= mapSize(b) then out
+  else printMap(b, i + 1, print(print(out, mapKey(b, i), 32), mapValue(b, i), 10))
+
+partial def answerMap(b: Bytes, c: u64, x: u64, y: u64, out: ByteBuf) : ByteBuf :=
+  if c = 103 then print(out, mapGet(b, x, y), 10)  -- g
+  else if c = 104 then print(out, if mapHas(b, x) then 1 else 0, 10)  -- h
+  else if c = 110 then print(out, mapSize(b), 10)  -- n
+  else if c = 101 then print(print(out, mapKey(b, x), 32), mapValue(b, x), 10)  -- e
+  else if c = 118 then printMap(b, 0, out)  -- v
+  else out
+
+-- Runs the lines of s from i on. m is the map and out the output so far.
+partial def runMap(s: Bytes, i: u64, m: ByteBuf, out: ByteBuf) : ByteBuf :=
+  if i >= byteLen(s) then out
+  else
+    let c := byteGet(s, i);
+    let end := lineEnd(s, i);
+    let line := numbers(byteSlice(s, i, end), 0, byteBuf(0));
+    let x := numberAt(byteBufBytes(line), 0);
+    let y := numberAt(byteBufBytes(line), 1);
+    let _ := byteBufDrop(line);
+    let n := changeMap(m, c, x, y);
+    runMap(s, end + 1, n, answerMap(byteBufBytes(n), c, x, y, out))
+
+partial def main() : u64 uses [Io] :=
+  let input := readAll(byteBuf(0));
+  let out := runMap(byteBufBytes(input), 0, mapNew(), byteBuf(0));
+  if writeAll(byteBufBytes(out), 0) then 0 else 1
