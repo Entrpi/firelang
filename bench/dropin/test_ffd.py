@@ -387,6 +387,13 @@ def run_option_suite(candidate, ref_fd, base):
             raise AssertionError(f'{where}: missing={sorted(missing)[:8]!r} extra={sorted(extra)[:8]!r}')
         return ref
 
+    # Text that is not UTF-8 is an error, except in paths.
+    for args in (['a?'], ['-F', '?'], ['-g', '?a'], ['--and', '?', 'a'], ['-e', '?'], ['-ea?'], ['--extension=?'], ['-E', '?'], ['--exclude=?'],
+                 ['--ignore-contain', '?'], ['-e', '?', '--help'], ['-t', '?'], ['--changed-within', '?'], ['--path-separator', '?', 'a'],
+                 ['.', '?'], ['a', 'sub', '?'], ['--search-path', '?'], ['--base-directory', '?'], ['--ignore-file', '?'], ['-?'], ['--?'], ['--', '?'], ['-e', '\u65e5?']):
+        agree('not UTF-8', '.', [a.replace('?', '\udcff') for a in args])
+        passed += 1
+
     for label, place, args in option_cases():
         agree(label, place, args)
         passed += 1

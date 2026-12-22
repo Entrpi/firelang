@@ -2707,8 +2707,18 @@ partial def isLetterOf(c: u64, set: Bytes, i: u64) : bool :=
 partial def wrongValue(cfg: ByteBuf, v: Bytes, option: Bytes) : ByteBuf uses [Cli, Io] :=
   put(cfg, cSkip(), usage(lit("invalid value '"), v, option))
 
+partial def isUtf8(s: Bytes, end: u64) : bool :=
+  if end = 0 then true else
+  let a := lastChar(s, end);
+  a != none() && isUtf8(s, a)
+
+partial def invalidUtf8(cfg: ByteBuf) : ByteBuf uses [Cli, Io] :=
+  put(cfg, cSkip(), usage(lit("invalid UTF-8 was detected in one or more arguments"), lit(""), lit("")))
+
 partial def applyValue(cfg: ByteBuf, c: u64, v: Bytes) : ByteBuf uses [Cli, Io] :=
   let n := wholeNumber(v);
+  -- Only paths may have any bytes.
+  if !isLetterOf(c, lit("C@/"), 0) && !isUtf8(v, byteLen(v)) then invalidUtf8(cfg) else
   if byteLen(v) = 0 && isLetterOf(c, lit("C@/"), 0) then put(cfg, cSkip(), usage(lit("a value is required for a path but none was supplied"), lit(""), lit("")))
   else if c = 100 then
     if n = none() then wrongValue(cfg, v, lit("' for '--max-depth <depth>'")) else put(seen(cfg, sDepth()), cMaxDepth(), n)
@@ -2807,6 +2817,7 @@ partial def parseArgs(cfg: ByteBuf, i: u64, options: bool) : ByteBuf uses [Cli, 
   let dash := options && n >= 2 && byteAt(byteBufBytes(arg), 0) = 45;
   let double := dash && byteAt(byteBufBytes(arg), 1) = 45;
   if double && n = 2 then parseArgs(cfg, i + 1, false)
+  else if !dash && !isUtf8(byteBufBytes(arg), n) && stringAt(byteBufBytes(cfg), cStrings(), tagPositional(), 0) = 0 then invalidUtf8(cfg)
   else if !dash && n = 0 && stringAt(byteBufBytes(cfg), cStrings(), tagPositional(), 0) != 0 then
     put(cfg, cSkip(), usage(lit("a value is required for '[path]...' but none was supplied"), lit(""), lit("")))
   else if !dash then parseArgs(addString(cfg, tagPositional(), byteBufBytes(arg)), i + 1, options)
