@@ -116,8 +116,6 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     uint64_t buf_reads[FIRE_METAL_MAX_BUFS];  // newest command buffer with a build that reads it
 
     id<MTLTexture> texs[FIRE_METAL_MAX_TEXS];
-    size_t tex_w[FIRE_METAL_MAX_TEXS];
-    size_t tex_h[FIRE_METAL_MAX_TEXS];
     uint64_t tex_mips[FIRE_METAL_MAX_TEXS];   // command buffer that generates its mipmaps
 
     id<MTLAccelerationStructure> accels[FIRE_METAL_MAX_ACCELS];

@@ -3,7 +3,7 @@
 
 Such a shader binds nothing, so only the residency set makes the access valid. With unified memory the read
 can work without it, so no shader test can tell. A small program looks at the set and at the ids themselves
-and dispatches no shader. After that the test with shaders runs.
+and dispatches no shader. After that the tests of ids and of texture formats run.
 """
 import platform
 import subprocess
@@ -144,7 +144,7 @@ def main() -> int:
             print('[FAIL] residency and ids', file=sys.stderr)
             return 1
         print('[PASS] residency and ids')
-        for name in ('bindless',):
+        for name in ('bindless', 'textures'):
             test = Path(td) / name
             subprocess.run([str(ROOT / 'firec'), 'build', str(ROOT / f'tests/metal_{name}.fire'), '-o', str(test)], check=True, stdout=subprocess.DEVNULL)
             out = subprocess.run([str(test)], cwd=ROOT, capture_output=True, text=True, timeout=60)
