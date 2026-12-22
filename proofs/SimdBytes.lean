@@ -700,6 +700,36 @@ theorem win64_xmm6_clobber_unsound :
     applySimdWrites regs [(xmm6, 0xDEAD#128)] xmm6 ≠ regs xmm6 := by
   decide
 
+-- neon.fire neonEmitF64Axpy: the vector loop runs while `j + 8 <= q` and
+-- `base + x <= base + (lim - 48)`, both modulo 2^64. While `j <= q` and `x <= lim + 16`
+-- both sums are exact, so a passed test means every one of the eight elements passes the
+-- scalar guards `j < q` and `x <= lim + 8`.
+theorem axpy_vector_pass_sound (base x lim j q : Nat)
+    (hj : j ≤ q) (hq : q < 4096) (hx : x ≤ lim + 16) (hlim : 48 ≤ lim)
+    (hobj : base + lim + 16 < 2 ^ 64)
+    (hcount : (j + 8) % 2 ^ 64 ≤ q)
+    (hptr : (base + x) % 2 ^ 64 ≤ (base + (lim - 48)) % 2 ^ 64) :
+    ∀ k < 8, j + k < q ∧ x + 8 * k ≤ lim + 8 := by
+  intro k hk
+  omega
+
+-- That range is an invariant: the entry check `j < q`, `x <= lim` establishes it, and a
+-- passed test keeps it for the bumped `j + 8` and `x + 64`.
+theorem axpy_range_invariant (base x lim j q : Nat)
+    (hj : j ≤ q) (hq : q < 4096) (hx : x ≤ lim + 16) (hlim : 48 ≤ lim)
+    (hobj : base + lim + 16 < 2 ^ 64)
+    (hcount : (j + 8) % 2 ^ 64 ≤ q)
+    (hptr : (base + x) % 2 ^ 64 ≤ (base + (lim - 48)) % 2 ^ 64) :
+    j + 8 ≤ q ∧ x + 64 ≤ lim + 16 := by
+  omega
+
+-- Negative Counterexample (axpy_start): `x = 2^64 - 8` fails `x <= 64`, yet the pointer
+-- test passes and the loop would write below the slice; `j = 2^64 - 7` likewise.
+theorem axpy_wrapped_start_unsound :
+    ∃ base x j : Nat, ¬ x ≤ 64 ∧ (base + x) % 2 ^ 64 ≤ (base + 8) % 2 ^ 64 ∧
+      (base + x) % 2 ^ 64 < base ∧ ¬ j < 16 ∧ (j + 8) % 2 ^ 64 ≤ 16 :=
+  ⟨4096, 2 ^ 64 - 8, 2 ^ 64 - 7, by decide, by decide, by decide, by decide, by decide⟩
+
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``mask16_testBit,
@@ -717,7 +747,10 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``simdFind16_unclamped_stop_unsound,
     ``simdFindEither_wide_target_unsound,
     ``simdFill2x64_no_tail_guard_unsound,
-    ``win64_xmm6_clobber_unsound
+    ``win64_xmm6_clobber_unsound,
+    ``axpy_vector_pass_sound,
+    ``axpy_range_invariant,
+    ``axpy_wrapped_start_unsound
   ]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"

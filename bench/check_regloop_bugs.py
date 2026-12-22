@@ -2042,6 +2042,11 @@ def _guard_rows(n: int, words: dict[int, int]) -> bytes:
     return _guard_u64s(*(words.get(i, 0) for i in range(n)))
 
 
+_GUARD_ONE = 0x3ff0000000000000  # 1.0
+_GUARD_ONES = (_guard_f64s(*[1.0] * 10),) * 2
+_GUARD_TWOS = (_guard_f64s(*[2.0] * 10),) * 2
+
+
 # name -> (source, [(args, expected value)]); `expected` is worked out by hand from the source, never
 # taken from another Fire mode. A slice argument is bytes, or (bytes, bytes-after) when the kernel writes it.
 GUARD_KERNELS: dict[str, tuple[str, list[tuple[tuple, int]]]] = {
@@ -2417,6 +2422,47 @@ partial def main(m: MutBytes, i: u64, j: u64, k: u64) : u64
   main(m, i, j, 1)
 ''', [(((_guard_rows(24, {0: 1, 2: 7, 4: 9}), _guard_rows(24, {0: 1, 4: 9})), 0, 1, 0), 0),
       (((_guard_rows(24, {0: 1, 2: 7, 4: 9}), _guard_rows(24, {0: 1, 4: 9})), 0, 0, 0), 0)]),
+    # ARM64 NEON axpy: base+offset and j+8 wrap, so a rejected start must not reach the vector loop.
+    'axpy_start': ('''
+partial def main(c: MutBytes, b: MutBytes, x: u64, y: u64, j: u64, a: u64) : u64
+  requires byteLen(c) >= 80 && byteLen(b) >= 80
+:=
+  if j >= 16 then 0 else
+  if (x > 64 || y > 64) then 0 else
+  let w := byteSet64(c, x, Float.add(Float.mul(a, byteGet64(b, y)), byteGet64(c, x)));
+  main(c, b, Bit.add(x, 8), Bit.add(y, 8), Bit.add(j, 1), a)
+''', [((_GUARD_ONES, _GUARD_TWOS, 2**64 - 8, 0, 0, _GUARD_ONE), 0), ((_GUARD_ONES, _GUARD_TWOS, 0, 2**64 - 8, 0, _GUARD_ONE), 0),
+      ((_GUARD_ONES, _GUARD_TWOS, 0, 0, 2**64 - 7, _GUARD_ONE), 0), ((_GUARD_ONES, _GUARD_TWOS, 72, 0, 0, _GUARD_ONE), 0),
+      (((_GUARD_ONES[0], _guard_f64s(*[3.0] * 9, 1.0)), _GUARD_TWOS, 0, 0, 0, _GUARD_ONE), 0),
+      (((_GUARD_ONES[0], _guard_f64s(*[3.0] * 3, *[1.0] * 7)), _GUARD_TWOS, 0, 0, 13, _GUARD_ONE), 0)]),
+    # x64: a let spilled to XMM inside the second operand of `||` is still in its GPR when that is skipped.
+    'skipped_spill': ('''
+partial def main(s: Bytes, t: Bytes, i: u64, n: u64, acc: u64, q: u64, z: u64) : u64 :=
+  let p1 := 0;
+  let p2 := 0;
+  if i > 0 then n else
+  let v3 := 1;
+  if (p2 >= 0 || p1 > byteGet(s, 0)) then v3 else
+  main(s, t, i, n, byteLen(t), q, z)
+''', [((b'\2\3', b'7', 0, 10, 7, 8, 8), 1), ((b'\2\3', b'7', 1, 10, 7, 8, 8), 10)]),
+    # x64: a literal operand must not end the search for a parameter among its siblings.
+    'literal_sibling': ('''
+partial def main(s: Bytes, i: u64, acc: u64) : u64 :=
+  let p1 := Bit.add(0, i);
+  if i >= byteLen(s) then acc else
+  let v2 := byteGet(s, i);
+  if v2 > 1 then p1 else
+  main(s, 0, acc)
+''', [((bytes((2, 1, 0, 2, 1, 1)), 5, 256), 0), ((bytes((2, 1, 0, 2, 1, 1)), 3, 256), 3), ((b'\2', 9, 256), 256)]),
+    # x64: a label can sit between two trailing jumps, so only the last of them may be dropped.
+    'stacked_jumps': ('''
+partial def main(acc: u64, q: u64) : u64 :=
+  let v1 := 0;
+  if acc >= q then main(acc, q) else
+  if v1 != 1 then v1 else
+  if v1 > 0 then 0 else
+  main(acc, q)
+''', [((0, 1), 0), ((7, 9), 0)]),
 }
 
 

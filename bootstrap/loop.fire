@@ -16,6 +16,7 @@
 -- 181 inner-header pc, 182 its param reg+1, 183 parked #1,
 -- 192 param-reg+1 proven >0 in this then, 228 next RMW d-home (d5..d7),
 -- 229 next d-home, 230..237 param d-homes, 239 hoist bp+1, 240..247 hoisted f64 fd+1.
+-- 259..261 field-hoist guard: patch pc, its condition, pc after a hoisted field 0.
 partial def loopPolicy():u64:=31
 partial def loopOn(a:u64):bool:=loopPolicy()/a%2=1
 partial def lH(r:u64):u64:=if r>=19&&r<=28&&r>cell(279)then put(279,r)else 0
@@ -169,10 +170,10 @@ partial def lIh(c:u64,r:u64,d:u64):u64:=let a:=lPq(c,r);let b:=put(181,pc())+put
 -- u: h is the home of an index variable. A bare temporary names no value to key on.
 partial def lUp(h:u64,g:u64,u:bool):u64:=let d:=cell(184);let pk:=h=16||h=17;if g=11||cell(219)=0||d=0||d>=29||(!pk&&!(u&&((g>=1&&g<8)||(g>=19&&g<=22))&&h>=8&&h!=11&&h!=18&&h!=d))then 0 else if cell(188)=g+1&&cell(189)=h+1 then d else if pk&&cell(216)=g+1&&cell(217)=h+1&&cell(219)=1 then d+1 else if cell(188)=0&&cell(285)=0 then let z:=lTx(d);let e:=emit(2332033024+h*65536+g*32+d);let a:=put(188,g+1);let b:=put(189,h+1);d else if pk&&cell(219)=1&&cell(216)=0&&d+1<29 then let z:=lTx(d+1);let f:=emit(2332033024+h*65536+g*32+d+1);let c:=put(216,g+1);let i:=put(217,h+1);d+1 else 0
 partial def loopUsePtr(h:u64,g:u64):u64:=lUp(h,g,false)
--- CSE of unsigned [ptr, #imm] into the extra at cell(184)+2 (cells 185..187).
 -- Take the extra d: forget the hoisted fields whose pointer it held. 285:
 -- d was handed out as a let value, so nothing on this path may take it again.
 partial def lTx(d:u64):u64:=let a:=if cell(239)=d+1 then lIx(0)else 0;lH(d)
+-- CSE of unsigned [ptr, #imm] into the extra at cell(184)+2 (cells 185..187).
 partial def loopImmLd(h:u64,w:u64,k:u64,f:u64,g:u64):u64:=if w=8&&f!=11&&cell(185)=f+1&&cell(186)=k&&cell(187)!=0 then cell(187)else let d:=if w=8&&f!=11&&cell(219)!=0&&cell(285)=0&&cell(184)!=0&&cell(184)<29 then cell(184)else 32;let e:=if d!=32 then d else g;let i:=lMe(h,4,w,k,0,f,e);if d!=32 then(let z:=lTx(d)+put(285,1)+put(188,0);let a:=put(185,f+1);let b:=put(186,k);let c:=put(187,d);e)else g
 partial def lCp(d:u64,s:u64,n:u64):u64:=if n=0 then 0 else(let a:=put(d,cell(s));lCp(d+1,s+1,n-1))
 partial def loopSaveCse():u64:=let s:=alloc(23);let a:=lCp(s,185,5)+lCp(s+5,190,2)+lCp(s+7,216,2)+lCp(s+9,226,2)+lCp(s+11,239,9)+lCp(s+20,193,2)+lCp(s+22,285,1);s
