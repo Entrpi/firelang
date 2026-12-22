@@ -75,7 +75,8 @@ def make_root(work: Path, name: str, loader: str) -> Path:
 def fire(root: Path, *args: str) -> tuple[int, str, str]:
     env = {**os.environ, 'TMPDIR': str(root / 'tmp')}
     r = subprocess.run([str(root / 'firec'), 'run', *args], capture_output=True, text=True, env=env, timeout=60)
-    # The shell names the program's private folder when a signal kills it.
+    # When a signal kills the program, the shell quotes its own command, which
+    # differs. Only the signal and the status have to match.
     error = re.sub(r'\S*firec: line \d+: +\d+ ', 'shell: ', re.sub(r'ld: warning: .*\n', '', r.stderr))
     error = re.sub(r'(shell: [A-Za-z ]+: \d+).*', r'\1', error)
     return r.returncode, r.stdout, error
@@ -93,6 +94,21 @@ def compare(root: Path) -> None:
             assert memory == linked, f'{name}: from memory {memory!r:.300}, linked {linked!r:.300}'
     left = list((root / 'tmp').iterdir())
     assert not left, f'temporary files left: {left}'
+
+
+def check_first_runs(root: Path) -> None:
+    """Runs that all find no helper, or an old one, must all work."""
+    helper = root / '.fire-build/firerun'
+    path = write(root / 'first.fire', 'def f(x: u64) : u64 := x / 2\n#eval f(9)\n')
+    for stale in (False, True):
+        if stale:
+            helper.write_text('#!/bin/sh\necho old helper\n')
+            helper.chmod(0o755)
+            os.utime(helper, (1, 1))
+        with ThreadPoolExecutor(4) as pool:
+            runs = list(pool.map(lambda _: fire(root, str(path)), range(4)))
+        assert runs == [(0, 'f(9) = 4\n', '')] * 4, runs
+        assert sorted(p.name for p in (root / '.fire-build').iterdir()) == ['firec', 'firerun']
 
 
 def write(path: Path, text: str) -> Path:
@@ -153,7 +169,13 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix='fire-run-') as td:
         work = Path(td)
         compare(make_root(work, 'unbuildable', '#error "no helper"\n'))
+        locked = make_root(work, 'readonly', source)
+        (locked / '.fire-build').chmod(0o555)
+        compare(locked)
+        assert not (locked / '.fire-build/firerun').exists()
+        (locked / '.fire-build').chmod(0o755)
         root = make_root(work, 'plain', source)
+        check_first_runs(root)
         compare(root)
         damaged = check_objects(root)
 

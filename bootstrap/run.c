@@ -75,10 +75,10 @@ static Main load(void) {
             const uint32_t jump[] = {0x58000050, 0xd61f0200}; // ldr x16, #8; br x16
             memcpy(memory + stubs + i * (uint64_t)STUB, jump, 8);
             memcpy(memory + stubs + i * (uint64_t)STUB + 8, &target, 8);
-        } else if (!strcmp(name, "_main")) {
-            if (symbols[i].n_value >= text->size || symbols[i].n_value % 4) bad = 1;
-            else entry = (Main)(void *)(memory + symbols[i].n_value);
-        }
+        } else if ((symbols[i].n_type & N_TYPE) != N_SECT || symbols[i].n_sect != 1 ||
+                   symbols[i].n_value >= text->size || symbols[i].n_value % 4) {
+            bad = 1; // Only code in the one section can be a target.
+        } else if (!strcmp(name, "_main")) entry = (Main)(void *)(memory + symbols[i].n_value);
     }
     for (uint32_t i = 0; i < text->nreloc && !bad; i++) {
         const struct relocation_info r = calls[i];
@@ -91,7 +91,7 @@ static Main load(void) {
         uint32_t word;
         memcpy(&word, memory + place, 4);
         // An addend would be a separate relocation, so the field must be empty.
-        if ((word & 0x7fffffff) != 0x14000000 || (!outside && symbol->n_value >= text->size)) { bad = 1; break; }
+        if ((word & 0x7fffffff) != 0x14000000) { bad = 1; break; }
         word |= (uint32_t)((target - (int64_t)place) >> 2) & 0x3ffffff;
         memcpy(memory + place, &word, 4);
     }

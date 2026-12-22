@@ -149,10 +149,15 @@ run_from_memory() {
         # A read-only installation would build the helper for every run.
         [ -w "$root/.fire-build" ] || return 0
         # Another run may be starting the old helper, so replace it in one step.
-        if xcrun clang -O2 -fstack-protector-strong -Wl,-export_dynamic "$root/bootstrap/run.c" "$root/runtime/heap.c" \
-               "$root/runtime/os.c" "$root/runtime/float.c" -o "$work/firerun" 2>/dev/null; then
-            mv -f "$work/firerun" "$loader" || return 0
-        else return 0; fi
+        # `||` turns off `set -e` in here, so each step names the next.
+        (
+            temp=$(mktemp -d "$root/.fire-build/run.XXXXXXXX") || exit 1
+            trap 'rm -rf "$temp"' EXIT
+            trap 'exit 1' INT TERM HUP
+            xcrun clang -O2 -fstack-protector-strong -Wl,-export_dynamic "$root/bootstrap/run.c" "$root/runtime/heap.c" \
+                "$root/runtime/os.c" "$root/runtime/float.c" -o "$temp/firerun" 2>/dev/null &&
+                mv -f "$temp/firerun" "$loader"
+        ) || return 0
     fi
     status=0
     "$loader" "$work/main.o" "$work/program" || status=$?
