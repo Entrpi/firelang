@@ -17,7 +17,6 @@ partial def xMemOp(d:u64,e:bool,g:u64,h:u64,f:u64):u64:=if d=5 then(let v:=a3(19
 partial def xSib(g:u64,c:bool,h:u64,a:u64,f:u64,b:u64,i:u64):u64:=let j:=xMemOp(g,c,h,f,a);let d:=i!=0||b!=0||a%8=5;let k:=a7((if d then 64 else 0)+h%8*8+4);let e:=a7((if i!=0 then 192 else 0)+f%8*8+a%8);if d then a7(b)else 0
 -- BT/BTS [base], idx. Register bit offset addresses base+idx/8.
 partial def xLoadZxByte(f:u64,e:u64,g:u64):u64:=let b:=a7(64+f/8*4+g/8*2+e/8);let c:=bA(15,182);let a:=e%8=5;let h:=a7((if a then 64 else 0)+f%8*8+4);let d:=a7(g%8*8+e%8);if a then a7(0)else 0
-partial def xBtMem(d:bool,b:u64,c:u64):u64:=let a:=a7(72+c/8*4+b/8);let f:=bA(15,if d then 171 else 163);if b%8=4 then(let e:=a7(c%8*8+4);a7(36))else if b%8=5 then(let e:=a7(64+c%8*8+5);a7(0))else a7(c%8*8+b%8)
 -- BT/BTS dst, idx (register form; bit number is idx mod operand width).
 partial def xCnt(c:u64,src:u64,d:u64):u64:=let a:=a7(243);let b:=a7(72+c/8*4+src/8);a3(15,d,192+c%8*8+src%8)
 -- OR [base+idx], r8. sil/dil/r8b+ and r12/r13 need a REX; rbp/r13 get disp8=0.
