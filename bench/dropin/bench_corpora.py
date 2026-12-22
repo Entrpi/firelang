@@ -286,7 +286,8 @@ def workloads(split, threads):
     grep('alternation', ['-c', '-E', alt, 'packages.txt'], ['-c', alt, 'packages.txt'])
     rx = r'std::[a-z_]+<[A-Za-z]+>' if held else r'func \([a-z]+ \*?[A-Z][A-Za-z]*\) [A-Z]'
     grep('regex', ['-c', '-E', rx, 'source.txt'], ['-c', rx, 'source.txt'])
-    grep('regex-noliteral', ['-c', '-E', r'[a-z]+_[0-9]+\.[a-z]+$', 'contents.txt'], ['-c', r'[a-z]+_[0-9]+\.[a-z]+$', 'contents.txt'])
+    grep('regex-noliteral', ['-c', '-E', r'[a-z]+_[0-9]+\.[a-z]+[[:space:]]', 'contents.txt'],
+         ['-c', r'[a-z]+_[0-9]+\.[a-z]+[[:space:]]', 'contents.txt'])
     grep('invert', ['-c', '-v', '-F', '/', 'packages.txt'], ['-c', '-v', '-F', '/', 'packages.txt'])
     grep('only-matching', ['-o', '-E', r'[A-Za-z0-9._-]+@[A-Za-z0-9.-]+', 'packages.txt'],
          ['-o', r'[A-Za-z0-9._-]+@[A-Za-z0-9.-]+', 'packages.txt'])
