@@ -10,7 +10,7 @@ partial def zb(i:u64,r:u64,c:bool,d:bool):u64:=if!c then zh(i,r,if i<4 then 183 
 -- Compare a = b or a > b, optionally negated. A lone input in the sum
 -- register (saved) is still available for the guard. Put the byte on
 -- the register side of a mixed-width CMP so MOVZX widens it first.
-partial def zA(e:u64):u64:=cell(cell(e+7)+3)+1
+partial def zA(e:u64):u64:=ce(ce(e+7)+3)+1
 -- cmp r10d, eax
 -- setcc r11b or r10b
 -- and r11b, r10b
@@ -22,10 +22,10 @@ partial def zD(a:u64,b:u64,n:bool,l:bool,k:u64,j:bool):u64:=let c:=a=k||(b!=k&&a
 -- needs only one inversion for a whole chain of !=, >=, <= comparisons.
 partial def zF(a:u64,b:u64,i:bool,h:u64,r:u64):u64:=let d:=i&&a>=4&&b>=4;let e:=if a=h&&!d then aG(111,r,0)else zb(a,r,true,d);let f:=if b=h&&!d then 0 else(let c:=zb(b,3,true,d);3);let g:=aG(if d then 116 else if i then 117 else 101,r,f);if d then aG(96,r,r)else 0
 -- pcmpeqw zero
-partial def zs(e:u64,l:bool,m:u64,n:u64):u64:=let o:=cell(e);if o=21 then(let c:=zs(cell(e+2),l,m,n);zs(cell(e+3),l,m,c))else let d:=o=17||o=20;let a:=zA(cell(e+(if d then 3 else 2)));let b:=zA(cell(e+(if d then 2 else 3)));let j:=o%2=0;if!l then(let f:=zD(a,b,o<=16,j,m,n=0);1)else let k:=zF(a,b,o<=16,m,if n=0 then 1 else 2);let g:=if j then 2 else 1;if n=0 then g else let h:=if g=n then 0 else aG(117,2,5);let i:=aG(if n=1 then 219 else 235,1,2);n
+partial def zs(e:u64,l:bool,m:u64,n:u64):u64:=let o:=ce(e);if o=21 then(let c:=zs(ce(e+2),l,m,n);zs(ce(e+3),l,m,c))else let d:=o=17||o=20;let a:=zA(ce(e+(if d then 3 else 2)));let b:=zA(ce(e+(if d then 2 else 3)));let j:=o%2=0;if!l then(let f:=zD(a,b,o<=16,j,m,n=0);1)else let k:=zF(a,b,o<=16,m,if n=0 then 1 else 2);let g:=if j then 2 else 1;if n=0 then g else let h:=if g=n then 0 else aG(117,2,5);let i:=aG(if n=1 then 219 else 235,1,2);n
 -- movzx eax/r10d, r11b
 -- psubw: subtract the all-ones true lanes
-partial def zB(e:u64,g:bool,h:u64):u64:=let a:=zs(cell(e+2),g,h,0);if!g then(let f:=a7(if h=0 then 65 else 69);let b:=a3(15,182,if h=0 then 195 else 211);if h=0 then 0 else a3(68,1,208))else let c:=if a=2 then aG(117,1,5)else 0;let d:=if h=0 then aG(111,0,5)else 0;aG(249,0,1)
+partial def zB(e:u64,g:bool,h:u64):u64:=let a:=zs(ce(e+2),g,h,0);if!g then(let f:=a7(if h=0 then 65 else 69);let b:=a3(15,182,if h=0 then 195 else 211);if h=0 then 0 else a3(68,1,208))else let c:=if a=2 then aG(117,1,5)else 0;let d:=if h=0 then aG(111,0,5)else 0;aG(249,0,1)
 -- movd from eax
 -- pshufd
 -- Truncation at the u16 store commutes with addition. Flatten sums into
@@ -33,7 +33,7 @@ partial def zB(e:u64,g:bool,h:u64):u64:=let a:=zs(cell(e+2),g,h,0);if!g then(let
 -- input, 6 a computed sum. Comparisons never inspect a truncated sum.
 partial def zP(n:u64,r:u64,e:bool):u64:=if!e then(let f:=a7(if r=0 then 184 else 5);b4(n))else let a:=a7(184);let b:=b4(n*65537);let c:=aG(110,r,0);let d:=aG(112,r,r);a7(0)
 -- literal used add eax, imm32
-partial def zE(e:u64,f:bool,g:u64):u64:=let h:=cell(e);if h=10 then(let a:=zE(cell(e+2),f,g);zE(cell(e+3),f,a))else if h=8 then(let c:=zB(e,f,g);6)else let r:=if g=0 then 0 else if f then 1 else 10;let c:=if h=5 then zA(e)else 6;let b:=if h=1 then zP(aA(cell(e+1)),r,f)else if h=5 then zb(c,r,f,false)else aC(0,"invalid grid term");let d:=if g=0 then 0 else if f then aG(253,0,1)else if h=1 then 0 else a3(68,1,208);if g=0 then c else 6
+partial def zE(e:u64,f:bool,g:u64):u64:=let h:=ce(e);if h=10 then(let a:=zE(ce(e+2),f,g);zE(ce(e+3),f,a))else if h=8 then(let c:=zB(e,f,g);6)else let r:=if g=0 then 0 else if f then 1 else 10;let c:=if h=5 then zA(e)else 6;let b:=if h=1 then zP(aA(ce(e+1)),r,f)else if h=5 then zb(c,r,f,false)else aC(0,"invalid grid term");let d:=if g=0 then 0 else if f then aG(253,0,1)else if h=1 then 0 else a3(68,1,208);if g=0 then c else 6
 -- cmp ebx, [rsp + off]
 partial def zC(b:u64):u64:=let a:=a3(59,92,36);a7(b)
 -- cmp ebx, r10d
