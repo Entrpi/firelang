@@ -1,10 +1,13 @@
 """Strict differential conformance suite for ffd (drop-in replacement for fd)."""
 import argparse
+import datetime
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 
 def resolve_bin(arg):
@@ -92,6 +95,277 @@ def build_fixtures(root):
     os.symlink('missing_target', links / 'broken_link')
 
 
+def write(path, data='x\n'):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data if isinstance(data, bytes) else data.encode())
+
+
+def build_ignore_fixtures(root, home):
+    """Ignore files of every kind, above and inside the directory `root` the tools run in."""
+    up = root.parent
+    write(up / '.gitignore', f'/{root.name}/from_up.txt\n*.upper\n{root.name}/sub/deep_up.txt\n')
+    write(up / '.ignore', '*.igup\n!*.keepup\n')
+    write(up / '.fdignore', 'fdup*\n')
+    write(up / '.git/info/exclude', '*.excl\n')
+    for name in ('from_up.txt', 'sub/from_up.txt', 'a.upper', 'b.igup', 'c.keepup', 'fdup1', 'sub/deep_up.txt', 'sub/x/deep_up.txt', 'z.excl'):
+        write(root / name)
+    write(root / '.gitignore', '*.o\n!keep.o\nbuild/\n/anch.txt\nsrc/gen/*.go\n**/deepstar/x*\nfoo/**\nbar/**/baz\n\\!bang\n\\#hash\n# comment\n'
+          'trail   \ntrail2\\ \n*.py[cod]\n[ab]c?\n{p,q{r,s}}.alt\n.hid\n!.shown\n!.shown2/\n\n*~\nx[!y]z\nunclosed[ab\nonly/\n')
+    for name in ('m.o', 'keep.o', 'sub/m.o', 'sub/keep.o', 'build/x', 'sub/build/y', 'sub/build2', 'anch.txt', 'sub/anch.txt', 'src/gen/a.go',
+                 'src/gen/sub/b.go', 'src/gen/a.txt', 'deepstar/x1', 'q/deepstar/x2', 'q/deepstar/y', 'foo/a/b', 'sub/foo/a', 'bar/baz', 'bar/1/baz',
+                 'bar/1/2/baz', 'bar/bazz', '!bang', '#hash', 'trail', 'trail2 ', 'a.pyc', 'a.pyd', 'a.py', 'a.pyx', 'ac1', 'bc2', 'cc3', 'p.alt', 'qr.alt',
+                 'q.alt', '.hid', '.shown', '.shown2/a', '.other', 'back~', 'xaz', 'xyz', 'unclosed[ab', 'only/z', 'sub/only', 'UPPER.TXT', 'Mixed.Txt',
+                 'lower.txt', '-dash', '-dd/file', 'é.txt', '日本語.txt', 'sp ace.txt', 'new\nline.txt', 'dots/...', 'dots/..a', '.jj/x', 'g.gglob', 'f.fglob'):
+        write(root / name)
+    # A repository inside the repository, a worktree whose .git is a file, and rules at each level.
+    write(root / 'nested/.git/HEAD')
+    write(root / 'nested/.gitignore', 'inner.txt\n')
+    for name in ('nested/inner.txt', 'nested/outer.txt', 'nested/m.o', 'nested/sub/inner.txt', 'nested/a.igup'):
+        write(root / name)
+    write(root / 'sub/.gitignore', '!m.o\nlocal*\n')
+    write(root / 'sub/.ignore', 'igl*\n!local2\n')
+    write(root / 'sub/.fdignore', '!igl2\nfdl\n')
+    for name in ('sub/local1', 'sub/local2', 'sub/igl1', 'sub/igl2', 'sub/fdl', 'q/q1', 'q/sub/q1'):
+        write(root / name)
+    write(root / 'q/.fdignore', 'q1\n')
+    write(root / 'main_repo/.git/info/exclude', '*.wtx\n')
+    write(root / 'main_repo/.git/worktrees/wt/commondir', '../..\n')
+    write(root / 'wt/.git', f'gitdir: {root}/main_repo/.git/worktrees/wt\n')
+    write(root / 'wt/a.wtx')
+    write(root / 'wt/b.txt')
+    write(home / 'git/ignore', '*.gglob\n')
+    write(home / 'fd/ignore', '*.fglob\n')
+    write(root / 'extra.ign', 'ex1*\n/sub/x\n!g.gglob\nsub/keep.o\n')
+    write(root / 'extra2.ign', '!ex1a\n')
+    write(root / 'ex1')
+    write(root / 'sub/ex1a')
+
+
+def build_filter_fixtures(root):
+    """Entries that differ in size, time, mode and type."""
+    for name, size in (('s0', 0), ('s1', 999), ('s2', 1000), ('s3', 1024), ('s4', 5000), ('big', 3000000)):
+        write(root / 'sizes' / name, b'a' * size)
+    for name, when in (('t1', 1000000000), ('t2', 1577836800), ('t3', 1893456000), ('t4', 0)):
+        write(root / 'times' / name)
+        os.utime(root / 'times' / name, (0, when))
+    (root / 'emptydir').mkdir()
+    for name, mode in (('run', 0o755), ('run_o', 0o601), ('no', 0o644)):
+        write(root / 'exec' / name)
+        (root / 'exec' / name).chmod(mode)
+    os.mkfifo(root / 'fifo')
+    links = root / 'links'
+    links.mkdir()
+    for name, target in (('ld', '../sizes'), ('lf', '../sizes/s1'), ('lb', 'missing'), ('loop', '..'), ('.hb', 'missing'), ('lx', '../exec/run')):
+        os.symlink(target, links / name)
+    for name in ('marked/CACHEDIR.TAG', 'marked/in', 'marked/s/in2', 'm2/.keep', 'm2/f', 'exts/.foo', 'exts/a.foo', 'exts/a.BAR', 'exts/a.tar.gz', 'exts/foo'):
+        write(root / name)
+    for name in ('a', 'a-b', 'a.b', 'a/b', 'a b'):
+        write(root / 'order' / name / 'f')
+    deep = root / 'deep'
+    for i in range(120):
+        deep = deep / f'level{i}'
+    write(deep / 'bottom')
+    for i in range(1100):
+        write(root / 'many' / f'f{i:04d}')
+    try:
+        write(Path(os.fsdecode(bytes(root) + b'/caf\xe9.txt')))
+    except OSError:
+        pass  # macOS only allows names in UTF-8
+
+
+# Options that select what ignore files count, each tried from several places.
+IGNORE_OPTIONS = [
+    [], ['-H'], ['-I'], ['-u'], ['--no-ignore-vcs'], ['--no-ignore-parent'], ['--no-require-git'], ['--no-ignore-parent', '--no-require-git'],
+    ['--no-global-ignore-file'], ['-H', '--no-hidden'], ['--no-ignore-vcs', '--ignore-vcs'], ['--no-ignore', '--no-ignore-vcs'],
+    ['--ignore-file', 'extra.ign'], ['--ignore-file', 'extra.ign', '--ignore-file', 'extra2.ign'], ['-I', '--ignore-file', 'extra.ign'],
+]
+IGNORE_PLACES = [
+    ('.', []), ('.', ['.', '.']), ('.', ['.', 'sub']), ('.', ['.', './sub/']), ('.', ['.', 'nested', 'wt', 'sub/x']), ('sub', []), ('sub', ['.', '..']),
+    ('.', ['.', 'links/ld', 'nested/../sub']), ('nested/sub', ['']), ('.', ['-L']), ('.', ['-a', '.', 'links/ld', 'sub/..']), ('.', ['-0']), ('..', []),
+]
+EXCLUDES = [
+    ['*.txt'], ['sub'], ['sub/'], ['/sub'], ['sub/*.txt'], ['/s*'], ['**/x'], ['x/'], ['{a,b}*'], ['*.t[xy]t', '!keep*'], ['sizes/s?'], ['order/**'],
+    ['#hash'], ['!bang'], ['-dash'], ['sub/x/deep_up.txt'], ['*[ab]'], ['a{b'], ['[ab'], ['*'], ['.git'],
+]
+REGEXES = [
+    'a', '^a', 'txt$', 'UPPER', 'upper', r'^[a-z]+\.txt$', '^.{4}$', '^.$', '[[:upper:]]', r'\d+', r'^\D+$', r'\w\.\w', r'\W', r'\bsp\b', 'é', '^é', '日',
+    r'^...\.txt$', '(foo|bar)', '^(a|b)*c', 'a{2}', 'x{0,1}z', '(?i)UPPER', '(?i:up)PER', '(?-i)a', r'^\.h', '[^a-z]', '^[^a-z]', '(?P<n>a)c',
+    '(?x) a c # hi', '(?s)new.line', 'new.line', '^', '', 'a|', '(|a)c', 'a??c', r'\S+ \S+', r'[\w]c', '[a-e&&b-z]c', '[a-c--b]c', '^[a-f~~c-z]', r'\<sp\>',
+    r'\Aa', r'c\z', '[]a]', r'[a\]]', r'[\d-]', 'a/b', r'\.pyc?$', '[à-ü]', '[^é]', '^[^é]+$', r'[^\x00-\x7F]', r'\x{e9}', '[[:^alpha:]]', '[^[:alpha:]]',
+    '(a|ab)(c|bcd)(d*)', '((((a))))', 'a{0}c', '(?U)a+', r'\d{1,2}', 'a$$', 'f0001$', '[^A]', 'a\nb', r'caf.\.txt',
+]
+BAD_REGEXES = ['[a-', '(a', 'a)', '*a', 'a{3,1}', '\\', r'\q', '[z-a]', r'[\d-z]', '(?=a)', '(?<n', '(?', r'\1', '[a[b]', 'a{', '^\\.']
+GLOBS = [
+    '*.txt', '*.{txt,o}', '?c?', '[ab]c*', '**/*.txt', 'sub/**', '**/sub/**', '*/x', '{,a}c1', '[!a]*', '[^a]c*', '*.TXT', '.h*', r'\*', '{a,{b,c}}*', '**',
+    '*', 's**4', '*[0-4]', 'keep.?', '[a-]*', '[]a]*', 'É*', '??.txt', '{sub,q}/**/*', '**/work/**/s1', 'a**/b', '{**/s1,s2}',
+]
+BAD_GLOBS = ['[a', '{a', 'a}', 'a\\']
+SIZES = ['1k', '+1k', '-1k', '1ki', '+1ki', '-1kb', '+0b', '0b', '+1m', '+2MB', '-2mib', '999B', '+1g', '-1t']
+BAD_SIZES = ['+1', '1', 'k', '1x', '', '1kbb']
+TIMES = [
+    '2001-09-09', '@1000000000', '@999999999', '2001-09-09 01:46:40', '2001-09-09T01:46:40Z', '2001-09-09 03:46:41+02:00', '2001-09-08T23:46:39-02:00',
+    '2020-01-01', '2020-01-01T00:00:00.5', '1d', '2weeks', '1d 2h', '1h30m', '20y', '5y6mo', '400d', '2100-01-01', '10min', '3 weeks, 2 days',
+]
+# Values of TZ, and dates near which clocks change in some of them or do not exist.
+ZONES = [
+    None, '', 'UTC', 'UTC0', 'EST5', ':Europe/London', 'America/New_York', 'Asia/Kolkata', 'Australia/Lord_Howe', 'Europe/Dublin',
+    '/usr/share/zoneinfo/Asia/Tokyo', 'No/Such_Place', 'EST5EDT,M3.2.0,M11.1.0', '<-02>2<-01>,M3.5.0/-1,M10.5.0/0',
+]
+ZONE_DATES = [
+    '1971-01-01', '2007-03-11 02:30', '2019-07-01T12:00:00', '2024-03-10', '2024-03-10 02:30', '2024-03-31 01:30', '2024-10-27 01:30',
+    '2024-11-03 01:30', '2024-04-07 01:45', '2024-10-06 02:15', '2045-03-12 02:30', '2045-11-05 01:30', '2045-12-01',
+]
+BAD_TIMES = ['2020-13-01', '2020-02-30', 'bogus', '1', '', '@x', '1M']
+# One command line each.
+OTHERS = [
+    ['-u', '-t', 'x'], ['-u', '-t', 'e'], ['-u', '-t', 's'], ['-u', '-t', 'p'], ['-u', '-t', 'executable', '-t', 'l'], ['-u', '-t', 'empty', '-t', 'd'],
+    ['-u', '-L', '-t', 'l'], ['-u', '-L', '-t', 'f'], ['-u', '-L', '-t', 'x'], ['-u', '-L', '-t', 'e'], ['-tf', '-e', 'foo'], ['-u', '-e', '.foo'],
+    ['-u', '-e', 'tar.gz'], ['-u', '-e', 'bar'], ['-u', '-e', 'é'], ['-e', 'txt', '-E', 'm*'],
+    ['-u', '-d', '1'], ['-u', '-d2'], ['-u', '--min-depth', '2'], ['-u', '--exact-depth', '2'], ['-u', '-d', '3', '--min-depth', '3'], ['-u', '--maxdepth=2'],
+    ['-u', '-d', '1', '--min-depth', '2'], ['-d', '1', '.', 'sub', 'nested'], ['-u', '--min-depth', '118', '.', 'deep'],
+    ['--prune'], ['--prune', 'sub'], ['--prune', '-td'], ['--prune', '-S', '1k'], ['--prune', '--min-depth', '2'],
+    ['--and', 'a', '--and', 'c', '1'], ['--and', r'\.', '--', 't'], ['-F', '--and', 'x', 't'], ['-F', '-i', 'uPPer'], ['-F', '-s', 'upper'],
+    ['-C', 'sub'], ['-C', 'sub', '.', 'x'], ['-C', 'sub', '-a'], ['-C', 'sub', '-p', 'sub/k'], ['--base-directory=q', '-I'],
+    ['--path-separator', '::'], ['--path-separator=|', '-0'], ['--search-path', 'sub'], ['--search-path', 'sub', '--search-path', 'q', 'x'],
+    ['--strip-cwd-prefix'], ['--strip-cwd-prefix=never'], ['--strip-cwd-prefix=always', '-0'], ['--strip-cwd-prefix', '.', 'sub'],
+    ['--one-file-system'], ['--xdev', '-u'], ['-u', '--ignore-contain', 'CACHEDIR.TAG'], ['-u', '--ignore-contain', '.keep', '--ignore-contain', 'in'],
+    ['-j', '2', 's1'], ['-j4'], ['-c', 'never', 's1'], ['--color=auto', 's1'], ['--hyperlink=never', 's1'], ['--no-follow', '-L'], ['-L', '--no-follow'],
+    ['-a', 's1'], ['--relative-path', '-a', 's1'], ['-a', '--relative-path', 's1'], ['--', '-dash'], ['.', './-dd'], ['--max-buffer-time', '10', 's1'],
+    ['-0', 's1'], ['-0', '.', 'sub'], ['-p', '^/'], ['-p', 'work/sub/x', '.', './sub'], ['-a', '-p', 'work/s'], ['--full-path', '-g', '**/sub/*.o'],
+    ['-u', '.', 'many'], ['.', 'many', 'sub'], ['.', 'sub', 'sub/x'], ['--unrestricted'], ['.', 'links/loop', '-d1'], ['-L', '.', 'links/loop', '-d', '2'],
+    ['-q'], ['-q', 'nothing_here'], ['-q', 's1', '-t', 'd'], ['--has-results', 's1'], ['--regex', '-g', '^s1$'], ['-g', '--regex', '^s1$'],
+    ['-u', '.', 'deep'], ['-1', '^s1$'], ['--max-results=1', '^s1$'], ['--max-results', '1', '-1', '^s1$'],
+]
+BAD_COMMAND_LINES = [
+    ['-d', 'x'], ['-d'], ['-j', '0'], ['--threads', 'x'], ['--color', 'x'], ['-C', 'nope'], ['--bogus'], ['-Z'], ['--and'], ['-E'], ['--hidden=x'],
+    ['--strip-cwd-prefix=x'], ['-t', 'q'], ['-d', '1', '--exact-depth', '1'], ['.', 'sizes/s1'], ['-dash'], ['--exact-depth', '2', '--min-depth', '1'],
+]
+# What fd does differently, or not at all, before 10.5.2.
+SINCE_10_5_2 = [
+    ['--exact', 's1'], ['--exact', 'S1'], ['--exact', '-i', 'S1'], ['--exact', 'a[1]'], ['-H', '--no-ignore-parent', '--ignore-parent'],
+    ['-u', '--ignore'], ['-u', '--no-hidden'], ['--min-depth', '2', '-L', '-t', 'l', '-u'], ['(?i)upper', '--and', 'txt'], ['.', '-'],
+]
+
+
+def option_cases():
+    """(label, directory, arguments) for everything above that has to succeed."""
+    for options in IGNORE_OPTIONS:
+        for place, rest in IGNORE_PLACES:
+            files = [os.path.relpath(x, place) if x.endswith('.ign') else x for x in options]
+            yield 'ignore rules', place, [*files, *rest]
+    for globs in EXCLUDES:
+        chosen = [x for glob in globs for x in ('-E', glob)]
+        for more in ([], ['-u'], ['-H', '.', 'sub', 'order'], ['.', './sub']):
+            yield 'exclude', '.', [*chosen, *more]
+    for regex in REGEXES:
+        for more in ([], ['-s'], ['-i'], ['-F'], ['-p'], ['-H', '-e', 'txt'], ['--and', 'a']):
+            if '/' not in regex or '-p' in more:
+                yield 'regex', '.', [*more, '--', regex]
+    for glob in GLOBS:
+        for more in (['-g', '-p'], ['-g', '-i', '-p'], ['-g', '-s', '-u', '-p']) + (() if '/' in glob else (['-g'], ['-g', '-u'])):
+            yield 'glob', '.', [*more, glob]
+    for size in SIZES:
+        yield 'size', '.', ['-u', '-S', size]
+        yield 'size', '.', ['-u', f'--size={size}', '-L']
+        yield 'size', '.', ['-u', '-S', size, '-S', '-3ki']
+    for when in TIMES:
+        yield 'time', '.', ['-u', '--changed-within', when, '.', 'times']
+        yield 'time', '.', ['-u', f'--changed-before={when}', '.', 'times']
+        yield 'time', '.', ['-u', '--older', when, '--newer', '@5', '.', 'times']
+    for args in OTHERS:
+        yield 'options', '.', args
+
+
+def bad_cases():
+    yield from (['--', x] for x in BAD_REGEXES)
+    yield from (['-g', '--', x] for x in BAD_GLOBS)
+    yield from (['-S', x] for x in BAD_SIZES)
+    yield from (['--changed-within', x] for x in BAD_TIMES)
+    yield from BAD_COMMAND_LINES
+
+
+def zone_suite(agree, base):
+    """Dates are local time: compare where fd draws the line among files half an hour apart."""
+    place = base / 'zones'
+    place.mkdir()
+    marks = [place / f'{half:+}' for half in range(-32, 33)]
+    for mark in marks:
+        mark.touch()
+    passed = 0
+    for date in ZONE_DATES:
+        shown = datetime.datetime.fromisoformat(date).replace(tzinfo=datetime.timezone.utc).timestamp()
+        for half, mark in enumerate(marks, -32):
+            os.utime(mark, (shown + half * 1800 + 7,) * 2)
+        for zone in ZONES:
+            agree(f'TZ={zone}', place, ['--changed-within', date], {} if zone is None else {'TZ': zone})
+            passed += 1
+    # Whole days end at the same time of day as now, whether or not clocks have changed since.
+    now = time.time()
+    for days, span in ((30, '30 days'), (91, '13weeks'), (182, '26w'), (366, '366d')):
+        for half, mark in enumerate(marks, -32):
+            os.utime(mark, (now - days * 86400 + half * 1800 + 700,) * 2)
+        for zone in ZONES:
+            agree(f'TZ={zone}', place, ['--changed-within', span], {} if zone is None else {'TZ': zone})
+            passed += 1
+    return passed
+
+
+def version_of(ref_fd):
+    text = subprocess.run([str(ref_fd), '--version'], capture_output=True, text=True).stdout
+    return tuple(int(x) for x in re.findall(r'\d+', text)[:3])
+
+
+def run_option_suite(candidate, ref_fd, base):
+    """Compare stdout and exit status on a tree of awkward cases; returns how many agreed."""
+    work = base / 'up' / 'work'
+    home = base / 'config'
+    work.mkdir(parents=True)
+    build_ignore_fixtures(work, home)
+    build_filter_fixtures(work)
+    env = make_env(home)
+    passed = 0
+
+    def agree(label, place, args, more={}):
+        ref = run_tool(ref_fd, args, work / place, {**env, **more})
+        cand = run_tool(candidate, args, work / place, {**env, **more})
+        where = f'{label}: {args!r} in {place}'
+        if (cand.returncode, bool(cand.stderr)) != (ref.returncode, bool(ref.stderr)):
+            raise AssertionError(f'{where}: expected rc={ref.returncode}, err={ref.stderr!r}; got rc={cand.returncode}, err={cand.stderr!r}')
+        end = b'\0' if b'\0' in ref.stdout else b'\n'
+        if sorted(cand.stdout.split(end)) != sorted(ref.stdout.split(end)):
+            missing = set(ref.stdout.split(end)) - set(cand.stdout.split(end))
+            extra = set(cand.stdout.split(end)) - set(ref.stdout.split(end))
+            raise AssertionError(f'{where}: missing={sorted(missing)[:8]!r} extra={sorted(extra)[:8]!r}')
+        return ref
+
+    for label, place, args in option_cases():
+        agree(label, place, args)
+        passed += 1
+    for args in bad_cases():
+        ref = agree('bad command line', '.', args)
+        if ref.returncode == 0:
+            raise RuntimeError(f'reference fd accepts {args!r}')
+        passed += 1
+    if version_of(ref_fd) >= (10, 5, 2):
+        for args in SINCE_10_5_2:
+            agree('fd 10.5.2', '.', args)
+            passed += 1
+    else:
+        print(f'test_ffd: skipped {len(SINCE_10_5_2)} checks of what fd 10.5.2 added; {ref_fd} is older')
+
+    passed += zone_suite(agree, base)
+
+    # Up to 1000 results come out sorted, in the same order, however long the search takes.
+    for args in ([], ['-u', '-E', 'many'], ['-a', '-E', 'many'], ['-u', '.', 'order', 'sizes'], ['-0', '-u', '.', 'order']):
+        wait = ['--max-buffer-time', '100000', *args]
+        ref = run_tool(ref_fd, wait, work, env)
+        cand = run_tool(candidate, wait, work, env)
+        if ref.stdout.count(b'\n') < 1000 and cand.stdout != ref.stdout:
+            raise AssertionError(f'order of {args!r}: expected={ref.stdout!r}\ngot     ={cand.stdout!r}')
+        passed += 1
+    return passed
+
+
 def sorted_lines(data, label):
     if data and not data.endswith(b'\n'):
         raise AssertionError(f'{label}: stdout missing trailing newline: {data[-64:]!r}')
@@ -176,6 +450,9 @@ def run_suite(candidate):
             if cand.stdout:
                 raise AssertionError(f'{label}: expected empty stdout on error, got {cand.stdout!r}')
             passed += 1
+
+    with tempfile.TemporaryDirectory() as tmp:
+        passed += run_option_suite(candidate, ref_fd, Path(tmp).resolve())
 
     print(f'test_ffd: {passed}/{passed} checks passed for {candidate}')
 
