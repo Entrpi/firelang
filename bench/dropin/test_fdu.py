@@ -58,19 +58,23 @@ def make_env(empty_home):
     }
 
 
-def run_tool(binary, args, cwd, env):
+def run_tool(binary, args, cwd, env, stdin=b'', user=None):
     return subprocess.run(
         [str(binary), *args],
         cwd=cwd,
         env=env,
-        stdin=subprocess.DEVNULL,
+        input=stdin,
         capture_output=True,
         timeout=30,
+        user=user,
+        group=user,
+        extra_groups=None if user is None else [],
     )
 
 
 def apparent_du_oracle(cwd, args):
-    """Exact GNU `du -b` oracle: st_size for files, symlinks, and dirs + hardlink dedup."""
+    """GNU `du -b` where it is not installed: st_size of regular files and symlinks only (a
+    directory adds nothing of its own, as in coreutils 9.4), each hard-linked file once."""
     summarize = False
     emit_all = False
     total = False
@@ -108,7 +112,7 @@ def apparent_du_oracle(cwd, args):
     def walk(fs_path, disp_path, depth):
         st = os.lstat(fs_path)
         if stat.S_ISDIR(st.st_mode):
-            subtotal = st.st_size
+            subtotal = 0
             with os.scandir(fs_path) as it:
                 entries = sorted(it, key=lambda e: e.name)
             for entry in entries:
@@ -171,6 +175,159 @@ def build_fixtures(root):
     (hl_b / 'own.bin').write_bytes(b'O' * 300)
     (hl_same / 'one.bin').write_bytes(b'X' * 7000)
     os.link(hl_same / 'one.bin', hl_same / 'two.bin')
+
+    # Names linked at several levels: which one gets the size depends on the traversal order.
+    hl_deep = root / 'hl_deep'
+    (hl_deep / 'x' / 'y').mkdir(parents=True)
+    (hl_deep / 'z').mkdir()
+    for i in range(12):
+        (hl_deep / f'f{i}').write_bytes(b'L' * (4096 * (i + 1)))
+        os.link(hl_deep / f'f{i}', hl_deep / 'x' / f'g{i}')
+        os.link(hl_deep / f'f{i}', hl_deep / 'x' / 'y' / f'h{i}')
+        os.link(hl_deep / f'f{i}', hl_deep / 'z' / f'k{i}')
+
+    links = root / 'links'
+    (links / 'a' / 'b').mkdir(parents=True)
+    (links / 'a' / 'b' / 'data').write_bytes(b'D' * 10000)
+    os.symlink('../..', links / 'a' / 'b' / 'up')
+    os.symlink('.', links / 'a' / 'self')
+    os.symlink('a/b/data', links / 'to_file')
+    os.symlink('../tree', links / 'to_tree')
+
+    odd = root / 'odd names'
+    odd.mkdir()
+    for name in ('sp ace', 'new\nline', '-dash', '[b]', 'back\\slash', 'caf\xe9', '...', '.x'):
+        (odd / name).write_bytes(b'o' * 77)
+
+    (root / 'patterns').write_bytes(b'*.bin  \n\nsub1\n')
+    (root / 'list0').write_bytes(b'tree/sub1\0hl_a\0tree\0')
+
+
+# Every GNU option fdu has, run on each of GNU_ROOTS. Units are explicit because the macOS
+# default differs from GNU's; the plain default is compared with the host's own du above.
+GNU_FLAGS = [
+    ['-k'], ['-k', '-a'], ['-k', '-c'], ['-k', '-s'], ['-k', '-S'], ['-k', '-S', '-a'], ['-k', '-l'],
+    ['-k', '-l', '-a'], ['-k', '-x'], ['-k', '-P'], ['-k', '-D'], ['-k', '-H'], ['-k', '-0'], ['-k', '-0', '-a'],
+    ['-k', '--total'], ['-k', '--all'], ['-k', '--summarize'], ['-k', '--separate-dirs'],
+    ['-k', '--count-links'], ['-k', '--one-file-system'], ['-k', '--null'], ['-k', '--no-dereference'],
+    ['-k', '-L'], ['-k', '-L', '-a'], ['-k', '-L', '-l'], ['-k', '--dereference', '-c'],
+    ['-m'], ['-m', '-a'], ['-h'], ['-h', '-a'], ['-h', '-a', '-l'], ['--si', '-a'], ['--human-readable'],
+    ['-b'], ['-b', '-a'], ['--bytes', '-c'], ['--apparent-size', '-k', '-a'], ['--apparent-size', '-h', '-a'],
+    ['--inodes'], ['--inodes', '-a'], ['--inodes', '-S'], ['--inodes', '-c', '-h'],
+    ['-B', '1'], ['-B1000'], ['-B', '1K', '-a'], ['-BK'], ['-BM', '-a'], ['-BMB'], ['-BkB'], ['-BKiB'], ['-Bk'],
+    ['-B', '3KB'], ['-B', '0x400'], ['-B', '02000'], ['-B', 'human-readable', '-a'], ['-B', 'si', '-a'],
+    ['--block-size=G'], ['--block-size=512', '-a'], ['--block-size', '100'],
+    ['-hk', '-a'], ['-kh', '-a'], ['-hb'], ['-kb'],
+    ['-k', '-d0'], ['-k', '-d', '1'], ['-k', '-d1', '-a'], ['-k', '--max-depth=1'], ['-k', '--max-depth', '2'],
+    ['-k', '-t', '10K'], ['-k', '-t', '-10K'], ['-k', '-a', '-t4097'], ['-k', '-a', '--threshold=12KB'],
+    ['-k', '-a', '--threshold=-4096'], ['-k', '-a', '-t', '0'],
+    ['-k', '-a', '--exclude=*.bin'], ['-k', '-a', '--exclude', 'sub1'], ['-k', '-a', '--exclude=tree/sub1'],
+    ['-k', '-a', '--exclude=sub1/deep'], ['-k', '-a', '--exclude=*/deep/*'], ['-k', '-a', '--exclude=[a-m]*'],
+    ['-k', '-a', '--exclude=[!a-z]*'], ['-k', '-a', '--exclude=[[:digit:][:upper:]]*'], ['-k', '-a', '--exclude=?ub[12]'],
+    ['-k', '-a', '--exclude=\\[b\\]'], ['-k', '-a', '--exclude=['], ['-k', '-a', '--exclude=[]b]*'],
+    ['-k', '-a', '--exclude=**a**'], ['-k', '-a', '--exclude=*'], ['-k', '-a', '--exclude=.*', '--exclude=f1*'],
+    ['-k', '-a', '-X', 'patterns'], ['-k', '-a', '--exclude-from=patterns'], ['-k', '-a', '--exclude=tree'],
+    ['-kac'], ['-ksc'], ['-kS', '-c'], ['--app', '-k'], ['--sum', '-k'], ['--sep', '-k'],
+]
+GNU_ROOTS = [
+    ['tree'], ['hl_deep'], ['hl_a', 'hl_b'], ['tree/sub1', 'tree', 'tree/sub1/deep'], ['hl_deep/x', 'hl_deep'],
+    ['hl_deep/f3', 'hl_deep', 'hl_deep/z/k3'], ['tree/', 'tree//'], ['links'], ['links/to_tree', 'tree'],
+    ['./odd names'], ['empty_dir'], ['tree/small.txt', 'tree/small.txt'],
+]
+# Exit status and stdout only: the messages differ in the program name and some details.
+GNU_ERRORS = [
+    ['-s', '-a', 'tree'], ['-s', '-d', '1', 'tree'], ['-dx', 'tree'], ['-d', '1K', 'tree'], ['-d'], ['--max-depth'],
+    ['-t', '-0', 'tree'], ['-t', 'x', 'tree'], ['-t', '1Y', 'tree'], ['-B', 'foo', 'tree'], ['-B0', 'tree'],
+    ['-B', '99999999Y', 'tree'], ['--s', 'tree'], ['--total=3', 'tree'], ['-q', 'tree'], ['--exclude'],
+    ['-X', 'no_such_file', 'tree'], ['--files0-from=list0', 'tree'], ['--files0-from=no_such_file'],
+    ['-kD', 'tree/broken_sym'], ['-kL', 'tree/broken_sym', 'hl_a'], ['-kaL', 'tree'], ['-k', '', 'hl_a'],
+    ['-k', 'nope', 'hl_a', 'nope2'],
+]
+# How GNU du picks a unit when no option does. Linux only: fdu reads /proc/self/environ.
+UNIT_ENVIRONMENTS = [
+    {}, {'POSIXLY_CORRECT': '1'}, {'POSIXLY_CORRECT': ''}, {'DU_BLOCK_SIZE': '1'}, {'BLOCK_SIZE': 'human-readable'},
+    {'BLOCKSIZE': '512'}, {'BLOCKSIZE': 'junk'}, {'BLOCKSIZE': 'junk', 'POSIXLY_CORRECT': '1'},
+    {'DU_BLOCK_SIZE': 'junk', 'BLOCK_SIZE': '1'}, {'DU_BLOCK_SIZE': 'M', 'BLOCK_SIZE': '1'},
+    {'BLOCK_SIZE': '1K', 'POSIXLY_CORRECT': '1'}, {'NOT_BLOCK_SIZE': '1'},
+]
+
+
+def run_gnu_cases(candidate, gnu_du, work, env):
+    """Every option on every root, against GNU du. On Linux both list a directory in readdir
+    order, so the output has to match line for line, including which name of a hard-linked file
+    gets its size. On other systems GNU du may order entries differently, so lines are sorted."""
+    exact = sys.platform.startswith('linux')
+
+    def check(args, cwd=work, more_env=None, stdin=b'', out_only=False, user=None, exe=candidate):
+        e = {**env, **(more_env or {})}
+        ref = run_tool(gnu_du, args, cwd, e, stdin, user)
+        cand = run_tool(exe, args, cwd, e, stdin, user)
+        label = f'GNU {args} {more_env or ""}'
+        if cand.returncode != ref.returncode:
+            raise AssertionError(f'{label}: exit {cand.returncode}, expected {ref.returncode}; {cand.stderr!r} {ref.stderr!r}')
+        if bool(cand.stderr) != bool(ref.stderr):
+            raise AssertionError(f'{label}: stderr {cand.stderr!r}, expected like {ref.stderr!r}')
+        a, b = cand.stdout, ref.stdout
+        if not exact:
+            a, b = sorted(a.split(b'\n')), sorted(b.split(b'\n'))
+        if a != b:
+            raise AssertionError(f'{label}: stdout mismatch\nexpected={ref.stdout!r}\ngot     ={cand.stdout!r}')
+        return 1
+
+    passed = 0
+    for flags in GNU_FLAGS:
+        for roots in GNU_ROOTS if exact else GNU_ROOTS[:1]:
+            passed += check([*flags, *roots])
+    for args in GNU_ERRORS:
+        passed += check(args)
+    passed += check(['-k', '--files0-from=list0'])
+    passed += check(['-k', '-s', '--files0-from=-'], stdin=b'hl_a\0tree\0hl_a')
+    passed += check(['-k', '-a', '-X', '-', 'tree'], stdin=b'*.dat\nsmall*')
+    passed += check(['-k', '--', 'tree'])
+    passed += check(['tree', '-k', '-a'])
+    if not exact:
+        return passed
+
+    for extra in UNIT_ENVIRONMENTS:
+        for args in (['tree'], ['-a', 'tree'], ['-k', 'tree'], ['--apparent-size', '-a', 'tree'], ['--inodes', 'tree']):
+            passed += check(args, more_env=extra)
+
+    # Paths longer than PATH_MAX: both open directories relative to their parents.
+    deep = work.parent / 'deep'
+    here = os.open('.', os.O_RDONLY)
+    try:
+        deep.mkdir()
+        os.chdir(deep)
+        for level in range(130):
+            name = f'{level:03d}' + 'x' * 97
+            os.mkdir(name)
+            os.chdir(name)
+            Path('f').write_bytes(b'z' * (level * 50))
+    finally:
+        os.fchdir(here)
+        os.close(here)
+    passed += check(['-k', 'deep'], cwd=work.parent)
+    passed += check(['-k', '-a', '-c', 'deep/'], cwd=work.parent)
+
+    # A directory without search permission, one without read permission. Root ignores both.
+    denied = work.parent / 'denied'
+    for name in ('no_read', 'no_search', 'fine'):
+        (denied / name / 'sub').mkdir(parents=True)
+        (denied / name / 'file').write_bytes(b'p' * 5000)
+    exe = work.parent / 'candidate'
+    shutil.copy(candidate, exe)
+    for path in (work.parent, exe):
+        path.chmod(0o755)
+    (denied / 'no_read').chmod(0o311)
+    (denied / 'no_search').chmod(0o644)
+    try:
+        user = 65534 if os.geteuid() == 0 else None
+        for args in (['-k', 'denied'], ['-k', '-a', 'denied'], ['-s', '-k', 'denied/no_read', 'denied/no_search']):
+            passed += check(args, cwd=work.parent, user=user, exe=exe)
+    finally:
+        for name in ('no_read', 'no_search'):
+            (denied / name).chmod(0o755)
+    return passed
 
 
 def verify_tab_lines(data, label):
@@ -243,6 +400,9 @@ def run_suite(candidate):
             ('broken symlink ok', ['-s', 'tree/broken_sym'], work, 'exact'),
         ]
 
+        if sys.platform.startswith('linux'):
+            posix_cases = [(label, args, cwd, 'exact') for label, args, cwd, _ in posix_cases]
+
         passed = 0
         for label, args, cwd, sort_mode in posix_cases:
             ref = run_tool(ref_du, args, cwd, env)
@@ -272,6 +432,7 @@ def run_suite(candidate):
                 raise AssertionError(f'{label}: expected empty stdout on error, got {cand.stdout!r}')
             passed += 1
 
+        # `-b` is GNU only.
         b_cases = [
             ('-b tree default walk', ['-b', 'tree'], work, 'sorted'),
             ('-b -s tree', ['-b', '-s', 'tree'], work, 'exact'),
@@ -289,12 +450,10 @@ def run_suite(candidate):
         oracle_ba = apparent_du_oracle(work, ['-b', '-s', 'hl_b', 'hl_a'])
         ab_map = {p: int(sz) for sz, p in (ln.split('\t') for ln in oracle_ab.decode().splitlines())}
         ba_map = {p: int(sz) for sz, p in (ln.split('\t') for ln in oracle_ba.decode().splitlines())}
-        assert ab_map['hl_a'] == os.lstat(work / 'hl_a').st_size + 6000
-        assert ab_map['hl_b'] == os.lstat(work / 'hl_b').st_size + 300
-        assert ba_map['hl_b'] == os.lstat(work / 'hl_b').st_size + 6000 + 300
-        assert ba_map['hl_a'] == os.lstat(work / 'hl_a').st_size
+        assert ab_map == {'hl_a': 6000, 'hl_b': 300}
+        assert ba_map == {'hl_b': 6000 + 300, 'hl_a': 0}
         oracle_same = apparent_du_oracle(work, ['-b', '-s', 'hl_same'])
-        assert oracle_same == f"{os.lstat(work / 'hl_same').st_size + 7000}\thl_same\n".encode()
+        assert oracle_same == b'7000\thl_same\n'
         oracle_sym = apparent_du_oracle(work, ['-b', '-s', 'tree/sym_dir'])
         assert oracle_sym == f"{os.lstat(work / 'tree/sym_dir').st_size}\ttree/sym_dir\n".encode()
 
@@ -315,6 +474,9 @@ def run_suite(candidate):
                     raise AssertionError(f'{label}: expected rc=0, empty stderr; got rc={cand.returncode}, err={cand.stderr!r}')
                 compare_outputs(cand.stdout, expected_out, sort_mode, label)
                 passed += 1
+
+        if gnu_du is not None and not bsd_stock:
+            passed += run_gnu_cases(candidate, gnu_du, work, env)
 
     print(f'test_fdu: {passed}/{passed} checks passed for {candidate}')
 
