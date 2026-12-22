@@ -421,7 +421,7 @@ An update with `rebuild` 0 refits the structure: it keeps the tree and moves its
 - Rebuild when parts have moved past each other or by a good part of the size of the mesh. The boxes of the old tree then overlap, and rays slow down more with every step. Rebuild every so many frames, or once the traces have become clearly slower, and refit in between.
 - The more rays a frame traces, the earlier a rebuild pays off. A structure of a few thousand instances is cheap to rebuild every frame.
 
-`python3 -B bench/check_metal_accel.py` also runs the tests for [updates](../tests/metal_refit.fire), [scenes with both kinds of structures](../tests/metal_mixed.fire), [motion](../tests/metal_motion.fire) and [curves](../tests/metal_curves.fire).
+`python3 -B bench/check_metal_accel.py` also runs the tests for [updates](../tests/metal_refit.fire), [scenes with both kinds of structures](../tests/metal_mixed.fire), [motion](../tests/metal_motion.fire) and [curves](../tests/metal_curves.fire). `python3 bench/moving.py` compares new, rebuilt and refitted structures on your machine.
 
 ### Profiling explicit Metal dispatches
 
