@@ -328,23 +328,31 @@ def program(seed, loops):
     return source + '\n'.join(evals) + '\n', want
 
 
-def build_and_run(compiler, source, base):
-    r = subprocess.run([str(compiler)], input=source.encode(), capture_output=True, timeout=120)
+def build_and_run(compiler, source, base, rosetta=False):
+    target = ['--macos-x64'] if rosetta else []
+    r = subprocess.run([str(compiler), *target], input=source.encode(), capture_output=True, timeout=120)
     if r.returncode:
         return None, r.stderr.decode().strip()
     obj = base.with_suffix('.o')
     obj.write_bytes(r.stdout)
-    subprocess.run(['sh', str(ROOT / 'bootstrap/link.sh'), 'program', str(obj), str(base)], check=True, capture_output=True)
+    link = ['sh', str(ROOT / 'bootstrap/link.sh'), 'program', str(obj), str(base)]
+    if rosetta:
+        shims = [str(base.parent / f'{name}.x64.o') for name in SHIMS]
+        link = ['clang', '-arch', 'x86_64', str(obj), *shims, '-o', str(base)]
+    subprocess.run(link, check=True, capture_output=True)
     out = subprocess.run([str(base)], capture_output=True, text=True, timeout=30)
     obj.unlink()
     base.unlink()
     return [line.split()[-1] for line in out.stdout.splitlines() if line.strip()], f'exit {out.returncode}'
 
 
+SHIMS = ['os', 'heap', 'float']
+
+
 def run(job):
-    compiler, work, seed, loops = job
+    compiler, work, seed, loops, rosetta = job
     source, want = program(seed, loops)
-    got, note = build_and_run(compiler, source, work / f'p{seed}')
+    got, note = build_and_run(compiler, source, work / f'p{seed}', rosetta)
     if got is None:
         return seed, len(want), f'does not compile: {note}\n{source}'
     if got != want:
@@ -389,6 +397,7 @@ def main():
     parser.add_argument('--loops', type=int, default=8, help='functions per program')
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--jobs', type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument('--rosetta', action='store_true', help='on a Mac with Apple silicon, run the x86-64 code')
     args = parser.parse_args()
     failures = []
     kernels = [(p.stem, p.read_text()) for p in sorted((ROOT / 'bench/hbench').glob('*.fire'))]
@@ -403,14 +412,17 @@ def main():
     print(f'{len(sources)} programs for {len(TARGETS)} targets: {len(failures)} objects with fused instructions', flush=True)
     with tempfile.TemporaryDirectory(prefix='fire-rounding-') as work:
         work = Path(work)
+        for name in SHIMS if args.rosetta else []:
+            subprocess.run(['clang', '-arch', 'x86_64', '-O2', '-w', '-I', str(ROOT / 'runtime'), '-c',
+                            str(ROOT / f'runtime/{name}.c'), '-o', str(work / f'{name}.x64.o')], check=True)
         checked = subprocess.run([str(args.compiler), '--check'], input=FIXED.encode(), capture_output=True, timeout=120)
         if checked.returncode:
             raise SystemExit(f'the contracts are not proved: {checked.stderr.decode().strip()}')
         for name, source, want in (('fixed', FIXED, FIXED_RESULTS), ('row', ROW, ['0'])):
-            got, note = build_and_run(args.compiler, source, work / name)
+            got, note = build_and_run(args.compiler, source, work / name, args.rosetta)
             if got != want:
                 failures.append(f'{name}: the program returns {got}, want {want} ({note})')
-        jobs = [(args.compiler, work, args.seed + i, args.loops) for i in range(args.count)]
+        jobs = [(args.compiler, work, args.seed + i, args.loops, args.rosetta) for i in range(args.count)]
         with ThreadPoolExecutor(args.jobs) as pool:
             ran = list(pool.map(run, jobs))
     wrong = [f'seed {seed}: {message}' for seed, _, message in ran if message]
