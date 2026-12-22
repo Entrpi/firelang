@@ -2468,6 +2468,81 @@ partial def main(acc: u64, q: u64) : u64 :=
   if v1 > 0 then 0 else
   main(acc, q)
 ''', [((0, 1), 0), ((7, 9), 0)]),
+    # x64: two owners of one register (a copied parameter, a let alias, a staged tail argument) are each
+    # carried on when it is overwritten or spilled, not only the oldest.
+    'alias_home': ('''
+partial def main(i: u64, n: u64, r: u64) : u64 :=
+  if i >= n then r else
+  let v := n;
+  let w := (if i < n then 0 else v);
+  main(Bit.add(i, 1), n, (if n <= w then 0 else 1))
+''', [((0, 5, 100), 1), ((5, 5, 100), 100), ((0, 1, 100), 1)]),
+    'staged_spill': ('''
+partial def main(i: u64, n: u64, a: u64, r: u64, b: u64, c: u64, d: u64) : u64 :=
+  if i >= n then r else
+  let v1 := 5;
+  let v2 := r;
+  let v3 := 0;
+  let v4 := 0;
+  let v5 := Bit.mul(b, r);
+  main(Bit.add(i, 1), n, v2, v1, Bit.add(r, v4), Bit.or(0, v5), (if v3 <= 0 then b else 0))
+''', [((0, 4, 0, 8, 2, 3, 7), 5), ((0, 1, 0, 8, 2, 3, 7), 5), ((4, 4, 0, 8, 2, 3, 7), 8)]),
+    'alias_let': ('''
+partial def main(i: u64, n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, r: u64) : u64 :=
+  if i >= n then r else
+  let v := e;
+  let w := v;
+  let x := (if d > e then b else v);
+  main(Bit.add(i, 1), n, a, b, c, d, x, Bit.sub((if w = r then 1 else a), Bit.xor(r, c)))
+''', [((0, 1, 50, 100, 2, 200, 2, 100), 2**64 - 52), ((0, 1, 50, 100, 2, 200, 9, 9), 2**64 - 10), ((0, 2, 50, 100, 2, 200, 2, 100), 100),
+      ((0, 5, 11117045993385471550, 100, 2, 18421223474997268854, 2, 100), 2**64 - 105)]),
+    # x64: code given up on is rewound together with the register moves it made.
+    'rewound_spill': ('''
+partial def main(s: Bytes, i: u64, r: u64, n: u64, a: u64, t: Bytes, b: u64) : u64
+  requires byteLen(s) >= 2 && byteLen(t) >= 2
+:=
+  if i >= n then r else
+  let v1 := a;
+  let v2 := 1;
+  let v4 := i;
+  let v5 := (if n >= v2 then v4 else b);
+  if Bit.xor(Bit.add(v2, v1), Bit.sub(a, (if n != b then 0 else 2))) > Bit.sub(0, v4) then 0 else
+  main(s, 0, r, n, v5, t, b)
+''', [((b'\1\xff\7', 0, 100, 5, 100, b'\2\2\7', 2**64 - 1), 0), ((b'\1\2', 9, 100, 5, 100, b'\3\4', 7), 100)]),
+    # x64: an index scratch must not be the base just reloaded from the stack.
+    'stacked_base': ('''
+partial def main(n: u64, a: u64, i: u64, r: u64, t: Bytes, b: u64, c: u64, s: Bytes) : u64
+  requires byteLen(s) >= 2 && byteLen(t) >= 2
+:=
+  if i >= n then r else
+  let v1 := 0;
+  let v2 := (if b = b then r else r);
+  let v3 := Bit.add(v2, b);
+  main(n, a, Bit.add(i, 1), Bit.add(v2, r), t, byteGet(s, 0), (if (if v1 = a then 0 else v3) > r then 0 else 0), s)
+''', [((5, 1 << 33, 0, 1, b'\2\0\7\1', 100, 1 << 33, b'\7\7'), 32), ((3, 0, 0, 5, b'\2\0', 1, 1, b'\1\2'), 40)]),
+    'nested_skip': ('''
+partial def main(s: Bytes, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) : u64
+  requires byteLen(s) >= 2
+:=
+  let v1 := a;
+  let v2 := d;
+  let v3 := 0;
+  if 1 > e then c else
+  let v4 := 0;
+  if (d <= v2 && (if 1 <= v4 then v3 else byteGet(s, 0)) <= (if c > v1 then v2 else 0)) then 0 else
+  main(s, 0, b, c, d, v1, f)
+''', [((b'\7\xff', 0, 5, 7, 5, 9, 100), 7), ((b'\7\xff', 0, 5, 7, 9, 9, 100), 0), ((b'\0\0', 8, 5, 7, 5, 9, 100), 0)]),
+    # x64: the store to the stacked eighth parameter, and those after it, need a scratch register or a refusal.
+    'stacked_commit': ('''
+partial def main(i: u64, n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, r: u64) : u64 :=
+  if i >= n then r else
+  let v1 := b;
+  let v2 := (if e <= i then c else i);
+  let v4 := (if c = c then v1 else i);
+  let v5 := (if c != 0 then a else v2);
+  let v6 := (if 0 > c then e else e);
+  main(1, n, a, (if 0 != b then (if e > v5 then a else 0) else (if v6 <= i then a else 0)), (if c = v4 then v2 else v4), d, b, 0)
+''', [((0, 1, 2, 3, 5, 0, 1 << 33, 1), 0), ((1, 1, 2, 3, 5, 0, 1 << 33, 6), 6)]),
     # x64: a promoted ByteBuf length lives in a register that a push advances; a let keeps the value it read.
     'buf_len_let': ('''
 partial def lp(b: ByteBuf, s: Bytes, i: u64, n: u64) : ByteBuf
@@ -2505,6 +2580,15 @@ partial def main(s: Bytes, n: u64, k: u64) : u64
   let d := byteBufDrop(b);
   r
 ''', [((bytes(64), 5, 0), 77), ((bytes(64), 5, 1), 0), ((bytes(64), 5, 2), 8), ((bytes(64), 5, 4), 24), ((bytes(64), 5, 5), 99)]),
+    # Both: a value-if, and on ARM64 the overflow idiom, may reuse the home of a parameter only when no copy
+    # of it and no later expression still reads that home.
+    'copied_param': ('''
+partial def main(i: u64, n: u64, a: u64, b: u64) : u64 :=
+  if i >= n then b else
+  let v := a;
+  let w := (if i < b then 7 else a);
+  main(Bit.add(i, 1), n, w, Bit.add(v, b))
+''', [((0, 1, 3, 2**64 - 1), 2), ((0, 5, 4, 9), 41), ((0, 1, 3, 0), 3)]),
     'overflow_test': ('''
 partial def main(i: u64, n: u64, a: u64, b: u64) : u64 :=
   if i >= n then a else
@@ -2531,6 +2615,14 @@ partial def main(i: u64, n: u64, a: u64, b: u64, c: u64) : u64 :=
   let y := Float.add(a, x);
   main(Bit.add(i, 1), n, x, y, c)
 ''', [((0, 1, *map(_guard_f64, (3.0, 5.0, 7.0))), _guard_f64(101.0)), ((0, 2, *map(_guard_f64, (3.0, 5.0, 7.0))), _guard_f64(147.0))]),
+    # x64: a copy keeps the XMM of the let it copies after that let is dead.
+    'float_copy': ('''
+partial def main(i: u64, n: u64, a: u64, b: u64) : u64 :=
+  if i >= n then Float.add(b, 0) else
+  let v := Float.add(0, a);
+  let w := v;
+  main(Bit.add(i, 1), n, Float.add(n, w), a)
+''', [((0, 1, _guard_f64(3.0), 0), _guard_f64(3.0)), ((0, 2, _guard_f64(3.0), 0), _guard_f64(3.0)), ((0, 6, 1, 0), 31)]),
     # x64: `if x = 0 then 0 else x - 1` borrows only at 0; the eighth parameter has no register to do it in.
     'saturating_step': ('''
 partial def main(i: u64, n: u64, a: u64, b: u64) : u64 :=
