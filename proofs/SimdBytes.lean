@@ -4,7 +4,7 @@ import Lean.Util.CollectAxioms
 
 -- Model-level Lean 4 soundness theorems and negative counterexamples for
 -- cross-OS SIMD byte/word kernels:
---   * bootstrap/xbytes.fire (x86-64 SSE2 byteFind, byteFindEither, byteEqual)
+--   * bootstrap/xbytes.fire (x86-64 SSE2 byteFind, byteFindEither, byteFind2, byteEqual)
 --   * bootstrap/xbytesum.fire (Win64 XMM0..XMM5 volatile-only safety)
 --   * bootstrap/neon_bytes.fire (ARM64 NEON 16-lane byte scans / equality)
 --   * bootstrap/neon.fire (ARM64 NEON 2-lane u64 fill: neonWordFill64)
@@ -730,6 +730,320 @@ theorem axpy_wrapped_start_unsound :
       (base + x) % 2 ^ 64 < base ∧ ¬ j < 16 ∧ (j + 8) % 2 ^ 64 ≤ 16 :=
   ⟨4096, 2 ^ 64 - 8, 2 ^ 64 - 7, by decide, by decide, by decide, by decide, by decide⟩
 
+/-! ## Byte scans in 64-byte steps (`xbEFd`, `nbFindCore`)
+
+`v j` is the vector test of the byte at index `j` (for `byteFind2` of the pair at
+`j` and `j + delta`). `Load` fails when a vector would leave `[0, limit)`, so a
+result `some r` says that no step read outside the slice. -/
+
+/-- The `n` lane tests at `i`, if `[i, i + n)` lies below `limit`. -/
+def loadLanes (v : Nat → Bool) (limit i n : Nat) : Option (Nat → Bool) :=
+  if i + n ≤ limit then some (fun k => v (i + k)) else none
+
+/-- OR of four 16-byte compares, tested once: is there a hit among 64 bytes? -/
+def orMask64 (p : Nat → Bool) : Nat :=
+  mask16 p ||| mask16 (fun k => p (16 + k)) |||
+    mask16 (fun k => p (32 + k)) ||| mask16 (fun k => p (48 + k))
+
+/-- Four 16-bit masks as one 64-bit word: shifts by 16, 32 and 48, then OR. -/
+def join64 (p : Nat → Bool) : Nat :=
+  mask16 p ||| mask16 (fun k => p (16 + k)) <<< 16 |||
+    mask16 (fun k => p (32 + k)) <<< 32 ||| mask16 (fun k => p (48 + k)) <<< 48
+
+/-- Soundness 6: bit `j` of the joined word is lane test `j`, and no bit is set
+    at 64 or above, so the 64-bit register holds all of it. -/
+theorem join64_testBit (p : Nat → Bool) (j : Nat) :
+    (join64 p).testBit j = (decide (j < 64) && p j) := by
+  unfold join64
+  simp only [Nat.testBit_or, Nat.testBit_shiftLeft, mask16_testBit]
+  by_cases a : j < 16
+  · have h1 : ¬ 16 ≤ j := by omega
+    have h2 : ¬ 32 ≤ j := by omega
+    have h3 : ¬ 48 ≤ j := by omega
+    have h4 : j < 64 := by omega
+    simp [a, h1, h2, h3, h4]
+  · by_cases b : j < 32
+    · have h1 : 16 ≤ j := by omega
+      have h2 : ¬ 32 ≤ j := by omega
+      have h3 : ¬ 48 ≤ j := by omega
+      have h4 : j < 64 := by omega
+      have h5 : j - 16 < 16 := by omega
+      have h6 : 16 + (j - 16) = j := by omega
+      simp [a, h1, h2, h3, h4, h5, h6]
+    · by_cases c : j < 48
+      · have h1 : 16 ≤ j := by omega
+        have h2 : 32 ≤ j := by omega
+        have h3 : ¬ 48 ≤ j := by omega
+        have h4 : j < 64 := by omega
+        have h5 : ¬ j - 16 < 16 := by omega
+        have h6 : j - 32 < 16 := by omega
+        have h7 : 32 + (j - 32) = j := by omega
+        simp [a, h1, h2, h3, h4, h5, h6, h7]
+      · have h1 : 16 ≤ j := by omega
+        have h2 : 32 ≤ j := by omega
+        have h3 : 48 ≤ j := by omega
+        have h5 : ¬ j - 16 < 16 := by omega
+        have h6 : ¬ j - 32 < 16 := by omega
+        have h7 : 48 + (j - 48) = j := by omega
+        by_cases d : j < 64
+        · have h8 : j - 48 < 16 := by omega
+          simp [a, h1, h2, h3, h5, h6, h7, h8, d]
+        · have h8 : ¬ j - 48 < 16 := by omega
+          simp [a, h1, h2, h3, h5, h6, h8, d]
+
+/-- `bsf` of the joined word is the first lane that hits. -/
+theorem ctzFrom_join64 (p : Nat → Bool) (start fuel : Nat) (h : start + fuel ≤ 64) :
+    ctzFrom (join64 p) start fuel = firstHitFrom p start fuel := by
+  induction fuel generalizing start with
+  | zero => rfl
+  | succ k ih =>
+    have hs : start < 64 := by omega
+    simp only [ctzFrom, firstHitFrom, join64_testBit, hs, decide_true, Bool.true_and]
+    split
+    · rfl
+    · exact ih (start + 1) (by omega)
+
+/-- The emitted schedule. `wide = false`: one 16-byte step if `need16` bytes are
+    left, else the byte tail. `wide = true`: 64 bytes at a time while `need64`
+    are left; the lowest bit of the joined word is the hit. -/
+def scanSteps (need16 need64 : Nat) (v : Nat → Bool) (limit stop : Nat) :
+    Nat → Bool → Nat → Nat → Option Nat
+  | 0, _, i, rem => some (scalarFindFuel v stop i rem)
+  | f + 1, true, i, rem =>
+    if rem < need64 then scanSteps need16 need64 v limit stop f false i rem
+    else match loadLanes v limit i 64 with
+      | none => none
+      | some p =>
+        if orMask64 p = 0 then scanSteps need16 need64 v limit stop f true (i + 64) (rem - 64)
+        else (ctzFrom (join64 p) 0 64).map (i + ·)
+  | f + 1, false, i, rem =>
+    if rem < need16 then some (scalarFindFuel v stop i rem)
+    else match loadLanes v limit i 16 with
+      | none => none
+      | some p =>
+        match ctz16 (mask16 p) with
+        | some k => some (i + k)
+        | none => scanSteps need16 need64 v limit stop f true (i + 16) (rem - 16)
+
+theorem orMask64_eq_zero_iff (p : Nat → Bool) :
+    orMask64 p = 0 ↔ ∀ k, k < 64 → p k = false := by
+  unfold orMask64
+  simp only [Nat.or_eq_zero_iff, mask16_eq_zero_iff]
+  constructor
+  · rintro ⟨⟨⟨h0, h1⟩, h2⟩, h3⟩ k hk
+    by_cases a : k < 16
+    · exact h0 k a
+    · by_cases b : k < 32
+      · have := h1 (k - 16) (by omega)
+        rwa [show 16 + (k - 16) = k by omega] at this
+      · by_cases c : k < 48
+        · have := h2 (k - 32) (by omega)
+          rwa [show 32 + (k - 32) = k by omega] at this
+        · have := h3 (k - 48) (by omega)
+          rwa [show 48 + (k - 48) = k by omega] at this
+  · intro h
+    exact ⟨⟨⟨fun k hk => h k (by omega), fun k hk => h (16 + k) (by omega)⟩,
+      fun k hk => h (32 + k) (by omega)⟩, fun k hk => h (48 + k) (by omega)⟩
+
+private theorem scalarFindFuel_skip (v : Nat → Bool) (stop i n rem : Nat)
+    (h : ∀ k, k < n → v (i + k) = false) :
+    scalarFindFuel v stop i (n + rem) = scalarFindFuel v stop (i + n) rem := by
+  have hs := scalarFindFuel_split_chunk v stop i rem n
+  have hn : firstHitFrom (fun off => v (i + off)) 0 n = none := by
+    rw [firstHitFrom_eq_none_iff]
+    intro k _ hk
+    exact h k (by omega)
+  rw [hn] at hs
+  exact hs.symm
+
+/-- Soundness 7: with the guards `16 ≤ rem` and `64 ≤ rem` the schedule never
+    loads outside `[i, i + rem)` and returns what the byte loop returns. -/
+theorem scanSteps_sound (v : Nat → Bool) (limit stop : Nat) :
+    ∀ fuel wide i rem, i + rem ≤ limit →
+      scanSteps 16 64 v limit stop fuel wide i rem = some (scalarFindFuel v stop i rem) := by
+  intro fuel
+  induction fuel with
+  | zero => intro wide i rem _; cases wide <;> rfl
+  | succ f ih =>
+    intro wide i rem hlim
+    cases wide with
+    | true =>
+      simp only [scanSteps]
+      by_cases hr : rem < 64
+      · simp only [hr, ↓reduceIte]
+        exact ih false i rem hlim
+      · have hin : i + 64 ≤ limit := by omega
+        simp only [hr, ↓reduceIte, loadLanes, hin]
+        have hsum : 64 + (rem - 64) = rem := by omega
+        by_cases hz : orMask64 (fun k => v (i + k)) = 0
+        · simp only [hz, ↓reduceIte]
+          rw [ih true (i + 64) (rem - 64) (by omega)]
+          have := scalarFindFuel_skip v stop i 64 (rem - 64)
+            ((orMask64_eq_zero_iff _).mp hz)
+          rw [hsum] at this
+          rw [this]
+        · simp only [hz, ↓reduceIte]
+          have hs := scalarFindFuel_split_chunk v stop i (rem - 64) 64
+          rw [hsum] at hs
+          rw [ctzFrom_join64 _ 0 64 (by omega)]
+          cases hh : firstHitFrom (fun k => v (i + k)) 0 64 with
+          | some k => simp only [hh] at hs; rw [← hs]; rfl
+          | none =>
+            exfalso
+            apply hz
+            rw [orMask64_eq_zero_iff]
+            intro k hk
+            exact (firstHitFrom_eq_none_iff _ 0 64).mp hh k (by omega) (by omega)
+    | false =>
+      simp only [scanSteps]
+      by_cases hr : rem < 16
+      · simp only [hr, ↓reduceIte]
+      · have hin : i + 16 ≤ limit := by omega
+        simp only [hr, ↓reduceIte, loadLanes, hin]
+        have hsum : 16 + (rem - 16) = rem := by omega
+        have hs := scalarFindFuel_split_chunk v stop i (rem - 16) 16
+        rw [hsum] at hs
+        rw [ctz16_mask16, firstHit16]
+        cases hh : firstHitFrom (fun k => v (i + k)) 0 16 with
+        | some k => simp only [hh] at hs ⊢; rw [hs]
+        | none =>
+          simp only [hh] at hs ⊢
+          rw [ih true (i + 16) (rem - 16) (by omega), hs]
+
+/-- The tail step: 16 lanes that end at `i + rem`, with the lanes before `i`
+    shifted out (`shl eax, rem; shr eax, 16`, or `lsr` by `4 * (16 - rem)`). -/
+def tailLanes (v : Nat → Bool) (i rem : Nat) : Nat → Bool :=
+  fun k => decide (k < rem) && v (i + rem - 16 + (16 - rem + k))
+
+/-- Soundness 8: when `16 ≤ i + rem` and `rem < 16` the tail step stays inside
+    `[0, i + rem)` and finds what the byte loop finds. -/
+theorem tailStep_sound (v : Nat → Bool) (stop i rem : Nat)
+    (hrem : rem < 16) (hroom : 16 ≤ i + rem) :
+    (∀ k, k < 16 → i + rem - 16 + k < i + rem) ∧
+    (match ctz16 (mask16 (tailLanes v i rem)) with
+     | some k => i + k
+     | none => stop) = scalarFindFuel v stop i rem := by
+  refine ⟨fun k hk => by omega, ?_⟩
+  have hlane : ∀ k, k < rem → tailLanes v i rem k = v (i + k) := by
+    intro k hk
+    unfold tailLanes
+    rw [show i + rem - 16 + (16 - rem + k) = i + k by omega]
+    simp [hk]
+  have hout : ∀ k, rem ≤ k → tailLanes v i rem k = false := by
+    intro k hk
+    unfold tailLanes
+    simp [Nat.not_lt.mpr hk]
+  have hcong : ∀ (p q : Nat → Bool) n s, (∀ k, s ≤ k → k < s + n → p k = q k) →
+      firstHitFrom p s n = firstHitFrom q s n := by
+    intro p q n
+    induction n with
+    | zero => intro s _; rfl
+    | succ n ihn =>
+      intro s h
+      simp only [firstHitFrom, h s (by omega) (by omega)]
+      rw [ihn (s + 1) (fun k a b => h k (by omega) (by omega))]
+  have hext : ∀ n s, s ≤ rem → rem ≤ s + n →
+      firstHitFrom (tailLanes v i rem) s n = firstHitFrom (tailLanes v i rem) s (rem - s) := by
+    intro n
+    induction n with
+    | zero => intro s h1 h2; rw [show rem - s = 0 by omega]
+    | succ n ihn =>
+      intro s h1 h2
+      by_cases he : s = rem
+      · subst he
+        rw [Nat.sub_self]
+        rw [show firstHitFrom (tailLanes v i s) s 0 = none from rfl, firstHitFrom_eq_none_iff]
+        intro k hk _
+        exact hout k hk
+      · rw [show rem - s = (rem - (s + 1)) + 1 by omega]
+        simp only [firstHitFrom]
+        rw [ihn (s + 1) (by omega) (by omega)]
+  rw [ctz16_mask16, firstHit16, hext 16 0 (by omega) (by omega), Nat.sub_zero,
+    hcong _ (fun k => v (i + k)) rem 0 (fun k _ hk => hlane k (by omega))]
+  have hs := scalarFindFuel_split_chunk v stop i 0 rem
+  simpa [scalarFindFuel] using hs
+
+/-- Scalar `byteFind2`: the Fire loop with its three guards, on `Nat`. -/
+def scalarByteFind2 (buf : Nat → UInt8) (len stop delta b0 b1 : Nat) : Nat → Nat → Nat
+  | 0, _ => stop
+  | fuel + 1, i =>
+    if stop ≤ i ∨ len ≤ i ∨ len - i ≤ delta then stop
+    else if (buf i).toNat = b0 ∧ (buf (i + delta)).toNat = b1 then i
+    else scalarByteFind2 buf len stop delta b0 b1 fuel (i + 1)
+
+/-- The pair test of `byteFind2` on byte lanes. -/
+def pairLane (buf : Nat → UInt8) (delta b0 b1 : Nat) (j : Nat) : Bool :=
+  (buf j == UInt8.ofNat b0) && (buf (j + delta) == UInt8.ofNat b1)
+
+private theorem scalarByteFind2_eq (buf : Nat → UInt8) (len stop delta b0 b1 : Nat)
+    (h0 : b0 < 256) (h1 : b1 < 256) :
+    ∀ rem i fuel, rem = min stop (len - delta) - i → rem < fuel →
+      scalarByteFind2 buf len stop delta b0 b1 fuel i =
+        scalarFindFuel (pairLane buf delta b0 b1) stop i rem := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro i fuel hrem hf
+    cases fuel with
+    | zero => omega
+    | succ f =>
+      have : stop ≤ i ∨ len ≤ i ∨ len - i ≤ delta := by omega
+      simp only [scalarByteFind2, scalarFindFuel, this, ↓reduceIte]
+  | succ r ih =>
+    intro i fuel hrem hf
+    cases fuel with
+    | zero => omega
+    | succ f =>
+      have hg : ¬ (stop ≤ i ∨ len ≤ i ∨ len - i ≤ delta) := by omega
+      simp only [scalarByteFind2, scalarFindFuel, hg, ↓reduceIte]
+      have hp : pairLane buf delta b0 b1 i = true ↔
+          (buf i).toNat = b0 ∧ (buf (i + delta)).toNat = b1 := by
+        unfold pairLane
+        rw [uint8_eq_ofNat_iff _ _ h0, uint8_eq_ofNat_iff _ _ h1]
+        simp
+      by_cases hh : (buf i).toNat = b0 ∧ (buf (i + delta)).toNat = b1
+      · simp [hh, hp.mpr hh]
+      · have : ¬ pairLane buf delta b0 b1 i = true := fun h => hh (hp.mp h)
+        simp only [hh, this, ↓reduceIte]
+        exact ih (i + 1) f (by omega) (by omega)
+
+/-- Soundness 9: `byteFind2` in 64-byte steps over `min stop (len - delta) - i`
+    positions returns the first hit of the byte loop, and every position it
+    tests has both of its bytes inside the slice. -/
+theorem scanFind2_first_hit (buf : Nat → UInt8) (len stop delta b0 b1 i fuel steps : Nat)
+    (h0 : b0 < 256) (h1 : b1 < 256)
+    (hf : min stop (len - delta) - i < fuel) (hi : i ≤ min stop (len - delta)) :
+    scanSteps 16 64 (pairLane buf delta b0 b1) (min stop (len - delta)) stop steps false i
+        (min stop (len - delta) - i) =
+      some (scalarByteFind2 buf len stop delta b0 b1 fuel i) ∧
+    ∀ j, j < min stop (len - delta) → j < len ∧ j + delta < len := by
+  refine ⟨?_, fun j hj => by omega⟩
+  rw [scanSteps_sound _ _ _ _ _ _ _ (by omega),
+    scalarByteFind2_eq buf len stop delta b0 b1 h0 h1 _ i fuel rfl hf]
+
+/-- Counterexample 5: with the guard `63 ≤ rem` the 64-byte step reads past a
+    slice of 63 bytes; with `64 ≤ rem` it does not. -/
+theorem scanSteps_short_guard_unsound :
+    let v : Nat → Bool := fun _ => false
+    scanSteps 16 63 v 63 63 1 true 0 63 = none ∧
+    (scanSteps 16 64 v 63 63 1 true 0 63).isSome = true := by
+  decide
+
+/-- Counterexample 6: `byteFind2` without the clamp to `len - delta` reports a
+    pair whose second byte lies past the slice. -/
+theorem scanFind2_no_delta_clamp_unsound :
+    let buf : Nat → UInt8 := fun j => if j = 15 then 1 else if j = 16 then 2 else 0
+    scanSteps 16 64 (pairLane buf 1 1 2) 16 16 1 false 0 16 = some 15 ∧
+    scalarByteFind2 buf 16 16 1 1 2 17 0 = 16 := by
+  decide
+
+/-- Counterexample 7: the tail step without the shift finds a byte before `i`. -/
+theorem tailStep_no_shift_unsound :
+    let v : Nat → Bool := fun j => j == 2
+    ctz16 (mask16 (fun k => v (8 + 8 - 16 + k))) = some 2 ∧
+    scalarFindFuel v 16 8 8 = 16 := by
+  decide
+
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``mask16_testBit,
@@ -750,7 +1064,17 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``win64_xmm6_clobber_unsound,
     ``axpy_vector_pass_sound,
     ``axpy_range_invariant,
-    ``axpy_wrapped_start_unsound
+    ``axpy_wrapped_start_unsound,
+
+    ``join64_testBit,
+    ``ctzFrom_join64,
+    ``orMask64_eq_zero_iff,
+    ``scanSteps_sound,
+    ``tailStep_sound,
+    ``scanFind2_first_hit,
+    ``scanSteps_short_guard_unsound,
+    ``scanFind2_no_delta_clamp_unsound,
+    ``tailStep_no_shift_unsound
   ]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"

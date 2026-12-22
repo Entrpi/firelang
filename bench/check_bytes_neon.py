@@ -40,13 +40,12 @@ REMOVED_EMITTERS = (
 )
 
 ALLOWED_NEON_BYTES_DEFS = {
-    'nbCondBr', 'nbCmpLt', 'nbCmpLen', 'nbGuardStop', 'nbFindParamByTy',
+    'nbCondBr', 'nbCmpLt', 'nbCmpLen', 'nbFindParamByTy',
     'nbFindStepReg', 'nbMatchGet', 'nbShrnFound', 'nbEmitHit64',
-    'nbFindLoop64', 'nbFindLoop16', 'nbEmitByteFind', 'nbByteFind',
-    'nbFind2Loop', 'nbEmitByteFind2', 'nbCmpRemDelta', 'nbFind2FindStop',
-    'nbFind2HasDelta', 'nbFind2GuardOk', 'nbByteFind2',
-    'nbFindStopOther', 'nbFindEitherLoop64', 'nbFindEitherLoop16',
-    'nbEmitByteFindEither', 'nbByteFindEither',
+    # byteFind, byteFindEither and byteFind2 share one matcher (xbFd in
+    # xbytes.fire, both CPUs) and this one emitter.
+    'nbFindCmp', 'nbFindAdv', 'nbTo', 'nbFindCore', 'nbEmitFind',
+    'nbCmpRemDelta', 'nbFind2HasDelta', 'nbFind2GuardOk',
     'nbCopyLoops', 'nbEmitByteCopy', 'nbCopyArgsOk', 'nbLenGuard', 'nbCopyG', 'nbByteCopy',
     'nbEqualLoop', 'nbEmitByteEqual', 'nbByteEqual',
     'neonBytesTry',
