@@ -85,6 +85,221 @@ def build_ndjson_stream():
     return ('\n'.join(lines) + '\n').encode('utf-8')
 
 
+# Programs by feature, each run with -c on the documents in the last column. The
+# candidate has to match jq in stdout, exit status and what it says on stderr.
+RECORD = b'{"id":7,"user":{"name":"Ann Lee","tags":["x","y"]},"n":-2.5,"ok":true,"none":null}'
+LIST = b'[{"k":"b","v":2},{"k":"a","v":1},{"k":"b","v":0},{"v":null}]'
+PROGRAMS = [
+    # paths, slices, optional access
+    (r'.user.name, .user["tags"][1], ."id", .none.deep, .user.tags[-1:], .user.tags[:1]', RECORD),
+    (r'.[1:], .[:-1], .[-2:], .[1:3][0], .[5:], .[1.7], .[null:2]', b'[0,1,2,3]'),
+    (r'.[2:4], .[-3:-1], .[1:]', '"añb😀c"'.encode()),
+    (r'.a?, .[0]?, (.a.b.c)?, [.[]?]', b'"text"'),
+    (r'.. | numbers', b'[1,[2,{"a":3}],"4"]'),
+    (r'[..]', b'{"a":[1,{"b":null}]}'),
+    (r'.a.b', b'{"a":5}'),
+    (r'.[0]', b'{"a":5}'),
+    (r'.[]', b'5'),
+    (r'keys', b'null'),
+    # operators
+    (r'.[0] + .[1], .[0] - .[1], .[0] * .[1], .[0] / .[1], .[0] % .[1]', b'[7,2]'),
+    (r'[.[] / 3], [.[] % 5], [.[] * 1.1]', b'[10,-7,0.5]'),
+    (r'5 % -2, -5 % 3, 5.9 % 2.1, (1 % 1e10)', b'null'),
+    (r'1 / .', b'0'),
+    (r'1 % .', b'0'),
+    (r'{} + {a: 1} + {a: 2, b: 3}, [1] + [2], "a" + "b", null + 1, 1 + null', b'null'),
+    (r'. - ["a", 2]', b'["a",1,2,"a",3]'),
+    (r'{a: {b: 1, c: 2}} * {a: {b: 5}, d: 1}, "ab" * 3, "ab" * 0', b'null'),
+    (r'. / ", "', b'"a, b,c, d"'),
+    (r'{} - 1', b'null'),
+    (r'[1, "a"] | .[0] + .[1]', b'null'),
+    (r'[.[] < 2], [.[] == null], (sort), (. < [])', b'[null,false,true,0,"a",[],{}]'),
+    (r'.a and .b, .a or .b, (.a | not), (.missing or false)', b'{"a":true,"b":null}'),
+    (r'(true, false) and (true, false)', b'null'),
+    (r'.a // "d", .b // "d", (.c, .a) // "d", (empty // 1), (.x[]? // 2)', b'{"a":false,"b":0}'),
+    (r'-.a, -(1, 2), 3 - -1', b'{"a":4}'),
+    # numbers keep their spelling until something is computed from them
+    (r'.', b'[1.0,1.10,100000000000000000000,1e2,1E-7,-0,0.00001,1e1000,123456789012345678901234567890]'),
+    (r'map(. + 0)', b'[1.0,1.10,100000000000000000000,1e2,1E-7,-0,0.00001,3.14159,0.1]'),
+    (r'.[0] == .[1], (unique | length)', b'[100000000000000000000,100000000000000000001]'),
+    (r'[.[] | floor, sqrt, round, ceil, fabs, trunc]', b'[2.5,16,0.49]'),
+    (r'pow(2; 10), log2, exp2, (. | exp10), (infinite | tostring), (nan | tostring), ([nan] | sort)', b'3'),
+    (r'[.[] | significand, logb, frexp, modf]', b'[1.5,10,-0.3]'),
+    (r'ldexp(1; 4), scalb(1; 3), nearbyint, fma(2; 3; 4), fmin(1; 2), fmax(1; 2), atan2(0; 1), hypot(3; 4)', b'2.5'),
+    (r'[isinfinite, isnan, isnormal], (infinite, -infinite | isinfinite)', b'1'),
+    # conditionals, alternatives, errors
+    (r'if . > 2 then "big" elif . > 1 then "mid" else "small" end', b'1 2 3'),
+    (r'if . then "y" end', b'null true'),
+    (r'if (true, false) then 1 else 2 end', b'null'),
+    (r'try error("x") catch ., try error({a: 1}) catch .a, (try error(null) catch .)', b'null'),
+    (r'[.[] | try (1 / .) catch "bad"], [.[] | (1 / .)?]', b'[1,0,4]'),
+    (r'try (.a | keys) catch ., (.b[]?), ([.[] | tonumber?])', b'{"a":1,"b":2,"c":"3"}'),
+    (r'error("custom \(.a)")', b'{"a":[1]}'),
+    (r'error', b'{"a":1}'),
+    (r'.a | error(null)', b'{"a":1}'),
+    # reduce, foreach, limit and the like
+    (r'reduce .[] as $x (0; . + $x), reduce empty as $x (3; .), reduce .[] as [$a, $b] (0; . + ($a // 0))', b'[1,2,3]'),
+    (r'[foreach .[] as $x (0; . + $x)], [foreach .[] as $x (0; . + $x; [$x, .])]', b'[1,2,3]'),
+    (r'[limit(2; .[])], [first(.[])], [limit(0; .[])], first, last, nth(1), [nth(1; .[])], [.[] | select(. > 1)]', b'[1,2,3]'),
+    (r'[range(4)], [range(1; 3)], [range(0; 10; 3)], [range(3; 0; -1)], [range(0; 1; 0.3)], [range(0, 1; 2)]', b'null'),
+    (r'[.[] | until(. > 100; . * 2)], [1 | while(. < 20; . * 3)], [1 | limit(5; repeat(. * 2))]', b'[1,7]'),
+    (r'isempty(empty), isempty(1, error("x")), ([label $f | .[] | if . == 2 then break $f else . end])', b'[1,2,3]'),
+    (r'any, all, any(. > 2), all(. > 0), any(.[]; . == 1), all(.[]; . == 1)', b'[1,2,3]'),
+    (r'[recurse(if . < 3 then . + 1 else empty end)], [recurse(. * .; . < 100)]', b'2'),
+    # functions and bindings
+    (r'def f: . + 1; def g(x): x | x; def h($a; $b): $a * $b + .; f, g(f), h(2; 3)', b'5'),
+    (r'def fac: if . < 2 then 1 else . * (. - 1 | fac) end; [range(6) | fac]', b'null'),
+    (r'def f(g): def h: g | g; h; f(. * 2), (def f: 9; f), f(. + 1)', b'3'),
+    (r'. as [$a, {b: $c, $d}] | [$a, $c, $d]', b'[1,{"b":2,"d":3}]'),
+    (r'. as {a: $x, "b": [$y], ("c", "d"): $z} | [$x, $y, $z]', b'{"a":1,"b":[2],"c":3,"d":4}'),
+    (r'.[] as [$a] ?// {$a} ?// $a | [$a]', b'[[1],{"a":2},3]'),
+    (r'. as $x | [$x.id, $x["ok"], ($x | length)], $__loc__, ({$x} | keys)', RECORD),
+    # constructors and strings
+    (r'{id, name: .user.name, (.user.tags[]): 1, "a b": 2, "x\(.id)": 3, @base64 "k": 4, $__loc__}', RECORD),
+    (r'{a: (1, 2), b: (3, 4)}', b'null'),
+    (r'{(1): 2}', b'null'),
+    (r'"\(.id)-\(.user) \("in\("ner")")", @json "v=\(.user)", @sh "echo \(.user.name)"', RECORD),
+    (r'"\u00e9\ud83d\ude00\t\"\\", "\(1, 2)\(3, 4)"', b'null'),
+    (r'@base64, @uri, @html, @text, @json, @sh, (@base64 | @base64d)', '"<a href=\'x\'>é & \\"q\\"</a>"'.encode()),
+    (r'@csv, @tsv, @sh, @html, @text', b'[1,"a,b","q\\"x","t\\tb",null,true,1.50]'),
+    (r'@csv', b'[[1]]'),
+    (r'explode, (explode | implode), length, utf8bytelength, ascii_downcase, ascii_upcase, tojson', '"aÉ😀Z"'.encode()),
+    (r'split(", "), split(","; null), (split("") | length), join("-")?, ltrimstr("a"), rtrimstr("d"), startswith("a"), endswith("x")', b'"a, b,c, d"'),
+    (r'join(","), join(", "; .)?', b'["a",1,null,true,"b"]'),
+    (r'index("b"), rindex("b"), indices("b"), index("z"), indices(""), indices("bc")', b'"abcbcb"'),
+    (r'indices(1), indices([1, 2]), index(2)', b'[0,1,2,1,3,1,2]'),
+    (r'test("B"), test("B"; "i"), [match("(?<x>[a-c])(d)?"; "g") | [.offset, .length, .string, (.captures | map(.name, .string))]]', b'"abcd"'),
+    (r'capture("(?<y>\\d+)-(?<m>\\d+)"), [scan("\\d")], [scan("(\\d)(-)")], sub("(?<d>\\d)"; "<\(.d)>"), gsub("\\d"; "N"), gsub("(?<d>\\d)"; "\(.d)\(.d)"), [splits("-")]', b'"2024-05-06"'),
+    (r'gsub("^\\s+|\\s+$"; ""), gsub(""; "."), gsub("(?i)A"; "z"), test("\\bfoo\\b"), test("^\\p{L}")', b'"  aAfoo  "'),
+    (r'ascii_downcase', b'1'),
+    (r'test("a")', b'1'),
+    (r'ltrimstr("a"), rtrimstr(1)', b'[1]'),
+    (r'tostring, tonumber?, (tostring | tonumber?), type', b'1.50 "1.50" "0x1" [1] null "nan"'),
+    (r'tonumber', b'"abc"'),
+    (r'tojson, (tojson | fromjson), fromjson?', b'{"a":[1,"\\u00e9",null]}'),
+    (r'fromjson', b'"{a"'),
+    # collections
+    (r'length, add, sort, reverse, unique, min, max, first, flatten', b'[3,1,2,3]'),
+    (r'sort_by(.k), sort_by(.k, .v), group_by(.k), unique_by(.k), min_by(.v), max_by(.v), map(.v)', LIST),
+    (r'group_by(.k) | map({k: .[0].k, n: length, s: (map(.v) | add)})', LIST),
+    (r'to_entries, keys_unsorted, keys, length, with_entries(.value |= tostring), map_values(type), [.[]]', RECORD),
+    (r'from_entries', b'[{"key":"a","value":1},{"k":"b","v":2},{"name":"c","value":null}]'),
+    (r'[.[] | [.k, .v]] | transpose, flatten, flatten(1), (map(length) | add)', LIST),
+    (r'contains({user: {tags: ["x"]}}), contains({id: 8}), (.user.tags | inside(["x", "y", "z"])), has("id"), has("q")', RECORD),
+    (r'contains("b"), ("ab" | inside("cabd")), ([has(0, 5)])?', b'"abc"'),
+    (r'has("a")', b'[1]'),
+    (r'[combinations], (.[0] | combinations(2)), any(.[]; length > 1)', b'[[1,2],[3,4]]'),
+    (r'tostream', b'{"a":[1,{"b":2}],"c":[]}'),
+    (r'fromstream(tostream), [truncate_stream(1; tostream)]?', b'{"a":[1,{"b":2}],"c":[]}'),
+    (r'walk(if type == "number" then . + 1 elif type == "array" then sort else . end)', b'[3,1,{"a":[2,1]}]'),
+    (r'INDEX(.k), [IN(.[]; {"v": null}, 3)], (map(.v) | IN(1, null))', LIST),
+    (r'[splits("a")], ascii_downcase, @text, env.HOME == $ENV.HOME, input_line_number', b'"xaya"'),
+    (r'bsearch(3), bsearch(0), bsearch(9)', b'[1,3,5]'),
+    (r'[limit(3; .. )] | length, getpath(["user", "name"]), getpath(["x", "y"]), [paths], [paths(type == "number")]', RECORD),
+    (r'pick(.user.name), pick(.id, .zz)', RECORD),
+    (r'min_by(.v), (map(.v) | min, max), ([] | min, max, add, first?)', LIST),
+    # assignment
+    (r'.id = 1, .user.name |= ascii_upcase, .n += 1, .n -= 1, .n *= 2, .n /= 2, .id %= 4, .none //= "d", .new.deep = 1', RECORD),
+    (r'.user.tags[1] = "z", .user.tags[3] = 1, .user.tags[-1] |= "w", .user.tags += ["q"], .user.tags[0:1] = [1, 2, 3]', RECORD),
+    (r'.[] += 1, (.[0], .[2]) = 9, .[1:] |= map(. * 2), map(select(. > 1)), (.[] | select(. > 1)) |= empty', b'[1,2,3]'),
+    (r'del(.id), del(.user.tags[0], .n), del(.[]), delpaths([["id"], ["user", "name"]]), to_entries[0]', RECORD),
+    (r'del(.[0, 2]), del(.[1:]), del(.[-1]), del(.. | select(. == 2)?)', b'[1,2,3]'),
+    (r'[path(..)], path(.a[0].b?), [path(.a[]?)], (try path(1) catch .), setpath(["a", 1]; 2)', b'{"a":[{"b":1}]}'),
+    (r'.a[1:3] = ["x"], .a[1:] |= length?, (.a | .[-9] = 1)?', b'{"a":[1,2,3,4]}'),
+    (r'.[-9] = 1', b'[1]'),
+    (r'.a.b = 1', b'{"a":3}'),
+    (r'reduce (paths(scalars)) as $p (.; setpath($p; 0)), (.. |= .), (.a, .b) |= . + 1', b'{"a":1,"b":2}'),
+    # dates
+    (r'todate, (gmtime | mktime), (gmtime | todate), strftime("%A, %B %d, %Y %j %H:%M:%S %Z"), gmtime', b'1425599621'),
+    (r'fromdate, (strptime("%Y-%m-%dT%H:%M:%SZ") | ., mktime)', b'"2015-03-05T23:51:47Z"'),
+    (r'strptime("%d/%b/%Y:%H:%M:%S") | mktime | todate', b'"05/Mar/2015:23:51:47"'),
+    # input functions
+    (r'[., input]', b'1 [2] {"a":3} 4'),
+    (r'[inputs]', b'1 [2] {"a":3} 4'),
+    (r'[limit(2; inputs)], [(1, 2) | try input catch "none"]', b'1 [2] {"a":[3]} [4] 5'),
+    (r'reduce inputs as $r (.; . + $r), input_filename', b'{"a":1} {"b":[2]} {"a":{"c":3}}'),
+    # duplicate keys: the last value at the first key's place
+    (r'., .a, length, keys, to_entries, (.a = 0)', b'{"a":1,"b":2,"a":{"x":3}}'),
+    (r'., .b, ."\u00e9", length', '{"b":1,"é":2,"\\u00e9":3,"c":{"d":1,"\\u0064":2}}'.encode()),
+    (r'def f: reduce .[] as $x (0; . + $x); [.[] | f] | f, (. as [$h] | $h), ltrimstr("x"), splits("a")?', b'[[1,2],[3]]'),
+    (r'.[] | halt_error', b'["bye\\n"]'),
+    (r'halt_error(3)', b'{"a":1}'),
+    (r'"done", halt, 1', b'1 2'),
+    (r'nosuch', b'1'),
+    (r'nosuch(1; .)', b'1'),
+    (r'$nosuch', b'1'),
+]
+
+ARGUMENTS = [
+    ['-n', '-c', '--arg', 'a', '1', '--argjson', 'b', '{"x":[1]}', '[$a, $b, $named.a?]'],
+    ['-n', '-c', '--arg', 'a', '1', '--argjson', 'b', '{"x":[1]}', '[$a, $b, $ARGS.named]'],
+    ['-n', '-c', '$ARGS', '--args', 'x', 'y'],
+    ['-n', '-c', '[$ARGS.positional, $__prog_args?]', '--jsonargs', '1', '{"a":2}'],
+    ['-n', '-c', '$ARGS.positional', '--jsonargs', '1', '{"a":2}', 'null'],
+    ['-n', '-c', '--slurpfile', 'f', 'a.json', '--rawfile', 'r', 'b.txt', '$f, $r'],
+    ['-c', '-s', '.', 'a.json', 'b.json'],
+    ['-c', '[., input_filename]', 'a.json', 'b.json'],
+    ['-R', '.', 'b.txt'],
+    ['-R', '-s', '.', 'b.txt'],
+    ['-R', '-n', '-c', '[inputs]', 'b.txt'],
+    ['-r', '.s, .t', 'a.json'],
+    ['-j', '.s, .n', 'a.json'],
+    ['-a', '.', 'a.json'],
+    ['--tab', '.', 'a.json'],
+    ['--indent', '1', '.', 'a.json'],
+    ['--indent', '0', '.', 'a.json'],
+    ['--indent', '7', '-S', '.', 'a.json'],
+    ['-C', '-c', '.', 'a.json'],
+    ['-C', '.', 'a.json'],
+    ['--seq', '-c', '.', 'a.json'],
+    ['--stream', '-c', '.', 'a.json'],
+    ['--stream', '-n', '-c', 'fromstream(inputs)', 'a.json'],
+    ['--raw-output0', '.s', 'a.json'],
+    ['-f', 'prog.jq', '-c', 'a.json'],
+    ['-c', '-f', 'prog.jq', 'a.json', 'b.json'],
+    ['-e', '.none', 'a.json'],
+    ['-ce', '.n', 'a.json'],
+    ['-nr', '"a\\tb"'],
+    ['.', 'a.json', 'missing.json', 'b.json'],
+    ['--indent', '9', '.', 'a.json'],
+    ['--argjson', 'x', '{bad', '.', 'a.json'],
+    ['-rn', '--', '"x"'],
+]
+
+
+def random_value(rng, depth):
+    """A JSON value that jq prints back, with keys and strings that need care."""
+    words = ['', 'a', 'b', 'c', 'd', 'name', 'x,y', 'é', 'a\nb', '"q"', '\u007f', '10', '2015-03-05T23:51:47Z']
+    if depth == 0 or rng.random() < 0.35:
+        return rng.choice(words + [0, 1, 2, -1, 1.5, 0.1, 100, 3.0, 1e17, 1e-7, True, False, None])
+    size = rng.choice([0, 1, 2, 3, 4])
+    if rng.random() < 0.5:
+        return [random_value(rng, depth - 1) for _ in range(size)]
+    return {rng.choice(['a', 'b', 'c', 'd', 'name', 'é', 'k 1']): random_value(rng, depth - 1) for _ in range(size)}
+
+
+def random_text(rng):
+    value = random_value(rng, 3)
+    style = rng.choice([{'separators': (',', ':')}, {}, {'indent': 2}])
+    text = json.dumps(value, ensure_ascii=rng.random() < 0.3, **style)
+    if isinstance(value, dict) and value and rng.random() < 0.2:
+        text = text.rstrip()[:-1] + ',' + json.dumps(rng.choice(list(value))) + ':[1]}'
+    return text.encode()
+
+
+# Filters combined at random with | and applied to random documents.
+PIECES = [
+    '.a', '.b?', '.[0]', '.[]?', '.[1:]', '..', '.a.b?', '."k 1"', '(.a, .b)?', 'length', 'keys', 'type', 'tostring',
+    'tojson', 'add', 'sort', 'unique', 'reverse', 'min', 'max', 'to_entries', 'flatten', 'any', 'all', 'not', 'paths',
+    'tostream', 'explode', '@json', '@csv', '@html', '@uri', 'map(type)', 'map_values(type)', 'group_by(type)',
+    'sort_by(type)', 'first(.[]?)', '[limit(2; .[]?)]', 'del(.a)', 'del(.[0])', '(.a |= 1)?', '.[]? += 1', '.a //= 3',
+    'with_entries(.value |= type)', 'walk(.)', 'select(. != null)', 'has("a")', 'test("a")', r'gsub("[a-z]"; "<\(.)>")',
+    'split(",")', 'join(",")', '[.[]? | numbers]', 'reduce .[]? as $x (0; . + 1)', '[foreach .[]? as $x (0; . + 1; [$x, .])]',
+    'try error("x") catch .', '(.a)? // "d"', '{a: .a?, b: [.b?]}', r'"\(.)"', '. + .', '[., 1]', '. == .', '[paths(..)]',
+    'if . then 1 else 2 end', '. as [$a] | [$a]', '. as {$a} | [$a]', '[inputs]', 'recurse', 'tonumber', 'fromjson?',
+]
+
+
 def run_suite(candidate):
     ref_jq = find_ref_jq()
 
@@ -209,6 +424,39 @@ def run_suite(candidate):
                 raise AssertionError(f'{label}: expected non-empty stderr on error')
             if cand.stdout:
                 raise AssertionError(f'{label}: expected empty stdout on error, got {cand.stdout[:200]!r}')
+            passed += 1
+
+        def agree(label, args, stdin_data):
+            ref = run_tool(ref_jq, args, work, env, stdin_data)
+            cand = run_tool(candidate, args, work, env, stdin_data)
+            got, want = (cand.returncode, cand.stdout, cand.stderr), (ref.returncode, ref.stdout, ref.stderr)
+            # jq pads the program text in its message about a compile error
+            if got[0] == want[0] == 3 and got[2].split() == want[2].split():
+                return
+            # and names itself in a message about the command line
+            if got[0] == want[0] == 2 and got[1] == want[1] and got[2] and want[2]:
+                return
+            if got != want:
+                raise AssertionError(f'{label}\nargs={args!r}\nstdin={stdin_data!r}\njq  ={want!r}\nhere={got!r}')
+
+        for program, documents in PROGRAMS:
+            agree('program', ['-c', program], documents)
+            passed += 1
+
+        (work / 'a.json').write_bytes(
+            '{"s":"tab\\t é \\ud83d\\ude00","n":1.50,"none":null,"l":[1,{"z":1,"a":[]}]}\n'.encode()
+        )
+        (work / 'b.json').write_bytes(b'[1,\n 2]\n"last"\n')
+        (work / 'b.txt').write_bytes(b'one\ntwo "q"\n\nno newline')
+        (work / 'prog.jq').write_bytes(b'# comment\ndef f: .; # more\n[f | type,\n  "x"]\n')
+        for args in ARGUMENTS:
+            agree('arguments', args, b'')
+            passed += 1
+
+        rng = random.Random(4099)
+        for _ in range(400):
+            program = ' | '.join(rng.choice(PIECES) for _ in range(rng.choice([1, 2, 3])))
+            agree('random', ['-c', program], random_text(rng))
             passed += 1
 
     print(f'test_fjq: {passed}/{passed} checks passed for {candidate}')
