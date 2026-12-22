@@ -1,5 +1,8 @@
 // A checked owner and its read-only views share one pointer. Fire controls
 // their lifetimes; the runtime checks allocation sizes, indices and map shapes.
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "heap.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +15,8 @@
 #include <dispatch/dispatch.h>
 #else
 #include <pthread.h>
+#include <signal.h>
+#include <time.h>
 #endif
 #endif
 
@@ -138,8 +143,7 @@ static void dispatch_chunk(void *ctx, size_t idx) {
     const uint64_t end = ((uint64_t)idx + 1 == j->count) ? j->n : first + step;
     map_slice(&(Slice){j->dst, j->src, j->fn, j->each, j->range, first, end});
 }
-#else
-#ifdef _WIN32
+#elif defined(_WIN32)
 typedef HANDLE Thread;
 static DWORD WINAPI worker(LPVOID arg) {
     map_slice(arg);
@@ -154,25 +158,83 @@ static void join(Thread thread) {
     CloseHandle(thread);
 }
 #else
-typedef pthread_t Thread;
-static void *worker(void *arg) {
-    map_slice(arg);
+// Threads outlive the map that started them, because starting them costs more
+// than most maps. `busy` admits one map at a time and `lock` guards the rest.
+// A worker joins only while `open`, and the caller waits only for those that
+// joined. One that wakes late, or that a fork left behind, delays nobody.
+static struct {
+    pthread_mutex_t busy, lock;
+    pthread_cond_t opened, idle;
+    Slice job; // Fixed while a worker is active. Blocks of `step` cover it.
+    uint64_t step, blocks, active, threads;
+    int open;
+    _Atomic uint64_t next;
+} pool = {.busy = PTHREAD_MUTEX_INITIALIZER, .lock = PTHREAD_MUTEX_INITIALIZER,
+          .opened = PTHREAD_COND_INITIALIZER, .idle = PTHREAD_COND_INITIALIZER};
+
+static void claim_blocks(void) {
+    // The lock publishes what a block wrote, so a claim needs no ordering.
+    for (uint64_t k; (k = atomic_fetch_add_explicit(&pool.next, 1, memory_order_relaxed)) < pool.blocks;) {
+        Slice s = pool.job;
+        s.first += k * pool.step;
+        if (s.end - s.first > pool.step) s.end = s.first + pool.step;
+        map_slice(&s);
+    }
+}
+
+static void *worker(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&pool.lock);
+    for (;;) {
+        while (!pool.open) pthread_cond_wait(&pool.opened, &pool.lock);
+        ++pool.active;
+        pthread_mutex_unlock(&pool.lock);
+        claim_blocks();
+        pthread_mutex_lock(&pool.lock);
+        pool.open = 0; // Every block is claimed.
+        if (!--pool.active) pthread_cond_signal(&pool.idle);
+    }
     return NULL;
 }
-static int start(Thread *thread, Slice *slice) {
+
+// The caller holds `busy`. Missing threads only leave it more blocks to run.
+static void add_threads(uint64_t want) {
     pthread_attr_t attr;
-    int rc;
-    if (pthread_attr_init(&attr) != 0)
-        return pthread_create(thread, NULL, worker, slice) == 0;
-    (void)pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
-    rc = pthread_create(thread, &attr, worker, slice);
+    sigset_t all, old;
+    if (pool.threads >= want || pthread_attr_init(&attr)) return;
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
+    // An idle worker must not take a signal meant for the program's threads.
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+    for (pthread_t t; pool.threads < want && !pthread_create(&t, &attr, worker, NULL);) ++pool.threads;
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
     pthread_attr_destroy(&attr);
-    return rc == 0;
 }
-static void join(Thread thread) {
-    if (pthread_join(thread, NULL)) fatal("worker join failed");
+
+static void share(const Slice *job, uint64_t count) {
+    enum { BLOCKS_EACH = 4 }; // Uneven blocks still finish together.
+    const uint64_t n = job->end - job->first;
+    pthread_mutex_lock(&pool.lock);
+    pool.job = *job;
+    pool.step = n / (count * BLOCKS_EACH) + 1;
+    pool.blocks = (n - 1) / pool.step + 1;
+    atomic_store_explicit(&pool.next, 0, memory_order_relaxed);
+    pool.open = 1;
+    pthread_cond_broadcast(&pool.opened);
+    pthread_mutex_unlock(&pool.lock);
+    add_threads(count - 1);
+    claim_blocks();
+    pthread_mutex_lock(&pool.lock);
+    pool.open = 0;
+    while (pool.active) pthread_cond_wait(&pool.idle, &pool.lock);
+    pthread_mutex_unlock(&pool.lock);
 }
-#endif
+
+static uint64_t nanoseconds(void) {
+    struct timespec t;
+    return clock_gettime(CLOCK_MONOTONIC, &t) ? 0 : (uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec;
+}
 #endif
 
 static FireBuffer *map_ranges(FireBuffer *dst, const FireBuffer *src, MapFn fn, ForFn each, RangeFn range, uint64_t n) {
@@ -193,7 +255,7 @@ static FireBuffer *map_ranges(FireBuffer *dst, const FireBuffer *src, MapFn fn, 
     }
     map_slice(&(Slice){dst, src, fn, each, range, 0, n});
     return dst;
-#else
+#elif defined(_WIN32)
     Thread threads[MAX_THREADS - 1];
     Slice slices[MAX_THREADS - 1];
     uint64_t started = 0, first = 0;
@@ -207,6 +269,34 @@ static FireBuffer *map_ranges(FireBuffer *dst, const FireBuffer *src, MapFn fn, 
     // If a launch fails, the caller covers the entire unclaimed suffix.
     map_slice(&(Slice){dst, src, fn, each, range, first, n});
     while (started) join(threads[--started]);
+    return dst;
+#else
+    // The length says little about the work: a callback may take a nanosecond
+    // or read a file. Run growing blocks here until their pace shows that the
+    // rest outlasts waking the pool. A map inside a worker finds it busy.
+    enum { FIRST_BLOCK = 16, SETTLED = 4000, WORTH_WAKING = 40000 }; // Elements, then ns.
+    Slice rest = {dst, src, fn, each, range, 0, n};
+    if (count < 2) {
+        map_slice(&rest);
+        return dst;
+    }
+    count = processors() < MAX_THREADS ? processors() : MAX_THREADS;
+    const uint64_t began = nanoseconds();
+    for (uint64_t step = FIRST_BLOCK; rest.first < n;) {
+        Slice s = rest;
+        if (n - s.first > step) s.end = s.first + step;
+        map_slice(&s);
+        rest.first = s.end;
+        const uint64_t spent = nanoseconds() - began;
+        if (spent >= SETTLED && (double)spent * (double)(n - s.end) >= (double)WORTH_WAKING * (double)s.end &&
+            !pthread_mutex_trylock(&pool.busy)) {
+            share(&rest, count);
+            pthread_mutex_unlock(&pool.busy);
+            break;
+        }
+        // Never alone for longer than one thread's share of an uneven map.
+        step = step < n / count / 4 ? step * 4 : n / count;
+    }
     return dst;
 #endif
 }
