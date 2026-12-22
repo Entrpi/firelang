@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import tempfile
@@ -33,6 +34,11 @@ def is_ripgrep(candidate):
     return False
 
 
+def is_gnu(grep):
+    version = subprocess.run([str(grep), '--version'], capture_output=True).stdout
+    return b'GNU grep' in version
+
+
 def make_env(empty_home):
     return {
         'PATH': '/usr/bin:/bin:/opt/homebrew/bin',
@@ -54,6 +60,12 @@ def run_tool(binary, args, cwd, env, stdin_data=None):
         capture_output=True,
         timeout=30,
     )
+
+
+def run_redirected(binary, args, cwd, env, redirect):
+    """Run with a shell redirection such as `<&-`."""
+    return subprocess.run(['/bin/sh', '-c', f'exec "$0" "$@" {redirect}', str(binary), *args],
+                          cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
 
 
 def build_fixtures(root):
@@ -105,6 +117,10 @@ def build_fixtures(root):
     (root / 'nul_last.bin').write_bytes(b'needle one\nplain\nneedle two\n' + b'x\0y needle\n')
     (root / 'nul_far.bin').write_bytes(b'needle near\n' + b'filler line\n' * 40000 + b'needle\0far needle\nneedle last\n')
     (root / 'nul_only.bin').write_bytes(b'one\0two\0three\nfour\n')
+    # GNU grep reads 98304 bytes at a time: a NUL byte in the second block leaves the first one text.
+    (root / 'nul_second.bin').write_bytes(b'needle near\n' + b'filler line\n' * 8200 + b'needle\0far\nneedle last\n')
+    (root / 'nul_quiet.bin').write_bytes(b'needle near\n' + b'filler line\n' * 30000 + b'odd\0line\n')
+    (root / 'nul_owed.bin').write_bytes(b'filler line\n' * 8190 + b'needle\nafter one\nafter two\nafter three\n' + b'\0\nneedle last\n')
     (root / 'records.nul').write_bytes(b'rec one\nmore\0rec two\0other\0rec three')
 
     # Text for -w, -o and the regex corners.
@@ -114,9 +130,17 @@ def build_fixtures(root):
     # Dense matches, long lines and lines that cross every buffer boundary.
     (root / 'dense.txt').write_bytes(b''.join(b'%d foo,foo;bar%s\n' % (i, b'.' * (i % 97)) for i in range(20000)))
     (root / 'long.txt').write_bytes(b'ab ' * 300000 + b'needle\n' + b'c' * 700000 + b'\nneedle' + b'd' * 5)
+    (root / 'longer.txt').write_bytes(b'xab ab ' * 400000 + b'end\nab\n')
     (root / 'crlf.txt').write_bytes(b'one\r\ntwo\r\n')
     (root / 'patterns').write_bytes(b'foo\nneedle\n')
     (root / 'no_patterns').write_bytes(b'')
+    # Long pattern lists
+    rng = random.Random(7)
+    words = [''.join(rng.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(rng.randint(3, 9))) for _ in range(60000)]
+    (root / 'dictionary').write_text('\n'.join(words) + '\n')
+    (root / 'dictionary_part').write_text('\n'.join(words[:3000]) + '\n')
+    (root / 'letters').write_text('a\n \nb\n' * 3000)
+    (root / 'prose.txt').write_text('\n'.join(' '.join(rng.choice(words) for _ in range(rng.randint(1, 12))) for _ in range(4000)) + '\n')
 
     src = root / 'proj'
     (src / 'lib' / 'gen').mkdir(parents=True)
@@ -132,10 +156,26 @@ def build_fixtures(root):
     (src / 'link.c').symlink_to('main.c')
     (src / 'lib' / 'loop').symlink_to('..')
 
+    # Names for the --include patterns, and links that lead nowhere or back.
+    names = root / 'names'
+    names.mkdir()
+    for name in ('Upper.c', 'lower.c', '9.c', ']x.c', '-x.c', 'a]b', '[x]', 'x\\'):
+        (names / name).write_bytes(b'hit\n')
+    links = root / 'links'
+    links.mkdir()
+    (links / 'here').symlink_to('.')
+    (links / 'null').symlink_to('/dev/null')
+    (links / 'file').write_bytes(b'hit\n')
+    broken = root / 'broken'
+    broken.mkdir()
+    (broken / 'self.c').symlink_to('self.c')
+    (broken / 'gone.c').symlink_to('nowhere')
+    (broken / 'file.h').write_bytes(b'hit\n')
+
 
 def messages(stderr):
-    """The messages without the name of the program that each one starts with."""
-    return [line.partition(b': ')[2] for line in stderr.splitlines()]
+    """The messages without the name of the program that each one starts with, and without the usage hint, which repeats it."""
+    return [line.partition(b': ')[2] for line in stderr.splitlines() if not line.startswith((b'Usage: ', b"Try '"))]
 
 
 def more_cases():
@@ -153,6 +193,12 @@ def more_cases():
         ['--binary-files=text', 'needle', 'nul_last.bin'], ['--binary-files=binary', 'four', 'nul_only.bin'],
         ['--binary-files=other', 'four', 'nul_only.bin'], ['-m', '1', 'needle', 'nul_last.bin'],
         ['-L', 'needle', 'nul_far.bin', 'multi_a.txt'], ['-I', '-L', 'needle', 'nul_far.bin', 'multi_a.txt'],
+        ['-I', 'needle', 'nul_second.bin'], ['-I', '-c', 'needle', 'nul_second.bin'], ['-I', '-l', 'needle', 'nul_second.bin'],
+        ['-I', '-L', 'needle', 'nul_second.bin'], ['-I', '-q', 'needle', 'nul_second.bin'], ['-I', '-m', '1', 'needle', 'nul_second.bin'],
+        ['-I', '-n', '-o', 'needle', 'nul_second.bin'], ['-I', '-v', '-c', 'needle', 'nul_second.bin'], ['needle', 'nul_second.bin'],
+        ['-I', 'needle', 'nul_quiet.bin'], ['-I', '-c', 'needle', 'nul_quiet.bin'], ['-c', 'needle', 'nul_quiet.bin'], ['needle', 'nul_quiet.bin'],
+        ['-A', '3', 'needle', 'nul_owed.bin'], ['-C', '1', '-n', 'needle', 'nul_owed.bin'], ['-I', '-A', '3', 'needle', 'nul_owed.bin'],
+        ['-A', '9', 'needle$', 'nul_owed.bin'], ['-B', '1', 'needle', 'nul_owed.bin'],
         # NUL-terminated records and names
         ['-z', 'rec', 'records.nul'], ['-z', '-c', '^more', 'records.nul'], ['-z', '-o', 'rec t[a-z]*', 'records.nul'],
         ['-z', '-v', 'rec', 'records.nul'], ['-l', '-Z', 'foo', 'multi_a.txt', 'multi_b.txt'],
@@ -187,6 +233,20 @@ def more_cases():
         ['-f', 'no_patterns', 'multi_a.txt'], ['-v', '-f', 'no_patterns', 'multi_a.txt'], ['-f', 'patterns', '-e', 'baz', 'multi_b.txt'],
         ['-f', 'no_such_patterns', 'multi_b.txt'], ['foo', '-n', 'multi_a.txt'], ['-nie', 'FOO', 'multi_a.txt'], ['-cv', 'foo', 'multi_a.txt'],
         ['--line-buffered', 'foo', 'multi_a.txt'], ['--color=never', 'foo', 'multi_a.txt'], ['-U', 'one', 'crlf.txt'], ['-e', 'one$', 'crlf.txt'],
+        ['-c', '-f', 'no_patterns', 'multi_a.txt'], ['-L', '-f', 'no_patterns', 'multi_a.txt'], ['-f', 'proj', 'multi_a.txt'],
+        ['-d', 'other', 'foo', 'multi_a.txt'], ['-R', '-c', 'hit', 'links/null'],
+        # Color
+        ['--color=always', 'foo', 'multi_a.txt'], ['--color=always', '-n', '-b', '-H', '-T', 'foo', 'sample.txt'], ['--colour=always', '-o', '-b', 'foo', 'sample.txt'],
+        ['--color=always', '-i', 'alpha', 'sample.txt'], ['--color=always', '-v', 'foo', 'multi_a.txt'], ['--color=always', '-c', 'foo', 'multi_a.txt', 'miss.txt'],
+        ['--color=always', '-l', 'foo', 'multi_a.txt', 'miss.txt'], ['--color=always', '-Z', 'foo', 'multi_a.txt', 'multi_b.txt'],
+        ['--color=always', '-n', '-C', '1', 'CTX', 'sample.txt'], ['--color=always', '-v', '-n', '-C', '1', 'CTX', 'sample.txt'],
+        ['--color=always', '-w', 'ba', 'words.txt'], ['--color=always', '-x', 'exact_line', 'sample.txt'], ['--color=always', '-w', '-x', 'ba a', 'words.txt'],
+        ['--color=always', '-E', 'x*', 'words.txt'], ['--color=always', '-E', '^|a$', 'words.txt'], ['--color=always', '-c', '', 'words.txt'],
+        # Long pattern lists
+        ['-c', '-F', '-f', 'dictionary_part', 'prose.txt'], ['-o', '-F', '-f', 'dictionary_part', 'prose.txt'], ['-w', '-F', '-f', 'dictionary_part', 'prose.txt'],
+        ['-x', '-n', '-F', '-f', 'dictionary_part', 'prose.txt'], ['-i', '-c', '-f', 'dictionary_part', 'prose.txt'], ['-v', '-E', '-f', 'dictionary_part', 'prose.txt'],
+        ['-o', '-b', '-w', '-E', '-f', 'dictionary_part', 'prose.txt'], ['-c', '-E', '-f', 'dictionary', 'prose.txt'], ['-c', '-F', '-f', 'dictionary', 'prose.txt'],
+        ['-o', '-w', '-F', '-f', 'letters', 'words.txt'], ['-o', '-x', '-F', '-f', 'letters', 'words.txt'],
         # Patterns
         ['', 'multi_a.txt'], ['-F', '', 'multi_a.txt'], ['-w', '', 'words.txt'], ['-x', '', 'words.txt'], ['-c', '^$', 'words.txt'],
         ['-e', 'foo', '-e', '', 'multi_a.txt'], ['foo\nbar', 'multi_a.txt'], ['-F', 'foo\nbaz', 'multi_a.txt', 'multi_b.txt'],
@@ -205,7 +265,8 @@ def more_cases():
         ['-P', 'foo(?=-)', 'no_such_file'],
         # -w and -o together
         ['-w', '-o', '-b', '-e', 'ba', '-e', ' ', 'words.txt'], ['-w', '-o', '-b', '-E', 'ba| ', 'words.txt'], ['-w', '-o', '-b', '-E', 'b |.?', 'words.txt'],
-        ['-w', '-o', '-F', '-i', '-e', 'A', '-e', ' ', 'words.txt'], ['-w', '-x', '-o', 'ba a', 'words.txt'], ['-o', '-v', 'foo', 'words.txt'],
+        ['-w', '-o', '-F', '-i', '-e', 'A', '-e', ' ', 'words.txt'], ['-w', '-x', '-o', 'ba a', 'words.txt'], ['-w', '-x', '-o', '-b', '-e', 'ba a', '-e', 'bb', 'words.txt'],
+        ['-w', '-x', '-o', '-E', '-e', 'ba (a|b)', '-e', 'bb', 'words.txt'], ['-o', '-v', 'foo', 'words.txt'],
         ['-o', 'x*', 'words.txt'], ['-o', '-i', 'A', 'words.txt'], ['-w', 'foo', 'words.txt'], ['-w', '-c', 'a', 'words.txt'],
         # Dense matches, long lines, buffer boundaries
         ['-c', 'foo', 'dense.txt'], ['-c', '-v', 'foo', 'dense.txt'], ['-n', 'foo', 'dense.txt'], ['-o', 'foo', 'dense.txt'], ['-c', '-v', '7', 'dense.txt'],
@@ -213,6 +274,8 @@ def more_cases():
         ['-c', '-E', '^1.*9 foo|,foo;bar$', 'dense.txt'], ['-n', '-E', '[0-9]+9999 |bar$', 'dense.txt'], ['-c', 'bar.$', 'dense.txt'],
         ['-c', 'needle', 'long.txt'], ['-b', '-o', 'needle', 'long.txt'], ['-c', '-E', '^c+$', 'long.txt'], ['-n', 'needled*$', 'long.txt'],
         ['-m', '3', '-n', 'needle', 'large.txt'], ['-c', '-E', 'q$|exact$', 'large.txt'],
+        # Lines of more than a megabyte
+        ['-o', '-b', '-w', 'ab', 'longer.txt'], ['-o', '-b', 'end', 'longer.txt'], ['-o', '-b', '-E', 'b end|^x|b xab ab xab ab end$', 'longer.txt'],
     ]
     cases = [(' '.join(repr(a) if '\n' in a or not a else a for a in args), args, None, False, True) for args in one]
 
@@ -226,6 +289,12 @@ def more_cases():
         ['--include=*.c', 'hit', 'proj/main.c', 'proj/main.h'], ['--exclude=*.c', 'hit', 'proj/main.c', 'proj/main.h'],
         ['-d', 'recurse', 'hit', 'proj'], ['-d', 'skip', 'foo', 'proj', 'multi_a.txt'], ['--directories=recurse', '-w', 'hit', 'proj'],
         ['-r', 'hit', 'proj/link.c', 'proj/lib/loop'], ['--recursive', '--files-with-matches', '--null', 'hit', 'proj/lib'],
+        ['-r', '--include=[[:upper:]]*', 'hit', 'names'], ['-r', '--include=[[:lower:][:digit:]]*.c', 'hit', 'names'], ['-r', '--exclude=[[:upper:]l]*', 'hit', 'names'],
+        ['-r', '--include=[[=l=]]*', 'hit', 'names'], ['-r', '--include=[[.-.]]*', 'hit', 'names'], ['-r', r'--include=[\]]*', 'hit', 'names'],
+        ['-r', '--include=[]a]*', 'hit', 'names'], ['-r', '--include=[!]a]*', 'hit', 'names'], ['-r', '--include=[[]x]', 'hit', 'names'], ['-r', '--include=[x', 'hit', 'names'],
+        ['-r', '--include=*\\', 'hit', 'names'], ['-r', '--include=x\\', 'hit', 'names'],
+        ['-R', 'hit', 'links'], ['-R', '-c', 'hit', 'links'], ['-R', 'hit', 'broken'], ['-r', 'hit', 'broken'], ['-R', '-s', 'hit', 'broken'],
+        ['-R', '--include=*.h', 'hit', 'broken'],
         ['--dereference-recursive', '-l', 'bak', 'proj/lib/gen'], ['-r', 'never', 'proj'], ['-r', '-q', 'hit', 'proj'],
     ]
     cases += [(' '.join(args), args, None, True, True) for args in tree]
@@ -237,6 +306,23 @@ def more_cases():
     ]
     cases += [('stdin: ' + ' '.join(args), args, data, False, True) for args, data in stdin]
     return cases
+
+
+def check_redirected(ref_grep, candidate, work, env):
+    """Closed standard streams and a full disk. Error texts vary, so only their number is compared."""
+    cases = [(['foo', 'multi_a.txt', '-'], '<&-'), (['foo', '-', 'multi_a.txt'], '<&-'), (['foo'], '<&-'), (['-r', 'hit', 'proj/lib/gen'], '<&-'),
+             (['-c', 'foo', 'multi_a.txt', 'multi_b.txt'], '<&-'), (['foo', 'multi_a.txt'], '>&-'), (['-q', 'foo', 'multi_a.txt'], '>&-'),
+             (['zzz', 'multi_a.txt'], '>&-'), (['foo', 'no_such_file'], '2>&-')]
+    if os.path.exists('/dev/full'):
+        cases += [(['foo', 'multi_a.txt'], '>/dev/full'), (['-n', 'foo', 'dense.txt', 'multi_a.txt'], '>/dev/full'), (['-l', 'foo', 'multi_a.txt', 'multi_b.txt'], '>/dev/full')]
+    for args, redirect in cases:
+        ref = run_redirected(ref_grep, args, work, env, redirect)
+        cand = run_redirected(candidate, args, work, env, redirect)
+        want = (ref.returncode, ref.stdout, len(ref.stderr.splitlines()))
+        got = (cand.returncode, cand.stdout, len(cand.stderr.splitlines()))
+        if want != got:
+            raise AssertionError(f'{args} {redirect}: expected {want}, got {got}\nref_err={ref.stderr[:200]!r}\ncand_err={cand.stderr[:200]!r}')
+    return len(cases)
 
 
 def run_suite(candidate):
@@ -323,7 +409,9 @@ def run_suite(candidate):
             ('invalid regex -> exit 2', ['[unclosed', 'sample.txt'], None, False, False),
             ('invalid flag -> exit 2', ['--bogus-fgrep-flag-xyz', 'sample.txt'], None, False, False),
         ]
-        cases += more_cases()
+        gnu = is_gnu(ref_grep)
+        if gnu:
+            cases += more_cases()
 
         passed = 0
         skipped_rg = 0
@@ -364,6 +452,11 @@ def run_suite(candidate):
                 )
             passed += 1
 
+        if gnu and not rg_mode:
+            passed += check_redirected(ref_grep, candidate, work, env)
+
+    if not gnu:
+        print(f'NOTE: {ref_grep} is not GNU grep; skipped the {len(more_cases())} cases about GNU features.')
     if rg_mode:
         print(f'NOTE: candidate is ripgrep (rg); skipped {skipped_rg} POSIX-grep-only cases '
               '(-E, -r, 0-count -c, multi-file <stdin> prefix); run against /usr/bin/grep for 100% grep-flag coverage.')

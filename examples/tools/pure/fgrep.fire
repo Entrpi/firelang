@@ -26,11 +26,11 @@
 --    70144 ..    74496  small scratch tables
 --   131072 ..   229376  output waiting for the next write
 --   262144 ..   655360  planner tables
---   655360 ..   851968  state hash tables of the three automata
+--   655360 ..   851968  state hash tables of the three automata, unless they are big
 --   851968 ..   917504  name of the current file
 --   917504 ..   983040  directories being walked (-R)
 --  1048576 ..  8388608  transition rows of the three automata
---  8388608 ..  9437184  match-start marks of one line (-o)
+--  8388608 ..  9437184  match-start marks of one line, or of a part of it (-o)
 --  9437184 ..           pattern-sized areas: tree, classes, NFAs, state sets, back-tracking stack
 def AR() : u64 := 9437184
 def OUT_LO() : u64 := 131072
@@ -74,16 +74,16 @@ def O_TAB() : u64 := 65720  -- -T
 def O_FLUSH() : u64 := 65728  -- --line-buffered
 def O_NOSEP() : u64 := 65736  -- --no-group-separator
 def O_DIRS() : u64 := 65744  -- -d for directories not entered: 0 read, 1 skip
-def O_DEVS() : u64 := 65752  -- -D: 0 read those named as operands, 1 skip, 2 read
-def O_COLOR() : u64 := 65760  -- --color=always
-def O_WHOLE() : u64 := 65768  -- -o with both -w and -x: GNU prints the line and an empty line
+def O_DEVS() : u64 := 65752  -- -D: 0 read those named as operands and with -R all, 1 skip, 2 read
+def O_COLOR() : u64 := 65760  -- --color=always; auto stays off, since a program cannot see TERM here
+def O_WHOLE() : u64 := 65768  -- both -w and -x: a match GNU grep finds by regex then includes the line end
 def O_NUL() : u64 := 65776  -- standard output is /dev/null, so nothing needs printing
 def O_FIRST() : u64 := 65784  -- only whether a file has a selected line matters
 
 -- Command line and pattern parser state.
 def P_NEXT() : u64 := 65792  -- next argv index
 def P_NOOPT() : u64 := 65800  -- saw --
-def P_FAIL() : u64 := 65808  -- usage error already reported
+def P_FAIL() : u64 := 65808  -- stop before searching: 1 status 2, 2 status 0 (--help), 3 status 1 (-d with a bad argument)
 def P_DIGIT() : u64 := 65816  -- value of the -NUM being read
 def P_NPAT() : u64 := 65824  -- number of -e and -f options
 def P_LONG() : u64 := 65832  -- id of the long option found
@@ -187,6 +187,8 @@ def G_MEMON() : u64 := 66544  -- entries in it
 def G_MEMOGEN() : u64 := 66552  -- changes with every line
 def G_NREF() : u64 := 66560  -- number of groups that back-references name
 def G_GLOBS() : u64 := 66568  -- number of include and exclude patterns
+def G_MARKS() : u64 := 66584  -- position of the first match-start mark, NONE = no marks yet
+def G_SHOW() : u64 := 66576  -- printing needs to know where the matches are: -o or --color
 
 -- ============================================================================
 -- Section 2: byte kernels and checked accessors
@@ -321,11 +323,12 @@ def push64(b: ByteBuf, v: u64) : ByteBuf := if byteBufLen(b) + 8 > BIG() then b 
 def writeOnce(fd: u64, s: Bytes) : u64 uses [Io] :=
   try Io.write(fd, s) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
 
--- Write io[lo .. hi). A short count from the kernel is retried; an error ends the run with status 2.
+-- Write io[lo .. hi). A short count from the kernel is retried; an error is reported once and ends the run
+-- with status 2.
 partial def writeRange(a: MutBytes, io: ByteBuf, fd: u64, lo: u64, hi: u64) : ByteBuf uses [Io]
   requires byteLen(a) >= AR()
 :=
-  if lo >= hi || hi > byteBufLen(io) then io else
+  if lo >= hi || hi > byteBufLen(io) || byteGet64(a, G_HALT()) != 0 then io else
   let n := writeOnce(fd, byteBufSlice(io, lo, hi));
   if n = 0 || n > hi - lo then (
     let e := writeOnce(Io.stderr, lit("fgrep: write error\n"));
@@ -350,6 +353,8 @@ def errText(e: u64, b: ByteBuf) : ByteBuf :=
   else if e = 10 then app(b, lit("Permission denied\n"))
   else if e = 11 then app(b, lit("Invalid argument\n"))
   else if e = 13 then app(b, lit("Is a directory\n"))
+  else if e = 14 then app(b, lit("Not a directory\n"))
+  else if e = 15 then app(b, lit("Bad file descriptor\n"))
   else app(b, lit("Input/output error\n"))
 
 partial def nameLoop(a: MutBytes, i: u64, n: u64, b: ByteBuf) : ByteBuf :=
@@ -385,7 +390,7 @@ def openAt(a: MutBytes, dir: u64, path: Bytes, flags: u64) : u64 uses [Io]
   try Io.openat(dir, path, flags, 0)
   catch Io.Missing then setErr(a, 9)
   catch Io.Denied then setErr(a, 10)
-  catch Io.Invalid then setErr(a, 11)
+  catch Io.Invalid then setErr(a, 14)
   catch Io.Failure then setErr(a, 12)
 
 def closeFile(fd: u64) : u64 uses [Io] :=
@@ -398,16 +403,24 @@ def readInto(a: MutBytes, fd: u64, dst: MutBytes) : u64 uses [Io]
 :=
   try Io.read(fd, dst)
   catch Io.Denied then (let e := setErr(a, 10); 0)
-  catch Io.Invalid then (let e := setErr(a, 11); 0)
+  catch Io.Invalid then (let e := setErr(a, 15); 0)
   catch Io.Failure then (let e := setErr(a, 12); 0)
+
+-- Error id of a stat call, 0 = none. These are functions of their own because a handler after `let` replaces
+-- everything that follows the call, not just its value.
+def fstatErr(fd: u64, out: MutStat) : u64 uses [Io] :=
+  try Io.fstat(fd, out) catch Io.Invalid then 15 catch Io.Failure then 12
+
+def fstatatErr(dir: u64, name: Bytes, out: MutStat, flags: u64) : u64 uses [Io] :=
+  try Io.fstatat(dir, name, out, flags)
+  catch Io.Missing then 9 catch Io.Denied then 10 catch Io.Invalid then 14 catch Io.Failure then 12
 
 -- File type (4 directory, 8 regular, 10 symbolic link, ...) or 0; the rest goes to the F_ slots.
 def statFd(a: MutBytes, fd: u64) : u64 uses [Io]
   requires byteLen(a) >= AR()
 :=
   let st := statNew();
-  let rc := try Io.fstat(fd, mutStat(st)) catch Io.Invalid then 1 catch Io.Failure then 1;
-  if rc != 0 then 0 else (
+  if fstatErr(fd, mutStat(st)) != 0 then 0 else (
     let s := byteSet64(a, F_SIZE(), statSize(st));
     let d := byteSet64(a, F_DEV(), statDev(st));
     let i := byteSet64(a, F_INO(), statIno(st));
@@ -420,8 +433,7 @@ def statAt(a: MutBytes, dir: u64, name: Bytes, follow: u64) : u64 uses [Io]
 :=
   let c := byteSet64(a, F_ERR(), 0);
   let st := statNew();
-  let rc := try Io.fstatat(dir, name, mutStat(st), if follow != 0 then 0 else Io.AT_SYMLINK_NOFOLLOW)
-            catch Io.Missing then 9 catch Io.Denied then 10 catch Io.Invalid then 11 catch Io.Failure then 12;
+  let rc := fstatatErr(dir, name, mutStat(st), if follow != 0 then 0 else Io.AT_SYMLINK_NOFOLLOW);
   if rc != 0 then setErr(a, rc) else (
     let d := byteSet64(a, F_DEV(), statDev(st));
     let i := byteSet64(a, F_INO(), statIno(st));
@@ -535,17 +547,12 @@ partial def setDirs(a: MutBytes, v: Bytes) : u64 uses [Io]
   else if isStr(v, lit("skip")) then (let u := seti(a, O_RECUR(), 0); seti(a, O_DIRS(), 1))
   else if isStr(v, lit("recurse")) then seti(a, O_RECUR(), if old = 0 then 1 else old)
   else (
-    let u := sayName(v, lit("invalid argument for '--directories'\n"));
-    usage(a)
+    let u := say(lit("invalid argument '"));
+    let x := writeOnce(Io.stderr, v);
+    let y := writeOnce(Io.stderr, lit("' for '--directories'\nValid arguments are:\n  - 'read'\n  - 'recurse'\n  - 'skip'\n"));
+    let w := usage(a);
+    seti(a, P_FAIL(), 3)
   )
-
-partial def setColor(a: MutBytes, v: Bytes) : u64 uses [Io]
-  requires byteLen(a) >= AR()
-:=
-  if byteLen(v) = 0 || isStr(v, lit("auto")) || isStr(v, lit("never")) || isStr(v, lit("tty")) || isStr(v, lit("if-tty"))
-     || isStr(v, lit("no")) || isStr(v, lit("none")) then seti(a, O_COLOR(), 0)
-  else if isStr(v, lit("always")) || isStr(v, lit("yes")) || isStr(v, lit("force")) then seti(a, O_COLOR(), 1)
-  else badArg(a, lit("invalid --color argument\n"))
 
 partial def printVersion(a: MutBytes) : u64 uses [Io]
   requires byteLen(a) >= AR()
@@ -559,6 +566,14 @@ partial def printHelp(a: MutBytes) : u64 uses [Io]
   let u := writeOnce(Io.stdout, lit("Usage: fgrep [OPTION]... PATTERNS [FILE]...\nSearch for PATTERNS in each FILE.\nExample: fgrep -i 'hello world' menu.h main.c\nPATTERNS can contain multiple patterns separated by newlines.\n\nPattern selection and interpretation:\n  -E, --extended-regexp     PATTERNS are extended regular expressions\n  -F, --fixed-strings       PATTERNS are strings\n  -G, --basic-regexp        PATTERNS are basic regular expressions\n  -e, --regexp=PATTERNS     use PATTERNS for matching\n  -f, --file=FILE           take PATTERNS from FILE\n  -i, --ignore-case         ignore case distinctions in patterns and data\n      --no-ignore-case      do not ignore case distinctions (default)\n  -w, --word-regexp         match only whole words\n  -x, --line-regexp         match only whole lines\n  -z, --null-data           a data line ends in 0 byte, not newline\n\nMiscellaneous:\n  -s, --no-messages         suppress error messages\n  -v, --invert-match        select non-matching lines\n  -V, --version             display version information and exit\n      --help                display this help text and exit\n\nOutput control:\n  -m, --max-count=NUM       stop after NUM selected lines\n  -b, --byte-offset         print the byte offset with output lines\n  -n, --line-number         print line number with output lines\n      --line-buffered       flush output on every line\n  -H, --with-filename       print file name with output lines\n  -h, --no-filename         suppress the file name prefix on output\n      --label=LABEL         use LABEL as the standard input file name prefix\n  -o, --only-matching       show only nonempty parts of lines that match\n  -q, --quiet, --silent     suppress all normal output\n"));
   let w := writeOnce(Io.stdout, lit("      --binary-files=TYPE   assume that binary files are TYPE;\n                            TYPE is 'binary', 'text', or 'without-match'\n  -a, --text                equivalent to --binary-files=text\n  -I                        equivalent to --binary-files=without-match\n  -d, --directories=ACTION  how to handle directories;\n                            ACTION is 'read', 'recurse', or 'skip'\n  -D, --devices=ACTION      how to handle devices, FIFOs and sockets;\n                            ACTION is 'read' or 'skip'\n  -r, --recursive           like --directories=recurse\n  -R, --dereference-recursive  likewise, but follow all symlinks\n      --include=GLOB        search only files that match GLOB (a file pattern)\n      --exclude=GLOB        skip files that match GLOB\n      --exclude-from=FILE   skip files that match any file pattern from FILE\n      --exclude-dir=GLOB    skip directories that match GLOB\n  -L, --files-without-match  print only names of FILEs with no selected lines\n  -l, --files-with-matches  print only names of FILEs with selected lines\n  -c, --count               print only a count of selected lines per FILE\n  -T, --initial-tab         make tabs line up (if needed)\n  -Z, --null                print 0 byte after FILE name\n\nContext control:\n  -B, --before-context=NUM  print NUM lines of leading context\n  -A, --after-context=NUM   print NUM lines of trailing context\n  -C, --context=NUM         print NUM lines of output context\n  -NUM                      same as --context=NUM\n      --group-separator=SEP  print SEP on line between matches with context\n      --no-group-separator  do not print separator for matches with context\n\nWhen FILE is '-', read standard input.  With no FILE, read '.' if\nrecursive, '-' otherwise.  With fewer than two FILEs, assume -h.\nExit status is 0 if any line is selected, 1 otherwise;\nif any error occurs and -q is not given, the exit status is 2.\n"));
   seti(a, P_FAIL(), 2)
+
+partial def setColor(a: MutBytes, v: Bytes) : u64 uses [Io]
+  requires byteLen(a) >= AR()
+:=
+  if byteLen(v) = 0 || isStr(v, lit("auto")) || isStr(v, lit("never")) || isStr(v, lit("tty")) || isStr(v, lit("if-tty"))
+     || isStr(v, lit("no")) || isStr(v, lit("none")) then seti(a, O_COLOR(), 0)
+  else if isStr(v, lit("always")) || isStr(v, lit("yes")) || isStr(v, lit("force")) then seti(a, O_COLOR(), 1)
+  else printHelp(a)   -- as GNU grep does
 
 -- Options without an argument. Ids are the short letters; long-only options use other characters.
 partial def setFlag(a: MutBytes, id: u64) : u64 uses [Io]
@@ -613,18 +628,18 @@ partial def slurpLoop(a: MutBytes, fd: u64, b: ByteBuf, used: u64) : ByteBuf use
 partial def slurp(a: MutBytes, path: Bytes) : ByteBuf uses [Io]
   requires byteLen(a) >= AR()
 :=
-  if isStr(path, lit("-")) then slurpLoop(a, Io.stdin, byteBuf(0), 0) else
-  let fd := openAt(a, Io.cwd, path, Io.O_RDONLY);
+  let std := isStr(path, lit("-"));
+  let z := byteSet64(a, F_ERR(), 0);
+  let fd := if std then Io.stdin else openAt(a, Io.cwd, path, Io.O_RDONLY);
+  let opened := byteGet64(a, F_ERR()) = 0;
+  let d := if opened && statFd(a, fd) = 4 then setErr(a, 13) else 0;
+  let b := if byteGet64(a, F_ERR()) = 0 then slurpLoop(a, fd, byteBuf(0), 0) else byteBuf(0);
+  let c := if opened && !std then closeFile(fd) else 0;
   let e := byteGet64(a, F_ERR());
-  if e != 0 then (
-    let s := sayAll(errText(e, app(app(app(byteBuf(0), lit("fgrep: ")), path), lit(": "))), 0);
-    let u := seti(a, P_FAIL(), 1);
-    byteBuf(0)
-  ) else (
-    let b := slurpLoop(a, fd, byteBuf(0), 0);
-    let c := closeFile(fd);
-    b
-  )
+  if e = 0 then b else
+  let s := sayAll(errText(e, app(app(app(byteBuf(0), lit("fgrep: ")), path), lit(": "))), 0);
+  let u := seti(a, P_FAIL(), 1);
+  b
 
 partial def trimEnd(b: Bytes, lo: u64, hi: u64) : u64 :=
   if hi <= lo then lo else
@@ -1299,7 +1314,7 @@ partial def linesDiffer(p: Bytes, first: u64, o: u64) : bool :=
 partial def allPlain(p: Bytes, o: u64, kind: u64) : bool :=
   if o >= byteLen(p) || kind = 2 then true else
   let stop := byteFind(p, o, byteLen(p), 10);
-  plainText(p, o, stop, kind = 1) && allPlain(p, Bit.add(stop, 1), kind)
+  if !plainText(p, o, stop, kind = 1) then false else allPlain(p, Bit.add(stop, 1), kind)
 
 -- Parse every line of p; the trees become siblings of the list whose tail is `tail`. Returns the head.
 partial def parseAll(a: MutBytes, p: Bytes, o: u64, head: u64, tail: u64) : u64 uses [Io]
@@ -1499,12 +1514,65 @@ def CM_NODE() : u64 := 0
 def CM_SEQ() : u64 := 1
 def CM_ALT() : u64 := 2
 def CM_REP() : u64 := 3
+def CM_TREE() : u64 := 4
+def CM_BRANCH() : u64 := 5
+def CM_ITEMS() : u64 := 6
+
+-- Long lists of branches share their common beginnings, so that few nodes are alive at a time. What can
+-- follow a node is then a chain: splits, each with one successor, and the last successor.
+def CHAIN_MAX() : u64 := 1024
+-- The planner keeps this many sources, at least one per branch (section 10).
+def SRC_MAX() : u64 := 128
+
+partial def manyBranches(a: MutBytes, n: u64, limit: u64) : bool
+  requires byteLen(a) >= AR()
+:=
+  -- back-references need each branch as written
+  if n = 0 || byteGet64(a, P_BREF()) != 0 then false else
+  if limit <= 1 then true else manyBranches(a, nNext(a, n), limit - 1)
+
+def sameSet(a: MutBytes, s: u64, t: u64) : bool :=
+  s = t || (g64(a, s) = g64(a, t) && g64(a, Bit.add(s, 8)) = g64(a, Bit.add(t, 8))
+            && g64(a, Bit.add(s, 16)) = g64(a, Bit.add(t, 16)) && g64(a, Bit.add(s, 24)) = g64(a, Bit.add(t, 24)))
+
+-- The successor in chain v that waits for the same byte, set or assertion, or 0.
+partial def findChild(a: MutBytes, v: u64, op: u64, x: u64, fuel: u64) : u64 :=
+  if v = 0 || fuel = 0 then 0 else
+  let link := g32(a, v) = Q_SPLIT();
+  let c := if link then qOut(a, v) else v;
+  if g32(a, c) = op && (qX(a, c) = x || (op = Q_SET() && sameSet(a, qX(a, c), x))) then c else
+  if link then findChild(a, qAlt(a, v), op, x, fuel - 1) else 0
+
+partial def hasChild(a: MutBytes, v: u64, c: u64, fuel: u64) : bool :=
+  if v = 0 || fuel = 0 then false else
+  if g32(a, v) != Q_SPLIT() then v = c else
+  if qOut(a, v) = c then true else hasChild(a, qAlt(a, v), c, fuel - 1)
+
+-- Add c to the chain that node q leads to.
+def addChild(a: MutBytes, q: u64, c: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  let v := qOut(a, q);
+  if v = 0 then setOut(a, q, c) else
+  let s := mkQ(a, Q_SPLIT(), 0);
+  let t := setOut(a, s, c);
+  let u := setAlt(a, s, v);
+  setOut(a, q, s)
+
+-- Append the siblings from n on to the item array; false if there is no room.
+partial def pushList(a: MutBytes, n: u64) : bool :=
+  if n = 0 then true else
+  if itemCount(a) >= ITEM_MAX() then false else
+  let u := pushItem(a, n);
+  pushList(a, nNext(a, n))
 
 -- Compile a tree. what = CM_NODE: node n. CM_SEQ: siblings from n after fragment f. CM_ALT: siblings
 -- from n become a chain of splits whose branches lead to node f; k = chain start << 32 | last split;
 -- returns the chain start. CM_REP: copies of n still to append to f,
 -- k = min | max << 16 | copies made << 32. flags: 1 reversed, 2 record the entries of
--- branches and of the items of their sequences.
+-- branches and of the items of their sequences. CM_TREE: like CM_ALT, with shared beginnings; returns
+-- the start. CM_BRANCH: enter the siblings from n into the tree at node k. CM_ITEMS: enter n items of
+-- the array, k = first item << 32 | node to continue from; f is the end as for CM_ALT.
 partial def compile(a: MutBytes, what: u64, n: u64, f: u64, k: u64, flags: u64) : u64
   requires byteLen(a) >= AR()
 :=
@@ -1552,6 +1620,35 @@ partial def compile(a: MutBytes, what: u64, n: u64, f: u64, k: u64, flags: u64) 
       let w := setAlt(a, s, e);
       compile(a, CM_REP(), n, join(a, f, frag(s, e), rev), k2, flags)
     )
+  ) else if what = CM_TREE() then (
+    let root := mkQ(a, Q_JUMP(), 0);
+    let u := compile(a, CM_BRANCH(), n, f, root, flags);
+    root
+  ) else if what = CM_BRANCH() then (
+    if n = 0 then 0 else
+    let base := itemCount(a);
+    let top := Bit.add(frame(0), 16);
+    let fits := nOp(a, n) = T_CAT() && pushList(a, nX(a, n));
+    -- anything else is one item; nesting is limited, so the array has room for it
+    let u := if fits then 0 else (let x := p32(a, itemSlot(base), n); p64(a, top, Bit.add(base, 1)));
+    let v := compile(a, CM_ITEMS(), Bit.sub(itemCount(a), base), f, frag(base, k), flags);
+    let w := p64(a, top, base);
+    compile(a, CM_BRANCH(), nNext(a, n), f, k, flags)
+  ) else if what = CM_ITEMS() then (
+    let q := fEx(k);
+    if n = 0 then (if hasChild(a, qOut(a, q), f, CHAIN_MAX()) then 0 else addChild(a, q, f)) else
+    let first := fIn(k);
+    let item := g32(a, itemSlot(if rev then Bit.add(first, n - 1) else first));
+    let rest := if rev then first else Bit.add(first, 1);
+    let op := nOp(a, item);
+    let same := if op = T_BYTE() then Q_BYTE() else if op = T_SET() then Q_SET() else if op = T_ASSERT() then Q_ASSERT() else 0;
+    let old := if same = 0 then 0 else findChild(a, qOut(a, q), same, nX(a, item), CHAIN_MAX());
+    if old != 0 then compile(a, CM_ITEMS(), n - 1, f, frag(rest, old), flags) else
+    let g := compile(a, CM_NODE(), item, 0, 0, flags);
+    -- the jump keeps splits inside the item from being taken for a chain
+    let c := if same != 0 then fIn(g) else (let j := mkQ(a, Q_JUMP(), 0); let t := setOut(a, j, fIn(g)); j);
+    let u := addChild(a, q, c);
+    compile(a, CM_ITEMS(), n - 1, f, frag(rest, fEx(g)), flags)
   ) else (
     let op := nOp(a, n);
     let x := nX(a, n);
@@ -1562,7 +1659,7 @@ partial def compile(a: MutBytes, what: u64, n: u64, f: u64, k: u64, flags: u64) 
     else if op = T_CAT() then compile(a, CM_SEQ(), x, 0, 0, flags)
     else if op = T_ALT() then (
       let e := mkQ(a, Q_JUMP(), 0);
-      frag(compile(a, CM_ALT(), x, e, 0, flags), e)
+      frag(if manyBranches(a, x, 16) then compile(a, CM_TREE(), x, e, 0, Bit.and(flags, 1)) else compile(a, CM_ALT(), x, e, 0, flags), e)
     )
     else if op = T_REP() then (
       let g := compile(a, CM_REP(), x, 0, nY(a, n), Bit.and(flags, 1));
@@ -1583,7 +1680,11 @@ partial def compileList(a: MutBytes, head: u64, flags: u64) : u64
   requires byteLen(a) >= AR()
 :=
   let acc := mkQ(a, Q_ACCEPT(), 0);
-  let start := compile(a, CM_ALT(), head, acc, 0, flags);
+  let z := p64(a, Bit.add(frame(0), 16), 0);
+  -- the planner looks at the entries of single branches, but gives up when there are that many
+  let many := manyBranches(a, head, SRC_MAX());
+  let start := if many then compile(a, CM_TREE(), head, acc, 0, Bit.and(flags, 1)) else compile(a, CM_ALT(), head, acc, 0, flags);
+  let v := if many then byteSet64(a, L_NG(), SRC_MAX()) else 0;
   let u := byteSet64(a, Q_ACC(), acc);
   start
 
@@ -1630,7 +1731,9 @@ def M_ISREV() : u64 := 160
 def M_STATES() : u64 := 168
 def M_FLUSHES() : u64 := 176
 def M_STARTS() : u64 := 184    -- cached start rows by previous-byte kind and floating flag
+def M_MAX() : u64 := 232       -- most states kept; the hash table has twice as many slots
 def STATES_MAX() : u64 := 8192
+def STATES_BIG() : u64 := 32768  -- for patterns with thousands of nodes
 
 def mg(a: MutBytes, m: u64, f: u64) : u64
   requires byteLen(a) >= AR() && m <= 70000 && f <= 248
@@ -1747,7 +1850,7 @@ partial def flushStates(a: MutBytes, m: u64) : u64
   let u2 := ms(a, m, M_STATES(), 0);
   let u3 := ms(a, m, M_FLUSHES(), Bit.add(mg(a, m, M_FLUSHES()), 1));
   let h := mg(a, m, M_HASH());
-  let u4 := zero64(a, h, Bit.add(h, 65536));
+  let u4 := zero64(a, h, Bit.add(h, Bit.mul(mg(a, m, M_MAX()), 8)));
   zero64(a, m + M_STARTS(), m + M_STARTS() + 48)
 
 partial def unknownRow(a: MutBytes, o: u64, stop: u64) : u64 :=
@@ -1759,7 +1862,7 @@ partial def unknownRow(a: MutBytes, o: u64, stop: u64) : u64 :=
 partial def internLoop(a: MutBytes, m: u64, slot: u64, flags: u64, n: u64) : u64
   requires byteLen(a) >= AR() && m <= 70000
 :=
-  let h := Bit.add(mg(a, m, M_HASH()), Bit.mul(Bit.and(slot, 16383), 4));
+  let h := Bit.add(mg(a, m, M_HASH()), Bit.mul(Bit.and(slot, Bit.sub(Bit.mul(mg(a, m, M_MAX()), 2), 1)), 4));
   let id := g32(a, h);
   let list := mg(a, m, M_LIST());
   let size := Bit.mul(n, 4);
@@ -1795,7 +1898,7 @@ partial def intern(a: MutBytes, m: u64, flags: u64) : u64
   let size := Bit.mul(n, 4);
   let full := Bit.add(mg(a, m, M_ROWTOP()), rowBytes(a, m)) > mg(a, m, M_ROWHI())
               || Bit.add(mg(a, m, M_POOLTOP()), size) > mg(a, m, M_POOLHI())
-              || mg(a, m, M_STATES()) >= STATES_MAX();
+              || mg(a, m, M_STATES()) >= mg(a, m, M_MAX());
   let u := if full then flushStates(a, m) else 0;
   let h := hashSet(a, list, Bit.add(list, size), flags);
   internLoop(a, m, Bit.xor(h, Bit.shr(h, 17)), flags, n)
@@ -1950,6 +2053,45 @@ partial def nextMark(a: MutBytes, i: u64, stop: u64) : u64 :=
   if i >= stop || i >= byteLen(a) then stop else
   if byteGet(a, i) != 0 then i else nextMark(a, i + 1, stop)
 
+-- Like markRun without marks, from i down to lo.
+partial def backRun(a: MutBytes, b: Bytes, i: u64, lo: u64, s: u64, cm: u64) : u64
+  requires byteLen(a) >= 9437184 && s < 8388608 && lo >= 1 && i <= byteLen(b) && cm <= 130000
+:=
+  if i <= lo then leave(a, i, s, 0, 0) else
+  let n := byteGet32(a, s + byteGet(a, cm + byteGet(b, i - 1)) * 4);
+  if n >= 2147483648 then leave(a, i, s, 0, 1) else
+  backRun(a, b, i - 1, lo, Bit.and(n, 8388607), cm)
+
+-- Row of the backward automaton at `lo`, coming from row s at i.
+partial def skipBack(a: MutBytes, b: Bytes, i: u64, lo: u64, s: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  let cm := mg(a, M_REV(), M_CM());
+  if i <= lo || s >= 8388608 || lo < 1 || i > byteLen(b) || cm > 130000 then s else
+  let r := backRun(a, b, i, lo, s, cm);
+  let j := byteGet64(a, X_POS());
+  let t := byteGet64(a, X_ROW());
+  if r = 0 || j <= lo || j > i then t else
+  let n := fillEntry(a, M_REV(), t, g8(a, cm + at(b, j - 1)));
+  skipBack(a, b, j - 1, lo, Bit.and(n, 8388607))
+
+-- First position from p on where a match can start, or le. The marks cover a part of a very long line,
+-- so moving on to the next part walks back from the line end again.
+partial def nextStart(a: MutBytes, b: Bytes, p: u64, le: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  let lo := byteGet64(a, G_MARKS());
+  let hi := if Bit.sub(le, lo) < MARK_CAP() then le else Bit.add(lo, MARK_CAP() - 1);
+  if p >= le then le else
+  if p >= lo && p < hi then (
+    let s := Bit.add(lo, Bit.sub(nextMark(a, Bit.add(MARK_LO(), Bit.sub(p, lo)), Bit.add(MARK_LO(), Bit.sub(hi, lo))), MARK_LO()));
+    if s < hi then s else nextStart(a, b, hi, le)
+  ) else
+  let u := byteSet64(a, G_MARKS(), p);
+  let end0 := if Bit.sub(le, p) < MARK_CAP() then le else Bit.add(p, MARK_CAP() - 1);
+  let v := markStarts(a, b, end0, p, skipBack(a, b, le, end0, startRow(a, M_REV(), 2, 1)));
+  nextStart(a, b, p, le)
+
 -- Byte classes: bytes that no part of the NFA tells apart share a table column.
 -- Work arrays: class of each byte at K_CLS, renumbering maps at K_MAP and K_MAP2, single bytes at K_ONE.
 def K_MAP() : u64 := 70144
@@ -2019,8 +2161,11 @@ partial def makeDfa(a: MutBytes, m: u64, index: u64, start: u64, lo: u64, hi: u6
   requires byteLen(a) >= AR() && m <= 70000 && index <= 2
 :=
   let nodes := Bit.add(Bit.shr(Bit.sub(hi, lo), 4), 2);
-  let info := mem;
-  let stamp := Bit.add(info, 131072);
+  let big := nodes > 4096;
+  let most := if big then STATES_BIG() else STATES_MAX();
+  -- the big hash table does not fit in the fixed part
+  let info := if big then Bit.add(mem, Bit.mul(most, 8)) else mem;
+  let stamp := Bit.add(info, Bit.mul(most, 16));
   let list := Bit.add(stamp, Bit.mul(nodes, 4));
   let res := Bit.add(list, Bit.mul(nodes, 4));
   let stack := Bit.add(res, Bit.mul(nodes, 4));
@@ -2034,7 +2179,8 @@ partial def makeDfa(a: MutBytes, m: u64, index: u64, start: u64, lo: u64, hi: u6
   let u5 := ms(a, m, M_INFO(), info);
   let u6 := ms(a, m, M_POOLLO(), pool);
   let u7 := ms(a, m, M_POOLHI(), top);
-  let u8 := ms(a, m, M_HASH(), 655360 + index * 65536);
+  let u8 := ms(a, m, M_HASH(), if big then mem else 655360 + index * 65536);
+  let v6 := ms(a, m, M_MAX(), most);
   let u9 := ms(a, m, M_STAMP(), Bit.sub(stamp, Bit.shr(lo, 2)));
   let v0 := ms(a, m, M_LIST(), list);
   let v1 := ms(a, m, M_RES(), res);
@@ -2139,7 +2285,7 @@ partial def sameLetters(b: Bytes, x: u64, y: u64, n: u64) : bool :=
   sameLetters(b, Bit.add(x, 1), Bit.add(y, 1), n - 1)
 
 -- Continue at node q and position pos; q = 0 resumes the newest record. Returns the largest accepting
--- position + 1 found, with best as the start value; with O_ONLY off the first one ends the search.
+-- position + 1 found, with best as the start value; with G_SHOW off the first one ends the search.
 partial def btRun(a: MutBytes, b: Bytes, q: u64, pos: u64, sp: u64, best: u64, le: u64) : u64
   requires byteLen(a) >= AR()
 :=
@@ -2159,7 +2305,7 @@ partial def btRun(a: MutBytes, b: Bytes, q: u64, pos: u64, sp: u64, best: u64, l
   let out := qOut(a, q);
   if op = Q_ACCEPT() then (
     let top := if Bit.add(pos, 1) > best then Bit.add(pos, 1) else best;
-    if pos >= le || byteGet64(a, O_ONLY()) = 0 then top else btRun(a, b, 0, 0, sp, top, le)
+    if pos >= le || byteGet64(a, G_SHOW()) = 0 then top else btRun(a, b, 0, 0, sp, top, le)
   )
   else if op = Q_BYTE() || op = Q_SET() then (
     let c := at(b, pos);
@@ -2477,7 +2623,6 @@ partial def anySelected(a: MutBytes, b: Bytes, pos: u64, stop: u64) : bool
 -- match to position 0, or NONE if it varies; position 0 is one byte before the match when the branch
 -- starts with a boundary assertion.
 def SRC() : u64 := 311296
-def SRC_MAX() : u64 := 128
 def RUN_MAX() : u64 := 20
 def SAMPLE_MAX() : u64 := 4096
 def BYTES() : u64 := 74496        -- u32: sample count of each byte
@@ -2541,26 +2686,25 @@ def addSide(a: MutBytes, d: u64, side: u64) : u64
   else orSet(a, d, Bit.xor(WORD0(), every), Bit.xor(WORD1(), every), every)
 
 -- Length of every match of tree n, or NONE if lengths differ. what: 0 this node, 1 it and its later
--- siblings in sequence, 2 it and its later siblings as alternatives.
-partial def fixedLen(a: MutBytes, n: u64, what: u64) : u64 :=
-  if n = 0 then 0 else
+-- siblings in sequence, acc = length before them, 2 it and its later siblings as alternatives to
+-- something of length acc.
+partial def fixedLen(a: MutBytes, n: u64, what: u64, acc: u64) : u64 :=
+  if n = 0 || acc >= NONE() then acc else
   let op := nOp(a, n);
   let x := nX(a, n);
   let own := if op = T_BYTE() || op = T_SET() then 1
              else if op = T_EMPTY() || op = T_ASSERT() then 0
-             else if op = T_CAT() then fixedLen(a, x, 1)
-             else if op = T_ALT() then fixedLen(a, x, 2)
-             else if op = T_GROUP() then fixedLen(a, x, 0)
+             else if op = T_CAT() then fixedLen(a, x, 1, 0)
+             else if op = T_ALT() then fixedLen(a, nNext(a, x), 2, fixedLen(a, x, 0, 0))
+             else if op = T_GROUP() then fixedLen(a, x, 0, 0)
              else if op = T_REP() then (
                let lo := Bit.and(nY(a, n), 65535);
-               let k := fixedLen(a, x, 0);
+               let k := fixedLen(a, x, 0, 0);
                if k = 0 then 0 else if k >= NONE() || lo != Bit.shr(nY(a, n), 16) then NONE() else Bit.mul(k, lo)
              )
              else NONE();
-  let next := nNext(a, n);
-  if what = 0 || next = 0 || own >= NONE() then own else
-  let rest := fixedLen(a, next, what);
-  if rest >= NONE() then NONE() else if what = 1 then Bit.add(own, rest) else if own = rest then own else NONE()
+  if what = 0 || own >= NONE() then own else
+  fixedLen(a, nNext(a, n), what, if what = 1 then Bit.add(acc, own) else if own = acc then acc else NONE())
 
 partial def hasAccept(a: MutBytes, o: u64, stop: u64) : bool :=
   if o >= stop then false else
@@ -2643,7 +2787,7 @@ partial def branchSources(a: MutBytes, item: u64, branch: u64, dist: u64, fresh:
   let assert := nOp(a, item) = T_ASSERT();
   let first := if fresh && dist = 0 && assert then leftSide(nX(a, item)) else 0;
   let u := if start then addSource(a, branch, g32(a, Bit.add(item, 16)), dist, first, last) else 0;
-  let len := fixedLen(a, item, 0);
+  let len := fixedLen(a, item, 0, 0);
   let next := if dist >= NONE() || len >= NONE() then NONE() else Bit.add(dist, len);
   let since2 := if start then 1 else Bit.add(since, 1);
   let count2 := if start then Bit.add(count, 1) else count;
@@ -3075,16 +3219,67 @@ partial def putSpan(a: MutBytes, io: ByteBuf, lo: u64, hi: u64) : ByteBuf uses [
     i2
   )
 
+-- GNU grep's default colors: matches are 01;31, the rest has two digits.
+def MATCH() : u64 := 0
+def NAME() : u64 := 35
+def NUMBER() : u64 := 32
+def MARK() : u64 := 36
+
+-- With --color=always, start text in the given color.
+def paint(a: MutBytes, hue: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  if byteGet64(a, O_COLOR()) = 0 then 0 else
+  let u0 := putByte(a, 27);
+  let u1 := putByte(a, 91);
+  let u2 := if hue != MATCH() then 0 else (let v0 := putByte(a, 48); let v1 := putByte(a, 49); putByte(a, 59));
+  let n := if hue != MATCH() then hue else 31;
+  let u3 := putByte(a, 48 + n / 10);
+  let u4 := putByte(a, 48 + n % 10);
+  let u5 := putByte(a, 109);
+  let u6 := putByte(a, 27);
+  let u7 := putByte(a, 91);
+  putByte(a, 75)
+
+-- Go back to the terminal's own color.
+def unpaint(a: MutBytes) : u64
+  requires byteLen(a) >= AR()
+:=
+  if byteGet64(a, O_COLOR()) = 0 then 0 else
+  let u0 := putByte(a, 27);
+  let u1 := putByte(a, 91);
+  let u2 := putByte(a, 109);
+  let u3 := putByte(a, 27);
+  let u4 := putByte(a, 91);
+  putByte(a, 75)
+
+def putMark(a: MutBytes, c: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  let p := paint(a, MARK());
+  let u := putByte(a, c);
+  unpaint(a)
+
 -- The file name and the byte after it.
 partial def putName(a: MutBytes, sep: u64) : u64
   requires byteLen(a) >= AR()
 :=
+  let p := paint(a, NAME());
   let n := byteGet64(a, F_NAME());
   let o := byteGet64(a, G_OUT());
   if n > NAME_CAP() || o > OUT_CAP() || o + n > OUT_CAP() then 0 else
   let c := moveDown(a, NAME_LO(), NAME_LO() + n, OUT_LO() + o);
   let u := byteSet64(a, G_OUT(), o + n);
-  putByte(a, if byteGet64(a, O_NAMESEP()) = 0 then 0 else sep)
+  let q := unpaint(a);
+  if byteGet64(a, O_NAMESEP()) = 0 then putByte(a, 0) else if sep = 10 then putByte(a, 10) else putMark(a, sep)
+
+partial def putNumber(a: MutBytes, n: u64, width: u64, sep: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  let p := paint(a, NUMBER());
+  let k := putNum(a, n, width);
+  let q := unpaint(a);
+  putMark(a, sep)
 
 -- Lines before position p, counted from the last position asked for.
 partial def linesBefore(a: MutBytes, b: Bytes, p: u64) : u64
@@ -3105,17 +3300,11 @@ partial def putPrefix(a: MutBytes, io: ByteBuf, p: u64, empty: bool, sep: u64) :
   requires byteLen(a) >= AR()
 :=
   if !hasPrefix(a) then io else
-  let i2 := room(a, io, Bit.add(byteGet64(a, F_NAME()), 128));
+  let i2 := room(a, io, Bit.add(byteGet64(a, F_NAME()), 256));
   let width := if byteGet64(a, O_TAB()) = 0 then 0 else digitCount(Bit.add(byteGet64(a, F_SIZE()), 1), 1);
   let n := if byteGet64(a, O_SHOWNAME()) != 0 then putName(a, sep) else 0;
-  let l := if byteGet64(a, O_NUM()) = 0 then 0 else (
-             let k := putNum(a, Bit.add(linesBefore(a, byteBufBytes(i2), p), 1), width);
-             putByte(a, sep)
-           );
-  let o := if byteGet64(a, O_BYTE()) = 0 then 0 else (
-             let k := putNum(a, Bit.add(byteGet64(a, F_BASE()), p), width);
-             putByte(a, sep)
-           );
+  let l := if byteGet64(a, O_NUM()) = 0 then 0 else putNumber(a, Bit.add(linesBefore(a, byteBufBytes(i2), p), 1), width, sep);
+  let o := if byteGet64(a, O_BYTE()) = 0 then 0 else putNumber(a, Bit.add(byteGet64(a, F_BASE()), p), width, sep);
   let t := if byteGet64(a, O_TAB()) != 0 && !empty then putByte(a, 9) else 0;
   i2
 
@@ -3134,27 +3323,38 @@ partial def matchEnd(a: MutBytes, b: Bytes, p: u64, kind: u64, limit: u64, le: u
   if byteGet64(a, O_WORD()) = 0 || e < p || e > le || !isWord(at(b, e)) then e else
   if e = p || e - 1 < drop then 0 else matchEnd(a, b, p, kind, e - 1 - drop, le, drop)
 
--- Print each match of the line b[ls .. le) on its own line. `cur` is where the search for the next one
--- starts and p the first candidate not tried yet; marks say where a match can start.
-partial def putMatches(a: MutBytes, io: ByteBuf, ls: u64, le: u64, cur: u64, p: u64, sep: u64) : ByteBuf uses [Io]
+-- b[lo .. hi) in the color of matches.
+partial def putMatch(a: MutBytes, io: ByteBuf, lo: u64, hi: u64) : ByteBuf uses [Io]
   requires byteLen(a) >= AR()
 :=
-  if p < ls || cur < ls || p >= le || byteGet64(a, G_HALT()) != 0 then io else
+  let i2 := room(a, io, 32);
+  let p := paint(a, MATCH());
+  let i3 := putSpan(a, i2, lo, hi);
+  let i4 := room(a, i3, 32);
+  let q := unpaint(a);
+  i4
+
+-- Print the matches of the line b[ls .. le): with -o each on its own line, otherwise colored inside the
+-- line, of which everything before `done` is printed. `cur` is where the search for the next match starts
+-- and p the first candidate not tried yet; marks say where a match can start.
+partial def putMatches(a: MutBytes, io: ByteBuf, ls: u64, le: u64, cur: u64, p: u64, sep: u64, done: u64) : ByteBuf uses [Io]
+  requires byteLen(a) >= AR()
+:=
+  let only := byteGet64(a, O_ONLY()) != 0;
+  if p < ls || cur < ls || p >= le || byteGet64(a, G_HALT()) != 0 then (if only then io else putSpan(a, io, done, Bit.add(le, 1))) else
   -- between plain strings GNU grep takes the end of the last match for the start of a word
   let plain := byteGet64(a, P_PLAIN()) != 0;
   let fresh := plain && p = cur && cur > ls && byteGet64(a, O_WORD()) != 0;
-  let s := if fresh || le - ls >= MARK_CAP() then p
-           else Bit.add(ls, Bit.sub(nextMark(a, MARK_LO() + (p - ls), MARK_LO() + (le - ls)), MARK_LO()));
-  if s < p || s >= le then io else
+  let s := if fresh then p else nextStart(a, byteBufBytes(io), p, le);
+  if s < p || s >= le then putMatches(a, io, ls, le, cur, le, sep, done) else
   let kind := if fresh then 0 else kindBefore(a, byteBufBytes(io), s);
   let e := matchEnd(a, byteBufBytes(io), s, kind, le, le, if plain then 0 else cur - ls);
-  if e < s || e > le then putMatches(a, io, ls, le, cur, s + 1, sep) else
-  if e = s then putMatches(a, io, ls, le, s + 1, s + 1, sep) else
-  let i2 := putPrefix(a, io, s, false, sep);
-  let i3 := putSpan(a, i2, s, e);
-  let i4 := room(a, i3, 1);
-  let n := putByte(a, byteGet64(a, O_EOL()));
-  putMatches(a, i4, ls, le, e, e, sep)
+  if e < s || e > le then putMatches(a, io, ls, le, cur, s + 1, sep, done) else
+  if e = s then putMatches(a, io, ls, le, s + 1, s + 1, sep, done) else
+  let i2 := if only then putPrefix(a, io, s, false, sep) else putSpan(a, io, done, s);
+  let i3 := putMatch(a, i2, s, e);
+  let n := if only then putByte(a, byteGet64(a, O_EOL())) else 0;
+  putMatches(a, i3, ls, le, e, e, sep, e)
 
 -- Print the line b[ls .. le); sep is ':' for selected lines and '-' for context.
 partial def putLine(a: MutBytes, io: ByteBuf, ls: u64, le: u64, sep: u64) : ByteBuf uses [Io]
@@ -3162,21 +3362,24 @@ partial def putLine(a: MutBytes, io: ByteBuf, ls: u64, le: u64, sep: u64) : Byte
 :=
   let u := byteSet64(a, F_LAST(), Bit.add(le, 1));
   if ls > le || le >= byteBufLen(io) then io else
+  let only := byteGet64(a, O_ONLY()) != 0;
+  let matches := (sep = 58) != (byteGet64(a, O_INVERT()) != 0);
   let i4 :=
-    if byteGet64(a, O_ONLY()) = 0 then (
+    if !only && (!matches || byteGet64(a, G_SHOW()) = 0) then (
       let i2 := putPrefix(a, io, ls, ls = le, sep);
       putSpan(a, i2, ls, le + 1)
     )
-    else if (sep = 58) = (byteGet64(a, O_INVERT()) != 0) then io   -- a line without a match
-    else if byteGet64(a, O_WHOLE()) != 0 then (
-      let i2 := putPrefix(a, io, ls, false, sep);
-      let i3 := room(a, putSpan(a, i2, ls, le + 1), 1);
-      let n := putByte(a, byteGet64(a, O_EOL()));
+    else if !matches then io
+    else if byteGet64(a, O_WHOLE()) != 0 && byteGet64(a, P_PLAIN()) = 0 then (
+      let i2 := putPrefix(a, io, ls, !only && ls = le, sep);
+      let i3 := putMatch(a, i2, ls, le + 1);
+      let n := if only then putByte(a, byteGet64(a, O_EOL())) else 0;
       i3
     )
     else (
-      let m := if le - ls < MARK_CAP() then markStarts(a, byteBufBytes(io), le, ls, startRow(a, M_REV(), 2, 1)) else 0;
-      putMatches(a, io, ls, le, ls, ls, sep)
+      let i2 := if only then io else putPrefix(a, io, ls, ls = le, sep);
+      let m := byteSet64(a, G_MARKS(), NONE());
+      putMatches(a, i2, ls, le, ls, ls, sep, ls)
     );
   if byteGet64(a, O_FLUSH()) != 0 then flushOut(a, i4) else i4
 
@@ -3252,11 +3455,13 @@ partial def putSeparator(a: MutBytes, io: ByteBuf) : ByteBuf uses [Io]
   requires byteLen(a) >= AR()
 :=
   let i2 := room(a, io, 8192);
+  let p := paint(a, MARK());
   let n := byteGet64(a, G_SEPLEN());
   let o := byteGet64(a, G_OUT());
   let u := if n = 0 then (let x := putByte(a, 45); putByte(a, 45))
            else if n > SEP_CAP() || o > OUT_CAP() || o + n > OUT_CAP() then 0
            else (let x := copySep(a, 0, n - 1, OUT_LO() + o); byteSet64(a, G_OUT(), o + n - 1));
+  let q := unpaint(a);
   let v := putByte(a, 10);
   i2
 
@@ -3381,8 +3586,10 @@ partial def search(a: MutBytes, io: ByteBuf, stop: u64, clean: u64) : ByteBuf us
   if byteGet64(a, O_FIRST()) != 0 || (byteGet64(a, F_BIN()) != 0 && byteGet64(a, O_COUNT()) = 0) then (
     let hit := byteGet64(a, F_LEFT()) != 0 && anySelected(a, byteBufBytes(io), pos, stop);
     let u := if hit then (let x := took(a, 1); let y := byteSet64(a, G_USED(), 1); byteSet64(a, F_STOP(), 1)) else 0;
+    -- context owed from before the NUL byte is still printed
+    let i2 := if hit then io else putPending(a, io, stop);
     let v := moveTo(a, stop, stop);
-    io
+    i2
   ) else if byteGet64(a, O_COUNT()) != 0 then (
     let u0 := byteSet64(a, F_DIRTY(), NONE());
     let u1 := byteSet64(a, F_CLEAN(), if checksLines(a) then clean else NONE());
@@ -3446,28 +3653,40 @@ partial def foundNul(a: MutBytes, io: ByteBuf, z: u64, stop: u64) : ByteBuf
   let u2 := zapNuls(byteBufMutBytes(io), z, stop, byteGet64(a, O_EOL()));
   io
 
+-- Search binary input. While trailing context is owed, this goes block by block like GNU grep: a match drops
+-- the context owed only from the block it is in.
+partial def searchBinary(a: MutBytes, io: ByteBuf, lo: u64, stop: u64) : ByteBuf uses [Io]
+  requires byteLen(a) >= AR()
+:=
+  let next := Bit.add(lo, BLOCK() - Bit.add(byteGet64(a, F_BASE()), lo) % BLOCK());
+  if byteGet64(a, F_PEND()) = 0 || next >= stop || next <= lo then searchTo(a, io, lo, stop) else
+  let i2 := searchTo(a, io, lo, next);
+  if byteGet64(a, F_STOP()) != 0 then i2 else searchBinary(a, i2, next, stop)
+
 -- Take in the new bytes b[lo .. stop).
 partial def digest(a: MutBytes, io: ByteBuf, lo: u64, stop: u64) : ByteBuf uses [Io]
   requires byteLen(a) >= AR()
 :=
   let eol := byteGet64(a, O_EOL());
-  if byteGet64(a, F_BIN()) != 0 then (let u := zapNuls(byteBufMutBytes(io), lo, stop, eol); searchTo(a, io, lo, stop)) else
+  if byteGet64(a, F_BIN()) != 0 then (let u := zapNuls(byteBufMutBytes(io), lo, stop, eol); searchBinary(a, io, lo, stop)) else
   if byteGet64(a, O_BINARY()) = 2 || eol = 0 || checksLines(a) then searchTo(a, io, lo, stop) else
   let old := byteGet64(a, F_UNSEEN());
   let from := if old != 0 then old else lo;
-  if ignoresNuls(a) && byteGet64(a, O_HASCTX()) = 0 && !seek(a, byteBufBytes(io), lo, stop) then (
+  -- with -I a NUL byte also takes back the lines selected before it
+  let waits := ignoresNuls(a) && byteGet64(a, O_HASCTX()) = 0 && (byteGet64(a, O_BINARY()) = 0 || byteGet64(a, F_HITS()) = 0);
+  if waits && !seek(a, byteBufBytes(io), lo, stop) then (
     let u := byteSet64(a, F_UNSEEN(), from);
     io
   ) else
   let u := byteSet64(a, F_UNSEEN(), 0);
   let z := byteFind(byteBufBytes(io), from, stop, 0);
   if z >= stop then searchTo(a, io, lo, stop) else
-  if byteGet64(a, O_BINARY()) = 1 then foundNul(a, io, z, stop) else
   -- lines complete before the block with the NUL byte count as text
   let start := Bit.sub(z, Bit.add(byteGet64(a, F_BASE()), z) % BLOCK());
   let i2 := searchTo(a, io, lo, if start > z then lo else start);
+  if byteGet64(a, F_STOP()) != 0 then i2 else
   let i3 := foundNul(a, i2, z, stop);
-  if byteGet64(a, F_STOP()) != 0 then i3 else searchTo(a, i3, lo, stop)
+  if byteGet64(a, F_STOP()) != 0 then i3 else searchBinary(a, i3, if start > z || start < lo then lo else start, stop)
 
 -- Make room for the next read. Bytes that go away are checked for NUL bytes first if they were not.
 partial def nextRoom(a: MutBytes, io: ByteBuf) : ByteBuf
@@ -3514,12 +3733,12 @@ partial def finishFile(a: MutBytes, io: ByteBuf) : ByteBuf uses [Io]
   if byteGet64(a, O_QUIET()) != 0 then io
   else if list != 0 then (
     if (hits != 0) != (list = 1) then io else
-    let i2 := room(a, io, Bit.add(byteGet64(a, F_NAME()), 2));
+    let i2 := room(a, io, Bit.add(byteGet64(a, F_NAME()), 32));
     let n := putName(a, 10);
     if byteGet64(a, O_FLUSH()) != 0 then flushOut(a, i2) else i2
   )
   else if byteGet64(a, O_COUNT()) != 0 then (
-    let i2 := room(a, io, Bit.add(byteGet64(a, F_NAME()), 32));
+    let i2 := room(a, io, Bit.add(byteGet64(a, F_NAME()), 64));
     let n := if byteGet64(a, O_SHOWNAME()) = 1 then putName(a, 58) else 0;
     let k := putNum(a, hits, 0);
     let e := putByte(a, 10);
@@ -3565,30 +3784,45 @@ partial def searchFile(a: MutBytes, io: ByteBuf, fd: u64) : ByteBuf uses [Io]
 -- Section 13: operands and directories
 -- ============================================================================
 
--- Closing bracket of a glob set whose first member is at i.
-partial def bracketEnd(g: Bytes, i: u64) : u64 :=
-  if i >= byteLen(g) then NONE() else
-  if at(g, i) = 91 && at(g, i + 1) = 58 then (
-    let e := closeSpecial(g, i, byteLen(g), 58);
-    if e >= NONE() then NONE() else bracketEnd(g, Bit.add(e, 2))
-  ) else
-  if at(g, i) = 93 then i else bracketEnd(g, i + 1)
+partial def allLower(g: Bytes, i: u64, stop: u64) : bool :=
+  if i >= stop then true else if !isLower(at(g, i)) then false else allLower(g, i + 1, stop)
 
--- Is c in the glob set g[i .. e)?
-partial def inGlobSet(g: Bytes, i: u64, e: u64, c: u64) : bool :=
-  if i >= e || e > byteLen(g) then false else
-  let b := at(g, i);
-  let d := at(g, i + 1);
-  let close := if b = 91 && d = 58 then closeSpecial(g, i, e, 58) else NONE();
-  if close < e then (
-    if inNamed(namedClass(g, Bit.add(i, 2), close), c) then true else inGlobSet(g, Bit.add(close, 2), e, c)
+-- Results of globSet: the set has no closing bracket, so its '[' is a plain character; or, as in glibc's
+-- fnmatch, it is malformed in a way that lets the whole pattern match nothing.
+def OPEN_SET() : u64 := NONE()
+def BAD_SET() : u64 := NONE() + 1
+
+-- One end of a range at i, a byte that may be written \c or [.c.]: the byte << 32 | the index after it, or BAD_SET.
+partial def globEnd(g: Bytes, i: u64, ge: u64) : u64 :=
+  let c := at(g, i);
+  let dotted := c = 91 && Bit.add(i, 1) < ge && at(g, Bit.add(i, 1)) = 46;
+  let k := if dotted then closeSpecial(g, Bit.add(i, 2), ge, 46) else 0;
+  if i >= ge || (c = 92 && Bit.add(i, 1) >= ge) || (dotted && k != Bit.add(i, 3)) then BAD_SET() else
+  let skip := if dotted then 2 else if c = 92 then 1 else 0;
+  Bit.or(Bit.shl(at(g, Bit.add(i, skip)), 32), Bit.add(i, if dotted then 5 else skip + 1))
+
+-- Is n in the glob set whose members start at i? Returns the index after the closing bracket times two, plus
+-- one if n was found, or one of the results above. first: a ']' here is a member.
+partial def globSet(g: Bytes, i: u64, ge: u64, first: bool, n: u64, hit: bool) : u64 :=
+  if i >= ge then (if hit then BAD_SET() else OPEN_SET()) else
+  let c := at(g, i);
+  let d := if Bit.add(i, 1) < ge then at(g, Bit.add(i, 1)) else 0;
+  if c = 93 && !first then Bit.add(Bit.mul(Bit.add(i, 1), 2), if hit then 1 else 0) else
+  let e := if c = 91 && d = 58 then closeSpecial(g, Bit.add(i, 2), ge, 58) else NONE();
+  if e < ge && allLower(g, Bit.add(i, 2), e) then (
+    let k := namedClass(g, Bit.add(i, 2), e);
+    if k = 0 && !hit then BAD_SET() else globSet(g, Bit.add(e, 2), ge, false, n, hit || inNamed(k, n))
   ) else
-  let esc := b = 92 && i + 1 < e;
-  let lo := if esc then d else b;
-  let j := Bit.add(i, if esc then 2 else 1);
-  if j < e && e - j > 1 && at(g, j) = 45 then (
-    if lo <= c && c <= at(g, Bit.add(j, 1)) then true else inGlobSet(g, Bit.add(j, 2), e, c)
-  ) else if lo = c then true else inGlobSet(g, j, e, c)
+  if c = 91 && d = 61 && Bit.add(i, 4) < ge && at(g, Bit.add(i, 3)) = 61 && at(g, Bit.add(i, 4)) = 93
+  then globSet(g, Bit.add(i, 5), ge, false, n, hit || n = at(g, Bit.add(i, 2))) else
+  let x := globEnd(g, i, ge);
+  if x = BAD_SET() then x else
+  let lo := Bit.shr(x, 32);
+  let j := Bit.and(x, 4294967295);
+  if Bit.add(j, 1) >= ge || at(g, j) != 45 || at(g, Bit.add(j, 1)) = 93 then globSet(g, j, ge, false, n, hit || n = lo) else
+  let y := globEnd(g, Bit.add(j, 1), ge);
+  if y = BAD_SET() then y else
+  globSet(g, Bit.and(y, 4294967295), ge, false, n, hit || (lo <= n && n <= Bit.shr(y, 32)))
 
 -- Shell pattern g[gi .. ge) against name bytes a[i .. stop). '*' also matches '/' and leading dots.
 -- star and mark: where to resume after the last '*'.
@@ -3598,13 +3832,12 @@ partial def glob(a: MutBytes, g: Bytes, gi: u64, ge: u64, i: u64, stop: u64, sta
   if c = 42 then glob(a, g, Bit.add(gi, 1), ge, i, stop, Bit.add(gi, 1), i) else
   if c = 256 && n = 256 then true else
   let neg := at(g, Bit.add(gi, 1)) = 33 || at(g, Bit.add(gi, 1)) = 94;
-  let first := Bit.add(gi, if neg then 2 else 1);
-  let e := if c = 91 then bracketEnd(g, Bit.add(first, 1)) else NONE();
-  let set := c = 91 && e < ge;
+  let set := if c = 91 && n < 256 then globSet(g, Bit.add(gi, if neg then 2 else 1), ge, true, n, false) else OPEN_SET();
   let esc := c = 92 && Bit.add(gi, 1) < ge;
   let ok := n < 256 && c < 256
-            && (if set then inGlobSet(g, first, e, n) != neg else if esc then at(g, Bit.add(gi, 1)) = n else c = 63 || c = n);
-  if ok then glob(a, g, if set then Bit.add(e, 1) else Bit.add(gi, if esc then 2 else 1), ge, Bit.add(i, 1), stop, star, mark)
+            && (if set < OPEN_SET() then (Bit.and(set, 1) != 0) != neg else if set = BAD_SET() then false
+                else if esc then at(g, Bit.add(gi, 1)) = n else c = 63 || c = n);
+  if ok then glob(a, g, if set < OPEN_SET() then Bit.shr(set, 1) else Bit.add(gi, if esc then 2 else 1), ge, Bit.add(i, 1), stop, star, mark)
   else if star = 0 || mark >= stop then false
   else glob(a, g, star, ge, Bit.add(mark, 1), stop, star, Bit.add(mark, 1))
 
@@ -3614,8 +3847,17 @@ partial def nextSlash(a: MutBytes, i: u64, stop: u64) : u64 :=
 partial def trimSlash(g: Bytes, lo: u64, hi: u64) : u64 :=
   if hi > lo && at(g, hi - 1) = 47 then trimSlash(g, lo, hi - 1) else hi
 
+-- Does g[i .. ge) end in a backslash that escapes nothing? Such a pattern matches nothing if it has
+-- wildcards; without them the backslash stands for itself.
+partial def deadEnd(g: Bytes, i: u64, ge: u64, wild: bool) : bool :=
+  if i >= ge then false else
+  let c := at(g, i);
+  if c = 92 then (if Bit.add(i, 1) >= ge then wild else deadEnd(g, Bit.add(i, 2), ge, wild))
+  else deadEnd(g, Bit.add(i, 1), ge, wild || c = 42 || c = 63 || c = 91)
+
 -- Match a glob against the name or, for operands, any part of it that starts after a slash.
 partial def globAny(a: MutBytes, g: Bytes, gi: u64, ge: u64, i: u64, stop: u64, tails: bool) : bool :=
+  if deadEnd(g, gi, ge, false) then false else
   if glob(a, g, gi, ge, i, stop, 0, 0) then true else
   if !tails then false else
   let s := nextSlash(a, i, stop);
@@ -3753,11 +3995,12 @@ partial def walk(a: MutBytes, io: ByteBuf, log: Bytes, dir: u64, ents: ByteBuf, 
   let kind := if look then statAt(a, from, byteBufBytes(path), follow) else tag;
   let end0 := Bit.add(NAME_LO(), byteGet64(a, F_NAME()));
   if look && kind = 0 then (
-    let i2 := failFile(a, io);
+    -- a name that is not searched is not reported either
+    let i2 := if skipName(a, log, Bit.add(NAME_LO(), base), end0, false, false) then io else failFile(a, io);
     let d := byteBufDrop(path);
     walk(a, i2, log, dir, ents, next, base, depth)
   )
-  else if kind = 10 || (isDevice(kind) && byteGet64(a, O_DEVS()) != 2)
+  else if kind = 10 || (isDevice(kind) && byteGet64(a, O_DEVS()) != 2 && (follow = 0 || byteGet64(a, O_DEVS()) = 1))
           || skipName(a, log, Bit.add(NAME_LO(), base), end0, kind = 4, false) then (
     let d := byteBufDrop(path);
     walk(a, io, log, dir, ents, next, base, depth)
@@ -3774,7 +4017,7 @@ partial def walk(a: MutBytes, io: ByteBuf, log: Bytes, dir: u64, ents: ByteBuf, 
       walk(a, i2, log, dir, ents, next, base, depth)
     ) else (
       let k := if follow = 1 then statFd(a, fd) else 0;
-      if follow = 1 && onPath(a, depth, byteGet64(a, F_DEV()), byteGet64(a, F_INO())) then (
+      if follow = 1 && onPath(a, Bit.add(depth, 1), byteGet64(a, F_DEV()), byteGet64(a, F_INO())) then (
         let x := closeFile(fd);
         let i2 := flushOut(a, io);
         let nm := nameOf(a);
@@ -3853,7 +4096,7 @@ partial def operands(a: MutBytes, io: ByteBuf, log: Bytes, o: u64) : ByteBuf use
 -- Arena size for `n` bytes of patterns: the fixed part, then trees, classes, NFAs and DFA tables. Pages
 -- that are never touched cost nothing.
 def PATS_MAX() : u64 := 68719476736
-def treeBytes(n: u64, fixed: bool) : u64 requires n <= 68719476736 := 65536 + n * (if fixed then 120 else 336)
+def treeBytes(n: u64) : u64 requires n <= 68719476736 := 65536 + n * 336
 def classBytes(n: u64) : u64 requires n <= 68719476736 := 65536 + n * 40
 def nfaBytes(n: u64, fixed: bool) : u64 requires n <= 68719476736 := if fixed then 65536 + n * 64 else 25165824 + n * 128
 def stackBytes() : u64 := 67108864
@@ -3865,7 +4108,7 @@ partial def build(a: MutBytes, pats: Bytes, mem: u64) : u64 uses [Io]
   let n := byteLen(pats);
   let fixed := byteGet64(a, O_KIND()) = 2;
   if n > 68719476736 || mem > 68719476736 then perr(a, 7) else
-  let treeEnd := Bit.add(mem, treeBytes(n, fixed));
+  let treeEnd := Bit.add(mem, treeBytes(n));
   let classEnd := Bit.add(treeEnd, classBytes(n));
   let nfaEnd := Bit.add(classEnd, nfaBytes(n, fixed));
   let u0 := byteSet64(a, N_TOP(), mem);
@@ -3887,8 +4130,9 @@ partial def build(a: MutBytes, pats: Bytes, mem: u64) : u64 uses [Io]
   let full := branches(a, head, 3, bref);
   let sel := if bref then full else trimAll(a, full, 0, 0);
   let v2 := byteSet64(a, R_SEL(), sel);
-  let show := byteGet64(a, O_ONLY()) != 0 && byteGet64(a, O_FIRST()) = 0 && byteGet64(a, O_COUNT()) = 0;
-  -- with -o and -w the printer checks the word boundaries itself
+  let show := (byteGet64(a, O_ONLY()) != 0 || byteGet64(a, O_COLOR()) != 0) && byteGet64(a, O_FIRST()) = 0 && byteGet64(a, O_COUNT()) = 0;
+  let v1 := byteSet64(a, G_SHOW(), if show then 1 else 0);
+  -- with -w the printer checks the word boundaries of the matches itself
   let split := show && !bref && byteGet64(a, O_WORD()) != 0;
   let ahead := if split then branches(a, head, 0, bref) else full;
   let back := if split then branches(a, head, 1, bref) else full;
@@ -3926,8 +4170,8 @@ partial def build(a: MutBytes, pats: Bytes, mem: u64) : u64 uses [Io]
 def arenaSize(n: u64, fixed: bool) : u64 :=
   if n > PATS_MAX() then AR() else
   let nodes := nfaBytes(n, fixed) / 16;
-  let tables := Bit.add(14155776, Bit.mul(nodes, 60));
-  let size := Bit.add(Bit.add(treeBytes(n, fixed), classBytes(n)), Bit.add(nfaBytes(n, fixed), tables));
+  let tables := Bit.add(16777216, Bit.mul(nodes, 60));
+  let size := Bit.add(Bit.add(treeBytes(n), classBytes(n)), Bit.add(nfaBytes(n, fixed), tables));
   let all := Bit.add(Bit.add(size, n * 16), Bit.add(AR() + 4096, stackBytes()));
   if all > BIG() then AR() else all
 
@@ -3989,6 +4233,8 @@ partial def checkStdout(a: MutBytes) : u64 uses [Io]
 partial def runFiles(a: MutBytes, log: Bytes, skipFirst: bool, count: u64) : u64 uses [Io, Dir]
   requires byteLen(a) >= AR()
 :=
+  -- if standard input is closed, keep its number from going to an input file; reading it still fails
+  let in := if statFd(a, Io.stdin) = 0 then openAt(a, Io.cwd, lit("/dev/null"), Io.O_WRONLY) else 0;
   let io := byteBuf(IO_LO() + READ() + 65536);
   let p := p8(byteBufMutBytes(io), IO_LO() - 1, byteGet64(a, O_EOL()));
   let start := if skipFirst then nextRec(log, findRec(log, 0, 6, 0)) else 0;
@@ -4033,8 +4279,9 @@ partial def runLog(a0: ByteBuf, log: Bytes) : u64 uses [Io, Dir]
               ) else gatherPatterns(byteBufMutBytes(a0), log, 0, byteBuf(0));
   let count := if own && ops > 0 then ops - 1 else ops;
   let s := settle(byteBufMutBytes(a0), log, count);
-  let none := byteBufLen(pats) = 1 && g64(byteBufMutBytes(a0), O_INVERT()) != 0 && g64(byteBufMutBytes(a0), O_LINE()) = 0
-              && g64(byteBufMutBytes(a0), O_WORD()) = 0;
+  let invert := g64(byteBufMutBytes(a0), O_INVERT()) != 0;
+  let none := if invert then byteBufLen(pats) = 1 && g64(byteBufMutBytes(a0), O_LINE()) = 0 && g64(byteBufMutBytes(a0), O_WORD()) = 0
+              else byteBufLen(pats) = 0;
   let r := if g64(byteBufMutBytes(a0), P_FAIL()) != 0 then (let d := byteBufDrop(a0); 2)
            -- nothing can be selected, and no file needs opening to know it
            else if (none || g64(byteBufMutBytes(a0), O_MAX()) = 0) && g64(byteBufMutBytes(a0), O_LIST()) != 2 then (
@@ -4054,6 +4301,6 @@ partial def main() : u64 uses [Cli, Io, Dir] :=
   let u3 := p64(byteBufMutBytes(a), O_MAX(), NONE());
   let log := parseArgs(1, byteBufMutBytes(a), byteBuf(0));
   let fail := g64(byteBufMutBytes(a), P_FAIL());
-  let r := if fail = 0 then runLog(a, byteBufBytes(log)) else (let d := byteBufDrop(a); if fail = 2 then 0 else 2);
+  let r := if fail = 0 then runLog(a, byteBufBytes(log)) else (let d := byteBufDrop(a); if fail = 2 then 0 else if fail = 3 then 1 else 2);
   let d := byteBufDrop(log);
   r
