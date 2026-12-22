@@ -3,13 +3,14 @@
 
 #include <string.h>
 
-// Metal.accelBuild and Metal.accelUpdate read these u64 words from a Store.
-// An update must repeat the first HEAD words of the build.
-enum { KIND, COUNT, KEYS, POINTS, STRIDE, SOURCE, SOURCE_OFF, FLAGS, HEAD, INPUT = HEAD, INPUT_OFF, WORDS };
+// Metal.accelBuild and Metal.accelUpdate read these u64 words from a Store, then a buffer and a byte
+// offset for each keyframe. An update must repeat the first HEAD words of the build.
+enum { KIND, COUNT, KEYS, POINTS, STRIDE, SOURCE, SOURCE_OFF, FLAGS, HEAD, MAX_KEYS = 64, WORDS = HEAD + 2 * MAX_KEYS };
 enum { TRIANGLES = 1, INSTANCES };
 enum { REFIT, REBUILD, BUILD };
 _Static_assert(sizeof(((FireUpdatable *)0)->head) == HEAD * 8, "words that an update must repeat");
 typedef MTLIndirectAccelerationStructureInstanceDescriptor Placed API_AVAILABLE(macos(26.0));
+typedef MTLIndirectAccelerationStructureMotionInstanceDescriptor Moving API_AVAILABLE(macos(26.0));
 
 // Copies p.z 32-bit words per element between strides, and limits each to p.w.
 static NSString *const kGather =
@@ -44,22 +45,25 @@ static int in_buffer(FireMetalCtx *c, uint64_t h, uint64_t off, uint64_t n, uint
 }
 
 static int read_words(FireMetalCtx *c, uint64_t store, uint64_t off, uint64_t *r) API_AVAILABLE(macos(26.0)) {
-    memcpy(r, fire_sys_store_ptr(store, off, WORDS * 8, 0), WORDS * 8);
+    memcpy(r, fire_sys_store_ptr(store, off, HEAD * 8, 0), HEAD * 8);
     if (r[KIND] != TRIANGLES && r[KIND] != INSTANCES) return fail("Unknown acceleration structure kind");
     const int inst = r[KIND] == INSTANCES;
     const uint64_t points = inst ? r[COUNT] : r[POINTS], size = inst ? sizeof(MTLPackedFloat4x3) : 12;
     if (r[COUNT] == 0 || r[COUNT] > (inst ? 1000000 : 100000000)) return fail("Acceleration structure count out of range");
     if (points == 0 || points > UINT32_MAX) return fail("Acceleration structure point count out of range");
-    if (r[KEYS] != 1) return fail("Acceleration structure keyframe count out of range");
+    if (r[KEYS] == 0 || r[KEYS] > MAX_KEYS) return fail("Acceleration structure keyframe count out of range");
     if (r[FLAGS] != 0) return fail("Unknown acceleration structure flags");
     if (r[STRIDE] % 4 || r[STRIDE] < size || r[STRIDE] > 65536) return fail("Invalid acceleration structure stride");
-    return in_buffer(c, r[INPUT], r[INPUT_OFF], points, r[STRIDE], size);
+    memcpy(r + HEAD, fire_sys_store_ptr(store, off + HEAD * 8, r[KEYS] * 16, 0), r[KEYS] * 16);
+    for (uint64_t *k = r + HEAD; k < r + HEAD + 2 * r[KEYS]; k += 2) if (!in_buffer(c, k[0], k[1], points, r[STRIDE], size)) return 0;
+    return 1;
 }
 
-// What the structure keeps for its updates: a copy of the indices, or Metal's instance records.
-// The caller may free or change its own indices and instance words after the build.
+// What the structure keeps for its updates: a copy of the indices, or Metal's instance records. With
+// motion the records name a run of transforms behind them, one per keyframe. The caller may free or
+// change its own indices and instance words after the build.
 static id<MTLBuffer> make_own(FireMetalCtx *c, const uint64_t *r, uint64_t *holds) API_AVAILABLE(macos(26.0)) {
-    const uint64_t n = r[COUNT];
+    const uint64_t n = r[COUNT], keys = r[KEYS];
     const int inst = r[KIND] == INSTANCES;
     if (!inst && !in_buffer(c, r[SOURCE], r[SOURCE_OFF], n, 12, 12)) return nil;
     const uint8_t *src = inst ? fire_sys_store_ptr(r[SOURCE], r[SOURCE_OFF], n * 16, 0) : NULL;
@@ -75,34 +79,60 @@ static id<MTLBuffer> make_own(FireMetalCtx *c, const uint64_t *r, uint64_t *hold
     MTLResourceID ids[FIRE_METAL_MAX_ACCELS];
     for (uint64_t h = 1; h < FIRE_METAL_MAX_ACCELS; ++h) if (holds[h / 64] >> h % 64 & 1) ids[h] = c->accels[h].gpuResourceID;
 
-    id<MTLBuffer> own = [c->device newBufferWithLength:n * (inst ? sizeof(Placed) : 12)
+    id<MTLBuffer> own = [c->device newBufferWithLength:n * (!inst ? 12 : keys == 1 ? sizeof(Placed) : sizeof(Moving) + keys * sizeof(MTLPackedFloat4x3))
                                                options:inst ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate];
     if (!own) fail("Failed allocating acceleration structure inputs");
     for (uint64_t i = 0; own && inst && i < n; ++i) {
         memcpy(w, src + i * 16, 16);
-        ((Placed *)own.contents)[i] = (Placed){ .options = w[0], .mask = w[1], .intersectionFunctionTableOffset = w[2],
+        if (keys == 1) ((Placed *)own.contents)[i] = (Placed){ .options = w[0], .mask = w[1], .intersectionFunctionTableOffset = w[2],
             .userID = (uint32_t)i, .accelerationStructureID = ids[w[3]] };
+        else ((Moving *)own.contents)[i] = (Moving){ .options = w[0], .mask = w[1], .intersectionFunctionTableOffset = w[2],
+            .userID = (uint32_t)i, .accelerationStructureID = ids[w[3]], .motionTransformsStartIndex = (uint32_t)(i * keys),
+            .motionTransformsCount = (uint32_t)keys, .motionEndTime = 1.0f };
     }
     return own;
 }
 
-static MTL4AccelerationStructureDescriptor *describe(FireMetalCtx *c, id<MTLBuffer> own, const uint64_t *r) API_AVAILABLE(macos(26.0)) {
+// The vertices of a keyframe.
+static MTL4BufferRange key_range(FireMetalCtx *c, const uint64_t *r, uint64_t key) API_AVAILABLE(macos(26.0)) {
+    const uint64_t *k = r + HEAD + 2 * key;
+    return MTL4BufferRangeMake(c->buf_addrs[k[0]] + k[1], (r[POINTS] - 1) * r[STRIDE] + 12);
+}
+
+// tables is the address of one buffer range per keyframe, for geometry with motion.
+static MTL4AccelerationStructureDescriptor *describe(FireMetalCtx *c, id<MTLBuffer> own, const uint64_t *r, uint64_t tables) API_AVAILABLE(macos(26.0)) {
+    const uint64_t n = r[COUNT], keys = r[KEYS];
     MTL4AccelerationStructureDescriptor *out;
     if (r[KIND] == INSTANCES) {
         MTL4InstanceAccelerationStructureDescriptor *d = [[MTL4InstanceAccelerationStructureDescriptor alloc] init];
-        d.instanceDescriptorBuffer = MTL4BufferRangeMake(own.gpuAddress, own.length);
-        d.instanceCount = (NSUInteger)r[COUNT];
+        const uint64_t records = n * (keys == 1 ? sizeof(Placed) : sizeof(Moving));
+        d.instanceDescriptorBuffer = MTL4BufferRangeMake(own.gpuAddress, records);
+        d.instanceCount = (NSUInteger)n;
+        if (keys > 1) {
+            d.instanceDescriptorType = MTLAccelerationStructureInstanceDescriptorTypeIndirectMotion;
+            d.motionTransformBuffer = MTL4BufferRangeMake(own.gpuAddress + records, own.length - records);
+            d.motionTransformCount = (NSUInteger)(n * keys);
+        }
         out = d;
     } else {
-        MTL4AccelerationStructureTriangleGeometryDescriptor *g = [[MTL4AccelerationStructureTriangleGeometryDescriptor alloc] init];
-        g.vertexBuffer = MTL4BufferRangeMake(c->buf_addrs[r[INPUT]] + r[INPUT_OFF], (r[POINTS] - 1) * r[STRIDE] + 12);
+        MTL4AccelerationStructureTriangleGeometryDescriptor *g;
+        if (keys == 1) {
+            g = [[MTL4AccelerationStructureTriangleGeometryDescriptor alloc] init];
+            g.vertexBuffer = key_range(c, r, 0);
+        } else {
+            // This class differs from the other one only in where the vertices come from.
+            MTL4AccelerationStructureMotionTriangleGeometryDescriptor *m = [[MTL4AccelerationStructureMotionTriangleGeometryDescriptor alloc] init];
+            m.vertexBuffers = MTL4BufferRangeMake(tables, keys * sizeof(MTL4BufferRange));
+            g = (id)m;
+        }
         g.vertexStride = (NSUInteger)r[STRIDE];
         g.indexBuffer = MTL4BufferRangeMake(own.gpuAddress, own.length);
         g.indexType = MTLIndexTypeUInt32;
-        g.triangleCount = (NSUInteger)r[COUNT];
+        g.triangleCount = (NSUInteger)n;
         g.opaque = YES;
         MTL4PrimitiveAccelerationStructureDescriptor *d = [[MTL4PrimitiveAccelerationStructureDescriptor alloc] init];
         d.geometryDescriptors = @[g];
+        d.motionKeyframeCount = (NSUInteger)keys;
         out = d;
     }
     out.usage = MTLAccelerationStructureUsageRefit;
@@ -113,7 +143,9 @@ static MTL4AccelerationStructureDescriptor *describe(FireMetalCtx *c, id<MTLBuff
 // the GPU it waits for all earlier work. A new structure does too, once its copy of the inputs is made.
 static int encode(FireMetalCtx *c, id<MTLAccelerationStructure> accel, const FireUpdatable *u, const uint64_t *r, int op) API_AVAILABLE(macos(26.0)) {
     const int inst = r[KIND] == INSTANCES, copy = inst || op == BUILD;
-    if (!ensure_gather(c) || !fire_metal_param_room(c, copy ? FIRE_METAL_PARAM_STRIDE : 0)) return 0;
+    const uint64_t keys = r[KEYS], tables = inst || keys == 1 ? 0 : keys * sizeof(MTL4BufferRange);
+    const size_t arena = copy || tables ? (size_t)(16 + tables + 255) & ~(size_t)255 : 0;
+    if (!ensure_gather(c) || !fire_metal_param_room(c, arena)) return 0;
     const MTL4BufferRange scratch = fire_metal_take_scratch(c, op == REFIT ? u->refit_scratch : u->build_scratch, op != BUILD);
     if (!scratch.bufferAddress) return c->lost ? 0 : fail("Failed allocating acceleration structure scratch memory");
     if (!fire_metal_begin(c, op == BUILD ? FIRE_WORK_BUILD : FIRE_WORK_AFTER_BUILD)) return 0;
@@ -121,24 +153,29 @@ static int encode(FireMetalCtx *c, id<MTLAccelerationStructure> accel, const Fir
 
     id<MTL4ComputeCommandEncoder> enc = c->encoder;
     id<MTLBuffer> own = u->own;
+    FireRingSlot *s = &c->slots[c->active_slot];
+    uint8_t *constants = s->params_ptr + s->params_off;
+    uint64_t constants_gpu = s->params_gpu + s->params_off;
+    s->params_off += arena;
+    for (uint64_t k = 0; k < keys && tables; ++k) ((MTL4BufferRange *)(constants + 16))[k] = key_range(c, r, k);
     if (copy) {
-        // Fill `own`: every index once, or the transforms.
-        FireRingSlot *s = &c->slots[c->active_slot];
+        // Fill `own`: every index once, or the transforms of each keyframe.
         uint32_t idx[4] = { 3, 3, 3, (uint32_t)r[POINTS] - 1 };
-        uint32_t xf[4] = { (uint32_t)(r[STRIDE] / 4), sizeof(Placed) / 4, 12, UINT32_MAX };
-        memcpy(s->params_ptr + s->params_off, inst ? xf : idx, 16);
-        const uint64_t *from = r + (inst ? INPUT : SOURCE);
+        uint32_t xf[4] = { (uint32_t)(r[STRIDE] / 4), keys == 1 ? sizeof(Placed) / 4 : 12 * (uint32_t)keys, 12, UINT32_MAX };
+        memcpy(constants, inst ? xf : idx, 16);
         if (c->last_pso != c->gather) { [enc setComputePipelineState:c->gather]; c->last_pso = c->gather; }
         [enc setArgumentTable:c->gather_table]; c->arg_table_bound = 0;
-        [c->gather_table setAddress:c->buf_addrs[from[0]] + from[1] atIndex:0];
-        [c->gather_table setAddress:own.gpuAddress atIndex:1];
-        [c->gather_table setAddress:s->params_gpu + s->params_off atIndex:2];
-        s->params_off += FIRE_METAL_PARAM_STRIDE;
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)r[COUNT], 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [c->gather_table setAddress:constants_gpu atIndex:2];
+        for (uint64_t k = 0; k < (inst ? keys : 1); ++k) {
+            const uint64_t *from = inst ? r + HEAD + 2 * k : r + SOURCE;
+            [c->gather_table setAddress:c->buf_addrs[from[0]] + from[1] atIndex:0];
+            [c->gather_table setAddress:own.gpuAddress + (keys == 1 || !inst ? 0 : r[COUNT] * sizeof(Moving) + k * sizeof(MTLPackedFloat4x3)) atIndex:1];
+            [enc dispatchThreads:MTLSizeMake((NSUInteger)r[COUNT], 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        }
         if (!fire_metal_begin(c, FIRE_WORK_AFTER_BUILD)) return 0;
     }
-    if (op == REFIT) [enc refitAccelerationStructure:accel descriptor:describe(c, own, r) destination:nil scratchBuffer:scratch];
-    else [enc buildAccelerationStructure:accel descriptor:describe(c, own, r) scratchBuffer:scratch];
+    if (op == REFIT) [enc refitAccelerationStructure:accel descriptor:describe(c, own, r, constants_gpu + 16) destination:nil scratchBuffer:scratch];
+    else [enc buildAccelerationStructure:accel descriptor:describe(c, own, r, constants_gpu + 16) scratchBuffer:scratch];
     return 1;
 }
 
@@ -150,7 +187,8 @@ static int note_read(FireMetalCtx *c, uint64_t h) API_AVAILABLE(macos(26.0)) {
 
 // Call when the context knows the structure, because a GPU that stopped responding may still be using it.
 static int note_reads(FireMetalCtx *c, const uint64_t *r, int op) API_AVAILABLE(macos(26.0)) {
-    const int mapped = note_read(c, r[INPUT]) | (op == BUILD && r[KIND] != INSTANCES ? note_read(c, r[SOURCE]) : 0);
+    int mapped = op == BUILD && r[KIND] != INSTANCES ? note_read(c, r[SOURCE]) : 0;
+    for (uint64_t k = 0; k < r[KEYS]; ++k) mapped |= note_read(c, r[HEAD + 2 * k]);
     // The program may close a file mapping as soon as this returns.
     return !mapped || fire_metal_wait(c, fire_metal_newest(c));
 }
@@ -168,7 +206,7 @@ uint64_t fire_sys_metal_dyn_build(uint64_t ctx, uint64_t store, uint64_t off) {
             memcpy(u.head, r, sizeof(u.head));
             u.own = make_own(c, r, u.holds);
             if (!u.own) return 0;
-            MTLAccelerationStructureSizes sizes = [c->device accelerationStructureSizesWithDescriptor:describe(c, u.own, r)];
+            MTLAccelerationStructureSizes sizes = [c->device accelerationStructureSizesWithDescriptor:describe(c, u.own, r, u.own.gpuAddress)];
             u.build_scratch = sizes.buildScratchBufferSize;
             u.refit_scratch = sizes.refitScratchBufferSize;
             id<MTLAccelerationStructure> accel = [c->device newAccelerationStructureWithSize:sizes.accelerationStructureSize];
