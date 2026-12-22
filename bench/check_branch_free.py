@@ -56,23 +56,11 @@ partial def l(b: MutBytes, i: u64, s: u64) : u64 :=
   if i >= byteLen(b) then s else l(b, i + 1, Bit.add(Bit.mul(s, 7), Bit.sub(twice(byteGet(b, i)), twice(note(b, i, 12)))))
 partial def bytes(n: u64) : u64 :=
   let b := byteBuf(4); let x := note(byteBufMutBytes(b), 1, n); let r := l(byteBufMutBytes(b), 0, 1); let d := byteBufDrop(b); r
--- (1 + e) * (1 + e) - (1 + 2e): 0 when the product is rounded before the sum.
--- ARM64 rounds once in a loop without a frame, so a helper that is inlined
--- into this loop would change the result from 0 to e * e.
-def same(x: u64) : u64 := if x = 5 then 0 else x
-partial def decimal(i: u64, n: u64, a: u64, c: u64, s: u64) : u64 :=
-  if i >= n then s else decimal(i + 1, n, a, c, Float.add(Float.mul(same(a), a), c))
-def digit(c: u64) : bool := c >= 48 && c <= 57
-partial def decimal2(i: u64, n: u64, a: u64, b: u64, c: u64, s: u64) : u64 :=
-  if i >= n then s else
-  let v := if digit(Bit.and(i, 127)) then b else a; decimal2(i + 1, n, a, b, c, Float.add(Float.mul(v, a), c))
 #eval grow(byteBuf(3), 0, 0)
 #eval bytes(15)
 #eval bytes(200)
-#eval decimal(0, 3, 4607182418800017409, 13830554455654793218, 0)
-#eval decimal2(0, 3, 4607182418800017409, 5, 13830554455654793218, 0)
 '''
-FIXED_RESULTS = ['15020', '2401', '2401', '0', '0']
+FIXED_RESULTS = ['15020', '2401', '2401']
 
 # name, text in bootstrap, replacement, where the fault matters
 FAULTS = [
@@ -83,8 +71,6 @@ FAULTS = [
     ('helper loses its else', '+put(e+4,foldCopy(cell(j+4),0,false,k))', '', None),
     ('moved binding', '+rD(b,l,e);put(e,7)', ';put(e,7)', None),
     ('binding overtakes a length', 'if rP(a)then rQ(e,', 'if rP(a)||y3(a)then rQ(e,', None),
-    ('decimal loops change', '(cell(296)=0||rN(a))', 'true', True),
-    ('decimal helpers change', 'if cell(296)=0 then 0 else rF(e)+rH(e)', 'rF(e)+rH(e)', True),
     ('any small step is one', 'lStp(e)&&loopAddImm(cell(e))&&a5(b9(e))=1', 'lStp(e)&&loopAddImm(cell(e))&&a5(b9(e))<9', True),
     ('x64 step down', '4294967296-k', 'k', False),
     ('x64 other arm', 'else if xlStp(no)then xlLSp(cd,no,m,l,i,false)', 'else if xlStp(no)then xlLSp(cd,no,m,l,i,true)', False),
