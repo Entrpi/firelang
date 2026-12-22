@@ -25,10 +25,6 @@ partial def neonBody(b:u64,e:u64,a:u64,h:u64):bool:=cell(b)=7&&let c:=cell(b+2);
 partial def neonExit(a:u64):u64:=patch(a,1409286147+(pc()-a)*32)
 partial def neonGuard(c:u64,d:u64,b:u64,a:u64):bool:=if b<a then let e:=qE(3405774856+b*32,3943179240,3666367752,3942655263+a*65536,0);let f:=neonGuard(c,d,b+1,a);let g:=neonExit(e);f else let e:=pc();neonBody(c,d,1,a)&&let f:=qA(3506446336+a*33,4043317279+a*32);let g:=emit(1409286146+(e-pc())%524288*32);true
 partial def neonMap(e:u64,f:u64):bool:=let c:=cell(e+8);let d:=cell(f+2);c>=3&&c<=8&&cell(d)=15&&let a:=c-1;neonParam(cell(d+2),a)&&a5(cell(d+3))=0&&let g:=cell(f+4);let b:=neonTail(g);cell(b)=6&&cell(b+7)=e&&neonStep(cell(b+2),0,10,2)&&let h:=qA(4043317279+a*32,0);let i:=qA(3547790345+a*32,0);let j:=neonGuard(g,cell(cell(b+2)+5),1,a);let k:=zeroHere(i,true);let l:=neonExit(h);j
-partial def neonIsParam(a:u64):bool:=qP(a)
-partial def neonIsParamReg(a:u64,b:u64):bool:=qQ(a,b)
-partial def neonIsLetRef(a:u64,b:u64):bool:=qL(a,b)
-partial def neonConst(a:u64,b:u64):bool:=qC(a,b)
 partial def neonIsStep(a:u64,b:u64,c:u64,d:u64):bool:=cell(a)=c&&(qQ(cell(a+2),b)&&qC(cell(a+3),d)||c=10&&qQ(cell(a+3),b)&&qC(cell(a+2),d))
 partial def neonMatchPtr4(d:u64,e:u64,h:bool):u64:=if cell(d)!=10 then 32 else let b:=cell(d+2);let f:=cell(d+3);let a:=if qP(b)then f else if qP(f)then b else 0;let c:=if qP(b)then b else f;if a=0||c=0||qG(c)=e||cell(a)!=12 then 32 else let i:=cell(a+if leafFlip(a)then 2 else 3);let g:=leafBase(a);if qC(i,4)then if h then if neonIsStep(g,e,11,1)then qG(c)else 32 else if qQ(g,e)then qG(c)else 32 else 32
 partial def neonMatchWordLoad(a:u64,b:u64,e:bool):u64:=if cell(a)=6&&cell(a+7)=0&&a6(cell(a+1),"rtWord")then neonMatchPtr4(cell(a+2),b,e)else if cell(a)=44 then let d:=cell(a+2);if qP(d)then let c:=qG(d);if c>=8||c=b then 32 else let f:=cell(d+5);if e then if neonIsStep(f,b,11,1)then 64+c else 32 else if qQ(f,b)then 64+c else 32 else 32 else 32
