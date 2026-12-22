@@ -327,6 +327,33 @@ def run_suite(candidate):
             ('large: operands', ['BEGIN { print ARGC, length(ARGV), ARGV[1], ARGV[70000] }', *(f'x={i}' for i in range(70000))], None),
         ]
 
+        # Numbers of every length, with the point, a sign, or something that is no digit at every place.
+        digits = '90817263545362718092'
+        numbers = [sign + digits[:n][:p] + mark + digits[:n][p:] for n in range(1, 21) for p in range(n + 1)
+                   for mark in ('', '.', 'x', '.0.', 'e-') for sign in ('', '-')]
+        (work / 'numbers.txt').write_text('\n'.join(numbers) + '\n')
+        cases += [
+            ('numbers: value', ['{ x = $1 + 0; printf "%.17g %.17g\\n", x, $1 }', 'numbers.txt'], None),
+            ('numbers: comparison', ['{ print ($1 > 90817263), ($1 < 90817263), ($1 == $1 + 0), $1 * 2 }', 'numbers.txt'], None),
+            ('numbers: missing fields', ['{ s += $2; n += $3 * 2 + 1; print $2 + 0, ($4 > 1), ($5 == 0), 1 - $6 } END { print s, n }', 'numbers.txt'], None),
+            ('numbers: assigned', ['-F.', '{ $2 = $2 * 1.25; $4 = $1 / 7; print; print NF, $2, $3, $4 }', 'numbers.txt'], None),
+        ]
+        # sub() and gsub() with a short text for a pattern look at 64 bytes at a time.
+        (work / 'edits.txt').write_text(''.join('ab' * (i % 70) + '/usr/lib' * (i % 5) + 'x' * (i % 67) + 'aab/' * (i % 3) + '\n' for i in range(400)))
+        cases += [
+            (f'edits: {f}(/{t}/, "{r}")', [f'{{ n += {f}(/{t}/, "{r}"); print }} END {{ print n }}', 'edits.txt'], None)
+            for f in ('sub', 'gsub') for t in ('a', '\\/', 'ab', 'aa', '\\/usr\\/lib', '\\/usr\\/libx', 'x$', 'bab')
+            for r in ('', 'Z', '<longer than a word>', '[&]')
+        ]
+        # split() reuses the tables of the array.
+        cases += [
+            ('split: longer and shorter', ['{ n = split($0, a, "/"); a["k"] = n; $0 = a[2]; m = split(a[1], a, "b"); print n, m, length(a), a[1], a[m], (n in a), ("k" in a) }', 'edits.txt'], None),
+            ('split: elements that change', ['{ split($0, a, ""); for (i = 1; i <= 9; i++) { a[i] = a[i] i a[i + 1]; delete a[i + 5] } print a[1], a[3], a[9], length(a); a[3]++; a[4] = 2.5; print a[3] a[4] }', 'edits.txt'], None),
+            ('split: in a function', ['function f(s, t) { split(s, t, "a"); return t[1] t[2] (3 in t) } { print f($0), f($1 "a1a2") }', 'edits.txt'], None),
+            ('paragraphs: every length', ['BEGIN { RS = "" } { print NR, NF, length($0), $1 }', 'gaps.txt'], None),
+        ]
+        (work / 'gaps.txt').write_text(''.join('w' * i + '\n' * (1 + i % 4) for i in range(200)) + 'end\n\n\n')
+
         # Powers and trigonometry are computed in fawk itself.
         maths = 'BEGIN { for (i = -9; i <= 9; i++) print 2 ^ i, i ^ 3, (i / 4) ^ 5, sin(i / 2), cos(i / 2), atan2(i, 3), exp(i), log(i + 10) }'
         cases.append(('maths', [maths], None))
