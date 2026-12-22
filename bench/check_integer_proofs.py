@@ -6,6 +6,7 @@ This check builds variants of the same compiler from bootstrap/*.fire:
 
   words   skips the integers, so its verdict is the reference.
   ints    has no fallback. It must still settle the ordinary programs.
+  starved gives the integers no budget, so every proof must survive the fallback.
   faults  each breaks one integer rule. A false program below must expose it.
 
 Then it compares verdicts, messages and objects with `words` on random programs
@@ -28,6 +29,7 @@ EDGES = [0, 1, 2, 3, 5, 7, 8, 16, 31, 32, 63, 64, 100, 255, 256, 65535, 2**31, 2
 
 INTS_FIRST = 'let i:=cell(155)!=0&&cell(159)=0;'
 FALLBACK = 'then t else smBits();'
+BUDGET = '(set-option :reproducible-resource-limit 6000000) (define-sort'
 
 
 def law(claim, params='a: u64, b: u64'):
@@ -61,6 +63,10 @@ SETTLED = [
     'def f(s: Bytes, i: u64) : u64\n  requires byteLen(s) >= 8 && i <= byteLen(s) - 8\n:= byteGet64(s, i) / 256 + byteGet(s, i + 7)\n',
     'def f(n: u64) : u64\n  requires n < 1000\n:= let b := buffer(n + 1); let c := set(b, n, 7); get(c, n)\n',
 ]
+# Deep nesting exhausts the integer budget. Z3 then reports an error, not unknown.
+NESTED = ('def f(x: u64) : u64 := Bit.add(Bit.xor(Bit.mul(x, 2654435761), Bit.shr(x, 7)), 1)\n'
+          'def g(n: u64) : u64\n  requires 0 < n && n <= 1000\n:= let b := ' + 'parMapInPlace(' * 17 + 'buffer(n)' + ', f)' * 17
+          + '; if n - 1 < len(b) then get(b, n - 1) else 0\n')
 EXAMPLES = ['ring', 'stride', 'queens', 'midpoint', 'slices', 'buffer_contracts', 'word_accept', 'word_search', 'f32_next_ge',
             'counters', 'atomics', 'ownership', 'factorial']
 
@@ -138,12 +144,16 @@ def build(job):
 
 
 def compare(job):
-    compiler, words, name, source = job
+    compiler, words, starved, name, source = job
     want, got = compile_fire(words, source, '--check'), compile_fire(compiler, source, '--check')
     if 'inconclusive' in want[2]:
         return name, 'skipped', source  # The reference ran out of time.
     if want != got:
         return name, f'words: {want[0]} {want[2]!r}, this compiler: {got[0]} {got[2]!r}', source
+    if starved:
+        fallen = compile_fire(starved, source, '--check')
+        if want != fallen:
+            return name, f'words: {want[0]} {want[2]!r}, starved: {fallen[0]} {fallen[2]!r}', source
     if want[0]:
         return name, 'rejected', source
     # Error IDs may differ between variants, so compare code only without them.
@@ -163,8 +173,9 @@ def main():
                      for line in f.read_text().splitlines(True) if not re.match(r'[ \t]*--', line))
     failed = []
     with tempfile.TemporaryDirectory(prefix='fire-ints-') as tmp, ThreadPoolExecutor(opts.jobs) as pool:
-        variants = [('words', INTS_FIRST, 'let i:=false;'), ('ints', FALLBACK, 'then t else 0;'), *(f[:3] for f in FAULTS)]
-        words, ints, *broken = pool.map(build, [(opts.compiler, source, Path(tmp), *v) for v in variants])
+        variants = [('words', INTS_FIRST, 'let i:=false;'), ('ints', FALLBACK, 'then t else 0;'),
+                    ('starved', BUDGET, BUDGET.replace('6000000', '1')), *(f[:3] for f in FAULTS)]
+        words, ints, starved, *broken = pool.map(build, [(opts.compiler, source, Path(tmp), *v) for v in variants])
 
         for (name, *_, false), bad in zip(FAULTS, broken):
             if compile_fire(opts.compiler, false, '--check')[0] == 0:
@@ -179,10 +190,15 @@ def main():
                 code, _, error = compile_fire(compiler, text, '--check')
                 if code:
                     failed.append(f'{"integers alone do" if compiler == ints else "compiler does"} not prove ({error}):\n{text[:400]}')
-        print(f'{len(settled)} true programs settled by integers alone', flush=True)
+        for text in SETTLED + [NESTED]:
+            for label, compiler in (('the fallback does', starved), ('compiler does', opts.compiler)):
+                code, out, error = compile_fire(compiler, text, '--check')
+                if code:
+                    failed.append(f'{label} not prove ({error or out.decode()}):\n{text[:400]}')
+        print(f'{len(settled)} true programs settled by integers alone, {len(SETTLED) + 1} by the fallback alone', flush=True)
 
-        jobs = [(opts.compiler, words, f'random-{opts.seed}-{i}', random_program(random.Random(f'random{opts.seed}.{i}'))) for i in range(opts.count)]
-        jobs += [(opts.compiler, words, f'mutant-{opts.seed}-{i}', mutant(random.Random(f'mutant{opts.seed}.{i}'))) for i in range(opts.count // 6)]
+        jobs = [(opts.compiler, words, starved if i % 4 == 0 else None, f'random-{opts.seed}-{i}', random_program(random.Random(f'random{opts.seed}.{i}'))) for i in range(opts.count)]
+        jobs += [(opts.compiler, words, starved, f'mutant-{opts.seed}-{i}', mutant(random.Random(f'mutant{opts.seed}.{i}'))) for i in range(opts.count // 6)]
         seen = {}
         for name, result, text in pool.map(compare, jobs):
             key = result if result in ('accepted', 'rejected', 'skipped') else 'different'
