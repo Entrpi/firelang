@@ -61,6 +61,9 @@ partial def select(i: u64, a: u64, b: u64) : u64 :=
   if i = 0 then Float.add(a, b) else select(i - 1, b, (if Float.cmp(b, a) = 0 then b else a))
 partial def alias(i: u64, n: u64, a: u64, b: u64, s: u64, t: u64) : u64 :=
   if i >= n then a else let v := Float.mul(t, a); let w := v; alias(i + 1, n, v, Float.add(b, s), s, t)
+partial def alias2(i: u64, n: u64, a: u64, b: u64, s: u64, t: u64) : u64 :=
+  if i >= n then Float.add(a, b) else let v := Float.mul(t, a); let w := v; let x := Float.add(w, b);
+  let y := Float.add(s, t); alias2(i + 1, n, Float.add(v, y), Float.mul(x, y), s, t)
 #eval seven(%d, %d, %d, %d)
 #eval loop(1, %d, %d, %d, 0)
 #eval deep(1, %d, %d, %d)
@@ -69,8 +72,9 @@ partial def alias(i: u64, n: u64, a: u64, b: u64, s: u64, t: u64) : u64 :=
 #eval keep(1, %d, %d)
 #eval select(1, %d, %d)
 #eval alias(0, 2, %d, %d, %d, %d)
-''' % (E1, E1, E2, E2 ^ 1 << 63, E1, E2, E1, *map(bits, (100.0, 1.0, 2.0, 1.0, 5.0, 1.0, 5.0, 1.0, 3.0, 5.0, 3.0, 5.0, 7.0, 2.0)))
-FIXED_RESULTS = ['7', '0', *(str(bits(x)) for x in (115.0, 55.0, -4.0, 1.0, 8.0, 12.0))]
+#eval alias2(0, 2, %d, %d, %d, %d)
+''' % (E1, E1, E2, E2 ^ 1 << 63, E1, E2, E1, *map(bits, (100.0, 1.0, 2.0, 1.0, 5.0, 1.0, 5.0, 1.0, 3.0, 5.0, *(3.0, 5.0, 7.0, 2.0) * 2)))
+FIXED_RESULTS = ['7', '0', *(str(bits(x)) for x in (115.0, 55.0, -4.0, 1.0, 8.0, 12.0, 1200.0))]
 
 # The inner loop of a matrix product, which has a vector form.
 ROW = '''partial def row(c: MutBytes, b: MutBytes, coff: u64, boff: u64, j: u64, x: u64) : u64
@@ -176,6 +180,14 @@ class Code:
     def step(self, name, d):
         """The rest of a round: names, branches and the next a, b, s and t in any order."""
         r = self.r
+        if d and len(self.scope) > 4 and r.random() < .2:
+            # A second name for a value copies nothing.
+            self.names += 1
+            v, old = f'v{self.names}', r.choice(self.scope[4:])
+            self.scope.append(v)
+            text, rest = self.step(name, d - 1)
+            self.scope.pop()
+            return f'let {v} := {old};\n  {text}', lambda e: rest({**e, v: e[old]})
         if d and r.random() < .55:
             self.names += 1
             v, (x, f) = f'v{self.names}', self.number(r.randrange(1, 3))
@@ -265,7 +277,7 @@ def memory_loop(r, code, j):
 def state_loop(code, j):
     """A loop in which every number may change, and its model."""
     r, name = code.r, f'f{j}'
-    (text, step), (et, end), (x, f), (y, g) = code.step(name, 4), code.number(2), code.leaf(), code.leaf()
+    (text, step), (et, end), (x, f), (y, g) = code.step(name, r.randrange(3, 7)), code.number(2), code.leaf(), code.leaf()
     leave, leaves = r.choice([('', lambda e: False), (f' || Float.cmp({x}, {y}) = 2', lambda e: f(e) > g(e))])
     source = (f'partial def {name}(i: u64, n: u64, a: u64, b: u64, s: u64, t: u64) : u64 :=\n'
               f'  if i >= n{leave} then {et} else\n  {text}\n')
