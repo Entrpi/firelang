@@ -57,14 +57,17 @@ partial def fib(i: u64, a: u64, b: u64) : u64 := if i = 0 then Float.add(a, 0) e
 partial def swap(i: u64, a: u64, b: u64) : u64 := if i = 0 then Float.sub(a, b) else swap(i - 1, b, a)
 partial def keep(i: u64, a: u64, b: u64) : u64 :=
   if i = 0 then Float.sub(a, b) else let v := Float.add(a, b); keep(i - 1, v, a)
+partial def select(i: u64, a: u64, b: u64) : u64 :=
+  if i = 0 then Float.add(a, b) else select(i - 1, b, (if Float.cmp(b, a) = 0 then b else a))
 #eval seven(%d, %d, %d, %d)
 #eval loop(1, %d, %d, %d, 0)
 #eval deep(1, %d, %d, %d)
 #eval fib(10, 0, %d)
 #eval swap(1, %d, %d)
 #eval keep(1, %d, %d)
-''' % (E1, E1, E2, E2 ^ 1 << 63, E1, E2, E1, *map(bits, (100.0, 1.0, 2.0, 1.0, 5.0, 1.0, 5.0, 1.0)))
-FIXED_RESULTS = ['7', '0', *(str(bits(x)) for x in (115.0, 55.0, 4.0 - 8.0, 1.0))]
+#eval select(1, %d, %d)
+''' % (E1, E1, E2, E2 ^ 1 << 63, E1, E2, E1, *map(bits, (100.0, 1.0, 2.0, 1.0, 5.0, 1.0, 5.0, 1.0, 3.0, 5.0)))
+FIXED_RESULTS = ['7', '0', *(str(bits(x)) for x in (115.0, 55.0, -4.0, 1.0, 8.0))]
 
 # The inner loop of a matrix product, which has a vector form.
 ROW = '''partial def row(c: MutBytes, b: MutBytes, coff: u64, boff: u64, j: u64, x: u64) : u64
