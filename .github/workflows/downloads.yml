@@ -91,6 +91,7 @@ jobs:
       - run: python -B bench/check_regloop_bugs.py --require-regloop --require-r4 --require-r5 --require-r6 --require-r7 --require-r8
       - run: python -B bench/check_bit_wrap.py
       - run: python -B bench/check_hbench.py
+      - run: python -B bench/check_float_rounding.py
       - run: python -B bench/check_audit_policy.py --skip-gates
       - run: FIRE_Z3_DIR=.fire-build/solvers /bin/sh tools/package_native.sh dist/native
       - run: /bin/sh tools/package_executables.sh dist/agent

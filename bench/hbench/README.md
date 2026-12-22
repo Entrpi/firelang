@@ -1,6 +1,6 @@
 # hbench 5-kernel suite (Fire vs C)
 
-Pure-Fire ports of the five `hlangdev/hbench` kernels that H published against Fire 0.0.3.6, plus the original C sources. Each program prints one `RESULT=` line. Fire and the host C compiler (`clang -O3` on Darwin, `cc -O3` elsewhere, `zig cc -O3 -ffp-contract=off` on Windows) must match **byte-for-byte**. `bench/check_hbench.py` checks that parity. Every process has a per-run timeout so a hung partition cannot pin the host.
+Pure-Fire ports of the five `hlangdev/hbench` kernels that H published against Fire 0.0.3.6, plus the original C sources. Each program prints one `RESULT=` line. Fire and the host C compiler (`clang -O3` on Darwin, `cc -O3` elsewhere, `zig cc -O3` on Windows, all with `-ffp-contract=off`) must match **byte-for-byte**. `bench/check_hbench.py` checks that parity. Every process has a per-run timeout so a hung partition cannot pin the host.
 
 | Kernel | Workload |
 |---|---|
@@ -43,6 +43,8 @@ Cold-process wall time, 1 warmup + 2 timed, median. `clang 21 -O3` is the paired
 | `05_quicksort` | 201.4 ms | 203.0 ms | 97.0 ms | 2.09x |
 
 Round-5 compiler work (not kernel matchers): scaled `LDR`/`STR` `[Xn, Xm, lsl #log2(width)]`; `*(2^a-2^b)` such as `56=64-8` as `LSL` + `SUB …, lsl`; `FMOV Dd, #imm8`; mixed-home `FMADD`/`FMSUB` into `d16..`; `FDIV` evaluates the divisor first. Round-4 work kept 8-arg tail-recursive state machines in `x19..x28` so `qs` is frame-free, d-home FMA, and stride-8 f64 axpy as four `ldr q` / `fmla.2d` / `str q` steps. Remaining gap vs clang is mostly `05_quicksort` partition/insertion vs C’s pointer Hoare loops, nbody offset rematerialization, and sieve wrap/`uxtb` on the bit-set.
+
+After these rounds Fire stopped using fused multiply-add: `FMADD`, `FMLA` and `VFMADD` round once where the proofs round twice, so a proved equality could be false in the program (`bench/check_float_rounding.py`). The timings above are from before that change, and the C baseline now has `-ffp-contract=off` too.
 
 ## Linux x86_64 (PR #30, merged)
 

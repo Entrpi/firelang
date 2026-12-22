@@ -16,7 +16,7 @@ partial def wr(s: Bytes) : u64 uses [Io] :=
   catch Io.Failure then 0
 
 -- Inner iteration: cr/ci stay in registers. Returns 256 iff the point stayed
--- inside. zi uses FMADD of (zr+zr)*zi + ci to match clang -O3 on ARM64.
+-- inside. Every operation rounds on its own, like C with -ffp-contract=off.
 partial def inner(zr: u64, zi: u64, cr: u64, ci: u64, n: u64) : u64 :=
   if n >= 256 then 256 else
   let zr2 := Float.mul(zr, zr);
