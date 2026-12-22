@@ -6,7 +6,7 @@ partial def arrOp(b:u64,d:u64):u64:=if cell(b)!=6||a4()then 0 else let a:=cell(b
 partial def arrTypeItems(a:u64,b:u64):u64:=if a=0 then 0 else let c:=tyExpr(a,b,1);arrTypeItems(cell(a+5),b)
 partial def arrTypeCall(a:u64,d:u64,b:u64):u64:=let e:=arrSource(a,d);let f:=cell(a+1);if e=0 then aC(pos(f),"expected a local array or slice name")else let c:=cell(cell(a+2)+5);let g:=tyArgs(f,c,0,d,if b=31 then 2 else if b=32 then 0 else 1,0);let h:=jA(a,b,a+7,e);let i:=put(a+2,c);let j:=if b=31 then put(a+3,cell(c+5))else 0;1
 partial def arrTypeInit(a:u64,b:u64):u64:=if cell(a)=30 then arrTypeItems(cell(a+2),b)else if arrOp(a,b)=31 then arrTypeCall(a,b,31)else tyExpr(a,b,0)
-partial def smArrWord(a:u64):u64:=let b:=qT("(_ bv");let c:=smNumber(a);qT(" 64)")
+partial def smArrWord(a:u64):u64:=let b:=qT("(w ");let c:=smNumber(a);qT(")")
 partial def smArrLength(a:u64):u64:=if cell(a)=30 then smArrWord(cell(a+8))else let b:=qM("(bvsub v",cell(a+3)+1);let c:=qM(" v",cell(a+2)+1);qT(")")
 partial def smArrBindings(a:u64,b:bool):u64:=if a=0 then 0 else let c:=if b then let c:=qM("(v",a+1);let d:=smArg(a);qT(")")else smBind(a+1,a);smArrBindings(cell(a+5),b)
 partial def smArrLet(a:u64,b:u64):u64:=if cell(a+2)=0 then aD(b)else let c:=qT("(let (");let d:=smArrBindings(cell(a+2),true);let e:=qT(") ");let f:=aD(b);qT(")")

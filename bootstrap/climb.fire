@@ -8,7 +8,7 @@ partial def z8(g:u64,f:u64,a:u64,b:u64,c:u64,h:u64):u64:=let e:=aI(g,cell(f+1),a
 partial def zi(e:u64):bool:=let a:=cell(e);if cell(e+6)!=1&&cell(e+6)!=2 then false else if a=1||a=2||a=3||a=5 then true else(a=7||a=8||(a>=10&&a<=12)||(a>=15&&a<=22))&&zi(cell(e+2))&&zi(cell(e+3))&&(a!=8||zi(cell(e+4)))
 partial def z7(e:u64):u64:=let b:=cell(e);if b<=5 then 1 else let a:=z7(cell(e+2))+z7(cell(e+3));if b=8 then a+3+z7(cell(e+4))else a+1
 partial def z6(e:u64):u64:=if cell(156)=0 then 0 else let d:=put(156,cell(156)-1);let g:=cell(e);let f:=cell(e+7);if g=5&&cell(f)=7 then z6(cell(f+2))else if g<=5 then e else if g=7 then z6(cell(e+3))else let a:=z6(cell(e+2));let b:=z6(cell(e+3));let c:=if g=8 then z6(cell(e+4))else 0;if a=0||b=0||(g=8&&c=0)then 0 else z8(g,e,a,b,c,cell(e+6))
-partial def zw(c:u64,b:u64):bool:=let a:=bE();let d:=Zy("(= ",c,b);bD(a,c,0)=1
+partial def zw(c:u64,b:u64):bool:=let a:=bE();let d:=Zy("(= ",c,b);bD(a,c,1)=1
 -- Search for a predicated increment in place of a branch between two
 -- additions. Only speculate variable comparisons and a bounded +0/+1.
 -- The winning comparison, if any, depends on the proved input domain.
