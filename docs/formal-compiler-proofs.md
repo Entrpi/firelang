@@ -61,7 +61,7 @@ Following [`rattle/docs/THREAT_MODEL.md`](https://github.com/anthropics/rattle/b
 | C runtime (`runtime/os.c`, `runtime/heap.c`, `runtime/float.c`) | **Trusted** | Listed per binary by `./firec --axioms` and `nm`/`readelf -d` (`otool -L` on Darwin). |
 | CPU and operating system | **Trusted** | |
 
-Where the native tests run: most `bench/check_*.py` were written for macOS on ARM64 and skip or refuse to run elsewhere. `check_x64_miscompiles.py`, `check_x64_peephole.py`, `check_loop_shape.py`, `check_miscompiled.py`, `check_false_claims.py`, `check_hbench.py`, `check_partial_posts.py`, `check_call_promises.py` and `check_stdin_example.py` execute code on x86-64 Linux.
+Where the native tests run: most `bench/check_*.py` were written for macOS on ARM64 and skip or refuse to run elsewhere. `check_x64_miscompiles.py`, `check_x64_peephole.py`, `check_loop_shape.py`, `check_moves.py`, `check_miscompiled.py`, `check_false_claims.py`, `check_hbench.py`, `check_partial_posts.py`, `check_call_promises.py` and `check_stdin_example.py` execute code on x86-64 Linux.
 
 ## Next steps
 

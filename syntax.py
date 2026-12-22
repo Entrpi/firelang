@@ -77,8 +77,10 @@ def _lex(source):
         if match.lastgroup == "bad":
             raise FireError(pos, f"unexpected character {text!r}")
         if text[0].isdigit():
-            if not re.fullmatch(r"[0-9]+(?:_[0-9]+)*", text):
-                raise FireError(pos, f"invalid decimal integer {text!r}")
+            if re.fullmatch(r"0x[0-9A-Fa-f]+(?:_[0-9A-Fa-f]+)*", text):
+                text = str(int(text, 16))
+            elif not re.fullmatch(r"[0-9]+(?:_[0-9]+)*", text):
+                raise FireError(pos, f"invalid integer {text!r}")
             text = text.replace("_", "")
         yield _Token(_ALIASES.get(text, text), pos)
     yield _Token("", len(source))

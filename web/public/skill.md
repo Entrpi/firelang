@@ -47,6 +47,8 @@ partial def find(b: Bytes, i: u64, c: u64) : u64
 := if i = byteLen(b) then i else if byteGet(b, i) = c then i else find(b, i + 1, c)
 ```
 
+A plain `def` is total: it always returns, and contracts and theorems may use it. So it cannot call a `partial def`. Write `partial def` for every function that calls a loop, directly or through others.
+
 Example: advance a ring cursor without returning an out-of-bounds index. See `examples/ring.fire`.
 
 ```fire
@@ -69,7 +71,7 @@ theorem advances(i: u64, n: u64) :
 
 ## Read standard input, write standard output
 
-A program with input is `partial def main() : u64 uses [Io]`. Its result is the exit status (0 to 255). There are no strings, structs, tuples, arrays, `for`, `while`, `match` or `return`: use byte buffers, several parameters, and loops. The body of a definition is one expression: `let x := e; rest`, `if c then a else b`, `&&`, `||`, `!`. Define a function above its first use. At most 8 parameters. Names are unique within a function. A constant is `def limit() : u64 := 1024`.
+A program with input is `partial def main() : u64 uses [Io]`. Its result is the exit status (0 to 255). There are no strings, structs, tuples, arrays, `for`, `while`, `match` or `return`: use byte buffers, several parameters, and loops. The body of a definition is one expression: `let x := e; rest`, `if c then a else b`, `&&`, `||`, `!`. Definitions may stand in any order (0.0.3.12 and older: define a function above its first use). At most 8 parameters. Numbers are decimal (`1_000`) or, in versions after 0.0.3.12, hexadecimal (`0xFF`). Names are unique within a function. A constant is `def limit() : u64 := 1024`.
 
 | Operation | Meaning and proof duty |
 |---|---|
@@ -86,7 +88,7 @@ A program with input is `partial def main() : u64 uses [Io]`. Its result is the 
 | `Io.read(Io.stdin, m)`, `Io.write(Io.stdout, s)` | Bytes moved, 0 at the end. May move fewer than asked. Throw `Io.Denied`, `Io.Invalid`, `Io.Failure` |
 | `Bit.add`, `Bit.sub`, `Bit.mul`, `Bit.and`, `Bit.or`, `Bit.xor`, `Bit.shl`, `Bit.shr` | Wrap instead of asking for a proof. A shift needs a count `< 64`. Signed values are two's complement |
 
-An owned buffer moves: after `let c := byteBufPush(b, 1)`, use `c`, not `b`. If one branch passes `b` on, the other must return or drop it. A helper that only reads takes `Bytes`.
+An owned buffer moves: after `let c := byteBufPush(b, 1)`, use `c`, not `b`. If only one branch of an `if` passes `b` on, the other drops it, so do not use `b` after the `if`. Other arguments of the same call may read `b`: `f(b, byteBufLen(b))`. A helper that only reads takes `Bytes`. (Fire 0.0.3.12 and older: drop `b` yourself in the other branch, and bind `byteBufLen(b)` with `let` before the call.)
 
 After `let x := try f() catch E then v;`, the handler leaves the **whole function** with `v`; `v` is not bound to `x`. Put each fallible call in a small function, as below.
 

@@ -40,8 +40,8 @@ REMOVED_EMITTERS = (
 )
 
 ALLOWED_NEON_BYTES_DEFS = {
-    'nbCondBr', 'nbCmpLt', 'nbCmpLen', 'nbGuardStop', 'nbFindParamByTy',
-    'nbFindStepReg', 'nbMatchGet', 'nbShrnFound', 'nbEmitHit64',
+    'nbCb', 'nbCmpLt', 'nbCmpLen', 'nbGuardStop', 'nbFt',
+    'nbFs', 'nbMg', 'nbShrnFound', 'nbEmitHit64',
     'nbFindLoop64', 'nbFindLoop16', 'nbEmitByteFind', 'nbByteFind',
     'nbFind2Loop', 'nbEmitByteFind2', 'nbCmpRemDelta', 'nbFind2FindStop',
     'nbFind2HasDelta', 'nbFind2GuardOk', 'nbByteFind2',

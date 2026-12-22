@@ -116,7 +116,7 @@ def test(folder):
     check(heap.replace('x < 2 := x', 'x < 2 := 0'), 3, 4, 'cannot prove theorem')
     check(heap.replace('buffer(1), src', 'buffer(2), src'), 5, 1, 'cannot prove equal parMap lengths')
     check(heap.replace('> 0 := get', '> 1 := get'), 4, 2, 'cannot prove call requirement')
-    check(heap + '\n#eval let a := buffer(1); let v := borrow(a); drop(a)', 0, 0, 'while shared reads are live')
+    check(heap + '\n#eval let a := buffer(1); let v := borrow(a); let d := drop(a); len(v)', 0, 0, 'while shared reads are live')
 
     words = '''def offset() : u64 := 0
         def readAt(src: Words) : u64 requires wordLen(src) > 0 := wordGet(src, offset())

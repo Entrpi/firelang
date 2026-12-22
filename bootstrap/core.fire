@@ -1,6 +1,6 @@
 partial def qK(a:u64,b:u64):u64:=sys_strcmp(a,b)
 partial def byte(a:u64,b:u64):u64:=rtByte(a+b)
-partial def setByte(a:u64,b:u64,c:u64):u64:=rtSetByte(a+b,c)
+partial def sBt(a:u64,b:u64,c:u64):u64:=rtSetByte(a+b,c)
 partial def length(a:u64):u64:=sys_strlen(a)
 partial def digit(a:u64):bool:=48<=a&&a<=57
 partial def say(a:u64):u64:=sys_write(2,a,length(a))
@@ -8,8 +8,8 @@ partial def sayNumber(a:u64):u64:=let b:=if a>=10 then sayNumber(a/10)else 0;sys
 partial def aC(a:u64,b:u64):u64:=failNamed(a,b,0,0)
 partial def sayAt(i:u64,b:u64,l:u64,s:u64):u64:=if i<b&&i<size()then(let n:=src(i)=10;sayAt(i+1,b,if n then l+1 else l,if n then i+1 else s))else let a:=say(" (line ");let c:=sayNumber(l);let d:=say(", column ");let e:=sayNumber(b-s+1);let f:=say("): ");sayLine(s,s)
 partial def sayLine(s:u64,i:u64):u64:=if i<size()&&src(i)!=10 then sayLine(s,i+1)else sys_write(2,source()+s,i-s)
-partial def failNamed(b:u64,c:u64,a:u64,d:u64):u64:=let e:=say("firec: byte ");let f:=sayNumber(b);let g:=say(": ");let h:=say(c);let i:=if a=0 then 0 else let i:=say(a);say(d);let k:=if size()=0 then 0 else sayAt(0,b,1,0);let j:=setByte(rtRoot()+8*40,0,10);let l:=sys_write(2,rtRoot()+8*40,1);sys_exit(1)
-partial def proofNote(a:u64,b:u64):u64:=if ce(7)=0 then 0 else let c:=say("fire-proof ");let d:=sayNumber(pos(ce(a+1)));let e:=say(" ");let f:=say(b);let g:=setByte(rtRoot()+8*40,0,10);sys_write(2,rtRoot()+8*40,1)
+partial def failNamed(b:u64,c:u64,a:u64,d:u64):u64:=let e:=say("firec: byte ");let f:=sayNumber(b);let g:=say(": ");let h:=say(c);let i:=if a=0 then 0 else let i:=say(a);say(d);let k:=if size()=0 then 0 else sayAt(0,b,1,0);let j:=sBt(rtRoot()+8*40,0,10);let l:=sys_write(2,rtRoot()+8*40,1);sys_exit(1)
+partial def pNo(a:u64,b:u64):u64:=if ce(7)=0 then 0 else let c:=say("fire-proof ");let d:=sayNumber(pos(ce(a+1)));let e:=say(" ");let f:=say(b);let g:=sBt(rtRoot()+8*40,0,10);sys_write(2,rtRoot()+8*40,1)
 partial def newBytes(b:u64):u64:=let a:=sys_calloc(1,b);if a=0 then aC(0,"out of memory")else a
 -- ce(n) reads arena cell n. Comments and docs write cell(n).
 partial def ce(a:u64):u64:=if a>=8388608 then aC(0,"invalid arena read")else rtLoad(rtRoot()+a*8)
@@ -25,7 +25,9 @@ partial def a6(a:u64,b:u64):bool:=matchText(pos(a),ce(a+1),b)
 partial def same(a:u64,b:u64):bool:=ce(a+1)=ce(b+1)&&sys_memcmp(source()+pos(a),source()+pos(b),ce(a+1))=0
 partial def tokenString(a:u64):u64:=let b:=ce(a+1);let c:=newBytes(b+1);sys_memcpy(c,source()+pos(a),b)
 partial def wordDigits(a:u64,c:u64,b:u64):u64:=if a=c then b else let d:=src(a);if d=95 then wordDigits(a+1,c,b)else if b>1844674407370955161||b=1844674407370955161&&d>53 then aC(a,"literal does not fit in u64")else wordDigits(a+1,c,b*10+d-48)
-partial def aA(a:u64):u64:=if ce(a+1)=0 then ce(a+2)else wordDigits(pos(a),pos(a)+ce(a+1),0)
+partial def hexOf(c:u64):u64:=if digit(c)then c-48 else if 65<=c&&c<=70 then c-55 else if 97<=c&&c<=102 then c-87 else 16
+partial def wordHex(a:u64,c:u64,b:u64):u64:=if a=c then b else let d:=hexOf(src(a));if d=16 then wordHex(a+1,c,b)else if b>=1152921504606846976 then aC(a,"literal does not fit in u64")else wordHex(a+1,c,b*16+d)
+partial def aA(a:u64):u64:=let p:=pos(a);let c:=p+ce(a+1);if c=p then ce(a+2)else if c>p+2&&src(p+1)=120 then wordHex(p+2,c,0)else wordDigits(p,c,0)
 partial def newSolver(d:u64):u64:=let a:=sys_Z3_mk_config();let b:=sys_Z3_mk_context(a);let c:=sys_Z3_del_config(a);put(d,b)
 partial def solve(b:u64):u64:=let c:=if ce(154)=0 then newSolver(154)else ce(154);let a:=sys_Z3_eval_smtlib2_string(c,b);if sys_strncmp(a,"unsat",5)=0&&byte(a,5)=10&&byte(a,6)=0 then 1 else if sys_strncmp(a,"sat",3)=0&&byte(a,3)=10&&byte(a,4)=0 then 2 else 0
 partial def readSource(d:u64,a:u64,b:u64):u64:=if a>b then aC(a,"source exceeds 512 KiB")else let c:=sys_read(0,d+a,b+1-a);if c=0 then a else if c>b+1-a then aC(a,"cannot read input")else readSource(d,a+c,b)
@@ -36,6 +38,6 @@ partial def targetMac():bool:=ce(5)=0||ce(5)=3
 partial def targetFiles():bool:=ce(5)=0||ce(5)=1||ce(5)=4
 partial def packageDecls(a:u64,d:u64,e:bool,f:bool):u64:=if a=0 then if e&&f then 0 else aC(0,"a package needs a definition and a theorem")else let b:=ce(a+1);let c:=length(d);if ce(a)!=1&&ce(a)!=3||ce(a+15)!=0 then aC(pos(b),"packages allow only pure total definitions, refinements and theorems")else if c=0||c+1>=ce(b+1)||src(pos(b)+c)!=46||sys_memcmp(source()+pos(b),d,c)!=0 then aC(pos(b),"expected a qualified declaration in the package namespace")else packageDecls(ce(a+7),d,e||ce(a)=1,f||ce(a)=3)
 partial def compileInput(b:u64):u64:=let e:=jA(1,1024,4,b);let c:=524288;let d:=put(2,newBytes(c+2));let f:=put(3,readSource(d,0,c));let q:=parseAll();let g:=if ce(6)=0 then 0 else packageDecls(q,ce(6),false,false);let a:=typeAll(q);let i:=if ce(8)=0 then 0 else proofCacheStart();let j:=if a4()then 0 else proveAll(a);if ce(8)!=0 then proofCacheEnd()else if b=2||b=5 then 0 else let k:=if b=0 then foldCheckedAll(a)else if b=1 then foldSystemAll(a)else 0;let l:=if b=4 then gridExport(a)else if aO()then xGenerate(a)else generate(a);let m:=if targetMac()then writeObject()else xWriteObject();0
-partial def libraryName(b:u64,a:u64):u64:=let c:=byte(b,a);if a>127 then aC(0,"export name too long")else if a>0&&c=0 then let d:=newBytes(a+2);let e:=setByte(d,0,95);let f:=sys_memcpy(d+1,b,a);put(258,d)else if lexLetter(c)||a>0&&digit(c)then libraryName(b,a+1)else aC(0,"invalid export name")
+partial def libraryName(b:u64,a:u64):u64:=let c:=byte(b,a);if a>127 then aC(0,"export name too long")else if a>0&&c=0 then let d:=newBytes(a+2);let e:=sBt(d,0,95);let f:=sys_memcpy(d+1,b,a);put(258,d)else if lexLetter(c)||a>0&&digit(c)then libraryName(b,a+1)else aC(0,"invalid export name")
 partial def compilerArgs(a:u64,c:u64):u64:=let b:=if a>=2 then rtLoad(c+8)else 0;let d:=a=3&&qK(b,"--lib")=0;let e:=a=3&&qK(b,"--lib-reference")=0;let f:=a=3&&qK(b,"--system")=0;let k:=if d||e||f then libraryName(rtLoad(c+16),0)else 0;let g:=if a=3&&qK(b,"--package")=0 then put(6,rtLoad(c+16))else 0;let h:=if a=2&&qK(b,"--editor")=0 then put(7,1)else 0;let i:=if a=2&&qK(b,"--incremental")=0 then put(8,1)else 0;let j:=if g!=0||h!=0||i!=0 then 2 else if a=1||d then 0 else if f||a=2&&qK(b,"--system")=0 then 1 else if a=2&&qK(b,"--check")=0 then 2 else if a=2&&qK(b,"--system-scalar")=0 then 3 else if a=2&&qK(b,"--grid")=0 then 4 else if a=2&&qK(b,"--explain")=0 then 5 else if e||a=2&&qK(b,"--reference")=0 then 6 else aC(0,"expected --check, --editor, --explain, --reference, --lib, --lib-reference, --system, --system-scalar, or no arguments");sys_exit(compileInput(j))
 partial def main(a:u64,b:u64):u64:=let e:=rtSetRoot(newBytes(67108864));let d:=if a>1 then rtLoad(b+8)else 0;let c:=targetId(d);let f:=put(5,if c=6 then rtTarget()else c);if c=6 then compilerArgs(a,b)else compilerArgs(a-1,b+8)

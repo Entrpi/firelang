@@ -24,6 +24,8 @@ theorem advances(i: u64, n: u64) :
 
 `i < n` implies `n` is nonzero and `i + 1` fits in 64 bits. Since `i + 1 ≤ n`, the only time `%` changes the value is when it equals `n`. Fire emits a comparison and reset instead of division. `wraps` proves the reset at the last slot for every positive `u64` size. `advances` proves forward progress everywhere else, ruling out a function that always returns zero.
 
+Numbers are decimal (`1_000_000`) or, in versions after 0.0.3.12, hexadecimal (`0xFF`, `0x7ff0_0000_0000_0000`).
+
 ## Fire in your editor
 
 [Fire Language for VS Code and Cursor](../editor/README.md) includes the `.fire` grammar and `fire-lsp`. Open [ring.fire](../examples/ring.fire), hover on `+` to inspect the compiler's overflow proof, then change `next(7, 8)` to `next(8, 8)` to see the failed precondition before saving. The server checks your current text without executing it. It also reports ownership and borrowing errors and completes names from verified `fire.lock` libraries.
@@ -88,7 +90,7 @@ The native compiler checks a closed list of up to 32 distinct error names per to
 
 `defer cleanup; body` evaluates `body` once and then evaluates `cleanup` on success **or** a returned error, innermost first. For instance `let h := acquire(); defer release(h); use(borrow(h))` with an owned `Buffer` lets the checker reject transfers that would leave cleanup without its owner. `with lock(slot) do body` evaluates the key once and releases the slot mutex on either exit. It needs `uses [Lock]`. Neither construct unwinds a process crash or a fatal runtime error.
 
-The implementation uses an internal owned two-word result (`value`, `error`) for `u64` and `bool`, not a reserved scalar value. `nat` uses a disjoint range below the encoded successes without bounding the payload. A `Buffer` carries a private status: the success arm takes the owner and a handled error drops the failed owner. Both arms must still consume the same surrounding owners. These are not C scalar exports. Run `./fire run examples/error_payloads.fire` to exercise the payloads (GMP required for `nat`). Error syntax and services are native features, not part of the portable lint, WebAssembly or Lean frontends. Run `./fire run examples/errors.fire` and, with `FIRE_DISK_DIR` unset, `./fire run examples/crash_recovery.fire`. See [storage, fault points and recovery](disk.md).
+The implementation uses an internal owned two-word result (`value`, `error`) for `u64` and `bool`, not a reserved scalar value. `nat` uses a disjoint range below the encoded successes without bounding the payload. A `Buffer` carries a private status: the success arm takes the owner and a handled error drops the failed owner. A surrounding owner that only one arm moves is dropped in the other. These are not C scalar exports. Run `./fire run examples/error_payloads.fire` to exercise the payloads (GMP required for `nat`). Error syntax and services are native features, not part of the portable lint, WebAssembly or Lean frontends. Run `./fire run examples/errors.fire` and, with `FIRE_DISK_DIR` unset, `./fire run examples/crash_recovery.fire`. See [storage, fault points and recovery](disk.md).
 
 ### Named files and recovery
 
@@ -162,8 +164,8 @@ let output := parMap(buffer(n), input, bump);
 first(borrow(output))
 ```
 
-- `buffer(n)` owns `n` zeroed `u64` words. Binding, passing or returning a `Buffer` moves it. `set(b, i, x)` consumes `b` and returns the updated owner. `drop(b)` consumes it early and returns `0`; otherwise Fire frees remaining owners at scope exit.
-- `len(b)` and `get(b, i)` read a named owner or `View`. `borrow(b)` shares read access for a call or the rest of a `let` scope. Views cannot be returned. Fire checks bounds and rejects moves or writes during a loan.
+- `buffer(n)` owns `n` zeroed `u64` words. Binding, passing or returning a `Buffer` moves it. `set(b, i, x)` consumes `b` and returns the updated owner. `drop(b)` consumes it early and returns `0`; otherwise Fire frees remaining owners at scope exit. If only one branch of an `if` moves an owner, the other branch drops it, so it is gone after the `if` either way. `&&` and `||` cannot move an owner. An owner that stands alone among the arguments moves at the call, after all arguments are evaluated: `f(b, len(b))` is fine, `f(set(b, 0, 1), len(b))` is not.
+- `len(b)` and `get(b, i)` read a named owner or `View`. `borrow(b)` shares read access for a call or the rest of a `let` scope. Views cannot be returned. A loan that a `let` holds ends after the last expression that mentions the view, or a slice made from it: `let v := borrow(b); let x := get(v, 0); set(b, 1, x)` is fine. Fire checks bounds and rejects moves or writes during a loan.
 - `parMap(dst, src, fn)` consumes and returns the destination. It borrows a distinct source of provably equal length. Passing the same buffer twice is rejected.
 - `parMapInPlace(owner, fn)` consumes a unique, unborrowed owner and returns it updated without allocating a second buffer. Each worker reads and writes only its assigned indices. Both maps join all workers before returning.
 

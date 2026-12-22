@@ -5,7 +5,7 @@
 partial def wordConsole(d:u64):bool:=if ce(112)!=0||ce(113)!=0||ce(114)!=0||ce(115)!=0||ce(118)!=0 then false else if d=0 then true else if ce(d)=4&&(ce(d+13)!=0||ce(d+3)!=1)then false else if ce(d)!=4&&ce(d+15)!=0 then false else wordConsole(ce(d+7))
 -- write(1, x1, x2) on Darwin. Retry EINTR and short writes. Scratch x9/x10
 -- keep the remaining slice across the trap. No calls into the C runtime.
-partial def consoleWrite():u64:=let c:=movReg(9,1);let d:=movReg(10,2);let e:=movReg(1,9);let f:=movReg(2,10);let g:=imm(0,1);let h:=imm(16,4);
+partial def consoleWrite():u64:=let c:=mRg(9,1);let d:=mRg(10,2);let e:=mRg(1,9);let f:=mRg(2,10);let g:=imm(0,1);let h:=imm(16,4);
 -- svc #0x80
 let i:=emit(3556773889);
 -- b.cs j
@@ -42,7 +42,7 @@ let h:=emit(2600829127);
 -- add w7,w7,#48
 let i:=emit(285262055);
 -- strb w7,[x1,#-1]!
-let j:=emit(941620263);let k:=movReg(0,6);
+let j:=emit(941620263);let k:=mRg(0,6);
 -- cbnz x0,g
 let l:=emit(3053453152);
 -- sub x2,x4,x1

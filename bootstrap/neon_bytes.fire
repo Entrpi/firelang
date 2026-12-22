@@ -3,7 +3,7 @@
 -- every remaining count and parameter range before entering vector loops,
 -- never read past byteLen(buf), and fall into the Z3-proved scalar tail.
 
-partial def nbCondBr(at:u64,target:u64,cond:u64):u64 :=
+partial def nbCb(at:u64,target:u64,cond:u64):u64 :=
  patch(at,1409286144+(target-at)*32+cond)
 
 partial def nbCmpLt(e:u64,xReg:u64,boundReg:u64):bool :=
@@ -24,17 +24,17 @@ partial def nbGuardStop(g:u64,iR:u64,stopR:u64,bufR:u64):bool :=
  (ce(g)=22&&((nbCmpLt(ce(g+2),iR,stopR)&&nbCmpLen(ce(g+3),iR,bufR)) ||
           (nbCmpLen(ce(g+2),iR,bufR)&&nbCmpLt(ce(g+3),iR,stopR))))
 
-partial def nbFindParamByTy(p:u64,ty:u64,skip:u64):u64 :=
+partial def nbFt(p:u64,ty:u64,skip:u64):u64 :=
  if p=0 then 32 else
- if ce(p+1)=ty&&ce(p+3)!=skip then ce(p+3) else nbFindParamByTy(ce(p+2),ty,skip)
+ if ce(p+1)=ty&&ce(p+3)!=skip then ce(p+3) else nbFt(ce(p+2),ty,skip)
 
-partial def nbFindStepReg(p:u64,arg:u64,op:u64,step:u64,skip:u64):u64 :=
+partial def nbFs(p:u64,arg:u64,op:u64,step:u64,skip:u64):u64 :=
  if p=0||arg=0 then 32 else
  let a:=ce(p+3);
  if a!=skip&&ce(p+1)=1&&neonIsStep(arg,a,op,step) then a else
- nbFindStepReg(ce(p+2),ce(arg+5),op,step,skip)
+ nbFs(ce(p+2),ce(arg+5),op,step,skip)
 
-partial def nbMatchGet(e:u64,bufR:u64,iR:u64):bool :=
+partial def nbMg(e:u64,bufR:u64,iR:u64):bool :=
  ce(e)=82&&nPr(ce(e+2),bufR)&&nPr(ce(ce(e+2)+5),iR)
 
 partial def nbShrnFound(iR:u64):u64 :=
@@ -115,7 +115,7 @@ partial def nbEmitByteFind(bufR:u64,iR:u64,stopR:u64,tR:u64):bool :=
  let e:=emit(4043374879);
  let f:=emit(0);
  let g:=nbFindLoop64(iR);
- let v:=nbCondBr(f,pc(),3);
+ let v:=nbCb(f,pc(),3);
  let w:=nbFindLoop16(iR);
  let h:=emit(0);
  let i:=pc();
@@ -126,10 +126,10 @@ partial def nbEmitByteFind(bufR:u64,iR:u64,stopR:u64,tR:u64):bool :=
  let n:=patch(ce(w+1),3036676108+(m-ce(w+1))*32);
  let o:=nbShrnFound(iR);
  let p:=pc();
- let p0:=nbCondBr(sT,p,8);
- let p1:=nbCondBr(s,p,9);
- let p2:=nbCondBr(t,p,3);
- let p3:=nbCondBr(ce(w),p,3);
+ let p0:=nbCb(sT,p,8);
+ let p1:=nbCb(s,p,9);
+ let p2:=nbCb(t,p,3);
+ let p3:=nbCb(ce(w),p,3);
  let p4:=jHr(h);
  let p5:=jHr(l);
  true
@@ -137,7 +137,7 @@ partial def nbEmitByteFind(bufR:u64,iR:u64,stopR:u64,tR:u64):bool :=
 partial def nbByteFind(d:u64,e:u64):bool :=
  let a:=ce(d+8);
  if a!=3&&a!=4 then false else
- let b:=nbFindParamByTy(ce(d+2),9,32);
+ let b:=nbFt(ce(d+2),9,32);
  if b>=8||lHs(ce(e+3),d) then false else
  let c:=ce(e+4);
  let f:=if ce(c)=7 then c else 0;
@@ -146,20 +146,20 @@ partial def nbByteFind(d:u64,e:u64):bool :=
  let g:=ce(br+2);
  let h:=ce(br+4);
  if ce(g)!=15||ce(h)!=6||ce(h+7)!=d then false else
- let iR:=nbFindStepReg(ce(d+2),ce(h+2),10,1,32);
+ let iR:=nbFs(ce(d+2),ce(h+2),10,1,32);
  if iR>=8||!neonArgsKeep(ce(d+2),ce(h+2),iR,true) then false else
  let cl:=ce(g+2);
  let cr:=ce(g+3);
- let j:=if neonIsParam(cl)&&lRf(cl)!=iR&&lRf(cl)!=b then cl
-       else if neonIsParam(cr)&&lRf(cr)!=iR&&lRf(cr)!=b then cr else 0;
+ let j:=if nIsP(cl)&&lRf(cl)!=iR&&lRf(cl)!=b then cl
+       else if nIsP(cr)&&lRf(cr)!=iR&&lRf(cr)!=b then cr else 0;
  if j=0 then false else
  let tR:=lRf(j);
  let ld:=if j=cl then cr else cl;
- let k:=if f=0 then nbMatchGet(ld,b,iR)
-       else (neonIsLetRef(ld,f)&&nbMatchGet(ce(f+2),b,iR));
+ let k:=if f=0 then nbMg(ld,b,iR)
+       else (neonIsLetRef(ld,f)&&nbMg(ce(f+2),b,iR));
  if !k||tR>=8 then false else
- let s0:=if a=3 then 31 else nbFindParamByTy(ce(d+2),1,iR);
- let s1:=if s0=tR then nbFindParamByTy(ce(d+2),1,if s0>iR then s0 else iR) else s0;
+ let s0:=if a=3 then 31 else nbFt(ce(d+2),1,iR);
+ let s1:=if s0=tR then nbFt(ce(d+2),1,if s0>iR then s0 else iR) else s0;
  let l:=if a=3 then 31 else if s1=tR||s1=iR then 32 else s1;
  if (a=4&&l>=8)||!nbGuardStop(ce(e+2),iR,l,b) then false else
  nbEmitByteFind(b,iR,l,tR)
@@ -212,11 +212,11 @@ partial def nbEmitByteFind2(bufR:u64,iR:u64,stopR:u64,dR:u64,b0R:u64,b1R:u64):bo
  let ph:=patch(f,3036676108+(h-f)*32);
  let ex:=nbEmitHit64(iR);
  let i:=pc();
- let p0:=nbCondBr(k,i,8);
- let p1:=nbCondBr(m,i,8);
- let p2:=nbCondBr(o,i,9);
- let p3:=nbCondBr(q,i,9);
- let p4:=nbCondBr(r,i,3);
+ let p0:=nbCb(k,i,8);
+ let p1:=nbCb(m,i,8);
+ let p2:=nbCb(o,i,9);
+ let p3:=nbCb(q,i,9);
+ let p4:=nbCb(r,i,3);
  let p5:=jHr(g);
  true
 
@@ -236,8 +236,8 @@ partial def nbFind2FindStop(g:u64,iR:u64):u64 :=
   let l:=nbFind2FindStop(ce(g+2),iR);
   if l<8 then l else nbFind2FindStop(ce(g+3),iR)
  ) else
- if op=20&&nPr(ce(g+2),iR)&&neonIsParam(ce(g+3)) then lRf(ce(g+3))
- else if op=18&&nPr(ce(g+3),iR)&&neonIsParam(ce(g+2)) then lRf(ce(g+2))
+ if op=20&&nPr(ce(g+2),iR)&&nIsP(ce(g+3)) then lRf(ce(g+3))
+ else if op=18&&nPr(ce(g+3),iR)&&nIsP(ce(g+2)) then lRf(ce(g+2))
  else 32
 
 partial def nbFind2HasDelta(g:u64,bufR:u64,iR:u64,dR:u64):bool :=
@@ -250,32 +250,32 @@ partial def nbFind2GuardOk(g:u64,iR:u64,stopR:u64,bufR:u64,dR:u64):bool :=
 
 partial def nbByteFind2(d:u64,e:u64):bool :=
  if ce(d+8)!=6||lHs(ce(e+3),d) then false else
- let a:=nbFindParamByTy(ce(d+2),9,32);
+ let a:=nbFt(ce(d+2),9,32);
  let br:=ce(e+4);
  if a>=8||ce(br)!=8||lHs(ce(br+3),d) then false else
  let b:=ce(br+4);
  if ce(b)!=6||ce(b+7)!=d then false else
- let iR:=nbFindStepReg(ce(d+2),ce(b+2),10,1,32);
+ let iR:=nbFs(ce(d+2),ce(b+2),10,1,32);
  if iR>=8||!neonArgsKeep(ce(d+2),ce(b+2),iR,true) then false else
  let c:=ce(br+2);
  if ce(c)!=21 then false else
  let c0:=ce(c+2);
  let c1:=ce(c+3);
  if ce(c0)!=15||ce(c1)!=15 then false else
- let h:=if neonIsParam(ce(c0+2)) then ce(c0+2) else ce(c0+3);
+ let h:=if nIsP(ce(c0+2)) then ce(c0+2) else ce(c0+3);
  let i:=if h=ce(c0+2) then ce(c0+3) else ce(c0+2);
- let j:=if neonIsParam(ce(c1+2)) then ce(c1+2) else ce(c1+3);
+ let j:=if nIsP(ce(c1+2)) then ce(c1+2) else ce(c1+3);
  let k:=if j=ce(c1+2) then ce(c1+3) else ce(c1+2);
- if !neonIsParam(h)||!neonIsParam(j) then false else
+ if !nIsP(h)||!nIsP(j) then false else
  let l:=lRf(h);
  let m:=lRf(j);
  if l=m||l=iR||m=iR||l=a||m=a then false else
- if !nbMatchGet(i,a,iR)||ce(k)!=82 then false else
+ if !nbMg(i,a,iR)||ce(k)!=82 then false else
  let n:=ce(ce(k+2)+5);
  if ce(n)!=10 then false else
  let dN:=if nPr(ce(n+2),iR) then ce(n+3)
       else if nPr(ce(n+3),iR) then ce(n+2) else 0;
- if dN=0||!neonIsParam(dN) then false else
+ if dN=0||!nIsP(dN) then false else
  let dR:=lRf(dN);
  if dR>=8||dR=iR||dR=l||dR=m||dR=a then false else
  let g:=ce(e+2);
@@ -349,7 +349,7 @@ partial def nbEmitByteFindEither(bufR:u64,iR:u64,stopR:u64,b0R:u64,b1R:u64):bool
  let g:=emit(4043374879);
  let h:=emit(0);
  let i:=nbFindEitherLoop64(iR);
- let z:=nbCondBr(h,pc(),3);
+ let z:=nbCb(h,pc(),3);
  let a0:=nbFindEitherLoop16(iR);
  let j:=emit(0);
  let k:=pc();
@@ -360,11 +360,11 @@ partial def nbEmitByteFindEither(bufR:u64,iR:u64,stopR:u64,b0R:u64,b1R:u64):bool
  let p:=patch(ce(a0+1),3036676108+(o-ce(a0+1))*32);
  let q:=nbShrnFound(iR);
  let r:=pc();
- let p0:=nbCondBr(s,r,8);
- let p1:=nbCondBr(t,r,8);
- let p2:=nbCondBr(w,r,9);
- let p3:=nbCondBr(x,r,3);
- let p4:=nbCondBr(ce(a0),r,3);
+ let p0:=nbCb(s,r,8);
+ let p1:=nbCb(t,r,8);
+ let p2:=nbCb(w,r,9);
+ let p3:=nbCb(x,r,3);
+ let p4:=nbCb(ce(a0),r,3);
  let p5:=jHr(j);
  let p6:=jHr(n);
  true
@@ -372,7 +372,7 @@ partial def nbEmitByteFindEither(bufR:u64,iR:u64,stopR:u64,b0R:u64,b1R:u64):bool
 partial def nbByteFindEither(d:u64,e:u64):bool :=
  let a:=ce(d+8);
  if a!=4&&a!=5 then false else
- let b:=nbFindParamByTy(ce(d+2),9,32);
+ let b:=nbFt(ce(d+2),9,32);
  if b>=8||lHs(ce(e+3),d) then false else
  let c:=ce(e+4);
  let f:=if ce(c)=7 then c else 0;
@@ -381,22 +381,22 @@ partial def nbByteFindEither(d:u64,e:u64):bool :=
  let g:=ce(br+2);
  let h:=ce(br+4);
  if ce(g)!=22||ce(h)!=6||ce(h+7)!=d then false else
- let iR:=nbFindStepReg(ce(d+2),ce(h+2),10,1,32);
+ let iR:=nbFs(ce(d+2),ce(h+2),10,1,32);
  if iR>=8||!neonArgsKeep(ce(d+2),ce(h+2),iR,true) then false else
  let c0:=ce(g+2);
  let c1:=ce(g+3);
  if ce(c0)!=15||ce(c1)!=15 then false else
- let l:=if neonIsParam(ce(c0+2)) then ce(c0+2) else ce(c0+3);
+ let l:=if nIsP(ce(c0+2)) then ce(c0+2) else ce(c0+3);
  let m:=if l=ce(c0+2) then ce(c0+3) else ce(c0+2);
- let n:=if neonIsParam(ce(c1+2)) then ce(c1+2) else ce(c1+3);
+ let n:=if nIsP(ce(c1+2)) then ce(c1+2) else ce(c1+3);
  let o:=if n=ce(c1+2) then ce(c1+3) else ce(c1+2);
- if !neonIsParam(l)||!neonIsParam(n) then false else
+ if !nIsP(l)||!nIsP(n) then false else
  let p:=lRf(l);
  let q:=lRf(n);
  if p>=8||q>=8||p=q||p=iR||q=iR||p=b||q=b then false else
- let i:=if f=0 then nbMatchGet(m,b,iR)
-       else (neonIsLetRef(m,f)&&nbMatchGet(ce(f+2),b,iR));
- let j:=if f=0 then nbMatchGet(o,b,iR)
+ let i:=if f=0 then nbMg(m,b,iR)
+       else (neonIsLetRef(m,f)&&nbMg(ce(f+2),b,iR));
+ let j:=if f=0 then nbMg(o,b,iR)
        else neonIsLetRef(o,f);
  if !i||!j then false else
  let k:=if a=4 then 31 else nbFindStopOther(ce(d+2),iR,p,q);
@@ -417,7 +417,7 @@ partial def nbCopyLoops():u64 :=
  let r0:=emit(3506503944);
  let c:=emit(4043374879);
  let d:=emit(1409286146+(b-pc())%524288*32);
- let m:=nbCondBr(a,pc(),3);
+ let m:=nbCb(a,pc(),3);
  let e:=pc();
  let f:=emit(4043325727);
  let g:=emit(0);
@@ -427,13 +427,13 @@ partial def nbCopyLoops():u64 :=
  let o:=emit(2432713067);
  let rq:=emit(3506454792);
  let h:=jumpTo(e);
- let h8:=nbCondBr(g,pc(),3);
+ let h8:=nbCb(g,pc(),3);
  let i:=emit(4043317535);
  let p:=emit(0);
  let lx:=emit(4181721388);
  let sx:=emit(4177527148);
  let rx:=emit(3506446600);
- nbCondBr(p,pc(),3)
+ nbCb(p,pc(),3)
 
 partial def nbEmitByteCopy(srcR:u64,sOffR:u64,dstR:u64,dOffR:u64,nR:u64):bool :=
  let h:=emit(2839554057+srcR*32);
@@ -450,16 +450,16 @@ partial def nbEmitByteCopy(srcR:u64,sOffR:u64,dstR:u64,dOffR:u64,nR:u64):bool :=
  let s8:=emit(0);
  let c:=emit(2332033024+sOffR*65536+9*32+9);
  let d:=emit(2332033024+dOffR*65536+11*32+11);
- let n:=movReg(13,8);
+ let n:=mRg(13,8);
  let e:=nbCopyLoops();
  let f:=emit(3405774848+8*65536+13*32+13);
  let uS:=emit(2332033024+13*65536+sOffR*33);
  let uD:=emit(2332033024+13*65536+dOffR*33);
  let uN:=emit(3405774848+13*65536+nR*33);
  let g:=pc();
- let p0:=nbCondBr(sS,g,9);
- let p1:=nbCondBr(sD,g,9);
- let p2:=nbCondBr(s8,g,3);
+ let p0:=nbCb(sS,g,9);
+ let p1:=nbCb(sD,g,9);
+ let p2:=nbCb(s8,g,3);
  true
 
 partial def nbCopyArgsOk(p:u64,arg:u64,sOffR:u64,dOffR:u64,nR:u64):bool :=
@@ -482,8 +482,8 @@ partial def nbCopyG(e:u64,sR:u64,sOff:u64,dR:u64,dOff:u64,nR:u64):bool :=
  nbLenGuard(e,sR,sOff)||nbLenGuard(e,dR,dOff)
 partial def nbByteCopy(d:u64,e:u64):bool :=
  if ce(d+8)!=5 then false else
- let c:=nbFindParamByTy(ce(d+2),9,32);
- let f:=nbFindParamByTy(ce(d+2),10,32);
+ let c:=nbFt(ce(d+2),9,32);
+ let f:=nbFt(ce(d+2),10,32);
  if c>=8||f>=8||lHs(ce(e+3),d) then false else
  let h:=ce(e+4);
  if ce(h)!=7 then false else
@@ -492,9 +492,9 @@ partial def nbByteCopy(d:u64,e:u64):bool :=
  let i:=if ce(b)=7 then ce(b+3) else b;
  let j:=if ce(a)=83 then a else if ce(b)=7 then ce(b+2) else 0;
  if j=0||ce(j)!=83||ce(i)!=6||ce(i+7)!=d then false else
- let k:=nbFindStepReg(ce(d+2),ce(i+2),10,1,32);
- let l:=nbFindStepReg(ce(d+2),ce(i+2),10,1,k);
- let nR:=nbFindStepReg(ce(d+2),ce(i+2),11,1,32);
+ let k:=nbFs(ce(d+2),ce(i+2),10,1,32);
+ let l:=nbFs(ce(d+2),ce(i+2),10,1,k);
+ let nR:=nbFs(ce(d+2),ce(i+2),11,1,32);
  if k>=8||l>=8||nR>=8||!nbCopyArgsOk(ce(d+2),ce(i+2),k,l,nR) then false else
  let m:=ce(j+2);
  let o:=ce(m+5);
@@ -506,8 +506,8 @@ partial def nbByteCopy(d:u64,e:u64):bool :=
  let g:=ce(e+2);
  let n:=nbCopyG(g,c,s,f,r,nR);
  if !nPr(o,r)||!n then false else
- let t:=if ce(a)=83 then nbMatchGet(p,c,s)
-       else (neonIsLetRef(p,h)&&nbMatchGet(a,c,s));
+ let t:=if ce(a)=83 then nbMg(p,c,s)
+       else (neonIsLetRef(p,h)&&nbMg(a,c,s));
  if !t then false else
  nbEmitByteCopy(c,s,f,r,nR)
 
@@ -530,7 +530,7 @@ partial def nbEqualLoop(aOffR:u64,bOffR:u64,nR:u64):u64 :=
  let am:=emit(2432713166);
  let sr:=emit(3506454792);
  let bk:=jumpTo(c);
- let h8:=nbCondBr(d,pc(),3);
+ let h8:=nbCb(d,pc(),3);
  let f:=emit(4043317535);
  let l:=emit(0);
  let m:=emit(4181721388);
@@ -541,7 +541,7 @@ partial def nbEqualLoop(aOffR:u64,bOffR:u64,nR:u64):u64 :=
  let h:=pc();
  let i:=patch(e,872415244+(h-e)*32);
  let p:=patch(g,1409286145+(h-g)*32);
- let pd:=nbCondBr(l,h,3);
+ let pd:=nbCb(l,h,3);
  let uA:=emit(2332033024+14*65536+aOffR*33);
  let uB:=emit(2332033024+14*65536+bOffR*33);
  emit(3405774848+14*65536+nR*33)
@@ -561,16 +561,16 @@ partial def nbEmitByteEqual(aR:u64,aOffR:u64,bR:u64,bOffR:u64,nR:u64):bool :=
  let s8:=emit(0);
  let c:=nbEqualLoop(aOffR,bOffR,nR);
  let d:=pc();
- let p0:=nbCondBr(sA,d,9);
- let p1:=nbCondBr(sB,d,9);
- let p2:=nbCondBr(s8,d,3);
+ let p0:=nbCb(sA,d,9);
+ let p1:=nbCb(sB,d,9);
+ let p2:=nbCb(s8,d,3);
  true
 
 partial def nbByteEqual(d:u64,e:u64):bool :=
  if ce(d+8)!=5||ce(d+3)!=2 then false else
  let p:=ce(d+2);
- let aR:=nbFindParamByTy(p,9,32);
- let bR:=nbFindParamByTy(p,9,aR);
+ let aR:=nbFt(p,9,32);
+ let bR:=nbFt(p,9,aR);
  if aR>=8||bR>=8||ce(ce(e+3))!=2 then false else
  let gn:=ce(e+2);
  let b1:=ce(e+4);
@@ -579,9 +579,9 @@ partial def nbByteEqual(d:u64,e:u64):bool :=
  if ce(b2)!=8||ce(ce(b2+3))!=3 then false else
  let a:=ce(b2+4);
  if ce(a)!=6||ce(a+7)!=d then false else
- let b:=nbFindStepReg(p,ce(a+2),10,1,32);
- let c:=nbFindStepReg(p,ce(a+2),10,1,b);
- let nR:=nbFindStepReg(p,ce(a+2),11,1,32);
+ let b:=nbFs(p,ce(a+2),10,1,32);
+ let c:=nbFs(p,ce(a+2),10,1,b);
+ let nR:=nbFs(p,ce(a+2),11,1,32);
  if b>=8||c>=8||nR>=8||!nbCopyArgsOk(p,ce(a+2),b,c,nR) then false else
  if ce(gn)!=15||!nPr(ce(gn+2),nR)||!neonConst(ce(gn+3),0) then false else
  let b1g:=ce(b1+2);
@@ -590,10 +590,10 @@ partial def nbByteEqual(d:u64,e:u64):bool :=
  if ce(cc)!=16 then false else
  let ga:=ce(cc+2);
  let gb:=ce(cc+3);
- let f:=!nbMatchGet(ga,aR,b);
+ let f:=!nbMg(ga,aR,b);
  let g:=if f then c else b;
  let h:=if f then b else c;
- if !nbMatchGet(ga,aR,g)||!nbMatchGet(gb,bR,h) then false else
+ if !nbMg(ga,aR,g)||!nbMg(gb,bR,h) then false else
  nbEmitByteEqual(aR,g,bR,h,nR)
 
 partial def neonBytesTry(d:u64,e:u64,start:u64):bool :=

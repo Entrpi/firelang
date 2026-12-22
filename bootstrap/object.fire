@@ -1,7 +1,7 @@
 -- Shared object state and Darwin MH_OBJECT. PCs count ARM words or x64 bytes.
 -- 250 pc, 251 text after reserved header, 252 main index + 1, 253..255 imports (head, count,
 -- name bytes), 256..257 relocations (head, count). All buffers start zeroed.
-partial def aK(p:u64,v:u64):u64:=if v>4294967295 then aC(0,"object word too large")else let a:=setByte(p,0,v%256);let b:=setByte(p,1,v/256%256);let c:=setByte(p,2,v/65536%256);let d:=setByte(p,3,v/16777216);v
+partial def aK(p:u64,v:u64):u64:=if v>4294967295 then aC(0,"object word too large")else let a:=sBt(p,0,v%256);let b:=sBt(p,1,v/256%256);let c:=sBt(p,2,v/65536%256);let d:=sBt(p,3,v/16777216);v
 partial def pc():u64:=ce(250)
 partial def objOffset(a:u64):u64:=if aO()then a else a*4
 partial def objText():u64:=put(251,newBytes(312+8388608)+312)
@@ -14,17 +14,17 @@ partial def zn(a:u64,b:u64):u64:=let x:=byte(a,0);let y:=byte(b,0);if x<y then 1
 partial def zL(h:u64,i:u64):u64:=let a:=ce(h);let b:=if a=0 then 1 else zn(i,ce(a+1));if b=0 then a else if b=2 then zL(a,i)else let c:=alloc(3);let d:=put(c,a);let e:=put(c+1,i);let f:=put(254,ce(254)+1);let g:=put(255,ce(255)+length(i)+2);put(h,c)
 -- BL with zero displacement
 -- Copy into a zeroed buffer, returning the address past the terminator.
-partial def external(a:u64):u64:=let b:=emit(2483027968);let c:=xReloc(b*4,a);b
+partial def eXt(a:u64):u64:=let b:=emit(2483027968);let c:=xReloc(b*4,a);b
 -- 32-byte mach_header_64, LC_SEGMENT_64 with only __text, LC_BUILD_VERSION.
 -- No subsections: internal branch displacements are already final.
-partial def z4(p:u64,s:u64):u64:=let c:=byte(s,0);if c=0 then p+1 else let a:=setByte(p,0,c);z4(p+1,s+1)
+partial def z4(p:u64,s:u64):u64:=let c:=byte(s,0);if c=0 then p+1 else let a:=sBt(p,0,c);z4(p+1,s+1)
 -- macOS 11
 -- LC_SYMTAB and LC_DYSYMTAB group locals, defined externals, then imports.
 partial def zY(h:u64,A:u64,B:u64):u64:=let a:=aK(h,4277009103);let z:=aK(h+4,if aO()then 16777223 else 16777228);let b:=aK(h+8,if aO()then 3 else 0);let c:=aK(h+12,1);let d:=aK(h+16,4);let e:=aK(h+20,280);let f:=aK(h+32,25);let g:=aK(h+36,152);let i:=aK(h+64,A);let j:=aK(h+72,312);let k:=aK(h+80,A);let l:=aK(h+88,7);let m:=aK(h+92,7);let n:=aK(h+96,1);let o:=z4(h+104,"__text");let p:=z4(h+120,"__TEXT");let q:=aK(h+144,A);let r:=aK(h+152,312);let s:=aK(h+156,2);let t:=aK(h+160,if ce(257)=0 then 0 else B);let u:=aK(h+164,ce(257));let v:=aK(h+168,2147484672);let w:=aK(h+184,50);let x:=aK(h+188,24);let y:=aK(h+192,1);aK(h+196,720896)
 -- nlist_64: info packs n_type and n_sect. Add exactly one Darwin prefix
 -- to each imported C name, preserving any leading underscores (e.g. GMP).
 partial def zZ(h:u64,r:u64,p:u64,q:u64,g:u64,e:u64):u64:=let a:=aK(h+208,2);let b:=aK(h+212,24);let c:=aK(h+216,r);let d:=aK(h+220,p);let f:=aK(h+224,q);let i:=aK(h+228,g);let j:=aK(h+232,11);let k:=aK(h+236,80);let l:=aK(h+244,e);let m:=aK(h+248,e);let n:=aK(h+252,1);let o:=aK(h+256,e+1);aK(h+260,ce(254))
-partial def zr(p:u64,f:u64,j:u64,i:u64,h:u64,g:u64):u64:=let a:=aK(p,j);let b:=aK(p+4,h);let c:=aK(p+8,g);let d:=if h=1 then let e:=setByte(f,j,95);j+1 else j;z4(f+d,i)-f
+partial def zr(p:u64,f:u64,j:u64,i:u64,h:u64,g:u64):u64:=let a:=aK(p,j);let b:=aK(p+4,h);let c:=aK(p+8,g);let d:=if h=1 then let e:=sBt(f,j,95);j+1 else j;z4(f+d,i)-f
 partial def zy(e:u64,g:u64,d:u64,c:u64,f:u64):u64:=if e=0 then f else let a:=put(e+2,c);let b:=zr(g+16*c,d,f,ce(e+1),1,0);zy(ce(e),g,d,c+1,b)
 -- Prepending calls already put them in descending address order. The high byte
 -- encodes ARM64_RELOC_BRANCH26 or X86_64_RELOC_BRANCH (both type 2).

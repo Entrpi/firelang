@@ -24,7 +24,6 @@ partial def foldSibOp(a:u64):bool:=a=6||a=86||a=87||a=88||a=121||a=127||(a>=136&
 -- bitMul(x, 8) keeps the 8 after x is replaced.
 partial def ZM(p:u64,b:u64):bool:=if p=0||b=0 then false else p=b||ZM(ce(p+2),b)
 partial def foldCopy(j:u64,m:u64,l:bool,k:u64):u64:=if j=0 then 0 else let b:=if ce(j)=5 then ce(j+7)else 0;if b!=0&&ZM(k,b)then(let e:=foldCopy(ce(b+3),m,false,0);let a:=if l then put(e+5,foldCopy(ce(j+5),0,true,k))else 0;e)else let e:=if m=0 then alloc(14)else m;let a:=ce(j);let n:=put(e,a);let c:=put(e+1,ce(j+1));let d:=put(e+2,foldCopy(ce(j+2),0,foldSibOp(a),k));let q:=if a=7 then put(j+9,e)else 0;let f:=put(e+3,foldCopy(ce(j+3),0,false,k))+put(e+4,foldCopy(ce(j+4),0,false,k));let o:=put(e+6,ce(j+6));let h:=put(e+7,if b!=0&&ce(b)=7&&ce(b+9)!=0 then ce(b+9)else ce(j+7));let r:=if a=7 then put(j+9,0)else 0;let g:=put(e+8,ce(j+8));let i:=if l then put(e+5,foldCopy(ce(j+5),0,true,k))else 0;e
-partial def y0(e:u64,p:u64):u64:=if e=0 then 0 else(if ce(e)=5&&ce(e+7)=p then 1 else 0)+y0(ce(e+2),p)+y0(ce(e+3),p)+y0(ce(e+4),p)+y0(ce(e+5),p)
 partial def y3(e:u64):bool:=let o:=ce(e);o=1||o=2||o=3||o=5||((o=43||o=81||o=84||o=86||o=87)&&ce(ce(e+2))=5)
 -- Bind each helper parameter to an atom, cheap length op, or single-use pure
 -- expression. wordOob(i, byteBufLen(a)) inlines; if/let/MutBytes/multi-use stay calls.

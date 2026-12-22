@@ -4,7 +4,7 @@
 partial def leafAtom(e:u64):bool:=let op:=ce(e);ce(e+6)!=3&&(op=1||op=2||op=3||op=5)
 partial def leafFits(e:u64):bool:=let op:=ce(e);if op<10||op>20 then leafAtom(e)else leafAtom(ce(e+3))&&leafFits(ce(e+2))
 partial def leafParams(p:u64,reg:u64):u64:=if p=0 then 0 else let a:=put(p+3,reg);leafParams(ce(p+2),reg+1)
-partial def leafValue(e:u64,reg:u64):u64:=let op:=ce(e);if op=5 then movReg(reg,ce(ce(e+7)+3))else if op=1 then imm(reg,aA(ce(e+1)))else imm(reg,if op=2 then 1 else 0)
+partial def leafValue(e:u64,reg:u64):u64:=let op:=ce(e);if op=5 then mRg(reg,ce(ce(e+7)+3))else if op=1 then imm(reg,aA(ce(e+1)))else imm(reg,if op=2 then 1 else 0)
 -- Shared by all three word emitters. A shifted ADD/SUB can consume a
 -- scale directly; return the shift field plus one (zero means no fold).
 partial def leafFlip(e:u64):bool:=(ce(e)=10||ce(e)=12)&&ce(ce(e+2))=1

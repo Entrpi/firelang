@@ -89,6 +89,12 @@ def text(e):
         return f'{e[1]} {e[2]} 1'
     if k == 'div':
         return f'{text(e[1])} / {e[2]}'
+    if k == 'mod':
+        return f'({text(e[1])} % {e[2]})'
+    if k == 'sum':                                  # the checker has to see that it fits
+        return f'({text(e[1])} + {text(e[2])})'
+    if k == 'arm':
+        return f'({text(e[1])})'
     if k == 'if':
         return f'if {text(e[2])} {e[1]} {text(e[3])} then {text(e[4])} else {text(e[5])}'
     if k == 'bind':
@@ -122,6 +128,12 @@ def value(e, env, m):
         return env[e[1]] + (1 if e[2] == '+' else -1)
     if k == 'div':
         return value(e[1], env, m) // e[2]
+    if k == 'mod':
+        return value(e[1], env, m) % e[2]
+    if k == 'sum':
+        return value(e[1], env, m) + value(e[2], env, m)
+    if k == 'arm':
+        return value(e[1], env, m)
     if k == 'if':
         return value(e[4] if CMP[e[1]](value(e[2], env, m), value(e[3], env, m)) else e[5], env, m)
     if k == 'bind':
@@ -225,7 +237,15 @@ class Loop:
                     sum = ('add', sum, ('get', w, at))
             s.body.append(('fork', s.test(env, reads), body, s.arguments(more, sum)))
         writes = []
+        keep = r.random() < .2                      # hands the buffer on unchanged and reads it in the same call
         for at, w in reads if s.buf else []:
+            here = ('word', w, at)
+            if keep:
+                acc = ('add', ('mul', acc, ('c', 3)), here)
+                continue
+            if not writes and r.random() < .5:      # the innermost write may read the buffer that it takes
+                writes.append(('set', w, at, r.choice([here, ('add', here, r.choice(env)), ('xor', r.choice(env), here)])))
+                continue
             q = f'r{len(writes)}'
             s.body.append(('let', q, ('word', w, at)))
             env.append(('v', q))
@@ -246,7 +266,17 @@ class Loop:
             k = r.randrange(3, 1 + SIZE // max(4, WIDTH[w]) + 5 * s.heap)
             step = lambda: ('c', r.randrange(WORDS) if s.heap else WIDTH[w] * r.randrange(SIZE // WIDTH[w]))
             s.body += [('let', f'g{q}', ('get', w, step())) for q in range(k)]
-            env += [('v', f'g{q}') for q in range(k)]
+            held = [('v', f'g{q}') for q in range(k)]
+            env += held
+            for q in range(r.choice([0, 0, 2, 4, 9])):   # work on them while all of them are alive
+                a, b = r.choice(held), r.choice(held + env)
+                c = ('sum', r.choice(held), r.choice(held)) if w != '64' and not s.heap else ('add', a, b)
+                e = r.choice([('mod', c, 1 << 32), ('mod', a, 1 << 32), ('mod', c, r.choice([7, 10, 16, 1 << 40])), c, ('add', a, b),
+                              ('arm', ('if', '>', a, ('c', 0), ('sub', a, ('c', 1)), ('c', 0))), ('arm', ('if', r.choice(CMP_SOME), a, b, b, a)),
+                              ('arm', ('if', r.choice(CMP_SOME), a, b, r.choice(env), r.choice(env))), ('mul', a, ('c', r.choice([3, 5, 24]))), s.expr(held + env)])
+                s.body.append(('let', f'h{q}', e))
+                env.append(('v', f'h{q}'))
+                acc = ('xor', ('mul', acc, ('c', 3)), env[-1])
             s.body += [('set', 'w', step(), ('v', f'g{q}')) if s.heap else
                        ('set', r.choice([w, w, w, '', '32', '64']), ('c', 8 * r.randrange(SIZE // 8)), ('v', f'g{q}')) for q in range(k)]
         s.tail = s.arguments(env, acc)
@@ -459,7 +489,7 @@ partial def W{n}({ps}) : u64 uses [Atomic] :=
                 break
             answer = None
             at = [(value(i, env, m) * WIDTH[w], WIDTH[w], value(v, env, m)) for _, w, i, v in writes]
-            for i, w, v in at:                      # no value of the call reads the buffer
+            for i, w, v in at:                      # every value was read before the first write
                 m[i:i + w] = (v & (1 << 8 * w) - 1).to_bytes(w, 'little')
             new = [value(e, env, m) for e in tail]
             env = dict(zip(s.vs + ['s'], new))

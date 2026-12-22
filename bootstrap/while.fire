@@ -11,7 +11,7 @@ partial def pAsStore(a:u64):u64:=let b:=pExpr(1);let c:=ce(a+2);let d:=put(c+5,b
 partial def whPush(c:u64):u64:=let a:=ce(65);let b:=alloc(2);let d:=jB(b,c,a);let e:=put(65,b);a
 partial def whPushParams(a:u64):u64:=if a=0 then 0 else let b:=whPush(ce(a));whPushParams(ce(a+2))
 partial def whInScope(b:u64,a:u64):bool:=a!=0&&(same(b,ce(a))||whInScope(b,ce(a+1)))
-partial def whFresh():u64:=let b:=ce(62);if b>=10000 then aC(0,"while")else let a:=ce(61);if a+6>ce(71)then aC(0,"slab")else let c:=source();let e:=setByte(c,a,95);let f:=setByte(c,a+1,119);let g:=setByte(c,a+2,48+b/1000%10);let h:=setByte(c,a+3,48+b/100%10);let i:=setByte(c,a+4,48+b/10%10);let j:=setByte(c,a+5,48+b%10);let d:=alloc(3);let k:=jC(d,a,6,1);let l:=jB(61,a+6,b+1);d
+partial def whFresh():u64:=let b:=ce(62);if b>=10000 then aC(0,"while")else let a:=ce(61);if a+6>ce(71)then aC(0,"slab")else let c:=source();let e:=sBt(c,a,95);let f:=sBt(c,a+1,119);let g:=sBt(c,a+2,48+b/1000%10);let h:=sBt(c,a+3,48+b/100%10);let i:=sBt(c,a+4,48+b/10%10);let j:=sBt(c,a+5,48+b%10);let d:=alloc(3);let k:=jC(d,a,6,1);let l:=jB(61,a+6,b+1);d
 partial def whLink(a:u64):u64:=if ce(63)=0 then jB(63,a,a)else let b:=put(ce(64)+7,a);put(64,a)
 partial def whLook(a:u64,b:u64):u64:=if a=0 then b else if same(b,ce(a))then ce(a+1)else whLook(ce(a+2),b)
 partial def whBind(b:u64,c:u64,d:u64):u64:=let a:=alloc(3);let e:=jC(a,b,c,d);a
