@@ -70,6 +70,17 @@ uint64_t fire_sys_metal_set_tex(uint64_t ctx, uint64_t slot, uint64_t tex_h) {
     return 0;
 }
 
+// The id a shader reads as a texture2d<float> from any buffer. The residency
+// set already covers the texture, so it needs no binding.
+uint64_t fire_sys_metal_tex_id(uint64_t ctx, uint64_t tex_h) {
+    if (@available(macOS 26.0, *)) {
+        FireMetalCtx *c = fire_metal_get_ctx(ctx);
+        if (!c || tex_h == 0 || tex_h >= FIRE_METAL_MAX_TEXS || !c->texs[tex_h]) return 0;
+        return c->texs[tex_h].gpuResourceID._impl;
+    }
+    return 0;
+}
+
 uint64_t fire_sys_metal_tex_free(uint64_t ctx, uint64_t tex_h) {
     if (@available(macOS 26.0, *)) {
         @autoreleasepool {

@@ -276,6 +276,20 @@ uint64_t fire_sys_metal_set_accel(uint64_t ctx, uint64_t slot, uint64_t accel_h)
     return 0;
 }
 
+// The id a shader reads as an acceleration structure from any buffer. The
+// program keeps it until Metal.accelFree, so it has to be the final one.
+uint64_t fire_sys_metal_accel_id(uint64_t ctx, uint64_t accel_h) {
+    if (@available(macOS 26.0, *)) {
+        @autoreleasepool {
+            FireMetalCtx *c = fire_metal_get_ctx(ctx);
+            if (!c || !valid_accel(c, accel_h)) return 0;
+            if (find_loose(c, accel_h) < c->loose_count && !fire_metal_settle_accels(c)) return 0;
+            return c->accels[accel_h].gpuResourceID._impl;
+        }
+    }
+    return 0;
+}
+
 uint64_t fire_sys_metal_accel_free(uint64_t ctx, uint64_t accel_h) {
     if (@available(macOS 26.0, *)) {
         @autoreleasepool {
