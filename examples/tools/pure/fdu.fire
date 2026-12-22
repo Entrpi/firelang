@@ -371,9 +371,10 @@ partial def globMatch(p: Bytes, i: u64, end: u64, s: Bytes, at: u64, star: u64, 
   else if star != 0 && from < byteLen(s) then globMatch(p, star, end, s, from + 1, star, from + 1)
   else false
 
--- A pattern matches the whole path or what follows any of its slashes.
+-- A pattern matches the whole path or what follows any of its slashes. A `*` at its start could take
+-- all that comes before a slash, so then there is no more to try after the whole path.
 partial def matchesFrom(p: Bytes, i: u64, end: u64, s: Bytes, at: u64) : bool :=
-  if at >= byteLen(s) then false
+  if at >= byteLen(s) || (at > 0 && i < byteLen(p) && byteGet(p, i) = 42) then false
   else if (at = 0 || (byteGet(s, at - 1) = 47 && byteGet(s, at) != 47)) && globMatch(p, i, end, s, at, 0, 0) then true
   else matchesFrom(p, i, end, s, at + 1)
 
