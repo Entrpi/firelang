@@ -397,18 +397,19 @@ The older explicit `@grid` spelling below still works. It expresses the optimize
 
 | Word | Content |
 |---|---|
-| 0 | Kind: 1 triangles or 2 instances. |
-| 1 | Number of triangles or instances. |
+| 0 | Kind: 1 triangles, 2 instances, 3 B-spline, 4 Catmull-Rom, 5 linear or 6 Bezier curves. |
+| 1 | Number of triangles, instances or curve segments. |
 | 2 | Number of keyframes, 1 to 64. |
-| 3 | Number of vertices. Unused for instances. |
-| 4 | Bytes from one vertex or transform to the next. |
+| 3 | Number of vertices or control points. Unused for instances. |
+| 4 | Bytes from one vertex, control point or transform to the next. |
 | 5, 6 | A buffer with the indices and a byte offset. For instances, a Store and a byte offset. |
-| 7 | Must be 0. |
-| 8, 9 | A buffer with the vertices or transforms and a byte offset. Each further keyframe adds two such words. |
+| 7 | End caps of curves: 0 open, 1 flat, 2 round. Must be 0 for the other kinds. |
+| 8, 9 | A buffer with the vertices, control points or transforms and a byte offset. Each further keyframe adds two such words. |
 
 - A **triangle** has three `u32` indices. A vertex is three packed `f32`.
 - An **instance** in the Store is four `u32`: Metal's option bits, the mask, the intersection function table offset and the handle of the structure it shows. Its transform in the buffer is a packed column-major 4x3 matrix of twelve `f32`. The user id is the index of the instance. A mesh that never changes can come from `Metal.accelBuildTriangles`, which takes less memory in a large scene.
-- With more than one **keyframe**, the vertices or transforms move in straight lines between keyframes that are evenly spaced over the ray times 0 to 1. Other times use the first or the last keyframe. Trace triangles with the `primitive_motion` tag and moving instances with `instance_motion`. Matrices do not interpolate rotations, so a fast turn needs more keyframes.
+- A **curve segment** has one `u32`, the index of its first control point. It uses four points in a row, or two if linear. A control point is a position and a radius, four packed `f32`. A radius must not be negative. Curves have a round cross-section. A kernel finds them only after `assume_geometry_type(geometry_type::curve)` on its intersector.
+- With more than one **keyframe**, the points or transforms move in straight lines between keyframes that are evenly spaced over the ray times 0 to 1. Other times use the first or the last keyframe. Trace triangles and curves with the `primitive_motion` tag and moving instances with `instance_motion`. Matrices do not interpolate rotations, so a fast turn needs more keyframes.
 
 Both calls record their work and return, but act as if they had finished. They see what earlier kernels wrote, earlier traces still see the old state, and later ones see the new state. No `Metal.barrier` or `Metal.sync` is needed around them, and the inputs can be freed right away. A CPU write to a buffer that such a call still has to read waits for the GPU. Alternate between two buffers to avoid the wait. Some calls wait themselves: when an input is a mapped file, which the program may close next, when a new mesh is so large that its first build needs more scratch memory than a context keeps ready, and when an instance structure is the first to show static meshes that have to be compacted.
 
@@ -420,7 +421,7 @@ An update with `rebuild` 0 refits the structure: it keeps the tree and moves its
 - Rebuild when parts have moved past each other or by a good part of the size of the mesh. The boxes of the old tree then overlap, and rays slow down more with every step. Rebuild every so many frames, or once the traces have become clearly slower, and refit in between.
 - The more rays a frame traces, the earlier a rebuild pays off. A structure of a few thousand instances is cheap to rebuild every frame.
 
-`python3 -B bench/check_metal_accel.py` also runs the tests for [updates](../tests/metal_refit.fire), [scenes with both kinds of structures](../tests/metal_mixed.fire) and [motion](../tests/metal_motion.fire).
+`python3 -B bench/check_metal_accel.py` also runs the tests for [updates](../tests/metal_refit.fire), [scenes with both kinds of structures](../tests/metal_mixed.fire), [motion](../tests/metal_motion.fire) and [curves](../tests/metal_curves.fire).
 
 ### Profiling explicit Metal dispatches
 

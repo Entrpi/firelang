@@ -79,7 +79,7 @@ def main() -> int:
             print('[FAIL] bounded waits and failure reports', file=sys.stderr)
             return 1
         print('[PASS] bounded waits and failure reports')
-        for name in ('accel', 'mipmaps', 'refit', 'mixed', 'motion'):
+        for name in ('accel', 'mipmaps', 'refit', 'mixed', 'motion', 'curves'):
             test = Path(tmp) / name
             subprocess.run([str(ROOT / 'firec'), 'build', str(ROOT / f'tests/metal_{name}.fire'), '-o', str(test)], check=True, stdout=subprocess.DEVNULL)
             out = subprocess.run([str(test)], cwd=ROOT, capture_output=True, text=True, timeout=120)
