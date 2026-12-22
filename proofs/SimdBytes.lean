@@ -805,16 +805,18 @@ theorem ctzFrom_join64 (p : Nat → Bool) (start fuel : Nat) (h : start + fuel �
 
 /-- The emitted schedule. `wide = false`: one 16-byte step if `need16` bytes are
     left, else the byte tail. `wide = true`: 64 bytes at a time while `need64`
-    are left; the lowest bit of the joined word is the hit. -/
-def scanSteps (need16 need64 : Nat) (v : Nat → Bool) (limit stop : Nat) :
+    are left; the lowest bit of the joined word is the hit. `next` picks what
+    follows a 16-byte step without a hit: x64 takes two of them before it goes
+    wide, ARM64 starts wide and then stays narrow. -/
+def scanSteps (need16 need64 : Nat) (next : Nat → Bool) (v : Nat → Bool) (limit stop : Nat) :
     Nat → Bool → Nat → Nat → Option Nat
   | 0, _, i, rem => some (scalarFindFuel v stop i rem)
   | f + 1, true, i, rem =>
-    if rem < need64 then scanSteps need16 need64 v limit stop f false i rem
+    if rem < need64 then scanSteps need16 need64 next v limit stop f false i rem
     else match loadLanes v limit i 64 with
       | none => none
       | some p =>
-        if orMask64 p = 0 then scanSteps need16 need64 v limit stop f true (i + 64) (rem - 64)
+        if orMask64 p = 0 then scanSteps need16 need64 next v limit stop f true (i + 64) (rem - 64)
         else (ctzFrom (join64 p) 0 64).map (i + ·)
   | f + 1, false, i, rem =>
     if rem < need16 then some (scalarFindFuel v stop i rem)
@@ -823,7 +825,7 @@ def scanSteps (need16 need64 : Nat) (v : Nat → Bool) (limit stop : Nat) :
       | some p =>
         match ctz16 (mask16 p) with
         | some k => some (i + k)
-        | none => scanSteps need16 need64 v limit stop f true (i + 16) (rem - 16)
+        | none => scanSteps need16 need64 next v limit stop f (next f) (i + 16) (rem - 16)
 
 theorem orMask64_eq_zero_iff (p : Nat → Bool) :
     orMask64 p = 0 ↔ ∀ k, k < 64 → p k = false := by
@@ -856,11 +858,11 @@ private theorem scalarFindFuel_skip (v : Nat → Bool) (stop i n rem : Nat)
   rw [hn] at hs
   exact hs.symm
 
-/-- Soundness 7: with the guards `16 ≤ rem` and `64 ≤ rem` the schedule never
-    loads outside `[i, i + rem)` and returns what the byte loop returns. -/
-theorem scanSteps_sound (v : Nat → Bool) (limit stop : Nat) :
+/-- Soundness 7: with the guards `16 ≤ rem` and `64 ≤ rem` every schedule loads
+    only inside `[i, i + rem)` and returns what the byte loop returns. -/
+theorem scanSteps_sound (next v : Nat → Bool) (limit stop : Nat) :
     ∀ fuel wide i rem, i + rem ≤ limit →
-      scanSteps 16 64 v limit stop fuel wide i rem = some (scalarFindFuel v stop i rem) := by
+      scanSteps 16 64 next v limit stop fuel wide i rem = some (scalarFindFuel v stop i rem) := by
   intro fuel
   induction fuel with
   | zero => intro wide i rem _; cases wide <;> rfl
@@ -908,7 +910,26 @@ theorem scanSteps_sound (v : Nat → Bool) (limit stop : Nat) :
         | some k => simp only [hh] at hs ⊢; rw [hs]
         | none =>
           simp only [hh] at hs ⊢
-          rw [ih true (i + 16) (rem - 16) (by omega), hs]
+          rw [ih (next f) (i + 16) (rem - 16) (by omega), hs]
+
+/-- ARM64 does not join the four masks of a 64-byte hit. It tests them in order,
+    and the first one that is not empty holds the first hit of all 64 lanes. -/
+theorem firstHit_in_quarters (p : Nat → Bool) :
+    firstHitFrom p 0 64 = (firstHitFrom p 0 16).or ((firstHitFrom p 16 16).or
+      ((firstHitFrom p 32 16).or (firstHitFrom p 48 16))) := by
+  have split : ∀ a b s, firstHitFrom p s (a + b) =
+      (firstHitFrom p s a).or (firstHitFrom p (s + a) b) := by
+    intro a
+    induction a with
+    | zero => intro b s; simp [firstHitFrom]
+    | succ a ih =>
+      intro b s
+      rw [show a + 1 + b = (a + b) + 1 by omega]
+      simp only [firstHitFrom]
+      split
+      · rfl
+      · rw [ih b (s + 1), show s + 1 + a = s + (a + 1) by omega]
+  rw [show (64 : Nat) = 16 + (16 + (16 + 16)) by rfl, split, split, split]
 
 /-- The tail step: 16 lanes that end at `i + rem`, with the lanes before `i`
     shifted out (`shl eax, rem; shr eax, 16`, or `lsr` by `4 * (16 - rem)`). -/
@@ -1010,30 +1031,31 @@ private theorem scalarByteFind2_eq (buf : Nat → UInt8) (len stop delta b0 b1 :
 /-- Soundness 9: `byteFind2` in 64-byte steps over `min stop (len - delta) - i`
     positions returns the first hit of the byte loop, and every position it
     tests has both of its bytes inside the slice. -/
-theorem scanFind2_first_hit (buf : Nat → UInt8) (len stop delta b0 b1 i fuel steps : Nat)
+theorem scanFind2_first_hit (next : Nat → Bool) (wide : Bool) (buf : Nat → UInt8)
+    (len stop delta b0 b1 i fuel steps : Nat)
     (h0 : b0 < 256) (h1 : b1 < 256)
     (hf : min stop (len - delta) - i < fuel) (hi : i ≤ min stop (len - delta)) :
-    scanSteps 16 64 (pairLane buf delta b0 b1) (min stop (len - delta)) stop steps false i
+    scanSteps 16 64 next (pairLane buf delta b0 b1) (min stop (len - delta)) stop steps wide i
         (min stop (len - delta) - i) =
       some (scalarByteFind2 buf len stop delta b0 b1 fuel i) ∧
     ∀ j, j < min stop (len - delta) → j < len ∧ j + delta < len := by
   refine ⟨?_, fun j hj => by omega⟩
-  rw [scanSteps_sound _ _ _ _ _ _ _ (by omega),
+  rw [scanSteps_sound _ _ _ _ _ _ _ _ (by omega),
     scalarByteFind2_eq buf len stop delta b0 b1 h0 h1 _ i fuel rfl hf]
 
 /-- Counterexample 5: with the guard `63 ≤ rem` the 64-byte step reads past a
     slice of 63 bytes; with `64 ≤ rem` it does not. -/
 theorem scanSteps_short_guard_unsound :
     let v : Nat → Bool := fun _ => false
-    scanSteps 16 63 v 63 63 1 true 0 63 = none ∧
-    (scanSteps 16 64 v 63 63 1 true 0 63).isSome = true := by
+    scanSteps 16 63 (fun _ => true) v 63 63 1 true 0 63 = none ∧
+    (scanSteps 16 64 (fun _ => true) v 63 63 1 true 0 63).isSome = true := by
   decide
 
 /-- Counterexample 6: `byteFind2` without the clamp to `len - delta` reports a
     pair whose second byte lies past the slice. -/
 theorem scanFind2_no_delta_clamp_unsound :
     let buf : Nat → UInt8 := fun j => if j = 15 then 1 else if j = 16 then 2 else 0
-    scanSteps 16 64 (pairLane buf 1 1 2) 16 16 1 false 0 16 = some 15 ∧
+    scanSteps 16 64 (fun _ => true) (pairLane buf 1 1 2) 16 16 1 false 0 16 = some 15 ∧
     scalarByteFind2 buf 16 16 1 1 2 17 0 = 16 := by
   decide
 
@@ -1195,6 +1217,7 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``ctzFrom_join64,
     ``orMask64_eq_zero_iff,
     ``scanSteps_sound,
+    ``firstHit_in_quarters,
     ``tailStep_sound,
     ``scanFind2_first_hit,
     ``scanSteps_short_guard_unsound,

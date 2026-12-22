@@ -625,8 +625,8 @@ MUTATIONS = [
     ('neon_bytes.fire', '4043309087+261120+c*32', '4043309087+260096+c*32', 'linux-arm64'),
     ('neon_bytes.fire', '4043309087+261120+c*32', '4043309087+262144+c*32', 'linux-arm64'),
     ('neon_bytes.fire', '(if q then 2592079872 else 3665821696)', '2592079872', 'linux-arm64'),
-    ('neon_bytes.fire', '1863271524,1863205956', '1863271524,1863271492', 'linux-arm64'),
-    ('neon_bytes.fire', 'neonQuad(1847604224,1,0,1', 'neonQuad(1847606272,1,0,1', 'linux-arm64'),
+    ('neon_bytes.fire', '1863271524+w,1863205956+w', '1863271524+w,1863271492+w', 'linux-arm64'),
+    ('neon_bytes.fire', 'neonQuad(1847604224,v+1,v,v+1', 'neonQuad(1847606272,v+1,v,v+1', 'linux-arm64'),
     ('loop.fire', 'aB(c,aU(aU(r,s),i))', 'aB(c,aU(r,s))', 'linux-arm64'),
     # What the prover is told.
     ('slice.fire', 'if a>153 then"64"else"4"', 'if a>153 then"63"else"4"', 'prover'),

@@ -1,0 +1,507 @@
+#!/usr/bin/env python3
+"""Live values in register loops: every program must return what plain C returns.
+
+A register loop keeps parameters, lets, Float values, byte masks and slice
+pointers in registers at once. PROGRAMS holds one small loop for each way that
+went wrong, with the same function written in C:
+  mask against a parked Float constant or a Float temporary (ARM64)
+  nested Float subtraction, an index evaluated between two Float loads (ARM64)
+  a store inside the index or value of a store whose result is unused (ARM64)
+  a let that moves to an XMM register in code a jump can skip (x64)
+  the `n < j` overflow test of `let n := j + step` at the end of a loop (x64)
+SHAPES are loops with seven words, three slices and masks in every position of a
+condition. They have no C form: --lib-reference on x64, which has no register
+loops, gives the expected words.
+
+Each program runs on slices that end before a guard page or start after one; the
+bytes of the MutBytes are compared too. Targets: native, linux-arm64 under qemu
+and windows-x64 with ms_abi when the host can run them.
+
+--mutations also builds a compiler without each fix and requires a wrong answer.
+"""
+from pathlib import Path
+import argparse
+import sys
+import subprocess
+import tempfile
+
+import check_byte_masks as masks
+
+ROOT = Path(__file__).resolve().parents[1]
+MAIN = 'partial def main(a: Bytes, b: Bytes, m: MutBytes, n: u64, p: u64, q: u64, f: u64, g: u64) : u64 := '
+ONE, TWO, HALF, MINUS = 4607182418800017408, 4611686018427387904, 4602678819172646912, 13830554455654793216
+DONE = 'n = 0 || byteLen(b) < 64'
+
+# name -> (Fire, statements of the C function, which returns a word)
+PROGRAMS = {
+    # d4 holds the constant 2.0 of both comparisons while the mask runs.
+    'mask_parked': (f'''
+partial def go(b: Bytes, i: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if byteLen(b) < 64 || i > byteLen(b) - 64 then Bit.add(acc, x) else
+  let s := if Float.cmp(x, {TWO}) = 2 then 1 else 0;
+  let w := byteEqMask(b, i, 97);
+  let c := if Float.cmp(y, {TWO}) = 2 then 16 else 0;
+  go(b, i + 1, x, y, Bit.add(Bit.mul(acc, 3), Bit.add(Bit.xor(w, s), c)))
+{MAIN}go(b, 0, f, g, 0)''', '''
+  u64 acc = 0;
+  for (u64 i = 0; b->n >= 64 && i <= b->n - 64; i++) acc = acc * 3 + ((mask(b, i, 0, 97) ^ (D(f) > 2)) + (D(g) > 2 ? 16 : 0));
+  return acc + f;'''),
+    # d0 holds x * 0.5 while the index of the second operand is computed.
+    'mask_in_float_index': (f'''
+partial def go(b: Bytes, i: u64, x: u64, acc: u64) : u64 :=
+  if byteLen(b) < 128 || i > byteLen(b) - 128 then Bit.add(acc, x) else
+  let y := Float.add(Float.mul(x, {HALF}), byteGet64(b, Bit.and(ctz(byteEqMask(b, i, 64)), 56)));
+  go(b, i + 1, y, Bit.add(Bit.mul(acc, 3), y))
+{MAIN}go(b, 0, f, 0)''', '''
+  u64 acc = 0, x = f;
+  for (u64 i = 0; b->n >= 128 && i <= b->n - 128; i++) { x = U(D(x) * 0.5 + D(load(b, ctz(mask(b, i, 0, 64)) & 56))); acc = acc * 3 + x; }
+  return acc + x;'''),
+    # Float.cmp in the index of a load uses the registers of the first operand.
+    'compare_in_float_index': (f'''
+partial def go(b: Bytes, i: u64, x: u64, y: u64) : u64 :=
+  if i >= 64 || byteLen(b) < 72 then x else
+  go(b, i + 1, Float.sub(Float.fromI64(i), byteGet64(b, Bit.and(Bit.shl(Float.cmp(x, y), 3), 56))), Float.add(y, {ONE}))
+{MAIN}go(b, 0, f, g)''', '''
+  if (b->n >= 72) for (u64 i = 0; i < 64; i++) { f = U((double)i - D(load(b, 8 * (D(f) > D(g) ? 2 : D(f) == D(g))))); g = U(D(g) + 1); }
+  return f;'''),
+    # The slice pointer and the mask of the index both want x11.
+    'mask_in_compared_load': (f'''
+partial def go(a: Bytes, n: u64, z: u64, m: MutBytes, x: u64, b: Bytes) : u64 :=
+  if {DONE} then x else
+  let k := Bit.and(byteEqMask(b, byteLen(b) - 64, x), 7);
+  if Float.cmp(byteGet64(b, Bit.add(k, Bit.and(byteEqMask(b, byteLen(b) - 64, n), 15))), {HALF}) != 0
+  then go(a, n - 1, {ONE}, m, Bit.add(x, 1), b) else Bit.add(x, 1000)
+{MAIN}go(a, n, {ONE}, m, 90, b)''', '''
+  u64 x = 90;
+  for (; n && b->n >= 64; n--, x++)
+    if (D(load(b, (mask(b, b->n - 64, 0, x) & 7) + (mask(b, b->n - 64, 0, n) & 15))) < 0.5) return x + 1000;
+  return x;'''),
+    'nested_sub': (f'''
+partial def go(b: Bytes, i: u64, x: u64, p: u64, q: u64, s: u64, t: u64) : u64 :=
+  if i >= byteLen(b) then x else
+  let y := Float.sub(Float.fromI64(p), Float.sub(Float.fromI64(q), Float.sub(Float.fromI64(s), Float.sub(Float.fromI64(t), Float.sub(Float.fromI64(i), Float.fromI64(p))))));
+  go(b, i + 1, Float.add(x, y), p, q, s, t)
+{MAIN}go(b, 0, 0, 5, 7, 11, 100)''', '''
+  double x = 0;
+  for (u64 i = 0; i < b->n; i++) x += 5 - (7.0 - (11 - (100 - ((double)i - 5))));
+  return U(x);'''),
+    'multiply_sub': (f'''
+partial def go(b: Bytes, i: u64, x: u64, y: u64) : u64 :=
+  if i >= byteLen(b) then Bit.xor(x, y) else
+  let t := Float.floor(Float.mul(y, {HALF}));
+  go(b, i + 1, Float.sub(Float.mul(Float.fromI64(Bit.and(i, 63)), {MINUS}), Float.sub(t, Float.mul(t, {TWO}))), Float.add(x, y))
+{MAIN}go(b, 0, f, g)''', '''
+  double x = D(f), y = D(g);
+  for (u64 i = 0; i < b->n; i++) { double t = floor(y * 0.5), z = x + y; x = (double)(i & 63) * -1.0 - (t - t * 2.0); y = z; }
+  return U(x) ^ U(y);'''),
+    # The result of the inner store is used although the outer one's is not.
+    'store_in_value': (f'''
+partial def go(m: MutBytes, i: u64, x: u64, y: u64) : u64 :=
+  if i >= byteLen(m) || byteLen(m) - i < 64 then x else
+  let t := byteSet64(m, i + 43, byteSet(m, i, y));
+  go(m, i + 1, x, Bit.add(y, 1))
+{MAIN}go(m, 0, p, q)''', '''
+  for (u64 i = 0; i < m->n && m->n - i >= 64; i++, q++) { u64 v = m->p[i] = q; memcpy(m->p + i + 43, &v, 8); }
+  return p;'''),
+    'store_in_index': (f'''
+partial def go(m: MutBytes, i: u64, x: u64, y: u64) : u64 :=
+  if i >= byteLen(m) || byteLen(m) < 256 then x else
+  let t := byteSet(m, byteSet(m, i, y), 170);
+  go(m, i + 1, x, Bit.add(y, 1))
+{MAIN}go(m, 0, p, q)''', '''
+  for (u64 i = 0; i < m->n && m->n >= 256; i++, q++) { m->p[i] = q; m->p[(uint8_t)q] = 170; }
+  return p;'''),
+    # t moves to an XMM register in the compare; cmov cannot read it there.
+    'cmov_arm_moves': (f'''
+partial def go(m: MutBytes, n: u64, x: u64, y: u64, b: Bytes, z: u64, f: u64) : u64 :=
+  if n = 0 then Bit.xor(z, Bit.mul(y, 3)) else
+  if byteLen(b) < 64 then z else
+  let t := Bit.mul(n, 5);
+  go(m, n - 1, Bit.add(x, 1), Bit.and(y, x), b, (if byteLtMask(b, byteLen(b) - 64, x) != 0 then t else 1), f)
+{MAIN}go(m, Bit.and(n, 255), 60, q, b, 1, f)''', '''
+  u64 x = 60, z = 1;
+  for (n &= 255; n; n--, x++) { if (b->n < 64) return z; z = mask(b, b->n - 64, 1, x) ? n * 5 : 1; q &= x; }
+  return z ^ q * 3;'''),
+    # The lets of the loop test are computed again at the bottom.
+    'header_let_moves': (f'''
+partial def go(b: Bytes, m: MutBytes, i: u64, n: u64, x: u64, y: u64, z: u64, w: u64) : u64 :=
+  let s := Bit.add(z, 1);
+  let t := ctz(z);
+  if (n = 0 || byteLen(b) < 1) || t > 4096 then Bit.xor(Bit.xor(x, y), Bit.xor(w, z)) else
+  if byteLen(m) < 2 then t else
+  let u := byteSet(m, 1, s);
+  go(b, m, Bit.add(i, 1), n - 1, w, Bit.add(x, t), Bit.add(byteLen(m), i), y)
+{MAIN}go(b, m, 0, Bit.and(n, 255), p, q, 1, 1)''', '''
+  u64 x = p, y = q, z = 1, w = 1;
+  for (u64 i = 0, k = n & 255; k && b->n; k--, i++) {
+    u64 t = ctz(z), v = x;
+    if (m->n < 2) return t;
+    m->p[1] = z + 1; x = w; w = y; y = v + t; z = m->n + i;
+  }
+  return x ^ y ^ w ^ z;'''),
+    # The mask of the repeated test needs a register, so a let of the header moves.
+    'header_let_spills': (f'''
+partial def go(b: Bytes, i: u64, n: u64, x: u64, y: u64, z: u64) : u64 :=
+  if byteLen(b) < 80 then i else
+  let t := ctz(y);
+  let s := Bit.add(z, 1);
+  if Bit.and(byteLtMask(b, 0, z), y) < Bit.add(i, i) then Bit.xor(Bit.xor(Bit.xor(Bit.xor(x, y), z), t), s) else
+  if n = 0 then t else
+  go(b, Bit.add(i, 1), n - 1, s, t, t)
+{MAIN}go(b, 0, Bit.and(n, 255), p, q, 1)''', '''
+  u64 x = p, y = q, z = 1;
+  for (u64 i = 0, k = n & 255; b->n >= 80; k--, i++) {
+    u64 t = ctz(y), s = z + 1;
+    if ((mask(b, 0, 1, z) & y) < i + i) return x ^ y ^ z ^ t ^ s;
+    if (!k) return t;
+    x = s; y = z = t;
+  }
+  return 0;'''),
+    # t shares the register that keeps byteLen(b) for the whole loop.
+    'let_in_pinned_register': (f'''
+partial def go(b: Bytes, i: u64, x: u64, y: u64, z: u64, w: u64) : u64 :=
+  if i > byteLen(b) || byteLen(b) < 65 then Bit.xor(Bit.xor(x, Bit.mul(y, 3)), Bit.xor(Bit.mul(z, 5), w)) else
+  let t := 98;
+  go(b, i + 1, byteLen(b), i, Bit.add(x, z), Bit.xor(w, byteLtMask(b, 1, t)))
+{MAIN}go(b, 0, p, q, 1, 1)''', '''
+  u64 z = 1, w = 1;
+  if (b->n >= 65) for (u64 i = 0; i <= b->n; i++) { z += p; p = b->n; q = i; w ^= mask(b, 1, 1, 98); }
+  return p ^ q * 3 ^ z * 5 ^ w;'''),
+    # A condition that runs out of registers half way and is compiled again.
+    'condition_twice': (f'''
+partial def go(a: Bytes, b: Bytes, m: MutBytes, i: u64, n: u64, x: u64, y: u64) : u64 :=
+  if n = 0 || byteLen(a) < 80 || i > byteLen(a) - 80 || byteLen(b) < 80 || i > byteLen(b) - 80 || byteLen(m) < 80 || i > byteLen(m) - 80 then Bit.xor(x, Bit.mul(y, 3)) else
+  let s := Bit.add(Bit.and(y, i), Bit.and(n, x));
+  let t := byteLen(b);
+  let u := Bit.add(byteLtMask(m, i, n), byteLtMask(m, i, x));
+  if byteEqMask(a, Bit.and(byteLtMask(m, i, byteEqMask(m, i, u)), 15), Bit.sub(byteLtMask(a, Bit.and(t, 15), n), byteLtMask(m, i, s))) != Bit.add(u, u) then byteLtMask(b, 1, byteLtMask(m, i, y)) else go(a, b, m, i, n - 1, Bit.and(s, u), Bit.and(u, i))
+{MAIN}go(a, b, m, 0, n, p, q)''', '''
+  for (; n && a->n >= 80 && b->n >= 80 && m->n >= 80; n--) {
+    u64 s = n & p, u = mask(m, 0, 1, n) + mask(m, 0, 1, p);
+    if (mask(a, mask(m, 0, 1, mask(m, 0, 0, u)) & 15, 0, mask(a, b->n & 15, 1, n) - mask(m, 0, 1, s)) != u + u) return mask(b, 1, 1, mask(m, 0, 1, q));
+    p = s & u; q = 0;
+  }
+  return p ^ q * 3;'''),
+    # An unused let is another name for a Float that is still needed.
+    'unused_alias': (f'''
+partial def go(i: u64, x: u64) : u64 :=
+  if i > 9 then x else
+  let s := Float.mul(x, {HALF});
+  let t := s;
+  go(i + 1, Float.add({ONE}, s))
+{MAIN}go(0, f)''', '''
+  for (int i = 0; i < 10; i++) f = U(1 + D(f) * 0.5);
+  return f;'''),
+    'alias_in_arm': (f'''
+partial def go(b: Bytes, i: u64, x: u64, y: u64) : u64 :=
+  if i > 9 || byteLen(b) < 64 then Bit.xor(x, Bit.mul(y, 3)) else
+  let s := Float.mul(x, {HALF});
+  let v := if Bit.and(i, 1) = 0 then (let t := s; Float.add(y, {ONE})) else x;
+  go(b, i + 1, Float.add(s, v), v)
+{MAIN}go(b, 0, f, g)''', '''
+  for (int i = 0; i < 10 && b->n >= 64; i++) { u64 v = i & 1 ? f : U(D(g) + 1); f = U(D(f) * 0.5 + D(v)); g = v; }
+  return f ^ g * 3;'''),
+    # t is the only use of s, so s is dead while its register is still needed.
+    'used_alias': (f'''
+partial def go(x: u64, y: u64, n: u64) : u64 :=
+  if n = 0 then Bit.xor(x, Bit.mul(y, 3)) else
+  let s := Float.fromI64(n);
+  let t := s;
+  go(Float.add(x, y), t, n - 1)
+{MAIN}go(f, g, Bit.and(n, 255))''', '''
+  for (n &= 255; n; n--) { f = U(D(f) + D(g)); g = U(n); }
+  return f ^ g * 3;'''),
+    # Float.cmp builds its result in rax, where the first argument waits.
+    'compare_as_argument': (f'''
+partial def go(x: u64, n: u64, y: u64) : u64 :=
+  if n = 0 then Bit.xor(x, Bit.mul(y, 3)) else go(y, n - 1, Float.cmp(x, {ONE}))
+{MAIN}go(f, Bit.and(n, 255), g)''', '''
+  for (n &= 255; n; n--) { u64 x = f; f = g; g = D(x) != D(x) ? 3 : D(x) > 1 ? 2 : D(x) == 1; }
+  return f ^ g * 3;'''),
+    # The overflow test at the end of a loop: other arguments, lets before the
+    # test, a guard before the loop, and the same loop inside another one.
+    'wrap_count': (f'''
+partial def go(b: Bytes, j: u64, p: u64, x: u64) : u64 :=
+  if j >= byteLen(b) then x else
+  let n := Bit.add(j, p);
+  if n < j then 0 else go(b, n, p, Bit.add(x, 3))
+{MAIN}go(b, 3, Bit.or(p, 1), 7)''', '''
+  u64 x = 7;
+  for (u64 j = 3; j < b->n; j += p | 1, x += 3) if (j + (p | 1) < j) return 0;
+  return x;'''),
+    'wrap_let': (f'''
+partial def go(b: Bytes, j: u64, p: u64, x: u64) : u64 :=
+  let k := Bit.xor(j, 5);
+  if k >= 99 then Bit.add(x, k) else
+  let n := Bit.add(j, p);
+  if n < j then 0 else go(b, n, p, x)
+{MAIN}go(b, 3, Bit.or(p, 1), 7)''', '''
+  for (u64 j = 3;; j += p | 1) { if ((j ^ 5) >= 99) return 7 + (j ^ 5); if (j + (p | 1) < j) return 0; }'''),
+    'wrap_swap': (f'''
+partial def go(b: Bytes, j: u64, p: u64, q: u64) : u64 :=
+  if j >= byteLen(b) then Bit.xor(p, Bit.mul(q, 3)) else
+  let n := Bit.add(j, p);
+  if n < j then 0 else go(b, n, q, p)
+{MAIN}go(b, 0, 2, 7)''', '''
+  u64 s = 2, t = 7, u;
+  for (u64 j = 0; j < b->n; u = s, s = t, t = u) j += s;
+  return s ^ t * 3;'''),
+    'wrap_guard': (f'''
+partial def go(b: Bytes, j: u64, p: u64, q: u64) : u64 :=
+  if q = 0 then 5 else
+  if j >= byteLen(b) then q else
+  let n := Bit.add(j, p);
+  if n < j then 0 else go(b, n, p, q)
+{MAIN}go(b, 0, Bit.or(p, 1), Bit.and(q, 3))''', '''
+  return q & 3 ? q & 3 : 5;'''),
+    'wrap_changed': (f'''
+partial def go(b: Bytes, j: u64, p: u64, q: u64) : u64 :=
+  if j >= byteLen(b) then j else
+  let n := Bit.add(j, p);
+  if n < j then 0 else go(b, Bit.xor(n, 4), p, q)
+{MAIN}go(b, 0, 9, 7)''', '''
+  u64 j = 0;
+  while (j < b->n) j = j + 9 ^ 4;
+  return j;'''),
+    'wrap_inside': (f'''
+partial def mark(b: Bytes, j: u64, p: u64) : u64 :=
+  if j >= byteLen(b) then j else
+  let n := Bit.add(j, p);
+  if n < j then 0 else mark(b, n, p)
+partial def go(b: Bytes, i: u64, x: u64) : u64 :=
+  if i >= 20 then x else
+  let y := mark(b, i, 7);
+  go(b, i + 1, Bit.add(Bit.mul(x, 31), y))
+{MAIN}go(b, 0, 7)''', '''
+  u64 x = 7;
+  for (u64 i = 0; i < 20; i++) { u64 j = i; while (j < b->n) j += 7; x = x * 31 + j; }
+  return x;'''),
+    'wrap_store': (f'''
+partial def go(m: MutBytes, j: u64, p: u64) : u64 :=
+  if j >= byteLen(m) then 1 else
+  let w := byteSet(m, j, 7);
+  let n := Bit.add(j, p);
+  if n < j then 0 else go(m, n, p)
+{MAIN}go(m, 0, 3)''', '''
+  for (u64 j = 0; j < m->n; j += 3) m->p[j] = 7;
+  return 1;'''),
+    # x changes, so 3 * x is not a constant of the loop.
+    'literal_first': (f'''
+partial def go(x: u64, s: u64, y: u64) : u64 :=
+  let z := Bit.mul(3, x);
+  if s = 0 then go(5, y, y) else
+  if s = 7 then z else go(1, 7, 1)
+{MAIN}go(1, 0, 7)''', '''
+  return 15;'''),
+}
+
+# Three slices, two counters and two words, with a let that can lose its register.
+SHAPE = '''partial def go(a: Bytes, b: Bytes, m: MutBytes, i: u64, n: u64, x: u64, y: u64) : u64 :=
+  if n = 0 || byteLen(a) < 80 || i > byteLen(a) - 80 || byteLen(b) < 128 || i > byteLen(b) - 128 || byteLen(m) < 80 || i > byteLen(m) - 80 then Bit.xor(x, Bit.mul(y, 3)) else
+  let t := {let};
+  {body}
+''' + MAIN + 'go(a, b, m, 0, Bit.and(n, 255), Bit.xor(p, q), q)'
+
+
+def shapes():
+    """name -> program: a condition, an arm or a value holds two masks at once."""
+    lets = ['byteLen(b)', 'Bit.add(x, y)', 'Bit.and(Bit.add(x, 7), 1023)']
+    cheap = ['byteEqMask(b, 35, 64) = 0', 'x > 9', 'Bit.and(y, 1) = 0']
+    two = 'Bit.and(byteLtMask(m, i, y), byteLtMask(a, i, x))'
+    dear = ['byteEqMask(m, i, 256) != 0', f'{two} != 0', 'byteLtMask(m, i, y) < byteLtMask(a, i, x)']
+    late = 'Bit.xor(Bit.xor(byteLtMask(m, i, Bit.add(y, 1)), byteLtMask(a, i, Bit.add(x, n))), Bit.mul(t, 3))'
+    step, turn, out = 'go(a, b, m, Bit.add(i, 1), n - 1, t, Bit.xor(y, t))', 'go(a, b, m, i, n - 1, Bit.add(t, 1), x)', 'Bit.xor(t, y)'
+    keep = 'go(a, b, m, i, n - 1, v, t)'
+    res = {}
+    for k, let in enumerate(lets):
+        bodies = {}
+        for u, c in enumerate(cheap):
+            for v, d in enumerate(dear):
+                for w, op in enumerate(('&&', '||')):
+                    t = f'{u}{v}{w}'
+                    bodies |= {f'exit{t}': f'if {c} {op} {d} then {out} else {step}', f'stay{t}': f'if {c} {op} {d} then {step} else {out}',
+                               f'turn{t}': f'if {c} {op} {d} then {step} else {turn}', f'value{t}': f'let v := if {c} {op} {d} then t else x; {keep}'}
+            bodies |= {f'leave{u}': f'if {c} then {late} else {step}', f'last{u}': f'if {c} then {step} else {late}',
+                       f'nested{u}': f'if {c} then (if y > 5 then {late} else {step}) else {turn}', f'arm{u}': f'let v := if {c} then {late} else t; {keep}'}
+        for v, d in enumerate(dear):
+            more = 't + 1' if k == 2 else 'Bit.add(t, 1)'  # only that t is bounded
+            bodies |= {f'plus{v}': f'let v := if {d} then {more} else t; {keep}', f'same{v}': f'let v := if {d} then t else {more}; {keep}',
+                       f'pick{v}': f'let v := if {d} then t else x; {keep}'}
+        new = 'Bit.xor(byteLtMask(m, i, Bit.add(y, 1)), byteLtMask(a, i, Bit.add(x, n))), Bit.mul(t, 3)'
+        for s in 'abm':
+            bodies[f'length{s}'] = f'if x > (byteLen({s}) - 8) / 8 then {late} else go(a, b, m, i, n - 1, {new})'
+        res |= {f'{name}_{k}': SHAPE.format(let=let, body=body) for name, body in bodies.items()}
+    return res
+
+
+DRIVER = r'''
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+typedef uint64_t u64;
+typedef struct { uint8_t *p; u64 n; } Slice;
+typedef struct { u64 v, ok; } Res;
+static double D(u64 x) { double d; memcpy(&d, &x, 8); return d; }
+static u64 U(double d) { u64 x; memcpy(&x, &d, 8); return x; }
+static u64 load(const Slice *s, u64 i) { u64 x; memcpy(&x, s->p + i, 8); return x; }
+static u64 ctz(u64 x) { u64 k = 0; while (k < 64 && !(x >> k & 1)) k++; return k; }
+static u64 mask(const Slice *s, u64 i, int lt, u64 c) {
+  u64 m = 0;
+  for (int j = 0; j < 64; j++) if (lt ? s->p[i + j] < c : s->p[i + j] == c) m |= (u64)1 << j;
+  return m;
+}
+#define ARGS const Slice *a, const Slice *b, const Slice *m, u64 n, u64 p, u64 q, u64 f, u64 g
+@FUNCTIONS@
+typedef Res (@ABI@*Run)(ARGS);
+static const Run run[] = {@TABLE@};
+static u64 seed = 88172645463325252ull;
+static u64 rnd(void) { seed ^= seed << 13; seed ^= seed >> 7; return seed ^= seed << 17; }
+int main(void) {
+  static const u64 lens[] = {0, 1, 63, 64, 65, 72, 80, 100, 127, 128, 129, 160, 255, 256, 300}, words[] = {0, 1, 2, 7, 97, 98, 255, 256, 1ull << 63, ~0ull, ~0ull - 6};
+  static const double floats[] = {0, 1, -1, 2, 0.5, 3, 10, -2};
+  size_t page = sysconf(_SC_PAGESIZE);
+  uint8_t *area[3], data[3][300];
+  for (int k = 0; k < 3; k++) {
+    area[k] = mmap(0, 3 * page, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (area[k] == MAP_FAILED || mprotect(area[k] + page, page, PROT_READ | PROT_WRITE)) return 9;
+  }
+  alarm(120);
+  for (int t = 0; t < 48; t++) {
+    Slice s[3];
+    for (int k = 0; k < 3; k++) {
+      s[k].n = lens[t < 15 ? t : rnd() % 9 + 6];
+      s[k].p = area[k] + page + (rnd() % 3 ? page - s[k].n : 0);
+      for (int j = 0; j < 300; j++) data[k][j] = t % 4 == 3 ? 96 + rnd() % 3 : rnd() % 3 ? 94 + rnd() % 8 : rnd() % 100;
+    }
+    u64 n = t % 5 ? rnd() % 40 : 0, p = rnd() % 3 ? words[rnd() % 11] : rnd() >> rnd() % 64, q = rnd() % 3 ? words[rnd() % 11] : rnd() >> rnd() % 64;
+    u64 f = U(floats[rnd() % 8]), g = U(floats[rnd() % 8]);
+    if (t % 5 == 0) n = 1;
+    for (unsigned k = 0; k < sizeof run / sizeof *run; k++) {
+      for (int j = 0; j < 3; j++) { memset(area[j] + page, 0xAA, page); memcpy(s[j].p, data[j], s[j].n); }
+      printf("%u %d ", k, t); fflush(stdout);
+      Res r = run[k](&s[0], &s[1], &s[2], n, p, q, f, g);
+      u64 h = memcmp(s[0].p, data[0], s[0].n) || memcmp(s[1].p, data[1], s[1].n);
+      for (size_t j = 0; j < page; j++) h = h * 1099511628211ull + area[2][page + j];
+      printf("%016llx %d %016llx\n", (unsigned long long)r.v, (int)r.ok, (unsigned long long)h);
+    }
+  }
+}
+'''
+
+
+def build(firec, work, variant, sources):
+    """Link the driver with the programs, or with their C form when variant is None."""
+    label, target, form, cc, launch, _ = variant or ('c', '', '', ['cc'], [], 0)
+    tag, windows = label.split()[0] + target, target == 'windows-x64'
+    abi = '__attribute__((ms_abi)) ' if windows else ''
+    if variant:
+        objs = [masks.compile_obj(firec, work, f'{tag}-{k}', src, [f'--{target}', form, f'k_{k}']) for k, src in enumerate(sources)]
+        text = '\n'.join(f'extern Res {abi}k_{k}(ARGS);' for k in range(len(sources)))
+        for obj in objs if windows else []:
+            subprocess.run(['objcopy', '-I', 'pe-x86-64', '-O', 'elf64-x86-64', str(obj)], check=True)
+    else:
+        objs, text = [], '\n'.join(f'static u64 r_{k}(ARGS) {{{src}\n}}\nstatic Res k_{k}(ARGS) {{ return (Res){{r_{k}(a, b, m, n, p, q, f, g), 1}}; }}'
+                                   for k, src in enumerate(sources))
+    code = DRIVER.replace('@FUNCTIONS@', text).replace('@ABI@', abi).replace('@TABLE@', ', '.join(f'k_{k}' for k in range(len(sources))))
+    c, exe = work / f'{tag}.c', work / tag
+    c.write_text(code)
+    # Fire rounds every operation on its own, so C must not fuse them.
+    subprocess.run([*cc, '-std=gnu11', '-O1', '-ffp-contract=off', '-Wall', '-Werror', '-Wno-unused-function', '-Wno-parentheses', *(['-Wl,-z,noexecstack'] if windows else []),
+                    str(c), *map(str, objs), '-o', str(exe), '-lm'], check=True)
+    return [*launch, str(exe)]
+
+
+def difference(cmd, want, names):
+    """The first call that differs from the expected lines, or None."""
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    got = res.stdout.splitlines()
+    for a, b in zip(got, want):
+        if a != b:
+            k, t = map(int, b.split()[:2])
+            return f'{names[k]} input {t}: got {" ".join(a.split()[2:]) or f"signal {-res.returncode}"} want {" ".join(b.split()[2:])}'
+    return None if len(got) == len(want) and res.returncode == 0 else f'exit {res.returncode} after {len(got)} of {len(want)} lines'
+
+
+# (file, text, text without the fix, variant that must fail, program that shows it)
+MUTATIONS = [
+    ('loop.fire', 'let v:=if cell(229)<16 then 16 else cell(229);', 'let v:=1;', 'linux-arm64', 'mask_parked'),
+    ('loop.fire', 'let v:=if cell(229)<16 then 16 else cell(229);', 'let v:=0;', 'linux-arm64', 'mask_in_float_index'),
+    ('loop.fire', 'if cell(215)=e then r else let mv', 'if cell(215)!=0 then r else let mv', 'linux-arm64', 'store_in_value'),
+    ('loop.fire', 'if cell(215)=e then r else let mv', 'if cell(215)!=0 then r else let mv', 'linux-arm64', 'store_in_index'),
+    ('bytebuf.fire', 'if b>3 then 0 else if e>=32 then b else if f>=32 then b-1 else b-2', '0', 'linux-arm64', 'multiply_sub'),
+    ('bytebuf.fire', '||lFt(d))then 32', '||cell(d)=127)then 32', 'linux-arm64', 'compare_in_float_index'),
+    ('xloop.fire', 'if g>=16||xlFix(g)then 32', 'if g>=16||xlM(g)||xlPR(0,g)then 32', 'native', 'let_in_pinned_register'),
+    ('xloop.fire', '||xlLm(Q)then false', ' then false', 'native', 'header_let_spills'),
+    ('xloop.fire', '||(!cM&&xlR(m)>15)||(!cN&&xlR(no)>15)then', ' then', 'native', 'cmov_arm_moves'),
+    ('xloop.fire', '||vr!=xlR(if iY then no else m)then', ' then', 'native', 'plus'),
+    ('xloop.fire', 'let o:=xlCo();let ok:=xlET(', 'let o:=cell(149);let ok:=xlET(', 'native', 'exit'),
+    ('xloop.fire', 'let o:=xlCo();let k:=xlET(', 'let o:=cell(149);let k:=xlET(', 'native', 'exit'),
+    ('xloop.fire', 'let o:=xlCo();let c2:=xlJF(', 'let o:=cell(149);let c2:=xlJF(', 'native', 'stay'),
+    ('xloop.fire', 'let o:=xlCo();let c:=xlJF(', 'let o:=cell(149);let c:=xlJF(', 'native', 'stay'),
+    ('xloop.fire', 'let b:=xlBk(p)+put(248,m);0)', 'let b:=put(250,xl4(p))+put(204,xl5(p))+put(248,m);0)', 'native', 'condition_twice'),
+    ('xloop.fire', 'let b:=xlPN(249,a9(233))+xlRs(S);true', 'let b:=xlPN(249,a9(233));true', 'native', 'last'),
+    ('xloop.fire', '+put(275,C)+xlRs(S);', '+put(275,C);', 'native', 'length'),
+    ('xloop.fire', 'xlXm(v)&&!xlLR(cell(241),v)then', 'xlXm(v)then', 'native', 'alias_in_arm'),
+    ('xloop.fire', 'let a:=if xlXm(r)then xlSBt(240,r-16)else 0;xlLv(', 'let a:=0;xlLv(', 'native', 'used_alias'),
+    ('xloop.fire', 'let z:=bF(h,0);let G', 'let z:=bF(0,0);let G', 'native', 'compare_as_argument'),
+    ('xloop.fire', '&&xlWA(xl2(f),xl2(d),xl7(r),e)then', ' then', 'native', 'wrap_swap'),
+    ('xloop.fire', 'if W0=e then xlOB(e,H)else put(261,0)', 'xlOB(e,H)', 'native', 'wrap_let'),
+    ('xloop.fire', 'xlUP(xl4(e),p)))||xlUP(xl5(e),p))', 'xlUP(xl4(e),p)||xlUP(xl5(e),p))))', 'native', 'literal_first'),
+]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--firec', type=Path, default=masks.DEFAULT_FIREC)
+    parser.add_argument('--mutations', action='store_true', help='also check that each fix is needed')
+    parser.add_argument('--first', type=int, default=0, help='number of the first mutation to run')
+    args = parser.parse_args()
+    firec = args.firec.resolve()
+    (ROOT / '.fire-build').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / '.fire-build', prefix='fire-loop-registers-') as td:
+        work = Path(td)
+        todo = [v for v in masks.variants() if v[2] != '--system']
+        host = todo[0][1]
+        sets = {'programs': ({n: s for n, (s, _) in PROGRAMS.items()}, None)}
+        # Only x64 has a reference without register loops.
+        reference = next(v for v in todo if v[0].startswith('reference'))
+        if host.endswith('x64'):
+            sets['shapes'] = (shapes(), reference)
+        else:
+            print('SKIP shapes (needs an x64 host for the reference)')
+        want = {}
+        for kind, (programs, ref) in sets.items():
+            sources = [c for _, c in PROGRAMS.values()] if ref is None else list(programs.values())
+            lines = subprocess.run(build(firec, work, ref, sources), capture_output=True, text=True, check=True).stdout.splitlines()
+            assert len(lines) == 48 * len(programs), kind
+            want[kind] = lines
+            for v in todo:
+                if v is not ref:
+                    bad = difference(build(firec, work, v, list(programs.values())), lines, list(programs))
+                    assert bad is None, f'{v[0]}: {bad}'
+                    print(f'PASS {v[0]}: {len(programs)} {kind}, {len(lines)} calls', flush=True)
+        if args.mutations:
+            files = {p.name: p.read_text() for p in sorted((ROOT / 'bootstrap').glob('*.fire'))}
+            for file, old, new, where, name in MUTATIONS[args.first:]:
+                kind = 'programs' if name in PROGRAMS else 'shapes'
+                run = [v for v in todo if v[0].startswith(where) and v[2] == '--lib' and (v[1] == 'linux-arm64' or v[1].endswith('x64'))]
+                if not run or kind not in sets:
+                    print(f'SKIP mutation in {file} ({where} cannot run here)')
+                    continue
+                broken = masks.mutant(firec, work, files, file, old, new)
+                picked = [k for k, n in enumerate(sets[kind][0]) if n.startswith(name)]
+                names, sources = list(sets[kind][0]), list(sets[kind][0].values())
+                lines = [' '.join([str(picked.index(int(x.split()[0]))), *x.split()[1:]]) for x in want[kind] if int(x.split()[0]) in picked]
+                bad = difference(build(broken, work, run[0], [sources[k] for k in picked]), lines, [names[k] for k in picked])
+                assert bad, f'NOT CAUGHT in {file}: {old!r} -> {new!r}'
+                print(f'CAUGHT {file}: {new!r}: {bad}', flush=True)
+    print('OK live values in register loops')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
