@@ -981,7 +981,8 @@ def check_patterns(ref_jq, candidate, work, env):
     """Regular expressions: every character in every class, letters that differ by case, and random patterns."""
     def ask(binary, args, items):
         text = '\n'.join(json.dumps(item, ensure_ascii=False) for item in items).encode()
-        done = subprocess.run([str(binary), '-c', *args], cwd=work, env=env, input=text, capture_output=True, timeout=600)
+        # a minute and a half at most, but under an emulator on a busy machine it takes much longer
+        done = subprocess.run([str(binary), '-c', *args], cwd=work, env=env, input=text, capture_output=True, timeout=3600)
         if done.returncode or done.stderr:
             raise AssertionError(f'{binary} {args!r}: {done.returncode} {done.stderr!r}')
         return done.stdout.splitlines()
