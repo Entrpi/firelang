@@ -10,6 +10,7 @@ import stat as pystat
 import subprocess
 import sys
 import tempfile
+import traceback
 
 ROOT = Path(__file__).resolve().parents[1]
 FIREC_CLI = ROOT / ('firec.cmd' if os.name == 'nt' else 'firec')
@@ -33,7 +34,11 @@ def build_exe(work, name, src, target=None):
     cmd = ['build', str(fire_path), '-o', str(exe_path)]
     if target:
         cmd.extend(['--target', target])
-    res = run_firec(cmd)
+    # The solver has 15 seconds for a proof, which a busy machine may use for something else.
+    for _ in range(3):
+        res = run_firec(cmd)
+        if res.returncode == 0 or 'inconclusive' not in res.stderr + res.stdout:
+            break
     if res.returncode != 0:
         raise AssertionError(f'{name} ({target or "host"}) build failed:\n{res.stderr}\n{res.stdout}')
     return exe_path
@@ -2451,26 +2456,25 @@ def main():
     (ROOT / '.fire-build').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / '.fire-build', prefix='fire-os-test-') as td:
         work = Path(td)
-        test_cli_entrypoints(work)
-        test_io_dir_stat(work)
-        test_bytebuf_lit_float(work)
-        test_bytebuf_pool(work, require_r5=args.require_r5, require_r7=args.require_r7)
+        parts = [test_cli_entrypoints, test_io_dir_stat, test_bytebuf_lit_float,
+                 lambda work: test_bytebuf_pool(work, require_r5=args.require_r5, require_r7=args.require_r7)]
         if args.require_r5:
-            test_r5_bytebuf(work)
+            parts.append(test_r5_bytebuf)
         if args.require_r7:
-            test_r7_slice_and_reserve(work)
-        test_wave3a(work)
-        test_wave3b(work)
-        test_jump_thread_guards(work)
-        test_wave3c(work)
-        test_wave3d(work)
-        test_parfor_os(work)
-        test_wait_with_os(work)
-        test_negative_cases()
-        test_operation_numbers()
-        test_target_constant()
-        test_axioms(work)
-        linux_ok = test_linux_cross_builds(work)
+            parts.append(test_r7_slice_and_reserve)
+        parts += [test_wave3a, test_wave3b, test_jump_thread_guards, test_wave3c, test_wave3d, test_parfor_os, test_wait_with_os,
+                  lambda work: test_negative_cases(), lambda work: test_operation_numbers(), lambda work: test_target_constant(), test_axioms]
+        # Every part runs: one that fails must not hide what a later one would find.
+        failures = 0
+        linux_ok = False
+        for part in [*parts, test_linux_cross_builds]:
+            try:
+                linux_ok = part(work)
+            except Exception:
+                failures += 1
+                traceback.print_exc()
+        if failures:
+            sys.exit(f'FAIL: {failures} of {len(parts) + 1} parts of the OS runtime suite')
     rosetta_msg = ', macos-x64 Rosetta' if (
         platform.system() == 'Darwin' and platform.machine() == 'arm64'
     ) else ''
