@@ -193,12 +193,17 @@ def du_flags(r, tree):
     return [os.fsencode(x) for x in out]
 
 
+# A link to ../.. at the top of a tree must not lead out of the work directory: other programs change what is there.
+TREE = Path('above/above/tree')
+
+
 class Tools:
     def __init__(self, args, work):
         self.work, self.threads, self.files = work, args.threads.split(','), None
         self.env = {'PATH': '/usr/bin:/bin', 'HOME': f'{work}/home', 'XDG_CONFIG_HOME': f'{work}/home', 'LC_ALL': 'C', 'NO_COLOR': '1'}
         os.makedirs(work / 'bin')
         os.makedirs(work / 'home')
+        os.makedirs((work / TREE).parent)
         self.path = {}
         for tool in args.tools:
             name = next((name for name in ('ffd', 'fdu') if name in os.path.basename(tool)), None)
@@ -219,7 +224,7 @@ class Tools:
     def run(self, name, flags):
         few = {'preexec_fn': lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (self.files,) * 2)} if self.files and name in ('ffd', 'fdu') else {}
         try:
-            done = subprocess.run([self.path[name], *flags], cwd=self.work / 'tree', env=self.env, stdin=subprocess.DEVNULL,
+            done = subprocess.run([self.path[name], *flags], cwd=self.work / TREE, env=self.env, stdin=subprocess.DEVNULL,
                                   capture_output=True, timeout=30, **self.user, **few)
         except subprocess.TimeoutExpired: return 'none after 30 s', b'', b''
         return done.returncode, done.stdout, done.stderr
@@ -261,12 +266,12 @@ def smaller(tools, tree, name, flags, seconds=40):
         i = 0
         while i < len(tree) and time.monotonic() < end:
             less = tree[:i] + tree[i + size:]
-            build(less, tools.work / 'tree')
+            build(less, tools.work / TREE)
             if tools.differs(name, flags): tree = less
             else: i += size
         if size == 1: break
         size //= 2
-    build(tree, tools.work / 'tree')
+    build(tree, tools.work / TREE)
     return tree
 
 
@@ -287,7 +292,7 @@ def main():
         for k in [args.tree] if args.tree is not None else range(args.trees):
             r = random.Random(f'{args.seed}/{k}')
             tree = make_tree(r)
-            build(tree, work / 'tree')
+            build(tree, work / TREE)
             cases = [(name, flags(r, tree), r.choice([None] * 6 + [8, 14, 30]))
                      for name, flags, times in (('ffd', fd_flags, 6), ('fdu', du_flags, 4)) for _ in range(times)]
             for name, flags, tools.files in cases:
@@ -301,7 +306,7 @@ def main():
                 small = script(smaller(tools, tree, name, flags))
                 print('  still so in this tree:' + ('' if tools.differs(name, flags) else ' (but not every time)'))
                 print(*(f'    {line}' for line in small[:60]), *(['    ...'] if len(small) > 60 else []), sep='\n', flush=True)
-                build(tree, work / 'tree')
+                build(tree, work / TREE)
             if bad >= 5: break
     finally:
         subprocess.run(['chmod', '-R', 'u+rwx', str(work)])

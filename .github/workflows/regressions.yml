@@ -108,4 +108,3 @@ jobs:
           python -B bench/dropin/fuzz_walk.py .fire-build/regressions/ffd .fire-build/regressions/fdu
           python -B bench/dropin/fuzz_fgrep.py .fire-build/regressions/fgrep
           python -B bench/dropin/fuzz_fawk.py .fire-build/regressions/fawk
-          python -B bench/dropin/fuzz_walk.py .fire-build/regressions/ffd .fire-build/regressions/fdu
