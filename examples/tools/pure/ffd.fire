@@ -2196,9 +2196,11 @@ partial def statFits(cfg: Bytes, dir: u64, path: Bytes, t: u64, long: bool) : u6
   let times := at(cfg, cTimes());
   let sizes := at(cfg, cSizes());
   let from := at(cfg, cSizeAt());
+  -- No size fits what is certainly no file.
+  if sizes != 0 && t != 8 && t != 10 && t != 0 then 0 else
   let follow := has(at(cfg, cBits()), bFollow());
   let target := statNew();
-  let e1 := if long then 11 else statAt(dir, path, mutStat(target), true);
+  let e1 := if long then 11 else if t = 4 && times = 0 then 0 else statAt(dir, path, mutStat(target), true);
   -- Only for a link that is not followed, or leads nowhere, is there more to ask.
   let same := e1 = 0 && (follow || (t != 10 && t != 0));
   let own := statNew();
@@ -2721,10 +2723,26 @@ partial def unsorted(out: ByteBuf, bits: u64) : ByteBuf :=
   let end := at(byteBufBytes(out), oEnd());
   grow(endLines(out, oLines(), end, eolOf(bits)), blockSize() + oLines() + 16)
 
--- Add lines for the entries of directory `q` from the one at names[i..] back, up to where writeLines
+-- Go back from names[i..] up to an entry that gets a line, or to a directory to go into if `kind` is 4
+-- and not 256.
+partial def nextLine(names: Bytes, i: u64, kind: u64) : u64 :=
+  if byteLen(names) < 8 || i > byteLen(names) - 8 then i else
+  let w := byteGet64(names, i);
+  if Bit.and(w, decided() + noLine()) != noLine() || Bit.and(w, leaf() + 255) = kind then i
+  else nextLine(names, Bit.sub(i, Bit.shr(w, 32)), kind)
+
+-- Add lines for the entries of directory `q` from the one at names[last..] back, up to where writeLines
 -- stops. Only lines that are not sorted have to be written before there is room again.
-partial def fill(out: ByteBuf, cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, bits: u64) : ByteBuf :=
+partial def fill(out: ByteBuf, cfg: Bytes, a: Bytes, q: u64, names: Bytes, last: u64, bits: u64) : ByteBuf :=
   if byteBufLen(out) < 64 || q > 2199023255551 || q * 8 + 96 > byteLen(a) then out else
+  let i := nextLine(names, last, if Bit.and(bits, bShared()) != 0 then 256 else 4);
+  let first := nameWord(names, i);
+  if first >= decided() || Bit.and(first, noLine()) != 0 then
+    -- There are none, as in most directories when few names fit.
+    let dir := if first >= decided() then 0 else i;
+    let next := if dir = 0 then 0 else Bit.sub(dir, Bit.shr(first, 32));
+    byteBufSet64(byteBufSet64(byteBufSet64(out, oNext(), next), oDir(), dir), oFull(), 0)
+  else
   let count := byteBufGet64(out, oCount());
   let most := byteBufGet64(out, oLeft());
   let start := byteBufGet64(out, oEnd());
@@ -3037,10 +3055,22 @@ partial def decideTypes(names: MutBytes, i: u64, back: u64, kinds: u64, mask: u6
 -- The answer if there were no descriptors for what is to be found out.
 def lacking() : u64 := 4611686018427387903
 
+-- Whether the entry at names[i..], which is of type `t`, has the type, the extension and the text
+-- that are asked for. The answer is that of matches().
+partial def fitsName(d: Bytes, cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, t: u64, bits: u64) : u64 :=
+  let from := nameAt(i);
+  let end := Bit.add(from, nameLen(names, i));
+  if Bit.and(Bit.shr(bits, Bit.and(t, 15) + 40), 1) = 0 then toFailure()
+  else if Bit.and(bits, bExtensions()) != 0 && !extensionFits(cfg, at(cfg, cEndAt()), at(cfg, cEnds()), names, from, end) then toFailure()
+  else if Bit.and(bits, bMatch()) = 0 then toMatch()
+  else if Bit.and(bits, bFullPath() + bMarks()) != 0 && (Bit.and(bits, bFullPath()) != 0 || skipAscii(names, from, end) < end) then
+    matchText(d, cfg, a, q, names, i, bits)
+  else matches(d, cfg, names, from, end, 0)
+
 -- Decide about the entries from names[i..] on. `back` is the size of the entry before that, plus
 -- 2^32 for each directory so far that is to be gone into. `bits` has leaf() or noLine() if that
 -- goes for all. The answer may also be where the entry is that needs a transition the DFA has yet
--- to learn.
+-- to learn. The ignore rules take the longest, so they come last for what is no directory.
 partial def decideAll(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i: u64, back: u64, bits: u64) : ByteBuf uses [Io, Dir] :=
   let k := Bit.shr(i, 3);
   if byteBufLen(names) < 24 || k > 2199023255551 then names
@@ -3055,19 +3085,17 @@ partial def decideAll(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i:
   let found := if given = 0 || (given = 10 && Bit.and(bits, bFollow()) != 0) then findType(cfg, a, q, byteBufBytes(names), i, given, bits) else given;
   let lost := found = typeLost();
   let t := if lost then 10 else found;
-  let v := if Bit.and(bits, bListed()) = 0 || lost then 0 else verdict(a, q, byteBufBytes(names), nameAt(i), n, if t = 4 then 1 else 0);
+  let plain := t != 4 && !lost && found != typeBad();
+  let early := if plain then fitsName(d, cfg, a, q, byteBufBytes(names), i, t, bits) else toMatch();
+  if early > toFailure() then byteBufSet64(byteBufSet64(names, nAnswer(), i), nBack(), back) else
+  let v := if early = toFailure() then 1 else if Bit.and(bits, bListed()) = 0 || lost then 0 else verdict(a, q, byteBufBytes(names), nameAt(i), n, if t = 4 then 1 else 0);
   let before := Bit.and(back, 65535);
   let on := Bit.or(Bit.shl(Bit.shr(back, 32), 32), size);
   let hidden := Bit.and(byteBufGet64(names, k + 1), 255) = 46 && Bit.and(bits, bHidden()) = 0 && v = 0 && !lost;
   if hidden || v = 1 || found = typeBad() then
     decideAll(byteBufSet64(names, k, entryWord(given, n, leaf() + noLine(), before)), cfg, a, q, d, Bit.add(i, size), on, bits)
   else
-  let from := nameAt(i);
-  let wanted := Bit.and(Bit.shr(bits, Bit.and(t, 15) + 40), 1) != 0 && (Bit.and(bits, bExtensions()) = 0 || extensionFits(cfg, at(cfg, cEndAt()), at(cfg, cEnds()), byteBufBytes(names), from, Bit.add(from, n)));
-  let r := if !wanted then toFailure() else if Bit.and(bits, bMatch()) = 0 then toMatch()
-           else if Bit.and(bits, bFullPath() + bMarks()) != 0 && (Bit.and(bits, bFullPath()) != 0 || skipAscii(byteBufBytes(names), from, Bit.add(from, n)) < Bit.add(from, n)) then
-             matchText(d, cfg, a, q, byteBufBytes(names), i, bits)
-           else matches(d, cfg, byteBufBytes(names), from, Bit.add(from, n), 0);
+  let r := if plain then early else fitsName(d, cfg, a, q, byteBufBytes(names), i, t, bits);
   if r > toFailure() then byteBufSet64(byteBufSet64(names, nAnswer(), i), nBack(), back) else
   let f := if Bit.and(bits, bRare()) != 0 then rarely(cfg, a, q, byteBufBytes(names), i, t, r = toMatch(), bits) else if r = toMatch() then 0 else noLine();
   if f = starved() then byteBufSet64(names, nAnswer(), lacking()) else
