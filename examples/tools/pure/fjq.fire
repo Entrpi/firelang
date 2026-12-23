@@ -3288,12 +3288,31 @@ partial def indexList(m: MutBytes, i: u64, n: u64, to: u64) : u64
   let z := wr(m, add(to, 16), Float.fromU64(i));
   indexList(m, add(i, 1), n, add(to, 8))
 
+-- The keys of the object cells [o, stop) as strings, from `to` on; returns the end.
+partial def keyNames(m: MutBytes, o: u64, stop: u64, to: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if o >= stop || o > byteLen(m) - 65536 || to > byteLen(m) - 65536 then to else
+  let a := byteSet64(m, to, Bit.or(o, 18445055223849287680));
+  keyNames(m, if Bit.shr(byteGet64(m, o + 8), 60) = 6 then Bit.add(byteGet64(m, o + 16), 8) else o + 16, stop, to + 8)
+
 partial def keysOf(m: MutBytes, v: u64, sorted: bool) : u64
   requires byteLen(m) >= 65536 :=
   let k := kindOf(m, v);
   if k < 6 then failType(m, v, lit(" has no keys")) else
   let quick := if k = 7 && sorted && tagOf(v) = 65534 then tapeKeys(m, v) else 0;
   if quick != 0 then quick else
+  let first := Bit.add(offOf(v), 16);
+  let end := if k = 7 && !sorted && tagOf(v) = 65534 then rd(m, sub(first, 8)) else 0;
+  if end > first && distinctKeys(m, first, end) != 0 then
+    let list := alloc(m, Bit.add(Bit.sub(end, first), 16));
+    if full(m) then V_NULL() else
+    let stop := keyNames(m, first, end, Bit.add(list, 16));
+    let len := Bit.shr(Bit.sub(stop, Bit.add(list, 16)), 3);
+    let y := wr(m, list, len);
+    let z := wr(m, Bit.add(list, 8), len);
+    let w := set(m, 48, stop);
+    arrVal(list)
+  else
   let u := force(m, v);
   let n := rd(m, offOf(u));
   if k = 7 && sorted then recsArr(m, sortedEntries(m, u), n, 8) else
