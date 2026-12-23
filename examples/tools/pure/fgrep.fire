@@ -138,7 +138,7 @@ def L_LOOK() : u64 := 66080  -- window offsets without a later neighbour, << 8 t
 def L_GRAM() : u64 := 66088  -- bytes in a gram: 2, 3 or 4
 def L_HASH() : u64 := 66096  -- multiplier that maps a gram to its table slot
 def L_PATIENCE() : u64 := 66104  -- a plan is looked at again after so many times the effort of making it
-def L_LINES() : u64 := 66112  -- count the lines with this byte, plus 1, block by block, 0 = match by match
+def L_LINES() : u64 := 66112  -- count the lines with one of two bytes, c + 1 | d << 16, block by block, 0 = match by match
 def L_LATELY() : u64 := 66120  -- bytes scanned in the time of L_FALSE
 def L_EFFORT() : u64 := 66128  -- picoseconds that making the plan took
 def L_LINE() : u64 := 66136  -- picoseconds that checking a line of the input takes
@@ -348,50 +348,52 @@ def bitCount(x: u64) : u64 :=
 def countByte(b: Bytes, i: u64, stop: u64, c: u64, acc: u64) : u64 :=
   if i >= stop || stop > byteLen(b) then acc else Bit.add(acc, byteCount(b, i, stop, c))
 
--- Lines with byte c in the whole 64-byte blocks of b[i .. stop), or without it if flip is all ones. In a
+-- Lines with byte c or d in the whole 64-byte blocks of b[i .. stop), or without if flip is all ones. In a
 -- mask, adding the hits to the bytes that end no line carries a bit into the end of every line with a hit:
 -- one addition settles all lines of a block. hit = 1 if the line at i has a hit before i. Returns twice
 -- the count, plus 1 if the line that is open at the end has a hit.
-partial def linesLike(b: Bytes, i: u64, stop: u64, c: u64, flip: u64, hit: u64, acc: u64) : u64
+partial def linesLike(b: Bytes, i: u64, stop: u64, c: u64, d: u64, flip: u64, hit: u64, acc: u64) : u64
   requires i <= stop && stop <= byteLen(b)
 :=
   if stop - i < 64 then Bit.add(Bit.add(acc, acc), hit) else
   let l := byteEqMask(b, i, 10);
   let m := Bit.xor(l, 18446744073709551615);
-  let s := Bit.add(byteEqMask(b, i, c), hit);
+  let e := byteEqMask(b, i, c);
+  let s := Bit.add(if d = c then e else Bit.or(e, byteEqMask(b, i, d)), hit);
   let u := Bit.add(s, m);
   let h := Bit.and(Bit.xor(u, flip), l);
   let p := Bit.sub(h, Bit.and(Bit.shr(h, 1), 6148914691236517205));
   let q := Bit.add(Bit.and(p, 3689348814741910323), Bit.and(Bit.shr(p, 2), 3689348814741910323));
   let n := Bit.shr(Bit.mul(Bit.and(Bit.add(q, Bit.shr(q, 4)), 1085102592571150095), 72340172838076673), 56);
-  linesLike(b, i + 64, stop, c, flip, if u < m || s < hit then 1 else 0, Bit.add(acc, n))
+  linesLike(b, i + 64, stop, c, d, flip, if u < m || s < hit then 1 else 0, Bit.add(acc, n))
 
 -- The same for the bytes from .. to of the block at i, which has to end before the buffer does.
-def linesIn(b: Bytes, i: u64, from: u64, to: u64, c: u64, flip: u64, hit: u64) : u64
+def linesIn(b: Bytes, i: u64, from: u64, to: u64, c: u64, d: u64, flip: u64, hit: u64) : u64
   requires byteLen(b) >= 64 && i <= byteLen(b) - 64 && from < 64 && to <= 64
 :=
   let some := Bit.shl(18446744073709551615, from);
   let valid := if to = 64 then some else Bit.and(some, Bit.sub(Bit.shl(1, Bit.and(to, 63)), 1));
   let l := Bit.and(byteEqMask(b, i, 10), valid);
   let m := Bit.xor(l, 18446744073709551615);
-  let s := Bit.add(Bit.and(byteEqMask(b, i, c), valid), hit);
+  let e := Bit.or(byteEqMask(b, i, c), byteEqMask(b, i, d));
+  let s := Bit.add(Bit.and(e, valid), hit);
   let u := Bit.add(s, m);
   let open := if to = 64 then u < m || s < hit else Bit.and(Bit.shr(u, Bit.and(to, 63)), 1) = 0;
   let n := bitCount(Bit.and(Bit.xor(u, flip), l));
   Bit.add(Bit.add(n, n), if open then 1 else 0)
 
--- Lines of b[i .. stop), which starts and ends with whole lines, with byte c or without it.
-partial def countLines(b: Bytes, i: u64, stop: u64, c: u64, flip: u64) : u64
+-- Lines of b[i .. stop), which starts and ends with whole lines, with byte c or d or without them.
+partial def countLines(b: Bytes, i: u64, stop: u64, c: u64, d: u64, flip: u64) : u64
   requires stop <= 17592186044416 && stop + 64 <= byteLen(b)
 :=
   if i >= stop then 0 else
   -- loads that cross no cache line are faster
   let lo := i / 16 * 16;
-  if stop - lo <= 64 then Bit.shr(linesIn(b, lo, i - lo, stop - lo, c, flip, 0), 1) else
-  let x := linesIn(b, lo, i - lo, 64, c, flip, 0);
-  let y := linesLike(b, lo + 64, stop, c, flip, Bit.and(x, 1), 0);
+  if stop - lo <= 64 then Bit.shr(linesIn(b, lo, i - lo, stop - lo, c, d, flip, 0), 1) else
+  let x := linesIn(b, lo, i - lo, 64, c, d, flip, 0);
+  let y := linesLike(b, lo + 64, stop, c, d, flip, Bit.and(x, 1), 0);
   let rest := Bit.and(Bit.sub(stop, lo), 63);
-  let z := if rest = 0 then 0 else linesIn(b, stop - rest, 0, rest, c, flip, Bit.and(y, 1));
+  let z := if rest = 0 then 0 else linesIn(b, stop - rest, 0, rest, c, d, flip, Bit.and(y, 1));
   Bit.add(Bit.shr(x, 1), Bit.add(Bit.shr(y, 1), Bit.shr(z, 1)))
 
 def isUpper(c: u64) : bool := c >= 65 && c <= 90
@@ -2757,10 +2759,11 @@ def S_LO() : u64 := 32    -- there is no hit in b[S_LO .. S_NEXT), kind 6: the l
 def S_NEXT() : u64 := 40
 def S_ND() : u64 := 48    -- number of start distances to try, 0 = check the whole line
 def S_DIST() : u64 := 56  -- up to four: distance + 1 from the start of the match to the hit, longest first
-def S_TESTS() : u64 := 88  -- 0 if a hit passes no test, 1 the set below, 2 the words, 3 both
+def S_TESTS() : u64 := 88  -- the sum of 1 the set below, 2 the words, 4 and 8 no word byte before and after the match,
+                          -- which has the length S_TESTS >> 8 then
 def S_NUSE() : u64 := 96  -- number of places in sources that a hit stands for, see section 10
 def S_USE() : u64 := 104  -- up to 16 u32: source << 8 | position
-def S_EXACT() : u64 := 168  -- a hit that the words let pass is a match that starts where they do
+def S_EXACT() : u64 := 168  -- a hit that passes the tests is a match, 1 = that starts where the words do, 2 = elsewhere
 def S_SET() : u64 := 176  -- a place relative to the hit, + 32, and the set of 32 bytes that may stand there
 def S_AT() : u64 := 216  -- where the words below start relative to the hit, + 32
 def S_BITS() : u64 := 224  -- bits that all matches have in common in the first eight bytes, 0 if unknown
@@ -2870,7 +2873,7 @@ partial def checkHit(a: MutBytes, b: Bytes, s: u64, w: u64, from: u64, stop: u64
     r
   ) else
   if nd = 0 && w < byteGet64(a, L_RESUME()) then NONE() else
-  let start := Bit.sub(Bit.add(w, sg(a, s, S_AT())), 32);
+  let start := Bit.sub(Bit.add(w, 1), sg(a, s, S_DIST()));
   if sg(a, s, S_EXACT()) != 0 then (if start < from || start >= stop then NONE() else start) else
   let r := if nd = 0 then matchLine(a, b, w, from, stop) else tryStarts(a, b, s, 0, nd, w, from, stop);
   let u := if r < NONE() then 0 else blame(a, CHECK());
@@ -2972,6 +2975,14 @@ def wordsFit(a: MutBytes, b: Bytes, s: u64, p: u64) : bool
   if byteLen(b) < 16 || q > byteLen(b) - 16 then false else
   Bit.and(byteGet64(b, q), byteGet64(a, s + 224)) = byteGet64(a, s + 232) && Bit.and(byteGet64(b, q + 8), byteGet64(a, s + 240)) = byteGet64(a, s + 248)
 
+-- With -w: is there no word byte next to the match at p?
+def standsAlone(a: MutBytes, b: Bytes, s: u64, p: u64) : bool
+  requires byteLen(a) >= AR() && s <= 80000
+:=
+  let tests := byteGet64(a, s + 88);
+  let start := Bit.sub(Bit.add(p, 1), byteGet64(a, s + 56));
+  (Bit.and(tests, 4) = 0 || !isWord(at(b, Bit.sub(start, 1)))) && (Bit.and(tests, 8) = 0 || !isWord(at(b, Bit.add(start, Bit.shr(tests, 8)))))
+
 -- Is the byte at S_PLACE of a hit at p in the set of scan s?
 def setFits(a: MutBytes, b: Bytes, s: u64, p: u64) : bool
   requires byteLen(a) >= AR() && s <= 80000
@@ -2999,7 +3010,7 @@ partial def runScan(a: MutBytes, b: Bytes, s: u64, i: u64, stop: u64) : u64
   if p >= stop then stop else
   let tests := byteGet64(a, s + 88);
   if tests = 0 then p else
-  if (Bit.and(tests, 1) = 0 || setFits(a, b, s, p)) && (tests < 2 || wordsFit(a, b, s, p)) then p else
+  if (Bit.and(tests, 1) = 0 || setFits(a, b, s, p)) && (tests < 2 || wordsFit(a, b, s, p)) && (tests < 4 || standsAlone(a, b, s, p)) then p else
   let u := byteSet64(a, 66168, Bit.add(byteGet64(a, 66168), 30000));
   runScan(a, b, s, p + 1, stop)
 
@@ -3125,7 +3136,8 @@ partial def countBlocks(a: MutBytes, b: Bytes, pos: u64, stop: u64) : u64
   let end0 := if z >= stop then stop else lineStart(b, pos, z, 10);
   let u := if z < stop then byteSet64(a, F_DIRTY(), end0) else 0;
   if end0 > stop then 0 else
-  countLines(b, pos, end0, Bit.sub(byteGet64(a, L_LINES()), 1), if byteGet64(a, O_INVERT()) != 0 then 18446744073709551615 else 0)
+  let two := byteGet64(a, L_LINES());
+  countLines(b, pos, end0, Bit.sub(Bit.and(two, 65535), 1), Bit.shr(two, 16), if byteGet64(a, O_INVERT()) != 0 then 18446744073709551615 else 0)
 
 -- Selected lines in b[pos .. stop), at most F_LEFT.
 partial def countSelected(a: MutBytes, b: Bytes, pos: u64, stop: u64) : u64
@@ -4156,20 +4168,32 @@ partial def plainFrom(a: MutBytes, s: u64, j: u64, stop: u64) : bool
 
 partial def nthNode(a: MutBytes, n: u64, k: u64) : u64 := if k = 0 then n else nthNode(a, nNext(a, n), k - 1)
 
--- Items of the list from n on, or NONE if some are not plain bytes or sets.
+-- Items of the list from n on without an assertion at its end, or NONE if some are not plain bytes or sets.
 partial def plainItems(a: MutBytes, n: u64, count: u64) : u64 :=
-  if n = 0 then count else
+  if n = 0 || (nOp(a, n) = T_ASSERT() && nNext(a, n) = 0) then count else
   if nOp(a, n) != T_BYTE() && nOp(a, n) != T_SET() then NONE() else
   plainItems(a, nNext(a, n), Bit.add(count, 1))
 
--- Is source s all of its branch, no longer than two words, and given by its shared bits?
-partial def wholeBranch(a: MutBytes, s: u64) : bool
+-- Is source s all of its branch, no longer than two words, and given by its shared bits? A line end before or
+-- after it is a byte like others, and what -w demands is looked at apart. Returns 0, or else the tests that
+-- this takes as S_TESTS has them.
+partial def wholeBranch(a: MutBytes, s: u64) : u64
   requires byteLen(a) >= AR()
 :=
   let n := nthNode(a, byteGet64(a, R_SEL()), Bit.and(g64(a, s), 255));
-  let one := nOp(a, n) = T_BYTE() || nOp(a, n) = T_SET();
-  let count := if one then 1 else if nOp(a, n) = T_CAT() then plainItems(a, nX(a, n), 0) else NONE();
-  byteGet64(a, P_BREF()) = 0 && count <= 16 && g64(a, Bit.add(s, 16)) = 1 && g64(a, Bit.add(s, 8)) >= count && plainFrom(a, s, 0, count)
+  let list := if nOp(a, n) = T_CAT() then nX(a, n) else n;
+  let left := if nOp(a, n) = T_CAT() && nOp(a, list) = T_ASSERT() then nX(a, list) else 0;
+  let end0 := if nOp(a, n) = T_CAT() then lastOf(a, list) else n;
+  let right := if nOp(a, end0) = T_ASSERT() then nX(a, end0) else 0;
+  let first := if left = 0 then list else nNext(a, list);
+  let count := if nOp(a, n) = T_CAT() then plainItems(a, first, 0) else if nOp(a, n) = T_BYTE() || nOp(a, n) = T_SET() then 1 else NONE();
+  let lead := if left = 0 then 0 else 1;
+  let size := Bit.add(Bit.add(lead, count), if right = 0 then 0 else 1);
+  if byteGet64(a, P_BREF()) != 0 || count = 0 || count > 16 || size > 16 || g64(a, Bit.add(s, 16)) != Bit.sub(1, lead)
+     || g64(a, Bit.add(s, 8)) < size || (left != 0 && left != A_BOL() && left != A_NWL()) || (right != 0 && right != A_EOL() && right != A_NWR())
+     || !plainFrom(a, s, lead, Bit.add(lead, count)) then 0 else
+  let alone := Bit.or(if left = A_NWL() then 4 else 0, if right = A_NWR() then 8 else 0);
+  Bit.or(2, if alone = 0 then 0 else Bit.or(alone, Bit.shl(count, 8)))
 
 -- A scan that stands for one place in one source can compare whole words. The bits are 0 where they tell
 -- nothing.
@@ -4184,8 +4208,9 @@ partial def setWords(a: MutBytes, s: u64) : u64
   let u2 := ss(a, s, S_WORD(), wordOf(a, src, 0, 0, 0, 0));
   let u3 := ss(a, s, S_BITS2(), wordOf(a, src, 8, 0, 8, 0));
   let u4 := ss(a, s, S_WORD2(), wordOf(a, src, 8, 0, 0, 0));
-  let u5 := ss(a, s, S_TESTS(), Bit.or(sg(a, s, S_TESTS()), 2));
-  ss(a, s, S_EXACT(), if wholeBranch(a, src) then 1 else 0)
+  let whole := wholeBranch(a, src);
+  let u5 := ss(a, s, S_TESTS(), Bit.or(sg(a, s, S_TESTS()), Bit.or(whole, 2)));
+  ss(a, s, S_EXACT(), if whole = 0 then 0 else if g64(a, Bit.add(src, 16)) = 1 then 1 else 2)
 
 -- Drop the words of scan s, which were not worth their time.
 partial def dropWords(a: MutBytes, s: u64) : u64
@@ -4514,7 +4539,7 @@ partial def useRun(a: MutBytes, b: Bytes, lo: u64, hi: u64, pick: u64) : u64
 -- Is there one scan whose hits are matches?
 def noteExact(a: MutBytes) : u64
   requires byteLen(a) >= AR()
-:= byteSet64(a, L_EXACT(), if byteGet64(a, L_SCANS()) = 1 then Bit.mul(sg(a, SCANS(), S_EXACT()), 2) else 0)
+:= byteSet64(a, L_EXACT(), if byteGet64(a, L_SCANS()) = 1 && sg(a, SCANS(), S_EXACT()) = 1 then 2 else 0)
 
 -- Copy the records of the best choice from number i on to OLD.
 partial def keepCover(a: MutBytes, i: u64) : u64
@@ -4566,26 +4591,29 @@ partial def betterScans(a: MutBytes, b: Bytes, lo: u64, hi: u64) : u64
   let v4 := byteSet64(a, NBEST(), n);
   useScans(a, b, lo, hi)
 
--- Is the whole pattern one position, so that finding the byte is finding a match?
-def oneByte(a: MutBytes, branches: u64) : bool
+-- Is every branch from n on one position, so that finding its byte is finding a match?
+partial def oneByte(a: MutBytes, n: u64) : bool
   requires byteLen(a) >= AR()
 :=
-  let n := byteGet64(a, R_SEL());
+  if n = 0 then true else
   let item := if nOp(a, n) = T_CAT() then nX(a, n) else n;
-  branches = 1 && nNext(a, item) = 0 && (nOp(a, item) = T_BYTE() || nOp(a, item) = T_SET())
+  if nNext(a, item) != 0 && nOp(a, n) = T_CAT() then false else
+  if nOp(a, item) != T_BYTE() && nOp(a, item) != T_SET() then false else oneByte(a, nNext(a, n))
 
--- The whole pattern is the byte of the only scan. Is it cheaper to count lines block by block than match by
--- match? The sample tells how often a line ends and how often the byte stands.
+-- The bytes of the only scan are the whole pattern. Is it cheaper to count lines block by block than match by
+-- match? The sample tells how often a line ends and how often the bytes stand.
 def linesByte(a: MutBytes) : u64
   requires byteLen(a) >= AR()
 :=
+  let kind := sg(a, SCANS(), S_KIND());
   let c := sg(a, SCANS(), S_C());
+  let d := if kind = 2 then sg(a, SCANS(), S_D()) else c;
   let ends := seenOf(a, 10);
-  let hits := seenOf(a, c);
+  let hits := Bit.add(seenOf(a, c), if d = c then 0 else seenOf(a, d));
   let sample := byteGet64(a, L_NS());
   let rate := if sample = 0 then 0 else Bit.mul(least(ends, hits), 18000) / sample;
   let each := Bit.add(rate, if byteGet64(a, O_INVERT()) != 0 then 45 else 13);
-  if sg(a, SCANS(), S_KIND()) = 1 && byteGet64(a, O_EOL()) = 10 && each > 80 then Bit.add(c, 1) else 0
+  if (kind = 1 || kind = 2) && byteGet64(a, O_EOL()) = 10 && each > 80 then Bit.or(Bit.add(c, 1), Bit.shl(d, 16)) else 0
 
 -- Longest run of the branch where that is shortest, at most `all`.
 partial def gramReach(a: MutBytes, k: u64, branch: u64, best: u64, all: u64) : u64
@@ -4631,7 +4659,7 @@ partial def makePlan(a: MutBytes, b: Bytes, lo: u64, hi: u64) : u64
   let real := if found < USELESS() then Bit.add(hits, scansCost(a, 0, 0)) else USELESS();
   -- to read some lines with the automaton only pays if the scans are not much cheaper anyway
   let lines := if found < USELESS() && real > 300 then lineCost(a, b, 0, least(byteGet64(a, L_NS()) / 64, 64), lo, hi, 0, 0) else DFA();
-  if found < USELESS() && oneByte(a, branches) then (
+  if found < USELESS() && byteGet64(a, L_SCANS()) = 1 && oneByte(a, byteGet64(a, R_SEL())) then (
     -- there is nothing to choose from, and nothing to test
     let t := ss(a, SCANS(), S_TESTS(), 0);
     let v := byteSet64(a, L_COST(), 0);
@@ -4998,7 +5026,7 @@ def scanBack(a: MutBytes) : u64
   requires byteLen(a) >= AR()
 :=
   if byteGet64(a, L_MODE()) != 2 || byteGet64(a, L_SCANS()) != 1 || byteGet64(a, P_CUT()) = 1 then 64 else
-  least(64, if sg(a, SCANS(), S_EXACT()) != 0 then Bit.sub(32, sg(a, SCANS(), S_AT()))
+  least(64, if sg(a, SCANS(), S_EXACT()) = 1 then Bit.sub(32, sg(a, SCANS(), S_AT()))
             else if sg(a, SCANS(), S_ND()) = 1 then Bit.sub(sg(a, SCANS(), S_DIST()), 1) else 64)
 
 -- First position from p on where a match can start, or stop.
