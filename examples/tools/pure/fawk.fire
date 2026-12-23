@@ -7841,9 +7841,18 @@ partial def byteFind(b: Bytes, i: u64, stop: u64, c: u64) : u64 :=
   if byteGet(b, i) = c then i else
   byteFind(b, i + 1, stop, c)
 
--- Start of the record holding position p, not before lo.
+-- First position in [i, stop) holding byte b0 with byte b1 delta bytes further on, else stop.
+partial def byteFind2(buf: Bytes, i: u64, stop: u64, delta: u64, b0: u64, b1: u64) : u64 :=
+  if i >= stop || i >= byteLen(buf) || delta >= byteLen(buf) - i then stop else
+  if byteGet(buf, i) = b0 && byteGet(buf, i + delta) = b1 then i else
+  byteFind2(buf, i + 1, stop, delta, b0, b1)
+
+-- Start of the record holding position p, not before lo. Goes back 8 bytes at a time where it can.
 partial def lineStart(b: Bytes, p: u64, lo: u64, sep: u64) : u64 :=
   if p <= lo || p > byteLen(b) || p = 0 then p else
+  let far := if p >= 8 then Bit.sub(p, 8) else 0;
+  let x := if far > lo && byteLen(b) >= 8 && far <= byteLen(b) - 8 then Bit.xor(byteGet64(b, far), Bit.mul(sep, 72340172838076673)) else 0;
+  if Bit.and(zeroMarks(x), 9259542123273814144) = 0 then lineStart(b, far, lo, sep) else
   if byteGet(b, p - 1) = sep then p else lineStart(b, p - 1, lo, sep)
 
 partial def sameText(b: Bytes, p: u64, q: u64, n: u64) : bool :=
@@ -7851,29 +7860,36 @@ partial def sameText(b: Bytes, p: u64, q: u64, n: u64) : bool :=
   if p >= byteLen(b) || q >= byteLen(b) then false else
   if byteGet(b, p) != byteGet(b, q) then false else sameText(b, Bit.add(p, 1), Bit.add(q, 1), n - 1)
 
--- First occurrence of text s in [i, stop), else stop. c is its byte at offset off.
-partial def findText(b: Bytes, s: u64, off: u64, c: u64, i: u64, stop: u64) : u64 :=
-  let r := byteFind(b, Bit.add(i, off), stop, c);
+-- First occurrence of text s in [i, stop), else stop. Stops where the byte at offset off and the one
+-- delta further on, if that is not 0, are the bytes c of the text: the second is in the bits from 8 up.
+partial def findText(b: Bytes, s: u64, off: u64, delta: u64, c: u64, i: u64, stop: u64) : u64 :=
+  let from := Bit.add(i, off);
+  let r := if delta = 0 then byteFind(b, from, stop, Bit.and(c, 255)) else byteFind2(b, from, stop, delta, Bit.and(c, 255), Bit.shr(c, 8));
   let at := Bit.sub(r, off);
   if r >= stop || Bit.add(at, spanLen(s)) > stop then stop
   else if sameText(b, at, spanOff(s), spanLen(s)) then at
-  else findText(b, s, off, c, Bit.add(at, 1), stop)
+  else findText(b, s, off, delta, c, Bit.add(at, 1), stop)
 
 partial def putWord(out: MutBytes, at: u64, v: u64) : u64 :=
   if byteLen(out) >= 8 && at <= byteLen(out) - 8 then byteSet64(out, at, v) else 0
 
+partial def byteOr0(b: Bytes, p: u64) : u64 := if p < byteLen(b) then byteGet(b, p) else 0
+
 -- Puts the spans of the records in [i, stop) that contain text s into out from byte `at` on; the
--- first word becomes the position reached. sep is the separator + 256 * the rarest byte's offset.
-partial def findRecords(b: Bytes, out: MutBytes, s: u64, sep: u64, i: u64, stop: u64, at: u64) : u64 :=
+-- first word becomes the position reached. how is the separator + 256 * off + 2^36 * delta for findText.
+partial def findRecords(b: Bytes, out: MutBytes, s: u64, how: u64, i: u64, stop: u64, at: u64) : u64 :=
   if i >= stop || Bit.add(at, 8) > byteLen(out) then (let q := putWord(out, 0, i); at) else
-  let off := Bit.shr(sep, 8);
+  let sep := Bit.and(how, 255);
+  let off := Bit.and(Bit.shr(how, 8), 268435455);
+  let delta := Bit.shr(how, 36);
   let r := Bit.add(spanOff(s), off);
-  let hit := if r < byteLen(b) then findText(b, s, off, byteGet(b, r), i, stop) else stop;
-  if hit >= stop then findRecords(b, out, s, sep, stop, stop, at) else
-  let lo := lineStart(b, hit, i, Bit.and(sep, 255));
-  let hi := byteFind(b, hit, stop, Bit.and(sep, 255));
+  let c := Bit.or(byteOr0(b, r), Bit.shl(byteOr0(b, Bit.add(r, delta)), 8));
+  let hit := findText(b, s, off, delta, c, i, stop);
+  if hit >= stop then findRecords(b, out, s, how, stop, stop, at) else
+  let lo := lineStart(b, hit, i, sep);
+  let hi := byteFind(b, hit, stop, sep);
   let q := putWord(out, at, span(lo, Bit.sub(hi, lo)));
-  findRecords(b, out, s, sep, Bit.add(hi, 1), stop, Bit.add(at, 8))
+  findRecords(b, out, s, how, Bit.add(hi, 1), stop, Bit.add(at, 8))
 
 -- Takes note of input appended to the buffer from position p on: where its last record ends. Searching
 -- is taken up again here after a pause.
@@ -7899,21 +7915,6 @@ partial def rarestHere(b: Bytes, s: u64, i: u64, stop: u64, off: u64, best: u64)
   if off >= spanLen(s) || p >= byteLen(b) then best else
   let n := Bit.or(Bit.shl(countByte(b, i, stop, byteGet(b, p), 0), 32), off);
   rarestHere(b, s, i, stop, Bit.add(off, 1), if n < best then n else best)
-
--- findRecords for the text loaded by loadText, with the spans going to the queue from byte `at` on.
-partial def queueRecords(m: MutBytes, k: u64, i: u64, stop: u64, at: u64) : u64
-  requires okMem(byteLen(m), k)
-:=
-  let hit := if i >= stop || Bit.add(at, 8) > skipQueue() then never() else findLoaded(m, k, i, stop);
-  if hit = never() then
-    let q := st(m, k, byteGet64(m, sSkipBuf()), if Bit.add(at, 8) > skipQueue() then i else stop);
-    at
-  else
-    let lo := lastByte(m, k, hit, i, Bit.and(byteGet64(m, sRsPat()), 255));
-    let from := if lo = 0 then i else lo;
-    let hi := findByte(m, k, hit, stop, byteGet64(m, sRsPat()));
-    let q := st(m, k, Bit.add(byteGet64(m, sSkipBuf()), at), span(from, Bit.sub(hi, from)));
-    queueRecords(m, k, Bit.add(hi, 1), stop, Bit.add(at, 8))
 
 -- Scans records normally from position p on, for twice as many input blocks as the last time.
 partial def pauseSkip(m: MutBytes, k: u64, p: u64) : u64
@@ -7943,15 +7944,23 @@ partial def took(m: MutBytes, k: u64, n: u64, from: u64) : u64
 partial def copyInto(mem: ByteBuf, at: u64, b: Bytes, n: u64) : ByteBuf :=
   if n <= byteLen(b) && at <= byteBufLen(mem) && n <= byteBufLen(mem) - at then byteBufCopy(mem, at, b, 0, n) else mem
 
--- Refills the queue by a search for the two rarest bytes of the text, whose offsets are in sSkipOff.
-partial def searchPair(m: MutBytes, k: u64, from: u64, stop: u64) : u64
-  requires okMem(byteLen(m), k)
-:=
-  let q := loadText(m, k, 0, byteGet64(m, sSkipLit()), byteGet64(m, sSkipOff()));
-  took(m, k, queueRecords(m, k, from, stop, 8), from)
+-- Refills the queue by a search for the bytes of the text at the offsets offs & (2^32 - 1) and offs >> 32.
+partial def searchFor(mem: ByteBuf, k: u64, from: u64, stop: u64, offs: u64) : ByteBuf :=
+  let a := Bit.and(offs, low32());
+  let z := Bit.shr(offs, 32);
+  let off := if a < z then a else z;
+  let delta := if a < z then Bit.sub(z, a) else Bit.sub(a, z);
+  let how := Bit.or(Bit.or(Bit.shl(delta, 36), Bit.shl(off, 8)), Bit.and(word(byteBufBytes(mem), sRsPat()), 255));
+  let out := byteBuf(skipQueue());
+  let n := findRecords(byteBufBytes(mem), byteBufMutBytes(out), word(byteBufBytes(mem), sSkipLit()), how, from, stop, 8);
+  let buf := word(byteBufBytes(mem), sSkipBuf());
+  let next := copyInto(mem, buf, byteBufBytes(out), n);
+  if !okMem(byteBufLen(next), k) then next else
+  let q := took(byteBufMutBytes(next), k, n, from);
+  next
 
 -- Refills the queue of records to run the rules on. The fastest search stops at each occurrence of
--- one byte of the text, chosen by its number in a sample. Beyond a stop per 256 bytes a search for
+-- one byte of the text, chosen by its number in a sample. Beyond a stop per 1024 bytes a search for
 -- two bytes does better. If the last search found too many records, scanning normally is cheaper.
 partial def search(mem: ByteBuf, k: u64) : ByteBuf :=
   let from := word(byteBufBytes(mem), sSkipFrom());
@@ -7964,34 +7973,27 @@ partial def search(mem: ByteBuf, k: u64) : ByteBuf :=
   let left := word(byteBufBytes(mem), sSkipPair());
   if left != 0 then
     let q := st(byteBufMutBytes(mem), k, sSkipPair(), left - 1);
-    let r := searchPair(byteBufMutBytes(mem), k, from, stop);
-    mem
+    let offs := word(byteBufBytes(mem), sSkipOff());
+    searchFor(mem, k, from, stop, offs)
   else
   let s := word(byteBufBytes(mem), sSkipLit());
   let sample := if Bit.sub(stop, from) < 4096 then stop else Bit.add(from, 4096);
   let off := Bit.and(word(byteBufBytes(mem), sSkipOff()), low32());
   let last := rarestHere(byteBufBytes(mem), span(Bit.add(spanOff(s), off), 1), from, sample, 0, never());
-  let many := Bit.shr(Bit.sub(sample, from), 8);
+  let many := Bit.shr(Bit.sub(sample, from), 10);
   let best := if Bit.shr(last, 32) <= many then Bit.or(last, off) else rarestHere(byteBufBytes(mem), s, from, sample, 0, never());
   let use := Bit.and(best, low32());
   if Bit.shr(best, 32) > many then
     let before := rarestHere(byteBufBytes(mem), span(spanOff(s), use), from, sample, 0, never());
     let other := rarestHere(byteBufBytes(mem), s, from, sample, Bit.add(use, 1), before);
     let next := if other = never() then use else Bit.and(other, low32());
-    let q := st(byteBufMutBytes(mem), k, sSkipOff(), Bit.or(use, Bit.shl(next, 32)));
+    let offs := Bit.or(use, Bit.shl(next, 32));
+    let q := st(byteBufMutBytes(mem), k, sSkipOff(), offs);
     let w := st(byteBufMutBytes(mem), k, sSkipPair(), 31);
-    let r := searchPair(byteBufMutBytes(mem), k, from, stop);
-    mem
+    searchFor(mem, k, from, stop, offs)
   else
   let w := st(byteBufMutBytes(mem), k, sSkipOff(), use);
-  let out := byteBuf(skipQueue());
-  let sep := Bit.or(Bit.shl(use, 8), Bit.and(word(byteBufBytes(mem), sRsPat()), 255));
-  let n := findRecords(byteBufBytes(mem), byteBufMutBytes(out), s, sep, from, stop, 8);
-  let buf := word(byteBufBytes(mem), sSkipBuf());
-  let next := copyInto(mem, buf, byteBufBytes(out), n);
-  if !okMem(byteBufLen(next), k) then next else
-  let q := took(byteBufMutBytes(next), k, n, from);
-  next
+  searchFor(mem, k, from, stop, Bit.or(use, Bit.shl(use, 32)))
 
 -- Empties the buffer of output stream s and returns the span that has to be written.
 partial def takeOutput(m: MutBytes, k: u64, s: u64) : u64
