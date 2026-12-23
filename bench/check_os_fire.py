@@ -2019,9 +2019,9 @@ int main(int argc, char **argv) {
     CHECK(b_keep->len == 64 && b_keep->cap == 64 && b_keep->error == 0);
     memset(b_keep->data, 0xA5, 64);
     CHECK(fire_os_buf_free(b_keep) == 0);
-    /* Ensure >65536 bypasses the pool without replacing b_keep. */
-    FireByteBuf *b_over = fire_os_buf_alloc(65537);
-    memset(b_over->data, 0xA5, 65537);
+    /* A buffer above 131072 bytes is not kept: b_keep stays the next one. */
+    FireByteBuf *b_over = fire_os_buf_alloc(131073);
+    memset(b_over->data, 0xA5, 131073);
     CHECK(fire_os_buf_free(b_over) == 0);
     FireByteBuf *b_pop = fire_os_buf_alloc(128);
     CHECK(b_pop == b_keep && b_pop->len == 128 && b_pop->cap == 128 && b_pop->error == 0);
@@ -2043,6 +2043,23 @@ int main(int argc, char **argv) {
     CHECK(b_tiny == b64k && b_tiny->cap == 65536);
     for (size_t j = 0; j < 792; ++j) CHECK(b_tiny->data[j] == 0);
     CHECK(fire_os_buf_free(b_tiny) == 0);
+
+    /* 65537 to 131072 bytes: always new zero pages, but kept afterwards; what they held is not seen again. */
+    for (uint64_t n = 65537; n <= 131072; n += 65535) {
+        FireByteBuf *b_big = fire_os_buf_alloc(n);
+        CHECK(b_big != b64k && b_big->len == n && b_big->cap == n && b_big->error == 0);
+        for (size_t j = 0; j < n; ++j) CHECK(b_big->data[j] == 0);
+        memset(b_big->data, 0xA5, (size_t)n);
+        CHECK(fire_os_buf_free(b_big) == 0);
+        FireByteBuf *b_again = fire_os_buf_alloc(65536);
+        CHECK(b_again == b_big && b_again->len == 65536 && b_again->cap == n && b_again->error == 0);
+        for (size_t j = 0; j < 65536; ++j) CHECK(b_again->data[j] == 0);
+        b_again = fire_os_buf_grow(b_again, n);
+        CHECK(b_again->len == n && b_again->cap == n);
+        for (size_t j = 65536; j < n; ++j) CHECK(b_again->data[j] == 0);
+        b_big = fire_os_buf_alloc(300000); /* leaves the pool as it is */
+        CHECK(fire_os_buf_free(b_again) == 0 && fire_os_buf_free(b_big) == 0);
+    }
 
     /* Four concurrent threads with independent _Thread_local pools. */
     pthread_t th[4];
