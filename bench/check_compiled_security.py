@@ -332,6 +332,11 @@ def test_cli_adversarial(work: Path, tools_dir: Path):
     # 4. fawk: $$$... (400x) without a record prints an empty line, as awk does; so does reading $100000000
     r5 = subprocess.run([str(tools_dir / 'fawk'), 'BEGIN { print ' + ('$' * 400) + '1 }'], input=b'', capture_output=True, timeout=5)
     assert r5.returncode == 0 and r5.stdout == b'\n' and not r5.stderr, f'fawk $ chain: rc={r5.returncode} out={r5.stdout!r} err={r5.stderr!r}'
+    # 100000 of them are more than a program may have, or any number that fits the stack: a message and status 2
+    long = work / 'dollars.awk'
+    long.write_text('BEGIN { print ' + '$' * 100000 + '1 }')
+    r5b = subprocess.run([str(tools_dir / 'fawk'), '-f', str(long)], input=b'', capture_output=True, timeout=20)
+    assert r5b.returncode == 2 and not r5b.stdout and b'too large' in r5b.stderr, f'fawk long $ chain: rc={r5b.returncode} out={r5b.stdout!r} err={r5b.stderr!r}'
     r6 = subprocess.run([str(tools_dir / 'fawk'), '{ print $100000000 }'], input=b'hello world\n', capture_output=True, timeout=5)
     assert r6.returncode == 0 and r6.stdout == b'\n', f'fawk huge field read: rc={r6.returncode} out={r6.stdout!r} err={r6.stderr!r}'
 
