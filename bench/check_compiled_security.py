@@ -34,6 +34,48 @@ def can_run_x64():
     )
 
 
+def test_unknown_results_per_call(work: Path):
+    """A definition serves many calls, so an unknown result in it differs between them."""
+    size = '''def size(b: ByteBuf, x: u64) : u64
+  requires x <= byteBufLen(b)
+:= let s := byteBufSlice(b, 0, x); if byteLen(s) > 7 then 7 else byteLen(s)
+'''
+    rejected = {
+        'two calls agree': size + '''def g() : u64
+  ensures result = 0
+:= let a := size(byteBuf(9), 1); let c := size(byteBuf(9), 5); if a = c then 0 else 1
+''',
+        'read past the end': size + '''def g(t: Bytes) : u64
+:= let a := size(byteBuf(9), 1); let c := size(byteBuf(9), 5); if a = c then 0 else byteGet(t, 1000000)
+''',
+        'requirement of the next call': '''partial def f(b: ByteBuf, x: u64) : u64
+  requires x <= byteBufLen(b)
+  requires let s := byteBufSlice(b, 0, x); byteLen(s) = 5
+:= f(byteBuf(9), 6)
+''',
+        'no parameters': '''def one() : u64 := let b := byteBuf(1); let s := byteBufSlice(b, 0, 1); byteLen(s)
+def g() : u64
+  ensures result = 2
+:= one()
+''',
+    }
+    for name, text in rejected.items():
+        src = work / 'unknown.fire'
+        src.write_text(text + '#eval 1\n')
+        r = run_firec(['check', str(src)])
+        assert r.returncode != 0 and 'cannot prove' in r.stderr, f'{name}: accepted or wrong message\n{r.stdout}\n{r.stderr}'
+    # What does not depend on the unknown result is still known to callers.
+    src = work / 'known.fire'
+    src.write_text(size + '''def g() : u64
+  ensures result <= 7
+:= size(byteBuf(9), 8)
+#eval g()
+''')
+    r = run_firec(['run', str(src)])
+    assert r.returncode == 0 and 'g() = 7' in r.stdout, f'{r.stdout}\n{r.stderr}'
+    print(f'[PASS] {len(rejected)} false claims about unknown results rejected, a true one proved')
+
+
 def test_mapfile_grow_soundness(work: Path):
     src = work / 'mapfile_grow.fire'
     src.write_text('''def tryMap(fd: u64) : ByteBuf uses [Io] :=
@@ -370,6 +412,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='fire-sec.') as td:
         work = Path(td)
         test_mapfile_grow_soundness(work)
+        test_unknown_results_per_call(work)
         test_arm64_nan_cmp_soundness(work)
         test_disk_slot_bound_proof(work)
         test_lib_bool_nat_callee_saved(work)
