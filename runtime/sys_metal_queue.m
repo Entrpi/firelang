@@ -34,9 +34,8 @@ uint64_t fire_metal_finished(FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
         [s->retired removeAllObjects];
     }
     // With nothing recorded or running, do not hold on to the scratch memory of a large scene.
-    for (size_t i = 0; c->active_slot < 0 && done >= c->seq && i < FIRE_METAL_RING_SLOTS; ++i) {
-        FireRingSlot *s = &c->slots[i];
-        if (s->scratch.length > FIRE_METAL_SCRATCH_KEEP) { untrack(c, s->scratch); s->scratch = nil; }
+    for (size_t i = 0; c->active_slot < 0 && done >= c->seq && i < FIRE_METAL_SCRATCHES; ++i) {
+        if (c->scratch[i].length > FIRE_METAL_SCRATCH_KEEP) { untrack(c, c->scratch[i]); c->scratch[i] = nil; }
     }
     return done;
 }

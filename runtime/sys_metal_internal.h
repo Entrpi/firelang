@@ -29,7 +29,8 @@ enum {
     FIRE_METAL_SCRATCH_BYTES = 32u * 1024u * 1024u,
     FIRE_METAL_SCRATCH_MIN = 1u * 1024u * 1024u,
     FIRE_METAL_SCRATCH_SUBMIT = 64u * 1024u,      // builds using this much are worth submitting on their own
-    FIRE_METAL_SCRATCH_KEEP = 8u * 1024u * 1024u, // per ring slot, while nothing is running
+    FIRE_METAL_SCRATCH_KEEP = 8u * 1024u * 1024u, // per scratch buffer, while nothing is running
+    FIRE_METAL_SCRATCHES = 4,                     // command buffers with builds that can be unfinished at a time
     // Compaction saves memory but costs a wait and a copy. This much stays as it
     // was built.
     FIRE_METAL_KEEP_BYTES = 64u * 1024u * 1024u,
@@ -60,10 +61,8 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     uint64_t params_gpu;
     size_t params_off;
     uint64_t pending_sig;
-    // Reused or released only after this command buffer has finished.
-    id<MTLBuffer> scratch;
-    size_t scratch_off, scratch_sum;
-    NSMutableArray<id<MTLAllocation>> *retired;
+    size_t scratch_off, scratch_sum; // taken from its scratch buffer, and by all builds
+    NSMutableArray<id<MTLAllocation>> *retired; // released only after this command buffer has finished
 } FireRingSlot;
 
 // What Metal.accelUpdate needs to know about a structure from Metal.accelBuild.
@@ -93,6 +92,7 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     uint8_t lost; // the GPU stopped responding, see fire_metal_wait
 
     FireRingSlot slots[FIRE_METAL_RING_SLOTS];
+    id<MTLBuffer> scratch[FIRE_METAL_SCRATCHES]; // used in turn, see fire_metal_take_scratch
     size_t next_slot;
     int active_slot;
     id<MTL4ComputeCommandEncoder> encoder;
