@@ -3550,9 +3550,30 @@ def loadAt(c: Atomics, i: u64) : u64 uses [Atomic] := if i < len(c) then atomicL
 def storeAt(c: Atomics, i: u64, v: u64) : u64 uses [Atomic] := if i < len(c) then atomicStore(c, i, v) else 0
 def casAt(c: Atomics, i: u64, old: u64, v: u64) : u64 uses [Atomic] := if i < len(c) then atomicCas(c, i, old, v) else none()
 
+partial def loadInto(d: MutBytes, to: u64, c: Atomics, i: u64, end: u64) : u64 uses [Atomic] :=
+  if i >= end || i >= len(c) || to > 17592180000000 || to + 8 > byteLen(d) then 0
+  else if end - i >= 8 && len(c) - i >= 8 && to + 64 <= byteLen(d) then
+    let w0 := byteSet64(d, to, atomicLoad(c, i));
+    let w1 := byteSet64(d, to + 8, atomicLoad(c, i + 1));
+    let w2 := byteSet64(d, to + 16, atomicLoad(c, i + 2));
+    let w3 := byteSet64(d, to + 24, atomicLoad(c, i + 3));
+    let w4 := byteSet64(d, to + 32, atomicLoad(c, i + 4));
+    let w5 := byteSet64(d, to + 40, atomicLoad(c, i + 5));
+    let w6 := byteSet64(d, to + 48, atomicLoad(c, i + 6));
+    let w7 := byteSet64(d, to + 56, atomicLoad(c, i + 7));
+    loadInto(d, to + 64, c, i + 8, end)
+  else
+  let w := byteSet64(d, to, atomicLoad(c, i));
+  loadInto(d, to + 8, c, i + 1, end)
+
 partial def loadWords(b: ByteBuf, c: Atomics, i: u64, end: u64) : ByteBuf uses [Atomic] :=
-  if i >= end || i >= len(c) || byteBufLen(b) > 17592180000000 then b else
-  loadWords(byteBufPush64(b, atomicLoad(c, i)), c, i + 1, end)
+  let old := byteBufLen(b);
+  if i >= end || i >= len(c) || old > 17592180000000 then b
+  else if end - i >= 8 && end <= len(c) && end <= 1099511627775 && old <= 8796093022208 then
+    let all := byteBufGrow(b, old + (end - i) * 8);
+    let w := loadInto(byteBufMutBytes(all), old, c, i, end);
+    all
+  else loadWords(byteBufPush64(b, atomicLoad(c, i)), c, i + 1, end)
 
 -- `n` words from c[from] on. To make room for them once is cheaper than to grow, above all while other
 -- threads run: memory that is given back has to be taken from all processors.
@@ -3565,6 +3586,17 @@ partial def loadPart(c: Atomics, at: u64) : ByteBuf uses [Atomic] :=
 
 partial def storeWords(c: Atomics, s: Bytes, i: u64, end: u64, to: u64) : u64 uses [Atomic] :=
   if i >= end || i > 2199023255551 || i * 8 + 8 > byteLen(s) then 0 else
+  if end - i >= 8 && i * 8 + 64 <= byteLen(s) && to < len(c) && len(c) - to >= 8 then
+    let w0 := atomicStore(c, to, byteGet64(s, i * 8));
+    let w1 := atomicStore(c, to + 1, byteGet64(s, i * 8 + 8));
+    let w2 := atomicStore(c, to + 2, byteGet64(s, i * 8 + 16));
+    let w3 := atomicStore(c, to + 3, byteGet64(s, i * 8 + 24));
+    let w4 := atomicStore(c, to + 4, byteGet64(s, i * 8 + 32));
+    let w5 := atomicStore(c, to + 5, byteGet64(s, i * 8 + 40));
+    let w6 := atomicStore(c, to + 6, byteGet64(s, i * 8 + 48));
+    let w7 := atomicStore(c, to + 7, byteGet64(s, i * 8 + 56));
+    storeWords(c, s, i + 8, end, to + 8)
+  else
   let w := storeAt(c, to, byteGet64(s, i * 8));
   storeWords(c, s, i + 1, end, Bit.add(to, 1))
 
