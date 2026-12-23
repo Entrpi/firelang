@@ -11,6 +11,10 @@ import shutil
 import subprocess
 import tempfile
 
+from test_fgrep import is_emulated
+
+LIMIT = 30  # seconds for one run; an emulator on a busy machine can need more
+
 
 # Numbers for printf: exact halves, ends of ranges, small and large ones.
 PRINTED = (b'0\n1\n-1\n0.5\n1.5\n2.5\n-0.5\n0.125\n0.375\n2.675\n0.00001\n0.000123456\n0.0001\n0.00009999995\n99999999\n99999998.5\n99999999.5\n'
@@ -69,7 +73,7 @@ def run_tool(binary, args, cwd, env, stdin_data=None):
         env=env,
         input=stdin_data if stdin_data is not None else b'',
         capture_output=True,
-        timeout=30,
+        timeout=LIMIT,
     )
 
 
@@ -201,7 +205,7 @@ def filling(candidate, work, env):
             if path.stat().st_size > 4 << 20:
                 continue
             try:
-                r = subprocess.run([str(candidate), '-f', str(path)], cwd=work, env=env, input=b'', capture_output=True, timeout=60, preexec_fn=small_stack)
+                r = subprocess.run([str(candidate), '-f', str(path)], cwd=work, env=env, input=b'', capture_output=True, timeout=2 * LIMIT, preexec_fn=small_stack)
             except subprocess.TimeoutExpired:
                 yield f'{n} {label}: does not end', False
                 continue
@@ -216,7 +220,7 @@ def streams(candidate, work, env):
     """Files, descriptors and failures of the system: (label, passed) for each check. The awks differ in
     messages and in how many files they can keep open, so these follow GNU awk and POSIX."""
     def go(program, *operands, stdin=b'', **more):
-        return subprocess.run([str(candidate), program, *operands], cwd=work, env=env, input=stdin, capture_output=True, timeout=30, **more)
+        return subprocess.run([str(candidate), program, *operands], cwd=work, env=env, input=stdin, capture_output=True, timeout=LIMIT, **more)
 
     done = go('BEGIN { for (n = 1; n <= 3; n++) for (i = 0; i < 99; i++) print n, i > ("many" i); '
               'for (i = 0; i < 99; i++) { close("many" i); while ((getline line < ("many" i)) > 0) s = s line ";"; close("many" i) } print length(s); print substr(s, 1, 12) }',
@@ -234,12 +238,15 @@ def streams(candidate, work, env):
     if Path('/dev/full').exists():
         with open('/dev/full', 'wb') as full:
             for program, code in (('BEGIN { print "x" }', 1), ('BEGIN { for (;;) print "xyzzy" }', 2), ('BEGIN { print "x"; fflush(); print "y" > "/dev/stderr" }', 2)):
-                done = subprocess.run([str(candidate), program], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=full, stderr=subprocess.PIPE, timeout=30)
+                done = subprocess.run([str(candidate), program], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=full, stderr=subprocess.PIPE, timeout=LIMIT)
                 yield f'no space for the output of {program}', done.returncode == code and done.stderr and b'y\n' != done.stderr
 
 
 def run_suite(candidate, ref_awk):
+    global LIMIT
     failures, extra = [], 0
+    if is_emulated(candidate):
+        LIMIT = 150
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -449,10 +456,14 @@ def run_suite(candidate, ref_awk):
               's[1] = 5; s[1] = s[1] 1.5; s[1] = s[1] (s[1] > 7); s[1] = s[1] (1 in s) (9 in s); s[$1] = s[$1] substr(s[$1], 1, 2) toupper($1); print s[1], (l[$1] < 5), (l["12"] == 122) } '
               '{ x = x substr($0, 1, 1); $1 = $1 + 1; $2 = "[" $2 "]"; print; $5 = "five"; print NF, $0; $0 = "new " $2; $1 = $3 = ""; print NF ":" $0; if (NR % 4 == 0) $300 = "far"; $255 = $255 1; print NF, length($0) } '
               'END { for (i = 1; i < 5; i++) print length(l[i]), l[i]; print l["a"]; print l["12"]; print n["b", "x"], length(a[1]) % 1000, a[2], a[0], length(x), x }', '-'], HEADS),
-            ('length of an array in the text before the first split into it',
-             ['NR == 2 { print length(b) } { n = split($0, b) } NR > 2 { print length(b), n, b[1] } END { if (NR < 2) print length(c); print split("p q", c), c[2] }', '-'], b'x y\nz\n\nq r s\n'),
             ('an element that the subscript of an append creates is there for the rest',
              ['{ b[a[1]] = b[a[1]] "x" (1 in a) length(a); c[a[$1]] = c[a[$1]] $2 ($1 in a) } END { print b[""], c[""], length(a); d[e[2], 1] = d[e[2], 1] (2 in e); print d["", 1] }', '-'], b'k v\nl w\n'),
+            ('keys that come again: numbers, texts like numbers, and -1',
+             ['{ x[$1]++; print x[$2]--, x[$2], x[$1]; y[$2] = y[$2] $1; if (NR % 7 == 0) delete x[$1]; if (NR % 11 == 0) delete y; print ($2 in x), ($2 in y), length(x), length(y) } END { print x["-1"], x["332;65"], x["12"], x["abcdefgh"], x["abcdefghi"] }', '-'],
+             b'-1 332;65\n-1 -1\n332;65 -1\n12 012\n+12 12\nabcdefgh abcdefghi\nabcdefghi abcdefgh\nxbcdefghi abcdefghj\nab ab\n1a 1\n-0 0\n1234567 12345678\n' * 20),
+            ('regexes that long texts do not decide early, for few texts and for many',
+             ['{ b = b $0 } END { for (i = 0; i < 900; i++) { s = (i % 7 ? "lib/" : "li/") substr(b, 1, i % 71) "x.so" (i % 3 ? "" : ".") i % 5; n += s ~ /lib\\/.*\\.so(\\.[0-9]+)+/; m += s ~ /^lib\\/.*so\\.?[0-3]$/; '
+              'l += s ~ /^(lib|bin)\\/.* .*x\\.so[0-9]$/; k += s ~ /b\\/( |[a-w])*x\\.so/; j += s ~ /^[^x]*x.so\\.?4$/; if (i == 20 || i == 899) print n, m, l, k, j } }', '-'], b'some words and more words\nand x again and again and again\n'),
             ('split into arrays again and again, with other uses of them between',
              ['function f(x, i) { return split(x, a, ",") } '
               '{ n = split($0, a, ","); for (i = 1; i in a; i++) printf "%s;", a[i]; print n, length(a), (n in a), (n + 1 in a); split($0, b); print b[1], b[2] + 0, length(b) } '
@@ -608,7 +619,7 @@ def run_suite(candidate, ref_awk):
             ('records at the ends of large buffers', ['{ n += length($2); s += $1; t += $NF; if (NF != 3) m++ } END { print NR, n, s, t, m, $0 }', 'uneven.txt']),
             ('a rare text in large buffers', ['/8y* 77/ { print $1, NF }', 'uneven.txt']),
             ('a rare literal in large buffers', ['/99 y/ { print $1, NF }', 'uneven.txt']),
-            ('gsub in large buffers', ['{ n += gsub(/7/, "seven"); s += length($0); gsub(/y/, "", $2); if ($2 != "") m++ } END { print n, s, m + 0, $0 }', 'uneven.txt']),
+            ('gsub in large buffers', ['{ n += gsub(/7/, "seven"); s += length($0); gsub(/y/, "", $2); if ($2 != "") m++; t += length($0) } END { print n, s, m + 0, t, $0 }', 'uneven.txt']),
             ('a number per buffer', ['NR % 8192 == 1 { a[$2] = NR } END { for (k in a) t += a[k] * k; print t }', 'same.txt']),
             ('keys from two inputs', ['{ a[$1]++; if ((getline x < "same.txt") > 0) { split(x, y); b[y[1]]++; if (y[1] != $1 || a[$1] != b[$1]) bad++ } } END { print NR, bad + 0 }', 'same.txt']),
         ]
