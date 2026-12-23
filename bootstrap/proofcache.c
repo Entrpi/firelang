@@ -437,12 +437,15 @@ int main(int argc, char **argv) {
         fputs("fire: cannot initialize incremental checker\n", stderr);
         return 1;
     }
+    const char *stats = getenv("FIRE_INTERNAL_CHECK_STATS");
     pid_t child = fork();
     if (child < 0) { perror("fire: fork"); return 1; }
     if (!child) {
         close(pair[0]);
         if (dup2(pair[1], STDOUT_FILENO) < 0) _exit(1);
         close(pair[1]);
+        // The driver reads this pipe to its end. A worker would keep it open after a failure.
+        if (stats && !strcmp(stats, "3")) close(3);
         execl("./firec", "firec", "--incremental", (char *)NULL);
         perror("fire: launch compiler");
         _exit(1);
@@ -459,7 +462,6 @@ int main(int argc, char **argv) {
     if (!WIFEXITED(status) || (ok && !complete)) fputs("fire: incomplete proof cache protocol\n", stderr);
     sqlite3_finalize(lookup);
     sqlite3_close(db);
-    const char *stats = getenv("FIRE_INTERNAL_CHECK_STATS");
     if (stats && !strcmp(stats, "3")) dprintf(3, "{\"hits\":%zu,\"misses\":%zu}\n", hits, misses);
     else fprintf(stderr, "proof cache: hits=%zu misses=%zu\n", hits, misses);
     return complete && ok ? 0 : 1;

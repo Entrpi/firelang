@@ -38,13 +38,19 @@ proved, and refuted by a counterexample. When Z3 gave up or ran out of time on
 something that must hold, nothing is kept. It is kept for an optional rewrite,
 which the compiler then leaves out again.
 
+Z3 can settle a claim in one run and give up on it in another, because it learns
+from the questions before. An incremental check asks fewer questions, so it may
+settle a claim that `./fire check` calls inconclusive, or the other way round.
+What it settles is true in both cases. No such claim is known.
+
 The SHA-256 key of a question covers
 
 - its exact text, including solver options, and the logic it is asked in;
 - every definition that it uses, directly or not, and what is known about the
   constants among them, such as the length of a string literal;
 - every other command in the solver context;
-- the compiler and helper binaries and the version of the loaded Z3.
+- the compiler and helper binaries and the version number of the loaded Z3. If you
+  rebuild Z3 without changing its version, delete the store.
 
 Generated names such as `v2051` end in a source position. The key numbers them in
 order of first use instead, so an edit does not change the keys of other

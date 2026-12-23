@@ -25,6 +25,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 
 from check_integer_proofs import build
 
@@ -246,6 +247,11 @@ def edits(folder):
     compiler.write_text('#!/bin/sh\nexit 0\n')
     broken = run('check', '--json', '--incremental')
     assert broken.returncode != 0 and 'incomplete proof cache protocol' in json.loads(broken.stdout)['diagnostic']
+    # A worker that is still busy after a failure must not hold up the report.
+    compiler.write_text('#!/bin/sh\nsleep 25 < /dev/null > /dev/null 2>&1 &\nexit 1\n')
+    start = time.monotonic()
+    assert run('check', '--json', '--incremental').returncode != 0
+    assert time.monotonic() - start < 15, 'the report waits for a worker'
 
 
 
@@ -360,6 +366,35 @@ def differential(folder, compiler, plain, count, seed, replace=None):
                     return f'program {n}, unchanged: {again} {counts}, without the cache {want}\n{text}', None
             text = edited(r, text)
     return None, (checks, accepted, hits, asked)
+
+
+def long_program(r):
+    """Enough new questions to start the workers (64). Often one late claim is false."""
+    n = r.randint(110, 160)
+    wrong = r.choice([None, r.randint(n * 3 // 4, n - 1)])
+    # With byte slices, both logics are asked with the same command.
+    out = ['partial def first(s: Bytes) : u64 requires byteLen(s) >= 1 := byteGet(s, 0)'][:r.randint(0, 1)]
+    for i in range(n):
+        k = r.randint(1, 10 ** 6)
+        bound = k + (0 if i == wrong else r.randint(1, 9))
+        out.append(f'def f{i}(a: u64) : u64\n  requires a < {k}\n  ensures result < {bound}\n:= a + 1')
+        if r.random() < .05:  # refuted by integers alone, proved on 64-bit words
+            out.append(f'theorem t{i}(a: u64) : Bit.xor(a, a) = 0 := by decide')
+    return '\n'.join(out) + '\n'
+
+
+def workers(folder, compiler, plain, count, seed):
+    """Answers that come from other processes are kept as well. Return the first wrong verdict."""
+    store = helper(folder, compiler)
+    r = random.Random(f'workers{seed}')
+    for n in range(count):
+        text = long_program(r)
+        want, _ = verdict([str(plain), '--check'], text, 1)
+        for step in 'new', 'unchanged':
+            got, counts = verdict([str(store / 'fireproof'), str(store)], text, 3)
+            if got != want or step == 'unchanged' and counts[1]:
+                return f'long program {n}, {step}: {got} {counts}, without the cache {want}\n{text}'
+    return None
 
 
 # Reads the questions from stdin: context added, question, logic, answer to give.
@@ -555,8 +590,12 @@ HELPER_FAULTS = [
     ('accepts text that it does not understand', ('usable = usable && commands(text, added);', 'commands(text, added);'), 'protocol'),
     ('confuses proved and refuted', ('fresh[fresh_count++].answer = answer;', 'fresh[fresh_count++].answer = PROVED;'), 'both'),
 ]
-# Too short a question: the last command, with the claim, is missing from the key.
-COMPILER_FAULT = ('proofAsk(s,cell(151)-cell(160),m)', 'proofAsk(s,(cell(151)-cell(160))/2,m)')
+# Each with the test that must notice it.
+COMPILER_FAULTS = [
+    ('sends half of a question', 'proofAsk(s,cell(151)-cell(160),m)', 'proofAsk(s,(cell(151)-cell(160))/2,m)', 'random'),
+    ('keeps every answer of a worker as proved', 'proofTell(a,r-1)', 'proofTell(a,1)', 'workers'),
+    ('does not say which logic it asks in', 'rtStore(h+16,m)', 'rtStore(h+16,293)', 'workers'),
+]
 
 
 def main():
@@ -580,6 +619,9 @@ def main():
         if not failed and (not checks // 5 < accepted < checks * 4 // 5 or hits < asked // 2):
             failed.append('too few useful random programs')
         failed += filter(None, [bounded(tmp / 'bounded', compiler)])
+        long = max(8, opts.count // 10)
+        failed += filter(None, [workers(tmp / 'workers', compiler, compiler, long, opts.seed)])
+        print(f'{long} long programs: the answers of other processes are kept and right', flush=True)
         wrong, known = protocol(tmp / 'protocol', 400, opts.seed)
         failed += [wrong] * bool(wrong)
         print(f'800 made-up questions: same keys as the reference; {known} were known', flush=True)
@@ -588,7 +630,7 @@ def main():
 
         source = ''.join(line for f in sorted((ROOT / 'bootstrap').glob('*.fire'))
                          for line in f.read_text().splitlines(True) if not re.match(r'[ \t]*--', line))
-        short = build((compiler, source, tmp, 'short question', *COMPILER_FAULT))
+        broken = list(pool.map(lambda i: build((compiler, source, tmp, f'compiler{i}', *COMPILER_FAULTS[i][1:3])), range(len(COMPILER_FAULTS))))
 
         def plant(job):
             i, (name, change, where) = job
@@ -600,9 +642,12 @@ def main():
             return missed
         for missed in pool.map(plant, enumerate(HELPER_FAULTS)):
             failed += missed
-        if not differential(tmp / 'short', short, compiler, 100, opts.seed)[0]:
-            failed.append('a compiler that sends half of a question passes')
-        print(f'{len(HELPER_FAULTS)} broken helpers and a broken compiler are noticed', flush=True)
+        for i, (name, _, _, where) in enumerate(COMPILER_FAULTS):
+            run = tmp / f'compiler-run{i}'
+            if not (workers(run, broken[i], compiler, 8, opts.seed) if where == 'workers' else
+                    differential(run, broken[i], compiler, 100, opts.seed)[0]):
+                failed.append(f'a compiler that {name} passes')
+        print(f'{len(HELPER_FAULTS)} broken helpers and {len(COMPILER_FAULTS)} broken compilers are noticed', flush=True)
     for f in failed[:4]:
         print('FAIL:', f)
     if failed:
