@@ -1224,6 +1224,29 @@ partial def sum(b: Bytes, i: u64, x: u64) : u64 := if i >= byteLen(b) / 8 then x
   }
   for (int k = 0; k < 8; k++) r = r * 31 + w[k];
   return r;'''),
+    # x[j] := x[j] + s * x[n + j] on the words of a ByteBuf, in pairs or fours and one by one.
+    'axpy_buffer_words': (f'''
+partial def axpy(m: ByteBuf, s: u64, j: u64, n: u64) : ByteBuf :=
+  if j >= n then m else
+  let k := Bit.add(n, j);
+  if j > 2199023255551 || k > 2199023255551 || Bit.add(Bit.mul(j, 8), 8) > byteBufLen(m) || Bit.add(Bit.mul(k, 8), 8) > byteBufLen(m) then m else
+  let old := byteBufGet64(m, j);
+  let v := byteBufGet64(m, k);
+  axpy(byteBufSet64(m, j, Float.add(old, Float.mul(s, v))), s, Bit.add(j, 1), n)
+partial def fill(b: ByteBuf, i: u64, x: u64) : ByteBuf :=
+  if i >= byteBufLen(b) / 8 then b else fill(byteBufSet64(b, i, Float.fromU64(Bit.and(Bit.mul(x, i + 1), 4095))), i + 1, Bit.add(x, 5))
+partial def sum(b: Bytes, i: u64, x: u64) : u64 := if i >= byteLen(b) / 8 then x else sum(b, i + 1, Bit.add(Bit.mul(x, 31), byteGet64(b, i * 8)))
+{MAIN}
+  let c := axpy(fill(byteBuf(640), 0, p), Float.fromU64(Bit.and(q, 63)), Bit.and(f, 7), Bit.and(n, 63));
+  let r := sum(byteBufBytes(c), 0, n);
+  let z := byteBufDrop(c);
+  r''', '''
+  double w[80], s = q & 63;
+  u64 r = n, x = p, v;
+  for (int i = 0; i < 80; i++, x += 5) w[i] = x * (i + 1) & 4095;
+  for (u64 j = f & 7, k = n & 63; j < k && k + j < 80; j++) w[j] += s * w[k + j];
+  for (int i = 0; i < 80; i++) memcpy(&v, w + i, 8), r = r * 31 + v;
+  return r;'''),
     # In a loop: the ByteBuf of a store is itself a value-if, so its handle is in a temporary and is still needed.
     'buffer_value_if': (f'''
 partial def go(n: u64, b: ByteBuf, i: u64, j: u64, x: u64) : ByteBuf :=
@@ -1524,6 +1547,7 @@ MUTATIONS = [
     ('xloop.fire', '+put(275,C)+xlRs(S);', '+put(275,C);', 'native', 'length'),
     ('xloop.fire', 'xlXm(v)&&!xlLR(cell(241),v)then', 'xlXm(v)then', 'native', 'alias_in_arm'),
     ('xloop.fire', 'let Q:=xlHold(o);let B', 'let Q:=cell(259);let B', 'native', 'buffer_value_if'),
+    ('xloop.fire', 'e,f,a,b,d,if byte then 0 else 3)', 'e,f,a,b,d,if byte then 0 else 1)', 'native', 'axpy_buffer_words'),
     ('xloop.fire', '||cell(269)=c+4 then 0', ' then 0', 'native', 'state_or'),
     ('xloop.fire', 'let a:=if xlXm(r)then xlSBt(240,r-16)else 0;xlLv(', 'let a:=0;xlLv(', 'native', 'used_alias'),
     ('xloop.fire', 'let z:=bF(h,0);let G', 'let z:=bF(0,0);let G', 'native', 'compare_as_argument'),
