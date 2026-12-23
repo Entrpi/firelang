@@ -1,0 +1,216 @@
+-- levenshtein of github.com/bddicken/languages: Wagner-Fischer with two rows of 32-bit numbers,
+-- the shorter word across, for each pair of the lines of a file.
+-- Usage: levenshtein RUN_MS WARMUP_MS FILE
+-- Prints mean_ms,std-dev-ms,min_ms,max_ms,times,result; the result is the sum of the distances.
+
+def least(a: u64, b: u64) : u64 := if a < b then a else b
+
+-- curr[j] from the cell above it, the one to the left and the one between them. The word across
+-- is text[a .. a + m), and c is the byte of the other word.
+partial def cells(text: Bytes, a: u64, prev: MutBytes, curr: MutBytes, m: u64, c: u64, j: u64) : u64
+  requires j > 0 && m <= 1048576 && a <= byteLen(text) && m <= byteLen(text) - a
+  requires byteLen(prev) >= m * 4 + 4 && byteLen(curr) >= m * 4 + 4
+:=
+  if j > m then 0 else
+  let cost := if byteGet(text, a + j - 1) = c then 0 else 1;
+  let deletion := Bit.add(byteGet32(prev, j * 4), 1);
+  let insertion := Bit.add(byteGet32(curr, j * 4 - 4), 1);
+  let substitution := Bit.add(byteGet32(prev, j * 4 - 4), cost);
+  let w := byteSet32(curr, j * 4, least(least(deletion, insertion), substitution));
+  cells(text, a, prev, curr, m, c, j + 1)
+
+-- The two rows change places after each row. The last cell is in the one written last.
+partial def rows(text: Bytes, a: u64, m: u64, b: u64, n: u64, prev: MutBytes, curr: MutBytes, i: u64) : u64
+  requires i > 0 && m <= 1048576 && a <= byteLen(text) && m <= byteLen(text) - a
+  requires b <= byteLen(text) && n <= byteLen(text) - b
+  requires byteLen(prev) >= m * 4 + 4 && byteLen(curr) >= m * 4 + 4
+:=
+  if i > n then byteGet32(prev, m * 4) else
+  let first := byteSet32(curr, 0, i);
+  let row := cells(text, a, prev, curr, m, byteGet(text, b + i - 1), 1);
+  rows(text, a, m, b, n, curr, prev, i + 1)
+
+partial def ascending(row: MutBytes, m: u64, j: u64) : u64
+  requires m <= 1048576 && byteLen(row) >= m * 4 + 4
+:=
+  if j > m then 0 else
+  let w := byteSet32(row, j * 4, j);
+  ascending(row, m, j + 1)
+
+-- The distance of text[a .. a + m) and text[b .. b + n). It allocates its two rows itself.
+partial def distance(text: Bytes, a: u64, m: u64, b: u64, n: u64) : u64
+  requires a <= byteLen(text) && m <= byteLen(text) - a
+  requires b <= byteLen(text) && n <= byteLen(text) - b
+:=
+  if m > n then distance(text, b, n, a, m) else
+  if m > 1048576 then 0 else
+  let prev := byteBuf(m * 4 + 4);
+  let curr := byteBuf(m * 4 + 4);
+  if byteBufLen(prev) < m * 4 + 4 || byteBufLen(curr) < m * 4 + 4 then 0 else
+  let zeroth := ascending(byteBufMutBytes(prev), m, 0);
+  rows(text, a, m, b, n, byteBufMutBytes(prev), byteBufMutBytes(curr), 1)
+
+-- Word k is text[words[2k] .. words[2k] + words[2k + 1]).
+partial def pairs(text: Bytes, words: Bytes, out: ByteBuf, i: u64, j: u64, n: u64) : ByteBuf
+  requires n <= 1048576 && byteLen(words) >= n * 16
+:=
+  if i >= n then out else
+  if j >= n then pairs(text, words, out, i + 1, Bit.add(i, 2), n) else
+  let a := byteGet64(words, i * 16);
+  let m := byteGet64(words, i * 16 + 8);
+  let b := byteGet64(words, j * 16);
+  let k := byteGet64(words, j * 16 + 8);
+  if a > byteLen(text) || b > byteLen(text) || byteBufLen(out) > 1099511627776 then out else
+  if m > byteLen(text) - a || k > byteLen(text) - b then out else
+  pairs(text, words, byteBufPush64(out, distance(text, a, m, b, k)), i, j + 1, n)
+
+-- The timed function: a new list with the distance of each pair i < j.
+partial def distances(text: Bytes, words: Bytes, n: u64) : ByteBuf
+  requires n > 0 && n <= 1048576 && byteLen(words) >= n * 16
+:= pairs(text, words, byteBufReserve(byteBuf(0), n * (n - 1) / 2 * 8), 0, 1, n)
+
+partial def added(list: Bytes, i: u64, sum: u64) : u64
+  requires byteLen(list) <= 17592186044416
+:=
+  if byteLen(list) < 8 || i > byteLen(list) / 8 - 1 then sum else
+  added(list, i + 1, Bit.add(sum, byteGet64(list, i * 8)))
+
+-- Calls distances until its times add up to `limit` nanoseconds. Adds up outside the timed part.
+partial def measure(out: ByteBuf, text: Bytes, words: Bytes, n: u64, limit: u64, spent: u64) : ByteBuf uses [Clock]
+  requires n > 0 && n <= 1048576 && byteLen(words) >= n * 16
+:=
+  if spent >= limit || byteBufLen(out) < 8 || byteBufLen(out) > 1099511627776 then out else
+  let start := Clock.ns();
+  let list := distances(text, words, n);
+  let stop := Clock.ns();
+  let took := Bit.sub(stop, start);
+  let sum := if byteBufLen(list) <= 17592186044416 then added(byteBufBytes(list), 0, 0) else 0;
+  let a := byteBufSet64(out, 0, sum);
+  measure(byteBufPush64(a, took), text, words, n, limit, Bit.add(spent, took))
+
+-- From here to `main` all three timed programs are the same: arguments, statistics, output.
+
+-- The number in s, or 2^64 - 1 if s is no decimal number below 10^13.
+partial def decimal(s: Bytes, i: u64, n: u64) : u64 :=
+  if i >= byteLen(s) then (if i = 0 then 18446744073709551615 else n) else
+  let c := byteGet(s, i);
+  if c < 48 || c > 57 || n >= 1000000000000 then 18446744073709551615 else
+  decimal(s, i + 1, n * 10 + (c - 48))
+
+partial def argument(i: u64) : u64 uses [Cli] :=
+  if i >= Cli.argc() then 18446744073709551615 else
+  let a := Cli.arg(i);
+  decimal(byteBufBytes(a), 0, 0)
+
+-- Words 1 .. n - 1 of `out` are the times in nanoseconds, word 0 is the result.
+partial def total(out: Bytes, i: u64, sum: u64) : u64
+  requires byteLen(out) <= 17592186044416
+:=
+  if byteLen(out) < 8 || i > byteLen(out) / 8 - 1 then sum else
+  total(out, i + 1, Bit.add(sum, byteGet64(out, i * 8)))
+
+partial def shortest(out: Bytes, i: u64, best: u64) : u64
+  requires byteLen(out) <= 17592186044416
+:=
+  if byteLen(out) < 8 || i > byteLen(out) / 8 - 1 then best else
+  let t := byteGet64(out, i * 8);
+  shortest(out, i + 1, if t < best then t else best)
+
+partial def longest(out: Bytes, i: u64, best: u64) : u64
+  requires byteLen(out) <= 17592186044416
+:=
+  if byteLen(out) < 8 || i > byteLen(out) / 8 - 1 then best else
+  let t := byteGet64(out, i * 8);
+  longest(out, i + 1, if t > best then t else best)
+
+-- The sum of the squared distances from the mean, as a float.
+partial def spread(out: Bytes, i: u64, mean: u64, sum: u64) : u64
+  requires byteLen(out) <= 17592186044416
+:=
+  if byteLen(out) < 8 || i > byteLen(out) / 8 - 1 then sum else
+  let d := Float.sub(Float.fromU64(byteGet64(out, i * 8)), mean);
+  spread(out, i + 1, mean, Float.add(sum, Float.mul(d, d)))
+
+partial def push(b: ByteBuf, c: u64) : ByteBuf :=
+  if byteBufLen(b) < 1048576 then byteBufPush(b, c) else b
+
+partial def number(b: ByteBuf, n: u64) : ByteBuf :=
+  let head := if n >= 10 then number(b, n / 10) else b;
+  push(head, 48 + n % 10)
+
+partial def fraction(b: ByteBuf, n: u64, unit: u64) : ByteBuf :=
+  if unit = 0 then b else
+  fraction(push(b, 48 + n / unit % 10), n, unit / 10)
+
+-- Nanoseconds as milliseconds with six decimals, and a comma.
+partial def millis(b: ByteBuf, ns: u64) : ByteBuf :=
+  let whole := push(number(b, ns / 1000000), 46);
+  push(fraction(whole, ns % 1000000, 100000), 44)
+
+partial def print(s: Bytes) : u64 uses [Io] :=
+  try Io.write(Io.stdout, s) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def report(out: Bytes) : u64 uses [Io]
+  requires byteLen(out) >= 16 && byteLen(out) <= 17592186044416
+:=
+  let runs := byteLen(out) / 8 - 1;
+  let sum := total(out, 1, 0);
+  let mean := Float.div(Float.fromU64(sum), Float.fromU64(runs));
+  let deviation := Float.sqrt(Float.div(spread(out, 1, mean, 0), Float.fromU64(runs)));
+  let a := millis(byteBuf(0), sum / runs);
+  let b := millis(a, Float.toI64(deviation));
+  let c := millis(b, shortest(out, 1, 18446744073709551615));
+  let d := millis(c, longest(out, 1, 0));
+  let e := push(number(d, runs), 44);
+  let line := push(number(e, byteGet64(out, 0)), 10);
+  let n := print(byteBufBytes(line));
+  if n = byteBufLen(line) then 0 else 1
+
+partial def open(path: Bytes) : u64 uses [Io] :=
+  try Io.open(path, Io.O_RDONLY, 0)
+  catch Io.Missing then 18446744073709551615 catch Io.Denied then 18446744073709551615
+  catch Io.Invalid then 18446744073709551615 catch Io.Failure then 18446744073709551615
+
+partial def read(fd: u64, dst: MutBytes) : u64 uses [Io] :=
+  try Io.read(fd, dst) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def load(text: ByteBuf, fd: u64, at: u64) : ByteBuf uses [Io] :=
+  if at > 1099511627776 then text else
+  let b := byteBufGrow(text, at + 65536);
+  let hi := byteBufLen(b);
+  if at > hi then b else
+  let n := read(fd, byteBufMut(b, at, hi));
+  if n = 0 || n > hi - at then byteBufTrunc(b, at) else load(b, fd, at + n)
+
+-- One word per line: its start and its length.
+partial def split(text: Bytes, words: ByteBuf, from: u64, i: u64) : ByteBuf
+  requires from <= i && i <= byteLen(text)
+:=
+  if byteBufLen(words) > 16777200 then words else
+  if i = byteLen(text) then
+    (if from = i then words else
+    let a := byteBufPush64(words, from);
+    if byteBufLen(a) > 16777208 then a else byteBufPush64(a, i - from))
+  else if byteGet(text, i) != 10 then split(text, words, from, i + 1) else
+  let a := byteBufPush64(words, from);
+  if byteBufLen(a) > 16777208 then a else
+  split(text, byteBufPush64(a, i - from), i + 1, i + 1)
+
+partial def main() : u64 uses [Cli, Clock, Io] :=
+  let runMs := argument(1);
+  let warmupMs := argument(2);
+  if Cli.argc() < 4 || runMs = 0 || runMs > 1000000000 || warmupMs > 1000000000 then
+    let usage := print(lit("usage: levenshtein RUN_MS WARMUP_MS FILE\n"));
+    2
+  else
+  let path := Cli.arg(3);
+  let fd := open(byteBufBytes(path));
+  if fd > 4294967295 then 1 else
+  let text := load(byteBuf(0), fd, 0);
+  let words := split(byteBufBytes(text), byteBuf(0), 0, 0);
+  let n := byteBufLen(words) / 16;
+  if n = 0 || n > 1048576 then 1 else
+  let warm := measure(byteBuf(8), byteBufBytes(text), byteBufBytes(words), n, warmupMs * 1000000, 0);
+  let out := measure(byteBuf(8), byteBufBytes(text), byteBufBytes(words), n, runMs * 1000000, 0);
+  if byteBufLen(out) < 16 || byteBufLen(out) > 17592186044416 then 1 else
+  report(byteBufBytes(out))
