@@ -1290,6 +1290,24 @@ partial def arrRebuild(m: MutBytes, k: u64, a: u64, i: u64, j: u64) : u64
   let q2 := indexPut(m, k, byteGet64(m, Bit.and(a, k)), byteGet64(m, Bit.and(Bit.add(a, 8), k)), h, Bit.or(Bit.shl(h, 32), Bit.add(j, 1)));
   arrRebuild(m, k, a, Bit.add(i, 1), Bit.add(j, 1))
 
+-- Puts the words of an old index, from p to e, into a new one for the same entries. In this order they go to two
+-- places that move up through the new index, which costs far fewer cache misses than the order of the entries. Starts
+-- with at = never(); else it is where to try next for the word at p.
+partial def moveIndex(m: MutBytes, k: u64, p: u64, e: u64, index: u64, mask: u64, at: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if p >= e then 0 else
+  let w := byteGet64(m, Bit.and(p, k));
+  if at = never() then
+    if w = 0 then moveIndex(m, k, Bit.add(p, 8), e, index, mask, never())
+    else moveIndex(m, k, p, e, index, mask, Bit.shr(w, 32))
+  else
+    let to := Bit.and(Bit.add(index, Bit.shl(Bit.and(at, mask), 3)), k);
+    if byteGet64(m, to) = 0 then
+      let q := byteSet64(m, to, w);
+      moveIndex(m, k, Bit.add(p, 8), e, index, mask, never())
+    else moveIndex(m, k, p, e, index, mask, Bit.add(at, 1))
+
 def arrNextCap(cap: u64, live: u64) : u64 :=
   if cap = 0 then 8 else if live < Bit.sub(cap, Bit.shr(cap, 2)) then cap else Bit.shl(cap, 1)
 
@@ -1300,6 +1318,8 @@ partial def arrGrow(m: MutBytes, k: u64, a: u64) : u64
   let cap := arrNextCap(byteGet64(m, Bit.and(Bit.add(a, 32), k)), byteGet64(m, Bit.and(Bit.add(a, 40), k)));
   let oldIndex := byteGet64(m, Bit.and(a, k));
   let oldEntries := byteGet64(m, Bit.and(Bit.add(a, 16), k));
+  let have := byteGet64(m, Bit.and(Bit.add(a, 24), k));
+  let oldSize := if oldIndex = 0 then 0 else Bit.shl(Bit.add(byteGet64(m, Bit.and(Bit.add(a, 8), k)), 1), 3);
   let entries := alloc(m, k, Bit.mul(cap, 24));
   let index := alloc(m, k, Bit.shl(cap, 4));
   let q1 := zeroWords(m, k, index, Bit.add(index, Bit.shl(cap, 4)), 0);
@@ -1308,7 +1328,11 @@ partial def arrGrow(m: MutBytes, k: u64, a: u64) : u64
   let q4 := byteSet64(m, Bit.and(Bit.add(a, 8), k), Bit.sub(Bit.shl(cap, 1), 1));
   let q5 := byteSet64(m, Bit.and(Bit.add(a, 16), k), entries);
   let q6 := byteSet64(m, Bit.and(Bit.add(a, 32), k), cap);
-  let n := arrRebuild(m, k, a, 0, 0);
+  let n := if have = byteGet64(m, Bit.and(Bit.add(a, 40), k)) then
+      (let c := copyWords(m, k, entries, oldEntries, Bit.add(oldEntries, Bit.mul(have, 24)));
+       let i := moveIndex(m, k, oldIndex, Bit.add(oldIndex, oldSize), index, Bit.sub(Bit.shl(cap, 1), 1), never());
+       have)
+    else arrRebuild(m, k, a, 0, 0);
   let q7 := byteSet64(m, Bit.and(Bit.add(a, 24), k), n);
   if oldEntries = 0 then 0 else
   let q8 := release(m, k, oldIndex);
