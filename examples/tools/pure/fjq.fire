@@ -1029,9 +1029,28 @@ partial def allZero(m: MutBytes, p: u64, stop: u64) : bool
   requires byteLen(m) >= 65536 :=
   if p >= stop then true else if rb(m, p) != 48 then false else allZero(m, add(p, 1), stop)
 
+-- The digits of a plain decimal below 2^53 and, from bit 56 on, one more than how
+-- many of them follow the point; NONE for anything else.
+partial def plainDecimal(m: MutBytes, p: u64, stop: u64, acc: u64, after: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if p >= stop then Bit.or(acc, Bit.shl(after, 56)) else
+  if p >= byteLen(m) || acc > 900719925474098 || after > 22 then 18446744073709551615 else
+  let c := byteGet(m, p);
+  if isDigit(c) then plainDecimal(m, p + 1, stop, withDigit(acc, c), if after = 0 then 0 else Bit.add(after, 1)) else
+  if c = 46 && after = 0 then plainDecimal(m, p + 1, stop, acc, 1) else 18446744073709551615
+
 -- Double of a literal: at most 17 digits count, as in jq.
 partial def literalDouble(m: MutBytes, p: u64, n: u64) : u64
   requires byteLen(m) >= 65536 :=
+  let minus := rb(m, p) = 45;
+  let plain := plainDecimal(m, if minus then add(p, 1) else p, add(p, n), 0, 0);
+  if plain != NONE() then
+    -- both numbers are exact, so the quotient is the double next to the decimal
+    let whole := Float.fromU64(Bit.and(plain, 72057594037927935));
+    let after := Bit.shr(plain, 56);
+    let x := if after < 2 then whole else Float.div(whole, tenTo(after - 1));
+    if minus then Float.neg(x) else x
+  else
   let word := wordKind(m, p);
   if word = 1 then 9221120237041090560 else
   if word = 2 then (if rb(m, p) = 45 then 18442240474082181120 else 9218868437227405312) else
@@ -9024,6 +9043,16 @@ def digitsWord(d: u64) : u64 :=
 def areDigits(d: u64) : bool :=
   Bit.and(Bit.or(d, add(d, 434041037028460038)), 17361641481138401520) = 0
 
+-- Sets all the bits below the highest one of a number up to 2^32 - 1.
+def smear(v: u64) : u64 :=
+  let a := Bit.or(v, Bit.shr(v, 1));
+  let b := Bit.or(a, Bit.shr(a, 2));
+  let c := Bit.or(b, Bit.shr(b, 4));
+  let d := Bit.or(c, Bit.shr(c, 8));
+  Bit.or(d, Bit.shr(d, 16))
+-- Orders doubles other than nan and -0 as they are.
+def doubleRank(x: u64) : u64 := if x >= 9223372036854775808 then Bit.xor(x, 18446744073709551615) else Bit.or(x, 9223372036854775808)
+
 partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y: u64) : u64
   requires byteLen(m) >= 65536 :=
   if mode = 1 then
@@ -9084,15 +9113,14 @@ partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y:
     if op = 68 then
       let f := Bit.and(Bit.shr(w, 8), 255);
       let b := byteGet64(m, pc + 8);
+      -- a message about / or % names the number as it is in the text
+      if Bit.shr(acc, 48) = 65531 && b < 18444773748872577024 && f != 47 && f != 37 then quick(m, pc, acc, fp, 3, Bit.and(acc, 140737488355327), y) else
       if acc < 18444773748872577024 && b < 18444773748872577024 then
-        if f = 43 then quick(m, pc + 16, Float.add(acc, b), fp, 0, x, y) else
-        if f = 45 then quick(m, pc + 16, Float.sub(acc, b), fp, 0, x, y) else
-        if f = 42 then quick(m, pc + 16, Float.mul(acc, b), fp, 0, x, y) else
-        if f = 47 && b != 0 && b != 9223372036854775808 then quick(m, pc + 16, Float.div(acc, b), fp, 0, x, y) else
-        if f < 128 && f != 60 && f != 62 then quick(m, pc, acc, fp, 4, 0, y) else
-        let r := Float.cmp(acc, b);
-        if r > 2 then quick(m, pc, acc, fp, 4, 0, y) else
-        quick(m, pc + 16, if (if f = 60 then r = 0 else if f = 62 then r = 2 else if f = 140 then r <= 1 else if f = 141 then r >= 1 else if f = 131 then r = 1 else r != 1) then 18444773748872577026 else 18444773748872577025, fp, 0, x, y)
+        -- the results that count: 1 below, 2 equal, 4 above
+        let want := if f = 60 then 1 else if f = 62 then 4 else if f = 131 then 2 else if f = 130 then 5 else if f = 140 then 3 else if f = 141 then 6 else 0;
+        if want = 0 || Bit.shl(acc, 1) > 18437736874454810624 || Bit.shl(b, 1) > 18437736874454810624 then quick(m, pc, acc, fp, 4, 0, y) else
+        let r := if acc = b || Bit.shl(Bit.or(acc, b), 1) = 0 then 2 else if doubleRank(acc) < doubleRank(b) then 1 else 4;
+        quick(m, pc + 16, if Bit.and(want, r) = 0 then 18444773748872577025 else 18444773748872577026, fp, 0, x, y)
       else
       if Bit.or(f, 1) != 131 then quick(m, pc, acc, fp, 4, 0, y) else
       let yes := Bit.add(18444773748872577025, Bit.and(f, 1));
@@ -9188,26 +9216,35 @@ partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y:
       let c := byteGet(m, if s < byteLen(m) then s else 0);
       quick(m, pc, if c = 116 then 18444773748872577026 else if c = 102 then 18444773748872577025 else 18444773748872577024, fp, 0, x, y)
     else
-    -- a result is printed as it stands in the text
-    if Bit.and(byteGet64(m, pc), 255) = 0 then quick(m, pc, Bit.or(18445336698825998336, x), fp, 0, x, y) else
-    let n := Bit.shr(w, 32);
-    if k != 3 || Bit.and(n, 268435455) > 8 || s > byteLen(m) - 65536 then quick(m, pc, x, fp, 4, 1, y) else
-    let d := Bit.shl(Bit.sub(byteGet64(m, s), 3472328296227680304), Bit.and(Bit.sub(64, Bit.shl(n, 3)), 63));
-    if !areDigits(d) then quick(m, pc, x, fp, 4, 1, y) else
-    quick(m, pc, Float.fromU64(digitsWord(d)), fp, 0, x, y)
+    -- a result, or a value that is only stored for now, stays as it is in the text
+    if Bit.and(byteGet64(m, pc), 249) = 0 then quick(m, pc, Bit.or(18445336698825998336, x), fp, 0, x, y) else
+    let n := Bit.shl(Bit.and(Bit.shr(w, 32), 268435455), 3);
+    if k != 3 || n > 64 || s > byteLen(m) - 65536 then quick(m, pc, x, fp, 4, 1, y) else
+    quick(m, pc, Bit.xor(byteGet64(m, s), 3472328296227680304), fp, 8, x, n)
+  else
+  if mode = 8 then
+    let minus := if Bit.and(acc, 255) = 29 then 1 else 0;
+    let d := Bit.shl(Bit.sub(acc, minus * 29), Bit.and(Bit.sub(64, y), 63));
+    if !areDigits(d) then quick(m, pc, x, fp, 4, 1, 0) else
+    let v := digitsWord(d);
+    if v = 0 then quick(m, pc, Bit.shl(minus, 63), fp, 0, x, 0) else
+    -- the first bit goes, the others move up to the point
+    let bits := ctz(Bit.add(smear(v), 1));
+    let far := Bit.mul(v, Bit.shl(1, Bit.and(Bit.sub(53, bits), 63)));
+    quick(m, pc, Bit.add(Bit.add(far, Bit.shl(minus, 63)), Bit.shl(Bit.add(1021, bits), 52)), fp, 0, x, 0)
   else
   if mode = 2 then
     let k := byteGet64(m, 96);
     if k > byteLen(m) - 65536 then quick(m, 1, acc, fp, 4, 0, y) else
     let w := byteGet64(m, k);
-    if Bit.and(w, 255) = 5 then quick(m, Bit.shr(w, 8), acc, fp, if Bit.shr(byteGet64(m, k + 24), 48) = 65534 then 5 else 6, k, y) else
-    if Bit.and(w, 255) = 8 then quick(m, Bit.shr(w, 8), acc, fp, 7, k, y) else
-    if Bit.and(w, 255) != 1 then quick(m, 1, acc, fp, 4, if w = 0 then 5 else 0, y) else
+    let kind := Bit.and(w, 255);
+    if kind != 1 && kind != 5 && kind != 8 then quick(m, 1, acc, fp, 4, if w = 0 then 5 else 0, y) else
     let keep := byteGet64(m, 64);
     let top := byteGet64(m, k + 32);
     let a := byteSet64(m, 48, if top < keep then keep else top);
     let b := byteSet64(m, 112, byteGet64(m, k + 56));
     let c := byteSet64(m, 120, byteGet64(m, k + 64));
+    if kind != 1 then quick(m, Bit.shr(w, 8), acc, byteGet64(m, k + 16), if kind = 8 then 7 else if Bit.shr(byteGet64(m, k + 24), 48) = 65534 then 5 else 6, k, y) else
     let d := byteSet64(m, 96, byteGet64(m, k + 8));
     quick(m, Bit.shr(w, 8), byteGet64(m, k + 24), byteGet64(m, k + 16), 0, x, y)
   else
@@ -9217,40 +9254,29 @@ partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y:
     if o > byteLen(m) - 65536 || at > byteLen(m) - 65536 then quick(m, 1, acc, fp, 4, 0, y) else
     let e := at + Bit.shr(Bit.and(byteGet64(m, o), 4294967296), 29);
     let next := if Bit.and(byteGet64(m, e), 8070450532247928832) = 6917529027641081856 then Bit.add(byteGet64(m, e + 8), 8) else e + 8;
-    let stop := byteGet64(m, o + 8);
-    let keep := byteGet64(m, 64);
-    let top := byteGet64(m, x + 32);
-    let a := byteSet64(m, 48, if top < keep then keep else top);
-    let b := byteSet64(m, 112, byteGet64(m, x + 56));
-    let c := byteSet64(m, 120, byteGet64(m, x + 64));
-    if next < stop then
+    if next < byteGet64(m, o + 8) then
       let d := byteSet64(m, x + 40, next);
       let f := byteSet64(m, x + 48, Bit.add(byteGet64(m, x + 48), 1));
-      quick(m, pc, acc, byteGet64(m, x + 16), 3, e, y)
+      quick(m, pc, acc, fp, 3, e, y)
     else
     let d := byteSet64(m, 96, byteGet64(m, x + 8));
-    quick(m, pc, acc, byteGet64(m, x + 16), 3, e, y)
+    quick(m, pc, acc, fp, 3, e, y)
   else
   if mode = 6 then
     let o := Bit.and(byteGet64(m, x + 24), 140737488355327);
     let i := byteGet64(m, x + 40);
     let e := Bit.add(o, Bit.add(Bit.shl(i, 3), 16));
     if Bit.shr(byteGet64(m, x + 24), 48) != 65532 || o > byteLen(m) - 65536 || e > byteLen(m) - 65536 then quick(m, 1, acc, fp, 4, 0, y) else
-    let keep := byteGet64(m, 64);
-    let top := byteGet64(m, x + 32);
-    let a := byteSet64(m, 48, if top < keep then keep else top);
-    let b := byteSet64(m, 112, byteGet64(m, x + 56));
-    let c := byteSet64(m, 120, byteGet64(m, x + 64));
     let v := byteGet64(m, e);
     let value := if v < 18444773748872577024 then v else Bit.and(v, 18446603336221196287);
     let next := Bit.add(i, 1);
     if next < byteGet64(m, o) then
       let d := byteSet64(m, x + 40, next);
       let f := byteSet64(m, x + 48, Bit.add(byteGet64(m, x + 48), 1));
-      quick(m, pc, value, byteGet64(m, x + 16), 0, x, y)
+      quick(m, pc, value, fp, 0, x, y)
     else
     let d := byteSet64(m, 96, byteGet64(m, x + 8));
-    quick(m, pc, value, byteGet64(m, x + 16), 0, x, y)
+    quick(m, pc, value, fp, 0, x, y)
   else
   let o := byteGet64(m, x + 40);
   if o > byteLen(m) - 65536 then quick(m, 1, acc, fp, 4, 0, y) else
@@ -9263,13 +9289,8 @@ partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y:
     let a := byteSet64(m, x + 40, o + 8);
     quick(m, pc, acc, fp, 7, x, y)
   else
-  let keep := byteGet64(m, 64);
-  let top := byteGet64(m, x + 32);
-  let a := byteSet64(m, 48, if top < keep then keep else top);
-  let b := byteSet64(m, 112, byteGet64(m, x + 56));
-  let c := byteSet64(m, 120, byteGet64(m, x + 64));
   let d := byteSet64(m, x + 40, if Bit.shr(w, 60) = 6 then o + 16 else o + 8);
-  quick(m, pc, acc, byteGet64(m, x + 16), 3, o, y)
+  quick(m, pc, acc, fp, 3, o, y)
 
 -- The machine. Its stack holds frames and fork records, both growing upwards
 -- from the end of whichever is newest. A frame: return address, caller, static
@@ -9942,10 +9963,18 @@ partial def run(m: MutBytes, pc: u64) : u64
   let code := if pc = 2 then 0 else quick(m, pc, acc, fp, if pc = 1 then 2 else 0, 0, 0);
   if code = Q_RESULT() then ST_VALUE() else
   if code = Q_END() then 0 else
-  if code = Q_NUMBER() then
-    let v := byteSet64(m, 136, tapeVal(m, byteGet64(m, 136)));
+  let o := byteGet64(m, 136);
+  if code = Q_NUMBER() && rb(m, byteGet64(m, 128)) != OP_BINK() then
+    let v := byteSet64(m, 136, tapeVal(m, o));
     run(m, byteGet64(m, 128))
   else
+  let f := rb(m, add(byteGet64(m, 128), 1));
+  if code = Q_NUMBER() && isShort(m, box(65531, o)) && f != 47 && f != 37 then
+    -- an operand next to a double, where the text says no more than its value
+    let v := byteSet64(m, 136, numOf(m, box(65531, o)));
+    run(m, byteGet64(m, 128))
+  else
+  let z := if code = Q_NUMBER() then byteSet64(m, 136, box(65531, o)) else 0;
   let next := slowly(m, if pc = 2 then pc else byteGet64(m, 128));
   if next >= STATUS() then Bit.sub(next, STATUS()) else run(m, next)
 
