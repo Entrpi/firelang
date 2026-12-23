@@ -10525,6 +10525,13 @@ def smear(v: u64) : u64 :=
   let d := Bit.or(c, Bit.shr(c, 8));
   Bit.or(d, Bit.shr(d, 16))
 
+-- How it compares strings: true and false differ by 3, and of the 8 bytes at a string of
+-- n < 8 bytes only the first n count.
+theorem theOtherAnswer(b: u64) : Bit.xor(Bit.sub(V_TRUE(), Bit.and(b, 1)), 3) = Bit.add(V_FALSE(), Bit.and(b, 1)) := by decide
+theorem onlyTheFirstBytesCount(a: u64, b: u64, n: u64) : n >= 1 → n < 8 →
+  (Bit.shl(Bit.xor(a, b), Bit.and(Bit.sub(64, Bit.shl(n, 3)), 63)) = 0) =
+    (Bit.and(Bit.xor(a, b), Bit.sub(Bit.shl(1, Bit.and(Bit.shl(n, 3), 63)), 1)) = 0) := by decide
+
 partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y: u64) : u64
   requires byteLen(m) >= 65536 :=
   if mode = 0 then
@@ -10574,9 +10581,8 @@ partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y:
         quick(m, pc + 16, if Bit.and(want, r) = 0 then 18444773748872577025 else 18444773748872577026, fp, 0, x, y)
       else
       if Bit.or(f, 1) != 131 then quick(m, pc, acc, fp, 4, 0, y) else
-      let yes := Bit.add(18444773748872577025, Bit.and(f, 1));
       let no := Bit.sub(18444773748872577026, Bit.and(f, 1));
-      if Bit.shr(b, 48) = 65529 then quick(m, pc + 16, if acc = b then yes else no, fp, 0, x, y) else
+      if Bit.shr(b, 48) = 65529 then quick(m, pc + 16, if acc = b then Bit.xor(no, 3) else no, fp, 0, x, y) else
       if Bit.shr(b, 48) != 65530 then quick(m, pc, acc, fp, 4, 0, y) else
       if Bit.shr(acc, 48) != 65530 then quick(m, pc + 16, no, fp, 0, x, y) else
       let k := Bit.and(b, 140737488355327);
@@ -10589,10 +10595,8 @@ partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y:
       if have >= 1152921504606846976 || Bit.and(Bit.shr(head, 60), 7) != 7 || s > byteLen(m) - 65536 then quick(m, pc, acc, fp, 4, 0, y) else
       if Bit.shr(have, 32) != n then quick(m, pc + 16, no, fp, 0, x, y) else
       if n > 16 then quick(m, pc, acc, fp, 4, 0, y) else
-      let far := if n < 8 then 0 else n - 8;
-      let mask := if n < 8 then Bit.sub(Bit.shl(1, Bit.and(Bit.shl(n, 3), 63)), 1) else 18446744073709551615;
-      let differ := Bit.or(Bit.xor(byteGet64(m, s), byteGet64(m, k + 16)), Bit.xor(byteGet64(m, s + far), byteGet64(m, k + 16 + far)));
-      quick(m, pc + 16, if Bit.and(differ, mask) = 0 then yes else no, fp, 0, x, y)
+      if n < 8 then quick(m, pc + 16, if Bit.shl(Bit.xor(byteGet64(m, s), byteGet64(m, k + 16)), Bit.and(Bit.sub(64, Bit.shl(n, 3)), 63)) = 0 || n = 0 then Bit.xor(no, 3) else no, fp, 0, x, y) else
+      quick(m, pc + 16, if byteGet64(m, s) = byteGet64(m, k + 16) && byteGet64(m, s + n - 8) = byteGet64(m, k + 16 + n - 8) then Bit.xor(no, 3) else no, fp, 0, x, y)
     else
     if op > 24 then
       -- an object that is a result right away

@@ -607,6 +607,17 @@ def update(rng):
                                        f'[({changes}), .] | (.[0] |= {value()}), .'])
 
 
+def check_equal_strings(agree):
+    """Strings of 0 to 19 bytes against strings that differ in one byte, wherever it is, or in length."""
+    letters = 'abcdefghijklmnopqrs'
+    for n in range(len(letters) + 1):
+        text = letters[:n]
+        others = [text, text + 'x', text[:-1], *(text[:at] + 'x' + text[at + 1:] for at in range(n))]
+        records = ''.join(json.dumps({'a': other, 'b': n}) + '\n' for other in others).encode()
+        agree('equal strings', ['-c', f'[.a == "{text}", .a != "{text}"], (select(.a == "{text}") | .b)'], records)
+    return len(letters) + 1
+
+
 def check_changes(agree):
     """Sorting and updating of random values."""
     rng, passed = random.Random(8128), 0
@@ -1254,6 +1265,7 @@ def run_suite(candidate):
 
         passed += check_records(agree, work)
         passed += check_changes(agree)
+        passed += check_equal_strings(agree)
         passed += check_parts(agree)
 
         rng = random.Random(4099)
