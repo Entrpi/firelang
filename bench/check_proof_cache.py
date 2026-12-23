@@ -213,6 +213,8 @@ def edits(folder):
     check(others.replace('i <= byteLen(s) :=', 'i <= byteLen(s) + 1 :='), None, 'cannot prove')
     check(others.replace('i % 4', 'i % 5'), None, 'cannot prove')
     warm('def big() : u64 := ' + ' ' * (262144 - 60) + '1\ndef use() : u64 := big()')
+    # A source of up to 1 MiB has room for this many declarations.
+    warm(''.join(f'def f{i}() : u64 := 1\n' for i in range(40000)) + 'theorem last() : f39999() + f0() = 2 := by decide')
 
     # A damaged receipt, a busy DB, or a symlink cannot bless an obligation.
     with sqlite3.connect(database) as db:
