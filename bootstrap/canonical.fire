@@ -18,8 +18,8 @@ partial def wordDifference(test:u64,yes:u64,no:u64):u64:=if cell(test)<17||cell(
 -- View an unsigned comparison with one literal as `variable < cut`.
 -- First put the literal on the right. For >= and > the lower interval
 -- is the else arm. Never turn an inclusive MAX into a wrapped boundary.
-partial def splitRelation(guard:u64):u64:=if cell(cell(guard+2))=1 then wordExchange(cell(guard))else cell(guard)
-partial def splitCut(guard:u64,binder:u64):u64:=if cell(guard)<17||cell(guard)>20 then 0 else let a:=cell(guard+2);let c:=cell(guard+3);let x:=if cell(a)=1 then c else a;let k:=if cell(a)=1 then a else c;if cell(x)!=5||cell(x+6)!=1||cell(x+7)!=binder||cell(k)!=1||cell(k+6)!=1 then 0 else let b:=aA(cell(k+1));let op:=splitRelation(guard);if op=17||op=20 then b else if b=18446744073709551615 then 0 else b+1
+partial def sRl(guard:u64):u64:=if cell(cell(guard+2))=1 then wordExchange(cell(guard))else cell(guard)
+partial def splitCut(guard:u64,binder:u64):u64:=if cell(guard)<17||cell(guard)>20 then 0 else let a:=cell(guard+2);let c:=cell(guard+3);let x:=if cell(a)=1 then c else a;let k:=if cell(a)=1 then a else c;if cell(x)!=5||cell(x+6)!=1||cell(x+7)!=binder||cell(k)!=1||cell(k+6)!=1 then 0 else let b:=aA(cell(k+1));let op:=sRl(guard);if op=17||op=20 then b else if b=18446744073709551615 then 0 else b+1
 -- Call only for a validated split. Keep the two subtrees attached to
 -- their original intervals even when the predicate has reversed polarity.
-partial def splitArm(branch:u64,lower:bool):u64:=let a:=splitRelation(cell(branch+2))<=18;if a=lower then cell(branch+3)else cell(branch+4)
+partial def splitArm(branch:u64,lower:bool):u64:=let a:=sRl(cell(branch+2))<=18;if a=lower then cell(branch+3)else cell(branch+4)

@@ -14,4 +14,4 @@ partial def ZZ(e:u64,d:u64):bool:=let f:=cell(e);if f!=35&&f!=36&&f!=37 then fal
 -- the runtime's zero return; the body slot (including a nat) stays live.
 partial def ZV(e:u64,j:u64):u64:=let l:=cell(e);let b:=cell(e+2);let a:=aO();if l=39 then(if a then xMove(j,xExpr(b,false))else cgInto(b,false,j))else if ZZ(e,j)then 0 else let c:=if a then xArgs(b)else cgArgs(b,false);let d:=if a then xPassArgs(b,0)else cgPass(b,0);let f:=!a&&l=63&&cell(cell(e+7)+19)!=0;let k:=if l!=40&&l!=41&&l!=63 then 0 else(let g:=if l=41 then 1 else 2;let h:=if f then cell(cell(e+7)+19)-1 else cell(cell(e+7)+10);if a then gridPointer(g,h)else z5(g,h));let i:=ZU(if cell(e+8)>=60 then cell(e+8)else if f then 69 else l);if a then aM(0,j)else aH(0,j)
 partial def ZD(b:u64,c:u64):u64:=let a:=if aO()then xPass(0,b)else aE(0,b);ZU(if c=12 then 93 else 38)
-partial def cgHeapDropParams(p:u64):u64:=if p=0 then 0 else let b:=cell(p+1);let a:=if(b=4||b=12)&&cell(p+6)=0 then ZD(cell(p+3),b)else 0;cgHeapDropParams(cell(p+2))
+partial def cHD(p:u64):u64:=if p=0 then 0 else let b:=cell(p+1);let a:=if(b=4||b=12)&&cell(p+6)=0 then ZD(cell(p+3),b)else 0;cHD(cell(p+2))

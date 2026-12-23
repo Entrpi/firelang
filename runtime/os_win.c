@@ -61,6 +61,9 @@ FireByteBuf *fire_os_arg_copy(uint64_t i, FireByteBuf *dst) {
     if (n > 0) memcpy(out->data, s, (size_t)n);
     out->len = n; out->error = 0; return out;
 }
+_Noreturn void fire_os_stop(const FireBytes *m) {
+    fflush(NULL); fputs("Fire: check failed in ", stderr); fwrite(m->ptr, 1, (size_t)m->len, stderr); fputc('\n', stderr); fflush(stderr); _Exit(EXIT_FAILURE);
+}
 _Noreturn void fire_os_exit(uint64_t code) { fflush(NULL); exit((int)(code & 0xffU)); }
 
 #ifdef _MSC_VER

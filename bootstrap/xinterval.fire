@@ -1,10 +1,10 @@
 -- thresholdTable already checked every bucket. Store the cuts and upper
 -- values separately so BSR indexes both directly at the x64 scale of 8.
 -- Doubling wraps after bit 63, placing the singleton zero at index 64.
-partial def qBr(e:u64,p:u64,lo:u64,cuts:bool):bool:=let hi:=if lo=0 then 0 else lo*2-1;let v:=thresholdAt(e,p,if cuts then lo else hi,0,cuts);let a:=thresholdWord(if cuts&&v>hi then 0 else v);if lo=0 then true else qBr(e,p,lo*2,cuts)
+partial def qBr(e:u64,p:u64,lo:u64,cuts:bool):bool:=let hi:=if lo=0 then 0 else lo*2-1;let v:=tHA(e,p,if cuts then lo else hi,0,cuts);let a:=thresholdWord(if cuts&&v>hi then 0 else v);if lo=0 then true else qBr(e,p,lo*2,cuts)
 -- Baseline x64, SysV and Win64. BSR is undefined at zero. If zero and
 -- one agree, setting bit zero before BSR is safe (bucket 1 has no cut).
-partial def xThreshold(e:u64,p:u64):bool:=let n:=bB(0);let a:=if thresholdAt(e,p,0,0,false)=thresholdAt(e,p,1,0,false)then(let b:=aF(0,n);let c:=a3(72,131,200);let o:=a7(1);let q:=a3(72,15,189);a7(192))else(let d:=xImm(64);let o:=a3(72,15,189);
+partial def xThreshold(e:u64,p:u64):bool:=let n:=bB(0);let a:=if tHA(e,p,0,0,false)=tHA(e,p,1,0,false)then(let b:=aF(0,n);let c:=a3(72,131,200);let o:=a7(1);let q:=a3(72,15,189);a7(192))else(let d:=xImm(64);let o:=a3(72,15,189);
 -- bsr rdx,arg
 let f:=a7(208+n);
 -- cmovnz eax,edx
