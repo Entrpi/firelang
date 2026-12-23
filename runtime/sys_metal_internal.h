@@ -49,7 +49,7 @@ enum {
 
 // What fire_metal_begin is asked to order: a command of the program, a runtime
 // command that no other runtime command has to precede, or one that reads the
-// results of earlier runtime commands.
+// results of earlier runtime commands or changes what they may be reading.
 enum { FIRE_WORK_PROGRAM, FIRE_WORK_BUILD, FIRE_WORK_AFTER_BUILD };
 
 typedef struct API_AVAILABLE(macos(26.0)) {
@@ -65,6 +65,14 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     size_t scratch_off, scratch_sum;
     NSMutableArray<id<MTLAllocation>> *retired;
 } FireRingSlot;
+
+// What Metal.accelUpdate needs to know about a structure from Metal.accelBuild.
+typedef struct API_AVAILABLE(macos(26.0)) {
+    id<MTLBuffer> own;                          // its indices, or Metal's records of its instances
+    uint64_t head[8];                           // the words that an update must repeat
+    uint64_t holds[FIRE_METAL_MAX_ACCELS / 64]; // a bit for each structure that its instances show
+    size_t build_scratch, refit_scratch;
+} FireUpdatable;
 
 typedef struct API_AVAILABLE(macos(26.0)) {
     int used;
@@ -117,6 +125,10 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     uint16_t loose[FIRE_METAL_MAX_ACCELS];    // built but not used yet, so still replaceable
     size_t loose_count, loose_bytes, kept_bytes;
     id<MTLBuffer> loose_sizes;                // compacted sizes, written by the GPU
+    FireUpdatable updatable[FIRE_METAL_MAX_ACCELS]; // never loose, and `own` is nil for all others
+    id<MTLBuffer> update_scratch;             // for all updates, see fire_metal_take_scratch
+    id<MTLComputePipelineState> gather;       // fills `own`, see sys_metal_rt_dyn.m
+    id<MTL4ArgumentTable> gather_table;
 
     uint32_t pending_u[FIRE_METAL_PARAM_U32S];
     uint64_t bound_addrs[FIRE_METAL_BUF_SLOTS];
@@ -149,6 +161,7 @@ uint64_t fire_metal_register_buffer(FireMetalCtx *c, id<MTLBuffer> buf, size_t l
 int fire_metal_ensure_encoder(FireMetalCtx *c) API_AVAILABLE(macos(26.0));
 int fire_metal_begin(FireMetalCtx *c, int work) API_AVAILABLE(macos(26.0));
 int fire_metal_commit(FireMetalCtx *c) API_AVAILABLE(macos(26.0));
+int fire_metal_param_room(FireMetalCtx *c, size_t bytes) API_AVAILABLE(macos(26.0));
 uint64_t fire_metal_finished(FireMetalCtx *c) API_AVAILABLE(macos(26.0));
 int fire_metal_wait(FireMetalCtx *c, uint64_t seq) API_AVAILABLE(macos(26.0));
 int fire_metal_settle(FireMetalCtx *c) API_AVAILABLE(macos(26.0));
@@ -157,6 +170,11 @@ int fire_metal_failed(FireMetalCtx *c, int clear) API_AVAILABLE(macos(26.0));
 void fire_metal_track(FireMetalCtx *c, id<MTLAllocation> object) API_AVAILABLE(macos(26.0));
 void fire_metal_retire(FireMetalCtx *c, id<MTLAllocation> object) API_AVAILABLE(macos(26.0));
 void fire_metal_flush_residency(FireMetalCtx *c) API_AVAILABLE(macos(26.0));
+
+// sys_metal_rt.m
+int fire_metal_free_accel_slot(FireMetalCtx *c) API_AVAILABLE(macos(26.0));
+int fire_metal_settle_accels(FireMetalCtx *c) API_AVAILABLE(macos(26.0));
+MTL4BufferRange fire_metal_take_scratch(FireMetalCtx *c, size_t need, int update) API_AVAILABLE(macos(26.0));
 
 // The newest command buffer, including the one being recorded.
 static inline uint64_t fire_metal_newest(const FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {

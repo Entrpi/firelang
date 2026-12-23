@@ -101,7 +101,7 @@ static int valid_accel(FireMetalCtx *c, uint64_t h) API_AVAILABLE(macos(26.0)) {
     return h != 0 && h < FIRE_METAL_MAX_ACCELS && c->accels[h];
 }
 
-static int free_accel_slot(FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
+int fire_metal_free_accel_slot(FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
     for (int i = 1; i < FIRE_METAL_MAX_ACCELS; ++i) if (!c->accels[i]) return i;
     fire_metal_set_err("Metal accel table full");
     return 0;
@@ -116,11 +116,14 @@ static id<MTLBuffer> new_tracked_buffer(FireMetalCtx *c, size_t len, MTLResource
 // Scratch for one build, in the command buffer being recorded. Its builds never
 // share a range, and a ring slot starts over only after its command buffer has
 // finished. When there is no room left, submit and continue in the next slot.
-static MTL4BufferRange take_scratch(FireMetalCtx *c, size_t need) API_AVAILABLE(macos(26.0)) {
+// Updates share one range instead. No two of them run at the same time, because
+// each waits for all earlier runtime work. The range stays allocated, since a
+// program that rebuilds a mesh in every frame needs it again right away.
+MTL4BufferRange fire_metal_take_scratch(FireMetalCtx *c, size_t need, int update) API_AVAILABLE(macos(26.0)) {
     const MTL4BufferRange none = MTL4BufferRangeMake(0, 0);
     need = need < 256 ? 256 : (need + 255) & ~(size_t)255;
     size_t used = c->active_slot >= 0 ? c->slots[c->active_slot].scratch_sum : 0;
-    if (need > FIRE_METAL_SCRATCH_BYTES) {
+    if (need > FIRE_METAL_SCRATCH_BYTES && !update) {
         // Too big to share. Wait, so that only one such range exists at a time.
         if (!fire_metal_wait(c, fire_metal_newest(c)) || !fire_metal_ensure_encoder(c)) return none;
         id<MTLBuffer> own = new_tracked_buffer(c, need, MTLResourceStorageModePrivate);
@@ -132,6 +135,16 @@ static MTL4BufferRange take_scratch(FireMetalCtx *c, size_t need) API_AVAILABLE(
     if (used && used + need > FIRE_METAL_SCRATCH_BYTES && !fire_metal_commit(c)) return none;
     if (!fire_metal_ensure_encoder(c)) return none;
     FireRingSlot *s = &c->slots[c->active_slot];
+    if (update) {
+        if (need > c->update_scratch.length) {
+            id<MTLBuffer> bigger = new_tracked_buffer(c, need, MTLResourceStorageModePrivate);
+            if (!bigger) return none;
+            if (c->update_scratch) fire_metal_retire(c, c->update_scratch);
+            c->update_scratch = bigger;
+        }
+        s->scratch_sum += need;
+        return MTL4BufferRangeMake(c->update_scratch.gpuAddress, need);
+    }
     if (s->scratch_off + need > s->scratch.length) {
         size_t len = FIRE_METAL_SCRATCH_MIN;
         while (len < need || (len <= s->scratch.length && len < FIRE_METAL_SCRATCH_BYTES)) len *= 2;
@@ -154,7 +167,7 @@ static size_t find_loose(const FireMetalCtx *c, uint64_t h) API_AVAILABLE(macos(
 // Decide what becomes of all loose structures: a few stay as they are, more are
 // replaced by compacted copies. A copy has a new resource id, so this runs
 // before a program or another structure gets to see one.
-static int settle_accels(FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
+int fire_metal_settle_accels(FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
     size_t n = c->loose_count;
     if (!n) return 1;
     if (c->kept_bytes + c->loose_bytes <= FIRE_METAL_KEEP_BYTES) {
@@ -228,7 +241,7 @@ uint64_t fire_sys_metal_accel_build_triangles(uint64_t ctx, uint64_t vert_buf, u
                 fire_metal_set_err("Triangle index outside the vertex buffer");
                 return 0;
             }
-            int slot = free_accel_slot(c);
+            int slot = fire_metal_free_accel_slot(c);
             if (!slot) return 0;
 
             MTL4AccelerationStructureTriangleGeometryDescriptor *geom = [MTL4AccelerationStructureTriangleGeometryDescriptor new];
@@ -243,9 +256,9 @@ uint64_t fire_sys_metal_accel_build_triangles(uint64_t ctx, uint64_t vert_buf, u
             prim.geometryDescriptors = @[geom];
 
             MTLAccelerationStructureSizes sizes = [c->device accelerationStructureSizesWithDescriptor:prim];
-            if (c->loose_bytes + sizes.accelerationStructureSize > FIRE_METAL_LOOSE_BYTES && !settle_accels(c)) return 0;
+            if (c->loose_bytes + sizes.accelerationStructureSize > FIRE_METAL_LOOSE_BYTES && !fire_metal_settle_accels(c)) return 0;
             id<MTLAccelerationStructure> built = [c->device newAccelerationStructureWithSize:sizes.accelerationStructureSize];
-            MTL4BufferRange scratch = built ? take_scratch(c, sizes.buildScratchBufferSize) : MTL4BufferRangeMake(0, 0);
+            MTL4BufferRange scratch = built ? fire_metal_take_scratch(c, sizes.buildScratchBufferSize, 0) : MTL4BufferRangeMake(0, 0);
             if (!scratch.bufferAddress) { if (!c->lost) fire_metal_set_err("Failed allocating BLAS buffers"); return 0; }
             if (!fire_metal_begin(c, FIRE_WORK_BUILD)) return 0;
             [c->encoder buildAccelerationStructure:built descriptor:prim scratchBuffer:scratch];
@@ -286,8 +299,8 @@ uint64_t fire_sys_metal_accel_build_instances(uint64_t ctx, uint64_t inst_buf, u
                     return 0;
                 }
             }
-            int slot = free_accel_slot(c);
-            if (!slot || !settle_accels(c)) return 0;
+            int slot = fire_metal_free_accel_slot(c);
+            if (!slot || !fire_metal_settle_accels(c)) return 0;
             // The CPU reads the descriptors here, so commands that may write them have to finish.
             if (c->buf_shaded[inst_buf] && !fire_metal_wait(c, c->program_seq)) return 0;
 
@@ -316,7 +329,7 @@ uint64_t fire_sys_metal_accel_build_instances(uint64_t ctx, uint64_t inst_buf, u
 
             MTLAccelerationStructureSizes sizes = [c->device accelerationStructureSizesWithDescriptor:desc];
             id<MTLAccelerationStructure> tlas = [c->device newAccelerationStructureWithSize:sizes.accelerationStructureSize];
-            MTL4BufferRange scratch = tlas ? take_scratch(c, sizes.buildScratchBufferSize) : MTL4BufferRangeMake(0, 0);
+            MTL4BufferRange scratch = tlas ? fire_metal_take_scratch(c, sizes.buildScratchBufferSize, 0) : MTL4BufferRangeMake(0, 0);
             if (!scratch.bufferAddress) { if (!c->lost) fire_metal_set_err("Failed allocating TLAS buffers"); return 0; }
             if (!fire_metal_begin(c, FIRE_WORK_AFTER_BUILD)) return 0;
             [c->encoder buildAccelerationStructure:tlas descriptor:desc scratchBuffer:scratch];
@@ -336,7 +349,7 @@ uint64_t fire_sys_metal_set_accel(uint64_t ctx, uint64_t slot, uint64_t accel_h)
         @autoreleasepool {
             FireMetalCtx *c = fire_metal_get_ctx(ctx);
             if (!c || !valid_accel(c, accel_h)) return 0;
-            if (find_loose(c, accel_h) < c->loose_count && !settle_accels(c)) return 0;
+            if (find_loose(c, accel_h) < c->loose_count && !fire_metal_settle_accels(c)) return 0;
             MTLResourceID rid = c->accels[accel_h].gpuResourceID;
             if (!c->bound_is_accel[slot] || c->bound_addrs[slot] != rid._impl) {
                 c->bound_addrs[slot] = rid._impl;
@@ -354,6 +367,9 @@ uint64_t fire_sys_metal_accel_free(uint64_t ctx, uint64_t accel_h) {
         @autoreleasepool {
             FireMetalCtx *c = fire_metal_get_ctx(ctx);
             if (!c || !valid_accel(c, accel_h)) return 0;
+            for (int i = 0; i < FIRE_METAL_MAX_ACCELS; ++i) {
+                if (c->updatable[i].holds[accel_h / 64] >> (accel_h % 64) & 1) { fire_metal_set_err("Acceleration structure still has instances"); return 0; }
+            }
             if (!fire_metal_before_free(c)) return 0;
             id<MTLAccelerationStructure> accel = c->accels[accel_h];
             size_t at = find_loose(c, accel_h);
@@ -367,6 +383,13 @@ uint64_t fire_sys_metal_accel_free(uint64_t ctx, uint64_t accel_h) {
                 if (c->bound_is_accel[i] && c->bound_addrs[i] == rid._impl) { c->bound_addrs[i] = 0; c->bound_is_accel[i] = 0; }
             }
             fire_metal_retire(c, accel);
+            if (c->updatable[accel_h].own) {
+                fire_metal_retire(c, c->updatable[accel_h].own);
+                // It may have been the largest one. The next update allocates what it needs.
+                if (c->update_scratch) fire_metal_retire(c, c->update_scratch);
+                c->update_scratch = nil;
+            }
+            c->updatable[accel_h] = (FireUpdatable){0};
             c->accels[accel_h] = nil;
             return 1;
         }

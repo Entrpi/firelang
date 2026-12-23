@@ -269,7 +269,7 @@ uint64_t fire_sys_metal_close(uint64_t ctx) {
                 return 0;
             }
             if (c->residency) { [c->queue removeResidencySet:c->residency]; [c->residency removeAllAllocations]; [c->residency commit]; [c->residency endResidency]; }
-            for (int i = 0; i < FIRE_METAL_MAX_ACCELS; ++i) c->accels[i] = nil;
+            for (int i = 0; i < FIRE_METAL_MAX_ACCELS; ++i) { c->accels[i] = nil; c->updatable[i].own = nil; }
             for (int i = 0; i < FIRE_METAL_MAX_TEXS; ++i) c->texs[i] = nil;
             for (int i = 0; i < FIRE_METAL_MAX_BUFS; ++i) c->bufs[i] = nil;
             for (int i = 0; i < FIRE_METAL_MAX_PSOS; ++i) c->psos[i] = nil;
@@ -278,7 +278,7 @@ uint64_t fire_sys_metal_close(uint64_t ctx) {
                 FireRingSlot *s = &c->slots[i];
                 s->allocator = nil; s->cb = nil; s->params_buf = nil; s->scratch = nil; s->retired = nil;
             }
-            c->timestamps = nil; c->loose_sizes = nil; c->on_report = nil; c->faults = nil; c->reports = nil;
+            c->timestamps = nil; c->loose_sizes = nil; c->update_scratch = nil; c->gather = nil; c->gather_table = nil; c->on_report = nil; c->faults = nil; c->reports = nil;
             c->last_pso = nil; c->event = nil; c->residency = nil; c->arg_table = nil; c->queue = nil; c->device = nil;
             c->used = 0; g_ctxs[ctx] = NULL; free(c);
             return 0;
