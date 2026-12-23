@@ -17,12 +17,13 @@ went wrong, with the same function written in C:
   the word a loop remembers for an offset, after a store to the same offset (ARM64)
   a length test of `let o := i * 8` whose let stays in the register of i (ARM64)
   the two registers that hold `pointer + index`: taken for a temporary or a loaded word (ARM64)
+  a loop that jumped back to its prologue and saved x19 to x28 on every round (ARM64)
 The general_* programs call a function on every round, so they are compiled by the
 general path: operands in their homes, their order, and the parameters of the next round.
 The buffer_* programs use ByteBufs and a Stat outside loops.
 SHAPES are loops with seven words, three slices and masks in every position of a
 condition. They have no C form: --lib-reference on x64, which has no register
-loops, gives the expected words.
+loops, gives the expected words. check_random_loops.py makes more loops.
 
 Each program runs on slices that end before a guard page or start after one; the
 bytes of the MutBytes are compared too. Targets: native, linux-x64-v3, linux-arm64 under
@@ -765,6 +766,40 @@ partial def go(m: MutBytes, n: u64, acc: u64) : u64 :=
              : load(m, (p + 40 & 48) + 8) < w[2] ? w[3] << 2 : w[4] ^ w[5] ^ w[6]);
   }
   return p;'''),
+    # Fourteen words fit in the registers only if nothing is hoisted. A round must not save x19 to x28 again.
+    'saved_once': (f'''
+partial def go(m: MutBytes, n: u64, w: u64, acc: u64) : u64 :=
+  let o := Bit.shl(w, 3);
+  if n = 0 || byteLen(m) < 160 || w > (byteLen(m) - 8) / 8 then acc else
+  let t0 := byteGet64(m, 0);
+  let t1 := byteGet64(m, 8);
+  let t2 := byteGet64(m, 16);
+  let t3 := byteGet64(m, 24);
+  let t4 := byteGet64(m, 32);
+  let t5 := byteGet64(m, 40);
+  let t6 := byteGet64(m, 48);
+  let t7 := byteGet64(m, 56);
+  let t8 := byteGet64(m, 64);
+  let t9 := byteGet64(m, 72);
+  let t10 := byteGet64(m, 80);
+  let t11 := byteGet64(m, 88);
+  let t12 := byteGet64(m, 96);
+  let t13 := byteGet64(m, 104);
+  let u := byteSet64(m, o, Bit.xor(Bit.add(Bit.xor(Bit.add(Bit.xor(Bit.add(Bit.xor(Bit.add(Bit.xor(Bit.add(Bit.xor(Bit.add(Bit.xor(Bit.add(acc, t0), t1), t2), t3), t4), t5), t6), t7), t8), t9), t10), t11), t12), t13));
+  let v := byteGet64(m, 8);
+  go(m, n - 1, w, Bit.add(Bit.shl(u, 1), Bit.xor(v, Bit.add(t13, Bit.xor(t12, Bit.add(t11, Bit.xor(t10, Bit.add(t9, Bit.xor(t8, Bit.add(t7, Bit.xor(t6, Bit.add(t5, Bit.xor(t4, Bit.add(t3, Bit.xor(t2, Bit.add(t1, t0))))))))))))))))
+{MAIN}go(m, n, Bit.and(q, 15), p)''', '''
+  u64 w = q & 15, acc = p;
+  for (; n && m->n >= 160 && w <= (m->n - 8) / 8; n--) {
+    u64 t[14], x = acc, y;
+    for (int k = 0; k < 14; k++) t[k] = load(m, k * 8);
+    for (int k = 0; k < 14; k++) x = k & 1 ? x ^ t[k] : x + t[k];
+    memcpy(m->p + w * 8, &x, 8);
+    y = t[0];
+    for (int k = 1; k < 14; k++) y = k & 1 ? t[k] + y : t[k] ^ y;
+    acc = (x << 1) + (load(m, 8) ^ y);
+  }
+  return acc;'''),
     # Every parameter of the next round is needed by one that is computed later.
     'general_rotate': (f'''{FAR}
 partial def go(n: u64, x: u64, y: u64, z: u64, w: u64) : u64 :=
@@ -1369,8 +1404,8 @@ int main(void) {
       for (int j = 0; j < 3; j++) { memset(area[j] + page, 0xAA, page); memcpy(s[j].p, data[j], s[j].n); }
       printf("%u %d ", k, t); fflush(stdout);
       Res r = run[k](&s[0], &s[1], &s[2], n, p, q, f, g);
-      u64 h = memcmp(s[0].p, data[0], s[0].n) || memcmp(s[1].p, data[1], s[1].n);
-      for (size_t j = 0; j < page; j++) h = h * 1099511628211ull + area[2][page + j];
+      u64 h = memcmp(s[1].p, data[1], s[1].n);
+      for (size_t j = 0; j < 2 * page; j++) h = h * 1099511628211ull + area[j < page ? 0 : 2][page + j % page];
       printf("%016llx %d %016llx\n", (unsigned long long)r.v, (int)r.ok, (unsigned long long)h);
     }
   }
@@ -1378,13 +1413,13 @@ int main(void) {
 '''
 
 
-def build(firec, work, variant, sources):
+def build(firec, work, variant, sources, each=map):
     """Link the driver with the programs, or with their C form when variant is None."""
     label, target, form, cc, launch, _ = variant or ('c', '', '', ['cc'], [], 0)
     tag, windows = label.split()[0] + target, target == 'windows-x64'
     abi = '__attribute__((ms_abi)) ' if windows else ''
     if variant:
-        objs = [masks.compile_obj(firec, work, f'{tag}-{k}', src, [f'--{target}', form, f'k_{k}']) for k, src in enumerate(sources)]
+        objs = list(each(lambda k: masks.compile_obj(firec, work, f'{tag}-{k}', sources[k], [f'--{target}', form, f'k_{k}']), range(len(sources))))
         text = '\n'.join(f'extern Res {abi}k_{k}(ARGS);' for k in range(len(sources)))
         for obj in objs if windows else []:
             subprocess.run(['objcopy', '-I', 'pe-x86-64', '-O', 'elf64-x86-64', str(obj)], check=True)
@@ -1424,6 +1459,7 @@ MUTATIONS = [
     ('loop.fire', 'if r>=19&&r=cell(184)+1 then put(216,0)+put(268,1)else 0', '0', 'linux-arm64', 'row_pointer_temporary'),
     ('loop.fire', 'if cell(188)!=0&&cell(189)=b+1', 'if cell(189)=b+1', 'linux-arm64', 'row_pointer_word'),
     ('loop.fire', 'let pk:=(h=16||h=17)&&cell(277)=1;', 'let pk:=h=16||h=17;', 'linux-arm64', 'index_in_temporary'),
+    ('loop.fire', 'loopStateBody(e,d,8,pc(),0)', 'loopStateBody(e,d,8,b,0)', 'linux-arm64', 'saved_once'),
     ('loop.fire', 'if cell(215)=e then r else let mv', 'if cell(215)!=0 then r else let mv', 'linux-arm64', 'store_in_value'),
     ('loop.fire', 'if cell(215)=e then r else let mv', 'if cell(215)!=0 then r else let mv', 'linux-arm64', 'store_in_index'),
     ('bytebuf.fire', 'if b>3 then 0 else if e>=32 then b else if f>=32 then b-1 else b-2', '0', 'linux-arm64', 'multiply_sub'),

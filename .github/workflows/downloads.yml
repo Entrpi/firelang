@@ -76,6 +76,7 @@ jobs:
       - run: python -B bench/check_general_code.py
       - run: python -B bench/check_frame_slots.py
       - run: python -B bench/check_loop_registers.py
+      - run: python -B bench/check_random_loops.py
       - run: python -B bench/check_byte_masks.py
       - run: python -B bench/check_cpu_level.py
       - run: python -B bench/check_tool_targets.py
