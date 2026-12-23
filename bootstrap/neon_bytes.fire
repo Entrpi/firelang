@@ -132,7 +132,7 @@ def nbEmitByteFind(bufR,iR,stopR,tR):bool :=
  let p5:=jHr(l);true
 
 def nbByteFind(d,e):bool :=
- let a:=ce(d+8);!(a!=3&&a!=4)&&
+ let a:=e8(d);!(a!=3&&a!=4)&&
  let b:=nbFt(e2(d),9,32);b<8&&!lHs(e3(e),d)&&
  let c:=e4(e);
  let f:=if ce(c)=7 then c else 0;
@@ -232,7 +232,7 @@ def xbOk(a):bool:=a<10&&a!=0&&a!=3&&a!=4&&a!=5
 def nbR(a,x:bool):bool:=if x then xbOk(a)else a<8
 -- The six registers of a two-byte scan, or 0. x: for x86-64, whose vector loop is xbEF2.
 def nbFind2(d,e,x:bool):u64 :=
- if ce(d+8)!=6||lHs(e3(e),d)then 0 else
+ if e8(d)!=6||lHs(e3(e),d)then 0 else
  let a:=nbFt(e2(d),9,32);
  let br:=e4(e);
  if!nbR(a,x)||ce(br)!=8||lHs(e3(br),d)then 0 else
@@ -352,7 +352,7 @@ def nbEmitByteFindEither(bufR,iR,stopR,b0R,b1R):bool :=
  let p6:=jHr(n);true
 
 def nbByteFindEither(d,e):bool :=
- let a:=ce(d+8);!(a!=4&&a!=5)&&
+ let a:=e8(d);!(a!=4&&a!=5)&&
  let b:=nbFt(e2(d),9,32);b<8&&!lHs(e3(e),d)&&
  let c:=e4(e);
  let f:=if ce(c)=7 then c else 0;
@@ -442,7 +442,7 @@ def nbLenGuard(e,sR,oR):bool :=ce(e)=20&&
 def nbCopyG(e,sR,sOff,dR,dOff,nR):bool :=
  if ce(e)=22 then nbCopyG(e2(e),sR,sOff,dR,dOff,nR)&&nbCopyG(e3(e),sR,sOff,dR,dOff,nR)else(ce(e)=15&&nPr(e2(e),nR)&&neonConst(e3(e),0))||
  nbLenGuard(e,sR,sOff)||nbLenGuard(e,dR,dOff)
-def nbByteCopy(d,e):bool :=ce(d+8)=5&&
+def nbByteCopy(d,e):bool :=e8(d)=5&&
  let c:=nbFt(e2(d),9,32);
  let f:=nbFt(e2(d),10,32);c<8&&f<8&&!lHs(e3(e),d)&&
  let h:=e4(e);ce(h)=7&&
@@ -518,7 +518,7 @@ def nbEmitByteEqual(aR,aOffR,bR,bOffR,nR):bool :=
  let p2:=nbCb(s8,d,3);
  true
 
-def nbByteEqual(d,e):bool :=ce(d+8)=5&&e3(d)=2&&
+def nbByteEqual(d,e):bool :=e8(d)=5&&e3(d)=2&&
  let p:=e2(d);
  let aR:=nbFt(p,9,32);
  let bR:=nbFt(p,9,aR);aR<8&&bR<8&&ce(e3(e))=2&&

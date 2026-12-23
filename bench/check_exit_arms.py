@@ -22,13 +22,16 @@ FUZZ = [sys.executable, '-B', ROOT / 'bench/fuzz_loops.py']
 
 # (name, code, broken code). xlRx also restores the names, but no loop is known that needs it: its callers do so too.
 BROKEN = [
-    ('the names keep the registers they had in the first arm', 'let o:=xlEx(xl3(e),i);let r:=xlRs(S);o&&', 'let o:=xlEx(xl3(e),i);let r:=0;o&&'),
+    ('the names keep the registers they had in the first arm', 'let o:=xlEx(e3(e),i);let r:=xlRs(S);o&&', 'let o:=xlEx(e3(e),i);let r:=0;o&&'),
     ('the names keep the registers of a failed attempt', '+put(248,m)+xlRs(S);0)', '+put(248,m);0)'),
     ('a test that may be skipped moves a name', 'if v=32||(S!=0&&!xlKp(e2(S)))then 99', 'if v=32 then 99'),
     ('a way out does not return', 'let a:=aF(0,l);let b:=xlRet();true', 'let a:=aF(0,l);true'),
     ('a - b, computed in the register of b', 'if!x then aF(h,q)else if o=143 then a3(72+h/8,247,216+h%8)else 0', 'if!x then aF(h,q)else 0'),
     ('a value that moves to xmm3 to xmm7 is not copied', 'let x:=n+16;let d:=aF(x,g);', 'let x:=n+16;let d:=if n<8 then 0 else aF(x,g);'),
     ('x - 1, but not below 0, looks at the wrong flag of the difference', 'let s:=aX(11,l,1);let g:=aN(66,l,d);l', 'let s:=aX(11,l,1);let g:=aN(68,l,d);l'),
+    ('a comparison as a value keeps the upper bits of its register', 'let b:=a7(192+l%8);let m:=a3(64+l/8*5,15,182);let n:=a7(192+l%8*9);l', 'let b:=a7(192+l%8);l'),
+    ('the copy of the first truth value overwrites the second', 'let c:=if b=l then 0 else aF(l,a);let d:=aN(if q=21 then 35 else 11,l,if b=l then a else b);l', 'let c:=aF(l,a);let d:=aN(if q=21 then 35 else 11,l,b);l'),
+    ('one arm of a choice without a jump is computed over the other', 'let D:=aF(l,z);let t:=xlHold(l);let j:=xlN(i,l);', 'let D:=aF(l,z);let t:=0;let j:=i;'),
     ('a stored byte answers with all 64 bits', 'else if n=133 then u else xlSz(', 'else if n!=135 then u else xlSz('),
     ('a stored 32-bit word answers with all 64 bits', 'else if n=133 then u else xlSz(', 'else if n!=83 then u else xlSz('),
 ]
@@ -51,6 +54,13 @@ FAST = [
   let n := byteSet64(t, o + 8, Bit.add(byteGet64(t, o + 8), 1));
   f(i - 1, d, t)
 #eval 1''', 2),
+    ('a word counter with a flag, without a jump that is hard to guess', '''partial def f(s: Bytes, i: u64, w: u64, n: u64, longest: u64, inside: bool) : u64 :=
+  if i < byteLen(s) then
+    (let c := byteGet(s, i);
+     let space := c = 32 || c = 10;
+     f(s, i + 1, if !space && !inside then Bit.add(w, 1) else w, if space then 0 else Bit.add(n, 1), if n > longest then n else longest, !space))
+  else Bit.add(w, longest)
+#eval 1''', 1),
 ]
 
 

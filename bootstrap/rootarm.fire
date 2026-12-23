@@ -9,7 +9,7 @@ def roPai(e,op,a,b):bool:=!(ce(e)!=op&&woExc(ce(e))!=op)&& let x:=e2(e);let y:=e
 def roBou(e,x,low,high):bool:=e6(e)=1&& if ce(e)=1 then(let y:=eN(e);y=4294967296||(y<=4294967295&&y*y>=high))else ce(e)=8&& let a:=spCut(e2(e),x);a>low&&a<=high&&roBou(spArm(e,true),x,low,a-1)&&roBou(spArm(e,false),x,a,high)
 -- Both calls must pass (n, y, n/y) to the same pure helper.
 def rootCall(e,fn,n,y):bool:=ce(e)=6&&e7(e)=fn&& let a:=e2(e);let b:=e5(a);let c:=e5(b);rootRef(a,n)&&rootRef(b,y)&&roPai(c,13,n,y)&&e5(c)=0
-def rootStep(fn):bool:=ce(fn)=2&&ce(fn+8)=3&&e3(fn)=1&&ce(fn+13)=0&&ce(fn+15)=0&& let n:=e2(fn);let y:=e2(n);let q:=e2(y);e1(n)=1&&e1(y)=1&&e1(q)=1&& let a:=e6(fn);ce(a)=8&&roPai(e2(a),20,q,y)&&rootRef(e3(a),y)&& let b:=e4(a);ce(b)=7&& let e:=e2(b);ce(e)=13&&roPai(e2(e),10,q,y)&&rootNum(e3(e),2)&& let c:=e3(b);ce(c)=7&& let d:=e2(c);ce(d)=8&&spCut(e2(d),b)=1&&rootNum(spArm(d,true),1)&&rootRef(spArm(d,false),b)&&rootCall(e3(c),fn,n,c)
+def rootStep(fn):bool:=ce(fn)=2&&e8(fn)=3&&e3(fn)=1&&eD(fn)=0&&eF(fn)=0&& let n:=e2(fn);let y:=e2(n);let q:=e2(y);e1(n)=1&&e1(y)=1&&e1(q)=1&& let a:=e6(fn);ce(a)=8&&roPai(e2(a),20,q,y)&&rootRef(e3(a),y)&& let b:=e4(a);ce(b)=7&& let e:=e2(b);ce(e)=13&&roPai(e2(e),10,q,y)&&rootNum(e3(e),2)&& let c:=e3(b);ce(c)=7&& let d:=e2(c);ce(d)=8&&spCut(e2(d),b)=1&&rootNum(spArm(d,true),1)&&rootRef(spArm(d,false),b)&&rootCall(e3(c),fn,n,c)
 -- For x>=2, floor((y+floor(x/y))/2) stays at least floor(sqrt(x)).
 -- It decreases while y exceeds that root, then the helper returns y.
 def rootMatches(d):bool:=let x:=e2(d);let a:=e6(d);ce(a)=8&&spCut(e2(a),x)=2&&rootRef(spArm(a,true),x)&& let y:=spArm(a,false);ce(y)=7&& let b:=e3(y);ce(b)=6&&e7(b)!=0&& let fn:=e7(b);rootCall(b,fn,x,y)&&rootStep(fn)&&roBou(e2(y),x,2,18446744073709551615)

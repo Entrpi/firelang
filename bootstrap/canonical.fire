@@ -8,7 +8,7 @@ def woPIs(op,x,y,want,a,b):bool:=(op=want&&x=a&&y=b)||(x=b&&y=a&&woExc(op)=want)
 -- Both backends can use these range proofs in checked code and trusted
 -- exports. They cover every u64 input without relying on a requires clause.
 -- Leave --reference and --system-scalar on their ordinary lowering paths.
-def woInt(d):bool:=ce(4)<=1&&ce(d+13)=0&&ce(d+15)=0&&ce(d+8)=1&&ce(e2(d)+1)=1&&e3(d)=1&&(rootFunction(d)||thresholdFunction(d))
+def woInt(d):bool:=ce(4)<=1&&eD(d)=0&&eF(d)=0&&e8(d)=1&&ce(e2(d)+1)=1&&e3(d)=1&&(rootFunction(d)||thresholdFunction(d))
 -- Identify two branches that differ only in their base register.
 def woCom(yes,no):bool:=ce(yes)>=10&&ce(yes)<=14&&ce(yes)=ce(no)&&e6(yes)=1&&ce(e2(yes))=5&&ce(e2(no))=5&&ce(e3(yes))=1&&ce(e3(no))=1&&a5(e3(yes))=a5(e3(no))
 def wordSub(e,a,b):bool:=ce(e)=11&&e6(e)=1&&ce(e2(e))=5&&ce(e3(e))=5&&ce(e2(e)+7)=e7(a)&&ce(e3(e)+7)=e7(b)

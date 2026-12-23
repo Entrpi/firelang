@@ -473,3 +473,81 @@ def loopTwice(n: u64) : u64 := {
 }
 #eval loopTwice(5)  -- = 41030
 #eval loopTwice(0)  -- = 0
+-- A name of type bool that a loop changes: with comparisons, with `!`, and from other flags.
+def wordsAndLongest(s: Bytes) : u64 := {
+  let words := 0;
+  let n := 0;
+  let longest := 0;
+  let inside := false;
+  for c in bytes(s) {
+    if c = ' ' || c = '\n' {
+      longest = max(longest, n);
+      n = 0;
+      inside = false;
+    } else {
+      if !inside { words += 1; inside = true; }
+      n += 1;
+    }
+  }
+  words *% 100 +% max(longest, n)
+}
+#eval wordsAndLongest("") -- = 0
+#eval wordsAndLongest("a bc  def\ng") -- = 403
+#eval wordsAndLongest("  ") -- = 0
+def flags(n: u64) : u64 := {
+  let odd := false;
+  let third := false;
+  let both := 0;
+  let either := 0;
+  let turns := 0;
+  for i in 0..n {
+    let old := odd;
+    odd = !odd;
+    third = i % 3 = 2 || third && i % 7 != 0;
+    if odd && third { both += 1; }
+    if old || third { either += 1; }
+    if odd != third { turns += i; }
+  }
+  both *% 1000000 +% either *% 1000 +% turns
+}
+#eval flags(0) -- = 0
+#eval flags(1) -- = 0
+#eval flags(50) -- = 21046596
+partial def startsOver(i: u64, x: u64, was: bool) : u64 :=
+  if i = 0 then x else
+  if !was then startsOver(i - 1, i, was || i != 1)
+  else startsOver(i - 1, x, i > 0)
+#eval startsOver(9, 1, false) -- = 9
+#eval startsOver(1, 5, false) -- = 1
+#eval startsOver(2, 5, true) -- = 5
+-- The arms of a choice may use the name that gets the result.
+def bounce(n: u64) : u64 := {
+  let x := 0;
+  let up := true;
+  let seen := 0;
+  for i in 0..n {
+    x = if up then x +% 3 else x -% 2;
+    up = if x > 10 then false else if x < 4 then true else up;
+    seen = seen *% 31 +% x;
+  }
+  seen
+}
+#eval bounce(0) -- = 0
+#eval bounce(5) -- = 2958340
+#eval bounce(40) -- = 13188697170438177317
+-- setItem and item in a loop that hands the list on, with the last value from before the change.
+def shiftedSums(n: u64) : u64 := {
+  let xs := byteBuf(0);
+  for i in 0..n { push64(xs, i *% i); }
+  let before := 7;
+  for i in 0..n {
+    let x := item(xs, i);
+    setItem(xs, i, x +% min(before, item(xs, i +% 1)));
+    before = x;
+  }
+  let h := 0;
+  for x in items(xs) { h = h *% 31 +% x; }
+  h
+}
+#eval shiftedSums(0) -- = 0
+#eval shiftedSums(6) -- = 29714920

@@ -10,6 +10,15 @@ def f(x: u64): u64 := { let y := x return y }
 ### 1:40 only a name can change: setAt(b, i, x); sets a byte, and setItem(xs, i, x); a number of a list
 def f(b: ByteBuf): ByteBuf := { len(b) := 0; b }
 
+### 1:47 here = compares, and nothing uses the answer: only a name can be set
+def f(n: u64): u64 := { let x := n; min(n, 3) = 4; x }
+
+### 1:39 nothing uses this value
+def f(n: u64): u64 := { let x := n; x +% 1; x }
+
+### 1:39 nothing uses this value
+def f(n: u64): u64 := { let x := n; x < 3; x }
+
 ### 1:57 a value cannot change a name outside of it: `t`; a new one begins with let
 def f(x: u64): u64 := { let t := 0; let y := if x > 0 { t := 1; 2 } else { 3 }; t +% y }
 

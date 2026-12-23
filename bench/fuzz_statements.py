@@ -163,6 +163,15 @@ class Program:
                 py.append(f'num({a[1]}, {int(w or 0)}, {w[:1] == "0"})')
         return f'f"{fire}"', 'b"".join([' + ', '.join(py) + '])'
 
+    def bare(self, text):
+        """A choice as the whole value of a name often stands without parentheses."""
+        depth = 0
+        for i, c in enumerate(text):
+            depth += (c == '(') - (c == ')')
+            if not depth:
+                return text[1:-1] if text.startswith('(if ') and i == len(text) - 1 and self.r.random() < .6 else text
+        return text
+
     def value(self, kind, scope, own=None):
         if kind == 't':
             return self.text_value(scope)
@@ -259,7 +268,8 @@ class Program:
                     self.line(depth, f'{n} {o}{wraps}= {a[0]};{note}', f'{self.of(n)} = ({self.of(n)} {o} {a[1]}) & M')
                 else:
                     a = self.value('u' if n[0] == 'p' else n[0], scope, n)
-                    f = r.choice([f'let {n} := {a[0]};', f'{n} := {a[0]};', f'{n} = {a[0]};'])
+                    v = self.bare(a[0])
+                    f = r.choice([f'let {n} := {v};', f'{n} := {v};', f'{n} = {v};', f'{n} = {v};'])
                     if n[0] == 'l' and r.random() < .5:             # push64(l, x); alone changes l
                         f = a[0] + ';'
                     if n[0] == 't' and r.random() < .85:            # append(t, f"..."); puts it behind t

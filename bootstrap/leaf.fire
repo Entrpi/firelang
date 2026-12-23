@@ -19,7 +19,7 @@ def leImm(op,lhs,rhs):=if ce(rhs)!=1||e6(rhs)!=1 then 4096 else let a:=eN(rhs);i
 -- UBFM immr=k, imms=k+n-1. Positive n also rules out k=64 (no match).
 if k+n>64 then n else 3544186880+k*65536+(k+n-1)*1024
 def leApp(op,arg,rd,a):=if arg>4096 then emit(arg+a*32+rd)else if op<=11 then emit((if op=10 then 2432696320 else 3506438144)+arg*1024+a*32+rd)else if op>=15 then(let b:=emit(4043309087+arg*1024+a*32);armSet(rd,aCc(op,false)))else if op=12&&arg>=64 then leShi(10,1+(arg-64)*1024,rd,a,a)else scSca(op,arg,rd,a)
-def leafExpr(e,rd):=let op:=ce(e);if op<10 then leVal(e,rd)else let h:=leBas(e);let b:=ce(leKid(e));let i:=leImm(op,h,b);let c:=if op=10&&i=4096&&ce(b)=5 then leSa(h)else 0;let a:=if i>4096 then e2(h)else if c!=0 then leBas(h)else h;let d:=if ce(a)=5 then ce(e7(a)+3)else(let f:=leafExpr(a,9);9);if i!=4096 then leApp(op,i,rd,d)else let g:=if ce(b)=5 then ce(e7(b)+3)else(let f:=leVal(b,10);10);if c!=0 then leShi(op,c,rd,g,d)else wordOp(op,ce(e+8),rd,d,g)
+def leafExpr(e,rd):=let op:=ce(e);if op<10 then leVal(e,rd)else let h:=leBas(e);let b:=ce(leKid(e));let i:=leImm(op,h,b);let c:=if op=10&&i=4096&&ce(b)=5 then leSa(h)else 0;let a:=if i>4096 then e2(h)else if c!=0 then leBas(h)else h;let d:=if ce(a)=5 then ce(e7(a)+3)else(let f:=leafExpr(a,9);9);if i!=4096 then leApp(op,i,rd,d)else let g:=if ce(b)=5 then ce(e7(b)+3)else(let f:=leVal(b,10);10);if c!=0 then leShi(op,c,rd,g,d)else wordOp(op,e8(e),rd,d,g)
 def leafFunction(d):=let a:=put(d+10,pc());let b:=lePar(e2(d),0);let c:=leafExpr(e6(d),0);
 -- ret
 emit(3596551104)

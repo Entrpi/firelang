@@ -9,7 +9,7 @@ def errName(a):=if a<13 then svS(a,1,"Disk.Full","Disk.Interrupted","Disk.Failur
 def errFind(a,b):=if a=0||ce(a)=b then a else errFind(e1(a),b)
 def errCons(a,b,c):=let d:=alloc(5);let e:=put(d,a);let f:=put(d+1,b);let g:=put(d+2,c);d
 def errList(a,b:bool,c):=let t:=pGlobal();let d:=if b&&a6(t,"_")then 13 else errId(t);if c>=32 then aC(pos(t),"at most 32 error cases")else if errFind(a,d)!=0 then aC(pos(t),"duplicate error case")else let g:=if d=13||!pEat("(")then 0 else let g:=if b then pIde()else pNeed("u64","an error carries one u64: Name(u64)");let h:=pNeed(")","expected ')'");g;let e:=if b then pNeed("then","expected 'then' after catch name")else 0;let r:=if b&&pEat("return")then 1 else 0;let f:=errCons(d,a,if b then pExpr(1)else g);let h:=put(f+4,g)+put(f+3,r);if pEat(if b then"catch"else",")then errList(f,b,c+1)else f
-def errSignature(d):=let a:=pNeed("[","expected '[' after throws");if pEat("]")then 0 else if ce(d)>2||ce(d+13)!=0||e3(d)>4 then aC(pos(a),"a function that throws returns u64, bool, nat or Buffer")else let b:=put(d+18,e3(d));let c:=put(d+16,errList(0,false,0));pNeed("]","expected ']' after throws")
+def errSignature(d):=let a:=pNeed("[","expected '[' after throws");if pEat("]")then 0 else if ce(d)>2||eD(d)!=0||e3(d)>4 then aC(pos(a),"a function that throws returns u64, bool, nat or Buffer")else let b:=put(d+18,e3(d));let c:=put(d+16,errList(0,false,0));pNeed("]","expected ']' after throws")
 def errTry(t):=let a:=pNameExpr();if ce(a)!=6 then aC(pos(t),"expected a call after try")else let b:=if pEat("catch")then errList(0,true,0)else 0;aI(47,t,a,b,0)
 def errLock(t):=let a:=pNeed("lock","expected lock after with");let b:=pNeed("(","expected lock(slot)");let c:=pExpr(1);let d:=pNeed(")","expected ')' after lock slot");let e:=pNeed("do","expected do after lock(slot)");aI(48,t,c,pExpr(1),0)
 def errDefer(t):=let a:=pExpr(1);let b:=pNeed(";","expected ';' after deferred action");aI(49,t,a,pExpr(1),0)
@@ -47,7 +47,7 @@ def errValue(a,b,c,d,o,h):=if c=0 then errRest(a,b,d,o,h,false,false)else let t:
 def errLeave(t,e,q:bool):=if q&&ce(336)!=0 then aI(28,t,e,0,0)else e
 -- A partial definition is not in the table yet while its own body is lowered.
 def errCallee(t):=let d:=ce(111);if d!=0&&ce(d)=2&&same(t,e1(d))then d else tyDef(t)
-def errPayload(a):=let t:=e1(a);let b:=ce(a+8);if b=57 then 4 else if b=128 then 12 else if filesOp(b)||osPOp(b)then 1 else if b!=50 then 0 else ce(errCallee(t)+18)
+def errPayload(a):=let t:=e1(a);let b:=e8(a);if b=57 then 4 else if b=128 then 12 else if filesOp(b)||osPOp(b)then 1 else if b!=50 then 0 else ce(errCallee(t)+18)
 def errUnpack(a,b,c:bool):=if b=0 then errWord(a,0)else if b=4 then errRef(a)else if b=3 then(let d:=errRef(a);let e:=if c then put(d+8,1)else 0;aI(11,a,d,errNat(a,8388608),0))else let d:=if c then erRWo(a,0)else errGet(a,0);if b=2 then aI(16,a,d,errWord(a,0),0)else d
 -- A missing case is an obligation, not a default handler. Prove the tag
 -- impossible under the path guards, or fail with the name of the error.
@@ -63,7 +63,7 @@ def errArgs(a):=let e:=ce(a);if e=0 then 0 else let b:=e5(e);let c:=put(e+5,0);l
 -- The inner result is moved, never copied. Lock keys are evaluated once.
 def errScope(e,a:bool):=let t:=e1(e);let b:=erTok(t);let c:=erTok(t);let d:=ce(e)=48;let i:=erLow(e2(e),false);let f:=if d then errI(t,55,errRef(b))else i;let g:=aI(7,erTok(t),f,errRef(c),0);let h:=aI(7,c,erLow(e3(e),a),g,0);if!d then h else let j:=errI(t,54,errRef(b));aI(7,b,i,aI(7,erTok(t),j,h,0),0)
 -- s + try f(i): the try is lifted out, if it runs in any case and before each other call; those that a text f"..." is made of (E[10] = 8, 9) may come first. 1: there is none like that.
-def erInner(e):=let k:=ce(e);if k<6||k=126 then 0 else if k=47 then e else let f:=if k=6 then erInArgs(e2(e))else if k<23 then erInner(e2(e))else 1;if f!=0 then f else if k=6 then(if ce(e+8)>20||ce(e+10)>7 then 0 else 1)else if k>8&&k<21 then erInner(e3(e))else 1
+def erInner(e):=let k:=ce(e);if k<6||k=126 then 0 else if k=47 then e else let f:=if k=6 then erInArgs(e2(e))else if k<23 then erInner(e2(e))else 1;if f!=0 then f else if k=6 then(if e8(e)>20||ce(e+10)>7 then 0 else 1)else if k>8&&k<21 then erInner(e3(e))else 1
 def erInArgs(e):=if e=0 then 0 else let f:=erInner(e);if f!=0 then f else erInArgs(e5(e))
 def erLift(e,f):=let t:=e1(f);let n:=erTok(t);let c:=tyCopy(f);let a:=put(f,5)+put(f+1,n)+put(f+2,0)+put(f+3,0);aI(7,n,c,e,0)
 def erLow(e,a:bool):=let b:=ce(e);let t:=e1(e);let c:=e2(e);if b=24 then(let q:=put(e+2,erLow(c,false))+(if ce(e+9)=0 then 0 else put(e+9,erLow(ce(e+9),false)));let o:=ce(336);let r:=put(336,1)+put(e+3,erLow(e3(e),true))+put(336,o)+put(e+4,erLow(e4(e),a));e)else if b=28 then(let w:=ce(336);let q:=put(336,0)+put(e+2,erLow(c,true))+put(336,w);e)else if b>24&&b<30 then e else if b=46 then errRaise(t,errId(t),a,if c=0 then 0 else erLow(c,false))else if b=47 then erUnw(c,errCallCases(c),e3(e),0,a,true)else if b=48||b=49 then errScope(e,a)else if b=7&&ce(c)=47 then erUnw(e2(c),errCallCases(e2(c)),e3(c),e,a,true)else let v:=if a then erInner(if b=7||b=8 then c else e)else 0;if v>1 then erLow(erLift(e,v),true)else let d:=if b=6 then errCallCases(e)else 0;if d!=0 then erUnw(e,d,0,0,a,false)else let f:=b=7||b=8;let g:=if b=6||b=30 then errArgs(e+2)else if c=0 then 0 else put(e+2,erLow(c,false));let h:=if e3(e)=0 then 0 else put(e+3,erLow(e3(e),f&&a));let i:=if b!=8 then 0 else put(e+4,erLow(e4(e),a));if f then e else errReturn(t,e,a)
@@ -76,6 +76,6 @@ def errAny(t,f,c):=if c=0 then errOk(t,f)else aI(22,t,aI(15,t,erSta(t,f),if f=3 
 def erSta(t,f):=let h:=errRef(t);let g:=put(h+8,1);if f=1||f=2 then erRWo(t,1)else if f=4 then errI(t,61,h)else h
 def errOk(t,f):=aI(if f=3 then 19 else 15,t,erSta(t,f),if f=3 then errNat(t,8388607)else errWord(t,0),0)
 -- In ensures, result is the success payload. Failure has no postcondition.
-def erRes(a):=let e:=ce(a);if e=0 then 0 else if ce(e)>23&&ce(e)!=30&&!slIOp(ce(e))&&!bitIsOp(ce(e))&&!bbIsPureOp(ce(e))then aC(eP(e),"invalid expression in postcondition")else let b:=erRes(e+5);if ce(e)=5&&(ce(e+8)=1||a6(e1(e),"result"))then(let c:=put(a,errUnpack(e1(e),ce(ce(111)+18),true));put(c+5,e5(e)))else let c:=erRes(e+2);let d:=erRes(e+3);erRes(e+4)
+def erRes(a):=let e:=ce(a);if e=0 then 0 else if ce(e)>23&&ce(e)!=30&&!slIOp(ce(e))&&!bitIsOp(ce(e))&&!bbIsPureOp(ce(e))then aC(eP(e),"invalid expression in postcondition")else let b:=erRes(e+5);if ce(e)=5&&(e8(e)=1||a6(e1(e),"result"))then(let c:=put(a,errUnpack(e1(e),ce(ce(111)+18),true));put(c+5,e5(e)))else let c:=erRes(e+2);let d:=erRes(e+3);erRes(e+4)
 def erRWo(t,a):=let b:=errGet(t,a);let c:=put(e2(b)+8,1);b
 def errPost(a):=let b:=ce(a);if b=0 then 0 else let t:=e1(b);let c:=e5(b);let d:=put(b+5,0);let e:=erRes(a);let j:=put(a,aI(23,t,errOk(t,ce(ce(111)+18)),ce(a),0));let k:=put(j+5,c);errPost(j+5)
