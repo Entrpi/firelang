@@ -3126,20 +3126,25 @@ def noteDecided(names: MutBytes, i: u64, size: u64, dirs: u64) : u64 :=
   byteSet64(names, nAnswer() * 8, Bit.add(decided(), Bit.sub(i, size)))
 
 -- Decide about the entries from names[i..] on where only their types matter, and whether the first
--- byte with `mask` is a dot. `kinds` has a bit for each type to show; `flags` goes for all, and
+-- byte with `mask` is a dot. `others` has a bit for each type not to show; `flags` goes for all, and
 -- `back` is as in decideAll. The registers of a machine have to do for this loop. Returns how far
--- it came, which is up to an entry whose type is not known; nBack() has `back`.
-partial def decideTypes(names: MutBytes, i: u64, back: u64, kinds: u64, mask: u64, flags: u64) : u64 :=
-  if byteLen(names) < 24 || i > byteLen(names) - 16 then i else
+-- it came, which is up to an entry whose type is not known. After the last, nBack() has `back`.
+partial def decideTypes(names: MutBytes, i: u64, back: u64, others: u64, mask: u64, flags: u64) : u64
+  requires byteLen(names) >= 24
+:=
+  if i > byteLen(names) - 16 then (let r := byteSet64(names, nBack() * 8, back); i) else
   let w := byteGet64(names, i);
   let t := Bit.and(w, 255);
   if t = 0 then i else
   let size := Bit.and(Bit.add(Bit.and(Bit.shr(w, 8), 65535), 15), 131064);
-  let f := Bit.or(if Bit.and(byteGet64(names, i + 8), mask) = 46 then leaf() + noLine() else 0, if Bit.and(Bit.shr(kinds, Bit.and(w, 15)), 1) = 0 then Bit.or(flags, noLine()) else flags);
+  let hidden := if Bit.and(byteGet64(names, i + 8), mask) = 46 then Bit.or(flags, leaf() + noLine()) else flags;
+  let f := Bit.or(hidden, Bit.shl(Bit.and(Bit.shr(others, Bit.and(w, 15)), 1), 25));
   let on := Bit.add(Bit.shl(Bit.add(Bit.shr(back, 32), if Bit.or(t, Bit.and(f, leaf())) = 4 then 1 else 0), 32), size);
   let s := byteSet64(names, i, Bit.or(Bit.or(Bit.and(w, 16777215), Bit.shl(back, 32)), f));
-  let r := byteSet64(names, nBack() * 8, on);
-  decideTypes(names, Bit.add(i, size), on, kinds, mask, flags)
+  decideTypes(names, Bit.add(i, size), on, others, mask, flags)
+
+theorem othersGetNoLine(kinds: u64, t: u64) :
+  t < 16 → Bit.shl(Bit.and(Bit.shr(Bit.xor(kinds, none()), t), 1), 25) = (if Bit.and(Bit.shr(kinds, t), 1) = 0 then noLine() else 0) := by decide
 
 -- The answer if there were no descriptors for what is to be found out.
 def lacking() : u64 := 4611686018427387903
@@ -3330,15 +3335,18 @@ partial def decideNames(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, 
   let back := byteBufGet64(names, nBack());
   if Bit.and(all, bListed() + bRare() + bFollow()) != 0 then decideAll(names, cfg, a, q, d, i, back, all) else
   let next := if Bit.and(i, 1) != 0 then byteBufLen(names)
-              else decideTypes(byteBufMutBytes(names), i, back, Bit.shr(bits, typeShift()), if Bit.and(bits, bHidden()) != 0 then 0 else 255, Bit.and(all, leaf() + noLine()));
+              else decideTypes(byteBufMutBytes(names), i, back, Bit.xor(Bit.shr(bits, typeShift()), none()), if Bit.and(bits, bHidden()) != 0 then 0 else 255, Bit.and(all, leaf() + noLine()));
   if next < byteBufLen(names) then decideAll(names, cfg, a, q, d, i, back, all) else
   let last := byteBufGet64(names, nBack());
   let end := byteBufLen(names);
   let e := noteDecided(byteBufMutBytes(names), end, Bit.and(last, 65535), Bit.shr(last, 32));
-  if Bit.and(bits, bMatch() + bExtensions()) = 0 then names else
   let n1 := if Bit.and(bits, bExtensions()) = 0 || Bit.and(i, 1) != 0 then names else fitEnds(names, cfg, i);
-  if Bit.and(bits, bMatch()) = 0 then n1 else
-  let from := Bit.and(i, 18446744073709551614);
+  let from := skipOthers(byteBufBytes(n1), Bit.and(i, 18446744073709551614));
+  if from >= end then
+    -- None gets a line. If all were looked at and there is no directory, nobody has to go through them.
+    let before := Bit.sub(Bit.and(i, 18446744073709551614), 8);
+    if Bit.shr(last, 32) = 0 && nameWord(byteBufBytes(n1), before) = none() then put(n1, nAnswer(), Bit.add(decided(), before)) else n1
+  else if Bit.and(bits, bMatch()) = 0 then n1 else
   -- Most often all names are ASCII, and there is nothing to mark in them.
   let plain := Bit.and(bits, bFullPath() + bMarks()) = bMarks() && skipAscii(byteBufBytes(n1), from, end) >= end;
   fitNames(n1, cfg, a, q, d, from, if plain then Bit.sub(bits, bMarks()) else bits)
