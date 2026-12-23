@@ -177,8 +177,8 @@ REJECTED = [
     ('def f(b: ByteBuf): ByteBuf := { b[0] := 1; b }', '1:38: only a name can change', 'setAt(b, i, c)'),
     ('def f(s: Bytes): u64 := { let t := 0; for i in 0..=len(s) { t += 1; } t }', '1:', 'for i in 0..n goes'),
     ('def f(x: u64): u64 := { while x > 0 { x := x - 2; } x }', '1:46: cannot prove subtraction stays nonnegative', 'a -% b'),
-    ('def f(' + ', '.join(f'a{i}: u64' for i in range(16)) + '): u64 := { let t := 0; for i in 0..a0 { t += ' + ' *% '.join(f'a{i}' for i in range(16)) + '; } t }',
-     '1:179: this loop needs more than sixteen variables', 'into a function'),
+    ('def f(' + ', '.join(f'a{i}: u64' for i in range(32)) + '): u64 := { let t := 0; for i in 0..a0 { t += ' + ' *% '.join(f'a{i}' for i in range(32)) + '; } t }',
+     '1:339: this loop needs more than 32 variables', 'into a function'),
     ('partial def main() : u64 uses [Io] := print("a") +', ": expected an expression, at the end of the file", 'Operators'),
 ]
 

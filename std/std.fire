@@ -185,6 +185,18 @@ def std.item(xs: Bytes, i: u64) : u64 := if i < len(xs) / 8 then byteGet64(xs, i
 -- The list with number i set to x. Nothing changes if i is outside.
 def std.setItem(xs: ByteBuf, i: u64, x: u64) : ByteBuf := if i < len(xs) / 8 then byteBufSet64(xs, i, x) else xs
 
+-- The list with x added to number i. A shorter list first gets zeros up to number i, so byteBuf(0) is good for counters.
+-- Nothing changes for an i of 2^40 or more.
+def std.addItem(xs: ByteBuf, i: u64, x: u64) : ByteBuf :=
+  if i < len(xs) / 8 then byteBufSet64(xs, i, byteGet64(xs, i * 8) +% x) else std.addFar_(xs, i, x)
+def std.addFar_(xs: ByteBuf, i: u64, x: u64) : ByteBuf := {
+  if i < 0x10000000000 {
+    while len(xs) / 8 < i { push64(xs, 0); }
+    push64(xs, x);
+  }
+  xs
+}
+
 -- The list with x as number i, in front of those from i on, or at the end if there are fewer; and without number i.
 -- Both move everything behind i, 32 bytes at a time.
 def std.insertItem(xs: ByteBuf, i: u64, x: u64) : ByteBuf
@@ -204,6 +216,36 @@ def std.removeItem(xs: ByteBuf, i: u64) : ByteBuf := {
 -- The last number of the list, or 0 if it is empty; and the list without it.
 def std.last(xs: Bytes) : u64 := std.item(xs, len(xs) / 8 -% 1)
 def std.pop(xs: ByteBuf) : ByteBuf := if len(xs) >= 8 then byteBufTrunc(xs, len(xs) - 8) else xs
+
+-- A list as a queue that gives the smallest number first: item(h, 0) is the smallest, heapPush adds x, heapPop takes the
+-- smallest away. Begin with byteBuf(0) and change it only with these two. For pairs, push a << 32 | b.
+def std.heapPush(h: ByteBuf, x: u64) : ByteBuf := {
+  let i := std.count(h);
+  push64(h, x);
+  while i > 0 {
+    let up := (i - 1) / 2;
+    let y := std.item(h, up);
+    if y <= x { break; }
+    setItem(h, i, y);
+    i := up;
+  }
+  std.setItem(h, i, x)
+}
+def std.heapPop(h: ByteBuf) : ByteBuf := {
+  let x := std.last(h);
+  pop(h);
+  let n := std.count(h);
+  let i := 0;
+  while i *% 2 +% 1 < n {
+    let k := i *% 2 +% 1;
+    if std.item(h, k +% 1) < std.item(h, k) && k +% 1 < n { k += 1; }
+    let y := std.item(h, k);
+    if y >= x { break; }
+    setItem(h, i, y);
+    i := k;
+  }
+  std.setItem(h, i, x)
+}
 
 -- In a sorted list: how many numbers are smaller than x, which is also the place of the first one that is not; and
 -- how many are at most x.
@@ -406,6 +448,11 @@ partial def std.mapSet(m: ByteBuf, key: Bytes, x: u64) : ByteBuf := std.mapPut_(
 
 -- The map with x added to the number of the text key. A new key starts at 0.
 partial def std.mapAdd(m: ByteBuf, key: Bytes, x: u64) : ByteBuf := std.mapPut_(m, key, 1, x)
+
+-- The map with the text key. A new key gets the next number of 0, 1, 2 and so on, which mapGet(m, key) then gives: the
+-- place of the key in lists about it.
+partial def std.mapNew(m: ByteBuf, key: Bytes) : ByteBuf :=
+  if std.mapFind(m, key) = 0 then std.mapPut_(m, key, 0, std.mapCount(m)) else m
 
 -- How many keys the map has.
 def std.mapCount(m: Bytes) : u64 := std.item(m, 0)

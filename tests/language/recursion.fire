@@ -304,3 +304,35 @@ def look1(b: Bytes, n: u64) : u64 := if n = 0 then len(b) else look2(b, n - 1) +
 def look2(b: Bytes, n: u64) : u64 := if n = 0 then 0 else look1(b, n - 1) +% 1000
 def looked(n: u64) : u64 := { let b := left(byteBuf(0), n); if equal(b, "lrrllrlrrllr") then look1(b, 9) else look2(b, 9) }
 #eval looked(12) -- = 4558
+
+-- Calls with many arguments, wherever a call can stand: most of them go over the stack.
+def many(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64, i: u64, j: u64, k: u64, l: u64): u64 :=
+  a +% b *% 2 +% c *% 3 +% d *% 4 +% e *% 5 +% f *% 6 +% g *% 7 +% h *% 8 +% i *% 9 +% j *% 10 +% k *% 11 +% l *% 12
+def bad(x: u64): u64 throws [Odd(u64)] := { if x % 2 = 1 { throw Odd(x); } x / 2 }
+def inCatch(x: u64): u64 := try bad(x) catch Odd(y) then many(y, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+def inTry(x: u64): u64 := { let y := x *% 3; let z := try bad(many(x, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)) catch _ then 7; z *% 1000 +% y }
+def inThrow(x: u64): u64 throws [Odd(u64)] := { if x > 4 { throw Odd(many(x, x, x, x, x, x, x, x, x, x, x, x)); } x }
+def caught(x: u64): u64 := { let k := x ^ 5; let y := try inThrow(x) catch Odd(z) then z; y *% 100 +% k }
+def inTest(x: u64): u64 := { let k := x +% 9; if many(x, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11) > 600 && many(1, x, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1) != 5 { k } else { k *% 2 } }
+def inLoop(n: u64): u64 := { let t := 1; let u := 2; for i in 0..n { t := many(i, t, u, i, t, u, i, t, u, i, t, u); u += t; if many(t, u, i, t, u, i, t, u, i, t, u, i) % 7 = 3 { break; } } t ^ u }
+def inText(x: u64): u64 := { let k := x +% 1; let b := f"{many(x, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)}-{k}"; number(b, 0) +% len(b) }
+def nested(x: u64): u64 := { let k := x *% 11; many(many(x, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11), 1, x, 3, many(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, x), 5, 6, 7, 8, 9, 10, 11) +% k }
+#eval inCatch(3)  -- = 575
+#eval inCatch(8)  -- = 4
+#eval inTry(3)  -- = 7009
+#eval inTry(4)  -- = 288012
+#eval caught(9)  -- = 70212
+#eval caught(2)  -- = 207
+#eval inTest(3)  -- = 24
+#eval inTest(90)  -- = 99
+#eval inLoop(9)  -- = 88
+#eval inText(5)  -- = 582
+#eval nested(6)  -- = 4098
+-- 32 parameters, and each next one is the one beside it.
+def turn(n: u64, b1: u64, b2: u64, b3: u64, b4: u64, b5: u64, b6: u64, b7: u64, b8: u64, b9: u64, b10: u64, b11: u64, b12: u64, b13: u64, b14: u64, b15: u64, b16: u64, b17: u64, b18: u64, b19: u64, b20: u64, b21: u64, b22: u64, b23: u64, b24: u64, b25: u64, b26: u64, b27: u64, b28: u64, b29: u64, b30: u64, b31: u64): u64 :=
+  if n = 0 then (((((((((((((((((((((((((((((b1 *% 3 +% b2) *% 3 +% b3) *% 3 +% b4) *% 3 +% b5) *% 3 +% b6) *% 3 +% b7) *% 3 +% b8) *% 3 +% b9) *% 3 +% b10) *% 3 +% b11) *% 3 +% b12) *% 3 +% b13) *% 3 +% b14) *% 3 +% b15) *% 3 +% b16) *% 3 +% b17) *% 3 +% b18) *% 3 +% b19) *% 3 +% b20) *% 3 +% b21) *% 3 +% b22) *% 3 +% b23) *% 3 +% b24) *% 3 +% b25) *% 3 +% b26) *% 3 +% b27) *% 3 +% b28) *% 3 +% b29) *% 3 +% b30) *% 3 +% b31
+  else turn(n - 1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31, b1)
+#eval turn(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)  -- = 463255047212944
+#eval turn(1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)  -- = 772091745354886
+#eval turn(31, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)  -- = 463255047212944
+#eval turn(1000, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)  -- = 2933948632247048

@@ -450,7 +450,7 @@ def emptyRest(b: bool) : u64 := { let xs := byteBuf(0); let n := 0; if b { n := 
 -- The limit of a for is taken once, even if its name changes in the body.
 def once(n: u64) : u64 := { let k := n; let s := 0; for i in 0..k { k -= 1; s += 1; } s *% 10 +% k }
 #eval once(8)  -- = 80
--- Up to sixteen names, and as many results.
+-- Many names, and as many results.
 def eleven(n: u64, q: u64) : u64 := {
   let a := 1; let b := 2; let c := 3; let d := 4; let e := 5; let g := 6; let h := 7; let i := 8; let j := 9; let k := 10; let l := 11;
   for z in 0..n {
@@ -462,6 +462,24 @@ def eleven(n: u64, q: u64) : u64 := {
 #eval eleven(3, 9)  -- = 83570
 #eval eleven(3, 1)  -- = 298003
 #eval eleven(0, 1)  -- = 1292
+-- More names than registers, up to 32 with the counter, its limit and what the loop gives back.
+def wide(n: u64, q: u64): u64 := {
+  let v0 := 1; let v1 := 2; let v2 := 3; let v3 := 4; let v4 := 5; let v5 := 6; let v6 := 7; let v7 := 8; let v8 := 9;
+  let v9 := 10; let v10 := 11; let v11 := 12; let v12 := 13; let v13 := 14; let v14 := 15; let v15 := 16; let v16 := 17; let v17 := 18;
+  let v18 := 19; let v19 := 20; let v20 := 21; let v21 := 22; let v22 := 23; let v23 := 24; let v24 := 25; let v25 := 26; let v26 := 27;
+  for z in 0..n {
+    v0 := v0 +% v1; v1 := v1 +% v2; v2 := v2 +% v3; v3 := v3 +% v4; v4 := v4 +% v5; v5 := v5 +% v6; v6 := v6 +% v7; v7 := v7 +% v8; v8 := v8 +% v9;
+    v9 := v9 +% v10; v10 := v10 +% v11; v11 := v11 +% v12; v12 := v12 +% v13; v13 := v13 +% v14; v14 := v14 +% v15; v15 := v15 +% v16; v16 := v16 +% v17; v17 := v17 +% v18;
+    v18 := v18 +% v19; v19 := v19 +% v20; v20 := v20 +% v21; v21 := v21 +% v22; v22 := v22 +% v23; v23 := v23 +% v24; v24 := v24 +% v25; v25 := v25 +% v26; v26 := v26 +% v0;
+    if z = q { return v26 *% 1000 +% v0; }
+  }
+  v0 *% 2 +% v1 *% 3 +% v2 *% 4 +% v3 *% 5 +% v4 *% 6 +% v5 *% 7 +% v6 *% 8 +% v7 *% 9 +% v8 *% 10 +% v9 *% 11 +% v10 *% 12 +% v11 *% 13 +% v12 *% 14 +% v13 *% 15 +% v14 *% 16 +% v15 *% 17 +% v16 *% 18 +% v17 *% 19 +% v18 *% 20 +% v19 *% 21 +% v20 *% 22 +% v21 *% 23 +% v22 *% 24 +% v23 *% 25 +% v24 *% 26 +% v25 *% 27 +% v26 *% 28
+}
+#eval wide(0, 9)  -- = 7308
+#eval wide(1, 9)  -- = 14321
+#eval wide(5, 9)  -- = 214456
+#eval wide(5, 3)  -- = 106048
+#eval wide(40, 99)  -- = 11520455921753448
 -- A second loop with the same counter, behind one that gives back two values.
 def loopTwice(n: u64) : u64 := {
   let a := 0;

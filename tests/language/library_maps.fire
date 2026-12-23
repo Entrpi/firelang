@@ -223,3 +223,21 @@ def keyIs(x: u64) : bool := {
   equal(m[a..z], "hello") && len(m[mapKey(m, 0)..mapKeyEnd(m, 0)]) = 0
 }
 #eval keyIs(3)  -- = true
+
+-- mapNew numbers the keys in the order in which they come. A key that is there keeps its number.
+def numbered(s: Bytes): u64 := {
+  let m := byteBuf(0);
+  let t := 0;
+  for w in words(s) { mapNew(m, w); t = t *% 10 +% mapGet(m, w); }
+  t *% 100 +% mapCount(m)
+}
+#eval numbered("")  -- = 0
+#eval numbered("b a b c a d b")  -- = 10213004
+#eval numbered("x x x")  -- = 1
+def numberedMany(n: u64): u64 := {
+  let m := byteBuf(0);
+  let bad := 0;
+  for i in 0..n { let k := f"{i % 700}"; mapNew(m, k); if mapGet(m, k) != i % 700 { bad += 1; } }
+  bad *% 10000 +% mapCount(m)
+}
+#eval numberedMany(3000)  -- = 700

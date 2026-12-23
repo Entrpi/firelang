@@ -101,8 +101,8 @@ words(s) and split(s, ',') go through the parts of a text, bytes(s) through its 
 let name, amount := words(line); names the first parts.
 ? in a text with f in front
 f"{n}: {name}\n" puts values into a text, also {n:6}, {n:02} and {name:20}. {{ and }} are single braces.
-? more than sixteen variables of the function
-A loop can use sixteen names from outside of it. Move a part of the loop into a function, or keep some of the numbers
+? more than 32 variables of the function
+A loop can use 32 names from outside of it. Move a part of the loop into a function, or keep some of the numbers
 in a list: setItem(st, 0, x);.
 ? the loop cannot give
 A part of a text ends with the loop. Keep the numbers i and j, and write s[i..j] behind the loop.
@@ -171,7 +171,7 @@ Contracts and theorems can use numbers, comparisons, len, s[i] and calls of plai
 ? unknown escape
 ? unterminated string
 Escapes: \n \t \r \0 \\ \" and \' for a character. A text ends on the same line.
-? at most sixteen parameters
+? at most 32 parameters
 Keep some of the numbers in a list (ByteBuf) and pass that.
 ? use double quotes for text
 A character is one byte: 'a' or '\n'. For a text write "ab".

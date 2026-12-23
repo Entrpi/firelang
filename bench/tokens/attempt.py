@@ -3,7 +3,7 @@
 
     attempt.py SNIPPET SOURCE      from inside a run folder that holds run.json
 
-run.json is {"lang": "fire"}, with "set": "held_out" for the second set. Prints PASSED, the compiler's messages,
+run.json is {"lang": "fire"}, with "set": "held_out" for the second set and "third" for the third. Prints PASSED, the compiler's messages,
 or the first test that went wrong. Every call is stored with its time and source under attempts/; count.py joins
 them with the token counts of the model's log.
 """

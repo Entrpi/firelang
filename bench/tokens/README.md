@@ -19,7 +19,24 @@ How many tokens does a model need until a small program is right, in Fire, Rust,
 
 Output tokens for twelve snippets. All twelve were solved unless the cell says otherwise. "Before" is commit `5ab060d`, without the library, the guide and the help. "Day 0" is without documentation, except for what `fire ainit` writes and `fire std` prints.
 
-The second set, which decides (`held_out.py`):
+The third set (`third.py`, rule 8), which compares Fire before and after the statements, the loop invariants and the new library. All 18 runs solved all twelve snippets:
+
+| Language | small | medium | large | first try |
+|---|---|---|---|---|
+| Go | 19,320 | 10,249 | 10,421 | 35 of 36 |
+| Rust | 21,938 | 9,448 | 10,948 | 33 of 36 |
+| Fire at `7b69734`, two runs | 64,703 and 84,294 | 15,003 and 16,370 | 16,172 and 17,309 | 55 of 72 |
+| Fire at `911691d`, two runs | 118,920 and 111,641 | 19,888 and 20,369 | 22,768 and 24,204 | 59 of 72 |
+
+- The changes save 22% of the tokens with the medium model, 29% with the large one and 35% with the small one. For medium and large both new runs are below both old ones by more than the runs differ among themselves; for the small model the two new runs lie 20,000 tokens apart.
+- Fire is still not the cheapest: it takes 1.6 times the tokens of Go and Rust with the medium and the large model, and 3.6 times with the small one.
+- Three things explain most of the rest for medium and large. The library had no heap, so everybody wrote one. Everybody numbered names by hand. And all of them wrote the edit distance with a bit-parallel algorithm of 40 lines, where Go got the table of 10 lines, because nothing told them how fast a loop is. Three of the five programs of these two models that Fire refused hit the limit of sixteen names in a loop.
+- The programs of the small model in Fire are a fifth to a third longer than its programs in Go. What it spends is thinking, and the refusals: 14 of 24 programs did not pass at once, half of them for a sum, a product or an index without a proof.
+- Four runs were thrown away and repeated from the start, because the disk of the machine was full while they ran, which made commands fail: one of `911691d` (27,079 tokens until then), two of `7b69734` (99,641 and 14,057) and one of Rust (15,514), all of the small model. What decided was whether a command had failed, not the number of tokens. The run with 99,641 tokens had done most of its work, so take the smaller number of the small model with care.
+
+After these runs the limit went to 32 names, the library got `heapPush`, `heapPop`, `mapNew` and `addItem`, and the guide says how long a loop takes. So this set is not held out any more either.
+
+The second set, which was held out for the first round (`held_out.py`):
 
 | Language | small | medium | large | first try, of 36 |
 |---|---|---|---|---|
@@ -65,6 +82,6 @@ One run per model and language, so chance matters: do not read anything into dif
 ```sh
 python3 bench/tokens/snippets.py --check          # the references on their own tests
 python3 bench/tokens/snippets.py                  # the text for the model
-python3 bench/tokens/attempt.py NAME SOURCE       # in a run folder with run.json, {"lang": "fire"}; "set": "held_out" for the second set
+python3 bench/tokens/attempt.py NAME SOURCE       # in a run folder with run.json, {"lang": "fire"}; "set": "held_out" for the second set and "third" for the third
 python3 bench/tokens/count.py RUNS LOGS --json report.json
 ```

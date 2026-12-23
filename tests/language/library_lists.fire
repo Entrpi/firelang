@@ -207,3 +207,44 @@ def inOrder(n: u64): bool := {
   equal(a, b)
 }
 #eval inOrder(700)  -- = true
+
+-- addItem adds to a number; a list that is too short gets zeros first.
+#eval is(addItem(ten20(), 1, 5), "10 25 30")  -- = true
+#eval is(addItem(ten20(), 3, 5), "10 20 30 5")  -- = true
+#eval is(addItem(ten20(), 5, 5), "10 20 30 0 0 5")  -- = true
+#eval is(addItem(byteBuf(0), 0, 7), "7")  -- = true
+#eval is(addItem(ten20(), 0 -% 1, 5), "10 20 30")  -- = true
+#eval item(addItem(ten20(), 0, 0 -% 11), 0)  -- = 18446744073709551615
+def counters(n: u64): u64 := {
+  let xs := byteBuf(0);
+  let x := 1;
+  for i in 0..n { x = x *% 6364136223846793005 +% 1442695040888963407; addItem(xs, x >> 58, x); }
+  let t := count(xs);
+  for y in items(xs) { t = t *% 31 +% y; }
+  t
+}
+#eval counters(0)  -- = 0
+#eval counters(1)  -- = 16642861901566049944
+#eval counters(5)  -- = 9330827429539777139
+#eval counters(500)  -- = 10025894903657725412
+-- A heap gives the smallest number first, also while others come in, and equal ones as often as they are there.
+def heap(n: u64, k: u64): u64 := {
+  let h := byteBuf(0);
+  let x := 1;
+  let t := 0;
+  for i in 0..n {
+    x = x *% 6364136223846793005 +% 1442695040888963407;
+    heapPush(h, x >> (k & 63));
+    if i % 3 = 2 { t = t *% 31 +% item(h, 0); heapPop(h); }
+  }
+  while count(h) > 0 { t = t *% 31 +% item(h, 0); heapPop(h); }
+  t
+}
+#eval heap(0, 0)  -- = 0
+#eval heap(1, 0)  -- = 7806831264735756412
+#eval heap(2, 60)  -- = 194
+#eval heap(10, 61)  -- = 81878545432866
+#eval heap(1000, 0)  -- = 17931198598790808768
+#eval heap(1000, 56)  -- = 6456276856211100484
+#eval count(heapPop(byteBuf(0)))  -- = 0
+#eval count(heapPop(heapPush(byteBuf(0), 5)))  -- = 0

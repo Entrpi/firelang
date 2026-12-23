@@ -60,6 +60,9 @@ def main(): u64 uses [Io] := {
 - **Files, arguments, threads**: `let f := try openFile("a.txt") catch _ then return eprint("no a.txt\n");` and
   `readAll(f, byteBuf(0))`. With `uses [Cli, Io]`: `if 1 < Cli.argc() { let name := Cli.arg(1); ... }`.
   `parRows` and `parSum` run a function on all processors, see `fire std thread`.
+- **Speed**: programs are native code. A round of a simple loop over a text or a list takes 1 to 3 nanoseconds, so take the
+  simple algorithm if it has less than 10^9 steps. Two numbers below 2^32 fit into one, `a << 32 | b`: so `sort`,
+  `lowerBound` and `heapPush` work for pairs too.
 - **Recursion** needs nothing special: functions may call themselves and each other, also in a loop. It uses the stack,
   so take a loop for every byte or line of a file.
 - **Contracts**: after the signature `requires i <= len(s)` and `ensures result <= len(s)`. A caller knows only the
@@ -75,11 +78,13 @@ The library, without an import (`fire std` lists it, `fire std WORD` searches it
 | Walk through text | `lineEnd(s, i)`, `skipSpace(s, i)`, `wordEnd(s, i)`, `find(s, i, c)`, `findText(s, i, t)`: a place, `len(s)` if none |
 | Compare | `equal(s, t)`, `startsWith(s, t)`, `compare(s, t)`: 0 less, 1 equal, 2 greater |
 | Build text | `byteBuf(0)`, `push(b, c)`, `append(b, s)`, `pushMany(b, c, n)`, `setAt(b, i, c)` |
-| Lists of numbers | `byteBuf(0)`, `push64(xs, x)`, `count(xs)`, `item(xs, i)`, `setItem(xs, i, x)`, `insertItem(xs, i, x)`, `removeItem(xs, i)`, `last(xs)`, `pop(xs)` |
+| Lists of numbers | `byteBuf(0)`, `push64(xs, x)`, `count(xs)`, `item(xs, i)`, `setItem(xs, i, x)`, `addItem(xs, i, x)`: adds x, a shorter list grows, `insertItem(xs, i, x)`, `removeItem(xs, i)`, `last(xs)`, `pop(xs)` |
 | Sort | `sort(xs)`, `sortRows(xs, w)` for rows of w numbers, `sortTexts(s, xs, w)` for texts `s[a..b]` |
 | Search a sorted list | `lowerBound(xs, x)`: how many are less than x, `upperBound(xs, x)`: how many are at most x |
+| Smallest first | `heapPush(h, x)`, `item(h, 0)` is the smallest, `heapPop(h)` takes it away; begin with `byteBuf(0)` |
 | Above 64 bits | `mulHigh(a, b)`, `divWide(h, l, d)`, `modWide(h, l, d)`, `mulMod(a, b, m)`, `powMod(a, e, m)`, `pushWide(b, h, l)` |
 | Maps, text to number | `byteBuf(0)`, `mapAdd(m, key, x)`, `mapSet(m, key, x)`, `mapGet(m, key)`, `mapFind(m, key)`, `mapCount(m)` |
+| Names to 0, 1, 2, ... | `mapNew(m, key)` gives a new key the next number, `mapGet(m, key)` tells it: its place in lists about the keys |
 | Go through a map | `mapNext(m, 0)`, `mapByKey(m)`, `mapByValue(m)`, `pushKey(b, m, e)`, `mapValue(m, e)` for an entry e |
 | Others | `isDigit(c)`, `isLetter(c)`, `isSpace(c)`, `toLower(c)`, `toUpper(c)`, `min(a, b)`, `max(a, b)` |
 

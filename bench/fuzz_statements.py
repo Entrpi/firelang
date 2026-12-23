@@ -6,7 +6,7 @@ The compiler turns statements into ordinary definitions (bootstrap/stmt.fire), s
 meaning: which value a name has behind a block or a loop, what a loop carries, what leaves it, and which facts
 the prover is told. A program is written twice from one tree, as Fire and as Python, which runs it directly.
 A `let` in a block may use a name from outside again; Python gets another name for it, because it has no blocks.
-A refusal is a failure too, except for a loop with more than sixteen variables or a function with too many.
+A refusal is a failure too, except for a loop with more than 32 variables or a function with too many.
 
 usage: fuzz_statements.py [--seed N] [--batches N] [--functions N] [--arm64] [--firec PATH] [--keep DIR] [--only BATCH] [--shrink]
 """
@@ -672,7 +672,7 @@ def main():
                     c = subprocess.run([a.firec], input=(PRE + fire + '#eval 1' + std).encode(), capture_output=True)
                 if c.returncode:
                     e = c.stderr.decode()
-                    if 'more than sixteen variables' in e or 'bytes of stack' in e:
+                    if 'more than 32 variables' in e or 'bytes of stack' in e:
                         skipped += 1
                         continue
                     failures += 1

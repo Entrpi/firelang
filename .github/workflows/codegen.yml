@@ -78,6 +78,7 @@ jobs:
           for seed in 1 2; do python3 -B bench/fuzz_buffers.py --seed "$seed" --batches 40; done
           for seed in 1 2; do python3 -B bench/fuzz_statements.py --seed "$seed" --batches 60; done
           for seed in 1 2; do python3 -B bench/fuzz_bounds.py --seed "$seed" --count 4000; done
+          for seed in 1 2; do python3 -B bench/fuzz_names.py --seed "$seed" --batches 40; done
       - name: hbench results against C
         if: ${{ !cancelled() }}
         run: python3 -B bench/check_hbench.py

@@ -49,8 +49,8 @@ def f(x: u64): u64 := { let y := if x > 0 { for i in 0..x { return i; } 1 } else
 ### 1:21 an #eval has no loop with `return`; put it into a function
 #eval { let t := 0; for i in 0..3 { if i = 2 { return i; } t += i; } t }
 
-### 1:179 this loop needs more than sixteen variables of the function; put a part of it into a function of its own
-def f(a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64, a11: u64, a12: u64, a13: u64, a14: u64, a15: u64): u64 := { let t := 0; for i in 0..a0 { t += a0 +% a1 +% a2 +% a3 +% a4 +% a5 +% a6 +% a7 +% a8 +% a9 +% a10 +% a11 +% a12 +% a13 +% a14 +% a15; } t }
+### 1:659 this loop needs more than 32 variables of the function; put a part of it into a function of its own
+def f(a: u64): u64 := { let a1 := a +% 1; let a2 := a +% 2; let a3 := a +% 3; let a4 := a +% 4; let a5 := a +% 5; let a6 := a +% 6; let a7 := a +% 7; let a8 := a +% 8; let a9 := a +% 9; let a10 := a +% 10; let a11 := a +% 11; let a12 := a +% 12; let a13 := a +% 13; let a14 := a +% 14; let a15 := a +% 15; let a16 := a +% 16; let a17 := a +% 17; let a18 := a +% 18; let a19 := a +% 19; let a20 := a +% 20; let a21 := a +% 21; let a22 := a +% 22; let a23 := a +% 23; let a24 := a +% 24; let a25 := a +% 25; let a26 := a +% 26; let a27 := a +% 27; let a28 := a +% 28; let a29 := a +% 29; let a30 := a +% 30; let a31 := a +% 31; let a32 := a +% 32; let t := 0; for i in 0..a { t += a1 +% a2 +% a3 +% a4 +% a5 +% a6 +% a7 +% a8 +% a9 +% a10 +% a11 +% a12 +% a13 +% a14 +% a15 +% a16 +% a17 +% a18 +% a19 +% a20 +% a21 +% a22 +% a23 +% a24 +% a25 +% a26 +% a27 +% a28 +% a29 +% a30 +% a31 +% a32; } t }
 
 ### 1:39 `return`, `break` and `continue` cannot stand inside a value
 def f(x: u64): u64 := 1 + (if x > 0 { return 1; } else { 2 })
