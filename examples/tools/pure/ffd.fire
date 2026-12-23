@@ -3907,10 +3907,14 @@ partial def worker(i: u64, c: Atomics) : u64 uses [Atomic, Io, Dir] requires len
   let first := atomicSwap(c, hTaken(), 1) = 0;
   let bottom := atomicLoad(c, hBottom());
   let arena := loadAll(c, atomicLoad(c, hArena()), if first then atomicLoad(c, hArena() + 1) else bottom);
-  let out := put(put(put(byteBuf(4096), oEnd(), oLines()), oMe(), i), oBusy(), if first then 1 else 0);
+  -- Room for what they come to hold as a rule. To let them grow step by step moves them, and the system
+  -- has to give and to take back memory while the other threads need its lock.
+  let out := put(put(put(byteBufReserve(byteBuf(4096), 80000), oEnd(), oLines()), oMe(), i), oBusy(), if first then 1 else 0);
   let bits := at(byteBufBytes(cfg), cBits());
   let quietly := if has(bits, bShowErrors()) then Bit.or(Bit.xor(bits, bShowErrors()), bNotes()) else bits;
-  work(c, byteBufBytes(cfg), arena, byteBuf(nHeader()), out, dfa, none(), Bit.or(quietly, bShared()))
+  let have := byteBufLen(arena);
+  let wide := if have < 1048576 then byteBufReserve(arena, have + 66000) else arena;
+  work(c, byteBufBytes(cfg), wide, byteBufReserve(byteBuf(nHeader()), 66000), out, dfa, none(), Bit.or(quietly, bShared()))
 
 -- Starting them.
 
