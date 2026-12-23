@@ -518,6 +518,12 @@ CHARACTERS = [
      '3 b\na b\n2 x\n x\n', None),
     ('FS of any character that is not', ['BEGIN { FS = "[^a-z]" } { print NF, $2, $3 }'], 'aébéc\nx日𝄞\n',
      '3 b c\n3  \n', '5  b\n8  \n'),
+    ('fields of many records between characters that are not', ['-F[^a-z]', '{ n += NF; if (NR > 57) print $2, $3 } END { print n }'], 'aébb-日c\nx日yé\n' * 30,
+     'y \nbb \ny \n210\n', ' \n bb\n \n390\n'),
+    ('fields of many records between sets of characters', ['-F[é-]+', '{ n += NF; if (NR > 57) print $2, $3 } END { print n }'], 'aébb-é日c\nxé-yé\n' * 30,
+     'y \nbb 日c\ny \n180\n', None),
+    ('fields of many records with broken bytes', ['-F[^é]+', '{ n += NF; if (NR > 58) print $1, $2 } END { print n }'], b'\xc3\xa9b\xe9\xc3\xa9\xc3\xa9c\nab\xc3\xa9\xff\xc3\xa9\n' * 30,
+     b'\xc3\xa9 \xe9\xc3\xa9\xc3\xa9\n \xc3\xa9\xff\xc3\xa9\n150\n', 'é éé\n é\n180\n'),
     ('every character a field', ['BEGIN { FS = "" } { print NF, $1, $2, $NF; $2 = "."; print }'], 'é日𝄞 Éa\nnaïve Straße\n',
      '6 é 日 a\né . 𝄞   É a\n12 n a e\nn . ï v e   S t r a ß e\n', b'13 \xc3 \xa9 a\n\xc3 . \xe6 \x97 \xa5 \xf0 \x9d \x84 \x9e   \xc3 \x89 a\n14 n a e\nn . \xc3 \xaf v e   S t r a \xc3 \x9f e\n'),
     ('split into characters', ['{ n = split($0, a, ""); for (i = n; i; i--) printf "%s", a[i]; print n; print split($0, b, /[ïß]/), b[2] }'], 'é日𝄞 Éa\nnaïve Straße\n',
@@ -726,7 +732,26 @@ def run_suite(candidate, ref_awk):
             rare += [] if i % 4 == 0 else [('x' * 63 + ' ') * 6 if i % 3 else 'short']
             rare.append(('y' * i)[:i % 200] + (word if i % 5 else word[:i % 19] + '#' + word[i % 19 + 1:]) + 'z' * (i % 7))
         (work / 'rare.txt').write_text('\n'.join(rare) + '\n')
+        def cut(one, two='', end='\n'):
+            # Fields of all lengths up to 66 between separators, some of which follow each other, begin or end a record.
+            two, out = two or one, []
+            for i in range(201):
+                out.append((one if i % 7 == 0 else '') + 'x' * (i % 67) + two * (1 + (i % 5 == 0)) + 'y' * (i % 3) + one + 'z' * (i * 31 % 67) + two[:i % 3] + 'x' + (two if i % 4 == 0 else ''))
+            return end.join(['', one, two + 'x', *out, '']).encode()
+
+        both = '{ print NF ":" $2 "|" $3; for (i = 1; i <= NF; i++) printf "%s;", $i; print "" }\nEND { print NR, $1 }'
+        few = '{ print $1; print $2; if (NR % 3) print $4 "|" $NF }\nEND { print NR, $2 }'
         cases = [
+            # Fields between texts, bytes of a set and runs of them, at all places of a block; records that end otherwise.
+            *[(f'fields between {fs!r}, {name}', ['-F', fs, program, '-'], cut(*data or [fs])) for fs, *data in [
+                (', ',), ('::',), ('::', ':'), ('aa', 'aaa'), ('=>', '=='), ('abab', 'ababab'), ('12345678',), ('123456789',), (r'\\|', '|'), (r'\t\t', '\t'),
+                ('[,;]', ',', ';'), ('[a-c]', 'a', 'bc'), ('[^xyz]', ',', '--'), ('[02468acegikmoqsuw]', 'a', '8'), ('[,;]+', ',', ';,'), (' +', ' ', '   '), ('[^xyz]+', '-', '=>'),
+                ('[02468acegikmoqsuw]+', 'a', '82'), ('(,|;)', ',', ';'), (',|;;', ',', ';')] for name, program in (('all', both), ('some', few))],
+            *[(f'fields between {fs!r} and records that end at {end!r}', ['-F', fs, 'BEGIN { RS = "%s" }\n%s' % (end, both), '-'], cut(one, end=end)) for fs, one, end in [
+                ('[, \n]', ',', ','), ('[,;\n]+', ',;', ';'), (', ', ', ', ' '), (', ', ', ', ','), ('=>', '=>', '>'), (';;', ';', ';'), ('::', '::', ' '), ('[,;]+', ';,', 'x')]],
+            ('separators that change', ['{ print NF, $2 } NR % 40 == 0 { FS = NR % 80 ? "[,;]+" : ", " }', '-'], cut(', ', ';,')),
+            ('fields after those of every record', ['-F', '[,;]+', '{ print $2 } $2 == "" { print $3, $5 }', '-'], cut(',', ';;')),
+
             # -F single char + regex FS
             ('-F single char', ['-F', ',', '{print $1, $2}', 'mixed.csv'], None),
             ('-F regex char class', ['-F', '[,:]', '{OFS="|"; print NF, $1, $2, $3, $4}', 'mixed.csv'], None),
