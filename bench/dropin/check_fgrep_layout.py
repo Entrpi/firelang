@@ -14,7 +14,7 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parents[2] / 'examples/tools/pure/fgrep.fire'
 SCALARS = (65536, 67584)
 # Names whose values are offsets of single words in the scalar area.
-SLOT = re.compile(r'(O|P|N|C|L|F|G|W)_[A-Z0-9]+|Q_(TOP|END|FULL|ACC|FREE)|R_SEL|X_(POS|ROW|LAST)')
+SLOT = re.compile(r'(O|P|N|C|L|F|G|W)_[A-Z0-9]+|Q_(TOP|END|FULL|ACC|FREE)|R_SEL|X_(POS|ROW|LAST|TRY|TRYROW)')
 
 # Area, start, size in bytes. "build" areas are used while the patterns are compiled, "plan" areas only afterwards.
 AREAS = '''
