@@ -111,6 +111,7 @@ def sConvG() : u64 := 576   -- CONVFMT and OFMT: P + 1 for "%.Pg", else the addr
 def sOutG() : u64 := 584
 def sLastNum() : u64 := 2768 -- the last long number converted in a field, or never(), and its value or never()
 def sLastVal() : u64 := 2776
+def sTouched() : u64 := 2784 -- set to 1 when dfaLongest could have gone on after the end of its text
 def sWhole10() : u64 := 2800 -- 1, 10 .. 10^8 as integers
 def sPow10() : u64 := 2880  -- 1e0 .. 1e22 as doubles
 def sNumBuf() : u64 := 3264 -- ends of two scratch areas for number text, written backwards
@@ -125,13 +126,14 @@ def sBlockAll() : u64 := 1584
 def sBlockEnds() : u64 := 1592
 def sBlockTail() : u64 := 1600
 def sSplitTail() : u64 := 1608 -- the same for splitBlank
-def sLitRuns() : u64 := 1656   -- how many literal runs of a pattern are closed
+def sLitSize() : u64 := 1656   -- bytes in the block of the open literal run
+def sLitOnly() : u64 := 2792   -- 0 once a pattern is more than a literal
 def sDfaAt() : u64 := 1624     -- where dfaRun stopped
 def sLastText() : u64 := 1616  -- the last input text used as an array key, or never(), with its key and hash
 def sLastKey() : u64 := 1640
 def sLastHash() : u64 := 1648
 def sLitLead() : u64 := 1632   -- 8 if the best literal run was the first
-def sFree() : u64 := 1664   -- free list heads by size class (up to 160)
+def sFree() : u64 := 1664   -- free list heads by size class (0 to 127)
 
 -- Awk values. A number is its IEEE bits; everything else is a quiet-NaN pattern no operation
 -- produces, with an arena address in the low 48 bits. A string value points at its span word.
@@ -811,13 +813,16 @@ partial def numText(m: MutBytes, k: u64, v: u64, end: u64, g: u64) : u64
     else 0;
   if k = 1 then numText(m, k, v, never(), g) else r
 
+-- The empty text. It has an address because searches return 0 when there is no match.
+def noText() : u64 := span(heapBase(), 0)
+
 -- Text of any scalar as a span; numbers are written before `end`.
 partial def textOf(m: MutBytes, k: u64, v: u64, end: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if end = never() then 0 else
   let r := if v >= tagStr() then byteGet64(m, Bit.and(v, k))
-    else if v >= tagUninit() then 0
+    else if v >= tagUninit() then noText()
     else numText(m, k, v, end, byteGet64(m, sConvG()));
   if k = 1 then textOf(m, k, v, never()) else r
 
@@ -1111,7 +1116,7 @@ partial def makeKey(m: MutBytes, k: u64, v: u64) : u64
 :=
   if v = never() then 0 else
   let r := if v >= tagStr() then textKey(m, k, byteGet64(m, Bit.and(v, k)))
-    else if v = tagUninit() then textKey(m, k, 0)
+    else if v = tagUninit() then textKey(m, k, noText())
     else
       let i := intOf(v);
       if i < two53() then
@@ -1651,7 +1656,7 @@ partial def rxInterval(m: MutBytes, k: u64) : u64
 partial def rxParse(m: MutBytes, k: u64, level: u64, left: u64, depth: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  if depth > 200 then (let q0 := rxFail(m, k, lit("regular expression nests too deeply")); rxNode(m, k, rEmpty(), 0, 0, 0)) else
+  if depth > 1200 then (let q0 := rxFail(m, k, lit("regular expression nests too deeply")); rxNode(m, k, rEmpty(), 0, 0, 0)) else
   let c := rxPeek(m, k);
   if level = 0 then
     let a := rxParse(m, k, 1, 0, depth + 1);
@@ -1660,7 +1665,8 @@ partial def rxParse(m: MutBytes, k: u64, level: u64, left: u64, depth: u64) : u6
   else if level = 1 then
     if c = 256 || c = 124 || (c = 41 && depth > 1) then (if left = 0 then rxNode(m, k, rEmpty(), 0, 0, 0) else left) else
     let atom := rxParse(m, k, 2, left, depth + 1);
-    let item := rxParse(m, k, 3, atom, depth);
+    -- "*" and the like after an anchor are ordinary characters, as they are at the start.
+    let item := if c != 40 && ld(m, k, atom) = rAssert() then atom else rxParse(m, k, 3, atom, depth);
     rxParse(m, k, 1, if left = 0 then item else rxNode(m, k, rCat(), left, item, 0), depth)
   else if level = 2 then
     if c = 40 then
@@ -1718,19 +1724,20 @@ def nSplit() : u64 := 3
 def nAssert() : u64 := 4
 def nAccept() : u64 := 5
 
--- Upper bound on the NFA nodes of a tree; saturates.
-partial def rxMeasure(m: MutBytes, k: u64, t: u64) : u64
+-- `sum` plus an upper bound on the NFA nodes of a tree; saturates. Like the other walks over a tree, this
+-- loops along its left side: that is as deep as a sequence or alternation has parts.
+partial def rxMeasure(m: MutBytes, k: u64, t: u64, sum: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let kind := ld(m, k, t);
   let a := ld(m, k, Bit.add(t, 8));
   let b := ld(m, k, Bit.add(t, 16));
   let c := ld(m, k, Bit.add(t, 24));
-  let r := if kind = rCat() || kind = rAlt() then Bit.add(Bit.add(rxMeasure(m, k, a), rxMeasure(m, k, b)), 1)
-    else if kind = rStar() || kind = rPlus() || kind = rOpt() then Bit.add(rxMeasure(m, k, a), 1)
-    else if kind = rRep() then Bit.mul(Bit.add(rxMeasure(m, k, a), 1), Bit.add(if c = never() then b else c, 1))
-    else 1;
-  if r > 1000000 then 1000000 else r
+  if sum > 1000000 then 1000000
+  else if kind = rCat() || kind = rAlt() then rxMeasure(m, k, a, rxMeasure(m, k, b, Bit.add(sum, 1)))
+  else if kind = rStar() || kind = rPlus() || kind = rOpt() then rxMeasure(m, k, a, Bit.add(sum, 1))
+  else if kind = rRep() then Bit.add(sum, Bit.mul(rxMeasure(m, k, a, 1), Bit.add(if c = never() then b else c, 1)))
+  else Bit.add(sum, 1)
 
 partial def nfaNode(m: MutBytes, k: u64, re: u64, kind: u64, arg: u64, next: u64, other: u64) : u64
   requires okMem(byteLen(m), k)
@@ -1748,84 +1755,82 @@ partial def nfaLink(m: MutBytes, k: u64, re: u64, i: u64, next: u64) : u64
   requires okMem(byteLen(m), k)
 := st(m, k, Bit.add(Bit.add(ld(m, k, Bit.add(re, rxNodes())), Bit.shl(i, 5)), 16), next)
 
--- Builds the NFA of tree t continuing at node `next`; returns its first node. For repetitions
--- lo..hi counts the copies still to emit, innermost last.
-partial def nfaBuild(m: MutBytes, k: u64, re: u64, t: u64, next: u64) : u64
+-- Builds the NFA of tree t continuing at node `next`; returns its first node, or a choice between that and
+-- node `other` if there is one. A repetition is built from its last copy: `skip` is where an optional copy
+-- can go on instead, `next` itself at first.
+partial def nfaBuild(m: MutBytes, k: u64, re: u64, t: u64, next: u64, other: u64, skip: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let kind := ld(m, k, t);
   let a := ld(m, k, Bit.add(t, 8));
   let b := ld(m, k, Bit.add(t, 16));
   let c := ld(m, k, Bit.add(t, 24));
-  if kind = rByte() then nfaNode(m, k, re, nByte(), a, next, 0)
-  else if kind = rSet() then nfaNode(m, k, re, nSet(), a, next, 0)
-  else if kind = rAssert() then nfaNode(m, k, re, nAssert(), a, next, 0)
-  else if kind = rCat() then nfaBuild(m, k, re, a, nfaBuild(m, k, re, b, next))
+  if kind = rCat() then nfaBuild(m, k, re, a, nfaBuild(m, k, re, b, next, never(), never()), other, never())
   else if kind = rAlt() then
-    let x := nfaBuild(m, k, re, a, next);
-    let y := nfaBuild(m, k, re, b, next);
-    nfaNode(m, k, re, nSplit(), 0, x, y)
-  else if kind = rOpt() then nfaNode(m, k, re, nSplit(), 0, nfaBuild(m, k, re, a, next), next)
-  else if kind = rStar() || kind = rPlus() then
-    let s := nfaNode(m, k, re, nSplit(), 0, 0, next);
-    let body := nfaBuild(m, k, re, a, s);
-    let q := nfaLink(m, k, re, s, body);
-    if kind = rStar() then s else body
-  else if kind = rRep() then
-    -- Peel one copy: x{0} is empty, x{0,h} is (x x{0,h-1})?, x{l,h} is x x{l-1,h-1}.
-    if c = 0 then next
-    else if b = 0 && c = never() then nfaBuild(m, k, re, rxNode(m, k, rStar(), a, 0, 0), next)
-    else
-      let rest := nfaBuild(m, k, re, rxNode(m, k, rRep(), a, if b = 0 then 0 else b - 1, if c = never() then c else c - 1), next);
-      let one := nfaBuild(m, k, re, a, rest);
-      if b = 0 then nfaNode(m, k, re, nSplit(), 0, one, next) else one
-  else next
+    let y := nfaBuild(m, k, re, b, next, never(), never());
+    nfaBuild(m, k, re, a, next, if other = never() then y else nfaNode(m, k, re, nSplit(), 0, y, other), never())
+  else if kind = rRep() && c != 0 then
+    let to := if skip = never() then next else skip;
+    let first := if c = never() then nfaBuild(m, k, re, rxNode(m, k, rStar(), a, 0, 0), next, never(), never())
+      else
+        let one := nfaBuild(m, k, re, a, next, never(), never());
+        if c > b then nfaNode(m, k, re, nSplit(), 0, one, to) else one;
+    let least := if c != never() && c = b then Bit.sub(b, 1) else b;
+    nfaBuild(m, k, re, rxNode(m, k, rRep(), a, least, if c = never() then b else Bit.sub(c, 1)), first, other, to)
+  else
+    let x := if kind = rByte() then nfaNode(m, k, re, nByte(), a, next, 0)
+      else if kind = rSet() then nfaNode(m, k, re, nSet(), a, next, 0)
+      else if kind = rAssert() then nfaNode(m, k, re, nAssert(), a, next, 0)
+      else if kind = rOpt() then nfaNode(m, k, re, nSplit(), 0, nfaBuild(m, k, re, a, next, never(), never()), next)
+      else if kind = rStar() || kind = rPlus() then
+        let s := nfaNode(m, k, re, nSplit(), 0, 0, next);
+        let body := nfaBuild(m, k, re, a, s, never(), never());
+        let q := nfaLink(m, k, re, s, body);
+        if kind = rStar() then s else body
+      else next;
+    if other = never() then x else nfaNode(m, k, re, nSplit(), 0, x, other)
 
--- Tracks literal runs while walking a tree in order. sLitRun is the open run, sLitBest the best
--- closed one; both are byte strings in blocks sized for the whole pattern.
+-- Tracks literal runs while walking a tree from its end to its start. The bytes of the open run are the
+-- last ones of the block sLitRun, those of the best closed one start the block sLitBest. Both blocks are
+-- sized for the whole pattern.
 def sLitRun() : u64 := 616
 def sLitLen() : u64 := 624
 def sLitBest() : u64 := 632
 def sLitBestLen() : u64 := 640
 
-partial def litClose(m: MutBytes, k: u64) : u64
+-- Closes a run; lead is 8 if nothing comes before it.
+partial def litClose(m: MutBytes, k: u64, lead: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let n := byteGet64(m, sLitLen());
   let q0 := byteSet64(m, sLitLen(), 0);
-  let runs := byteGet64(m, sLitRuns());
-  let q2 := byteSet64(m, sLitRuns(), Bit.add(runs, 1));
-  if n <= byteGet64(m, sLitBestLen()) then 0 else
-  let q3 := byteSet64(m, sLitLead(), if runs = 0 then 8 else 0);
-  let from := byteGet64(m, sLitRun());
-  let q1 := copyWords(m, k, byteGet64(m, sLitBest()), from, Bit.add(from, n));
+  if n = 0 || n < byteGet64(m, sLitBestLen()) then 0 else
+  let q1 := byteSet64(m, sLitLead(), lead);
+  let end := Bit.add(byteGet64(m, sLitRun()), byteGet64(m, sLitSize()));
+  let q2 := copyWords(m, k, byteGet64(m, sLitBest()), Bit.sub(end, n), end);
   byteSet64(m, sLitBestLen(), n)
 
--- Collects the bytes every match must contain in sequence; returns 1 if t is only a literal.
+-- Collects the bytes every match must contain in sequence; clears sLitOnly if t is not only a literal.
 partial def litWalk(m: MutBytes, k: u64, t: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let kind := ld(m, k, t);
   let a := ld(m, k, Bit.add(t, 8));
-  if kind = rEmpty() then 1
+  if kind = rEmpty() then 0
   else if kind = rByte() then
-    let n := byteGet64(m, sLitLen());
-    let q := byteSet(m, Bit.and(Bit.add(byteGet64(m, sLitRun()), n), k), Bit.and(a, 255));
-    let q2 := byteSet64(m, sLitLen(), Bit.add(n, 1));
-    1
+    let n := Bit.add(byteGet64(m, sLitLen()), 1);
+    let q := byteSet(m, Bit.and(Bit.sub(Bit.add(byteGet64(m, sLitRun()), byteGet64(m, sLitSize())), n), k), Bit.and(a, 255));
+    byteSet64(m, sLitLen(), n)
   else if kind = rCat() then
-    let x := litWalk(m, k, a);
-    let y := litWalk(m, k, ld(m, k, Bit.add(t, 16)));
-    Bit.and(x, y)
-  else if kind = rAssert() then 0
-  else if kind = rPlus() || (kind = rRep() && ld(m, k, Bit.add(t, 16)) != 0) then
-    let q3 := litClose(m, k);
-    let z := litWalk(m, k, a);
-    let q4 := litClose(m, k);
-    0
+    let q1 := litWalk(m, k, ld(m, k, Bit.add(t, 16)));
+    litWalk(m, k, a)
   else
-    let q5 := litClose(m, k);
-    0
+    let q2 := byteSet64(m, sLitOnly(), 0);
+    let q3 := if kind = rAssert() then 0 else litClose(m, k, 0);
+    if kind = rPlus() || (kind = rRep() && ld(m, k, Bit.add(t, 16)) != 0) then
+      let q4 := litWalk(m, k, a);
+      litClose(m, k, 0)
+    else 0
 
 -- Position of c among bytes ordered from common to rare; the rarest byte of a literal is searched.
 partial def commonness(c: u64, common: Bytes, i: u64) : u64 :=
@@ -1888,13 +1893,13 @@ def holds(kind: u64, before: u64, c: u64) : bool :=
   else (before = 1) = isWord(c)
 
 -- Follows node i on byte c: records the successors in the set at `next` and returns 1 if the
--- pattern accepts here.
-partial def nfaFollow(m: MutBytes, k: u64, re: u64, i: u64, before: u64, c: u64) : u64
+-- pattern accepts here, or if `known` is 1.
+partial def nfaFollow(m: MutBytes, k: u64, re: u64, i: u64, before: u64, c: u64, known: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let seen := Bit.add(ld(m, k, Bit.add(re, rxWork())), Bit.shl(Bit.shr(i, 6), 3));
   let bit := Bit.shl(1, Bit.and(i, 63));
-  if Bit.and(ld(m, k, seen), bit) != 0 then 0 else
+  if Bit.and(ld(m, k, seen), bit) != 0 then known else
   let q0 := st(m, k, seen, Bit.or(ld(m, k, seen), bit));
   let n := Bit.add(ld(m, k, Bit.add(re, rxNodes())), Bit.shl(i, 5));
   let kind := ld(m, k, n);
@@ -1902,16 +1907,15 @@ partial def nfaFollow(m: MutBytes, k: u64, re: u64, i: u64, before: u64, c: u64)
   let out := ld(m, k, Bit.add(n, 16));
   if kind = nAccept() then 1
   else if kind = nSplit() then
-    let x := nfaFollow(m, k, re, out, before, c);
-    let y := nfaFollow(m, k, re, ld(m, k, Bit.add(n, 24)), before, c);
-    Bit.or(x, y)
-  else if kind = nAssert() then (if holds(arg, before, c) then nfaFollow(m, k, re, out, before, c) else 0)
+    let x := nfaFollow(m, k, re, out, before, c, known);
+    nfaFollow(m, k, re, ld(m, k, Bit.add(n, 24)), before, c, x)
+  else if kind = nAssert() then (if holds(arg, before, c) then nfaFollow(m, k, re, out, before, c, known) else known)
   else
     let hit := if c > 255 then false else if kind = nByte() then arg = c else setHas(m, k, arg, c) = 1;
-    if !hit then 0 else
+    if !hit then known else
     let next := Bit.add(Bit.add(ld(m, k, Bit.add(re, rxWork())), Bit.shl(ld(m, k, Bit.add(re, rxWords())), 3)), Bit.shl(Bit.shr(out, 6), 3));
     let q1 := st(m, k, next, Bit.or(ld(m, k, next), Bit.shl(1, Bit.and(out, 63))));
-    0
+    known
 
 partial def nfaFollowAll(m: MutBytes, k: u64, re: u64, set: u64, i: u64, ctx: u64) : u64
   requires okMem(byteLen(m), k)
@@ -1921,7 +1925,7 @@ partial def nfaFollowAll(m: MutBytes, k: u64, re: u64, set: u64, i: u64, ctx: u6
   let w := Bit.shr(ld(m, k, Bit.add(set, Bit.shl(Bit.shr(i, 6), 3))), Bit.and(i, 63));
   if w = 0 then nfaFollowAll(m, k, re, set, Bit.shl(Bit.add(Bit.shr(i, 6), 1), 6), ctx) else
   if Bit.and(w, 1) = 0 then nfaFollowAll(m, k, re, set, Bit.add(i, 1), ctx) else
-  let a := nfaFollow(m, k, re, i, Bit.and(Bit.shr(ctx, 9), 3), Bit.and(ctx, 511));
+  let a := nfaFollow(m, k, re, i, Bit.and(Bit.shr(ctx, 9), 3), Bit.and(ctx, 511), 0);
   nfaFollowAll(m, k, re, set, Bit.add(i, 1), Bit.or(ctx, Bit.shl(a, 11)))
 
 partial def anySet(m: MutBytes, k: u64, p: u64, e: u64) : u64
@@ -2061,6 +2065,7 @@ partial def dfaLongest(m: MutBytes, k: u64, re: u64, s: u64, p: u64, e: u64) : u
   if t > 3 && Bit.and(t, 1) = 0 then dfaLongest(m, k, re, t, Bit.add(p, 1), e)
   else
     let u := if t != 0 then t else dfaStep(m, k, re, s, c);
+    let w := if p >= e then byteSet64(m, sTouched(), 1) else 0;
     if Bit.and(u, 1) = 1 then
       let q := byteSet64(m, sMatchHi(), p);
       dfaLongest(m, k, re, Bit.sub(u, 1), if u > 3 then Bit.add(p, 1) else never(), e)
@@ -2236,8 +2241,8 @@ partial def rxCompile(m: MutBytes, k: u64, s: u64) : u64
   let q1 := byteSet64(m, sRxPos(), spanOff(s));
   let q2 := byteSet64(m, sRxEnd(), Bit.add(spanOff(s), spanLen(s)));
   let tree := rxParse(m, k, 0, 0, 0);
-  let count := Bit.add(rxMeasure(m, k, tree), 8);
-  let q3 := if count > 40000 then rxFail(m, k, lit("regular expression is too big")) else 0;
+  let count := rxMeasure(m, k, tree, 8);
+  let q3 := if count > Bit.add(40000, Bit.shl(spanLen(s), 1)) then rxFail(m, k, lit("regular expression is too big")) else 0;
   if byteGet64(m, sRxBad()) != 0 then 0 else
   let re := alloc(m, k, rxSize());
   let q4 := zeroWords(m, k, re, Bit.add(re, rxSize()), 0);
@@ -2245,12 +2250,13 @@ partial def rxCompile(m: MutBytes, k: u64, s: u64) : u64
   let q6 := byteSet64(m, sLitBest(), alloc(m, k, Bit.add(spanLen(s), 16)));
   let q7 := byteSet64(m, sLitLen(), 0);
   let q8 := byteSet64(m, sLitBestLen(), 0);
-  let qa := byteSet64(m, sLitRuns(), 0);
+  let qa := byteSet64(m, sLitSize(), spanLen(s));
   let qb := byteSet64(m, sLitLead(), 0);
-  let only := litWalk(m, k, tree);
-  let q9 := litClose(m, k);
+  let qc := byteSet64(m, sLitOnly(), 1);
+  let qd := litWalk(m, k, tree);
+  let q9 := litClose(m, k, 8);
   let need := span(byteGet64(m, sLitBest()), byteGet64(m, sLitBestLen()));
-  let plain := only = 1 && spanLen(need) > 0;
+  let plain := byteGet64(m, sLitOnly()) = 1 && spanLen(need) > 0;
   let r1 := st(m, k, Bit.add(re, rxLit()), if spanLen(need) = 0 then 0 else need);
   let rare := rarest(m, k, need, 0, 0, 0, never());
   let r2 := st(m, k, Bit.add(re, rxRare()), Bit.or(rare, Bit.shl(rarest(m, k, need, 0, rare, 0, rare), 32)));
@@ -2261,7 +2267,7 @@ partial def rxCompile(m: MutBytes, k: u64, s: u64) : u64
   let work := alloc(m, k, Bit.add(Bit.shl(words, 4), 32));
   let r6 := st(m, k, Bit.add(re, rxWork()), work);
   let accept := nfaNode(m, k, re, nAccept(), 0, 0, 0);
-  let start := nfaBuild(m, k, re, tree, accept);
+  let start := nfaBuild(m, k, re, tree, accept, never(), never());
   let all := setInvert(m, k, newSet(m, k), 0);
   let any := nfaNode(m, k, re, nSet(), all, 0, 0);
   let loop := nfaNode(m, k, re, nSplit(), 0, start, any);
@@ -2739,7 +2745,7 @@ partial def emptyFields(m: MutBytes, k: u64, i: u64, n: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if i > n then 0 else
-  let q := st(m, k, Bit.add(byteGet64(m, sFields()), Bit.shl(i, 3)), span(heapBase(), 0));
+  let q := st(m, k, Bit.add(byteGet64(m, sFields()), Bit.shl(i, 3)), noText());
   emptyFields(m, k, Bit.add(i, 1), n)
 
 -- Sets NF to n, dropping or adding empty fields; 0 if the arena must grow first.
@@ -2801,9 +2807,12 @@ partial def scanOther(m: MutBytes, k: u64, from: u64) : u64
     let q0 := byteSet64(m, sInPos(), p);
     let q := blankLine(m, k, if from > p then from else p, e);
     let found := Bit.add(q, 1) < e;
-    -- With more input the last byte may turn out to be the first of the two.
-    let w0 := byteSet64(m, sInScan(), if found then Bit.add(q, 2) else if p < e then Bit.sub(e, 1) else p);
-    if found then (let w1 := byteSet64(m, sInPos(), Bit.add(q, 2)); span(p, Bit.sub(q, p)))
+    let next := if found then skipNewlines(m, k, Bit.add(q, 2), e) else e;
+    -- All the newlines belong to the separator, so it ends where something else follows. With more
+    -- input the last byte may turn out to be the first of the two.
+    let whole := found && (next < e || eof);
+    let w0 := byteSet64(m, sInScan(), if whole then next else if found then q else if p < e then Bit.sub(e, 1) else p);
+    if whole then (let w1 := byteSet64(m, sInPos(), next); span(p, Bit.sub(q, p)))
     else if !eof || p >= e then 0
     else
       let w2 := byteSet64(m, sInPos(), e);
@@ -2812,8 +2821,10 @@ partial def scanOther(m: MutBytes, k: u64, from: u64) : u64
       span(p, Bit.sub(last, p))
   else
     let p := byteGet64(m, sInPos());
+    let w2 := byteSet64(m, sTouched(), 0);
     let at := if p >= e then 0 else sepFind(m, k, byteGet64(m, sRsPat()), p, p, e);
-    if at != 0 && (eof || byteGet64(m, sMatchHi()) < e) then
+    -- More input may make a match longer, or one that starts earlier possible.
+    if at != 0 && (eof || (byteGet64(m, sMatchHi()) < e && byteGet64(m, sTouched()) = 0)) then
       let w3 := byteSet64(m, sInPos(), byteGet64(m, sMatchHi()));
       span(p, Bit.sub(at, p))
     else if !eof || p >= e then 0
@@ -6039,7 +6050,7 @@ partial def substrSlow(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   let left := Bit.sub(spanLen(s), skip);
   let wanted := Float.cmp(count, f1());
   let take := if wanted = 0 || wanted = 3 then 0 else if Float.cmp(count, len) = 0 then truncMag(count) else left;
-  let q := pointer(m, k, slotA(w), if take = 0 || left = 0 then 0 else span(Bit.add(spanOff(s), skip), if take < left then take else left));
+  let q := pointer(m, k, slotA(w), if take = 0 || left = 0 then noText() else span(Bit.add(spanOff(s), skip), if take < left then take else left));
   after
 
 -- Splits "%5.2f" and the like into the parts numByFormat uses; the address of the description.
@@ -6188,8 +6199,7 @@ partial def subOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
       let repl := textOf(m, k, byteGet64(m, slotB(more)), sNumBuf2());
       if Bit.add(Bit.add(byteGet64(m, sHeap()), Bit.shl(spanLen(s), 2)), 4718592) >= byteGet64(m, sLimit()) then growFor(m, k, pc, Bit.add(Bit.shl(spanLen(s), 2), rxRoom()))
       else
-        -- An uninitialized value has no address, which would read as "no match".
-        let n := edit(m, k, byteGet64(m, slotC(w)), extra(w), if s = 0 then span(heapBase(), 0) else s, repl);
+        let n := edit(m, k, byteGet64(m, slotC(w)), extra(w), s, repl);
         let v := if n = 0 then 0 else bufClose(m, k);
         if v = never() then stop(m, k, pc, exitGrow())
         else
@@ -6258,8 +6268,7 @@ partial def findOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if !spare(m, k, rxRoom()) then stop(m, k, pc, exitGrow()) else
-  let t := textOf(m, k, byteGet64(m, slotB(w)), sNumBuf());
-  let s := if t = 0 then span(heapBase(), 0) else t;
+  let s := textOf(m, k, byteGet64(m, slotB(w)), sNumBuf());
   let at := rxFind(m, k, byteGet64(m, slotC(w)), spanOff(s), spanOff(s), Bit.add(spanOff(s), spanLen(s)));
   let start := if at = 0 then 0 else Float.fromU64(Bit.add(Bit.sub(at, spanOff(s)), 1));
   let len := if at = 0 then Bit.xor(f1(), signBit()) else Float.fromU64(Bit.sub(byteGet64(m, sMatchHi()), at));
@@ -7586,7 +7595,7 @@ partial def setup(m: MutBytes, k: u64) : u64
   let t6 := swapSplit(m, k);
   let t7 := growFields(m, k, 0);
   let t8 := swapSplit(m, k);
-  let t9 := loadRecord(m, k, span(heapBase(), 0));
+  let t9 := loadRecord(m, k, noText());
   let main := alloc(m, k, 72);
   let u0 := zeroWords(m, k, main, Bit.add(main, 72), 0);
   let u1 := newInput(m, k, main, never());
