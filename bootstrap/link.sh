@@ -27,8 +27,6 @@ if [ "${host%% *}" = Linux ]; then
             static_ok=yes
             case ${host#* } in x86_64|amd64) ;; *) static_ok=no ;; esac
             case $imports in *fire_*|*__gmp*|*__libc*) static_ok=no ;; esac
-            # A static file has no loader that could check the CPU level.
-            if [ -n "${FIRE_X64_LEVEL:-}" ]; then static_ok=no; fi
             if [ "$static_ok" = yes ]; then
                 while IFS= read -r sym; do
                     [ -z "$sym" ] && continue
@@ -98,8 +96,6 @@ EOF
                 case $imports in *fire_heap_*|*fire_disk_*|*fire_tools_*) set -- "$@" -pthread ;; esac
             fi
             set -- "$@" -fPIE -pie -fstack-protector-strong -Wl,-z,relro,-z,now,-z,noexecstack
-            # Record the CPU level: the loader of glibc 2.33 and later then rejects an older CPU by name.
-            if [ "${FIRE_X64_LEVEL:-}" = v3 ]; then set -- "$@" -Wl,-z,x86-64-v3; fi
             case $profile in
                 release|fast) set -- "$@" -Wl,-O1 -s ;;
                 small) set -- "$@" -Wl,--gc-sections -Wl,-O1 -s ;;

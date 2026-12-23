@@ -16,5 +16,15 @@ partial def xFunction(d:u64):u64:=let b:=put(d+10,xPc());let c:=cell(d)=4;let e:
 -- The Windows CRT otherwise translates CRLF and stops reading at ^Z.
 partial def xFunctions(d:u64):u64:=if d=0 then 0 else let a:=if cell(d)=3 then 0 else if cell(d)=4&&cell(d+13)=9 then xToolEmit(d)else if cell(d)=4&&cell(d+13)=4 then xGridEval(d)else if cell(d)=4&&cell(d+13)!=0 then aC(pos(cell(d+1)),"map evaluations require the Apple backend")else xFunction(d);xFunctions(cell(d+7))
 partial def xEvals(d:u64,b:u64):u64:=if d=0 then b else if cell(d)!=4 then xEvals(cell(d+7),b)else let a:=xCall(d);xEvals(cell(d+7),b+1)
-partial def xMain(h:u64):u64:=let a:=entry(xPc());let b:=xEnter(32);let c:=if cell(114)!=0 then xExternal("fire_os_init_args")else 0;let e:=xEvals(h,0);if e>0 then(let f:=bA(49,192);xLeave())else let d:=cgMainEntryCheck(cgCheckedMain(h));let g:=xCall(d);xLeave()
+-- linux-x64-v3: main asks the CPU before any AVX or BMI instruction can run, and ends
+-- with a message and status 127 if one is missing. The C start code is plain x86-64.
+-- A virtual machine traps CPUID (9 us here, more elsewhere), so there are two and no
+-- more. Leaf 1: MOVBE, POPCNT, OSXSAVE, AVX. XGETBV, which exists with OSXSAVE: the
+-- system saves XMM and YMM registers. Leaf 7: BMI1, AVX2, BMI2. Every CPU with AVX and
+-- MOVBE has leaf 7. LZCNT has a leaf of its own, but a CPU without it runs it as BSR:
+-- of 296 that is 8 instead of 23. r8 keeps rbx, edi and rsi still hold argc and argv.
+-- xNeed: and r, m; cmp r, m; jne
+partial def xNeed(r:u64,m:u64):u64:=let a:=bA(129,224+r)+b4(m)+bA(129,248+r)+b4(m);a9(133)
+partial def xCpu():u64:=let e:=a3(73,137,216)+bF(0,1)+bA(15,162);let a:=xNeed(1,415236096);let f:=bF(1,0)+a3(15,1,208);let b:=xNeed(0,6);let g:=bF(0,7)+bF(1,0)+bA(15,162);let c:=xNeed(3,296);let h:=jF(243,15,189,219);let d:=xNeed(3,23);let i:=a3(76,137,195);let j:=a9(233);let s:="this program needs an x86-64-v3 CPU (AVX2, BMI, LZCNT, MOVBE) and a system that saves AVX registers; use its linux-x64 build";let k:=xbP3(a,b,c)+aS(d)+xString(6,s)+setByte(cell(251),xPc()-1,10)+bF(7,2)+bF(2,length(s)+1)+bF(0,1)+bA(15,5)+bF(7,127)+bF(0,231)+bA(15,5);aS(j)
+partial def xMain(h:u64):u64:=let a:=entry(xPc());let b:=xEnter(32)+(if cell(9)=0 then 0 else xCpu());let c:=if cell(114)!=0 then xExternal("fire_os_init_args")else 0;let e:=xEvals(h,0);if e>0 then(let f:=bA(49,192);xLeave())else let d:=cgMainEntryCheck(cgCheckedMain(h));let g:=xCall(d);xLeave()
 partial def xGenerate(d:u64):u64:=let a:=objText();let b:=xFunctions(d);let c:=if a4()then scalarExport(d)else if cell(258)!=0 then xCheckedEntry(d)else xMain(d);xFix(cell(204))
