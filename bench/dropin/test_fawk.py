@@ -619,7 +619,7 @@ def run_suite(candidate, ref_awk):
             ('records at the ends of large buffers', ['{ n += length($2); s += $1; t += $NF; if (NF != 3) m++ } END { print NR, n, s, t, m, $0 }', 'uneven.txt']),
             ('a rare text in large buffers', ['/8y* 77/ { print $1, NF }', 'uneven.txt']),
             ('a rare literal in large buffers', ['/99 y/ { print $1, NF }', 'uneven.txt']),
-            ('gsub in large buffers', ['{ n += gsub(/7/, "seven"); s += length($0); gsub(/y/, "", $2); if ($2 != "") m++ } END { print n, s, m + 0, $0 }', 'uneven.txt']),
+            ('gsub in large buffers', ['{ n += gsub(/7/, "seven"); s += length($0); gsub(/y/, "", $2); if ($2 != "") m++; t += length($0) } END { print n, s, m + 0, t, $0 }', 'uneven.txt']),
             ('a number per buffer', ['NR % 8192 == 1 { a[$2] = NR } END { for (k in a) t += a[k] * k; print t }', 'same.txt']),
             ('keys from two inputs', ['{ a[$1]++; if ((getline x < "same.txt") > 0) { split(x, y); b[y[1]]++; if (y[1] != $1 || a[$1] != b[$1]) bad++ } } END { print NR, bad + 0 }', 'same.txt']),
         ]
