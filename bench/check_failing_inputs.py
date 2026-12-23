@@ -282,6 +282,22 @@ def tracked(job):
     return ('PROVED BUT BROKEN' if 'broken: ' in report else 'cannot read' if code else 'proved'), path, report
 
 
+def launcher():
+    """Every way to check a program explains the failure, and says it once."""
+    text = f('x: u64', NONE, '(x + 4095) / 4096')
+    want = 'firec: byte 52: cannot prove addition fits u64\nbroken: f, line 1\n  x = 18446744073709547521\n  x + 4095 does not fit in u64: 18446744073709547521 + 4095\n'
+    with tempfile.TemporaryDirectory(prefix='fire inputs ') as tmp:  # a name with a space
+        path = Path(tmp) / 'p.fire'
+        path.write_text(text)
+        for args, piped in ((['check', path], None), (['check', '/dev/stdin'], text), (['axioms', '/dev/stdin'], text), (['build', path, '-o', path.with_suffix('')], None),
+                            (['run', path], None), (['test', path], None), (['check', '--incremental', path], None)):
+            r = subprocess.run([str(ROOT / 'firec'), *map(str, args)], input=piped, stdin=None if piped else subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+            if r.returncode != 1 or re.sub(r'(?m)^proof cache: .*\n', '', r.stderr) != want:
+                return f'{args[0]} {args[1]}: {r}'
+        r = subprocess.run([str(ROOT / 'firec'), 'check', '--json', str(path)], capture_output=True, text=True, timeout=120)
+    return None if r.returncode == 1 and '"ok":false' in r.stdout and 'broken: f, line 1' in r.stdout else f'json: {r}'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--compiler', type=Path, default=ROOT / '.fire-build/firec')
@@ -301,6 +317,11 @@ def main():
             if proved or 'undecided: ' not in report or want not in report:
                 failed.append(f'{name}: expected {want!r}, got {proved} {error}{report}\n{text}')
         print(f'{len(EXAMPLES)} broken and {len(HONEST)} undecided programs explained', flush=True)
+
+        problem = launcher()
+        if problem:
+            failed.append(problem)
+        print('every command explains the failure', flush=True)
 
         def group(name, work, jobs, bad, good, least):
             seen = Counter()

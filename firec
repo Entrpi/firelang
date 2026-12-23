@@ -109,6 +109,10 @@ new_work() {
 explain_failure() { # SOURCE MESSAGE
     printf '%s\n' "$2" >&2
     [ -x "$root/.fire-build/firetry" ] && [ -f "$1" ] || return 0
+    # The error may have other lines before and after it.
+    set -- "$1" "firec: byte ${2##*firec: byte }"
+    set -- "$1" "${2%%
+*}"
     case $2 in
         # This one is about the inputs of a map, not of the function at that place.
         *': cannot prove map requirement '*) return 0 ;;
@@ -341,6 +345,13 @@ case $action in
 esac
 [ "$action" = fmt ] || ensure_compiler
 original_input=$input
+# A pipe can be read only once, but some commands read the source again.
+if [ -n "$input" ] && [ -e "$input" ] && [ ! -f "$input" ] && [ ! -d "$input" ]; then
+    new_work "${TMPDIR:-/tmp}"
+    pkgwork=$work
+    input=$pkgwork/main.fire
+    cat < "$original_input" > "$input"
+fi
 if [ "${project:-no}" = yes ] && [ "$action" != fmt ] && { [ -e fire.lock ] || [ -L fire.lock ]; }; then
     ensure_packages
     new_work "${TMPDIR:-/tmp}"
