@@ -454,6 +454,9 @@ def run_suite(candidate, ref_awk):
             ('keys that come again: numbers, texts like numbers, and -1',
              ['{ x[$1]++; print x[$2]--, x[$2], x[$1]; y[$2] = y[$2] $1; if (NR % 7 == 0) delete x[$1]; if (NR % 11 == 0) delete y; print ($2 in x), ($2 in y), length(x), length(y) } END { print x["-1"], x["332;65"], x["12"], x["abcdefgh"], x["abcdefghi"] }', '-'],
              b'-1 332;65\n-1 -1\n332;65 -1\n12 012\n+12 12\nabcdefgh abcdefghi\nabcdefghi abcdefgh\nxbcdefghi abcdefghj\nab ab\n1a 1\n-0 0\n1234567 12345678\n' * 20),
+            ('regexes that long texts do not decide early, for few texts and for many',
+             ['{ b = b $0 } END { for (i = 0; i < 900; i++) { s = (i % 7 ? "lib/" : "li/") substr(b, 1, i % 71) "x.so" (i % 3 ? "" : ".") i % 5; n += s ~ /lib\\/.*\\.so(\\.[0-9]+)+/; m += s ~ /^lib\\/.*so\\.?[0-3]$/; '
+              'l += s ~ /^(lib|bin)\\/.* .*x\\.so[0-9]$/; k += s ~ /b\\/( |[a-w])*x\\.so/; j += s ~ /^[^x]*x.so\\.?4$/; if (i == 20 || i == 899) print n, m, l, k, j } }', '-'], b'some words and more words\nand x again and again and again\n'),
             ('split into arrays again and again, with other uses of them between',
              ['function f(x, i) { return split(x, a, ",") } '
               '{ n = split($0, a, ","); for (i = 1; i in a; i++) printf "%s;", a[i]; print n, length(a), (n in a), (n + 1 in a); split($0, b); print b[1], b[2] + 0, length(b) } '
