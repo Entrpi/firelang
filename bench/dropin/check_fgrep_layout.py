@@ -31,6 +31,7 @@ K_MAP2                | K_MAP2                | 512 * 4              | build
 K_ONE                 | K_ONE                 | 256                  | build
 BYTES                 | BYTES                 | 256 * 4              | search
 scans                 | SCANS                 | 4 * 256              | search
+RUN_SET               | RUN_SET               | 256                  | search
 PICKS                 | PICKS                 | SRC_MAX * 4          | search
 group separator       | SEP_LO                | SEP_CAP              | search
 REFS                  | REFS                  | 2048 * 4             | search
@@ -57,6 +58,7 @@ HITS_TRIED            | HITS_TRIED            | 8                    | plan
 OLD                   | OLD                   | 4 * 24               | plan
 NOLD                  | NOLD                  | 8                    | plan
 OLD_COST              | OLD_COST              | 8                    | plan
+RUN_TRY               | RUN_TRY               | 3 * 8 + 32           | plan
 HITS                  | HITS                  | 64 * 8               | plan
 HITS_END              | HITS_END              | 8                    | plan
 TRY_SET               | TRY_SET               | 5 * 8                | plan

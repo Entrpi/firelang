@@ -205,7 +205,7 @@ def G_AHEAD() : u64 := 66632  -- for how many bytes that was done the last time
 def G_CREDIT() : u64 := 66640  -- bytes that may still be read in vain before match starts are marked
 def G_AWAY() : u64 := 66648  -- how many more times to mark them right away
 def G_EMPTY() : u64 := 66656  -- the patterns match the empty string as well
-def P_CUT() : u64 := 66664  -- what selects lines leaves out the beginning of some matches
+def P_CUT() : u64 := 66664  -- 1 = what selects lines leaves out the beginning of some matches, 2 = only if more follows
 
 -- One thread of a search that may use several (section 12).
 def O_THREADS() : u64 := 67072  -- -j plus one, 0 = not given
@@ -1654,17 +1654,20 @@ partial def flatten(a: MutBytes, n: u64, trim: bool) : u64
   requires byteLen(a) >= AR()
 :=
   if n = 0 then 0 else
+  -- of x+ alone the first x starts where the whole does, but not of x+ with something behind it
+  let v := if byteGet64(a, P_CUT()) = 2 then byteSet64(a, P_CUT(), 1) else 0;
   let op := nOp(a, n);
   let next := nNext(a, n);
   let lo := Bit.and(nY(a, n), 65535);
   let edge := trim && itemCount(a) = 0;
-  let cut := if edge && op = T_REP() && Bit.shr(nY(a, n), 16) != lo then byteSet64(a, P_CUT(), 1) else 0;
+  let cut := edge && op = T_REP() && Bit.shr(nY(a, n), 16) != lo;
   let u := if op = T_GROUP() || op = T_CAT() then flatten(a, nX(a, n), trim)
            else if op = T_EMPTY() then 0
            else if op != T_REP() || !edge then pushItem(a, copyNode(a, n))
            else if lo = 0 then 0
            else if lo = 1 then flatten(a, nX(a, n), trim)
            else pushItem(a, mk(a, T_REP(), nX(a, n), Bit.or(lo, Bit.shl(lo, 16))));
+  let w := if cut then byteSet64(a, P_CUT(), if lo = 0 || byteGet64(a, P_CUT()) = 1 then 1 else 2) else 0;
   flatten(a, next, trim)
 
 -- The same argument at the right edge.
@@ -1694,6 +1697,7 @@ partial def trimAll(a: MutBytes, n: u64, head: u64, tail: u64) : u64
   let next := nNext(a, n);
   let z := p64(a, Bit.add(frame(0), 16), 0);
   let body := if nOp(a, n) = T_CAT() then nX(a, n) else copyNode(a, n);
+  let c := byteSet64(a, P_CUT(), Bit.and(byteGet64(a, P_CUT()), 1));
   let f := flatten(a, body, true);
   let r := trimRight(a);
   let count := itemCount(a);
@@ -2730,13 +2734,14 @@ def kindBefore(a: MutBytes, b: Bytes, p: u64) : u64
 -- at a distance, or members of two ranges at a distance. Every match holds a hit of at least one scan. Up
 -- to four records of 256 bytes; the gram scan keeps its distances in the first one.
 def SCANS() : u64 := 75776
+def RUN_SET() : u64 := 76800      -- a byte for each byte value: does it belong to the runs?
 def S_KIND() : u64 := 0   -- 1 the byte S_C, 2 also S_D, 3 S_C with S_D at S_GAP bytes after it, 4 ranges, 5 as 3 for
-                         -- the bytes with the bit 32 set
+                         -- the bytes with the bit 32 set, 6 a run of S_C bytes that are all in the set RUN_SET
 def S_C() : u64 := 8      -- kind 4: four u16, first and end of the range at the hit and of the other one; one
                           -- byte if both are the same
-def S_D() : u64 := 16     -- kind 4: masks needed for a block
+def S_D() : u64 := 16     -- kind 4: masks needed for a block, kind 6: picoseconds per byte
 def S_GAP() : u64 := 24   -- kind 4: distance of the other range + 32
-def S_LO() : u64 := 32    -- there is no hit in b[S_LO .. S_NEXT)
+def S_LO() : u64 := 32    -- there is no hit in b[S_LO .. S_NEXT), kind 6: the last hit, whose run goes on to S_NEXT
 def S_NEXT() : u64 := 40
 def S_ND() : u64 := 48    -- number of start distances to try, 0 = check the whole line
 def S_DIST() : u64 := 56  -- up to four: distance + 1 from the start of the match to the hit, longest first
@@ -2925,6 +2930,28 @@ partial def rangeScan(a: MutBytes, b: Bytes, s: u64, i: u64, stop: u64, w: u64, 
   let u := byteSet64(a, 66168, Bit.add(byteGet64(a, 66168), 8000));
   rangeScan(a, b, s, i, stop, w, gap, Bit.and(m, Bit.sub(m, 1)))
 
+-- First position from i on where n bytes in a row are in the table t. A byte that is not cannot be in a run, so
+-- the search looks at the last byte of a window first and goes on behind the byte that rules the window out.
+-- It has come down to q; the bytes below lo are known to be in the table.
+partial def classScan(a: MutBytes, b: Bytes, t: u64, i: u64, lo: u64, q: u64, n: u64, stop: u64) : u64
+  requires byteLen(a) >= 9437184 && t <= 80000 && n <= 64 && stop <= 17592186044416 && stop + 96 <= byteLen(b) && i <= stop + 64 && q < i + n
+:=
+  if i >= stop then stop else
+  if byteGet(a, t + byteGet(b, q)) = 0 then classScan(a, b, t, q + 1, i + n, q + n, n, stop) else
+  if q <= lo then i else classScan(a, b, t, i, lo, q - 1, n, stop)
+
+-- The next hit of a scan for runs of n bytes. The one before tells how many bytes from i on are in the set.
+partial def runOf(a: MutBytes, b: Bytes, s: u64, i: u64, stop: u64, n: u64) : u64
+  requires byteLen(a) >= 9437184 && s <= 80000
+:=
+  if n = 0 || n > 64 || i >= stop || stop > 17592186044416 || stop + 96 > byteLen(b) then stop else
+  let known := byteGet64(a, s + 40);
+  let lo := if i > byteGet64(a, s + 32) && known > i && known < i + n then known else i;
+  let p := classScan(a, b, 76800, i, lo, i + n - 1, n, stop);
+  let u := byteSet64(a, s + 32, p);
+  let v := byteSet64(a, s + 40, Bit.add(p, n));
+  p
+
 -- Do the words of scan s fit a hit at p?
 def wordsFit(a: MutBytes, b: Bytes, s: u64, p: u64) : bool
   requires byteLen(a) >= AR() && s <= 80000
@@ -2954,6 +2981,7 @@ partial def runScan(a: MutBytes, b: Bytes, s: u64, i: u64, stop: u64) : u64
            else if kind = 2 then byteFindEither(b, i, stop, c, d)
            else if kind = 1 then byteFind(b, i, stop, c)
            else if kind = 5 then byteFindFold(b, i, stop, gap, c, d)
+           else if kind = 6 then runOf(a, b, s, i, stop, c)
            else if i < 64 || i > stop || gap > 64 || stop > 17592186044416 || stop + 96 > byteLen(b) then stop
            else rangeScan(a, b, s, i, stop, c, gap, 0);
   if p >= stop then stop else
@@ -3125,7 +3153,8 @@ partial def anySelected(a: MutBytes, b: Bytes, pos: u64, stop: u64) : bool
 -- scans of section 9 look for one or two places of such a run in every branch, and the gram scan for a
 -- window of it in grams of two to four bytes. What to look for is decided on a sample of the input.
 --
--- Source record, 1024 bytes: branch, run length, distance code, a u32 class size per position (at 32),
+-- Source record, 1024 bytes: branch, run length, distance code, run length with the positions after it that
+-- repeat the last class, a u32 class size per position (at 32),
 -- a 32-byte set per position (at 128), a u32 per position (at 768) with its bytes if there are at most two,
 -- the one seen more often first, or else MANY() with the first and the last one, or WIDE(). The distance code is 1 + the distance from the start of the
 -- match to position 0, or NONE if it varies; position 0 is one byte before the match when the branch
@@ -3262,6 +3291,27 @@ partial def runSource(a: MutBytes, s: u64, j: u64, last: u64) : u64
   let w := stepAll(a, m, list, Bit.add(list, Bit.mul(n, 4)));
   runSource(a, s, j + 1, last)
 
+-- How far does the class at the last position of a full source go on? The byte after a match does not count.
+partial def runMore(a: MutBytes, s: u64, j: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  let m := M_SEL();
+  let res := mg(a, m, M_RES());
+  let n := mg(a, m, M_RESN());
+  if j >= 64 || n > 64 || n = 0 then j else
+  let stop := Bit.add(res, Bit.mul(n, 4));
+  if hasAccept(a, res, stop) then j else
+  let d := Bit.add(s, 848);
+  let z := clearSet(a, d);
+  let u := unionNodes(a, res, stop, d);
+  if !sameSet(a, d, srcSet(s, RUN_MAX() - 1)) then j else
+  let list := mg(a, m, M_LIST());
+  let c := copyWords(a, res, stop, list);
+  let g := newGen(a, m);
+  let r := ms(a, m, M_RESN(), 0);
+  let w := stepAll(a, m, list, Bit.add(list, Bit.mul(n, 4)));
+  runMore(a, s, j + 1)
+
 partial def addSource(a: MutBytes, branch: u64, entry: u64, dist: u64, first: u64, last: u64) : u64
   requires byteLen(a) >= AR()
 :=
@@ -3280,6 +3330,7 @@ partial def addSource(a: MutBytes, branch: u64, entry: u64, dist: u64, first: u6
   let n := runSource(a, s, if first = 0 then 0 else 1, last);
   let v0 := p64(a, s, branch);
   let v1 := p64(a, Bit.add(s, 8), n);
+  let v3 := p64(a, Bit.add(s, 24), if n = RUN_MAX() then runMore(a, s, n) else n);
   let v2 := p64(a, Bit.add(s, 16), if dist >= NONE() then NONE() else if first = 0 then Bit.add(dist, 1) else 0);
   byteSet64(a, L_NG(), Bit.add(k, 1))
 
@@ -3632,6 +3683,7 @@ def HALVES() : u64 := 593920       -- four rows like those at SEEN_AT: both rang
 def OLD() : u64 := 596000          -- the records of the scans in use when a new plan is made, and what
 def NOLD() : u64 := 596096         -- rejected hits have cost with them lately per byte
 def OLD_COST() : u64 := 596104
+def RUN_TRY() : u64 := 596112      -- the best run so far, see bestRun
 
 def seenOf(a: MutBytes, c: u64) : u64 := g32(a, Bit.add(BYTES(), Bit.mul(Bit.and(c, 255), 4)))
 
@@ -4262,10 +4314,12 @@ partial def tuneScans(a: MutBytes, b: Bytes, k: u64, lo: u64, hi: u64, acc: u64)
   -- the scan for ranges tests the set first, the others the words
   let ranges := sg(a, s, S_KIND()) = 4;
   let u0 := if ranges then withSet(a, b, s, n) else 0;
-  let u1 := setWords(a, s);
+  -- a run that is the whole match needs no test
+  let whole := sg(a, s, S_KIND()) = 6 && sg(a, s, S_EXACT()) != 0;
+  let u1 := if whole then 0 else setWords(a, s);
   let kept := least(withWords(a, b, s, 0, n, 0), 64);
   let u2 := if sg(a, s, S_EXACT()) = 0 && n >= 16 && Bit.sub(n, kept) <= n / 16 then dropWords(a, s) else 0;
-  let u3 := if ranges then 0 else withSet(a, b, s, kept);
+  let u3 := if ranges || whole then 0 else withSet(a, b, s, kept);
   let u4 := byteSet64(a, L_RESUME(), 0);
   let u6 := byteSet64(a, HITS_KEPT(), Bit.add(byteGet64(a, HITS_KEPT()), kept));
   let tested := Bit.add(Bit.mul(Bit.sub(n, kept), if ranges then DROP() else TEST()), priceHits(a, b, s, 0, kept, lo, hi, 0));
@@ -4280,7 +4334,7 @@ partial def scansCost(a: MutBytes, k: u64, acc: u64) : u64
   if k >= byteGet64(a, L_SCANS()) || k >= 4 then acc else
   let s := SCANS() + k * 256;
   let kind := sg(a, s, S_KIND());
-  scansCost(a, k + 1, Bit.add(acc, if kind = 4 then RANGES(sg(a, s, S_D())) else if kind = 3 then PAIR() else if kind = 5 then FOLD() else singlesCost(kind)))
+  scansCost(a, k + 1, Bit.add(acc, if kind = 6 then sg(a, s, S_D()) else if kind = 4 then RANGES(sg(a, s, S_D())) else if kind = 3 then PAIR() else if kind = 5 then FOLD() else singlesCost(kind)))
 
 -- Picoseconds per byte of the automaton on the lines around the sampled blocks from number k on. It stops at a
 -- match, so it may have to read only a small part of each line. Long lines are cut short.
@@ -4331,6 +4385,124 @@ partial def useScans(a: MutBytes, b: Bytes, lo: u64, hi: u64) : u64
   let u4 := byteSet64(a, HITS_KEPT(), 0);
   let u5 := byteSet64(a, HITS_TRIED(), 0);
   tuneScans(a, b, 0, lo, hi, 0)
+
+-- Picoseconds per byte of a scan for runs of n bytes, if `hits` of `all` bytes are in the set and that has
+-- nothing to do with the bytes next to them.
+def runsCost(hits: u64, all: u64, n: u64) : u64 :=
+  let back := if hits < all then Bit.shl(hits, 8) / (all - hits) else NONE();
+  let step := Bit.shl(n, 8);
+  let on := if step > back then step - back else 0;
+  if n > 64 || on <= 512 then USELESS() else
+  Bit.add(1152000, Bit.mul(back, 1200)) / on
+
+partial def seenIn(a: MutBytes, set: u64, c: u64, n: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  let m := nextMember(a, set, c);
+  if m > 255 then n else seenIn(a, set, m + 1, Bit.add(n, seenOf(a, m)))
+
+-- Try positions x to y of source k, and all others after that, as a run of the bytes that they admit. The
+-- best cost is at RUN_TRY, then source << 16 | x << 8 | length, the number of seen bytes and the set.
+partial def bestRun(a: MutBytes, k: u64, x: u64, y: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  if k >= byteGet64(a, L_NG()) then byteGet64(a, RUN_TRY()) else
+  let s := srcOf(k);
+  let len := g64(a, Bit.add(s, 8));
+  if x >= len || x >= RUN_MAX() then bestRun(a, Bit.add(k, 1), 0, 0) else
+  if y >= len || y >= RUN_MAX() || (x = y && x > 0 && sameSet(a, srcSet(s, x), srcSet(s, x - 1))) then bestRun(a, k, x + 1, x + 1) else
+  let set := RUN_TRY() + 24;
+  let u0 := if x = y then (let c := clearSet(a, set); byteSet64(a, RUN_TRY() + 16, 0)) else 0;
+  let u1 := if x < y && sameSet(a, srcSet(s, y), srcSet(s, y - 1)) then 0 else (
+              let c := unionSet(a, set, srcSet(s, y));
+              byteSet64(a, RUN_TRY() + 16, seenIn(a, set, 0, 0))
+            );
+  let hits := byteGet64(a, RUN_TRY() + 16);
+  let all := byteGet64(a, L_NS());
+  let n := Bit.sub(if y + 1 = len then g64(a, Bit.add(s, 24)) else y + 1, x);
+  let cost := runsCost(hits, all, n);
+  let u2 := if cost >= byteGet64(a, RUN_TRY()) then 0 else (
+              let v := byteSet64(a, RUN_TRY(), cost);
+              byteSet64(a, RUN_TRY() + 8, Bit.or(Bit.shl(k, 16), Bit.or(Bit.shl(x, 8), n)))
+            );
+  -- a larger set does not make up for that
+  if Bit.mul(hits, 8) > Bit.mul(all, 7) then bestRun(a, k, x + 1, x + 1) else bestRun(a, k, x, y + 1)
+
+partial def unionOf(a: MutBytes, s: u64, j: u64, stop: u64, d: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  if j >= stop || j >= RUN_MAX() then 0 else
+  let u := unionSet(a, d, srcSet(s, j));
+  unionOf(a, s, Bit.add(j, 1), stop, d)
+
+partial def runTable(a: MutBytes, set: u64, c: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  if c > 255 then 0 else
+  let u := byteSet(a, 76800 + c, if inSet(a, set, c) then 1 else 0);
+  runTable(a, set, c + 1)
+
+-- Are positions j .. stop of source s all as large as the set of the run?
+partial def evenSizes(a: MutBytes, s: u64, j: u64, stop: u64, size: u64) : bool
+  requires byteLen(a) >= AR()
+:=
+  if j >= stop || j >= RUN_MAX() then true else
+  if g32(a, srcSize(s, j)) != size then false else evenSizes(a, s, Bit.add(j, 1), stop, size)
+
+-- Picoseconds that classScan takes in b[i .. stop), by doing what it does and going on after hits.
+partial def runTime(a: MutBytes, b: Bytes, i: u64, lo: u64, q: u64, stop: u64, n: u64, sum: u64) : u64
+  requires byteLen(a) >= AR() && n <= 64 && stop <= 17592186044416 && stop + 96 <= byteLen(b) && i <= stop + 64 && q < i + n
+:=
+  if i >= stop then sum else
+  if byteGet(a, 76800 + byteGet(b, q)) = 0 then runTime(a, b, q + 1, i + n, q + n, stop, n, Bit.add(sum, 4500)) else
+  if q <= lo then runTime(a, b, i + 1, i + n, i + n, stop, n, Bit.add(sum, 1200))
+  else runTime(a, b, i, lo, q - 1, stop, n, Bit.add(sum, 1200))
+
+-- The same per byte, for the start of each quarter of b[lo .. hi).
+partial def runTimes(a: MutBytes, b: Bytes, lo: u64, hi: u64, part: u64, n: u64, sum: u64) : u64
+  requires byteLen(a) >= AR() && lo <= hi && n >= 1 && n <= 64
+:=
+  let size := Bit.shr(hi - lo, 2);
+  let some := least(size, 4096);
+  if some = 0 then USELESS() else
+  if part >= 4 then sum / (some * 4) else
+  let i := Bit.add(lo, Bit.mul(size, part));
+  let stop := Bit.add(i, some);
+  if i > stop || stop > BIG() || stop + 96 > byteLen(b) then USELESS() else
+  runTimes(a, b, lo, hi, part + 1, n, Bit.add(sum, runTime(a, b, i, i, i + n - 1, stop, n, 0)))
+
+-- Set up the scan for the runs that `pick` tells, as bestRun has it. Returns the estimated cost of its hits.
+partial def useRun(a: MutBytes, b: Bytes, lo: u64, hi: u64, pick: u64) : u64
+  requires byteLen(a) >= AR() && lo <= hi
+:=
+  let k := Bit.shr(pick, 16);
+  let x := Bit.and(Bit.shr(pick, 8), 255);
+  let n := Bit.and(pick, 255);
+  let src := srcOf(k);
+  let set := RUN_TRY() + 24;
+  if n = 0 || n > 64 then USELESS() else
+  let u0 := byteSet64(a, L_MODE(), 2);
+  let u1 := byteSet64(a, L_SCANS(), 0);
+  let u2 := clearSet(a, set);
+  let u3 := unionOf(a, src, x, Bit.add(x, n), set);
+  let u4 := runTable(a, set, 0);
+  let s := newScan(a, 6, n, 0, 0);
+  if s > 80000 then USELESS() else
+  let u5 := addUse(a, s, k, x);
+  let u6 := endDists(a, s);
+  let whole := x = 0 && g64(a, Bit.add(src, 16)) = 1 && fixedLen(a, byteGet64(a, R_SEL()), 0, 0) = n
+               && mg(a, M_SEL(), M_CTX()) = 0 && byteGet64(a, P_BREF()) = 0
+               && evenSizes(a, src, 0, n, setSize(a, set)) && !inSet(a, set, byteGet64(a, O_EOL()));
+  let u7 := ss(a, s, S_EXACT(), if whole then 1 else 0);
+  let u8 := ss(a, s, S_D(), runTimes(a, b, lo, hi, 0, n, 0));
+  let u9 := byteSet64(a, HITS_KEPT(), 0);
+  let v0 := byteSet64(a, HITS_TRIED(), 0);
+  tuneScans(a, b, 0, lo, hi, 0)
+
+-- Is there one scan whose hits are matches?
+def noteExact(a: MutBytes) : u64
+  requires byteLen(a) >= AR()
+:= byteSet64(a, L_EXACT(), if byteGet64(a, L_SCANS()) = 1 then Bit.mul(sg(a, SCANS(), S_EXACT()), 2) else 0)
 
 -- Copy the records of the best choice from number i on to OLD.
 partial def keepCover(a: MutBytes, i: u64) : u64
@@ -4454,11 +4626,19 @@ partial def makePlan(a: MutBytes, b: Bytes, lo: u64, hi: u64) : u64
     let w := byteSet64(a, L_LINES(), linesByte(a));
     byteSet64(a, L_EXACT(), 1)
   ) else
-  let v5 := byteSet64(a, L_EXACT(), if found < USELESS() && byteGet64(a, L_SCANS()) = 1 then Bit.mul(sg(a, SCANS(), S_EXACT()), 2) else 0);
-  let limit := least(real, lines);
+  let v5 := if found < USELESS() then noteExact(a) else 0;
+  let other := least(real, lines);
+  -- a run of bytes of one kind may stand out more than any two of its places
+  let r0 := byteSet64(a, RUN_TRY(), other);
+  let pick := if branches = 1 && bestRun(a, 0, 0, 0) < other then byteGet64(a, RUN_TRY() + 8) else 0;
+  let hits2 := if pick = 0 then 0 else useRun(a, b, lo, hi, pick);
+  let run := if pick = 0 then USELESS() else Bit.add(hits2, sg(a, SCANS(), S_D()));
+  let limit := least(run, other);
   let u6 := byteSet64(a, L_COST(), limit);
+  let r1 := if run < other then (let e := noteExact(a); let n := byteSet64(a, NBEST(), 0); byteSet64(a, L_PROMISE(), hits2))
+            else if pick != 0 && real < lines then (let h := useScans(a, b, lo, hi); noteExact(a)) else 0;
   -- the gram scan costs its probes, which are a window of the shortest branch apart at most, and some hits
-  if Bit.mul(Bit.sub(limit, 10), Bit.sub(gramReach(a, 0, 0, 0, 17), 1)) <= PROBE() then (if real < lines then 0 else useLines(a, lines)) else
+  if Bit.mul(Bit.sub(limit, 10), Bit.sub(gramReach(a, 0, 0, 0, 17), 1)) <= PROBE() then (if run < other || real < lines then 0 else useLines(a, lines)) else
   let want := if sources <= 2 then 4096 else if sources <= 8 then 2048 else 1024;
   let v7 := byteSet64(a, L_EFFORT(), Bit.add(byteGet64(a, L_EFFORT()), Bit.add(60000000, Bit.mul(sources, 4000000))));
   let u7 := byteSet64(a, L_NS(), sampleWords(a, b, lo, hi, (hi - lo) / want + 1, 0));
@@ -4474,6 +4654,7 @@ partial def makePlan(a: MutBytes, b: Bytes, lo: u64, hi: u64) : u64
     let d := byteSet64(a, L_PROMISE(), Bit.sub(Bit.shr(best, 8), PROBE() / step));
     useGrams(a, n, step, branches)
   )
+  else if run < other then useRun(a, b, lo, hi, pick)
   else if real < lines then useScans(a, b, lo, hi)
   else useLines(a, lines)
 
@@ -4785,7 +4966,7 @@ def freeEnd(a: MutBytes, s: u64, o: u64) : u64
 def scanBack(a: MutBytes) : u64
   requires byteLen(a) >= AR()
 :=
-  if byteGet64(a, L_MODE()) != 2 || byteGet64(a, L_SCANS()) != 1 || byteGet64(a, P_CUT()) != 0 then 64 else
+  if byteGet64(a, L_MODE()) != 2 || byteGet64(a, L_SCANS()) != 1 || byteGet64(a, P_CUT()) = 1 then 64 else
   least(64, if sg(a, SCANS(), S_EXACT()) != 0 then Bit.sub(32, sg(a, SCANS(), S_AT()))
             else if sg(a, SCANS(), S_ND()) = 1 then Bit.sub(sg(a, SCANS(), S_DIST()), 1) else 64)
 
