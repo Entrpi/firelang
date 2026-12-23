@@ -449,6 +449,10 @@ def run_suite(candidate, ref_awk):
               's[1] = 5; s[1] = s[1] 1.5; s[1] = s[1] (s[1] > 7); s[1] = s[1] (1 in s) (9 in s); s[$1] = s[$1] substr(s[$1], 1, 2) toupper($1); print s[1], (l[$1] < 5), (l["12"] == 122) } '
               '{ x = x substr($0, 1, 1); $1 = $1 + 1; $2 = "[" $2 "]"; print; $5 = "five"; print NF, $0; $0 = "new " $2; $1 = $3 = ""; print NF ":" $0; if (NR % 4 == 0) $300 = "far"; $255 = $255 1; print NF, length($0) } '
               'END { for (i = 1; i < 5; i++) print length(l[i]), l[i]; print l["a"]; print l["12"]; print n["b", "x"], length(a[1]) % 1000, a[2], a[0], length(x), x }', '-'], HEADS),
+            ('length of an array in the text before the first split into it',
+             ['NR == 2 { print length(b) } { n = split($0, b) } NR > 2 { print length(b), n, b[1] } END { if (NR < 2) print length(c); print split("p q", c), c[2] }', '-'], b'x y\nz\n\nq r s\n'),
+            ('an element that the subscript of an append creates is there for the rest',
+             ['{ b[a[1]] = b[a[1]] "x" (1 in a) length(a); c[a[$1]] = c[a[$1]] $2 ($1 in a) } END { print b[""], c[""], length(a); d[e[2], 1] = d[e[2], 1] (2 in e); print d["", 1] }', '-'], b'k v\nl w\n'),
             ('split into arrays again and again, with other uses of them between',
              ['function f(x, i) { return split(x, a, ",") } '
               '{ n = split($0, a, ","); for (i = 1; i in a; i++) printf "%s;", a[i]; print n, length(a), (n in a), (n + 1 in a); split($0, b); print b[1], b[2] + 0, length(b) } '
