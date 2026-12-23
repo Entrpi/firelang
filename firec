@@ -478,7 +478,7 @@ new_work "$dir"
 if [ "$use_driver_link" != no ]; then
     # Hash exactly what was proved, even if the source changes mid-build.
     # One byte past the source limit lets the compiler reject oversized files.
-    /usr/bin/head -c 524289 < "$input" > "$work/source.fire"
+    /usr/bin/head -c 1048577 < "$input" > "$work/source.fire"
     input=$work/source.fire
 fi
 if [ -n "$lib_sym" ]; then
