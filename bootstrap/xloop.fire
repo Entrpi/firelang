@@ -243,7 +243,7 @@ partial def xlRetL(p:u64,a:u64,b:u64):u64:=if p=0 then 0 else(if cell(p)=a then 
 partial def xlRetP(r:u64,a:u64,b:u64):u64:=if r=0 then 0 else xlRetL(xl3(r),a,b)+xlRetP(xl4(r),a,b)
 -- `jcc L; jmp D; L:` → inverted jcc to D. Moves a pending patch onto the jcc.
 -- Only when no label is bound at the jmp: not a state's (xlLb), nor the last list bound by xlHN
--- (269), such as the jumps that a true left operand of || takes to the arm.
+-- (269), such as the jumps that a true left operand of || takes to the arm. JumpThread.lean, foldJump.
 partial def xlLb(r:u64,a:u64):bool:=r!=0&&(xl2(r)=a||xlLb(xl4(r),a))
 partial def xlInvTr(c:u64):u64:=if c=0||c+9!=xPc()||byte(cell(251),c+4)!=233||xlLb(cell(233),c+4)||cell(269)=c+4 then 0 else let t:=cell(251);let o:=byte(t,c-1);if o<128||o>143 then 0 else let a:=xlRetP(cell(233),c+5,c)+xlRetL(cell(237),c+5,c)+xlRetL(cell(249),c+5,c)+xlRetL(cell(276),c+5,c);let p:=if a!=0 then 0 else aK(t+c,(byte(t,c+5)+256*byte(t,c+6)+65536*(byte(t,c+7)+256*byte(t,c+8))+5)%4294967296);let f:=setByte(t,c-1,o+1-o%2*2);put(250,c+4)
 partial def xlPatchL(n:u64,to:u64):u64:=if cell(n)=0 then 0 else let r:=cell(n);let b:=put(n,xl1(r));let p:=xPatch(cell(r),to);xlPatchL(n,to)
