@@ -1175,6 +1175,23 @@ partial def go(b: Bytes, i: u64, x: u64) : u64 :=
     p = p * 7 + z;
   }
   return p;'''),
+    # The arm behind || is only a jump to the other state: the branch of the left operand ends at that jump.
+    'state_or': (f'''
+partial def go(st: u64, n: u64, x: u64, y: u64) : u64 :=
+  if st = 0 then
+    if n = 0 then Bit.add(x, Bit.mul(y, 7)) else
+    if x = y || n < x then go(1, n, x, y) else go(0, n - 1, y, Bit.add(x, 3))
+  else if st = 1 then (if n = 0 then Bit.xor(x, y) else go(2, n - 1, Bit.and(Bit.mul(x, 5), 63), y))
+  else if n = 0 then Bit.sub(x, y) else go(0, n - 1, x, Bit.and(Bit.add(y, x), 31))
+{MAIN}go(Bit.and(f, 3), Bit.and(n, 63), Bit.and(p, 31), Bit.and(q, 31))''', '''
+  u64 t, s = f & 3, x = p & 31, y = q & 31;
+  for (n &= 63; n; n--) {
+    if (!s && (x == y || n < x)) s = 1;
+    if (s == 1) x = x * 5 & 63, s = 2;
+    else if (s) y = y + x & 31, s = 0;
+    else t = x, x = y, y = t + 3;
+  }
+  return s == 1 ? x ^ y : s ? x - y : x + y * 7;'''),
     # ByteBufs outside loops: values, indexes and nested stores in the registers of their operands.
     'buffer_words': (f'''
 partial def turn(b: ByteBuf, i: u64, j: u64, x: u64) : ByteBuf :=
@@ -1502,6 +1519,7 @@ MUTATIONS = [
     ('xloop.fire', '+put(275,C)+xlRs(S);', '+put(275,C);', 'native', 'length'),
     ('xloop.fire', 'xlXm(v)&&!xlLR(cell(241),v)then', 'xlXm(v)then', 'native', 'alias_in_arm'),
     ('xloop.fire', 'let Q:=xlHold(o);let B', 'let Q:=cell(259);let B', 'native', 'buffer_value_if'),
+    ('xloop.fire', '||cell(269)=c+4 then 0', ' then 0', 'native', 'state_or'),
     ('xloop.fire', 'let a:=if xlXm(r)then xlSBt(240,r-16)else 0;xlLv(', 'let a:=0;xlLv(', 'native', 'used_alias'),
     ('xloop.fire', 'let z:=bF(h,0);let G', 'let z:=bF(0,0);let G', 'native', 'compare_as_argument'),
     ('xloop.fire', '&&xlWA(xl2(f),xl2(d),xl7(r),e)then', ' then', 'native', 'wrap_swap'),
