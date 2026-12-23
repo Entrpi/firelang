@@ -83,6 +83,7 @@ class Loop:
         s.bufs = [(f'b{q}', kind) for q, (_, kind) in enumerate(s.passed)]
         s.top = r.choice([1, 2, 3, 4, 7])           # the last value of the counter
         s.down = r.random() < .3
+        s.busy = r.random() < .5                    # expressions with several accesses, and more fixed offsets
         s.bases = [(f'o{q}', r.choice([4, 8, 16, 24, 32])) for q in range(r.choice([0, 1, 1, 2]))]     # with the largest value
         s.words = [f'x{q}' for q in range(r.choice([0, 1, 1, 2, 3, 7]))]
         s.words = s.words[:7 - len(s.bufs + s.bases)]                   # at most eight parameters
@@ -128,6 +129,10 @@ class Loop:
         """An offset of a value of width w, bounded by the contract of this loop."""
         size = {'64': 8, '32': 4, '': 1}[w]
         room, e = SIZE - size, None
+        if s.busy and r.random() < .5:
+            b, top = r.choice(s.bases + [('i', s.top), (0, 0)])
+            if top <= room:
+                return ('+', b, r.randint(0, room - top)) if b else r.randrange(0, room + 1, size)
         if s.bases and r.random() < .7:
             b, top = r.choice(s.bases)
             if top <= room:
@@ -158,18 +163,18 @@ class Loop:
         return 'leave', r.choice(list(CMP)), x, y, s.expr(r, env)
 
     def expr(s, r, env, deep=2):
-        x = r.random()
-        if x < .3:
+        x, left, right = r.random(), .4 + .4 * s.busy, .3 + .4 * s.busy
+        if x < .3 + .1 * s.busy:
             return s.load(r, env)
-        if x < .4:
+        if x < .4 + .05 * s.busy:
             return ('if', r.choice(list(CMP)), r.choice(env), r.choice(env + [3]), r.choice(env), s.expr(r, env, 0))
         if x < .47:
             return (r.choice('%/'), r.choice(env), r.choice([3, 5, 7, 8, 10, 100, 641, 1 << 32]))
         o = r.choice(['add', 'add', 'xor', 'mul', 'sub', 'sub', 'and', 'or', 'shr', 'shl'])
-        a = s.expr(r, env, deep - 1) if deep and r.random() < .4 else r.choice(env)
+        a = s.expr(r, env, deep - 1) if deep and r.random() < left else r.choice(env)
         if o in ('shr', 'shl'):
             return (o, a, r.choice([1, 5, 13, ('and', r.choice(env), 63)]))
-        return (o, a, s.expr(r, env, deep - 1) if deep and r.random() < .3 else r.choice(env + [3, 8, 31, *WIDE]))
+        return (o, a, s.expr(r, env, deep - 1) if deep and r.random() < right else r.choice(env + [3, 8, 31, *WIDE]))
 
     @staticmethod
     def base(r, top, outer, env):
