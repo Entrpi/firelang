@@ -4,6 +4,7 @@ With --langs also Blood (https://github.com/anomalyco/blood): blood/ has our por
 
 Each run is a new process: 1 warmup and 5 timed runs, median. All languages take turns, so that
 noise falls on all of them alike. Every run has to print the same RESULT= line, or nothing is reported.
+The JSON report also has the peak memory of one more run (Linux, with GNU time).
 
 --upstream DIR is a checkout of https://github.com/hlangdev/hbench. Its Rust, Zig and Go programs are
 built with the flags that its scripts/run.py uses. The C programs in c/ are copies of the ones there.
@@ -108,6 +109,15 @@ def once(exe: Path, timeout: float) -> tuple[float, float, str]:
     return wall, cpu, line
 
 
+def peak_kb(exe: Path, timeout: float) -> int | None:
+    """Peak memory of one more run, with GNU time. A child of Python itself starts with Python's peak."""
+    gnu = '/usr/bin/time'
+    if platform.system() != 'Linux' or not Path(gnu).exists():
+        return None
+    p = subprocess.run([gnu, '-f', '%M', str(exe)], capture_output=True, text=True, timeout=timeout)
+    return int(p.stderr.split()[-1])
+
+
 def cpu_label() -> str:
     try:
         for line in Path('/proc/cpuinfo').read_text().splitlines():
@@ -163,7 +173,8 @@ def main() -> int:
             cells += [f"{w['fire'] / w['c']:.2f}×" if {'fire', 'c'} <= set(langs) else '',
                       f"{w['fire'] / min(rest):.2f}×" if 'fire' in langs and rest else '']
             print(f'| `{name}` |', ' | '.join(cells), '|', flush=True)
-            report.append({'kernel': name, 'result': results[langs[0]], 'wall_ms': wall, 'cpu_ms': cpu})
+            report.append({'kernel': name, 'result': results[langs[0]], 'wall_ms': wall, 'cpu_ms': cpu,
+                           'peak_kb': {x: peak_kb(exes[x], a.timeout) for x in langs}})
     if a.json:
         host = {'system': platform.system(), 'machine': platform.machine(), 'cpu': cpu_label(), 'cpus': os.cpu_count()}
         a.json.write_text(json.dumps({'host': host, 'warmup': a.warmup, 'timed': a.timed, 'kernels': report}, indent=1) + '\n')
