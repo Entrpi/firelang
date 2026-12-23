@@ -899,14 +899,34 @@ def inBulk(bits: u64) : bool := isMac() && Bit.and(bits, bFollow()) = 0
 
 def withCount(bits: u64, count: u64) : u64 := Bit.add(Bit.and(bits, 4294967295), Bit.shl(count, 32))
 
+-- Add up what the entries of `bulk` from byte `i` on take that need no record: `one` each, or their
+-- blocks if that is 0. Those on other devices than `dev` count for nothing, unless that is none().
+-- Returns the word where the first of the others is, and aSum() gets the sum.
+partial def sumBulk(arena: MutBytes, bulk: Bytes, i: u64, sum: u64, one: u64, dev: u64) : u64
+  requires byteLen(arena) >= 64
+:=
+  if byteLen(bulk) < 72 || i > byteLen(bulk) - 72 then (let s := byteSet64(arena, aSum() * 8, sum); Bit.shr(i, 3)) else
+  let there := dev = none() || byteGet64(bulk, i + 24) = dev;
+  let next := Bit.add(i, Bit.and(Bit.add(byteGet64(bulk, i + 56), 71), 18446744073709551608));
+  if next > byteLen(bulk) || (there && (byteGet64(bulk, i) = kindDir() || byteGet64(bulk, i + 16) > 1)) then
+    let s := byteSet64(arena, aSum() * 8, sum);
+    Bit.shr(i, 3)
+  else
+  let size := if one != 0 then one else Bit.shl(byteGet64(bulk, i + 48), 9);
+  sumBulk(arena, bulk, next, if there then Bit.add(sum, size) else sum, one, dev)
+
 -- scanList with Dir.readbulk: the same choices, from records that come with their metadata. `bulk` has
 -- the last batch, and `off` is the word where its next record is. Only patterns that need the whole path
 -- are left to the walk. Above the option bits is how many entries are still to come, plus 1, or 0 if
 -- that is not known; Dir.readbulk gives it as the size of a directory. It saves the last call, which
 -- gives nothing, when it is reached exactly at the end of a batch that had room for more: a record is
 -- at most a third longer in the 32 KB that it is read to.
-partial def scanBulk(arena: ByteBuf, bulk: ByteBuf, d: u64, off: u64, sum: u64, bits: u64, dev: u64, cfg: Bytes) : ByteBuf uses [Dir] :=
+partial def scanBulk(arena: ByteBuf, bulk: ByteBuf, d: u64, start: u64, before: u64, bits: u64, dev: u64, cfg: Bytes) : ByteBuf uses [Dir] :=
   let len := byteBufLen(bulk);
+  let simple := Bit.and(bits, bRecords() + bPatterns() + 1) = 0 && byteBufLen(arena) >= 64;
+  let one := if Bit.and(bits, 3) = 2 then 1 else 0;
+  let off := if simple then sumBulk(byteBufMutBytes(arena), byteBufBytes(bulk), Bit.shl(start, 3), before, one, if Bit.and(bits, bOneFs()) != 0 then dev else none()) else start;
+  let sum := if simple then word(byteBufBytes(arena), aSum() * 8) else before;
   if off > 2199023255551 || off * 8 + 72 > len then
     let left := Bit.shr(bits, 32);
     let n := if left = 1 && off != 0 && len < 16384 then 0 else readBatch(d, mutBuf(bulk));

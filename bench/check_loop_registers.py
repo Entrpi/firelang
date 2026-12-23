@@ -20,6 +20,7 @@ went wrong, with the same function written in C:
   a loop that jumped back to its prologue and saved x19 to x28 on every round (ARM64)
 The general_* programs call a function on every round, so they are compiled by the
 general path: operands in their homes, their order, and the parameters of the next round.
+The buffer_* programs use ByteBufs and a Stat outside loops.
 SHAPES are loops with seven words, three slices and masks in every position of a
 condition. They have no C form: --lib-reference on x64, which has no register
 loops, gives the expected words. check_random_loops.py makes more loops.
@@ -799,6 +800,11 @@ partial def go(m: MutBytes, n: u64, w: u64, acc: u64) : u64 :=
     acc = (x << 1) + (load(m, 8) ^ y);
   }
   return acc;'''),
+    # The object begins with a branch on a bool, so there is no instruction before it.
+    'first_branch': (f'''
+def pick(t: bool, x: u64, y: u64) : u64 := if t then (if x < y then x else 9) else Bit.add(y, 1)
+{MAIN}pick(Bit.and(n, 1) = 1, p, q)''', '''
+  return n & 1 ? p < q ? p : 9 : q + 1;'''),
     # Every parameter of the next round is needed by one that is computed later.
     'general_rotate': (f'''{FAR}
 partial def go(n: u64, x: u64, y: u64, z: u64, w: u64) : u64 :=
@@ -1011,6 +1017,349 @@ partial def hold(n: u64, x: u64, y: u64) : u64 :=
     r[k] = acc;
   }
   return (p ^ r[0]) * 3 + (q ^ r[1]) * 5 + n;'''),
+    # A test against zero is one branch: on words that were just computed, either way round, unsigned and signed.
+    'fuse_branches': ('''
+partial def go(n: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if n = 0 then Bit.xor(acc, Bit.xor(x, y)) else
+  if Bit.and(x, 6) = 0 then go(n - 1, Bit.add(x, y), Bit.mul(y, 3), Bit.add(acc, 1)) else
+  if 0 < Bit.and(y, 12) && Bit.and(x, 48) != 0 then go(n - 1, Bit.xor(x, Bit.shr(y, 3)), Bit.add(y, 5), Bit.mul(acc, 3)) else
+  let s := if Bit.xor(Bit.add(x, y), 9223372036854775808) < 9223372036854775808 then 7 else 9;
+  let t := if Bit.shr(x, 62) <= 0 || !(Bit.and(y, 3) > 0) then Bit.add(s, x) else Bit.sub(y, s);
+  let u := if !(Bit.and(t, 5) = 0) then t else 1;
+  if Bit.xor(Bit.mul(t, y), 9223372036854775808) >= 9223372036854775808 then go(n - 1, Bit.add(y, u), t, Bit.add(acc, 3)) else
+  if Bit.and(Bit.xor(t, y), 7) > 0 then go(n - 1, Bit.mul(y, 5), Bit.add(t, x), Bit.xor(Bit.mul(acc, 31), u))
+  else go(n - 1, y, Bit.add(x, 77), Bit.add(acc, t))
+''' + MAIN + 'go(n, p, q, 1)', '''
+  u64 x = p, y = q, acc = 1;
+  for (; n; n--) {
+    if (!(x & 6)) { x += y; y *= 3; acc++; continue; }
+    if (y & 12 && x & 48) { x ^= y >> 3; y += 5; acc *= 3; continue; }
+    u64 s = (long long)(x + y) < 0 ? 7 : 9, t = !(x >> 62) || !(y & 3) ? s + x : y - s, u = t & 5 ? t : 1, z = x;
+    if ((long long)(t * y) >= 0) { x = y + u; y = t; acc += 3; }
+    else if ((t ^ y) & 7) { x = y * 5; y = t + z; acc = acc * 31 ^ u; }
+    else { x = y; y = z + 77; acc += t; }
+  }
+  return acc ^ x ^ y;'''),
+    # A field of a word, also one that ends above bit 63, and shifts by six and by five bits of a word.
+    'fuse_fields': ('''
+partial def go(n: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if n = 0 then acc else
+  let a := Bit.add(Bit.and(Bit.shr(x, 13), 1023), Bit.mul(Bit.and(Bit.shr(y, 60), 255), 1000));
+  let b := Bit.add(Bit.and(Bit.shr(x, 63), 1), Bit.mul(Bit.and(4294967295, Bit.shr(y, 32)), 4));
+  let c := Bit.xor(Bit.shl(x, Bit.and(y, 63)), Bit.shr(x, Bit.and(63, y)));
+  let d := Bit.xor(Bit.shl(y, Bit.and(x, 31)), Bit.shr(y, Bit.and(31, x)));
+  go(n - 1, Bit.add(Bit.mul(x, 31), a), Bit.xor(Bit.mul(y, 7), b), Bit.add(Bit.mul(acc, 5), Bit.add(Bit.xor(a, b), Bit.xor(c, d))))
+''' + MAIN + 'go(n, p, q, 1)', '''
+  u64 x = p, y = q, acc = 1;
+  for (; n; n--) {
+    u64 a = (x >> 13 & 1023) + (y >> 60 & 255) * 1000, b = (x >> 63 & 1) + (y >> 32) * 4;
+    u64 c = x << (y & 63) ^ x >> (y & 63), d = y << (x & 31) ^ y >> (x & 31);
+    acc = acc * 5 + (a ^ b) + (c ^ d); x = x * 31 + a; y = y * 7 ^ b;
+  }
+  return acc;'''),
+    # Several masks of one block, and of another one with the same index in between.
+    'block_shared': (f'''
+partial def go(a: Bytes, b: Bytes, i: u64, x: u64, acc: u64) : u64 :=
+  if byteLen(b) < 64 || i > byteLen(b) - 64 || byteLen(a) < 64 || i > byteLen(a) - 64 then acc else
+  let p := Bit.or(byteEqMask(b, i, 97), Bit.and(byteLtMask(b, i, 98), byteEqMask(b, i, x)));
+  let q := Bit.or(byteEqMask(a, i, 97), byteLtMask(b, i, Bit.and(x, 127)));
+  go(a, b, i + 1, Bit.add(x, p), Bit.add(Bit.mul(acc, 5), Bit.xor(p, Bit.xor(q, byteLtMask(a, i, 99)))))
+{MAIN}go(a, b, 0, p, 1)''', '''
+  u64 acc = 1, x = p;
+  for (u64 i = 0; b->n >= 64 && i <= b->n - 64 && a->n >= 64 && i <= a->n - 64; i++) {
+    u64 r = mask(b, i, 0, 97) | (mask(b, i, 1, 98) & mask(b, i, 0, x)), t = mask(a, i, 0, 97) | mask(b, i, 1, x & 127);
+    acc = acc * 5 + (r ^ t ^ mask(a, i, 1, 99)); x += r;
+  }
+  return acc;'''),
+    # A store between two masks of the block changes the second one.
+    'block_stored': (f'''
+partial def go(m: MutBytes, i: u64, x: u64, acc: u64) : u64 :=
+  if byteLen(m) < 72 || i > byteLen(m) - 72 then acc else
+  let p := byteLtMask(m, i, 99);
+  let s := byteSet64(m, i + 8, Bit.mul(x, 2147483647));
+  let q := byteLtMask(m, i, 99);
+  let t := byteSet(m, i + 1, Bit.and(q, 255));
+  let r := byteLtMask(m, i, 99);
+  go(m, i + 1, Bit.add(x, Bit.xor(p, q)), Bit.add(Bit.mul(acc, 5), Bit.xor(Bit.mul(p, 3), Bit.xor(q, Bit.mul(r, 7)))))
+{MAIN}go(m, 0, p, 1)''', '''
+  u64 acc = 1, x = p;
+  for (u64 i = 0; m->n >= 72 && i <= m->n - 72; i++) {
+    u64 a = mask(m, i, 1, 99), w = x * 2147483647u, c, d;
+    memcpy(m->p + i + 8, &w, 8); c = mask(m, i, 1, 99);
+    m->p[i + 1] = c; d = mask(m, i, 1, 99);
+    acc = acc * 5 + (a * 3 ^ c ^ d * 7); x += a ^ c;
+  }
+  return acc;'''),
+    # Only one of two ways to the last mask has loaded the block.
+    'block_merged': (f'''
+partial def go(b: Bytes, i: u64, x: u64, acc: u64) : u64 :=
+  if byteLen(b) < 64 || i > byteLen(b) - 64 then acc else
+  let p := if Bit.and(x, 4) != 0 then Bit.add(x, acc) else byteEqMask(b, i, 97);
+  let q := byteLtMask(b, i, 99);
+  go(b, i + 1, Bit.add(Bit.mul(x, 3), q), Bit.add(Bit.mul(acc, 5), Bit.xor(p, q)))
+{MAIN}go(b, 0, p, 1)''', '''
+  u64 acc = 1, x = p;
+  for (u64 i = 0; b->n >= 64 && i <= b->n - 64; i++) {
+    u64 a = x & 4 ? x + acc : mask(b, i, 0, 97), c = mask(b, i, 1, 99);
+    x = x * 3 + c; acc = acc * 5 + (a ^ c);
+  }
+  return acc;'''),
+    # The second index takes over the register of the first one.
+    'block_index': (f'''
+partial def go(b: Bytes, n: u64, x: u64, y: u64) : u64 :=
+  if n = 0 || byteLen(b) < 95 then Bit.xor(x, Bit.mul(y, 3)) else
+  let i := Bit.and(x, 31);
+  let j := Bit.and(i, byteLtMask(b, i, 99));
+  let k := byteLtMask(b, j, 99);
+  if Bit.and(k, 1) = 0 then go(b, n - 1, Bit.add(x, 1), Bit.add(y, k)) else go(b, n - 1, Bit.add(x, k), Bit.add(Bit.mul(y, 5), Bit.xor(j, k)))
+{MAIN}go(b, n, p, q)''', '''
+  for (; n && b->n >= 95; n--) {
+    u64 j = p & 31 & mask(b, p & 31, 1, 99), k = mask(b, j, 1, 99);
+    if (k & 1) { p += k; q = q * 5 + (j ^ k); } else { p++; q += k; }
+  }
+  return p ^ q * 3;'''),
+    # Calls between two masks, whose slice and index outlive them: they use the vector registers for blocks of their own.
+    'block_call': (f'''
+partial def count(b: Bytes, i: u64, c: u64, acc: u64) : u64 :=
+  if byteLen(b) < 64 || i > byteLen(b) - 64 then acc else
+  count(b, i + 9, c, Bit.add(Bit.mul(acc, 5), Bit.xor(byteLtMask(b, i, c), byteEqMask(b, i, 97))))
+partial def go(b: Bytes, i: u64, a: Bytes, x: u64) : u64 :=
+  if byteLen(b) < 64 || i > byteLen(b) - 64 then x else
+  let p := byteLtMask(b, i, 99);
+  let q := count(a, 0, Bit.and(x, 127), p);
+  let r := Bit.add(Bit.mul(byteLtMask(b, i, 98), 3), q);
+  let s := count(a, 1, 99, r);
+  Bit.xor(Bit.add(byteEqMask(b, i, 97), s), Bit.mul(p, 7))
+{MAIN}Bit.add(go(b, Bit.and(n, 7), a, p), Bit.mul(go(a, Bit.and(p, 15), b, q), 5))''', '''
+  u64 res = 0;
+  for (int k = 0; k < 2; k++) {
+    const Slice *s = k ? a : b, *o = k ? b : a;
+    u64 i = k ? p & 15 : n & 7, x = k ? q : p, l;
+    if (s->n >= 64 && i <= s->n - 64) {
+      u64 u = l = mask(s, i, 1, 99);
+      for (u64 j = 0; o->n >= 64 && j <= o->n - 64; j += 9) u = u * 5 + (mask(o, j, 1, x & 127) ^ mask(o, j, 0, 97));
+      u += mask(s, i, 1, 98) * 3;
+      for (u64 j = 1; o->n >= 64 && j <= o->n - 64; j += 9) u = u * 5 + (mask(o, j, 1, 99) ^ mask(o, j, 0, 97));
+      x = mask(s, i, 0, 97) + u ^ l * 7;
+    }
+    res += k ? x * 5 : x;
+  }
+  return res;'''),
+    # Float values between masks, and a mask while one is kept.
+    'block_float': (f'''
+partial def go(b: Bytes, i: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if byteLen(b) < 128 || i > byteLen(b) - 128 then Bit.add(acc, x) else
+  let p := byteEqMask(b, i, 97);
+  let z := Float.add(Float.mul(x, {HALF}), Float.add(Float.mul(y, {HALF}), Float.add(Float.mul(x, y), Float.mul(y, y))));
+  let q := byteLtMask(b, i, 99);
+  let w := Float.add(Float.mul(x, {HALF}), byteGet64(b, Bit.and(ctz(byteLtMask(b, i, 98)), 56)));
+  go(b, i + 1, Float.mul(z, {HALF}), Float.mul(y, {HALF}), Bit.add(Bit.mul(acc, 5), Bit.xor(Bit.xor(p, w), Bit.xor(q, z))))
+{MAIN}go(b, 0, f, g, 1)''', '''
+  u64 acc = 1;
+  for (u64 i = 0; b->n >= 128 && i <= b->n - 128; i++) {
+    double x = D(f), y = D(g), z = x * 0.5 + (y * 0.5 + (x * y + y * y));
+    u64 w = U(x * 0.5 + D(load(b, ctz(mask(b, i, 1, 98)) & 56)));
+    acc = acc * 5 + (mask(b, i, 0, 97) ^ w ^ mask(b, i, 1, 99) ^ U(z)); f = U(z * 0.5); g = U(y * 0.5);
+  }
+  return acc + f;'''),
+    # An inner loop that starts with the block of its argument and goes on with another one.
+    'block_inner': (f'''
+partial def inner(b: Bytes, k: u64, i: u64, acc: u64) : u64 :=
+  if k = 0 || byteLen(b) < 128 || i > byteLen(b) - 128 then acc else
+  let p := byteLtMask(b, i, 99);
+  let q := byteLtMask(b, i + 64, 99);
+  inner(b, k - 1, i, Bit.add(Bit.mul(acc, 5), Bit.xor(p, Bit.mul(q, 3))))
+partial def go(b: Bytes, i: u64, x: u64) : u64 :=
+  if byteLen(b) < 128 || i > byteLen(b) - 128 then x else
+  let z := inner(b, 3, i, byteEqMask(b, i, 97));
+  go(b, i + 1, Bit.add(Bit.mul(x, 7), z))
+{MAIN}go(b, 0, p)''', '''
+  for (u64 i = 0; b->n >= 128 && i <= b->n - 128; i++) {
+    u64 z = mask(b, i, 0, 97);
+    for (int k = 0; k < 3; k++) z = z * 5 + (mask(b, i, 1, 99) ^ mask(b, i + 64, 1, 99) * 3);
+    p = p * 7 + z;
+  }
+  return p;'''),
+    # The arm behind || is only a jump to the other state: the branch of the left operand ends at that jump.
+    'state_or': (f'''
+partial def go(st: u64, n: u64, x: u64, y: u64) : u64 :=
+  if st = 0 then
+    if n = 0 then Bit.add(x, Bit.mul(y, 7)) else
+    if x = y || n < x then go(1, n, x, y) else go(0, n - 1, y, Bit.add(x, 3))
+  else if st = 1 then (if n = 0 then Bit.xor(x, y) else go(2, n - 1, Bit.and(Bit.mul(x, 5), 63), y))
+  else if n = 0 then Bit.sub(x, y) else go(0, n - 1, x, Bit.and(Bit.add(y, x), 31))
+{MAIN}go(Bit.and(f, 3), Bit.and(n, 63), Bit.and(p, 31), Bit.and(q, 31))''', '''
+  u64 t, s = f & 3, x = p & 31, y = q & 31;
+  for (n &= 63; n; n--) {
+    if (!s && (x == y || n < x)) s = 1;
+    if (s == 1) x = x * 5 & 63, s = 2;
+    else if (s) y = y + x & 31, s = 0;
+    else t = x, x = y, y = t + 3;
+  }
+  return s == 1 ? x ^ y : s ? x - y : x + y * 7;'''),
+    # ByteBufs outside loops: values, indexes and nested stores in the registers of their operands.
+    'buffer_words': (f'''
+partial def turn(b: ByteBuf, i: u64, j: u64, x: u64) : ByteBuf :=
+  if byteBufLen(b) < 64 || i > 5 || j > 7 then b else
+  let u := byteBufGet64(b, i + 2);
+  let v := Bit.add(Bit.mul(byteBufGet64(b, Bit.and(byteBufGet64(b, i), 7)), 5), byteBufGet64(b, 3));
+  let c := byteBufSet64(byteBufSet64(b, j, Bit.xor(v, u)), Bit.and(Bit.add(j, x), 7), Bit.add(x, Bit.mul(u, 3)));
+  let d := byteBufSet64(if Bit.and(x, 1) = 0 then c else byteBufSet64(c, 0, j), Bit.and(u, 7), Bit.xor(Bit.mul(v, 9), i));
+  byteBufSet64(byteBufSet64(byteBufSet64(d, i + 1, Bit.sub(v, x)), 3, u), i, Bit.add(Bit.mul(x, 7), j))
+partial def sum(b: Bytes, i: u64, x: u64) : u64 := if i >= byteLen(b) / 8 then x else sum(b, i + 1, Bit.add(Bit.mul(x, 31), byteGet64(b, i * 8)))
+{MAIN}
+  let c := turn(turn(turn(byteBuf(64), Bit.and(p, 7), Bit.and(q, 7), n), Bit.and(q, 3), Bit.and(n, 7), p), Bit.and(n, 3), Bit.and(p, 7), q);
+  let r := sum(byteBufBytes(c), 0, n);
+  let z := byteBufDrop(c);
+  r''', '''
+  u64 w[8] = {0}, r = n;
+  u64 A[3][3] = {{p & 7, q & 7, n}, {q & 3, n & 7, p}, {n & 3, p & 7, q}};
+  for (int k = 0; k < 3; k++) {
+    u64 i = A[k][0], j = A[k][1], x = A[k][2];
+    if (i > 5) continue;
+    u64 u = w[i + 2], v = w[w[i] & 7] * 5 + w[3];
+    w[j] = v ^ u; w[j + x & 7] = x + u * 3;
+    if (x & 1) w[0] = j;
+    w[u & 7] = v * 9 ^ i; w[i + 1] = v - x; w[3] = u; w[i] = x * 7 + j;
+  }
+  for (int k = 0; k < 8; k++) r = r * 31 + w[k];
+  return r;'''),
+    # x[j] := x[j] + s * x[n + j] on the words of a ByteBuf, in pairs or fours and one by one.
+    'axpy_buffer_words': (f'''
+partial def axpy(m: ByteBuf, s: u64, j: u64, n: u64) : ByteBuf :=
+  if j >= n then m else
+  let k := Bit.add(n, j);
+  if j > 2199023255551 || k > 2199023255551 || Bit.add(Bit.mul(j, 8), 8) > byteBufLen(m) || Bit.add(Bit.mul(k, 8), 8) > byteBufLen(m) then m else
+  let old := byteBufGet64(m, j);
+  let v := byteBufGet64(m, k);
+  axpy(byteBufSet64(m, j, Float.add(old, Float.mul(s, v))), s, Bit.add(j, 1), n)
+partial def fill(b: ByteBuf, i: u64, x: u64) : ByteBuf :=
+  if i >= byteBufLen(b) / 8 then b else fill(byteBufSet64(b, i, Float.fromU64(Bit.and(Bit.mul(x, i + 1), 4095))), i + 1, Bit.add(x, 5))
+partial def sum(b: Bytes, i: u64, x: u64) : u64 := if i >= byteLen(b) / 8 then x else sum(b, i + 1, Bit.add(Bit.mul(x, 31), byteGet64(b, i * 8)))
+{MAIN}
+  let c := axpy(fill(byteBuf(640), 0, p), Float.fromU64(Bit.and(q, 63)), Bit.and(f, 7), Bit.and(n, 63));
+  let r := sum(byteBufBytes(c), 0, n);
+  let z := byteBufDrop(c);
+  r''', '''
+  double w[80], s = q & 63;
+  u64 r = n, x = p, v;
+  for (int i = 0; i < 80; i++, x += 5) w[i] = x * (i + 1) & 4095;
+  for (u64 j = f & 7, k = n & 63; j < k && k + j < 80; j++) w[j] += s * w[k + j];
+  for (int i = 0; i < 80; i++) memcpy(&v, w + i, 8), r = r * 31 + v;
+  return r;'''),
+    # In a loop: the ByteBuf of a store is itself a value-if, so its handle is in a temporary and is still needed.
+    'buffer_value_if': (f'''
+partial def go(n: u64, b: ByteBuf, i: u64, j: u64, x: u64) : ByteBuf :=
+  if n = 0 || byteBufLen(b) < 64 || i > 5 || j > 7 then b else
+  let k := if Bit.and(x, 2) = 0 then i else j;
+  let d := byteBufSet64(if Bit.and(x, 1) = 0 then b else byteBufSet64(b, j, x), Bit.and(x, 7), Bit.xor(x, k));
+  go(n - 1, byteBufSet(byteBufSet64(if Bit.and(x, 4) = 0 then d else byteBufSet(d, i, k), i, x), j, k), i, j, Bit.add(Bit.mul(x, 7), 3))
+partial def sum(b: Bytes, i: u64, x: u64) : u64 := if i >= byteLen(b) / 8 then x else sum(b, i + 1, Bit.add(Bit.mul(x, 31), byteGet64(b, i * 8)))
+{MAIN}
+  let c := go(Bit.and(n, 63), byteBuf(64), Bit.and(p, 3), Bit.and(q, 7), n);
+  let r := sum(byteBufBytes(c), 0, n);
+  let z := byteBufDrop(c);
+  r''', '''
+  u64 w[8] = {0}, i = p & 3, j = q & 7, x = n, r = n;
+  for (u64 t = n & 63; t; t--) {
+    u64 k = x & 2 ? j : i;
+    if (x & 1) w[j] = x;
+    w[x & 7] = x ^ k;
+    if (x & 4) ((unsigned char *)w)[i] = k;
+    w[i] = x;
+    ((unsigned char *)w)[j] = k;
+    x = x * 7 + 3;
+  }
+  for (int k = 0; k < 8; k++) r = r * 31 + w[k];
+  return r;'''),
+    'buffer_bytes': (f'''
+partial def turn(b: ByteBuf, i: u64, x: u64) : ByteBuf :=
+  if byteBufLen(b) < 65 || i >= 63 then b else
+  let u := byteBufGet(b, i);
+  let c := byteBufSet(byteBufSet(b, i + 1, Bit.and(x, 255)), i, Bit.xor(u, 90));
+  let v := Bit.add(byteBufGet(c, Bit.and(x, 63)), byteBufGet(c, 64));
+  byteBufSet(byteBufSet(c, 64, Bit.and(Bit.add(i, u), 255)), Bit.and(u, 63), Bit.and(v, 255))
+partial def sum(b: Bytes, i: u64, x: u64) : u64 := if i >= byteLen(b) then x else sum(b, i + 1, Bit.add(Bit.mul(x, 31), byteGet(b, i)))
+{MAIN}
+  let c := turn(turn(turn(byteBuf(65), Bit.and(p, 63), q), Bit.and(p, 63), n), Bit.and(q, 63), p);
+  let r := sum(byteBufBytes(c), 0, n);
+  let z := byteBufDrop(c);
+  r''', '''
+  uint8_t w[65] = {0};
+  u64 r = n, A[3][2] = {{p & 63, q}, {p & 63, n}, {q & 63, p}};
+  for (int k = 0; k < 3; k++) {
+    u64 i = A[k][0], x = A[k][1];
+    if (i >= 63) continue;
+    u64 u = w[i];
+    w[i + 1] = x; w[i] = u ^ 90;
+    u64 v = w[x & 63] + w[64];
+    w[64] = i + u; w[u & 63] = v;
+  }
+  for (int k = 0; k < 65; k++) r = r * 31 + w[k];
+  return r;'''),
+    # Lengths, capacities and truncation inside of expressions, and two buffers that change places.
+    'buffer_header': (f'''
+partial def cut(b: ByteBuf, x: u64) : ByteBuf :=
+  let l := byteBufLen(b);
+  let k := if x % 2 = 0 then l else byteBufCap(b);
+  if l < 65 || k < l then b else
+  let u := byteBufGet64(b, 1);
+  let c := byteBufTrunc(byteBufSet64(b, 1, Bit.add(k, u)), l - 1);
+  let v := Bit.add(byteBufLen(c), Bit.mul(byteBufCap(c), 256));
+  if byteBufLen(c) < 24 then c else (let w := Bit.add(v, Bit.mul(byteBufGet64(c, 1), 3)); byteBufSet64(c, 2, w))
+partial def swap(b: ByteBuf, c: ByteBuf, i: u64, x: u64) : ByteBuf :=
+  if byteBufLen(b) < 64 || byteBufLen(c) < 64 || i > 7 then (let z := byteBufDrop(c); b) else
+  let u := byteBufGet64(b, i);
+  let d := byteBufSet64(b, Bit.and(byteBufGet64(c, i), 7), Bit.add(byteBufGet64(c, 2), Bit.add(x, byteBufLen(c))));
+  let e := byteBufSet64(c, i, Bit.add(byteBufGet64(d, i), Bit.xor(u, x)));
+  if x % 3 = 0 then (let z := byteBufDrop(d); e) else (let z := byteBufDrop(e); d)
+partial def sum(b: Bytes, i: u64, x: u64) : u64 := if i >= byteLen(b) / 8 then x else sum(b, i + 1, Bit.add(Bit.mul(x, 31), byteGet64(b, i * 8)))
+{MAIN}
+  let c := cut(cut(byteBuf(66 + n % 8), n), p);
+  let d := cut(byteBuf(80), q);
+  let e := swap(c, d, Bit.and(q, 7), p);
+  let r := sum(byteBufBytes(e), 0, byteBufLen(e));
+  let z := byteBufDrop(e);
+  r''', '''
+  u64 w[2][10] = {{0}}, l[2] = {66 + n % 8, 80}, cap[2] = {66 + n % 8, 80}, X[3] = {n, p, q}, i = q & 7;
+  for (int t = 0; t < 3; t++) {
+    u64 *v = w[t / 2], h = t / 2, k = X[t] % 2 ? cap[h] : l[h];
+    if (l[h] < 65) continue;
+    v[1] += k; l[h]--;
+    v[2] = l[h] + cap[h] * 256 + v[1] * 3;
+  }
+  u64 u = w[0][i];
+  w[0][w[1][i] & 7] = w[1][2] + p + l[1];
+  w[1][i] = w[0][i] + (u ^ p);
+  int s = p % 3 == 0;
+  u64 r = l[s];
+  for (u64 k = 0; k < l[s] / 8; k++) r = r * 31 + w[s][k];
+  return r;'''),
+    # Parameters in the registers that they came in: before a call on one of two ways, and not after it.
+    'buffer_args': (f'''{FAR}
+partial def one(b: Bytes, x: u64, y: u64, z: u64, v: u64, w: u64, s: u64, t: u64) : u64 :=
+  if x < y then Bit.add(Bit.xor(far(y, z, x), v), Bit.add(w, Bit.mul(s, t))) else
+  if v > w then (let u := far(Bit.sub(z, y), w, Bit.add(t, s)); Bit.add(u, Bit.add(Bit.xor(x, y), Bit.add(Bit.mul(z, 3), byteLen(b))))) else
+  Bit.add(Bit.mul(Bit.xor(x, t), 5), Bit.sub(Bit.add(y, s), Bit.xor(z, Bit.add(v, w))))
+{MAIN}
+  Bit.add(Bit.mul(one(b, n, p, q, f, g, 3, p), 7), Bit.add(Bit.mul(one(a, q, n, p, g, f, q, 9), 5), one(b, p, p, n, 1, n, q, f)))''', '''
+  u64 A[3][8] = {{b->n, n, p, q, f, g, 3, p}, {a->n, q, n, p, g, f, q, 9}, {b->n, p, p, n, 1, n, q, f}}, K[3] = {7, 5, 1}, r = 0;
+  for (int k = 0; k < 3; k++) {
+    u64 *c = A[k], x = c[1], y = c[2], z = c[3], v = c[4], w = c[5], s = c[6], t = c[7];
+    r += K[k] * (x < y ? (far(y, z, x) ^ v) + w + s * t : v > w ? far(z - y, w, t + s) + (x ^ y) + z * 3 + c[0]
+                 : (x ^ t) * 5 + y + s - (z ^ v + w));
+  }
+  return r;'''),
+    # A new Stat is 64 bytes of the frame that are cleared through a pointer, next to stored parameters.
+    'buffer_stat': (f'''
+partial def look(x: u64, y: u64, z: u64, w: u64) : u64 :=
+  let s := statNew();
+  let t := Bit.add(Bit.mul(x, 3), statSize(s));
+  let u := Bit.xor(Bit.add(z, statBlocks(s)), Bit.mul(w, 5));
+  if statKind(s) = 0 then Bit.add(Bit.mul(t, y), Bit.add(u, statMtime(s))) else Bit.sub(x, t)
+{MAIN}
+  Bit.add(look(p, q, n, 7), Bit.mul(look(q, n, 11, p), 9))''', '''
+  return p * 3 * q + (n ^ 35) + (q * 3 * n + (11 ^ p * 5)) * 9;'''),
 }
 
 # Three slices, two counters and two words, with a let that can lose its register.
@@ -1091,6 +1440,10 @@ static u64 turn(u64 k, u64 x, u64 acc) {
   for (; k; k--, x++) { double y = D(x & 255 | U(1)) * 3; acc = acc * 3 + ((y + y < 3 ? 7 : y > 3 ? 5 : 6) ^ U(y - y * 0.5)); }
   return acc;
 }
+// What byteBuf and byteBufDrop call, with the header that the compiled code reads and writes.
+typedef struct { uint8_t *data; u64 len, cap; } Buf;
+@ABI@Buf *fire_os_buf_alloc(u64 n) { Buf *b = malloc(sizeof *b); *b = (Buf){calloc(1, n + 1), n, n}; return b; }
+@ABI@u64 fire_os_buf_free(Buf *b) { free(b->data); free(b); return 0; }
 #define ARGS const Slice *a, const Slice *b, const Slice *m, u64 n, u64 p, u64 q, u64 f, u64 g
 @FUNCTIONS@
 typedef Res (@ABI@*Run)(ARGS);
@@ -1193,6 +1546,9 @@ MUTATIONS = [
     ('xloop.fire', 'let b:=xlPN(249,a9(233))+xlRs(S);true', 'let b:=xlPN(249,a9(233));true', 'native', 'last'),
     ('xloop.fire', '+put(275,C)+xlRs(S);', '+put(275,C);', 'native', 'length'),
     ('xloop.fire', 'xlXm(v)&&!xlLR(cell(241),v)then', 'xlXm(v)then', 'native', 'alias_in_arm'),
+    ('xloop.fire', 'let Q:=xlHold(o);let B', 'let Q:=cell(259);let B', 'native', 'buffer_value_if'),
+    ('xloop.fire', 'e,f,a,b,d,if byte then 0 else 3)', 'e,f,a,b,d,if byte then 0 else 1)', 'native', 'axpy_buffer_words'),
+    ('xloop.fire', '||cell(269)=c+4 then 0', ' then 0', 'native', 'state_or'),
     ('xloop.fire', 'let a:=if xlXm(r)then xlSBt(240,r-16)else 0;xlLv(', 'let a:=0;xlLv(', 'native', 'used_alias'),
     ('xloop.fire', 'let z:=bF(h,0);let G', 'let z:=bF(0,0);let G', 'native', 'compare_as_argument'),
     ('xloop.fire', '&&xlWA(xl2(f),xl2(d),xl7(r),e)then', ' then', 'native', 'wrap_swap'),
@@ -1228,11 +1584,12 @@ MUTATIONS = [
     ('xloop.fire', 'if i>8 then 32 else if i<3 then i else', 'if i>8 then 32 else if i<3 then 0 else', 'native', 'call_many'),
     ('xloop.fire', 'if!xlToAbi(xl5(e),n+1)then false else let d:=bB(n);let c:=if d>=8 then a7(65)else 0;let f:=a7(88+d%8);true', 'let d:=bB(n);let c:=if d>=8 then a7(65)else 0;let f:=a7(88+d%8);xlToAbi(xl5(e),n+1)', 'native', 'call_swaps'),
     # The general path: where a branch lands, free registers, order, two roundings, old parameters.
-    ('scalar.fire', 'if pc()=e||pc()=cell(209)then 0 else rtHalf', 'if pc()=e then 0 else rtHalf', 'linux-arm64', 'general_merge'),
+    ('scalar.fire', 'if pc()=e||pc()=cell(209)then 0 else wordAt', 'if pc()=e then 0 else wordAt', 'linux-arm64', 'general_merge'),
     ('frame.fire', 'else if c then aW(e,r)else aB(e,r)', 'else if c then aW(e,8)else aB(e,8)', 'linux-arm64', 'general_many'),
     ('frame.fire', '(!a&&cgAll(e))', '(!a&&cgOK(e))', 'linux-arm64', 'general_order'),
     ('bytebuf.fire', 'let u:=if cell(264)=0 then b else 0;', 'let u:=b;', 'linux-arm64', 'general_float'),
     ('generate.fire', '(if w=(o!=15||!z)then', '(if w then', 'linux-arm64', 'general_tests'),
+    ('arm.fire', 'if a>=pc()then 0 else let f', 'let f', 'linux-arm64', 'first_branch'),
     ('frame.fire', 'let b:=cgReads(n,h);', 'let b:=false;', 'linux-arm64', 'general_rotate'),
     ('frame.fire', '(b6(e)=h||cgReads(loopScaleOf(e,8),h))', 'b6(e)=h', 'linux-arm64', 'general_scaled'),
     ('frame.fire', 'let d:=cgTail(cell(p+2),n,i+1);if b&&!k then aH(i,h)else 0',
@@ -1247,6 +1604,31 @@ MUTATIONS = [
     ('loop.fire', '+lKz(cell(286)))', ')', 'linux-arm64', 'const_registers'),
     ('loop.fire', 'let a:=put(b+3,r+1);lKy(r+1)', 'let a:=put(b+3,r);lKy(r+1)', 'linux-arm64', 'const_pressure'),
     ('loop.fire', '10+(t-17)/2)&&', '10+(h-17)/2)&&', 'linux-arm64', 'const_call'),
+    # Two instructions as one: conditions after a compare with zero, fields, and amounts modulo 64.
+    ('arm.fire', '(if c%16=1||c%16=8 then', '(if c%16=1 then', 'linux-arm64', 'fuse_branches'),
+    ('arm.fire', 'c<1409286160&&c%8<2&&', 'c<1409286160&&', 'linux-arm64', 'fuse_branches'),
+    ('loop.fire', '(if s+g>63 then 63 else s+g-1)', '(s+g-1)%64', 'linux-arm64', 'fuse_fields'),
+    ('loop.fire', '!=63 then b else cell(b+2)', '!=31 then b else cell(b+2)', 'linux-arm64', 'fuse_fields'),
+    # A slot that is still in a register: not behind a label, a write to that register or a call.
+    ('object.fire', 'let l:=put(209,pc());', '', 'linux-arm64', 'general_merge'),
+    ('arm.fire', '(let r:=slotReg(p-1,s,k-1);if r=t then 32 else r)', ' slotReg(p-1,s,k-1)', 'linux-arm64', 'general_many'),
+    ('frame.fire', 'let b:=put(e,emit(a));', 'let b:=put(e,emit(0));', 'linux-arm64', 'general_order'),
+    ('arm.fire', 'if w=0||', 'if w=0||w/67108864=37||', 'linux-arm64', 'general_order'),
+    ('arm.fire', '||q/32%32!=0 then', ' then', 'linux-arm64', 'buffer_stat'),
+    ('arm.fire', 'then c/1024%32 else', 'then t else', 'linux-arm64', 'buffer_args'),
+    # An operand stays in the register that holds its slot, and the next register lies above it.
+    ('frame.fire', 'aZ(if k&&q<r then r-1 else if k then q else r)', 'aZ(if k then r-1 else r)', 'linux-arm64', 'general_many'),
+    # The buffer, the index and the value of a ByteBuf store in registers of their own, and its header words.
+    ('loop.fire', 'let t:=aU(r,s);if s=32', 'let t:=r;if s=32', 'linux-arm64', 'buffer_words'),
+    ('loop.fire', 'aB(cell(b+5),if k<4096 then t else aU(t,i))', 'aB(cell(b+5),t)', 'linux-arm64', 'buffer_bytes'),
+    ('loop.fire', '(if op=99 then cell(e+8)else op-85)', '(if op=99 then cell(e+8)else 1)', 'linux-arm64', 'buffer_header'),
+    # A block that is still in vector registers: same slice, index and registers, and nothing in between that writes them.
+    ('loop.fire', 'if p<q||p<cell(209)then false', 'if p<q then false', 'linux-arm64', 'block_merged'),
+    ('loop.fire', '(k=1&&t!=cell(n)%32&&t!=cell(n)/32)', 'k=1', 'linux-arm64', 'block_index'),
+    ('loop.fire', 'cell(n)=s+i*32&&cell(n+1)=v&&', 'cell(n)/32=i&&cell(n+1)=v&&', 'linux-arm64', 'block_shared'),
+    ('loop.fire', 'let lb:=lTop();', 'let lb:=pc();', 'linux-arm64', 'block_inner'),
+    ('arm.fire', '(a%64=57&&w/4194304%4=1)', '(a%64=57&&w/4194304%4<2)', 'linux-arm64', 'block_stored'),
+    ('arm.fire', 'if w=0||', 'if w=0||w/67108864=37||', 'linux-arm64', 'block_call'),
 ]
 
 
@@ -1257,6 +1639,7 @@ def main() -> int:
     parser.add_argument('--first', type=int, default=0, help='number of the first mutation to run')
     args = parser.parse_args()
     firec = args.firec.resolve()
+    masks.check_mutations(MUTATIONS)
     (ROOT / '.fire-build').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / '.fire-build', prefix='fire-loop-registers-') as td:
         work = Path(td)
@@ -1296,7 +1679,10 @@ def main() -> int:
                 names, sources = list(sets[kind][0]), list(sets[kind][0].values())
                 lines = [' '.join([str(picked.index(int(x.split()[0]))), *x.split()[1:]]) for x in want[kind] if int(x.split()[0]) in picked]
                 for v in run:
-                    bad = difference(build(broken, work, v, [sources[k] for k in picked]), lines, [names[k] for k in picked])
+                    try:
+                        bad = difference(build(broken, work, v, [sources[k] for k in picked]), lines, [names[k] for k in picked])
+                    except masks.CompilerCrash as e:
+                        bad = str(e)
                     assert bad, f'NOT CAUGHT on {v[0]} in {file}: {old!r} -> {new!r}'
                     print(f'CAUGHT {v[0]} {file}: {new!r}: {bad}', flush=True)
     print('OK live values in register loops')

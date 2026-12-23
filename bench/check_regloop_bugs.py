@@ -31,7 +31,8 @@ Covers:
 
 Cross-target object validation covers all 6 targets:
   macos-arm64, linux-arm64, windows-arm64, macos-x64, linux-x64, windows-x64.
-Native differential execution + mutation checks run on macos-arm64 and macos-x64 (Rosetta 2).
+Native differential execution + mutation checks run on every target this host can execute:
+    macos-arm64 and macos-x64 (Rosetta 2) on a Mac, linux-x64 and linux-arm64 (qemu) on Linux.
 Wrong results, timeouts, or invalid objects ALWAYS fail loudly even without --require-regloop.
 """
 from __future__ import annotations
@@ -736,17 +737,17 @@ partial def runCase(queue: ByteBuf, off: Bytes, par: MutBytes, adj: Bytes, count
   bfsOuterLoop(queue, off, par, adj, 99, 0)
 
 partial def main() : u64 :=
-  -- 1. Exact capacity-boundary early stop (run before any byteBufDrop so cap = pLen + 8 = 48).
-  --    5 nodes (pLen = 40), vertex 0 has deg 4 -> [1, 2, 3, 4], queue seeded len = 40, cap = 48.
-  let bOff0 := byteBufSet64(byteBufSet64(byteBufSet64(byteBufSet64(byteBuf(48), 0, 0), 1, 4), 2, 4), 3, 4);
-  let bOff := byteBufSet64(byteBufSet64(bOff0, 4, 4), 5, 4);
+  -- 1. Exact capacity-boundary early stop (run before any byteBufDrop so cap = pLen + 8 = 64, the smallest
+  --    capacity of a buffer). 7 nodes (pLen = 56), vertex 0 has deg 4 -> [1, 2, 3, 4], queue seeded len = 56.
+  let bOff0 := byteBufSet64(byteBufSet64(byteBufSet64(byteBufSet64(byteBuf(64), 0, 0), 1, 4), 2, 4), 3, 4);
+  let bOff := byteBufSet64(byteBufSet64(byteBufSet64(byteBufSet64(bOff0, 4, 4), 5, 4), 6, 4), 7, 4);
   let bAdj := byteBufSet64(byteBufSet64(byteBufSet64(byteBufSet64(byteBuf(32), 0, 1), 1, 2), 2, 3), 3, 4);
-  let bPar := byteBufSet64(byteBufFill(40, 255), 0, 0);
-  let bq0 := byteBufTrunc(byteBuf(48), 0);
+  let bPar := byteBufSet64(byteBufFill(56, 255), 0, 0);
+  let bq0 := byteBufPush64(byteBufPush64(byteBufTrunc(byteBuf(64), 0), 0), 0);
   let bq1 := byteBufPush64(byteBufPush64(byteBufPush64(byteBufPush64(byteBufPush64(bq0, 0), 0), 0), 0), 0);
-  let okCapPre := byteBufCap(bq1) = 48 && byteBufLen(bq1) = 40;
-  let bq := runCase(bq1, byteBufBytes(bOff), byteBufMutBytes(bPar), byteBufBytes(bAdj), 5);
-  let okCap := okCapPre && byteBufLen(bq) = 48 && byteBufCap(bq) = 48
+  let okCapPre := byteBufCap(bq1) = 64 && byteBufLen(bq1) = 56;
+  let bq := runCase(bq1, byteBufBytes(bOff), byteBufMutBytes(bPar), byteBufBytes(bAdj), 7);
+  let okCap := okCapPre && byteBufLen(bq) = 64 && byteBufCap(bq) = 64
     && byteBufGet64(bPar, 1) = 0
     && byteBufGet64(bPar, 2) = 18446744073709551615
     && byteBufGet64(bPar, 3) = 18446744073709551615
@@ -1736,9 +1737,18 @@ def compile_obj(firec: Path, work: Path, name: str, src: str, target: str, args:
     return obj, validate_object(res.stdout, target)
 
 
-def run_native_suite(work: Path, objs: dict[tuple[str, str], Path], target: str) -> None:
-    arch = 'arm64' if target == 'macos-arm64' else 'x86_64'
-    label = 'macos-arm64' if arch == 'arm64' else 'macos-x64 (Rosetta)'
+def run_natively(work: Path, name: str) -> None:
+    """Run the program `name`, already compiled for every target, on each target this host can execute."""
+    for target, cc, launcher in guard_native_targets():
+        exe = work / f'{target}-{name}'
+        subprocess.run([*cc, '-std=c11', '-O2', str(work / f'{target}-{name}.o'), str(ROOT / 'runtime' / 'os.c'),
+                        str(ROOT / 'runtime' / 'heap.c'), '-o', str(exe), '-lpthread'], check=True)
+        r = subprocess.run([*launcher, str(exe)], capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, f'{target} {name} exited {r.returncode}: {r.stdout} {r.stderr}'
+
+
+def run_native_suite(work: Path, objs: dict[tuple[str, str], Path], target: str, cc: list[str], launcher: list[str]) -> None:
+    label = f'{target} ({launcher[0].rsplit("/", 1)[-1]})' if launcher else target
     c_path = work / 'regloop_diff.c'
     c_path.write_text(DIFF_C)
 
@@ -1807,15 +1817,12 @@ def run_native_suite(work: Path, objs: dict[tuple[str, str], Path], target: str)
     ]
     exe = work / f'regloop-diff-{target}'
     subprocess.run(
-        ['cc', '-arch', arch, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-         str(c_path), *link_objs, '-o', str(exe)],
+        [*cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', str(c_path), *link_objs, '-o', str(exe), '-lm'],
         check=True,
     )
-    run_cmd = [str(exe), label]
-    if arch == 'x86_64' and platform.machine() == 'arm64':
-        run_cmd = ['arch', '-x86_64', *run_cmd]
+    run_cmd = [*launcher, str(exe), label]
     try:
-        out = subprocess.check_output(run_cmd, text=True, timeout=15).strip()
+        out = subprocess.check_output(run_cmd, text=True, timeout=120).strip()
     except subprocess.TimeoutExpired as exc:
         raise AssertionError(f'{target}: TIMEOUT (possible loop_swap infinite loop!)') from exc
     print(out, flush=True)
@@ -1823,7 +1830,7 @@ def run_native_suite(work: Path, objs: dict[tuple[str, str], Path], target: str)
 
 
 def run_r7_bytebuf_tests(firec: Path, dis_cmd: list[str], work: Path, missing_r7: list[str], rows: list[str]) -> None:
-    """Compile, audit (6 targets), and execute (native/Rosetta) Round 7 linear ByteBuf loop tests."""
+    """Compile, audit (6 targets), and execute (native, Rosetta or qemu) Round 7 linear ByteBuf loop tests."""
     def helper_body(dis: str, is_x64: bool) -> str:
         raw_lines = dis.splitlines()
         insn_indices = [i for i, l in enumerate(raw_lines) if re.match(r'^\s*[0-9a-fA-F]+:', l)]
@@ -1879,26 +1886,11 @@ def run_r7_bytebuf_tests(firec: Path, dis_cmd: list[str], work: Path, missing_r7
                     missing_r7.append(f'{target}:{name}:promoted-unguarded')
             rows.append(f'  {target:13s} {info["format"]:8s} {name:22s} {info["text_size"]:5d} B  {status}')
 
-        if platform.system() == 'Darwin' and platform.machine() == 'arm64':
-            for target, arch, prefix in (
-                ('macos-arm64', 'arm64', ()),
-                ('macos-x64', 'x86_64', ('arch', '-x86_64')),
-            ):
-                if target == 'macos-x64' and subprocess.run(['arch', '-x86_64', 'true'], capture_output=True).returncode != 0:
-                    continue
-                obj = work / f'{target}-{name}.o'
-                exe = work / f'{target}-{name}'
-                subprocess.run(
-                    ['cc', '-arch', arch, '-std=c11', '-O2', str(obj),
-                     str(ROOT / 'runtime' / 'os.c'), str(ROOT / 'runtime' / 'heap.c'), '-o', str(exe)],
-                    check=True,
-                )
-                r = subprocess.run([*prefix, str(exe)], capture_output=True, text=True, timeout=15)
-                assert r.returncode == 0, f'{target} {name} exited {r.returncode}: {r.stdout} {r.stderr}'
+        run_natively(work, name)
 
 
 def run_r8_tests(firec: Path, dis_cmd: list[str], work: Path, missing_r8: list[str], rows: list[str]) -> None:
-    """Compile, audit (6 targets), and execute (native/Rosetta) Round 8 promoted-ByteBuf inline & nopush loop tests."""
+    """Compile, audit (6 targets), and execute (native, Rosetta or qemu) Round 8 promoted-ByteBuf inline & nopush loop tests."""
     def split_funcs(dis: str, is_x64: bool) -> list[str]:
         raw_lines = dis.splitlines()
         insn_indices = [i for i, l in enumerate(raw_lines) if re.match(r'^\s*[0-9a-fA-F]+:', l)]
@@ -2008,22 +2000,7 @@ def run_r8_tests(firec: Path, dis_cmd: list[str], work: Path, missing_r8: list[s
                         missing_r8.append(f'{target}:{name}:push_pop={len(loop_pp)}')
                 rows.append(f'  {target:13s} {info["format"]:8s} {name:22s} {info["text_size"]:5d} B  {status}')
 
-        if platform.system() == 'Darwin' and platform.machine() == 'arm64':
-            for target, arch, prefix in (
-                ('macos-arm64', 'arm64', ()),
-                ('macos-x64', 'x86_64', ('arch', '-x86_64')),
-            ):
-                if target == 'macos-x64' and subprocess.run(['arch', '-x86_64', 'true'], capture_output=True).returncode != 0:
-                    continue
-                obj = work / f'{target}-{name}.o'
-                exe = work / f'{target}-{name}'
-                subprocess.run(
-                    ['cc', '-arch', arch, '-std=c11', '-O2', str(obj),
-                     str(ROOT / 'runtime' / 'os.c'), str(ROOT / 'runtime' / 'heap.c'), '-o', str(exe)],
-                    check=True,
-                )
-                r = subprocess.run([*prefix, str(exe)], capture_output=True, text=True, timeout=15)
-                assert r.returncode == 0, f'{target} {name} exited {r.returncode}: {r.stdout} {r.stderr}'
+        run_natively(work, name)
 
 
 GUARD_SEN = 1000
@@ -3156,15 +3133,8 @@ def main() -> int:
         for row in rows:
             print(row)
 
-        if platform.system() == 'Darwin' and platform.machine() == 'arm64':
-            run_native_suite(work, objs, 'macos-arm64')
-            rosetta = subprocess.run(['arch', '-x86_64', 'true'], capture_output=True)
-            if rosetta.returncode == 0:
-                run_native_suite(work, objs, 'macos-x64')
-            else:
-                print('SKIP macos-x64 (Rosetta 2 unavailable)')
-        else:
-            print(f'SKIP native Darwin differential suite on {platform.system()} {platform.machine()}')
+        for target, cc, launcher in guard_native_targets():
+            run_native_suite(work, objs, target, cc, launcher)
 
     if missing_opt and args.require_regloop:
         print('FAIL: --require-regloop missing expected register-loop optimizations:', file=sys.stderr)
