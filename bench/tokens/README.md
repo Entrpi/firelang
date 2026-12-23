@@ -53,6 +53,8 @@ The first set, on which library, guide and help were developed (`snippets.py`):
 
 The compiler of the second set is commit `e34e945`. "Fire after" is the version of the commit that adds this table. It removes what stopped the models in the second set (a `def` could not call a loop, `if` between two new buffers, three unclear messages), so the set is no longer held out for it. It brought no saving that this benchmark can show: more tokens with the documentation, more programs right at the first try without it, and both within chance.
 
+The runs paid off in another way. One program of the medium model crashed on a long input: its loop made a temporary buffer in every round, and Fire freed it only after the recursive call, so the stack grew with every line. The fix changes the machine code of 28 of the 338 Fire programs from these runs. Following that up turned up a loop that could read a buffer after it was freed. Both are fixed (`bench/check_moves.py`), and these tables were made before that.
+
 ## Not claimed
 
 One run per model and language, so chance matters: do not read anything into differences under 20%. The authors work on Fire. The runs took place in an agent that also showed the models the `AGENTS.md` of this repository, in every language; it names a few Fire functions and the banned shortcuts, but no syntax. Rule 2 of the prompt was not always kept. Ten runs, nine of them with the small model and seven of them with Fire, changed the text of a program with a line of Python or Perl instead of the editor; three runs started Python with nothing to do. None of them built or ran a program that way. Four runs listed the names of the other folders and opened none. All runs count. The two models that found their way into the old Fire without documentation report that they guessed names in the style of those in `AGENTS.md`; the others had no use for that. Rattle compiles Rust, so its number is that of Rust.
@@ -62,6 +64,6 @@ One run per model and language, so chance matters: do not read anything into dif
 ```sh
 python3 bench/tokens/snippets.py --check          # the references on their own tests
 python3 bench/tokens/snippets.py                  # the text for the model
-python3 bench/tokens/attempt.py NAME SOURCE       # in a run folder with run.json, {"lang": "fire"}; "set": "held_out" for the second set; "set": "held_out" for the second set; "set": "held_out" for the second set
+python3 bench/tokens/attempt.py NAME SOURCE       # in a run folder with run.json, {"lang": "fire"}; "set": "held_out" for the second set; "set": "held_out" for the second set; "set": "held_out" for the second set; "set": "held_out" for the second set; "set": "held_out" for the second set
 python3 bench/tokens/count.py RUNS LOGS --json report.json
 ```

@@ -147,6 +147,28 @@ Keep some of the numbers in a list (ByteBuf) and pass that.
 ? use double quotes for text
 A character is one byte: 'a' or '\n'. For a text write "ab".
 
+? buffers are not scalar operands
+Operators such as = < + are for numbers. For texts: equal(a, b), startsWith(s, t), and append(b, s) to join.
+? expected an identifier
+A name has letters, digits and _ and does not start with a digit. A let binds one name: there are no tuples and no
+patterns.
+? invalid decimal integer
+? invalid hexadecimal integer
+Numbers look like 42, 1_000_000 or 0xFF. They have no sign, no point and no suffix.
+? duplicate declaration
+Every function, type and theorem has its own name, whatever its parameters are. Rename one of the two.
+? declared error is never raised or propagated
+Take the error out of the throws list, or raise it: throw NAME. `try f(x)` without a catch passes on what f
+throws.
+? a function that throws returns
+A function that throws cannot return a ByteBuf. Split the work: one function checks the input and throws, another
+one builds the text and does not throw.
+? cannot prove array index < length
+Test the index first: if i < len(xs) then xs[i] else 0.
+? expected ')'
+Every ( needs its ). Between two values an operator or a comma may be missing.
+? unknown service
+For input, output and files write uses [Io]. That covers print, eprint and readStdin.
 = println printLine puts printf putStrLn writeLine printLn
 print("text\n") writes a text. For a number: print(push(pushNumber(byteBuf(0), x), '\n')).
 = printNumber printU64 printInt printNat putU64 printNum print_u64

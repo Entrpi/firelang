@@ -207,8 +207,9 @@ A miscompile is a program that `fire check` accepts, rightly, and that the compi
 | x86-64 | When one compare decides between a way out and the next round, the round was compiled first and took the names that only the way out uses off the list: `if p > byteLen(a) / 8 then Bit.mul(i % 5, t) else f(...)` gave the register of `t` to the division | Wrong result |
 | x86-64, ARM64 | After 0.0.3.12 only: an owner that one branch of an `if` drops was freed as the kind of owner that the function returns, a `Buffer` as a `ByteBuf` or the other way round | Memory freed with the wrong size, a crash |
 | x86-64, ARM64 | A function that returns a `Buffer` or throws: reading the error was compiled as reading the length, and, after 0.0.3.12, returning the buffer as writing a 3 at index 3 | Wrong result, writes outside a buffer of up to 3 words; the compiler crashed for other targets |
+| x86-64, ARM64, also with `--reference` | A loop that lent its own buffer to its next round, as in `lent(i - 1, mk(i), byteBufBytes(b))`, freed the buffer first | Reads freed memory: another buffer's bytes in place of its own |
 
-All are fixed on the development branch. `bench/check_miscompiled.py` runs 94 programs that were wrong. `bench/check_x64_miscompiles.py`, `bench/check_x64_peephole.py`, `bench/fuzz_regloop.py`, `bench/fuzz_loops.py`, `bench/fuzz_buffers.py` and `bench/fuzz_float.py` look for new ones with random programs. `.github/workflows/codegen.yml` runs them on x86-64 and ARM64 Linux.
+All are fixed on the development branch. `bench/check_miscompiled.py` runs 95 programs that were wrong. `bench/check_x64_miscompiles.py`, `bench/check_x64_peephole.py`, `bench/fuzz_regloop.py`, `bench/fuzz_loops.py`, `bench/fuzz_buffers.py` and `bench/fuzz_float.py` look for new ones with random programs. `.github/workflows/codegen.yml` runs them on x86-64 and ARM64 Linux.
 
 In December 2026, `fuzz_loops.py` ran 2,000 random loops through 0.0.3.12 on each processor, using only what that version accepts: 73 were wrong on x86-64 and 64 on ARM64. The development version then got none of 38,400 wrong on either. After that the fuzzer learned more kinds of loops (32-bit remainders, reads in the call that moves a buffer, more values than registers) and found two more faults on x86-64, both also in 0.0.3.12. Since they were fixed, none of 24,000 has been wrong on either. `fuzz_buffers.py`, for loops over several buffers, took 19,200 runs (a loop on one processor is one run) to find the last three faults, one on x86-64 and two on ARM64, which 0.0.3.12 has as well. None of 48,000 new runs has been wrong since.
 
@@ -222,7 +223,9 @@ The loop with three buffers was found by CI on a real ARM64 processor, not by a 
 
 The fault with `throws` was not in a loop. One of our own examples showed it, by crashing the compiler for targets that no test compiled it for. `bench/check_targets.py` now compiles every program in the repository for all six targets, and compares what the examples print with `--reference`.
 
-In 0.0.3.12, `./firec --reference` avoids most of them: it proves the same and does not use the loop optimizer. It does not avoid the ones with `ctz` and with a `nat` `if`.
+The loop that read freed memory was found by the token benchmark ([`bench/tokens`](bench/tokens/README.md)), not by a fuzzer. A model's program crashed because its loop freed a temporary buffer only after the recursive call and so used stack in every round; the fix for that led to the other fault. The random programs do not draw loops that lend a buffer to their next round. `bench/check_moves.py` has four of them, overwrites every buffer when it is freed, and removes each rule in turn to see that the tests notice.
+
+In 0.0.3.12, `./firec --reference` avoids most of them: it proves the same and does not use the loop optimizer. It does not avoid the ones with `ctz`, with a `nat` `if`, and with a lent buffer.
 
 ## Before relying on it
 

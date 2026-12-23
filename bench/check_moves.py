@@ -3,7 +3,8 @@
 
 An owner that only one arm of an `if` moves is dropped in the other arm. An owner that stands alone among
 the arguments moves at the call, so the other arguments may still read it. A slice bound with `let` stops
-blocking its owner after the last expression that mentions it. The programs print known values
+blocking its owner after the last expression that mentions it. A buffer that no expression moves is freed before
+the self-call that ends its scope, so that a loop stays a loop, unless that call borrows it. The programs print known values
 and give back every buffer exactly once, which a counting layer around the runtime checks on Linux. Every
 program under REJECT would use a buffer after it is gone. Last, the rules are broken one at a time and the
 test has to notice.
@@ -78,6 +79,31 @@ partial def rounds(b: ByteBuf, i: u64, n: u64) : u64 :=
     let x := first(s);
     if i % 2 = 0 then rounds(push(byteBufTrunc(b, 0), Bit.add(x, 3) % 256), i - 1, Bit.add(n, x))
     else let y := byteLen(s); rounds(mk(i), i - 1, Bit.add(n, Bit.add(x, y)))
+-- A buffer for one round, read by the arguments, through a slice, through a slice of a slice, or by an `if`.
+partial def brief(i: u64, n: u64) : u64 := if i = 0 then n else let x := mk(i); brief(i - 1, Bit.add(n, Bit.add(byteBufLen(x), first(byteBufBytes(x)))))
+partial def sliced(i: u64, n: u64) : u64 :=
+  if i = 0 then n
+  else let x := mk(i); let s := byteBufBytes(x); let t := if byteLen(s) > 1 then byteSlice(s, 0, 1) else s; let k := first(t); sliced(i - 1, Bit.add(n, k))
+partial def either(i: u64, n: u64) : u64 :=
+  if i = 0 then n else let x := mk(i); let y := mk(7); if first(byteBufBytes(x)) = 3 then either(i - 1, Bit.add(n, last(y))) else either(i - 1, Bit.add(n, first(byteBufBytes(x))))
+partial def carried(i: u64, b: ByteBuf) : ByteBuf := if i = 0 then b else let x := mk(i); carried(i - 1, join(byteBufTrunc(b, 0), byteBufBytes(x)))
+partial def param(i: u64, b: ByteBuf, n: u64) : u64 := if i = 0 then Bit.add(n, byteBufLen(b)) else param(i - 1, mk(i), Bit.add(n, first(byteBufBytes(b))))
+partial def order(i: u64, b: ByteBuf, n: u64, m: u64) : u64 :=
+  if i = 0 then Bit.add(Bit.mul(m, 1000), Bit.add(n, last(b)))
+  else let x := mk(i); order(i - 1, push(b, first(byteBufBytes(x))), Bit.add(n, 1), Bit.add(m, byteBufLen(x)))
+partial def cells(i: u64, n: u64) : u64 := if i = 0 then n else let x := set(buffer(2), 1, i); cells(i - 1, Bit.add(n, get(x, 1)))
+-- These lend a buffer of this round to the next one, which reads it after making more buffers.
+partial def lent(i: u64, b: ByteBuf, s: Bytes) : u64 :=
+  if i = 0 then (let z := mk(77); if byteBufLen(z) = 3 then first(s) else 0) else lent(i - 1, mk(i), byteBufBytes(b))
+partial def lentName(i: u64, b: ByteBuf, s: Bytes) : u64 :=
+  if i = 0 then (let z := mk(77); if byteBufLen(z) = 3 then first(s) else 0) else let r := byteBufBytes(b); lentName(i - 1, mk(i), r)
+partial def lentBrief(i: u64, s: Bytes) : u64 :=
+  if i = 0 then (let z := mk(77); if byteBufLen(z) = 3 then first(s) else 0) else let x := mk(i); let r := byteBufBytes(x); lentBrief(i - 1, r)
+partial def lentView(i: u64, b: Buffer, v: View) : u64 :=
+  if i = 0 then (let z := set(buffer(1), 0, 77); if get(z, 0) = 77 && len(v) > 0 then get(v, 0) else 0) else lentView(i - 1, set(buffer(1), 0, i), borrow(b))
+partial def lentStart(k: u64) : u64 :=
+  let a := mk(9); let b := set(buffer(1), 0, 9); let s := byteBufBytes(a); let v := borrow(b);
+  if k = 0 then lent(3, mk(8), s) else if k = 1 then lentName(3, mk(8), s) else if k = 2 then lentBrief(3, s) else lentView(3, set(buffer(1), 0, 8), v)
 def view(b: Buffer) : u64
   requires len(b) > 1
 := let v := borrow(b); let x := get(v, 0); let c := set(b, 1, x); get(c, 1)
@@ -114,9 +140,15 @@ def rounds(i):
     return n
 
 
+M = 1000000
 CALLS = {
     'last(shift(mk(9), 2))': 0, 'last(shift(shift(mk(9), 2), 2))': 9, 'alias(mk(9))': 4, 'both(mk(9), mk(8))': 101, 'store(mk(9))': 10,
     'arms(mk(9), 0)': 9, 'arms(mk(9), 9)': 3, 'arms(mk(9), 2)': 12, 'rounds(mk(1), 1000000, 0)': rounds(1000000),
+    'brief(1000000, 0)': 3 * M + sum(i % 200 for i in range(1, M + 1)), 'sliced(1000000, 0)': sum(i % 200 for i in range(1, M + 1)),
+    'either(1000000, 0)': sum(0 if i % 200 == 3 else i % 200 for i in range(1, M + 1)), 'eat(carried(1000000, mk(1)))': 3,
+    'param(1000000, mk(1), 0)': 3 + 1 + sum(i % 200 for i in range(2, M + 1)), 'order(20, mk(1), 0, 0)': 60 * 1000 + 20 + 1,
+    'cells(1000000, 0)': M * (M + 1) // 2,
+    'lentStart(0)': 2, 'lentStart(1)': 2, 'lentStart(2)': 1, 'lentStart(3)': 2,
     'view(set(buffer(2), 0, 6))': 6,
     'unread(mk(1), 0)': 7, 'unread(mk(1), 1)': 3, 'readLast(mk(8), 0)': 11, 'readLast(mk(8), 1)': 3,
     'nest(mk(1), mk(2), 0, 0)': 3, 'nest(mk(1), mk(2), 0, 1)': 2, 'nest(mk(1), mk(2), 1, 0)': 3, 'nest(mk(1), mk(2), 1, 1)': 5,
@@ -164,7 +196,8 @@ REJECT = {
         ('partial def g(b: ByteBuf, s: MutBytes) : u64 := let z := byteBufDrop(b); byteLen(s)\npartial def f(b: ByteBuf) : u64 := g(b, byteBufMutBytes(b))', WRITTEN),
 }
 # Which buffers are alive. Every #eval below returns a number, so none is left at the end.
-COUNT = '''#include <stdint.h>
+COUNT = '''#include <malloc.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -183,11 +216,13 @@ uint64_t __wrap_fire_os_buf_free(void *p) {
     out(p, "free"); memset(b->data, 238, b->len);
     return __real_fire_os_buf_free(p);
 }
+uint64_t __real_fire_heap_drop(void *);
+uint64_t __wrap_fire_heap_drop(void *p) { memset(p, 238, malloc_usable_size(p)); return __real_fire_heap_drop(p); }
 __attribute__((destructor)) static void end(void) {
     if (n || gets < 40) { fprintf(stderr, "%d buffers left of %d\\n", n, gets); fflush(stderr); _Exit(4); }
 }
 '''
-WRAP = ['-Wl,--wrap=fire_os_buf_alloc,--wrap=fire_os_buf_free']
+WRAP = ['-Wl,--wrap=fire_os_buf_alloc,--wrap=fire_os_buf_free,--wrap=fire_heap_drop']
 
 
 def run(firec, arm64, work):
@@ -225,7 +260,12 @@ MUTATIONS = {
     'no drop in the other arm': ('let c:=ownDrop(g+(if a=1 then 4 else 3),f,p);ownState(h,false)', 'ownState(h,false)'),
     'drop before the last read': ('let c:=y0(x,h)!=0||ownUses(p,x,f);', 'let c:=ownUses(p,x,f);'),
     'drop before the last read of a slice': ('let c:=y0(x,h)!=0||ownUses(p,x,f);', 'let c:=y0(x,h)!=0;'),
-    'drop at the end of a loop round': ('if c&&k=7&&g!=5&&g!=9 then', 'if false then'),
+    'drop at the end of a loop round': ('if c&&k=7 then ownDrop', 'if false then ownDrop'),
+    'a buffer of one round is freed after the call': ('&&ownLoops(ce(e+3))then', '&&false then'),
+    'freed before the arguments read it': ('if n then ownLift(x+2,x,l)else', 'if n then l else'),
+    'freed although the call borrows it': ('if ce(a)=5 then!ownNamed(p,ce(a+7),f)else', 'if ce(a)=5 then true else'),
+    'freed although a name still borrows it': ('then ownHold(x,owLCo(f,false,0),p)else p', 'then p else p'),
+    'a loop jumps although the next round borrows': ('put(e+11,if ownLends(a)then 1 else 0)', 'put(e+11,0)'),
     'drop in the arm that moves': ('ownDrop(g+(if a=1 then 4 else 3),f,p)', 'ownDrop(g+(if a=1 then 3 else 4),f,p)'),
     'still alive after the if': ('f,p);ownState(h,false)', 'f,p);ownState(h,true)'),
     'moves are forgotten': ('if a=0 then ownMoves(h,e)else', 'if a=0 then 0 else'),

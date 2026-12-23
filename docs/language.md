@@ -142,7 +142,7 @@ fire build --release   # target/release/hello or hello.exe
 
 ### Loops
 
-Fire has no `while` in checked code. A loop is a `partial def` that calls itself in tail position. The compiler turns it into a jump, so it uses no stack. `partial` means that Fire does not prove that the loop ends.
+Fire has no `while` in checked code. A loop is a `partial def` that calls itself in tail position. The compiler turns it into a jump, so it uses no stack. A buffer that was made for one round is freed before the jump. Only a call that lends a buffer of this round to the next one, as in `go(i - 1, b[0..])`, is a real call, because the buffer has to outlive it. `partial` means that Fire does not prove that the loop ends.
 
 ```fire
 partial def find(b: Bytes, i: u64, c: u64) : u64
@@ -179,7 +179,9 @@ A program that reads input is a loop too. See [`examples/stdin.fire`](../example
 
 Changes after 0.0.3.12 that can affect old programs: a handler after `let` gives a value (add `return` to leave the function), and names of the library are known everywhere, so a misspelled name can mean one of them. Nothing changes for a `def` that is total: only a `def` that calls a loop, which was refused before, counts as partial.
 
-An error of the compiler comes with its place and with help from [`std/help.txt`](../std/help.txt): what the message means, the names closest to an unknown one, and the type of the function in question. `fire check --json` has the same text in `diagnostic`.
+Up to 0.0.3.12 a loop that lent a buffer parameter to its own next round freed the buffer first, so the next round read memory that was gone, in a program that had passed all checks. Such programs should be compiled again.
+
+An error of the compiler comes with its place and, for the common ones, with help from [`std/help.txt`](../std/help.txt): what the message means, the names closest to an unknown one, and the type of the function in question. `fire check --json` has the same text in `diagnostic`.
 
 ### Owned buffers and parallel updates
 
@@ -191,7 +193,7 @@ let output := parMap(buffer(n), input, bump);
 first(borrow(output))
 ```
 
-- `buffer(n)` owns `n` zeroed `u64` words. Binding, passing or returning a `Buffer` moves it. `set(b, i, x)` consumes `b` and returns the updated owner. `drop(b)` consumes it early and returns `0`; otherwise Fire frees remaining owners at scope exit. If only one branch of an `if` moves an owner, the other branch drops it, so it is gone after the `if` either way. `&&` and `||` cannot move an owner. An owner that stands alone among the arguments moves at the call, after all arguments are evaluated: `f(b, len(b))` is fine, `f(set(b, 0, 1), len(b))` is not.
+- `buffer(n)` owns `n` zeroed `u64` words. Binding, passing or returning a `Buffer` moves it. `set(b, i, x)` consumes `b` and returns the updated owner. `drop(b)` consumes it early and returns `0`; otherwise Fire frees remaining owners at scope exit, or before the self-call that ends the scope. If only one branch of an `if` moves an owner, the other branch drops it, so it is gone after the `if` either way. `&&` and `||` cannot move an owner. An owner that stands alone among the arguments moves at the call, after all arguments are evaluated: `f(b, len(b))` is fine, `f(set(b, 0, 1), len(b))` is not.
 - `len(b)` and `get(b, i)` read a named owner or `View`. `borrow(b)` shares read access for a call or the rest of a `let` scope. Views cannot be returned. A loan that a `let` holds ends after the last expression that mentions the view, or a slice made from it: `let v := borrow(b); let x := get(v, 0); set(b, 1, x)` is fine. Fire checks bounds and rejects moves or writes during a loan.
 - `parMap(dst, src, fn)` consumes and returns the destination. It borrows a distinct source of provably equal length. Passing the same buffer twice is rejected.
 - `parMapInPlace(owner, fn)` consumes a unique, unborrowed owner and returns it updated without allocating a second buffer. Each worker reads and writes only its assigned indices. Both maps join all workers before returning.
