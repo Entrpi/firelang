@@ -111,16 +111,17 @@ def launcher():
         path.write_text(text)
 
         def fire(*args):
-            r = subprocess.run([str(ROOT / 'firec'), *map(str, args)], capture_output=True, text=True, timeout=120)
-            return r.returncode, r.stdout, re.sub(r'(?m)^ld: warning.*\n', '', r.stderr)
+            r = subprocess.run([str(ROOT / 'firec'), *map(str, args)], input=text, capture_output=True, text=True, timeout=120)
+            return r.returncode, r.stdout, re.sub(r'(?m)^(ld: warning|proof cache: ).*\n', '', r.stderr)
         note = 'firec: not proved, checked while it runs (byte 45): f: result > 10\n    && result < 20\n'
         found = 'broken: f, line 1\n  x = 0\n  promised: result > 10 && result < 20\n  but the result is 0\n'
         for args, code, out, err in ((['check', path], 0, f'checked {path}\n', note + found), (['test', path], 0, 'f(12) = 12', note + found),
+                                     (['check', '/dev/stdin'], 0, 'checked /dev/stdin\n', note + found), (['check', '--incremental', path], 0, f'checked {path}\n', note + found),
                                      (['build', path, '-o', path.with_suffix('')], 0, 'built ', note), (['run', path], 0, 'f(12) = 12\n', '')):
             got = fire(*args)
             if got[0] != code or out not in got[1] or got[2] != err:
                 return f'{args[0]}: {got}'
-        got = fire('axioms', path)
+        got = fire('axioms', '/dev/stdin')
         if 'proof: verified, except promises that are checked while it runs' not in got[1] or 'fire_os_stop [standard: runtime/os.c]' not in got[1]:
             return f'axioms: {got}'
         got = fire('check', path, '--json')
