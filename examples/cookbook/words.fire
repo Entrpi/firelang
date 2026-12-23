@@ -1,180 +1,74 @@
--- A growable array of u64, like std::vector or Vec: one ByteBuf, 8 bytes per element.
---   wordsMake(n, x)                 n elements, all x; wordsMake(0, 0) is empty
---   wordsPush(v, x), wordsPop(v)    add x at the end; remove the last element
---   wordsSet(v, i, x)               element i becomes x
--- These take the array v and return it. The others read it as b = byteBufBytes(v):
---   wordsLen(b), wordsGet(b, i, d), wordsLast(b, d)    d is the result if there is none
---   wordsLowerBound(b, x)           b in ascending order: the number of elements < x,
---                                   which is also the index of the first element >= x
--- Example: let w := wordsSet(v, i, Bit.add(wordsGet(byteBufBytes(v), i, 0), 1));
--- Setting an element that does not exist and popping an empty array change nothing.
--- Cost: O(1), wordsMake O(n), wordsLowerBound O(log n), whatever the values are.
--- Limit: 2^41 elements. A larger wordsMake is empty, a push beyond it is left out.
--- Fast loops: a loop that only reads should take b: Bytes, then the calls are inlined.
--- In a loop that changes v each call costs a few ns. To avoid that, test
--- i < byteBufLen(v) / 8 and use byteBufGet64(v, i) and byteBufSet64(v, i, x).
+-- Lists of u64, like std::vector or Vec. The library has most of it:
+--   byteBuf(0)                an empty list                    let xs := byteBuf(0);
+--   push64(xs, x)             adds x at the end                push64(xs, 5);
+--   pop(xs)                   removes the last number          pop(xs);
+--   setItem(xs, i, x)         number i becomes x               setItem(xs, 0, 7);
+--   item(xs, i), last(xs)     a number, 0 if it is not there   let x := item(xs, 0);
+--   count(xs)                 how many numbers there are       for i in 0..count(xs) { ... }
+-- pop of an empty list and setItem outside of the list change nothing. sort.fire sorts. The block below adds:
+--   wordsMake(n, x)           n numbers, all x                 let xs := wordsMake(100, 1);
+--   wordsGet(xs, i, d)        number i, or d                   let x := wordsGet(xs, 3, 9);
+--   wordsLast(xs, d)          the last one, or d               let x := wordsLast(xs, 9);
+--   wordsLowerBound(xs, x)    in a sorted list: how many numbers are smaller than x, which is also the place of the
+--                             first one that is not            let i := wordsLowerBound(xs, 5);
+-- In long lists wordsLowerBound is faster than lowerBound of the library, and its result is proved to be a place in xs
+-- or its end.
+-- Cost: O(1), but wordsMake O(n) and wordsLowerBound O(log n).
+-- Limit: 2^41 numbers. A larger wordsMake gives an empty list.
 -- To use it, copy everything above the line "-- Example and test".
 
-partial def wordsFill(v: MutBytes, i: u64, x: u64) : u64 :=
-  if i >= byteLen(v) / 8 then 0
-  else
-    let _ := byteSet64(v, i * 8, x);
-    wordsFill(v, i + 1, x)
+def wordsMake(n: u64, x: u64) : ByteBuf
+  ensures if n > 0x20000000000 then len(result) = 0 else len(result) = n * 8
+:= {
+  let xs := byteBuf(if n > 0x20000000000 then 0 else n * 8);
+  if x != 0 { wordsFill(byteBufMutBytes(xs), x); }
+  xs
+}
+def wordsFill(xs: MutBytes, x: u64) : u64 := {
+  for i in 0..len(xs) / 8 { byteSet64(xs, i * 8, x); }
+  0
+}
 
--- 0x20000000000 is 2^41. That many elements fill the longest ByteBuf, 2^44 bytes.
-partial def wordsMake(n: u64, x: u64) : ByteBuf
-  ensures if n > 0x20000000000 then byteBufLen(result) = 0 else byteBufLen(result) = n * 8
-:= let v := byteBuf(if n > 0x20000000000 then 0 else n * 8);
-  let _ := if x = 0 then 0 else wordsFill(byteBufMutBytes(v), 0, x);
-  v
+def wordsGet(xs: Bytes, i: u64, d: u64) : u64 := if i < count(xs) then item(xs, i) else d
+def wordsLast(xs: Bytes, d: u64) : u64 := wordsGet(xs, count(xs) -% 1, d)
 
-def wordsLen(b: Bytes) : u64 := byteLen(b) / 8
-
-def wordsGet(b: Bytes, i: u64, d: u64) : u64 :=
-  if i < byteLen(b) / 8 then byteGet64(b, i * 8) else d
-
-def wordsLast(b: Bytes, d: u64) : u64 :=
-  if byteLen(b) < 8 then d else byteGet64(b, (byteLen(b) / 8 - 1) * 8)
-
-def wordsSet(v: ByteBuf, i: u64, x: u64) : ByteBuf
-  ensures byteBufLen(result) = byteBufLen(v)
-:= if i < byteBufLen(v) / 8 then byteBufSet64(v, i, x) else v
-
-def wordsPush(v: ByteBuf, x: u64) : ByteBuf
-  ensures byteBufLen(v) <= byteBufLen(result) && byteBufLen(result) <= byteBufLen(v) + 8
-:= if byteBufLen(v) <= 0xffffffffff8 then byteBufPush64(v, x) else v
-
-def wordsPop(v: ByteBuf) : ByteBuf
-  ensures byteBufLen(result) <= byteBufLen(v)
-:= if byteBufLen(v) < 8 then v else byteBufTrunc(v, byteBufLen(v) - 8)
-
--- The result is one of lo .. lo + n. No branch depends on the elements, which is faster.
-partial def wordsSearch(b: Bytes, x: u64, lo: u64, n: u64) : u64
-  requires n <= byteLen(b) / 8 && lo <= byteLen(b) / 8 - n
-  ensures result <= byteLen(b) / 8
-:= if n = 0 then lo
-  else
-    let half := n - n / 2;
-    let mid := lo + half;
-    let next := if byteGet64(b, (mid - 1) * 8) < x then mid else lo;
-    wordsSearch(b, x, next, n - half)
-
-partial def wordsLowerBound(b: Bytes, x: u64) : u64
-  ensures result <= byteLen(b) / 8
-:= wordsSearch(b, x, 0, byteLen(b) / 8)
+-- The result is one of i, ..., i + n. The if becomes no jump, as a processor would guess it wrong half of the time.
+def wordsLowerBound(xs: Bytes, x: u64) : u64
+  ensures result <= len(xs) / 8
+:= {
+  let i := 0;
+  let n := count(xs);
+  while n > 0 {
+    let j := i +% (n +% 1) / 2;
+    if item(xs, j -% 1) < x { i := j; }
+    n /= 2;
+  }
+  min(i, count(xs))
+}
 
 -- Example and test
--- Input: a command on each line, a letter with its numbers. A missing number is 0, lines
--- with another start are skipped.
---   m n x  make n elements x    u x  push    o  pop    s i x  set
+-- Input: a command on each line, a letter with its numbers. A missing number is 0, other lines are skipped.
+--   m n x  make n numbers x    u x  push    o  pop    s i x  set
 -- These print a number:
---   l  length    g i d  get     t d  last    b x  lower bound
+--   l  count    g i d  get     t d  last    b x  lower bound
 -- printf 'u 5\nu 9\ng 1 0\nb 6\n' | ./words
 -- prints 9 1
+def runWords(s: Bytes) : ByteBuf := {
+  let xs := byteBuf(0);
+  let b := byteBuf(0);
+  for line in lines(s) {
+    let c := at(line, 0);
+    let x, y := items(numbers(line));
+    if c = 'm' { xs := wordsMake(x, y); }
+    if c = 'u' { push64(xs, x); }
+    if c = 'o' { pop(xs); }
+    if c = 's' { setItem(xs, x, y); }
+    if c = 'l' { append(b, f"{count(xs)}\n"); }
+    if c = 'g' { append(b, f"{wordsGet(xs, x, y)}\n"); }
+    if c = 't' { append(b, f"{wordsLast(xs, x)}\n"); }
+    if c = 'b' { append(b, f"{wordsLowerBound(xs, x)}\n"); }
+  }
+  b
+}
 
--- Input and output, the same in all six files. readSome and writeSome return 0 at the end of
--- the file and after an error.
-def readSome(dst: MutBytes) : u64 uses [Io]
-  ensures result <= byteLen(dst)
-:= try Io.read(Io.stdin, dst)
-  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
-
-def writeSome(s: Bytes) : u64 uses [Io]
-  ensures result <= byteLen(s)
-:= try Io.write(Io.stdout, s)
-  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
-
-partial def readAll(b: ByteBuf) : ByteBuf uses [Io] :=
-  let n := byteBufLen(b);
-  if n > 1000000000 then b
-  else
-    let g := byteBufGrow(b, n + 65536);
-    let got := readSome(byteBufMut(g, n, n + 65536));
-    let t := byteBufTrunc(g, n + got);
-    if got = 0 then t else readAll(t)
-
--- True when all of s[at..] was written.
-partial def writeAll(s: Bytes, at: u64) : bool uses [Io]
-  requires at <= byteLen(s)
-:= if at = byteLen(s) then true
-  else
-    let n := writeSome(byteSlice(s, at, byteLen(s)));
-    if n = 0 then false else writeAll(s, at + n)
-
--- x in decimal, at most k digits. A u64 needs 20.
-partial def pushNumber(b: ByteBuf, x: u64, k: u64) : ByteBuf
-  requires byteBufLen(b) <= 0x80000000000 && k <= 20
-  ensures byteBufLen(result) <= byteBufLen(b) + k
-:= if k = 0 then b
-  else if x < 10 then byteBufPush(b, 48 + x)
-  else byteBufPush(pushNumber(b, x / 10, k - 1), 48 + x % 10)
-
--- Append x and the byte end, 10 for a new line or 32 for a space.
-partial def print(out: ByteBuf, x: u64, end: u64) : ByteBuf :=
-  if byteBufLen(out) > 0x80000000000 then out
-  else byteBufPush(pushNumber(out, x, 20), end)
-
-def digit(c: u64) : bool := c >= 48 && c <= 57
-
--- One past the number that starts at i.
-partial def numberEnd(s: Bytes, i: u64) : u64
-  requires i <= byteLen(s)
-  ensures i <= result && result <= byteLen(s)
-:= if i < byteLen(s) && digit(byteGet(s, i)) then numberEnd(s, i + 1) else i
-
--- Value of the digits s[i..j], modulo 2^64.
-partial def number(s: Bytes, i: u64, j: u64, x: u64) : u64
-  requires i <= j && j <= byteLen(s)
-:= if i = j then x
-  else number(s, i + 1, j, Bit.add(Bit.mul(x, 10), Bit.sub(byteGet(s, i), 48)))
-
--- The end of the line that starts at i: its newline, or the end of s if there is none.
-partial def lineEnd(s: Bytes, i: u64) : u64
-  requires i <= byteLen(s)
-  ensures i <= result && result <= byteLen(s)
-:= if i < byteLen(s) && byteGet(s, i) != 10 then lineEnd(s, i + 1) else i
-
--- Append the numbers of s[i..] to v, 8 bytes each. Any byte that is not a digit separates.
-partial def numbers(s: Bytes, i: u64, v: ByteBuf) : ByteBuf
-  requires i <= byteLen(s)
-:= if i = byteLen(s) || byteBufLen(v) > 0x80000000000 then v
-  else if digit(byteGet(s, i)) then
-    let j := numberEnd(s, i + 1);
-    numbers(s, j, byteBufPush64(v, number(s, i, j, 0)))
-  else numbers(s, i + 1, v)
-
--- Number k = 0, 1, ... of v, or 0 if there are fewer.
-def numberAt(v: Bytes, k: u64) : u64 := if k < byteLen(v) / 8 then byteGet64(v, k * 8) else 0
-
--- The example program
-partial def changeWords(v: ByteBuf, c: u64, x: u64, y: u64) : ByteBuf :=
-  if c = 109 then wordsMake(x, y)  -- m
-  else if c = 117 then wordsPush(v, x)  -- u
-  else if c = 111 then wordsPop(v)  -- o
-  else if c = 115 then wordsSet(v, x, y)  -- s
-  else v
-
-partial def answerWords(b: Bytes, c: u64, x: u64, y: u64, out: ByteBuf) : ByteBuf :=
-  if c = 103 then print(out, wordsGet(b, x, y), 10)  -- g
-  else if c = 116 then print(out, wordsLast(b, x), 10)  -- t
-  else if c = 98 then print(out, wordsLowerBound(b, x), 10)  -- b
-  else if c = 108 then print(out, wordsLen(b), 10)  -- l
-  else out
-
--- Runs the lines of s from i on. v is the array and out the output so far.
-partial def runWords(s: Bytes, i: u64, v: ByteBuf, out: ByteBuf) : ByteBuf :=
-  if i >= byteLen(s) then out
-  else
-    let c := byteGet(s, i);
-    let end := lineEnd(s, i);
-    let line := numbers(byteSlice(s, i, end), 0, byteBuf(0));
-    let x := numberAt(byteBufBytes(line), 0);
-    let y := numberAt(byteBufBytes(line), 1);
-    let _ := byteBufDrop(line);
-    let w := changeWords(v, c, x, y);
-    runWords(s, end + 1, w, answerWords(byteBufBytes(w), c, x, y, out))
-
-partial def main() : u64 uses [Io] :=
-  let input := readAll(byteBuf(0));
-  let out := runWords(byteBufBytes(input), 0, wordsMake(0, 0), byteBuf(0));
-  if writeAll(byteBufBytes(out), 0) then 0 else 1
+def main() : u64 uses [Io] := print(runWords(readStdin()))

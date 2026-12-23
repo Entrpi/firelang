@@ -264,3 +264,21 @@ def ignored(x: u64) : u64 := {
   x
 }
 #eval ignored(21) -- = 21
+
+-- After else a plain value will do, where the whole if is a value.
+def short1(n: u64) : u64 := if n < 5 { let x := n * 2; x + 1 } else 0
+#eval short1(3) -- = 7
+#eval short1(5) -- = 0
+def short2(n: u64) : u64 := { let x := if n < 5 { 1 } else if n < 7 { 2 } else n +% 100; x }
+#eval short2(3) -- = 1
+#eval short2(6) -- = 2
+#eval short2(7) -- = 107
+def short3(b: ByteBuf, n: u64) : ByteBuf := if n < 5 { push(b, 1); push(b, 2) } else b
+#eval len(short3(byteBuf(3), 1)) -- = 5
+#eval len(short3(byteBuf(3), 6)) -- = 3
+def short4(n: u64) : u64 := { let x := 1; if n < 5 { return 2; } else x + 4 }
+#eval short4(3) -- = 2
+#eval short4(6) -- = 5
+def short5(n: u64) : bool := { let x := if n < 5 { true } else n = 9; x }
+#eval if short5(9) then 1 else 0 -- = 1
+#eval if short5(8) then 1 else 0 -- = 0

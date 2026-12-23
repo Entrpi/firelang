@@ -14,6 +14,14 @@ def pNo(a,b):=if ce(7)=0||ce(357)!=0 then 0 else let c:=say("fire-proof ");let d
 def neByt(b):=let a:=sys_calloc(1,b);if a=0 then aC(0,"out of memory")else a
 -- ce(n) reads arena cell n. Comments and docs write cell(n).
 def ce(a):=if a>=8388608 then aC(0,"invalid arena read")else rtLoad(rtRoot()+a*8)
+-- e2(a) is entry 2 of the record a, the first child of an expression. They are read so often that these names save 5 KB.
+def e2(a):=ce(a+2)
+def e3(a):=ce(a+3)
+def e1(a):=ce(a+1)
+def e4(a):=ce(a+4)
+def e5(a):=ce(a+5)
+def e6(a):=ce(a+6)
+def e7(a):=ce(a+7)
 def put(a,b):=if a=0||a>=8388608 then aC(0,"invalid arena write")else rtStore(rtRoot()+a*8,b)
 def alloc(b):=let a:=ce(1);if b>8380000-a then aC(0,"compiler arena exhausted")else let c:=put(1,a+b);a
 def source():=ce(2)
@@ -22,16 +30,16 @@ def a4():bool:=ce(4)=1||ce(4)=3
 def src(a):=if a>=size()then 0 else byte(source(),a)
 def pos(a):=ce(a)
 def maTex(c,a,b):bool:=a=length(b)&&sys_memcmp(source()+c,b,a)=0
-def a6(a,b):bool:=maTex(pos(a),ce(a+1),b)
-def same(a,b):bool:=ce(a+1)=ce(b+1)&&sys_memcmp(source()+pos(a),source()+pos(b),ce(a+1))=0
-def toStr(a):=let b:=ce(a+1);let c:=neByt(b+1);sys_memcpy(c,source()+pos(a),b)
+def a6(a,b):bool:=maTex(pos(a),e1(a),b)
+def same(a,b):bool:=e1(a)=e1(b)&&sys_memcmp(source()+pos(a),source()+pos(b),e1(a))=0
+def toStr(a):=let b:=e1(a);let c:=neByt(b+1);sys_memcpy(c,source()+pos(a),b)
 def woDig(a,c,b):=if a=c then b else let d:=src(a);if d=95 then woDig(a+1,c,b)else if b>1844674407370955161||b=1844674407370955161&&d>53 then aC(a,"literal does not fit in u64")else woDig(a+1,c,b*10+d-48)
 def hexOf(c):=if digit(c)then c-48 else if 65<=c&&c<=70 then c-55 else if 97<=c&&c<=102 then c-87 else 16
 def wordHex(a,c,b):=if a=c then b else let d:=hexOf(src(a));if d=16 then wordHex(a+1,c,b)else if b>=1152921504606846976 then aC(a,"literal does not fit in u64")else wordHex(a+1,c,b*16+d)
-def aA(a):=let p:=pos(a);let c:=p+ce(a+1);if c=p then ce(a+2)else if src(p)=39 then(if src(p+1)=92 then lexEscape(src(p+2),p)else src(p+1))else if c>p+2&&src(p+1)=120 then wordHex(p+2,c,0)else woDig(p,c,0)
+def aA(a):=let p:=pos(a);let c:=p+e1(a);if c=p then e2(a)else if src(p)=39 then(if src(p+1)=92 then lexEscape(src(p+2),p)else src(p+1))else if c>p+2&&src(p+1)=120 then wordHex(p+2,c,0)else woDig(p,c,0)
 -- The number that a literal E stands for, and the place of a node E in the source.
-def eN(e):=aA(ce(e+1))
-def eP(e):=pos(ce(e+1))
+def eN(e):=aA(e1(e))
+def eP(e):=pos(e1(e))
 def newSolver(d):=let a:=sys_Z3_mk_config();let b:=sys_Z3_mk_context(a);let c:=sys_Z3_del_config(a);put(d,b)
 def solve(b):=let c:=if ce(154)=0 then newSolver(154)else ce(154);let a:=sys_Z3_eval_smtlib2_string(c,b);if sys_strncmp(a,"unsat",5)=0&&byte(a,5)=10&&byte(a,6)=0 then 1 else if sys_strncmp(a,"sat",3)=0&&byte(a,3)=10&&byte(a,4)=0 then 2 else 0
 def reSou(d,a,b):=if a>b then aC(a,"source exceeds 512 KiB")else let c:=sys_read(0,d+a,b+1-a);if c=0 then a else if c>b+1-a then aC(a,"cannot read input")else reSou(d,a+c,b)
@@ -40,7 +48,7 @@ def aO():bool:=ce(5)>=1&&ce(5)<=3
 def b5():bool:=ce(5)=2||ce(5)=5
 def taMac():bool:=ce(5)=0||ce(5)=3
 def taFil():bool:=ce(5)=0||ce(5)=1||ce(5)=4
-def paDec(a,d,e:bool,f:bool):=if a=0 then if e&&f then 0 else aC(0,"a package needs a definition and a theorem")else let b:=ce(a+1);let c:=length(d);if ce(a)!=1&&ce(a)!=3||ce(a+15)!=0 then aC(pos(b),"packages allow only pure total definitions, refinements and theorems")else if c=0||c+1>=ce(b+1)||src(pos(b)+c)!=46||sys_memcmp(source()+pos(b),d,c)!=0 then aC(pos(b),"expected a qualified declaration in the package namespace")else paDec(ce(a+7),d,e||ce(a)=1,f||ce(a)=3)
+def paDec(a,d,e:bool,f:bool):=if a=0 then if e&&f then 0 else aC(0,"a package needs a definition and a theorem")else let b:=e1(a);let c:=length(d);if ce(a)!=1&&ce(a)!=3||ce(a+15)!=0 then aC(pos(b),"packages allow only pure total definitions, refinements and theorems")else if c=0||c+1>=e1(b)||src(pos(b)+c)!=46||sys_memcmp(source()+pos(b),d,c)!=0 then aC(pos(b),"expected a qualified declaration in the package namespace")else paDec(e7(a),d,e||ce(a)=1,f||ce(a)=3)
 def compileInput(b):=let e:=jA(1,1024,4,b);let c:=524288;let d:=put(2,neByt(c+2));let f:=put(3,reSou(d,0,c));let q:=parseAll();let g:=if ce(6)=0 then 0 else paDec(q,ce(6),false,false);let a:=typeAll(q);let i:=if ce(8)=0 then 0 else proofCacheStart();let j:=if a4()then 0 else proveAll(a);if ce(8)!=0 then proofCacheEnd()else if b=2||b=5 then 0 else let k:=if b=0 then stdOps(a)+foCAl(a)else if b=1 then foldSystemAll(a)else 0;let l:=if b=4 then gridExport(a)else if aO()then xGenerate(a)else generate(a);let m:=if taMac()then writeObject()else xWriteObject();0
 def liNam(b,a):=let c:=byte(b,a);if a>127 then aC(0,"export name too long")else if a>0&&c=0 then let d:=neByt(a+2);let e:=sBt(d,0,95);let f:=sys_memcpy(d+1,b,a);put(258,d)else if leLet(c)||a>0&&digit(c)then liNam(b,a+1)else aC(0,"invalid export name")
 def coArg(a,c):=let b:=if a>=2 then rtLoad(c+8)else 0;let d:=a=3&&qK(b,"--lib")=0;let e:=a=3&&qK(b,"--lib-reference")=0;let f:=a=3&&qK(b,"--system")=0;let k:=if d||e||f then liNam(rtLoad(c+16),0)else 0;let g:=if a=3&&qK(b,"--package")=0 then put(6,rtLoad(c+16))else 0;let h:=if a=2&&qK(b,"--editor")=0 then put(7,1)else 0;let i:=if a=2&&qK(b,"--incremental")=0 then put(8,1)else 0;let j:=if g!=0||h!=0||i!=0 then 2 else if a=1||d then 0 else if f||a=2&&qK(b,"--system")=0 then 1 else if a=2&&qK(b,"--check")=0 then 2 else if a=2&&qK(b,"--system-scalar")=0 then 3 else if a=2&&qK(b,"--grid")=0 then 4 else if a=2&&qK(b,"--explain")=0 then 5 else if e||a=2&&qK(b,"--reference")=0 then 6 else aC(0,"expected --check, --editor, --explain, --reference, --lib, --lib-reference, --system, --system-scalar, or no arguments");sys_exit(compileInput(j))

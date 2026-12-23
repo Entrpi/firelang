@@ -44,14 +44,13 @@ def main(): u64 uses [Io] := {
   `at(s, i)` and `item(xs, i)` are 0 outside.
 - **Buffers**: `push(b, x);` as a statement changes `b`, and so does each function whose first parameter and result are a
   `ByteBuf`: `def line(b: ByteBuf, x: u64): ByteBuf := append(b, f"{x}\n")`, then `line(b, 7);`. Within an
-  expression, `print(push(b, x))`, it takes `b` away. A function that only reads takes `Bytes`; you can pass it a
-  `ByteBuf`, and keep it.
+  expression, `print(push(b, x))`, it takes `b` away. A function that only reads its buffer borrows it, so you keep it.
 - **Parts**: `s[i..j]` is a part of a text, without a copy. Fire has to prove `i <= j` and `j <= len(s)`. It knows that
   `lineEnd`, `wordEnd`, `skipSpace`, `find`, `findText` and `numberEnd` give a place from `i` to `len(s)`, so this needs no test:
   `let e := wordEnd(s, 0); let i := skipSpace(s, e); let t := s[i..wordEnd(s, i)];`. It also follows loops
   like `let j := i; while j < len(s) && s[j] != ',' { j += 1; }`, `while i > 0 { i -= 1; ... s[i] ... }`, `for j in i..i + w`
-  behind a test `i + w <= n`, two ends that meet, and binary search. Only behind other arithmetic, cut:
-  `let j := min(j, len(s));`.
+  behind a test `i + w <= n`, two ends that meet, and binary search. `let b := byteBuf(n);` has `n` bytes, so
+  `for i in 0..n { if b[i] = 0 { set(b, i, 1); } }` is fine. Only behind other arithmetic, cut: `let j := min(j, len(s));`.
   A part cannot be returned: return `i` and `j`, or `f"{t}"`, which is a copy.
 - **Input and output** need `uses [Io]` at the function and all its callers. The result of `main` is the exit status.
 - **Errors**: `def f(x: u64): u64 throws [Empty, Bad(u64)] := { if x = 0 { throw Empty; } ... throw Bad(x); ... }`.
@@ -61,7 +60,8 @@ def main(): u64 uses [Io] := {
 - **Files, arguments, threads**: `let f := try openFile("a.txt") catch _ then return eprint("no a.txt\n");` and
   `readAll(f, byteBuf(0))`. With `uses [Cli, Io]`: `if 1 < Cli.argc() { let name := Cli.arg(1); ... }`.
   `parRows` and `parSum` run a function on all processors, see `fire std thread`.
-- **Recursion** needs `partial def`. Two functions cannot call each other in a circle.
+- **Recursion** needs nothing special: functions may call themselves and each other, also in a loop. It uses the stack,
+  so take a loop for every byte or line of a file.
 - **Contracts**: after the signature `requires i <= len(s)` and `ensures result <= len(s)`. A caller knows only the
   `ensures` of a function with a loop. `theorem small(x: u64) : f(x) < 9 := by decide` is proved for every x.
 
@@ -75,7 +75,7 @@ The library, without an import (`fire std` lists it, `fire std WORD` searches it
 | Walk through text | `lineEnd(s, i)`, `skipSpace(s, i)`, `wordEnd(s, i)`, `find(s, i, c)`, `findText(s, i, t)`: a place, `len(s)` if none |
 | Compare | `equal(s, t)`, `startsWith(s, t)`, `compare(s, t)`: 0 less, 1 equal, 2 greater |
 | Build text | `byteBuf(0)`, `push(b, c)`, `append(b, s)`, `pushMany(b, c, n)`, `setAt(b, i, c)` |
-| Lists of numbers | `byteBuf(0)`, `push64(xs, x)`, `count(xs)`, `item(xs, i)`, `setItem(xs, i, x)`, `last(xs)`, `pop(xs)` |
+| Lists of numbers | `byteBuf(0)`, `push64(xs, x)`, `count(xs)`, `item(xs, i)`, `setItem(xs, i, x)`, `insertItem(xs, i, x)`, `removeItem(xs, i)`, `last(xs)`, `pop(xs)` |
 | Sort | `sort(xs)`, `sortRows(xs, w)` for rows of w numbers, `sortTexts(s, xs, w)` for texts `s[a..b]` |
 | Search a sorted list | `lowerBound(xs, x)`: how many are less than x, `upperBound(xs, x)`: how many are at most x |
 | Above 64 bits | `mulHigh(a, b)`, `divWide(h, l, d)`, `modWide(h, l, d)`, `mulMod(a, b, m)`, `powMod(a, e, m)`, `pushWide(b, h, l)` |

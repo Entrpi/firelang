@@ -303,3 +303,45 @@ def manyNumbers(n: u64) : u64 := {
 -- byteGet64, byteGet32 and byteLen read a ByteBuf with a name too.
 def reads(x: u64) : u64 := { let b := push64(byteBuf(0), x); if byteLen(b) = 8 then byteGet64(b, 0) +% byteGet32(b, 4) else 1 }
 #eval reads(12884901893)  -- = 12884901896
+
+-- byteBuf(n) needs no proof about n. The program would stop if n were too large, so behind it n + 1 cannot be.
+def room(n: u64) : u64 := { let b := byteBuf(n); len(b) + n + 1 }
+#eval room(5) -- = 11
+#eval room(100000) -- = 200001
+def wider(n: u64) : u64 := { let b := push(byteBuf(2), 9); let c := byteBufGrow(b, n); len(c) * 1000 + at(c, 2) }
+#eval wider(1) -- = 3009
+#eval wider(12) -- = 12009
+def ones(n: u64) : u64 := { let b := byteBufFill(n, 1); let t := 0; for i in 0..n { t += b[i]; } t }
+#eval ones(1234) -- = 1234
+-- With a proof about n the function has a value for theorems too.
+def fewZeros(n: u64) : u64 requires n < 1000 := { let b := byteBuf(n); len(b) }
+theorem fewZerosAll(n: u64) : (if n < 1000 then fewZeros(n) = n else true) := by decide
+-- Functions that call one with such a byteBuf: they know what it promises, and otherwise only its type.
+def sevens(n: u64, x: u64) : ByteBuf ensures len(result) = n := byteBufFill(n, x)
+def middle(n: u64) : u64 := { let b := sevens(n, 7); if n > 9 { b[n / 2] } else 1 }
+#eval middle(5) -- = 1
+#eval middle(50) -- = 7
+def seven(n: u64) : u64 ensures result = 7 := { let b := byteBuf(n); 7 }
+def eleven(n: u64) : u64 := seven(n) + 4
+#eval eleven(3) -- = 11
+def sizes(n: u64) : u64 := { let t := 0; for i in 0..n { if room(i) % 2 = 1 { t += room(i) % 9; } } t }
+#eval sizes(10) -- = 37
+def checkedSize(n: u64) : u64 throws [Odd] ensures result <= n := { let b := byteBuf(n); if n % 2 = 1 then throw Odd else n / 2 }
+def halfOr(n: u64) : u64 := try checkedSize(n) catch Odd then return 99
+#eval halfOr(8) -- = 4
+#eval halfOr(9) -- = 99
+
+-- byteBufCopy may read the buffer that it changes, also where the two parts overlap.
+def is(b: ByteBuf, t: Bytes): bool := equal(b, t)
+def slide(d: u64, s: u64, n: u64): ByteBuf := {
+  let b := append(byteBuf(0), "abcdefgh");
+  if d <= 8 && n <= 8 - d && s <= 8 && n <= 8 - s { byteBufCopy(b, d, b, s, n); }
+  b
+}
+#eval is(slide(2, 0, 6), "ababcdef")  -- = true
+#eval is(slide(0, 2, 6), "cdefghgh")  -- = true
+#eval is(slide(4, 0, 4), "abcdabcd")  -- = true
+#eval is(slide(3, 3, 5), "abcdefgh")  -- = true
+#eval is(slide(8, 8, 0), "abcdefgh")  -- = true
+def ends(b: ByteBuf): ByteBuf requires len(b) > 9 := byteBufCopy(b, len(b) - 3, b[1..5], 1, 3)
+#eval is(ends(append(byteBuf(0), "0123456789")), "0123456234")  -- = true

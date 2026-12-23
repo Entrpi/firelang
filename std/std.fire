@@ -185,6 +185,22 @@ def std.item(xs: Bytes, i: u64) : u64 := if i < len(xs) / 8 then byteGet64(xs, i
 -- The list with number i set to x. Nothing changes if i is outside.
 def std.setItem(xs: ByteBuf, i: u64, x: u64) : ByteBuf := if i < len(xs) / 8 then byteBufSet64(xs, i, x) else xs
 
+-- The list with x as number i, in front of those from i on, or at the end if there are fewer; and without number i.
+-- Both move everything behind i, 32 bytes at a time.
+def std.insertItem(xs: ByteBuf, i: u64, x: u64) : ByteBuf
+  ensures len(result) = len(xs) + 8
+:= {
+  let n := len(xs) / 8;
+  push64(xs, x);
+  if i < n { byteBufCopy(xs, i * 8 + 8, xs, i * 8, (n - i) * 8); byteBufSet64(xs, i, x); }
+  xs
+}
+def std.removeItem(xs: ByteBuf, i: u64) : ByteBuf := {
+  let n := len(xs) / 8;
+  if i < n { byteBufCopy(xs, i * 8, xs, i * 8 + 8, (n - i - 1) * 8); byteBufTrunc(xs, n * 8 - 8); }
+  xs
+}
+
 -- The last number of the list, or 0 if it is empty; and the list without it.
 def std.last(xs: Bytes) : u64 := std.item(xs, len(xs) / 8 -% 1)
 def std.pop(xs: ByteBuf) : ByteBuf := if len(xs) >= 8 then byteBufTrunc(xs, len(xs) - 8) else xs

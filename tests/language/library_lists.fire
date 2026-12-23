@@ -181,3 +181,29 @@ def manyTexts(n: u64) : u64 := {
 }
 #eval manyTexts(6) -- = 1742
 #eval manyTexts(1000) -- = 853516414
+
+-- insertItem puts a number in front of the one at its place, removeItem takes one out. Outside: at the end, and nothing.
+def ten20(): ByteBuf := push64(push64(push64(byteBuf(0), 10), 20), 30)
+#eval is(insertItem(ten20(), 0, 7), "7 10 20 30")  -- = true
+#eval is(insertItem(ten20(), 2, 7), "10 20 7 30")  -- = true
+#eval is(insertItem(ten20(), 3, 7), "10 20 30 7")  -- = true
+#eval is(insertItem(ten20(), 99, 7), "10 20 30 7")  -- = true
+#eval is(insertItem(byteBuf(0), 0, 7), "7")  -- = true
+#eval is(removeItem(ten20(), 0), "20 30")  -- = true
+#eval is(removeItem(ten20(), 1), "10 30")  -- = true
+#eval is(removeItem(ten20(), 2), "10 20")  -- = true
+#eval is(removeItem(ten20(), 3), "10 20 30")  -- = true
+#eval count(removeItem(byteBuf(0), 0))  -- = 0
+-- The new length is known, so this divisor is not 0.
+def share3(xs: ByteBuf, x: u64): u64 := { insertItem(xs, 0, x); x % count(xs) }
+#eval share3(ten20(), 7)  -- = 3
+-- A list that is kept in order by its places has the order of sort.
+def inOrder(n: u64): bool := {
+  let a := byteBuf(0);
+  let b := byteBuf(0);
+  let x := 1;
+  for i in 0..n { x = x *% 6364136223846793005 +% 1442695040888963407; insertItem(a, lowerBound(a, x >> 50), x >> 50); push64(b, x >> 50); }
+  sort(b);
+  equal(a, b)
+}
+#eval inOrder(700)  -- = true

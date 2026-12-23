@@ -1,6 +1,6 @@
 # Compiler tools and benchmarks
 
-[Fire](../README.md) · [Fire language and native compiler](language.md) · [Fire Code](fire-code.md)
+[Fire](../README.md) · [The Fire language](language.md) · [Projects, builds and targets](native.md) · [Fire Code](fire-code.md)
 
 ## Original compiler and developer tools
 

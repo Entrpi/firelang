@@ -34,7 +34,7 @@ def f(p: u64): u64 :=
   len2(if p = 1 then "a" else f"b{p}")
 def len2(s: Bytes): u64 := len(s)
 
-### 1:21 a theorem, a contract or a package cannot call `std.pushNumber`, which is a partial def or calls one, so it may not end
+### 1:21 a theorem, a contract or a package cannot call `std.pushNumber`: it has a loop, calls itself or calls a function that does, so it may not end
 theorem t(p: u64) : len(f"{p}") > 0 := by decide
 
 ### 1:73 cannot move or write a ByteBuf while shared reads are live

@@ -2,7 +2,7 @@
 -- imported printf stub otherwise costs a full 16 KiB Mach-O GOT page.
 -- Keep stdio for the entire program if any evaluation needs it: mixing
 -- buffered and unbuffered stdout could reorder effects or map output.
-def woCon(d):bool:=ce(112)=0&&ce(113)=0&&ce(114)=0&&ce(115)=0&&ce(118)=0&&(d=0||!(ce(d)=4&&(ce(d+13)!=0||ce(d+3)!=1))&&!(ce(d)!=4&&ce(d+15)!=0)&&woCon(ce(d+7)))
+def woCon(d):bool:=ce(112)=0&&ce(113)=0&&ce(114)=0&&ce(115)=0&&ce(118)=0&&(d=0||!(ce(d)=4&&(ce(d+13)!=0||e3(d)!=1))&&!(ce(d)!=4&&ce(d+15)!=0)&&woCon(e7(d)))
 -- write(1, x1, x2) on Darwin. Retry EINTR and short writes. Scratch x9/x10
 -- keep the remaining slice across the trap. No calls into the C runtime.
 def consoleWrite():=let c:=mRg(9,1);let d:=mRg(10,2);let e:=mRg(1,9);let f:=mRg(2,10);let g:=imm(0,1);let h:=imm(16,4);

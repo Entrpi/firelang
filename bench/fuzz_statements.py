@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Random programs with assignments, `if` blocks, `while`, `for`, loops over lines, words, parts, bytes and lists,
-f"..." texts, break, continue, return and throw against the same program in Python, on x86-64, with --reference and on ARM64 (under qemu).
+f"..." texts, break, continue, return, throw, lent buffers and calls of the function itself against the same program in Python, on x86-64, with --reference and on ARM64 (under qemu).
 
 The compiler turns statements into ordinary definitions (bootstrap/stmt.fire), so what can go wrong is the
 meaning: which value a name has behind a block or a loop, what a loop carries, what leaves it, and which facts
@@ -23,6 +23,9 @@ M = (1 << 64) - 1
 RUNTIME = [str(ROOT / 'runtime' / f) for f in ('os.c', 'heap.c', 'float.c')]
 
 
+LENT = 'one, two a\\nthree  b,a,,9 '
+
+
 class Program:
     """One function in both languages. A name has a type: u (number), b (truth value), l (list of
     numbers), t (text, a ByteBuf) or s (a part of a text, which the loop over it has)."""
@@ -34,6 +37,8 @@ class Program:
         self.counters = []                          # of loops that may be over
         self.throws = rng.random() < .3
         self.result = rng.choice('uuullt')
+        self.lent = rng.random() < .35              # a parameter s0: ByteBuf, which the function only reads
+        self.again = 2 if rng.random() < .3 else 0  # places where it may still call itself, q0 times at most
         if self.throws:
             self.result = 'u'
 
@@ -57,6 +62,9 @@ class Program:
         lists = [n for n in scope if n[0] == 'l']
         texts = [n for n in scope if n[0] in 'ts']
         k = r.random()
+        if depth and self.result == 'u' and self.mine() and r.random() < .08:
+            a, b = self.itself(scope), self.number(scope, 0)
+            return f'(if q0 > 0 then {a[0]} else {b[0]})', f'({a[1]} if q0 > 0 else {b[1]})'
         if texts and r.random() < .12:
             n = r.choice(texts)
             if depth and r.random() < .4:
@@ -95,6 +103,24 @@ class Program:
             return f'({a[0]} {o} {c})', f'({a[1]} {"//" if o == "/" else o} {c})'
         a, b, o = self.number(scope, depth - 1), self.number(scope, depth - 1), r.choice(['+%', '-%', '*%', '&', '|', '^'])
         return f'({a[0]} {o} {b[0]})', f'(({a[1]} {o[0]} {b[1]}) & M)'
+
+    def mine(self):
+        """May it call itself here? Only with its own s0: with another text it would take s0, not borrow it."""
+        return self.again > 0 and (not self.lent or self.of('s0') == 's0')
+
+    def itself(self, scope):
+        """A call of the function itself, or of its partner, which calls it."""
+        self.again -= 1
+        name = self.name + self.r.choice(['', 'b'])
+        args = [('q0 -% 1', 'q0 - 1')] + [self.number(scope, 0) for _ in self.params[1:]]
+        if self.lent:
+            args.append(('s0', 's0'))
+        fire, py = (f'{name}({", ".join(a[i] for a in args)})' for i in (0, 1))
+        if self.throws:
+            a, b, n = self.number(scope, 0), self.number(scope, 0), self.new('u')
+            return (f'(try {fire} catch Aa then {a[0]} catch Bb({n}) then {n} ^ {b[0]})',
+                    f'caught(lambda: {py}, lambda: {a[1]}, lambda {n}: {n} ^ {b[1]})')
+        return fire, py
 
     def truth(self, scope, depth=2):
         r = self.r
@@ -207,7 +233,13 @@ class Program:
         for _ in range(r.randint(1, 3 if depth > 1 else 5)):
             k = r.random()
             changeable = [n for n in scope if n[0] in 'ubplt']
-            if r.random() < .07:
+            if self.result != 'u' and self.mine() and r.random() < .15:
+                n, a = self.new(self.result), self.itself(scope)
+                none = 'b""' if self.result == 't' else '[]'
+                self.line(depth, f'let {n} := if q0 > 0 then {a[0]} else byteBuf(0);', f'{n} = {a[1]} if q0 > 0 else {none}')
+                scope.append(n)
+                own.add(n)
+            elif r.random() < .07:
                 self.several(scope, depth, own)
             elif k < .2 and len([n for n in scope if n[0] != 'i']) < 6:
                 kind = r.choice('uuubt')
@@ -379,12 +411,20 @@ class Program:
     def write(self):
         r = self.r
         params = [f'p{i}' for i in range(r.choice([1, 2, 3, 3, 7, 11]))]
+        self.params = ['q0'] * (self.again > 0) + params
+        if self.again and self.throws:              # so that each call has to handle both errors
+            for x, c in ('A', 'Aa'), ('B', 'Bb(p0)'):
+                self.line(1, f'if p0 = {ord(x)}000 {{', f'if p0 == {ord(x)}000:')
+                self.line(2, f'throw {c}; -- throws {x}', f'raise {c}' + '()' * (x == 'A'))
+                self.line(1, '}')
+        if self.again:
+            self.line(1, None, 'tick()')
         self.line(1, 'let l0 := byteBuf(0);', 'l0 = []')
         self.line(1, 'let t0 := byteBuf(0);', 't0 = b""')
-        if self.block(params + ['l0', 't0'], 1, False, 5):  # nothing follows a block that always leaves
-            a = self.final(params + ['l0', 't0'])
+        scope = params + ['l0', 't0'] + ['s0'] * self.lent
+        if self.inside(scope, 1, False, 5):         # nothing follows a block that always leaves
+            a = self.final(scope)
             self.line(1, a[0], f'return {a[1]}')
-        self.params = params
         return self
 
     def text(self, lines=None):
@@ -392,10 +432,16 @@ class Program:
         thrown = {x for x in 'AB' for _, f, _ in lines if f and x in f.partition(' -- throws ')[2]}
         throws = ' throws [' + ', '.join({'A': 'Aa', 'B': 'Bb(u64)'}[x] for x in sorted(thrown)) + ']' if thrown else ''
         t = 'u64' if self.result == 'u' else 'ByteBuf'
-        head = ', '.join(f'{p}: u64' for p in params)
+        plain = ', '.join(f'{p}: u64' for p in params)
+        head = plain + ', s0: ByteBuf' * self.lent
         body = '\n'.join('  ' * d + f for d, f, _ in lines if f is not None)
-        fire = f'def {self.name}({head}): {t}{throws} := {{\n{body}\n}}\n'
-        call = f'{self.name}({", ".join(params)})'
+        partial = 'partial ' if f'{self.name}(' in body and len(body) % 2 else ''     # which says nothing new
+        fire = f'{partial}def {self.name}({head}): {t}{throws} := {{\n{body}\n}}\n'
+        call = f'{self.name}({", ".join(params + ["s0"] * self.lent)})'
+        partner = f'{self.name}b(' in body
+        if partner:
+            fire += f'def {self.name}b({head.replace("ByteBuf", "Bytes")}): {t}{throws} := {{\n  let p0 := p0 ^ 5;\n' \
+                f'  for i in 0..q0 % 3 {{ p0 +%= i; }}\n  {"try " * bool(throws)}{call}\n}}\n'
         if self.result == 'l':
             show = f'let x := {call}; foldAll(x, 0, 7)'
         elif self.result == 't':
@@ -405,13 +451,20 @@ class Program:
                 (' catch Bb(k) then k ^ 222' if 'B' in thrown else '')
         else:
             show = call
-        fire += f'def {self.name}Show({head}): u64 := {show}{";" if len(params) == 2 else ""}\n'
-        py = [f'def {self.name}({", ".join(params)}):']
+        if self.lent:                               # two calls with one buffer, which stays as it is
+            show = show if 'try' in show else f'({show})'
+            show = f'let s0 := append(byteBuf(0), "{LENT}"); let one := {show}; let two := {show}; ' \
+                f'if one = two && equal(s0, "{LENT}") then one else one +% 1'
+        fire += f'def {self.name}Show({plain}): u64 := {show}{";" if len(params) == 2 else ""}\n'
+        py = [f'def {self.name}({", ".join(params + [f"s0=b{chr(34)}{LENT}{chr(34)}"] * self.lent)}):']
         code = [(d, p) for d, _, p in lines if p is not None]
         for i, (d, p) in enumerate(code):
             py.append('    ' * d + p)
             if p.endswith(':') and (i + 1 == len(code) or code[i + 1][0] <= d):
                 py.append('    ' * d + '    pass')
+        if partner:
+            py += [f'def {self.name}b({", ".join(params + ["s0"] * self.lent)}):',
+                   f'    p0 = ((p0 ^ 5) + sum(range(q0 % 3))) & M\n    return {call}']
         return fire, '\n'.join(py) + '\n'
 
     def smaller(self, lines):
@@ -447,6 +500,19 @@ class Aa(Exception):
 
 class Bb(Exception):
     pass
+
+
+class Many(Exception):
+    pass
+
+
+def ticks(left=3000):
+    def tick():
+        nonlocal left
+        left -= 1
+        if left < 0:
+            raise Many()
+    return tick
 
 
 def check(n):
@@ -529,7 +595,7 @@ def case(q, lines, inputs):
     fire, py = q.text(lines)
     space = {'M': M, 'Aa': Aa, 'Bb': Bb, 'check': check, 'caught': caught, 'at': lambda l, i: l[i] if i < len(l) else 0, 'put': put,
              'fold': fold, 'num': num, 'lines': lines_of, 'words': bytes.split, 'split': lambda t, c: t.split(bytes([c])),
-             'bytes': list, 'numbers': numbers, 'items': list, 'first': first}
+             'bytes': list, 'numbers': numbers, 'items': list, 'first': first, 'tick': ticks()}
     exec(py, space)
     return (fire, [f'#eval {q.name}Show({", ".join(map(str, x))})' for x in inputs],
             [shown(caught(lambda: space[q.name](*x), lambda: 111, lambda k: k ^ 222)) for x in inputs])
@@ -581,9 +647,15 @@ def main():
             parts, expect, programs = [], [], {}
             for k in range(a.functions):
                 rng = random.Random(f'{a.seed}/{batch}/{k}')
-                q = Program(rng, f'f{k}').write()
-                inputs = [[rng.choice([0, 1, 2, 5, 9, 100, M, rng.getrandbits(64)]) for _ in q.params] for _ in range(4)]
-                fire, calls, want = case(q, q.lines, inputs)
+                while True:
+                    q = Program(rng, f'f{k}').write()
+                    inputs = [[rng.choice([0, 1, 1, 2] if p == 'q0' else [0, 1, 2, 5, 9, 100, M, rng.getrandbits(64)])
+                               for p in q.params] for _ in range(4)]
+                    try:
+                        fire, calls, want = case(q, q.lines, inputs)
+                        break
+                    except Many:                    # it calls itself too often
+                        pass
                 programs[f'f{k}'] = q, inputs
                 c = subprocess.run([a.firec, '--check'], input=(PRE + fire + std).encode(), capture_output=True)
                 if not c.returncode:                # --check does not lay out the stack

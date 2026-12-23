@@ -2,11 +2,11 @@
 def cgDigits(p,i,end,n):=if i=end then n else if src(i)=95 then cgDigits(p,i+1,end,n)else let a:=sBt(p,n,src(i));cgDigits(p,i+1,end,n+1)
 -- Generated status constants have no decimal source span.
 def cgNDe(p,n):=let i:=if n<10 then 0 else cgNDe(p,n/10);let a:=sBt(p,i,48+n%10);i+1
-def cgNatText(p,t):=if ce(t+1)=0 then cgNDe(p,aA(t))else cgDigits(p,pos(t),pos(t)+ce(t+1),0)
-def cgNumber(t,dst):=if dst>=16384 then imm(dst-16384,aA(t))else if dst<4096 then let v:=imm(9,aA(t));aH(9,dst)else let a:=aE(0,dst);if!b5()&&ce(t+1)<20 then let b:=imm(1,aA(t));eXt("__gmpz_set_ui")else let c:=neByt(ce(t+1)+21);let n:=cgNatText(c,t);let d:=literal(1,c,n);let e:=imm(2,10);eXt("__gmpz_set_str")
+def cgNatText(p,t):=if e1(t)=0 then cgNDe(p,aA(t))else cgDigits(p,pos(t),pos(t)+e1(t),0)
+def cgNumber(t,dst):=if dst>=16384 then imm(dst-16384,aA(t))else if dst<4096 then let v:=imm(9,aA(t));aH(9,dst)else let a:=aE(0,dst);if!b5()&&e1(t)<20 then let b:=imm(1,aA(t));eXt("__gmpz_set_ui")else let c:=neByt(e1(t)+21);let n:=cgNatText(c,t);let d:=literal(1,c,n);let e:=imm(2,10);eXt("__gmpz_set_str")
 -- A decimal literal shorter than 20 bytes fits unsigned long on LP64 only.
 -- Use GMP's *_ui entry points without allocating a temporary mpz_t.
-def cgSmallNat(e):bool:=let b:=ce(e+3);!b5()&&ce(e)>=10&&ce(e)<=20&&ce(b)=1&&ce(b+6)=3&&ce(ce(b+1)+1)<20
+def cgSmallNat(e):bool:=let b:=e3(e);!b5()&&ce(e)>=10&&ce(e)<=20&&ce(b)=1&&e6(b)=3&&ce(e1(b)+1)<20
 def cgNatArg(b,reg,small:bool):=if small then imm(reg,eN(b))else aE(reg,b6(b))
 def cgNatOp(op,dst,a,b,small:bool):=if op>=15 then let x:=aE(0,a);let y:=cgNatArg(b,1,small);let c:=eXt(if small then"__gmpz_cmp_ui"else"__gmpz_cmp");
 -- sxtw x0,w0

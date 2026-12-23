@@ -1,146 +1,143 @@
--- An ordered map from u64 to u64: keys can be visited in ascending order. Every key and
--- every value is allowed.
---   ordNew()                              an empty map; byteBuf(0) is one too
---   ordSet(m, k, v), ordRemove(m, k)      take the map m and return it
--- The others read it as b = byteBufBytes(m). A place is a number above 0 that stays good
--- until its key is removed; 0 means that there is no such key:
---   ordSize(b), ordGet(b, k, none)        number of keys; value of k, or none
---   ordFind(b, k)                         place of k
---   ordAtLeast(b, k), ordAtMost(b, k)     place of the first key >= k, of the last key <= k
---   ordNext(b, p), ordPrev(b, p)          place after p, before p
---   ordKey(b, p), ordVal(b, p)            key and value at place p; 0 at place 0
--- The first place is ordAtLeast(b, 0), the last ordAtMost(b, 0xffffffffffffffff). A walk:
---   partial def sum(b: Bytes, p: u64, s: u64) : u64 :=    -- start with p = ordAtLeast(b, 0)
---     if p = 0 then s else sum(b, ordNext(b, p), Bit.add(s, ordVal(b, p)))
--- Cost: a treap, O(log n) for each call on average, in any order of insertion. ordNext and
--- ordPrev search from the root each time. The hash is fixed: someone who chooses the keys
--- can turn the tree into a list, and then each call takes O(n).
--- Memory: 32 bytes per key; places of removed keys are used again, but none is given back.
--- Limit: 5 * 10^11 keys, ordSet leaves out more.
+-- An ordered map from u64 to u64: its keys can be visited in ascending order. Every key and every value is allowed.
+--   ordNew()                  an empty map                         let m := ordNew();
+--   ordSet(m, key, value)     key gets this value                  ordSet(m, 5, 7);
+--   ordRemove(m, key)         nothing if key is not there          ordRemove(m, 5);
+--   ordGet(m, key, default)   the value of key                     let x := ordGet(m, 5, 0);
+--   ordSize(m)                the number of keys                   let n := ordSize(m);
+-- A place is a number above 0 that stays the same until its key is removed. 0 means that there is no such key:
+--   ordFind(m, key)           the place of key                     if ordFind(m, 5) > 0 { ... }
+--   ordAtLeast(m, k)          the place of the first key >= k      let p := ordAtLeast(m, 5);
+--   ordAtMost(m, k)           the place of the last key <= k       let p := ordAtMost(m, 5);
+--   ordNext(m, p)             the place after p                    p := ordNext(m, p);
+--   ordPrev(m, p)             the place before p                   p := ordPrev(m, p);
+--   ordKey(m, p)              the key at place p, 0 at place 0     let k := ordKey(m, p);
+--   ordVal(m, p)              the value, 0 at place 0              let v := ordVal(m, p);
+-- The sum of all values, for example. To go down, start at ordAtMost(m, 0xffffffffffffffff) and use ordPrev.
+--   let sum := 0;
+--   let p := ordAtLeast(m, 0);
+--   while p != 0 { sum +%= ordVal(m, p); p := ordNext(m, p); }
+-- Cost: O(log n) for each call on average, in any order of insertion. The hash is fixed: someone who chooses the keys
+-- can make each call O(n).
+-- Memory: 32 bytes per key. Places of removed keys are used again, but not given back.
+-- Limit: 5 * 10^11 keys, more new keys are left out.
 -- To use it, copy everything above the line "-- Example and test".
 
--- Keys grow from left to right, and ordHash(key) falls from the root down. Different
--- keys have different hashes, so the shape depends on the keys alone, not their order.
--- The words at 0, 8, 16 are the root, the number of keys and the first free place. A
--- place p is a byte offset: key at p, left child at p + 8, right at p + 16, value at p + 24.
+-- A treap: keys grow from left to right, and ordHash(key) falls from the root down. Different keys have different
+-- hashes, so the shape depends on the keys alone, not on their order of insertion.
+-- Words 0, 1 and 2 are the root, the number of keys and the first free place. Place p is a word: the key is in word p,
+-- the left child in p + 1, the right one in p + 2 and the value in p + 3. A free place holds the next free one.
 def ordNew() : ByteBuf := byteBuf(0)
 
-def ordWord(b: Bytes, p: u64) : u64 :=
-  if byteLen(b) >= 8 && p <= byteLen(b) - 8 then byteGet64(b, p) else 0
-def ordRead(m: MutBytes, p: u64) : u64 :=
-  if byteLen(m) >= 8 && p <= byteLen(m) - 8 then byteGet64(m, p) else 0
-def ordWrite(m: MutBytes, p: u64, x: u64) : u64 :=
-  if byteLen(m) >= 8 && p <= byteLen(m) - 8 then byteSet64(m, p, x) else 0
+def ordHash(k: u64) : u64 := {
+  let h := k *% 0x9e3779b97f4a7c15;
+  (h ^ (h >> 32)) *% 0xbf58476d1ce4e5b9
+}
 
-def ordHash(k: u64) : u64 :=
-  let h := Bit.mul(k, 0x9e3779b97f4a7c15);
-  Bit.mul(Bit.xor(h, Bit.shr(h, 32)), 0xbf58476d1ce4e5b9)
+def ordSize(m: Bytes) : u64 := item(m, 1)
+def ordKey(m: Bytes, p: u64) : u64 := if p = 0 then 0 else item(m, p)
+def ordVal(m: Bytes, p: u64) : u64 := if p = 0 then 0 else item(m, p +% 3)
 
-def ordSize(b: Bytes) : u64 := ordWord(b, 8)
-def ordKey(b: Bytes, p: u64) : u64 := if p = 0 then 0 else ordWord(b, p)
-def ordVal(b: Bytes, p: u64) : u64 := if p = 0 then 0 else ordWord(b, Bit.add(p, 24))
+-- Both go down from the root. best is the closest key so far on the wanted side of k.
+def ordAtLeast(m: Bytes, k: u64) : u64 := {
+  let best := 0;
+  let p := item(m, 0);
+  while p != 0 {
+    let x := item(m, p);
+    if x = k { return p; }
+    if x > k { best := p; }
+    p := item(m, if x < k then p +% 2 else p +% 1);
+  }
+  best
+}
+def ordAtMost(m: Bytes, k: u64) : u64 := {
+  let best := 0;
+  let p := item(m, 0);
+  while p != 0 {
+    let x := item(m, p);
+    if x <= k { best := p; }
+    p := item(m, if x <= k then p +% 2 else p +% 1);
+  }
+  best
+}
 
--- Go down from p; best is the closest key so far on the wanted side of k.
-partial def ordUp(b: Bytes, p: u64, k: u64, best: u64) : u64 :=
-  if p = 0 then best
-  else
-    let x := ordWord(b, p);
-    if x < k then ordUp(b, ordWord(b, Bit.add(p, 16)), k, best)
-    else if x = k then p else ordUp(b, ordWord(b, Bit.add(p, 8)), k, p)
-partial def ordDown(b: Bytes, p: u64, k: u64, best: u64) : u64 :=
-  if p = 0 then best
-  else if ordWord(b, p) > k then ordDown(b, ordWord(b, Bit.add(p, 8)), k, best)
-  else ordDown(b, ordWord(b, Bit.add(p, 16)), k, p)
+def ordFind(m: Bytes, k: u64) : u64 := {
+  let p := ordAtLeast(m, k);
+  if ordKey(m, p) = k then p else 0
+}
+def ordGet(m: Bytes, k: u64, default: u64) : u64 := {
+  let p := ordFind(m, k);
+  if p = 0 then default else ordVal(m, p)
+}
+def ordNext(m: Bytes, p: u64) : u64 := {
+  let k := ordKey(m, p) +% 1;
+  if p = 0 || k = 0 then 0 else ordAtLeast(m, k)
+}
+def ordPrev(m: Bytes, p: u64) : u64 := {
+  let k := ordKey(m, p);
+  if k = 0 then 0 else ordAtMost(m, k - 1)
+}
 
-partial def ordAtLeast(b: Bytes, k: u64) : u64 := ordUp(b, ordWord(b, 0), k, 0)
-partial def ordAtMost(b: Bytes, k: u64) : u64 := ordDown(b, ordWord(b, 0), k, 0)
-partial def ordFind(b: Bytes, k: u64) : u64 :=
-  let p := ordAtLeast(b, k);
-  if ordKey(b, p) = k then p else 0
-partial def ordGet(b: Bytes, k: u64, none: u64) : u64 :=
-  let p := ordFind(b, k);
-  if p = 0 then none else ordVal(b, p)
-partial def ordNext(b: Bytes, p: u64) : u64 :=
-  let k := Bit.add(ordKey(b, p), 1);
-  if p = 0 || k = 0 then 0 else ordAtLeast(b, k)
-partial def ordPrev(b: Bytes, p: u64) : u64 :=
-  let k := ordKey(b, p);
-  if k = 0 then 0 else ordAtMost(b, k - 1)
+def ordSet(m: ByteBuf, k: u64, v: u64) : ByteBuf := {
+  let link := ordLink(m, k, ordHash(k), 0);
+  let p := item(m, link);
+  if p != 0 && ordKey(m, p) = k { return setItem(m, p +% 3, v); }
+  if len(m) = 0 { m := byteBuf(48); }
+  let free := item(m, 2);
+  let new := if free = 0 then len(m) / 8 else free;
+  if free = 0 {
+    if len(m) > 16000000000000 { return m; }
+    m := byteBufGrow(m, len(m) + 32);
+  }
+  ordInsert(byteBufMutBytes(m), link, new, k, v);
+  m
+}
+def ordRemove(m: ByteBuf, k: u64) : ByteBuf := {
+  let link := ordLink(m, k, ordHash(k), 0);
+  let p := item(m, link);
+  if p != 0 && ordKey(m, p) = k { ordDelete(byteBufMutBytes(m), link, p); }
+  m
+}
 
--- Offset of the link to k, or of the link where k belongs. h = ordHash(k).
-partial def ordLink(b: Bytes, at: u64, k: u64, h: u64) : u64 :=
-  let p := ordWord(b, at);
-  if p = 0 then at
-  else
-    let x := ordWord(b, p);
-    if ordHash(x) <= h then at else ordLink(b, Bit.add(p, if x < k then 16 else 8), k, h)
+-- Goes down from link to the word that holds the place of k, or that would hold it if k were there. h is ordHash(k).
+partial def ordLink(m: Bytes, k: u64, h: u64, link: u64) : u64 :=
+  let p := item(m, link);
+  let x := item(m, p);
+  if p = 0 || ordHash(x) <= h then link else ordLink(m, k, h, if x < k then p +% 2 else p +% 1)
 
--- Hang the keys of tree p that are below k at link lo and the others at link hi.
+def ordRead(m: MutBytes, i: u64) : u64 := if i < len(m) / 8 then byteGet64(m, i * 8) else 0
+def ordWrite(m: MutBytes, i: u64, x: u64) : u64 := if i < len(m) / 8 then byteSet64(m, i * 8, x) else 0
+
+-- Puts k and v into the free place p and hangs it at link. What was there becomes its two children.
+def ordInsert(m: MutBytes, link: u64, p: u64, k: u64, v: u64) : u64 := {
+  ordWrite(m, 2, ordRead(m, p));
+  ordWrite(m, 1, ordRead(m, 1) +% 1);
+  ordWrite(m, p, k);
+  ordWrite(m, p +% 3, v);
+  ordSplit(m, ordRead(m, link), k, p +% 1, p +% 2);
+  ordWrite(m, link, p)
+}
+-- Hangs the keys of the tree p that are smaller than k at the link lo and the others at the link hi.
 partial def ordSplit(m: MutBytes, p: u64, k: u64, lo: u64, hi: u64) : u64 :=
-  if p = 0 then
-    let _ := ordWrite(m, lo, 0);
-    ordWrite(m, hi, 0)
-  else if ordRead(m, p) < k then
-    let _ := ordWrite(m, lo, p);
-    ordSplit(m, ordRead(m, Bit.add(p, 16)), k, Bit.add(p, 16), hi)
-  else
-    let _ := ordWrite(m, hi, p);
-    ordSplit(m, ordRead(m, Bit.add(p, 8)), k, lo, Bit.add(p, 8))
+  if p = 0 then (ordWrite(m, lo, 0); ordWrite(m, hi, 0))
+  else if ordRead(m, p) < k then (ordWrite(m, lo, p); ordSplit(m, ordRead(m, p +% 2), k, p +% 2, hi))
+  else (ordWrite(m, hi, p); ordSplit(m, ordRead(m, p +% 1), k, lo, p +% 1))
 
--- Hang trees p and q at link at. All keys of p are below those of q.
-partial def ordJoin(m: MutBytes, at: u64, p: u64, q: u64) : u64 :=
-  if p = 0 then ordWrite(m, at, q)
-  else if q = 0 then ordWrite(m, at, p)
+-- Hangs the children of place p at link and makes p free.
+def ordDelete(m: MutBytes, link: u64, p: u64) : u64 := {
+  ordJoin(m, link, ordRead(m, p +% 1), ordRead(m, p +% 2));
+  ordWrite(m, 1, ordRead(m, 1) -% 1);
+  ordWrite(m, p, ordRead(m, 2));
+  ordWrite(m, 2, p)
+}
+-- Hangs the trees p and q at link. All keys of p are smaller than those of q.
+partial def ordJoin(m: MutBytes, link: u64, p: u64, q: u64) : u64 :=
+  if p = 0 || q = 0 then ordWrite(m, link, p | q)
   else if ordHash(ordRead(m, p)) > ordHash(ordRead(m, q)) then
-    let _ := ordWrite(m, at, p);
-    ordJoin(m, Bit.add(p, 16), ordRead(m, Bit.add(p, 16)), q)
-  else
-    let _ := ordWrite(m, at, q);
-    ordJoin(m, Bit.add(q, 8), p, ordRead(m, Bit.add(q, 8)))
-
--- Fill the free place p and hang it at link at. A free place holds the next free one.
-partial def ordInsert(m: MutBytes, at: u64, p: u64, k: u64, v: u64) : u64 :=
-  let _ := ordWrite(m, 16, ordRead(m, p));
-  let _ := ordWrite(m, 8, Bit.add(ordRead(m, 8), 1));
-  let _ := ordWrite(m, p, k);
-  let _ := ordWrite(m, Bit.add(p, 24), v);
-  let _ := ordSplit(m, ordRead(m, at), k, Bit.add(p, 8), Bit.add(p, 16));
-  ordWrite(m, at, p)
-
-partial def ordDelete(m: MutBytes, at: u64, p: u64) : u64 :=
-  let _ := ordJoin(m, at, ordRead(m, Bit.add(p, 8)), ordRead(m, Bit.add(p, 16)));
-  let _ := ordWrite(m, 8, Bit.sub(ordRead(m, 8), 1));
-  let _ := ordWrite(m, p, ordRead(m, 16));
-  ordWrite(m, 16, p)
-
-partial def ordSet(m: ByteBuf, k: u64, v: u64) : ByteBuf :=
-  let b := byteBufBytes(m);
-  let n := byteLen(b);
-  let at := ordLink(b, 0, k, ordHash(k));
-  let p := ordWord(b, at);
-  let free := ordWord(b, 16);
-  if p != 0 && ordKey(b, p) = k then
-    let _ := ordWrite(byteBufMutBytes(m), Bit.add(p, 24), v);
-    m
-  else if n < 48 then ordSet(byteBuf(48), k, v)
-  else if free = 0 && n > 16000000000000 then m
-  else
-    let g := if free = 0 then byteBufGrow(m, n + 32) else m;
-    let _ := ordInsert(byteBufMutBytes(g), at, if free = 0 then n else free, k, v);
-    g
-
-partial def ordRemove(m: ByteBuf, k: u64) : ByteBuf :=
-  let b := byteBufBytes(m);
-  let at := ordLink(b, 0, k, ordHash(k));
-  let p := ordWord(b, at);
-  if p = 0 || ordKey(b, p) != k then m
-  else
-    let _ := ordDelete(byteBufMutBytes(m), at, p);
-    m
+    (ordWrite(m, link, p); ordJoin(m, p +% 2, ordRead(m, p +% 2), q))
+  else (ordWrite(m, link, q); ordJoin(m, q +% 1, p, ordRead(m, q +% 1)))
 
 -- Example and test
--- Input: a command on each line, a letter with its numbers. A missing number is 0, lines
--- with another start are skipped.
+-- Input: a command on each line, a letter with its numbers. A missing number is 0, other lines are skipped.
 --   s k v  set    r k  remove
 -- These print something; a and b print 0 alone if there is no such key:
 --   g k d  value of k, or d     n  number of keys    m  bytes in use
@@ -148,120 +145,32 @@ partial def ordRemove(m: ByteBuf, k: u64) : ByteBuf :=
 --   v      all keys and values, ascending            w    the same, descending
 -- printf 's 5 7\ns 9 1\ns 2 3\na 6\nr 5\nw\n' | ./ordered
 -- prints 9 1 9 1 2 3
+def runOrdered(s: Bytes) : ByteBuf := {
+  let m := ordNew();
+  let b := byteBuf(0);
+  for line in lines(s) {
+    let c := at(line, 0);
+    let x, y := items(numbers(line));
+    if c = 's' { ordSet(m, x, y); }
+    if c = 'r' { ordRemove(m, x); }
+    if c = 'g' { append(b, f"{ordGet(m, x, y)}\n"); }
+    if c = 'n' { append(b, f"{ordSize(m)}\n"); }
+    if c = 'm' { append(b, f"{len(m)}\n"); }
+    if c = 'a' { pushPlace(b, m, ordAtLeast(m, x)); }
+    if c = 'b' { pushPlace(b, m, ordAtMost(m, x)); }
+    if c = 'v' {
+      let p := ordAtLeast(m, 0);
+      while p != 0 { pushPlace(b, m, p); p := ordNext(m, p); }
+    }
+    if c = 'w' {
+      let p := ordAtMost(m, 0xffffffffffffffff);
+      while p != 0 { pushPlace(b, m, p); p := ordPrev(m, p); }
+    }
+  }
+  b
+}
 
--- Input and output, the same in all six files. readSome and writeSome return 0 at the end of
--- the file and after an error.
-def readSome(dst: MutBytes) : u64 uses [Io]
-  ensures result <= byteLen(dst)
-:= try Io.read(Io.stdin, dst)
-  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+def pushPlace(b: ByteBuf, m: Bytes, p: u64) : ByteBuf :=
+  append(b, if p = 0 then f"0\n" else f"{ordKey(m, p)} {ordVal(m, p)}\n")
 
-def writeSome(s: Bytes) : u64 uses [Io]
-  ensures result <= byteLen(s)
-:= try Io.write(Io.stdout, s)
-  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
-
-partial def readAll(b: ByteBuf) : ByteBuf uses [Io] :=
-  let n := byteBufLen(b);
-  if n > 1000000000 then b
-  else
-    let g := byteBufGrow(b, n + 65536);
-    let got := readSome(byteBufMut(g, n, n + 65536));
-    let t := byteBufTrunc(g, n + got);
-    if got = 0 then t else readAll(t)
-
--- True when all of s[at..] was written.
-partial def writeAll(s: Bytes, at: u64) : bool uses [Io]
-  requires at <= byteLen(s)
-:= if at = byteLen(s) then true
-  else
-    let n := writeSome(byteSlice(s, at, byteLen(s)));
-    if n = 0 then false else writeAll(s, at + n)
-
--- x in decimal, at most k digits. A u64 needs 20.
-partial def pushNumber(b: ByteBuf, x: u64, k: u64) : ByteBuf
-  requires byteBufLen(b) <= 0x80000000000 && k <= 20
-  ensures byteBufLen(result) <= byteBufLen(b) + k
-:= if k = 0 then b
-  else if x < 10 then byteBufPush(b, 48 + x)
-  else byteBufPush(pushNumber(b, x / 10, k - 1), 48 + x % 10)
-
--- Append x and the byte end, 10 for a new line or 32 for a space.
-partial def print(out: ByteBuf, x: u64, end: u64) : ByteBuf :=
-  if byteBufLen(out) > 0x80000000000 then out
-  else byteBufPush(pushNumber(out, x, 20), end)
-
-def digit(c: u64) : bool := c >= 48 && c <= 57
-
--- One past the number that starts at i.
-partial def numberEnd(s: Bytes, i: u64) : u64
-  requires i <= byteLen(s)
-  ensures i <= result && result <= byteLen(s)
-:= if i < byteLen(s) && digit(byteGet(s, i)) then numberEnd(s, i + 1) else i
-
--- Value of the digits s[i..j], modulo 2^64.
-partial def number(s: Bytes, i: u64, j: u64, x: u64) : u64
-  requires i <= j && j <= byteLen(s)
-:= if i = j then x
-  else number(s, i + 1, j, Bit.add(Bit.mul(x, 10), Bit.sub(byteGet(s, i), 48)))
-
--- The end of the line that starts at i: its newline, or the end of s if there is none.
-partial def lineEnd(s: Bytes, i: u64) : u64
-  requires i <= byteLen(s)
-  ensures i <= result && result <= byteLen(s)
-:= if i < byteLen(s) && byteGet(s, i) != 10 then lineEnd(s, i + 1) else i
-
--- Append the numbers of s[i..] to v, 8 bytes each. Any byte that is not a digit separates.
-partial def numbers(s: Bytes, i: u64, v: ByteBuf) : ByteBuf
-  requires i <= byteLen(s)
-:= if i = byteLen(s) || byteBufLen(v) > 0x80000000000 then v
-  else if digit(byteGet(s, i)) then
-    let j := numberEnd(s, i + 1);
-    numbers(s, j, byteBufPush64(v, number(s, i, j, 0)))
-  else numbers(s, i + 1, v)
-
--- Number k = 0, 1, ... of v, or 0 if there are fewer.
-def numberAt(v: Bytes, k: u64) : u64 := if k < byteLen(v) / 8 then byteGet64(v, k * 8) else 0
-
--- The example program
-partial def changeOrdered(m: ByteBuf, c: u64, x: u64, y: u64) : ByteBuf :=
-  if c = 115 then ordSet(m, x, y)  -- s
-  else if c = 114 then ordRemove(m, x)  -- r
-  else m
-
-partial def printPlace(b: Bytes, p: u64, out: ByteBuf) : ByteBuf :=
-  if p = 0 then print(out, 0, 10)
-  else print(print(out, ordKey(b, p), 32), ordVal(b, p), 10)
-
-partial def printUp(b: Bytes, p: u64, out: ByteBuf) : ByteBuf :=
-  if p = 0 then out else printUp(b, ordNext(b, p), printPlace(b, p, out))
-partial def printDown(b: Bytes, p: u64, out: ByteBuf) : ByteBuf :=
-  if p = 0 then out else printDown(b, ordPrev(b, p), printPlace(b, p, out))
-
-partial def answerOrdered(b: Bytes, c: u64, x: u64, y: u64, out: ByteBuf) : ByteBuf :=
-  if c = 103 then print(out, ordGet(b, x, y), 10)  -- g
-  else if c = 110 then print(out, ordSize(b), 10)  -- n
-  else if c = 109 then print(out, byteLen(b), 10)  -- m
-  else if c = 97 then printPlace(b, ordAtLeast(b, x), out)  -- a
-  else if c = 98 then printPlace(b, ordAtMost(b, x), out)  -- b
-  else if c = 118 then printUp(b, ordAtLeast(b, 0), out)  -- v
-  else if c = 119 then printDown(b, ordAtMost(b, 0xffffffffffffffff), out)  -- w
-  else out
-
--- Runs the lines of s from i on. m is the map and out the output so far.
-partial def runOrdered(s: Bytes, i: u64, m: ByteBuf, out: ByteBuf) : ByteBuf :=
-  if i >= byteLen(s) then out
-  else
-    let c := byteGet(s, i);
-    let end := lineEnd(s, i);
-    let line := numbers(byteSlice(s, i, end), 0, byteBuf(0));
-    let x := numberAt(byteBufBytes(line), 0);
-    let y := numberAt(byteBufBytes(line), 1);
-    let _ := byteBufDrop(line);
-    let n := changeOrdered(m, c, x, y);
-    runOrdered(s, end + 1, n, answerOrdered(byteBufBytes(n), c, x, y, out))
-
-partial def main() : u64 uses [Io] :=
-  let input := readAll(byteBuf(0));
-  let out := runOrdered(byteBufBytes(input), 0, ordNew(), byteBuf(0));
-  if writeAll(byteBufBytes(out), 0) then 0 else 1
+def main() : u64 uses [Io] := print(runOrdered(readStdin()))

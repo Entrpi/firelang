@@ -27,9 +27,6 @@ The 8 bytes must be inside. For a list of numbers use item(xs, i) and setItem(xs
 s[i..j] needs a proof of i <= j && j <= len(s). lineEnd(s, i), wordEnd(s, i), find(s, i, c) and
 skipSpace(s, i) promise it for i <= len(s). Else cut it: let j := min(j, len(s)); let t := s[min(i, j)..j]; ...
 A loop keeps the proof if j goes up by one: let j := i; while j < len(s) && s[j] != ',' { j += 1; } ... s[i..j] ...
-? cannot prove ByteBuf length
-The size must be proved to be at most 2^44. For a buffer that grows, start with byteBuf(0) and push or append.
-n zero bytes without a proof: pushMany(byteBuf(0), 0, n).
 ? cannot prove call requirement
 The function says what it needs with `requires`. Test that before the call, or add the same `requires` here.
 ? cannot prove theorem
@@ -41,8 +38,8 @@ the tests in it say. If that is not enough, test the result: if r <= n then r el
 ? solver inconclusive
 The proof is too hard as it stands. Split the function, or test the fact with an `if` instead of proving it.
 ? use of moved
-A parameter of type ByteBuf takes the buffer away. If that function only reads it, write Bytes for the parameter:
-then it is lent and stays yours. A function that changes it returns it: push(b, 1); alone means b := push(b, 1);.
+A function that changes its ByteBuf, gives it back or names it anew takes the buffer away; one that only reads it
+borrows it. A function that changes it returns it, and push(b, 1); alone means b := push(b, 1);.
 In let c := push(b, 1); the buffer has the name c from then on.
 If one branch of an `if` takes the buffer, it is gone behind the `if`: let each branch return a buffer.
 ? while shared reads are live
@@ -73,15 +70,10 @@ There is no truth value for numbers: write x != 0.
 ? expected a named
 len and [i] need a name: let x := ...; len(x).
 ? a theorem, a contract or a package cannot call
-A proof can use a function that always ends: a plain `def` that calls no loop. Everything that loops is partial, print
-and most of the library included. State what a loop promises with `ensures` at the loop, and use that.
-? functions cannot call each other in a circle
-Make them one function with a loop: while i < len(s) { if inText { ... } else { ... } }. Or one partial def with a
-parameter that says which of them runs.
+A proof can use a function that always ends: one without a loop that does not call itself. Print and most of the
+library loop. State what such a function promises with `ensures` in its signature; its callers know that.
 ? begins a definition, but the one before it
 Look at the end of the definition above: a ; or an operator too much, or the last expression is missing.
-? only a partial def can call itself
-Write `partial def` for this function, or a loop: while c { ... }.
 ? the expression before this ends here
 A function is def f(x: u64): u64 := { let y := x / 2; y } or one expression. Look at the end of the line above: a ;
 may be missing between two statements, or a function needs { } around them.
@@ -163,7 +155,7 @@ A contract can use a plain def only, not a partial def or input. State the fact 
 let x := ...; in a block begins another x, which ends with the block. To change the x outside, leave the let out:
 x := x + 1; or x += 1;. A name that begins with _ needs no use.
 ? a loop cannot give away a buffer
-Lend it: a function that only reads it takes Bytes. One that changes it returns it: b := f(b);. To free or give it
+A function that only reads it borrows it. One that changes it returns it: b := f(b);. To free or give it
 away after the first match, leave the loop with break and do it behind the loop.
 ? a contract or theorem cannot use a service
 A contract is checked when the program is compiled, so it can only use its names, `result` and plain functions.

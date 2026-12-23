@@ -23,7 +23,7 @@ FIREC = ROOT / '.fire-build/firec'
 RUNTIME = [ROOT / 'runtime' / f'{n}.c' for n in ('os', 'heap', 'float')]
 LINUX = platform.system() == 'Linux'
 
-BASE = '''partial def eat(b: ByteBuf) : u64 := byteBufLen(b)
+BASE = '''partial def eat(b: ByteBuf) : u64 := if byteBufLen(b) < 100000 then (let c := byteBufPush(b, 1); byteBufLen(c) -% 1) else 100000
 partial def first(s: Bytes) : u64 := if byteLen(s) > 0 then byteGet(s, 0) else 77
 partial def last(b: ByteBuf) : u64 := let n := byteBufLen(b); if n > 0 then byteBufGet(b, n - 1) else 99
 partial def mk(k: u64) : ByteBuf := byteBufSet(byteBuf(3), 0, k % 200)
@@ -173,8 +173,10 @@ REJECT = {
     'moved by the right side of &&': ('partial def f(b: ByteBuf, k: u64) : bool := k > 3 && eat(b) = 0', 'cannot move `b`; use `if`'),
     'moved by an argument, read by the next':
         ('partial def g(a: u64, b: u64) : u64 := a\npartial def f(b: ByteBuf, k: u64) : u64 := g(eat(b), byteBufLen(b))', GONE),
-    'moved twice in one call': ('partial def g(a: ByteBuf, b: ByteBuf) : u64 := 1\npartial def f(b: ByteBuf) : u64 := g(b, b)', GONE),
-    'moved by a later argument': ('partial def g(b: ByteBuf, n: u64) : u64 := n\npartial def f(b: ByteBuf) : u64 := g(b, eat(b))', GONE),
+    'moved twice in one call': ('partial def g(a: ByteBuf, b: ByteBuf) : u64 := Bit.add(eat(a), eat(b))\npartial def f(b: ByteBuf) : u64 := g(b, b)', GONE),
+    'moved by a later argument': ('partial def g(b: ByteBuf, n: u64) : u64 := Bit.add(eat(b), n)\npartial def f(b: ByteBuf) : u64 := g(b, eat(b))', GONE),
+    'lent, and moved by a later argument': ('partial def g(b: ByteBuf, n: u64) : u64 := n\npartial def f(b: ByteBuf) : u64 := g(b, eat(b))', READ),
+    'lent to one and moved by the next': ('partial def g(b: ByteBuf, c: ByteBuf) : u64 := Bit.add(byteBufLen(b), eat(c))\npartial def f(b: ByteBuf) : u64 := g(b, b)', READ),
     'a slice of it in the same call':
         ('partial def g(b: ByteBuf, s: Bytes) : u64 := let z := byteBufDrop(b); first(s)\npartial def f(b: ByteBuf) : u64 := g(b, byteBufBytes(b))', READ),
     'a slice of it appended to it': ('partial def f(b: ByteBuf) : ByteBuf := join(b, byteBufBytes(b))', READ),
@@ -261,9 +263,9 @@ MUTATIONS = {
     'drop before the last read': ('let c:=y0(x,h)!=0||ownUses(p,x,f);', 'let c:=ownUses(p,x,f);'),
     'drop before the last read of a slice': ('let c:=y0(x,h)!=0||ownUses(p,x,f);', 'let c:=y0(x,h)!=0;'),
     'drop at the end of a loop round': ('if c&&k=7 then ownDrop', 'if false then ownDrop'),
-    'a buffer of one round is freed after the call': ('&&ownLoops(ce(e+3))then', '&&false then'),
+    'a buffer of one round is freed after the call': ('&&ownLoops(e3(e))then', '&&false then'),
     'freed before the arguments read it': ('if n then ownLift(x+2,x,l)else', 'if n then l else'),
-    'freed although the call borrows it': ('if ce(a)=5 then!ownNamed(p,ce(a+7),f)else', 'if ce(a)=5 then true else'),
+    'freed although the call borrows it': ('if ce(a)=5 then!ownNamed(p,e7(a),f)else', 'if ce(a)=5 then true else'),
     'freed although a name still borrows it': ('then ownHold(x,owLCo(f,false,0),p)else p', 'then p else p'),
     'a loop jumps although the next round borrows': ('put(e+11,if ownLends(a)then 1 else 0)', 'put(e+11,0)'),
     'drop in the arm that moves': ('ownDrop(g+(if a=1 then 4 else 3),f,p)', 'ownDrop(g+(if a=1 then 3 else 4),f,p)'),

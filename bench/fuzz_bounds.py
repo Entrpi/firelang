@@ -45,6 +45,20 @@ def f(s: Bytes, p: u64, q: u64): u64 := { let i := 0; let k := 0; let t := 0; wh
 def f(s: Bytes, p: u64, q: u64): u64 := { let t := 0; let i := p; let n := len(s); while i < n { t = t ^ s[i]; i += 2; } t }
 def f(s: Bytes, p: u64, q: u64): u64 := { let z := 7; let t := 0; for i in 0..3 { for x in bytes(s) { z = x % 5; } t = t *% 3 +% z; } z +% t }
 def f(s: Bytes, p: u64, q: u64): u64 := { let t := 0; let i := len(s); let j := i; while i > 0 { i -= 1; if s[i] = p { j = i; } } for k in j..len(s) { t += 1; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let t := 0; for i in 0..len(s) { let j := i; while j > 0 { j -= 1; if s[j] > s[i] { t += 1; } } } t }
+def f(s: Bytes, p: u64, q: u64): u64 requires p <= len(s) := { let t := 0; while p > 0 { p -= 1; t = t *% 31 +% s[p]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 requires p <= q && q <= len(s) := { let t := 0; while p < q { t = t *% 31 +% s[p]; p += 1; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let t := 0; if p <= len(s) { while p > 0 { p -= 1; t = t *% 31 +% s[p]; } } t +% p }
+def f(s: Bytes, p: u64, q: u64): u64 := { let lo := 0; let hi := len(s); while lo < hi { let mid := (lo + hi) / 2; if s[mid] < p { lo = mid + 1; } else { hi = mid; } } len(s) - lo }
+def f(s: Bytes, p: u64, q: u64): u64 := { let i := 0; while i < len(s) && s[i] != p { i += 1; } len(s) - i }
+def f(s: Bytes, p: u64, q: u64): u64 := { let n := p % 50; let b := byteBufFill(n, 1); let t := 0; for i in 2..n { if b[i] = 1 { t += 1; let j := i + i; while j < n { set(b, j, 0); j += i; } } } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(q); for i in 0..q { set(b, i, i % 5); } let t := 0; for i in 0..q { t = t *% 3 +% b[i]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let n := len(s); let b := byteBuf(n); for k in 0..n { set(b, k, s[k]); } let i := 0; let j := len(b); while i < j { j -= 1; let x := b[i]; set(b, i, b[j]); set(b, j, x); i += 1; } let t := 0; for k in 0..n { t = t *% 31 +% b[k]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let n := len(s); let b := byteBuf(n); for k in 0..n { set(b, k, s[k]); } for i in 0..n { for j in i + 1..n { if b[j] < b[i] { let x := b[i]; set(b, i, b[j]); set(b, j, x); } } } let t := 0; for k in 0..n { t = t *% 31 +% b[k]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let n := q % 20 + 1; let b := byteBuf(n); set(b, 0, 1); for i in 0..len(s) { for j in 1..n { set(b, j, (b[j - 1] + b[j]) % 7); } } b[n - 1] }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(256); for x in bytes(s) { set(b, x, b[x] + 1); } let t := 0; for i in 97..100 { t = t *% 10 +% b[i]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let n := p % 7 + 2; let b := byteBuf(n * 2); for i in 0..n { set(b, i, i); set(b, i + n, i + 1); } let t := 0; let j := len(b); while j > n { j -= 1; t = t *% 5 +% b[j]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(p); if q < p { set(b, q, 9); return b[q] + b[p - 1]; } len(b) }
 '''.strip().split('\n')
 
 
@@ -54,6 +68,10 @@ class Bad(Exception):
 
 class Long(Exception):
     """The program runs too long to be judged."""
+
+
+class Stop(Exception):
+    """byteBuf(n) stops the program, or needs too much memory for a test."""
 
 
 class Return(Exception):
@@ -118,7 +136,9 @@ class Parser:
             e = self.value()
             s = 'set', a, e if b == '=' else (b[0] + '%', ('name', a), e)     # += and -= wrap
         else:
-            return 'value', self.value()
+            s = 'value', self.value()
+            if self.t[self.i] != ';':
+                return s
         self.eat(';')
         return s
 
@@ -236,6 +256,16 @@ class Machine:
             args = [self.value(a) for a in e[2]]
             if e[1] == 'len':
                 return len(args[0])
+            if e[1] in ('byteBuf', 'byteBufFill'):
+                if args[0] > 100000:
+                    raise Stop
+                return bytearray([*args, 0][1:2] * args[0])
+            if e[1] == 'set':
+                b, i, v = args
+                if i >= len(b):
+                    raise Bad
+                b[i] = v & 255
+                return b
             return {'min': min, 'max': max}[e[1]](*args)
         a, b = self.value(e[1]), self.value(e[2])
         if k == 'index':
@@ -280,6 +310,7 @@ def judge(rng, program):
     """Expected results by input, or 'bad' if an input breaks the program. None: not a program."""
     try:
         body = Parser(program[program.index('{'):] + ['']).block()
+        needs = Parser(program[program.index('requires') + 1:program.index(':=')] + ['']).value() if 'requires' in program else None
         results = {}
         for n in range(90):
             s = bytes(rng.choice(b'abc') for _ in range(rng.choice((0, 1, 2, 3, 4, 5, 6, 9))))
@@ -287,13 +318,15 @@ def judge(rng, program):
                 s = bytes(sorted(s))
             p, q = (rng.choice((0, 1, 2, 3, 4, 5, len(s), len(s) + 1, 97, 98, 196, M - 1, M)) for _ in 'pq')
             m = Machine(s=s, p=p, q=q)
+            if needs and not m.value(needs):
+                continue
             try:
                 v = m.block(body)
             except Return as r:
                 v = r.args[0]
-            except Long:
+            except (Long, Stop):
                 continue
-            if isinstance(v, (bool, bytes)):
+            if isinstance(v, (bool, bytes, bytearray)):
                 return None
             results[s, p, q] = v
         return results

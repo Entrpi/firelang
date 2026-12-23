@@ -6,7 +6,7 @@ def f(): u64 := {
 }
 
 ### 4:17 use of moved ByteBuf; ownership already transferred or dropped
-def size(b: ByteBuf): u64 := len(b)
+def size(b: ByteBuf): u64 := len(push(b, 1))
 def f(): u64 := {
   let b := byteBuf(4);
   size(b) + len(b)
@@ -38,7 +38,7 @@ def add(a: Buffer, b: Buffer): u64 := len(a) +% len(b)
 def f(): u64 := { let b := buffer(4); add(b, b) }
 
 ### 2:40 cannot borrow or move while mutably borrowed
-partial def fill(b: ByteBuf, out: MutBytes): u64 := byteLen(out) +% len(b)
+partial def fill(b: ByteBuf, out: MutBytes): u64 := byteLen(out) +% len(push(b, 1))
 partial def f(b: ByteBuf): u64 := fill(b, byteBufMutBytes(b))
 
 ### 4:41 cannot borrow or move while mutably borrowed
@@ -173,3 +173,15 @@ def view(b: Buffer): View := borrow(b)
 
 ### 1:5 a borrowed slice or View cannot escape its scope
 def head(s: Bytes): Bytes := s[0..0]
+
+### 1:83 cannot move or write a ByteBuf while shared reads are live
+def f(b: ByteBuf): ByteBuf requires len(b) > 3 := { let t := b[0..3]; byteBufCopy(b, 1, t, 0, 3); push(b, len(t)); b }
+
+### 1:78 use of moved ByteBuf; ownership already transferred or dropped
+def f(b: ByteBuf): ByteBuf requires len(b) > 3 := byteBufCopy(push(b, 1), 1, b, 0, 3)
+
+### 1:63 use of moved ByteBuf; ownership already transferred or dropped
+def f(b: ByteBuf): ByteBuf requires len(b) > 3 := byteBufCopy(b, 1, push(b, 1), 0, 3)
+
+### 1:38 cannot move or write a ByteBuf while shared reads are live
+def f(b: ByteBuf): ByteBuf := append(b, b)

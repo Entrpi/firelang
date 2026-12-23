@@ -26,7 +26,8 @@ FIREC = ROOT / '.fire-build/firec'
 RUNTIME = [ROOT / 'runtime' / f'{n}.c' for n in ('os', 'heap', 'float')]
 COOKBOOK = ROOT / 'examples/cookbook'
 NATIVE_ARM = platform.machine() in ('arm64', 'aarch64')
-MARK, SHARED, OWN = '-- Example and test\n', '-- Input and output, the same in all six files.', '-- The example program\n'
+MARK = '-- Example and test\n'
+LIBRARY = '\n#std\n' + (ROOT / 'std/std.fire').read_text()
 
 W = 2**64
 EDGE = [0, 1, 2, 7, 8, 9, 10, 255, 256, 2**32 - 1, 2**32, 2**32 + 1, 2**63 - 1, 2**63, W - 8, W - 2, W - 1]
@@ -383,7 +384,7 @@ def command_line(exe, arm64):
 
 
 def build(source, exe, arm64):
-    r = subprocess.run([FIREC, *(['--linux-arm64'] if arm64 else [])], input=source.encode(), capture_output=True)
+    r = subprocess.run([FIREC, *(['--linux-arm64'] if arm64 else [])], input=(source + LIBRARY).encode(), capture_output=True)
     if r.returncode or not r.stdout:
         return f'{exe.name}: rejected: {r.stderr.decode()[-400:]}'
     exe.with_suffix('.o').write_bytes(r.stdout)
@@ -427,66 +428,78 @@ def check(job):
     return count, None
 
 
-# A program that uses all six reusable parts. The first functions are accepted only as long as the lengths that
-# the blocks promise stay what the headers say. The function sum is the walk shown in the header of ordered.fire.
-TOGETHER = '''
-partial def lengths(v: ByteBuf) : u64
-  requires byteBufLen(v) >= 8
-:= let w := wordsSet(sortPairs(sortWords(v)), 5, 6);
-  let x := byteBufGet64(w, 0);
-  let p := byteBufPush(widePush(byteBuf(0), 1, 2), 10);
+# A program that uses every function of the six blocks. lengths is accepted only as long as the blocks promise the
+# lengths and places that their headers name. sumOfHeader is the walk shown in the header of ordered.fire.
+TOGETHER = r'''
+def lengths(v: ByteBuf) : u64
+  requires len(v) >= 8
+:= {
+  sortPairs(v);
+  let x := byteBufGet64(v, 0);
   let m := wordsMake(3, x);
-  let l := wordsLowerBound(byteBufBytes(m), x);
-  if l * 8 < byteBufLen(m) then Bit.add(byteBufGet64(m, l), byteBufGet64(m, 2)) else byteBufLen(p)
-def total(b: Bytes, i: u64) : u64 :=
-  let w := wordsPop(wordsPush(wordsSet(byteBuf(8), 0, i), 5));
-  let x := Bit.add(wordsLen(b), Bit.add(wordsGet(b, i, 0), wordsLast(b, 0)));
-  let y := Bit.add(mapSize(b), Bit.add(mapKey(b, i), mapValue(b, i)));
-  let z := Bit.add(queueSize(b), Bit.add(queueKey(b), queueValue(b)));
-  let o := Bit.add(ordSize(b), Bit.add(ordKey(b, i), ordVal(b, i)));
-  Bit.add(wideMulMod(x, y, z), Bit.add(wideMod(z, o, 7), wordsGet(byteBufBytes(w), 0, 0)))
+  let l := wordsLowerBound(m, x);
+  if l * 8 < len(m) then byteBufGet64(m, l) +% byteBufGet64(m, 2) else len(v)
+}
+def total(b: Bytes, i: u64) : u64 := {
+  let w := wordsMake(1, i);
+  let x := wordsGet(b, i, 0) +% wordsLast(b, 0) +% wordsLast(w, 0);
+  let y := mapSize(b) +% mapKey(b, i) +% mapValue(b, i) +% (if mapHas(b, i) then 1 else 0);
+  let z := queueSize(b) +% queueKey(b) +% queueValue(b);
+  let o := ordSize(b) +% ordKey(b, i) +% ordVal(b, i) +% ordFind(b, i) +% ordPrev(b, ordAtMost(b, i));
+  let h := wideSubHigh(x, y, z, o) +% wideDivHigh(x, y);
+  if wideLess(x, y, z, o) then h else count(mapRemove(byteBuf(0), i)) +% count(ordRemove(byteBuf(0), i))
+}
 
-partial def fillMap(b: Bytes, i: u64, m: ByteBuf) : ByteBuf :=
-  if i >= wordsLen(b) then m
-  else
-    let k := wordsGet(b, i, 0);
-    fillMap(b, i + 1, if i % 2 = 0 then mapAdd(m, k, 1) else mapSet(m, k, Bit.add(mapGet(byteBufBytes(m), k, 0), 1)))
-partial def fillQueue(b: Bytes, i: u64, q: ByteBuf) : ByteBuf :=
-  if i >= mapSize(b) then q
-  else fillQueue(b, i + 1, queuePush(q, Bit.sub(0xffffffffffffffff, mapValue(b, i)), mapKey(b, i)))
-partial def fillOrdered(b: Bytes, i: u64, m: ByteBuf) : ByteBuf :=
-  if i >= wordsLen(b) then m
-  else
-    let r := byteBufBytes(m);
-    let k := wordsGet(b, i, 0);
-    let c := ordGet(r, k, 0);
-    fillOrdered(b, i + 1, ordSet(m, k, Bit.add(c, i)))
-partial def squares(b: Bytes, i: u64, h: u64, l: u64, out: ByteBuf) : ByteBuf :=
-  if i >= wordsLen(b) then printWide(out, h, l)
-  else
-    let x := wordsGet(b, i, 0);
-    squares(b, i + 1, wideAddHigh(h, l, wideMulHigh(x, x), Bit.mul(x, x)), Bit.add(l, Bit.mul(x, x)), out)
-partial def drain(q: ByteBuf, v: ByteBuf) : ByteBuf :=
-  let b := byteBufBytes(q);
-  if queueSize(b) = 0 then v
-  else
-    let w := wordsPush(v, queueValue(b));
-    drain(queuePop(q), w)
+def row(b: ByteBuf, v: Bytes) : ByteBuf := {
+  for x in items(v) { append(b, f"{x} "); }
+  if len(v) > 0 { setAt(b, len(b) -% 1, '\n'); }
+  b
+}
 
-partial def main() : u64 uses [Io] :=
-  let input := readAll(byteBuf(0));
-  let v := numbers(byteBufBytes(input), 0, wordsMake(0, 0));
-  let b := byteBufBytes(v);
-  let m := fillMap(b, 0, mapNew());
-  let q := fillQueue(byteBufBytes(m), 0, queueNew());
-  let d := drain(q, wordsMake(0, 0));
-  let o := fillOrdered(b, 0, ordNew());
-  let r := byteBufBytes(o);
-  let a := printWords(byteBufBytes(d), 0, squares(b, 0, 0, 0, byteBuf(0)));
-  let e := printUp(r, ordAtLeast(r, 0), a);
-  let s := sortWords(v);
-  let out := print(printWords(byteBufBytes(s), 0, e), sum(r, ordAtLeast(r, 0), 0), 10);
-  if writeAll(byteBufBytes(out), 0) then 0 else 1
+def main() : u64 uses [Io] := {
+  let v := wordsMake(0, 0);
+  for x in items(numbers(readStdin())) { push64(v, x); }
+  let b := byteBuf(0);
+  -- The sum of the squares
+  let h := 0;
+  let l := 0;
+  for x in items(v) {
+    h := wideAddHigh(h, l, mulHigh(x, x), x *% x);
+    l +%= x *% x;
+  }
+  pushWide(b, h, l);
+  push(b, '\n');
+  -- The numbers by frequency
+  let m := mapNew();
+  for i in 0..count(v) {
+    let k := wordsGet(v, i, 0);
+    if i % 2 = 0 { mapAdd(m, k, 1); } else { mapSet(m, k, mapGet(m, k, 0) +% 1); }
+  }
+  let q := queueNew();
+  for i in 0..mapSize(m) { queuePush(q, 0xffffffffffffffff - mapValue(m, i), mapKey(m, i)); }
+  let d := wordsMake(0, 0);
+  while queueSize(q) > 0 {
+    push64(d, queueValue(q));
+    queuePop(q);
+  }
+  b := row(b, d);
+  -- The sum of the places of each number, by number
+  let o := ordNew();
+  for i in 0..count(v) {
+    let k := wordsGet(v, i, 0);
+    ordSet(o, k, ordGet(o, k, 0) +% i);
+  }
+  let p := ordAtLeast(o, 0);
+  while p != 0 {
+    append(b, f"{ordKey(o, p)} {ordVal(o, p)}\n");
+    p := ordNext(o, p);
+  }
+  -- The numbers in order
+  sort(v);
+  b := row(b, v);
+  append(b, f"{sumOfHeader(o)}\n");
+  print(b)
+}
 '''
 
 
@@ -506,24 +519,23 @@ def readme_model(v):
 
 
 def from_headers(texts):
-    """The code in the header comments: a line `-- Example: let ...` in some files, and the walk in ordered.fire."""
+    """The code in the header comments: the last column of the tables, the lines `-- Example:`, the walk in ordered.fire."""
     for name, text in texts.items():
-        for code, new, old in re.findall(r'^-- Example: (let (\w) := \w+\((\w), .*;)$', text, re.M):
-            numbers = ', '.join(f'{x}: u64' for x in 'ikv' if x != old)
-            yield f'partial def example{name.title()}({old}: ByteBuf, {numbers}) : ByteBuf := {code} {new}\n'
-    yield re.sub('^--   ', '', re.search(r'^--   partial def sum.*\n--  .*\n', texts['ordered'], re.M)[0], flags=re.M)
+        head = text[:text.index('\n\n')]
+        code = re.findall(r'^--   (?:.*\S)?  +(\S.*[;}])$', head, re.M) + re.findall(r'^-- Example: (.*;)$', head, re.M)
+        assert code, f'{name}.fire: the header has no example'
+        yield f'def example{name.title()}({"out: ByteBuf, a: u64, b: u64" if name == "wide" else ""}) : u64 := {{\n  ' + '\n  '.join(code).replace('...', 'len("");') + '\n  0\n}\n'
+    walk = re.search(r'^--   let sum := 0;\n(--   .*\n)+', texts['ordered'], re.M)[0]
+    yield f'def sumOfHeader(m: Bytes) : u64 := {{\n{re.sub("^--   ", "  ", walk, flags=re.M)}  sum\n}}\n'
 
 
 def shape(texts):
     """What the files have in common, without which the README would be wrong."""
-    shared = set()
     for name, text in texts.items():
         assert text.count(f'\n{MARK}') == 1, f'{name}.fire: the line "{MARK.strip()}" must be there once'
-        assert text.count(f'\n{SHARED}') == 1 and text.count(f'\n{OWN}') == 1, f'{name}.fire: a mark of the example part is missing'
-        assert '"-- Example and test"' in text, f'{name}.fire: the header is not complete'
-        shared.add(text[text.index(SHARED):text.index(OWN)])
-    assert len(shared) == 1, 'the parts "Input and output" of the six files are not the same'
-    return shared.pop()
+        assert '"-- Example and test"' in text[:text.index('\n\n')], f'{name}.fire: the header is not complete'
+        main = f'\ndef main() : u64 uses [Io] := print(run{name.title()}(readStdin()))\n'
+        assert text.endswith(main) and text.count('def main()') == 1, f'{name}.fire: the last line is not {main.strip()!r}'
 
 
 def from_readme(work):
@@ -565,13 +577,13 @@ def main():
     ap.add_argument('--seed', type=int, default=1)
     a = ap.parse_args()
     texts = {name: (COOKBOOK / f'{name}.fire').read_text() for name in BLOCKS}
-    shared = shape(texts)
+    shape(texts)
     blocks = ''.join(t[:t.index(MARK)] for t in texts.values())
-    examples = ''.join(t[t.index(OWN):t.index('partial def main()')] for t in texts.values())
+    examples = ''.join(t[t.index(f'\n{MARK}'):t.index('def main()')] for t in texts.values())
     with tempfile.TemporaryDirectory(prefix='fire-cookbook-') as d, ProcessPoolExecutor(os.cpu_count()) as pool:
         work = Path(d)
         source, data, shown = from_readme(work)
-        sources = {'together': blocks + shared + examples + ''.join(from_headers(texts)) + TOGETHER, 'readme': source, **texts}
+        sources = {'together': blocks + examples + ''.join(from_headers(texts)) + TOGETHER, 'readme': source, **texts}
         problems = [p for p in pool.map(build, sources.values(), [work / name for name in sources], [a.arm64] * len(sources)) if p]
         if problems:
             raise SystemExit('FAIL ' + '\n     '.join(problems))

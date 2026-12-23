@@ -123,3 +123,184 @@ def isqrt(x: u64) : u64 := root(x, 0, 4294967296)
 #eval isqrt(99) -- = 9
 #eval isqrt(100) -- = 10
 #eval isqrt(18446744073709551615) -- = 4294967295
+
+-- A function may call itself from a loop, and behind one that can return: backtracking.
+def safe(q: ByteBuf, row: u64, c: u64) : bool := {
+  for r in 0..row {
+    let k := at(q, r);
+    if k = c || max(k, c) - min(k, c) = row -% r { return false; }
+  }
+  true
+}
+partial def queens(q: ByteBuf, row: u64, n: u64) : u64 := {
+  if row >= n { return 1; }
+  let t := 0;
+  for c in 0..n {
+    if safe(q, row, c) {
+      let next := append(byteBuf(0), q);
+      push(next, c);
+      t += queens(next, row + 1, n);
+    }
+  }
+  t
+}
+#eval queens(byteBuf(0), 0, 4) -- = 2
+#eval queens(byteBuf(0), 0, 6) -- = 4
+#eval queens(byteBuf(0), 0, 8) -- = 92
+partial def orders(out: ByteBuf, b: ByteBuf, used: u64) : ByteBuf := {
+  if len(b) = 3 { append(out, f"{b} "); return out; }
+  for i in 0..3 {
+    if used >> i & 1 = 0 {
+      let next := append(byteBuf(0), b);
+      push(next, 'a' + i);
+      orders(out, next, used | 1 << i);
+    }
+  }
+  out
+}
+def allOrders(x: u64) : u64 := if equal(orders(byteBuf(0), byteBuf(0), 0), "abc acb bac bca cab cba ") then x else 0
+#eval allOrders(7) -- = 7
+partial def halves(n: u64) : u64 := {
+  let m := n;
+  while m % 2 = 0 && m > 0 { m = m / 2; if m = 5 { return 100 + halves(3) % 50; } }
+  if m < 2 { return 0; }
+  halves(m / 2) +% 1
+}
+#eval halves(40) -- = 101
+#eval halves(41) -- = 102
+#eval halves(12) -- = 1
+
+-- Its contract holds for the calls in the loop: they may use what it promises, and prove what it asks for.
+partial def small(n: u64) : u64
+  ensures result < 10
+:= {
+  let t := 0;
+  for i in 0..n { t := small(i / 2) + 18446744073709551606 -% 18446744073709551600; }
+  if t < 10 then t else 3
+}
+#eval small(0) -- = 0
+#eval small(1) -- = 6
+#eval small(2) -- = 6
+#eval small(3) -- = 3
+partial def sums(n: u64) : u64
+  requires n < 100
+:= {
+  let t := 1;
+  for i in 0..n { if i % 7 = 6 { t += sums(i / 2 + 1); } if i > 9 { break; } }
+  t
+}
+#eval sums(0) -- = 1
+#eval sums(20) -- = 2
+
+-- With errors, which a loop catches or hands on.
+partial def dig(n: u64) : u64 throws [Deep(u64)] := {
+  if n = 13 { throw Deep(n); }
+  let t := 0;
+  for i in 0..3 {
+    if n > 9 { t += try dig(n - 5) catch Deep(k) then k *% 100; }
+    else { if n > 4 { t += try dig(n - 5); } }
+  }
+  t +% n
+}
+def digs(n: u64) : u64 := try dig(n) catch Deep(k) then k
+#eval digs(4) -- = 4
+#eval digs(7) -- = 13
+#eval digs(12) -- = 51
+#eval digs(13) -- = 13
+#eval digs(18) -- = 3918
+
+-- A loop of rounds with a new buffer each needs no stack.
+def step(g: ByteBuf) : ByteBuf := { let o := byteBuf(0); for i in 0..len(g) { push(o, g[i] +% i); } o }
+partial def rounds(g: ByteBuf, n: u64) : u64 := if n = 0 then at(g, 3) else rounds(step(g), n - 1)
+partial def renamed(g: ByteBuf, n: u64) : u64 := {
+  if n = 0 { return at(g, 3); }
+  let g := step(g);
+  renamed(g, n - 1)
+}
+partial def fresh(g: ByteBuf, n: u64) : u64 := if n = 0 then len(g) else fresh(byteBuf(n % 7), n - 1)
+#eval rounds(byteBuf(5), 1000003) -- = 201
+#eval renamed(byteBuf(5), 1000001) -- = 195
+#eval fresh(byteBuf(3), 1000000) -- = 1
+
+-- Functions in a circle need no order and no mark: a parser for sums, products and brackets.
+-- st holds the place in s, the value, and 1 after an error.
+def expression(st: ByteBuf, s: Bytes) : ByteBuf := {
+  term(st, s);
+  while at(s, item(st, 0)) = '+' || at(s, item(st, 0)) = '-' {
+    let c := at(s, item(st, 0));
+    let v := item(st, 1);
+    setItem(st, 0, item(st, 0) +% 1);
+    term(st, s);
+    setItem(st, 1, if c = '+' then v +% item(st, 1) else v -% item(st, 1));
+  }
+  st
+}
+def term(st: ByteBuf, s: Bytes) : ByteBuf := {
+  factor(st, s);
+  while true {
+    let c := at(s, item(st, 0));
+    if c != '*' && c != '/' { return st; }
+    let v := item(st, 1);
+    setItem(st, 0, item(st, 0) +% 1);
+    factor(st, s);
+    let w := item(st, 1);
+    if c = '*' { setItem(st, 1, v *% w); } else if w = 0 { return setItem(st, 2, 1); } else { setItem(st, 1, v / w); }
+  }
+  st
+}
+def factor(st: ByteBuf, s: Bytes) : ByteBuf := {
+  let i := item(st, 0);
+  if at(s, i) = '(' {
+    setItem(st, 0, i +% 1);
+    expression(st, s);
+    let j := item(st, 0);
+    return if at(s, j) = ')' then setItem(st, 0, j +% 1) else setItem(st, 2, 1);
+  }
+  let v := 0;
+  while isDigit(at(s, i)) { v = v *% 10 +% at(s, i) -% '0'; i +%= 1; }
+  if i = item(st, 0) { setItem(st, 2, 1); }
+  setItem(st, 0, i);
+  setItem(st, 1, v)
+}
+def eval(s: Bytes) : u64 := { let st := expression(byteBuf(24), s); if item(st, 2) = 1 then 1000000 +% item(st, 0) else item(st, 1) }
+#eval eval("1+2*3") -- = 7
+#eval eval("(1+2)*3-4/(1+1)") -- = 7
+#eval eval("((((7))))") -- = 7
+#eval eval("2*(3+4)*(5-(2-1))") -- = 56
+#eval eval("2*(3+") -- = 1000005
+#eval eval("8/0") -- = 1000003
+
+def isEven(x: u64) : bool := if x = 0 then true else isOdd(x - 1)
+def isOdd(x: u64) : bool := if x = 0 then false else isEven(x - 1)
+#eval if isEven(10) then 1 else 0 -- = 1
+#eval if isOdd(30000) then 1 else 0 -- = 0
+-- Only one of them is used from outside, and not the first.
+def b1(x: u64) : u64 := if x = 0 then 5 else b2(x - 1) +% 1
+def b2(x: u64) : u64 := if x = 0 then 6 else b1(x - 1) +% b3(x - 1)
+def b3(x: u64) : u64 := if x = 0 then 7 else b1(x - 1) +% b2(x - 1) +% 3
+#eval b3(20) -- = 134922
+
+-- Each may use what the other promises, and has to keep its own.
+def low(x: u64) : u64 requires x < 1000 ensures result < 10 := if x < 5 then x else high(x / 2) - 10
+def high(x: u64) : u64 requires x < 1000 ensures result >= 10 && result < 20 := if x < 3 then 10 else low(x - 1) + 10
+#eval low(999) -- = 0
+#eval low(77) -- = 2
+#eval high(500) -- = 10
+
+-- Errors through a circle.
+def ping(x: u64) : u64 throws [Odd, Big(u64)] := if x > 50 then throw Big(x) else if x = 0 then 1 else (try pong(x - 1)) +% 1
+def pong(x: u64) : u64 throws [Odd, Big(u64)] := if x = 0 then throw Odd else if x > 40 then throw Big(x) else try ping(x - 1) catch Odd then 9
+def pinged(x: u64) : u64 := try ping(x) catch Odd then 100 catch Big(k) then k
+#eval pinged(20) -- = 11
+#eval pinged(21) -- = 19
+#eval pinged(1) -- = 100
+#eval pinged(45) -- = 44
+#eval pinged(51) -- = 51
+
+-- Buffers through a circle.
+def left(b: ByteBuf, n: u64) : ByteBuf := { if n = 0 { return b; } push(b, 'l'); right(b, n - 1) }
+def right(b: ByteBuf, n: u64) : ByteBuf := { if n = 0 { return b; } for i in 0..n % 3 { push(b, 'r'); } left(b, n - 1) }
+def look1(b: Bytes, n: u64) : u64 := if n = 0 then len(b) else look2(b, n - 1) +% at(b, n)
+def look2(b: Bytes, n: u64) : u64 := if n = 0 then 0 else look1(b, n - 1) +% 1000
+def looked(n: u64) : u64 := { let b := left(byteBuf(0), n); if equal(b, "lrrllrlrrllr") then look1(b, 9) else look2(b, 9) }
+#eval looked(12) -- = 4558

@@ -105,14 +105,14 @@ Exact `ByteBuf`, `Stat`, and `lit` operations:
 
 | Op ID | Exact Fire Spelling & Signature | Ownership / Proof Requirements | Lowering |
 |---:|---|---|---|
-| `85` | `byteBuf(n: u64) : ByteBuf` | Allocates zeroed `n` bytes; req `n <= 2^44` | `fire_os_buf_alloc` |
+| `85` | `byteBuf(n: u64) : ByteBuf` | Allocates zeroed `n` bytes; no proof duty: above `2^44` bytes the runtime stops the program | `fire_os_buf_alloc` |
 | `86` | `byteBufLen(b: ByteBuf) : u64` | Shared borrow of named `b` | Inline `[b + 8]` (ARM64 + x64) |
 | `87` | `byteBufCap(b: ByteBuf) : u64` | Shared borrow of named `b`; not in contracts or theorems | Inline `[b + 16]` (ARM64 + x64) |
 | `88` | `byteBufGet(b: ByteBuf, i: u64) : u64` | Shared borrow of named `b`; req `i < byteBufLen(b)` | Inline `ldrb` / `movzx` (ARM64 + x64) |
 | `89` | `byteBufSet(b: ByteBuf, i: u64, v: u64) : ByteBuf` | Moves `b`, returns `b`; req `i < byteBufLen(b)` | Inline `strb` / `mov byte` (ARM64 + x64) |
-| `90` | `byteBufGrow(b: ByteBuf, n: u64) : ByteBuf` | Moves `b`; ensures `len >= n`; req `n <= 2^44` | `fire_os_buf_grow` |
+| `90` | `byteBufGrow(b: ByteBuf, n: u64) : ByteBuf` | Moves `b`; ensures `len >= n`; no proof duty for `n`, as for `85` | `fire_os_buf_grow` |
 | `91` | `byteBufTrunc(b: ByteBuf, n: u64) : ByteBuf` | Moves `b`; req `n <= byteBufLen(b)`, keeps `cap`/`error` | Inline `[b + 8] = n` (ARM64 + x64) |
-| `92` | `byteBufCopy(dst: ByteBuf, dOff: u64, src: Bytes, sOff: u64, n: u64) : ByteBuf` | Moves `dst`, borrows `src`; req in-bounds spans | `fire_os_buf_copy` |
+| `92` | `byteBufCopy(dst: ByteBuf, dOff: u64, src: Bytes, sOff: u64, n: u64) : ByteBuf` | Moves `dst`, borrows `src`; req in-bounds spans. `src` may be `dst` itself, and the spans may overlap | `fire_os_buf_copy` |
 | `93` | `byteBufDrop(b: ByteBuf) : u64` | Consumes `b` explicitly | `fire_os_buf_free` (`munmap` if `error > 0`) |
 | `94` | `byteBufSlice(b: ByteBuf, lo: u64, hi: u64) : Bytes` | Shared borrow of named `b`; req `lo <= hi <= byteBufLen(b)` | Stack `{ data + lo, hi - lo }` |
 | `94` | `byteSlice(s: Bytes, lo: u64, hi: u64) : Bytes` | Part of a named slice; req `lo <= hi <= byteLen(s)`. A loop cannot pass it to itself | Stack `{ ptr + lo, hi - lo }` |

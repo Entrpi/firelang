@@ -71,3 +71,28 @@ def apart(s: Bytes, k: u64): u64 := { let c := 0; if k > len(s) { return 0; } fo
 
 ### 1:138 cannot prove byte slice index < length
 def middle(s: Bytes, a: u64, b: u64): u64 := { let c := 0; if b > len(s) || a > b { return 0; } let m := b - a; for i in 0..m { c = c ^ s[b - i]; } c }
+
+### 1:108 cannot prove ByteBuf index < length
+def f(n: u64): u64 := { let b := byteBufFill(n, 1); let t := 0; for i in 2..n { let j := i; while j <= n { set(b, j, 0); j += i; } } t }
+
+### 1:114 cannot prove byte slice index < length
+def f(n: u64): u64 := { let b := byteBuf(n); for i in 0..n { push(b, i); } let t := 0; for i in 0..n + 1 { t += b[i]; } t }
+
+### 1:118 cannot prove byte slice index < length
+def f(n: u64): u64 := { let b := byteBuf(n); for i in 0..n { byteBufTrunc(b, 0); } let t := 0; for i in 0..n { t += b[i]; } t }
+
+### 1:102 cannot prove ByteBuf index < length
+def f(b: ByteBuf): ByteBuf := { let i := 0; let j := len(b); while i < j { let x := b[i]; set(b, i, b[j]); set(b, j, x); i += 1; j -= 1; } b }
+
+### 1:88 cannot prove byte slice index < length
+def f(s: Bytes, i: u64): u64 requires i <= len(s) := { let t := 0; while i > 0 { t += s[i]; i -= 1; } t }
+
+### 1:102 cannot prove byte slice index < length
+def f(s: Bytes, i: u64): u64 := { let t := 0; if i <= len(s) { t += 1; } while i > 0 { i -= 1; t += s[i]; } t }
+
+### 2:62 cannot prove call requirement
+def g(b: Bytes): u64 requires len(b) = 9 := 0
+def f(n: u64): u64 := { let b := byteBuf(9); for i in 0..n { g(b); push(b, 1); } 0 }
+
+### 1:45 cannot prove postcondition
+def f(s: Bytes, x: u64): u64 ensures result < len(s) := { let lo := 0; let hi := len(s); while lo < hi { let mid := (lo + hi) / 2; if s[mid] < x { lo = mid + 1; } else { hi = mid; } } lo }

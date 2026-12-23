@@ -1,222 +1,48 @@
--- The library has the common ones: mulHigh, divWide, modWide, mulMod, powMod and pushWide (fire std 128).
--- Exact results above 64 bits. A 128-bit number is two u64, the high and the low half:
--- (h, l) = h * 2^64 + l. Any u64 is allowed; sums and differences wrap at 2^128.
+-- Exact results above 64 bits. A number of 128 bits is two u64, its high and its low half: (h, l) = h * 2^64 + l.
 --   number                 high half                      low half
---   a * b                  wideMulHigh(a, b)              Bit.mul(a, b)
---   (ah, al) + (bh, bl)    wideAddHigh(ah, al, bh, bl)    Bit.add(al, bl)
---   (ah, al) - (bh, bl)    wideSubHigh(ah, al, bh, bl)    Bit.sub(al, bl)
---   (h, l) / d             wideDivHigh(h, d)              wideDiv(h, l, d)
---   wideMod(h, l, d)                 the remainder of (h, l) / d
---   wideLess(ah, al, bh, bl)         true if (ah, al) < (bh, bl)
---   wideMulMod(a, b, m)              a * b mod m
---   widePowMod(a, e, m)              a^e mod m
---   widePush(out, h, l)              appends (h, l) in decimal, at most 39 digits, to the
---                                    ByteBuf out and returns it
--- Dividing by 0 gives 0, and so does each mod 0.
--- Cost: O(1), some 30 ns for wideMulMod; widePowMod needs one or two of those per bit of e.
--- The time depends on the numbers, so it tells something about them: do not use these
--- functions with secret keys. Limit: 2^43 bytes in out, further digits are left out.
+--   a * b                  mulHigh(a, b)                  a *% b
+--   (ah, al) + (bh, bl)    wideAddHigh(ah, al, bh, bl)    al +% bl
+--   (ah, al) - (bh, bl)    wideSubHigh(ah, al, bh, bl)    al -% bl
+--   (h, l) / d             wideDivHigh(h, d)              divWide(h, l, d), the remainder is modWide(h, l, d)
+--   wideLess(ah, al, bh, bl)    true if (ah, al) < (bh, bl)
+--   mulMod(a, b, m), powMod(a, e, m)    a * b mod m and a^e mod m
+--   pushWide(out, h, l)         adds (h, l) in decimal to the ByteBuf out
+-- The functions that start with wide are in the block below, the library has the others.
+-- Example: let h := mulHigh(a, b); let l := a *% b; pushWide(out, h, l);
+-- Every u64 is allowed. Sums and differences wrap at 2^128. Dividing by 0 gives 0, and so does mod 0.
+-- Cost: O(1), powMod one or two mulMod for each bit of e. The time depends on the numbers, so do not use this with
+-- secret keys.
 -- To use it, copy everything above the line "-- Example and test".
 
-def wideAddHigh(ah: u64, al: u64, bh: u64, bl: u64) : u64 :=
-  Bit.add(Bit.add(ah, bh), if Bit.add(al, bl) < al then 1 else 0)
-def wideSubHigh(ah: u64, al: u64, bh: u64, bl: u64) : u64 :=
-  Bit.sub(Bit.sub(ah, bh), if al < bl then 1 else 0)
+def wideAddHigh(ah: u64, al: u64, bh: u64, bl: u64) : u64 := ah +% bh +% carry(al, bl)
+def wideSubHigh(ah: u64, al: u64, bh: u64, bl: u64) : u64 := ah -% bh -% (if al < bl then 1 else 0)
 def wideLess(ah: u64, al: u64, bh: u64, bl: u64) : bool := ah < bh || (ah = bh && al < bl)
-
--- Long multiplication with digits of 32 bits.
-def wideMulHigh(a: u64, b: u64) : u64 :=
-  let a0 := Bit.and(a, 0xffffffff);
-  let a1 := Bit.shr(a, 32);
-  let b0 := Bit.and(b, 0xffffffff);
-  let b1 := Bit.shr(b, 32);
-  let mid := Bit.add(Bit.mul(a1, b0), Bit.shr(Bit.mul(a0, b0), 32));
-  let low := Bit.add(Bit.mul(a0, b1), Bit.and(mid, 0xffffffff));
-  Bit.add(Bit.mul(a1, b1), Bit.add(Bit.shr(mid, 32), Bit.shr(low, 32)))
-
--- Number of zero bits above the highest one of x > 0: the exponent of a double tells
--- where that one is. Clearing the bit below it keeps the conversion from rounding up.
-def wideZeros(x: u64) : u64 :=
-  let y := Bit.sub(x, Bit.and(x, Bit.shr(x, 1)));
-  Bit.and(Bit.sub(1086, Bit.shr(Float.fromU64(y), 52)), 63)
-
--- One digit of a long division: (r * 2^32 + next) / d for r < d, next < 2^32, d >= 2^63.
--- Dividing r by the high half of d gives the digit or up to 2 more. wideOver is 1 if
--- the digit q is too large; r is then what the high half of d left over.
-def wideOver(q: u64, r: u64, next: u64, d: u64) : u64 :=
-  if r < 0x100000000 && Bit.mul(q, Bit.and(d, 0xffffffff)) > Bit.or(Bit.shl(r, 32), next)
-  then 1 else 0
-def wideDigit(r: u64, next: u64, d: u64) : u64 :=
-  let e := Bit.shr(d, 32);
-  let q := if e = 0 then 0 else r / e;
-  let t := Bit.sub(r, Bit.mul(q, e));
-  if wideOver(q, t, next, d) = 0 then q
-  else Bit.sub(Bit.sub(q, 1), wideOver(Bit.sub(q, 1), Bit.add(t, e), next, d))
-
--- Two such digits, after a shift to the left that makes d >= 2^63.
-def wideDiv(h: u64, l: u64, d: u64) : u64 :=
-  if d = 0 then 0
-  else if h = 0 then l / d
-  else
-    let s := wideZeros(d);
-    let n := Bit.shl(d, s);
-    let m := if h < d then h else h % d;
-    let r := Bit.or(Bit.shl(m, s), Bit.shr(Bit.shr(l, 1), 63 - s));
-    let k := Bit.shl(l, s);
-    let q := wideDigit(r, Bit.shr(k, 32), n);
-    let t := Bit.sub(Bit.or(Bit.shl(r, 32), Bit.shr(k, 32)), Bit.mul(q, n));
-    Bit.or(Bit.shl(q, 32), wideDigit(t, Bit.and(k, 0xffffffff), n))
 def wideDivHigh(h: u64, d: u64) : u64 := if d = 0 then 0 else h / d
-def wideMod(h: u64, l: u64, d: u64) : u64 :=
-  if d = 0 then 0 else Bit.sub(l, Bit.mul(wideDiv(h, l, d), d))
-
-def wideMulMod(a: u64, b: u64, m: u64) : u64 := wideMod(wideMulHigh(a, b), Bit.mul(a, b), m)
-partial def widePower(a: u64, e: u64, m: u64, r: u64) : u64 :=
-  if e = 0 then r
-  else widePower(wideMulMod(a, a, m), e / 2, m, if e % 2 = 1 then wideMulMod(r, a, m) else r)
-partial def widePowMod(a: u64, e: u64, m: u64) : u64 := widePower(a, e, m, wideMod(0, 1, m))
-
-def wideByte(out: ByteBuf, c: u64) : ByteBuf
-  ensures byteBufLen(result) <= byteBufLen(out) + 1
-:= if byteBufLen(out) < 0x80000000000 then byteBufPush(out, c) else out
-
--- The last k digits of x in decimal. Zeros in front are written only if zeros is true.
-partial def wideDigits(out: ByteBuf, x: u64, k: u64, zeros: bool) : ByteBuf
-  requires k <= 20
-  ensures byteBufLen(result) <= byteBufLen(out) + k
-:= if k = 0 then out
-  else if x < 10 && !zeros then wideByte(out, 48 + x)
-  else wideByte(wideDigits(out, x / 10, k - 1, zeros), 48 + x % 10)
-
--- 128 bits hold less than 4 * 10^38, so 19 digits, 19 digits and one in front are enough.
-partial def widePush(out: ByteBuf, h: u64, l: u64) : ByteBuf
-  ensures byteBufLen(result) <= byteBufLen(out) + 39
-:= if h = 0 then wideDigits(out, l, 20, false)
-  else
-    let ten19 := 10000000000000000000;
-    let q := wideDiv(h, l, ten19);
-    let r := wideMod(h, l, ten19);
-    if h < ten19 then wideDigits(wideDigits(out, q, 20, false), r, 19, true)
-    else
-      let a := wideDigits(out, wideDiv(1, q, ten19), 1, false);
-      wideDigits(wideDigits(a, wideMod(1, q, ten19), 19, true), r, 19, true)
 
 -- Example and test
--- Input: a command on each line, a letter with its numbers. A missing number is 0, lines
--- with another start are skipped. Each command prints one line. 128-bit numbers are written
--- as high and low half:
+-- Input: a command on each line, a letter with its numbers. A missing number is 0, other lines are skipped. A result
+-- of 128 bits is printed as high and low half.
 --   m a b    a * b            a ah al bh bl  sum           s ah al bh bl  difference
 --   x a b m  a * b mod m      l ah al bh bl  1 if (ah, al) < (bh, bl), else 0
 --   p a e m  a^e mod m        d h l d        (h, l) / d, then the remainder
 --   w h l    (h, l) as one decimal number
 -- printf 'm 18446744073709551615 3\nw 2 5\nd 1 0 10\n' | ./wide
 -- prints 2 18446744073709551613 36893488147419103237 0 1844674407370955161 6
+def runWide(s: Bytes) : ByteBuf := {
+  let b := byteBuf(0);
+  for line in lines(s) {
+    let c := at(line, 0);
+    let w, x, y, z := items(numbers(line));
+    if c = 'm' { append(b, f"{mulHigh(w, x)} {w *% x}\n"); }
+    if c = 'a' { append(b, f"{wideAddHigh(w, x, y, z)} {x +% z}\n"); }
+    if c = 's' { append(b, f"{wideSubHigh(w, x, y, z)} {x -% z}\n"); }
+    if c = 'l' { append(b, if wideLess(w, x, y, z) then "1\n" else "0\n"); }
+    if c = 'd' { append(b, f"{wideDivHigh(w, y)} {divWide(w, x, y)} {modWide(w, x, y)}\n"); }
+    if c = 'x' { append(b, f"{mulMod(w, x, y)}\n"); }
+    if c = 'p' { append(b, f"{powMod(w, x, y)}\n"); }
+    if c = 'w' { pushWide(b, w, x); push(b, '\n'); }
+  }
+  b
+}
 
--- Input and output, the same in all six files. readSome and writeSome return 0 at the end of
--- the file and after an error.
-def readSome(dst: MutBytes) : u64 uses [Io]
-  ensures result <= byteLen(dst)
-:= try Io.read(Io.stdin, dst)
-  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
-
-def writeSome(s: Bytes) : u64 uses [Io]
-  ensures result <= byteLen(s)
-:= try Io.write(Io.stdout, s)
-  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
-
-partial def readAll(b: ByteBuf) : ByteBuf uses [Io] :=
-  let n := byteBufLen(b);
-  if n > 1000000000 then b
-  else
-    let g := byteBufGrow(b, n + 65536);
-    let got := readSome(byteBufMut(g, n, n + 65536));
-    let t := byteBufTrunc(g, n + got);
-    if got = 0 then t else readAll(t)
-
--- True when all of s[at..] was written.
-partial def writeAll(s: Bytes, at: u64) : bool uses [Io]
-  requires at <= byteLen(s)
-:= if at = byteLen(s) then true
-  else
-    let n := writeSome(byteSlice(s, at, byteLen(s)));
-    if n = 0 then false else writeAll(s, at + n)
-
--- x in decimal, at most k digits. A u64 needs 20.
-partial def pushNumber(b: ByteBuf, x: u64, k: u64) : ByteBuf
-  requires byteBufLen(b) <= 0x80000000000 && k <= 20
-  ensures byteBufLen(result) <= byteBufLen(b) + k
-:= if k = 0 then b
-  else if x < 10 then byteBufPush(b, 48 + x)
-  else byteBufPush(pushNumber(b, x / 10, k - 1), 48 + x % 10)
-
--- Append x and the byte end, 10 for a new line or 32 for a space.
-partial def print(out: ByteBuf, x: u64, end: u64) : ByteBuf :=
-  if byteBufLen(out) > 0x80000000000 then out
-  else byteBufPush(pushNumber(out, x, 20), end)
-
-def digit(c: u64) : bool := c >= 48 && c <= 57
-
--- One past the number that starts at i.
-partial def numberEnd(s: Bytes, i: u64) : u64
-  requires i <= byteLen(s)
-  ensures i <= result && result <= byteLen(s)
-:= if i < byteLen(s) && digit(byteGet(s, i)) then numberEnd(s, i + 1) else i
-
--- Value of the digits s[i..j], modulo 2^64.
-partial def number(s: Bytes, i: u64, j: u64, x: u64) : u64
-  requires i <= j && j <= byteLen(s)
-:= if i = j then x
-  else number(s, i + 1, j, Bit.add(Bit.mul(x, 10), Bit.sub(byteGet(s, i), 48)))
-
--- The end of the line that starts at i: its newline, or the end of s if there is none.
-partial def lineEnd(s: Bytes, i: u64) : u64
-  requires i <= byteLen(s)
-  ensures i <= result && result <= byteLen(s)
-:= if i < byteLen(s) && byteGet(s, i) != 10 then lineEnd(s, i + 1) else i
-
--- Append the numbers of s[i..] to v, 8 bytes each. Any byte that is not a digit separates.
-partial def numbers(s: Bytes, i: u64, v: ByteBuf) : ByteBuf
-  requires i <= byteLen(s)
-:= if i = byteLen(s) || byteBufLen(v) > 0x80000000000 then v
-  else if digit(byteGet(s, i)) then
-    let j := numberEnd(s, i + 1);
-    numbers(s, j, byteBufPush64(v, number(s, i, j, 0)))
-  else numbers(s, i + 1, v)
-
--- Number k = 0, 1, ... of v, or 0 if there are fewer.
-def numberAt(v: Bytes, k: u64) : u64 := if k < byteLen(v) / 8 then byteGet64(v, k * 8) else 0
-
--- The example program
-partial def printWide(out: ByteBuf, h: u64, l: u64) : ByteBuf :=
-  if byteBufLen(out) > 0x80000000000 then out
-  else byteBufPush(widePush(out, h, l), 10)
-
--- The answer to the command c with the numbers w, x, y, z.
-partial def answerWide(c: u64, w: u64, x: u64, y: u64, z: u64, out: ByteBuf) : ByteBuf :=
-  if c = 109 then print(print(out, wideMulHigh(w, x), 32), Bit.mul(w, x), 10)  -- m
-  else if c = 97 then print(print(out, wideAddHigh(w, x, y, z), 32), Bit.add(x, z), 10)  -- a
-  else if c = 115 then print(print(out, wideSubHigh(w, x, y, z), 32), Bit.sub(x, z), 10)  -- s
-  else if c = 108 then print(out, if wideLess(w, x, y, z) then 1 else 0, 10)  -- l
-  else if c = 100 then  -- d
-    let q := print(print(out, wideDivHigh(w, y), 32), wideDiv(w, x, y), 32);
-    print(q, wideMod(w, x, y), 10)
-  else if c = 120 then print(out, wideMulMod(w, x, y), 10)  -- x
-  else if c = 112 then print(out, widePowMod(w, x, y), 10)  -- p
-  else if c = 119 then printWide(out, w, x)  -- w
-  else out
-
--- Runs the lines of s from i on. out is the output so far.
-partial def runWide(s: Bytes, i: u64, out: ByteBuf) : ByteBuf :=
-  if i >= byteLen(s) then out
-  else
-    let end := lineEnd(s, i);
-    let line := numbers(byteSlice(s, i, end), 0, byteBuf(0));
-    let b := byteBufBytes(line);
-    let o := answerWide(byteGet(s, i), numberAt(b, 0), numberAt(b, 1), numberAt(b, 2), numberAt(b, 3), out);
-    let _ := byteBufDrop(line);
-    runWide(s, end + 1, o)
-
-partial def main() : u64 uses [Io] :=
-  let input := readAll(byteBuf(0));
-  let out := runWide(byteBufBytes(input), 0, byteBuf(0));
-  if writeAll(byteBufBytes(out), 0) then 0 else 1
+def main() : u64 uses [Io] := print(runWide(readStdin()))

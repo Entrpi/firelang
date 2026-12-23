@@ -49,7 +49,7 @@ def make(n: u64): ByteBuf
 
 ### 2:38 a view cannot be created in contracts or theorems; use byteBufGet, or make the slice a parameter
 def size(s: Bytes): u64 := len(s)
-def f(b: ByteBuf): u64 requires size(byteBufBytes(b)) > 0 := len(b)
+def f(b: ByteBuf): u64 requires size(byteBufBytes(b)) > 0 := len(push(b, 1))
 
 ### 1:33 mutating operation cannot be used in contracts or theorems
 def f(b: ByteBuf): u64 requires byteBufDrop(b) = 0 := 0
@@ -64,11 +64,36 @@ def f(): u64 := {
 ### 1:49 cannot prove byteBufSlice bounds: lo <= hi <= len
 def f(): u64 := { let b := byteBuf(4); let v := byteBufSlice(b, 2, 1); len(v) }
 
-### 2:12 cannot prove ByteBuf length <= 2^44
+### 5:23 the proof does not know the value of this function, so it cannot be used in contracts or theorems
 def f(n: u64): u64 := {
   let b := byteBuf(n);
   len(b)
 }
+theorem all(n: u64) : f(n) = n := by decide
+
+### 3:18 the proof does not know the value of this function, so it cannot be used in contracts or theorems
+def f(n: u64): u64 := { let b := byteBuf(n); 1 }
+def g(n: u64): u64 := f(n) / 2
+theorem none() : g(5) = 0 := by decide
+
+### 2:28 cannot prove addition fits u64
+def f(n: u64): u64 := { let b := byteBuf(n); 1 }
+def g(n: u64): u64 := f(n) + 1
+
+### 3:34 cannot prove postcondition
+type Small := u64 where self < 7
+def f(n: u64): Small := { let b := byteBuf(n); n % 7 }
+def g(b: Buffer): Buffer ensures all(result, Small) := parMapInPlace(b, f)
+
+### 2:29 the proof does not know the value of this function, so it cannot be used in contracts or theorems
+def f(n: u64): u64 := { let b := byteBuf(n); 1 }
+def g(n: u64): u64 requires f(n) = 1 := n
+
+### 1:30 cannot prove postcondition
+def f(n: u64): u64 ensures n < 17592186044416 := { let b := byteBuf(n); 1 }
+
+### 1:80 cannot prove addition fits u64
+def f(n: u64): u64 := { let k := if n > 5 { let b := byteBuf(n); 1 } else 0; n + 1 }
 
 ### 3:4 cannot prove ByteBuf index < length
 def f(): u64 := {
@@ -76,13 +101,20 @@ def f(): u64 := {
   b[4]
 }
 
-### 1:51 cannot prove ByteBuf index < length
+### 1:51 cannot prove byte slice index < length
 def last(b: ByteBuf): u64 requires len(b) > 0 := b[len(b)]
 
-### 3:5 cannot prove ByteBuf index < length
+### 3:5 cannot prove byte slice index < length
 def f(b: ByteBuf, i: u64): u64
   requires i <= len(b)
 := b[i]
+
+### 3:23 cannot prove ByteBuf index < length
+def f(i: u64): u64 := {
+  let b := byteBuf(4);
+  if i <= 4 { return b[i]; }
+  0
+}
 
 ### 3:12 cannot prove byteBufTrunc length <= len
 def f(): u64 := {
@@ -162,3 +194,6 @@ def f(): u64 := { let b := parMapInPlace(buffer(8), spare); len(b) }
 ### 2:29 all is only available in requires, ensures and theorems
 def even(x: u64): bool := x % 2 = 0
 def f(b: Buffer): u64 := if all(b, even) then 1 else 0
+
+### 1:53 cannot prove byteBufCopy bounds
+def f(b: ByteBuf): ByteBuf requires len(b) > 3 := { byteBufCopy(b, 1, b, 0, 4); b }

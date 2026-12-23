@@ -1,181 +1,98 @@
--- A priority queue of pairs (key, value) of u64: the smallest key comes first, among equal
--- keys the smallest value. Any numbers are allowed, and equal pairs are all kept.
---   queueNew()                       an empty queue; byteBuf(0) is one too
---   queuePush(q, key, value)         adds a pair
---   queuePop(q)                      removes the first pair; nothing if q is empty
--- These take the queue q and return it. The others read it as b = byteBufBytes(q):
---   queueKey(b), queueValue(b)       the first pair, which stays; 0 if the queue is empty
---   queueSize(b)                     the number of pairs
--- Example: let r := queuePush(q, Bit.add(queueKey(byteBufBytes(q)), 5), v);
--- For the largest key first, push Bit.sub(0xffffffffffffffff, key).
+-- A priority queue of pairs (key, value) of u64. The smallest key comes first, among equal keys the smallest value.
+--   queueNew()                      an empty queue             let q := queueNew();
+--   queuePush(q, key, value)        adds a pair                queuePush(q, 5, 7);
+--   queuePop(q)                     removes the first pair     queuePop(q);
+--   queueKey(q), queueValue(q)      the first pair, it stays   let x := queueValue(q);
+--   queueSize(q)                    the number of pairs        while queueSize(q) > 0 { ... queuePop(q); }
+-- Equal pairs are all kept. If the queue is empty, queueKey and queueValue are 0 and queuePop does nothing.
+-- For the largest key first, push 0xffffffffffffffff - key.
 -- Cost: queuePush and queuePop O(log n), whatever the keys are; the others O(1).
--- Memory: 16 to 32 bytes per pair. Limit: 10^12 pairs, queuePush leaves out more.
+-- Memory: 16 to 32 bytes per pair. Limit: 2^40 pairs, there the program stops.
 -- To use it, copy everything above the line "-- Example and test".
 
--- The pairs form a binary heap: pair i is in words 2i and 2i + 1 and is not
--- smaller than pair (i - 1) / 2.
+-- The pairs form a binary heap: pair i is in words 2i and 2i + 1 and is not smaller than pair (i - 1) / 2.
 def queueNew() : ByteBuf := byteBuf(0)
-def queueSize(b: Bytes) : u64 := byteLen(b) / 16
-def queueKey(b: Bytes) : u64 := if byteLen(b) < 16 then 0 else byteGet64(b, 0)
-def queueValue(b: Bytes) : u64 := if byteLen(b) < 16 then 0 else byteGet64(b, 8)
+def queueSize(q: Bytes) : u64 := count(q) / 2
+def queueKey(q: Bytes) : u64 := item(q, 0)
+def queueValue(q: Bytes) : u64 := item(q, 1)
+
+def queuePush(q: ByteBuf, key: u64, value: u64) : ByteBuf := {
+  let n := len(q) / 16;
+  push64(q, key);
+  push64(q, value);
+  queueUp(byteBufMutBytes(q), n, key, value);
+  q
+}
+
+def queuePop(q: ByteBuf) : ByteBuf := {
+  let n := len(q) / 16;
+  if n = 0 { return q; }
+  let key := byteBufGet64(q, n * 2 - 2);
+  let value := byteBufGet64(q, n * 2 - 1);
+  let i := queueDown(byteBufMutBytes(q), 0);
+  queueUp(byteBufMutBytes(q), i, key, value);
+  byteBufTrunc(q, n * 16 - 16)
+}
 
 -- Puts a pair in place i or, as long as it is smaller than the parent, above.
 partial def queueUp(q: MutBytes, i: u64, key: u64, value: u64) : u64
-  requires i < byteLen(q) / 16
-:= let p := Bit.sub(i, 1) / 2;
-  if i > 0 && (key < byteGet64(q, p * 16)
-      || (key = byteGet64(q, p * 16) && value < byteGet64(q, p * 16 + 8))) then
-    let _ := byteSet64(q, i * 16, byteGet64(q, p * 16));
-    let _ := byteSet64(q, i * 16 + 8, byteGet64(q, p * 16 + 8));
-    queueUp(q, p, key, value)
-  else
-    let _ := byteSet64(q, i * 16, key);
-    byteSet64(q, i * 16 + 8, value)
+  requires i < len(q) / 16
+:= {
+  if i > 0 {
+    let p := (i - 1) / 2;
+    let k := byteGet64(q, p * 16);
+    let v := byteGet64(q, p * 16 + 8);
+    if key < k || (key = k && value < v) {
+      byteSet64(q, i * 16, k);
+      byteSet64(q, i * 16 + 8, v);
+      return queueUp(q, p, key, value);
+    }
+  }
+  byteSet64(q, i * 16, key);
+  byteSet64(q, i * 16 + 8, value)
+}
 
--- Fills place i with its smaller child, and so on. Returns the place left free. A
--- child without a sibling is the last pair, which queuePop puts there itself.
+-- Fills place i with its smaller child, and so on. The result is the place left free. A child without a sibling is
+-- the last pair, which queuePop puts there itself.
 partial def queueDown(q: MutBytes, i: u64) : u64
-  requires i < byteLen(q) / 16
-  ensures result < byteLen(q) / 16
-:= let c := 2 * i + 1;
-  if c + 1 >= byteLen(q) / 16 then i else
-  let k1 := byteGet64(q, c * 16);
-  let v1 := byteGet64(q, c * 16 + 8);
+  requires i < len(q) / 16
+  ensures result < len(q) / 16
+:= {
+  let c := i * 2 + 1;
+  if c + 1 >= len(q) / 16 { return i; }
+  let k := byteGet64(q, c * 16);
+  let v := byteGet64(q, c * 16 + 8);
   let k2 := byteGet64(q, c * 16 + 16);
   let v2 := byteGet64(q, c * 16 + 24);
-  if k2 < k1 || (k2 = k1 && v2 < v1) then
-    let _ := byteSet64(q, i * 16, k2);
-    let _ := byteSet64(q, i * 16 + 8, v2);
-    queueDown(q, c + 1)
-  else
-    let _ := byteSet64(q, i * 16, k1);
-    let _ := byteSet64(q, i * 16 + 8, v1);
-    queueDown(q, c)
-
-partial def queuePush(q: ByteBuf, key: u64, value: u64) : ByteBuf :=
-  let n := byteBufLen(q) / 16;
-  if n >= 1000000000000 then q else
-  let g := byteBufGrow(q, n * 16 + 16);
-  let _ := queueUp(byteBufMutBytes(g), n, key, value);
-  g
-
-partial def queuePop(q: ByteBuf) : ByteBuf :=
-  let n := byteBufLen(q) / 16;
-  if n = 0 then q else
-  let k := byteBufGet64(q, n * 2 - 2);
-  let v := byteBufGet64(q, n * 2 - 1);
-  let i := queueDown(byteBufMutBytes(q), 0);
-  let _ := queueUp(byteBufMutBytes(q), i, k, v);
-  byteBufTrunc(q, n * 16 - 16)
+  if k2 < k || (k2 = k && v2 < v) {
+    byteSet64(q, i * 16, k2);
+    byteSet64(q, i * 16 + 8, v2);
+    return queueDown(q, c + 1);
+  }
+  byteSet64(q, i * 16, k);
+  byteSet64(q, i * 16 + 8, v);
+  queueDown(q, c)
+}
 
 -- Example and test
--- Input: a command on each line, a letter with its numbers. A missing number is 0, lines
--- with another start are skipped.
+-- Input: a command on each line, a letter with its numbers. A missing number is 0, other lines are skipped.
 --   p k v  push a pair    r  remove the first pair    c  start again with an empty queue
 --   t      print the first pair                       n  print the size
 -- printf 'p 5 7\np 3 9\nt\nr\nt\nn\n' | ./queue
 -- prints 3 9 5 7 1
+def runQueue(s: Bytes) : ByteBuf := {
+  let q := queueNew();
+  let b := byteBuf(0);
+  for line in lines(s) {
+    let c := at(line, 0);
+    let x, y := items(numbers(line));
+    if c = 'p' { queuePush(q, x, y); }
+    if c = 'r' { queuePop(q); }
+    if c = 'c' { q := queueNew(); }
+    if c = 't' { append(b, f"{queueKey(q)} {queueValue(q)}\n"); }
+    if c = 'n' { append(b, f"{queueSize(q)}\n"); }
+  }
+  b
+}
 
--- Input and output, the same in all six files. readSome and writeSome return 0 at the end of
--- the file and after an error.
-def readSome(dst: MutBytes) : u64 uses [Io]
-  ensures result <= byteLen(dst)
-:= try Io.read(Io.stdin, dst)
-  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
-
-def writeSome(s: Bytes) : u64 uses [Io]
-  ensures result <= byteLen(s)
-:= try Io.write(Io.stdout, s)
-  catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
-
-partial def readAll(b: ByteBuf) : ByteBuf uses [Io] :=
-  let n := byteBufLen(b);
-  if n > 1000000000 then b
-  else
-    let g := byteBufGrow(b, n + 65536);
-    let got := readSome(byteBufMut(g, n, n + 65536));
-    let t := byteBufTrunc(g, n + got);
-    if got = 0 then t else readAll(t)
-
--- True when all of s[at..] was written.
-partial def writeAll(s: Bytes, at: u64) : bool uses [Io]
-  requires at <= byteLen(s)
-:= if at = byteLen(s) then true
-  else
-    let n := writeSome(byteSlice(s, at, byteLen(s)));
-    if n = 0 then false else writeAll(s, at + n)
-
--- x in decimal, at most k digits. A u64 needs 20.
-partial def pushNumber(b: ByteBuf, x: u64, k: u64) : ByteBuf
-  requires byteBufLen(b) <= 0x80000000000 && k <= 20
-  ensures byteBufLen(result) <= byteBufLen(b) + k
-:= if k = 0 then b
-  else if x < 10 then byteBufPush(b, 48 + x)
-  else byteBufPush(pushNumber(b, x / 10, k - 1), 48 + x % 10)
-
--- Append x and the byte end, 10 for a new line or 32 for a space.
-partial def print(out: ByteBuf, x: u64, end: u64) : ByteBuf :=
-  if byteBufLen(out) > 0x80000000000 then out
-  else byteBufPush(pushNumber(out, x, 20), end)
-
-def digit(c: u64) : bool := c >= 48 && c <= 57
-
--- One past the number that starts at i.
-partial def numberEnd(s: Bytes, i: u64) : u64
-  requires i <= byteLen(s)
-  ensures i <= result && result <= byteLen(s)
-:= if i < byteLen(s) && digit(byteGet(s, i)) then numberEnd(s, i + 1) else i
-
--- Value of the digits s[i..j], modulo 2^64.
-partial def number(s: Bytes, i: u64, j: u64, x: u64) : u64
-  requires i <= j && j <= byteLen(s)
-:= if i = j then x
-  else number(s, i + 1, j, Bit.add(Bit.mul(x, 10), Bit.sub(byteGet(s, i), 48)))
-
--- The end of the line that starts at i: its newline, or the end of s if there is none.
-partial def lineEnd(s: Bytes, i: u64) : u64
-  requires i <= byteLen(s)
-  ensures i <= result && result <= byteLen(s)
-:= if i < byteLen(s) && byteGet(s, i) != 10 then lineEnd(s, i + 1) else i
-
--- Append the numbers of s[i..] to v, 8 bytes each. Any byte that is not a digit separates.
-partial def numbers(s: Bytes, i: u64, v: ByteBuf) : ByteBuf
-  requires i <= byteLen(s)
-:= if i = byteLen(s) || byteBufLen(v) > 0x80000000000 then v
-  else if digit(byteGet(s, i)) then
-    let j := numberEnd(s, i + 1);
-    numbers(s, j, byteBufPush64(v, number(s, i, j, 0)))
-  else numbers(s, i + 1, v)
-
--- Number k = 0, 1, ... of v, or 0 if there are fewer.
-def numberAt(v: Bytes, k: u64) : u64 := if k < byteLen(v) / 8 then byteGet64(v, k * 8) else 0
-
--- The example program
-partial def changeQueue(q: ByteBuf, c: u64, x: u64, y: u64) : ByteBuf :=
-  if c = 112 then queuePush(q, x, y)  -- p
-  else if c = 114 then queuePop(q)  -- r
-  else if c = 99 then queueNew()  -- c
-  else q
-
-partial def answerQueue(b: Bytes, c: u64, out: ByteBuf) : ByteBuf :=
-  if c = 116 then print(print(out, queueKey(b), 32), queueValue(b), 10)  -- t
-  else if c = 110 then print(out, queueSize(b), 10)  -- n
-  else out
-
--- Runs the lines of s from i on. q is the queue and out the output so far.
-partial def runQueue(s: Bytes, i: u64, q: ByteBuf, out: ByteBuf) : ByteBuf :=
-  if i >= byteLen(s) then out
-  else
-    let c := byteGet(s, i);
-    let end := lineEnd(s, i);
-    let line := numbers(byteSlice(s, i, end), 0, byteBuf(0));
-    let x := numberAt(byteBufBytes(line), 0);
-    let y := numberAt(byteBufBytes(line), 1);
-    let _ := byteBufDrop(line);
-    let n := changeQueue(q, c, x, y);
-    runQueue(s, end + 1, n, answerQueue(byteBufBytes(n), c, out))
-
-partial def main() : u64 uses [Io] :=
-  let input := readAll(byteBuf(0));
-  let out := runQueue(byteBufBytes(input), 0, queueNew(), byteBuf(0));
-  if writeAll(byteBufBytes(out), 0) then 0 else 1
+def main() : u64 uses [Io] := print(runQueue(readStdin()))

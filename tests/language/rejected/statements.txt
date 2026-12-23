@@ -109,3 +109,21 @@ def f(p: Bytes): u64 := { let a, b := words(p); b[0] }
 
 ### 1:43 expected Bytes
 def f(p: u64): u64 := { let a, b := words(p); len(b) }
+
+### 1:62 expected '{'
+def f(n: u64): u64 := { let x := 1; if n < 5 { x = 2; } else x = 3; x }
+
+### 1:62 expected '{'
+def f(n: u64): u64 := { let x := 1; if n < 5 { x = 2; } else 3; x }
+
+### 1:78 expected '{'
+def f(n: u64): u64 := { let x := 1; for i in 0..n { if i < 5 { x = 2; } else x = 3 } x }
+
+### 1:61 expected '{'
+def f(n: u64): bool := { let x := 1; if n < 5 { true } else x = 3 }
+
+### 1:71 expected '{'
+def f(b: ByteBuf, n: u64): ByteBuf := { if n < 5 { push(b, 1); } else push(b, 2); b }
+
+### 1:62 expected '{'
+def f(n: u64): u64 := { let x := 1; if n < 5 { x = 2; } else return 3; x }

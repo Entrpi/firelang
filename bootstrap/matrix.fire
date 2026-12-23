@@ -1,11 +1,11 @@
 def qN(a,b):=pNeed(a,b)
-def maPar(a,c,d):=let e:=if c=1 then ce(a)+2 else ce(a+c-1)+2;let b:=put(e,alloc(7));let f:=jB(b,d,1);let g:=tyBind(d,ce(a+6),b+5);jA(a+6,b,a+c,b)
-def matrixLet(b,c,d):=let a:=aI(7,c,d,0,0);let e:=tyBind(c,ce(b+6),a+11);let f:=put(b+6,a);let g:=put(a+3,pExpr(1));let h:=put(b+6,e);a
+def maPar(a,c,d):=let e:=if c=1 then ce(a)+2 else ce(a+c-1)+2;let b:=put(e,alloc(7));let f:=jB(b,d,1);let g:=tyBind(d,e6(a),b+5);jA(a+6,b,a+c,b)
+def matrixLet(b,c,d):=let a:=aI(7,c,d,0,0);let e:=tyBind(c,e6(b),a+11);let f:=put(b+6,a);let g:=put(a+3,pExpr(1));let h:=put(b+6,e);a
 def maNee(a,b):=if same(ce(50),a)then pTake()else aC(pos(ce(50)),b)
 def maPre(a):bool:=let b:=maNee(a,"expected the corresponding loop index");pEat("-")&&let c:=qN("1","only a unit predecessor offset is supported");true
 def maRea(c,f,g,d):=let e:=ce(c)+14;let a:=ce(e);let h:=if a/d%2=0 then put(e,a+d)else a;let b:=aI(5,f,0,0,0);let i:=put(b+7,ce(c+g));let j:=put(b+8,2);b
-def matrixAccess(b,a):=let d:=ce(ce(b+2));let e:=ce(ce(b+3));if same(a,ce(ce(b+1)))then let c:=maPre(d);let g:=qN(",","expected two matrix indices");let f:=maPre(e);if c&&f then maRea(b,a,1,1)else if c then maRea(b,a,2,2)else if f then maRea(b,a,3,4)else aC(pos(a),"a cell cannot read itself")else let c:=same(a,ce(ce(b+4)));if!c&&!same(a,ce(ce(b+5)))then aC(pos(a),"expected the matrix or a bytes input")else if maPre(if c then e else d)then if c then maRea(b,a,4,8)else maRea(b,a,5,16)else aC(pos(a),"expected byte index minus one")
-def matrixName(b,a):=if pEat("[")then let c:=matrixAccess(b,a);let d:=qN("]","expected ']' after bounded index");c else if a6(ce(50),"(")||ce(tyLocal(a,ce(b+6)))!=7 then aC(pos(a),"expected a scalar let variable or an indexed read")else aI(5,a,0,0,0)
+def matrixAccess(b,a):=let d:=ce(e2(b));let e:=ce(e3(b));if same(a,ce(e1(b)))then let c:=maPre(d);let g:=qN(",","expected two matrix indices");let f:=maPre(e);if c&&f then maRea(b,a,1,1)else if c then maRea(b,a,2,2)else if f then maRea(b,a,3,4)else aC(pos(a),"a cell cannot read itself")else let c:=same(a,ce(e4(b)));if!c&&!same(a,ce(e5(b)))then aC(pos(a),"expected the matrix or a bytes input")else if maPre(if c then e else d)then if c then maRea(b,a,4,8)else maRea(b,a,5,16)else aC(pos(a),"expected byte index minus one")
+def matrixName(b,a):=if pEat("[")then let c:=matrixAccess(b,a);let d:=qN("]","expected ']' after bounded index");c else if a6(ce(50),"(")||ce(tyLocal(a,e6(b)))!=7 then aC(pos(a),"expected a scalar let variable or an indexed read")else aI(5,a,0,0,0)
 def maLen(a):=let b:=qN("len","expected len(input)");let c:=qN("(","expected '(' after len");let d:=maNee(a,"expected length of the corresponding bytes input");qN(")","expected ')' after length argument")
 def maExt(a):=let b:=maLen(a);let c:=qN("+","matrix extent must be len(input) + 1");put(59,qN("1","matrix extent must be len(input) + 1"))
 def maLoo(a):=let c:=qN("for","expected a bounded for loop");let b:=pIde();let d:=qN("from","expected 'from 0'");let e:=put(58,qN("0","matrix loop must start at 0"));let f:=qN("through","expected 'through len(input)'");let g:=maLen(a);let h:=qN("do","expected 'do' after loop bound");b

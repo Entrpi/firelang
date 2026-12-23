@@ -24,10 +24,11 @@ FUZZ = [sys.executable, '-B', ROOT / 'bench/fuzz_loops.py']
 BROKEN = [
     ('the names keep the registers they had in the first arm', 'let o:=xlEx(xl3(e),i);let r:=xlRs(S);o&&', 'let o:=xlEx(xl3(e),i);let r:=0;o&&'),
     ('the names keep the registers of a failed attempt', '+put(248,m)+xlRs(S);0)', '+put(248,m);0)'),
-    ('a test that may be skipped moves a name', 'if v=32||(S!=0&&!xlKp(ce(S+2)))then 99', 'if v=32 then 99'),
+    ('a test that may be skipped moves a name', 'if v=32||(S!=0&&!xlKp(e2(S)))then 99', 'if v=32 then 99'),
     ('a way out does not return', 'let a:=aF(0,l);let b:=xlRet();true', 'let a:=aF(0,l);true'),
     ('a - b, computed in the register of b', 'if!x then aF(h,q)else if o=143 then a3(72+h/8,247,216+h%8)else 0', 'if!x then aF(h,q)else 0'),
     ('a value that moves to xmm3 to xmm7 is not copied', 'let x:=n+16;let d:=aF(x,g);', 'let x:=n+16;let d:=if n<8 then 0 else aF(x,g);'),
+    ('x - 1, but not below 0, looks at the wrong flag of the difference', 'let s:=aX(11,l,1);let g:=aN(66,l,d);l', 'let s:=aX(11,l,1);let g:=aN(68,l,d);l'),
     ('a stored byte answers with all 64 bits', 'else if n=133 then u else xlSz(', 'else if n!=135 then u else xlSz('),
     ('a stored 32-bit word answers with all 64 bits', 'else if n=133 then u else xlSz(', 'else if n!=83 then u else xlSz('),
 ]
@@ -70,8 +71,12 @@ def fast(work):
         print(f'  in registers: {name} ({len(code)} instructions)')
 
 
-def fuzz(firec, *more):
-    r = subprocess.run([*FUZZ, '--firec', firec, '--seed', '1', '--batches', '60', *more], capture_output=True, text=True)
+def fuzz(firec, *more, seeds=1):
+    """The first seed that notices something wrong, or the last one."""
+    for seed in range(1, seeds + 1):
+        r = subprocess.run([*FUZZ, '--firec', firec, '--seed', str(seed), '--batches', '60', *more], capture_output=True, text=True)
+        if r.returncode:
+            break
     return r.returncode, (r.stdout.splitlines() or [r.stderr])[-1]
 
 
@@ -96,7 +101,7 @@ def main():
             with open(work / 'c.fire') as i, open(work / 'c.o', 'wb') as o:
                 subprocess.run([FIREC, '--system'], stdin=i, stdout=o, check=True)
             subprocess.run(['/bin/sh', ROOT / 'bootstrap/link.sh', 'compiler', work / 'c.o', work / 'firec'], check=True, cwd=ROOT)
-            bad, got = fuzz(work / 'firec', '--first')
+            bad, got = fuzz(work / 'firec', '--first', seeds=6)
             assert bad and 'wrong' in got, f'{name}: not noticed ({got})'
             print(f'  noticed: {name} ({got})', flush=True)
 

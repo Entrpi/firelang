@@ -31,6 +31,6 @@ def isWhite(i: u64, picture: Bytes) : u64
 
 partial def main() : u64 uses [Console.Write] :=
   let a := parRows(byteBuf(307200), 480, 640, paint);
-  let b := parRows(byteBuf(307200), 480, 640, brighter, byteBufBytes(a), 100);
-  let white := printWord(parSum(307200, isWhite, byteBufBytes(b)));
+  let b := parRows(byteBuf(307200), 480, 640, brighter, a, 100);
+  let white := printWord(parSum(307200, isWhite, b));
   0

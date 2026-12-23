@@ -3,7 +3,7 @@
 
 fuzz_regloop.py writes loops with fixed limits and one name per value. This one writes what it
 leaves out: limits and strides that change, several cursors in one guard, names bound in front of
-it, a second self-call behind a compound test, `let w := p`, values picked by `if`, parameters that
+it, a second self-call behind a compound test, `let w := p`, values picked by `if`, also from what it compares, parameters that
 are only passed on or swapped, resets, more live values than registers, 8, 32 and 64-bit accesses,
 a base added to the counter, a ByteBuf that the loop hands on, words shared through Atomics in a parallel
 worker or read through a View, ways out that bind names, branch, store and call, names bound inside a
@@ -212,7 +212,7 @@ class Loop:
             wide = not s.heap and r.random() < .35
             s.tests.append((at, wide))
             reads.append((at, 'w' if s.heap else '64' if wide and s.buf else r.choice(['64', '32']) if wide else ''))
-        acc = ('add', ('mul', ('v', 's'), ('c', 31)), r.choice(env))
+        acc = ('add', ('mul', ('v', 's'), ('c', 31)), r.choice(env) if r.random() < .7 else ('arm', s.pick(env)))
         for q in range(r.choice([0, 1, 1, 2, 3])):
             x = r.random()
             e = r.choice(env) if x < .3 else s.pick(env) if x < .75 else s.expr(env)
@@ -412,6 +412,8 @@ class Loop:
             k = ('c', r.choice([8, 24, 56]))
             of = ('add', ('mul', ('v', z), k), ('mul', ('v', z), k)) if r.random() < .5 else ('mul', ('v', z), k)
             return ('bind', z, s.expr(env, deep - 1), r.choice([of, s.expr(env + [('v', z)], deep - 1)]))
+        if deep and r.random() < .2:                # a choice as a part of a sum
+            return (r.choice(['add', 'xor', 'sub', 'mul']), *r.sample([r.choice(env), ('arm', s.pick(env))], 2))
         o = r.choice(['add', 'add', 'xor', 'mul', 'sub', 'and', 'or', 'shr'])
         if o == 'shr':
             return (r.choice(['shr', 'shr', 'shl']), r.choice(env), r.choice([('c', r.choice([1, 3, 13])), ('and', r.choice(env), ('c', 63))]))
@@ -425,6 +427,15 @@ class Loop:
 
     def pick(s, env):
         r = s.r
+        a, x = r.choice(env), r.random()
+        if x < .1:                                  # x - 1, but not below 0
+            down = ('sub', a, ('c', 1))
+            return r.choice([('if', '=', a, ('c', 0), ('c', 0), down), ('if', '!=', a, ('c', 0), down, ('c', 0)), ('if', '>', a, ('c', 0), down, ('c', 0))])
+        if x < .5:                                  # the arms use what is compared: min, max, distance
+            b = r.choice(env + 3 * [('c', r.choice([0, 0, 1, 2, 5]))])
+            near = lambda: r.choice([a, b, a, b, ('c', 0), ('c', 1), ('sub', a, ('c', 1)), ('add', a, ('c', 1)), ('sub', b, ('c', 1)),
+                                     ('sub', a, b), ('sub', b, a), ('add', a, b), ('xor', a, ('c', 1)), r.choice(env)])
+            return ('if', r.choice(CMP_SOME), a, b, near(), near())
         arm = lambda: r.choice([r.choice(env), r.choice(env), ('c', r.choice([0, 1, 9])), s.expr(env)])
         return ('if', r.choice(CMP_SOME), r.choice(env), ('c', r.choice([1, 3, 7])), arm(), arm())
 
