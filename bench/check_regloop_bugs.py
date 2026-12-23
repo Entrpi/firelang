@@ -2703,7 +2703,7 @@ int main(int argc,char**argv){
     size_t n=strlen(argv[i]+1)/2,m=(n+page-1)/page*page;
     unsigned char*p=mmap(0,m+page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
     if(p==MAP_FAILED||mprotect(p+m,page,PROT_NONE))return 91;
-    p+=m-n; for(size_t j=0;j<n;j++){unsigned x;sscanf(argv[i]+1+2*j,"%2x",&x);p[j]=x;}
+    p+=m-n; for(size_t j=0;j<n;j++){const char*h=argv[i]+1+2*j; p[j]=(h[0]%32+9*(h[0]>57))%16<<4|(h[1]%32+9*(h[1]>57))%16;}
     s[i-2]=(S){p,n};
   }
   alarm(5);

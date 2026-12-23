@@ -682,7 +682,7 @@ def takes_nan_digits(ref_jq, work, env):
     taken = run_tool(ref_jq, ['.'], work, env, b'nan1').returncode == 0
     if taken:
         print('note: this jq takes nan1, so NaN with digits is not compared')
-    return lambda text: taken and re.search(rb'(?<![\w.])nan[0-9]', text, re.I) is not None
+    return lambda text: taken and re.search(rb'(?<![\w.])s?nan[0-9]', text, re.I) is not None
 
 
 def check_numbers(ref_jq, candidate, agree, work, env, unfit):
