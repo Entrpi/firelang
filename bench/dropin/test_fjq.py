@@ -676,17 +676,21 @@ def trickle(binary, args, cwd, env, pieces):
         return subprocess.CompletedProcess(args, code, out.read(), err.read())
 
 
-def check_numbers(ref_jq, candidate, agree, work, env):
+def takes_nan_digits(ref_jq, work, env):
+    """Whether a text has NaN with digits and this jq takes that: an error since the fix of CVE-2024-53427,
+    but not in Apple's jq 1.7.1. Such texts are not compared."""
+    taken = run_tool(ref_jq, ['.'], work, env, b'nan1').returncode == 0
+    if taken:
+        print('note: this jq takes nan1, so NaN with digits is not compared')
+    return lambda text: taken and re.search(rb'(?<![\w.])nan[0-9]', text, re.I) is not None
+
+
+def check_numbers(ref_jq, candidate, agree, work, env, unfit):
     """Which texts are numbers, and how they are printed, in every place and use."""
     passed = 0
     rng = random.Random(30011)
-    # NaN with digits is an error since the fix of CVE-2024-53427; Apple's jq 1.7.1 still takes it.
-    payload = run_tool(ref_jq, ['.'], work, env, b'nan1').returncode == 0
-    def fits(text): return not (payload and re.match('[-+]?nan[0-9]', text, re.I))
-    if payload:
-        print('note: this jq takes nan1, so NaN with digits is not compared')
-    plain = [text for text in PLAIN_NUMBERS if fits(text)]
-    texts = [text.encode() for text in plain + NUMBERS if fits(text)]
+    plain = [text for text in PLAIN_NUMBERS if not unfit(text.encode())]
+    texts = [text.encode() for text in plain + NUMBERS if not unfit(text.encode())]
     for text in plain:
         for place in PLACES[:8]:
             agree('number', ['-c', '.'], place.replace('%s', text).encode())
@@ -694,7 +698,7 @@ def check_numbers(ref_jq, candidate, agree, work, env):
         agree('number argument', ['-nc', '--argjson', 'x', text, '$x, [$x], $x + 1, ($x | tojson)'], None)
         passed += 1
 
-    made = sorted({text.encode() for text in (number_text(rng) for _ in range(6000)) if fits(text)})
+    made = sorted({text.encode() for text in (number_text(rng) for _ in range(6000)) if not unfit(text.encode())})
     rng.shuffle(made)
     lines = [text for text in texts + made if b'\0' not in text]
     for program in ('[(try fromjson catch .), (try tonumber catch .)]', 'try (fromjson | ., . + 1, tostring, -., [., 1] < [1, .]) catch "no"',
@@ -917,7 +921,8 @@ def run_suite(candidate):
                 agree('nested', flags + [program], NESTED_TEXT)
                 passed += 1
 
-        passed += check_numbers(ref_jq, candidate, agree, work, env)
+        unfit = takes_nan_digits(ref_jq, work, env)
+        passed += check_numbers(ref_jq, candidate, agree, work, env, unfit)
 
         # an error ends the work on one input, not on the ones after it
         for documents in ERROR_TEXT + BROKEN_TEXT:
@@ -949,8 +954,10 @@ def run_suite(candidate):
             pieces = [rng.choice([b'1', b'"a"', b'[1,2]', b'{"a":1}', b'[1,,2]', b'{"a"}', b']', b'}', b',', b':', b'"', b'"\\u12', b'[', b'tru', b'01', b'nan', b' ', b'\n', b'\x1e', b'\x1e', b'\x1e'])
                       for _ in range(rng.randint(1, 12))]
             # at the end of the text without a last newline jq loses what follows two RS
-            agree('--seq', ['--seq', '-c', '.'], rng.choice([b'\x1e', b'\x1e', b'']) + b''.join(pieces) + b'\n')
-            passed += 1
+            text = rng.choice([b'\x1e', b'\x1e', b'']) + b''.join(pieces) + b'\n'
+            if not unfit(text):
+                agree('--seq', ['--seq', '-c', '.'], text)
+                passed += 1
 
         passed += check_records(agree, work)
         passed += check_changes(agree)
