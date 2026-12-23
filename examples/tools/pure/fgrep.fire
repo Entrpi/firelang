@@ -5944,7 +5944,10 @@ partial def nextPart(a: MutBytes, b: Bytes, pos: u64, stop: u64) : u64
   let ls := if h >= stop then stop else lineStart(b, pos, h, eol);
   if ls > pos then (let u := usePlan(a); ls) else
   let u := useAutomaton(a);
-  highEnd(b, h, stop, eol)
+  let e := highEnd(b, h, stop, eol);
+  -- more of this than the plan expects makes another plan due
+  let v := byteSet64(a, L_FALSE(), Bit.add(byteGet64(a, L_FALSE()), Bit.mul(Bit.sub(e, pos), DFA())));
+  e
 
 -- nextMatch for all of b[pos .. stop).
 partial def findMatch(a: MutBytes, b: Bytes, pos: u64, stop: u64) : u64
