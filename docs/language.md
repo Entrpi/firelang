@@ -311,7 +311,7 @@ The compiler itself uses a trusted systems dialect with memory primitives, forei
 
 #### A newer Z3 on Linux
 
-Fire works with the Z3 4.8.12 of Ubuntu 24.04, but large programs take much longer to check. `examples/tools/pure/fgrep.fire` took 34 s with it and 8 s with 4.15.4, and one 300-line program 140 s against 0.4 s. To build Fire with the Z3 from PyPI:
+Fire works with the Z3 4.8.12 of Ubuntu 24.04, but large programs take much longer to check. `examples/tools/pure/fgrep.fire` took 34 s with it and 8 s with 4.15.4, and one 300-line program 140 s against 0.4 s, and one of 240 lines did not end at all, past the time limit that Fire sets, against 0.04 s. To build Fire with the Z3 from PyPI:
 
 ```sh
 python3 -m venv ~/.z3
