@@ -51,6 +51,8 @@ FAULTS = [
     ('ctz(0) below 64', '(ite (= a 0) 64 ', '(ite (= a 0) 63 ', law('ctz(a) < 64', 'a: u64')),
     ('u64 range too small', '(and (<= 0 a) (< a 18446744073709551616))', '(and (<= 0 a) (< a 9223372036854775808))', law('a < 9223372036854775808', 'a: u64')),
     ('spurious model accepted', '(t=2&&o=2&&cell(295)=0)', '(t=2&&o=2)', 'def f(a: u64) : u64\n  requires Bit.and(a, 2) = 1\n:= a\n'),
+    ('spurious model accepted in all', '+(if cell(b+20)=0 then 0 else put(295,1));a2(" (cl (select', ';a2(" (cl (select',
+     'def odd(x: u64) : bool := Bit.xor(x, x) = 1\ndef f(b: View) : u64\n  requires len(b) > 0 && all(b, odd)\n  ensures false\n:= 0\n'),
 ]
 
 # True programs that integers alone must settle, one for each kind of obligation.
