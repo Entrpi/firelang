@@ -680,15 +680,21 @@ def check_numbers(ref_jq, candidate, agree, work, env):
     """Which texts are numbers, and how they are printed, in every place and use."""
     passed = 0
     rng = random.Random(30011)
-    texts = [text.encode() for text in PLAIN_NUMBERS + NUMBERS]
-    for text in PLAIN_NUMBERS:
+    # NaN with digits is an error since the fix of CVE-2024-53427; Apple's jq 1.7.1 still takes it.
+    payload = run_tool(ref_jq, ['.'], work, env, b'nan1').returncode == 0
+    def fits(text): return not (payload and re.match('[-+]?nan[0-9]', text, re.I))
+    if payload:
+        print('note: this jq takes nan1, so NaN with digits is not compared')
+    plain = [text for text in PLAIN_NUMBERS if fits(text)]
+    texts = [text.encode() for text in plain + NUMBERS if fits(text)]
+    for text in plain:
         for place in PLACES[:8]:
             agree('number', ['-c', '.'], place.replace('%s', text).encode())
             passed += 1
         agree('number argument', ['-nc', '--argjson', 'x', text, '$x, [$x], $x + 1, ($x | tojson)'], None)
         passed += 1
 
-    made = sorted({number_text(rng).encode() for _ in range(6000)})
+    made = sorted({text.encode() for text in (number_text(rng) for _ in range(6000)) if fits(text)})
     rng.shuffle(made)
     lines = [text for text in texts + made if b'\0' not in text]
     for program in ('[(try fromjson catch .), (try tonumber catch .)]', 'try (fromjson | ., . + 1, tostring, -., [., 1] < [1, .]) catch "no"',
@@ -723,7 +729,7 @@ def check_numbers(ref_jq, candidate, agree, work, env):
     # numbers cut by the end of what has been read so far: anywhere in a pipe,
     # and where the first pieces of a file are likely to end
     short = [text for text in texts if len(text) < 40]
-    for text in [text.encode() for text in PLAIN_NUMBERS] + [b'\n'.join(text for text in short if text in good)]:
+    for text in [text.encode() for text in plain] + [b'\n'.join(text for text in short if text in good)]:
         for document in (text, b'[' + text.replace(b'\n', b',') + b',2]'):
             want = run_tool(ref_jq, ['-c', '.'], work, env, document)
             got = trickle(candidate, ['-c', '.'], work, env, [document[i:i + 1] for i in range(len(document))])
