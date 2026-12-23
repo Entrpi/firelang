@@ -93,6 +93,7 @@ FAULTS = [
     ('a ByteBuf store loses the handle', 'linux-x64', True, 'xloop.fire', 'let Q:=xlHold(o);let B', 'let Q:=cell(259);let B'),
     ('a call does not save r8', 'linux-x64', True, 'xloop.fire', '(if(r>2&&r<6)||!xlNd(r)then 0', '(if(r>2&&r<6)||r=8||!xlNd(r)then 0'),
     ('a call moves an argument over the source of another', 'linux-x64', True, 'xloop.fire', 'if x<2&&xlAs(h,d)then', 'if false then'),
+    ('a loop over vectors rounds x + s * a once', 'linux-x64-v3', True, 'xloop.fire', 'xlVex(89,1,1,0,5)+xlVex(88,2,2,1,5)', 'a3(196,226,245)+bA(184,208)'),
     ('an argument overwrites a parameter that a later one reads scaled', 'arm64', False, 'frame.fire', '(b6(e)=h||cgReads(loopScaleOf(e,8),h))', 'b6(e)=h'),
 ]
 
@@ -535,8 +536,9 @@ def word_loop(seed, loops=True):
     4-byte words too. Buffers end at a guard page, often right after the last word that the loop reads. A few programs copy,
     compare and find bytes instead.
 
-    `x + y * z` may be rounded once or twice, so in a product both factors come from memory that the loop does not write
-    and have 26 bits (WORDS in the driver), or one is a power of two. There are no NaNs, whose bits depend on the CPU."""
+    ARM64 rounds `x + y * z` once and x64 twice. So in a product both factors come from memory that the loop does not
+    write and have 26 bits (WORDS in the driver), or one is a power of two. On x64 those from memory have all 53 bits.
+    There are no NaNs, whose bits depend on the CPU."""
     odds = random.Random(seed).random
 
     def some(seq):
@@ -877,12 +879,15 @@ def main() -> int:
             if not now:
                 continue
             cmd = shapes.build(firec, work, reference, [make(k, loops) for make, k in part], pool.map, words)
-            want = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.splitlines()
-            assert len(want) == 48 * len(part)
+            # ARM64 rounds x + y * z once and x64 twice, so only x64 gets Floats of 53 bits.
+            digits = {v[1]: ['53 bits'] * (words and 'x64' in v[1]) for _, _, v, _ in now}
+            want = {len(more): subprocess.run(cmd + more, capture_output=True, text=True, check=True).stdout.splitlines() for more in digits.values()}
+            assert all(len(w) == 48 * len(part) for w in want.values())
             sources = [make(k) for make, k in part]
             for name, binary, v, _ in now:
                 form = v[:2] + ('--system',) + v[3:] if system else v
-                for k, text in differences(shapes.build(binary, work, form, sources, pool.map, words), want).items():
+                more = digits[v[1]]
+                for k, text in differences(shapes.build(binary, work, form, sources, pool.map, words) + more, want[len(more)]).items():
                     bad[name][part[k]] = text
                     if not args.faults:
                         print(f'FAIL {name} {part[k][0].__name__}({part[k][1]}) {text}' + (f'\n{sources[k]}\n' if len(bad[name]) <= 3 else ''), flush=True)

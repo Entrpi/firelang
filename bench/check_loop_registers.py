@@ -1737,13 +1737,16 @@ static const Run run[] = {@TABLE@};
 static u64 seed = 88172645463325252ull;
 static u64 rnd(void) { seed ^= seed << 13; seed ^= seed >> 7; return seed ^= seed << 17; }
 // A Float between 1/8 and 2 with 26 bits, so that the product of two of them is exact: whether x + y * z is rounded
-// once or twice, the result is the same. Some are 0, -0 or equal to others.
+// once, as ARM64 does, or twice, the result is the same. With an argument it has all 53 bits: x64 rounds twice.
+// Some are 0, -0 or equal to others.
+static u64 digits = 0xF8000000;
 static u64 word(void) {
   u64 x = rnd(), few = rnd() % 8;
-  return few == 0 ? x & 1ull << 63 : few == 1 ? 0x3FE0000000000000 | (x & 0x8010000000000000) : 0x3FC0000000000000 | (x & 0x803FFFFFF8000000);
+  return few == 0 ? x & 1ull << 63 : few == 1 ? 0x3FE0000000000000 | (x & 0x8010000000000000) : 0x3FC0000000000000 | (x & (0x803FFFFF00000000 | digits));
 }
 enum { WORDS = @WORDS@, MOST = WORDS ? 640 : 300 };  // WORDS: slices of such Floats, for loops of n rounds
-int main(void) {
+int main(int argc, char **argv) {
+  if (argc > 1) digits = 0xFFFFFFFF;
   static const u64 lens[] = {0, 1, 63, 64, 65, 72, 80, 100, 127, 128, 129, 160, 255, 256, 300}, words[] = {0, 1, 2, 7, 97, 98, 255, 256, 1ull << 63, ~0ull, ~0ull - 6};
   static const u64 rounds[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 31, 32, 33}, whole[] = {136, 256, 264, 384, 632, 640};
   static const double floats[] = {0, 1, -1, 2, 0.5, 3, 10, -2};
@@ -1946,6 +1949,7 @@ def trouble(firec, work, variant, sources, want, names, limit=None):
     return None
 
 
+WORDWISE = 'linux-x64-v3', 'native macos-arm64'  # what scans the bits of a word at once
 # (file, text, text without the fix, variant that must fail, program that shows it)
 MUTATIONS = [
     ('loop.fire', 'let v:=if cell(229)<16 then 16 else cell(229);', 'let v:=1;', 'linux-arm64', 'mask_parked'),
@@ -1984,17 +1988,16 @@ MUTATIONS = [
     ('xloop.fire', '&&xlWA(xl2(f),xl2(d),xl7(r),e)then', ' then', 'native', 'wrap_swap'),
     ('xloop.fire', 'if W0=e then xlOB(e,H)else put(261,0)', 'xlOB(e,H)', 'native', 'wrap_let'),
     ('xloop.fire', 'xlUP(xl4(e),p)))||xlUP(xl5(e),p))', 'xlUP(xl4(e),p)||xlUP(xl5(e),p))))', 'native', 'literal_first'),
-    ('xloop.fire', '(W0=e||xlFL(W0,e,J)!=32)&&xlEp(e,J)', 'xlEp(e,J)', 'native', 'bit_scan'),
-    ('xloop.fire', 'let cg:=aN(59,g,i);let jh:=xPatch(a9(134),P0)', 'let jh:=xPatch(a9(233),j)', 'native', 'bit_scan_end'),
-    ('xloop.fire', 'xSib(7,false,w,12,e,0,0)', 'xSib(7,false,w,12,e,0,1)', 'native', 'bit_scan'),
-    ('xloop.fire', 'xSib(0,false,w,12,e,0,0)', 'xSib(0,false,w,12,e,0,1)', 'windows-x64', 'bit_scan'),
+    ('xloop.fire', '(W0=e||xlFL(W0,e,J)!=32)&&xlEp(e,J)', 'xlEp(e,J)', 'linux-x64-v3', 'bit_scan'),
+    ('xloop.fire', 'let cg:=aN(59,g,i);let jh:=xPatch(a9(134),P0)', 'let jh:=xPatch(a9(233),j)', 'linux-x64-v3', 'bit_scan_end'),
+    ('xloop.fire', 'xSib(7,false,w,12,e,0,0)', 'xSib(7,false,w,12,e,0,1)', 'linux-x64-v3', 'bit_scan'),
     ('loop.fire', 'if e!=cell(d+6)||cell(c)!=19', 'if r>=16||cell(c)!=19', 'linux-arm64', 'bit_scan_guard'),
-    ('loop.fire', '||!loopSameP(cell(b+2),j)||', '||', 'native', 'bit_scan_shift'),
-    ('loop.fire', '||cell(lUf(cell(cell(g+2)+5))+2)!=j||', '||', 'native', 'bit_scan_index'),
-    ('loop.fire', '||cell(c)!=20||cell(lUf(cell(c+2))+2)!=j||(cell(l)!=81&&cell(l)!=84)||!loopSameP(cell(l+2),cell(g+2))then', ' then', 'native', 'bit_scan_limit'),
+    ('loop.fire', '||!loopSameP(cell(b+2),j)||', '||', WORDWISE, 'bit_scan_shift'),
+    ('loop.fire', '||cell(lUf(cell(cell(g+2)+5))+2)!=j||', '||', WORDWISE, 'bit_scan_index'),
+    ('loop.fire', '||cell(c)!=20||cell(lUf(cell(c+2))+2)!=j||(cell(l)!=81&&cell(l)!=84)||!loopSameP(cell(l+2),cell(g+2))then', ' then', WORDWISE, 'bit_scan_limit'),
     ('loop.fire', '||cell(lUf(cell(c+2))+2)!=j||', '||', 'linux-arm64', 'bit_scan_bound'),
     ('loop.fire', 'p=k then(if lInc(ya,p)&&lInc(na,p)then', 'p=k then(if true then', 'linux-arm64', 'bit_scan_step'),
-    ('xloop.fire', 'p=e then(if lInc(c,p)&&lInc(d,p)then', 'p=e then(if true then', 'native', 'bit_scan_step'),
+    ('xloop.fire', 'p=e then(if lInc(c,p)&&lInc(d,p)then', 'p=e then(if true then', 'linux-x64-v3', 'bit_scan_step'),
     ('xloop.fire', 'if a=5 then xl7(e)!=r else if k=0', 'if a=5 then k=1||xl7(e)!=r else if k=0', 'native', 'bit_byte'),
     ('xloop.fire', '=12 then xlBtsIdx(xl5(o),b,o)else 0', '=12 then b else 0', 'native', 'bit_store_byte'),
     ('xloop.fire', '&&xlSR(xlShr3(xl5(xl2(g))),f)then j', 'then j', 'native', 'bit_set_from'),
