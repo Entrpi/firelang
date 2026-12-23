@@ -251,6 +251,12 @@ partial def byteFind2(b: Bytes, i: u64, stop: u64, delta: u64, c: u64, d: u64) :
   if byteGet(b, i) = c && byteGet(b, i + delta) = d then i else
   byteFind2(b, i + 1, stop, delta, c, d)
 
+-- The same for bytes with the bit 32 set: it tells an upper case letter from a lower case one.
+partial def byteFindFold(b: Bytes, i: u64, stop: u64, delta: u64, c: u64, d: u64) : u64 :=
+  if i >= stop || i >= byteLen(b) || delta >= byteLen(b) - i then stop else
+  if Bit.or(byteGet(b, i), 32) = c && Bit.or(byteGet(b, i + delta), 32) = d then i else
+  byteFindFold(b, i + 1, stop, delta, c, d)
+
 partial def byteCopy(src: Bytes, sOff: u64, dst: MutBytes, dOff: u64, n: u64) : u64 :=
   if n = 0 || sOff >= byteLen(src) || dOff >= byteLen(dst) then n else
   let w := byteSet(dst, dOff, byteGet(src, sOff));
@@ -2641,7 +2647,8 @@ def kindBefore(a: MutBytes, b: Bytes, p: u64) : u64
 -- at a distance, or members of two ranges at a distance. Every match holds a hit of at least one scan. Up
 -- to four records of 256 bytes; the gram scan keeps its distances in the first one.
 def SCANS() : u64 := 75776
-def S_KIND() : u64 := 0   -- 1 the byte S_C, 2 also S_D, 3 S_C with S_D at S_GAP bytes after it, 4 ranges
+def S_KIND() : u64 := 0   -- 1 the byte S_C, 2 also S_D, 3 S_C with S_D at S_GAP bytes after it, 4 ranges, 5 as 3 for
+                         -- the bytes with the bit 32 set
 def S_C() : u64 := 8      -- kind 4: four u16, first and end of the range at the hit and of the other one; one
                           -- byte if both are the same
 def S_D() : u64 := 16     -- kind 4: masks needed for a block
@@ -2855,6 +2862,7 @@ partial def runScan(a: MutBytes, b: Bytes, s: u64, i: u64, stop: u64) : u64
   let p := if kind = 3 then byteFind2(b, i, stop, gap, c, d)
            else if kind = 2 then byteFindEither(b, i, stop, c, d)
            else if kind = 1 then byteFind(b, i, stop, c)
+           else if kind = 5 then byteFindFold(b, i, stop, gap, c, d)
            else if i < 64 || i > stop || gap > 64 || stop > 17592186044416 || stop + 96 > byteLen(b) then stop
            else rangeScan(a, b, s, i, stop, c, gap, 0);
   if p >= stop then stop else
@@ -3513,7 +3521,8 @@ partial def bestGrams(a: MutBytes, b: Bytes, n: u64, branches: u64, best: u64, l
 -- are looked for alone. Packed: pair bytes at bit 0 and 8, gap at 16, single bytes at 24 and 32, their
 -- number at 40. For two ranges, bit 48 is set, and there are the two positions at bit 0 and 8, the source at
 -- 16, the masks needed at 50, and at 24 and 32 what is left out of each range: 0 nothing, 1 its lower end,
--- 2 its upper end.
+-- 2 its upper end. With bit 47 the pair is compared after the bit 32 is set in all bytes, which covers both
+-- cases of a letter in one scan.
 -- Record, 24 bytes: candidate, cost of the hits, branches covered.
 def COVER_MAX() : u64 := 16        -- branches
 def CAND_MAX() : u64 := 12         -- candidates per branch
@@ -3595,13 +3604,20 @@ partial def seenBoth(a: MutBytes, x: u64, stop: u64, gap: u64, n: u64) : u64
   let m := Bit.and(byteGet64(a, x), byteGet64(a, x + gap));
   seenBoth(a, x + 8, stop, gap, if m = 0 then n else Bit.add(n, bitCount(m)))
 
+def FOLDED() : u64 := 140737488355328
+def isFolded(cand: u64) : bool := Bit.and(Bit.shr(cand, 47), 1) != 0
+def singlesOf(cand: u64) : u64 := Bit.and(Bit.shr(cand, 40), 127)
+-- Do the one or two bytes of a place become one when the bit 32 is set?
+def folds(two: u64) : bool := two < 65536 && Bit.or(Bit.and(two, 255), 32) = Bit.or(Bit.shr(two, 8), 32)
+
 -- Are the bytes of a place among c and the single bytes of a candidate?
 def fitsPlace(two: u64, c: u64, cand: u64) : bool :=
+  if isFolded(cand) then folds(two) && Bit.or(Bit.and(two, 255), 32) = c else
   let x := Bit.and(two, 255);
   let y := Bit.and(Bit.shr(two, 8), 255);
   let e := Bit.and(Bit.shr(cand, 24), 255);
   let f := Bit.and(Bit.shr(cand, 32), 255);
-  let singles := Bit.shr(cand, 40) != 0;
+  let singles := singlesOf(cand) != 0;
   two < 65536 && (x = c || (singles && (x = e || x = f))) && (y = c || (singles && (y = e || y = f)))
 
 -- First position of source s, from j on, where the candidate stands for the source, or NONE.
@@ -3642,10 +3658,24 @@ partial def putCand(a: MutBytes, branch: u64, i: u64, cand: u64, cost: u64, cove
 -- Picoseconds per byte of the scans for n single bytes, of one scan for a pair, and of one for ranges.
 def singlesCost(n: u64) : u64 := Bit.add(Bit.mul(n / 2, 28), if Bit.and(n, 1) != 0 then 15 else 0)
 def PAIR() : u64 := 31
+def FOLD() : u64 := 35
 def RANGES(masks: u64) : u64 := Bit.add(10, Bit.mul(masks, 28))
 def scanCost(cand: u64) : u64 :=
   if Bit.shr(cand, 48) != 0 then RANGES(Bit.shr(cand, 50))
+  else if isFolded(cand) then FOLD()
   else if Bit.and(Bit.shr(cand, 16), 255) != 0 then PAIR() else 0
+
+-- Enter a candidate for the first time: `cost` for its hits, `scan` for its scans.
+partial def offerCand(a: MutBytes, branch: u64, cand: u64, cost: u64, scan: u64) : u64
+  requires byteLen(a) >= AR() && branch < 16
+:=
+  let total := Bit.add(cost, scan);
+  let best := byteGet64(a, 592904 + branch * 16);
+  let branches := byteGet64(a, L_BRANCHES());
+  -- a candidate that covers more branches may cost what it saves
+  if total > Bit.add(best, Bit.mul(PAIR(), Bit.sub(branches, 1))) then 0 else
+  let v := putCand(a, branch, 0, cand, cost, if branches = 1 then 1 else covered(a, cand, 0, 0));
+  if total < best then byteSet64(a, 592904 + branch * 16, total) else 0
 
 -- Candidates from positions x and y of source k, and from all later ones. n is the number of blocks.
 partial def pairCands(a: MutBytes, k: u64, x: u64, y: u64, n: u64) : u64
@@ -3677,13 +3707,12 @@ partial def pairCands(a: MutBytes, k: u64, x: u64, y: u64, n: u64) : u64
   let each := Bit.add(TEST(), (if g64(a, Bit.add(s, 16)) >= NONE() then byteGet64(a, L_LINE()) else CHECK()) / 6) / 1000;
   let cost := Bit.mul(Bit.add(pairs, Bit.mul(singles, 1024)), each) / (n * 64);
   let branch := Bit.and(g64(a, s), 15);
-  let total := Bit.add(cost, Bit.add(singlesCost(ns), if alone then 0 else PAIR()));
-  let best := byteGet64(a, 592904 + branch * 16);
-  let branches := byteGet64(a, L_BRANCHES());
-  -- a candidate that covers more branches may cost what it saves
-  let u := if total > Bit.add(best, Bit.mul(PAIR(), Bit.sub(branches, 1))) then 0 else (
-             let v := putCand(a, branch, 0, cand, cost, if branches = 1 then 1 else covered(a, cand, 0, 0));
-             if total < best then byteSet64(a, 592904 + branch * 16, total) else 0
+  let u := offerCand(a, branch, cand, cost, Bit.add(singlesCost(ns), if alone then 0 else PAIR()));
+  let v := if ns = 0 || alone || !folds(p) || !folds(q) then 0 else (
+             let one := Bit.or(Bit.or(Bit.or(c, 32), Bit.shl(Bit.or(d, 32), 8)), Bit.or(Bit.shl(Bit.and(Bit.sub(y, x), 255), 16), FOLDED()));
+             let more := Bit.mul(Bit.mul(Bit.add(seenOf(a, c), seenOf(a, c2)), Bit.add(seenOf(a, d), seenOf(a, d2))), 16) / n;
+             let hits := Bit.add(Bit.mul(both, 4096), more) / 5;
+             offerCand(a, branch, one, Bit.mul(hits, each) / (n * 64), FOLD())
            );
   pairCands(a, k, x, y + 1, n)
 
@@ -3825,7 +3854,7 @@ partial def bestCover(a: MutBytes, left: u64, i: u64, cost: u64, depth: u64, pai
   let cand := byteGet64(a, o);
   let scan := scanCost(cand);
   let pairs2 := if scan != 0 then Bit.add(pairs, 1) else pairs;
-  let singles2 := Bit.add(singles, Bit.and(Bit.shr(cand, 40), 255));
+  let singles2 := Bit.add(singles, singlesOf(cand));
   let cost2 := Bit.add(Bit.add(cost, byteGet64(a, o + 8)), scan);
   let u := if Bit.add(pairs2, Bit.add(singles2, 1) / 2) > 4 || Bit.add(cost2, singlesCost(singles2)) >= byteGet64(a, COVER_COST()) then 0 else (
              let v := byteSet64(a, TRY() + depth * 8, o);
@@ -3927,8 +3956,8 @@ partial def useCover(a: MutBytes, i: u64) : u64
     useCover(a, i + 1)
   ) else
   let gap := Bit.and(Bit.shr(cand, 16), 255);
-  let singles := Bit.shr(cand, 40);
-  let s := if gap = 0 then 0 else newScan(a, 3, Bit.and(cand, 255), Bit.and(Bit.shr(cand, 8), 255), gap);
+  let singles := singlesOf(cand);
+  let s := if gap = 0 then 0 else newScan(a, if isFolded(cand) then 5 else 3, Bit.and(cand, 255), Bit.and(Bit.shr(cand, 8), 255), gap);
   let e := if singles = 0 then 0 else singleScan(a, Bit.and(Bit.shr(cand, 24), 255), 0, 0);
   let f := if singles < 2 then 0 else singleScan(a, Bit.and(Bit.shr(cand, 32), 255), 0, 0);
   let u := if s > 80000 || e > 80000 || f > 80000 then 0 else useCand(a, cand, 0, g64(a, Bit.add(o, 16)), s, e, f);
@@ -4102,7 +4131,7 @@ partial def withSet(a: MutBytes, b: Bytes, s: u64, n: u64) : u64
   let all := if few then 64 else n;
   let pad := if few then copyWords(a, SAMPLES() + n * 8, SAMPLES() + 512, 593280 + n * 8) else 0;
   let kind := sg(a, s, S_KIND());
-  let other := if kind = 3 then Bit.add(sg(a, s, S_GAP()), 32) else if kind = 4 then sg(a, s, S_GAP()) else 32;
+  let other := if kind = 3 || kind = 5 then Bit.add(sg(a, s, S_GAP()), 32) else if kind = 4 then sg(a, s, S_GAP()) else 32;
   let skip := if few then Bit.or(4294967296, Bit.shl(1, Bit.and(other, 63))) else 0;
   let best := bestFilter(a, b, s, s + 176, 13, all, all, skip);
   if best >= all then n else
@@ -4160,7 +4189,7 @@ partial def scansCost(a: MutBytes, k: u64, acc: u64) : u64
   if k >= byteGet64(a, L_SCANS()) || k >= 4 then acc else
   let s := SCANS() + k * 256;
   let kind := sg(a, s, S_KIND());
-  scansCost(a, k + 1, Bit.add(acc, if kind = 4 then RANGES(sg(a, s, S_D())) else if kind = 3 then PAIR() else singlesCost(kind)))
+  scansCost(a, k + 1, Bit.add(acc, if kind = 4 then RANGES(sg(a, s, S_D())) else if kind = 3 then PAIR() else if kind = 5 then FOLD() else singlesCost(kind)))
 
 -- Picoseconds per byte of the automaton on the lines around the sampled blocks from number k on. It stops at a
 -- match, so it may have to read only a small part of each line. Long lines are cut short.
