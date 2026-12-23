@@ -103,6 +103,144 @@ def build_fixtures(root):
     (sub / 'other.txt').write_bytes(b'no match here\n')
 
 
+def is_gnu_grep(ref_grep):
+    version = subprocess.run([str(ref_grep), '--version'], capture_output=True, timeout=30)
+    return b'GNU grep' in version.stdout
+
+
+EDGE_TEXT = b"""foo bar foobar
+
+bar-foo _foo foo_
+  b\\n a.b fox fx
+x1 b^a {1}a +a *a a{1
+the aa then other
+ end-
+foo
+"""
+
+# What GNU grep defines and other greps do not, or do in another way.
+GNU_CASES = [
+    # Word assertions
+    *[(f'assertion {mode or "BRE"} {pat}', [*([mode] if mode else []), *flags, pat], EDGE_TEXT)
+      for mode in ('', '-E')
+      for flags in ([], ['-o', '-b'], ['-c', '-v'])
+      for pat in (r'\bfoo\b', r'\<foo', r'foo\>', r'\Bfoo', r'foo\B', r'\<', r'\>', r'\b', r'\B', r'\bfoo\B',
+                  r'\<[a-z]*\>', r'\W\<.', r'.\>\W', r'\b\b', r'\b\B', r'^\b', r'\b$', r'\B$', r'x\>1', r'\<\>')],
+    ('assertions beside -w and -i', ['-w', '-i', '-n', r'FOO\>'], EDGE_TEXT),
+    ('assertion between literals', ['-c', r'bar\b-\bfoo'], EDGE_TEXT),
+    ('buffer anchors', ['-n', '-e', r'\`foo\>', '-e', r"end-\'"], EDGE_TEXT),
+    ('repeated group of assertions', ['-E', '-n', r'(\<foo\>.?)+$'], EDGE_TEXT),
+
+    # Empty alternatives
+    *[(f'empty alternative {" ".join(args)}', args, EDGE_TEXT) for args in (
+        ['-E', 'zz|'], ['-E', '|zz'], ['-E', 'foo(x|)bar'], ['-E', '(|x)1'], ['-E', 'a||zz'], ['-E', '(|)'], ['-E', '-o', '(foo|)(bar|)'],
+        [r'zz\|'], [r'\|zz'], [r'foo\(x\|\)bar'], ['-E', '-x', 'foo|'], ['-E', '-w', '-n', 'foo|'], ['-E', '-v', '-c', 'foo|'])],
+
+    # Quantifiers: several in a row, without an atom, {,n}, and `{` as a literal
+    *[(f'quantifier {" ".join(args)}', args, EDGE_TEXT) for args in (
+        [r'fo\?x'], [r'fo\+x'], [r'a\{1'], [r'\+a'], [r'\{1\}a'], ['*a'], [r'\(*a\)'], ['^*a'], [r'o\{,1\}x'],
+        ['-E', '-o', 'o+*x'], ['-E', '-o', 'o+?x'], ['-E', '-o', 'fo**'], ['-E', 'o{,1}x'], ['-E', 'o{,}x'], ['-E', 'o{2}{0}x'],
+        ['-E', 'a{1'], ['-E', 'a{1,x}'], ['-E', 'zz{x|fx'], ['-E', '*fx'], ['-E', 'a{2,1}'], [r'a\{2,1\}'], ['-E', 'a{}'])],
+
+    # -b and --byte-offset, also for context lines, -o and input read in pieces
+    ('-b', ['-b', 'foo'], EDGE_TEXT),
+    ('-b -n -H', ['-b', '-n', '-H', 'foo'], EDGE_TEXT),
+    ('--byte-offset -o', ['--byte-offset', '-o', '-F', 'foo'], EDGE_TEXT),
+    ('-b -v', ['-b', '-v', 'foo'], EDGE_TEXT),
+    ('-b -c', ['-b', '-c', 'foo'], EDGE_TEXT),
+    ('-b -C 1', ['-b', '-n', '-C', '1', 'fx'], EDGE_TEXT),
+    ('-b -A 1 -m 1', ['-b', '-A', '1', '-m', '1', '-F', 'foo'], EDGE_TEXT),
+    ('-b in two files', ['-b', '-F', 'foo', 'multi_a.txt', 'multi_b.txt'], None),
+    *[(f'-b in a big {place} {" ".join(args)}', ['-b', *args, *(['blocks.txt'] if place == 'file' else [])], place)
+      for place in ('file', 'pipe')
+      for args in (['-F', 'needle_32'], ['-F', '-n', '-o', 'final'], ['-E', '-c', 'q$'], ['-E', '[a-z]+_no_eol'], ['-B', '1', 'needle_3'])],
+
+    # -o prints matches, and with -v the only lines that have any are context
+    ('-v -o', ['-v', '-o', '-F', 'foo'], EDGE_TEXT),
+    ('-v -o, no line selected', ['-v', '-o', ''], EDGE_TEXT),
+    ('-v -o -C 1', ['-v', '-o', '-n', '-b', '-C', '1', 'foo'], EDGE_TEXT),
+    ('-v -o -c', ['-v', '-o', '-c', 'foo'], EDGE_TEXT),
+    ('-o -A 1', ['-o', '-A', '1', 'foo'], EDGE_TEXT),
+    ('-o -B 2', ['-o', '-B', '2', 'fx'], EDGE_TEXT),
+    ('-o of an empty match', ['-o', '-n', 'q*'], EDGE_TEXT),
+
+    # Context of no lines still separates groups
+    ('-A 0', ['-A', '0', 'foo'], EDGE_TEXT),
+    ('-B 0', ['-B', '0', '-n', '-F', 'foo'], EDGE_TEXT),
+    ('-C 0 -o', ['-C', '0', '-o', '-F', 'foo'], EDGE_TEXT),
+    ('--context=0', ['--context=0', '-F', 'foo'], EDGE_TEXT),
+    ('-A 0 in two files', ['-A', '0', '-F', 'foo', 'multi_a.txt', 'multi_b.txt'], None),
+    ('-A wins over a later -C', ['-A', '0', '-C', '1', '-n', 'fx'], EDGE_TEXT),
+    ('-B wins over an earlier -C', ['-C', '1', '-B', '0', '-n', 'fx'], EDGE_TEXT),
+    ('-C 1 -c', ['-C', '1', '-c', 'foo'], EDGE_TEXT),
+    ('-C 1 -l', ['-C', '1', '-l', 'foo'], EDGE_TEXT),
+
+    # The last one of -h and -H counts; -m 0 and an inverted empty pattern
+    ('-h -H', ['-h', '-H', 'foo'], EDGE_TEXT),
+    ('-H -h', ['-H', '-h', 'foo'], EDGE_TEXT),
+    ('-m 0', ['-m', '0', '-c', 'foo'], EDGE_TEXT),
+    ('-m 0 before a bad pattern', ['-m', '0', '['], EDGE_TEXT),
+    ('-m 0 -L', ['-m', '0', '-L', 'foo'], EDGE_TEXT),
+    ('-v -c with an empty pattern', ['-v', '-c', ''], EDGE_TEXT),
+    ('-v -c -w with an empty pattern', ['-v', '-c', '-w', ''], EDGE_TEXT),
+    ('-F -w with an empty pattern', ['-F', '-w', '-n', ''], EDGE_TEXT),
+    ('-F -x -w with an empty pattern', ['-F', '-x', '-w', '-n', ''], EDGE_TEXT),
+]
+
+
+def random_pattern(rng, ere):
+    anchors = ('^', '$', r'\b', r'\<', r'\>', r'\B')
+    atoms = ('foo', 'bar', 'a', 'b', 'x', '[ab]', '[^a]', '.', r'\.', '[a-z]', '[[:digit:]]', r'\w', r'\W', '_', 'aa', ' ', *anchors)
+    quantifiers = ('*', '+', '?', '{1,2}') if ere else ('*', r'\+', r'\?', r'\{1,2\}')
+    out = ''
+    for _ in range(rng.randint(1, 4)):
+        atom = rng.choice(atoms)
+        out += atom
+        if rng.random() < .25 and atom not in anchors:
+            out += rng.choice(quantifiers)
+        if rng.random() < .1:
+            out += '|' if ere else r'\|'
+    if rng.random() < .15:
+        out = f'({out})' if ere else rf'\({out}\)'
+    return out
+
+
+def random_case(rng):
+    words = ('foo', 'bar', 'foobar', 'a', 'ab', 'a_b', 'x1', 'foo-bar', '', 'error', 'Error', 'the', 'aa', 'aaa', 'b', ' ',
+             'foo bar', 'a.b', '(x)', 'end.', '_a')
+    lines = [' '.join(rng.choice(words) for _ in range(rng.randint(0, 5))) for _ in range(rng.randint(1, 12))]
+    text = '\n'.join(lines) + ('\n' if rng.random() < .9 else '')
+    mode = rng.choice(('-E', '-E', '', '-F'))
+    pattern = rng.choice(words) if mode == '-F' else random_pattern(rng, mode == '-E')
+    flags = [flag for flag in ('-i', '-v', '-w', '-x', '-c', '-n', '-o', '-q', '-b', '-h', '-H') if rng.random() < .13]
+    # GNU grep 3.11 has two bugs where -o meets -w, so these are not generated.
+    # `echo foo | grep -owx foo` prints an empty line after the match, and
+    # `echo foo aa the | grep -ow '[a-z].\{1,2\}'` misses `aa`, which it finds
+    # without `foo`: a shorter match is only tried for the first one of a line.
+    if '-o' in flags and '-w' in flags:
+        flags.remove('-w' if mode != '-F' or '-x' in flags else '-o')
+    if rng.random() < .2:
+        flags += [rng.choice(('-A', '-B', '-C')), str(rng.randint(0, 2))]
+    if rng.random() < .08:
+        flags += ['-m', str(rng.randint(1, 3))]
+    return [*([mode] if mode else []), *flags, '-e', pattern], text.encode()
+
+
+def check_random(candidate, ref_grep, work, env, count, seed):
+    """Random options, patterns and lines; stdout and exit status must agree."""
+    rng = random.Random(seed)
+    failures = []
+    for _ in range(count):
+        args, text = random_case(rng)
+        ref = run_tool(ref_grep, args, work, env, text)
+        cand = run_tool(candidate, args, work, env, text)
+        if (cand.stdout, cand.returncode) != (ref.stdout, ref.returncode):
+            failures.append(f'args={args!r} input={text!r}\n  expected={ref.stdout[:300]!r}, {ref.returncode}\n'
+                            f'  got     ={cand.stdout[:300]!r}, {cand.returncode} {cand.stderr[:200]!r}')
+    if failures:
+        raise AssertionError(f'{len(failures)} of {count} random cases differ (seed {seed})\n' + '\n'.join(failures[:5]))
+
+
 def check_pattern_scaling(candidate):
     """32 times the patterns must not take anywhere near 32 times as long.
 
@@ -126,8 +264,9 @@ def check_pattern_scaling(candidate):
             raise AssertionError(f'{mode}: 1600 patterns took {best[1600]:.2f} s, 50 took {best[50]:.2f} s')
 
 
-def run_suite(candidate):
+def run_suite(candidate, random_cases, seed):
     ref_grep = find_ref_grep()
+    gnu = is_gnu_grep(ref_grep)
     rg_mode = is_ripgrep(candidate)
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -147,6 +286,8 @@ def run_suite(candidate):
         (work / 'edges.txt').write_text('ab b\nabb bb\nb_b\na b c\nabc\nc c\n\nbbb\n-b-\nca\nb c')
         (work / 'dense.txt').write_text('\n'.join(''.join(rng.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(300)) + rng.choice(['', ' xy'])
                                                   for _ in range(200)) + '\n')
+        blocks = (work / 'large.txt').read_bytes() * 3  # more than one 256 KiB read
+        (work / 'blocks.txt').write_bytes(blocks)
         many_fixed = [arg for word in words[:120] for arg in ('-e', word[:4])]
         many_regex = [arg for word in words[:120] for arg in ('-e', word[:3] + '[0-9_]+')]
 
@@ -242,6 +383,10 @@ def run_suite(candidate):
             ('invalid flag -> exit 2', ['--bogus-fgrep-flag-xyz', 'sample.txt'], None, False, False),
         ]
 
+        if gnu:
+            cases += [(label, args, blocks if text == 'pipe' else None if text == 'file' else text, False, True)
+                      for label, args, text in GNU_CASES]
+
         passed = 0
         skipped_rg = 0
         for label, args, stdin_data, sort_for_dir, grep_only in cases:
@@ -262,7 +407,7 @@ def run_suite(candidate):
                 if not cand.stderr:
                     raise AssertionError(f'{label}: expected non-empty stderr on exit 2')
             else:
-                if cand.stderr:
+                if cand.stderr and not ref.stderr:  # GNU grep warns about a leading `*`
                     raise AssertionError(f'{label}: unexpected stderr on rc={cand.returncode}: {cand.stderr[:200]!r}')
 
             # For rg multi-file runs without -j 1, worker scheduling can reorder files.
@@ -281,10 +426,16 @@ def run_suite(candidate):
                 )
             passed += 1
 
+        if gnu and not rg_mode:
+            check_random(candidate, ref_grep, work, env, random_cases, seed)
+            passed += random_cases
+
     if not candidate.samefile(ref_grep):  # BSD grep takes 32 times as long
         check_pattern_scaling(candidate)
         passed += 1
 
+    if not gnu:
+        print(f'NOTE: {ref_grep} is not GNU grep; skipped the {len(GNU_CASES)} GNU cases and the random ones')
     if rg_mode:
         print(f'NOTE: candidate is ripgrep (rg); skipped {skipped_rg} POSIX-grep-only cases '
               '(-E, -r, 0-count -c, multi-file <stdin> prefix); run against /usr/bin/grep for 100% grep-flag coverage.')
@@ -294,8 +445,10 @@ def run_suite(candidate):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate', help='Path or name of candidate grep/fgrep binary')
+    parser.add_argument('--random', type=int, default=600, metavar='N', help='number of random cases (default 600)')
+    parser.add_argument('--seed', type=int, default=1, help='seed of the random cases (default 1)')
     args = parser.parse_args()
-    run_suite(resolve_bin(args.candidate))
+    run_suite(resolve_bin(args.candidate), args.random, args.seed)
 
 
 if __name__ == '__main__':

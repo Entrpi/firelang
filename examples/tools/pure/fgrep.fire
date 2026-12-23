@@ -129,9 +129,9 @@ def writeU64(b: MutBytes, off: u64, v: u64) : u64
 --   8=onlyMatch, 9=quiet, 10=hasMaxCount, 11=maxCount, 12=afterCtx,
 --   13=beforeCtx, 14=recursive, 15=fileFlag(0 auto,1 -H,2 -h), 16=showFile,
 --   17=noMessages, 18=patCount, 19=nfaRoot, 20=nfaNodeCount, 21=mustBOL,
---   22=canMatchEmpty, 23=hasReqLit, 24=reqLitOff(in prog), 25=reqLitLen,
---   26=reqLitDelta, 27=reqLitB0, 28=reqLitB1, 29=hasFirstUnique,
---   30=firstUniqueByte, 31=firstOff(320), 32=patMetaOff, 33=patDataOff,
+--   22=contexts given on their own (1 -A, 2 -B), 23=hasReqLit, 24=reqLitOff(in prog), 25=reqLitLen,
+--   26=reqLitDelta, 27=reqLitB0, 28=reqLitB1, 29=byteOffset,
+--   30=hasContext(-A, -B or -C, also 0), 31=firstOff(320), 32=patMetaOff, 33=patDataOff,
 --   34=nfaOff, 35=clsOff, 36=clsCount
 def cfgGet(prog: Bytes, idx: u64) : u64 :=
   if idx < 40 && byteLen(prog) >= 320 then readU64(prog, idx * 8) else 0
@@ -143,9 +143,11 @@ def cfgGetMut(cfg: MutBytes, idx: u64) : u64 :=
   if idx < 40 && byteLen(cfg) >= 320 then readU64Mut(cfg, idx * 8) else 0
 
 -- work[0..128) is st (16 u64s):
---   0=anySelected, 1=anyError, 2=needSep, 3=errByte(at 24),
---   4=curLine, 5=selectedCount, 6=lastPrinted, 7=afterRem,
---   8=ringCount, 9=ringHeadOff, 10=stopped
+--   0=anySelected, 1=anyError, 2=needSep, 3=separator after the prefixes of
+--   the line being printed, 4=curLine, 5=selectedCount, 6=lastPrinted,
+--   7=afterRem, 8=ringCount, 9=ringHeadOff, 10=stopped, 11=bytes left in the
+--   read buffer, 12=bytes in the output half of it, 13=start of the line,
+--   14=end of the match, 15=file offset of byte 0 of the buffer (modulo 2^64)
 def stGet(work: MutBytes, idx: u64) : u64 :=
   if idx < 16 && byteLen(work) >= 128 then readU64Mut(work, idx * 8) else 0
 
@@ -420,6 +422,15 @@ partial def parseLongNum(arg: Bytes, eqPos: u64, idx: u64, nextIdxOut: MutBytes)
     18446744073709551615
   )
 
+-- The value of -m, -A, -B or -C. -A and -B win over -C in either order.
+def setNumber(cfg: MutBytes, ch: u64, v: u64) : u64 :=
+  if ch = 109 then (let a := cfgSet(cfg, 10, 1); cfgSet(cfg, 11, v)) else
+  let own := cfgGetMut(cfg, 22);
+  let a := if ch = 65 || (ch = 67 && own % 2 = 0) then cfgSet(cfg, 12, v) else 0;
+  let b := if ch = 66 || (ch = 67 && own / 2 % 2 = 0) then cfgSet(cfg, 13, v) else 0;
+  let c := cfgSet(cfg, 22, Bit.or(own, if ch = 65 then 1 else if ch = 66 then 2 else 0));
+  cfgSet(cfg, 30, 1)
+
 partial def applyLongFlag(arg: Bytes, idx: u64, cfg: MutBytes, rawPats: ByteBuf, tmp: MutBytes) : ByteBuf uses [Cli, Io]
   requires byteLen(tmp) >= 16 && byteLen(cfg) >= 320
 :=
@@ -439,6 +450,7 @@ partial def applyLongFlag(arg: Bytes, idx: u64, cfg: MutBytes, rawPats: ByteBuf,
   else if strEq(arg, lit("--files-without-match")) then (let u := cfgSet(cfg, 6, 2); rawPats)
   else if strEq(arg, lit("--line-number")) then (let u := cfgSet(cfg, 7, 1); rawPats)
   else if strEq(arg, lit("--only-matching")) then (let u := cfgSet(cfg, 8, 1); rawPats)
+  else if strEq(arg, lit("--byte-offset")) then (let u := cfgSet(cfg, 29, 1); rawPats)
   else if strEq(arg, lit("--quiet")) || strEq(arg, lit("--silent")) then (let u := cfgSet(cfg, 9, 1); rawPats)
   else if strEq(arg, lit("--recursive")) then (let u := cfgSet(cfg, 14, 1); rawPats)
   else if strEq(arg, lit("--with-filename")) then (let u := cfgSet(cfg, 15, 1); rawPats)
@@ -468,10 +480,7 @@ partial def applyLongFlag(arg: Bytes, idx: u64, cfg: MutBytes, rawPats: ByteBuf,
     let v := parseLongNum(arg, eqPos, idx, tmp);
     if v = 18446744073709551615 then (let u1 := writeU64(tmp, 8, 1); rawPats)
     else (
-      let u := if head = 11 then (let a := cfgSet(cfg, 10, 1); cfgSet(cfg, 11, v))
-               else if head = 15 then cfgSet(cfg, 12, v)
-               else if head = 16 then cfgSet(cfg, 13, v)
-               else (let a := cfgSet(cfg, 12, v); cfgSet(cfg, 13, v));
+      let u := setNumber(cfg, if head = 11 then 109 else if head = 15 then 65 else if head = 16 then 66 else 67, v);
       rawPats
     )
   ) else (
@@ -496,6 +505,7 @@ def setShortFlag(ch: u64, cfg: MutBytes) : u64 :=
   else if ch = 76 then (let u := cfgSet(cfg, 6, 2); 0)
   else if ch = 110 then (let u := cfgSet(cfg, 7, 1); 0)
   else if ch = 111 then (let u := cfgSet(cfg, 8, 1); 0)
+  else if ch = 98 then (let u := cfgSet(cfg, 29, 1); 0)
   else if ch = 113 then (let u := cfgSet(cfg, 9, 1); 0)
   else if ch = 114 || ch = 82 then (let u := cfgSet(cfg, 14, 1); 0)
   else if ch = 72 then (let u := cfgSet(cfg, 15, 1); 0)
@@ -539,10 +549,7 @@ partial def parseShortCluster(arg: Bytes, j: u64, idx: u64, cfg: MutBytes, rawPa
       let u1 := writeU64(tmp, 8, 1);
       rawPats
     ) else (
-      let u := if ch = 109 then (let a := cfgSet(cfg, 10, 1); cfgSet(cfg, 11, v))
-               else if ch = 65 then cfgSet(cfg, 12, v)
-               else if ch = 66 then cfgSet(cfg, 13, v)
-               else (let a := cfgSet(cfg, 12, v); cfgSet(cfg, 13, v));
+      let u := setNumber(cfg, ch, v);
       rawPats
     )
   ) else (
@@ -634,7 +641,8 @@ partial def parseCliArgsLoop(i: u64, argc: u64, cfg: MutBytes, rawPats: ByteBuf,
 -- Section 4: Regex Character Classes, NFA Nodes & Iterative NFA Compiler
 -- ============================================================================
 -- NFA node layout (16 bytes per node):
---   +0  u32 op    (0=MATCH, 1=CHAR, 2=ANY, 3=CLASS, 4=SPLIT, 5=BOL, 6=EOL, 7=BOW, 8=EOW, 9=NOP)
+--   +0  u32 op    (0=MATCH, 1=CHAR, 2=ANY, 3=CLASS, 4=SPLIT, 5=BOL, 6=EOL, 7=BOW, 8=EOW, 9=NOP,
+--              10=before a word character, 11=after a word character)
 --   +4  u32 arg   (CHAR byte or CLASS idx)
 --   +8  u32 out1  (next node id, or 4294967295 = NONE)
 --   +12 u32 out2  (second branch for SPLIT, or 4294967295 = NONE)
@@ -807,68 +815,38 @@ partial def fillShortcutClass(cls: MutBytes, base: u64, code: u64) : u64
   0
 
 partial def scanDigitsEnd(pat: Bytes, i: u64, stop: u64, count: u64) : u64
-  requires stop <= byteLen(pat)
+  requires i <= stop && stop <= byteLen(pat)
+  ensures i <= result && result <= stop
 :=
   if i >= stop || count >= 8 || !isDigit(byteGet(pat, i)) then i
   else scanDigitsEnd(pat, i + 1, stop, count + 1)
 
+-- Reads the interval that starts after `{`: M, M-comma, comma-N or M-comma-N.
+-- out: 0 not an interval, 1 one, or 2 a bad one; then the position after it, M,
+-- and N, or 256 when there is no upper limit.
 partial def parseBraceQuant(pat: Bytes, i: u64, stop: u64, isEre: bool, out: MutBytes) : u64
-  requires stop <= byteLen(pat) && byteLen(out) >= 32
+  requires i <= stop && stop <= byteLen(pat) && byteLen(out) >= 32
 :=
-  let wBad := writeU64(out, 0, 0);
-  if i >= stop || !isDigit(byteGet(pat, i)) then 0 else
   let mEnd := scanDigitsEnd(pat, i, stop, 0);
-  if mEnd < i || mEnd > stop then writeU64(out, 0, 2) else
-  let mVal := parseDec(pat, i, mEnd);
-  if mEnd >= stop then (
-    if isEre then 0 else writeU64(out, 0, 2)
-  ) else if mVal > 255 then (
-    writeU64(out, 0, 2)
-  ) else
-  let sep := byteGet(pat, mEnd);
-  if sep = 125 && isEre then (
-    let w0 := writeU64(out, 0, 1);
-    let w1 := writeU64(out, 8, mEnd + 1);
-    let w2 := writeU64(out, 16, mVal);
-    writeU64(out, 24, mVal)
-  ) else if sep = 92 && !isEre && mEnd + 1 < stop && byteGet(pat, mEnd + 1) = 125 then (
-    let w0 := writeU64(out, 0, 1);
-    let w1 := writeU64(out, 8, mEnd + 2);
-    let w2 := writeU64(out, 16, mVal);
-    writeU64(out, 24, mVal)
-  ) else if sep = 44 then (
-    let p2 := mEnd + 1;
-    if p2 < stop && byteGet(pat, p2) = 125 && isEre then (
-      let w0 := writeU64(out, 0, 1);
-      let w1 := writeU64(out, 8, p2 + 1);
-      let w2 := writeU64(out, 16, mVal);
-      writeU64(out, 24, 256)
-    ) else if p2 + 1 < stop && !isEre && byteGet(pat, p2) = 92 && byteGet(pat, p2 + 1) = 125 then (
-      let w0 := writeU64(out, 0, 1);
-      let w1 := writeU64(out, 8, p2 + 2);
-      let w2 := writeU64(out, 16, mVal);
-      writeU64(out, 24, 256)
-    ) else if p2 < stop && isDigit(byteGet(pat, p2)) then (
-      let nEnd := scanDigitsEnd(pat, p2, stop, 0);
-      if nEnd < p2 || nEnd >= stop then writeU64(out, 0, 2) else
-      let nVal := parseDec(pat, p2, nEnd);
-      if nVal > 255 || nVal < mVal then writeU64(out, 0, 2)
-      else if isEre && byteGet(pat, nEnd) = 125 then (
-        let w0 := writeU64(out, 0, 1);
-        let w1 := writeU64(out, 8, nEnd + 1);
-        let w2 := writeU64(out, 16, mVal);
-        writeU64(out, 24, nVal)
-      ) else if !isEre && nEnd + 1 < stop && byteGet(pat, nEnd) = 92 && byteGet(pat, nEnd + 1) = 125 then (
-        let w0 := writeU64(out, 0, 1);
-        let w1 := writeU64(out, 8, nEnd + 2);
-        let w2 := writeU64(out, 16, mVal);
-        writeU64(out, 24, nVal)
-      ) else writeU64(out, 0, 2)
-    ) else writeU64(out, 0, 2)
-  ) else (
-    if isEre && mEnd = i then 0 else writeU64(out, 0, 2)
-  )
+  let comma := mEnd < stop && byteGet(pat, mEnd) = 44;
+  let nBeg := if comma then mEnd + 1 else mEnd;
+  let nEnd := if comma then scanDigitsEnd(pat, nBeg, stop, 0) else mEnd;
+  let brace := if isEre then nEnd else nEnd + 1;
+  let closed := brace < stop && byteGet(pat, brace) = 125 && (isEre || byteGet(pat, nEnd) = 92);
+  if !closed then writeU64(out, 0, if isEre then 0 else 2) else
+  if mEnd = i && !comma then writeU64(out, 0, 2) else
+  let mVal := if mEnd = i then 0 else parseDec(pat, i, mEnd);
+  let nVal := if !comma then mVal else if nEnd = nBeg then 256 else parseDec(pat, nBeg, nEnd);
+  if mVal > 255 || nVal > 256 || (nVal = 256 && nEnd != nBeg) || nVal < mVal then writeU64(out, 0, 2) else
+  let w0 := writeU64(out, 0, 1);
+  let w1 := writeU64(out, 8, brace + 1);
+  let w2 := writeU64(out, 16, mVal);
+  writeU64(out, 24, nVal)
 
+-- Compiler state cs, by byte offset: 0, 8 first and last node of the finished
+-- alternatives, 16, 24 of the pieces before the last atom, 32, 40 of the last
+-- atom, 48 the lowest node of it, 56 the alternative has only assertions so
+-- far, 64 group depth, 72 error, 80 classes used, 88 ERE, 96 ignore case.
 def csGet(cs: MutBytes, off: u64) : u64 :=
   if off <= byteLen(cs) && 8 <= byteLen(cs) - off then readU64Mut(cs, off) else 0
 
@@ -894,7 +872,7 @@ def regexFlushAtomOnly(nfa: ByteBuf, cs: MutBytes) : ByteBuf :=
   let u3 := csSet(cs, 40, 4294967295);
   n1
 
-def regexEmitAtom(nfa: ByteBuf, cs: MutBytes, op: u64, arg: u64, isAnchor: u64) : ByteBuf :=
+def regexEmitAtom(nfa: ByteBuf, cs: MutBytes, op: u64, arg: u64) : ByteBuf :=
   let n0 := regexFlushAtomOnly(nfa, cs);
   let base := byteBufLen(n0) / 16;
   let n1 := nfaEmit(n0, op, arg, base + 1, 4294967295);
@@ -902,8 +880,30 @@ def regexEmitAtom(nfa: ByteBuf, cs: MutBytes, op: u64, arg: u64, isAnchor: u64) 
   let u0 := csSet(cs, 32, base);
   let u1 := csSet(cs, 40, base + 1);
   let u2 := csSet(cs, 48, base);
-  let u3 := csSet(cs, 56, isAnchor);
+  let u3 := if op = 5 || op = 6 then 0 else csSet(cs, 56, 0);
   n2
+
+-- \< \> \b and \B look at the bytes on both sides: BOW or its opposite for the
+-- byte before, then EOW or its opposite for the byte after.
+def regexEmitWordAssert(nfa: ByteBuf, cs: MutBytes, e: u64) : ByteBuf :=
+  let n0 := regexFlushAtomOnly(nfa, cs);
+  let base := byteBufLen(n0) / 16;
+  let u0 := csSet(cs, 32, base);
+  let u1 := csSet(cs, 48, base);
+  if e = 60 || e = 62 then (
+    let n1 := nfaEmit(n0, if e = 60 then 7 else 11, 0, base + 1, 4294967295);
+    let n2 := nfaEmit(n1, if e = 60 then 10 else 8, 0, base + 2, 4294967295);
+    let u2 := csSet(cs, 40, base + 2);
+    nfaEmit(n2, 9, 0, 4294967295, 4294967295)
+  ) else (
+    let n1 := nfaEmit(n0, 4, 0, base + 1, base + 3);
+    let n2 := nfaEmit(n1, 7, 0, base + 2, 4294967295);
+    let n3 := nfaEmit(n2, if e = 98 then 10 else 8, 0, base + 5, 4294967295);
+    let n4 := nfaEmit(n3, 11, 0, base + 4, 4294967295);
+    let n5 := nfaEmit(n4, if e = 98 then 8 else 10, 0, base + 5, 4294967295);
+    let u2 := csSet(cs, 40, base + 5);
+    nfaEmit(n5, 9, 0, 4294967295, 4294967295)
+  )
 
 def regexApplyStarOptPlus(nfa: ByteBuf, cs: MutBytes, kind: u64) : ByteBuf :=
   let s := csGet(cs, 32);
@@ -916,7 +916,7 @@ def regexApplyStarOptPlus(nfa: ByteBuf, cs: MutBytes, kind: u64) : ByteBuf :=
     let n3 := nfaPatchOut1(n2, e, join);
     let u0 := csSet(cs, 32, sp);
     let u1 := csSet(cs, 40, join);
-    let u2 := csSet(cs, 56, 2);
+    let u2 := csSet(cs, 56, 0);
     n3
   ) else if kind = 2 then (
     let n1 := nfaEmit(nfa, 9, 0, 4294967295, 4294967295);
@@ -924,14 +924,14 @@ def regexApplyStarOptPlus(nfa: ByteBuf, cs: MutBytes, kind: u64) : ByteBuf :=
     let n3 := nfaPatchOut1(n2, e, sp);
     let u0 := csSet(cs, 32, sp);
     let u1 := csSet(cs, 40, join);
-    let u2 := csSet(cs, 56, 2);
+    let u2 := csSet(cs, 56, 0);
     n3
   ) else (
     let n1 := nfaEmit(nfa, 9, 0, 4294967295, 4294967295);
     let n2 := nfaEmit(n1, 4, 0, s, join);
     let n3 := nfaPatchOut1(n2, e, sp);
     let u0 := csSet(cs, 40, join);
-    let u1 := csSet(cs, 56, 2);
+    let u1 := csSet(cs, 56, 0);
     n3
   )
 
@@ -992,7 +992,7 @@ partial def regexApplyRangeExact(nfa: ByteBuf, cs: MutBytes, minRep: u64, maxRep
     let n1 := nfaEmit(nfa, 9, 0, 4294967295, 4294967295);
     let u0 := csSet(cs, 32, nopId);
     let u1 := csSet(cs, 40, nopId);
-    let u2 := csSet(cs, 56, 2);
+    let u2 := csSet(cs, 56, 0);
     n1
   ) else if minRep = 0 && unbounded then regexApplyStarOptPlus(nfa, cs, 2)
   else if minRep = 0 && maxRep = 1 then regexApplyStarOptPlus(nfa, cs, 1)
@@ -1012,7 +1012,7 @@ partial def regexApplyRangeExact(nfa: ByteBuf, cs: MutBytes, minRep: u64, maxRep
       let tail := if n2Cnt >= 2 then n2Cnt - 2 else headNop;
       let u0 := csSet(cs, 32, headNop);
       let u1 := csSet(cs, 40, tail);
-      let u2 := csSet(cs, 56, 2);
+      let u2 := csSet(cs, 56, 0);
       n2
     ) else if maxRep < minRep then (
       let di := byteBufDrop(info); nfa
@@ -1028,26 +1028,27 @@ partial def regexApplyRangeExact(nfa: ByteBuf, cs: MutBytes, minRep: u64, maxRep
                   else e;
       let u0 := csSet(cs, 32, s);
       let u1 := csSet(cs, 40, tail);
-      let u2 := csSet(cs, 56, 2);
+      let u2 := csSet(cs, 56, 0);
       n1
     )
   )
 
+-- Ends an alternative. One without any atom matches the empty string.
 def regexJoinAlt(nfa: ByteBuf, cs: MutBytes) : ByteBuf :=
-  let n0 := regexFlushAtomOnly(nfa, cs);
-  let cs0 := csGet(cs, 16);
-  let ce0 := csGet(cs, 24);
-  if cs0 = 4294967295 then (
-    let u := csSet(cs, 72, 1);
-    n0
-  ) else
+  let nf := regexFlushAtomOnly(nfa, cs);
+  let empty := csGet(cs, 16) = 4294967295;
+  let nop := byteBufLen(nf) / 16;
+  let n0 := if empty then nfaEmit(nf, 9, 0, 4294967295, 4294967295) else nf;
+  let cs0 := if empty then nop else csGet(cs, 16);
+  let ce0 := if empty then nop else csGet(cs, 24);
   let as0 := csGet(cs, 0);
   let ae0 := csGet(cs, 8);
+  let u2 := csSet(cs, 16, 4294967295);
+  let u3 := csSet(cs, 24, 4294967295);
+  let u4 := csSet(cs, 56, 1);
   if as0 = 4294967295 then (
     let u0 := csSet(cs, 0, cs0);
     let u1 := csSet(cs, 8, ce0);
-    let u2 := csSet(cs, 16, 4294967295);
-    let u3 := csSet(cs, 24, 4294967295);
     n0
   ) else (
     let join := byteBufLen(n0) / 16;
@@ -1058,8 +1059,6 @@ def regexJoinAlt(nfa: ByteBuf, cs: MutBytes) : ByteBuf :=
     let n4 := nfaPatchOut1(n3, ce0, join);
     let u0 := csSet(cs, 0, sp);
     let u1 := csSet(cs, 8, join);
-    let u2 := csSet(cs, 16, 4294967295);
-    let u3 := csSet(cs, 24, 4294967295);
     n4
   )
 
@@ -1077,7 +1076,7 @@ def regexPushGroup(nfaNodeCnt: u64, cs: MutBytes, grpStack: ByteBuf) : ByteBuf :
   let u4 := csSet(cs, 32, 4294967295);
   let u5 := csSet(cs, 40, 4294967295);
   let u6 := csSet(cs, 48, nfaNodeCnt);
-  let u7 := csSet(cs, 56, 0);
+  let u7 := csSet(cs, 56, 1);
   let d0 := csGet(cs, 64);
   let u8 := if d0 < 1000000 then csSet(cs, 64, d0 + 1) else csSet(cs, 72, 1);
   g5
@@ -1085,18 +1084,7 @@ def regexPushGroup(nfaNodeCnt: u64, cs: MutBytes, grpStack: ByteBuf) : ByteBuf :
 def regexPopGroup(nfa: ByteBuf, cs: MutBytes, grpStack: Bytes) : ByteBuf :=
   let depth := csGet(cs, 64);
   if depth = 0 || byteLen(grpStack) < 40 then (let u := csSet(cs, 72, 1); nfa) else
-  let n0 := regexFlushAtomOnly(nfa, cs);
-  let cs0 := csGet(cs, 16);
-  let as0 := csGet(cs, 0);
-  let n1 := if cs0 = 4294967295 && as0 = 4294967295 then (
-              let nop := byteBufLen(n0) / 16;
-              let nn := nfaEmit(n0, 9, 0, 4294967295, 4294967295);
-              let u := csSet(cs, 16, nop);
-              let u2 := csSet(cs, 24, nop);
-              nn
-            ) else n0;
-  let n2 := regexJoinAlt(n1, cs);
-  if csGet(cs, 72) != 0 then n2 else
+  let n2 := regexJoinAlt(nfa, cs);
   let finS := csGet(cs, 0);
   let finE := csGet(cs, 8);
   let gPos := byteLen(grpStack) - 40;
@@ -1122,12 +1110,16 @@ partial def regexApplyQuantBrace(pat: Bytes, qStart: u64, stop: u64, isEre: bool
 :=
   let q := parseBraceQuant(pat, qStart, stop, isEre, aux);
   let valid := readU64Mut(aux, 0);
-  if valid = 0 && isEre then (
+  if valid = 0 || (!isEre && csGet(cs, 56) != 0) then (
     let w := writeU64(aux, 48, qStart);
-    regexEmitAtom(nfa, cs, 1, 123, 0)
-  ) else if valid != 1 || csGet(cs, 32) = 4294967295 || csGet(cs, 56) != 0 then (
+    regexEmitAtom(nfa, cs, 1, 123)
+  ) else if valid != 1 then (
     let u := csSet(cs, 72, 1);
     let w := writeU64(aux, 48, stop);
+    nfa
+  ) else if csGet(cs, 32) = 4294967295 then (
+    -- An interval without an atom repeats the empty string.
+    let w := writeU64(aux, 48, readU64Mut(aux, 8));
     nfa
   ) else (
     let nextI := readU64Mut(aux, 8);
@@ -1143,6 +1135,13 @@ partial def regexApplyQuantBrace(pat: Bytes, qStart: u64, stop: u64, isEre: bool
     )
   )
 
+-- Applies * + or ?. In a BRE one that no atom comes before is a literal; in an
+-- ERE it repeats the empty string.
+def regexApplyQuant(nfa: ByteBuf, cs: MutBytes, q: u64) : ByteBuf :=
+  if csGet(cs, 88) = 0 && csGet(cs, 56) != 0 then regexEmitAtom(nfa, cs, 1, q)
+  else if csGet(cs, 32) = 4294967295 then nfa
+  else regexApplyStarOptPlus(nfa, cs, if q = 63 then 1 else if q = 42 then 2 else 3)
+
 partial def regexCompileEscape(pat: Bytes, i: u64, stop: u64, nfa: ByteBuf,
                                cls: MutBytes, cs: MutBytes, aux: MutBytes) : ByteBuf
   requires i < stop && stop <= byteLen(pat) && byteLen(cs) >= 128 && byteLen(aux) >= 64
@@ -1155,14 +1154,16 @@ partial def regexCompileEscape(pat: Bytes, i: u64, stop: u64, nfa: ByteBuf,
     let w := writeU64(aux, 48, i + 2);
     regexJoinAlt(nfa, cs)
   ) else if !isEre && (e = 43 || e = 63) then (
-    if csGet(cs, 32) = 4294967295 || csGet(cs, 56) != 0 then (
-      let u := csSet(cs, 72, 1); let w := writeU64(aux, 48, stop); nfa
-    ) else (
-      let w := writeU64(aux, 48, i + 2);
-      regexApplyStarOptPlus(nfa, cs, if e = 63 then 1 else 3)
-    )
+    let w := writeU64(aux, 48, i + 2);
+    regexApplyQuant(nfa, cs, e)
   ) else if !isEre && e = 123 then (
     regexApplyQuantBrace(pat, i + 2, stop, false, nfa, cs, aux)
+  ) else if e = 60 || e = 62 || e = 98 || e = 66 then (
+    let w := writeU64(aux, 48, i + 2);
+    regexEmitWordAssert(nfa, cs, e)
+  ) else if e = 96 || e = 39 then (
+    let w := writeU64(aux, 48, i + 2);
+    regexEmitAtom(nfa, cs, if e = 96 then 5 else 6, 0)
   ) else if e = 119 || e = 87 || e = 100 || e = 68 || e = 115 || e = 83 then (
     let code := if e = 119 then 1 else if e = 87 then 2 else if e = 100 then 3
                 else if e = 68 then 4 else if e = 115 then 5 else 6;
@@ -1175,12 +1176,12 @@ partial def regexCompileEscape(pat: Bytes, i: u64, stop: u64, nfa: ByteBuf,
       let fc := fillShortcutClass(cls, base, code);
       let uc := csSet(cs, 80, cid + 1);
       let w := writeU64(aux, 48, i + 2);
-      regexEmitAtom(nfa, cs, 3, cid, 0)
+      regexEmitAtom(nfa, cs, 3, cid)
     )
   ) else (
     let litC := if ig != 0 then toLower(e) else e;
     let w := writeU64(aux, 48, i + 2);
-    regexEmitAtom(nfa, cs, 1, litC, 0)
+    regexEmitAtom(nfa, cs, 1, litC)
   )
 
 partial def regexCompileRegular(pat: Bytes, i: u64, stop: u64, nfa: ByteBuf,
@@ -1203,46 +1204,24 @@ partial def regexCompileRegular(pat: Bytes, i: u64, stop: u64, nfa: ByteBuf,
     ) else (
       let uc := csSet(cs, 80, cid + 1);
       let w := writeU64(aux, 48, endP);
-      regexEmitAtom(nfa, cs, 3, cid, 0)
+      regexEmitAtom(nfa, cs, 3, cid)
     )
   ) else if c = 46 then (
     let w := writeU64(aux, 48, i + 1);
-    regexEmitAtom(nfa, cs, 2, 0, 0)
+    regexEmitAtom(nfa, cs, 2, 0)
   ) else if c = 94 then (
     let atStart := csGet(cs, 16) = 4294967295 && csGet(cs, 32) = 4294967295;
     let w := writeU64(aux, 48, i + 1);
-    if isEre || atStart then regexEmitAtom(nfa, cs, 5, 0, 1) else regexEmitAtom(nfa, cs, 1, 94, 0)
+    if isEre || atStart then regexEmitAtom(nfa, cs, 5, 0) else regexEmitAtom(nfa, cs, 1, 94)
   ) else if c = 36 then (
     let atEnd := (i + 1 = stop) ||
                  (!isEre && i + 2 < stop && byteGet(pat, i + 1) = 92 &&
                   (byteGet(pat, i + 2) = 41 || byteGet(pat, i + 2) = 124));
     let w := writeU64(aux, 48, i + 1);
-    if isEre || atEnd then regexEmitAtom(nfa, cs, 6, 0, 1) else regexEmitAtom(nfa, cs, 1, 36, 0)
-  ) else if c = 42 then (
-    let hasAtom := csGet(cs, 32) != 4294967295;
-    let isAnch := (csGet(cs, 56) % 2) != 0;
-    let isQ := (csGet(cs, 56) / 2) % 2 != 0;
-    if !isEre && (!hasAtom || isAnch) then (
-      let w := writeU64(aux, 48, i + 1);
-      regexEmitAtom(nfa, cs, 1, 42, 0)
-    ) else if !hasAtom || isAnch || isQ then (
-      let u := csSet(cs, 72, 1); let w := writeU64(aux, 48, stop); nfa
-    ) else (
-      let w := writeU64(aux, 48, i + 1);
-      regexApplyStarOptPlus(nfa, cs, 2)
-    )
-  ) else if isEre && (c = 43 || c = 63) then (
-    let hasAtom := csGet(cs, 32) != 4294967295;
-    let isAnch := (csGet(cs, 56) % 2) != 0;
-    let isQ := (csGet(cs, 56) / 2) % 2 != 0;
-    if !hasAtom || isAnch || (isQ && c = 43) then (
-      let u := csSet(cs, 72, 1); let w := writeU64(aux, 48, stop); nfa
-    ) else if isQ && c = 63 then (
-      let w := writeU64(aux, 48, i + 1); nfa
-    ) else (
-      let w := writeU64(aux, 48, i + 1);
-      regexApplyStarOptPlus(nfa, cs, if c = 63 then 1 else 3)
-    )
+    if isEre || atEnd then regexEmitAtom(nfa, cs, 6, 0) else regexEmitAtom(nfa, cs, 1, 36)
+  ) else if c = 42 || (isEre && (c = 43 || c = 63)) then (
+    let w := writeU64(aux, 48, i + 1);
+    regexApplyQuant(nfa, cs, c)
   ) else if isEre && c = 123 then (
     regexApplyQuantBrace(pat, i + 1, stop, true, nfa, cs, aux)
   ) else if isEre && c = 124 then (
@@ -1251,7 +1230,7 @@ partial def regexCompileRegular(pat: Bytes, i: u64, stop: u64, nfa: ByteBuf,
   ) else (
     let litC := if ig != 0 then toLower(c) else c;
     let w := writeU64(aux, 48, i + 1);
-    regexEmitAtom(nfa, cs, 1, litC, 0)
+    regexEmitAtom(nfa, cs, 1, litC)
   )
 
 partial def regexCompileLoop(pat: Bytes, i: u64, stop: u64, nfa: ByteBuf, grpStack: ByteBuf,
@@ -1261,15 +1240,8 @@ partial def regexCompileLoop(pat: Bytes, i: u64, stop: u64, nfa: ByteBuf, grpSta
   if csGet(cs, 72) != 0 then (let dg := byteBufDrop(grpStack); nfa) else
   if i >= stop then (
     if csGet(cs, 64) != 0 then (let u := csSet(cs, 72, 1); let dg := byteBufDrop(grpStack); nfa) else
-    let n0 := regexFlushAtomOnly(nfa, cs);
     let dg := byteBufDrop(grpStack);
-    if csGet(cs, 16) = 4294967295 && csGet(cs, 0) = 4294967295 then (
-      let nop := byteBufLen(n0) / 16;
-      let n1 := nfaEmit(n0, 9, 0, 4294967295, 4294967295);
-      let u0 := csSet(cs, 0, nop);
-      let u1 := csSet(cs, 8, nop);
-      n1
-    ) else regexJoinAlt(n0, cs)
+    regexJoinAlt(nfa, cs)
   ) else
   let isEre := csGet(cs, 88) != 0;
   let c := byteGet(pat, i);
@@ -1312,10 +1284,39 @@ partial def skipClassEndInPat(pat: Bytes, i: u64, stop: u64, first: bool) : u64
     else skipClassEndInPat(pat, i + 1, stop, false)
   ) else skipClassEndInPat(pat, i + 1, stop, false)
 
+-- The position after an interval whose `{` ends before i. When it is none, the
+-- digits and commas are skipped all the same.
+partial def intervalEnd(pat: Bytes, i: u64, stop: u64) : u64
+  requires i <= stop && stop <= byteLen(pat)
+  ensures i <= result && result <= stop
+:=
+  if i >= stop then i else
+  let c := byteGet(pat, i);
+  if isDigit(c) || c = 44 then intervalEnd(pat, i + 1, stop)
+  else if c = 125 then i + 1
+  else if c = 92 && i + 1 < stop && byteGet(pat, i + 1) = 125 then i + 2
+  else i
+
+-- Whether the quantifiers at i may let the atom before them match nothing.
+partial def quantAllowsZero(pat: Bytes, i: u64, stop: u64, isEre: bool) : bool
+  requires i <= stop && stop <= byteLen(pat)
+:=
+  if i >= stop then false else
+  let esc := !isEre && byteGet(pat, i) = 92 && i + 1 < stop;
+  let at := if esc then i + 1 else i;
+  let c := byteGet(pat, at);
+  if !esc && c = 42 then true else
+  if !esc && !isEre then false else
+  if c = 63 then true else
+  if c = 43 then quantAllowsZero(pat, at + 1, stop, isEre) else
+  if c != 123 || at + 1 >= stop then false else
+  if byteGet(pat, at + 1) = 48 || byteGet(pat, at + 1) = 44 then true else
+  quantAllowsZero(pat, intervalEnd(pat, at + 1, stop), stop, isEre)
+
 -- Sound linear scanner for longest mandatory depth-0 literal substring in a single regex.
 partial def extractReqLitLoop(pat: Bytes, i: u64, stop: u64, isEre: bool, depth: u64,
                               cur: ByteBuf, best: ByteBuf) : ByteBuf
-  requires stop <= byteLen(pat)
+  requires i <= stop && stop <= byteLen(pat)
 :=
   if i >= stop then (
     if byteBufLen(cur) > byteBufLen(best) then (let dr := byteBufDrop(best); cur)
@@ -1335,21 +1336,15 @@ partial def extractReqLitLoop(pat: Bytes, i: u64, stop: u64, isEre: bool, depth:
       let dc := byteBufDrop(cur); byteBufTrunc(best, 0)
     ) else if !isEre && e = 123 then (
       let nb := if depth = 0 && byteBufLen(cur) > byteBufLen(best) then bufCopySlice(byteBufTrunc(best, 0), 0, byteBufBytes(cur), 0, byteBufLen(cur)) else best;
-      let cl := byteFind(pat, i + 2, stop, 125);
-      let nx := if cl >= i + 2 && cl < stop then cl + 1 else stop;
-      extractReqLitLoop(pat, nx, stop, isEre, depth, byteBufTrunc(cur, 0), nb)
-    ) else if depth = 0 && (e = 119 || e = 87 || e = 100 || e = 68 || e = 115 || e = 83) then (
+      extractReqLitLoop(pat, intervalEnd(pat, i + 2, stop), stop, isEre, depth, byteBufTrunc(cur, 0), nb)
+    ) else if e = 60 || e = 62 || e = 98 || e = 66 || e = 96 || e = 39 then (
+      extractReqLitLoop(pat, i + 2, stop, isEre, depth, cur, best)
+    ) else if depth = 0 && (e = 119 || e = 87 || e = 100 || e = 68 || e = 115 || e = 83 || (!isEre && (e = 43 || e = 63))) then (
       let nb := if byteBufLen(cur) > byteBufLen(best) then bufCopySlice(byteBufTrunc(best, 0), 0, byteBufBytes(cur), 0, byteBufLen(cur)) else best;
       extractReqLitLoop(pat, i + 2, stop, isEre, depth, byteBufTrunc(cur, 0), nb)
     ) else if depth = 0 then (
       let nx := i + 2;
-      let zeroQ := nx < stop && (
-        byteGet(pat, nx) = 42 ||
-        (isEre && byteGet(pat, nx) = 63) ||
-        (!isEre && nx + 1 < stop && byteGet(pat, nx) = 92 && byteGet(pat, nx + 1) = 63) ||
-        (isEre && nx + 1 < stop && byteGet(pat, nx) = 123 && byteGet(pat, nx + 1) = 48) ||
-        (!isEre && nx + 2 < stop && byteGet(pat, nx) = 92 && byteGet(pat, nx + 1) = 123 && byteGet(pat, nx + 2) = 48)
-      );
+      let zeroQ := quantAllowsZero(pat, nx, stop, isEre);
       if zeroQ then (
         let nb := if byteBufLen(cur) > byteBufLen(best) then bufCopySlice(byteBufTrunc(best, 0), 0, byteBufBytes(cur), 0, byteBufLen(cur)) else best;
         extractReqLitLoop(pat, nx, stop, isEre, depth, byteBufTrunc(cur, 0), nb)
@@ -1372,21 +1367,13 @@ partial def extractReqLitLoop(pat: Bytes, i: u64, stop: u64, isEre: bool, depth:
     let dc := byteBufDrop(cur); byteBufTrunc(best, 0)
   ) else if isEre && c = 123 then (
     let nb := if depth = 0 && byteBufLen(cur) > byteBufLen(best) then bufCopySlice(byteBufTrunc(best, 0), 0, byteBufBytes(cur), 0, byteBufLen(cur)) else best;
-    let cl := byteFind(pat, i + 1, stop, 125);
-    let nx := if cl >= i + 1 && cl < stop then cl + 1 else stop;
-    extractReqLitLoop(pat, nx, stop, isEre, depth, byteBufTrunc(cur, 0), nb)
+    extractReqLitLoop(pat, intervalEnd(pat, i + 1, stop), stop, isEre, depth, byteBufTrunc(cur, 0), nb)
   ) else if depth = 0 && (c = 46 || c = 94 || c = 36 || c = 42 || (isEre && (c = 43 || c = 63))) then (
     let nb := if byteBufLen(cur) > byteBufLen(best) then bufCopySlice(byteBufTrunc(best, 0), 0, byteBufBytes(cur), 0, byteBufLen(cur)) else best;
     extractReqLitLoop(pat, i + 1, stop, isEre, depth, byteBufTrunc(cur, 0), nb)
   ) else if depth = 0 then (
     let nx := i + 1;
-    let zeroQ := nx < stop && (
-      byteGet(pat, nx) = 42 ||
-      (isEre && byteGet(pat, nx) = 63) ||
-      (!isEre && nx + 1 < stop && byteGet(pat, nx) = 92 && byteGet(pat, nx + 1) = 63) ||
-      (isEre && nx + 1 < stop && byteGet(pat, nx) = 123 && byteGet(pat, nx + 1) = 48) ||
-      (!isEre && nx + 2 < stop && byteGet(pat, nx) = 92 && byteGet(pat, nx + 1) = 123 && byteGet(pat, nx + 2) = 48)
-    );
+    let zeroQ := quantAllowsZero(pat, nx, stop, isEre);
     if zeroQ then (
       let nb := if byteBufLen(cur) > byteBufLen(best) then bufCopySlice(byteBufTrunc(best, 0), 0, byteBufBytes(cur), 0, byteBufLen(cur)) else best;
       extractReqLitLoop(pat, nx, stop, isEre, depth, byteBufTrunc(cur, 0), nb)
@@ -1457,7 +1444,7 @@ partial def checkMustBOL(prog: Bytes, nfaOff: u64, nid: u64, depth: u64) : bool 
 -- one finds the longest match at a position (AUTO_LONG). Both share a buffer.
 --
 -- A state is a set of NFA nodes that wait for the next byte: CHAR, ANY, CLASS,
--- and EOL or EOW, which wait to see what follows. A line automaton may start a
+-- and EOL, EOW or op 10, which wait to see what follows. A line automaton may start a
 -- match at every byte, so the nodes reached from the root belong to every
 -- state. They are kept once, in the root lists, and left out of the states.
 --
@@ -1474,9 +1461,9 @@ partial def checkMustBOL(prog: Bytes, nfaOff: u64, nid: u64, depth: u64) : bool 
 --   14..15 row of the state without nodes of its own (after a word character or
 --   the like, after any other byte)
 -- Words shared by both, at 128:
---   0 has BOW or EOW, 1 has EOL or EOW, 2..3 root lists, 4..5 their lengths,
---   6 root membership bytes, 7..8 root lists match at the end of the line, 9
---   number of NFA nodes
+--   0 has assertions about word characters, 1 has EOL or EOW, 2..3 root lists,
+--   4..5 their lengths, 6 root membership bytes, 7..8 root lists match at the
+--   end of the line, 9 number of NFA nodes, 10 has op 10
 -- State info: list start, list length, flags, matches at the end of the line.
 -- Flags: 1 start of line, 2 after a non-word byte, 4 a match may end here.
 def AUTO_LINE() : u64 := 0
@@ -1551,7 +1538,8 @@ def simNode(work: MutBytes, list: u64, k: u64) : u64 :=
 
 -- Follows every edge that takes no byte. ctx says what is known about this
 -- position: 1 start of line, 2 after a non-word byte or at the start of the
--- line, 4 before a non-word byte or at the end of the line, 8 end of line.
+-- line, 4 before a non-word byte or at the end of the line, 8 end of line, 16
+-- before a word character.
 partial def closeNodes(prog: Bytes, work: MutBytes, ctx: u64) : u64 :=
   let wCnt := simGet(work, 2);
   if wCnt = 0 then 0 else
@@ -1568,6 +1556,8 @@ partial def closeNodes(prog: Bytes, work: MutBytes, ctx: u64) : u64 :=
            else if op = 6 then (if ctx / 8 % 2 != 0 then simPush(work, nfaNodeOut1(prog, nfaOff, nid)) else simAppend(work, 0, nid))
            else if op = 7 then (if ctx / 2 % 2 != 0 then simPush(work, nfaNodeOut1(prog, nfaOff, nid)) else 0)
            else if op = 8 then (if ctx / 4 % 2 != 0 then simPush(work, nfaNodeOut1(prog, nfaOff, nid)) else simAppend(work, 0, nid))
+           else if op = 10 then (if ctx / 16 % 2 != 0 then simPush(work, nfaNodeOut1(prog, nfaOff, nid)) else simAppend(work, 0, nid))
+           else if op = 11 then (if ctx / 2 % 2 = 0 then simPush(work, nfaNodeOut1(prog, nfaOff, nid)) else 0)
            else simPush(work, nfaNodeOut1(prog, nfaOff, nid));
   closeNodes(prog, work, ctx)
 
@@ -1607,19 +1597,21 @@ partial def uniteList(dfa: MutBytes, work: MutBytes, off: u64, k: u64, cnt: u64)
   let a := if simMark(work, nid) then simAppend(work, 0, nid) else 0;
   uniteList(dfa, work, off, k + 1, cnt)
 
--- Pushes what follows each node of the list that waits for the next position.
-partial def pushWaiting(dfa: MutBytes, prog: Bytes, work: MutBytes, off: u64, k: u64, cnt: u64, eol: u64) : u64 :=
+-- Pushes what follows each node of the list that waits for the next position
+-- and holds there. ahead has the bits 4, 8 and 16 of ctx.
+partial def pushWaiting(dfa: MutBytes, prog: Bytes, work: MutBytes, off: u64, k: u64, cnt: u64, ahead: u64) : u64 :=
   if k >= cnt || k >= 1000000 then 0 else
   let nid := dGet(dfa, word(off, k));
   let nfaOff := simGet(work, 13);
   let op := nfaNodeOp(prog, nfaOff, nid);
-  let p := if op = 8 || (op = 6 && eol != 0) then simPush(work, nfaNodeOut1(prog, nfaOff, nid)) else 0;
-  pushWaiting(dfa, prog, work, off, k + 1, cnt, eol)
+  let holds := if op = 8 then ahead / 4 % 2 != 0 else if op = 6 then ahead / 8 % 2 != 0 else op = 10 && ahead / 16 != 0;
+  let p := if holds then simPush(work, nfaNodeOut1(prog, nfaOff, nid)) else 0;
+  pushWaiting(dfa, prog, work, off, k + 1, cnt, ahead)
 
 partial def matchesAtEnd(dfa: MutBytes, prog: Bytes, work: MutBytes, off: u64, cnt: u64, flags: u64) : u64 :=
   if rGet(dfa, 1) = 0 then 0 else
   let g := simBegin(work);
-  let p := pushWaiting(dfa, prog, work, off, 0, cnt, 1);
+  let p := pushWaiting(dfa, prog, work, off, 0, cnt, 12);
   let cl := closeNodes(prog, work, flags % 4 + 12);
   simGet(work, 4)
 
@@ -1757,10 +1749,11 @@ partial def fillEntry(dfa: MutBytes, h: u64, prog: Bytes, work: MutBytes, row: u
   let nonWord := hasWord && !isWordChar(c);
   let longest := hGet(dfa, h, 10) != 0;
   let un := simSet(work, 1, 0);
-  -- c shows that EOW nodes hold here, which can end a match before c.
+  -- c shows which waiting nodes hold here, which can end a match before c.
+  let ahead := if nonWord then 4 else if rGet(dfa, 10) != 0 && isWordChar(c) then 16 else 0;
   let g0 := simBegin(work);
-  let p0 := if nonWord then pushWaiting(dfa, prog, work, sOff, 0, sCnt, 0) else 0;
-  let cl0 := closeNodes(prog, work, flags % 4 + 4);
+  let p0 := if ahead != 0 then pushWaiting(dfa, prog, work, sOff, 0, sCnt, ahead) else 0;
+  let cl0 := closeNodes(prog, work, flags % 4 + ahead);
   let before := simGet(work, 4) != 0;
   let st0 := stepNodes(prog, work, 0, simGet(work, 0), c);
   let n0 := simGet(work, 1);
@@ -1856,11 +1849,12 @@ partial def rootLists(dfa: MutBytes, prog: Bytes, work: MutBytes, after: u64) : 
   let m := markRoot(dfa, off, 0, n, 1 + after);
   rSet(dfa, 7 + after, matchesAtEnd(dfa, prog, work, off, n, after * 2))
 
--- 1 when the pattern has BOW or EOW, plus 2 when it has EOL or EOW.
+-- 1 when the pattern has BOW, EOW, op 10 or op 11, plus 2 when it has EOL or
+-- EOW, plus 4 when it has op 10.
 partial def scanNodeKinds(prog: Bytes, nfaOff: u64, id: u64, numNodes: u64, acc: u64) : u64 :=
   if id >= numNodes then acc else
   let op := nfaNodeOp(prog, nfaOff, id);
-  scanNodeKinds(prog, nfaOff, id + 1, numNodes, if op = 7 then Bit.or(acc, 1) else if op = 8 then 3 else if op = 6 then Bit.or(acc, 2) else acc)
+  scanNodeKinds(prog, nfaOff, id + 1, numNodes, Bit.or(acc, if op = 7 || op = 11 then 1 else if op = 8 then 3 else if op = 6 then 2 else if op = 10 then 5 else 0))
 
 -- Hash slots: a power of two, at least twice the number of states.
 def slotsFor(states: u64) : u64 :=
@@ -1892,7 +1886,8 @@ partial def initDfaBuf(prog: Bytes, work: MutBytes, numNodes: u64, nfaOff: u64, 
   let buf := byteBuf(Bit.add(roots, numNodes * 12 + 1024));
   let k := scanNodeKinds(prog, nfaOff, 0, numNodes, 0);
   let r0 := rSet(byteBufMutBytes(buf), 0, k % 2);
-  let r1 := rSet(byteBufMutBytes(buf), 1, k / 2);
+  let r1 := rSet(byteBufMutBytes(buf), 1, k / 2 % 2);
+  let r6 := rSet(byteBufMutBytes(buf), 10, k / 4 % 2);
   let r2 := rSet(byteBufMutBytes(buf), 2, roots);
   let r3 := rSet(byteBufMutBytes(buf), 3, Bit.add(roots, numNodes * 4));
   let r4 := rSet(byteBufMutBytes(buf), 6, Bit.add(roots, numNodes * 8));
@@ -2013,12 +2008,18 @@ partial def emitLinePrefix(out: ByteBuf, showFile: u64, fname: Bytes, showNum: u
   let o1 := if showFile != 0 then bufPushSafe(bufAppendSafe(out, fname), sepCh) else out;
   if showNum != 0 then bufPushSafe(appendDec(o1, lineNum), sepCh) else o1
 
-partial def emitLineFormatted(out: ByteBuf, prog: Bytes, fname: Bytes, line: Bytes, lStart: u64, lEnd: u64, lineNum: u64, sepCh: u64) : ByteBuf
-  requires lStart <= lEnd && lEnd <= byteLen(line)
-:=
+-- File name, line number and byte offset, as far as they are asked for.
+partial def emitHead(out: ByteBuf, prog: Bytes, fname: Bytes, lineNum: u64, offset: u64, sepCh: u64) : ByteBuf :=
   let o1 := emitLinePrefix(out, cfgGet(prog, 16), fname, cfgGet(prog, 7), lineNum, sepCh);
-  let o2 := bufAppendSlice(o1, line, lStart, lEnd - lStart);
-  bufPushSafe(o2, 10)
+  if cfgGet(prog, 29) != 0 then bufPushSafe(appendDec(o1, offset), sepCh) else o1
+
+def emitSpan(out: ByteBuf, line: Bytes, lo: u64, hi: u64) : ByteBuf
+  requires lo <= hi && hi <= byteLen(line)
+:=
+  bufPushSafe(bufAppendSlice(out, line, lo, hi - lo), 10)
+
+-- The file offset of a position in the buffer.
+def fileOffset(work: MutBytes, pos: u64) : u64 := Bit.add(stGet(work, 15), pos)
 
 -- Start of the first non-empty match at pos or later, or lEnd. The end of the
 -- longest match there goes to state slot 14; slot 13 is the start of the line.
@@ -2046,16 +2047,44 @@ partial def emitOnlyMatchesLoop(prog: Bytes, dfa: MutBytes, work: MutBytes, line
   let start := seekMatch(prog, dfa, work, line, pos, lEnd);
   let stop := stGet(work, 14);
   if start < pos || start >= lEnd || stop <= start || stop > lEnd then out else
-  let o1 := emitLineFormatted(out, prog, fname, line, start, stop, stGet(work, 4), 58);
-  emitOnlyMatchesLoop(prog, dfa, work, line, lEnd, stop, fname, o1)
+  let o1 := emitHead(out, prog, fname, stGet(work, 4), fileOffset(work, start), stGet(work, 3));
+  emitOnlyMatchesLoop(prog, dfa, work, line, lEnd, stop, fname, emitSpan(o1, line, start, stop))
 
+-- Prints the line whose number is in state slot 4: a selected one when slot 3
+-- is `:`, a context line when it is `-`. With -o only the matches are printed,
+-- and with -v only the context lines have any.
+partial def emitLine(prog: Bytes, dfa: MutBytes, work: MutBytes, line: Bytes, lStart: u64, lEnd: u64, fname: Bytes, out: ByteBuf) : ByteBuf
+  requires lStart <= lEnd && lEnd <= byteLen(line) && lEnd <= 17592186044416
+:=
+  let sepCh := stGet(work, 3);
+  if cfgGet(prog, 8) = 0 then (
+    emitSpan(emitHead(out, prog, fname, stGet(work, 4), fileOffset(work, lStart), sepCh), line, lStart, lEnd)
+  ) else if (sepCh = 58) = (cfgGet(prog, 2) != 0) then out else (
+    let u := stSet(work, 13, lStart);
+    emitOnlyMatchesLoop(prog, dfa, work, line, lEnd, lStart, fname, out)
+  )
+
+-- Whether `--` comes before a group of lines that starts at line number first.
+def needsSeparator(prog: Bytes, work: MutBytes, first: u64) : bool :=
+  let lastP := stGet(work, 6);
+  cfgGet(prog, 30) != 0 && stGet(work, 2) != 0 && (lastP = 0 || (lastP < 17592186044416 && first > lastP + 1))
+
+-- Notes a printed line and how many lines of context come after it.
+def linePrinted(work: MutBytes, lineNum: u64, afterRem: u64) : u64 :=
+  let u0 := stSet(work, 2, 1);
+  let u1 := stSet(work, 4, if lineNum < 17592186044416 then lineNum + 1 else lineNum);
+  let u2 := stSet(work, 6, lineNum);
+  stSet(work, 7, afterRem)
+
+-- The ring holds, for each line, its number, its file offset, its length and its
+-- bytes.
 def ctxPopOldest(ctx: Bytes, work: MutBytes) : u64 :=
   let head := stGet(work, 9);
   let cnt := stGet(work, 8);
-  if cnt = 0 || head > byteLen(ctx) || 16 > byteLen(ctx) - head then 0 else
-  let lnLen := readU64(ctx, head + 8);
-  if lnLen > byteLen(ctx) - (head + 16) then 0 else
-  let nextHead := head + 16 + lnLen;
+  if cnt = 0 || head > byteLen(ctx) || 24 > byteLen(ctx) - head then 0 else
+  let lnLen := readU64(ctx, head + 16);
+  if lnLen > byteLen(ctx) - (head + 24) then 0 else
+  let nextHead := head + 24 + lnLen;
   let u0 := stSet(work, 9, nextHead);
   stSet(work, 8, cnt - 1)
 
@@ -2073,9 +2102,12 @@ def ctxCompact(ctx: ByteBuf, work: MutBytes) : ByteBuf :=
 def ctxPushLine(ctx: ByteBuf, work: MutBytes, line: Bytes, lStart: u64, lEnd: u64, lineNum: u64, maxBefore: u64) : ByteBuf
   requires lStart <= lEnd && lEnd <= byteLen(line)
 :=
-  if maxBefore = 0 then ctx else
-  let c0 := bufAppendU64(ctx, lineNum);
-  let c1 := bufAppendU64(c0, lEnd - lStart);
+  let n := byteBufLen(ctx);
+  if maxBefore = 0 || n > 17592186044392 then ctx else
+  let c1 := byteBufGrow(ctx, n + 24);
+  let w0 := writeU64(byteBufMutBytes(c1), n, lineNum);
+  let w1 := writeU64(byteBufMutBytes(c1), n + 8, fileOffset(work, lStart));
+  let w2 := writeU64(byteBufMutBytes(c1), n + 16, lEnd - lStart);
   let c2 := bufAppendSlice(c1, line, lStart, lEnd - lStart);
   let cnt0 := stGet(work, 8);
   let cnt := if cnt0 < 17592186044416 then cnt0 + 1 else cnt0;
@@ -2088,15 +2120,19 @@ def ctxFirstLineNum(ctx: Bytes, work: MutBytes) : u64 :=
   if stGet(work, 8) = 0 || head > byteLen(ctx) || 8 > byteLen(ctx) - head then 0
   else readU64(ctx, head)
 
-partial def ctxFlushToOutLoop(ctx: Bytes, off: u64, remCnt: u64, prog: Bytes, fname: Bytes, out: ByteBuf, work: MutBytes) : ByteBuf :=
-  if remCnt = 0 || off > byteLen(ctx) || 16 > byteLen(ctx) - off then out else
+-- Prints the lines of the ring. Changes state slots 3, 4, 6 and 15.
+partial def ctxFlushToOutLoop(ctx: Bytes, off: u64, remCnt: u64, prog: Bytes, dfa: MutBytes, fname: Bytes, out: ByteBuf, work: MutBytes) : ByteBuf :=
+  if remCnt = 0 || off > byteLen(ctx) || 24 > byteLen(ctx) - off then out else
   let lNum := readU64(ctx, off);
-  let lLen := readU64(ctx, off + 8);
-  let start := off + 16;
-  if lLen > byteLen(ctx) - start then out else
-  let o1 := emitLineFormatted(out, prog, fname, ctx, start, start + lLen, lNum, 45);
-  let u0 := stSet(work, 6, lNum);
-  ctxFlushToOutLoop(ctx, start + lLen, remCnt - 1, prog, fname, o1, work)
+  let lLen := readU64(ctx, off + 16);
+  let start := off + 24;
+  if lLen > byteLen(ctx) - start || start + lLen > 17592186044416 then out else
+  let u0 := stSet(work, 3, 45);
+  let u1 := stSet(work, 4, lNum);
+  let u2 := stSet(work, 6, lNum);
+  let u3 := stSet(work, 15, Bit.sub(readU64(ctx, off + 8), start));
+  let o1 := emitLine(prog, dfa, work, ctx, start, start + lLen, fname, out);
+  ctxFlushToOutLoop(ctx, start + lLen, remCnt - 1, prog, dfa, fname, o1, work)
 
 -- ============================================================================
 -- Section 7: Chunked File / Stream Grep & Directory Walk
@@ -2173,7 +2209,7 @@ partial def emitFixedFastLoop(prog: Bytes, buf: Bytes, pos: u64, lim: u64,
   let nextLine := if showNum != 0 && matchLine < 17592186044416 then matchLine + (if lEnd < lim then 1 else 0) else matchLine;
   let uAny := stSet(work, 0, 1);
   let uLn := if showNum != 0 then stSet(work, 4, nextLine) else 0;
-  let o1 := emitLinePrefix(out, byteGet64(prog, 16 * 8), fname, showNum, matchLine, 58);
+  let o1 := emitHead(out, prog, fname, matchLine, fileOffset(work, lStart), 58);
   let copyEnd := if lEnd < lim then lEnd + 1 else lEnd;
   let o2 := bufAppendSlice(o1, buf, lStart, copyEnd - lStart);
   let o3 := if lEnd < lim then o2 else bufPushSafe(o2, 10);
@@ -2423,8 +2459,8 @@ partial def processChunkFastLoop(prog: Bytes, dfa: MutBytes, buf: Bytes, pos: u6
         let uSt := if hasMax && sel >= maxCnt then stSet(work, 10, 1) else 0;
         processChunkFastLoop(prog, dfa, buf, nextPos, lim, fname, out, work)
       ) else (
-        let o1 := emitLineFormatted(out, prog, fname, buf, lStart, lEnd, matchLine, 58);
-        let o2 := maybeFlushOut(o1);
+        let o1 := emitHead(out, prog, fname, matchLine, fileOffset(work, lStart), 58);
+        let o2 := maybeFlushOut(emitSpan(o1, buf, lStart, lEnd));
         let uSt := if hasMax && sel >= maxCnt then stSet(work, 10, 1) else 0;
         processChunkFastLoop(prog, dfa, buf, nextPos, lim, fname, o2, work)
       )
@@ -2463,20 +2499,11 @@ partial def processChunkLinesLoop(prog: Bytes, dfa: MutBytes, buf: Bytes, pos: u
       let uSt := if hasMax && sel >= maxCnt then stSet(work, 10, 1) else 0;
       processChunkLinesLoop(prog, dfa, buf, nextPos, lim, fname, out, work)
     ) else (
-      let needSep := stGet(work, 2) != 0;
-      let lastP := stGet(work, 6);
-      let o0 := if afterCtx > 0 && needSep && (lastP = 0 || (lastP < 17592186044416 && lineNum > lastP + 1))
-                then bufAppendSafe(out, lit("--\n")) else out;
-      let o1 := if cfgGet(prog, 8) != 0 && !inv then (
-                  let uTmp := stSet(work, 4, lineNum);
-                  let uLs := stSet(work, 13, pos);
-                  let om := emitOnlyMatchesLoop(prog, dfa, work, buf, lEnd, pos, fname, o0);
-                  let uTmp2 := stSet(work, 4, if lineNum < 17592186044416 then lineNum + 1 else lineNum);
-                  om
-                ) else emitLineFormatted(o0, prog, fname, buf, pos, lEnd, lineNum, 58);
-      let uSep := if afterCtx > 0 then stSet(work, 2, 1) else 0;
-      let uLp := stSet(work, 6, lineNum);
-      let uAr := stSet(work, 7, afterCtx);
+      let o0 := if needsSeparator(prog, work, lineNum) then bufAppendSafe(out, lit("--\n")) else out;
+      let uSep := stSet(work, 3, 58);
+      let uNum := stSet(work, 4, lineNum);
+      let o1 := emitLine(prog, dfa, work, buf, pos, lEnd, fname, o0);
+      let uLp := linePrinted(work, lineNum, afterCtx);
       let o2 := maybeFlushOut(o1);
       let uSt := if hasMax && sel >= maxCnt && afterCtx = 0 then stSet(work, 10, 1) else 0;
       processChunkLinesLoop(prog, dfa, buf, nextPos, lim, fname, o2, work)
@@ -2484,10 +2511,10 @@ partial def processChunkLinesLoop(prog: Bytes, dfa: MutBytes, buf: Bytes, pos: u
   ) else (
     let afterRem := stGet(work, 7);
     if afterRem > 0 then (
-      let o1 := emitLineFormatted(out, prog, fname, buf, pos, lEnd, lineNum, 45);
-      let uLp := stSet(work, 6, lineNum);
-      let uAr := stSet(work, 7, afterRem - 1);
-      let uSep := stSet(work, 2, 1);
+      let uSep := stSet(work, 3, 45);
+      let uNum := stSet(work, 4, lineNum);
+      let o1 := emitLine(prog, dfa, work, buf, pos, lEnd, fname, out);
+      let uLp := linePrinted(work, lineNum, afterRem - 1);
       let o2 := maybeFlushOut(o1);
       let uSt := if !canSelect && afterRem - 1 = 0 then stSet(work, 10, 1) else 0;
       processChunkLinesLoop(prog, dfa, buf, nextPos, lim, fname, o2, work)
@@ -2522,37 +2549,30 @@ partial def processChunkCtxLoop(prog: Bytes, dfa: MutBytes, buf: Bytes, pos: u64
     let uAny := stSet(work, 0, 1);
     let ringCnt := stGet(work, 8);
     let firstToPrint := if ringCnt > 0 then ctxFirstLineNum(byteBufBytes(ctx), work) else lineNum;
-    let needSep := stGet(work, 2) != 0;
-    let lastP := stGet(work, 6);
-    let o0 := if needSep && (lastP = 0 || (lastP < 17592186044416 && firstToPrint > lastP + 1))
-              then bufAppendSafe(byteBuf(0), lit("--\n")) else byteBuf(0);
-    let o1 := ctxFlushToOutLoop(byteBufBytes(ctx), stGet(work, 9), ringCnt, prog, fname, o0, work);
+    let o0 := if needsSeparator(prog, work, firstToPrint) then bufAppendSafe(byteBuf(0), lit("--\n")) else byteBuf(0);
+    let base := stGet(work, 15);
+    let o1 := ctxFlushToOutLoop(byteBufBytes(ctx), stGet(work, 9), ringCnt, prog, dfa, fname, o0, work);
     let c1 := byteBufTrunc(ctx, 0);
     let uR0 := stSet(work, 8, 0);
     let uR1 := stSet(work, 9, 0);
-    let o2 := if cfgGet(prog, 8) != 0 && !inv then (
-                let uTmp := stSet(work, 4, lineNum);
-                let uLs := stSet(work, 13, pos);
-                let om := emitOnlyMatchesLoop(prog, dfa, work, buf, lEnd, pos, fname, o1);
-                let uTmp2 := stSet(work, 4, if lineNum < 17592186044416 then lineNum + 1 else lineNum);
-                om
-              ) else emitLineFormatted(o1, prog, fname, buf, pos, lEnd, lineNum, 58);
+    let uBase := stSet(work, 15, base);
+    let uSep := stSet(work, 3, 58);
+    let uNum := stSet(work, 4, lineNum);
+    let o2 := emitLine(prog, dfa, work, buf, pos, lEnd, fname, o1);
+    let uLp := linePrinted(work, lineNum, afterCtx);
     let o3 := flushOut(o2);
     let dr := byteBufDrop(o3);
-    let uSep := stSet(work, 2, 1);
-    let uLp := stSet(work, 6, lineNum);
-    let uAr := stSet(work, 7, afterCtx);
     let uSt := if hasMax && sel >= maxCnt && afterCtx = 0 then stSet(work, 10, 1) else 0;
     processChunkCtxLoop(prog, dfa, buf, nextPos, lim, fname, c1, work)
   ) else (
     let afterRem := stGet(work, 7);
     if afterRem > 0 then (
-      let o0 := emitLineFormatted(byteBuf(0), prog, fname, buf, pos, lEnd, lineNum, 45);
+      let uSep := stSet(work, 3, 45);
+      let uNum := stSet(work, 4, lineNum);
+      let o0 := emitLine(prog, dfa, work, buf, pos, lEnd, fname, byteBuf(0));
+      let uLp := linePrinted(work, lineNum, afterRem - 1);
       let o1 := flushOut(o0);
       let dr := byteBufDrop(o1);
-      let uLp := stSet(work, 6, lineNum);
-      let uAr := stSet(work, 7, afterRem - 1);
-      let uSep := stSet(work, 2, 1);
       let uSt := if !canSelect && afterRem - 1 = 0 then stSet(work, 10, 1) else 0;
       processChunkCtxLoop(prog, dfa, buf, nextPos, lim, fname, ctx, work)
     ) else if !canSelect then (
@@ -2567,10 +2587,27 @@ partial def processChunkCtxLoop(prog: Bytes, dfa: MutBytes, buf: Bytes, pos: u64
 def canUseFastPath(prog: Bytes) : bool :=
   cfgGet(prog, 2) = 0 &&
   cfgGet(prog, 8) = 0 &&
-  cfgGet(prog, 12) = 0 &&
-  cfgGet(prog, 13) = 0 &&
+  cfgGet(prog, 30) = 0 &&
   cfgGet(prog, 23) != 0 &&
   cfgGet(prog, 25) > 0
+
+-- Searches the whole lines buf[0..lim), the next ones of the file.
+partial def processLines(prog: Bytes, dfa: MutBytes, buf: Bytes, lim: u64, fname: Bytes, out: ByteBuf, work: MutBytes) : ByteBuf uses [Io]
+  requires lim <= byteLen(buf)
+:=
+  if lim = 0 || lim > 17592186044416 then out else
+  let o1 := if canUseFastPath(prog) then processChunkFastLoop(prog, dfa, buf, 0, lim, fname, out, work)
+            else processChunkLinesLoop(prog, dfa, buf, 0, lim, fname, out, work);
+  let u := stSet(work, 15, fileOffset(work, lim));
+  o1
+
+partial def processLinesCtx(prog: Bytes, dfa: MutBytes, buf: Bytes, lim: u64, fname: Bytes, ctx: ByteBuf, work: MutBytes) : ByteBuf uses [Io]
+  requires lim <= byteLen(buf)
+:=
+  if lim = 0 || lim > 17592186044416 then ctx else
+  let c1 := processChunkCtxLoop(prog, dfa, buf, 0, lim, fname, ctx, work);
+  let u := stSet(work, 15, fileOffset(work, lim));
+  c1
 
 partial def readFileNoCtxLoop(fd: u64, prog: Bytes, dfa: MutBytes, readBuf: ByteBuf, carry: ByteBuf,
                               fname: Bytes, out: ByteBuf, work: MutBytes) : ByteBuf uses [Io] :=
@@ -2601,10 +2638,7 @@ partial def readFileNoCtxLoop(fd: u64, prog: Bytes, dfa: MutBytes, readBuf: Byte
                 if cfgGet(prog, 17) = 0 then reportPathErr(fname, rErr, false) else 0
               ) else 0;
   if n = 0 then (
-    let o1 := if validEnd > 0 && validEnd <= 17592186044416 then (
-                if canUseFastPath(prog) then processChunkFastLoop(prog, dfa, byteBufBytes(rb1), 0, validEnd, fname, out, work)
-                else processChunkLinesLoop(prog, dfa, byteBufBytes(rb1), 0, validEnd, fname, out, work)
-              ) else out;
+    let o1 := processLines(prog, dfa, byteBufBytes(rb1), validEnd, fname, out, work);
     let dr := byteBufDrop(rb1);
     let dc := byteBufDrop(carry);
     o1
@@ -2616,10 +2650,7 @@ partial def readFileNoCtxLoop(fd: u64, prog: Bytes, dfa: MutBytes, readBuf: Byte
       let uv := stSet(work, 11, newValid);
       readFileNoCtxLoop(fd, prog, dfa, rb1, carry, fname, out, work)
     ) else (
-      let o1 := if lastNlPlusOne <= 17592186044416 then (
-                  if canUseFastPath(prog) then processChunkFastLoop(prog, dfa, byteBufBytes(rb1), 0, lastNlPlusOne, fname, out, work)
-                  else processChunkLinesLoop(prog, dfa, byteBufBytes(rb1), 0, lastNlPlusOne, fname, out, work)
-                ) else out;
+      let o1 := processLines(prog, dfa, byteBufBytes(rb1), lastNlPlusOne, fname, out, work);
       let rem := newValid - lastNlPlusOne;
       let c1 := bufCopySlice(byteBufTrunc(carry, 0), 0, byteBufBytes(rb1), lastNlPlusOne, rem);
       let rb2 := bufCopySlice(rb1, 0, byteBufBytes(c1), 0, rem);
@@ -2657,7 +2688,7 @@ partial def readFileCtxLoop(fd: u64, prog: Bytes, dfa: MutBytes, readBuf: ByteBu
                 if cfgGet(prog, 17) = 0 then reportPathErr(fname, rErr, false) else 0
               ) else 0;
   if n = 0 then (
-    let c1 := if validEnd > 0 && validEnd <= 17592186044416 then processChunkCtxLoop(prog, dfa, byteBufBytes(rb1), 0, validEnd, fname, ctx, work) else ctx;
+    let c1 := processLinesCtx(prog, dfa, byteBufBytes(rb1), validEnd, fname, ctx, work);
     let dr := byteBufDrop(rb1);
     let dc := byteBufDrop(carry);
     c1
@@ -2669,7 +2700,7 @@ partial def readFileCtxLoop(fd: u64, prog: Bytes, dfa: MutBytes, readBuf: ByteBu
       let uv := stSet(work, 11, newValid);
       readFileCtxLoop(fd, prog, dfa, rb1, carry, fname, ctx, work)
     ) else (
-      let c1 := if lastNlPlusOne <= 17592186044416 then processChunkCtxLoop(prog, dfa, byteBufBytes(rb1), 0, lastNlPlusOne, fname, ctx, work) else ctx;
+      let c1 := processLinesCtx(prog, dfa, byteBufBytes(rb1), lastNlPlusOne, fname, ctx, work);
       let rem := newValid - lastNlPlusOne;
       let cy1 := bufCopySlice(byteBufTrunc(carry, 0), 0, byteBufBytes(rb1), lastNlPlusOne, rem);
       let rb2 := bufCopySlice(rb1, 0, byteBufBytes(cy1), 0, rem);
@@ -2700,20 +2731,19 @@ partial def initFileState(prog: Bytes, work: MutBytes) : u64 :=
   let u7 := stSet(work, 7, 0);
   let u8 := stSet(work, 8, 0);
   let u9 := stSet(work, 9, 0);
+  let u15 := stSet(work, 15, 0);
   let stopEarly := cfgGet(prog, 10) != 0 && cfgGet(prog, 11) = 0;
   stSet(work, 10, if stopEarly then 1 else 0)
 
 partial def processWholeBuf(prog: Bytes, dfa: MutBytes, buf: Bytes, fname: Bytes, out: ByteBuf, work: MutBytes) : ByteBuf uses [Io] :=
   let sz := byteLen(buf);
   let useCtx := cfgGet(prog, 13) > 0 && cfgGet(prog, 5) = 0 && cfgGet(prog, 6) = 0 && cfgGet(prog, 9) = 0;
-  if sz = 0 || sz > 17592186044416 then out
-  else if useCtx then (
+  if useCtx then (
     let oFl := flushOut(out);
-    let ctxDone := processChunkCtxLoop(prog, dfa, buf, 0, sz, fname, byteBuf(0), work);
+    let ctxDone := processLinesCtx(prog, dfa, buf, sz, fname, byteBuf(0), work);
     let dCtx := byteBufDrop(ctxDone);
     oFl
-  ) else if canUseFastPath(prog) then processChunkFastLoop(prog, dfa, buf, 0, sz, fname, out, work)
-  else processChunkLinesLoop(prog, dfa, buf, 0, sz, fname, out, work)
+  ) else processLines(prog, dfa, buf, sz, fname, out, work)
 
 partial def grepFd(fd: u64, prog: Bytes, dfa: MutBytes, fname: Bytes, out: ByteBuf, work: MutBytes, errSlot: MutBytes) : ByteBuf uses [Io]
   requires byteLen(errSlot) >= 1
@@ -2765,10 +2795,7 @@ partial def grepMappedOrRead(fd: u64, fSize: u64, path: Bytes, prog: Bytes, dfa:
       let carry := byteBuf(0);
       let lastNlRaw := byteFindRev(byteBufBytes(readBuf), 0, n, 10);
       let lastNl := if lastNlRaw <= n then lastNlRaw else 0;
-      let o0 := if lastNl > 0 && lastNl <= 17592186044416 then (
-                  if canUseFastPath(prog) then processChunkFastLoop(prog, dfa, byteBufBytes(readBuf), 0, lastNl, path, byteBuf(0), work)
-                  else processChunkLinesLoop(prog, dfa, byteBufBytes(readBuf), 0, lastNl, path, byteBuf(0), work)
-                ) else byteBuf(0);
+      let o0 := processLines(prog, dfa, byteBufBytes(readBuf), lastNl, path, byteBuf(0), work);
       let rem := n - lastNl;
       let rbTmp := bufCopySlice(byteBuf(262144), 0, byteBufBytes(readBuf), lastNl, rem);
       let uv := stSet(work, 11, rem);
@@ -2782,7 +2809,7 @@ partial def grepMappedOrRead(fd: u64, fSize: u64, path: Bytes, prog: Bytes, dfa:
     if byteBufLen(mapped) > 0 then (
       let sz := byteBufLen(mapped);
       let fastEmitNoFile := cfgGet(prog, 0) = 2 && cfgGet(prog, 5) = 0 && cfgGet(prog, 6) = 0 &&
-                            cfgGet(prog, 9) = 0 && cfgGet(prog, 10) = 0 && cfgGet(prog, 16) = 0 &&
+                            cfgGet(prog, 9) = 0 && cfgGet(prog, 10) = 0 && cfgGet(prog, 16) = 0 && cfgGet(prog, 29) = 0 &&
                             canUseFastPath(prog) && byteLen(prog) >= 320 && sz > 0 && sz <= 17592186044416;
       if fastEmitNoFile then (
         let rb1 := emitFixedToIoBufLoop(prog, byteBufBytes(mapped), 0, sz, readBuf, work, 1);
@@ -2845,8 +2872,7 @@ partial def grepReadFirstMulti(fd: u64, path: Bytes, prog: Bytes, dfa: MutBytes,
           let tot := n + n2;
           let lastNlRaw := byteFindRev(byteBufBytes(readBuf), 0, tot, 10);
           let lastNl := if lastNlRaw <= tot then lastNlRaw else 0;
-          let o0 := if lastNl > 0 && lastNl <= 17592186044416 then processChunkFastLoop(prog, dfa, byteBufBytes(readBuf), 0, lastNl, path, byteBuf(0), work)
-                    else byteBuf(0);
+          let o0 := processLines(prog, dfa, byteBufBytes(readBuf), lastNl, path, byteBuf(0), work);
           let rem := tot - lastNl;
           let rbTmp := bufCopySlice(byteBuf(262144), 0, byteBufBytes(readBuf), lastNl, rem);
           let uv := stSet(work, 11, rem);
@@ -2876,10 +2902,7 @@ partial def grepReadFirstMulti(fd: u64, path: Bytes, prog: Bytes, dfa: MutBytes,
         let tot := n + n2;
         let lastNlRaw := byteFindRev(byteBufBytes(readBuf), 0, tot, 10);
         let lastNl := if lastNlRaw <= tot then lastNlRaw else 0;
-        let o0 := if lastNl > 0 && lastNl <= 17592186044416 then (
-                    if canUseFastPath(prog) then processChunkFastLoop(prog, dfa, byteBufBytes(readBuf), 0, lastNl, path, byteBuf(0), work)
-                    else processChunkLinesLoop(prog, dfa, byteBufBytes(readBuf), 0, lastNl, path, byteBuf(0), work)
-                  ) else byteBuf(0);
+        let o0 := processLines(prog, dfa, byteBufBytes(readBuf), lastNl, path, byteBuf(0), work);
         let rem := tot - lastNl;
         let rbTmp := bufCopySlice(byteBuf(262144), 0, byteBufBytes(readBuf), lastNl, rem);
         let uv := stSet(work, 11, rem);
@@ -2893,10 +2916,7 @@ partial def grepReadFirstMulti(fd: u64, path: Bytes, prog: Bytes, dfa: MutBytes,
       let carry := byteBuf(0);
       let lastNlRaw := byteFindRev(byteBufBytes(readBuf), 0, n, 10);
       let lastNl := if lastNlRaw <= n then lastNlRaw else 0;
-      let o0 := if lastNl > 0 && lastNl <= 17592186044416 then (
-                  if canUseFastPath(prog) then processChunkFastLoop(prog, dfa, byteBufBytes(readBuf), 0, lastNl, path, byteBuf(0), work)
-                  else processChunkLinesLoop(prog, dfa, byteBufBytes(readBuf), 0, lastNl, path, byteBuf(0), work)
-                ) else byteBuf(0);
+      let o0 := processLines(prog, dfa, byteBufBytes(readBuf), lastNl, path, byteBuf(0), work);
       let rem := n - lastNl;
       let rbTmp := bufCopySlice(byteBuf(262144), 0, byteBufBytes(readBuf), lastNl, rem);
       let uv := stSet(work, 11, rem);
@@ -3159,7 +3179,7 @@ partial def compileAllRegexLoop(subPats: Bytes, off: u64, nfa: ByteBuf, cls: Mut
   let u4 := csSet(cs, 32, 4294967295);
   let u5 := csSet(cs, 40, 4294967295);
   let u6 := csSet(cs, 48, byteBufLen(nfa) / 16);
-  let u7 := csSet(cs, 56, 0);
+  let u7 := csSet(cs, 56, 1);
   let u8 := csSet(cs, 64, 0);
   let n1 := regexCompileLoop(subPats, start, start + plen, nfa, byteBuf(0), cls, cs, aux);
   if csGet(cs, 72) != 0 then n1 else
@@ -3184,15 +3204,14 @@ partial def compileAllRegexLoop(subPats: Bytes, off: u64, nfa: ByteBuf, cls: Mut
             );
   compileAllRegexLoop(subPats, start + plen, n2, cls, cs, aux)
 
--- One chain of CHAR nodes per string; every chain ends at node 0. A string
--- without bytes cannot match a word.
+-- One chain of CHAR nodes per string; every chain ends at node 0.
 partial def compileFixedChars(subPats: Bytes, off: u64, stop: u64, nfa: ByteBuf, ig: u64) : ByteBuf :=
   if off >= stop || off >= byteLen(subPats) then nfa else
   let c := byteGet(subPats, off);
   let next := if off + 1 >= stop then 0 else byteBufLen(nfa) / 16 + 1;
   compileFixedChars(subPats, off + 1, stop, nfaEmit(nfa, 1, if ig != 0 then toLower(c) else c, next, 4294967295), ig)
 
-partial def compileFixedLoop(subPats: Bytes, off: u64, nfa: ByteBuf, root: u64, ig: u64, wordM: u64, aux: MutBytes) : ByteBuf
+partial def compileFixedLoop(subPats: Bytes, off: u64, nfa: ByteBuf, root: u64, ig: u64, aux: MutBytes) : ByteBuf
   requires byteLen(aux) >= 64
 :=
   if off >= byteLen(subPats) || 8 > byteLen(subPats) - off then (
@@ -3202,12 +3221,11 @@ partial def compileFixedLoop(subPats: Bytes, off: u64, nfa: ByteBuf, root: u64, 
   let plen := readU64(subPats, off);
   let start := off + 8;
   if plen > byteLen(subPats) - start then nfa else
-  if plen = 0 && wordM != 0 then compileFixedLoop(subPats, start, nfa, root, ig, wordM, aux) else
   let first := if plen = 0 then 0 else byteBufLen(nfa) / 16;
   let n1 := compileFixedChars(subPats, start, start + plen, nfa, ig);
   let split := byteBufLen(n1) / 16;
   let n2 := if root = 4294967295 then n1 else nfaEmit(n1, 4, 0, root, first);
-  compileFixedLoop(subPats, start + plen, n2, if root = 4294967295 then first else split, ig, wordM, aux)
+  compileFixedLoop(subPats, start + plen, n2, if root = 4294967295 then first else split, ig, aux)
 
 def finalizeRegexNfa(nfa: ByteBuf, rootS: u64, rootE: u64, wordM: u64, lineM: u64, outRoots: MutBytes) : ByteBuf
   requires byteLen(outRoots) >= 16
@@ -3394,7 +3412,28 @@ partial def assembleAndRun(cfgBuf: ByteBuf, patMeta: ByteBuf, patData2: ByteBuf,
     initWorkAndRun(p4, posIdxs, posStart, posCnt)
   )
 
+-- -c, -l, -L and -q print no lines, so what those would look like is ignored.
+def ignoreLineOptions(cfg: MutBytes) : u64 :=
+  if cfgGetMut(cfg, 5) = 0 && cfgGetMut(cfg, 6) = 0 && cfgGetMut(cfg, 9) = 0 then 0 else
+  let u0 := cfgSet(cfg, 7, 0);
+  let u1 := cfgSet(cfg, 8, 0);
+  let u2 := cfgSet(cfg, 12, 0);
+  let u3 := cfgSet(cfg, 13, 0);
+  let u4 := cfgSet(cfg, 29, 0);
+  cfgSet(cfg, 30, 0)
+
+-- Nothing can be selected with -m 0, or with -v and one empty pattern: grep
+-- then reads neither the pattern nor the files, and prints no count.
+def selectsNothing(cfg: MutBytes, rawPats: Bytes) : bool :=
+  let emptyPat := byteLen(rawPats) = 8 && cfgGetMut(cfg, 2) != 0 && cfgGetMut(cfg, 3) = 0 && cfgGetMut(cfg, 4) = 0;
+  cfgGetMut(cfg, 6) != 2 && (emptyPat || (cfgGetMut(cfg, 10) != 0 && cfgGetMut(cfg, 11) = 0))
+
 partial def runMain(cfgBuf: ByteBuf, rawPats: ByteBuf, posIdxs: ByteBuf, posStart: u64, posCnt: u64) : u64 uses [Cli, Io, Dir] :=
+  if selectsNothing(byteBufMutBytes(cfgBuf), byteBufBytes(rawPats)) then (
+    let q0 := byteBufDrop(cfgBuf); let q1 := byteBufDrop(rawPats); let q2 := byteBufDrop(posIdxs);
+    1
+  ) else
+  let uq := ignoreLineOptions(byteBufMutBytes(cfgBuf));
   let subPats := splitAllRawLoop(byteBufBytes(rawPats), 0, byteBuf(0));
   let drp := byteBufDrop(rawPats);
   let patCnt := countEntriesLoop(byteBufBytes(subPats), 0, 0);
@@ -3431,7 +3470,7 @@ partial def runMain(cfgBuf: ByteBuf, rawPats: ByteBuf, posIdxs: ByteBuf, posStar
   let uAux0 := writeU64(byteBufMutBytes(aux), 32, 4294967295);
   let uAux1 := writeU64(byteBufMutBytes(aux), 40, 4294967295);
   let nfa0 := if mode != 2 then compileAllRegexLoop(byteBufBytes(subPats), 0, byteBuf(0), byteBufMutBytes(clsTmp), byteBufMutBytes(cs), byteBufMutBytes(aux))
-              else compileFixedLoop(byteBufBytes(subPats), 0, nfaEmit(byteBuf(0), 9, 0, 4294967295, 4294967295), 4294967295, ig, wordM, byteBufMutBytes(aux));
+              else compileFixedLoop(byteBufBytes(subPats), 0, nfaEmit(byteBuf(0), 9, 0, 4294967295, 4294967295), 4294967295, ig, byteBufMutBytes(aux));
   let uAux2 := if mode = 2 then writeU64(byteBufMutBytes(aux), 40, 0) else 0;
   let tooLarge := byteBufLen(nfa0) / 16 > 999990;
   let compileErr := csGet(byteBufMutBytes(cs), 72) != 0 || tooLarge;
@@ -3484,7 +3523,7 @@ partial def main() : u64 uses [Cli, Io, Dir] :=
   if haveE then (
     runMain(cfgBuf, rawPats, posIdxs, 0, posCnt)
   ) else if posCnt = 0 || byteBufLen(posIdxs) < 8 then (
-    let e := writeErrLit(lit("usage: fgrep [-EFGivwxcLlnqrRHoqh] [-A num] [-B num] [-C num] [-m num] [-e pattern] [pattern] [file ...]\n"));
+    let e := writeErrLit(lit("usage: fgrep [-EFGivwxcLlnbqrRHoqh] [-A num] [-B num] [-C num] [-m num] [-e pattern] [pattern] [file ...]\n"));
     let dc := byteBufDrop(cfgBuf);
     let dr := byteBufDrop(rawPats);
     let di := byteBufDrop(posIdxs);
