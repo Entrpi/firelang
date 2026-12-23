@@ -2850,6 +2850,14 @@ def wordsFit(a: MutBytes, b: Bytes, s: u64, p: u64) : bool
   if byteLen(b) < 16 || q > byteLen(b) - 16 then false else
   Bit.and(byteGet64(b, q), byteGet64(a, s + 224)) = byteGet64(a, s + 232) && Bit.and(byteGet64(b, q + 8), byteGet64(a, s + 240)) = byteGet64(a, s + 248)
 
+-- Is the byte at S_PLACE of a hit at p in the set of scan s?
+def setFits(a: MutBytes, b: Bytes, s: u64, p: u64) : bool
+  requires byteLen(a) >= AR() && s <= 80000
+:=
+  let q := Bit.sub(Bit.add(p, byteGet64(a, s + 176)), 32);
+  let x := if q < byteLen(b) then byteGet(b, q) else 0;
+  Bit.and(Bit.shr(byteGet64(a, s + 184 + Bit.and(Bit.shr(x, 6), 3) * 8), Bit.and(x, 63)), 1) != 0
+
 -- First hit of scan s in b[i .. stop) that passes its words and its set, or stop. Accesses are spelled out
 -- because this runs for every hit, and a call per field would double its cost.
 partial def runScan(a: MutBytes, b: Bytes, s: u64, i: u64, stop: u64) : u64
@@ -2868,10 +2876,7 @@ partial def runScan(a: MutBytes, b: Bytes, s: u64, i: u64, stop: u64) : u64
   if p >= stop then stop else
   let tests := byteGet64(a, s + 88);
   if tests = 0 then p else
-  let q := Bit.sub(Bit.add(p, byteGet64(a, s + 176)), 32);
-  let x := if q < byteLen(b) then byteGet(b, q) else 0;
-  let set := if Bit.and(tests, 1) = 0 then 18446744073709551615 else byteGet64(a, s + 184 + Bit.and(Bit.shr(x, 6), 3) * 8);
-  if Bit.and(Bit.shr(set, Bit.and(x, 63)), 1) != 0 && (tests < 2 || wordsFit(a, b, s, p)) then p else
+  if (Bit.and(tests, 1) = 0 || setFits(a, b, s, p)) && (tests < 2 || wordsFit(a, b, s, p)) then p else
   let u := byteSet64(a, 66168, Bit.add(byteGet64(a, 66168), 30000));
   runScan(a, b, s, p + 1, stop)
 
