@@ -518,6 +518,21 @@ def check_threads(work):
         assert got == want, (name, got, want, done.stderr)
 
 
+def check_wakes(work):
+    """No sleeper misses a change: check_idle_wake.c puts random delays into every step of heap.c's wait and wake."""
+    source, flags = str(ROOT / 'bench/check_idle_wake.c'), ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread']
+    runs = [('native', [shutil.which('cc') or 'clang'], [], 20_000)]
+    cross, qemu = shutil.which('aarch64-linux-gnu-gcc'), shutil.which('qemu-aarch64-static')
+    if platform.machine() == 'x86_64' and cross and qemu:
+        runs.append(('linux-arm64', [cross, '-static'], [qemu], 3_000))
+    for name, compiler, before, rounds in runs:
+        exe = work / f'idle-{name}'
+        subprocess.run([*compiler, *flags, source, '-o', str(exe)], check=True)
+        for threads in (2, 8, 32):
+            done = subprocess.run([*before, str(exe), str(threads), str(rounds), str(threads)], capture_output=True, text=True, timeout=600)
+            assert done.returncode == 0, (name, threads, done.returncode, done.stdout, done.stderr)
+
+
 def check_endings(work):
     runs = [('native', [str(build(work, 'endings', ENDINGS))])]
     cross, qemu = shutil.which('aarch64-linux-gnu-gcc'), shutil.which('qemu-aarch64-static')
@@ -585,10 +600,11 @@ def main():
         work = Path(td)
         check_native(work)
         check_threads(work)
+        check_wakes(work)
         check_endings(work)
         check_cross(work)
         rosetta = check_rosetta(work)
-    print('PASS: atomics rejections, exact results under contention, requested threads, wait and wake, workers that end the program, per-target instructions'
+    print('PASS: atomics rejections, exact results under contention, requested threads, wait and wake, no lost wake, workers that end the program, per-target instructions'
           + (', x86-64 under Rosetta' if rosetta else ''))
 
 
