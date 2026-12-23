@@ -25,12 +25,13 @@
 #endif
 #ifdef __APPLE__
 #include <sys/attr.h>
-enum { FIRE_VREG = 1, FIRE_VLNK = 5 }; /* documented fsobj_type_t values from getattrlist(2) */
+enum { FIRE_VREG = 1, FIRE_VDIR = 2, FIRE_VLNK = 5 }; /* documented fsobj_type_t values from getattrlist(2) */
 #endif
 
 enum { DIR_CHUNK = 64, DIR_CHUNKS = 1024, BULK_CAP = 65536 };
-/* One slot per descriptor, so threads on different descriptors never contend. */
-typedef struct { pthread_mutex_t lock; DIR *dp; uint32_t gen; } DirSlot;
+/* One slot per descriptor, so threads on different descriptors never contend. `own` is the stream that dir_readnames
+   made and fire_os_close closes. */
+typedef struct { pthread_mutex_t lock; DIR *dp, *own; uint32_t gen; } DirSlot;
 static uint64_t g_argc;
 static const char *const *g_argv;
 static DirSlot *g_dir_chunks[DIR_CHUNKS];
@@ -225,7 +226,9 @@ uint64_t fire_os_close(uint64_t fd) {
     if (fd <= 2 || fd > INT_MAX) return FIRE_OS_ERR_INVALID;
     DirSlot *s = dir_slot((int)fd, 1);
     if (s) pthread_mutex_lock(&s->lock);
-    int owned = s && s->dp, rc = owned ? 0 : close((int)fd), saved = errno; /* only closedir may close a stream's fd */
+    int owned = s && s->dp, rc, saved; DIR *own = s ? s->own : NULL; /* only closedir may close a stream's fd */
+    if (own) s->own = NULL;
+    rc = owned ? 0 : own ? closedir(own) : close((int)fd); saved = errno;
     if (s) pthread_mutex_unlock(&s->lock);
     return owned ? FIRE_OS_ERR_INVALID : rc ? clamp_err(map_errno(saved), 0, 0) : 0;
 }
@@ -324,7 +327,7 @@ FireBuffer *fire_os_fdopendir(uint64_t fd) {
     if (fd <= 2 || fd > (uint64_t)INT_MAX) return invalid();
     DirSlot *s = dir_slot((int)fd, 1); if (!s) return make_pair(0, FIRE_OS_ERR_FAILURE);
     pthread_mutex_lock(&s->lock);
-    if (s->dp) { pthread_mutex_unlock(&s->lock); return invalid(); }
+    if (s->dp || s->own) { pthread_mutex_unlock(&s->lock); return invalid(); }
     DIR *dp = fdopendir((int)fd);
     return dir_adopt(s, (int)fd, dp, errno);
 }
@@ -350,81 +353,75 @@ static void pack_rec(FireByteBuf *dst, const uint64_t *hdr, uint64_t bytes, cons
     memmove(p + bytes, name, n); memset(p + bytes + n, 0, rec - bytes - n); memcpy(p, hdr, bytes); dst->len += rec;
 }
 static int is_dot(const char *n, uint64_t len) { return n[0] == '.' && (len == 1 || (len == 2 && n[1] == '.')); }
-static int pack_stat_rec(FireByteBuf *dst, int dfd, const char *name, uint64_t nlen) {
-    struct stat st; FireStat f;
-    if (finish_stat(fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW), 0, &st, &f)) return 0;
-    uint64_t hdr[8] = {f.kind, f.mode, f.nlink, f.dev, f.ino, f.size, f.blocks, nlen};
-    pack_rec(dst, hdr, 64, name, nlen); return 1;
+static int pack_stat_rec(FireByteBuf *dst, uint64_t fd, const char *name, uint64_t n) {
+    FireStat f; if (fire_os_fstatat(fd, &(FireBytes){(const uint8_t *)name, n}, &f, FIRE_AT_SYMLINK_NOFOLLOW)) return 0;
+    pack_rec(dst, (uint64_t[]){f.kind, f.mode, f.nlink, f.dev, f.ino, f.size, f.blocks, n}, 64, name, n); return 1;
 }
 #ifdef __APPLE__
-static int bulk_take(const char **p, const char *eend, int on, void *dst, size_t sz) {
+static int bulk_take(const char **p, const char *eend, uint32_t on, void *dst, size_t sz) {
     if (!on || (size_t)(eend - *p) < sz) return 0;
     memcpy(dst, *p, sz); *p += sz; return 1;
 }
-static uint64_t readbulk_apple(int dfd, FireByteBuf *dst, uint64_t *err) {
-    char *raw = malloc(BULK_CAP); if (!raw) { *err = FIRE_OS_ERR_FAILURE; return 0; }
-    struct attrlist al = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_DEVID |
-        ATTR_CMN_OBJTYPE | ATTR_CMN_ACCESSMASK | ATTR_CMN_FILEID, .dirattr = ATTR_DIR_LINKCOUNT | ATTR_DIR_ALLOCSIZE,
-        .fileattr = ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE};
-    int nent; uint64_t count = 0;
-    while (!count && !*err && (nent = getattrlistbulk(dfd, &al, raw, BULK_CAP, 0)) != 0) {
+static uint64_t readbulk_apple(int fd, FireByteBuf *dst, uint64_t *err) {
+    const uint32_t nc = ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS | ATTR_CMN_FILEID,
+                   nd = ATTR_DIR_MOUNTSTATUS | ATTR_DIR_ALLOCSIZE, nf = ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE;
+    struct attrlist al = {ATTR_BIT_MAP_COUNT, 0, ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | nc, 0, nd, nf, 0};
+    /* Read into the second half. No record gets twice as long, so those made of it never reach what is left. The pool
+       keeps a buffer of this size, so one lasts for a whole walk. */
+    enum { HALF = BULK_CAP / 2 }; buf_ensure_cap(dst, BULK_CAP);
+    const char *raw = (char *)dst->data + HALF, *end = raw + HALF; int nent; uint64_t count = 0;
+    while (!count && !*err && (nent = getattrlistbulk(fd, &al, dst->data + HALF, HALF, 0)) != 0) {
         if (nent < 0) { *err = clamp_err(map_errno(errno), 0, 0); break; }
-        const char *cur = raw, *end = raw + BULK_CAP;
-        for (int i = 0; i < nent && (size_t)(end - cur) >= 4; ++i) {
+        const char *cur = raw;
+        for (int i = 0; i < nent && end - cur >= 4; ++i) {
             uint32_t elen = 0; memcpy(&elen, cur, 4);
-            if (elen < 24 || elen > (size_t)(end - cur)) { *err = FIRE_OS_ERR_FAILURE; break; }
+            if (elen < 36 || elen > (size_t)(end - cur)) { *err = FIRE_OS_ERR_FAILURE; break; }
             const char *eend = cur + elen, *p = cur + 4, *name = NULL;
             attribute_set_t r; memcpy(&r, p, sizeof(r)); p += sizeof(r);
-            attrreference_t nr = {0}; dev_t dev = 0; uint32_t obj = 0, acc = 0, dl = 0, fl = 0;
-            uint64_t ino = 0, nlen = 0; off_t da = 0, fsz = 0, fa = 0;
-            if (bulk_take(&p, eend, (r.commonattr & ATTR_CMN_NAME) != 0, &nr, 8)) {
-                size_t base_off = (size_t)((p - 8) - cur);
-                if (nr.attr_dataoffset >= 0 ? (size_t)nr.attr_dataoffset <= (size_t)elen - base_off
-                                            : (size_t)(-nr.attr_dataoffset) <= base_off) {
-                    const char *np = (p - 8) + nr.attr_dataoffset;
-                    if (nr.attr_length > 0 && nr.attr_length <= (size_t)(eend - np) &&
-                        !np[nr.attr_length - 1] && !memchr(np, '\0', nr.attr_length - 1))
-                        { name = np; nlen = nr.attr_length - 1; }
-                }
+            attrreference_t nr = {0}; dev_t dev = 0; uint32_t bad = 0, obj = 0, acc = 0, flags = 0, links = 0;
+            uint64_t ino = 0, nlen = 0; off_t size = 0, alloc = 0;
+            bulk_take(&p, eend, r.commonattr & ATTR_CMN_ERROR, &bad, 4);
+            if (bulk_take(&p, eend, r.commonattr & ATTR_CMN_NAME, &nr, 8)) {
+                int64_t at = p - 8 - cur + nr.attr_dataoffset, n = nr.attr_length;
+                if (at >= 0 && n > 0 && at + n <= elen && !cur[at + n - 1] && !memchr(cur + at, 0, (size_t)n - 1))
+                    { name = cur + at; nlen = (uint64_t)n - 1; }
             }
-            bulk_take(&p, eend, (r.commonattr & ATTR_CMN_DEVID) != 0, &dev, 4);
-            bulk_take(&p, eend, (r.commonattr & ATTR_CMN_OBJTYPE) != 0, &obj, 4);
-            bulk_take(&p, eend, (r.commonattr & ATTR_CMN_ACCESSMASK) != 0, &acc, 4);
-            bulk_take(&p, eend, (r.commonattr & ATTR_CMN_FILEID) != 0, &ino, 8);
-            bulk_take(&p, eend, (r.dirattr & ATTR_DIR_LINKCOUNT) != 0, &dl, 4);
-            bulk_take(&p, eend, (r.dirattr & ATTR_DIR_ALLOCSIZE) != 0, &da, 8);
-            bulk_take(&p, eend, (r.fileattr & ATTR_FILE_LINKCOUNT) != 0, &fl, 4);
-            bulk_take(&p, eend, (r.fileattr & ATTR_FILE_TOTALSIZE) != 0, &fsz, 8);
-            bulk_take(&p, eend, (r.fileattr & ATTR_FILE_ALLOCSIZE) != 0, &fa, 8);
+            bulk_take(&p, eend, r.commonattr & ATTR_CMN_DEVID, &dev, 4);
+            bulk_take(&p, eend, r.commonattr & ATTR_CMN_OBJTYPE, &obj, 4);
+            bulk_take(&p, eend, r.commonattr & ATTR_CMN_ACCESSMASK, &acc, 4);
+            bulk_take(&p, eend, r.commonattr & ATTR_CMN_FLAGS, &flags, 4);
+            bulk_take(&p, eend, r.commonattr & ATTR_CMN_FILEID, &ino, 8);
+            bulk_take(&p, eend, r.dirattr & ATTR_DIR_MOUNTSTATUS, &bad, 4);
+            bulk_take(&p, eend, r.dirattr & ATTR_DIR_ALLOCSIZE, &alloc, 8);
+            bulk_take(&p, eend, r.fileattr & ATTR_FILE_LINKCOUNT, &links, 4);
+            bulk_take(&p, eend, r.fileattr & ATTR_FILE_TOTALSIZE, &size, 8);
+            bulk_take(&p, eend, r.fileattr & ATTR_FILE_ALLOCSIZE, &alloc, 8);
             cur = eend; if (!name) continue;
-            uint32_t nc = ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_ACCESSMASK | ATTR_CMN_FILEID;
-            uint32_t nf = ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE;
-            if ((obj == FIRE_VREG || obj == FIRE_VLNK) && (r.commonattr & nc) == nc && (r.fileattr & nf) == nf) {
-                uint64_t hdr[8] = {obj == FIRE_VREG ? FIRE_DT_REG : FIRE_DT_LNK, (obj == FIRE_VREG ? S_IFREG : S_IFLNK) | (uint64_t)(acc & 07777U), fl, (uint64_t)dev, ino, fsz > 0 ? (uint64_t)fsz : 0, fa > 0 ? (uint64_t)fa / 512ULL : 0, nlen};
-                pack_rec(dst, hdr, 64, name, nlen); ++count;
-            } else if (pack_stat_rec(dst, dfd, name, nlen)) ++count;
+            /* Leads to another directory than the one described here: a mount point (`bad` as well) or a firmlink. */
+            int dir = obj == FIRE_VDIR && (r.dirattr & nd) == nd && !(flags & SF_FIRMLINK);
+            if (!bad && (r.commonattr & nc) == nc && (dir || ((obj == FIRE_VREG || obj == FIRE_VLNK) && (r.fileattr & nf) == nf))) {
+                uint64_t kind = dir ? FIRE_DT_DIR : obj == FIRE_VREG ? FIRE_DT_REG : FIRE_DT_LNK;
+                pack_rec(dst, (uint64_t[]){kind, kind << 12 | (acc & 07777U), links, (uint64_t)dev, ino, size > 0 ? (uint64_t)size : 0,
+                    alloc > 0 ? ((uint64_t)alloc + 511) / 512 : 0, nlen}, 64, name, nlen); ++count;
+            } else count += (uint64_t)pack_stat_rec(dst, (uint64_t)fd, name, nlen);
         }
     }
-    free(raw); return count;
+    return count;
 }
 #endif
-/* A readdir batch under BULK_CAP bytes is the last one. */
-FireBuffer *fire_os_dir_readbulk(uint64_t h, FireByteBuf *dst) {
-    if (!dst) return invalid();
-    dst->len = 0; DirSlot *s = dir_acquire(h);
-    if (!s) return invalid();
-    uint64_t count = 0, err = 0;
+/* The next entries of the open directory fd, each with its stat. */
+FireBuffer *fire_os_dir_readbulk(uint64_t fd, FireByteBuf *dst) {
+    if (!dst || fd > INT_MAX) return invalid();
+    uint64_t count = 0, err = 0; dst->len = 0;
 #ifdef __APPLE__
-    count = readbulk_apple(dirfd(s->dp), dst, &err);
+    count = readbulk_apple((int)fd, dst, &err);
 #else
-    while (count == 0 || dst->len < BULK_CAP) {
-        errno = 0; struct dirent *de = readdir(s->dp);
-        if (!de) { if (errno) err = clamp_err(map_errno(errno), 0, 0); break; }
-        const char *n = de->d_name; uint64_t len = strlen(n);
-        if (!is_dot(n, len) && pack_stat_rec(dst, dirfd(s->dp), n, len)) ++count;
+    FireByteBuf *names = fire_os_buf_alloc(0); err = fire_os_dir_readnames(fd, names)->words[1];
+    for (uint64_t at = 0, n; at < names->len; at += 8 + ((n + 7ULL) & ~7ULL)) {
+        memcpy(&n, names->data + at, 8); n >>= 8; count += (uint64_t)pack_stat_rec(dst, fd, (char *)names->data + at + 8, n);
     }
+    fire_os_buf_free(names);
 #endif
-    pthread_mutex_unlock(&s->lock);
     return err ? make_pair(0, err) : make_pair(count, 0);
 }
 static int pack_name(FireByteBuf *dst, const struct dirent *de) {
@@ -443,9 +440,12 @@ FireBuffer *fire_os_dir_readnames(uint64_t fd, FireByteBuf *dst) {
         while (in < end) { de = (void *)in; in += de->d_reclen; count += pack_name(dst, de); } /* in place: never longer */
     }
 #else
-    int own = dup((int)fd); DIR *dp = own < 0 ? NULL : fdopendir(own);
+    /* The stream stays until fire_os_close: it cannot be closed without the descriptor. */
+    DirSlot *s = dir_slot((int)fd, 1); if (!s) return make_pair(0, FIRE_OS_ERR_FAILURE);
+    pthread_mutex_lock(&s->lock); if (!s->dp && !s->own) s->own = fdopendir((int)fd);
+    DIR *dp = s->dp ? s->dp : s->own;
     while (dp && (errno = 0, de = readdir(dp))) count += pack_name(dst, de);
-    err = errno; if (dp) closedir(dp); else if (own >= 0) close(own);
+    err = errno; pthread_mutex_unlock(&s->lock);
 #endif
     return err ? make_pair(0, clamp_err(map_errno(err), 0, 0)) : make_pair(count, 0);
 }

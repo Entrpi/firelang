@@ -235,6 +235,10 @@ GNU_FLAGS = [
     ['-k', '-a', '--exclude=sub1*'], ['-k', '-a', '--exclude=s*b*1'], ['-k', '-a', '--exclude=*b1/d*p'], ['-k', '-a', '--exclude=t*/*.bin'],
     ['-k', '-a', '--exclude='], ['-k', '-a', '--exclude=*/'], ['-k', '-a', '--exclude=sub1\\'], ['-k', '-a', '--exclude=*1\\'],
     ['-k', '-a', '--exclude=\\sub1'],
+    # Patterns that the name alone decides, together with some that need the path.
+    ['-k', '-a', '--exclude=*.bin', '--exclude=sub1/deep'], ['-k', '-a', '--exclude=tree/s*1', '--exclude=f*', '--exclude=[a-c]*'],
+    ['-k', '-a', '--exclude=sub1\\/deep'], ['-k', '-a', '--exclude=sub1[/]deep'], ['-k', '-a', '--exclude=tree[!a]sub1', '--exclude=deep'],
+    ['-k', '--exclude=sub1?deep', '--exclude=sub2'], ['-s', '-k', '--exclude=*b1', '--exclude=t*/*.bin'], ['-k', '-a', '-x', '--exclude=*/deep', '--exclude=*1'],
     ['-kac'], ['-ksc'], ['-kS', '-c'], ['--app', '-k'], ['--sum', '-k'], ['--sep', '-k'],
 ]
 GNU_ROOTS = [

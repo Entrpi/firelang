@@ -261,9 +261,6 @@ def bNotes() : u64 := 268435456    -- instead of bShowErrors(): messages have to
 -- Targets.
 def isMac() : bool := Io.target = 0 || Io.target = 3
 
--- Whether readNames gave `n` for a lack of descriptors: only on macOS does it take one of its own.
-def unread(n: u64) : bool := n = none() && isMac()
-
 -- Whether the system would refuse a path of `n` bytes, which may lack its "./".
 def tooLong(n: u64, bits: u64) : bool := Bit.add(n, if has(bits, bStrip()) then 2 else 0) >= (if isMac() then 1024 else 4096)
 
@@ -2190,7 +2187,7 @@ partial def emptyDir(at: u64, path: Bytes) : u64 uses [Io, Dir] :=
   let names := byteBuf(0);
   let n := readNames(fd, mutBuf(names));
   let c := closeFd(fd);
-  if n = 0 then 1 else if unread(n) then 2 else 0
+  if n = 0 then 1 else 0
 
 -- The filters that need more than the entry's name and type; `path` is relative to `dir`, and
 -- `long` says that the whole path is too long. The answer is the same as that of emptyDir.
@@ -3240,9 +3237,7 @@ partial def openRecord(a: ByteBuf, cfg: Bytes, q: u64, bits: u64) : ByteBuf uses
   let fd := openDir(dir, byteBufSlice(a, from, end), follow);
   opened(a, cfg, q, fd, bits)
 
--- Whether to give up on a directory that could not be read to its end.
-def readFailed(n: u64, bits: u64) : bool := n = none() && (!isMac() || has(bits, bFinal()))
-
+-- A directory could not be read to its end.
 partial def sayUnread(a: Bytes, q: u64, bits: u64) : u64 uses [Io] :=
   if !has(bits, bShowErrors()) then 0 else
   let prefix := prefixOf(a, q);
@@ -3612,11 +3607,11 @@ partial def work(c: Atomics, cfg: Bytes, arena: ByteBuf, names: ByteBuf, out: By
   let start := nHeader() + 8;
   let n1 := put(pushWord(trunc(names, nHeader()), none()), nBack(), 8);
   let n := if state >= 2 then readNames(state - 2, mutBuf(n1)) else 0;
-  let some := has(bits, bNotes()) && readFailed(n, bits);
+  let some := has(bits, bNotes()) && n = none();
   let k := if some then lock(c, hPrint()) else 0;
   let m := if some then sayUnread(byteBufBytes(a1), q, Bit.or(bits, bShowErrors())) else 0;
   let u := if some then unlock(c, hPrint()) else 0;
-  let a2 := enter(if unread(n) then put(a1, aStarved(), 1) else a1, cfg, byteBufBytes(n1), start, q, bits);
+  let a2 := enter(a1, cfg, byteBufBytes(n1), start, q, bits);
   if at(byteBufBytes(a2), aStarved()) = 0 || has(bits, bFinal()) then work(c, cfg, a2, n1, out, dfa, start, bits)
   else work(c, cfg, a2, n1, out, dfa, lacking(), bits)
 
@@ -3768,8 +3763,8 @@ partial def walk(cfg: Bytes, arena: ByteBuf, names: ByteBuf, out: ByteBuf, dfa: 
     let start := Bit.add(byteBufLen(names), 8);
     let n1 := put(pushWord(names, none()), nBack(), 8);
     let n := if state >= 2 then readNames(state - 2, mutBuf(n1)) else 0;
-    let m := if readFailed(n, bits) then sayUnread(byteBufBytes(a1), q, bits) else 0;
-    let a2 := enter(put(if unread(n) then put(a1, aStarved(), 1) else a1, Bit.add(q, qNames()), start), cfg, byteBufBytes(n1), start, q, bits);
+    let m := if n = none() then sayUnread(byteBufBytes(a1), q, bits) else 0;
+    let a2 := enter(put(a1, Bit.add(q, qNames()), start), cfg, byteBufBytes(n1), start, q, bits);
     if at(byteBufBytes(a2), aStarved()) = 0 || has(bits, bFinal()) then walk(cfg, a2, n1, out, dfa, start, q, bits)
     else walk(cfg, a2, n1, out, dfa, lacking(), q, bits)
   else if i < lacking() then

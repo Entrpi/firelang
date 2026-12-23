@@ -10,8 +10,9 @@
 -- where there is one and scans the directory itself where there is not, so what the workers could
 -- not do (no room left, an error) is never missing from the output, and never different.
 
--- cfg: 32 words of settings, then the --exclude patterns and the root paths, each a tag byte (`p` or
--- `r`), the string and a NUL. The settings, by word:
+-- cfg: 32 words of settings, then the --exclude patterns that only need the name of an entry, those that
+-- need its whole path, and the root paths. Each is a tag byte (`n`, `p` or `r`), the string and a NUL. The
+-- settings, by word:
 def cBlock() : u64 := 0        -- bytes per printed unit
 def cHuman() : u64 := 1        -- 0, or the autoscale base: 1024 (-h) or 1000 (--si)
 def cSuffix() : u64 := 2       -- up to three suffix bytes packed little-endian (`-BM` prints 4M)
@@ -39,6 +40,7 @@ def cBits() : u64 := 23        -- the settings the walk needs, as the bits below
 def cThreads() : u64 := 24     -- from -j; 0: choose
 def cPosix() : u64 := 25       -- GNU du and POSIXLY_CORRECT is set
 def cRootsAt() : u64 := 26     -- where the patterns end; a worker needs nothing after that
+def cWholeAt() : u64 := 27     -- where the patterns for whole paths start
 def cBase() : u64 := 256
 
 -- The settings the walk looks at for every directory or entry, as one word of bits. The two
@@ -58,6 +60,7 @@ def bPairs() : u64 := 8192     -- of a file that can turn up again keep inode an
 def bText() : u64 := 16384     -- lines for files are made right after a scan (see kindText)
 def bKeys() : u64 := 32768     -- followed links need a record of kindKey
 def bPlain() : u64 := 65536    -- lines start with a number without a suffix, and none is left out
+def bWhole() : u64 := 131072   -- there are patterns that need the whole path
 
 -- arena: words. First the state of the walk, then one frame per open directory, each followed
 -- by the records of that directory. The first frame is no directory: its records are the roots.
@@ -490,9 +493,34 @@ partial def isBroken(p: Bytes, i: u64, end: u64, wild: bool) : bool :=
   else if c = 92 then isBroken(p, i + 2, end, wild)
   else isBroken(p, i + 1, end, wild || isSpecial(c))
 
--- Whether --exclude leaves out `path`. No match starts before `start`, which is 0 or after a slash.
+-- Whether a pattern is one that can match no `/`: stars only at either end, and between them nothing
+-- that could be a slash. If such a pattern matches the path of something, it matches the name alone,
+-- unless it matched a directory above, which is left out already.
+partial def hasNoSlash(p: Bytes, i: u64, end: u64) : bool :=
+  if i >= end || end > byteLen(p) || end > maxLen() then true else
+  let c := byteGet(p, i);
+  if c = 42 then i + 1 = end
+  else if c = 47 || c = 63 then false
+  else if c = 92 then i + 1 < end && byteGet(p, i + 1) != 47 && hasNoSlash(p, i + 2, end)
+  else if c != 91 then hasNoSlash(p, i + 1, end)
+  else
+  let neg := i + 1 < end && (byteGet(p, i + 1) = 33 || (byteGet(p, i + 1) = 94 && setting(p, cPosix()) = 0));
+  let r := bracketItems(p, if neg then i + 2 else i + 1, end, 47, false, true);
+  if r = 0 then hasNoSlash(p, i + 1, end) else (r % 2 = 1) = neg && hasNoSlash(p, r / 2, end)
+
+-- Whether a pattern with the tag `n` leaves out what has this name.
+partial def isNamed(cfg: Bytes, off: u64, name: Bytes) : bool :=
+  if off >= byteLen(cfg) || byteGet(cfg, off) != 110 then false else
+  let end := nulFrom(cfg, off);
+  let quick := endMatch(cfg, off + 1, end, name, byteLen(name));
+  if quick = 2 || (quick = 1 && globMatch(cfg, off + 1, end, name, 0, 0, 0)) then true
+  else if end >= byteLen(cfg) then false
+  else isNamed(cfg, end + 1, name)
+
+-- Whether --exclude leaves out `path`, by the patterns from byte `off` on. No match starts before
+-- `start`, which is 0 or after a slash.
 partial def isExcluded(cfg: Bytes, off: u64, path: Bytes, start: u64) : bool :=
-  if off >= byteLen(cfg) || byteGet(cfg, off) != 112 then false else
+  if off >= byteLen(cfg) || (byteGet(cfg, off) != 112 && byteGet(cfg, off) != 110) then false else
   let end := nulFrom(cfg, off);
   let quick := endMatch(cfg, off + 1, end, path, byteLen(path));
   if quick = 2 || (quick = 1 && matchesFrom(cfg, off + 1, end, path, start) && !isBroken(cfg, off + 1, end, false)) then true
@@ -534,48 +562,40 @@ def statAt(dir: u64, name: Bytes, out: MutStat, flags: u64) : u64 uses [Io] :=
   catch Io.Invalid then 11
   catch Io.Failure then 12
 
--- What openDir returns: a descriptor or, on macOS, where Dir.readbulk needs one, a stream
--- handle, which is above 65535 and below 2^63. An error id comes with noDir() added.
+-- What openDir returns: a descriptor, or an error id with noDir() added.
 def noDir() : u64 := 9223372036854775808
-def isStream(d: u64) : bool := d > 65535
 
--- A handler's value is the result of the whole function, not of the `let`.
-def openDir(at: u64, path: Bytes, follow: bool, stream: bool) : u64 uses [Io, Dir] :=
-  let flags := Io.O_RDONLY + Io.O_DIRECTORY + (if follow then 0 else Io.O_NOFOLLOW);
-  let fd := try Io.openat(at, path, flags, 0)
-            catch Io.Missing then 9223372036854775808 + 9
-            catch Io.Denied then 9223372036854775808 + 10
-            catch Io.Invalid then 9223372036854775808 + 11
-            catch Io.Failure then 9223372036854775808 + 12;
-  if !stream then fd else
-  try Dir.fdopendir(fd)
-  catch Io.Invalid then (let c := closeFd(fd); 9223372036854775808 + 11)
-  catch Io.Failure then (let c := closeFd(fd); 9223372036854775808 + 12)
+def openDir(at: u64, path: Bytes, follow: bool) : u64 uses [Io] :=
+  try Io.openat(at, path, Io.O_RDONLY + Io.O_DIRECTORY + (if follow then 0 else Io.O_NOFOLLOW), 0)
+  catch Io.Missing then 9223372036854775808 + 9
+  catch Io.Denied then 9223372036854775808 + 10
+  catch Io.Invalid then 9223372036854775808 + 11
+  catch Io.Failure then 9223372036854775808 + 12
 
 -- The offset of the last `/` before `i`, or 0.
 partial def lastSlash(s: Bytes, i: u64) : u64 :=
   if i = 0 || i > byteLen(s) then 0 else if byteGet(s, i - 1) = 47 then i - 1 else lastSlash(s, i - 1)
 
 -- Open path[from..] one name at a time, from the directory `at`, which is closed if it is `ours`.
-partial def openStepwise(at: u64, path: Bytes, from: u64, ours: bool, follow: bool, stream: bool) : u64 uses [Io, Dir] :=
+partial def openStepwise(at: u64, path: Bytes, from: u64, ours: bool, follow: bool) : u64 uses [Io] :=
   let n := byteLen(path);
   let slash := slashFrom(path, if from = 0 then 1 else from);
   let next := nameFrom(path, slash);
   let last := next >= n;
   let end := if last then n else slash;
   let name := appendRange(byteBuf(0), path, from, if from <= end then end - from else 0);
-  let d := openDir(at, byteBufBytes(name), follow || !last, stream && last);
+  let d := openDir(at, byteBufBytes(name), follow || !last);
   let c := if ours then closeFd(at) else 0;
   let f := byteBufDrop(name);
-  if last || d >= noDir() then d else openStepwise(d, path, next, true, follow, stream)
+  if last || d >= noDir() then d else openStepwise(d, path, next, true, follow)
 
 -- After openDir gave `d`: the system refuses a path that is too long or leads through too many
 -- links. Going name by name still works then.
-partial def orStepwise(d: u64, at: u64, path: Bytes, from: u64, follow: bool, stream: bool) : u64 uses [Io, Dir] :=
-  if d = noDir() + 11 then openStepwise(at, path, from, false, follow, stream) else d
+partial def orStepwise(d: u64, at: u64, path: Bytes, from: u64, follow: bool) : u64 uses [Io] :=
+  if d = noDir() + 11 then openStepwise(at, path, from, false, follow) else d
 
-partial def openPath(path: Bytes, follow: bool, stream: bool) : u64 uses [Io, Dir] :=
-  orStepwise(openDir(Io.cwd, path, follow, stream), Io.cwd, path, 0, follow, stream)
+partial def openPath(path: Bytes, follow: bool) : u64 uses [Io] :=
+  orStepwise(openDir(Io.cwd, path, follow), Io.cwd, path, 0, follow)
 
 def statFd(fd: u64, out: MutStat) : u64 uses [Io] :=
   try Io.fstat(fd, out)
@@ -583,27 +603,17 @@ def statFd(fd: u64, out: MutStat) : u64 uses [Io] :=
   catch Io.Failure then 12
 
 -- The stat of path[from..], which is relative to `at`, however long it is.
-partial def statPath(at: u64, path: Bytes, from: u64, out: MutStat) : u64 uses [Io, Dir] :=
+partial def statPath(at: u64, path: Bytes, from: u64, out: MutStat) : u64 uses [Io] :=
   let name := appendRange(byteBuf(0), path, from, if from <= byteLen(path) then byteLen(path) - from else 0);
   let e := statAt(at, byteBufBytes(name), out, Io.AT_SYMLINK_NOFOLLOW);
   let slash := lastSlash(byteBufBytes(name), byteBufLen(name));
   if e != 11 || slash = 0 || slash >= byteBufLen(name) then e else
   let last := append(byteBuf(0), byteBufSlice(name, slash + 1, byteBufLen(name)));
-  let dir := openStepwise(at, byteBufSlice(name, 0, slash), 0, false, true, false);
+  let dir := openStepwise(at, byteBufSlice(name, 0, slash), 0, false, true);
   if dir >= noDir() then e else
   let e2 := statAt(dir, byteBufBytes(last), out, Io.AT_SYMLINK_NOFOLLOW);
   let c := closeFd(dir);
   e2
-
-def dirFd(d: u64) : u64 uses [Dir] :=
-  if !isStream(d) then d else
-  try Dir.dirfd(d) catch Io.Invalid then none()
-
-def closeDir(d: u64) : u64 uses [Io, Dir] :=
-  if !isStream(d) then closeFd(d) else
-  try Dir.closedir(d)
-  catch Io.Invalid then 0
-  catch Io.Failure then 0
 
 -- Append the names in directory `fd`; none() on an error.
 def readNames(fd: u64, out: MutByteBuf) : u64 uses [Dir] :=
@@ -690,32 +700,54 @@ partial def anyMayPass(cfg: Bytes, off: u64, s: Bytes, at: u64, n: u64) : bool :
 -- The first place in the path s[..n] of a directory, 0 or after a slash, where a match for something
 -- in it could start.
 partial def firstStart(cfg: Bytes, s: Bytes, at: u64, n: u64) : u64 :=
-  if at >= n || anyMayPass(cfg, cBase(), s, at, n) then at else firstStart(cfg, s, Bit.add(slashFrom(s, at), 1), n)
+  if at >= n || anyMayPass(cfg, setting(cfg, cWholeAt()), s, at, n) then at else firstStart(cfg, s, Bit.add(slashFrom(s, at), 1), n)
 
--- The names from word `at` on without those that --exclude leaves out. `path` starts with the
--- directory they are in, which with a slash has `n` bytes; `start` is what firstStart says for it.
--- The names from word `run` on up to `at` are to be kept and not copied yet.
-partial def keepNames(kept: ByteBuf, names: Bytes, at: u64, path: ByteBuf, n: u64, start: u64, cfg: Bytes, run: u64) : ByteBuf :=
-  let from := Bit.add(Bit.shl(at, 3), 8);
-  let len := Bit.shr(word(names, Bit.shl(at, 3)), 8);
-  if len = 0 then
-    let d := byteBufDrop(path);
-    appendRange(kept, names, Bit.shl(run, 3), Bit.shl(Bit.sub(at, run), 3))
+-- `kept` and the names from word `run` up to `at`, which are kept as well but were not copied yet.
+def keepRun(kept: ByteBuf, names: Bytes, run: u64, at: u64) : ByteBuf :=
+  appendRange(kept, names, Bit.shl(run, 3), Bit.shl(Bit.sub(at, run), 3))
+
+-- The names from word `at` on without those that a pattern with the tag `n` leaves out.
+partial def keepUnnamed(kept: ByteBuf, names: ByteBuf, at: u64, cfg: Bytes, run: u64) : ByteBuf :=
+  let tag := if at < Bit.shr(byteBufLen(names), 3) then byteBufGet64(names, at) else 0;
+  let from := Bit.shl(Bit.add(at, 1), 3);
+  let end := Bit.add(from, Bit.shr(tag, 8));
+  if from >= end || end > byteBufLen(names) then
+    if run = 0 then (let d := byteBufDrop(kept); names) else
+    let k := keepRun(kept, byteBufBytes(names), run, at);
+    let d := byteBufDrop(names);
+    k
   else
-  let next := wordAfter(Bit.add(from, len));
-  let full := appendRange(trunc(path, n), names, from, len);
-  if !isExcluded(cfg, cBase(), byteBufBytes(full), start) then keepNames(kept, names, next, full, n, start, cfg, run) else
-  let k := appendRange(kept, names, Bit.shl(run, 3), Bit.shl(Bit.sub(at, run), 3));
-  keepNames(k, names, next, full, n, start, cfg, next)
+  let next := wordAfter(end);
+  if !isNamed(cfg, cBase(), byteBufSlice(names, from, end)) then keepUnnamed(kept, names, next, cfg, run) else
+  let k := keepRun(kept, byteBufBytes(names), run, at);
+  keepUnnamed(k, names, next, cfg, next)
 
--- The same for a whole list, with the path of the directory.
-partial def filterNames(names: ByteBuf, path: ByteBuf, cfg: Bytes) : ByteBuf :=
-  let dir := appendSlash(path);
+-- The same for the other patterns. `path` starts with the directory the names are in, which with a slash
+-- has `n` bytes; `start` is what firstStart says for it.
+partial def keepOthers(kept: ByteBuf, names: ByteBuf, at: u64, path: ByteBuf, n: u64, start: u64, cfg: Bytes, run: u64) : ByteBuf :=
+  let tag := if at < Bit.shr(byteBufLen(names), 3) then byteBufGet64(names, at) else 0;
+  let from := Bit.shl(Bit.add(at, 1), 3);
+  let end := Bit.add(from, Bit.shr(tag, 8));
+  if from >= end || end > byteBufLen(names) then
+    let k := keepRun(kept, byteBufBytes(names), run, at);
+    let d1 := byteBufDrop(path);
+    let d2 := byteBufDrop(names);
+    k
+  else
+  let next := wordAfter(end);
+  let full := append(trunc(path, n), byteBufSlice(names, from, end));
+  if !isExcluded(cfg, setting(cfg, cWholeAt()), byteBufBytes(full), start) then keepOthers(kept, names, next, full, n, start, cfg, run) else
+  let k := keepRun(kept, byteBufBytes(names), run, at);
+  keepOthers(k, names, next, full, n, start, cfg, next)
+
+-- A list of names without those that --exclude leaves out. `path` is that of the directory.
+partial def filterNames(names: ByteBuf, path: Bytes, cfg: Bytes, bits: u64) : ByteBuf :=
+  let some := keepUnnamed(byteBuf(0), names, 0, cfg, 0);
+  if Bit.and(bits, bWhole()) = 0 then some else
+  let dir := appendSlash(append(byteBuf(0), path));
   let n := byteBufLen(dir);
   let start := firstStart(cfg, byteBufBytes(dir), 0, n);
-  let kept := keepNames(byteBuf(0), byteBufBytes(names), 0, dir, n, start, cfg, 0);
-  let d := byteBufDrop(names);
-  kept
+  keepOthers(byteBuf(0), some, 0, dir, n, start, cfg, 0)
 
 -- Start a record that several files share, and end the one at word `at`, if there is one.
 partial def openShared(b: ByteBuf, kind: u64, dev: u64) : ByteBuf :=
@@ -821,40 +853,44 @@ partial def scanLines(arena: ByteBuf, names: ByteBuf, at: u64, fd: u64, dir: Byt
   scanLines(a, names, after, fd, dir, cfg, to, Bit.add(sum, size))
 
 -- Scan a list of names either way, except for those that --exclude leaves out. `path` is the path of
--- their directory; it is only looked at for bText and bPatterns.
+-- their directory; it is only looked at for bText and bWhole.
 partial def scanList(arena: ByteBuf, names: ByteBuf, fd: u64, bits: u64, dev: u64, cfg: Bytes, path: Bytes) : ByteBuf uses [Io] :=
-  let some := Bit.and(bits, bPatterns()) != 0 && byteBufLen(names) != 0;
-  let kept := if some then filterNames(names, append(byteBuf(0), path), cfg) else names;
+  let kept := if Bit.and(bits, bPatterns()) != 0 && byteBufLen(names) != 0 then filterNames(names, path, cfg, bits) else names;
   if Bit.and(bits, bText()) = 0 || byteLen(cfg) < 256 then scanNames(arena, kept, 0, fd, 0, bits, dev, 0) else
   let dir := appendSlash(append(byteBuf(0), path));
   let a := scanLines(arena, kept, 0, fd, byteBufBytes(dir), cfg, 0, 0);
   let d := byteBufDrop(dir);
   a
 
--- Take one Dir.readbulk batch: the same choices, from records that come with their metadata.
-partial def scanBatch(arena: ByteBuf, bulk: Bytes, off: u64, sum: u64, bits: u64, dev: u64) : ByteBuf :=
-  let len := byteLen(bulk);
-  if off > 2199023255551 || off * 8 + 72 > len then scanned(arena, sum, 0) else
-  let kind := byteGet64(bulk, off * 8);
-  let nameLen := byteGet64(bulk, off * 8 + 56);
-  if nameLen > 1048575 then scanned(arena, sum, 12) else
-  let words := 8 + Bit.shr(nameLen + 7, 3);
-  let other := Bit.and(bits, bOneFs()) != 0 && byteGet64(bulk, off * 8 + 24) != dev;
-  if Bit.and(bits, bRecords()) = 0 && !other && kind != 4 && byteGet64(bulk, off * 8 + 16) <= 1 then
-    let size := entrySize(Bit.and(bits, 3), kind, byteGet64(bulk, off * 8 + 40), byteGet64(bulk, off * 8 + 48));
-    scanBatch(arena, bulk, Bit.add(off, words), Bit.add(sum, size), bits, dev)
-  else
-    let a := if other then arena else appendRange(arena, bulk, off * 8, Bit.shl(words, 3));
-    scanBatch(a, bulk, Bit.add(off, words), sum, bits, dev)
+-- Whether to read directories with Dir.readbulk, which on macOS gets the metadata of many entries in
+-- one call. It does not follow links.
+def inBulk(bits: u64) : bool := isMac() && Bit.and(bits, bFollow()) = 0
 
--- macOS: Dir.readbulk gets the metadata of a whole batch in one call.
-partial def scanBatches(arena: ByteBuf, d: u64, sum: u64, bits: u64, dev: u64) : ByteBuf uses [Dir] :=
-  let bulk := byteBuf(0);
-  let n := readBatch(d, mutBuf(bulk));
-  if n = 0 || n = 18446744073709551615 then scanned(arena, sum, if n = 0 then 0 else 12) else
-  let a := scanBatch(arena, byteBufBytes(bulk), 0, sum, bits, dev);
-  let more := if byteBufLen(a) >= 64 then byteBufGet64(a, aSum()) else 0;
-  scanBatches(a, d, more, bits, dev)
+-- scanList with Dir.readbulk: the same choices, from records that come with their metadata. `bulk` has
+-- the last batch, and `off` is the word where its next record is. Only patterns that need the whole path
+-- are left to the walk.
+partial def scanBulk(arena: ByteBuf, bulk: ByteBuf, d: u64, off: u64, sum: u64, bits: u64, dev: u64, cfg: Bytes) : ByteBuf uses [Dir] :=
+  let len := byteBufLen(bulk);
+  if off > 2199023255551 || off * 8 + 72 > len then
+    let n := readBatch(d, mutBuf(bulk));
+    if n != 0 && n != none() then scanBulk(arena, bulk, d, 0, sum, bits, dev, cfg) else
+    let b := byteBufDrop(bulk);
+    scanned(arena, sum, if n = 0 then 0 else 12)
+  else
+  let kind := byteBufGet64(bulk, off);
+  let from := off * 8 + 64;
+  let end := Bit.add(from, byteBufGet64(bulk, off + 7));
+  if end < from || end > len then (let b := byteBufDrop(bulk); scanned(arena, sum, 12)) else
+  let next := Bit.shr(end + 7, 3);
+  if (Bit.and(bits, bOneFs()) != 0 && byteBufGet64(bulk, off + 3) != dev)
+     || (Bit.and(bits, bPatterns()) != 0 && isNamed(cfg, cBase(), byteBufSlice(bulk, from, end))) then
+    scanBulk(arena, bulk, d, next, sum, bits, dev, cfg)
+  else if Bit.and(bits, bRecords()) = 0 && kind != 4 && byteBufGet64(bulk, off + 2) <= 1 then
+    let size := entrySize(Bit.and(bits, 3), kind, byteBufGet64(bulk, off + 5), byteBufGet64(bulk, off + 6));
+    scanBulk(arena, bulk, d, next, Bit.add(sum, size), bits, dev, cfg)
+  else
+    let a := appendRange(arena, byteBufBytes(bulk), off * 8, Bit.sub(Bit.shl(next, 3), off * 8));
+    scanBulk(a, bulk, d, next, sum, bits, dev, cfg)
 
 -- The word after the record at word `rec` of the arena.
 def recordEnd(arena: Bytes, rec: u64) : u64
@@ -977,10 +1013,10 @@ def frameField(arena: Bytes, f: u64, field: u64) : u64 := word(arena, Bit.mul(Bi
 
 -- Close the directories that the walk keeps open in frame `f` and below, so that the paths are relative
 -- to Io.cwd again.
-partial def closeFrames(arena: ByteBuf, f: u64) : ByteBuf uses [Io, Dir] :=
+partial def closeFrames(arena: ByteBuf, f: u64) : ByteBuf uses [Io] :=
   if f = 0 || f > 2199023255551 || f * 8 + 120 > byteBufLen(arena) then arena else
   let d := byteBufGet64(arena, f + fDir());
-  let c := if d != none() then closeDir(d) else 0;
+  let c := if d != none() then closeFd(d) else 0;
   let prev := byteBufGet64(arena, f + fPrev());
   let a := byteBufSet64(byteBufSet64(arena, f + fDir(), none()), f + fFd(), Io.cwd);
   closeFrames(byteBufSet64(a, f + fFdPath(), 0), prev)
@@ -997,12 +1033,11 @@ partial def noteSorted(arena: ByteBuf, f: u64, fd: u64, n: u64, bits: u64) : Byt
   let b := if own then a else byteBufSet64(byteBufSet64(a, f + fFd(), Io.cwd), f + fFdPath(), 0);
   byteBufSet64(b, aSorts(), if first = 2 then sortsHere(fd, n, bits) else first)
 
--- The unit of work: append the records of the open directory `d`, whose descriptor is `fd` and whose
--- frame is `f`, to the arena, set aSum to the total of the entries that need no record and aScanErr to
+-- The unit of work: append the records of the open directory `fd`, whose frame is `f`, to the arena, set aSum to the total of the entries that need no record and aScanErr to
 -- an error id or 0. What it finds depends on nothing but the directory, its path and the options, so
 -- workers can do the same in any order, each with its own arena.
-partial def scanDir(arena: ByteBuf, f: u64, d: u64, fd: u64, bits: u64, dev: u64, cfg: Bytes, path: Bytes) : ByteBuf uses [Io, Dir] :=
-  if isStream(d) then scanBatches(arena, d, 0, bits, dev)
+partial def scanDir(arena: ByteBuf, f: u64, fd: u64, bits: u64, dev: u64, cfg: Bytes, path: Bytes) : ByteBuf uses [Io, Dir] :=
+  if inBulk(bits) then scanBulk(arena, byteBuf(0), fd, 0, 0, bits, dev, cfg)
   else
     let names := byteBuf(0);
     let got := readNames(fd, mutBuf(names));
@@ -1217,7 +1252,7 @@ partial def release(c: Atomics, block: u64, dir: u64) : u64 uses [Atomic, Io, Di
   if dir = none() || block > 4294967295 || block + bLeft() >= len(c) then 0
   else if atomicSub(c, block + bLeft(), 1) != 1 then 0 else
   let h := atomicSub(c, hHeld(), 1);
-  closeDir(dir)
+  closeFd(dir)
 
 -- Note that record `rec` is about to be scanned. False if another one of the same directory was
 -- noted before, or if there is no place for it in 32 slots.
@@ -1247,7 +1282,7 @@ partial def openEntry(c: Atomics, top: Bytes, cfg: Bytes, entry: u64, bits: u64)
   let dir := loadAt(c, Bit.add(block, bDir()));
   let root := loadAt(c, Bit.add(block, bEntry())) = 0 && loadAt(c, Bit.add(block, bSum())) = 0;
   let follow := Bit.and(bits, if root then bFollow() + bFollowRoots() else bFollow()) != 0;
-  let match := Bit.and(bits, bPatterns()) != 0 && (root || isMac());
+  let match := Bit.and(bits, if root then bPatterns() else if isMac() then bWhole() else 0) != 0;
   let n := loadAt(c, Bit.add(rec, rNameLen()));
   let path := if dir = none() || match then entryPath(byteBuf(0), c, top, entry)
               else appendShared(byteBuf(0), c, Bit.add(rec, 8), n);
@@ -1255,9 +1290,9 @@ partial def openEntry(c: Atomics, top: Bytes, cfg: Bytes, entry: u64, bits: u64)
   let skip := atomicLoad(c, hFull()) != none() || (match && isExcluded(cfg, cBase(), byteBufBytes(path), 0))
               || (Bit.and(bits, bHashAll()) != 0 && !claim(c, rec, hash, 32));
   let from := if dir = none() || !match then 0 else Bit.sub(byteBufLen(path), n);
-  let at := if dir = none() then Io.cwd else dirFd(dir);
+  let at := if dir = none() then Io.cwd else dir;
   let d := if skip || from > byteBufLen(path) then noDir()
-           else openDir(at, byteBufSlice(path, from, byteBufLen(path)), follow, isMac() && Bit.and(bits, bFollow()) = 0);
+           else openDir(at, byteBufSlice(path, from, byteBufLen(path)), follow);
   let r := release(c, block, dir);
   d
 
@@ -1320,7 +1355,7 @@ partial def ownSize(c: Atomics, rec: u64, d: u64, what: u64) : u64 uses [Atomic,
     entrySize(what, kindDir(), 0, loadAt(c, Bit.add(rec, rBlocks())))
   else
   let st := statNew();
-  let e := if what = 0 then statFd(dirFd(d), mutStat(st)) else 0;
+  let e := if what = 0 then statFd(d, mutStat(st)) else 0;
   if e != 0 then none() else entrySize(what, kindDir(), 0, statBlocks(st))
 
 -- Push the entries of a new block's subdirectories.
@@ -1347,9 +1382,9 @@ partial def splitNames(c: Atomics, stack: ByteBuf, names: Bytes, n: u64, entry: 
 :=
   let words := byteLen(names) / 8;
   let table := Bit.add(Bit.mul(ceilDiv(n, partNames()), 2), 1);
-  let sorts := sortsHere(dirFd(d), n, bits);
+  let sorts := sortsHere(d, n, bits);
   let list := if sorts = 2 then 0 else reserve(c, Bit.add(Bit.add(lTable(), table), words));
-  if list = 0 then (let e := closeDir(d); stack) else
+  if list = 0 then (let e := closeFd(d); stack) else
   let base := Bit.add(Bit.add(list, lTable()), table);
   let parts := storeNames(c, names, 0, list, base, 0);
   let w0 := storeAt(c, Bit.add(list, lEntry()), entry);
@@ -1395,7 +1430,7 @@ partial def sortParts(arena: ByteBuf, c: Atomics, blocks: u64, part: u64, parts:
 
 -- scanList for a worker.
 partial def scanShared(c: Atomics, names: ByteBuf, fd: u64, top: Bytes, cfg: Bytes, entry: u64, bits: u64) : ByteBuf uses [Atomic, Io] :=
-  let some := Bit.and(bits, bText() + bPatterns()) != 0 && byteBufLen(names) != 0;
+  let some := Bit.and(bits, bText() + bWhole()) != 0 && byteBufLen(names) != 0;
   let path := if some then entryPath(byteBuf(0), c, top, entry) else byteBuf(0);
   let a := scanList(byteBuf(96), names, fd, bits, loadAt(c, Bit.add(Bit.and(entry, 4294967295), rDev())), cfg, byteBufBytes(path));
   let d := byteBufDrop(path);
@@ -1413,7 +1448,7 @@ partial def scanPart(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, task: u
   let parts := loadAt(c, Bit.add(list, lParts()));
   let sorted := loadAt(c, Bit.add(list, lSorted()));
   let names := loadWords(byteBuf(0), c, loadAt(c, at), loadAt(c, Bit.add(at, 1)));
-  let a := scanShared(c, names, dirFd(dir), top, cfg, entry, if sorted != 0 then sortedBits(bits) else bits);
+  let a := scanShared(c, names, dir, top, cfg, entry, if sorted != 0 then sortedBits(bits) else bits);
   let block := publish(c, byteBufBytes(a), entry, 0, bits, 1);
   let blocks := Bit.add(Bit.add(list, lTable()), Bit.add(parts, 1));
   let w := storeAt(c, Bit.add(blocks, Bit.and(task, 4294967295)), block);
@@ -1421,7 +1456,7 @@ partial def scanPart(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, task: u
   let more := pushBlock(c, stack, byteBufBytes(a), block);
   if list + lLeft() >= len(c) then more
   else if atomicSub(c, list + lLeft(), 1) != 1 then more else
-  let e := closeDir(dir);
+  let e := closeFd(dir);
   let good := loadAt(c, Bit.add(list, lBad())) = 0;
   let all := if good && sorted != 0 then sortParts(byteBuf(96), c, blocks, 0, parts, sorted) else byteBuf(0);
   let first := if !good then 0 else if sorted != 0 then publish(c, byteBufBytes(all), entry, 0, bits, 1) else linkParts(c, blocks, 1, parts);
@@ -1433,11 +1468,11 @@ partial def scanPart(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, task: u
 -- Keep `d` open for the subdirectories in its block, unless there are none or too many
 -- directories are open already.
 partial def keepOpen(c: Atomics, block: u64, d: u64) : u64 uses [Atomic, Io, Dir] requires len(c) > 64 :=
-  if block = 0 || loadAt(c, Bit.add(block, bLeft())) = 0 then closeDir(d)
+  if block = 0 || loadAt(c, Bit.add(block, bLeft())) = 0 then closeFd(d)
   else if atomicAdd(c, hHeld(), 1) < 100 then storeAt(c, Bit.add(block, bDir()), d)
   else
   let u := atomicSub(c, hHeld(), 1);
-  closeDir(d)
+  closeFd(d)
 
 -- Scan the directory of an entry. Returns the stack with the entries that this gave.
 partial def scanEntry(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, entry: u64, bits: u64) : ByteBuf uses [Atomic, Io, Dir]
@@ -1448,11 +1483,11 @@ partial def scanEntry(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, entry:
   let opened := d < noDir();
   let own := if opened then ownSize(c, rec, d, Bit.and(bits, 3)) else none();
   let totals := Bit.and(bits, bTotals()) != 0;
-  let fd := if opened then dirFd(d) else 0;
   let names := byteBuf(0);
-  let got := if own = none() then none() else if isStream(d) then 0 else readNames(fd, mutBuf(names));
+  let bulk := inBulk(bits);
+  let got := if own = none() then none() else if bulk then 0 else readNames(d, mutBuf(names));
   if got = none() then
-    let e := if opened then closeDir(d) else 0;
+    let e := if opened then closeFd(d) else 0;
     let s := if totals then settle(c, entry, 0, 1) else 0;
     let n := byteBufDrop(names);
     stack
@@ -1461,8 +1496,8 @@ partial def scanEntry(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, entry:
     let n := byteBufDrop(names);
     parts
   else
-  let listed := scanShared(c, names, fd, top, cfg, entry, bits);
-  let a := if isStream(d) then scanBatches(listed, d, 0, bits, loadAt(c, Bit.add(rec, rDev()))) else listed;
+  let listed := scanShared(c, names, d, top, cfg, entry, bits);
+  let a := if bulk then scanBulk(listed, byteBuf(0), d, 0, 0, bits, loadAt(c, Bit.add(rec, rDev())), cfg) else listed;
   let ok := byteBufLen(a) >= 96 && byteBufGet64(a, aScanErr()) = 0;
   let block := if ok then publish(c, byteBufBytes(a), entry, own, bits, 0) else 0;
   let more := pushBlock(c, stack, byteBufBytes(a), block);
@@ -1627,7 +1662,7 @@ def newArena(serial: u64) : ByteBuf :=
 
 -- Whether the directory `path` can be read and has no names in it.
 partial def isEmpty(path: Bytes) : bool uses [Io, Dir] :=
-  let fd := openPath(path, true, false);
+  let fd := openPath(path, true);
   if fd >= noDir() then false else
   let names := byteBuf(0);
   let n := readNames(fd, mutBuf(names));
@@ -1671,10 +1706,10 @@ partial def nextRoots(arena: ByteBuf, cfg: Bytes, bits: u64, seen: Bytes) : Byte
 
 -- The stat that record `rec` of frame `f` still lacks, once openDir gave `d`. If that is an error, the
 -- stat by name decides whether the directory is still there.
-partial def lateStat(arena: ByteBuf, rec: u64, f: u64, path: Bytes, d: u64) : ByteBuf uses [Io, Dir] :=
+partial def lateStat(arena: ByteBuf, rec: u64, f: u64, path: Bytes, d: u64) : ByteBuf uses [Io] :=
   let st := statNew();
   if d < noDir() then
-    let e := statFd(dirFd(d), mutStat(st));
+    let e := statFd(d, mutStat(st));
     if e != 0 || rec > 2199023255551 || rec * 8 + 64 > byteBufLen(arena) then setRecord(arena, rec, st, e) else
     -- It is a directory, as the record says already.
     let a := byteBufSet64(byteBufSet64(arena, rec + rMode(), statMode(st)), rec + rDev(), statDev(st));
@@ -1686,7 +1721,7 @@ partial def lateStat(arena: ByteBuf, rec: u64, f: u64, path: Bytes, d: u64) : By
   setRecord(arena, rec, st, e)
 
 -- Note what openDir gave for record `rec`, with the stat that it may still lack.
-partial def noteOpened(arena: ByteBuf, path: Bytes, f: u64, rec: u64, late: bool, d: u64) : ByteBuf uses [Io, Dir] :=
+partial def noteOpened(arena: ByteBuf, path: Bytes, f: u64, rec: u64, late: bool, d: u64) : ByteBuf uses [Io] :=
   let r := if late then lateStat(arena, rec, f, path, d) else arena;
   if byteBufLen(r) < 96 then r else byteBufSet64(r, aOpened(), d)
 
@@ -1719,13 +1754,12 @@ partial def openFrame(arena: ByteBuf, path: Bytes, prev: u64, rec: u64, bits: u6
   let a1 := pushFrame(arena, prev, n, own, dev, ino);
   if byteBufLen(a1) < len + 120 then a1 else
   let opened := d < noDir();
-  let fd := if opened then dirFd(d) else 0;
   let depth := byteBufGet64(a1, f + fDepth());
   let stays := opened && (depth < 100 || (depth < 20000 && Bit.sub(n, byteBufGet64(a1, f + fFdPath())) > 1000));
   let from := if byteGet(path, n - 1) = 47 then n else n + 1;
-  let a2 := if stays then byteBufSet64(byteBufSet64(byteBufSet64(a1, f + fDir(), d), f + fFd(), fd), f + fFdPath(), from) else a1;
-  let a3 := if opened then scanDir(a2, f, d, fd, bits, dev, cfg, path) else scanned(a2, 0, Bit.sub(d, noDir()));
-  let c := if opened && !stays then closeDir(d) else 0;
+  let a2 := if stays then byteBufSet64(byteBufSet64(byteBufSet64(a1, f + fDir(), d), f + fFd(), d), f + fFdPath(), from) else a1;
+  let a3 := if opened then scanDir(a2, f, d, bits, dev, cfg, path) else scanned(a2, 0, Bit.sub(d, noDir()));
+  let c := if opened && !stays then closeFd(d) else 0;
   let end := byteBufLen(a3) / 8;
   if end < f + frameWords() then a3 else
   let sum := byteBufGet64(a3, aSum());
@@ -1835,9 +1869,9 @@ def recordSize(arena: Bytes, rec: u64, bits: u64) : u64 :=
   if byteLen(arena) < 64 || rec > (byteLen(arena) - 64) / 8 then 0 else
   entrySize(Bit.and(bits, 3), byteGet64(arena, rec * 8), byteGet64(arena, rec * 8 + 40), byteGet64(arena, rec * 8 + 48))
 
--- Whether --exclude still has to be applied to the records of frame `f`: to roots, and to what
--- Dir.readbulk gave.
-def isUnfiltered(f: u64, bits: u64) : bool := Bit.and(bits, bPatterns()) != 0 && (f = aBase() || isMac())
+-- Whether --exclude still has to be applied to the records of frame `f`: to roots, and for whole paths
+-- to what Dir.readbulk gave.
+def isUnfiltered(f: u64, bits: u64) : bool := Bit.and(bits, if f = aBase() then bPatterns() else if isMac() then bWhole() else 0) != 0
 
 -- Whether the walk needs the path of a record that is no directory: to print, match or complain.
 def needsPath(arena: Bytes, f: u64, rec: u64, bits: u64) : bool :=
@@ -1896,14 +1930,13 @@ partial def openRecord(arena: ByteBuf, path: Bytes, name: Bytes, from: u64, f: u
   requires byteBufLen(arena) >= 216 && f <= byteBufLen(arena) / 8 - 15 && rec <= byteBufLen(arena) / 8 - 8
 :=
   let follow := Bit.and(bits, if f = aBase() then bFollow() + bFollowRoots() else bFollow()) != 0;
-  let stream := isMac() && Bit.and(bits, bFollow()) = 0;
   let at := byteBufGet64(arena, f + fFd());
-  let d := openDir(at, name, follow, stream);
+  let d := openDir(at, name, follow);
   if d < noDir() then noteOpened(arena, path, f, rec, late, d) else
-  let first := orStepwise(d, at, path, from, follow, stream);
+  let first := orStepwise(d, at, path, from, follow);
   -- Too many open files look like this. Try again without the ones of the walk.
   if first = noDir() + 12 && holdsOpen(byteBufBytes(arena), f) then
-    noteOpened(closeFrames(arena, f), path, f, rec, late, openPath(path, follow, stream))
+    noteOpened(closeFrames(arena, f), path, f, rec, late, openPath(path, follow))
   else noteOpened(arena, path, f, rec, late, first)
 
 -- How many of the threads to start: up to 16 however little is waiting, because every directory can
@@ -1989,13 +2022,13 @@ partial def walkLoop(cfg: Bytes, path: ByteBuf, arena: ByteBuf, ahead: Buffer, o
       let keep := if prev > words - 15 then 0 else byteBufGet64(arena, prev + fPathLen());
       let o := if print then emitLine(out, cfg, shown, byteBufBytes(path)) else out;
       let d := byteBufGet64(arena, f + fDir());
-      let c := if d != none() then closeDir(d) else 0;
+      let c := if d != none() then closeFd(d) else 0;
       let used := byteBufGet64(arena, f + fKeep());
       let a := credit(byteBufTrunc(byteBufSet64(arena, aUsed(), used), f * 8), prev, fSub(), all);
       walkLoop(cfg, trunc(path, keep), a, ahead, o, seen, prev, 0)
   else
     let keep := byteBufGet64(arena, f + fPathLen());
-    let excluded := Bit.and(bits, bPatterns()) != 0 && isUnfiltered(f, bits) && isExcluded(cfg, cBase(), byteBufBytes(path), 0);
+    let excluded := isUnfiltered(f, bits) && isExcluded(cfg, cBase(), byteBufBytes(path), 0);
     if excluded then walkLoop(cfg, trunc(path, keep), arena, ahead, out, seen, f, 0) else
     let ino := byteBufGet64(arena, rec + rIno());
     if byteBufGet64(arena, rec + rMode()) = 0 then
@@ -2032,11 +2065,11 @@ partial def walkLoop(cfg: Bytes, path: ByteBuf, arena: ByteBuf, ahead: Buffer, o
       let many := if late && whole then !gone && byteBufGet64(r, aSerial()) = 0 && isBig(byteBufBytes(r), f, rec) else false;
       if gone then
         -- It could not be opened. Now that its record is complete, start over with it.
-        let c := if d < noDir() then closeDir(d) else 0;
+        let c := if d < noDir() then closeFd(d) else 0;
         walkLoop(cfg, path, r, ahead, out, s, f, rec)
       else if many then
         -- Only now its size is known. Give it back, for several threads to scan.
-        let c := closeDir(d);
+        let c := closeFd(d);
         walkLoop(cfg, trunc(path, keep), giveBack(r, f, rec), ahead, out, s, f, 0)
       else
       let a := openFrame(r, byteBufBytes(path), f, rec, bits, d, cfg);
@@ -2163,8 +2196,13 @@ def bump(cfg: ByteBuf, i: u64) : ByteBuf :=
   let n := setting(byteBufBytes(cfg), i);
   cfgSet(cfg, i, Bit.add(n, 1))
 
-def addPattern(cfg: ByteBuf, s: Bytes, off: u64, n: u64) : ByteBuf :=
-  push(appendRange(push(bump(cfg, cPatterns()), 112), s, off, n), 0)
+partial def addPattern(cfg: ByteBuf, s: Bytes, off: u64, n: u64) : ByteBuf :=
+  let tag := byteBufLen(cfg);
+  let c := push(appendRange(push(bump(cfg, cPatterns()), 112), s, off, n), 0);
+  let len := byteBufLen(c);
+  if tag > maxLen() || tag + 2 > len then c else
+  let star := byteBufGet(c, tag + 1) = 42;
+  if hasNoSlash(byteBufBytes(c), if star then tag + 2 else tag + 1, len - 1) then byteBufSet(c, tag, 110) else c
 
 def addRoot(cfg: ByteBuf, s: Bytes, off: u64, n: u64) : ByteBuf :=
   push(appendRange(push(bump(cfg, cRoots()), 114), s, off, n), 0)
@@ -2370,19 +2408,23 @@ partial def copyTagged(to: ByteBuf, cfg: Bytes, off: u64, tag: u64) : ByteBuf :=
 
 -- The settings with all patterns before the roots, of which there can be a lot.
 partial def patternsFirst(cfg: ByteBuf) : ByteBuf :=
-  if setting(byteBufBytes(cfg), cPatterns()) = 0 then cfgSet(cfg, cRootsAt(), cBase()) else
+  if setting(byteBufBytes(cfg), cPatterns()) = 0 then cfgSet(cfgSet(cfg, cRootsAt(), cBase()), cWholeAt(), cBase()) else
   let set := appendRange(byteBuf(0), byteBufBytes(cfg), 0, cBase());
-  let patterns := copyTagged(set, byteBufBytes(cfg), cBase(), 112);
+  let named := copyTagged(set, byteBufBytes(cfg), cBase(), 110);
+  let whole := byteBufLen(named);
+  let patterns := copyTagged(named, byteBufBytes(cfg), cBase(), 112);
   let at := byteBufLen(patterns);
   let all := copyTagged(patterns, byteBufBytes(cfg), cBase(), 114);
   let d := byteBufDrop(cfg);
-  cfgSet(all, cRootsAt(), at)
+  cfgSet(cfgSet(all, cRootsAt(), at), cWholeAt(), whole)
 
 def bitIf(cfg: Bytes, i: u64, bit: u64) : u64 := if setting(cfg, i) != 0 then bit else 0
 
 def optionBits(cfg: Bytes) : u64 :=
   let what := if setting(cfg, cInodes()) != 0 then 2 else if setting(cfg, cApparent()) != 0 then 1 else 0;
-  let b1 := Bit.or(what, Bit.or(bitIf(cfg, cAll(), bAll()), bitIf(cfg, cPatterns(), bPatterns())));
+  let whole := setting(cfg, cWholeAt()) != setting(cfg, cRootsAt());
+  let b0 := Bit.or(bitIf(cfg, cPatterns(), bPatterns()), if whole then bWhole() else 0);
+  let b1 := Bit.or(what, Bit.or(bitIf(cfg, cAll(), bAll()), b0));
   let b2 := Bit.or(b1, Bit.or(bitIf(cfg, cOneFs(), bOneFs()), bitIf(cfg, cDerefAll(), bFollow())));
   let b3 := Bit.or(b2, Bit.or(bitIf(cfg, cDerefArgs(), bFollowRoots()), bitIf(cfg, cCountLinks(), bCountLinks())));
   -- Only GNU du skips a file or directory that a second root or a followed link reaches again.
@@ -2391,7 +2433,7 @@ def optionBits(cfg: Bytes) : u64 :=
   let b4 := Bit.or(b3, Bit.or(bitIf(cfg, cSeparate(), bSeparate()), if twice then bHashAll() else 0));
   let b5 := if Bit.and(b4, bOneFs() + bFollow() + bHashAll()) = 0 then Bit.or(b4, bLate()) else b4;
   let all := setting(cfg, cAll()) != 0;
-  let b6 := if twice || all || (isMac() && setting(cfg, cPatterns()) != 0) then Bit.or(b5, bRecords()) else b5;
+  let b6 := if twice || all || (isMac() && whole) then Bit.or(b5, bRecords()) else b5;
   let b7 := if !all then (if setting(cfg, cCountLinks()) != 0 then b6 else Bit.or(b6, bPairs()))
             else if isLinux() && !twice && Bit.and(b6, bOneFs()) = 0 then Bit.or(b6, bText()) else b6;
   -- A total cannot leave out what was seen before.

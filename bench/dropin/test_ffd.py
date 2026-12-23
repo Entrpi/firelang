@@ -663,9 +663,7 @@ def thread_suite(candidate, ref_fd, base):
                 passed += 1
 
     # Few descriptors: deep down there are more directories open than that. To find out whether a
-    # directory is empty takes one more than to read the one it is in. On macOS, reading takes one
-    # more as well.
-    more_to_read = 1 if platform.system() == 'Darwin' else 0
+    # directory is empty takes one more than to read the one it is in.
     place = base / 'descriptors'
     place.mkdir()
     for branch in range(12):
@@ -673,8 +671,8 @@ def thread_suite(candidate, ref_fd, base):
         for depth in range(0, 40, 3):
             for more in ('p', 'q'):
                 (place / f'b{branch}' / 'x' / '/'.join(f'd{k}' for k in range(depth)) / more).mkdir()
-    for limit in (*(x + more_to_read for x in (4, 5, 6)), 9, 16, 40):
-        for args in (['-u'], [], *([['-u', '-t', 'e']] if limit > 4 + more_to_read else [])):
+    for limit in (4, 5, 6, 9, 16, 40):
+        for args in (['-u'], [], *([['-u', '-t', 'e']] if limit > 4 else [])):
             check(args, place, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit)))
 
     # Paths that are too long for the system, and messages that a pipe does not keep together.
