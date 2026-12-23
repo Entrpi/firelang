@@ -97,7 +97,7 @@ def scenario(work, edit=None):
 # Each of these launchers must fail the steps above.
 FAULTS = {
     'the pattern of 0.0.3': ('firec', '    :build::darwin*)', '    build::darwin*)'),
-    'the root of 0.0.3': ('bootstrap/link.sh', '[ "$prepared" = --prepared ] || root=', 'root='),
+    'the root of 0.0.3': ('bootstrap/link.sh', 'then root=$5; fi', 'then :; fi'),
     'the output is not compared': ('bootstrap/build-cache.sh', '/dev/fd/3 /dev/fd/4 "$compiler"', '/dev/fd/3 "$compiler"'),
     'the source is not compared': ('bootstrap/build-cache.sh', '/dev/fd/3 /dev/fd/4 "$compiler"', '/dev/fd/4 "$compiler"'),
     'the compiler is not compared': ('bootstrap/build-cache.sh', '/dev/fd/3 /dev/fd/4 "$compiler"', '/dev/fd/3 /dev/fd/4'),

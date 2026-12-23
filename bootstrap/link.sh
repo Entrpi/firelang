@@ -13,8 +13,7 @@ case ${OSTYPE-}:${HOSTTYPE-} in
     *) host=$(uname -sm) ;;
 esac
 profile=${FIRE_PROFILE:-dev}
-# The driver sources this file, so $0 is the driver, and it has set root.
-[ "$prepared" = --prepared ] || root=$(CDPATH='' cd "${0%/*}/.." && pwd)
+root=$(CDPATH='' cd "${0%/*}/.." && pwd)
 if [ "${host%% *}" = Linux ]; then
     tool_work=
     codec_work=
@@ -110,6 +109,8 @@ fi
 arch=${host#* }
 os=$(/usr/sbin/sysctl -n kern.osproductversion)
 minimum=${MACOSX_DEPLOYMENT_TARGET:-${os%%.*}.0}
+# The driver sources this file, so $0 is the driver. It passes the root instead.
+if [ "$prepared" = --prepared ]; then root=$5; fi
 set -- -arch "$arch" "$obj" -o "$out"
 if [ "$prepared" != --prepared ]; then
     link_tools=/usr/bin

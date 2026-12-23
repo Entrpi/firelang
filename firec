@@ -126,7 +126,7 @@ native_program() {
         # Reuse the selected toolchain and cache in a subshell. The linker's
         # exec, positional arguments and cleanup traps stay local to it.
         (
-            set -- "$2" "$work/main.o" "$work/program" --prepared
+            set -- "$2" "$work/main.o" "$work/program" --prepared "$root"
             export FIRE_PROFILE="$optimization"
             # The linker is checked separately: assignments don't escape here.
             # shellcheck source=/dev/null
