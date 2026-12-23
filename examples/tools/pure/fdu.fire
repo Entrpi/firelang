@@ -1198,6 +1198,7 @@ def hPath() : u64 := 50        -- the path of the directory the walk is in, and 
 def hCfg() : u64 := 52         -- the settings and patterns, and their length
 def hRun() : u64 := 54         -- the number of this run
 def hFull() : u64 := 55        -- where the first block that did not fit would have been, or none()
+def hMayHold() : u64 := 56     -- how many directories may stay open for their subdirectories
 def queueAt() : u64 := 64
 def queueEnd() : u64 := 524352  -- where the table starts, which has 524,288 words as well
 def workersAt() : u64 := 1048640  -- 16 words for each worker: where its next block goes, and how many words are left there
@@ -1569,7 +1570,7 @@ partial def scanPart(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, task: u
 -- directories are open already.
 partial def keepOpen(c: Atomics, block: u64, d: u64) : u64 uses [Atomic, Io, Dir] requires len(c) > 64 :=
   if block = 0 || loadAt(c, Bit.add(block, bLeft())) = 0 then closeFd(d)
-  else if atomicAdd(c, hHeld(), 1) < 100 then storeAt(c, Bit.add(block, bDir()), d)
+  else if atomicAdd(c, hHeld(), 1) < atomicLoad(c, hMayHold()) then storeAt(c, Bit.add(block, bDir()), d)
   else
   let u := atomicSub(c, hHeld(), 1);
   closeFd(d)
@@ -1709,6 +1710,28 @@ partial def makeRoom(old: Buffer, used: u64, need: u64) : Buffer :=
   let d := drop(old);
   b
 
+-- Linux has room for 64 open files at first. When a process with several threads needs more, all that
+-- open one wait for about 10 ms. So the workers do with those 64 if that leaves enough to keep open,
+-- after what the walk has open and two for each of them. Otherwise room for 128 or 256 is made here,
+-- while there is one thread.
+partial def highestOpen(arena: Bytes, f: u64, most: u64) : u64 :=
+  if f = 0 then most else
+  let dir := frameField(arena, f, fDir());
+  highestOpen(arena, frameField(arena, f, fPrev()), if dir != none() && dir > most then dir else most)
+
+partial def openUpTo(last: u64) : u64 uses [Io, Dir] :=
+  let d := openDir(Io.cwd, lit("/"), false);
+  if d >= noDir() then 0 else
+  let more := if d >= last then 0 else openUpTo(last);
+  closeFd(d)
+
+partial def mayHold(arena: Bytes, f: u64, threads: u64) : u64 uses [Io, Dir] :=
+  let taken := Bit.add(Bit.add(highestOpen(arena, f, 2), Bit.mul(threads, 2)), 4);
+  if !isLinux() then 100 else
+  let room := if taken <= 48 then 64 else if taken <= 108 then 128 else 256;
+  let e := if room > 64 then openUpTo(room / 2) else 0;
+  if taken > 240 || taken + 16 > room then 16 else if room - taken > 100 then 100 else room - taken
+
 -- Scan all directories that wait in frame `f` and below, and everything under them, on several
 -- threads. hFirst says where the blocks of the frames are; what does not fit is left out.
 partial def scanAhead(ahead: Buffer, cfg: Bytes, path: Bytes, arena: Bytes, f: u64, threads: u64) : Buffer uses [Atomic, Io, Dir] :=
@@ -1718,7 +1741,8 @@ partial def scanAhead(ahead: Buffer, cfg: Bytes, path: Bytes, arena: Bytes, f: u
   let strings := Bit.add(Bit.add(Bit.shr(byteLen(path), 3), Bit.shr(set, 3)), 2);
   let b0 := makeRoom(ahead, used, frameBlocks(arena, f, strings));
   let b1 := put(put(put(b0, hTaken(), queueAt()), hQueued(), queueAt()), hUsed(), used);
-  let b2 := put(put(put(put(b1, hHeld(), 0), hFull(), none()), hWorkers(), threads), hRun(), run);
+  let hold := mayHold(arena, f, threads);
+  let b2 := put(put(put(put(put(b1, hHeld(), 0), hMayHold(), hold), hFull(), none()), hWorkers(), threads), hRun(), run);
   let b3 := putBytes(putBytes(b2, path, byteLen(path), hPath()), cfg, set, hCfg());
   let first := wordOf(borrow(b3), hUsed());
   let b4 := putFrames(put(b3, hFirst(), first), arena, f);

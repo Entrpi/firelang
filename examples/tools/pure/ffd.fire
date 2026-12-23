@@ -1548,6 +1548,7 @@ def aStarved() : u64 := 15     -- 1: there was no descriptor for a file or direc
 def aDone() : u64 := 16        -- how many directories were read before threads were started
 def aStuck() : u64 := 17       -- 1: what waits on the stack is too large to be given away
 def aLow() : u64 := 18         -- no directory of the stack waits below this
+def aMayHold() : u64 := 19     -- how many directories the stack may keep open
 def aSize() : u64 := 24        -- how many words this takes
 
 -- The classes of rules, strongest first.
@@ -3413,8 +3414,8 @@ partial def peek(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, dir: u6
   let quickly := Bit.and(all, bListed() + bRare() + bFollow() + bFullPath() + bShallow() + bAlone()) = bAlone() && at(a, q) >= 2 && at(a, Bit.add(q, qLength())) < 700;
   if quickly then peekOn(names, cfg, a, q, d, dir, bits, all) else put(put(names, nAnswer(), 0), nDir(), dir)
 
--- How many directories the stack may keep open, so that what is in them can be opened without
--- going through the whole path. macOS allows 256 descriptors by default.
+-- How many directories the stack of one thread may keep open, so that what is in them can be opened
+-- without going through the whole path. macOS allows 256 descriptors by default.
 def mostHeld() : u64 := 16
 
 -- Close the directory of record `q` if it is open.
@@ -3431,7 +3432,7 @@ partial def hold(a: ByteBuf, q: u64, dirs: u64, bits: u64) : ByteBuf uses [Io] :
   if dirs = 0 then shut(a, q) else
   let a1 := add(a, aWaiting(), dirs);
   if Bit.and(bits, bShallow()) != 0 then shut(a1, q)
-  else if at(byteBufBytes(a1), aHeld()) > mostHeld() then shut(a1, q) else a1
+  else if at(byteBufBytes(a1), aHeld()) > at(byteBufBytes(a1), aMayHold()) then shut(a1, q) else a1
 
 -- Drop record `q` and what is on top of it.
 partial def leave(a: ByteBuf, q: u64) : ByteBuf uses [Io] :=
@@ -3974,13 +3975,30 @@ partial def gather(out: ByteBuf, b: View, i: u64, end: u64) : ByteBuf :=
 
 partial def runAll(b: Buffer, threads: u64) : Buffer uses [Atomic, Io, Dir] := if len(b) < 2097152 then b else parFor(b, threads, worker, threads)
 
+-- Linux has room for 64 open files at first. When a process with several threads needs more, all that
+-- open one wait for about 10 ms. So a worker keeps no more directories open than fit, next to the one
+-- it reads and an ignore file. For more than 12 threads that would be too few, and room for 128 or 256
+-- is made here, while there is one thread.
+partial def openUpTo(last: u64) : u64 uses [Io] :=
+  let fd := openDir(Io.cwd, lit("/"), false);
+  if fd >= noFd() then 0 else
+  let more := if fd >= last then 0 else openUpTo(last);
+  closeFd(fd)
+
+partial def mayHold(threads: u64) : u64 uses [Io] :=
+  if threads = 0 || (Io.target != 1 && Io.target != 4) then mostHeld() else
+  let room := if threads <= 12 then 64 else if threads <= 25 then 128 else 256;
+  let e := if room > 64 then openUpTo(room / 2) else 0;
+  let each := (room - 3) / threads;
+  if each < 4 then 2 else if each - 2 > mostHeld() then mostHeld() else each - 2
+
 -- Leave the rest of the walk to several threads. `q` is on top of the stack and was not read yet.
 partial def fork(cfg: Bytes, arena: ByteBuf, names: ByteBuf, out: ByteBuf, dfa: ByteBuf, threads: u64, q: u64, bits: u64) : u64 uses [Atomic, Io, Dir] :=
   let o1 := reportRest(out, cfg, byteBufBytes(arena), q, byteBufBytes(names), Bit.or(bits, bShared()));
   let under := below(byteBufBytes(arena), q);
   let a1 := put(put(release(arena, q), Bit.add(q, qBase()), q), aStuck(), 0);
   -- The record on top is the first one of the new stack.
-  let a2 := put(put(pushRest(a1, under, byteBufBytes(names)), aBottom(), q), aLow(), q);
+  let a2 := put(put(put(pushRest(a1, under, byteBufBytes(names)), aBottom(), q), aLow(), q), aMayHold(), mayHold(threads));
   let d1 := byteBufDrop(names);
   let settings := align(append(byteBuf(0), cfg));
   let n1 := wordCount(byteBufBytes(settings));
@@ -5101,7 +5119,7 @@ partial def main() : u64 uses [Cli, Io, Dir, Atomic] :=
   let e0 := if here then 0 else fail(lit("Could not retrieve current directory (has it been deleted?)."), lit(""), lit(""));
   let e := if byteBufLen(roots) = 0 then fail(lit("No valid search paths given."), lit(""), lit("")) else 0;
   let cfg := addPatterns(c1);
-  let a0 := sharedRules(byteBuf(aSize() * 8), byteBufBytes(cfg));
+  let a0 := put(sharedRules(byteBuf(aSize() * 8), byteBufBytes(cfg)), aMayHold(), mostHeld());
   let bottom := wordCount(byteBufBytes(a0));
   let a1 := put(a0, aBottom(), bottom);
   let none1 := at(byteBufBytes(cfg), cMaxDepth()) = 0;

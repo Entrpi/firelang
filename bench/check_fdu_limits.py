@@ -39,7 +39,7 @@ def small_limits(source, queue, table, room, take, part, whole, held, depth, spi
         ('if len(b4) < 8388608 then', f'if len(b4) < {blocks_at + 1} then', 1),
         ('def partNames() : u64 := 50 ', f'def partNames() : u64 := {part} ', 1),
         ('got > 300', f'got > {whole}', 1),
-        ('atomicAdd(c, hHeld(), 1) < 100', f'atomicAdd(c, hHeld(), 1) < {held}', 1),
+        ('atomicAdd(c, hHeld(), 1) < atomicLoad(c, hMayHold())', f'atomicAdd(c, hHeld(), 1) < {held}', 1),
         ('if depth > 1000 then 0', f'if depth > {depth} then 0', 1),
         ('def spinTries() : u64 := 1000', f'def spinTries() : u64 := {spins}', 1),
         ('waiting >= 2 && Bit.add(Bit.shl(waiting, 1), word(arena, aScans() * 8)) >= 64', f'waiting >= {start}', 1),
