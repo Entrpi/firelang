@@ -1165,25 +1165,24 @@ def sKeyEnd() : u64 := 1528  -- end of its text while findCell reads it
 -- sKeyHash. Reads short whole numbers in place, and only the usual form of a number counts, so "05",
 -- "-0" and "-" are text. Starts with p = never(). While the key is read, p is the next byte of its text and
 -- acc the value of its digits so far. Then v is never(), acc the hash word and p the place in the
--- index to look at. At last a is 0 and p the result.
+-- index to look at.
 partial def findCell(m: MutBytes, k: u64, a: u64, v: u64, p: u64, acc: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  if a = 0 then p else
   if v = never() then
     let w := byteGet64(m, Bit.and(Bit.add(byteGet64(m, Bit.and(a, k)), Bit.shl(Bit.and(p, byteGet64(m, Bit.and(Bit.add(a, 8), k))), 3)), k));
     if w = 0 then
       let q := byteSet64(m, sKeyHash(), acc);
-      findCell(m, k, 0, v, 0, 0)
+      0
     else if Bit.shr(w, 32) != Bit.and(acc, low32()) then findCell(m, k, a, v, Bit.add(p, 1), acc)
     else
       let entry := Bit.add(byteGet64(m, Bit.and(Bit.add(a, 16), k)), Bit.mul(Bit.sub(Bit.and(w, low32()), 1), 24));
       if byteGet64(m, Bit.and(Bit.add(entry, 16), k)) != acc then findCell(m, k, a, v, Bit.add(p, 1), acc)
-      else if byteGet64(m, Bit.and(entry, k)) = byteGet64(m, sKey()) then findCell(m, k, 0, v, Bit.add(entry, 8), 0)
+      else if byteGet64(m, Bit.and(entry, k)) = byteGet64(m, sKey()) then Bit.add(entry, 8)
       else if acc >= intKey() then findCell(m, k, a, v, Bit.add(p, 1), acc)
       else
         let d := keyDiff(m, k, byteGet64(m, Bit.and(entry, k)), byteGet64(m, sKey()));
-        if d = 0 then findCell(m, k, 0, v, Bit.add(entry, 8), 0) else findCell(m, k, a, v, Bit.add(p, 1), acc)
+        if d = 0 then Bit.add(entry, 8) else findCell(m, k, a, v, Bit.add(p, 1), acc)
   else if p < byteGet64(m, sKeyEnd()) then
     let d := Bit.sub(byteGet(m, Bit.and(p, k)), 48);
     let n := Bit.add(Bit.mul(acc, 10), d);
@@ -4326,6 +4325,7 @@ def oSrand() : u64 := 66    -- a = srand(b), from the clock if x is 0
 def oArray() : u64 := 67    -- a = address of array b, to pass it
 def oEnding() : u64 := 68   -- the END rules start
 def oIterEnd() : u64 := 70  -- free iterator a
+def opStop() : u64 := 255  -- leaves the interpreter
 
 def sCode() : u64 := 864      -- number of the next instruction
 def sTemp() : u64 := 872      -- next temporary slot
@@ -7737,12 +7737,17 @@ partial def splitOn(m: MutBytes, k: u64, i: u64) : u64
     splitOn(m, k, never())
   else 0
 
+-- never() as an address leads to the last byte the mask lets through, 4 KB behind the end of the heap. With a stop
+-- instruction there run() ends on it without a test at each instruction.
+partial def setStop(m: MutBytes, k: u64) : u64
+  requires okMem(byteLen(m), k)
+:= byteSet64(m, Bit.and(never(), k), opStop())
+
 -- The dispatch loop. Arithmetic on plain numbers, comparisons and jumps are done here; the rest is
 -- one call away.
 partial def run(m: MutBytes, k: u64, pc: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  if pc = never() then 0 else
   let w := byteGet64(m, Bit.and(pc, k));
   let op := Bit.and(w, 255);
   if op < 6 then
@@ -8042,6 +8047,7 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
     else
       let p := slowOp(m, k, pc, w);
       run(m, k, p)
+  else if op = opStop() then 0
   else
     let p := slowOp(m, k, pc, w);
     run(m, k, p)
@@ -8759,6 +8765,7 @@ partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
     2
   else
   let start := word(byteBufBytes(mem), sPc());
+  let q0 := setStop(byteBufMutBytes(mem), k);
   let q := run(byteBufMutBytes(mem), k, start);
   let why := word(byteBufBytes(mem), sWhy());
   let s := word(byteBufBytes(mem), sArg());
