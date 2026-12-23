@@ -3991,12 +3991,13 @@ partial def putWords(b: Buffer, s: Bytes, i: u64, end: u64, to: u64) : Buffer :=
 -- counts for more than what was read already, which only says that the tree is not small. Without
 -- -j a tree of up to about 200 directories is left to one thread, or of a quarter of that where
 -- every file takes a stat. Who asks for threads gets them after the first few directories: all that
--- is read before is read by one, which costs a large tree more than threads for nothing a small one.
+-- is read before is read by one, which a large tree feels more than one of 40 to 80 directories
+-- feels threads for nothing.
 def enough(cfg: Bytes, a: Bytes) : bool :=
   let waiting := at(a, aWaiting());
   let read := at(a, aDone());
   if waiting < 2 then false
-  else if at(cfg, cThreads()) != 0 then Bit.add(Bit.shl(waiting, 2), read) >= 32
+  else if at(cfg, cThreads()) != 0 then Bit.add(Bit.shl(waiting, 2), read) >= 48
   else Bit.add(Bit.shl(waiting, 1), read) >= (if Bit.and(at(cfg, cBits()), bStats()) != 0 then 64 else 256)
 
 -- With -j N it is that many. Otherwise one for each processor, but not more than are of use: above
