@@ -300,7 +300,7 @@ def main():
     if peak[0] > PEAK:
         failed.append(f'firetry used {peak[0]} MB, more than {PEAK}')
     for problem in failed[:8]:
-        print('FAIL:', problem)
+        print('FAIL:', problem if len(problem) < 3000 else f'{problem[:200]}\n...\n{problem[-2500:]}')
     if failed:
         raise SystemExit(f'FAIL: {len(failed)} problems')
     print('PASS: every reported input breaks its function')
