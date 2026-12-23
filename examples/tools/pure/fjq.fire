@@ -457,71 +457,72 @@ partial def tapeVal(m: MutBytes, o: u64) : u64
 --
 -- The low six bits of `at` are the mode: 0 value, 1 value or ], 2 key or }, 3 key,
 -- 4 after a value, 7 colon, 9 digits, 10 blanks (s keeps the mode to resume), 11
--- digits after a point, 32 in a string value, 33 in a key, 16 to 24 leave with
--- that code. `s` is the start of the current string or number; in a string its top
+-- digits after a point, 12 and 13 a hit other than a quote in 32 and 33, 32 in a
+-- string value, 33 in a key, 16 to 24 leave with that code. `s` is the start of the current string or number; in a string its top
 -- bits are the kind of the cell to be, 1 once an escape has been seen. `cur` is the
 -- open container: its cell offset, bit 0 for an object and the nesting depth from
 -- bit 40; 64 means none.
 --
--- Strings are looked at in blocks of 64 bytes: the bits of `hits` are the bytes of
--- the block at the offset in the rest of `at` that may not simply be passed over:
--- quotes, backslashes, control bytes and bytes from 128.
+-- Strings are looked at in blocks of 64 bytes: `hits` has a bit for each byte from p
+-- on, in the block at the offset in the rest of `at`, that may not simply be passed
+-- over: quotes, backslashes, control bytes and bytes from 128. Passing one of them
+-- clears the lowest bit. That is right also when the byte is behind the block, since
+-- no bit is left then.
+--
+-- 1640 H_LOOSE: not 0 once a value may have been written in another way than jq
+-- would print it
 partial def tok(m: MutBytes, p: u64, n: u64, cur: u64, at: u64, s: u64, hits: u64) : u64
   requires byteLen(m) >= 65536
 :=
-  if p > byteLen(m) - 128 || n > byteLen(m) - 64 then 1 else
+  if n > byteLen(m) - 128 then 1 else
   let mode := Bit.and(at, 63);
-  if mode >= 32 then
-    let block := Bit.sub(at, mode);
-    let i := Bit.sub(p, block);
-    let h := if i < 64 then Bit.shr(hits, Bit.and(i, 63)) else 0;
-    if h = 0 then
-      let next := if i < 64 then Bit.add(block, 64) else Bit.and(p, 18446744073709551552);
-      if next > byteLen(m) - 64 then 1 else
-      let bad := Bit.or(byteLtMask(m, next, 32), Bit.xor(byteLtMask(m, next, 128), 18446744073709551615));
-      tok(m, if i < 64 then next else p, n, cur, Bit.add(next, mode), s, Bit.or(bad, Bit.or(byteEqMask(m, next, 34), byteEqMask(m, next, 92))))
-    else
-    let e := p + ctz(h);
-    let cell := Bit.add(Bit.shl(Bit.sub(e, s), 32), s);
-    let w := byteGet32(m, e);
-    if mode = 32 then
-      if Bit.and(w, 16777215) = 2239522 then
-        let z := byteSet64(m, n, cell);
-        let next := e + 3;
-        tok(m, next, n + 8, cur, Bit.add(block, Bit.and(cur, 1) + 32), next, hits)
-      else if Bit.and(w, 255) = 34 then
-        let z := byteSet64(m, n, cell);
-        tok(m, e + 1, n + 8, cur, Bit.add(block, 4), s, hits)
-      else
-      let c := Bit.and(Bit.shr(w, 8), 255);
-      if Bit.and(w, 255) = 92 && (c = 110 || c = 34 || c = 92 || c = 116 || c = 114 || c = 98 || c = 102) then tok(m, e + 2, n, cur, at, Bit.or(1152921504606846976, s), hits) else
-      if Bit.and(w, 49376) = 32960 && Bit.and(w, 30) != 0 then tok(m, e + 2, n, cur, at, s, hits) else
-      if Bit.and(w, 12632304) = 8421600 && Bit.and(w, 8207) != 0 && Bit.and(w, 8207) != 8205 then tok(m, e + 3, n, cur, at, s, hits) else
-      tok(m, e, n, cur, 18, s, hits)
-    else
-    let key := Bit.or(9223372036854775808, cell);
-    if Bit.and(w, 16777215) = 2243106 then
-      let z := byteSet64(m, n, key);
-      let next := e + 3;
-      tok(m, next, n + 8, cur, Bit.add(block, 32), next, hits)
-    else if w = 572537378 then
-      let z := byteSet64(m, n, key);
-      let next := e + 4;
-      tok(m, next, n + 8, cur, Bit.add(block, 32), next, hits)
-    else if Bit.and(w, 65535) = 14882 then
-      let z := byteSet64(m, n, key);
-      tok(m, e + 2, n + 8, cur, block, s, hits)
-    else if Bit.and(w, 255) = 34 then
-      let z := byteSet64(m, n, key);
-      tok(m, e + 1, n + 8, cur, Bit.add(block, 7), s, hits)
-    else
-    let c := Bit.and(Bit.shr(w, 8), 255);
-    if Bit.and(w, 255) = 92 && (c = 110 || c = 34 || c = 92 || c = 116 || c = 114 || c = 98 || c = 102) then tok(m, e + 2, n, cur, at, Bit.or(1152921504606846976, s), hits) else
-    if Bit.and(w, 49376) = 32960 && Bit.and(w, 30) != 0 then tok(m, e + 2, n, cur, at, s, hits) else
-    if Bit.and(w, 12632304) = 8421600 && Bit.and(w, 8207) != 0 && Bit.and(w, 8207) != 8205 then tok(m, e + 3, n, cur, at, s, hits) else
-    tok(m, e, n, cur, 19, s, hits)
-  else
   let block := Bit.sub(at, mode);
+  if mode >= 32 then
+    if hits = 0 then
+      let next := if Bit.sub(p, block) < 64 then Bit.add(block, 64) else Bit.and(p, 18446744073709551552);
+      if next > byteLen(m) - 64 then 1 else
+      let quotes := byteEqMask(m, next, 34);
+      let slashes := Bit.or(quotes, byteEqMask(m, next, 92));
+      let control := Bit.or(slashes, byteLtMask(m, next, 32));
+      let all := Bit.or(control, Bit.xor(byteLtMask(m, next, 128), 18446744073709551615));
+      if p <= next then tok(m, next, n, cur, Bit.add(next, mode), s, all) else
+      let k := Bit.and(p, 63);
+      tok(m, p, n, cur, Bit.add(next, mode), s, Bit.shl(Bit.shr(all, k), k))
+    else
+    if block > byteLen(m) - 256 then 1 else
+    let e := block + ctz(hits);
+    let rest := Bit.and(hits, Bit.sub(hits, 1));
+    let w := byteGet32(m, e);
+    -- the cell is right in case this is a quote
+    let z := byteSet64(m, n, Bit.or(Bit.add(Bit.shl(Bit.sub(e, s), 32), s), Bit.shl(mode, 63)));
+    if mode = 33 then
+      if Bit.and(w, 16777215) = 2243106 then
+        let after := Bit.and(rest, Bit.sub(rest, 1));
+        -- the string after the colon may end in this block too
+        let f := if after = 0 then e else block + ctz(after);
+        if Bit.and(byteGet32(m, f), 16777215) != 2239522 then tok(m, e + 3, n + 8, cur, Bit.add(block, 32), e + 3, after) else
+        -- the cell for the text from e + 3 to f: the last number is 3 - 3 * 2^32
+        let y := byteSet64(m, n + 8, Bit.add(Bit.add(Bit.shl(Bit.sub(f, e), 32), e), 18446744060824649731));
+        let third := Bit.and(after, Bit.sub(after, 1));
+        tok(m, f + 3, n + 16, cur, at, f + 3, Bit.and(third, Bit.sub(third, 1)))
+      else
+      if Bit.and(w, 65535) = 14882 then
+        let c := Bit.shr(w, 16);
+        if Bit.sub(Bit.and(c, 255), 48) < 10 then tok(m, e + 2, n + 8, cur, Bit.add(block, 9), e + 2, rest) else
+        if Bit.and(c, 255) != 32 then tok(m, e + 2, n + 8, cur, block, s, rest) else
+        let y := byteSet64(m, 1640, 1);
+        if c = 8736 then tok(m, e + 4, n + 8, cur, Bit.add(block, 32), e + 4, Bit.and(rest, Bit.sub(rest, 1))) else tok(m, e + 3, n + 8, cur, block, s, rest)
+      else
+      if Bit.and(w, 255) = 34 then tok(m, e + 1, n + 8, cur, Bit.add(block, 7), s, rest) else
+      tok(m, e, n, cur, Bit.add(block, 13), s, hits)
+    else
+    if Bit.and(w, 16777215) = 2239522 then
+      tok(m, e + 3, n + 8, cur, Bit.add(block, Bit.and(cur, 1) + 32), e + 3, Bit.and(rest, Bit.sub(rest, 1)))
+    else
+    if Bit.and(w, 255) = 34 then tok(m, e + 1, n + 8, cur, Bit.add(block, 4), s, rest) else
+    tok(m, e, n, cur, Bit.add(block, 12), s, hits)
+  else
+  if p > byteLen(m) - 128 then 1 else
   if mode > 6 then
     if mode = 9 || mode = 11 then
       let x := Bit.xor(byteGet64(m, p), 3472328296227680304);
@@ -538,8 +539,7 @@ partial def tok(m: MutBytes, p: u64, n: u64, cur: u64, at: u64, s: u64, hits: u6
       if c = 44 || c = 125 || c = 93 || c = 10 || c = 32 || c = 13 then
         let z := byteSet64(m, n, Bit.or(Bit.add(s, Bit.shl(Bit.sub(e, s), 32)), 3458764513820540928));
         if c = 44 && byteGet(m, e + 1) = 34 then
-          let next := e + 2;
-          tok(m, next, n + 8, cur, Bit.add(block, Bit.and(cur, 1) + 32), next, hits)
+          tok(m, e + 2, n + 8, cur, Bit.add(block, Bit.and(cur, 1) + 32), e + 2, Bit.and(hits, Bit.sub(hits, 1)))
         else tok(m, e, n + 8, cur, Bit.add(block, 4), s, hits)
       else
       if c != 46 || mode = 11 then tok(m, e, n, cur, 23, s, hits) else
@@ -555,12 +555,27 @@ partial def tok(m: MutBytes, p: u64, n: u64, cur: u64, at: u64, s: u64, hits: u6
       let e := p + Bit.shr(ctz(h), 3);
       let c := byteGet(m, e);
       if c > 32 then tok(m, e, n, cur, Bit.add(block, Bit.and(s, 15)), s, hits) else
-      if c = 10 || c = 13 || c = 9 then tok(m, e + 1, n, cur, at, s, hits) else tok(m, e, n, cur, 22, s, hits)
+      if c = 10 || c = 13 || c = 9 then tok(m, e + 1, n, cur, at, s, Bit.and(hits, Bit.sub(hits, 1))) else tok(m, e, n, cur, 22, s, hits)
     else
     if mode = 7 then
       let c := byteGet(m, p);
       if c = 58 then tok(m, p + 1, n, cur, block, s, hits) else
-      if c <= 32 then tok(m, p, n, cur, Bit.add(block, 10), 7, hits) else tok(m, p, n, cur, 21, s, hits)
+      if c > 32 then tok(m, p, n, cur, 21, s, hits) else
+      let z := byteSet64(m, 1640, 1);
+      tok(m, p, n, cur, Bit.add(block, 10), 7, hits)
+    else
+    if mode = 12 || mode = 13 then
+      -- an escape or a character of two or three bytes in a string
+      let w := byteGet32(m, p);
+      let c := Bit.and(Bit.shr(w, 8), 255);
+      let back := Bit.add(block, mode + 20);
+      let rest := Bit.and(hits, Bit.sub(hits, 1));
+      let after := Bit.and(rest, Bit.sub(rest, 1));
+      if Bit.and(w, 255) = 92 && (c = 34 || c = 92) then tok(m, p + 2, n, cur, back, Bit.or(1152921504606846976, s), after) else
+      if Bit.and(w, 255) = 92 && (c = 110 || c = 116 || c = 114 || c = 98 || c = 102) then tok(m, p + 2, n, cur, back, Bit.or(1152921504606846976, s), rest) else
+      if Bit.and(w, 49376) = 32960 && Bit.and(w, 30) != 0 then tok(m, p + 2, n, cur, back, s, after) else
+      if Bit.and(w, 12632304) = 8421600 && Bit.and(w, 8207) != 0 && Bit.and(w, 8207) != 8205 then tok(m, p + 3, n, cur, back, s, Bit.and(after, Bit.sub(after, 1))) else
+      tok(m, p, n, cur, mode + 6, s, hits)
     else
     let a := byteSet64(m, 16, p);
     let b := byteSet64(m, 24, n);
@@ -571,7 +586,7 @@ partial def tok(m: MutBytes, p: u64, n: u64, cur: u64, at: u64, s: u64, hits: u6
   let c := byteGet(m, p);
   if mode = 4 then
     if c = 44 then
-      if byteGet(m, p + 1) = 34 then tok(m, p + 2, n, cur, Bit.add(block, Bit.and(cur, 1) + 32), p + 2, hits) else
+      if byteGet(m, p + 1) = 34 then tok(m, p + 2, n, cur, Bit.add(block, Bit.and(cur, 1) + 32), p + 2, Bit.and(hits, Bit.sub(hits, 1))) else
       tok(m, p + 1, n, cur, Bit.add(block, Bit.and(cur, 1) * 3), s, hits)
     else
     if c = 93 + Bit.and(cur, 1) * 32 then
@@ -581,9 +596,14 @@ partial def tok(m: MutBytes, p: u64, n: u64, cur: u64, at: u64, s: u64, hits: u6
       let z := byteSet64(m, o + 8, n);
       let y := byteSet64(m, n, Bit.add(p, 8070450532247928832));
       tok(m, p + 1, n + 8, up, if up = 64 then 16 else Bit.add(block, 4), s, hits)
-    else if c <= 32 then tok(m, p, n, cur, Bit.add(block, 10), 4, hits) else tok(m, p, n, cur, 20, s, hits)
-  else if c = 34 then tok(m, p + 1, n, cur, Bit.add(block, if mode < 2 then 32 else 33), p + 1, hits)
-  else if c <= 32 then tok(m, p, n, cur, Bit.add(block, 10), mode, hits)
+    else
+    if c > 32 then tok(m, p, n, cur, 20, s, hits) else
+    let z := byteSet64(m, 1640, 1);
+    tok(m, p, n, cur, Bit.add(block, 10), 4, hits)
+  else if c = 34 then tok(m, p + 1, n, cur, Bit.add(block, if mode < 2 then 32 else 33), p + 1, Bit.and(hits, Bit.sub(hits, 1)))
+  else if c <= 32 then
+    let z := byteSet64(m, 1640, 1);
+    tok(m, p, n, cur, Bit.add(block, 10), mode, hits)
   else if mode > 1 || c = 93 then
     if c = 93 + Bit.and(cur, 1) * 32 && mode = 1 + Bit.and(cur, 1) then
       let o := Bit.and(cur, 1099511627768);
@@ -606,11 +626,11 @@ partial def tok(m: MutBytes, p: u64, n: u64, cur: u64, at: u64, s: u64, hits: u6
   let w := byteGet32(m, p);
   if w = 1702195828 || w = 1819047278 then
     let z := byteSet64(m, n, Bit.add(p, 5764607540214104064));
-    if Bit.and(byteGet32(m, p + 4), 65535) = 8748 then tok(m, p + 6, n + 8, cur, Bit.add(block, Bit.and(cur, 1) + 32), p + 6, hits) else
+    if Bit.and(byteGet32(m, p + 4), 65535) = 8748 then tok(m, p + 6, n + 8, cur, Bit.add(block, Bit.and(cur, 1) + 32), p + 6, Bit.and(hits, Bit.sub(hits, 1))) else
     tok(m, p + 4, n + 8, cur, Bit.add(block, 4), s, hits)
   else if w = 1936482662 && byteGet(m, p + 4) = 101 then
     let z := byteSet64(m, n, Bit.add(p, 5764607544509071360));
-    if Bit.and(byteGet32(m, p + 5), 65535) = 8748 then tok(m, p + 7, n + 8, cur, Bit.add(block, Bit.and(cur, 1) + 32), p + 7, hits) else
+    if Bit.and(byteGet32(m, p + 5), 65535) = 8748 then tok(m, p + 7, n + 8, cur, Bit.add(block, Bit.and(cur, 1) + 32), p + 7, Bit.and(hits, Bit.sub(hits, 1))) else
     tok(m, p + 5, n + 8, cur, Bit.add(block, 4), s, hits)
   else tok(m, p, n, cur, 22, s, hits)
 
@@ -844,6 +864,7 @@ partial def tokenize(m: MutBytes, p: u64, n: u64, cur: u64, mode: u64) : u64
     if Bit.sub(e, s) > 268435455 then 33 else
     let w := cellOf(Bit.shr(r, 40), s, e);
     let z := wr(m, t, if code = 19 then Bit.or(w, 9223372036854775808) else w);
+    let l := if Bit.shr(r, 40) = 2 then set(m, 1640, 1) else 0;
     if top then (let y := byteSet64(m, 16, Bit.add(e, 1)); let x := byteSet64(m, 24, Bit.add(t, 8)); 0) else
     tokenize(m, Bit.add(e, 1), Bit.add(t, 8), c2, if code = 18 then 4 else 7)
   else
@@ -856,6 +877,8 @@ partial def tokenize(m: MutBytes, p: u64, n: u64, cur: u64, mode: u64) : u64
   if r = 0 then 32 else
   if Bit.sub(numPlace(r), at) > 268435455 then 33 else
   let z := wr(m, t, cellOf(numKind(r), at, numPlace(r)));
+  -- there may be a NUL after the number
+  let l := if numKind(r) = 4 || next != numPlace(r) then set(m, 1640, 1) else 0;
   if top then (let y := byteSet64(m, 16, next); let x := byteSet64(m, 24, Bit.add(t, 8)); 0) else
   tokenize(m, next, Bit.add(t, 8), c2, 4)
 
@@ -1530,64 +1553,127 @@ partial def anyDup(m: MutBytes, o: u64, stop: u64, k: u64, kend: u64) : bool
   if k < kend then (if bigDup(m, Bit.sub(k, 16)) then true else if o < stop then anyDup(m, o, stop, 0, 0) else false) else
   if bigDup(m, Bit.sub(at, 16)) then true else anyDup(m, at, stop, 0, 0)
 
--- One pass over the cells [o, stop) of a value: `sum` holds the length of its
--- compact text from bit 16, counting a separator after each value, and below the
--- probe distance. Every object goes through [k, kend) first, which puts a word
--- of its stamp (24 bits) and a fingerprint of the key (40 bits) into a table of
--- 512. Returns 1 when two keys may be the same, or are too many for the table.
--- Bit 8 of the sum is set when jq spells some token differently; bit 9 leaves out
--- the keys.
-partial def sizeScan(m: MutBytes, o: u64, stop: u64, k: u64, kend: u64, stamp: u64, sum: u64, top: u64) : u64
-  requires byteLen(m) >= 65536 && top = byteLen(m) - 65536
-:=
-  if k >= kend then
-    if o >= stop || o > top then sum else
-    let w := byteGet64(m, o);
-    if Bit.and(w, 8070450532247928832) != 6917529027641081856 then
-      -- four bits for each kind of cell: 3 for quotes and separator, 1 for the
-      -- separator alone, 8 for a different spelling
-      let kind := Bit.shr(17695671255040, Bit.and(Bit.shr(w, 58), 28));
-      let longer := Bit.add(Bit.add(sum, Bit.and(Bit.shr(w, 16), 17592185978880)), Bit.and(kind, 196608));
-      sizeScan(m, o + 8, stop, 0, 0, stamp, Bit.or(longer, Bit.and(Bit.shr(kind, 11), 256)), top)
-    else
-    let c := byteGet64(m, o + 8);
-    if c = o + 16 then sizeScan(m, o + 24, stop, 0, 0, stamp, Bit.add(sum, 196608), top) else
-    sizeScan(m, o + 16, stop, o + 16, if Bit.and(w, 4294967296) != 0 && Bit.and(sum, 512) = 0 then c else 0, Bit.add(stamp, 1099511627776), Bit.add(sum, 65536), top)
-  else
-  if k > top || Bit.and(sum, 64) != 0 then 1 else
-  let w := byteGet64(m, k);
-  let s := Bit.and(w, 4294967295);
-  let n := Bit.and(Bit.shr(w, 32), 268435455);
-  if s > top || s < 8 || Bit.shr(w, 60) != 8 then 1 else
-  let e := s + n;
-  if e > top || e < 8 then 1 else
-  let tail := byteGet64(m, e - 8);
-  let x := if n < 8 then Bit.shr(Bit.shr(tail, 1), Bit.and(63 - n * 8, 63)) else Bit.xor(byteGet64(m, s), Bit.mul(tail, 14029467366897019727));
-  let f := Bit.mul(Bit.add(x, n), 11400714819323198485);
-  let at := Bit.add(4096, Bit.mul(Bit.and(Bit.add(Bit.shr(f, 55), Bit.and(sum, 63)), 511), 8));
-  let old := Bit.xor(byteGet64(m, at), stamp);
-  let print := Bit.shr(f, 24);
-  if old = print then 1 else
-  if old < 1099511627776 then sizeScan(m, o, stop, k, kend, stamp, Bit.add(sum, 1), top) else
-  let a := byteSet64(m, at, Bit.xor(stamp, print));
-  let next := Bit.and(sum, 18446744073709551360);
-  if Bit.and(byteGet64(m, k + 8), 8070450532247928832) = 6917529027641081856 then
-    sizeScan(m, o, stop, Bit.add(byteGet64(m, k + 16), 8), kend, stamp, next, top)
-  else sizeScan(m, o, stop, k + 16, kend, stamp, next, top)
+-- The key texts of objects without duplicate keys, 16 of them, 1280 bytes each. An
+-- object with the same keys in the same order as one of these needs no table. For
+-- each key there is the upper half of its cell, the first 8 bytes of its text, a mask
+-- for those that count, and the rest of the text in words, of which the last one ends
+-- with the text; then 0 and the size that the cells of such an object have when it
+-- has no container in it, or 0.
+def SHAPES() : u64 := 77824
 
--- Length of the compact text of the cells [o, stop) plus one, 2^63 if jq spells
--- some of it differently, or 0 if there may be an object with a duplicate key.
--- 1544 H_SIZESTAMP
-partial def sizeUnique(m: MutBytes, o: u64, stop: u64) : u64
+-- What follows the first word of a key of n > 8 bytes at q: where the next one is,
+-- and from bit 32 the bytes from there on.
+def keyRest(q: u64, n: u64) : u64 :=
+  if n < 16 then Bit.add(Bit.add(q, n), 34359738360) else Bit.add(Bit.add(q, 8), Bit.shl(Bit.sub(n, 8), 32))
+
+-- Compares the keys of the object whose children are [o, stop) with those at h, or
+-- with the place their first two lengths and first byte choose if h is 0. s is where
+-- it is in a long key, as `keyRest` says. Returns 0 when they differ, or one more
+-- than the size of the cells for an object without containers.
+partial def shapeSame(m: MutBytes, o: u64, stop: u64, h: u64, s: u64) : u64
   requires byteLen(m) >= 65536 :=
-  let stamp := byteGet64(m, 1544);
-  let a := byteSet64(m, 1544, Bit.add(stamp, Bit.shl(Bit.sub(stop, o), 37)));
-  let sum := sizeScan(m, o, stop, 0, 0, stamp, 0, byteLen(m) - 65536);
-  if Bit.and(sum, 256) != 0 then 9223372036854775808 else Bit.shr(sum, 16)
+  if o > byteLen(m) - 65536 || h > byteLen(m) - 65536 then 0 else
+  if s != 0 then
+    let q := Bit.and(s, 4294967295);
+    if q > byteLen(m) - 65536 then 0 else
+    if byteGet64(m, q) != byteGet64(m, h) then 0 else
+    let left := Bit.shr(s, 32);
+    if left = 8 then shapeSame(m, o, stop, h + 8, 0) else
+    let step := if left < 16 then Bit.sub(left, 8) else 8;
+    shapeSame(m, o, stop, h + 8, Bit.sub(Bit.add(s, step), Bit.shl(step, 32)))
+  else
+  if o >= stop then (if h = 0 || byteGet64(m, h) != 0 then 0 else Bit.add(byteGet64(m, h + 8), 1)) else
+  let w := byteGet64(m, o);
+  let q := Bit.and(w, 4294967295);
+  if q > byteLen(m) - 65536 then 0 else
+  if h = 0 then
+    let x := Bit.add(Bit.mul(Bit.add(Bit.shr(w, 32), byteGet(m, q)), 7), Bit.shr(byteGet64(m, o + 16), 32));
+    shapeSame(m, o, stop, Bit.add(77824, Bit.mul(Bit.and(x, 15), 1280)), 0)
+  else
+  if Bit.shr(w, 32) != byteGet64(m, h) then 0 else
+  if Bit.and(Bit.xor(byteGet64(m, q), byteGet64(m, h + 8)), byteGet64(m, h + 16)) != 0 then 0 else
+  let n := Bit.and(Bit.shr(w, 32), 268435455);
+  let next := if Bit.shr(byteGet64(m, o + 8), 60) = 6 then Bit.add(byteGet64(m, o + 16), 8) else o + 16;
+  shapeSame(m, next, stop, h + 24, if n <= 8 then 0 else keyRest(q, n))
+
+-- The next container among the cells [o, stop), or stop. `mask` is 7 * 2^60, plus
+-- 2^32 for objects only. The second cell of a container is an offset, which looks
+-- like a string here.
+partial def nextOpen(m: MutBytes, o: u64, stop: u64, mask: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if o >= stop || o > byteLen(m) - 65536 then stop else
+  if Bit.and(byteGet64(m, o), mask) = Bit.sub(mask, 1152921504606846976) then o else nextOpen(m, o + 8, stop, mask)
+
+-- Writes the keys of the children [o, stop) to the place `at` from h on, or leaves
+-- it empty when they are too long.
+partial def shapeKeep(m: MutBytes, o: u64, stop: u64, at: u64, h: u64, s: u64, size: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if o > byteLen(m) - 65536 || h > byteLen(m) - 65536 || at > byteLen(m) - 65536 || h > Bit.add(at, 1248) then wr(m, at, 1) else
+  if s != 0 then
+    let left := Bit.shr(s, 32);
+    let z := byteSet64(m, h, rd(m, Bit.and(s, 4294967295)));
+    if left = 8 then shapeKeep(m, o, stop, at, h + 8, 0, size) else
+    let step := if left < 16 then Bit.sub(left, 8) else 8;
+    shapeKeep(m, o, stop, at, h + 8, Bit.sub(Bit.add(s, step), Bit.shl(step, 32)), size)
+  else
+  if o >= stop then (let z := byteSet64(m, h, 0); byteSet64(m, h + 8, size)) else
+  let w := byteGet64(m, o);
+  let q := Bit.and(w, 4294967295);
+  let n := Bit.and(Bit.shr(w, 32), 268435455);
+  let a := byteSet64(m, h, Bit.shr(w, 32));
+  let b := byteSet64(m, h + 8, rd(m, q));
+  let c := byteSet64(m, h + 16, if n >= 8 then 18446744073709551615 else sub(Bit.shl(1, n * 8), 1));
+  shapeKeep(m, cellNext(m, o + 8), stop, at, h + 24, if n <= 8 then 0 else keyRest(q, n), size)
+
+-- Whether the object whose children are [o, stop) has no duplicate key for sure: 0
+-- if not, 1 if so, 2 if it has no containers either.
+partial def distinctKeys(m: MutBytes, o: u64, stop: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if o >= stop then 2 else
+  let same := shapeSame(m, o, stop, 0, 0);
+  if same != 0 then (if Bit.add(o, Bit.sub(same, 1)) = stop then 2 else 1) else
+  if anyDup(m, 0, 0, o, stop) then 0 else
+  let w := rd(m, o);
+  let x := Bit.add(Bit.mul(Bit.add(Bit.shr(w, 32), rb(m, Bit.and(w, 4294967295))), 7), Bit.shr(rd(m, Bit.add(o, 16)), 32));
+  let at := Bit.add(SHAPES(), Bit.mul(Bit.and(x, 15), 1280));
+  let z := shapeKeep(m, o, stop, at, at, 0, if nextOpen(m, o, stop, 8070450532247928832) < stop then 0 else Bit.sub(stop, o));
+  1
+
+-- Whether no object among the cells [o, stop) has a duplicate key, for sure.
+partial def allDistinct(m: MutBytes, o: u64, stop: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  let c := nextOpen(m, o, stop, 8070450536542896128);
+  if c >= stop then true else
+  let end := rd(m, Bit.add(c, 8));
+  let d := distinctKeys(m, Bit.add(c, 16), end);
+  if d = 0 then false else allDistinct(m, if d = 2 then Bit.add(end, 8) else Bit.add(c, 16), stop)
+
+-- The length of the compact text of the cells [o, stop) from bit 16 on, counting a
+-- separator after each value. Bit 8 is set when jq spells some token differently.
+partial def sizeScan(m: MutBytes, o: u64, stop: u64, sum: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if o >= stop || o > byteLen(m) - 65536 then sum else
+  let w := byteGet64(m, o);
+  if Bit.and(w, 8070450532247928832) != 6917529027641081856 then
+    -- four bits for each kind of cell: 3 for quotes and separator, 1 for the
+    -- separator alone, 8 for a different spelling
+    let kind := Bit.shr(17695671255040, Bit.and(Bit.shr(w, 58), 28));
+    let longer := Bit.add(Bit.add(sum, Bit.and(Bit.shr(w, 16), 17592185978880)), Bit.and(kind, 196608));
+    sizeScan(m, o + 8, stop, Bit.or(longer, Bit.and(Bit.shr(kind, 11), 256)))
+  else
+  if byteGet64(m, o + 8) = o + 16 then sizeScan(m, o + 24, stop, Bit.add(sum, 196608)) else sizeScan(m, o + 16, stop, Bit.add(sum, 65536))
+
+-- Length of the compact text of the container with the cells [o, stop) plus one, 2^63
+-- if jq spells some of it differently.
 partial def sizeOnly(m: MutBytes, o: u64, stop: u64) : u64
   requires byteLen(m) >= 65536 :=
-  let sum := sizeScan(m, o, stop, 0, 0, 0, 512, byteLen(m) - 65536);
+  if byteGet64(m, 1640) = 0 then Bit.add(Bit.sub(cellAt(rd(m, Bit.sub(stop, 8))), cellAt(rd(m, o))), 2) else
+  let sum := sizeScan(m, o, stop, 0);
   if Bit.and(sum, 256) != 0 then 9223372036854775808 else Bit.shr(sum, 16)
+-- The same, or 0 if there may be an object with a duplicate key.
+partial def sizeUnique(m: MutBytes, o: u64, stop: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if allDistinct(m, o, stop) then sizeOnly(m, o, stop) else 0
 
 -- A tape container copied to the heap, one level deep. Large ones are remembered
 -- until the record ends, so indexing one in a loop does not rescan it.
@@ -1613,7 +1699,7 @@ partial def forceNew(m: MutBytes, c: u64) : u64
   let stop := rd(m, Bit.add(c, 8));
   let n := countCells(m, first, stop, 0);
   if isObjCell(rd(m, c)) then
-    let dup := anyDup(m, 0, 0, first, stop);
+    let dup := distinctKeys(m, first, stop) = 0;
     let o := objNew(m, Bit.shr(n, 1));
     fillObj(m, first, stop, objVal(o), dup)
   else
@@ -1663,7 +1749,7 @@ partial def lenOf(m: MutBytes, v: u64) : u64
   let c := offOf(v);
   let n := countCells(m, add(c, 16), rd(m, add(c, 8)), 0);
   if !isObjCell(rd(m, c)) then n else
-  if anyDup(m, 0, 0, add(c, 16), rd(m, add(c, 8))) then rd(m, offOf(force(m, v))) else Bit.shr(n, 1)
+  if distinctKeys(m, add(c, 16), rd(m, add(c, 8))) = 0 then rd(m, offOf(force(m, v))) else Bit.shr(n, 1)
 
 -- The value an object has for the key s, or V_NONE.
 partial def fieldOf(m: MutBytes, v: u64, s: u64) : u64
@@ -2337,7 +2423,7 @@ partial def putTape(m: MutBytes, v: u64, o: u64, depth: u64, f: u64) : u64
   let lim := cellNext(m, c);
   let sorted := Bit.and(f, 16) != 0;
   if sub(lim, c) >= Bit.mul(sub(256, depth), 24) && add(depth, cellDepth(m, c, lim, 0, 0)) > 256 then 0 else
-  if !sorted && anyDup(m, c, lim, 0, 0) then 0 else
+  if !sorted && !allDistinct(m, c, lim) then 0 else
   let t := if sorted then sortedTape(m, c, lim) else c;
   if full(m) then NONE() else
   let a := setStep(m, f);
@@ -8830,6 +8916,8 @@ partial def gather(m: MutBytes) : u64
   let top := get(m, 48);
   let d := set(m, 48, align8(lim));
   let end := prune(m, get(m, 1504), tape, lim, tape);
+  -- the separators do not stay in the text
+  let l := set(m, 1640, 1);
   let e := set(m, 48, align8(add(takeText(m, tape, end, end), 8)));
   let kept := arrPush(m, list, tapeVal(m, tape));
   if full(m) then (let z := set(m, 48, top); 3) else
@@ -8844,6 +8932,7 @@ partial def nextDoc(m: MutBytes) : u64
   let tape := byteGet64(m, 192);
   let a := byteSet64(m, 512, byteGet64(m, 176));
   let b := byteSet64(m, 520, byteGet64(m, 184));
+  let l := byteSet64(m, 1640, 0);
   let r := tokenizeAt(m, start, tape);
   if r != 0 then r else
   let next := byteGet64(m, 16);
@@ -9763,7 +9852,7 @@ partial def runEach(m: MutBytes, pc: u64, w: u64, acc: u64, fp: u64) : u64
       if full(m) then (let z := rewind(m, heap); leave(m, 3, pc, acc, fp)) else go(m, 2, 0, fp)
     else
     let c := offOf(acc);
-    let flat := tagOf(acc) = 65534 && !(isObjCell(rd(m, c)) && anyDup(m, 0, 0, add(c, 16), rd(m, add(c, 8))));
+    let flat := tagOf(acc) = 65534 && (!isObjCell(rd(m, c)) || distinctKeys(m, add(c, 16), rd(m, add(c, 8))) != 0);
     let v := shared(if flat then acc else force(m, acc));
     if full(m) then (let z := rewind(m, heap); leave(m, 3, pc, acc, fp)) else
     let first := if flat then add(c, 16) else 0;
@@ -9919,7 +10008,7 @@ partial def runRest(m: MutBytes, pc: u64, w: u64, acc: u64, fp: u64) : u64
     -- the cells of a value are in the order `..` gives its parts
     let heap := byteGet64(m, 48);
     let lim := cellNext(m, offOf(acc));
-    let dup := anyDup(m, offOf(acc), lim, 0, 0);
+    let dup := !allDistinct(m, offOf(acc), lim);
     if full(m) then (let z := rewind(m, heap); leave(m, 3, pc, acc, fp)) else
     if dup then go(m, next, acc, fp) else
     if pushFork(m, fp, FK_WALK(), b, acc, Bit.add(offOf(acc), 16), Bit.sub(lim, 8)) = 0 then leave(m, 7, pc, acc, fp) else go(m, b, acc, fp)
@@ -10019,24 +10108,21 @@ partial def outByte(m: MutBytes, c: u64) : u64
   let z := wb(m, o, c);
   set(m, 72, add(o, 1))
 
--- Copies rows of 32 bytes from [p, stop) to w, up to one with a DEL in it, which
--- jq escapes. Returns where it stopped. The last two arguments repeat 1 and 128
--- in each byte.
-partial def copyRows(m: MutBytes, p: u64, stop: u64, w: u64, one: u64, top: u64) : u64
+-- Copies rows of 64 bytes from [p, stop) to w, up to one with a DEL in it, which
+-- jq escapes. Returns where it stopped.
+partial def copyRows(m: MutBytes, p: u64, stop: u64, w: u64) : u64
   requires byteLen(m) >= 65536 :=
-  if p >= stop || p > byteLen(m) - 32 || w > byteLen(m) - 32 then p else
-  let a := byteGet64(m, p);
-  let b := byteGet64(m, p + 8);
-  let ab := Bit.or(Bit.and(Bit.add(a, one), Bit.xor(a, 18446744073709551615)), Bit.and(Bit.add(b, one), Bit.xor(b, 18446744073709551615)));
-  let y := byteSet64(m, w, a);
-  let z := byteSet64(m, w + 8, b);
-  let c := byteGet64(m, p + 16);
-  let d := byteGet64(m, p + 24);
-  let cd := Bit.or(Bit.and(Bit.add(c, one), Bit.xor(c, 18446744073709551615)), Bit.and(Bit.add(d, one), Bit.xor(d, 18446744073709551615)));
-  if Bit.and(Bit.or(ab, cd), top) != 0 then p else
-  let u := byteSet64(m, w + 16, c);
-  let v := byteSet64(m, w + 24, d);
-  copyRows(m, p + 32, stop, w + 32, one, top)
+  if p >= stop || p > byteLen(m) - 64 || w > byteLen(m) - 64 then p else
+  if byteEqMask(m, p, 127) != 0 then p else
+  let a := byteSet64(m, w, byteGet64(m, p));
+  let b := byteSet64(m, w + 8, byteGet64(m, p + 8));
+  let c := byteSet64(m, w + 16, byteGet64(m, p + 16));
+  let d := byteSet64(m, w + 24, byteGet64(m, p + 24));
+  let e := byteSet64(m, w + 32, byteGet64(m, p + 32));
+  let f := byteSet64(m, w + 40, byteGet64(m, p + 40));
+  let g := byteSet64(m, w + 48, byteGet64(m, p + 48));
+  let h := byteSet64(m, w + 56, byteGet64(m, p + 56));
+  copyRows(m, p + 64, stop, w + 64)
 
 -- Goes on with the value being printed: 0 done, 1 buffer full, 3 out of memory.
 partial def emitMore(m: MutBytes) : u64
@@ -10059,8 +10145,8 @@ partial def emitMore(m: MutBytes) : u64
   let start := byteGet64(m, 72);
   let from := byteGet64(m, 624);
   let to := byteGet64(m, 632);
-  let rows := if mode != 1 || start > OUT_FULL() || to < from then 0 else Bit.and(minu(to - from, Bit.sub(Bit.add(OUT_FULL(), 4096), start)), 18446744073709551584);
-  let rest := if rows = 0 then from else copyRows(m, from, Bit.add(from, rows), start, 72340172838076673, 9259542123273814144);
+  let rows := if mode != 1 || start > OUT_FULL() || to < from then 0 else Bit.and(minu(to - from, Bit.sub(Bit.add(OUT_FULL(), 4096), start)), 18446744073709551552);
+  let rest := if rows = 0 then from else copyRows(m, from, Bit.add(from, rows), start);
   let code := tapeEmit(m, byteGet64(m, 584), Bit.add(start, Bit.sub(rest, from)), stop, byteGet64(m, 608), mode, rest, to);
   let o := byteGet64(m, 592);
   let a := byteSet64(m, 72, o);
@@ -10145,8 +10231,10 @@ partial def emitValue(m: MutBytes, v: u64) : u64
     let z := byteSet64(m, 72, o);
     emitTape(m, t, byteGet64(m, 1432), 0, 0, 0)
   else
-  let size := if lim != 0 && f = 0 then sizeUnique(m, c, lim) else 0;
-  if size != 0 || lim != 0 && f < 16 && !anyDup(m, c, lim, 0, 0) then
+  let sized := byteGet64(m, 1624) = v;
+  let forget := byteSet64(m, 1624, 0);
+  let size := if lim = 0 || f != 0 then 0 else if sized then byteGet64(m, 1632) else sizeUnique(m, c, lim);
+  if size != 0 || lim != 0 && f < 16 && allDistinct(m, c, lim) then
     let z := byteSet64(m, 72, o);
     let from := cellAt(rd(m, c));
     let stop := Bit.add(cellAt(rd(m, Bit.sub(lim, 8))), 1);
@@ -10188,9 +10276,21 @@ partial def emitPlain(m: MutBytes, v: u64, o: u64) : u64
     if k = 3 || k = 0 && raw then (let z := copyOver(m, p, o, n); Bit.add(o, n)) else
     if raw then 0 else
     let stop := Bit.add(Bit.add(p, n), 1);
-    if copyRows(m, Bit.sub(p, 1), stop, o, 72340172838076673, 9259542123273814144) < stop then 0 else Bit.add(Bit.add(o, n), 2)
+    if copyRows(m, Bit.sub(p, 1), stop, o) < stop then 0 else Bit.add(Bit.add(o, n), 2)
   else
   if v < 18444773748872577024 then putDouble(m, o, v) else
+  if tag = 65534 && byteGet64(m, 1120) = 0 then
+    -- a value whose text is compact already is copied
+    let c := offOf(v);
+    let lim := cellNext(m, c);
+    let size := sizeUnique(m, c, lim);
+    let from := cellAt(rd(m, c));
+    let stop := Bit.add(from, Bit.sub(size, 1));
+    if Bit.sub(size, 1) < 4000 && Bit.add(cellAt(rd(m, Bit.sub(lim, 8))), 1) = stop && copyRows(m, from, stop, o) >= stop then Bit.add(o, Bit.sub(size, 1)) else
+    let y := byteSet64(m, 1624, v);
+    let z := byteSet64(m, 1632, size);
+    0
+  else
   if tag != 65529 then 0 else
   let z := wr(m, o, if v = V_NULL() then 1819047278 else if v = V_TRUE() then 1702195828 else 435728179558);
   Bit.add(o, if v = V_FALSE() then 5 else 4)
@@ -10199,6 +10299,7 @@ partial def emitPlain(m: MutBytes, v: u64, o: u64) : u64
 -- for anything special. `mode` 0 takes the next record, 1 goes on after `run`
 -- returned r. Returns the state for `pump` to go on in: 2, 5, or 16 + r.
 -- 1616 H_FLOW: 0 not known yet, 1 this way, 2 not
+-- 1624 H_SIZED: value whose size is in the next cell already
 partial def records(m: MutBytes, mode: u64, r: u64) : u64
   requires byteLen(m) >= 65536 :=
   if mode = 1 then
@@ -10218,6 +10319,7 @@ partial def records(m: MutBytes, mode: u64, r: u64) : u64
   let p := byteGet64(m, 168);
   let a := byteSet64(m, 512, byteGet64(m, 176));
   let b := byteSet64(m, 520, byteGet64(m, 184));
+  let y := byteSet64(m, 1640, 0);
   let q := if rb(m, p) = 10 then Bit.add(p, 1) else p;
   if (if rb(m, q) = 123 then tokenize(m, q, tape, 64, 0) else tokenizeAt(m, q, tape)) != 0 then 5 else
   let heap := byteGet64(m, 24);
