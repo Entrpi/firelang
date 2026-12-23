@@ -10,8 +10,8 @@
 -- where there is one and scans the directory itself where there is not, so what the workers could
 -- not do (no room left, an error) is never missing from the output, and never different.
 
--- cfg: 32 words of settings, then the root paths and --exclude patterns in command-line order:
--- a tag byte (`r` or `p`), the string and a NUL. The settings, by word:
+-- cfg: 32 words of settings, then the --exclude patterns and the root paths, each a tag byte (`p` or
+-- `r`), the string and a NUL. The settings, by word:
 def cBlock() : u64 := 0        -- bytes per printed unit
 def cHuman() : u64 := 1        -- 0, or the autoscale base: 1024 (-h) or 1000 (--si)
 def cSuffix() : u64 := 2       -- up to three suffix bytes packed little-endian (`-BM` prints 4M)
@@ -38,6 +38,7 @@ def cSkipArg() : u64 := 22     -- the last option used the next argument as its 
 def cBits() : u64 := 23        -- the settings the walk needs, as the bits below
 def cThreads() : u64 := 24     -- from -j; 0: choose
 def cPosix() : u64 := 25       -- GNU du and POSIXLY_CORRECT is set
+def cRootsAt() : u64 := 26     -- where the patterns end; a worker needs nothing after that
 def cBase() : u64 := 256
 
 -- The settings the walk looks at for every directory or entry, as one word of bits. The two
@@ -69,6 +70,7 @@ def aSerial() : u64 := 6       -- 1: no more scanning ahead
 def aUsed() : u64 := 7         -- where in `ahead` the next block may go
 def aScans() : u64 := 8        -- directories this thread scanned since the last scan ahead
 def aOpened() : u64 := 9       -- what openDir gave for the record that was opened last
+def aSorts() : u64 := 10       -- what sortsHere says about the directory that is being scanned
 def aBase() : u64 := 12
 
 -- Frame fields. fNext and fEnd are words of the arena or, with fAhead, of `ahead`.
@@ -359,6 +361,9 @@ partial def seenAdd(seen: ByteBuf, dev: u64, ino: u64) : ByteBuf :=
   let s1 := byteBufSet64(byteBufSet64(s, at / 8, key), at / 8 + 1, dev);
   byteBufSet64(byteBufSet64(s1, 0, Bit.add(count, 1)), 1, 1)
 
+partial def isSeen(seen: Bytes, dev: u64, ino: u64) : bool :=
+  Bit.and(seenFind(seen, if ino = none() then ino else ino + 1, dev), 1) != 0
+
 -- --exclude patterns: fnmatch with no flags, so `*` and `?` also match `/` and a leading dot.
 
 def inClass(c: u64, name: u64) : bool :=
@@ -487,9 +492,9 @@ partial def isBroken(p: Bytes, i: u64, end: u64, wild: bool) : bool :=
 
 -- Whether --exclude leaves out `path`. No match starts before `start`, which is 0 or after a slash.
 partial def isExcluded(cfg: Bytes, off: u64, path: Bytes, start: u64) : bool :=
-  if off >= byteLen(cfg) then false else
+  if off >= byteLen(cfg) || byteGet(cfg, off) != 112 then false else
   let end := nulFrom(cfg, off);
-  let quick := if byteGet(cfg, off) = 112 then endMatch(cfg, off + 1, end, path, byteLen(path)) else 0;
+  let quick := endMatch(cfg, off + 1, end, path, byteLen(path));
   if quick = 2 || (quick = 1 && matchesFrom(cfg, off + 1, end, path, start) && !isBroken(cfg, off + 1, end, false)) then true
   else if end >= byteLen(cfg) then false
   else isExcluded(cfg, end + 1, path, start)
@@ -676,9 +681,9 @@ partial def mayPass(p: Bytes, i: u64, end: u64, s: Bytes, at: u64, n: u64) : boo
 
 -- The same for any of the patterns in cfg from byte `off` on.
 partial def anyMayPass(cfg: Bytes, off: u64, s: Bytes, at: u64, n: u64) : bool :=
-  if off >= byteLen(cfg) then false else
+  if off >= byteLen(cfg) || byteGet(cfg, off) != 112 then false else
   let end := nulFrom(cfg, off);
-  if byteGet(cfg, off) = 112 && mayPass(cfg, off + 1, end, s, at, n) then true
+  if mayPass(cfg, off + 1, end, s, at, n) then true
   else if end >= byteLen(cfg) then false
   else anyMayPass(cfg, end + 1, s, at, n)
 
@@ -928,22 +933,23 @@ partial def isUnsorted(mounts: Bytes, i: u64, device: Bytes) : bool :=
     let t := afterDash(mounts, i);
     equalAt(mounts, t, lit("tmpfs "), 0) || equalAt(mounts, t, lit("devtmpfs "), 0) || equalAt(mounts, t, lit("nfs"), 0) || equalAt(mounts, t, lit("lustre "), 0)
 
--- Whether GNU du sorts the open directory `fd`, in which there are `n` names or none() after an error.
--- With -L it does so on every filesystem.
-partial def isSorted(fd: u64, n: u64, bits: u64) : bool uses [Io] :=
-  if n <= sortsAbove() || n = none() || isMac() then false else
-  if Bit.and(bits, bFollow()) != 0 then true else
+-- Whether GNU du sorts the open directory `fd`, in which there are `n` names or none() after an error:
+-- 0 no, 1 yes, 2 yes unless the table of mounts, which could not be opened, says otherwise. With -L it
+-- does so on every filesystem.
+partial def sortsHere(fd: u64, n: u64, bits: u64) : u64 uses [Io] :=
+  if n <= sortsAbove() || n = none() || isMac() then 0 else
+  if Bit.and(bits, bFollow()) != 0 then 1 else
   let st := statNew();
   let e := statFd(fd, mutStat(st));
   let table := openRead(lit("/proc/self/mountinfo"));
-  if e != 0 || table = none() then true else
+  if table = none() then 2 else
   let mounts := readAll(table, byteBuf(0));
   let c := closeFd(table);
   let dev := statDev(st);
   let major := Bit.or(Bit.and(Bit.shr(dev, 8), 4095), Bit.shl(Bit.shr(dev, 44), 12));
   let minor := Bit.or(Bit.and(dev, 255), Bit.and(Bit.shr(dev, 12), 4294967040));
   let device := push(appendU64(push(appendU64(push(byteBuf(0), 32), major), 58), minor), 32);
-  !isUnsorted(byteBufBytes(mounts), 0, byteBufBytes(device))
+  if e = 0 && isUnsorted(byteBufBytes(mounts), 0, byteBufBytes(device)) then 0 else 1
 
 -- The options for scanning such a directory: every entry that needs a record gets its own, with the
 -- inode.
@@ -967,17 +973,43 @@ partial def scanSorted(arena: ByteBuf, names: Bytes, at: u64, left: u64, fd: u64
   let b := scanned(byInode(a, from, left), all, 0);
   if left <= sortedAtOnce() then b else scanSorted(b, names, end, left - sortedAtOnce(), fd, dev, cfg, path)
 
--- The unit of work: append the records of the open directory `d`, whose descriptor is `fd`, to
--- the arena, set aSum to the total of the entries that need no record and aScanErr to an error
--- id or 0. It depends on nothing but the directory, its path and the options, so directories can be
--- scanned in any order and by any worker that has its own arena.
-partial def scanDir(arena: ByteBuf, d: u64, fd: u64, bits: u64, dev: u64, cfg: Bytes, path: Bytes) : ByteBuf uses [Io, Dir] :=
+def frameField(arena: Bytes, f: u64, field: u64) : u64 := word(arena, Bit.mul(Bit.add(f, field), 8))
+
+-- Close the directories that the walk keeps open in frame `f` and below, so that the paths are relative
+-- to Io.cwd again.
+partial def closeFrames(arena: ByteBuf, f: u64) : ByteBuf uses [Io, Dir] :=
+  if f = 0 || f > 2199023255551 || f * 8 + 120 > byteBufLen(arena) then arena else
+  let d := byteBufGet64(arena, f + fDir());
+  let c := if d != none() then closeDir(d) else 0;
+  let prev := byteBufGet64(arena, f + fPrev());
+  let a := byteBufSet64(byteBufSet64(arena, f + fDir(), none()), f + fFd(), Io.cwd);
+  closeFrames(byteBufSet64(a, f + fFdPath(), 0), prev)
+
+-- Set aSorts for the new frame `f` of the walk. If too many files are open to look at the table of
+-- mounts, close the directories above.
+partial def noteSorted(arena: ByteBuf, f: u64, fd: u64, n: u64, bits: u64) : ByteBuf uses [Io, Dir] :=
+  let first := sortsHere(fd, n, bits);
+  let above := frameField(byteBufBytes(arena), f, fPrev());
+  let a := if first = 2 then closeFrames(arena, above) else arena;
+  if f > 2199023255551 || f * 8 + 120 > byteBufLen(a) then a else
+  -- A frame without a directory of its own uses one of those.
+  let own := first != 2 || byteBufGet64(a, f + fDir()) != none();
+  let b := if own then a else byteBufSet64(byteBufSet64(a, f + fFd(), Io.cwd), f + fFdPath(), 0);
+  byteBufSet64(b, aSorts(), if first = 2 then sortsHere(fd, n, bits) else first)
+
+-- The unit of work: append the records of the open directory `d`, whose descriptor is `fd` and whose
+-- frame is `f`, to the arena, set aSum to the total of the entries that need no record and aScanErr to
+-- an error id or 0. What it finds depends on nothing but the directory, its path and the options, so
+-- workers can do the same in any order, each with its own arena.
+partial def scanDir(arena: ByteBuf, f: u64, d: u64, fd: u64, bits: u64, dev: u64, cfg: Bytes, path: Bytes) : ByteBuf uses [Io, Dir] :=
   if isStream(d) then scanBatches(arena, d, 0, bits, dev)
   else
     let names := byteBuf(0);
     let got := readNames(fd, mutBuf(names));
-    let a := scanned(arena, 0, if got = none() && !isRemoved(fd) then 12 else 0);
-    let small := got <= sortsAbove() || !isSorted(fd, got, bits);
+    let large := got > sortsAbove() && got != none();
+    let noted := if large then noteSorted(arena, f, fd, got, bits) else arena;
+    let a := scanned(noted, 0, if got = none() && !isRemoved(fd) then 12 else 0);
+    let small := !large || wordAt(byteBufBytes(a), aSorts()) = 0;
     if small && Bit.and(bits, bPatterns() + bText()) = 0 then scanNames(a, names, 0, fd, 0, bits, dev, 0)
     else if small then scanList(a, names, fd, bits, dev, cfg, path) else
     let b := scanSorted(a, byteBufBytes(names), 0, got, fd, dev, cfg, path);
@@ -1053,12 +1085,14 @@ def addWaiting(arena: ByteBuf, n: u64) : ByteBuf :=
 -- entry with partBit() stands for one part of them: 2^32 times where the list is, plus the number
 -- of the part. Each part becomes a block, and bNext links them in the order of the names. If the
 -- directory has to be sorted, there is one more block instead, with the records of all parts in the
--- right order. Those of its directories have claimedBit() plus the place of the first copy, which
--- is where the workers note the result.
+-- right order. Those of its directories have copyBit() plus the place of the first copy, which is
+-- where the workers note the result.
 --
 -- With bHashAll a directory may be found by several names, or below itself through a link. The
--- first record of it that a worker scans is noted in a table; the others get claimedBit() plus
--- where that one is. The table holds the number of the run above the place, so it is never cleared.
+-- first record of it that a worker scans is noted in a table, and the others are left out. If the
+-- walk comes to one of those first, it scans the directory itself: what was found by one name does not
+-- hold for another, because --exclude looks at the path and other things can be mounted below it. The
+-- table holds the number of the run above the place of the record, so it is never cleared.
 
 def hTaken() : u64 := 8        -- the next slot to read
 def hQueued() : u64 := 16      -- the next slot to write
@@ -1075,7 +1109,7 @@ def queueAt() : u64 := 64
 def queueEnd() : u64 := 524352  -- where the table starts, which has 524,288 words as well
 def blocksAt() : u64 := 1048640
 def roomWords() : u64 := 8388608
-def claimedBit() : u64 := 4294967296
+def copyBit() : u64 := 4294967296
 def over() : u64 := 1
 
 -- Block fields. The last three are only kept with bTotals.
@@ -1200,13 +1234,11 @@ partial def claim(c: Atomics, rec: u64, slot: u64, tries: u64) : bool uses [Atom
   let other := Bit.and(have, 4294967295);
   let same := loadAt(c, Bit.add(other, rIno())) = loadAt(c, Bit.add(rec, rIno()))
               && loadAt(c, Bit.add(other, rDev())) = loadAt(c, Bit.add(rec, rDev()));
-  if !same then claim(c, rec, Bit.add(slot, 1), tries - 1) else
-  let w := storeAt(c, Bit.add(rec, rScan()), Bit.or(claimedBit(), other));
-  false
+  if same then false else claim(c, rec, Bit.add(slot, 1), tries - 1)
 
 -- Where the block for a record with `scan` in its rScan field is, or 0.
-partial def blockOf(ahead: View, scan: u64) : u64 :=
-  if scan < claimedBit() then scan else blockOf(ahead, wordOf(ahead, Bit.add(scan - claimedBit(), rScan())))
+def blockOf(ahead: View, scan: u64) : u64 :=
+  if scan < copyBit() then scan else wordOf(ahead, Bit.add(scan - copyBit(), rScan()))
 
 -- Open the directory of an entry. An error is left to the walk, which will find it as well.
 partial def openEntry(c: Atomics, top: Bytes, cfg: Bytes, entry: u64, bits: u64) : u64 uses [Atomic, Io, Dir] requires len(c) > 1048640 :=
@@ -1308,13 +1340,15 @@ partial def pushParts(stack: ByteBuf, list: u64, part: u64) : ByteBuf :=
   if part = 0 || byteBufLen(stack) > 17592180000000 then stack else
   pushParts(byteBufPush64(stack, Bit.or(partBit(), Bit.or(Bit.shl(list, 32), part - 1))), list, part - 1)
 
--- Share out the `n` names of the open directory `d`. Closes it if there is no room for them.
+-- Share out the `n` names of the open directory `d`. Closes it if there is no room for them, or if only
+-- the walk can find out whether it has to be sorted.
 partial def splitNames(c: Atomics, stack: ByteBuf, names: Bytes, n: u64, entry: u64, d: u64, own: u64, bits: u64) : ByteBuf uses [Atomic, Io, Dir]
   requires len(c) > 64
 :=
   let words := byteLen(names) / 8;
   let table := Bit.add(Bit.mul(ceilDiv(n, partNames()), 2), 1);
-  let list := reserve(c, Bit.add(Bit.add(lTable(), table), words));
+  let sorts := sortsHere(dirFd(d), n, bits);
+  let list := if sorts = 2 then 0 else reserve(c, Bit.add(Bit.add(lTable(), table), words));
   if list = 0 then (let e := closeDir(d); stack) else
   let base := Bit.add(Bit.add(list, lTable()), table);
   let parts := storeNames(c, names, 0, list, base, 0);
@@ -1324,7 +1358,7 @@ partial def splitNames(c: Atomics, stack: ByteBuf, names: Bytes, n: u64, entry: 
   let w3 := storeAt(c, Bit.add(list, lParts()), parts);
   let w4 := storeAt(c, Bit.add(list, lLeft()), parts);
   let w5 := storeAt(c, Bit.add(list, lBad()), 0);
-  let w6 := storeAt(c, Bit.add(list, lSorted()), if isSorted(dirFd(d), n, bits) then n else 0);
+  let w6 := storeAt(c, Bit.add(list, lSorted()), if sorts != 0 then n else 0);
   let w7 := storeAt(c, Bit.add(Bit.add(list, lTable()), parts), Bit.add(base, words));
   pushParts(stack, list, parts)
 
@@ -1339,7 +1373,7 @@ partial def copiesOf(arena: ByteBuf, i: u64, shift: u64) : ByteBuf :=
   if i > 2199023255551 || i * 8 + 64 > byteBufLen(arena) then arena else
   let next := recordEnd(byteBufBytes(arena), i);
   if byteBufGet64(arena, i) != kindDir() then copiesOf(arena, next, shift) else
-  copiesOf(byteBufSet64(arena, i + 2, Bit.or(claimedBit(), Bit.add(i, shift))), next, shift)
+  copiesOf(byteBufSet64(arena, i + 2, Bit.or(copyBit(), Bit.add(i, shift))), next, shift)
 
 -- Append the records of the blocks for parts [part..end) and add up their sums.
 partial def loadParts(arena: ByteBuf, c: Atomics, blocks: u64, part: u64, end: u64) : ByteBuf uses [Atomic] :=
@@ -1465,8 +1499,6 @@ partial def worker(i: u64, c: Atomics) : u64 uses [Atomic, Io, Dir] requires len
 -- Starting a run. The frames whose records no worker has seen are `f` and those below it, down
 -- to one that was itself scanned ahead.
 
-def frameField(arena: Bytes, f: u64, field: u64) : u64 := word(arena, Bit.mul(Bit.add(f, field), 8))
-
 -- Whether `f` is the last of those frames.
 def lastFrame(arena: Bytes, f: u64) : bool :=
   let prev := frameField(arena, f, fPrev());
@@ -1482,12 +1514,11 @@ partial def putWords(b: Buffer, s: Bytes, i: u64, end: u64, at: u64) : Buffer :=
   if i >= end || i > 2199023255551 || i * 8 + 8 > byteLen(s) then b else
   putWords(put(b, at, byteGet64(s, i * 8)), s, i + 1, end, Bit.add(at, 1))
 
--- Store a string where the next block would go, and its place and length in the header.
-partial def putBytes(b: Buffer, s: Bytes, header: u64) : Buffer :=
-  let n := byteLen(s);
-  if n > maxLen() then b else
+-- Store s[..n] where the next block would go, and its place and length in the header.
+partial def putBytes(b: Buffer, s: Bytes, n: u64, header: u64) : Buffer :=
+  if n > byteLen(s) || n > maxLen() then b else
   let words := (n + 7) / 8;
-  let whole := byteBufGrow(append(byteBuf(0), s), words * 8);
+  let whole := byteBufGrow(appendRange(byteBuf(0), s, 0, n), words * 8);
   let at := wordOf(borrow(b), hUsed());
   let b1 := put(put(b, header, at), Bit.add(header, 1), n);
   let b2 := putWords(b1, byteBufBytes(whole), 0, words, at);
@@ -1525,10 +1556,11 @@ partial def clearWords(b: Buffer, i: u64, end: u64) : Buffer :=
 partial def copyWords(b: Buffer, from: View, i: u64, end: u64) : Buffer :=
   if i >= end || i >= len(from) || i >= len(b) then b else copyWords(set(b, i, get(from, i)), from, i + 1, end)
 
--- A Buffer with an empty queue, what `old` has up to word `used`, and room after that.
+-- A Buffer with an empty queue and what `old` has up to word `used`. After that it has `need` words
+-- and room for the workers' results.
 partial def makeRoom(old: Buffer, used: u64, need: u64) : Buffer :=
   let room := Bit.add(need, roomWords());
-  if len(old) > used && len(old) - used >= room / 2 then
+  if len(old) > used && len(old) - used >= Bit.sub(room, roomWords() / 2) then
     let end := Bit.add(wordOf(borrow(old), hQueued()), wordOf(borrow(old), hWorkers()));
     clearWords(old, queueAt(), if end < queueEnd() then end else queueEnd())
   else
@@ -1542,10 +1574,12 @@ partial def makeRoom(old: Buffer, used: u64, need: u64) : Buffer :=
 partial def scanAhead(ahead: Buffer, cfg: Bytes, path: Bytes, arena: Bytes, f: u64, threads: u64) : Buffer uses [Atomic, Io, Dir] :=
   let used := word(arena, aUsed() * 8);
   let run := Bit.add(wordOf(borrow(ahead), hRun()), 1);
-  let b0 := makeRoom(ahead, used, frameBlocks(arena, f, 0));
+  let set := setting(cfg, cRootsAt());
+  let strings := Bit.add(Bit.add(Bit.shr(byteLen(path), 3), Bit.shr(set, 3)), 2);
+  let b0 := makeRoom(ahead, used, frameBlocks(arena, f, strings));
   let b1 := put(put(put(b0, hTaken(), queueAt()), hQueued(), queueAt()), hUsed(), used);
   let b2 := put(put(put(put(b1, hHeld(), 0), hFull(), none()), hWorkers(), threads), hRun(), run);
-  let b3 := putBytes(putBytes(b2, path, hPath()), cfg, hCfg());
+  let b3 := putBytes(putBytes(b2, path, byteLen(path), hPath()), cfg, set, hCfg());
   let first := wordOf(borrow(b3), hUsed());
   let b4 := putFrames(put(b3, hFirst(), first), arena, f);
   if len(b4) < 8388608 then b4 else
@@ -1607,8 +1641,9 @@ partial def framePath(path: ByteBuf, arena: Bytes, f: u64) : ByteBuf uses [Io, D
   let slash := n > 1 && byteBufGet(path, n - 1) = 47;
   if slash && !isMac() && frameField(arena, f, fNext()) = frameField(arena, f, fEnd()) && isEmpty(byteBufBytes(path)) then byteBufTrunc(path, n - 1) else path
 
--- Append the records of the next roots, up to `left`.
-partial def addRoots(arena: ByteBuf, path: ByteBuf, cfg: Bytes, follow: bool, left: u64) : ByteBuf uses [Io] :=
+-- Append the records of the next roots, up to `left`. One that does not count because it was seen
+-- before is left out, so that no worker scans it again.
+partial def addRoots(arena: ByteBuf, path: ByteBuf, cfg: Bytes, bits: u64, seen: Bytes, left: u64) : ByteBuf uses [Io] :=
   let len := byteBufLen(arena);
   let root := if len < 216 then byteLen(cfg) else rootFrom(cfg, byteBufGet64(arena, aNextRoot()));
   if left = 0 || root >= byteLen(cfg) then
@@ -1617,18 +1652,20 @@ partial def addRoots(arena: ByteBuf, path: ByteBuf, cfg: Bytes, follow: bool, le
   else
   let p := rootPath(path, cfg, root);
   let st := statNew();
-  let e := statAt(Io.cwd, byteBufBytes(p), mutStat(st), if follow then 0 else Io.AT_SYMLINK_NOFOLLOW);
-  let a := addRecord(byteBufSet64(arena, aNextRoot(), Bit.add(nulFrom(cfg, root), 1)), byteBufBytes(p), st, e);
-  addRoots(a, p, cfg, follow, left - 1)
+  let e := statAt(Io.cwd, byteBufBytes(p), mutStat(st), if Bit.and(bits, bFollow() + bFollowRoots()) != 0 then 0 else Io.AT_SYMLINK_NOFOLLOW);
+  let next := byteBufSet64(arena, aNextRoot(), Bit.add(nulFrom(cfg, root), 1));
+  let known := e = 0 && Bit.and(bits, bHashAll() + bCountLinks()) = bHashAll() && isSeen(seen, statDev(st), statIno(st));
+  if known then addRoots(next, p, cfg, bits, seen, left)
+  else addRoots(addRecord(next, byteBufBytes(p), st, e), p, cfg, bits, seen, left - 1)
 
 -- Replace the records of the first frame by those of the next roots.
-partial def nextRoots(arena: ByteBuf, cfg: Bytes, bits: u64) : ByteBuf uses [Io] :=
+partial def nextRoots(arena: ByteBuf, cfg: Bytes, bits: u64, seen: Bytes) : ByteBuf uses [Io] :=
   let a1 := trunc(arena, 216);
   if byteBufLen(a1) < 216 then a1 else
   let a2 := byteBufSet64(byteBufSet64(a1, aBase() + fNext(), 27), aBase() + fAhead(), 0);
   -- A few thousand at a time: with fewer, starting the threads anew each time would take longer than
   -- what they do.
-  let a3 := addRoots(byteBufSet64(a2, aUsed(), blocksAt()), byteBuf(0), cfg, Bit.and(bits, bFollow() + bFollowRoots()) != 0, 4096);
+  let a3 := addRoots(byteBufSet64(a2, aUsed(), blocksAt()), byteBuf(0), cfg, bits, seen, 4096);
   let work := workFrom(byteBufBytes(a3), 27, 0);
   addWaiting(a3, work)
 
@@ -1687,7 +1724,7 @@ partial def openFrame(arena: ByteBuf, path: Bytes, prev: u64, rec: u64, bits: u6
   let stays := opened && (depth < 100 || (depth < 20000 && Bit.sub(n, byteBufGet64(a1, f + fFdPath())) > 1000));
   let from := if byteGet(path, n - 1) = 47 then n else n + 1;
   let a2 := if stays then byteBufSet64(byteBufSet64(byteBufSet64(a1, f + fDir(), d), f + fFd(), fd), f + fFdPath(), from) else a1;
-  let a3 := if opened then scanDir(a2, d, fd, bits, dev, cfg, path) else scanned(a2, 0, Bit.sub(d, noDir()));
+  let a3 := if opened then scanDir(a2, f, d, fd, bits, dev, cfg, path) else scanned(a2, 0, Bit.sub(d, noDir()));
   let c := if opened && !stays then closeDir(d) else 0;
   let end := byteBufLen(a3) / 8;
   if end < f + frameWords() then a3 else
@@ -1852,15 +1889,6 @@ partial def holdsOpen(arena: Bytes, f: u64) : bool :=
   else if frameField(arena, f, fDir()) != none() then true
   else holdsOpen(arena, frameField(arena, f, fPrev()))
 
--- Close them, so that the paths are relative to Io.cwd again.
-partial def closeFrames(arena: ByteBuf, f: u64) : ByteBuf uses [Io, Dir] :=
-  if f = 0 || f > 2199023255551 || f * 8 + 120 > byteBufLen(arena) then arena else
-  let d := byteBufGet64(arena, f + fDir());
-  let c := if d != none() then closeDir(d) else 0;
-  let prev := byteBufGet64(arena, f + fPrev());
-  let a := byteBufSet64(byteBufSet64(arena, f + fDir(), none()), f + fFd(), Io.cwd);
-  closeFrames(byteBufSet64(a, f + fFdPath(), 0), prev)
-
 -- Open the directory `path` of record `rec` in frame `f` and note in aOpened what openDir gave. `name`
 -- is path[from..], which is relative to the directory of the frame. `late` says that the record has
 -- no stat yet; fill it in.
@@ -1890,10 +1918,10 @@ def startOver(arena: ByteBuf, last: bool) : ByteBuf :=
 
 -- Whether starting threads is likely to pay off: starting them takes as long as scanning about 16
 -- small directories. Where directories have few subdirectories only few ever wait, but after 64
--- of them the rest is likely to be a lot as well.
+-- of them the rest is likely to be a lot as well. Places in the Buffer have to fit in 32 bits.
 def isWorth(arena: Bytes) : bool :=
   let waiting := word(arena, aWaiting() * 8);
-  word(arena, aUsed() * 8) < 1073741824
+  word(arena, aUsed() * 8) < 1073741824 && byteLen(arena) < 4294967296
     && (waiting >= 16 || (waiting >= 2 && word(arena, aScans() * 8) >= 64))
 
 -- One step at a time: `f` is the open directory's frame and `rec` a record whose turn it is (0:
@@ -1923,9 +1951,9 @@ partial def walkLoop(cfg: Bytes, path: ByteBuf, arena: ByteBuf, ahead: Buffer, o
       if threads < 2 then walkLoop(cfg, path, byteBufSet64(arena, aSerial(), 1), ahead, out, seen, f, 0) else
       let b := scanAhead(ahead, cfg, byteBufBytes(path), byteBufBytes(arena), f, startCount(threads, waiting));
       let a := takeFrames(byteBufSet64(arena, aWaiting(), 0), f, wordOf(borrow(b), hFirst()), blocksEnd(borrow(b)));
-      -- Followed links can lead to the same directories in every run, so one that ran out of room
-      -- is the last.
-      let last := Bit.and(bits, bFollow()) != 0 && wordOf(borrow(b), hFull()) != none();
+      -- Followed links can lead to the same directories in every run, so there are only a few, and
+      -- one that ran out of room is the last.
+      let last := Bit.and(bits, bFollow()) != 0 && (wordOf(borrow(b), hFull()) != none() || wordOf(borrow(b), hRun()) >= 3);
       walkLoop(cfg, path, startOver(a, last), b, out, seen, f, 0)
     else if kind >= kindText() then
       let text := Bit.and(bits, bText()) != 0;
@@ -1942,7 +1970,7 @@ partial def walkLoop(cfg: Bytes, path: ByteBuf, arena: ByteBuf, ahead: Buffer, o
       walkLoop(cfg, p, takeLocal(arena, f, next), ahead, out, seen, f, next)
     else if byteBufGet64(arena, f + fMore()) != 0 then walkLoop(cfg, path, nextPart(arena, borrow(ahead), f), ahead, out, seen, f, 0)
     else if f = aBase() then
-      let a := nextRoots(arena, cfg, bits);
+      let a := nextRoots(arena, cfg, bits, byteBufBytes(seen));
       if byteBufLen(a) > 216 then walkLoop(cfg, path, a, ahead, out, seen, f, 0) else
       let bad := finish(cfg, byteBufBytes(a), out);
       let d1 := byteBufDrop(path);
@@ -2332,6 +2360,23 @@ partial def resolve(cfg: ByteBuf) : ByteBuf uses [Cli, Io] :=
   let roots := setting(byteBufBytes(c2), cRoots());
   if roots = 0 && setting(byteBufBytes(c2), cFiles0()) = 0 then addRoot(c2, lit("."), 0, 1) else c2
 
+-- Append the strings with this tag from offset `off` on.
+partial def copyTagged(to: ByteBuf, cfg: Bytes, off: u64, tag: u64) : ByteBuf :=
+  if off >= byteLen(cfg) || off > maxLen() then to else
+  let next := Bit.add(nulFrom(cfg, off), 1);
+  let copied := if byteGet(cfg, off) = tag then appendRange(to, cfg, off, Bit.sub(next, off)) else to;
+  copyTagged(copied, cfg, next, tag)
+
+-- The settings with all patterns before the roots, of which there can be a lot.
+partial def patternsFirst(cfg: ByteBuf) : ByteBuf :=
+  if setting(byteBufBytes(cfg), cPatterns()) = 0 then cfgSet(cfg, cRootsAt(), cBase()) else
+  let set := appendRange(byteBuf(0), byteBufBytes(cfg), 0, cBase());
+  let patterns := copyTagged(set, byteBufBytes(cfg), cBase(), 112);
+  let at := byteBufLen(patterns);
+  let all := copyTagged(patterns, byteBufBytes(cfg), cBase(), 114);
+  let d := byteBufDrop(cfg);
+  cfgSet(all, cRootsAt(), at)
+
 def bitIf(cfg: Bytes, i: u64, bit: u64) : u64 := if setting(cfg, i) != 0 then bit else 0
 
 def optionBits(cfg: Bytes) : u64 :=
@@ -2355,7 +2400,7 @@ def optionBits(cfg: Bytes) : u64 :=
 
 partial def main() : u64 uses [Cli, Atomic, Io, Dir] :=
   let blank := cfgSet(cfgSet(cfgSet(byteBuf(cBase()), cMaxDepth(), none()), cEol(), 10), cBlock(), 1024);
-  let parsed := resolve(unitFromEnv(parseArgs(posixFromEnv(blank), 1, true)));
+  let parsed := patternsFirst(resolve(unitFromEnv(parseArgs(posixFromEnv(blank), 1, true))));
   let bits := optionBits(byteBufBytes(parsed));
   let set := cfgSet(parsed, cBits(), bits);
   let cfg := if byteBufLen(set) < 256 then byteBufGrow(set, 256) else set;

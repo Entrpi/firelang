@@ -386,14 +386,18 @@ THREAD_CASES = [
     ['-k', '-L', 'crowd'], ['-k', '-a', '-L', 'crowd', 'pairs'], ['-k', '-a', '-L', '--exclude=f', 'crowd/', 'many'],
     ['-k', '-L', 'none//', 'none/', 'pairs/a/', 'none'], ['-k', '-a', '-L', '--exclude=f', 'flat/sub7/below//', 'none//'],
     ['-c', *['pairs/a/f', 'none'] * 12000],
+    # What is left out depends on the name by which the walk comes to a directory first.
+    ['-k', '-L', '--exclude=l*/x1', 'twice'], ['-k', '-L', '-a', '--exclude=d*/x1', 'twice'], ['-s', '-k', '-L', '--exclude=l?/x*/f', 'twice'],
+    ['-k', '-L', '-a', '--exclude=l*/d*', 'many'], ['-k', '--exclude=./twice/k*/in/d1', './twice', 'twice/k3/in', 'twice/k11'],
+    ['-k', '-L', '--exclude=in/d*', 'twice/k2/in', 'twice'], ['-k', '--exclude=d*7', '--files0-from=roots0'],
 ]
 
 
 def build_thread_fixtures(root):
     """Trees that keep several threads busy: `many` has hard links between its directories, links
     to directories above and beside them and directories that a user cannot open or search, `pairs`
-    never has many directories waiting, `flat` has thousands of names in one directory, and `crowd` so
-    many that GNU du goes by inode."""
+    never has many directories waiting, `flat` has thousands of names in one directory, `crowd` so many
+    that GNU du goes by inode, and `twice` has directories with a second name beside the first."""
     rng = random.Random(20261222)
     many = root / 'many'
     many.mkdir()
@@ -448,6 +452,15 @@ def build_thread_fixtures(root):
             name.write_bytes(b'c' * rng.randrange(9000))
             last = name
     (root / 'none').mkdir()
+
+    for k in range(20):
+        for i in range(6):
+            for x in (0, 1):
+                d = root / 'twice' / f'k{k}' / 'in' / f'd{i}' / f'x{x}'
+                (d / 'deep').mkdir(parents=True)
+                (d / 'f').write_bytes(b't' * (5000 * i + 1))
+                (d / 'deep' / 'g').write_bytes(b't' * 9000)
+            os.symlink(f'd{i * 5 % 6}', root / 'twice' / f'k{k}' / 'in' / f'l{i}')
 
     roots = [os.path.relpath(d, root) for d in dirs] + ['nope', 'pairs/a', 'flat'] + ['many/d3', 'many/d4']
     (root / 'roots0').write_bytes(b''.join(os.fsencode(r) + b'\0' for r in roots))
@@ -534,6 +547,46 @@ def run_thread_cases(candidate, gnu_du, work, env):
                     name.touch()
             for args in (['-k', '-a', memory], ['-k', '-a', '-L', memory], ['-k', '-a', '-x', '--exclude=*3', memory]):
                 passed += check(args)
+            # Finding out where it is takes one more open file. At some of these limits there is none left
+            # once the directory itself is open. GNU du gives up long before.
+            nested = Path(memory, 'a/b/c/d')
+            nested.mkdir(parents=True)
+            for i in range(10100):
+                (nested / f'{i * 7919 % 10007:05d}{"" if i < 10007 else i}').touch()
+            want = run_tool(gnu_du, ['-k', '-a', 'a'], memory, env)
+            for limit in range(7, 14):
+                for n in ('1', '4'):
+                    got = run_tool('/bin/sh', ['-c', f'ulimit -n {limit}; exec "$0" "$@"', str(candidate), '-j', n, '-k', '-a', 'a'], memory, env)
+                    if (got.returncode, got.stdout, got.stderr) != (0, want.stdout, b''):
+                        raise AssertionError(f'large directory in memory, {limit} open files, {n} threads: exit {got.returncode}, {got.stderr!r}, '
+                                             f'{len(got.stdout)} bytes, expected {len(want.stdout)}; the order may differ')
+                    passed += 1
+
+    if exact:
+        # A long list of roots. What the threads are given must not grow with it, or the time is quadratic.
+        (top / 'roots1').write_bytes(b''.join(f'{"./" * (i // 6000 % 5)}pairs/{"ab"[i % 2]}/{"ab"[i // 2 % 2]}\0'.encode() for i in range(400000)))
+        for extra in ([], ['--exclude=nothing']):
+            runs = []
+            for n in ('1', '4'):
+                before = os.times()
+                got = run_tool(candidate, ['-j', n, '-k', *extra, '--files0-from=roots1'], top, env)
+                after = os.times()
+                runs.append((got, after.children_user - before.children_user))
+            if runs[0][0].returncode or (runs[0][0].stdout, runs[0][0].stderr) != (runs[1][0].stdout, runs[1][0].stderr):
+                raise AssertionError(f'400,000 roots {extra}: -j 4 differs from -j 1')
+            if runs[1][1] > 5 * runs[0][1] + 0.5:
+                raise AssertionError(f'400,000 roots {extra}: {runs[1][1]:.2f} s of processor time with -j 4, {runs[0][1]:.2f} s with -j 1')
+            passed += 1
+
+        # A list of roots that is longer than the room the threads have for their results.
+        names = [os.fsencode(os.path.relpath(d, top)) for d in dirs]
+        (top / 'roots2').write_bytes(b''.join(b'./' * 1950 + names[i % len(names)] + b'\0' for i in range(20000)))
+        want = run_tool(gnu_du, ['-k', '--files0-from=roots2'], top, env)
+        got = run_tool(candidate, ['-j', '4', '-k', '--files0-from=roots2'], top, env)
+        (top / 'roots2').unlink()
+        if (got.returncode, got.stdout, got.stderr) != (0, want.stdout, b''):
+            raise AssertionError(f'long list of roots: exit {got.returncode}, {got.stderr[:200]!r}, {len(got.stdout)} bytes, expected {len(want.stdout)}')
+        passed += 1
 
     # The ways to give the number, and what is not one.
     want = run_tool(candidate, ['-k', 'many'], top, env)
@@ -548,7 +601,42 @@ def run_thread_cases(candidate, gnu_du, work, env):
             raise AssertionError(f'{args}: expected exit 1 and a message, got {got!r}')
         passed += 1
 
-    return passed + run_changing_tree(candidate, top, env)
+    return passed + run_mounts(candidate, gnu_du, top, env) + run_changing_tree(candidate, top, env)
+
+
+def run_mounts(candidate, gnu_du, top, env):
+    """Directories with a second name through a bind mount, which does not show what is mounted
+    below the first one. What a worker found by one name must not be counted for the other."""
+    if gnu_du is None or not sys.platform.startswith('linux'):
+        return 0
+    script = '''
+        mount -t tmpfs none "$1" && cd "$1" && mkdir other || exit 99
+        for i in $(seq 20); do
+            for n in 1 2 3; do
+                d=r/k$i/in/d$n x=r/k$i/in/x$n
+                mkdir -p $d/m $x && mount -t tmpfs none $d/m || exit 99
+                mkdir $d/m/in; head -c 20000 /dev/zero > $d/m/in/f
+                mount --bind $d $x || exit 99
+            done
+        done
+        status=0
+        for args in '-L r' 'r other' '-x -L r' '-a r/k9/in/d1 r' 'r'; do
+            "$3" -k $args > want
+            for n in 1 2 4 4 4 8; do
+                "$2" -j $n -k $args > got
+                cmp want got >&2 || { echo "$args with $n threads" >&2; status=1; }
+            done
+        done
+        exit $status'''
+    where = top / 'mounts'
+    where.mkdir()
+    got = run_tool('/usr/bin/env', ['unshare', '-m', 'sh', '-c', script, 'sh', str(where), candidate, gnu_du], top, env)
+    if got.returncode in (99, 1) and b'threads' not in got.stderr:
+        print('NOTE: mounting is not allowed here; skipped the cases with mounts.')
+        return 0
+    if got.returncode != 0:
+        raise AssertionError(f'directories with mounts below them: {got.stderr!r}')
+    return 30
 
 
 def run_changing_tree(candidate, top, env):
