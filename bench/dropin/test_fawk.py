@@ -437,6 +437,9 @@ def run_suite(candidate, ref_awk):
               '{ p($1, $2); p($2, $1); p(substr($0, 2), $1); p($1 "", $2); split($0, q); p(q[2], q[1]); $3 = $1; p($3, $2); $1 = $2; p($1, $3); t = $2; sub(/1/, "23", t); p(t, $2); e["k"] = $2; p(e["k"], q[1]); $0 = $2 " " q[1]; p($1, $2) }', '-'],
              b'1 2\n-1 1\n12345678 9\n-1234567 1234567\n123456789 12345678.5\n-0.5 .5\n1. -.\n. -\n1234567890123456789 12345678901234567890\n0.1234567890123456 1.00000000000000001\n'
              b'1e3 1E-2\n12x x12\n+5 5\n007 7\n-0 0\n1.2.3 1.2\n99999999 -99999999\n00000001 000000001\n12:30 12\n'),
+            ('replacements with one & and a few bytes around it',
+             ['{ s = $0; n = gsub(/[0-9]+/, "<&>", s); print n, s; s = $0; gsub(/[a-c]/, "&-", s); print s; s = $0; gsub(/ab+/, "\\x27&\\x27", s); print s; s = $0; print sub(/[a-z]+$/, "1234567&", s), s; '
+              'gsub(/b/, "[&&]", $1); if (NF > 1) gsub(/./, "&1234567", $2); print $1, $2; if (gsub(/^a*/, "(&)")) print; if (gsub(/[0-9][0-9]/, "&\\\\&")) print }', '-'], HEADS + b'12 abc 34ab5\n0123456789012345678901234567890 b\n'),
             ('split into arrays again and again, with other uses of them between',
              ['function f(x, i) { return split(x, a, ",") } '
               '{ n = split($0, a, ","); for (i = 1; i in a; i++) printf "%s;", a[i]; print n, length(a), (n in a), (n + 1 in a); split($0, b); print b[1], b[2] + 0, length(b) } '
