@@ -223,7 +223,8 @@ def cLetters() : u64 := 23     -- the word that begins the class \w, if a patter
 def cDigits() : u64 := 24      -- the one that begins \d
 def cBlanks() : u64 := 25      -- and the one that begins \s
 def cThreads() : u64 := 7      -- -j, or 0 to choose
-def cTails() : u64 := 26       -- byte offset of the table of last bytes, or 0: see `tails`
+def cTailBits() : u64 := 26    -- which bits of the last eight bytes a pattern asks for, or 0,
+def cTailText() : u64 := 27    -- and what they have to be: see `tails`
 def cStrings() : u64 := 256    -- byte offset of the tagged strings from the command line
 
 -- cBits.
@@ -1322,11 +1323,12 @@ def accepts(rx: Bytes, base: u64, op: u64, arg: u64, c: u64) : bool :=
   else op = opSet() && Bit.and(Bit.shr(at(rx, Bit.add(base, setWord(arg, Bit.shr(c, 6)))), Bit.and(c, 63)), 1) != 0
 
 -- Most names end in a way that no match can. For one pattern of up to 62 instructions that has to match
--- up to the end of the text there is a table with a word for each byte: bit k says whether the byte can
--- be the one before the last k of a text that fits. It goes by the instructions from which a match can
--- be reached with k bytes to go, which are the bits of a word here.
+-- up to the end of the text, this finds the bits that all matches have in common in their last eight
+-- bytes. First there is a table with a word for each byte: bit k says whether the byte can be the one
+-- before the last k of a text that fits. It goes by the instructions from which a match can be reached
+-- with k bytes to go, which are the bits of a word here.
 
-def tailBytes() : u64 := 4
+def tailBytes() : u64 := 8
 
 def isIn(set: u64, i: u64) : bool := i < 63 && Bit.and(Bit.shr(set, i), 1) != 0
 
@@ -1378,8 +1380,22 @@ partial def tails(rx: ByteBuf, base: u64, table: u64, n: u64, set: u64, k: u64) 
   let before := allLeadingTo(byteBufBytes(r1), base, n, takers, true);
   tails(r1, base, table, n, before, k + 1)
 
--- Append the table for the pattern at word `base`, if it is one of those. One that takes a NUL as the
--- last byte takes too many others for the table to be of use.
+-- What the bytes from `c` on that have bit `k` in the table have in common: which bits, and above bit
+-- 8 what these are. `ands` and `ors` are all such bytes so far put together. Without any it is nothing.
+partial def inCommon(rx: Bytes, table: u64, k: u64, c: u64, ands: u64, ors: u64) : u64 :=
+  if c > 255 then (let bits := Bit.xor(255, Bit.xor(ands, ors)); Bit.or(bits, Bit.shl(Bit.and(ands, bits), 8)))
+  else if Bit.and(Bit.shr(at(rx, Bit.add(table, c)), Bit.and(k, 7)), 1) = 0 then inCommon(rx, table, k, c + 1, ands, ors)
+  else inCommon(rx, table, k, c + 1, Bit.and(ands, c), Bit.or(ors, c))
+
+-- The last byte of a text comes first and ends up on top, as when the eight are read as a word.
+partial def noteTails(cfg: ByteBuf, table: u64, k: u64) : ByteBuf :=
+  if k >= tailBytes() then trunc(cfg, Bit.shl(table, 3)) else
+  let both := inCommon(byteBufBytes(cfg), table, k, 0, 255, 0);
+  let bits := Bit.or(Bit.shl(at(byteBufBytes(cfg), cTailBits()), 8), Bit.and(both, 255));
+  let text := Bit.or(Bit.shl(at(byteBufBytes(cfg), cTailText()), 8), Bit.shr(both, 8));
+  noteTails(put(put(cfg, cTailBits(), bits), cTailText(), text), table, k + 1)
+
+-- Do that for the pattern at word `base`, if it is one of those.
 partial def addTails(cfg: ByteBuf, base: u64) : ByteBuf :=
   let n := Bit.sub(at(byteBufBytes(cfg), Bit.add(base, rSize())), rCode());
   if n = 0 || n > 62 then cfg else
@@ -1388,17 +1404,12 @@ partial def addTails(cfg: ByteBuf, base: u64) : ByteBuf :=
   if isIn(anywhere, 0) || takersOf(byteBufBytes(cfg), base, n, anywhere, 0) != 0 then cfg else
   let ends := allLeadingTo(byteBufBytes(cfg), base, n, last, true);
   let table := wordCount(byteBufBytes(cfg));
-  let c2 := tails(grow(cfg, Bit.shl(Bit.add(table, 256), 3)), base, table, n, ends, 0);
-  if Bit.and(at(byteBufBytes(c2), table), 1) != 0 then c2 else put(c2, cTails(), Bit.shl(table, 3))
+  noteTails(tails(grow(cfg, Bit.shl(Bit.add(table, 256), 3)), base, table, n, ends, 0), table, 0)
 
--- Whether a text of `n` bytes can fit, by the table at byte `t`. `e` has its last eight bytes.
-def canEnd(cfg: Bytes, t: u64, e: u64, n: u64) : bool
-  requires byteLen(cfg) >= 2048 && t <= byteLen(cfg) - 2048
-:=
-  Bit.and(byteGet64(cfg, t + Bit.shr(e, 56) * 8), 1) != 0 &&
-    (n < 4 || (Bit.and(byteGet64(cfg, t + Bit.and(Bit.shr(e, 48), 255) * 8), 2) != 0
-      && Bit.and(byteGet64(cfg, t + Bit.and(Bit.shr(e, 40), 255) * 8), 4) != 0
-      && Bit.and(byteGet64(cfg, t + Bit.and(Bit.shr(e, 32), 255) * 8), 8) != 0))
+-- Whether a text of `n` bytes can fit whose last eight bytes are `e`. If it is shorter, the first of
+-- them are something else.
+def canEnd(bits: u64, text: u64, e: u64, n: u64) : bool :=
+  Bit.shr(Bit.and(Bit.xor(e, text), bits), if n < 8 then Bit.and(Bit.sub(64, Bit.shl(n, 3)), 63) else 0) = 0
 
 def setBit(d: ByteBuf, base: u64, i: u64) : ByteBuf :=
   let w := Bit.add(base, Bit.shr(i, 6));
@@ -2021,7 +2032,11 @@ def nameOf(names: Bytes, i: u64) : ByteBuf := appendRange(byteBuf(0), names, nam
 def nAnswer() : u64 := 0       -- what decideNames says
 def nBack() : u64 := 1         -- its `back` where it stopped
 def nDirs() : u64 := 2         -- how many directories there are to go into
-def nHeader() : u64 := 24      -- the size of these words
+def nLines() : u64 := 3        -- has noLine() if decideTypes left an entry that gets a line
+def nDir() : u64 := 4          -- which entry `peek` came to,
+def nFd() : u64 := 5           -- the directory it left open,
+def nRead() : u64 := 6         -- and none() if that could not be read to its end
+def nHeader() : u64 := 56      -- the size of these words
 
 def foundGit() : u64 := 1
 def foundJj() : u64 := 2
@@ -3128,11 +3143,16 @@ def noteDecided(names: MutBytes, i: u64, size: u64, dirs: u64) : u64 :=
 -- Decide about the entries from names[i..] on where only their types matter, and whether the first
 -- byte with `mask` is a dot. `others` has a bit for each type not to show; `flags` goes for all, and
 -- `back` is as in decideAll. The registers of a machine have to do for this loop. Returns how far
--- it came, which is up to an entry whose type is not known. After the last, nBack() has `back`.
-partial def decideTypes(names: MutBytes, i: u64, back: u64, others: u64, mask: u64, flags: u64) : u64
-  requires byteLen(names) >= 24
+-- it came, which is up to an entry whose type is not known. After the last, nBack() has `back`, and
+-- nLines() has `lines`.
+partial def decideTypes(names: MutBytes, i: u64, back: u64, others: u64, mask: u64, flags: u64, lines: u64) : u64
+  requires byteLen(names) >= 48
 :=
-  if i > byteLen(names) - 16 then (let r := byteSet64(names, nBack() * 8, back); i) else
+  if i > byteLen(names) - 16 then
+    let r := byteSet64(names, nBack() * 8, back);
+    let k := byteSet64(names, nLines() * 8, Bit.and(lines, noLine()));
+    i
+  else
   let w := byteGet64(names, i);
   let t := Bit.and(w, 255);
   if t = 0 then i else
@@ -3141,7 +3161,7 @@ partial def decideTypes(names: MutBytes, i: u64, back: u64, others: u64, mask: u
   let f := Bit.or(hidden, Bit.shl(Bit.and(Bit.shr(others, Bit.and(w, 15)), 1), 25));
   let on := Bit.add(Bit.shl(Bit.add(Bit.shr(back, 32), if Bit.or(t, Bit.and(f, leaf())) = 4 then 1 else 0), 32), size);
   let s := byteSet64(names, i, Bit.or(Bit.or(Bit.and(w, 16777215), Bit.shl(back, 32)), f));
-  decideTypes(names, Bit.add(i, size), on, others, mask, flags)
+  decideTypes(names, Bit.add(i, size), on, others, mask, flags, Bit.or(lines, Bit.xor(f, noLine())))
 
 theorem othersGetNoLine(kinds: u64, t: u64) :
   t < 16 → Bit.shl(Bit.and(Bit.shr(Bit.xor(kinds, none()), t), 1), 25) = (if Bit.and(Bit.shr(kinds, t), 1) = 0 then noLine() else 0) := by decide
@@ -3160,9 +3180,8 @@ partial def fitsName(d: Bytes, cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u6
   else if Bit.and(bits, bFullPath() + bMarks()) != 0 && (Bit.and(bits, bFullPath()) != 0 || skipAscii(names, from, end) < end) then
     matchText(d, cfg, a, q, names, i, bits)
   else
-  let table := if Bit.and(bits, bMarks()) = 0 then at(cfg, cTails()) else 0;
-  if table != 0 && byteLen(cfg) >= 2048 && table <= byteLen(cfg) - 2048 && end >= 8 && end <= byteLen(names)
-     && !canEnd(cfg, table, byteGet64(names, end - 8), Bit.sub(end, from)) then toFailure()
+  if Bit.and(bits, bMarks()) = 0 && end >= 8 && end <= byteLen(names)
+     && !canEnd(at(cfg, cTailBits()), at(cfg, cTailText()), byteGet64(names, end - 8), Bit.sub(end, from)) then toFailure()
   else if at(cfg, cPatterns()) = 1 then run(d, names, from, end, at(d, dStarts()))
   else matches(d, cfg, names, from, end, 0)
 
@@ -3251,22 +3270,19 @@ partial def skipOthers(names: Bytes, i: u64) : u64 :=
   let w := byteGet64(names, i);
   if Bit.and(w, noLine()) = 0 then i else skipOthers(names, Bit.add(i, Bit.and(Bit.add(Bit.and(Bit.shr(w, 8), 65535), 15), 131064)))
 
--- Put noLine() on the entries from names[i..] on that end as no match can: canEnd() without a call.
-partial def dropByEnd(names: MutBytes, i: u64, cfg: Bytes, t: u64) : u64
-  requires byteLen(cfg) >= 2048 && t <= byteLen(cfg) - 2048
-:=
-  if byteLen(names) < 24 || i > byteLen(names) - 16 then 0 else
+-- Put noLine() on the entries from names[i..] on that end as no match can: canEnd() without a call, and
+-- without a jump that nobody can foresee. Returns `first`, or where the first of the others is.
+partial def dropByEnd(names: MutBytes, i: u64, bits: u64, text: u64, first: u64) : u64 :=
+  if byteLen(names) < 24 || i > byteLen(names) - 16 then (if first = none() then byteLen(names) else first) else
   let w := byteGet64(names, i);
   let n := Bit.and(Bit.shr(w, 8), 65535);
-  let next := Bit.add(i, Bit.and(Bit.add(n, 15), 131064));
-  if i + n > byteLen(names) - 8 then 0 else
-  let e := byteGet64(names, i + n);
-  if Bit.and(byteGet64(cfg, t + Bit.shr(e, 56) * 8), 1) != 0 &&
-     (n < 4 || (Bit.and(byteGet64(cfg, t + Bit.and(Bit.shr(e, 48), 255) * 8), 2) != 0
-       && Bit.and(byteGet64(cfg, t + Bit.and(Bit.shr(e, 40), 255) * 8), 4) != 0
-       && Bit.and(byteGet64(cfg, t + Bit.and(Bit.shr(e, 32), 255) * 8), 8) != 0)) then dropByEnd(names, next, cfg, t) else
-  let s := byteSet64(names, i, Bit.or(w, noLine()));
-  dropByEnd(names, next, cfg, t)
+  if i + n > byteLen(names) - 8 then i else
+  let short := if n < 8 then Bit.and(Bit.sub(64, Bit.shl(n, 3)), 63) else 0;
+  let other := Bit.shr(Bit.and(Bit.xor(byteGet64(names, i + n), text), bits), short);
+  let on := if other = 0 then w else Bit.or(w, noLine());
+  let s := byteSet64(names, i, on);
+  let place := if Bit.and(on, noLine()) = 0 then i else none();
+  dropByEnd(names, Bit.add(i, Bit.and(Bit.add(n, 15), 131064)), bits, text, if first < place then first else place)
 
 -- Match the names from names[i..] on, like run() one after the other, from the state at byte `start`.
 -- Within a name `s` is the state at byte `k`, and `end` is where it ends. Between two names `k` is
@@ -3299,9 +3315,9 @@ partial def matchNames(names: MutBytes, i: u64, k: u64, end: u64, s: u64, d: Byt
 partial def fitNames(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i: u64, bits: u64) : ByteBuf :=
   let start := at(d, dStarts());
   if Bit.and(bits, bFullPath() + bMarks()) = 0 && at(cfg, cPatterns()) = 1 && byteLen(d) >= 2056 && start != 0 then
-    let t := at(cfg, cTails());
-    let r := if t != 0 && byteLen(cfg) >= 2048 && t <= byteLen(cfg) - 2048 then dropByEnd(byteBufMutBytes(names), i, cfg, t) else 0;
-    let stop := matchNames(byteBufMutBytes(names), i, 0, 0, 0, d, start);
+    let tail := at(cfg, cTailBits());
+    let first := if tail != 0 then dropByEnd(byteBufMutBytes(names), i, tail, at(cfg, cTailText()), none()) else i;
+    let stop := matchNames(byteBufMutBytes(names), first, 0, 0, 0, d, start);
     if byteBufLen(names) < 24 || stop > byteBufLen(names) - 16 then names else byteBufSet64(names, nAnswer(), Bit.add(stop, 1))
   else
   let next := skipOthers(byteBufBytes(names), i);
@@ -3318,38 +3334,84 @@ partial def fitNames(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i: 
   else if r = toFailure() then fitNames(byteBufSet64(names, k, Bit.or(w, noLine())), cfg, a, q, d, on, bits)
   else byteBufSet64(names, nAnswer(), Bit.add(next, 1))
 
--- What goes for all entries of directory `q`.
-def forAll(cfg: Bytes, a: Bytes, q: u64, bits: u64) : u64 :=
+-- What goes for all entries of directory `q`, or of one `down` levels below it that has no ignore
+-- files.
+def forAll(cfg: Bytes, a: Bytes, q: u64, bits: u64, down: u64) : u64 :=
   if q > 2199023255551 || q * 8 + 88 > byteLen(a) || byteLen(cfg) < 24 then 0 else
-  let depth := byteGet64(a, q * 8 + qDepth() * 8);
+  let depth := Bit.add(byteGet64(a, q * 8 + qDepth() * 8), down);
   let list := byteGet64(a, q * 8 + qList() * 8);
   let f1 := if depth >= byteGet64(cfg, cMaxDepth() * 8) then leaf() else 0;
   let f2 := if depth < byteGet64(cfg, cMinDepth() * 8) then Bit.or(f1, noLine()) else f1;
   if Bit.and(bits, bRules()) = 0 then f2 else if at(a, Bit.add(list, lCount())) = 0 then f2 else Bit.or(f2, bListed())
 
--- Decide about the entries of directory `q` from names[i..] on, in the simplest way that will do.
--- With i odd, all that is left is to match the names from names[i-1..] on.
-partial def decideNames(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i: u64, bits: u64) : ByteBuf uses [Io, Dir] :=
-  let all := Bit.or(bits, forAll(cfg, a, q, bits));
-  if byteBufLen(names) < 24 then names else
+-- Decide about the entries from names[i..] on, of which `all` says what goes for all of them, where
+-- there are no ignore rules and nothing else is out of the ordinary. With i odd, all that is left is
+-- to match the names from names[i-1..] on. The answer is 0 if there is an entry of unknown type.
+partial def decidePlain(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i: u64, bits: u64, all: u64) : ByteBuf :=
+  if byteBufLen(names) < 48 then names else
   let back := byteBufGet64(names, nBack());
-  if Bit.and(all, bListed() + bRare() + bFollow()) != 0 then decideAll(names, cfg, a, q, d, i, back, all) else
   let next := if Bit.and(i, 1) != 0 then byteBufLen(names)
-              else decideTypes(byteBufMutBytes(names), i, back, Bit.xor(Bit.shr(bits, typeShift()), none()), if Bit.and(bits, bHidden()) != 0 then 0 else 255, Bit.and(all, leaf() + noLine()));
-  if next < byteBufLen(names) then decideAll(names, cfg, a, q, d, i, back, all) else
+              else decideTypes(byteBufMutBytes(names), i, back, Bit.xor(Bit.shr(bits, typeShift()), none()), if Bit.and(bits, bHidden()) != 0 then 0 else 255, Bit.and(all, leaf() + noLine()), 0);
+  if next < byteBufLen(names) then byteBufSet64(names, nAnswer(), 0) else
   let last := byteBufGet64(names, nBack());
   let end := byteBufLen(names);
+  let first := Bit.and(i, 18446744073709551614);
+  -- If all are looked at here, none gets a line and there is no directory, nobody has to go through them.
+  let leafy := Bit.shr(last, 32) = 0 && nameWord(byteBufBytes(names), Bit.sub(first, 8)) = none();
+  let answer := Bit.add(decided(), Bit.sub(first, 8));
+  let lines := i != first || byteBufGet64(names, nLines()) != 0;
+  if leafy && !lines then byteBufSet64(byteBufSet64(names, nDirs(), 0), nAnswer(), answer) else
   let e := noteDecided(byteBufMutBytes(names), end, Bit.and(last, 65535), Bit.shr(last, 32));
-  let n1 := if Bit.and(bits, bExtensions()) = 0 || Bit.and(i, 1) != 0 then names else fitEnds(names, cfg, i);
-  let from := skipOthers(byteBufBytes(n1), Bit.and(i, 18446744073709551614));
-  if from >= end then
-    -- None gets a line. If all were looked at and there is no directory, nobody has to go through them.
-    let before := Bit.sub(Bit.and(i, 18446744073709551614), 8);
-    if Bit.shr(last, 32) = 0 && nameWord(byteBufBytes(n1), before) = none() then put(n1, nAnswer(), Bit.add(decided(), before)) else n1
-  else if Bit.and(bits, bMatch()) = 0 then n1 else
+  if !lines || Bit.and(bits, bExtensions() + bMatch()) = 0 then names else
+  let n1 := if Bit.and(bits, bExtensions()) = 0 || i != first then names else fitEnds(names, cfg, i);
+  let from := if Bit.and(bits, bMatch()) = 0 then first else skipOthers(byteBufBytes(n1), first);
   -- Most often all names are ASCII, and there is nothing to mark in them.
   let plain := Bit.and(bits, bFullPath() + bMarks()) = bMarks() && skipAscii(byteBufBytes(n1), from, end) >= end;
-  fitNames(n1, cfg, a, q, d, from, if plain then Bit.sub(bits, bMarks()) else bits)
+  let n2 := if from >= end || Bit.and(bits, bMatch()) = 0 then n1 else fitNames(n1, cfg, a, q, d, from, if plain then Bit.sub(bits, bMarks()) else bits);
+  if leafy && at(byteBufBytes(n2), nAnswer()) >= decided() && skipOthers(byteBufBytes(n2), from) >= end then put(n2, nAnswer(), answer) else n2
+
+-- Decide about the entries of directory `q` from names[i..] on, in the simplest way that will do.
+partial def decideNames(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i: u64, bits: u64) : ByteBuf uses [Io, Dir] :=
+  let all := Bit.or(bits, forAll(cfg, a, q, bits, 0));
+  let n1 := if Bit.and(all, bListed() + bRare() + bFollow()) != 0 then put(names, nAnswer(), 0) else decidePlain(names, cfg, a, q, d, i, bits, all);
+  let back := at(byteBufBytes(n1), nBack());
+  if at(byteBufBytes(n1), nAnswer()) != 0 then n1 else decideAll(n1, cfg, a, q, d, i, back, all)
+
+-- `peek` where nothing about directory `q` speaks against it; `all` says what goes for the entries of
+-- those in it.
+partial def peekOn(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, dir: u64, bits: u64, all: u64) : ByteBuf uses [Io, Dir] :=
+  let old := byteBufLen(names);
+  if dir > 2199023255551 || dir % 8 != 0 || dir + 16 > old || old < 48 then put(put(names, nAnswer(), 0), nDir(), dir) else
+  let w := byteBufGet64(names, dir / 8);
+  let end := dir + 8 + nameLength(w);
+  let start := old + 8;
+  if end > old then put(put(names, nAnswer(), 0), nDir(), dir) else
+  let fd := openDir(openFd(a, q), byteBufSlice(names, dir + 8, end), false);
+  let n0 := byteBufSet64(byteBufSet64(byteBufSet64(names, nAnswer(), 0), nDir(), dir), nFd(), fd);
+  if fd >= noFd() then n0 else
+  let n1 := put(pushWord(n0, none()), nBack(), 8);
+  let r := readNames(fd, mutBuf(n1));
+  let own := Bit.and(bits, bRules() + bNoIgnore()) = bRules() && special(byteBufBytes(n1), start, 0) != 0;
+  let n2 := if r = none() || own then put(n1, nRead(), r) else decidePlain(put(n1, nRead(), r), cfg, a, q, d, start, bits, all);
+  let answer := at(byteBufBytes(n2), nAnswer());
+  if answer = 0 then put(n2, nAnswer(), start) else if answer != Bit.add(decided(), old) then n2 else
+  let c := closeFd(fd);
+  let n3 := trunc(n2, old);
+  let next := nextLine(byteBufBytes(n3), Bit.sub(dir, Bit.shr(w, 32)), 4);
+  if Bit.and(nameWord(byteBufBytes(n3), next), decided() + noLine()) = noLine() then peekOn(n3, cfg, a, q, d, next, bits, all)
+  else put(put(n3, nAnswer(), 1), nDir(), next)
+
+-- Read the directory at names[dir..], which is in that of record `q`, before there is a record for
+-- it. Most directories have nothing that fits, and need none; then it is the turn of the next one,
+-- unless an entry with a line comes first. nDir() says how far that went, and the answer is
+--   0      if it takes a record to go on with the directory there, and nothing was done,
+--   1      if there are lines to write from there on, or no more entries,
+--   more   as from decideNames, or where the entries of the directory begin if they have yet to be
+--          decided about. Then nFd() is open, and the entries are at the end of `names`.
+partial def peek(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, dir: u64, bits: u64) : ByteBuf uses [Io, Dir] :=
+  let all := Bit.or(bits, forAll(cfg, a, q, bits, 1));
+  let quickly := Bit.and(all, bListed() + bRare() + bFollow() + bFullPath() + bShallow() + bAlone()) = bAlone() && at(a, q) >= 2 && at(a, Bit.add(q, qLength())) < 700;
+  if quickly then peekOn(names, cfg, a, q, d, dir, bits, all) else put(put(names, nAnswer(), 0), nDir(), dir)
 
 -- How many directories the stack may keep open, so that what is in them can be opened without
 -- going through the whole path. macOS allows 256 descriptors by default.
@@ -3981,10 +4043,24 @@ partial def walk(cfg: Bytes, arena: ByteBuf, names: ByteBuf, out: ByteBuf, dfa: 
   let stop := byteBufGet64(o1, oLeft()) = 0 || byteBufGet64(o1, oFailed()) != 0;
   if stop then walk(cfg, arena, names, o1, dfa, i, 0, bits)
   else if dir != 0 then
-    let a1 := byteBufSet64(arena, q + qNext(), byteBufGet64(o1, oNext()));
-    let new := Bit.shr(byteBufLen(a1), 3);
-    let a2 := pushChild(a1, q, byteBufBytes(names), nameAt(dir), nameLen(byteBufBytes(names), dir));
-    walk(cfg, a2, names, o1, dfa, none(), new, bits)
+    let start := Bit.add(byteBufLen(names), 8);
+    let n1 := peek(names, cfg, byteBufBytes(arena), q, byteBufBytes(dfa), dir, bits);
+    let answer := at(byteBufBytes(n1), nAnswer());
+    let here := at(byteBufBytes(n1), nDir());
+    if answer = 1 then walk(cfg, arena, n1, o1, dfa, Bit.add(decided(), here), q, bits) else
+    let entry := nameWord(byteBufBytes(n1), here);
+    let new := Bit.shr(byteBufLen(arena), 3);
+    let a1 := pushChild(put(arena, Bit.add(q, qNext()), Bit.sub(here, Bit.shr(entry, 32))), q, byteBufBytes(n1), nameAt(here), nameLength(entry));
+    if answer = 0 then walk(cfg, a1, n1, o1, dfa, none(), new, bits) else
+    let a2 := put(put(add(a1, aHeld(), 1), new, Bit.add(at(byteBufBytes(n1), nFd()), 2)), Bit.add(new, qNames()), start);
+    if answer = start then
+      let m := if at(byteBufBytes(n1), nRead()) = none() then sayUnread(byteBufBytes(a2), new, bits) else 0;
+      let a3 := enter(a2, cfg, byteBufBytes(n1), start, new, bits);
+      let on := if at(byteBufBytes(a3), aStarved()) = 0 || has(bits, bFinal()) then start else lacking();
+      walk(cfg, a3, n1, o1, dfa, on, new, bits)
+    else if answer < decided() then walk(cfg, a2, n1, o1, dfa, answer, new, bits) else
+    let a3 := hold(a2, new, at(byteBufBytes(n1), nDirs()), bits);
+    walk(cfg, a3, padded(n1), o1, dfa, answer, new, bits)
   else
   let start := byteBufGet64(arena, q + qNames());
   let a1 := leave(arena, q);
