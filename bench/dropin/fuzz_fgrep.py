@@ -3,17 +3,19 @@
 
 usage: fuzz_fgrep.py CANDIDATE [--cases N] [--seed S] [--kind KIND] [--only NUMBER]
 
-Case number i of a seed is always the same, whatever the other options are. Seven kinds take turns:
+Case number i of a seed is always the same, whatever the other options are. Eight kinds take turns:
 
   patterns    nested random expressions over a few letters, in short lines, with every option
   matches     what -o prints, for expressions that begin and end with repeated classes, in lines with runs of these
   references  back-references with loops before, in and behind their groups, in short lines
   blocks      hits and line ends on and around the borders of 64-byte blocks and of reads, also through a pipe
   lines       words that stand in most of the lines, among others that are almost the same
+  characters  expressions and lines with characters of one to four bytes, in a UTF-8 locale
   trees       directories of files with -r
   large       files of several megabytes, which several threads divide among themselves
 
-fgrep runs with -j 1, 2, 4 or 8. Only the reference decides what is right. Three differences from GNU grep 3.11
+The locale is C, or C.UTF-8 for `characters` and for four in ten of the other cases that are all ASCII. fgrep runs with
+-j 1, 2, 4 or 8. Only the reference decides what is right. Three differences from GNU grep 3.11
 are known. They are not passed over because of how a case looks, each has to be proved:
 
 1. GNU grep looks for NUL bytes in blocks of 96 KiB. What a block and a line before it have in common moves the
@@ -56,9 +58,9 @@ from test_fgrep import dense_text, find_ref_grep, resolve_bin, run_found, write_
 BLOCK = 98304  # GNU grep looks for NUL bytes in blocks of this size
 PAGE = 4096
 SAFE = 90000   # a NUL byte before this is in the first block, wherever the buffer is
-KINDS = ('patterns', 'matches', 'references', 'blocks', 'lines', 'trees', 'large')
-TURNS = ('patterns', 'blocks', 'matches', 'patterns', 'lines', 'large', 'patterns', 'matches', 'blocks', 'lines', 'blocks',
-         'large', 'references', 'lines', 'matches', 'patterns', 'references', 'blocks', 'trees')
+KINDS = ('patterns', 'matches', 'references', 'blocks', 'lines', 'characters', 'trees', 'large')
+TURNS = ('patterns', 'characters', 'blocks', 'matches', 'patterns', 'characters', 'lines', 'large', 'patterns', 'matches', 'blocks',
+         'characters', 'lines', 'blocks', 'large', 'references', 'lines', 'characters', 'matches', 'patterns', 'references', 'blocks', 'trees')
 
 
 # ---- Patterns ----------------------------------------------------------------------------------------------------
@@ -178,6 +180,62 @@ def reference_expression(rng):
         text += rng.choice(['', '', '', '+', '?'])
     text += rng.choice(['', '', ' ', 'b', '[ab]*', '.*', '.', 'x?', 'b*', '[a-z]+']) + f'\\{rng.randint(1, count)}'
     return text + rng.choice(['', '', '', '+', '{2}', '?']) + rng.choice(['', '', 'b', '\\b', '$', '.', '[ab]*', '[a-z]*x'])
+
+
+# With -i, some of these have more than one other case, or one of another length. Then letters without cases, spaces, signs, what
+# is no letter to a UTF-8 locale but has a high number, and the first and last characters of each length.
+CHARACTERS = ['é', 'É', 'ж', 'Ж', 'ſ', 's', 'S', 'k', 'K', '\u212a', 'i', 'I', 'ı', 'İ', 'ß', 'ẞ', 'σ', 'ς', 'Σ', 'ǆ', 'ǅ', 'Ǆ', 'µ', 'μ', 'Μ',
+              'ᲀ', 'В', 'в', 'Ⱥ', 'ⱥ', 'ა', 'Ა', '𐐀', '𐐨', '日', '本', 'ア', 'ª', '٣', '²', '\u0301', '\xa0', '\u2003', '\u2028', '\x85', '\xad',
+              '\u200b', '—', '“', '€', '😀', '\x7f', '\x80', '\u07ff', '\u0800', '\uffff', '\U00010000', '\U0010ffff', '\ue000', 'a', 'b', 'x', '_',
+              '1', ' ', '-', '.']
+
+
+def character_bracket(rng, letters):
+    text, letters, last = '[' + rng.choice(['', '', '^']), [c for c in letters if c != '-'] or ['a'], '-' in letters and rng.random() < .1
+    for _ in range(rng.randint(1, 3)):
+        text += rng.choice(letters) if rng.random() < .6 else rng.choice(
+            ['a-c', 'A-Z', 'a-z', '0-9', '_', *(f'[:{name}:]' for name in ('alpha', 'alnum', 'upper', 'lower', 'space', 'blank', 'punct',
+                                                                          'print', 'graph', 'cntrl', 'digit'))])
+    return text + ('-]' if last else ']')
+
+
+def character_expression(rng, letters, extended, depth=0):
+    branches = []
+    for _ in range(1 if rng.random() < .75 else rng.randint(2, 3)):
+        text = ''
+        for _ in range(rng.randint(1, 4)):
+            r = rng.random()
+            part = (quoted(rng.choice(letters), extended) if r < .5 else '.' if r < .62 else character_bracket(rng, letters) if r < .78
+                    else rng.choice(['\\w', '\\W', '\\s', '\\S']) if r < .88 else (rng.choice(['^', '$']) if depth == 0 else 'a') if r < .91 or depth > 1
+                    else ('({})' if extended else '\\({}\\)').format(character_expression(rng, letters, extended, depth + 1)))
+            text += part
+            if rng.random() < (0 if part in '^$' else .3):
+                times = rng.choice(['*', '+', '?', '{2}', '{1,2}', '{2,}', '{,2}', '{4,}'])
+                text += times if extended or times == '*' else re.sub(r'([+?{}])', r'\\\1', times)
+        branches.append(text)
+    return ('|' if extended else '\\|').join(branches)
+
+
+def character_text(rng, letters):
+    """Lines of these characters, or lines of words of which a few have one."""
+    size, plain = rng.choice([20, 300, 3000, 30000, 30000, 200000]), rng.random() < .5
+    share = rng.choice([0, .0003, .01, .1])
+    words = ['this', 'string', 'license', 'return', 'kick', 'Risk', 'x', 'a1', '_b', 'if', '', '  ', 'sIx', 'K', '12.5', 'the', 'aaaa']
+    pool = []
+    for _ in range(rng.choice([3, 40, 400])):
+        line = ' '.join(rng.choice(words) for _ in range(rng.randint(0, 9))) if plain else ''.join(
+            rng.choice(letters) for _ in range(rng.choice([0, 1, 2, 5, 9, 30, 90])))
+        pool.append(line)
+    lines = []
+    while size > 0:
+        line = rng.choice(pool)
+        if plain and rng.random() < share:
+            i = rng.randint(0, len(line))
+            line = line[:i] + rng.choice(letters) + line[i + rng.randint(0, 1):]
+        lines.append(line)
+        size -= len(line) + 1
+    data = '\n'.join(lines).encode()
+    return data + b'\n' if rng.random() < .85 else data
 
 
 # ---- Text --------------------------------------------------------------------------------------------------------
@@ -327,6 +385,8 @@ def settle(rng, case, far):
         chosen = without(chosen, '-z')
     if far:
         chosen = without(chosen, '-A', '-B', '-C', '-T')
+    if case.get('locale') and not all(map(bytes.isascii, case['files'].values())):
+        chosen = without(chosen, '-w')
     case['options'] = chosen
     return case
 
@@ -393,6 +453,18 @@ def generate(seed, number, kind=None):
         case['files'] = {'f': bytes(data)}
         case['patterns'] = [word_expression(rng, words)] if syntax == '-E' and rng.random() < .3 else [
             w if syntax == '-F' else quoted(w, syntax == '-E') for w in words]
+    elif kind == 'characters':
+        syntax = rng.choice(['-E', '-E', '-E', '-G', '-F'])
+        letters = rng.sample(CHARACTERS, rng.choice([2, 4, 7]))
+        case['locale'] = 'C.UTF-8'
+        case['files'] = {'f': character_text(rng, letters)}
+        words = [*letters, 'this', 'string', 'is', 'risk', 's', 'if']
+        case['patterns'] = [''.join(rng.choice(letters) for _ in range(rng.randint(1, 3))) if syntax == '-F'
+                            else character_expression(rng, letters, syntax == '-E') if rng.random() < .7
+                            else ''.join(quoted(rng.choice(words), syntax == '-E') for _ in range(rng.randint(1, 3)))
+                            for _ in range(1 if rng.random() < .8 else 2)]
+        if rng.random() < .1:
+            case['how'] = rng.choice(['stdin', 'pipe'])
     elif kind == 'trees':
         syntax = '-E'
         words = rng.sample(WORDS, rng.choice([1, 1, 2, 3]))
@@ -428,6 +500,10 @@ def generate(seed, number, kind=None):
     case['options'] = [syntax, *options(rng, COMMON if kind != 'matches' else MATCHES)]
     if kind == 'trees' and 't' in case['names']:
         case['options'].append('-r')
+    if rng.random() < .4 and all(map(str.isascii, case['patterns'])) and all(map(bytes.isascii, case['files'].values())):
+        case['locale'] = 'C.UTF-8'
+    if kind == 'characters' and '-i' in case['options'] and rng.random() < .5:
+        case['options'].remove('-i')
     return settle(rng, case, far)
 
 
@@ -616,6 +692,7 @@ class Slow(Exception):
 
 def difference(case, tools, work, env, tries=1):
     """None if both agree or the difference is known, else both results. `known` counts the latter."""
+    env = {**env, 'LC_ALL': case.get('locale', 'C')}
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
     found = {**case, 'args': arguments(case)}
@@ -640,6 +717,14 @@ def difference(case, tools, work, env, tries=1):
 difference.known = 0
 
 
+def valid(case):
+    """Is there no half of a character that counts as one?"""
+    try:
+        return 'locale' not in case or all(data.decode() is not None for data in case['files'].values())
+    except UnicodeDecodeError:
+        return False
+
+
 def smaller(case, tools, work, env, seconds=60):
     """Leave out options, patterns, files and parts of the data as long as the results still differ."""
     end = time.monotonic() + seconds
@@ -647,7 +732,7 @@ def smaller(case, tools, work, env, seconds=60):
 
     def still(changed):
         nonlocal case
-        if time.monotonic() > end:
+        if time.monotonic() > end or (valid(case) and not valid(changed)):
             return False
         try:
             if difference(changed, tools, work, env, tries) is None:
@@ -661,6 +746,8 @@ def smaller(case, tools, work, env, seconds=60):
             break
     if case['how'] != 'file':
         still({**case, 'how': 'file'})
+    if 'locale' in case:
+        still({key: value for key, value in case.items() if key != 'locale'})
     for option in [x for x in case['options'][1:] if x.startswith('-') and x != '-r']:
         still({**case, 'options': without(case['options'], option)})
     for i in range(len(case['patterns']) - 1, -1, -1):
@@ -721,7 +808,8 @@ def literal(data):
 
 def entry(case):
     files = ', '.join(f'{name!r}: {literal(data)}' for name, data in case['files'].items())
-    return (f"    {{'args': {arguments(case)!r}, 'names': {case['names']!r}, 'how': {case['how']!r}, "
+    locale = f"'locale': {case['locale']!r}, " if 'locale' in case else ''
+    return (f"    {{{locale}'args': {arguments(case)!r}, 'names': {case['names']!r}, 'how': {case['how']!r}, "
             f"'threads': {case['threads']!r},\n     'files': {{{files}}}}},")
 
 
