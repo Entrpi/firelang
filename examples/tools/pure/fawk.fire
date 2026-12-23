@@ -7739,14 +7739,13 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
       let at := Bit.add(byteGet64(m, sFields()), Bit.shl(i, 3));
       if i <= byteGet64(m, sSplit()) && (byteGet64(m, sAssigned()) = 0 || (i != 0 && byteGet64(m, Bit.and(at, k)) != never())) then
         let s := byteGet64(m, Bit.and(at, k));
-        let t := Bit.xor(byteGet64(m, Bit.and(spanOff(s), k)), 0);
-        let neg := minusIn(t);
-        let d := digitBytes(t, spanLen(s), neg);
-        let v := if Bit.sub(spanLen(s), 1) < 8 && notDigits(d) = 0 && spanLen(s) != neg then
+        -- The bytes of the field at the top of a word, less "0" each.
+        let d := Bit.shl(Bit.xor(byteGet64(m, Bit.and(spanOff(s), k)), zeros()), Bit.and(Bit.sub(64, Bit.shl(spanLen(s), 3)), 63));
+        let v := if Bit.sub(spanLen(s), 1) < 8 && notDigits(d) = 0 then
             let pairs := digitPairs(d);
             let quads := digitQuads(pairs);
             let n := digitsOf(quads);
-            Bit.or(Float.fromI64(n), Bit.shl(neg, 63))
+            Float.fromI64(n)
           else
             let r := shortNum(m, k, spanOff(s), spanLen(s), 0, 256);
             r;
@@ -8370,17 +8369,27 @@ partial def byteFind2(buf: Bytes, i: u64, stop: u64, delta: u64, b0: u64, b1: u6
   if byteGet(buf, i) = b0 && byteGet(buf, i + delta) = b1 then i else
   byteFind2(buf, i + 1, stop, delta, b0, b1)
 
--- Start of the record holding position p, not before lo. Goes back 8 bytes at a time where it can.
+-- Place of the highest bit set in z, which is not 0.
+partial def lastMark(z: u64) : u64 :=
+  let y := Bit.and(z, Bit.sub(z, 1));
+  if y = 0 then ctz(z) else lastMark(y)
+
+-- Start of the record holding position p, not before lo, which is the start of one.
 partial def lineStart(b: Bytes, p: u64, lo: u64, sep: u64) : u64 :=
-  if p <= lo || p > byteLen(b) || p = 0 then p else
-  let far := if p >= 8 then Bit.sub(p, 8) else 0;
-  let x := if far > lo && byteLen(b) >= 8 && far <= byteLen(b) - 8 then Bit.xor(byteGet64(b, far), Bit.mul(sep, 72340172838076673)) else 0;
-  if Bit.and(zeroMarks(x), 9259542123273814144) = 0 then lineStart(b, far, lo, sep) else
-  if byteGet(b, p - 1) = sep then p else lineStart(b, p - 1, lo, sep)
+  if p <= lo || p > byteLen(b) then lo else
+  if p < 64 then (if byteGet(b, p - 1) = sep then p else lineStart(b, p - 1, lo, sep)) else
+  let z := byteEqMask(b, p - 64, Bit.and(sep, 255));
+  let far := Bit.sub(64, Bit.sub(p, lo)); -- how many of the 64 bytes are before lo
+  let y := if far < 64 then Bit.shl(Bit.shr(z, far), far) else z;
+  if y = 0 then lineStart(b, p - 64, lo, sep) else Bit.add(p - 63, lastMark(y))
 
 partial def sameText(b: Bytes, p: u64, q: u64, n: u64) : bool :=
   if n = 0 then true else
-  if p >= byteLen(b) || q >= byteLen(b) then false else
+  if byteLen(b) >= 8 && p <= byteLen(b) - 8 && q <= byteLen(b) - 8 then
+    let x := Bit.xor(byteGet64(b, p), byteGet64(b, q));
+    if n <= 8 then Bit.shl(x, Bit.sub(64, Bit.shl(n, 3))) = 0
+    else if x != 0 then false else sameText(b, Bit.add(p, 8), Bit.add(q, 8), n - 8)
+  else if p >= byteLen(b) || q >= byteLen(b) then false else
   if byteGet(b, p) != byteGet(b, q) then false else sameText(b, Bit.add(p, 1), Bit.add(q, 1), n - 1)
 
 -- First occurrence of text s in [i, stop), else stop. Stops where the byte at offset off and the one
