@@ -129,6 +129,12 @@ def compile_fire(compiler, source, *mode):
     return r.returncode, r.stdout, r.stderr.decode('utf-8', 'replace').strip()
 
 
+def sources():
+    """The bootstrap source as build.sh compiles it, without comments."""
+    return ''.join(line for f in sorted((ROOT / 'bootstrap').glob('*.fire'))
+                   for line in f.read_text().splitlines(True) if not re.match(r'[ \t]*--', line))
+
+
 def build(job):
     """Compile the bootstrap source with one replacement and link it."""
     compiler, source, work, name, old, new = job
@@ -169,8 +175,7 @@ def main():
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--jobs', type=int, default=min(4, os.cpu_count() or 1))
     opts = parser.parse_args()
-    source = ''.join(line for f in sorted((ROOT / 'bootstrap').glob('*.fire'))
-                     for line in f.read_text().splitlines(True) if not re.match(r'[ \t]*--', line))
+    source = sources()
     failed = []
     with tempfile.TemporaryDirectory(prefix='fire-ints-') as tmp, ThreadPoolExecutor(opts.jobs) as pool:
         variants = [('words', INTS_FIRST, 'let i:=false;'), ('ints', FALLBACK, 'then t else 0;'),

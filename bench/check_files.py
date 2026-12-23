@@ -50,7 +50,7 @@ REJECTED = [
     ('partial definition',
      'partial def f() : u64 uses [Files.Read] := let p := bytes("a");\n'
      '  try Files.fileBytes(borrow(p)) catch Files.Missing then 0 catch Files.Denied then 0 catch Files.Failure then 0',
-     'heap operations require a total definition'),
+     'heap operations need a def without recursion'),
     ('parFor worker uses Files.Read without caller effect',
      'def w(i: u64, c: Atomics) : u64 uses [Atomic, Files.Read] requires len(c) = 1 :=\n'
      '  let p := bytes("a");\n'

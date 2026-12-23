@@ -41,7 +41,7 @@ REJECTED = [
      'a borrowed slice or View cannot escape its scope'),
     ('Atomics in a partial definition',
      'partial def w(i: u64, c: Atomics) : u64 := i',
-     'heap parameters require a total definition'),
+     'heap parameters need a def without recursion'),
     ('pure worker',
      'def w(i: u64) : u64 := i\ndef h(n: u64) : Buffer uses [Atomic] := parFor(buffer(1), n, w)',
      'parFor requires a total (u64, Atomics) to u64 worker'),

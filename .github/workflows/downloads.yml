@@ -92,6 +92,7 @@ jobs:
       - run: python -B bench/check_loop_codegen.py
       - run: python -B bench/check_integer_proofs.py
       - run: python -B bench/check_parallel_proofs.py
+      - run: python -B bench/check_loop_promises.py
       - run: python -B bench/check_branch_free.py
       - run: python -B bench/check_bit_wrap.py
       - run: python -B bench/check_hbench.py

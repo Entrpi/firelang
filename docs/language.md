@@ -127,6 +127,25 @@ fire build --release   # target/release/hello or hello.exe
 
 `fire rules` lists all ten warnings. `fire rules F301` explains one, and `fire rules --json` exposes the catalog to editors. The rules cover unused parameters and bindings, incomplete or redundant contracts, suspicious conditions and recursion. No source is executed. These two commands require Python 3.9+; release kits bundle the Z3 executable for lint. A checkout or standalone `fire.pyz` needs `z3` on `PATH`.
 
+### Loops that end
+
+A `def` may call itself if it names a number that gets smaller at every call. Fire then proves that the loop ends, and the loop may promise `ensures` like any other definition:
+
+```fire
+def count(b: Bytes, i: u64, x: u64, n: u64) : u64
+  requires i <= byteLen(b) && n <= i
+  ensures n <= result && result <= byteLen(b)
+  decreases byteLen(b) - i
+:= if i = byteLen(b) then n else count(b, i + 1, x, if byteGet(b, i) = x then n + 1 else n)
+```
+
+- `decreases` comes last in the signature and takes a `u64` or `nat` expression over the parameters. At each call to itself, the loop must meet `requires` and have a smaller value than now. Inside the body, that call then keeps `ensures`.
+- Callers, theorems and contracts may use the loop. They know its `ensures` and nothing else about it, so promise what they need. If a proof fails, a missing `requires` about the loop's state is the usual cause.
+- A tail call reuses its frame, as in a `partial def`. Other calls use stack, and Fire does not prove that the stack is large enough.
+- Such a loop cannot be a map callback, take or return a `Buffer`, or use `throws`. It cannot call a `partial def`. An `ensures` that mentions a `ByteBuf` or `Stat` parameter is proved but not passed on to callers.
+
+Callers also rely on the `ensures` of a definition that writes to a slice or uses a service, because its result is unknown to them otherwise. [`square_root.fire`](../examples/square_root.fire) finds a square root and proves it right. Use `partial def` for a loop that need not end.
+
 ### Owned buffers and parallel updates
 
 Run `./fire run examples/ownership.fire` from a source checkout. Fire proves that the [example](../examples/ownership.fire) returns `42` for every nonzero length if allocation succeeds. Try changing `buffer(n)` in the destination to `input`: the compiler rejects the overlapping read and write before running any workers.

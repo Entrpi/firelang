@@ -80,7 +80,7 @@
     },
     {
       "name": "keyword.control.contract.fire",
-      "match": "\\b(?:requires|ensures|where|uses)\\b"
+      "match": "\\b(?:requires|ensures|decreases|where|uses)\\b"
     },
     {
       "name": "keyword.control.proof.fire",

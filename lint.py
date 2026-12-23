@@ -53,6 +53,9 @@ class Rules:
                         self.warn(clause.pos, 'F103', "postcondition does not constrain 'result'")
                     seen.add(key)
 
+            if d.decreases:
+                used.update(self.visit(d.decreases)[1])
+
         _, body_names = self.visit(d.body, tail=True)
         used.update(body_names)
         if isinstance(d, Eval):
@@ -87,8 +90,8 @@ class Rules:
                 self.warn(e.pos, 'F202', 'both branches have the same expression')
         elif e.op in ('==', '!=', '<', '<=', '>', '>=') and children[0] == children[1]:
             self.warn(e.pos, 'F203', 'both sides of this comparison are identical')
-        elif e.op == 'call' and e.value != 'printWord' and self.checked.functions[e.value].partial:
-            self.calls_partial = True
+        elif e.op == 'call' and e.value != 'printWord' and self.checked.functions[e.value].recursive:
+            self.calls_partial |= self.checked.functions[e.value].partial
             if isinstance(self.current, Def) and e.value == self.current.name and not tail:
                 self.warn(e.pos, 'F301', 'non-tail recursion can exhaust the stack; consider an accumulator')
 

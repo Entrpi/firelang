@@ -30,6 +30,11 @@ class Def:
     partial: bool = False
     param_positions: tuple[int, ...] = ()
     effects: frozenset[str] = frozenset()
+    decreases: 'Expr | None' = None
+
+    @property
+    def recursive(self):
+        return self.partial or self.decreases is not None
 
 
 @dataclass
@@ -207,11 +212,14 @@ class _Parser:
             requires.append(self.expr())
         while self.accept("ensures"):
             ensures.append(self.expr())
+        decreases = self.expr() if not partial and self.accept("decreases") else None
+        if decreases and self.current.text == "ensures":
+            raise FireError(self.current.pos, "'decreases' must come after 'ensures'")
         if self.current.text == "requires":
             raise FireError(self.current.pos, "'requires' must come before 'ensures'")
         self.expect(":=")
         return Def(name, params, ty, requires, ensures, self.expr(), token.pos, partial,
-                   tuple(positions), effects)
+                   tuple(positions), effects, decreases)
 
     def expr(self, minimum=1):
         left = self.prefix()

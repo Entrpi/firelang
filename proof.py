@@ -48,6 +48,8 @@ class Solver:
         self.definitions = []
         self.params = []
         self.facts = []
+        self.promises = []       # What earlier calls ensured, on their own path
+        self.stating = None      # Collects what a clause's arithmetic needs, instead of proving it
         self.proved = 0
         self.deadline = time.monotonic() + 30
 
@@ -60,7 +62,7 @@ class Solver:
         self.definitions.append(f"(declare-fun {name} ({args}) {SORT[ty]})")
 
     def assumptions(self):
-        return [f'(>= arg_{k} 0)' for k, ty in self.params if ty == 'nat'] + self.facts
+        return [f'(>= arg_{k} 0)' for k, ty in self.params if ty == 'nat'] + self.promises + self.facts
 
     def script(self, extra=(), model=False):
         lines = ["(set-logic ALL)", "(set-option :timeout 3000)", *self.definitions]
@@ -98,6 +100,10 @@ class Solver:
 
     def prove(self, goal, pos, description, optional=False):
         """Prove by excluding counterexamples. Never accept 'unknown' as a proof."""
+        if self.stating is not None:
+            if not optional:
+                self.stating.append(f'(=> (and true {" ".join(self.facts)}) {goal})')
+            return False
         negation = [f"(not {goal})"]
         status = self.query(negation)
         if status == "unsat":

@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import time
 
-from check_integer_proofs import build, random_program
+from check_integer_proofs import build, random_program, sources
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ['fdu', 'ffd', 'fgrep', 'fjq', 'fawk']
@@ -108,8 +108,7 @@ def main():
     if os.name == 'nt':
         print('SKIP: Windows proves in one process')
         return
-    source = ''.join(line for f in sorted((ROOT / 'bootstrap').glob('*.fire'))
-                     for line in f.read_text().splitlines(True) if not re.match(r'[ \t]*--', line))
+    source = sources()
     tools = {t: (ROOT / f'examples/tools/pure/{t}.fire').read_text() for t in TOOLS}
     failed = []
     with tempfile.TemporaryDirectory(prefix='fire-workers-') as tmp, ThreadPoolExecutor(opts.jobs) as pool:

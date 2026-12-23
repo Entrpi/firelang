@@ -27,7 +27,7 @@ import subprocess
 import tempfile
 import time
 
-from check_integer_proofs import build
+from check_integer_proofs import build, sources
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = '''def leaf() : u64 := 1
@@ -290,7 +290,7 @@ def program(r):
     k = lambda: r.choice(SMALL)
     slip = lambda n: max(n + (r.choice([-1, 1]) if r.random() < .04 else 0), 0)
     for i in range(r.randrange(3, 11)):
-        kind = r.randrange(9)
+        kind = r.randrange(10)
         if kind == 0:
             contracts.append((f't{i}', 99, 9))
             text.append(f'def t{i}(a: u64) : u64 := if a < {k()} then {k()} else {k()}\n')
@@ -325,6 +325,13 @@ def program(r):
         elif kind == 8:
             n = k()
             text.append(f'def z{i}(n: u64) : u64\n  requires n < {n}\n:= let b := buffer({slip(n)}); let c := set(b, n, {k()}); get(c, n)\n')
+        elif kind == 9:  # A loop, and a caller that uses its promise after a branch.
+            low = k()
+            contracts.append((f'w{i}', 99, low))
+            text.append(f'def w{i}(a: u64) : u64\n  ensures result <= {slip(low)}\n  decreases {"a" if r.random() < .96 else k()}\n'
+                        f':= if a < 1 then {low} else w{i}(a - 1)\n'
+                        f'def x{i}(a: u64, b: u64) : u64\n  ensures result <= {slip(low + 1)}\n'
+                        f':= if a < b then (let c := b - a; w{i}(c)) + {r.choice([0, 1, 1])} else {r.choice([0, low])}\n')
     return ''.join(text)
 
 
@@ -628,8 +635,7 @@ def main():
         if not wrong and known < 80:
             failed.append('too few made-up questions repeat')
 
-        source = ''.join(line for f in sorted((ROOT / 'bootstrap').glob('*.fire'))
-                         for line in f.read_text().splitlines(True) if not re.match(r'[ \t]*--', line))
+        source = sources()
         broken = list(pool.map(lambda i: build((compiler, source, tmp, f'compiler{i}', *COMPILER_FAULTS[i][1:3])), range(len(COMPILER_FAULTS))))
 
         def plant(job):
