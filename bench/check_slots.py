@@ -29,7 +29,7 @@ BROKEN = [
     ('an address computed from the parts of a named offset', 'if b!=0&&ce(b)=5 then b else 0', 'b'),
     ('back behind the left operand', 'let a:=cgPlan(e);cgPlanArgs(', 'let u:=ce(200);let a:=cgPlan(e)+put(200,u);cgPlanArgs('),
     ('the slot of the value is not kept', 'cgBack(s+7)', 'cgBack(s-1)'),
-    ('the frame ends at the last slot in use', '+cgPlan(e);let b:=put(341,0);cgBack(stMax(ce(342),ce(200)))', '+cgPlan(e);put(341,0)'),
+    ('the frame ends at the last slot in use', '+cgPlan(e);let b:=Cl(341);cgBack(stMax(ce(342),ce(200)))', '+cgPlan(e);put(341,0)'),
 ]
 
 

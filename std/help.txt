@@ -38,9 +38,10 @@ the tests in it say. If that is not enough, test the result: if r <= n then r el
 ? solver inconclusive
 The proof is too hard as it stands. Split the function, or test the fact with an `if` instead of proving it.
 ? use of moved
-A function that changes its ByteBuf, gives it back or names it anew takes the buffer away; one that only reads it
-borrows it. A function that changes it returns it, and push(b, 1); alone means b := push(b, 1);.
-In let c := push(b, 1); the buffer has the name c from then on.
+A function that changes its ByteBuf hands it back to the caller. It takes the buffer away if it returns it
+(push(b, 1); alone means b := push(b, 1);, but in let c := push(b, 1); the buffer is c from then on), names it anew
+(let c := b), hands it to a function that takes it away, has `throws` or `ensures`, or is used by a theorem.
+Then return the buffer: def f(b: ByteBuf): ByteBuf := { push(b, 1); b }, and call it as f(b);.
 If one branch of an `if` takes the buffer, it is gone behind the `if`: let each branch return a buffer.
 ? while shared reads are live
 A name for a part of the buffer (let s := b[0..4]) is still used below. Read what you need from it before you

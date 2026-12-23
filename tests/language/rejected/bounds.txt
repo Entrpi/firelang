@@ -148,3 +148,35 @@ def f(r: u64, c: u64, first: u64): u64 := {
   }
   n
 }
+
+### 2:50 cannot prove ByteBuf index < length
+def less(b: ByteBuf): u64 := { if len(b) = 0 { return 0; } b := byteBufTrunc(b, len(b) - 1); len(b) }
+def f(): u64 := { let b := byteBuf(3); less(b); b[2] }
+
+### 3:62 cannot prove ByteBuf index < length
+def less(b: ByteBuf): u64 := { if len(b) = 0 { return 0; } b := byteBufTrunc(b, len(b) - 1); len(b) }
+def two(b: ByteBuf): u64 := { setAt(b, 0, 1); less(b); 2 }
+def f(): u64 := { let b := byteBuf(3); let n := two(b); n + b[2] }
+
+### 3:59 cannot prove ByteBuf index < length
+def less(b: ByteBuf): u64 := { if len(b) = 0 { return 0; } b := byteBufTrunc(b, len(b) - 1); len(b) }
+def some(b: ByteBuf, x: u64): u64 := { if x > 2 { less(b); } x }
+def f(x: u64): u64 := { let b := byteBuf(3); some(b, x); b[2] }
+
+### 2:54 cannot prove ByteBuf index < length
+def fresh(b: ByteBuf, n: u64): u64 := { let old := len(b); b := byteBuf(n % 5); old }
+def f(): u64 := { let b := byteBuf(3); fresh(b, 2); b[2] }
+
+### 4:58 cannot prove ByteBuf index < length
+def less(b: ByteBuf): u64 := { if len(b) = 0 { return 0; } b := byteBufTrunc(b, len(b) - 1); len(b) }
+def one(b: ByteBuf, n: u64): u64 := { if n = 0 { return 1; } setAt(b, 0, n); other(b, n - 1) }
+def other(b: ByteBuf, n: u64): u64 := { if n = 0 { return 2; } less(b); one(b, n - 1) }
+def f(n: u64): u64 := { let b := byteBuf(3); one(b, n); b[2] }
+
+### 5:4 cannot prove ByteBuf index < length
+def less(b: ByteBuf): u64 := { if len(b) = 0 { return 0; } b := byteBufTrunc(b, len(b) - 1); len(b) }
+def f(): u64 := {
+  let b := byteBuf(9);
+  for i in 0..4 { less(b); }
+  b[8]
+}

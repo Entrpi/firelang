@@ -74,11 +74,80 @@ def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(7); let n := 0; for i
 def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(7); let d := byteBuf(7); let t := 0; for i in 0..3 { for j in 0..7 { set(b, j, i + j); t = t +% d[j]; } for x in bytes(s) { set(d, x % 7, b[x % 7]); t = t *% 3 +% x; } for k in 0..7 { set(b, k, d[6 - k]); t = t *% 5 +% b[k]; } } t }
 def f(s: Bytes, p: u64, q: u64): u64 := { let n := 0; for i in 0..3 { let k := p; let b := byteBuf(9); if k < len(b) { for j in 0..q % 5 { set(b, k, 1); k = k / 2; n += j; } set(b, p, 1); n = n *% 3 +% b[4]; } } n }
 def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(8); let n := 0; for i in 0..3 { for j in 0..q % 5 { set(b, 5, 1); n = n *% 3 +% j; if j = 1 { continue; } n += b[j]; } if len(b) > 5 { set(b, 5, 1); } b = byteBuf(8); } n }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(5); let t := 0; for x in bytes(s) { t = t *% 3 +% mark(b, x % 5); } t +% b[p % 5] }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(q % 9); let t := add(b, p); let n := len(b); for i in 0..n { t = t *% 3 +% b[i]; mark(b, i); } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(4); let d := byteBuf(4); let t := twice(b, d); mark(b, 3); b[3] +% t *% 7 +% len(d) }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(6); let t := 0; if p > 3 { mark(b, q); } else { t = deep(b, p); } b[5] +% t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(3); let t := add(b, p); if q < len(b) { t = mark(b, q); set(b, q, t); } less(b); if len(b) > 2 { t = t *% 9 +% b[2]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(8); let i := len(b); let t := 0; while i > 0 { i -= 1; mark(b, i); t = t *% 3 +% b[i]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(4); let t := 0; for i in 0..3 { for j in 0..4 { t = t +% mark(b, j); set(b, j, t); } } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(4); let t := if p > 2 { mark(b, 1) } else { deep(b, 2) }; t *% 5 +% b[3] }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(9); let d := byteBuf(2); let t := one(d, q); for i in 0..9 { mark(b, i); t = t *% 3 +% b[8 - i]; add(d, i); } t +% len(d) }
 '''.strip().split('\n')
 
 
-# A function that needs something of a buffer that it changes in place.
-WANT = 'def want(a: MutBytes, n: u64): u64 requires n <= len(a) := len(a)\n'
+# A function that needs something of a buffer that it changes in place, and some that hand a changed buffer back. The
+# compiler finds out which of them keep its length: `mark`, `deep` and the first buffer of `twice`.
+WANT = '''def want(a: MutBytes, n: u64): u64 requires n <= len(a) := len(a)
+def mark(b: ByteBuf, i: u64): u64 := { if i < len(b) { set(b, i, b[i] +% 1); return b[i]; } 1 }
+def add(b: ByteBuf, x: u64): u64 := { push(b, x); len(b) }
+def less(b: ByteBuf): u64 := { if len(b) = 0 { return 7; } b := byteBufTrunc(b, len(b) - 1); len(b) }
+def some(b: ByteBuf, x: u64): u64 := { if x > 2 { less(b); } else { mark(b, x); } x }
+def twice(b: ByteBuf, d: ByteBuf): u64 := { mark(b, 1); add(d, len(b)); len(d) }
+def deep(b: ByteBuf, n: u64): u64 := { if n % 4 = 0 { return 0; } mark(b, n % 4); let r := deep(b, n - 1); r +% 1 }
+def one(b: ByteBuf, n: u64): u64 := { if n % 4 = 0 { return 1; } mark(b, n % 4); other(b, n - 1) }
+def other(b: ByteBuf, n: u64): u64 := { if n % 4 = 0 { return 2; } less(b); one(b, n - 1) }
+'''
+
+
+def mark(b, i):
+    if i < len(b):
+        b[i] = b[i] + 1 & 255
+        return b[i]
+    return 1
+
+
+def add(b, x):
+    b.append(x & 255)
+    return len(b)
+
+
+def less(b):
+    if not b:
+        return 7
+    b.pop()
+    return len(b)
+
+
+def some(b, x):
+    less(b) if x > 2 else mark(b, x)
+    return x
+
+
+def twice(b, d):
+    mark(b, 1)
+    return add(d, len(b))
+
+
+def deep(b, n):
+    for i in range(n % 4, 0, -1):
+        mark(b, i)
+    return n % 4
+
+
+def one(b, n):
+    for i in range(n % 4, 0, -1):
+        less(b) if (n % 4 - i) % 2 else mark(b, i)
+    return 1 + n % 4 % 2
+
+
+def other(b, n):
+    for i in range(n % 4, 0, -1):
+        mark(b, i) if (n % 4 - i) % 2 else less(b)
+    return 2 - n % 4 % 2
+
+
+GIVING = {f.__name__: f for f in (mark, add, less, some, twice, deep, one, other)}
 
 
 class Bad(Exception):
@@ -312,6 +381,8 @@ class Machine:
                 if args[1] > len(args[0]):
                     raise Bad
                 return len(args[0])
+            if e[1] in GIVING:
+                return GIVING[e[1]](*args)
             if e[1] == 'push':
                 args[0].append(args[1] & 255)
                 return args[0]
@@ -341,8 +412,9 @@ class Machine:
 # Statements that may spoil what is known about a buffer or an index.
 EXTRA = ['b = byteBuf(2);', 'b = byteBuf(n);', 'push(b, 1);', 'break;', 'if t > 2 { break; }', 'if n > 2 { break; }', 'if i = 1 { continue; }',
          'n = 0;', 'n += 1;', 'i += 1;', 'j += 1;', 'k = p;', 'let x := b; b = d; d = x;', 'b = d; d = byteBuf(1);', 'set(b, 1, 1);', 'set(b, i, 1);',
-         'want(byteBufMutBytes(b), 5);', 'if len(b) > 3 { set(b, 3, 1); }', 'if j = 1 { b = byteBuf(3); break; }', 'if i = 1 { b = byteBuf(3); break; }', 'k = 0; b = byteBuf(1);', 'if q = 3 { b = byteBuf(3); }', 'return n;']
-SWAPS = [('<', '<=', '!=', '>', '>=', '='), ('+', '-'), ('+=', '-='), ('*', '/', '%'), ('min', 'max'), ('&&', '||')]
+         'want(byteBufMutBytes(b), 5);', 'if len(b) > 3 { set(b, 3, 1); }', 'if j = 1 { b = byteBuf(3); break; }', 'if i = 1 { b = byteBuf(3); break; }', 'k = 0; b = byteBuf(1);', 'if q = 3 { b = byteBuf(3); }', 'return n;',
+         'less(b);', 'add(b, 1);', 'mark(b, 2);', 'some(b, q);', 'one(b, p);', 'twice(b, d);', 'twice(d, b);', 't = less(b);', 'if q > 3 { less(b); }']
+SWAPS = [('<', '<=', '!=', '>', '>=', '='), ('+', '-'), ('+=', '-='), ('*', '/', '%'), ('min', 'max'), ('&&', '||'), ('mark', 'add', 'some', 'deep', 'one', 'other')]
 
 
 def change(rng, tokens):

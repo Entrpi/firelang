@@ -17,4 +17,4 @@ Accepted programs run twice: as optimized machine code and as the slow `--refere
 
 The check compares the tests with the language: words, operators, types and services, the built-in functions in [`std/builtins.txt`](../../std/builtins.txt), the functions in [`std/std.fire`](../../std/std.fire), and every message in the source of the compiler. A new function or message without a test fails the check. So does an entry in `untested.txt` that has a test by now.
 
-The tests say what the language does with programs that somebody thought of. [`bench/fuzz_statements.py`](../../bench/fuzz_statements.py) and the other random tests look for the rest.
+The tests say what the language does with programs that somebody thought of. [`bench/fuzz_statements.py`](../../bench/fuzz_statements.py), [`bench/fuzz_giving.py`](../../bench/fuzz_giving.py) and the other random tests look for the rest.

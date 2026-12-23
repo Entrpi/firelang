@@ -75,9 +75,10 @@ def main(): u64 uses [Io] := {
   conditions around: `while i < len(s) { ... s[i] ... i + 1 ...}`, `if d != 0 { ... x / d ... }`, or
   `requires i < len(s)` at the function. Or avoid the question: `+= -= *=` and `+% -% *%` wrap at 2^64 and need no proof,
   `at(s, i)` and `item(xs, i)` are 0 outside.
-- **Buffers**: `push(b, x);` as a statement changes `b`, and so does each function whose first parameter and result are a
-  `ByteBuf`: `def line(b: ByteBuf, x: u64): ByteBuf := append(b, f"{x}\n")`, then `line(b, 7);`. Within an
-  expression, `print(push(b, x))`, it takes `b` away. A function that only reads its buffer borrows it, so you keep it.
+- **Buffers**: `push(b, x);` changes `b`. A function of yours may change its `ByteBuf` parameters too, and the caller has
+  them behind the call: `def add(b: ByteBuf, x: u64): u64 := { push(b, x); len(b) }`, then `let n := add(b, 7);`. One that
+  returns its buffer is a statement, `line(b, 7);`; within an expression, `print(push(b, x))`, it takes `b` away. So does
+  a function that names its buffer anew, `let c := b;`, and one with `throws` or `ensures`, if they change it.
 - **Parts**: `s[i..j]` is a part of a text, without a copy. Fire has to prove `i <= j` and `j <= len(s)`. It knows that
   `lineEnd`, `wordEnd`, `skipSpace`, `find`, `findText` and `numberEnd` give a place from `i` to `len(s)`, so this needs no test:
   `let e := wordEnd(s, 0); let i := skipSpace(s, e); let t := s[i..wordEnd(s, i)];`. It also follows loops

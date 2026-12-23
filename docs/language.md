@@ -34,7 +34,7 @@ def digits(s: Bytes) : u64 := {
 | `let x := e;` | begins the name `x`, which ends with its block. It may hide an `x` from outside. If the block then never uses the new one, that is an error, because `x := e;` was probably meant |
 | `x := e;` or `x = e;` | changes a name that exists already |
 | `x += e;` `-=` `*=` `/=` `%=` | the same with an operator; `+= -= *=` wrap at 2^64 like `+% -% *%` |
-| `push(b, 1);` | changes `b`: a call that takes a `ByteBuf` first and returns one gives it back to the same name |
+| `push(b, 1);` | changes `b`: a call that takes a `ByteBuf` first and returns one gives it back to the same name. `add(b, 1);` with any other result changes `b` too, if `add` does |
 | `if c { } else if d { } else { }` | without a value; `if c then a else b` is a value |
 | `while c { }` | |
 | `for line in lines(s) { }` | every line without its `\n`, as a part of `s`; also `words(s)`, and `split(s, c)` for the parts between the bytes `c` |
@@ -50,11 +50,12 @@ A program that reads input is a loop too. See [`examples/stdin.fire`](../example
 
 ## Buffers
 
-A `ByteBuf` is a buffer that grows. It has one owner. Every function that changes it takes it and gives it back:
+A `ByteBuf` is a buffer that grows. It has one owner. A function may read it, change it, or take it away:
 
 ```fire
 def line(b: ByteBuf, x: u64) : ByteBuf := append(b, f"{x}\n")     -- changes b
 def total(xs: ByteBuf) : u64 := { let t := 0; for x in items(xs) { t += x; } t }   -- only reads xs
+def take(xs: ByteBuf) : u64 := { let x := last(xs); pop(xs); x }                    -- changes xs and gives a number
 
 def main() : u64 uses [Io] := {
   let xs := byteBuf(0);
@@ -63,13 +64,15 @@ def main() : u64 uses [Io] := {
     push64(xs, i);
     line(out, total(xs));
   }
+  line(out, take(xs));
   print(out)
 }
 ```
 
 - **A call as a statement changes the buffer**: `line(out, 7);` means `out := line(out, 7);`. Inside of an expression, `print(push(b, 1))`, the call takes `b` away, and `let c := push(b, 1);` gives the buffer the name `c`.
 - **A function that only reads its buffer borrows it.** The caller keeps the buffer. Reading is `len(x)`, `x[i]`, `x[i..j]`, a loop over it, a value in `f"{x}"`, or handing it to a function that only reads. The compiler finds this out from the body, or you write `Bytes` for the parameter, which also takes texts and parts of them.
-- A function that returns the buffer, gives it another name or changes it takes it. If only one branch of an `if` takes a buffer, it is gone behind the `if`.
+- **A function that changes its buffer hands it back.** After `let n := add(b, 1);` the caller has `b` with the change, whatever `add` returns and however many buffers it changes. The function may also assign to the name, `b := byteBuf(0);`, or change the buffer through other functions. Operands are evaluated from left to right, so `add(b, 1) * 10 + add(b, 2)` is what it looks like. The two buffers of one call must be different ones.
+- **It takes the buffer away** if it returns it, gives it another name (`let c := b`), or hands it to a function that takes it away. So do functions that change it and have `throws` or `ensures`, or stand in a contract, a theorem or a parallel loop: these have no way to hand it back. Return the buffer there. If only one branch of an `if` takes a buffer, it is gone behind the `if`.
 - A new buffer without a name can be an argument too, `f(push(byteBuf(0), 1))`. It is freed after the call. So is a buffer whose name ends.
 - A name for a part, `let s := b[0..4];`, keeps `b` unchanged as long as `s` is used below. A part cannot be returned: return `i` and `j`, or `f"{s}"`, which is a copy.
 - No proof is needed that a buffer stays below 2^44 bytes: `byteBuf(n)`, `push`, `append` and `push64` stop the program there, as they do when memory runs out. A function in which `n` is not proved to be below that has no value for contracts and theorems, because it might not return.

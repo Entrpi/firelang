@@ -114,6 +114,11 @@ partial def std.numbers_(s: Bytes, i: u64, signs: bool, xs: ByteBuf) : ByteBuf :
 -- Byte i of s, or 0 if i is outside.
 def std.at(s: Bytes, i: u64) : u64 := if i < len(s) then s[i] else 0
 
+-- byteSet(b, i, x), byteSet32 and byteSet64 with a ByteBuf b are these.
+def std.setIn_(m: MutBytes, i: u64, x: u64) : u64 requires i < len(m) := byteSet(m, i, x)
+def std.setIn32_(m: MutBytes, i: u64, x: u64) : u64 requires len(m) >= 4 && i <= len(m) - 4 := byteSet32(m, i, x)
+def std.setIn64_(m: MutBytes, i: u64, x: u64) : u64 requires len(m) >= 8 && i <= len(m) - 8 := byteSet64(m, i, x)
+
 -- b with byte i set to c, or b itself if there is no byte i
 def std.setAt(b: ByteBuf, i: u64, c: u64) : ByteBuf := if i < len(b) then set(b, i, c) else b
 

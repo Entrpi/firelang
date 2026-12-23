@@ -185,3 +185,54 @@ def f(b: ByteBuf): ByteBuf requires len(b) > 3 := byteBufCopy(b, 1, push(b, 1), 
 
 ### 1:38 cannot move or write a ByteBuf while shared reads are live
 def f(b: ByteBuf): ByteBuf := append(b, b)
+
+### 6:14 use of moved ByteBuf; ownership already transferred or dropped
+def add(b: ByteBuf, x: u64): u64 := { push(b, x); return len(b); }
+def f(): u64 := {
+  let b := byteBuf(4);
+  let c := b;
+  add(c, 1);
+  return len(b);
+}
+
+### 2:55 use of moved ByteBuf; ownership already transferred or dropped
+def both(a: ByteBuf, b: ByteBuf): u64 := { push(a, 1); push(b, 2); return len(a); }
+def f(): u64 := { let b := byteBuf(4); return both(b, b); }
+
+### 5:7 cannot move or write a ByteBuf while shared reads are live
+def add(b: ByteBuf, x: u64): u64 := { push(b, x); return len(b); }
+def f(): u64 := {
+  let b := byteBuf(4);
+  let s := b[1..3];
+  add(b, 1);
+  return len(s);
+}
+
+### 2:76 use of moved ByteBuf; ownership already transferred or dropped
+def grow(b: ByteBuf, x: u64): u64 ensures result > 0 := { push(b, x); return 1; }
+def f(): u64 := { let b := byteBuf(4); let n := grow(b, 1); return n + len(b); }
+
+### 2:99 use of moved ByteBuf; ownership already transferred or dropped
+def grow(b: ByteBuf, x: u64): u64 throws [Full] := { if len(b) > 9 { throw Full; } push(b, x); return 1; }
+def f(): u64 := { let b := byteBuf(4); let n := try grow(b, 1) catch Full then 0; return n +% len(b); }
+
+### 2:28 mutating operation cannot be used in contracts or theorems
+def grow(b: ByteBuf, x: u64): u64 := { push(b, x); return 1; }
+theorem one(x: u64) : grow(byteBuf(0), x) = 1 := by decide
+def f(): u64 := { let b := byteBuf(4); let n := grow(b, 1); return n +% len(b); }
+
+### 6:77 use of moved ByteBuf; ownership already transferred or dropped
+def next(b: ByteBuf, n: u64): u64 := {
+  push(b, n);
+  if n = 0 { return len(b); }
+  return next(byteBuf(1), n - 1);
+}
+def f(): u64 := { let b := byteBuf(4); let n := next(b, 3); return n +% len(b); }
+
+### 2:75 use of moved ByteBuf; ownership already transferred or dropped
+def other(b: ByteBuf): u64 := { push(b, 1); let c := b; push(c, 2); return len(c); }
+def f(): u64 := { let b := byteBuf(4); let n := other(b); return n +% len(b); }
+
+### 2:79 use of moved ByteBuf; ownership already transferred or dropped
+def give(b: ByteBuf): ByteBuf := { push(b, 1); return b; }
+def f(): u64 := { let b := byteBuf(4); let c := give(b); return len(c) +% len(b); }

@@ -13,6 +13,7 @@ invalid arena read
 invalid arena write
 unsupported proof declaration
 unknown service operation
+the solver could not read the query for this definition; that is a mistake in Fire, not in your program
 # Limits that need a huge program or huge memory use.
 out of memory
 compiler arena exhausted

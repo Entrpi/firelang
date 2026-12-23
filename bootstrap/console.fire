@@ -2,10 +2,10 @@
 -- imported printf stub otherwise costs a full 16 KiB Mach-O GOT page.
 -- Keep stdio for the entire program if any evaluation needs it: mixing
 -- buffered and unbuffered stdout could reorder effects or map output.
-def woCon(d):bool:=ce(112)=0&&ce(113)=0&&ce(114)=0&&ce(115)=0&&ce(118)=0&&(d=0||!(ce(d)=4&&(eD(d)!=0||e3(d)!=1))&&!(ce(d)!=4&&eF(d)!=0)&&woCon(e7(d)))
+def woCo(d):bool:=ce(112)=0&&ce(113)=0&&ce(114)=0&&ce(115)=0&&ce(118)=0&&(d=0||!(ce(d)=4&&(eD(d)!=0||e3(d)!=1))&&!(ce(d)!=4&&eF(d)!=0)&&woCo(e7(d)))
 -- write(1, x1, x2) on Darwin. Retry EINTR and short writes. Scratch x9/x10
 -- keep the remaining slice across the trap. No calls into the C runtime.
-def consoleWrite():=let c:=mRg(9,1);let d:=mRg(10,2);let e:=mRg(1,9);let f:=mRg(2,10);let g:=imm(0,1);let h:=imm(16,4);
+def coWr():=let c:=mRg(9,1);let d:=mRg(10,2);let e:=mRg(1,9);let f:=mRg(2,10);let g:=imm(0,1);let h:=imm(16,4);
 -- svc #0x80
 let i:=emit(3556773889);
 -- b.cs j
@@ -24,7 +24,7 @@ let p:=emit(4043313183);
 let q:=emit(1426062976);emit(3596551104)
 -- x0: value, x1/x2: label bytes including " = ". Save LR and the value
 -- below a 32-byte digit buffer. At most twenty digits and one newline fit.
-def consoleRoutine():=let a:=put(207,pc()+1);
+def coRo():=let a:=put(207,pc()+1);
 -- sub sp,sp,#48
 let b:=emit(3506488319);
 -- stp x0,x30,[sp]
@@ -48,5 +48,5 @@ let l:=emit(3053453152);
 -- sub x2,x4,x1
 let m:=emit(3405840514);let n:=emit(0);let o:=aE(30,8);
 -- add sp,sp,#48
-let t:=emit(2432746495);let u:=emit(3596551104);let p:=armCall(d,pc());let q:=armCall(n,pc());consoleWrite()
-def consolePrint(value,start,bytes):=let a:=neByt(bytes+4);let b:=sys_memcpy(a,source()+start,bytes);let c:=sys_memcpy(a+bytes," = ",3);let f:=aE(0,value);let d:=literal(1,a,bytes+3);let e:=imm(2,bytes+3);armCall(emit(0),ce(207)-1)
+let t:=emit(2432746495);let u:=emit(3596551104);let p:=arCa(d,pc());let q:=arCa(n,pc());coWr()
+def coPr(value,start,bytes):=let a:=neB(bytes+4);let b:=sys_memcpy(a,source()+start,bytes);let c:=sys_memcpy(a+bytes," = ",3);let f:=aE(0,value);let d:=literal(1,a,bytes+3);let e:=imm(2,bytes+3);arCa(emit(0),ce(207)-1)

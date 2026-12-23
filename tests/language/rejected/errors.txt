@@ -100,3 +100,12 @@ def f(x: u64): u64 ensures result = try check(x) catch Zero then 0 := x
 
 ### 1:5 declared error `B` is never raised or propagated
 def f(x: u64): u64 throws [A, B] := if x = 0 then throw A else x
+
+### 5:58 a `catch` that gives a value cannot change a ByteBuf from outside; use the value of the `try` in an `if` behind it
+def check(x: u64): u64 throws [Aa, Bb(u64)] := { if x = 0 { throw Aa; } if x = 1 { throw Bb(x); } return x; }
+def add(b: ByteBuf, x: u64): u64 := { push(b, x); return len(b); }
+def f(x: u64): u64 := {
+  let b := byteBuf(4);
+  let z := try check(x) catch Aa then 1 catch Bb(e) then add(b, e);
+  return z +% len(b);
+}
