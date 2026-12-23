@@ -4,7 +4,8 @@ import Lean.Util.CollectAxioms
 
 -- Model-level Lean 4 soundness theorems and negative counterexamples for
 -- cross-OS SIMD byte/word kernels:
---   * bootstrap/xbytes.fire (x86-64 SSE2 byteFind, byteFindEither, byteFind2, byteEqual)
+--   * bootstrap/xbytes.fire (x86-64 SSE2 byteFind, byteFindEither, byteFind2 with and
+--     without a mask, byteEqual)
 --   * bootstrap/xbytesum.fire (Win64 XMM0..XMM5 volatile-only safety)
 --   * bootstrap/neon_bytes.fire (ARM64 NEON 16-lane byte scans / equality)
 --   * bootstrap/neon.fire (ARM64 NEON 2-lane u64 fill: neonWordFill64)
@@ -1043,6 +1044,58 @@ theorem scanFind2_first_hit (next : Nat → Bool) (wide : Bool) (buf : Nat → U
   rw [scanSteps_sound _ _ _ _ _ _ _ _ (by omega),
     scalarByteFind2_eq buf len stop delta b0 b1 h0 h1 _ i fuel rfl hf]
 
+/-- Scalar `byteFind2` whose bytes are OR'ed with a literal first (`xbF3`). -/
+def scalarByteFindOr (buf : Nat → UInt8) (m len stop delta b0 b1 : Nat) : Nat → Nat → Nat
+  | 0, _ => stop
+  | fuel + 1, i =>
+    if stop ≤ i ∨ len ≤ i ∨ len - i ≤ delta then stop
+    else if (buf i).toNat ||| m = b0 ∧ (buf (i + delta)).toNat ||| m = b1 then i
+    else scalarByteFindOr buf m len stop delta b0 b1 fuel (i + 1)
+
+/-- The slice as the vector code sees it: POR (ORR) with copies of the low byte of `m`. -/
+def orLanes (buf : Nat → UInt8) (m : Nat) (j : Nat) : UInt8 := buf j ||| UInt8.ofNat m
+
+/-- The byte loop over a slice is the plain loop over the OR'ed one, for a mask below 256. -/
+theorem scalarByteFindOr_eq (buf : Nat → UInt8) (m len stop delta b0 b1 : Nat) (hm : m < 256) :
+    ∀ fuel i, scalarByteFindOr buf m len stop delta b0 b1 fuel i =
+      scalarByteFind2 (orLanes buf m) len stop delta b0 b1 fuel i := by
+  have hb : ∀ j, (orLanes buf m j).toNat = (buf j).toNat ||| m := by
+    intro j
+    simp [orLanes, UInt8.toNat_or, Nat.mod_eq_of_lt hm]
+  intro fuel
+  induction fuel with
+  | zero => intro i; rfl
+  | succ f ih => intro i; simp only [scalarByteFindOr, scalarByteFind2, hb, ih]
+
+/-- Soundness 9b: the masked `byteFind2` in 64-byte steps returns the first hit of its
+    byte loop and stays inside the slice, when both bytes have the same mask below 256. -/
+theorem scanFindOr_first_hit (next : Nat → Bool) (wide : Bool) (buf : Nat → UInt8)
+    (m len stop delta b0 b1 i fuel steps : Nat)
+    (hm : m < 256) (h0 : b0 < 256) (h1 : b1 < 256)
+    (hf : min stop (len - delta) - i < fuel) (hi : i ≤ min stop (len - delta)) :
+    scanSteps 16 64 next (pairLane (orLanes buf m) delta b0 b1) (min stop (len - delta)) stop
+        steps wide i (min stop (len - delta) - i) =
+      some (scalarByteFindOr buf m len stop delta b0 b1 fuel i) ∧
+    ∀ j, j < min stop (len - delta) → j < len ∧ j + delta < len := by
+  rw [scalarByteFindOr_eq buf m len stop delta b0 b1 hm]
+  exact scanFind2_first_hit next wide (orLanes buf m) len stop delta b0 b1 i fuel steps h0 h1 hf hi
+
+/-- Counterexample 5a: a mask above 255 needs the scalar loop. No byte OR'ed with 256 equals
+    1, but the vector register holds only the low byte of the mask, 0, and finds one. -/
+theorem scanFindOr_wide_mask_unsound :
+    let buf : Nat → UInt8 := fun _ => 1
+    scanSteps 16 64 (fun _ => true) (pairLane (orLanes buf 256) 0 1 1) 16 16 1 false 0 16 = some 0 ∧
+    scalarByteFindOr buf 256 16 16 0 1 1 17 0 = 16 := by
+  decide
+
+/-- Counterexample 5b: one register for two different masks is wrong. With 32 for both
+    bytes the pair `@@` passes for the wanted bytes 96 and 96; its second byte OR'ed
+    with 8, which the source asks for, is 72. -/
+theorem scanFindOr_two_masks_unsound :
+    let buf : Nat → UInt8 := fun _ => 64
+    pairLane (orLanes buf 32) 1 96 96 0 = true ∧ (buf 1).toNat ||| 8 ≠ 96 := by
+  decide
+
 /-- Counterexample 5: with the guard `63 ≤ rem` the 64-byte step reads past a
     slice of 63 bytes; with `64 ≤ rem` it does not. -/
 theorem scanSteps_short_guard_unsound :
@@ -1220,6 +1273,10 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``firstHit_in_quarters,
     ``tailStep_sound,
     ``scanFind2_first_hit,
+    ``scalarByteFindOr_eq,
+    ``scanFindOr_first_hit,
+    ``scanFindOr_wide_mask_unsound,
+    ``scanFindOr_two_masks_unsound,
     ``scanSteps_short_guard_unsound,
     ``scanFind2_no_delta_clamp_unsound,
     ``tailStep_no_shift_unsound,
