@@ -2,8 +2,6 @@ partial def qP(a:u64):bool:=cell(a)=5&&cell(cell(a+7))!=7
 partial def qQ(a:u64,b:u64):bool:=qP(a)&&qG(a)=b
 partial def qL(a:u64,b:u64):bool:=cell(a)=5&&cell(a+7)=b
 partial def qC(a:u64,b:u64):bool:=cell(a)=1&&cell(a+6)!=3&&aA(cell(a+1))=b
-partial def qG(a:u64):u64:=loopRef(a)
-partial def qS(a:u64,b:u64):bool:=loopHasSelf(a,b)
 partial def qR(a:u64):bool:=let b:=put(250,a);false
 partial def qF(a:u64,b:u64,c:u64,d:u64,e:u64):u64:=let f:=nbCondBr(b,a,c);nbCondBr(d,a,e)
 partial def qA(a:u64,b:u64):u64:=let c:=emit(a);emit(b)

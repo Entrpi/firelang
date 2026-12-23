@@ -703,13 +703,12 @@ static void test_wave3a_os(const char *root) {
     uint64_t kfd = expect_ok(fire_os_open(&fb_st, FIRE_O_WRONLY | FIRE_O_CREAT | FIRE_O_TRUNC, 0644));
     CHECK(fchmod((int)kfd, 01755) == 0 && fire_os_close(kfd) == 0);
 
-    uint64_t dh = expect_ok(fire_os_opendir(&fb_root));
-    uint64_t inner = expect_ok(fire_os_dirfd(dh));
+    uint64_t inner = expect_ok(fire_os_open(&fb_root, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0));
     FireByteBuf *bulk = fire_os_buf_alloc(0);
     uint64_t total = 0;
     int seen_map = 0, seen_empty = 0, seen_sparse = 0, seen_fifo = 0, seen_sub = 0, seen_sym = 0, seen_sticky = 0;
     for (;;) {
-        uint64_t cnt = expect_ok(fire_os_dir_readbulk(dh, bulk));
+        uint64_t cnt = expect_ok(fire_os_dir_readbulk(inner, bulk));
         if (cnt == 0) break;
         CHECK(cnt <= bulk->len / 64);
         uint64_t off = 0;
@@ -726,6 +725,9 @@ static void test_wave3a_os(const char *root) {
                 FireBytes nb = {nm, nlen};
                 FireStat st;
                 CHECK(fire_os_fstatat(inner, &nb, &st, FIRE_AT_SYMLINK_NOFOLLOW) == 0);
+#ifdef __APPLE__
+                if (st.kind == FIRE_DT_DIR) st.nlink = st.size = 0; /* not in what the bulk call gives for one */
+#endif
                 if (hdr[0] != st.kind || hdr[1] != st.mode || hdr[2] != st.nlink || hdr[3] != st.dev ||
                     hdr[4] != st.ino || hdr[5] != st.size || hdr[6] != st.blocks) {
                     fprintf(stderr, "MISMATCH %.*s: bulk={%llu,%#llx,%llu,%llu,%llu,%llu,%llu} stat={%llu,%#llx,%llu,%llu,%llu,%llu,%llu}\n",
@@ -750,9 +752,9 @@ static void test_wave3a_os(const char *root) {
         CHECK(off == bulk->len);
     }
     CHECK(total >= 7 && seen_map && seen_empty && seen_sparse && seen_fifo && seen_sub && seen_sym && seen_sticky);
-    expect_err(fire_os_dir_readbulk(dh, NULL), FIRE_OS_ERR_INVALID);
-    CHECK(fire_os_closedir(dh) == 0);
-    expect_err(fire_os_dir_readbulk(dh, bulk), FIRE_OS_ERR_INVALID);
+    expect_err(fire_os_dir_readbulk(inner, NULL), FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_close(inner) == 0);
+    expect_err(fire_os_dir_readbulk(inner, bulk), FIRE_OS_ERR_INVALID);
 
     /* dir_readnames: the same entries with their d_type, all in one call, after what the buffer already holds */
     char p_many[512], p_one[800], long_name[201]; FireBytes fb_dot = cbytes(".");

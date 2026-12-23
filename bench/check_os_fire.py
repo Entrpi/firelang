@@ -938,13 +938,6 @@ partial def bulkScan(d: u64, buf: ByteBuf, i: u64, cnt: u64, acc: u64) : u64 use
 def closeTry(fd: u64) : u64 uses [Io] :=
   try Io.close(fd) catch Io.Invalid then 1 catch Io.Failure then 1
 
-def opendirTry(p: Bytes) : u64 uses [Dir] :=
-  try Dir.opendir(p) catch Io.Missing then 0 catch Io.Denied then 0
-  catch Io.Invalid then 0 catch Io.Failure then 0
-
-def closedirTry(d: u64) : u64 uses [Dir] :=
-  try Dir.closedir(d) catch Io.Invalid then 1 catch Io.Failure then 1
-
 partial def main() : u64 uses [Cli, Io, Dir] :=
   if !checkFloats() then 10 else
   if !checkInlineBuf() then 11 else
@@ -974,13 +967,13 @@ partial def main() : u64 uses [Cli, Io, Dir] :=
   let o0 := writeOut(byteBufBytes(mb2));
   let dm := byteBufDrop(mb2);
 
-  let dh := opendirTry(lit("."));
+  let dh := opendirAt(lit("."));
   if dh = 0 then 17 else
   let bb := byteBuf(0);
   let cnt := readbulkTry(dh, mutBuf(bb));
   let okBulk := cnt >= 1 && byteBufLen(bb) >= 64;
   let dbb := byteBufDrop(bb);
-  let cdh := closedirTry(dh);
+  let cdh := closeTry(dh);
   if !okBulk || cdh != 0 then 18 else
 
   -- The directory holds one entry, mapped.txt: a regular file with a ten-byte name.
@@ -1012,7 +1005,9 @@ def test_wave3a(work):
     (wdir / 'mapped.txt').write_bytes(b'hello-world')
 
     def check_w3a(exe, prefix):
-        res = subprocess.run([*prefix, str(exe)], cwd=str(wdir), env={'NAME': 'v'}, capture_output=True, text=True)
+        # `arch` on macOS adds a variable of its own, so set the environment after it.
+        env = ['/usr/bin/env', '-i', 'NAME=v'] if prefix else []
+        res = subprocess.run([*prefix, *env, str(exe)], cwd=str(wdir), env={'NAME': 'v'}, capture_output=True, text=True)
         assert res.returncode == 0, f'{prefix} wave3a failed ({res.returncode}):\n{res.stdout}\n{res.stderr}'
         assert res.stdout == 'hello!', repr(res.stdout)
 

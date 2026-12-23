@@ -1,7 +1,12 @@
-"""Strict differential conformance suite for fawk (drop-in replacement for awk)."""
+"""Strict differential conformance suite for fawk (drop-in replacement for awk).
+
+Each case runs the host's awk and the candidate and compares standard output and exit status, or compares
+the candidate with an output written down here where an awk that hosts still ship is known to fail.
+"""
 import argparse
 import os
 from pathlib import Path
+import resource
 import shutil
 import subprocess
 import tempfile
@@ -35,6 +40,13 @@ def make_env(empty_home):
     }
 
 
+def is_zero(text):
+    try:
+        return float(text) == 0
+    except ValueError:
+        return False
+
+
 def run_tool(binary, args, cwd, env, stdin_data=None):
     return subprocess.run(
         [str(binary), *args],
@@ -46,8 +58,128 @@ def run_tool(binary, args, cwd, env, stdin_data=None):
     )
 
 
-def run_suite(candidate):
-    ref_awk = find_ref_awk()
+def few_files():
+    """Leaves the process fewer descriptors than the program below opens files."""
+    resource.setrlimit(resource.RLIMIT_NOFILE, (40, 40))
+
+
+# Everything that a program can nest or chain: its text at depth n, a depth that has to work, and what it
+# prints then. GNU awk takes about 5000 to 10000 levels, chains of any length, and fewer statements.
+NESTING = {
+    '$': (lambda n: 'BEGIN { print ' + '$' * n + '1 }', 20000, ''),
+    'unary minus': (lambda n: 'BEGIN { print ' + '- ' * n + '1 }', 20000, '1'),
+    'unary plus': (lambda n: 'BEGIN { print ' + '+ ' * n + '1 }', 20000, '1'),
+    '!': (lambda n: 'BEGIN { print ' + '!' * n + '1 }', 20000, '1'),
+    '$ and -': (lambda n: 'BEGIN { print ' + '$-' * n + '0 }', 9000, ''),
+    '$ and ++': (lambda n: 'BEGIN { print ' + '$++' * n + 'x }', 9000, '4500'),
+    'parentheses': (lambda n: 'BEGIN { print ' + '(' * n + '1' + ')' * n + ' }', 20000, '1'),
+    'parentheses and +': (lambda n: 'BEGIN { print ' + '(1 + ' * n + '1' + ')' * n + ' }', 20000, '20001'),
+    'parentheses and !': (lambda n: 'BEGIN { print ' + '!(' * n + '1' + ')' * n + ' }', 20000, '1'),
+    'parentheses after print >': (lambda n: 'BEGIN { print 1 > ' + '(' * n + '"/dev/stdout"' + ')' * n + ' }', 20000, '1'),
+    '?: in the third part': (lambda n: 'BEGIN { print ' + '0 ? 0 : ' * n + '1 }', 9000, '1'),
+    '?: in the second part': (lambda n: 'BEGIN { print (' + '1 ? ' * n + '1' + ' : 0' * n + ') }', 9000, '1'),
+    '?: in the first part': (lambda n: 'BEGIN { print ' + '(' * n + '1' + ' ? 1 : 0)' * n + ' }', 9000, '1'),
+    'concatenation': (lambda n: 'BEGIN { x = 7; y = x ' + 'x ' * n + '; print length(y) }', 20000, '20001'),
+    'a chain of +': (lambda n: 'BEGIN { x = 1; print 0 ' + '+ x ' * n + '}', 20000, '20000'),
+    'a chain of -': (lambda n: 'BEGIN { x = 1; print 0 ' + '- x ' * n + '}', 20000, '-20000'),
+    'a chain of *': (lambda n: 'BEGIN { x = 1; print 3 ' + '* x ' * n + '}', 20000, '3'),
+    'a chain of ^': (lambda n: 'BEGIN { x = 1; print ' + 'x ^ ' * n + '2 }', 9000, '1'),
+    '^ and -': (lambda n: 'BEGIN { print ' + '1 ^ -' * n + '1 }', 9000, '1'),
+    'a chain of &&': (lambda n: 'BEGIN { x = 1; print ' + 'x && ' * n + '3 }', 20000, '1'),
+    'a chain of ||': (lambda n: 'BEGIN { print ' + 'x || ' * n + '3 }', 20000, '1'),
+    '&& and ||': (lambda n: 'BEGIN { x = 1; print ' + 'x && 0 || ' * n + '3 }', 9000, '1'),
+    '&& in parentheses': (lambda n: 'BEGIN { x = 1; print ' + 'x && (' * n + '3' + ')' * n + ' }', 9000, '1'),
+    '&& in a pattern': (lambda n: '/a/ && ' * n + '/b/ { m++ } END { print NR, m + 0 }', 9000, '0 0'),
+    'a chain of ~': (lambda n: 'BEGIN { x = 1; print 1 ' + '~ x ' * n + '}', 9000, '1'),
+    'a chain of in': (lambda n: 'BEGIN { a[1]; print 1 ' + 'in a ' * n + '}', 9000, '1'),
+    'assignment': (lambda n: 'BEGIN { print ' + 'x = ' * n + '1 }', 9000, '1'),
+    'assignment with +=': (lambda n: 'BEGIN { print ' + 'x += ' * n + '0 }', 9000, '0'),
+    'assignment to fields': (lambda n: 'BEGIN { ' + '$1 = ' * n + '1; print $1 }', 9000, '1'),
+    'subscripts in subscripts': (lambda n: 'BEGIN { a[""] = 5; print ' + 'a[' * n + '1' + ']' * n + ' }', 9000, '5'),
+    'fields and subscripts': (lambda n: 'BEGIN { print ' + '$a[' * n + '1' + ']' * n + ' }', 9000, ''),
+    'calls in arguments': (lambda n: 'function f(x) { return x + 1 } BEGIN { print ' + 'f(' * n + '1' + ')' * n + ' }', 9000, '9001'),
+    'length, int, substr': (lambda n: 'BEGIN { print ' + 'length(int(substr(' * n + '1234' + ', 2)))' * n + ' }', 9000, '1'),
+    'sprintf': (lambda n: 'BEGIN { print ' + 'sprintf("%d",' * n + '1' + ')' * n + ' }', 9000, '1'),
+    'getline': (lambda n: 'BEGIN { print ' + '(getline x < ' * n + '"/no such file"' + ')' * n + ' }', 9000, '-1'),
+    'operands of print': (lambda n: 'BEGIN { ORS = ""; print 1' + ', x' * n + ' }', 20000, '1' + ' ' * 20000),
+    'arguments of printf': (lambda n: 'BEGIN { printf "%s"' + ', 1' * n + ' }', 20000, '1'),
+    'arguments of sprintf': (lambda n: 'BEGIN { print sprintf("%s"' + ', 1' * n + ') }', 20000, '1'),
+    'parts of a subscript': (lambda n: 'BEGIN { a[1' + ', 1' * n + ']; for (k in a) print length(k) }', 9000, '18001'),
+    'blocks': (lambda n: 'BEGIN ' + '{' * n + ' print 1 ' + '}' * n, 2900, '1'),
+    'if': (lambda n: 'BEGIN { ' + 'if (1) ' * n + 'print 1 }', 5900, '1'),
+    'if with blocks': (lambda n: 'BEGIN { ' + 'if (1) { ' * n + 'print 1 ' + '} ' * n + '}', 1900, '1'),
+    'if and else': (lambda n: 'BEGIN { ' + 'if (1) ' * n + 'print 1; ' + 'else x = 1; ' * n + '}', 5900, '1'),
+    'else if': (lambda n: 'BEGIN { ' + 'if (0) x = 1; else ' * n + 'print 1 }', 5900, '1'),
+    'while': (lambda n: 'BEGIN { ' + 'while (0) ' * n + 'x = 1; print 1 }', 5900, '1'),
+    'do': (lambda n: 'BEGIN { ' + 'do ' * n + 'x++; ' + 'while (0); ' * n + 'print x }', 5900, '1'),
+    'for': (lambda n: 'BEGIN { ' + 'for (; !x; ) ' * n + 'x++; print x }', 5900, '1'),
+    'for in': (lambda n: 'BEGIN { a[1]; ' + 'for (k in a) ' * n + 'x++; print x }', 5900, '1'),
+    'switch': (lambda n: 'BEGIN { ' + 'switch (1) { case 1: ' * n + 'print 1 ' + '} ' * n + '}', 1900, '1'),
+    'cases of a switch': (lambda n: 'BEGIN { switch (3) { ' + ''.join(f'case "{i}x": y = 1; ' for i in range(n)) + 'default: print 1 } }', 20000, '1'),
+    'statements': (lambda n: 'BEGIN { ' + 'x++; ' * n + 'print x }', 20000, '20000'),
+    'rules': (lambda n: 'BEGIN { x++ }\n' * n + 'BEGIN { print x }', 20000, '20000'),
+    'parentheses in a regular expression': (lambda n: 'BEGIN { print "a" ~ /' + '(' * n + 'a' + ')' * n + '/ }', 390, '1'),
+    'groups with *': (lambda n: 'BEGIN { print "a" ~ /^' + '(' * n + 'a' + ')*' * n + '$/ }', 390, '1'),
+    'groups with |': (lambda n: 'BEGIN { print "a" ~ /^' + '(b|' * n + 'a' + ')' * n + '$/ }', 390, '1'),
+    'groups in a text used as one': (lambda n: 'BEGIN { for (; i < %d; i++) { r = r "("; s = s ")" } print "a" ~ r "a" s }' % n, 390, '1'),
+    '* after *': (lambda n: 'BEGIN { print "b" ~ /^a' + '*' * n + '$/ }', 20000, '0'),
+    '{1} after {1}': (lambda n: 'BEGIN { print "b" ~ /^b' + '{1}' * n + '$/ }', 20000, '1'),
+    '{2} after {1,}': (lambda n: 'BEGIN { print "bbbb" ~ /^b' + '{1,}{2}' * n + '$/ }', 2, '1'),
+    'alternatives': (lambda n: 'BEGIN { print "a" ~ /^(' + 'b|' * n + 'a)$/ }', 20000, '1'),
+    'items of a regular expression': (lambda n: 'BEGIN { print "ba" ~ /^' + 'b?' * n + 'a$/ }', 9000, '1'),
+    'anchors': (lambda n: 'BEGIN { print "a" ~ /' + '^' * n + 'a/ }', 20000, '1'),
+    'copies that can be empty': (lambda n: 'BEGIN { print "ba" ~ /^(b*){0,%d}a$/ }' % min(n, 32767), 9000, '1'),
+}
+
+
+def small_stack():
+    """The stack a program usually gets."""
+    resource.setrlimit(resource.RLIMIT_STACK, (8 << 20, resource.getrlimit(resource.RLIMIT_STACK)[1]))
+
+
+def nesting(candidate, work, env):
+    """Programs that nest: (label, passed) at a depth that has to work, and at one where the program may
+    end with status 2 and say why, but not with a signal."""
+    path = work / 'nested.awk'
+    for label, (text, depth, output) in NESTING.items():
+        for n in (depth, 100000):
+            path.write_text(text(n))
+            r = subprocess.run([str(candidate), '-f', str(path)], cwd=work, env=env, input=b'', capture_output=True, timeout=120, preexec_fn=small_stack)
+            if n == depth or r.returncode == 0:
+                ok = r.returncode == 0 and not r.stderr and (n != depth or r.stdout.rstrip(b'\n') == output.encode())
+            else:
+                ok = r.returncode == 2 and not r.stdout and (b'too' in r.stderr)
+            yield f'{label}, {n} deep: status {r.returncode}, {r.stdout[:60]!r}, {r.stderr[:100]!r}', ok
+
+
+def streams(candidate, work, env):
+    """Files, descriptors and failures of the system: (label, passed) for each check. The awks differ in
+    messages and in how many files they can keep open, so these follow GNU awk and POSIX."""
+    def go(program, *operands, stdin=b'', **more):
+        return subprocess.run([str(candidate), program, *operands], cwd=work, env=env, input=stdin, capture_output=True, timeout=30, **more)
+
+    done = go('BEGIN { for (n = 1; n <= 3; n++) for (i = 0; i < 99; i++) print n, i > ("many" i); '
+              'for (i = 0; i < 99; i++) { close("many" i); while ((getline line < ("many" i)) > 0) s = s line ";"; close("many" i) } print length(s); print substr(s, 1, 12) }',
+              preexec_fn=few_files)
+    yield 'more files than descriptors', (done.returncode, done.stdout) == (0, b'1455\n1 0;2 0;3 0;\n')
+    done = go('BEGIN { print "a" > "/dev/stdout"; print "b" > "/dev/stderr"; print "c" > "-"; print "e"; while ((getline x < "/dev/fd/0") > 0) print x; print (getline x < "/dev/fd/77") }', stdin=b'in\n')
+    yield 'names of the standard streams', (done.returncode, done.stdout, done.stderr) == (0, b'a\nc\ne\nin\n-1\n', b'b\n')
+    (work / 'folder').mkdir()
+    done = go('{ print FILENAME, $0 }', 'key1.txt', 'folder', 'key1.txt')
+    yield 'a directory among the operands', (done.returncode, done.stdout, bool(done.stderr)) == (0, b'key1.txt k1 11\nkey1.txt x y\n' * 2, True)
+    done = go('BEGIN { print (getline x < "folder"), (getline x < "folder") }')
+    yield 'getline from a directory', (done.returncode, done.stdout) == (0, b'-1 -1\n')
+    done = go('BEGIN { print "x" > "folder/none/file"; print "not reached" }')
+    yield 'an output file that cannot be made', (done.returncode, done.stdout, bool(done.stderr)) == (2, b'', True)
+    if Path('/dev/full').exists():
+        with open('/dev/full', 'wb') as full:
+            for program, code in (('BEGIN { print "x" }', 1), ('BEGIN { for (;;) print "xyzzy" }', 2), ('BEGIN { print "x"; fflush(); print "y" > "/dev/stderr" }', 2)):
+                done = subprocess.run([str(candidate), program], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=full, stderr=subprocess.PIPE, timeout=30)
+                yield f'no space for the output of {program}', done.returncode == code and done.stderr and b'y\n' != done.stderr
+
+
+def run_suite(candidate, ref_awk):
+    failures, extra = [], 0
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -300,6 +432,7 @@ def run_suite(candidate):
             ('literal before a pattern', ['/lib\\/.*\\.so(\\.[0-9]+)+/ { print NR, length($0) }', 'texts.txt']),
             ('literal in a field', ['$1 ~ /name\\.so\\.1/ { print index($0, "lib"), match($0, /so\\.[0-9]/) }', 'texts.txt']),
             ('substitution', ['{ print gsub(/b+/, "<&>"), $0 }', 'blanks.txt']),
+            ('substitution in a field', ['{ gsub(/[0-9]+/, "#", $2); print; print $2 }', 'same.txt']),
             ('a key of two arrays', ['{ a[$1]++; b[$1] += $2; c[$2]++; d[$2] = $1 } END { for (k in a) { n++; s += b[k]; if (d[b[k] + 0] == "") m++ } for (k in d) { if (c[k] != 1) e++; t += substr(d[k], 2) * (k % 97) } print n, s, m + 0, e + 0, t }', 'same.txt']),
             # The next key looked up is at the same place of the input buffer as the last one, over several
             # files that start alike, then over one that fills the buffer several times.
@@ -308,7 +441,6 @@ def run_suite(candidate):
             ('a key per buffer', ['NR % 8192 == 1 { a[$1] = NR } END { for (k in a) t += a[k] * substr(k, 2); print t }', 'same.txt']),
             ('a number per buffer', ['NR % 8192 == 1 { a[$2] = NR } END { for (k in a) t += a[k] * k; print t }', 'same.txt']),
             ('keys from two inputs', ['{ a[$1]++; if ((getline x < "same.txt") > 0) { split(x, y); b[y[1]]++; if (y[1] != $1 || a[$1] != b[$1]) bad++ } } END { print NR, bad + 0 }', 'same.txt']),
-            ('gsub on a field and the record at the end', ['{ gsub(/[0-9]+/, "#", $2) } END { print; print NF, $1, $2 }', 'same.txt']),
         ]
         cases += [('blocks: ' + label, args, None) for label, args in in_blocks]
 
@@ -321,8 +453,6 @@ def run_suite(candidate):
             ('large: elements made by reading them', ['BEGIN { for (i = 0; i < 300000; i++) if (a[i] == "") n++; print n, length(a) }'], None),
             ('large: split', ['{ n = split($0, a, ","); print n, a[1], a[n] }', 'wide.txt'], None),
             ('large: fields', ['-F,', '{ $2 = "z"; print NF, $NF, length($0); for (i = 1; i <= NF; i++) s += $i; print s }', 'wide.txt'], None),
-            ('large: text', ['BEGIN { for (i = 0; i < 500000; i++) s = s "xy"; t = s s s; print length(t), index(t, "yy"), toupper(substr(t, 1500000, 4)) }'], None),
-            ('large: recursion', ['function d(n) { return n == 0 ? 0 : 1 + d(n - 1) } BEGIN { print d(50000) }'], None),
             ('large: a record from standard input', ['{ n++ } END { print n, length($0), substr($0, 5000000) }'], b'x' * 5000001),
             ('large: operands', ['BEGIN { print ARGC, length(ARGV), ARGV[1], ARGV[70000] }', *(f'x={i}' for i in range(70000))], None),
         ]
@@ -331,7 +461,10 @@ def run_suite(candidate):
         digits = '90817263545362718092'
         numbers = [sign + digits[:n][:p] + mark + digits[:n][p:] for n in range(1, 21) for p in range(n + 1)
                    for mark in ('', '.', 'x', '.0.', 'e-') for sign in ('', '-')]
-        (work / 'numbers.txt').write_text('\n'.join(numbers) + '\n')
+        # Numbers below the smallest double are among the known cases.
+        tiny = [t for t in numbers if 'e-' in t and is_zero(t)]
+        (work / 'numbers.txt').write_text('\n'.join(t for t in numbers if t not in tiny) + '\n')
+        (work / 'tiny.txt').write_text('\n'.join(tiny) + '\n')
         cases += [
             ('numbers: value', ['{ x = $1 + 0; printf "%.17g %.17g\\n", x, $1 }', 'numbers.txt'], None),
             ('numbers: comparison', ['{ print ($1 > 90817263), ($1 < 90817263), ($1 == $1 + 0), $1 * 2 }', 'numbers.txt'], None),
@@ -359,30 +492,81 @@ def run_suite(candidate):
             ('srand: the time is the seed', ['BEGIN { srand(); t = srand(7); print (t > 1700000000), srand() }'], None),
         ]
 
+        # Values, texts without a byte, and programs and expressions with many parts.
+        cases += [
+            ('an assignment to a field as a value',
+             ['{ x = ($1 = $1) ($2 = $1); print x, $0; y = $1; $1 = "q"; print y, length($2 = $1 "z"), $0; print ($0 = $2), $0, NF }', '-'], b'b x\n b\n\n0 1\nlonger text here\n'),
+            ('texts without a byte',
+             ['BEGIN { print match(x, /a*/), RSTART, RLENGTH, (x ~ /^$/), (substr("abc", 9) ~ /abc/), index(x, "a"), split(x, p, /b/), gsub(/x*/, "-", y), y; $0 = "a"; $3 = ""; print ($2 ~ /a/), ($3 ~ /^$/), NF }'], None),
+            ('long negative integers as keys', ['BEGIN { a[-1234567890123456] = 1; a["-1234567890123456"]++; a["-0123"]; a[-123]; for (k in a) n++; print n, a[-1234567890123456] }'], None),
+            ('numbers of hundreds of digits', ['{ printf "%.9g %d %.9g\\n", $1, ($1 > 1), $2 }', '-'],
+             b'0.%s1 1%s\n%s.5 .%s\n%s 0%s7\n' % (b'0' * 140, b'0' * 300, b'0' * 200, b'9' * 300, b'1' * 129, b'0' * 257)),
+            ('large: a program with many statements', ['BEGIN {' + ''.join(f' x{i % 90} += {i};\n' for i in range(6000)) + ' print x0, x89 }'], None),
+            ('large: an expression with many parts', ['BEGIN { print ' + ' + '.join(str(i) for i in range(1500)) + '; print length(' + ' '.join(f'"s{i}"' for i in range(1500)) + ') }'], None),
+            ('large: parentheses', ['BEGIN { print ' + '(' * 60 + '7' + ' + 1)' * 60 + ' }'], None),
+            ('large: else if', ['BEGIN { v = 700; ' + ''.join(f'if (v == {i}) print "is", {i}; else ' for i in range(900)) + 'print "none" }'], None),
+            ('large: a long text to match', ['BEGIN { t = "%s"; print ("x" t "y" ~ /%s/), match("ab" t, /b%s$/), RLENGTH }' % (('abc' * 900,) * 3)], None),
+            ('large: alternatives', ['/^(' + '|'.join(f'w{i}' for i in range(700)) + ')$/ { n++ } END { print n, NR }', '-'], ''.join(f'w{i}\n' for i in range(0, 1400, 7)).encode()),
+        ]
+
         # Powers and trigonometry are computed in fawk itself.
         maths = 'BEGIN { for (i = -9; i <= 9; i++) print 2 ^ i, i ^ 3, (i / 4) ^ 5, sin(i / 2), cos(i / 2), atan2(i, 3), exp(i), log(i + 10) }'
         cases.append(('maths', [maths], None))
 
+        # Cases that an awk some host still ships gets wrong, too slowly, or not at all: the output is written
+        # down here. GNU awk has none of these faults, so where it is the host's awk it has to agree.
+        last = blocks['same.txt'].split('\n')[-2].split()[0]
+        known = [
+            # The awk of macOS (20200816) goes back to the record as it was read when END starts.
+            ('blocks: gsub on a field and the record at the end',
+             ['{ gsub(/[0-9]+/, "#", $2) } END { print; print NF, $1, $2 }', 'same.txt'], None, f'{last} #\n2 {last} #\n'),
+            # It also copies the whole text for each piece appended, and recurses on the C stack.
+            ('large: text', ['BEGIN { for (i = 0; i < 500000; i++) s = s "xy"; t = s s s; print length(t), index(t, "yy"), toupper(substr(t, 1500000, 4)) }'], None,
+             '3000000 0 YXYX\n'),
+            ('large: recursion', ['function d(n) { return n == 0 ? 0 : 1 + d(n - 1) } BEGIN { print d(50000) }'], None, '50000\n'),
+            # Later versions of it, and mawk, take these for texts.
+            ('numbers: below the smallest', ['{ x = $1 + 0; printf "%.17g %.17g\\n", x, $1; print ($1 > 9), ($1 < 9), ($1 == x), $1 * 2 }', 'tiny.txt'], None,
+             ''.join('0 %s\n0 1 1 0\n' % ('-0' if t[0] == '-' else '0') for t in tiny)),
+            # "*" at the start of an expression, or after an anchor, is a character.
+            ('a star after an anchor', ['{ print ($0 ~ /^*a/), ($0 ~ /x|^*b/), sub(/^*/, "+"), $0 }', '-'], b'*a\na\n*b\nb\n',
+             '1 0 1 +a\n0 0 0 a\n0 1 1 +b\n0 0 0 b\n'),
+            ('a number before the point is reached', ['{ printf "%d|%5d|%+d|%i\\n", $1, $1, $1, $1 }', '-'], b'-0.5\n0.5\n-1.5\n', '0|    0|+0|0\n0|    0|+0|0\n-1|   -1|-1|-1\n'),
+        ]
+        gnu = run_tool(ref_awk, ['--version'], work, env).stdout.startswith(b'GNU Awk')
 
-        passed = 0
+        def check(label, args, stdin_data, code, out):
+            """Runs the candidate; code and out are what it should do."""
+            cand = run_tool(candidate, args, work, env, stdin_data)
+            shown = [a if len(a) < 400 else a[:400] + '...' for a in args[:8]]
+            if cand.returncode != code:
+                failures.append(f'{label}: exit code mismatch (expected {code}, got {cand.returncode})\nargs={shown!r}\nstderr={cand.stderr[:200]!r}')
+            elif cand.stderr:
+                failures.append(f'{label}: unexpected stderr {cand.stderr[:200]!r}\nargs={shown!r}')
+            elif cand.stdout != out:
+                at = next((i for i, (a, b) in enumerate(zip(out, cand.stdout)) if a != b), min(len(out), len(cand.stdout)))
+                lo = max(0, at - 60)
+                failures.append(f'{label}: stdout mismatch at byte {at}\nargs={shown!r}\nexpected={out[lo:at + 200]!r}\ngot     ={cand.stdout[lo:at + 200]!r}')
+
         for label, args, stdin_data in cases:
             ref = run_tool(ref_awk, args, work, env, stdin_data)
-            cand = run_tool(candidate, args, work, env, stdin_data)
-            if cand.returncode != ref.returncode:
-                raise AssertionError(
-                    f'{label}: exit code mismatch (expected {ref.returncode}, got {cand.returncode})\n'
-                    f'args={args!r}\nref_err={ref.stderr[:200]!r}\ncand_err={cand.stderr[:200]!r}'
-                )
-            if cand.stderr or ref.stderr:
-                raise AssertionError(
-                    f'{label}: unexpected stderr\nref_err={ref.stderr[:200]!r}\ncand_err={cand.stderr[:200]!r}'
-                )
-            if cand.stdout != ref.stdout:
-                raise AssertionError(
-                    f'{label}: stdout mismatch\nargs={args!r}\n'
-                    f'expected={ref.stdout[:300]!r}\ngot     ={cand.stdout[:300]!r}'
-                )
-            passed += 1
+            if ref.stderr:
+                failures.append(f'{label}: the reference awk complains: {ref.stderr[:200]!r}')
+            else:
+                check(label, args, stdin_data, ref.returncode, ref.stdout)
+        for label, args, stdin_data, out in known:
+            if gnu and (ref := run_tool(ref_awk, args, work, env, stdin_data)).stdout != out.encode():
+                failures.append(f'{label}: GNU awk prints {ref.stdout[:200]!r}, not {out[:200]!r}')
+            check(label, args, stdin_data, 0, out.encode())
+
+        for label, ok in streams(candidate, work, env):
+            extra += 1
+            if not ok:
+                failures.append(f'streams: {label}')
+
+        for label, ok in nesting(candidate, work, env):
+            extra += 1
+            if not ok:
+                failures.append(f'nesting: {label}')
 
         error_cases = [
             ('syntax error', ['{ print $'], None),
@@ -395,21 +579,26 @@ def run_suite(candidate):
             ref = run_tool(ref_awk, args, work, env, stdin_data)
             cand = run_tool(candidate, args, work, env, stdin_data)
             if ref.returncode <= 0 or cand.returncode <= 0:
-                raise AssertionError(f'{label}: expected rc > 0, got ref={ref.returncode}, cand={cand.returncode}')
-            if not cand.stderr:
-                raise AssertionError(f'{label}: expected non-empty stderr on error')
-            if cand.stdout:
-                raise AssertionError(f'{label}: expected empty stdout on error, got {cand.stdout[:200]!r}')
-            passed += 1
+                failures.append(f'{label}: expected rc > 0, got ref={ref.returncode}, cand={cand.returncode}')
+            elif not cand.stderr:
+                failures.append(f'{label}: expected non-empty stderr on error')
+            elif cand.stdout:
+                failures.append(f'{label}: expected empty stdout on error, got {cand.stdout[:200]!r}')
 
-    print(f'test_fawk: {passed}/{passed} checks passed for {candidate}')
+    total = len(cases) + len(known) + len(error_cases) + extra
+    for text in failures:
+        print('FAILED', text)
+    print(f'test_fawk: {total - len(failures)}/{total} checks passed for {candidate}')
+    if failures:
+        raise SystemExit(1)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate', help='Path or name of candidate awk/fawk binary')
+    parser.add_argument('--reference', help="awk to compare with instead of the host's")
     args = parser.parse_args()
-    run_suite(resolve_bin(args.candidate))
+    run_suite(resolve_bin(args.candidate), resolve_bin(args.reference) if args.reference else find_ref_awk())
 
 
 if __name__ == '__main__':
