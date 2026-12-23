@@ -147,9 +147,12 @@ def build_ignore_fixtures(root, home):
     write(root / 'odd/.gitignore', 'a[!x]*\nb[.-0]c*\nd\\/e\n')
     write(root / 'none/.ignore', '*\n!\n')
     write(root / 'dirs/.ignore', '**//\n')
+    # `**/` as the first alternative of a group, after something else than a slash.
+    write(root / 'mids/.ignore', 'a{**/,x}c\n[bd]{**/b}\ne{**/**}/*\n')
     write(root / 'stars/.ignore', '**\n!/{b,*}*\n!{x,**}/k**\n')
     for name in ('odd/a/q', 'odd/ab/q', 'odd/ax/q', 'odd/b/c1', 'odd/b.c', 'odd/d/e', 'odd/d/f', 'odd/q/a/z', 'none/f', 'none/g/h',
-                 'dirs/f', 'dirs/g/h', 'stars/f', 'stars/bf', 'stars/a/f', 'stars/a/k', 'stars/a/b/k', 'stars/k'):
+                 'dirs/f', 'dirs/g/h', 'stars/f', 'stars/bf', 'stars/a/f', 'stars/a/k', 'stars/a/b/k', 'stars/k',
+                 'mids/ac', 'mids/axc', 'mids/a/c', 'mids/a/b/c', 'mids/ab/x/c', 'mids/ab/x/d', 'mids/bb', 'mids/b/b', 'mids/d/x/b', 'mids/dx/b', 'mids/e/f', 'mids/ex/y/f'):
         write(root / name)
     for name in (',dir/f', '.-dir/f', '..dir/f'):
         write(root / name)
@@ -179,9 +182,11 @@ def build_filter_fixtures(root):
         write(root / name)
     for name in ('a', 'a-b', 'a.b', 'a/b', 'a b'):
         write(root / 'order' / name / 'f')
+    # 120 directories, one in the other. macOS allows no path of more than 1024 bytes.
+    level = 'level' if os.pathconf(root, 'PC_PATH_MAX') > 1024 else 'l'
     deep = root / 'deep'
     for i in range(120):
-        deep = deep / f'level{i}'
+        deep = deep / f'{level}{i}'
     write(deep / 'bottom')
     for i in range(1100):
         write(root / 'many' / f'f{i:04d}')
@@ -210,7 +215,7 @@ IGNORE_PLACES = [
     ('.', ['.', 'links/ld', 'nested/../sub']), ('nested/sub', ['']), ('.', ['-L']), ('.', ['-a', '.', 'links/ld', 'sub/..']), ('.', ['-0']), ('..', []),
 ]
 EXCLUDES = [
-    ['*.txt'], ['sub'], ['sub/'], ['/sub'], ['sub/*.txt'], ['/s*'], ['**/x'], ['x/'], ['{a,b}*'], ['{sub,order}/{**}/f'], ['{sub/**,order/**}/f'], ['{order,sub}/**{,/x}'], ['{*,}*.{o,txt}'], ['*.t[xy]t', '!keep*'], ['sizes/s?'], ['order/**'],
+    ['*.txt'], ['sub'], ['sub/'], ['/sub'], ['sub/*.txt'], ['/s*'], ['**/x'], ['x/'], ['{a,b}*'], ['{sub,order}/{**}/f'], ['{sub/**,order/**}/f'], ['{order,sub}/**{,/x}'], ['{*,}*.{o,txt}'], ['*.t[xy]t', '!keep*'], ['sizes/s?'], ['order/**'], ['a{**/,x}c1', 's{**/f,ub}'],
     ['*[é-é].txt', '[日-本]*'], ['*[!é-é].txt'], ['c[à-é]*', '[+-é-a]c?'], ['*[^本-語]*.txt'], ['a{}'], ['m{,}.o', '{}ac1'], ['a{,{}}c1', 's{}{}2'], ['{{}}*.txt'], ['*{}*c?'], ['{}**.o'], ['sub{,}/x'], ['{}'], ['{,sub,{}}/x'],
     [''], [' '], ['!'], ['#hash'], ['!bang'], ['-dash'], ['sub/x/deep_up.txt'], ['*[ab]'], ['a{b'], ['[ab'], ['*'], ['.git'],
 ]
@@ -230,7 +235,7 @@ BAD_REGEXES = ['[a-', '(a', 'a)', '*a', 'a{3,1}', '\\', r'\q', '[z-a]', r'[\d-z]
 GLOBS = [
     '*.txt', '*.{txt,o}', '?c?', '[ab]c*', '**/*.txt', 'sub/**', '**/sub/**', '*/x', '{,a}c1', '[!a]*', '[^a]c*', '*.TXT', '.h*', r'\*', '{a,{b,c}}*', '**',
     '*', 's**4', '*[0-4]', 'keep.?', '[a-]*', '[]a]*', 'É*', '??.txt', '{sub,q}/**/*', '**/work/**/s1', 'a**/b', '{**/s1,s2}',
-    '{x,**}b', '{x,**}?[!]]b', '**/', '{}', 'a{}', '{,}a', '{{},{,}}a', 'a{c1,,}', 'a{c1,{}}', 'a{{},c1}', 'a{,,,c1,,,}', '{a,{b,},{}}c?', 'a{}*', '*{}*c1',
+    '{x,**}b', 'a{**/,x}c1', 's{**/**}f', '{x,**}?[!]]b', '**/', '{}', 'a{}', '{,}a', '{{},{,}}a', 'a{c1,,}', 'a{c1,{}}', 'a{{},c1}', 'a{,,,c1,,,}', '{a,{b,},{}}c?', 'a{}*', '*{}*c1',
     '*[é-é].txt', '*[!é-é].txt', 'c[à-é]*', '?[a-é]*', '[+-é-a]*', '[日-日-z]*', '[é-日]*', '*[^本-語]*.txt',
 ]
 BAD_GLOBS = ['[é-à]', '[é-a]', '[a-é-Z]', '[a', '{a', 'a}', 'a\\']
@@ -498,6 +503,7 @@ def build_thread_tree(top, seed, count):
              'm.c', 'n1', 'n2', 'n3', 'deep', 'doc.md', 'n.\u00c9T\u00c9', 'n.\u00e9t\u00e9', 'k.K', 'k.\u212a', 's.SS', 's.\u017fs', 'long' * 40, 'end.']
     rules = ['*.go', 'build', '/target', 'target/', '!lib.rs', 'src/', '**/log', 'a/b', '*.rs', '!*.go', 'log*', 'n[12]', '!n1', '/a', 'deep/**', '*~', '.hid', 'doc.md', '!build/']
     left = [count]
+    longest = os.pathconf(top, 'PC_PATH_MAX') - 200    # of a path with room for a name in it
 
     def some_rules():
         return ''.join(draw.choice(rules) + '\n' for _ in range(draw.randint(1, 3)))
@@ -512,7 +518,7 @@ def build_thread_tree(top, seed, count):
             if name == '.git':
                 (path / 'info').mkdir(parents=True)
                 (path / 'info' / 'exclude').write_text(some_rules())
-            elif kind < .5 and left[0] > 0 and depth < 14:
+            elif kind < .5 and left[0] > 0 and depth < 14 and len(os.fsencode(path)) < longest:
                 left[0] -= 1
                 path.mkdir()
                 fill(path, depth + 1)

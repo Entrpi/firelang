@@ -1722,6 +1722,16 @@ partial def joinPart(before: ByteBuf, s: Bytes, from: u64, end: u64, follows: bo
 partial def onlyBraces(s: Bytes, i: u64, end: u64) : bool :=
   i >= end || ((byteAt(s, i) = 44 || byteAt(s, i) = 123 || byteAt(s, i) = 125) && onlyBraces(s, i + 1, end))
 
+-- The offset after the `**/` that s[i..end) begins with, any number of them and perhaps a last `**`.
+partial def deepEnd(s: Bytes, i: u64, end: u64, any: bool) : u64 :=
+  if equalAt(s, i, lit("**/"), 0) && i < end then deepEnd(s, Bit.add(i, 3), end, true)
+  else if any && Bit.add(i, 2) = end && equalAt(s, i, lit("**"), 0) then end else i
+
+-- `s` up to the brace at `open`, `between`, s[from..end) and what follows the brace at `close`.
+partial def chosen(s: Bytes, open: u64, between: Bytes, from: u64, end: u64, close: u64) : ByteBuf :=
+  let head := joinPart(headOf(appendRange(byteBuf(0), s, 0, open)), between, 0, byteLen(between), false);
+  joinPart(joinPart(head, s, from, end, false), s, Bit.add(close, 1), byteLen(s), true)
+
 -- Add a rule for each way to choose the alternatives in `s`. `i` is where the next alternative of
 -- the first group begins, or 0 to look for that group.
 partial def expand(a: ByteBuf, block: u64, s: Bytes, flags: u64, strict: bool, i: u64) : ByteBuf :=
@@ -1735,9 +1745,15 @@ partial def expand(a: ByteBuf, block: u64, s: Bytes, flags: u64, strict: bool, i
   -- Without any alternative that counts it is as if there were no braces.
   let bare := i = 0 && onlyBraces(s, from, close);
   let a1 := if emptyUntil(s, from, 0) = end && !bare then a else
-    let t2 := joinPart(headOf(appendRange(byteBuf(0), s, 0, open)), s, from, if bare then from else end, false);
-    let t3 := joinPart(t2, s, Bit.add(close, 1), byteLen(s), true);
-    expand(a, block, byteBufBytes(t3), flags, strict, 0);
+    let deep := deepEnd(s, from, end, false);
+    let begins := open = 0 || byteAt(s, open - 1) = 47;
+    let one := if deep = from then chosen(s, open, lit(""), from, if bare then from else end, close)
+               else chosen(s, open, if begins then lit("**/") else lit(""), deep, end, close);
+    let a2 := expand(a, block, byteBufBytes(one), flags, strict, 0);
+    if deep = from || begins then a2 else
+    -- `a{**/b}` stands for `ab` and for what begins with `a` and has a slash before the `b`.
+    let other := chosen(s, open, lit("*/**/"), deep, end, close);
+    expand(a2, block, byteBufBytes(other), flags, strict, 0);
   if end >= close then a1 else expand(a1, block, s, flags, strict, Bit.add(end, 1))
 
 -- Add the rule of the pattern in s[i..end). `flags` may hold uNegated already.
