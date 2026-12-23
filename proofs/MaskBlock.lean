@@ -8,8 +8,13 @@ import Lean.Util.CollectAxioms
 --
 -- The invariant: walking back from the second mask to the load, no instruction writes memory, the
 -- registers of the slice and of the index, or one of the four vector registers; no branch lands
--- behind the load; and the load used the same slice, index and vector registers. `lTop` and `patch`
--- record every place where a branch can land, before the code of that place is compiled.
+-- behind the load; and the load used the same slice, index and vector registers.
+-- So the block is dropped
+--   * at every store, whatever its address is: two slices can be the same bytes,
+--   * at every call, which stores and which uses the vector registers,
+--   * at a join (`patch`) and at a back edge (`lTop`, before the code of the loop is compiled),
+--   * at a write of the slice, the index or the vectors, and at anything `insKind` does not know.
+-- A branch to a trap does not come back.
 set_option autoImplicit false
 set_option warningAsError true
 

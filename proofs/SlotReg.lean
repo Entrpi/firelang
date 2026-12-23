@@ -7,13 +7,20 @@ import Lean.Util.CollectAxioms
 --
 -- The invariant: walking back from the load, the first instruction that stores the slot from a
 -- register, or loads it into one, tells which register holds it, if no instruction behind it
--- writes that register or the slot. The walk ends
---   * at the last place where a branch can land: what is known holds for every state there,
---   * at a call and at anything else that writes more than one register,
---   * at a store through a pointer, which could reach the frame.
--- `patch` records every such place, since each branch gets its target when the target is the
--- next instruction, and `cgStart` records the head of a function that calls itself last.
--- A call that waits for its address must not look like a branch: `cgLink` emits the call.
+-- writes that register or the slot. A pair of registers stored at once is two stores.
+-- What ends it, so that nothing is remembered beyond:
+--   * a join, the last place where a branch can land. `patch` records it, since each branch gets
+--     its target when the target is the next instruction;
+--   * a back edge: `cgStart` records the head of a function that calls itself last;
+--   * a call, which writes many registers. One that waits for its address must not look like a
+--     branch, so `cgLink` emits the call instruction at once;
+--   * a store through a pointer, also a pair, unless its base is the stack pointer: it could
+--     reach the frame, and the offset in it says nothing about the slot;
+--   * anything else that writes more than one register or that `insKind` does not know.
+-- A write of the register that was found forgets it. A branch to a trap does not come back, so
+-- the code behind it is reached only when it is not taken. A slot that is read in the middle of
+-- an expression is a let or a parameter: nothing writes it before the expression ends, and
+-- `cgLift` may leave it in its register (GeneralPath.lean).
 set_option autoImplicit false
 set_option warningAsError true
 

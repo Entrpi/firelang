@@ -8,8 +8,9 @@ import Lean.Util.CollectAxioms
 --
 -- A variable has a home that nothing else writes: a register the callee preserves, or a slot
 -- of the frame. The invariants:
---   1. `cgLift` loads the variables of a tree that live in slots into x8 and up, and `aB`
---      starts above them. The value is the one of the tree, and no home changes.
+--   1. `cgLift` loads the variables of a tree that live in slots into x8 and up, or leaves
+--      them in the register that still holds the slot (`slotReg`, SlotReg.lean). `aB` starts
+--      above all of them. The value is the one of the tree, and no home changes.
 --   2. `scalarFinish` lets the last instruction write the target instead of a temporary, if no
 --      branch lands behind that instruction. Nothing reads the temporary afterwards: the
 --      records of what a register holds are empty here (`lRe` in `cgStart`).
@@ -58,13 +59,21 @@ def read (s : State) : Home → Nat
   | .reg r => s.reg r
   | .slot k => s.slot k
 
--- `cgLift`: each variable in a slot gets the next register. Its home is that register until `cgUndo`.
-def lift : List Nat → Nat → (Nat → Home) → State → Nat × (Nat → Home) × State
+-- `cgLift`: each variable in a slot stays where `still` finds it, or gets the next register. Its
+-- home is that register until `cgUndo`, and the next one lies above it.
+def lift (still : State → Nat → Option Nat) : List Nat → Nat → (Nat → Home) → State → Nat × (Nat → Home) × State
   | [], r, h, s => (r, h, s)
   | x :: xs, r, h, s =>
     match h x with
-    | .reg _ => lift xs r h s
-    | .slot k => lift xs (r + 1) (fun y => if y = x then .reg r else h y) { s with reg := set s.reg r (s.slot k) }
+    | .reg _ => lift still xs r h s
+    | .slot k =>
+      match still s k with
+      | some q => lift still xs (max r (q + 1)) (fun y => if y = x then .reg q else h y) s
+      | none => lift still xs (r + 1) (fun y => if y = x then .reg r else h y) { s with reg := set s.reg r (s.slot k) }
+
+-- What `slotReg` promises (`scan_sound`): the register holds the slot, and it is one of the first `top`.
+def Holds (top : Nat) (still : State → Nat → Option Nat) : Prop :=
+  ∀ s k q, still s k = some q → s.reg q = s.slot k ∧ q < top
 
 -- `aB`: the result is in the register of a variable, or in r. The second operand starts
 -- above the first one.
@@ -125,14 +134,15 @@ theorem eval_sound (limit : Nat) (h : Nat → Home) (env : File) (e : Expr) (r :
     · simp only [eval, set]
       rw [ite_eq_right (by omega), kb q (hq.imp (by omega) id), ka q hq]
 
-theorem lift_sound (limit : Nat) (env : File) (xs : List Nat) (r : Nat) (h : Nat → Home) (s : State)
-    (fits : Fits limit r h) (holds : ∀ x, read s (h x) = env x) (room : r + xs.length ≤ limit) :
-    let t := lift xs r h s
-    r ≤ t.1 ∧ t.1 ≤ r + xs.length ∧ Fits limit t.1 t.2.1 ∧ (∀ x, read t.2.2 (t.2.1 x) = env x) ∧
+theorem lift_sound (limit top : Nat) (still : State → Nat → Option Nat) (ok : Holds top still) (env : File)
+    (xs : List Nat) (r : Nat) (h : Nat → Home) (s : State)
+    (fits : Fits limit r h) (holds : ∀ x, read s (h x) = env x) (room : max r top + xs.length ≤ limit) :
+    let t := lift still xs r h s
+    r ≤ t.1 ∧ t.1 ≤ max r top + xs.length ∧ Fits limit t.1 t.2.1 ∧ (∀ x, read t.2.2 (t.2.1 x) = env x) ∧
     (∀ x q, h x = .reg q → t.2.1 x = .reg q) ∧ (∀ x ∈ xs, ∃ q, t.2.1 x = .reg q) ∧
     t.2.2.slot = s.slot ∧ ∀ q, q < r ∨ limit ≤ q → t.2.2.reg q = s.reg q := by
   induction xs generalizing r h s with
-  | nil => simp [lift, fits, holds]
+  | nil => simp only [lift]; exact ⟨by omega, by simp only [List.length_nil]; omega, fits, holds, fun _ _ e => e, by simp, trivial, fun _ _ => trivial⟩
   | cons x xs ih =>
     simp only [List.length_cons] at room
     cases hx : h x with
@@ -145,42 +155,68 @@ theorem lift_sound (limit : Nat) (env : File) (xs : List Nat) (r : Nat) (h : Nat
       · exact ⟨p, e _ _ hx⟩
       · exact f y hy
     | slot j =>
-      have fits' : Fits limit (r + 1) (fun y => if y = x then .reg r else h y) := by
-        intro y q hq
-        by_cases e : y = x
-        · simp [e] at hq; omega
-        · simp [e] at hq; exact (fits y q hq).imp (by omega) id
-      have holds' : ∀ y, read { s with reg := set s.reg r (s.slot j) } (if y = x then .reg r else h y) = env y := by
-        intro y
-        by_cases e : y = x
-        · subst e; have := holds y; rw [hx] at this; simpa [read, set] using this
-        · rw [ite_eq_right e, ← holds y]
-          cases hy : h y with
-          | slot _ => rfl
-          | reg q => have := fits y q hy; simp only [read, set]; rw [ite_eq_right (by omega)]
-      obtain ⟨a, b, c, d, e, f, g, k⟩ := ih (r + 1) _ _ fits' holds' (by omega)
-      simp only [lift, hx, List.length_cons]
-      refine ⟨by omega, by omega, c, d, ?_, ?_, g, ?_⟩
-      · intro y q hq
-        refine e y q ?_
-        rw [ite_eq_right (by intro h'; rw [h', hx] at hq; cases hq)]; exact hq
-      · intro y hy
-        rcases List.mem_cons.1 hy with rfl | hy
-        · exact ⟨r, e _ r (by simp)⟩
-        · exact f y hy
-      · intro q hq
-        rw [k q (hq.imp (by omega) id)]; simp only [set]; rw [ite_eq_right (by omega)]
+      cases hs : still s j with
+      | some p =>
+        obtain ⟨same, low⟩ := ok s j p hs
+        have fits' : Fits limit (max r (p + 1)) (fun y => if y = x then .reg p else h y) := by
+          intro y q hq
+          by_cases e : y = x
+          · simp [e] at hq; omega
+          · simp [e] at hq; exact (fits y q hq).imp (by omega) id
+        have holds' : ∀ y, read s (if y = x then .reg p else h y) = env y := by
+          intro y
+          by_cases e : y = x
+          · subst e; have := holds y; rw [hx] at this; simpa [read, same] using this
+          · rw [ite_eq_right e]; exact holds y
+        obtain ⟨a, b, c, d, e, f, g, k⟩ := ih (max r (p + 1)) _ s fits' holds' (by omega)
+        simp only [lift, hx, hs, List.length_cons]
+        refine ⟨by omega, by omega, c, d, ?_, ?_, g, fun q hq => k q (hq.imp (by omega) id)⟩
+        · intro y q hq
+          refine e y q ?_
+          rw [ite_eq_right (by intro h'; rw [h', hx] at hq; cases hq)]; exact hq
+        · intro y hy
+          rcases List.mem_cons.1 hy with rfl | hy
+          · exact ⟨p, e _ p (by simp)⟩
+          · exact f y hy
+      | none =>
+        have fits' : Fits limit (r + 1) (fun y => if y = x then .reg r else h y) := by
+          intro y q hq
+          by_cases e : y = x
+          · simp [e] at hq; omega
+          · simp [e] at hq; exact (fits y q hq).imp (by omega) id
+        have holds' : ∀ y, read { s with reg := set s.reg r (s.slot j) } (if y = x then .reg r else h y) = env y := by
+          intro y
+          by_cases e : y = x
+          · subst e; have := holds y; rw [hx] at this; simpa [read, set] using this
+          · rw [ite_eq_right e, ← holds y]
+            cases hy : h y with
+            | slot _ => rfl
+            | reg q => have := fits y q hy; simp only [read, set]; rw [ite_eq_right (by omega)]
+        obtain ⟨a, b, c, d, e, f, g, k⟩ := ih (r + 1) _ _ fits' holds' (by omega)
+        simp only [lift, hx, hs, List.length_cons]
+        refine ⟨by omega, by omega, c, d, ?_, ?_, g, ?_⟩
+        · intro y q hq
+          refine e y q ?_
+          rw [ite_eq_right (by intro h'; rw [h', hx] at hq; cases hq)]; exact hq
+        · intro y hy
+          rcases List.mem_cons.1 hy with rfl | hy
+          · exact ⟨r, e _ r (by simp)⟩
+          · exact f y hy
+        · intro q hq
+          rw [k q (hq.imp (by omega) id)]; simp only [set]; rw [ite_eq_right (by omega)]
 
 -- `cgTry`: the result has the value of the tree, and every home still holds its variable.
-theorem tree_sound (limit : Nat) (env : File) (e : Expr) (r : Nat) (h : Nat → Home) (s : State)
+theorem tree_sound (limit top : Nat) (still : State → Nat → Option Nat) (ok : Holds top still) (env : File)
+    (e : Expr) (r : Nat) (h : Nat → Home) (s : State)
     (homes : ∀ x q, h x = .reg q → limit ≤ q) (holds : ∀ x, read s (h x) = env x)
-    (room : r + e.vars.length + e.size ≤ limit) :
-    let t := lift e.vars r h s
+    (room : max r top + e.vars.length + e.size ≤ limit) :
+    let t := lift still e.vars r h s
     let u := eval t.2.1 e t.1 t.2.2
     u.2.reg u.1 = e.value env ∧ ∀ x, read u.2 (h x) = env x := by
-  obtain ⟨a, b, c, d, _, f, g, k⟩ := lift_sound limit env e.vars r h s (fun x q hq => .inr (homes x q hq)) holds (by omega)
-  obtain ⟨v, _, sl, kp⟩ := eval_sound limit (lift e.vars r h s).2.1 env e (lift e.vars r h s).1 (lift e.vars r h s).2.2 c f
-    (fun x q hq => by have := d x; rw [hq] at this; exact this) (by omega)
+  obtain ⟨a, b, c, d, _, f, g, k⟩ := lift_sound limit top still ok env e.vars r h s
+    (fun x q hq => .inr (homes x q hq)) holds (by omega)
+  obtain ⟨v, _, sl, kp⟩ := eval_sound limit (lift still e.vars r h s).2.1 env e (lift still e.vars r h s).1
+    (lift still e.vars r h s).2.2 c f (fun x q hq => by have := d x; rw [hq] at this; exact this) (by omega)
   refine ⟨v, fun x => ?_⟩
   rw [← holds x]
   cases hx : h x with
@@ -322,10 +358,17 @@ theorem rebind_sound (l : List (Nat × Nat)) (m : File) (distinct : (l.map Prod.
 
 -- x8 is loaded with one variable, and the evaluator begins at x8 too.
 theorem lift_overlap_counterexample :
-    ∃ (e : Expr) (h : Nat → Home) (s : State), let t := lift e.vars 8 h s
+    ∃ (e : Expr) (h : Nat → Home) (s : State), let t := lift (fun _ _ => none) e.vars 8 h s
       let u := eval t.2.1 e 8 t.2.2
       u.2.reg u.1 ≠ e.value s.slot :=
   ⟨.op (· - ·) (.op (· + ·) (.var 0) (.const 1)) (.var 0), .slot, { reg := fun _ => 0, slot := fun _ => 7 }, by decide⟩
+
+-- The variable stays in x9, and the next register is x9 as well.
+theorem lift_in_place_counterexample :
+    ∃ (e : Expr) (h : Nat → Home) (s : State), s.reg 9 = s.slot 0 ∧ h 0 = .reg 9 ∧
+      let u := eval h e 9 s
+      u.2.reg u.1 ≠ e.value s.slot :=
+  ⟨.op (· - ·) (.op (· + ·) (.var 0) (.const 1)) (.var 0), fun _ => .reg 9, { reg := fun _ => 7, slot := fun _ => 7 }, rfl, rfl, by decide⟩
 
 -- Both arms of an `if` leave their value in x8, and the first one jumps behind the last
 -- instruction of the second one. That instruction now writes x0, so the first value is lost.
@@ -360,7 +403,8 @@ theorem rebind_clash_counterexample :
 
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [``value_congr, ``eval_sound, ``lift_sound, ``tree_sound, ``finish_sound, ``spill_quiet, ``spill_sound,
-    ``tail_other, ``tail_sound, ``rebind_other, ``rebind_sound, ``lift_overlap_counterexample, ``finish_branch_counterexample,
+    ``tail_other, ``tail_sound, ``rebind_other, ``rebind_sound, ``lift_overlap_counterexample, ``lift_in_place_counterexample,
+    ``finish_branch_counterexample,
     ``finish_record_counterexample, ``spill_order_counterexample, ``tail_swap_counterexample, ``rebind_clash_counterexample]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"
