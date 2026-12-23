@@ -20,7 +20,8 @@ Each program runs on slices that end before a guard page or start after one; the
 bytes of the MutBytes are compared too. Targets: native, linux-x64-v3, linux-arm64 under
 qemu and windows-x64 with ms_abi when the host can run them.
 
---mutations also builds a compiler without each fix and requires a wrong answer.
+--mutations also builds a compiler without each fix and requires a wrong answer, on x64 from
+linux-x64-v3 too when the CPU has it.
 """
 from pathlib import Path
 import argparse
@@ -647,13 +648,16 @@ def main() -> int:
                 if not run or kind not in sets:
                     print(f'SKIP mutation in {file} ({where} cannot run here)')
                     continue
+                if run[0][1] == 'linux-x64':  # linux-x64-v3 has other scans, masks and ctz in the same loops
+                    run = run[:1] + [v for v in todo if v[1] == 'linux-x64-v3' and v[2] == '--lib']
                 broken = masks.mutant(firec, work, files, file, old, new)
                 picked = [k for k, n in enumerate(sets[kind][0]) if n.startswith(name)]
                 names, sources = list(sets[kind][0]), list(sets[kind][0].values())
                 lines = [' '.join([str(picked.index(int(x.split()[0]))), *x.split()[1:]]) for x in want[kind] if int(x.split()[0]) in picked]
-                bad = difference(build(broken, work, run[0], [sources[k] for k in picked]), lines, [names[k] for k in picked])
-                assert bad, f'NOT CAUGHT in {file}: {old!r} -> {new!r}'
-                print(f'CAUGHT {file}: {new!r}: {bad}', flush=True)
+                for v in run:
+                    bad = difference(build(broken, work, v, [sources[k] for k in picked]), lines, [names[k] for k in picked])
+                    assert bad, f'NOT CAUGHT on {v[0]} in {file}: {old!r} -> {new!r}'
+                    print(f'CAUGHT {v[0]} {file}: {new!r}: {bad}', flush=True)
     print('OK live values in register loops')
     return 0
 
