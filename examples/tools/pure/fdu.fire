@@ -2155,13 +2155,12 @@ def startOver(arena: ByteBuf, last: bool) : ByteBuf :=
   byteBufSet64(if last then byteBufSet64(arena, aSerial(), 1) else arena, aScans(), 0)
 
 -- Whether starting threads is likely to pay off: starting them and waiting for them takes as long as
--- scanning 10 to 40 small directories. What waits is known to be left, and has more below it as a rule,
--- so it counts twice. What was scanned says that the tree is not small. Places in the Buffer have to
--- fit in 32 bits.
+-- scanning about 20 small directories. What waits is known to be left, and what was scanned says that
+-- the tree is not small. Places in the Buffer have to fit in 32 bits.
 def isWorth(arena: Bytes) : bool :=
   let waiting := word(arena, aWaiting() * 8);
   word(arena, aUsed() * 8) < 1073741824 && byteLen(arena) < 4294967296
-    && waiting >= 2 && Bit.add(Bit.shl(waiting, 1), word(arena, aScans() * 8)) >= 64
+    && waiting >= 2 && Bit.add(waiting, word(arena, aScans() * 8)) >= 32
 
 -- One step at a time: `f` is the open directory's frame and `rec` a record whose turn it is (0:
 -- none). `path` is the open directory, or the record's path once that is needed.
