@@ -3922,11 +3922,13 @@ partial def putWords(b: Buffer, s: Bytes, i: u64, end: u64, to: u64) : Buffer :=
 -- 100 to 200 directories. What waits is known to be left, and has more below it as a rule, so it
 -- counts for more than what was read already, which only says that the tree is not small. Without
 -- -j a tree of up to about 200 directories is left to one thread; who asks for threads gets them
--- where they may pay off. A larger tree is shared after the first few directories.
+-- where they may pay off. A larger tree is shared after the first few directories. Where every file
+-- takes a stat, a directory is several times the work.
 def enough(cfg: Bytes, a: Bytes) : bool :=
   let waiting := at(a, aWaiting());
   let read := at(a, aDone());
-  waiting >= 2 && (if at(cfg, cThreads()) != 0 then Bit.add(Bit.shl(waiting, 2), read) >= 128 else Bit.add(Bit.shl(waiting, 1), read) >= 256)
+  let known := if at(cfg, cThreads()) != 0 then Bit.shl(Bit.add(Bit.shl(waiting, 2), read), 1) else Bit.add(Bit.shl(waiting, 1), read);
+  waiting >= 2 && known >= (if Bit.and(at(cfg, cBits()), bStats()) != 0 then 64 else 256)
 
 -- With -j N it is that many. Otherwise one for each processor, but not more than are of use: above
 -- that, threads mostly wait for each other in the kernel. Gigabytes of ignore rules are not copied
