@@ -369,7 +369,7 @@ FireBuffer *fire_os_fdopendir(uint64_t fd) {
 FireBuffer *fire_os_opendir(const FireBytes *p) {
     FireBuffer *r = fire_os_open(p, FIRE_O_DIRECTORY, 0);
     if (r->words[1]) return r;
-    uint64_t fd = r->words[0]; free(r);
+    uint64_t fd = r->words[0];
     r = fire_os_fdopendir(fd);
     if (r->words[1]) fire_os_close(fd);
     return r;
@@ -402,10 +402,10 @@ FireBuffer *fire_os_readdir(uint64_t h, FireByteBuf *out) {
 static FireBuffer *dir_batch(uint64_t fd, FireByteBuf *dst, int names) {
     FireBuffer *o = fire_os_fdopendir(fd);
     if (o->words[1]) return o;
-    free(o); FireByteBuf name = {0}; uint64_t h = DIR_TAG | fd, count = 0, err = 0;
+    FireByteBuf name = {0}; uint64_t h = DIR_TAG | fd, count = 0, err = 0;
     for (;;) {
         FireBuffer *r = fire_os_readdir(h, &name);
-        uint64_t tag = r->words[0]; err = r->words[1]; free(r);
+        uint64_t tag = r->words[0]; err = r->words[1];
         if (!tag || err) break;
         if (name.data[0] == '.' && (name.len == 1 || (name.len == 2 && name.data[1] == '.'))) continue;
         FireBytes path = {name.data, name.len}; FireStat st;
