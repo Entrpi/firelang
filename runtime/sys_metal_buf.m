@@ -72,7 +72,7 @@ uint64_t fire_sys_metal_mmap_buf(uint64_t ctx, uint64_t mm) {
     return 0;
 }
 
-static inline FireMetalCtx *get_buf_ctx(uint64_t ctx, uint64_t buf_h, uint64_t off, uint64_t need) API_AVAILABLE(macos(26.0)) {
+FireMetalCtx *fire_metal_get_buf_ctx(uint64_t ctx, uint64_t buf_h, uint64_t off, uint64_t need) API_AVAILABLE(macos(26.0)) {
     FireMetalCtx *c = fire_metal_get_ctx(ctx);
     if (!c || buf_h == 0 || buf_h >= FIRE_METAL_MAX_BUFS || !c->bufs[buf_h]) return NULL;
     if (off > c->buf_lens[buf_h] || need > c->buf_lens[buf_h] - off) return NULL;
@@ -80,7 +80,7 @@ static inline FireMetalCtx *get_buf_ctx(uint64_t ctx, uint64_t buf_h, uint64_t o
 }
 
 static inline FireMetalCtx *get_cpu_buf_ctx(uint64_t ctx, uint64_t buf_h, uint64_t off, uint64_t need) API_AVAILABLE(macos(26.0)) {
-    FireMetalCtx *c = get_buf_ctx(ctx, buf_h, off, need);
+    FireMetalCtx *c = fire_metal_get_buf_ctx(ctx, buf_h, off, need);
     if (c && c->buf_private[buf_h]) { fire_metal_set_err("CPU access on private Metal buffer"); return NULL; }
     return c;
 }
@@ -98,7 +98,7 @@ static inline FireMetalCtx *get_cpu_write_ctx(uint64_t ctx, uint64_t buf_h, uint
 
 uint64_t fire_sys_metal_zero(uint64_t ctx, uint64_t buf_h, uint64_t off, uint64_t bytes) {
     if (@available(macOS 26.0, *)) {
-        FireMetalCtx *c = get_buf_ctx(ctx, buf_h, off, bytes);
+        FireMetalCtx *c = fire_metal_get_buf_ctx(ctx, buf_h, off, bytes);
         if (!c) return 0;
         if (bytes == 0) return 1;
         if (c->buf_private[buf_h] || c->program_seq > c->seq) {
@@ -116,8 +116,8 @@ uint64_t fire_sys_metal_zero(uint64_t ctx, uint64_t buf_h, uint64_t off, uint64_
 
 uint64_t fire_sys_metal_copy_buf(uint64_t ctx, uint64_t dst_h, uint64_t dst_off, uint64_t src_h, uint64_t src_off, uint64_t bytes) {
     if (@available(macOS 26.0, *)) {
-        FireMetalCtx *c = get_buf_ctx(ctx, dst_h, dst_off, bytes);
-        if (!c || !get_buf_ctx(ctx, src_h, src_off, bytes)) return 0;
+        FireMetalCtx *c = fire_metal_get_buf_ctx(ctx, dst_h, dst_off, bytes);
+        if (!c || !fire_metal_get_buf_ctx(ctx, src_h, src_off, bytes)) return 0;
         if (bytes == 0) return 1;
         if (!fire_metal_begin(c, FIRE_WORK_PROGRAM)) return 0;
         [c->encoder copyFromBuffer:c->bufs[src_h] sourceOffset:(NSUInteger)src_off
@@ -185,7 +185,7 @@ uint64_t fire_sys_metal_download(uint64_t ctx, uint64_t dst_h, uint64_t dst_off,
 uint64_t fire_sys_metal_set_buf(uint64_t ctx, uint64_t slot, uint64_t buf_h, uint64_t off) {
     if (slot >= FIRE_METAL_BUF_SLOTS) fire_sys_fatal("Metal buffer slot >= 11");
     if (@available(macOS 26.0, *)) {
-        FireMetalCtx *c = get_buf_ctx(ctx, buf_h, off, 0);
+        FireMetalCtx *c = fire_metal_get_buf_ctx(ctx, buf_h, off, 0);
         if (!c) return 0;
         uint64_t addr = c->buf_addrs[buf_h] + off;
         c->buf_shaded[buf_h] = 1;
@@ -224,16 +224,26 @@ uint64_t fire_sys_metal_set_params(uint64_t ctx, uint64_t store_h, uint64_t byte
     return 0;
 }
 
-static int prepare_dispatch(FireMetalCtx *c, uint64_t pso_h) API_AVAILABLE(macos(26.0)) {
-    if (!fire_metal_param_room(c, FIRE_METAL_PARAM_STRIDE) || !fire_metal_begin(c, FIRE_WORK_PROGRAM)) return 0;
-    FireRingSlot *s = &c->slots[c->active_slot];
-    memcpy(s->params_ptr + s->params_off, c->pending_u, sizeof(c->pending_u));
-    [c->arg_table setAddress:(s->params_gpu + s->params_off) atIndex:FIRE_METAL_PARAM_SLOT];
-    s->params_off += FIRE_METAL_PARAM_STRIDE;
+// Call after fire_metal_begin, and with parameters after fire_metal_param_room too.
+void fire_metal_stage_dispatch(FireMetalCtx *c, uint64_t pso_h, const void *params, size_t params_len) API_AVAILABLE(macos(26.0)) {
+    if (params) {
+        FireRingSlot *s = &c->slots[c->active_slot];
+        uint8_t *dst = s->params_ptr + s->params_off;
+        if (params_len > 0) memcpy(dst, params, params_len);
+        if (params_len < FIRE_METAL_PARAM_STRIDE)
+            memset(dst + params_len, 0, FIRE_METAL_PARAM_STRIDE - params_len);
+        [c->arg_table setAddress:(s->params_gpu + s->params_off) atIndex:FIRE_METAL_PARAM_SLOT];
+        s->params_off += FIRE_METAL_PARAM_STRIDE;
+    }
     id<MTLComputePipelineState> pso = c->psos[pso_h];
     if (c->last_pso != pso) { [c->encoder setComputePipelineState:pso]; c->last_pso = pso; }
     if (!c->arg_table_bound) { [c->encoder setArgumentTable:c->arg_table]; c->arg_table_bound = 1; }
     if (c->pso_is_m4[pso_h]) c->m4_dispatches++; else c->m3_dispatches++;
+}
+
+static int prepare_dispatch(FireMetalCtx *c, uint64_t pso_h) API_AVAILABLE(macos(26.0)) {
+    if (!fire_metal_param_room(c, FIRE_METAL_PARAM_STRIDE) || !fire_metal_begin(c, FIRE_WORK_PROGRAM)) return 0;
+    fire_metal_stage_dispatch(c, pso_h, c->pending_u, sizeof(c->pending_u));
     return 1;
 }
 
@@ -252,7 +262,7 @@ uint64_t fire_sys_metal_dispatch(uint64_t ctx, uint64_t pso_h, uint64_t gx, uint
 
 uint64_t fire_sys_metal_dispatch_indirect(uint64_t ctx, uint64_t pso_h, uint64_t ind_buf, uint64_t ind_off, uint64_t tx, uint64_t ty, uint64_t tz) {
     if (@available(macOS 26.0, *)) {
-        FireMetalCtx *c = get_buf_ctx(ctx, ind_buf, ind_off, 12);
+        FireMetalCtx *c = fire_metal_get_buf_ctx(ctx, ind_buf, ind_off, 12);
         if (!c || (ind_off & 3ull) != 0 || pso_h == 0 || pso_h >= FIRE_METAL_MAX_PSOS || !c->psos[pso_h]) return 0;
         if (tx == 0 || ty == 0 || tz == 0) return 1;
         if (!prepare_dispatch(c, pso_h)) return 0;
@@ -283,6 +293,7 @@ uint64_t fire_sys_metal_free_buf(uint64_t ctx, uint64_t buf_h) {
             if (c->total_vram_bytes >= sz) c->total_vram_bytes -= sz;
             c->bufs[buf_h] = nil; c->buf_lens[buf_h] = 0; c->buf_addrs[buf_h] = 0; c->buf_private[buf_h] = 0;
             c->buf_mapped[buf_h] = 0; c->buf_shaded[buf_h] = 0; c->buf_reads[buf_h] = 0;
+            if (c->ane_cleanup) c->ane_cleanup(c->ane_state, buf_h);
             return 1;
         }
     }
