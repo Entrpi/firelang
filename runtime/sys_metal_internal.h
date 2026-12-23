@@ -16,20 +16,21 @@ enum {
     FIRE_METAL_MAX_BUFS = 8192,
     FIRE_METAL_MAX_TEXS = 4096,
     FIRE_METAL_MAX_ACCELS = 512,
-    FIRE_METAL_RING_SLOTS = 4,
+    FIRE_METAL_RING_SLOTS = 16,
     FIRE_METAL_TIMESTAMPS = 64,
     FIRE_METAL_BUF_SLOTS = 11,
     FIRE_METAL_TEX_SLOTS = 8,
     FIRE_METAL_PARAM_SLOT = 11,
     FIRE_METAL_PARAM_U32S = 64,
     FIRE_METAL_PARAM_STRIDE = 256,
-    FIRE_METAL_PARAM_BYTES = 4u * 1024u * 1024u,
+    FIRE_METAL_PARAM_BYTES = 512u * 1024u,
     // Scratch for all builds in one command buffer. This also bounds the work
     // in it.
     FIRE_METAL_SCRATCH_BYTES = 32u * 1024u * 1024u,
     FIRE_METAL_SCRATCH_MIN = 1u * 1024u * 1024u,
     FIRE_METAL_SCRATCH_SUBMIT = 64u * 1024u,      // builds using this much are worth submitting on their own
-    FIRE_METAL_SCRATCH_KEEP = 8u * 1024u * 1024u, // per ring slot, while nothing is running
+    FIRE_METAL_SCRATCH_KEEP = 8u * 1024u * 1024u, // per scratch buffer, while nothing is running
+    FIRE_METAL_SCRATCHES = 4,                     // command buffers with builds that can be unfinished at a time
     // Compaction saves memory but costs a wait and a copy. This much stays as it
     // was built.
     FIRE_METAL_KEEP_BYTES = 64u * 1024u * 1024u,
@@ -60,10 +61,8 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     uint64_t params_gpu;
     size_t params_off;
     uint64_t pending_sig;
-    // Reused or released only after this command buffer has finished.
-    id<MTLBuffer> scratch;
-    size_t scratch_off, scratch_sum;
-    NSMutableArray<id<MTLAllocation>> *retired;
+    size_t scratch_off, scratch_sum; // taken from its scratch buffer, and by all builds
+    NSMutableArray<id<MTLAllocation>> *retired; // released only after this command buffer has finished
 } FireRingSlot;
 
 // What Metal.accelUpdate needs to know about a structure from Metal.accelBuild.
@@ -93,6 +92,7 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     uint8_t lost; // the GPU stopped responding, see fire_metal_wait
 
     FireRingSlot slots[FIRE_METAL_RING_SLOTS];
+    id<MTLBuffer> scratch[FIRE_METAL_SCRATCHES]; // used in turn, see fire_metal_take_scratch
     size_t next_slot;
     int active_slot;
     id<MTL4ComputeCommandEncoder> encoder;
@@ -111,7 +111,7 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     size_t buf_lens[FIRE_METAL_MAX_BUFS];
     uint64_t buf_addrs[FIRE_METAL_MAX_BUFS];
     uint8_t buf_private[FIRE_METAL_MAX_BUFS];
-    uint8_t buf_mapped[FIRE_METAL_MAX_BUFS];  // wraps a file mapping the program can close
+    uint8_t buf_mapped[FIRE_METAL_MAX_BUFS];  // wraps memory that goes away with a file mapping or pixel buffer
     uint8_t buf_shaded[FIRE_METAL_MAX_BUFS];  // commands of the program may write it
     uint64_t buf_reads[FIRE_METAL_MAX_BUFS];  // newest command buffer with a build that reads it
 
@@ -148,6 +148,10 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     uint64_t timestamp_hz;
     uint64_t pending_timestamps;
     uint64_t completed_timestamps;
+
+    // Lazily allocated public CoreML/IOSurface ANE state (owned by sys_metal_ane.m).
+    void *ane_state;
+    void (*ane_cleanup)(void *ane_state, uint64_t buf_h);
 } FireMetalCtx;
 
 void fire_metal_set_err(const char *msg);

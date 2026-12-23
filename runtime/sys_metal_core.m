@@ -278,12 +278,14 @@ uint64_t fire_sys_metal_close(uint64_t ctx) {
             for (int i = 0; i < FIRE_METAL_MAX_ACCELS; ++i) { c->accels[i] = nil; c->updatable[i].own = nil; }
             for (int i = 0; i < FIRE_METAL_MAX_TEXS; ++i) c->texs[i] = nil;
             for (int i = 0; i < FIRE_METAL_MAX_BUFS; ++i) c->bufs[i] = nil;
+            if (c->ane_cleanup) { c->ane_cleanup(c->ane_state, 0); c->ane_state = NULL; c->ane_cleanup = NULL; }
             for (int i = 0; i < FIRE_METAL_MAX_PSOS; ++i) c->psos[i] = nil;
             for (int i = 0; i < FIRE_METAL_MAX_LIBS; ++i) c->libs[i] = nil;
             for (size_t i = 0; i < FIRE_METAL_RING_SLOTS; ++i) {
                 FireRingSlot *s = &c->slots[i];
-                s->allocator = nil; s->cb = nil; s->params_buf = nil; s->scratch = nil; s->retired = nil;
+                s->allocator = nil; s->cb = nil; s->params_buf = nil; s->retired = nil;
             }
+            for (size_t i = 0; i < FIRE_METAL_SCRATCHES; ++i) c->scratch[i] = nil;
             c->timestamps = nil; c->loose_sizes = nil; c->update_scratch = nil; c->gather = nil; c->gather_table = nil; c->on_report = nil; c->faults = nil; c->reports = nil;
             c->last_pso = nil; c->event = nil; c->residency = nil; c->arg_table = nil; c->queue = nil; c->device = nil;
             c->used = 0; g_ctxs[ctx] = NULL; free(c);

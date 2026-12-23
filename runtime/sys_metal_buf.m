@@ -293,6 +293,7 @@ uint64_t fire_sys_metal_free_buf(uint64_t ctx, uint64_t buf_h) {
             if (c->total_vram_bytes >= sz) c->total_vram_bytes -= sz;
             c->bufs[buf_h] = nil; c->buf_lens[buf_h] = 0; c->buf_addrs[buf_h] = 0; c->buf_private[buf_h] = 0;
             c->buf_mapped[buf_h] = 0; c->buf_shaded[buf_h] = 0; c->buf_reads[buf_h] = 0;
+            if (c->ane_cleanup) c->ane_cleanup(c->ane_state, buf_h);
             return 1;
         }
     }
