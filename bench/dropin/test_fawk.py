@@ -23,6 +23,10 @@ HEADS = b'\n'.join([b'', b'a', b'ab', b'abe', b'cd', b'cde', b'cdee', b'xab', b'
                    + [b'a' * n + t for n in (7, 8, 9, 55, 63, 64, 65, 99, 100, 101, 128, 200) for t in (b'', b'b', b'4', b' 4', b'z')]) + b'\n'
 
 
+# Lines with more and fewer parts than the line before, with long ones and empty ones.
+SPLITS = b'\n'.join(b','.join(b'ab 1:2\t'[i % 3:i % 5 + 2] + b'x' * (i * n % 23) for i in range(n)) for n in (3, 3, 2, 5, 0, 1, 8, 9, 7, 2, 17, 4, 40, 40, 3, 100, 6, 2, 2, 1)) + b'\n,,,\n  \n , \n'
+
+
 def resolve_bin(arg):
     path = Path(arg)
     if path.exists() or os.sep in arg:
@@ -433,6 +437,13 @@ def run_suite(candidate, ref_awk):
               '{ p($1, $2); p($2, $1); p(substr($0, 2), $1); p($1 "", $2); split($0, q); p(q[2], q[1]); $3 = $1; p($3, $2); $1 = $2; p($1, $3); t = $2; sub(/1/, "23", t); p(t, $2); e["k"] = $2; p(e["k"], q[1]); $0 = $2 " " q[1]; p($1, $2) }', '-'],
              b'1 2\n-1 1\n12345678 9\n-1234567 1234567\n123456789 12345678.5\n-0.5 .5\n1. -.\n. -\n1234567890123456789 12345678901234567890\n0.1234567890123456 1.00000000000000001\n'
              b'1e3 1E-2\n12x x12\n+5 5\n007 7\n-0 0\n1.2.3 1.2\n99999999 -99999999\n00000001 000000001\n12:30 12\n'),
+            ('split into arrays again and again, with other uses of them between',
+             ['function f(x, i) { return split(x, a, ",") } '
+              '{ n = split($0, a, ","); for (i = 1; i in a; i++) printf "%s;", a[i]; print n, length(a), (n in a), (n + 1 in a); split($0, b); print b[1], b[2] + 0, length(b) } '
+              'NR % 5 == 1 { a[1] = "own"; a[n + 1] = "more" } NR % 5 == 2 { delete a[1]; b[2]++ } NR % 5 == 3 { a["x"] = $1; delete b } '
+              'NR % 5 == 4 { for (j = n; j < n + 9; j++) a[j] = j; n = split(a[1], a, ""); print n, a[1], a[n] } '
+              '{ v = a[1]; print f($0), a[1] split($0, a, ","), a[2] v; c = 0; for (i in a) c++; print c; n = split($2, a, "\t"); m[a[1]]++; n = split(a[1], a, ":"); print a[1], n, length(m) } '
+              'END { print length(a), length(b); print split("", a), length(a); print split("  p  q ", a, " "), a[1] a[2]; print split("p.q", a, "."), split("p\\\\q", a, "\\\\"), a[2] }', '-'], SPLITS),
             ('++ and -- of elements that are missing, numbers and texts',
              ['{ print x[$1]++, ++x[$1], x[$2]--, --x[$2]; x[$1] = $2; print x[$1]++, x[$1]; x[$1] = $2 ""; print --x[$1], x[$1]; s = s x[$2]-- "" ++x[NR]; if (!seen[$1]++) print "new", $1 } '
               'END { print s, length(x), length(seen); y["a"] = "long text that has a block of its own"; print y["a"]--, y["a"]; print y["b"]++ + y["b"]++, y["b"]; print -y["c"]--, z[y["b"]++]++, z[2], ++z[y["b"]--] }', '-'],
