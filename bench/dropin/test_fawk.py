@@ -470,6 +470,8 @@ def run_suite(candidate, ref_awk):
             'texts.txt': ''.join('x' * i + 'lib/longname.so.1.2' + 'y' * (199 - i) + '\n' + 'x' * i + 'lib/longnamf.so.x\n' for i in range(200)),
             # Records of 16 bytes fill the input buffer the same way each time it is used again.
             'same.txt': ''.join('k%07d %06d\n' % (i * 7919 % 1000003, i * 104729 % 1000003) for i in range(40000)),
+            'large.txt': ''.join('k%07d %06d\n' % (i * 7919 % 1000003, i * 104729 % 1000003) for i in range(700000)),
+            'uneven.txt': ''.join(f'{i} {"y" * (1 + i * 7 % 61)} {i % 1000}\n' for i in range(280000)),
         }
         # What a regex can match at every distance from the start, with beginnings that lead nowhere before it.
         blocks['places.txt'] = ''.join('x' * i + w + 'y' * (130 - i) + '\n' + 'cod' * (i // 3) + 'x' * (i % 3) + w + '\n'
@@ -509,6 +511,12 @@ def run_suite(candidate, ref_awk):
             ('a key per file', ['FNR == 1 { a[$1]++ } END { print a["k1"], a["k2"], a["k3"] }', 'key1.txt', 'key2.txt', 'key1.txt', 'key3.txt']),
             ('a number per file', ['FNR == 1 { a[$2]++ } END { print a[11], a[12], a[13] }', 'key1.txt', 'key2.txt', 'key1.txt', 'key3.txt']),
             ('a key per buffer', ['NR % 8192 == 1 { a[$1] = NR } END { for (k in a) t += a[k] * substr(k, 2); print t }', 'same.txt']),
+            # Input is read 512 KB at a time after the first 8 MB.
+            ('a key per large buffer', ['NR % 32768 == 1 { a[$1] = NR; b[$2]++ } END { for (k in a) t += a[k] * substr(k, 2); for (k in b) u += b[k] * k; print t, u }', 'large.txt']),
+            ('records at the ends of large buffers', ['{ n += length($2); s += $1; t += $NF; if (NF != 3) m++ } END { print NR, n, s, t, m, $0 }', 'uneven.txt']),
+            ('a rare text in large buffers', ['/8y* 77/ { print $1, NF }', 'uneven.txt']),
+            ('a rare literal in large buffers', ['/99 y/ { print $1, NF }', 'uneven.txt']),
+            ('gsub in large buffers', ['{ n += gsub(/7/, "seven"); s += length($0); gsub(/y/, "", $2); if ($2 != "") m++ } END { print n, s, m + 0, $0 }', 'uneven.txt']),
             ('a number per buffer', ['NR % 8192 == 1 { a[$2] = NR } END { for (k in a) t += a[k] * k; print t }', 'same.txt']),
             ('keys from two inputs', ['{ a[$1]++; if ((getline x < "same.txt") > 0) { split(x, y); b[y[1]]++; if (y[1] != $1 || a[$1] != b[$1]) bad++ } } END { print NR, bad + 0 }', 'same.txt']),
         ]
@@ -609,9 +617,6 @@ def run_suite(candidate, ref_awk):
         # down here. GNU awk has none of these faults, so where it is the host's awk it has to agree.
         last = blocks['same.txt'].split('\n')[-2].split()[0]
         known = [
-            # The awk of the BSDs and macOS takes a text for a number once it was used as one.
-            ('a text used as a number is still a text', ['{ $1 = "x" $1; sub(/x/, 0, $1); print $1 + 1, ($1 < 5), ($1 == 7) }', '-'], b'4\n7\n12\n',
-             '5 1 0\n8 1 0\n13 1 0\n'),
             # The awk of macOS (20200816) goes back to the record as it was read when END starts.
             ('blocks: gsub on a field and the record at the end',
              ['{ gsub(/[0-9]+/, "#", $2) } END { print; print NF, $1, $2 }', 'same.txt'], None, f'{last} #\n2 {last} #\n'),

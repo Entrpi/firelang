@@ -57,6 +57,7 @@ def sInScan() : u64 := 208  -- where the search for the record end resumes
 def sInBuf() : u64 := 216
 def sInCap() : u64 := 224
 def sInFd() : u64 := 232
+def sInReads() : u64 := 792 -- how often input was read
 def sInCur() : u64 := 240   -- selected input stream, 0 for the main input
 def sRsMode() : u64 := 248
 def sRsPat() : u64 := 256
@@ -71,9 +72,9 @@ def sSkipEnd() : u64 := 1368
 def sSkipBuf() : u64 := 1376
 def sScan() : u64 := 1384   -- how records are found: 0 at a byte, 4 in the queue, else like sRsMode
 def sSkipDense() : u64 := 1392 -- 1 if the last search found too many records to pay off
-def sSkipPause() : u64 := 1504 -- how many input blocks to scan normally after a search that did not pay
+def sSkipPause() : u64 := 1504 -- how many times 128 KB to scan normally after a search that did not pay
 def sSkipWait() : u64 := 1512  -- how many of them are left
-def sSkipPair() : u64 := 1560  -- how many more searches look for two bytes before the choice is made again
+def sSkipPair() : u64 := 1560  -- for how many more look for the same two bytes
 def sNr() : u64 := 304      -- NR and FNR as integers
 def sFnr() : u64 := 312
 def sKey() : u64 := 320     -- normalized array key: span or integer
@@ -8223,7 +8224,8 @@ def sOpened() : u64 := 1288  -- what openFile opened
 def sParked() : u64 := 4056  -- 1 once an output stream has been parked
 def sBadOpt() : u64 := 1280  -- message about the command line, a span; 1 to 3: see `launch`
 
-def inputSize() : u64 := 131072
+def inputSize() : u64 := 524288 -- buffer of the main input
+def smallSize() : u64 := 131072 -- buffer of the others, and how much of that one is used at first
 def outputSize() : u64 := 65536
 
 partial def fillPowers(m: MutBytes, k: u64, i: u64, v: u64) : u64
@@ -8259,13 +8261,13 @@ partial def newOutput(m: MutBytes, k: u64, s: u64, fd: u64) : u64
   let q2 := st(m, k, Bit.add(s, 32), b);
   st(m, k, Bit.add(s, 40), Bit.add(b, outputSize()))
 
-partial def newInput(m: MutBytes, k: u64, s: u64, fd: u64) : u64
+partial def newInput(m: MutBytes, k: u64, s: u64, fd: u64, size: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let b := alloc(m, k, inputSize() + 16);
+  let b := alloc(m, k, Bit.add(size, 16));
   let q0 := st(m, k, Bit.add(s, 16), fd);
   let q1 := st(m, k, Bit.add(s, 24), b);
-  let q2 := st(m, k, Bit.add(s, 32), inputSize());
+  let q2 := st(m, k, Bit.add(s, 32), size);
   let q3 := st(m, k, Bit.add(s, 40), b);
   let q4 := st(m, k, Bit.add(s, 48), b);
   st(m, k, Bit.add(s, 56), 0)
@@ -8325,7 +8327,7 @@ partial def setup(m: MutBytes, k: u64) : u64
   let t9 := loadRecord(m, k, noText());
   let main := alloc(m, k, 72);
   let u0 := zeroWords(m, k, main, Bit.add(main, 72), 0);
-  let u1 := newInput(m, k, main, never());
+  let u1 := newInput(m, k, main, never(), inputSize());
   let u2 := byteSet64(m, sMainIn(), main);
   let u3 := byteSet64(m, sInCur(), Bit.add(sScratch(), 128));
   let u4 := selectIn(m, k, main);
@@ -8660,32 +8662,45 @@ partial def findRecords(b: Bytes, out: MutBytes, s: u64, how: u64, i: u64, stop:
   let q := putWord(out, at, span(lo, Bit.sub(hi, lo)));
   findRecords(b, out, s, how, Bit.add(hi, 1), stop, Bit.add(at, 8))
 
+partial def less(a: u64, b: u64) : u64 := if a > b then Bit.sub(a, b) else 0
+
 -- Takes note of input appended to the buffer from position p on: where its last record ends. Searching
 -- is taken up again here after a pause.
 partial def noteInput(m: MutBytes, k: u64, p: u64) : u64
   requires okMem(byteLen(m), k)
 :=
+  let n := Bit.add(Bit.shr(Bit.sub(byteGet64(m, sInEnd()), p), 17), 1);
+  let w0 := byteSet64(m, sInReads(), Bit.add(byteGet64(m, sInReads()), 1));
   if byteGet64(m, sRsMode()) != 0 || byteGet64(m, sSkipLit()) = 0 then 0 else
-  if byteGet64(m, sSkipWait()) != 0 then byteSet64(m, sSkipWait(), Bit.sub(byteGet64(m, sSkipWait()), 1)) else
+  let w1 := byteSet64(m, sSkipPair(), less(byteGet64(m, sSkipPair()), n));
+  if byteGet64(m, sSkipWait()) != 0 then byteSet64(m, sSkipWait(), less(byteGet64(m, sSkipWait()), n)) else
   let q0 := byteSet64(m, sSkipFrom(), byteGet64(m, sInPos()));
   let e := lastByte(m, k, byteGet64(m, sInEnd()), p, Bit.and(byteGet64(m, sRsPat()), 255));
   let q1 := byteSet64(m, sSkipTail(), if e = 0 then byteGet64(m, sInPos()) else e);
   byteSet64(m, sScan(), 4)
 
+def bitCount(x: u64) : u64 :=
+  let p := Bit.sub(x, Bit.and(Bit.shr(x, 1), 6148914691236517205));
+  let q := Bit.add(Bit.and(p, 3689348814741910323), Bit.and(Bit.shr(p, 2), 3689348814741910323));
+  Bit.shr(Bit.mul(Bit.and(Bit.add(q, Bit.shr(q, 4)), 1085102592571150095), 72340172838076673), 56)
+
+-- n and the number of bytes c in the 64-byte blocks of [i, stop).
 partial def countByte(b: Bytes, i: u64, stop: u64, c: u64, n: u64) : u64 :=
-  if i >= stop then n else
-  let p := byteFind(b, i, stop, c);
-  countByte(b, Bit.add(p, 1), stop, c, if p < stop then Bit.add(n, 1) else n)
+  if byteLen(b) < 64 || i > byteLen(b) - 64 || Bit.add(i, 64) > stop then n else
+  let z := byteEqMask(b, i, Bit.and(c, 255));
+  countByte(b, Bit.add(i, 64), stop, c, Bit.add(n, bitCount(z)))
 
--- Which byte of text s is rarest in [i, stop): its count * 2^32 + its offset, the least of those from
--- `off` on and `best`.
-partial def rarestHere(b: Bytes, s: u64, i: u64, stop: u64, off: u64, best: u64) : u64 :=
+-- The offsets of the two rarest bytes of text s in [i, stop), the second times 2^32, or twice the same if
+-- a byte is not there at all. best and next are those before `off`, each with its number times 2^32.
+partial def rarestTwo(b: Bytes, s: u64, i: u64, stop: u64, off: u64, best: u64, next: u64) : u64 :=
   let p := Bit.add(spanOff(s), off);
-  if off >= spanLen(s) || p >= byteLen(b) then best else
-  let n := Bit.or(Bit.shl(countByte(b, i, stop, byteGet(b, p), 0), 32), off);
-  rarestHere(b, s, i, stop, Bit.add(off, 1), if n < best then n else best)
+  if off >= spanLen(s) || p >= byteLen(b) || Bit.shr(best, 32) = 0 then
+    Bit.or(Bit.and(best, low32()), Bit.shl(if Bit.shr(best, 32) = 0 || next = never() then best else next, 32))
+  else
+    let n := Bit.or(Bit.shl(countByte(b, i, stop, byteGet(b, p), 0), 32), off);
+    rarestTwo(b, s, i, stop, Bit.add(off, 1), if n < best then n else best, if n < best then best else if n < next then n else next)
 
--- Scans records normally from position p on, for twice as many input blocks as the last time.
+-- Scans records normally from position p on, for twice as much input as the last time.
 partial def pauseSkip(m: MutBytes, k: u64, p: u64) : u64
   requires okMem(byteLen(m), k)
 :=
@@ -8728,40 +8743,37 @@ partial def searchFor(mem: ByteBuf, k: u64, from: u64, stop: u64, offs: u64) : B
   let q := took(byteBufMutBytes(next), k, n, from);
   next
 
+-- Where the last record ends that starts in the 128 KB from `from` on, or `stop`: how to search is decided
+-- again after that.
+partial def pieceEnd(b: Bytes, from: u64, stop: u64, sep: u64) : u64 :=
+  if Bit.sub(stop, from) <= smallSize() then stop else
+  let at := lineStart(b, Bit.add(from, smallSize()), from, sep);
+  if at > from then at else stop
+
 -- Refills the queue of records to run the rules on. The fastest search stops at each occurrence of
 -- one byte of the text, chosen by its number in a sample. Unless it is not there at all, a search for
 -- two bytes does better. If the last search found too many records, scanning normally is cheaper.
 partial def search(mem: ByteBuf, k: u64) : ByteBuf :=
   let from := word(byteBufBytes(mem), sSkipFrom());
-  let stop := word(byteBufBytes(mem), sSkipTail());
+  let stop := pieceEnd(byteBufBytes(mem), from, word(byteBufBytes(mem), sSkipTail()), Bit.and(word(byteBufBytes(mem), sRsPat()), 255));
   if word(byteBufBytes(mem), sScan()) != 4 || from >= stop || !okMem(byteBufLen(mem), k) then mem else
   if word(byteBufBytes(mem), sSkipDense()) = 1 then
     let q := pauseSkip(byteBufMutBytes(mem), k, from);
     mem
   else
-  let left := word(byteBufBytes(mem), sSkipPair());
-  if left != 0 then
-    let q := st(byteBufMutBytes(mem), k, sSkipPair(), left - 1);
+  if word(byteBufBytes(mem), sSkipPair()) != 0 then
     let offs := word(byteBufBytes(mem), sSkipOff());
     searchFor(mem, k, from, stop, offs)
   else
   let s := word(byteBufBytes(mem), sSkipLit());
   let sample := if Bit.sub(stop, from) < 4096 then stop else Bit.add(from, 4096);
   let off := Bit.and(word(byteBufBytes(mem), sSkipOff()), low32());
-  let last := rarestHere(byteBufBytes(mem), span(Bit.add(spanOff(s), off), 1), from, sample, 0, never());
-  let best := if Bit.shr(last, 32) = 0 then Bit.or(last, off) else rarestHere(byteBufBytes(mem), s, from, sample, 0, never());
-  let use := Bit.and(best, low32());
-  if Bit.shr(best, 32) != 0 then
-    let before := rarestHere(byteBufBytes(mem), span(spanOff(s), use), from, sample, 0, never());
-    let other := rarestHere(byteBufBytes(mem), s, from, sample, Bit.add(use, 1), before);
-    let next := if other = never() then use else Bit.and(other, low32());
-    let offs := Bit.or(use, Bit.shl(next, 32));
-    let q := st(byteBufMutBytes(mem), k, sSkipOff(), offs);
-    let w := st(byteBufMutBytes(mem), k, sSkipPair(), 31);
-    searchFor(mem, k, from, stop, offs)
-  else
-  let w := st(byteBufMutBytes(mem), k, sSkipOff(), use);
-  searchFor(mem, k, from, stop, Bit.or(use, Bit.shl(use, 32)))
+  -- A byte that was not there may still be missing.
+  let missing := countByte(byteBufBytes(mem), from, sample, byteOr0(byteBufBytes(mem), Bit.add(spanOff(s), off)), 0) = 0;
+  let offs := if missing then Bit.or(off, Bit.shl(off, 32)) else rarestTwo(byteBufBytes(mem), s, from, sample, 0, never(), never());
+  let q := st(byteBufMutBytes(mem), k, sSkipOff(), offs);
+  let w := if Bit.shr(offs, 32) = Bit.and(offs, low32()) then 0 else st(byteBufMutBytes(mem), k, sSkipPair(), 32);
+  searchFor(mem, k, from, stop, offs)
 
 -- Empties the buffer of output stream s and returns the span that has to be written.
 partial def takeOutput(m: MutBytes, k: u64, s: u64) : u64
@@ -8814,7 +8826,7 @@ partial def attach(m: MutBytes, k: u64, s: u64, fd: u64, isOut: bool, raw: u64) 
 :=
   if fd = never() then byteSet64(m, sOpenErr(), 1) else
   let q := st(m, k, Bit.add(s, 48), raw);
-  if isOut then newOutput(m, k, s, fd) else newInput(m, k, s, fd)
+  if isOut then newOutput(m, k, s, fd) else newInput(m, k, s, fd, smallSize())
 
 partial def detach(m: MutBytes, k: u64, s: u64) : u64
   requires okMem(byteLen(m), k)
@@ -8910,6 +8922,14 @@ partial def finishRun(mem: ByteBuf, k: u64) : u64 uses [Io] :=
   let gone := discard(shown);
   if failed = 0 then code else if early = 0 then 2 else if code != 0 then code else if hasProc() then 1 else 2
 
+-- Where a read into the selected input buffer from lo on may end. Large reads are for large inputs, where
+-- they cost less than the pages of a large buffer do.
+partial def readEnd(b: Bytes, lo: u64) : u64 :=
+  let buf := word(b, sInBuf());
+  let cap := word(b, sInCap());
+  let near := word(b, sInReads()) < 64 && cap > smallSize() && Bit.sub(lo, buf) <= smallSize() / 2;
+  Bit.add(buf, if near then smallSize() else cap)
+
 -- Runs the program: the interpreter until it needs something, then that, until it is done.
 partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
   if !okMem(byteBufLen(mem), k) then (let gone := discard(mem); 2) else
@@ -8936,7 +8956,7 @@ partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
   else if why = exitFill() then
     let ok := makeSpace(byteBufMutBytes(mem), k);
     let lo := word(byteBufBytes(mem), sInEnd());
-    let hi := Bit.add(word(byteBufBytes(mem), sInBuf()), word(byteBufBytes(mem), sInCap()));
+    let hi := readEnd(byteBufBytes(mem), lo);
     let fd := word(byteBufBytes(mem), sInFd());
     let tty := word(byteBufBytes(mem), sTty());
     if ok = 0 then drive(enlarge(mem, biggerMask(k, need)), biggerMask(k, need))
