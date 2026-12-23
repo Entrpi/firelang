@@ -2,7 +2,8 @@
 //   part 1: all threads sleep on one word. The last to arrive in a round changes the word and wakes the others.
 //   part 2: the threads play ping-pong in pairs, each pair on a word of its own, 64 words apart.
 // Random delays come before every change, and inside heap.c before every atomic load and addition and every system
-// call. A lost wake leaves a thread asleep for good: exit 3 if nothing moved for ten seconds.
+// call or sleep. A lost wake leaves a thread asleep for good: exit 3 if nothing moved for ten seconds.
+// With -U__linux__ it is the way of macOS, a lock and a condition, that is run on Linux.
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <sched.h>
@@ -27,6 +28,7 @@ static void delay(void) {
 #define __atomic_load_n(p, order) (delay(), __atomic_load_n(p, order))
 #define __atomic_add_fetch(p, n, order) (delay(), __atomic_add_fetch(p, n, order))
 #define syscall(...) (delay(), syscall(__VA_ARGS__))
+#define pthread_cond_wait(wake, lock) (delay(), pthread_cond_wait(wake, lock))
 #include "../runtime/heap.c"
 #undef __atomic_load_n
 #undef __atomic_add_fetch

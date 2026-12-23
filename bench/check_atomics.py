@@ -521,7 +521,10 @@ def check_threads(work):
 def check_wakes(work):
     """No sleeper misses a change: check_idle_wake.c puts random delays into every step of heap.c's wait and wake."""
     source, flags = str(ROOT / 'bench/check_idle_wake.c'), ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread']
-    runs = [('native', [shutil.which('cc') or 'clang'], [], 20_000)]
+    cc = shutil.which('cc') or 'clang'
+    runs = [('native', [cc], [], 20_000)]
+    if sys.platform == 'linux':
+        runs.append(('as on macOS', [cc, '-U__linux__'], [], 10_000))
     cross, qemu = shutil.which('aarch64-linux-gnu-gcc'), shutil.which('qemu-aarch64-static')
     if platform.machine() == 'x86_64' and cross and qemu:
         runs.append(('linux-arm64', [cross, '-static'], [qemu], 3_000))
