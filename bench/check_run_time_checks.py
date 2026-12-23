@@ -28,6 +28,8 @@ BAD = 'def bad(x: u64) : u64\n  checks {}\n:= x\n'
 CONTRACT = 'a function that checks a promise while it runs cannot be used in a contract or theorem'
 POST = 'cannot prove postcondition'
 
+F3 = 'def f(x: u64) : u64\n  checks result != 3\n:= x\n'
+
 # (program, exit code, what it prints)
 RIGHT = {
     'kept': ('def f(a: u64) : u64\n  checks result * 2 = a\n:= a / 2\n#eval f(6)\n', 0, ['f(6) = 3']),
@@ -49,6 +51,10 @@ RIGHT = {
     'natural numbers': ('def f(a: nat) : nat\n  checks result > a\n:= a * a\n#eval f(20000000000000000000)\n#eval f(1)\n', 1, ['= 400000000000000000000000000000000000000', 'Fire: check failed in f: result > a']),
     'compares with a slower way': ('def slow(n: u64) : u64\n  requires n <= 1000\n  ensures result <= n * 1000\n  decreases n\n:= if n = 0 then 0 else slow(n - 1) + n % 1000\n'
                                    'def fast(n: u64) : u64\n  requires n <= 1000\n  checks result = slow(n)\n:= n * (n + 1) / 2\n#eval fast(9)\n#eval fast(1000)\n', 1, ['fast(9) = 45', 'Fire: check failed in fast: result = slow(n)']),
+    'result not used': (F3 + 'def g(x: u64) : u64 := let a := f(x); 1\n#eval g(4)\n#eval g(3)\n', 1, ['g(4) = 1', 'Fire: check failed in f: result != 3']),
+    'times zero': (F3 + 'def g(x: u64) : u64 := f(x) * 0\n#eval g(4)\n#eval g(3)\n', 1, ['g(4) = 0', 'Fire: check failed in f: result != 3']),
+    'both branches equal': (F3 + 'def g(x: u64) : u64 := if f(x) = 9 then 1 else 1\n#eval g(3)\n', 1, ['Fire: check failed in f: result != 3']),
+    'not used in a loop': (F3 + 'def g(n: u64, a: u64) : u64\n  decreases n\n:= if n = 0 then a else let k := f(n); g(n - 1, a)\n#eval g(2, 7)\n#eval g(5, 7)\n', 1, ['g(2, 7) = 7', 'Fire: check failed in f: result != 3']),
     'the word is not reserved': ('def checks(checks: u64) : u64\n  checks result = checks\n:= checks\n#eval checks(4)\n', 0, ['checks(4) = 4']),
 }
 WRONG = {
