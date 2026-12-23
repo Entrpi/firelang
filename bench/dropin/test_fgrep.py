@@ -928,21 +928,81 @@ def check_limits(candidate, ref_grep, root, env):
     return passed
 
 
+def other_places(root):
+    """Directories to repeat a check in: one on the file system of root, and one on a file system without a disk."""
+    yield root / 'place'
+    if os.path.isdir('/dev/shm') and os.access('/dev/shm', os.W_OK) and os.stat('/dev/shm').st_dev != os.stat(root).st_dev:
+        with tempfile.TemporaryDirectory(prefix='test_fgrep_', dir='/dev/shm') as tmp:
+            yield Path(tmp) / 'place'
+
+
 def check_read_error(candidate, ref_grep, root, env):
-    """A file ends where a read brings nothing, not where one brings less than it could: the next one may fail."""
-    broken = root / 'tree/many/f7.txt'
-    strace = ['strace', '-f', '-qq', '-o', os.devnull, '-P', str(broken), '-e', 'inject=read:error=EIO:when=2+']
-    args = ['-r', '-c', 'no such text', 'tree/many']
-    if not shutil.which('strace') or subprocess.run([*strace, 'true'], capture_output=True).returncode != 0:
+    """A read that fails is reported, also when the one before it brought less than it could.
+
+    On a disk that can only happen at the start of a block. Elsewhere it can happen anywhere, so there a file
+    ends only where a read brings nothing.
+    """
+    if not shutil.which('strace') or subprocess.run(['strace', '-qq', '-o', os.devnull, 'true'], capture_output=True).returncode != 0:
         return 0
-    want = subprocess.run([*strace, str(ref_grep), *args], cwd=root, env=env, capture_output=True, timeout=60)
-    for threads in THREADS:
-        argv = [*strace, str(candidate), *([] if threads is None else ['-j', threads]), *args]
-        got = subprocess.run(argv, cwd=root, env=env, capture_output=True, timeout=60)
-        if (got.returncode, got.stdout) != (want.returncode, want.stdout) or messages(got.stderr) != messages(want.stderr):
-            raise AssertionError(f'threads {threads}, read error: exit {got.returncode}, {got.stderr[:200]!r}; '
-                                 f'expected {want.returncode}, {want.stderr[:200]!r}')
-    return len(THREADS)
+    passed = 0
+    for place in other_places(root):
+        place.mkdir()
+        disk = os.major(place.stat().st_dev) != 0
+        for i in range(40):
+            (place / f'f{i}').write_bytes(b'0123456789abcde\n' * (32 * (i % 5)) + b'an end\n' * (i % 3))
+        for size in (512, 4096, 36864, 200704, 1 << 20):
+            (place / f'blocks{size}').write_bytes(b'0123456789abcde\n' * (size // 16))
+        # which read of which file fails first: the last one, which brings nothing, or one in the middle
+        trials = [('f3', 2), ('blocks512', 2), ('blocks4096', 2), ('blocks36864', 2), ('blocks200704', 3), ('blocks1048576', 2)]
+        for name, when in trials if disk else [*trials, ('f1', 2), ('f4', 2), ('f12', 2)]:
+            broken = place / name
+            strace = ['strace', '-f', '-qq', '-o', os.devnull, '-P', str(broken), '-e', f'inject=read:error=EIO:when={when}+']
+            for text in ('no such text', 'cde') if broken.stat().st_size < 98304 else ('no such text',):
+                args = ['-r', '-c', text, str(place)]
+                want, *found = [
+                    subprocess.run([*strace, *argv], cwd=root, env=env, capture_output=True, timeout=60)
+                    for argv in ([str(ref_grep), *args], *([str(candidate), *([] if t is None else ['-j', t]), *args] for t in THREADS))]
+                for threads, got in zip(THREADS, found):
+                    if (got.returncode, got.stdout) != (want.returncode, want.stdout) or messages(got.stderr) != messages(want.stderr) or not want.stderr:
+                        raise AssertionError(f'threads {threads}, read error in {broken}, {text}: exit {got.returncode}, {got.stderr[:200]!r}; '
+                                             f'expected {want.returncode}, {want.stderr[:200]!r}')
+                    passed += 1
+    return passed
+
+
+def check_output_file(candidate, ref_grep, root, env):
+    """The file that output goes to is not searched, whatever its name and wherever it is, and that is reported."""
+    passed = 0
+    for place in other_places(root / 'out'):
+        place.parent.mkdir(exist_ok=True)
+        tree = place / 'tree'
+        for i in range(60):
+            path = tree / f'd{i % 7}' / f'f{i}'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'a needle\nand more\n' * (i % 4) + b'nothing\n' * i)
+        for where in ('tree/d3/out', 'out'):
+            for start in (None, b'', b'old text\n', b'old needle\nanother\n', b'old needle\n' * 30000):
+                for args in (['-r', 'needle', 'tree'], ['-r', 'no such text', 'tree'], ['-r', '-n', '-v', 'more', 'tree'], ['-r', '-s', 'needle', 'tree'],
+                             ['-r', '-l', 'needle', 'tree'], ['-r', '-c', 'needle', 'tree'], ['-r', '-L', 'needle', 'tree'], ['-r', '-T', 'needle', 'tree'],
+                             ['-r', 'needle', 'tree/d3'], ['needle', 'tree/d3/f3', 'tree/d3/out'], ['-r', '-m1', 'needle', 'tree'], ['-r', '--include=o*', 'needle', 'tree']):
+                    results = []
+                    for argv in ([str(ref_grep), *args], *([str(candidate), *([] if t is None else ['-j', t]), *args] for t in THREADS)):
+                        target = place / where
+                        target.unlink(missing_ok=True)
+                        (tree / 'd3/out').unlink(missing_ok=True)
+                        if start is not None:
+                            target.write_bytes(start)
+                        with open(target, 'wb' if start is None else 'ab') as out:
+                            if where == 'out':  # a second name of the file
+                                os.link(target, tree / 'd3/out')
+                            done = subprocess.run(argv, cwd=place, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.PIPE, timeout=60)
+                        results.append((done.returncode, target.read_bytes(), messages(done.stderr)))
+                    for threads, got in zip(THREADS, results[1:]):
+                        if got != results[0]:
+                            raise AssertionError(f'threads {threads}, {args} with output to {place / where}, which held {start!r:.30}: '
+                                                 f'{got!r:.600}; expected {results[0]!r:.600}')
+                        passed += 1
+    return passed
 
 
 def check_threads(candidate, ref_grep, root, env):
@@ -1099,6 +1159,7 @@ def check_threads(candidate, ref_grep, root, env):
             passed += 1
 
     passed += check_read_error(candidate, ref_grep, root, env)
+    passed += check_output_file(candidate, ref_grep, root, env)
     passed += check_limits(candidate, ref_grep, root, env)
     passed += check_long_paths(candidate, ref_grep, root, env)
 

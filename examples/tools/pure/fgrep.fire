@@ -226,6 +226,7 @@ def W_CHAIN() : u64 := 67248  -- free blocks this thread has set aside, and thei
 def W_SPARE() : u64 := 67256
 def W_NEXT() : u64 := 67296  -- node taken while finishing the last one
 def W_QUICK() : u64 := 67288  -- regular files need no other checks, and nothing more once readStart has settled them
+def F_WHOLE() : u64 := 67280  -- 1 a short read of the current file reaches its end, see lastRead; 2 one did
 def P_WARN() : u64 := 67272  -- the warnings about the patterns are already printed
 
 -- ============================================================================
@@ -4956,10 +4957,26 @@ partial def countUsers(c: Atomics, dir: u64) : u64 uses [Atomic]
   let slots := atomicLoad(c, 60);
   if slots = 0 || slots > 63 then dir else newSlot(c, dir, dir % slots + 1, slots, slots)
 
+-- Is this the device number of a disk on Linux? Network, overlay and process file systems have major 0.
+def onDisk(dev: u64) : bool := Bit.and(Bit.shr(dev, 8), 4095) != 0 || Bit.shr(dev, 44) != 0
+def isLinux() : bool := Io.target = 1 || Io.target = 4
+
+-- Further bits of a handle: the files of the directory are on a disk, see lastRead; one of them may be the
+-- file that output goes to. A file has the device of its directory, except on file systems without a disk.
+def DISK() : u64 := 1099511627776
+def OUTPUT() : u64 := 2199023255552
+
 -- Handle of a directory just opened. The first thread may leave any of its directories to others.
-partial def newDir(a: MutBytes, c: Atomics, fd: u64) : u64 uses [Atomic]
+partial def newDir(a: MutBytes, c: Atomics, fd: u64) : u64 uses [Atomic, Io]
   requires byteLen(a) >= AR() && len(c) >= 1024
-:= if byteGet64(a, W_MODE()) != 1 then fd else countUsers(c, fd)
+:=
+  let prints := byteGet64(a, G_OUTREG()) != 0;
+  let known := (isLinux() || prints) && statFd(a, fd) = 4;
+  let dev := byteGet64(a, F_DEV());
+  let disk := isLinux() && known && onDisk(dev);
+  let apart := known && dev != byteGet64(a, G_OUTDEV()) && (disk || !isLinux());
+  let h := if byteGet64(a, W_MODE()) != 1 then fd else countUsers(c, fd);
+  Bit.or(h, Bit.or(if disk then DISK() else 0, if prints && !apart then OUTPUT() else 0))
 
 -- Done with a directory; its last user closes it.
 def leaveDir(c: Atomics, h: u64) : u64 uses [Atomic, Io]
@@ -5750,6 +5767,13 @@ partial def lastLine(a: MutBytes, io: ByteBuf, c: Atomics, fill: u64) : ByteBuf 
   let u := p8(byteBufMutBytes(io), fill, byteGet64(a, O_EOL()));
   digest(a, io, c, fill, Bit.add(fill, 1))
 
+-- A read of a file on a disk that brings less than it asked for has reached the end, unless the next block
+-- cannot be read. Then it stops at the start of a block, which has at least 512 bytes, and the next read gives
+-- the error. `stop` is the offset in the file.
+def lastRead(a: MutBytes, short: bool, stop: u64) : u64
+  requires byteLen(a) >= AR()
+:= if short && byteGet64(a, F_WHOLE()) = 1 && Bit.and(stop, 511) != 0 then byteSet64(a, F_WHOLE(), 2) else 0
+
 -- Read and search until the end of the file, until nothing more can change the result, or until W_PAUSE.
 partial def readLoop(a: MutBytes, io: ByteBuf, c: Atomics, fd: u64) : ByteBuf uses [Atomic, Io]
   requires byteLen(a) >= AR() && len(c) >= 1024
@@ -5762,10 +5786,11 @@ partial def readLoop(a: MutBytes, io: ByteBuf, c: Atomics, fd: u64) : ByteBuf us
   let size := readSize(a, len);
   let top := Bit.add(fill, size);
   if top <= fill || top > len then i1 else
-  let n := readInto(a, fd, byteBufMut(i1, fill, top));
+  let n := if byteGet64(a, F_WHOLE()) = 2 then 0 else readInto(a, fd, byteBufMut(i1, fill, top));
   if n = 0 || n > size then lastLine(a, i1, c, fill) else
   let stop := Bit.add(fill, n);
   let u := filled(a, stop, n < size, len);
+  let e := lastRead(a, n < size, Bit.add(byteGet64(a, F_BASE()), stop));
   let w := countBytes(a, n);
   readLoop(a, digest(a, i1, c, fill, stop), c, fd)
 
@@ -5893,12 +5918,13 @@ partial def readStart(a: MutBytes, io: ByteBuf, fd: u64) : ByteBuf uses [Io]
   let n := readInto(a, fd, byteBufMut(io, 98368, 294976));
   if n > 196608 then io else
   let stop := 98368 + n;
-  -- only the next read tells whether that was all: a short one can also stop at an unreadable disk block
-  let m := if n = 0 || n >= 196608 then n else readInto(a, fd, byteBufMut(io, stop, stop + 8192));
-  let last := m = 0 && byteGet64(a, F_ERR()) = 0;
+  let short := n < 196608;
+  let e := lastRead(a, short, n);
+  let m := if n = 0 || !short || byteGet64(a, F_WHOLE()) = 2 then 0 else readInto(a, fd, byteBufMut(io, stop, stop + 8192));
+  let last := short && m = 0 && byteGet64(a, F_ERR()) = 0;
   let end0 := if last && n != 0 then endLine(a, byteBufMutBytes(io), stop) else 0;
   let done := last && (n = 0 || misses(a, byteBufBytes(io), end0));
-  let u := byteSet64(a, F_FILL(), if done then 0 else if n >= 196608 then stop else Bit.add(stop, m));
+  let u := byteSet64(a, F_FILL(), if done then 0 else Bit.add(stop, m));
   io
 
 -- ============================================================================
@@ -6024,23 +6050,35 @@ def isOutput(a: MutBytes, kind: u64) : bool
   byteGet64(a, G_OUTREG()) != 0 && kind = 8 && byteGet64(a, F_INO()) = byteGet64(a, G_OUTINO())
   && byteGet64(a, F_DEV()) = byteGet64(a, G_OUTDEV())
 
+-- The current file is the one that output goes to: say so instead of searching it.
+partial def skipOutput(a: MutBytes, io: ByteBuf) : ByteBuf uses [Io]
+  requires byteLen(a) >= AR()
+:=
+  let i2 := flushOut(a, io);
+  let g := byteSet64(a, G_ERR(), 1);
+  if byteGet64(a, O_NOMSG()) != 0 then i2 else
+  let nm := nameOf(a);
+  let s := tell(a, about(byteBufBytes(nm), lit("input file is also the output\n")));
+  let d := byteBufDrop(nm);
+  i2
+
 -- Search fd unless it is the file that output goes to.
 partial def searchOpen(a: MutBytes, io: ByteBuf, c: Atomics, fd: u64, kind: u64) : ByteBuf uses [Atomic, Io]
   requires byteLen(a) >= AR() && len(c) >= 1024
 :=
-  if isOutput(a, kind) then (
-    let i2 := flushOut(a, io);
-    let g := byteSet64(a, G_ERR(), 1);
-    if byteGet64(a, O_NOMSG()) != 0 then i2 else
-    let nm := nameOf(a);
-    let s := tell(a, about(byteBufBytes(nm), lit("input file is also the output\n")));
-    let d := byteBufDrop(nm);
-    i2
-  ) else
+  if isOutput(a, kind) then skipOutput(a, io) else
   if kind != 8 || !dropsMisses(a) then searchFile(a, io, c, fd, IO_LO(), IO_LO()) else
   let i2 := readStart(a, io, fd);
   let fill := byteGet64(a, F_FILL());
   if fill = 0 then i2 else searchFile(a, i2, c, fd, fill, byteGet64(a, F_POS()))
+
+-- Search the rest of a regular file from which readStart has read. Its directory has another device than the
+-- output, but a file can be mounted by itself: look before anything of it is printed.
+partial def searchStarted(a: MutBytes, io: ByteBuf, c: Atomics, fd: u64, fill: u64) : ByteBuf uses [Atomic, Io]
+  requires byteLen(a) >= AR() && len(c) >= 1024
+:=
+  if byteGet64(a, G_OUTREG()) != 0 && isOutput(a, statFd(a, fd)) then skipOutput(a, io) else
+  searchFile(a, io, c, fd, fill, byteGet64(a, F_POS()))
 
 -- A failed system call on the current name.
 partial def failFile(a: MutBytes, io: ByteBuf) : ByteBuf uses [Io]
@@ -6198,7 +6236,7 @@ partial def look(a: MutBytes, ents: Bytes, o: u64, dir: u64) : u64
   let head := byteGet64(ents, o);
   let hi := Bit.add(Bit.add(o, 8), Bit.shr(head, 8));
   if hi > size || hi <= o then 0 else
-  if Bit.and(head, 255) = 8 && dir != NONE() && byteGet64(a, W_QUICK()) != 0 then Bit.or(hi, QUICK()) else hi
+  if Bit.and(head, 255) = 8 && Bit.and(dir, NONE() + OUTPUT()) = 0 && byteGet64(a, W_QUICK()) != 0 then Bit.or(hi, QUICK()) else hi
 
 -- Do searches need more of a file than its type?
 def wantsStat(a: MutBytes) : bool
@@ -6214,7 +6252,7 @@ def setShare(a: MutBytes, mode: u64, kind: u64, rest: bool) : u64
 
 def setQuick(a: MutBytes) : u64
   requires byteLen(a) >= AR()
-:= byteSet64(a, W_QUICK(), if dropsMisses(a) && !wantsStat(a) && byteGet64(a, G_GLOBS()) = 0 then 1 else 0)
+:= byteSet64(a, W_QUICK(), if dropsMisses(a) && byteGet64(a, O_TAB()) = 0 && byteGet64(a, G_GLOBS()) = 0 then 1 else 0)
 
 -- Has one of several workers read so much that others may be waiting for the rest of its entries?
 def hasRead(a: MutBytes) : bool
@@ -6277,12 +6315,13 @@ partial def walk(a: MutBytes, io: ByteBuf, c: Atomics, log: Bytes, dir: u64, ent
     else walk(a, awaitTurn(a, i0, c), c, log, dir, ents, o, place)
   ) else (
     if kind != 4 then (
+      let w := byteSet64(a, F_WHOLE(), if kind = 8 && Bit.and(dir, NONE() + DISK()) = DISK() then 1 else 0);
       let i1 := if quick then readStart(a, i0, fd) else i0;
       let fill := byteGet64(a, F_FILL());
       let i2 := if quick && fill = 0 then i1 else (
                   let u := setShare(a, mode, kind, next < size);
                   let v := quick && entryName(a, byteBufMutBytes(ents), lo, hi, base);
-                  if quick then searchFile(a, i1, c, fd, fill, byteGet64(a, F_POS()))
+                  if quick then searchStarted(a, i1, c, fd, fill)
                   else searchOpen(a, i1, c, fd, if wantsStat(a) then statFd(a, fd) else kind)
                 );
       if byteGet64(a, W_PAUSE()) = 0 then (
@@ -6382,6 +6421,7 @@ partial def operand(a: MutBytes, io: ByteBuf, c: Atomics, log: Bytes, name: Byte
     let more := if mode = 2 then byteGet64(a, W_NEXTOP()) < byteGet64(a, W_STOPOP())
                 else mode = 1 && kind = 8 && !std && !shared(name) && byteGet64(a, W_WAIT()) != 0;
     let v := byteSet64(a, W_SHARE(), if more then 1 else 0);
+    let w := byteSet64(a, F_WHOLE(), if isLinux() && kind = 8 && !std && onDisk(byteGet64(a, F_DEV())) then 1 else 0);
     let i2 := searchOpen(a, i1, c, fd, kind);
     let paused := byteGet64(a, W_PAUSE()) != 0;
     if paused && undoFile(a, 0) then (
