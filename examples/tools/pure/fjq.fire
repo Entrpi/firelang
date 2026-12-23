@@ -508,7 +508,15 @@ partial def tok(m: MutBytes, p: u64, n: u64, cur: u64, at: u64, s: u64, hits: u6
       else
       if Bit.and(w, 65535) = 14882 then
         let c := Bit.shr(w, 16);
-        if Bit.sub(Bit.and(c, 255), 48) < 10 then tok(m, e + 2, n + 8, cur, Bit.add(block, 9), e + 2, rest) else
+        if Bit.sub(Bit.and(c, 255), 48) < 10 then
+          -- a number of up to 7 digits with another key after it
+          let x := Bit.xor(byteGet64(m, e + 2), 3472328296227680304);
+          let f := e + Bit.and(Bit.shr(ctz(Bit.and(Bit.or(Bit.add(x, 8536140394893047414), x), 9259542123273814144)), 3), 15);
+          if Bit.and(byteGet32(m, f + 2), 65535) = 8748 && (Bit.and(x, 255) != 0 || f = e + 1) then
+            let y := byteSet64(m, n + 8, Bit.add(Bit.add(Bit.shl(Bit.sub(f, e), 32), e), 3458764513820540930));
+            tok(m, f + 4, n + 16, cur, at, f + 4, Bit.and(rest, Bit.sub(rest, 1)))
+          else tok(m, e + 2, n + 8, cur, Bit.add(block, 9), e + 2, rest)
+        else
         if Bit.and(c, 255) != 32 then tok(m, e + 2, n + 8, cur, block, s, rest) else
         let y := byteSet64(m, 1640, 1);
         if c = 8736 then tok(m, e + 4, n + 8, cur, Bit.add(block, 32), e + 4, Bit.and(rest, Bit.sub(rest, 1))) else tok(m, e + 3, n + 8, cur, block, s, rest)
@@ -4256,7 +4264,7 @@ def OP_NEG() : u64 := 70
 def OP_OBJ() : u64 := 71      -- object of the entries in record b; f 1: up to 8 different constant keys, 3: which are short
 def OP_STR() : u64 := 72      -- string of the parts in record b
 def OP_FORMAT() : u64 := 73   -- f the format
-def OP_NATIVE() : u64 := 74   -- builtin b of acc and f arguments in slots from x
+def OP_NATIVE() : u64 := 74   -- builtin b of acc and f arguments in slots from x; y 1: which has keys k instead of [k]
 def OP_KEYCHK() : u64 := 75   -- slot x has to be a string
 def OP_GETST() : u64 := 76    -- acc = getpath(slot y; slot x)
 def OP_SETST() : u64 := 77    -- slot y = setpath(slot y; slot x; acc), and backtracks
@@ -5441,10 +5449,12 @@ partial def genNative(m: MutBytes, n: u64, env: u64, p: u64, code: u64) : u64
   if nargs = 0 then insB(m, OP_NATIVE(), code) else
   let s := slots(m, add(nargs, 1));
   let a := ins(m, OP_DUP(), s);
-  let b := args(m, if code >= 53 && code <= 57 then plainKeys(m, nB(m, n), env) else nB(m, n), env, s, add(s, 8));
+  let given := nB(m, n);
+  let used := if code >= 53 && code <= 57 then plainKeys(m, given, env) else given;
+  let b := args(m, used, env, s, add(s, 8));
   let c := again(m, s);
   if p = 1 && code = 46 then insAll(m, OP_PATHAT(), 0, add(s, 8), 0, 0) else
-  insAll(m, OP_NATIVE(), nargs, add(s, 8), 0, code)
+  insAll(m, OP_NATIVE(), nargs, add(s, 8), if used = given then 0 else 1, code)
 
 -- A call of a function written in jq, `own` if the program defines it.
 partial def genFunc(m: MutBytes, n: u64, env: u64, p: u64, own: u64) : u64
@@ -10612,7 +10622,7 @@ partial def valueOp(m: MutBytes, w: u64, b: u64, acc: u64, fp: u64) : u64
   let y := slotAt(m, fp, Bit.shr(w, 40));
   if op = OP_NATIVE() then
     if f = 0 then native1(m, b, acc) else
-    native(m, b, acc, x, if f > 1 then rd(m, Bit.add(at, 8)) else 0, if f > 2 then rd(m, Bit.add(at, 16)) else 0)
+    native(m, b, acc, if Bit.shr(w, 40) = 1 && kindOf(m, acc) != 6 then wrapAll(m, x, 0, arrVal(arrNew(m, 4))) else x, if f > 1 then rd(m, Bit.add(at, 8)) else 0, if f > 2 then rd(m, Bit.add(at, 16)) else 0)
   else
   if op = OP_DOWN() then stepDown(m, acc, if Bit.shr(w, 40) = 0 then b else y, at) else
   if op = OP_UP() then stepUp(m, x, if Bit.shr(w, 40) = 0 then b else y, acc, f) else
@@ -11024,28 +11034,35 @@ partial def slowly(m: MutBytes, pc: u64) : u64
   if op <= OP_BACKIF() then runCall(m, pc, w, acc, fp) else
   if op <= OP_RANGE() then runFold(m, pc, w, acc, fp) else runRest(m, pc, w, acc, fp)
 
-partial def run(m: MutBytes, pc: u64) : u64
+partial def quickly(m: MutBytes, pc: u64) : u64
   requires byteLen(m) >= 65536 :=
-  let acc := byteGet64(m, 136);
-  let fp := byteGet64(m, 144);
-  let code := if pc = 2 then 0 else quick(m, pc, acc, fp, if pc = 1 then 2 else 0, 0, 0);
+  if pc = 2 then 0 else quick(m, pc, byteGet64(m, 136), byteGet64(m, 144), if pc = 1 then 2 else 0, 0, 0)
+
+-- Goes on after `quick` from pc returned `code`.
+partial def runOn(m: MutBytes, pc: u64, code: u64) : u64
+  requires byteLen(m) >= 65536 :=
   if code = Q_RESULT() then ST_VALUE() else
   if code = Q_END() then 0 else
   if code = Q_OBJECT() then 8 else
   let o := byteGet64(m, 136);
   if code = Q_NUMBER() && rb(m, byteGet64(m, 128)) != OP_BINK() then
     let v := byteSet64(m, 136, tapeVal(m, o));
-    run(m, byteGet64(m, 128))
+    let next := byteGet64(m, 128);
+    runOn(m, next, quickly(m, next))
   else
   let f := rb(m, add(byteGet64(m, 128), 1));
   if code = Q_NUMBER() && isShort(m, box(65531, o)) && f != 47 && f != 37 then
     -- an operand next to a double, where the text says no more than its value
     let v := byteSet64(m, 136, numOf(m, box(65531, o)));
-    run(m, byteGet64(m, 128))
+    let next := byteGet64(m, 128);
+    runOn(m, next, quickly(m, next))
   else
   let z := if code = Q_NUMBER() then byteSet64(m, 136, box(65531, o)) else 0;
-  let next := slowly(m, if pc = 2 then pc else byteGet64(m, 128));
-  if next >= STATUS() then Bit.sub(next, STATUS()) else run(m, next)
+  let to := slowly(m, if pc = 2 then pc else byteGet64(m, 128));
+  if to >= STATUS() then Bit.sub(to, STATUS()) else runOn(m, to, quickly(m, to))
+partial def run(m: MutBytes, pc: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  runOn(m, pc, quickly(m, pc))
 
 -- Starts the program on a value: the stack begins with a record that ends it all
 -- and the frame of the main unit. The heap is free from `heap` on.
@@ -11262,6 +11279,13 @@ partial def emitPlain(m: MutBytes, v: u64, o: u64) : u64
   if tag = 65534 && byteGet64(m, 1120) = 0 then
     -- a value whose text is compact already is copied
     let c := offOf(v);
+    let open := rd(m, c);
+    let end := rd(m, Bit.add(c, 8));
+    let first := Bit.add(c, 16);
+    -- an object with nothing but scalars in it and keys that are known to differ
+    let flat := byteGet64(m, 1640) = 0 && isObjCell(open) && end > first && Bit.sub(shapeSame(m, first, end, 0, 0), 1) = Bit.sub(end, first);
+    let past := if flat then Bit.add(cellAt(rd(m, end)), 1) else 0;
+    if flat && Bit.sub(past, cellAt(open)) < 4000 && copyRows(m, cellAt(open), past, o) >= past then Bit.add(o, Bit.sub(past, cellAt(open))) else
     let lim := cellNext(m, c);
     let size := sizeUnique(m, c, lim);
     let from := cellAt(rd(m, c));
@@ -11353,9 +11377,14 @@ partial def putRecord(m: MutBytes, rec: u64, o: u64) : u64
   let z := wb(m, o, 123);
   putRest(m, p, add(p, Bit.mul(n, 16)), add(o, 1))
 
+-- Starts the program with the value `doc`.
+partial def begin(m: MutBytes, doc: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  quick(m, CODE_BASE(), doc, STACK_BASE() + 72, 0, 0, 0)
+
 -- One record after the other, as long as neither the options nor the program ask
 -- for anything special. `mode` 0 takes the next record, 1 goes on after `run`
--- returned r. Returns the state for `pump` to go on in: 2, 5, or 16 + r.
+-- returned r, 2 after `quick` did. Returns the state for `pump` to go on in: 2, 5, or 16 + r.
 -- 1616 H_FLOW: 0 not known yet, 1 this way, 2 not
 -- 1624 H_SIZED: value whose size is in the next cell already
 partial def records(m: MutBytes, mode: u64, r: u64) : u64
@@ -11380,8 +11409,10 @@ partial def records(m: MutBytes, mode: u64, r: u64) : u64
     let w := byteSet64(m, 224, if isFalsy(v) && r = 1 then 1 else 2);
     if byteGet64(m, 96) = STACK_BASE() then records(m, 0, 0) else records(m, 1, run(m, 1))
   else
+  if mode = 2 then records(m, 1, if r = Q_RESULT() then 1 else runOn(m, CODE_BASE(), r)) else
   let tape := byteGet64(m, 192);
   let direct := byteSet64(m, 1648, 0);
+  if tape > byteLen(m) - 65536 then 5 else
   if byteGet64(m, 152) != byteGet64(m, 1064) || tape = 0 || byteGet64(m, 1240) != 1 || byteGet64(m, 1048) != 0 || byteGet64(m, 1504) != 0 then 5 else
   let p := byteGet64(m, 168);
   let a := byteSet64(m, 512, byteGet64(m, 176));
@@ -11392,7 +11423,6 @@ partial def records(m: MutBytes, mode: u64, r: u64) : u64
   let heap := byteGet64(m, 24);
   let c := byteSet64(m, 168, byteGet64(m, 16));
   let base := STACK_BASE();
-  let fp := base + 72;
   let d := byteSet64(m, 96, base);
   let e := byteSet64(m, 48, heap);
   let f := byteSet64(m, 1488, heap);
@@ -11402,10 +11432,8 @@ partial def records(m: MutBytes, mode: u64, r: u64) : u64
   let u := byteSet64(m, 1592, Bit.and(byteGet64(m, 224), 3));
   let j := byteSet64(m, 224, byteGet64(m, 1592));
   let k := if byteGet64(m, 368) = 0 then 0 else forgetForced(m);
-  let l := byteSet64(m, 136, tapeVal(m, tape));
-  let n := byteSet64(m, 144, fp);
   let s := byteSet64(m, 1648, if byteGet64(m, 1120) = 0 then 1 else 0);
-  records(m, 1, run(m, CODE_BASE()))
+  records(m, 2, begin(m, if Bit.shr(byteGet64(m, tape), 60) = 6 then Bit.or(tape, 18446181123756130304) else tapeVal(m, tape)))
 partial def plainRun(m: MutBytes) : bool
   requires byteLen(m) >= 65536 :=
   if byteGet64(m, 1616) != 0 then byteGet64(m, 1616) = 1 else
