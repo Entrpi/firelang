@@ -219,6 +219,9 @@ def check_first_match(candidate, ref_grep, root, env):
             data[at:at] = b''.join(rng.choice(few) for _ in range(rng.randint(1, 4)))
         names.append(f'f{number:03}')
         (place / names[-1]).write_bytes(data)
+    for number, lines in enumerate((10, 5000, 5400, 5600, 7500, 8100, 8300, 17000)):  # a match first, and a NUL byte 12 bytes a line later
+        names.append(f'g{number}')
+        (place / names[-1]).write_bytes(b'ab a.b\n' + b'lorem ipsum\n' * lines + b'\0\n' + b'lorem ipsum\n' * 9000)
     passed = 0
     patterns = [['ab'], ['a.b'], ['a[^x]b'], ['-w', 'ab'], ['-x', 'ab'], ['^ab'], ['ab$'], ['-i', 'AB'], ['-v', 'x'], ['-v', '-e', 'x', '-e', '^$'], ['-e', 'ab', '-e', 'fox'],
                 ['-E', '(a|b)\\1|bab'], ['-E', 'a+b*'], ['x$'], ['']]
@@ -234,7 +237,7 @@ def check_first_match(candidate, ref_grep, root, env):
                 passed += len(names)
         # what GNU grep says with -I about a NUL byte behind the first block depends on the files before
         for flags in (['-q'], ['-l', '-I']):
-            for name in names[::9]:
+            for name in names[::9] + names[-8:]:
                 args = [*flags, *pattern, name]
                 want, got = (run_threads(tool, args, None, place, env) for tool in (ref_grep, candidate))
                 if got != want:

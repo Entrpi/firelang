@@ -7121,7 +7121,7 @@ partial def commit(a: MutBytes, c: Atomics, n: u64) : u64 uses [Atomic, Io]
            );
   -- The first piece comes early and fits into an empty pipe. The next ones are large: whoever reads the
   -- other end may be slow, and this thread cannot search while it waits.
-  let much := atomicLoad(c, 34) >= (if atomicLoad(c, 36) = 0 then 49152 else 1048576);
+  let much := atomicLoad(c, 34) >= (if atomicLoad(c, 36) = 0 then 49152 else 262144);
   let b := if much then atomicStore(c, 36, 1) else 0;
   let due := next = 0 || much || byteGet64(a, O_FLUSH()) != 0 || bg(c, n, B_NOW()) != 0;
   let p := if due then printReady(a, c) else 0;
@@ -7509,8 +7509,15 @@ partial def nextNode(c: Atomics) : u64 uses [Atomic]
 -- Bytes per read: two of the 96 KiB blocks in which GNU grep looks for NUL bytes, or four on ARM64, where the
 -- kernel takes less time for larger pieces.
 def READ() : u64 := if Io.target = 0 || Io.target = 4 then 393216 else 196608
--- The first read of a file by readStart, which is the only one for most.
-def FIRST() : u64 := 196608
+-- Does only the first selected line matter, and does it not matter whether the file is binary? Lines with NUL bytes
+-- are then the only ones to look at twice, and nothing after a match is needed.
+def firstOnly(a: MutBytes) : bool
+  requires byteLen(a) >= AR()
+:= byteGet64(a, O_FIRST()) != 0 && byteGet64(a, O_BINARY()) = 0
+-- The first read of a file by readStart, which is the only one for most. A first match often is near the beginning.
+def firstSize(only: bool) : u64
+  ensures result >= 65536 && result <= 196608
+:= if only then 65536 else 196608
 def BLOCK() : u64 := 98304
 -- At least n, and 32 bytes less than a number of whole pages. glibc needs 16 bytes of the first page and musl 20.
 def bufferSize(n: u64) : u64
@@ -7772,12 +7779,6 @@ partial def digestNuls(a: MutBytes, io: ByteBuf, c: Atomics, from: u64, lo: u64,
   let i3 := foundNul(a, i2, z, stop);
   if byteGet64(a, F_STOP()) != 0 then i3 else searchBinary(a, i3, c, if start > z || start < lo then lo else start, stop)
 
--- Does only the first selected line matter, and does it not matter whether the file is binary? Lines with NUL bytes
--- are then the only ones to look at twice, and nothing after a match is needed.
-def firstOnly(a: MutBytes) : bool
-  requires byteLen(a) >= AR()
-:= byteGet64(a, O_FIRST()) != 0 && byteGet64(a, O_BINARY()) = 0 && byteGet64(a, F_LEFT()) != 0
-
 -- `seek` has found a match in the line at F_POS. If the line has NUL bytes they end lines, too, and the match may
 -- be gone: then go on behind it.
 partial def lineCounts(a: MutBytes, io: ByteBuf, lo: u64, hi: u64) : ByteBuf
@@ -7805,7 +7806,7 @@ partial def digest(a: MutBytes, io: ByteBuf, c: Atomics, lo: u64, stop: u64) : B
   let kind := digestKind(a);
   if kind = 0 then searchTo(a, io, c, lo, stop) else
   if kind = 1 then (let u := zapNuls(byteBufMutBytes(io), lo, stop, byteGet64(a, O_EOL())); searchBinary(a, io, c, lo, stop)) else
-  if kind = 2 && firstOnly(a) then (
+  if kind = 2 && firstOnly(a) && byteGet64(a, F_LEFT()) != 0 then (
     let i2 := if seek(a, byteBufBytes(io), lo, stop) then lineCounts(a, io, lo, stop) else io;
     if byteGet64(a, F_STOP()) != 0 then i2 else
     -- a line that goes on is known to have NUL bytes as soon as they are there, or it could be as long as the file
@@ -7989,7 +7990,8 @@ partial def searchFile(a: MutBytes, io: ByteBuf, c: Atomics, fd: u64, fill: u64,
   requires byteLen(a) >= AR() && len(c) >= 1024
 :=
   let u := newFile(a, fill, pos);
-  let v := filled(a, fill, fill < IO_LO() + FIRST() && fill > IO_LO(), byteBufLen(io));
+  let first := firstSize(firstOnly(a));
+  let v := filled(a, fill, fill > IO_LO() && fill - IO_LO() < first, byteBufLen(io));
   restOfFile(a, if fill > IO_LO() then digest(a, io, c, IO_LO(), fill) else io, c, fd)
 
 -- Does a file without a matching line leave no trace?
@@ -8031,11 +8033,12 @@ partial def readStart(a: MutBytes, io: ByteBuf, fd: u64) : ByteBuf uses [Io]
   requires byteLen(a) >= AR()
 :=
   let f := nothingRead(a);
-  if byteBufLen(io) < IO_LO() + FIRST() + 8272 then io else
-  let n := readInto(a, fd, byteBufMut(io, IO_LO(), IO_LO() + FIRST()));
-  if n > FIRST() then io else
+  let first := firstSize(firstOnly(a));
+  if byteBufLen(io) < IO_LO() + first + 8272 then io else
+  let n := readInto(a, fd, byteBufMut(io, IO_LO(), IO_LO() + first));
+  if n > first then io else
   let stop := IO_LO() + n;
-  let short := n < FIRST();
+  let short := n < first;
   let e := lastRead(a, short, n);
   let m := if n = 0 || !short || byteGet64(a, F_WHOLE()) = 2 then 0 else readInto(a, fd, byteBufMut(io, stop, stop + 8192));
   let last := short && m = 0 && byteGet64(a, F_ERR()) = 0;
