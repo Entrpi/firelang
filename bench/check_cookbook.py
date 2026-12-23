@@ -428,8 +428,7 @@ def check(job):
 
 
 # A program that uses all six reusable parts. The first functions are accepted only as long as the lengths that
-# the blocks promise and the kinds of their functions (def or partial def) stay what the headers say. The function
-# sum is the walk shown in the header of ordered.fire.
+# the blocks promise stay what the headers say. The function sum is the walk shown in the header of ordered.fire.
 TOGETHER = '''
 partial def lengths(v: ByteBuf) : u64
   requires byteBufLen(v) >= 8
@@ -521,7 +520,7 @@ def shape(texts):
     for name, text in texts.items():
         assert text.count(f'\n{MARK}') == 1, f'{name}.fire: the line "{MARK.strip()}" must be there once'
         assert text.count(f'\n{SHARED}') == 1 and text.count(f'\n{OWN}') == 1, f'{name}.fire: a mark of the example part is missing'
-        assert '"-- Example and test"' in text and '`partial def`' in text.split('\n\n')[0], f'{name}.fire: the header is not complete'
+        assert '"-- Example and test"' in text, f'{name}.fire: the header is not complete'
         shared.add(text[text.index(SHARED):text.index(OWN)])
     assert len(shared) == 1, 'the parts "Input and output" of the six files are not the same'
     return shared.pop()

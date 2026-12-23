@@ -19,7 +19,7 @@ import statistics
 from datetime import datetime
 from pathlib import Path
 
-from snippets import SNIPPETS
+TASKS = 12                                          # in each set
 
 
 def messages(log: Path):
@@ -74,7 +74,7 @@ def main() -> None:
         assert len(mine) == 1, f'{len(mine)} logs for {folder.name}'
         r = report[folder.name] = run(folder, mine[0])
         middle = [s['tokens'] for s in r['snippets'].values() if s['solved']]
-        print(f"{folder.name:18} {r['output_tokens']:7} tokens, {r['solved']:2} of {len(SNIPPETS)} solved, {r['first_try']:2} at the first try, "
+        print(f"{folder.name:18} {r['output_tokens']:7} tokens, {r['solved']:2} of {TASKS} solved, {r['first_try']:2} at the first try, "
               f"median {statistics.median(middle) if middle else 0:.0f} per snippet, {r['input_tokens']:7} read")
     if a.json:
         a.json.write_text(json.dumps(report, indent=1) + '\n')

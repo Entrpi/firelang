@@ -17,7 +17,7 @@ The hash of `map.fire` and `ordered.fire` is fixed. Someone who chooses the keys
 
 1. Copy everything above the line `-- Example and test`. The blocks do not need each other, and all six fit into one program.
 2. For input and output, also copy the part from `-- Input and output` to `-- The example program`. It is the same in all six files, so copy it once.
-3. Write your own functions below. A function that calls a loop must be a `partial def`; the header says which functions that concerns.
+3. Write your own functions below. Only a function that calls itself needs `partial def`.
 
 This program uses two blocks. Save it as `most.fire`:
 

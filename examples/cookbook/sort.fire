@@ -11,8 +11,7 @@
 -- Cost: a radix sort, O(n) for every input, so no choice of keys makes it slow. An array
 -- that is sorted already takes one look at each item.
 -- Limit: it needs a second buffer of the size of v while it runs.
--- To use it, copy everything above the line "-- Example and test". A function that calls
--- sortWords or sortPairs must be a `partial def`.
+-- To use it, copy everything above the line "-- Example and test".
 
 -- An item is w words: its key, and for w = 2 its value. So the word at i + w - 1 is the
 -- value, or the key again. Positions count words, last is the position of the last item.

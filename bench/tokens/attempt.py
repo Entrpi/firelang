@@ -3,11 +3,13 @@
 
     attempt.py SNIPPET SOURCE      from inside a run folder that holds run.json
 
-Prints PASSED, the compiler's messages, or the first test that went wrong. Every call is stored with its
-time and source under attempts/; count.py joins them with the token counts of the model's log.
+run.json is {"lang": "fire"}, with "set": "held_out" for the second set. Prints PASSED, the compiler's messages,
+or the first test that went wrong. Every call is stored with its time and source under attempts/; count.py joins
+them with the token counts of the model's log.
 """
 from __future__ import annotations
 
+import importlib
 import json
 import subprocess
 import sys
@@ -17,7 +19,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / 'crucible')]
 import toolchains as tc  # noqa: E402
-from snippets import SNIPPETS, tests  # noqa: E402
 
 
 def clip(data: bytes, other: bytes, limit: int = 400) -> str:
@@ -32,8 +33,9 @@ def main() -> int:
     root = Path.cwd()
     config = json.loads((root / 'run.json').read_text())
     name, source = sys.argv[1], Path(sys.argv[2])
-    if name not in SNIPPETS:
-        raise SystemExit(f"snippets: {' '.join(SNIPPETS)}")
+    chosen = importlib.import_module(config.get('set', 'snippets'))
+    if name not in chosen.SNIPPETS:
+        raise SystemExit(f"snippets: {' '.join(chosen.SNIPPETS)}")
     lang = config['lang']
     folder = root / 'attempts' / name
     folder.mkdir(parents=True, exist_ok=True)
@@ -47,7 +49,7 @@ def main() -> int:
         record |= {'result': 'build', 'diagnostics': diagnostics[-6000:]}
         print('BUILD FAILED\n' + diagnostics[:6000])
     else:
-        all_ = tests(name)
+        all_ = chosen.tests(name)
         for i, (data, want) in enumerate(all_, 1):
             try:
                 r = subprocess.run([str(exe)], input=data, capture_output=True, timeout=10)

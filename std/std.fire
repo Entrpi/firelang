@@ -105,6 +105,9 @@ partial def std.numbers_(s: Bytes, i: u64, signs: bool, xs: ByteBuf) : ByteBuf :
 -- Byte i of s, or 0 if i is outside.
 def std.at(s: Bytes, i: u64) : u64 := if i < len(s) then s[i] else 0
 
+-- b with byte i set to c, or b itself if there is no byte i
+def std.setAt(b: ByteBuf, i: u64, c: u64) : ByteBuf := if i < len(b) then set(b, i, c) else b
+
 -- What kind of character the byte c is.
 def std.isDigit(c: u64) : bool := c >= '0' && c <= '9'
 def std.isLetter(c: u64) : bool := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')

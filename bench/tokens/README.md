@@ -14,15 +14,54 @@ How many tokens does a model need until a small program is right, in Fire, Rust,
 6. Fire runs twice more: once **without documentation**, with only the files that `fire ainit` puts into a new project ("day 0"), and again after compiler changes. The other languages are in the training data of the models, Fire is not; that is a real disadvantage and not corrected for.
 7. The library, the guide and the help of the compiler were written after the first runs with Fire, so the twelve snippets are the set they were developed on. The number that counts for them is that of a **second set of twelve**, written by a model that saw only `snippets.py`. Its author was asked not to describe it, and nobody who works on Fire opened it before the measurement. The SHA-256 of that file is `e0e764e205c3270c43c1c926e074778c94670873a59f1455fc150fa1a58d72dc`; compiler, library and guide are those of the commit that adds this line.
 
+## Results, December 2026
+
+Output tokens for twelve snippets. All twelve were solved unless the cell says otherwise. "Before" is commit `5ab060d`, without the library, the guide and the help. "Day 0" is without documentation, except for what `fire ainit` writes and `fire std` prints.
+
+The second set, which decides (`held_out.py`):
+
+| Language | small | medium | large | first try, of 36 |
+|---|---|---|---|---|
+| Go | 14,814 | 7,644 | 8,875 | 35 |
+| Rust | 14,454 | 7,665 | 9,183 | 36 |
+| Zig | 32,399 | 11,304 | 12,740 | 30 |
+| Blood | 49,208 | 15,644 | 16,906 | 32 |
+| Fire | 78,775 | 13,034 | 15,050 | 28 |
+| Fire, day 0 | 65,186 | 13,698 | 16,257 | 24 |
+| Fire before | 183,922 | 21,198 | 35,882 | 27 |
+| Fire before, day 0 | 13,065 (0 of 12) | 63,703 | 66,577 | 16 |
+| Fire after | 92,318 | 15,441 | 16,152 | 25 |
+| Fire after, day 0 | 69,477 | 13,745 | 14,512 | 30 |
+
+The first set, on which library, guide and help were developed (`snippets.py`):
+
+| Language | small | medium | large | first try, of 36 |
+|---|---|---|---|---|
+| Go | 11,382 | 5,398 | 6,670 | 36 |
+| Rust | 7,537 | 5,308 | 5,037 | 35 |
+| Zig | 19,457 | 8,317 | 9,540 | 35 |
+| Blood | 35,886 | 8,783 | 14,468 | 28 |
+| Fire | 30,130 | 7,508 | 10,504 | 33 |
+| Fire, day 0 | 29,121 | 7,737 | 9,027 | 32 |
+| Fire before | 106,763 | 16,294 | 27,858 | 29 |
+| Fire before, day 0 | 5,656 (0 of 12) | 66,617 | 61,249 | 18 |
+
+- Go and Rust are the cheapest with every model. With the medium and the large model Fire takes 1.7 and 1.6 times as many tokens as Rust. That is a little less than Blood and more than Zig.
+- With the small model Fire is the most expensive of all, 5.5 times Rust. Its programs are half as long again as those of the medium model, and it needs more attempts, but that explains little: everything it sent, programs and commands, is 33 KB. Most of its tokens must be thinking, whose text the logs do not contain.
+- Without documentation Fire now costs about the same as with it. Before, the small model gave up, and the other two needed 64,000 and 67,000 tokens, most of them for guessing how a program reads its input.
+- The medium and the large model solve the first set with less than the second, in every language, so its tasks are easier. Compare languages within a set, not across the sets.
+
+The compiler of the second set is commit `e34e945`. "Fire after" is the version of the commit that adds this table. It removes what stopped the models in the second set (a `def` could not call a loop, `if` between two new buffers, three unclear messages), so the set is no longer held out for it. It brought no saving that this benchmark can show: more tokens with the documentation, more programs right at the first try without it, and both within chance.
+
 ## Not claimed
 
-One run per model and language, so chance matters: do not read anything into differences under 20%. The authors work on Fire. Rattle compiles Rust, so its number is that of Rust.
+One run per model and language, so chance matters: do not read anything into differences under 20%. The authors work on Fire. The runs took place in an agent that also showed the models the `AGENTS.md` of this repository, in every language; it names a few Fire functions and the banned shortcuts, but no syntax. Rule 2 of the prompt was not always kept. Ten runs, nine of them with the small model and seven of them with Fire, changed the text of a program with a line of Python or Perl instead of the editor; three runs started Python with nothing to do. None of them built or ran a program that way. Four runs listed the names of the other folders and opened none. All runs count. The two models that found their way into the old Fire without documentation report that they guessed names in the style of those in `AGENTS.md`; the others had no use for that. Rattle compiles Rust, so its number is that of Rust.
 
 ## Running it
 
 ```sh
 python3 bench/tokens/snippets.py --check          # the references on their own tests
 python3 bench/tokens/snippets.py                  # the text for the model
-python3 bench/tokens/attempt.py NAME SOURCE       # in a run folder with run.json, {"lang": "fire"}
+python3 bench/tokens/attempt.py NAME SOURCE       # in a run folder with run.json, {"lang": "fire"}; "set": "held_out" for the second set; "set": "held_out" for the second set; "set": "held_out" for the second set
 python3 bench/tokens/count.py RUNS LOGS --json report.json
 ```

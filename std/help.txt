@@ -17,8 +17,8 @@ Bound it: x << (k % 64), or test k < 64 first.
 ? cannot prove byte slice index < length
 ? cannot prove ByteBuf index < length
 ? cannot prove buffer index < length
-s[i] needs a proof of i < len(s): test it first (if i < len(s) then s[i] else 0, on the same name s), or use
-at(s, i), which is 0 outside. A list of numbers has item(xs, i).
+An index needs a proof of i < len(s): test it first (if i < len(s) then s[i] else 0, on the same name s), or use
+at(s, i), which is 0 outside, and setAt(b, i, c). A list of numbers has item(xs, i) and setItem(xs, i, x).
 ? 64-bit
 The 8 bytes must be inside. For a list of numbers use item(xs, i) and setItem(xs, i, x), which need no proof.
 ? cannot prove slice bounds
@@ -28,6 +28,7 @@ skipSpace(s, i) promise it for i <= len(s). Else cut it: let j := min(j, len(s))
 Or test it: if i <= j && j <= len(s) then ... s[i..j] ... else ...
 ? cannot prove ByteBuf length
 The size must be proved to be at most 2^44. For a buffer that grows, start with byteBuf(0) and push or append.
+n zero bytes without a proof: pushMany(byteBuf(0), 0, n).
 ? cannot prove call requirement
 The function says what it needs with `requires`. Test that before the call, or add the same `requires` here.
 ? cannot prove theorem
@@ -39,8 +40,9 @@ enough itself: write the fact as an `ensures` of the partial def that loops.
 ? solver inconclusive
 The proof is too hard as it stands. Split the function, or test the fact with an `if` instead of proving it.
 ? use of moved
-A buffer has one owner, and a function that takes it takes it away: after `let c := push(b, 1)` use c, or use
-the name again: let b := push(b, 1). To read a value of it later, bind that first: let n := len(b).
+A parameter of type ByteBuf takes the buffer away. If that function only reads it, write Bytes for the parameter:
+then it is lent and stays yours. A function that changes it returns it: let b := push(b, 1). To read a value of it
+later, bind that first: let n := len(b).
 If one branch of an `if` takes the buffer, it is gone behind the `if`: let each branch return a buffer.
 ? while shared reads are live
 A name for a part of the buffer (let s := b[0..4]) is still used below. Read what you need from it before you
@@ -54,7 +56,8 @@ Use it directly as an argument: Io.read(0, byteBufMut(b, 0, 100)).
 ? cannot escape
 A part of a buffer (Bytes) cannot be returned. Return the numbers i and j, or copy it: append(byteBuf(0), s).
 ? give this ByteBuf a name
-Write let b := ...; before the call and pass b.
+Write let b := ...; before the call and pass b. If the branches of an `if` are a text and a new buffer, make both a
+buffer: append(byteBuf(0), "text").
 ? expected Bytes
 Bytes is a text "abc", a part s[i..j], or a ByteBuf with a name. A number becomes text with
 pushNumber(byteBuf(0), x).
@@ -68,11 +71,15 @@ There is no truth value for numbers: write x != 0.
 ? index a named variable
 ? expected a named
 len and [i] need a name: let x := ...; len(x).
-? partial function not allowed
-A function that calls a `partial def` must be a `partial def` too, up to `partial def main`. Everything that
-loops is partial, print and most of the library included. A plain `def` always ends, so theorems can use it.
+? a theorem, a contract or a package cannot call
+A proof can use a function that always ends: a plain `def` that calls no loop. Everything that loops is partial, print
+and most of the library included. State what a loop promises with `ensures` at the loop, and use that.
+? functions cannot call each other in a circle
+Make them one loop with a parameter for the state: partial def scan(s: Bytes, i: u64, inText: bool, ...).
+? begins a definition, but the one before it
+Look at the end of the definition above: a ; or an operator too much, or the last expression is missing.
 ? only a partial def can call itself
-Write `partial def`. Such a call at the end of the function is a loop and uses no stack.
+Write `partial def` for this function. Such a call at the end of the function is a loop and uses no stack.
 ? the last expression ended here
 A function is one expression: let x := e; rest, or print(s); rest, or if c then a else b. There is no return, no
 for, no while and no ; at the end. A loop is a partial def that calls itself:
@@ -97,7 +104,7 @@ of numbers and for maps) and Buffer (an array). There are no structs: pass sever
 ? requires uses
 ? missing service
 Input and output show in the signature: partial def f(x: u64) : u64 uses [Io] := ...
-Every caller needs it too, up to partial def main() : u64 uses [Io].
+Every caller needs it too, up to def main() : u64 uses [Io].
 ? unhandled error
 Handle it, or hand it on. let n := try f() catch Bad then 0; goes on with 0. ... catch Bad then return 1; leaves the
 function. To hand it on, call it with try and declare it: partial def g() : u64 throws [Bad] := try f().
@@ -112,9 +119,9 @@ let n := try Io.write(1, s) catch Io.Denied then 0 catch Io.Invalid then 0 catch
 ? carries a value
 Declared as Bad(u64), it is thrown with throw Bad(i) and caught with catch Bad(k) then ... k ...
 ? standalone main
-The program starts at partial def main() : u64 uses [Io]. Its result is the exit status, 0 for success.
+The program starts at def main() : u64 uses [Io]. Its result is the exit status, 0 for success.
 ? add #eval or main()
-The program starts at partial def main() : u64 uses [Io]. Its result is the exit status, 0 for success.
+The program starts at def main() : u64 uses [Io]. Its result is the exit status, 0 for success.
 ? does not fit in u64
 The largest number is 18446744073709551615.
 ? reserved or duplicate

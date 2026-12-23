@@ -13,8 +13,7 @@
 -- make all of them collide, and then each call takes O(n). Do not use it for such keys.
 -- Memory: 32 to 64 bytes per entry of the largest size the map has had. mapRemove gives
 -- none back. Limits: 2^31 - 1 entries, more new keys are left out. mapAdd wraps at 2^64.
--- To use it, copy everything above the line "-- Example and test". A function that calls
--- mapSet, mapAdd, mapRemove, mapGet or mapHas must be a `partial def`.
+-- To use it, copy everything above the line "-- Example and test".
 
 -- Word 0 is the size. Entry t = 1, 2, ... has its key in word 2t and its value in
 -- word 2t + 1. The words from cap to 2 * cap - 1 are an index with linear probing, at

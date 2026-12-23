@@ -15,8 +15,7 @@
 -- Cost: O(1), some 30 ns for wideMulMod; widePowMod needs one or two of those per bit of e.
 -- The time depends on the numbers, so it tells something about them: do not use these
 -- functions with secret keys. Limit: 2^43 bytes in out, further digits are left out.
--- To use it, copy everything above the line "-- Example and test". A function that calls
--- widePowMod or widePush must be a `partial def`.
+-- To use it, copy everything above the line "-- Example and test".
 
 def wideAddHigh(ah: u64, al: u64, bh: u64, bl: u64) : u64 :=
   Bit.add(Bit.add(ah, bh), if Bit.add(al, bl) < al then 1 else 0)

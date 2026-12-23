@@ -61,7 +61,10 @@ REJECTED = [
      'partial def g() : u64 uses [Console.Write] := parSum(8, w)', SHAPE),
     ('an effect the caller does not name', 'def w(i: u64, m: Atomics) : u64 uses [Atomic] requires len(m) = 1 := atomicAdd(m, 0, i)\n'
      'def g() : Buffer := parFor(buffer(1), 4, w)', 'atomic operations require uses [Atomic]'),
-    ('a partial worker in a total definition', 'partial def w(i: u64) : u64 := i\ndef f(n: u64) : u64 := parSum(n, w)', SHAPE),
+    ('a theorem about a def with a partial worker', 'partial def w(i: u64) : u64 := i\ndef f(n: u64) : u64 := parSum(n, w)\n'
+     'theorem t(n: u64) : f(n) < 9 := by decide', 'a theorem, a contract or a package cannot call `f`'),
+    ('a contract about a def with a partial worker', 'partial def w(i: u64) : u64 := i\ndef f(n: u64) : u64 := parSum(n, w)\n'
+     'def g(n: u64) : u64 requires f(n) = 1 := 1', 'a theorem, a contract or a package cannot call `f`'),
     ('no worker', G + 'parSum(8)', 'expected parFor(owner, count, worker, ...)'),
     ('a loop in a contract', ID + 'def f(n: u64) : u64 requires parSum(n, id) < 5 := n', 'cannot appear in contracts or theorems'),
     # What the workers computed is unknown.

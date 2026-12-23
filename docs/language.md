@@ -91,7 +91,7 @@ partial def digits(s: Bytes, i: u64, x: u64) : u64 throws [BadDigit(u64)] :=
   else if !isDigit(s[i]) then throw BadDigit(i)
   else try digits(s, i + 1, x *% 10 +% (s[i] - '0'))
 
-partial def main() : u64 uses [Io] :=
+def main() : u64 uses [Io] :=
   let x := try digits("12x", 0, 0) catch BadDigit(k) then 100 + k % 100;
   let y := try digits("12", 0, 0) catch _ then return eprint("no number\n");
   print(push(pushNumber(byteBuf(0), x +% y), '\n'))
@@ -160,7 +160,7 @@ partial def find(b: Bytes, i: u64, c: u64) : u64
 - A loop that throws is slower than one that does not (about 2 times in a loop over bytes), because the result travels with an error word. In a hot loop, return the place of the problem and throw outside.
 - A partial definition cannot be called in a contract or theorem, and one with a `MutByteBuf` or `MutStat` parameter cannot have `ensures`. Contracts cannot read the bytes of a `MutBytes`.
 
-A definition may be used above the place where it is defined; the order in the file does not matter. Definitions that call each other in a circle are rejected: write one `partial def` with a parameter that says which of them runs. A total definition cannot call a partial one, because the call might never return, so a function that calls a loop is a `partial def` too.
+A definition may be used above the place where it is defined; the order in the file does not matter. Definitions that call each other in a circle are rejected: write one `partial def` with a parameter that says which of them runs. A plain `def` may call a `partial def`. It then counts as partial itself, because the call might never return: theorems and contracts cannot use it, and its callers know only its `ensures`.
 
 A loop can take and return a `Buffer`, and can take a `View` or `Atomics`.
 
@@ -171,13 +171,13 @@ A program that reads input is a loop too. See [`examples/stdin.fire`](../example
 `fire guide` prints the language on one page: [`std/guide.md`](../std/guide.md). The rules behind it:
 
 - The body of a definition is one expression. `let x := e; rest` binds a name, which may be a name that is in use: the new one hides the old one up to the end of `rest`. `let x: u64 := e; rest` checks the type too. `e; rest` runs `e` and goes on. It binds weaker than `if`, and inside the value of a `let` the first `;` ends that value: `let x := (print(s); 3); x`.
-- `"text"` is a `Bytes` and `'a'` is the number of one byte. `len(x)`, `x[i]` and `set(x, i, v)` work on every text and buffer, `x[i..j]` and `x[i..]` on texts. A `ByteBuf` with a name can be passed where `Bytes` is expected: it is lent for the call. So can the result of a call, `f(push(b, 1))`; it is freed after the call. That is not possible inside a branch of an argument, where a name is needed.
+- `"text"` is a `Bytes` and `'a'` is the number of one byte. `len(x)`, `x[i]` and `set(x, i, v)` work on every text and buffer, `x[i..j]` and `x[i..]` on texts. A `ByteBuf` with a name can be passed where `Bytes` is expected: it is lent for the call. So can the result of a call, `f(push(b, 1))`; it is freed after the call. An `if` works the same way when both branches make a new buffer; when only one of them does, give the buffer a name first.
 - `+ - *` are proved to stay in range. `+% -% *%` wrap at 2^64. `& | ^ << >>` are the operators for `Bit.and`, `Bit.or`, `Bit.xor`, `Bit.shl` and `Bit.shr`, with the precedence of Rust; a shift distance is proved to be below 64.
 - `push`, `append` and `push64` do not ask for a proof that the buffer stays below 2^44 bytes. The runtime stops the program there, as it does when memory runs out.
 
 [`std/std.fire`](../std/std.fire) is the standard library, about 330 lines of checked Fire: input and output, numbers as text, search, lists of numbers, sorting, and maps from texts to numbers. Every program can use it without an import; `fire std` lists it. Fire checks and compiles only the functions that a program uses. A definition of your own with the same name wins, and `std.NAME` still means the one of the library. No function in it asks its caller for a proof. A place outside a text or a list reads as 0. Library packages and `--system` code do not get it. The hash of its maps is fixed, so someone who chooses the keys can make them slow.
 
-Changes after 0.0.3.12 that can affect old programs: a handler after `let` gives a value (add `return` to leave the function), and names of the library are known everywhere, so a misspelled name can mean one of them.
+Changes after 0.0.3.12 that can affect old programs: a handler after `let` gives a value (add `return` to leave the function), and names of the library are known everywhere, so a misspelled name can mean one of them. Nothing changes for a `def` that is total: only a `def` that calls a loop, which was refused before, counts as partial.
 
 An error of the compiler comes with its place and with help from [`std/help.txt`](../std/help.txt): what the message means, the names closest to an unknown one, and the type of the function in question. `fire check --json` has the same text in `diagnostic`.
 
@@ -228,7 +228,7 @@ let white := parSum(307200, isWhite, byteBufBytes(b));
 - `parRows(owner, count, width, worker, shared...)` consumes a `ByteBuf` that nobody reads, calls `worker(i, row, shared...)` for every `i < count`, and returns the owner. `row` is a `MutBytes` over the bytes from `i * width` up to `i * width + width`. Fire proves that `count * width` does not overflow and fits the buffer, and the worker's `requires` for every index and every row of that width. In the caller's proofs the buffer keeps its length; its bytes are unknown until you read them.
 - `parSum(count, worker, shared...)` calls `worker(i, shared...)` for every `i < count` and returns the sum of the results modulo 2^64. The sum is the same for any number of threads. Its value is unknown to the prover.
 - Up to four shared values follow the worker's name, here and in `parFor`. They are `u64`, `Bytes` or `View`. All workers read the same ones. Fire rejects a shared value that reads the owner itself.
-- Workers are ordinary definitions, with the rules of `parFor` below: they are total unless the caller is a `partial def`, use at most `Atomic`, `Files.Read`, `Io` and `Dir`, and the caller declares what they use. Threads start only if work remains after 50 microseconds.
+- Workers are ordinary definitions, with the rules of `parFor` below: they use at most `Atomic`, `Files.Read`, `Io` and `Dir`, and the caller declares what they use. Threads start only if work remains after 50 microseconds.
 
 `bench/check_parallel.py` checks the rejected programs, breaks accepted ones on purpose, and compares results with a Python model on x86-64, ARM64 and Windows.
 
@@ -246,7 +246,7 @@ def histogram(n: u64) : Buffer uses [Atomic]
 := parFor(buffer(16), n, tally)
 ```
 
-- `parFor(owner, n, worker, shared...)` consumes a unique, unborrowed owner, calls `worker(i, counters, shared...)` for every `i < n`, and returns the owner when all have finished. The calling thread starts alone and hands out blocks to as many threads as there are processors (at most 16) only if work remains after 50 microseconds, or on Linux if the pace so far predicts 40 more, so a small loop costs no threads and items may take very different times. On Linux these threads are reused by later loops. A loop inside a worker runs on that worker. A worker must not wait for another one: they may run one after the other. Pure ARM64 workers without shared values compile inline to frame-free `RangeFn` loops via `fire_heap_for_range`. The worker is a `(u64, Atomics, shared...) → u64` definition: total, or a `partial def` with loops of its own if the caller is a `partial def`. It uses at most `Atomic` and `Files.Read`, handles all `Files.*` errors locally, and requires the caller to declare every service the worker uses. Fire proves its requirements for every index below `n`.
+- `parFor(owner, n, worker, shared...)` consumes a unique, unborrowed owner, calls `worker(i, counters, shared...)` for every `i < n`, and returns the owner when all have finished. The calling thread starts alone and hands out blocks to as many threads as there are processors (at most 16) only if work remains after 50 microseconds, or on Linux if the pace so far predicts 40 more, so a small loop costs no threads and items may take very different times. On Linux these threads are reused by later loops. A loop inside a worker runs on that worker. A worker must not wait for another one: they may run one after the other. Pure ARM64 workers without shared values compile inline to frame-free `RangeFn` loops via `fire_heap_for_range`. The worker is a `(u64, Atomics, shared...) → u64` definition: a `def`, or a `partial def` with loops of its own. It uses at most `Atomic` and `Files.Read`, handles all `Files.*` errors locally, and requires the caller to declare every service the worker uses. Fire proves its requirements for every index below `n`.
 - `atomicAdd(c, i, x)`, `atomicSub(c, i, x)`, `atomicAnd(c, i, x)`, `atomicOr(c, i, x)`, `atomicXor(c, i, x)`, `atomicMax(c, i, x)`, `atomicMin(c, i, x)` and `atomicSwap(c, i, x)` update word `i` and return its previous value. Addition and subtraction wrap modulo 2^64. `atomicStore(c, i, x)` atomically stores `x` at word `i` and returns `x`. `atomicCas(c, i, expected, desired)` stores `desired` only if the word equals `expected` and returns the previous value, so it succeeded exactly when that equals `expected`. `atomicLoad(c, i)` reads the word. Every index needs a proof that `i < len(c)`.
 - `len(c)` and passing `c` to another `(…, Atomics)` function are allowed. `get`, `set`, `borrow`, storing or returning `Atomics`, and atomics in contracts or theorems are rejected. Every caller up to `#eval` declares `uses [Atomic]`.
 - Each operation compiles inline (and frame-free in registers on ARM64 when scalar) to sequentially consistent hardware instructions with no lock or runtime call: `LDADDAL`, `LDCLRAL`, `LDSETAL`, `LDEORAL`, `LDUMAXAL`, `LDUMINAL`, `SWPAL`, `CASAL`, `LDAR` and `STLR` on Apple Silicon (using zero-register writeback `xzr` on single pure discarded constant-index RMW workers), an `LDAXR`/`STLXR` loop (`STLR` for stores) on other ARM64 targets, and `XCHG`, `LOCK XADD` or `LOCK CMPXCHG` on x86-64.

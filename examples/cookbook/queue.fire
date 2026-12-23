@@ -10,8 +10,7 @@
 -- For the largest key first, push Bit.sub(0xffffffffffffffff, key).
 -- Cost: queuePush and queuePop O(log n), whatever the keys are; the others O(1).
 -- Memory: 16 to 32 bytes per pair. Limit: 10^12 pairs, queuePush leaves out more.
--- To use it, copy everything above the line "-- Example and test". A function that calls
--- queuePush or queuePop must be a `partial def`.
+-- To use it, copy everything above the line "-- Example and test".
 
 -- The pairs form a binary heap: pair i is in words 2i and 2i + 1 and is not
 -- smaller than pair (i - 1) / 2.

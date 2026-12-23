@@ -39,10 +39,10 @@ REJECTED = [
     ('escaping Atomics',
      'def w(c: Atomics) : Atomics := c',
      'a borrowed slice or View cannot escape its scope'),
-    ('A partial worker in a total definition',
-     'partial def w(i: u64, c: Atomics) : u64 := i\n'
-     'def f(n: u64) : Buffer uses [Atomic] := parFor(buffer(1), n, w)',
-     'it is total, unless the caller is a partial def'),
+    ('A theorem about a def with a partial worker',
+     'partial def w(i: u64) : u64 := i\n'
+     'def f(n: u64) : u64 := parSum(n, w)\ntheorem t(n: u64) : f(n) < 9 := by decide',
+     'a theorem, a contract or a package cannot call `f`'),
     ('pure worker',
      'def w(i: u64) : u64 := i\ndef h(n: u64) : Buffer uses [Atomic] := parFor(buffer(1), n, w)',
      'a parallel worker takes (u64, Atomics) for parFor'),

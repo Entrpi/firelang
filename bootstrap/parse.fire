@@ -46,7 +46,7 @@ partial def pTake():u64:=let t:=ce(50);if ce(t+2)=0 then aC(pos(t),"unexpected e
 partial def pEat(s:u64):bool:=if a6(ce(50),s)then let a:=pTake();true else false
 partial def pNeed(s:u64,a:u64):u64:=if a6(ce(50),s)then pTake()else aC(pos(ce(50)),a)
 partial def pKeyword(t:u64):bool:=a6(t,"def")||a6(t,"partial")||a6(t,"theorem")||a6(t,"requires")||a6(t,"ensures")||a6(t,"by")||a6(t,"decide")||a6(t,"u64")||a6(t,"nat")||a6(t,"bool")||a6(t,"true")||a6(t,"false")||a6(t,"if")||a6(t,"then")||a6(t,"else")||a6(t,"let")||(a4()&&a6(t,"while"))
-partial def pIde():u64:=let t:=ce(50);if ce(t+2)=1&&!pKeyword(t)then pTake()else if pKeyword(t)then faNam(pos(t),"`",toStr(t),"` is a reserved word; choose another name")else aC(pos(t),"expected an identifier")
+partial def pIde():u64:=let t:=ce(50);if ce(t+2)=1&&!pKeyword(t)then pTake()else if pKeyword(t)then faNam(pos(t),"`",toStr(t),if a6(t,"def")||a6(t,"partial")||a6(t,"theorem")then"` begins a definition, but the one before it is not complete: after ; or an operator comes an expression"else"` is a reserved word; choose another name")else aC(pos(t),"expected an identifier")
 -- A qualified global is one contiguous token. Locals, system names and
 -- method suffixes such as range(...).map(...) retain their old grammar.
 partial def pGlobal():u64:=let t:=pIde();if a4()||!a6(ce(50),".")||src(pos(ce(50))+1)=46 then t else let a:=pTake();let b:=pIde();if pos(a)!=pos(t)+ce(t+1)||pos(b)!=pos(a)+1 then aC(pos(a),"use package.member without spaces")else let c:=put(t+1,ce(51)-pos(t));t

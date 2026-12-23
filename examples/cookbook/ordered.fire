@@ -17,8 +17,7 @@
 -- can turn the tree into a list, and then each call takes O(n).
 -- Memory: 32 bytes per key; places of removed keys are used again, but none is given back.
 -- Limit: 5 * 10^11 keys, ordSet leaves out more.
--- To use it, copy everything above the line "-- Example and test". A function that calls
--- any of these but ordNew, ordSize, ordKey and ordVal must be a `partial def`.
+-- To use it, copy everything above the line "-- Example and test".
 
 -- Keys grow from left to right, and ordHash(key) falls from the root down. Different
 -- keys have different hashes, so the shape depends on the keys alone, not their order.

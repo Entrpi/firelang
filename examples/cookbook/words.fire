@@ -13,8 +13,7 @@
 -- Fast loops: a loop that only reads should take b: Bytes, then the calls are inlined.
 -- In a loop that changes v each call costs a few ns. To avoid that, test
 -- i < byteBufLen(v) / 8 and use byteBufGet64(v, i) and byteBufSet64(v, i, x).
--- To use it, copy everything above the line "-- Example and test". A function that calls
--- wordsMake or wordsLowerBound must be a `partial def`.
+-- To use it, copy everything above the line "-- Example and test".
 
 partial def wordsFill(v: MutBytes, i: u64, x: u64) : u64 :=
   if i >= byteLen(v) / 8 then 0
