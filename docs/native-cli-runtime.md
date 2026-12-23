@@ -151,7 +151,7 @@ All `Float.*` values are `u64` IEEE-754 binary64 bit patterns and require no cap
 
 ### 4.5 Wrapping `Bit.*` (`bootstrap/slice.fire`, `bootstrap/loop.fire`)
 
-Checked `+`/`*` must prove they fit in `u64`. Ops `136`–`144` are wrapping/bitwise and require no capability: `Bit.and`/`or`/`xor`/`shl`/`shr`, `ctz`, `Bit.add`/`sub`/`mul`. ARM64 `loopBit`/`cgBitEmit` emit `AND`/`ORR`/`EOR`/`ADD`/`SUB`/`MUL`/`LSLV`/`LSRV`; x64 uses `and`/`or`/`xor`/`add`/`sub`/`imul`/`shl`/`shr`. Immediate shifts below 64 become UBFM. The x64 scalar `IMUL` path uses REX.B so the saved right-hand register is the RM operand.
+Checked `+`/`*` must prove they fit in `u64`. Ops `136`–`144` are wrapping/bitwise and require no capability: `Bit.and`/`or`/`xor`/`shl`/`shr`, `ctz`, `Bit.add`/`sub`/`mul`. ARM64 `loopBit` emits `AND`/`ORR`/`EOR`/`ADD`/`SUB`/`MUL`/`LSLV`/`LSRV`; x64 uses `and`/`or`/`xor`/`add`/`sub`/`imul`/`shl`/`shr`. Immediate shifts below 64 become UBFM. The x64 scalar `IMUL` path uses REX.B so the saved right-hand register is the RM operand.
 
 All nine ops are pure (usable in `def`, `partial def`, `requires`, `ensures`, and `theorem`):
 

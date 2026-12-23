@@ -1,0 +1,374 @@
+import Std
+import Lean.Elab.Command
+import Lean.Util.CollectAxioms
+
+-- Model-level soundness of the general ARM64 path: `cgTry`, `cgLift`, `cgSpill` and `cgTail`
+-- in bootstrap/frame.fire, `cgInst` in bootstrap/generate.fire and `scalarFinish` in
+-- bootstrap/scalar.fire. The same evaluator as in register loops, `aB`, compiles the operations.
+--
+-- A variable has a home that nothing else writes: a register the callee preserves, or a slot
+-- of the frame. The invariants:
+--   1. `cgLift` loads the variables of a tree that live in slots into x8 and up, and `aB`
+--      starts above them. The value is the one of the tree, and no home changes.
+--   2. `scalarFinish` lets the last instruction write the target instead of a temporary, if no
+--      branch lands behind that instruction. Nothing reads the temporary afterwards: the
+--      records of what a register holds are empty here (`lRe` in `cgStart`).
+--   3. `cgSpill` leaves an operand for later only if no operand after it has a call.
+--   4. `cgTail` writes an argument to its home at once only if no later argument reads that
+--      home. The others wait in x0..x7, which `aB` does not use.
+-- The x86-64 back end computes every argument into a place of its own first. It then writes
+-- the homes one by one if no argument is the old value of another parameter (`xClash`).
+--
+-- The model does not cover the encoding of the instructions, nor Float values: there every
+-- operation rounds on its own, as `loopFloatD` does while cell 264 is not 0.
+set_option autoImplicit false
+set_option warningAsError true
+
+namespace Fire.GeneralPath
+
+abbrev File := Nat → Nat
+
+def set (m : File) (i v : Nat) : File := fun j => if j = i then v else m j
+
+inductive Expr where
+  | const (v : Nat)
+  | var (x : Nat)
+  | op (f : Nat → Nat → Nat) (a b : Expr)
+
+def Expr.value (env : File) : Expr → Nat
+  | .const v => v
+  | .var x => env x
+  | .op f a b => f (a.value env) (b.value env)
+
+def Expr.vars : Expr → List Nat
+  | .const _ => []
+  | .var x => [x]
+  | .op _ a b => a.vars ++ b.vars
+
+-- 1. Where a variable lives. Registers from `limit` on are homes, those below are temporaries.
+inductive Home where
+  | reg (r : Nat)
+  | slot (s : Nat)
+
+structure State where
+  reg : File
+  slot : File
+
+def read (s : State) : Home → Nat
+  | .reg r => s.reg r
+  | .slot k => s.slot k
+
+-- `cgLift`: each variable in a slot gets the next register. Its home is that register until `cgUndo`.
+def lift : List Nat → Nat → (Nat → Home) → State → Nat × (Nat → Home) × State
+  | [], r, h, s => (r, h, s)
+  | x :: xs, r, h, s =>
+    match h x with
+    | .reg _ => lift xs r h s
+    | .slot k => lift xs (r + 1) (fun y => if y = x then .reg r else h y) { s with reg := set s.reg r (s.slot k) }
+
+-- `aB`: the result is in the register of a variable, or in r. The second operand starts
+-- above the first one.
+def eval (h : Nat → Home) : Expr → Nat → State → Nat × State
+  | .const v, r, s => (r, { s with reg := set s.reg r v })
+  | .var x, r, s => match h x with
+    | .reg q => (q, s)
+    | .slot _ => (r, s)
+  | .op f a b, r, s =>
+    let u := eval h a r s
+    let w := eval h b (r + 1) u.2
+    (r, { w.2 with reg := set w.2.reg r (f (w.2.reg u.1) (w.2.reg w.1)) })
+
+-- Registers that a tree may need; `loopFull` gives up before `aB` leaves the temporaries.
+def Expr.size : Expr → Nat
+  | .const _ => 1
+  | .var _ => 1
+  | .op _ a b => 1 + a.size + b.size
+
+theorem value_congr (env env' : File) (e : Expr) (h : ∀ x ∈ e.vars, env x = env' x) : e.value env = e.value env' := by
+  induction e with
+  | const v => rfl
+  | var x => exact h x (by simp [Expr.vars])
+  | op f a b iha ihb =>
+    simp only [Expr.vars, List.mem_append] at h
+    simp only [Expr.value]
+    rw [iha (fun x hx => h x (.inl hx)), ihb (fun x hx => h x (.inr hx))]
+
+-- Every register that is a home is a temporary below r or one that is preserved.
+def Fits (limit r : Nat) (h : Nat → Home) : Prop := ∀ x q, h x = .reg q → q < r ∨ limit ≤ q
+
+theorem eval_sound (limit : Nat) (h : Nat → Home) (env : File) (e : Expr) (r : Nat) (s : State)
+    (fits : Fits limit r h) (regs : ∀ x ∈ e.vars, ∃ q, h x = .reg q)
+    (holds : ∀ x q, h x = .reg q → s.reg q = env x) (room : r + e.size ≤ limit) :
+    (eval h e r s).2.reg (eval h e r s).1 = e.value env ∧
+    ((eval h e r s).1 ≤ r ∨ limit ≤ (eval h e r s).1) ∧
+    (eval h e r s).2.slot = s.slot ∧
+    ∀ q, q < r ∨ limit ≤ q → (eval h e r s).2.reg q = s.reg q := by
+  induction e generalizing r s with
+  | const v =>
+    simp only [Expr.size] at room
+    refine ⟨by simp [eval, set, Expr.value], .inl (by simp [eval]), rfl, fun q hq => ?_⟩
+    simp only [eval, set]; rw [ite_eq_right (by omega)]
+  | var x =>
+    obtain ⟨q, hq⟩ := regs x (by simp [Expr.vars])
+    simp only [eval, hq]
+    exact ⟨holds x q hq, (fits x q hq).imp (by omega) id, trivial, fun _ _ => trivial⟩
+  | op f a b iha ihb =>
+    simp only [Expr.size] at room
+    simp only [Expr.vars, List.mem_append] at regs
+    obtain ⟨va, pa, sa, ka⟩ := iha r s fits (fun x hx => regs x (.inl hx)) holds (by omega)
+    obtain ⟨vb, pb, sb, kb⟩ := ihb (r + 1) (eval h a r s).2
+      (fun x q hq => (fits x q hq).imp (by omega) id) (fun x hx => regs x (.inr hx))
+      (fun x q hq => by rw [ka q (fits x q hq)]; exact holds x q hq) (by omega)
+    refine ⟨?_, .inl (by simp [eval]), by simp only [eval]; rw [sb, sa], fun q hq => ?_⟩
+    · simp only [eval, set, Expr.value, ite_true]
+      rw [kb _ (pa.imp (by omega) id), va, vb]
+    · simp only [eval, set]
+      rw [ite_eq_right (by omega), kb q (hq.imp (by omega) id), ka q hq]
+
+theorem lift_sound (limit : Nat) (env : File) (xs : List Nat) (r : Nat) (h : Nat → Home) (s : State)
+    (fits : Fits limit r h) (holds : ∀ x, read s (h x) = env x) (room : r + xs.length ≤ limit) :
+    let t := lift xs r h s
+    r ≤ t.1 ∧ t.1 ≤ r + xs.length ∧ Fits limit t.1 t.2.1 ∧ (∀ x, read t.2.2 (t.2.1 x) = env x) ∧
+    (∀ x q, h x = .reg q → t.2.1 x = .reg q) ∧ (∀ x ∈ xs, ∃ q, t.2.1 x = .reg q) ∧
+    t.2.2.slot = s.slot ∧ ∀ q, q < r ∨ limit ≤ q → t.2.2.reg q = s.reg q := by
+  induction xs generalizing r h s with
+  | nil => simp [lift, fits, holds]
+  | cons x xs ih =>
+    simp only [List.length_cons] at room
+    cases hx : h x with
+    | reg p =>
+      obtain ⟨a, b, c, d, e, f, g, k⟩ := ih r h s fits holds (by omega)
+      simp only [lift, hx, List.length_cons]
+      refine ⟨a, by omega, c, d, e, ?_, g, k⟩
+      intro y hy
+      rcases List.mem_cons.1 hy with rfl | hy
+      · exact ⟨p, e _ _ hx⟩
+      · exact f y hy
+    | slot j =>
+      have fits' : Fits limit (r + 1) (fun y => if y = x then .reg r else h y) := by
+        intro y q hq
+        by_cases e : y = x
+        · simp [e] at hq; omega
+        · simp [e] at hq; exact (fits y q hq).imp (by omega) id
+      have holds' : ∀ y, read { s with reg := set s.reg r (s.slot j) } (if y = x then .reg r else h y) = env y := by
+        intro y
+        by_cases e : y = x
+        · subst e; have := holds y; rw [hx] at this; simpa [read, set] using this
+        · rw [ite_eq_right e, ← holds y]
+          cases hy : h y with
+          | slot _ => rfl
+          | reg q => have := fits y q hy; simp only [read, set]; rw [ite_eq_right (by omega)]
+      obtain ⟨a, b, c, d, e, f, g, k⟩ := ih (r + 1) _ _ fits' holds' (by omega)
+      simp only [lift, hx, List.length_cons]
+      refine ⟨by omega, by omega, c, d, ?_, ?_, g, ?_⟩
+      · intro y q hq
+        refine e y q ?_
+        rw [ite_eq_right (by intro h'; rw [h', hx] at hq; cases hq)]; exact hq
+      · intro y hy
+        rcases List.mem_cons.1 hy with rfl | hy
+        · exact ⟨r, e _ r (by simp)⟩
+        · exact f y hy
+      · intro q hq
+        rw [k q (hq.imp (by omega) id)]; simp only [set]; rw [ite_eq_right (by omega)]
+
+-- `cgTry`: the result has the value of the tree, and every home still holds its variable.
+theorem tree_sound (limit : Nat) (env : File) (e : Expr) (r : Nat) (h : Nat → Home) (s : State)
+    (homes : ∀ x q, h x = .reg q → limit ≤ q) (holds : ∀ x, read s (h x) = env x)
+    (room : r + e.vars.length + e.size ≤ limit) :
+    let t := lift e.vars r h s
+    let u := eval t.2.1 e t.1 t.2.2
+    u.2.reg u.1 = e.value env ∧ ∀ x, read u.2 (h x) = env x := by
+  obtain ⟨a, b, c, d, _, f, g, k⟩ := lift_sound limit env e.vars r h s (fun x q hq => .inr (homes x q hq)) holds (by omega)
+  obtain ⟨v, _, sl, kp⟩ := eval_sound limit (lift e.vars r h s).2.1 env e (lift e.vars r h s).1 (lift e.vars r h s).2.2 c f
+    (fun x q hq => by have := d x; rw [hq] at this; exact this) (by omega)
+  refine ⟨v, fun x => ?_⟩
+  rw [← holds x]
+  cases hx : h x with
+  | slot j => simp only [read]; rw [sl, g]
+  | reg q => simp only [read]; rw [kp q (.inr (homes x q hx)), k q (.inr (homes x q hx))]
+
+-- 2. An instruction writes one register. The last one computes b, and then d takes the value of b.
+structure Instr where
+  dst : Nat
+  val : File → Nat
+
+def step (m : File) (i : Instr) : File := set m i.dst (i.val m)
+def runAll (l : List Instr) (m : File) : File := l.foldl step m
+def move (d b : Nat) : Instr := { dst := d, val := fun m => m b }
+
+theorem finish_sound (pre : List Instr) (last : Instr) (d : Nat) (m : File) :
+    ∀ q, q ≠ last.dst ∨ q = d → runAll (pre ++ [{ last with dst := d }]) m q = runAll (pre ++ [last, move d last.dst]) m q := by
+  intro q hq
+  simp only [runAll, List.foldl_append, List.foldl_cons, List.foldl_nil, step, move, set]
+  by_cases e : q = d
+  · simp [e]
+  · have : q ≠ last.dst := by exact hq.resolve_right e
+    simp [e, this]
+
+-- 3. An operand is a variable or constant, or work that may change memory.
+inductive Operand (Mem : Type) where
+  | fixed (v : Nat)
+  | work (run : Mem → Nat × Mem) (calls : Bool)
+
+variable {Mem : Type}
+
+def inOrder : List (Operand Mem) → Mem → List Nat × Mem
+  | [], m => ([], m)
+  | .fixed v :: l, m => (v :: (inOrder l m).1, (inOrder l m).2)
+  | .work f _ :: l, m => ((f m).1 :: (inOrder l (f m).2).1, (inOrder l (f m).2).2)
+
+def Operand.quiet : Operand Mem → Bool
+  | .fixed _ => true
+  | .work _ calls => !calls
+
+-- `cgSpill`; `List.all quiet` is `cgAll`. Returns the operands that are left and the memory.
+def spill : List (Operand Mem) → Mem → List (Operand Mem) × Mem
+  | [], m => ([], m)
+  | .fixed v :: l, m => (.fixed v :: (spill l m).1, (spill l m).2)
+  | .work f c :: l, m =>
+    if (Operand.work f c :: l).all Operand.quiet then (.work f c :: (spill l m).1, (spill l m).2)
+    else (.fixed (f m).1 :: (spill l (f m).2).1, (spill l (f m).2).2)
+
+theorem spill_quiet (l : List (Operand Mem)) (m : Mem) (h : l.all Operand.quiet = true) : spill l m = (l, m) := by
+  induction l with
+  | nil => rfl
+  | cons o l ih =>
+    have t : l.all Operand.quiet = true := by simp only [List.all_cons, Bool.and_eq_true] at h; exact h.2
+    cases o with
+    | fixed v => simp only [spill, ih t]
+    | work f c => simp only [spill, h, ite_true, ih t]
+
+-- The values and the memory are those of the order from left to right, and no call is left.
+theorem spill_sound (l : List (Operand Mem)) (m : Mem) :
+    inOrder (spill l m).1 (spill l m).2 = inOrder l m ∧ (spill l m).1.all Operand.quiet = true := by
+  induction l generalizing m with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons o l ih =>
+    cases o with
+    | fixed v => obtain ⟨a, b⟩ := ih m; exact ⟨by simp only [spill, inOrder, a], by simp [spill, Operand.quiet, b]⟩
+    | work f c =>
+      by_cases h : (Operand.work f c :: l).all Operand.quiet = true
+      · rw [spill_quiet _ m h]; exact ⟨rfl, h⟩
+      · obtain ⟨a, b⟩ := ih (f m).2
+        exact ⟨by simp only [spill, h, inOrder, a, Bool.false_eq_true, ite_false], by simp [spill, h, Operand.quiet, b]⟩
+
+-- 4. `cgTail`: homes and arguments. The variables of an argument are the homes it reads.
+def tail : List (Nat × Expr) → File → File
+  | [], m => m
+  | (h, e) :: l, m =>
+    if l.any (fun a => a.2.vars.contains h) then set (tail l m) h (e.value m) else tail l (set m h (e.value m))
+
+theorem tail_other (l : List (Nat × Expr)) (m : File) (x : Nat) (h : x ∉ l.map Prod.fst) : tail l m x = m x := by
+  induction l generalizing m with
+  | nil => rfl
+  | cons a l ih =>
+    simp only [List.map_cons, List.mem_cons, not_or] at h
+    simp only [tail]
+    split
+    · simp only [set]; rw [ite_eq_right h.1]; exact ih m h.2
+    · rw [ih _ h.2]; simp only [set]; rw [ite_eq_right h.1]
+
+theorem tail_sound (l : List (Nat × Expr)) (m : File) (distinct : (l.map Prod.fst).Nodup) :
+    ∀ a ∈ l, tail l m a.1 = a.2.value m := by
+  induction l generalizing m with
+  | nil => intro a h; simp at h
+  | cons b l ih =>
+    simp only [List.map_cons, List.nodup_cons] at distinct
+    intro a ha
+    simp only [tail]
+    split
+    · rcases List.mem_cons.1 ha with rfl | ha
+      · simp [set]
+      · have : a.1 ≠ b.1 := fun e => distinct.1 (e ▸ List.mem_map_of_mem ha)
+        simp only [set]; rw [ite_eq_right this]; exact ih m distinct.2 a ha
+    · rename_i free
+      rcases List.mem_cons.1 ha with rfl | ha
+      · rw [tail_other _ _ _ distinct.1]; simp [set]
+      · rw [ih _ distinct.2 a ha]
+        refine value_congr _ _ _ (fun x hx => ?_)
+        have : x ≠ b.1 := by
+          intro e; subst e
+          exact free (List.any_eq_true.2 ⟨a, ha, by simpa using hx⟩)
+        simp only [set]; rw [ite_eq_right this]
+
+-- x86-64, `xRebind`: homes and the places of the new values, from the last to the first.
+def rebind : List (Nat × Nat) → File → File
+  | [], m => m
+  | (h, s) :: l, m => set (rebind l m) h (rebind l m s)
+
+theorem rebind_other (l : List (Nat × Nat)) (m : File) (x : Nat) (h : x ∉ l.map Prod.fst) : rebind l m x = m x := by
+  induction l with
+  | nil => rfl
+  | cons a l ih =>
+    simp only [List.map_cons, List.mem_cons, not_or] at h
+    simp only [rebind, set]; rw [ite_eq_right h.1]; exact ih h.2
+
+theorem rebind_sound (l : List (Nat × Nat)) (m : File) (distinct : (l.map Prod.fst).Nodup)
+    (clash : ∀ a ∈ l, a.2 = a.1 ∨ a.2 ∉ l.map Prod.fst) : ∀ a ∈ l, rebind l m a.1 = m a.2 := by
+  induction l with
+  | nil => intro a h; simp at h
+  | cons b l ih =>
+    simp only [List.map_cons, List.nodup_cons, List.mem_cons, not_or] at distinct clash
+    intro a ha
+    simp only [rebind, set]
+    rcases List.mem_cons.1 ha with rfl | ha
+    · rw [ite_eq_left rfl]
+      rcases clash a (.inl rfl) with e | e
+      · rw [e]; exact rebind_other _ _ _ distinct.1
+      · exact rebind_other _ _ _ e.2
+    · have : a.1 ≠ b.1 := fun e => distinct.1 (e ▸ List.mem_map_of_mem ha)
+      rw [ite_eq_right this]
+      exact ih distinct.2 (fun a ha => (clash a (.inr ha)).imp id And.right) a ha
+
+-- x8 is loaded with one variable, and the evaluator begins at x8 too.
+theorem lift_overlap_counterexample :
+    ∃ (e : Expr) (h : Nat → Home) (s : State), let t := lift e.vars 8 h s
+      let u := eval t.2.1 e 8 t.2.2
+      u.2.reg u.1 ≠ e.value s.slot :=
+  ⟨.op (· - ·) (.op (· + ·) (.var 0) (.const 1)) (.var 0), .slot, { reg := fun _ => 0, slot := fun _ => 7 }, by decide⟩
+
+-- Both arms of an `if` leave their value in x8, and the first one jumps behind the last
+-- instruction of the second one. That instruction now writes x0, so the first value is lost.
+theorem finish_branch_counterexample :
+    ∃ (first : Bool) (m : File), let one : Instr := ⟨8, fun _ => 1⟩
+      let two : Instr := ⟨8, fun _ => 2⟩
+      (if first then runAll [one] m else runAll [{ two with dst := 0 }] m) 0
+        ≠ runAll [move 0 8] (if first then runAll [one] m else runAll [two] m) 0 :=
+  ⟨true, fun _ => 0, by decide⟩
+
+-- Somebody still expects the value in the temporary.
+theorem finish_record_counterexample :
+    ∃ (m : File), let last : Instr := ⟨8, fun _ => 1⟩
+      runAll [{ last with dst := 0 }] m 8 ≠ runAll [last, move 0 8] m 8 :=
+  ⟨fun _ => 0, by decide⟩
+
+-- f(load(p), store(p)) where only the operand itself is asked for calls: the load comes last.
+theorem spill_order_counterexample :
+    ∃ (load store : Operand Nat) (m : Nat), load.quiet = true ∧ store.quiet = false ∧
+      (inOrder [load] (inOrder [store] m).2).1 ≠ (inOrder [load, store] m).1.take 1 :=
+  ⟨.work (fun m => (m, m)) false, .work (fun _ => (0, 5)) true, 1, by decide⟩
+
+-- go(y, x) with each argument written to its home at once.
+theorem tail_swap_counterexample :
+    ∃ (m : File), let one := set m 19 (m 20)
+      set one 20 (one 19) 20 ≠ m 19 :=
+  ⟨fun x => x, by decide⟩
+
+theorem rebind_clash_counterexample :
+    ∃ (m : File), rebind [(1, 2), (2, 1)] m 1 ≠ m 2 :=
+  ⟨fun x => x, by decide⟩
+
+def auditAll : Lean.Elab.Command.CommandElabM Unit := do
+  let thms := [``value_congr, ``eval_sound, ``lift_sound, ``tree_sound, ``finish_sound, ``spill_quiet, ``spill_sound,
+    ``tail_other, ``tail_sound, ``rebind_other, ``rebind_sound, ``lift_overlap_counterexample, ``finish_branch_counterexample,
+    ``finish_record_counterexample, ``spill_order_counterexample, ``tail_swap_counterexample, ``rebind_clash_counterexample]
+  for name in thms do
+    let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"
+    for ax in ← Lean.collectAxioms name do
+      unless #[``propext, ``Classical.choice, ``Quot.sound].contains ax do
+        throwError "{name} depends on forbidden axiom {ax}"
+  Lean.logInfo m!"Fire.GeneralPath: audited {thms.length} theorems"
+
+run_cmd auditAll
+
+end Fire.GeneralPath

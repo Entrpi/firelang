@@ -1,4 +1,4 @@
-"""Test ARM64 cgBinary immediate folding and cgInvoke memory offset folding."""
+"""Test the folding of immediates and memory offsets on the general ARM64 path."""
 import argparse
 from pathlib import Path
 import platform
@@ -85,7 +85,7 @@ def check(compiler=FIREC):
         raise RuntimeError('check_frame_fold.py requires macOS arm64')
     with tempfile.TemporaryDirectory(prefix='fire-frame-fold-') as scratch:
         verify_arm64(compiler, Path(scratch))
-    print('PASS: ARM64 cgBinary immediate folding and cgInvoke memory offset folding verified')
+    print('PASS: folding of immediates and memory offsets on the general ARM64 path verified')
 
 
 if __name__ == '__main__':
