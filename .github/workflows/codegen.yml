@@ -50,6 +50,9 @@ jobs:
       - name: Ways out of a loop in x86-64 registers, with each rule broken in turn
         if: ${{ !cancelled() }}
         run: python3 -B bench/check_exit_arms.py
+      - name: Rotations from two shifts, with each condition broken in turn
+        if: ${{ !cancelled() }}
+        run: python3 -B bench/check_rotate.py
       - name: Parallel rows and sums, with accepted programs broken in turn
         if: ${{ !cancelled() }}
         run: python3 -B bench/check_parallel.py

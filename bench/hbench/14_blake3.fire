@@ -15,10 +15,14 @@
 --     Here a round writes each word to its new place in the next 64 bytes when it
 --     reads it. This also happens in round 6, where C does not permute.
 --   * out[8..16] is computed and not used, as in the C source. gcc drops it.
---   * 32-bit words are held in u64. Fire has no rotate operation: x rotated right by
---     n is the high half of x * (2^(64 - n) + 2^(32 - n)).
+--   * 32-bit words are held in u64.
 -- The compressions, their inputs and their order are those of C. As in C, FLAG_ROOT is
 -- never set, because total_chunks has been shifted by the time the stack is empty.
+
+-- A clean 32-bit x rotated right by n.
+def ror(x: u64, n: u64) : u64
+  requires n > 0 && n < 32
+:= Bit.or(Bit.shr(x, n), Bit.shl(x, 32 - n)) % 4294967296
 
 -- st for the first block of a chunk (flags = 1) or for a parent (4 or 12). cv := IV.
 def start(s: MutBytes, counter: u64, flags: u64) : u64
@@ -71,11 +75,10 @@ def feed(s: MutBytes, p: u64) : u64
 
 -- One step is one round, with its message at p. The message of round r of block b is
 -- at 64 + b * 512 + r * 64. The step at a multiple of 512 ends the compression.
--- r12 and r8 are the factors that rotate by 12 and by 8.
-partial def rounds(s: MutBytes, p: u64, r12: u64, r8: u64) : u64
+partial def rounds(s: MutBytes, p: u64) : u64
   requires byteLen(s) = 10056
 := if p > 8192 then 0
-   else if p % 512 = 0 then let f := feed(s, p); rounds(s, p + 64, r12, r8)
+   else if p % 512 = 0 then let f := feed(s, p); rounds(s, p + 64)
    else
    -- b, the row that the next G waits for, stays in lets for the whole round.
    let b0_0 := byteGet32(s, 16);
@@ -86,127 +89,127 @@ partial def rounds(s: MutBytes, p: u64, r12: u64, r8: u64) : u64
    let m0 := byteGet32(s, p);
    let v5 := byteSet32(s, p + 84, m0);
    let a0_1 := (byteGet32(s, 0) + m0 + b0_0) % 4294967296;
-   let d0_1 := Bit.shr(Bit.mul(Bit.xor(byteGet32(s, 48), a0_1), 281474976776192), 32);
+   let d0_1 := ror(Bit.xor(byteGet32(s, 48), a0_1), 16);
    let c0_1 := (byteGet32(s, 32) + d0_1) % 4294967296;
-   let b0_1 := Bit.shr(Bit.mul(Bit.xor(b0_0, c0_1), r12), 32);
+   let b0_1 := ror(Bit.xor(b0_0, c0_1), 12);
    let v8 := byteSet32(s, p + 96, byteGet32(s, p + 4));
    let a0_2 := Bit.add(Bit.add(byteGet32(s, p + 4), a0_1), b0_1);
    let s0 := byteSet32(s, 0, a0_2);
-   let d0_2 := Bit.shr(Bit.mul(Bit.xor(Bit.and(a0_2, 4294967295), d0_1), r8), 32);
+   let d0_2 := ror(Bit.xor(Bit.and(a0_2, 4294967295), d0_1), 8);
    let s1 := byteSet32(s, 48, d0_2);
    let c0_2 := (c0_1 + d0_2) % 4294967296;
    let s2 := byteSet32(s, 32, c0_2);
-   let b0_2 := Bit.shr(Bit.mul(Bit.xor(b0_1, c0_2), 144115188109410304), 32);
+   let b0_2 := ror(Bit.xor(b0_1, c0_2), 7);
    -- G(1, 5, 9, 13)
    let m2 := byteGet32(s, p + 8);
    let v0 := byteSet32(s, p + 64, m2);
    let a1_1 := (byteGet32(s, 4) + m2 + b1_0) % 4294967296;
-   let d1_1 := Bit.shr(Bit.mul(Bit.xor(byteGet32(s, 52), a1_1), 281474976776192), 32);
+   let d1_1 := ror(Bit.xor(byteGet32(s, 52), a1_1), 16);
    let c1_1 := (byteGet32(s, 36) + d1_1) % 4294967296;
-   let b1_1 := Bit.shr(Bit.mul(Bit.xor(b1_0, c1_1), r12), 32);
+   let b1_1 := ror(Bit.xor(b1_0, c1_1), 12);
    let v2 := byteSet32(s, p + 72, byteGet32(s, p + 12));
    let a1_2 := Bit.add(Bit.add(byteGet32(s, p + 12), a1_1), b1_1);
    let s3 := byteSet32(s, 4, a1_2);
-   let d1_2 := Bit.shr(Bit.mul(Bit.xor(Bit.and(a1_2, 4294967295), d1_1), r8), 32);
+   let d1_2 := ror(Bit.xor(Bit.and(a1_2, 4294967295), d1_1), 8);
    let s4 := byteSet32(s, 52, d1_2);
    let c1_2 := (c1_1 + d1_2) % 4294967296;
    let s5 := byteSet32(s, 36, c1_2);
-   let b1_2 := Bit.shr(Bit.mul(Bit.xor(b1_1, c1_2), 144115188109410304), 32);
+   let b1_2 := ror(Bit.xor(b1_1, c1_2), 7);
    -- G(2, 6, 10, 14)
    let m4 := byteGet32(s, p + 16);
    let v6 := byteSet32(s, p + 88, m4);
    let a2_1 := (byteGet32(s, 8) + m4 + b2_0) % 4294967296;
-   let d2_1 := Bit.shr(Bit.mul(Bit.xor(byteGet32(s, 56), a2_1), 281474976776192), 32);
+   let d2_1 := ror(Bit.xor(byteGet32(s, 56), a2_1), 16);
    let c2_1 := (byteGet32(s, 40) + d2_1) % 4294967296;
-   let b2_1 := Bit.shr(Bit.mul(Bit.xor(b2_0, c2_1), r12), 32);
+   let b2_1 := ror(Bit.xor(b2_0, c2_1), 12);
    let v11 := byteSet32(s, p + 108, byteGet32(s, p + 20));
    let a2_2 := Bit.add(Bit.add(byteGet32(s, p + 20), a2_1), b2_1);
    let s6 := byteSet32(s, 8, a2_2);
-   let d2_2 := Bit.shr(Bit.mul(Bit.xor(Bit.and(a2_2, 4294967295), d2_1), r8), 32);
+   let d2_2 := ror(Bit.xor(Bit.and(a2_2, 4294967295), d2_1), 8);
    let s7 := byteSet32(s, 56, d2_2);
    let c2_2 := (c2_1 + d2_2) % 4294967296;
    let s8 := byteSet32(s, 40, c2_2);
-   let b2_2 := Bit.shr(Bit.mul(Bit.xor(b2_1, c2_2), 144115188109410304), 32);
+   let b2_2 := ror(Bit.xor(b2_1, c2_2), 7);
    -- G(3, 7, 11, 15)
    let m6 := byteGet32(s, p + 24);
    let v1 := byteSet32(s, p + 68, m6);
    let a3_1 := (byteGet32(s, 12) + m6 + b3_0) % 4294967296;
-   let d3_1 := Bit.shr(Bit.mul(Bit.xor(byteGet32(s, 60), a3_1), 281474976776192), 32);
+   let d3_1 := ror(Bit.xor(byteGet32(s, 60), a3_1), 16);
    let c3_1 := (byteGet32(s, 44) + d3_1) % 4294967296;
-   let b3_1 := Bit.shr(Bit.mul(Bit.xor(b3_0, c3_1), r12), 32);
+   let b3_1 := ror(Bit.xor(b3_0, c3_1), 12);
    let v4 := byteSet32(s, p + 80, byteGet32(s, p + 28));
    let a3_2 := Bit.add(Bit.add(byteGet32(s, p + 28), a3_1), b3_1);
    let s9 := byteSet32(s, 12, a3_2);
-   let d3_2 := Bit.shr(Bit.mul(Bit.xor(Bit.and(a3_2, 4294967295), d3_1), r8), 32);
+   let d3_2 := ror(Bit.xor(Bit.and(a3_2, 4294967295), d3_1), 8);
    let s10 := byteSet32(s, 60, d3_2);
    let c3_2 := (c3_1 + d3_2) % 4294967296;
    let s11 := byteSet32(s, 44, c3_2);
-   let b3_2 := Bit.shr(Bit.mul(Bit.xor(b3_1, c3_2), 144115188109410304), 32);
+   let b3_2 := ror(Bit.xor(b3_1, c3_2), 7);
    -- G(0, 5, 10, 15)
    let m8 := byteGet32(s, p + 32);
    let v15 := byteSet32(s, p + 124, m8);
    let a0_3 := (byteGet32(s, 0) + m8 + b1_2) % 4294967296;
-   let d3_3 := Bit.shr(Bit.mul(Bit.xor(byteGet32(s, 60), a0_3), 281474976776192), 32);
+   let d3_3 := ror(Bit.xor(byteGet32(s, 60), a0_3), 16);
    let c2_3 := (byteGet32(s, 40) + d3_3) % 4294967296;
-   let b1_3 := Bit.shr(Bit.mul(Bit.xor(b1_2, c2_3), r12), 32);
+   let b1_3 := ror(Bit.xor(b1_2, c2_3), 12);
    let v12 := byteSet32(s, p + 112, byteGet32(s, p + 36));
    let a0_4 := Bit.add(Bit.add(byteGet32(s, p + 36), a0_3), b1_3);
    let s12 := byteSet32(s, 0, a0_4);
-   let d3_4 := Bit.shr(Bit.mul(Bit.xor(Bit.and(a0_4, 4294967295), d3_3), r8), 32);
+   let d3_4 := ror(Bit.xor(Bit.and(a0_4, 4294967295), d3_3), 8);
    let s13 := byteSet32(s, 60, d3_4);
    let c2_4 := (c2_3 + d3_4) % 4294967296;
    let s14 := byteSet32(s, 40, c2_4);
-   let b1_4 := Bit.shr(Bit.mul(Bit.xor(b1_3, c2_4), 144115188109410304), 32);
+   let b1_4 := ror(Bit.xor(b1_3, c2_4), 7);
    -- G(1, 6, 11, 12)
    let m10 := byteGet32(s, p + 40);
    let v3 := byteSet32(s, p + 76, m10);
    let a1_3 := (byteGet32(s, 4) + m10 + b2_2) % 4294967296;
-   let d0_3 := Bit.shr(Bit.mul(Bit.xor(byteGet32(s, 48), a1_3), 281474976776192), 32);
+   let d0_3 := ror(Bit.xor(byteGet32(s, 48), a1_3), 16);
    let c3_3 := (byteGet32(s, 44) + d0_3) % 4294967296;
-   let b2_3 := Bit.shr(Bit.mul(Bit.xor(b2_2, c3_3), r12), 32);
+   let b2_3 := ror(Bit.xor(b2_2, c3_3), 12);
    let v9 := byteSet32(s, p + 100, byteGet32(s, p + 44));
    let a1_4 := Bit.add(Bit.add(byteGet32(s, p + 44), a1_3), b2_3);
    let s15 := byteSet32(s, 4, a1_4);
-   let d0_4 := Bit.shr(Bit.mul(Bit.xor(Bit.and(a1_4, 4294967295), d0_3), r8), 32);
+   let d0_4 := ror(Bit.xor(Bit.and(a1_4, 4294967295), d0_3), 8);
    let s16 := byteSet32(s, 48, d0_4);
    let c3_4 := (c3_3 + d0_4) % 4294967296;
    let s17 := byteSet32(s, 44, c3_4);
-   let b2_4 := Bit.shr(Bit.mul(Bit.xor(b2_3, c3_4), 144115188109410304), 32);
+   let b2_4 := ror(Bit.xor(b2_3, c3_4), 7);
    -- G(2, 7, 8, 13)
    let m12 := byteGet32(s, p + 48);
    let v10 := byteSet32(s, p + 104, m12);
    let a2_3 := (byteGet32(s, 8) + m12 + b3_2) % 4294967296;
-   let d1_3 := Bit.shr(Bit.mul(Bit.xor(byteGet32(s, 52), a2_3), 281474976776192), 32);
+   let d1_3 := ror(Bit.xor(byteGet32(s, 52), a2_3), 16);
    let c0_3 := (byteGet32(s, 32) + d1_3) % 4294967296;
-   let b3_3 := Bit.shr(Bit.mul(Bit.xor(b3_2, c0_3), r12), 32);
+   let b3_3 := ror(Bit.xor(b3_2, c0_3), 12);
    let v7 := byteSet32(s, p + 92, byteGet32(s, p + 52));
    let a2_4 := Bit.add(Bit.add(byteGet32(s, p + 52), a2_3), b3_3);
    let s18 := byteSet32(s, 8, a2_4);
-   let d1_4 := Bit.shr(Bit.mul(Bit.xor(Bit.and(a2_4, 4294967295), d1_3), r8), 32);
+   let d1_4 := ror(Bit.xor(Bit.and(a2_4, 4294967295), d1_3), 8);
    let s19 := byteSet32(s, 52, d1_4);
    let c0_4 := (c0_3 + d1_4) % 4294967296;
    let s20 := byteSet32(s, 32, c0_4);
-   let b3_4 := Bit.shr(Bit.mul(Bit.xor(b3_3, c0_4), 144115188109410304), 32);
+   let b3_4 := ror(Bit.xor(b3_3, c0_4), 7);
    -- G(3, 4, 9, 14)
    let m14 := byteGet32(s, p + 56);
    let v13 := byteSet32(s, p + 116, m14);
    let a3_3 := (byteGet32(s, 12) + m14 + b0_2) % 4294967296;
-   let d2_3 := Bit.shr(Bit.mul(Bit.xor(byteGet32(s, 56), a3_3), 281474976776192), 32);
+   let d2_3 := ror(Bit.xor(byteGet32(s, 56), a3_3), 16);
    let c1_3 := (byteGet32(s, 36) + d2_3) % 4294967296;
-   let b0_3 := Bit.shr(Bit.mul(Bit.xor(b0_2, c1_3), r12), 32);
+   let b0_3 := ror(Bit.xor(b0_2, c1_3), 12);
    let v14 := byteSet32(s, p + 120, byteGet32(s, p + 60));
    let a3_4 := Bit.add(Bit.add(byteGet32(s, p + 60), a3_3), b0_3);
    let s21 := byteSet32(s, 12, a3_4);
-   let d2_4 := Bit.shr(Bit.mul(Bit.xor(Bit.and(a3_4, 4294967295), d2_3), r8), 32);
+   let d2_4 := ror(Bit.xor(Bit.and(a3_4, 4294967295), d2_3), 8);
    let s22 := byteSet32(s, 56, d2_4);
    let c1_4 := (c1_3 + d2_4) % 4294967296;
    let s23 := byteSet32(s, 36, c1_4);
-   let b0_4 := Bit.shr(Bit.mul(Bit.xor(b0_3, c1_4), 144115188109410304), 32);
+   let b0_4 := ror(Bit.xor(b0_3, c1_4), 7);
    let t0 := byteSet32(s, 16, b0_4);
    let t1 := byteSet32(s, 20, b1_4);
    let t2 := byteSet32(s, 24, b2_4);
    let t3 := byteSet32(s, 28, b3_4);
-   rounds(s, p + 64, r12, r8)
+   rounds(s, p + 64)
 
 -- The words of a chunk's blocks, from the block at byte b on.
 partial def load(s: MutBytes, buf: Bytes, b: u64, p: u64) : u64
@@ -238,7 +241,7 @@ partial def merge(s: MutBytes, total: u64, top: u64) : u64
    let m6 := byteSet64(s, 7792, byteGet64(s, 16));
    let m7 := byteSet64(s, 7800, byteGet64(s, 24));
    let i := start(s, 0, if total = 131072 && top = 1 then 12 else 4);
-   let r := rounds(s, 7744, 4503599628419072, 72057594054705152);
+   let r := rounds(s, 7744);
    merge(s, total / 2, top - 1)
 
 -- 128 passes over buf. n is chunk_counter, top is stack_len.
@@ -247,7 +250,7 @@ partial def tree(s: MutBytes, buf: Bytes, n: u64, top: u64) : u64
 := if n = 131072 then 0 else
    let l := load(s, buf, n % 1024 * 1024, 64);
    let i := start(s, n, 1);
-   let h := rounds(s, 64, 4503599628419072, 72057594054705152);
+   let h := rounds(s, 64);
    let t := merge(s, n + 1, top);
    if t = 54 then 1 else
    let e := t * 32 + 8328;

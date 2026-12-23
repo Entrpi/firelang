@@ -18,13 +18,15 @@
 def lo32(x: u64) : u64 := Bit.and(x, 4294967295)
 -- Two clean 32-bit words as one little-endian 64-bit word.
 def pair(lo: u64, hi: u64) : u64 := Bit.or(lo, Bit.shl(hi, 32))
--- For a clean 32-bit x, bits 0..31 of twice(x) >> n are x rotated right by n.
-def twice(x: u64) : u64 := Bit.or(x, Bit.shl(x, 32))
+-- A clean 32-bit x rotated right by n.
+def ror(x: u64, n: u64) : u64
+  requires n > 0 && n < 32
+:= Bit.or(Bit.shr(x, n), Bit.shl(x, 32 - n)) % 4294967296
 
-def big1(y: u64) : u64 := Bit.xor(Bit.xor(Bit.shr(y, 6), Bit.shr(y, 11)), Bit.shr(y, 25))
-def big0(y: u64) : u64 := Bit.xor(Bit.xor(Bit.shr(y, 2), Bit.shr(y, 13)), Bit.shr(y, 22))
-def small0(x: u64, y: u64) : u64 := Bit.xor(Bit.xor(Bit.shr(y, 7), Bit.shr(y, 18)), Bit.shr(x, 3))
-def small1(x: u64, y: u64) : u64 := Bit.xor(Bit.xor(Bit.shr(y, 17), Bit.shr(y, 19)), Bit.shr(x, 10))
+def big1(x: u64) : u64 := Bit.xor(Bit.xor(ror(x, 6), ror(x, 11)), ror(x, 25))
+def big0(x: u64) : u64 := Bit.xor(Bit.xor(ror(x, 2), ror(x, 13)), ror(x, 22))
+def small0(x: u64) : u64 := Bit.xor(Bit.xor(ror(x, 7), ror(x, 18)), Bit.shr(x, 3))
+def small1(x: u64) : u64 := Bit.xor(Bit.xor(ror(x, 17), ror(x, 19)), Bit.shr(x, 10))
 def ch(e: u64, f: u64, g: u64) : u64 := Bit.xor(g, Bit.and(e, Bit.xor(f, g)))
 def maj(a: u64, b: u64, c: u64) : u64 := Bit.xor(Bit.and(a, b), Bit.and(c, Bit.xor(a, b)))
 
@@ -52,10 +54,8 @@ partial def expand(w: MutBytes, i: u64) : u64
 := if i > 188 then 0 else
    let p := byteGet32(w, i + 4);
    let q := byteGet32(w, i + 56);
-   let y := twice(p);
-   let z := twice(q);
-   let x := byteSet32(w, i + 64, Bit.add(Bit.add(byteGet32(w, i), small0(p, y)),
-     Bit.add(byteGet32(w, i + 36), small1(q, z))));
+   let x := byteSet32(w, i + 64, Bit.add(Bit.add(byteGet32(w, i), small0(p)),
+     Bit.add(byteGet32(w, i + 36), small1(q))));
    expand(w, i + 4)
 
 -- Rounds i/4 .. 63, four per step, on the working variables at s[32..64].
@@ -70,26 +70,18 @@ partial def rounds(s: MutBytes, w: MutBytes, k: Bytes, i: u64) : u64
    let f := byteGet32(s, 52);
    let g := byteGet32(s, 56);
    let h := byteGet32(s, 60);
-   let y0 := twice(e);
-   let t0 := Bit.add(Bit.add(Bit.add(h, byteGet32(k, i)), Bit.add(byteGet32(w, i), ch(e, f, g))), big1(y0));
+   let t0 := Bit.add(Bit.add(Bit.add(h, byteGet32(k, i)), Bit.add(byteGet32(w, i), ch(e, f, g))), big1(e));
    let e0 := lo32(Bit.add(d, t0));
-   let z0 := twice(a);
-   let a0 := lo32(Bit.add(Bit.add(t0, maj(a, b, c)), big0(z0)));
-   let y1 := twice(e0);
-   let t1 := Bit.add(Bit.add(Bit.add(g, byteGet32(k, i + 4)), Bit.add(byteGet32(w, i + 4), ch(e0, e, f))), big1(y1));
+   let a0 := lo32(Bit.add(Bit.add(t0, maj(a, b, c)), big0(a)));
+   let t1 := Bit.add(Bit.add(Bit.add(g, byteGet32(k, i + 4)), Bit.add(byteGet32(w, i + 4), ch(e0, e, f))), big1(e0));
    let e1 := lo32(Bit.add(c, t1));
-   let z1 := twice(a0);
-   let a1 := lo32(Bit.add(Bit.add(t1, maj(a0, a, b)), big0(z1)));
-   let y2 := twice(e1);
-   let t2 := Bit.add(Bit.add(Bit.add(f, byteGet32(k, i + 8)), Bit.add(byteGet32(w, i + 8), ch(e1, e0, e))), big1(y2));
+   let a1 := lo32(Bit.add(Bit.add(t1, maj(a0, a, b)), big0(a0)));
+   let t2 := Bit.add(Bit.add(Bit.add(f, byteGet32(k, i + 8)), Bit.add(byteGet32(w, i + 8), ch(e1, e0, e))), big1(e1));
    let e2 := lo32(Bit.add(b, t2));
-   let z2 := twice(a1);
-   let a2 := lo32(Bit.add(Bit.add(t2, maj(a1, a0, a)), big0(z2)));
-   let y3 := twice(e2);
-   let t3 := Bit.add(Bit.add(Bit.add(e, byteGet32(k, i + 12)), Bit.add(byteGet32(w, i + 12), ch(e2, e1, e0))), big1(y3));
+   let a2 := lo32(Bit.add(Bit.add(t2, maj(a1, a0, a)), big0(a1)));
+   let t3 := Bit.add(Bit.add(Bit.add(e, byteGet32(k, i + 12)), Bit.add(byteGet32(w, i + 12), ch(e2, e1, e0))), big1(e2));
    let e3 := lo32(Bit.add(a, t3));
-   let z3 := twice(a2);
-   let a3 := lo32(Bit.add(Bit.add(t3, maj(a2, a1, a0)), big0(z3)));
+   let a3 := lo32(Bit.add(Bit.add(t3, maj(a2, a1, a0)), big0(a2)));
    let x0 := byteSet64(s, 32, pair(a3, a2));
    let x1 := byteSet64(s, 40, pair(a1, a0));
    let x2 := byteSet64(s, 48, pair(e3, e2));

@@ -23,7 +23,9 @@ partial def foldSibOp(a:u64):bool:=a=6||a=86||a=87||a=88||a=121||a=127||(a>=136&
 -- keep their binders. Sibling links always come from the helper tree so
 -- bitMul(x, 8) keeps the 8 after x is replaced.
 partial def ZM(p:u64,b:u64):bool:=if p=0||b=0 then false else p=b||ZM(ce(p+2),b)
-partial def foldCopy(j:u64,m:u64,l:bool,k:u64):u64:=if j=0 then 0 else let b:=if ce(j)=5 then ce(j+7)else 0;if b!=0&&ZM(k,b)then(let e:=foldCopy(ce(b+3),m,false,0);let a:=if l then put(e+5,foldCopy(ce(j+5),0,true,k))else 0;e)else let e:=if m=0 then alloc(14)else m;let a:=ce(j);let n:=put(e,a);let c:=put(e+1,ce(j+1));let d:=put(e+2,foldCopy(ce(j+2),0,foldSibOp(a),k));let q:=if a=7 then put(j+9,e)else 0;let f:=put(e+3,foldCopy(ce(j+3),0,false,k))+put(e+4,foldCopy(ce(j+4),0,false,k));let o:=put(e+6,ce(j+6));let h:=put(e+7,if b!=0&&ce(b)=7&&ce(b+9)!=0 then ce(b+9)else ce(j+7));let r:=if a=7 then put(j+9,0)else 0;let g:=put(e+8,ce(j+8));let i:=if l then put(e+5,foldCopy(ce(j+5),0,true,k))else 0;e
+-- A copy may add or subtract two constants, such as 32 - n in a rotation by n. A difference below 0 stays.
+def foldSum(e:u64):u64:=let k:=ce(e);if k!=11&&k!=142&&k!=143 then 0 else let a:=ce(e+2);let b:=if k=11 then ce(e+3)else ce(a+5);if ce(a)!=1||ce(b)!=1||ce(a+6)=3||ce(b+6)=3 then 0 else let x:=aA(ce(a+1));let y:=aA(ce(b+1));if k!=142&&x<y then 0 else let t:=errToken(ce(e+1));put(t+2,if k=142 then x+y else x-y)+put(e,1)+put(e+1,t)+put(e+2,0)+put(e+3,0)+put(e+7,0)
+partial def foldCopy(j:u64,m:u64,l:bool,k:u64):u64:=if j=0 then 0 else let b:=if ce(j)=5 then ce(j+7)else 0;if b!=0&&ZM(k,b)then(let e:=foldCopy(ce(b+3),m,false,0);let a:=if l then put(e+5,foldCopy(ce(j+5),0,true,k))else 0;e)else let e:=if m=0 then alloc(14)else m;let a:=ce(j);let n:=put(e,a);let c:=put(e+1,ce(j+1));let d:=put(e+2,foldCopy(ce(j+2),0,foldSibOp(a),k));let q:=if a=7 then put(j+9,e)else 0;let f:=put(e+3,foldCopy(ce(j+3),0,false,k))+put(e+4,foldCopy(ce(j+4),0,false,k));let o:=put(e+6,ce(j+6));let h:=put(e+7,if b!=0&&ce(b)=7&&ce(b+9)!=0 then ce(b+9)else ce(j+7));let r:=if a=7 then put(j+9,0)else 0;let g:=put(e+8,ce(j+8));let i:=if l then put(e+5,foldCopy(ce(j+5),0,true,k))else 0;let t:=foldSum(e);e
 partial def y3(e:u64):bool:=let o:=ce(e);o=1||o=2||o=3||o=5||((o=43||o=81||o=84||o=86||o=87)&&ce(ce(e+2))=5)
 -- Bind each helper parameter to an atom, cheap length op, or single-use pure
 -- expression. wordOob(i, byteBufLen(a)) inlines; if/let/MutBytes/multi-use stay calls.
@@ -37,7 +39,7 @@ partial def Zq(p:u64):u64:=if p=0 then 0 else let a:=alloc(2);let v:=put(a,ce(p+
 partial def Z8(p:u64,a:u64):u64:=if p=0 then 0 else let v:=put(p+3,ce(a));Z8(ce(p+2),ce(a+1))
 -- Fold arguments first so slotI() becomes a literal before wordOob inlines.
 -- The words cgPlan takes for e. No slot is used twice and a frame has 510, so a caller, cell 299, stops at 430.
-partial def foldSize(e:u64):u64:=if e=0 then 0 else(let o:=ce(e);if o=0||o=5||o=7||o<4&&aO()then 0 else if o=98 then 9 else if o=94||o=95||o=126||ce(e+6)=3 then 3 else 1)+foldSize(ce(e+2))+foldSize(ce(e+3))+foldSize(ce(e+4))+foldSize(ce(e+5))
+partial def foldSize(e:u64):u64:=if e=0 then 0 else(let o:=ce(e);if o=0||o=5||o=7||o<4 then 0 else if o=98 then 9 else if o=94||o=95||o=126||ce(e+6)=3 then 3 else 1)+foldSize(ce(e+2))+foldSize(ce(e+3))+foldSize(ce(e+4))+foldSize(ce(e+5))
 partial def foldInline(e:u64,d:u64):bool:=let b:=ce(d+6);let c:=ce(d+2);let r:=ce(e+2);if c=0||ce(b)<7||!foldTypes(c,r)||foldRoom(b,48,true)=0||foldSize(ce(ce(299)+6))+foldSize(b)>430 then false else let z:=put(298,0);let f:=Zq(c);let h:=foldBind(c,r,b,e,foldPure(r));let l:=ce(298);let g:=foldCopy(b,if l=0 then e else 0,false,c);let i:=if l=0 then 0 else put(l+3,g);let a:=Z8(c,f);true
 -- Walk every checked word function so tiny helpers inline into large
 -- ByteBuf/float loops too. Skip maps, grids and captured environments.

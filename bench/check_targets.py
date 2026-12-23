@@ -60,8 +60,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--arm64', action='store_true')
     arm64 = ap.parse_args().arm64
-    names = subprocess.run(['git', '-C', ROOT, 'ls-files', '*.fire'], check=True, capture_output=True, text=True).stdout.split()
-    files = [ROOT / n for n in names if not n.startswith('bootstrap/') and '/results/' not in n and (ROOT / n).exists()]
+    files = sorted(p for d in ('bench', 'examples', 'tests') for p in (ROOT / d).rglob('*.fire') if 'results' not in p.parts)
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         found = list(pool.map(compile_all, files))
     bad = [line for lines in found if lines for line in lines]
