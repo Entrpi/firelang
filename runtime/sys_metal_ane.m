@@ -475,6 +475,7 @@ uint64_t fire_sys_metal_ane_alloc_buf(uint64_t ctx, uint64_t width, uint64_t hei
         id<MTLBuffer> mtlBuf = [c->device newBufferWithBytesNoCopy:base length:allocSz options:MTLResourceStorageModeShared deallocator:nil];
         uint64_t slot = mtlBuf ? fire_metal_register_buffer(c, mtlBuf, allocSz) : 0;
         if (!slot) { arr = nil; CVPixelBufferRelease(pb); if (!mtlBuf) fire_metal_set_err("aneAllocBuf newBufferWithBytesNoCopy failed"); return 0; }
+        c->buf_mapped[slot] = 1;
         st->bufs[slot] = (FireAneBuf){ pb, arr, defShape, width, height, (uint32_t)dtype };
         return slot;
     }}
@@ -585,9 +586,9 @@ uint64_t fire_sys_metal_ane_submit(uint64_t ctx, uint64_t ane_h, uint64_t bind_s
         uint64_t waitVal = 0;
         if (wait_gpu != 0) {
             int had_open = (c->active_slot >= 0);
-            if (had_open && !fire_metal_commit(ctx)) return 0;
+            if (had_open && !fire_metal_commit(c)) return 0;
             waitVal = c->seq;
-            if (had_open && waitVal > 0) [c->queue waitForEvent:c->event value:waitVal];
+            if (had_open) c->ordered = 1;
         }
 
         uint64_t jseq = st->job_seq + 1;
@@ -647,8 +648,8 @@ uint64_t fire_sys_metal_ane_wait(uint64_t ctx, uint64_t job_h, uint64_t mode) {
                 fire_metal_set_err(job->err[0] ? job->err : "ANE prediction failed"); return 0;
             }
             int had_open = (c->active_slot >= 0);
-            if (had_open && !fire_metal_commit(ctx)) return 0;
-            if (had_open && c->seq > 0) [c->queue waitForEvent:c->event value:c->seq];
+            if (had_open && !fire_metal_commit(c)) return 0;
+            if (had_open) c->ordered = 1;
             if (st->done_event.signaledValue < job_h) [c->queue waitForEvent:st->done_event value:job_h];
             return 1;
         }
