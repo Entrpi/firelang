@@ -14,11 +14,24 @@ partial def maskImm(a:u64):u64:=if a=0||a=18446744073709551615 then 1 else maskS
 partial def imm(b:u64,a:u64):u64:=let c:=18446744073709551615-a;let d:=immHalfCount(a);let e:=immHalfCount(c);let f:=if d>1&&e>1 then maskImm(a)else 1;let g:=a%4294967296;if f!=1 then emit(2986345440+f+b)else if d=4&&e>3&&g=a/4294967296 then(let h:=imm(b,g);emit(2852159488+b*65569))else if a!=0&&e<d then immNegStart(b,c,0)else immStart(b,a,0)
 partial def armBranch(a:u64,b:u64,c:u64):u64:=patch(a,c+(b-a)%67108864)
 partial def jumpTo(a:u64):u64:=armBranch(emit(0),a,335544320)
-partial def jumpHere(a:u64):u64:=let b:=put(209,pc());armBranch(a,pc(),335544320)
-partial def condHere(a:u64,b:u64):u64:=let z:=put(209,pc());patch(a,1409286144+(pc()-a)*32+b)
+partial def jumpHere(a:u64):u64:=armBranch(a,pc(),335544320)
+-- A conditional branch whose target comes later. Its place holds 0, or the `cmp x,#0` that it
+-- replaces: then it becomes cbz or cbnz. c is a condition or an instruction without a target.
+partial def wordAt(a:u64):u64:=let f:=cell(251)+4*a;rtHalf(f)+rtHalf(f+2)*65536
+partial def brSlot(c:u64):u64:=let a:=pc()-1;let w:=wordAt(a);if c<1409286160&&c%8<2&&w/1024=3948544&&w%32=31&&pc()!=cell(209)then a else emit(0)
+partial def brTo(a:u64,c:u64,t:u64):u64:=let w:=wordAt(a);patch(a,(t-a)%524288*32+(if w=0 then c else w/32%32+(if c%16=1||c%16=8 then 3036676096 else 3019898880)))
+partial def condHere(a:u64,b:u64):u64:=brTo(a,1409286144+b,pc())
 partial def armCall(a:u64,b:u64):u64:=armBranch(a,b,2483027968)
-partial def zeroHere(a:u64,b:bool):u64:=if pc()-a>=262144 then aC(0,"conditional branch out of range")else let c:=put(209,pc());patch(a,(if b then 3036676105 else 3019898889)+(pc()-a)*32)
-partial def aE(b:u64,a:u64):u64:=if a>=16384 then movReg(b,a-16384)else if a>=4096&&a<8192 then emit(2432697312+(a-4096)*1024+b)else emit(4181722080+a%4096*128+b)
+partial def zeroHere(a:u64,b:bool):u64:=if pc()-a>=262144 then aC(0,"conditional branch out of range")else patch(a,(if b then 3036676105 else 3019898889)+(pc()-a)*32)
+-- What an instruction can change: 0 nothing (a branch forward, or a place for one), 1 one general
+-- register, 2 the vector register or the general one that it names, 3 more or something else.
+partial def insKind(w:u64):u64:=let t:=w%32;let a:=w/16777216;if w=0||((a=84||a=180||a=181)&&w/8388608%2=0)then 0 else if w/33554432%8=5||(w/67108864%8=4&&(t<31||(a!=145&&a!=209)))||(a%64=57&&w/4194304%4=1)||(a%64=56&&w/2097152%8=3&&w/1024%4=2)then 1 else if w/33554432%8=7 then 2 else 3
+-- The register that still holds a frame slot, or 32. s is the store of the slot from register 0. The
+-- scan goes back from p over at most k instructions that write one register, the frame or nothing, and
+-- stops at the last label (209), at a call, and at a store through a pointer. The last one is only
+-- caution, as no emitter has a pointer to a slot that aE loads (scan_sound in proofs/SlotReg.lean).
+partial def slotReg(p:u64,s:u64,k:u64):u64:=let w:=wordAt(p);let t:=w%32;let a:=insKind(w);let q:=w-2835350496-(s-4177527776)*32;let c:=if s>4177593312||q/32%32!=0 then 65536 else q;if p<cell(209)||p=0||k=0 then 32 else if w-t=s||w-t=s+4194304||c<32768 then t else if c+32768<32768 then c/1024%32 else if a=0||((w/4194304=996||w/4194304=676)&&w/32%32=31)then slotReg(p-1,s,k-1)else if a<3 then(let r:=slotReg(p-1,s,k-1);if r=t then 32 else r)else 32
+partial def aE(b:u64,a:u64):u64:=if a>=16384 then movReg(b,a-16384)else if a>=4096&&a<8192 then emit(2432697312+(a-4096)*1024+b)else let s:=a%4096*128;let r:=slotReg(pc()-1,4177527776+s,64);if r<32 then movReg(b,r)else emit(4181722080+s+b)
 partial def aH(b:u64,a:u64):u64:=if a=4095 then movReg(0,b)else if a>=16384 then movReg(a-16384,b)else emit(4177527776+a*128+b)
 partial def cgCalleePairs(a:u64,b:u64,c:bool):u64:=if a>=b then 0 else let d:=emit((if c then 2843694003 else 2839499699)-a*63486);cgCalleePairs(a+1,b,c)
 partial def enterFrameSaved(c:u64,a:u64):u64:=let d:=qA(2847898621,2432697341);let b:=(c+15)/16*16+a*16;let e:=if b>4080 then aC(0,"function frame exceeds 4080 bytes")else emit(3506439167+b/16*16384);cgCalleePairs(0,a,false)

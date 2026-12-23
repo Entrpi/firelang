@@ -11,56 +11,51 @@
 -- operation has to change them, so fields a filter skips cost nothing more.
 
 -- Header cells.
-def H_TOKPOS() : u64 := 16
-def H_TOKTAPE() : u64 := 24
-def H_TOKCUR() : u64 := 32
-def H_TOKSTART() : u64 := 40
+-- 16 H_TOKPOS, 24 H_TOKTAPE, 32 H_TOKCUR, 40 H_TOKSTART
 def H_HEAP() : u64 := 48        -- next free heap byte
 def H_FULL() : u64 := 56        -- bytes an allocation was short of, 0 if none
-def H_KEEP() : u64 := 64        -- nothing frees the heap below this until the next record
+-- 64 H_KEEP: nothing frees the heap below this until the next record
 def H_OUT() : u64 := 72         -- next free output byte
-def H_OUTLIM() : u64 := 80      -- emitters stop at this byte
+-- 80 H_OUTLIM: emitters stop at this byte
 def H_ERR() : u64 := 88         -- value of the error being raised
-def H_FORK() : u64 := 96        -- newest fork record on the VM stack
-def H_PATHON() : u64 := 104     -- 1 while path tracking is active
-def H_PATH() : u64 := 112       -- path so far, as a list of keys
-def H_PATHVAL() : u64 := 120    -- value that path leads to
-def H_PC() : u64 := 128         -- saved VM registers
+-- 96 H_FORK: newest fork record on the VM stack
+-- 104 H_PATHON: 1 while path tracking is active
+-- 112 H_PATH: path so far, as a list of keys
+-- 120 H_PATHVAL: value that path leads to
+-- 128 H_PC: saved VM registers
 def H_ACC() : u64 := 136
-def H_FP() : u64 := 144
+-- 144 H_FP
 def H_WIN() : u64 := 152        -- input window: base, end of room, parsed, filled
 def H_WINCAP() : u64 := 160
-def H_WINPOS() : u64 := 168
+-- 168 H_WINPOS
 def H_WINEND() : u64 := 176
 def H_EOF() : u64 := 184        -- no more bytes after the window
-def H_TAPE() : u64 := 192       -- where records put their tape
+-- 192 H_TAPE: where records put their tape
 def H_LINE() : u64 := 200       -- newlines consumed before the window
 def H_STATE() : u64 := 208      -- driver state
 def H_EXIT() : u64 := 216       -- exit status so far
-def H_LAST() : u64 := 224       -- for -e: 0 no output yet, 1 last falsy, 2 last truthy
-def H_OPTS() : u64 := 232       -- command line options, OPT_* bits
-def H_INDENT() : u64 := 240
-def H_NAMED() : u64 := 256      -- $named arguments object
-def H_ARGS() : u64 := 264       -- $__prog_args positional array
-def H_ENV() : u64 := 272
-def H_SRC() : u64 := 280        -- lexer: position, end, start of source
-def H_SRCEND() : u64 := 288
-def H_SRC0() : u64 := 296
-def H_TOK() : u64 := 304        -- current program token: kind, start, end
-def H_TOKBEG() : u64 := 312
-def H_TOKEND() : u64 := 320
-def H_ENCL() : u64 := 328       -- function definitions being parsed
-def H_BADAT() : u64 := 336      -- program error: position and message span
-def H_BADMSG() : u64 := 344
-def H_BUILTINS() : u64 := 360   -- jq-defined builtins parsed so far
-def H_FORCED() : u64 := 368     -- cache of tape containers copied to the heap
-def H_TOPENV() : u64 := 376
+-- 224 H_LAST: for -e: 0 no output yet, 1 last falsy, 2 last truthy
+-- 232 H_OPTS: command line options, OPT_* bits
+-- 240 H_INDENT
+-- 256 H_NAMED: $named arguments object
+-- 264 H_ARGS: $__prog_args positional array
+-- 272 H_ENV
+-- 280 H_SRC: lexer: position, end, start of source
+-- 288 H_SRCEND, 296 H_SRC0
+-- 304 H_TOK: current program token: kind, start, end
+-- 312 H_TOKBEG, 320 H_TOKEND
+-- 328 H_ENCL: function definitions being parsed
+-- 336 H_BADAT: program error: position and message span
+-- 344 H_BADMSG
+-- 360 H_BUILTINS: jq-defined builtins parsed so far
+-- 368 H_FORCED: cache of tape containers copied to the heap
+-- 376 H_TOPENV
 def H_FILE() : u64 := 384       -- index of the current input file argument
 def H_FD() : u64 := 392
 def H_FNAME() : u64 := 400      -- its name as a string value
 def H_HALT() : u64 := 424
-def H_SPANOUT() : u64 := 432    -- large output held in the heap: position, end
-def H_SPANEND() : u64 := 440
+-- 432 H_SPANOUT: large output held in the heap: position, end
+-- 440 H_SPANEND
 def H_CEIL() : u64 := 576       -- allocation stops here
 
 -- The machine's stack, used for tasks while a program is compiled.
@@ -209,12 +204,12 @@ def V_FALSE() : u64 := 18444773748872577025
 def V_TRUE() : u64 := 18444773748872577026
 def V_NONE() : u64 := 18444773748872577031   -- no such element
 def V_FAIL() : u64 := 18446462598732840960   -- an error; its value is in H_ERR
-def T_CONST() : u64 := 65529
-def T_STR() : u64 := 65530      -- string: offset of its cell
-def T_NUM() : u64 := 65531      -- number still in decimal: offset of its cell
-def T_ARR() : u64 := 65532      -- heap array
-def T_OBJ() : u64 := 65533      -- heap object
-def T_DOC() : u64 := 65534      -- container still on the tape: offset of its cell
+-- 65529 T_CONST
+-- 65530 T_STR: string: offset of its cell
+-- 65531 T_NUM: number still in decimal: offset of its cell
+-- 65532 T_ARR: heap array
+-- 65533 T_OBJ: heap object
+-- 65534 T_DOC: container still on the tape: offset of its cell
 def UNIQUE() : u64 := 140737488355328   -- bit 47: the only reference, may be changed in place
 def NONE() : u64 := 18446744073709551615
 
@@ -230,14 +225,14 @@ def isFalsy(v: u64) : bool := v = V_NULL() || v = V_FALSE()
 -- Tape cells: start (32 bits), length (28 bits), kind (3 bits), key flag (1 bit).
 -- A container cell is followed by the offset of its closing cell, which holds the
 -- position of the closing bracket; length 1 marks an object.
-def K_RAW() : u64 := 0        -- string whose bytes are its value
-def K_ESC() : u64 := 1        -- string with escapes, spelled as jq prints it
-def K_DIRTY() : u64 := 2      -- string jq prints differently
-def K_NUM() : u64 := 3        -- number spelled as jq prints it
+-- 0 K_RAW: string whose bytes are its value
+-- 1 K_ESC: string with escapes, spelled as jq prints it
+-- 2 K_DIRTY: string jq prints differently
+-- 3 K_NUM: number spelled as jq prints it
 def K_NUMX() : u64 := 4       -- number jq prints differently
-def K_LIT() : u64 := 5        -- true, false or null
-def K_OPEN() : u64 := 6
-def K_CLOSE() : u64 := 7      -- in a string cell: a heap string, capacity then bytes
+-- 5 K_LIT: true, false or null
+-- 6 K_OPEN
+-- 7 K_CLOSE: in a string cell: a heap string, capacity then bytes
 def cellKind(w: u64) : u64 := Bit.and(Bit.shr(w, 60), 7)
 def cellAt(w: u64) : u64 := Bit.and(w, 4294967295)
 def cellLen(w: u64) : u64 := Bit.and(Bit.shr(w, 32), 268435455)
@@ -410,13 +405,20 @@ partial def plainStr(m: MutBytes, v: u64) : u64
   let z := setStrLen(m, at, spanLen(s));
   strVal(at)
 
+def isDigit(c: u64) : bool := c >= 48 && c <= 57
+-- The digit c after a number of value acc. The value wraps, so the callers limit the digits.
+def withDigit(acc: u64, c: u64) : u64 := Bit.add(Bit.mul(acc, 10), Bit.sub(c, 48))
+theorem zerosInFrontAddNothing(c: u64) : withDigit(withDigit(0, 48), c) = withDigit(0, c) := by decide
+theorem digitsAppendDecimally(acc: u64, c: u64) :
+  acc <= 99999999999999 → isDigit(c) → withDigit(acc, c) = acc * 10 + (c - 48) := by decide
+
 -- Value of an all-digit span of up to 15 digits, or NONE.
 partial def digits(m: MutBytes, p: u64, stop: u64, acc: u64) : u64
   requires byteLen(m) >= 65536 :=
   if p >= stop then acc else
   if p >= byteLen(m) then 18446744073709551615 else
-  let d := Bit.sub(byteGet(m, p), 48);
-  if d > 9 then 18446744073709551615 else digits(m, p + 1, stop, Bit.add(Bit.mul(acc, 10), d))
+  let c := byteGet(m, p);
+  if !isDigit(c) then 18446744073709551615 else digits(m, p + 1, stop, withDigit(acc, c))
 
 -- The value at tape cell o. Short integers become doubles at once: they print
 -- the same either way.
@@ -530,7 +532,8 @@ partial def tok(m: MutBytes, p: u64, n: u64, top: u64, cur: u64, mode: u64, s: u
     let e := Bit.add(p, Bit.shr(Bit.mul(Bit.shr(Bit.and(h, Bit.sub(0, h)), 7), 283686952306183), 56));
     if e > top || s > top then tok(m, p, n, top, cur, 17, s) else
     let c := byteGet(m, e);
-    if (c = 44 || c = 125 || c = 93 || c = 10) && (byteGet(m, s) >= 49 || e = Bit.add(s, 1)) then
+    let d := byteGet(m, s);
+    if (c = 44 || c = 125 || c = 93 || c = 10) && (d >= 49 || d = 48 && e = Bit.add(s, 1)) then
       let z := byteSet64(m, n, Bit.or(Bit.add(s, Bit.shl(Bit.sub(e, s), 32)), 3458764513820540928));
       tok(m, e, n + 8, top, cur, 4, s)
     else tok(m, e, n, top, cur, 23, s)
@@ -589,8 +592,8 @@ partial def tok(m: MutBytes, p: u64, n: u64, top: u64, cur: u64, mode: u64, s: u
 
 -- Error codes of the tokenizer. Which of its messages jq gives for a text it
 -- rejects is worked out afterwards, by `explain`.
-def E_BAD() : u64 := 32
-def E_LONG() : u64 := 33      -- a string that a cell cannot describe
+-- 32 E_BAD
+-- 33 E_LONG: a string that a cell cannot describe
 
 -- Finds the end of a string from p on, checking escapes and UTF-8. Returns
 -- p | code << 40 with code 0..2 for the string kinds at the closing quote, or a
@@ -669,33 +672,111 @@ partial def zerosEnd(m: MutBytes, p: u64) : u64
   if p >= byteLen(m) then p else
   if byteGet(m, p) != 48 then p else zerosEnd(m, p + 1)
 
-def isWordByte(c: u64) : bool :=
-  c >= 48 && c <= 57 || c >= 97 && c <= 122 || c >= 65 && c <= 90 || c = 46 || c = 43 || c = 45
-
--- A number by the JSON grammar: end | kind << 40, or 0. jq prints it back
--- unchanged unless it has an exponent or more than five zeros after "0.".
-partial def numFind(m: MutBytes, p: u64) : u64
+partial def eqFold(m: MutBytes, p: u64, q: u64, w: Bytes, i: u64) : bool
   requires byteLen(m) >= 65536 :=
-  let i := if rb(m, p) = 45 then Bit.add(p, 1) else p;
-  let e := if rb(m, i) = 48 then Bit.add(i, 1) else digitsEnd(m, i);
-  if e = i then 0 else
-  let dot := rb(m, e) = 46;
-  let f := if dot then digitsEnd(m, Bit.add(e, 1)) else e;
-  if dot && f = Bit.add(e, 1) then 0 else
-  let c := rb(m, f);
-  if c = 101 || c = 69 then
-    let s := rb(m, Bit.add(f, 1));
-    let g := if s = 43 || s = 45 then Bit.add(f, 2) else Bit.add(f, 1);
-    let h := digitsEnd(m, g);
-    if h = g || isWordByte(rb(m, h)) then 0 else Bit.or(h, 4398046511104)
-  else if isWordByte(c) then 0 else
-  if !dot || rb(m, i) != 48 then Bit.or(f, 3298534883328) else
-  let z := zerosEnd(m, Bit.add(e, 1));
-  let lead := Bit.sub(z, Bit.add(e, 1));
-  Bit.or(f, if lead > 6 || lead = 6 && z < f then 4398046511104 else 3298534883328)
+  if Bit.sub(q, p) != byteLen(w) then false else
+  if i >= byteLen(w) then true else
+  if Bit.or(rb(m, Bit.add(p, i)), 32) != byteGet(w, i) then false else eqFold(m, p, q, w, i + 1)
+partial def findByte(m: MutBytes, p: u64, stop: u64, c: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if p >= stop || rb(m, p) = c then p else findByte(m, Bit.add(p, 1), stop, c)
 
-def H_TXTEND() : u64 := 512     -- text being tokenized: end, and whether it is all there
-def H_TXTEOF() : u64 := 520
+-- Numbers are read as jq does it, by decNumber: a sign, digits with a point
+-- before, between or after them, any number of zeros in front, and an exponent.
+-- numStep is the state after byte c in state s: 0 nothing read yet, 1 a sign,
+-- 2 digits, 3 a point without digits before it, 4 a point after digits, 5 digits
+-- after the point, 6 an e, 7 its sign, 8 its digits, 9 not a number.
+def numStep(s: u64, c: u64) : u64
+  requires s <= 9
+  ensures result <= 9
+:=
+  if isDigit(c) then (if s <= 2 then 2 else if s <= 5 then 5 else if s <= 8 then 8 else 9) else
+  if c = 46 then (if s <= 1 then 3 else if s = 2 then 4 else 9) else
+  if c = 101 || c = 69 then (if s = 2 || s = 4 || s = 5 then 6 else 9) else
+  if c = 43 || c = 45 then (if s = 0 then 1 else if s = 6 then 7 else 9) else 9
+def numEnds(s: u64) : bool := s = 2 || s = 4 || s = 5 || s = 8
+
+theorem nothingMendsABrokenNumber(c: u64) : numStep(9, c) = 9 := by decide
+theorem numbersEndInADigitOrAPoint(s: u64, c: u64) :
+  s <= 9 → numEnds(numStep(s, c)) → isDigit(c) || c = 46 && s = 2 := by decide
+theorem aZeroInFrontIsADigitLikeAnother(s: u64, c: u64) :
+  s <= 2 → isDigit(c) → numStep(numStep(s, 48), c) = numStep(s, c) := by decide
+theorem afterTheSignAsAtTheStart(c: u64) :
+  c != 43 → c != 45 → numStep(1, c) = numStep(0, c) := by decide
+theorem oneSignAtTheStart(s: u64) : s >= 1 → s <= 5 → numStep(s, 45) = 9 && numStep(s, 43) = 9 := by decide
+theorem onePointBeforeTheExponent(s: u64) : s >= 3 → s <= 9 → numStep(s, 46) = 9 := by decide
+theorem oneExponentAfterADigit(s: u64) :
+  s <= 9 → !numEnds(s) || s = 8 → numStep(s, 101) = 9 && numStep(s, 69) = 9 := by decide
+theorem onlyDigitsInTheExponent(s: u64, c: u64) :
+  s >= 6 → s <= 9 → numStep(s, c) >= 7 && (numStep(s, c) = 8 → isDigit(c)) && (numStep(s, c) = 7 → s = 6) := by decide
+theorem numbersOfOneByte(a: u64) : numEnds(numStep(0, a)) = (a >= 48 && a <= 57) := by decide
+theorem numbersOfTwoBytes(a: u64, b: u64) :
+  numEnds(numStep(numStep(0, a), b)) =
+    (isDigit(b) && (isDigit(a) || a = 43 || a = 45 || a = 46) || isDigit(a) && b = 46) := by decide
+
+-- As far as [p, stop) can be a number or its beginning: the end | state << 40.
+partial def numScan(m: MutBytes, p: u64, stop: u64, s: u64) : u64
+  requires byteLen(m) >= 65536 && s <= 9 :=
+  if p >= stop || p >= byteLen(m) then Bit.or(p, Bit.shl(s, 40)) else
+  let t := numStep(s, byteGet(m, p));
+  if t = 9 then Bit.or(p, Bit.shl(s, 40)) else numScan(m, p + 1, stop, t)
+
+-- jq takes everything up to a blank, a quote or a punctuation mark as one word.
+def endsWord(c: u64) : bool :=
+  c = 32 || c = 10 || c = 13 || c = 9 || c = 34 || c = 44 || c = 58 || c = 91 || c = 93 || c = 123 || c = 125
+partial def wordEnd(m: MutBytes, p: u64, stop: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if p >= stop || p >= byteLen(m) then stop else if endsWord(byteGet(m, p)) then p else wordEnd(m, p + 1, stop)
+
+-- The result of numFind for a scan of [p, stop) that ended at e in state s:
+-- e | kind << 40, or 0 if that is no number.
+def numPlace(r: u64) : u64 := Bit.and(r, 1099511627775)
+def numKind(r: u64) : u64 := Bit.shr(r, 40)
+def numResult(p: u64, stop: u64, e: u64, s: u64, same: bool) : u64
+  requires stop < 1099511627776
+  ensures result = 0 || numEnds(s) && numPlace(result) > p && numPlace(result) <= stop
+  ensures result = 0 || numKind(result) = (if same then 3 else 4)
+:=
+  if e <= p || e > stop || !numEnds(s) then 0 else Bit.or(e, if same then 3298534883328 else 4398046511104)
+
+-- nan, with a sign, an s or zeros after it if it has them, inf and infinity, in
+-- capitals or not.
+partial def wordNumber(m: MutBytes, p: u64, stop: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if stop >= 1099511627776 then 0 else
+  let i := if rb(m, p) = 45 || rb(m, p) = 43 then Bit.add(p, 1) else p;
+  let e := findByte(m, i, stop, 0);
+  let n := if Bit.or(rb(m, i), 32) = 115 then Bit.add(i, 1) else i;
+  let nan := Bit.add(n, 3) <= e && eqFold(m, n, Bit.add(n, 3), lit("nan"), 0) && zerosEnd(m, Bit.add(n, 3)) >= e;
+  if nan || eqFold(m, i, e, lit("inf"), 0) || eqFold(m, i, e, lit("infinity"), 0) then numResult(p, stop, e, 2, false) else 0
+
+-- The number that is the word starting at p, or 0 if the word is none. jq prints
+-- it back unchanged unless it has a plus, needless zeros in front, a point
+-- without digits on both sides, an exponent, or more than five zeros after "0.".
+-- A NUL ends the number but not the word.
+partial def numFind(m: MutBytes, p: u64, stop: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if stop >= 1099511627776 then 0 else
+  let r := numScan(m, p, stop, 0);
+  let e := numPlace(r);
+  let s := numKind(r);
+  if !numEnds(s) || e < stop && rb(m, e) != 0 && !endsWord(rb(m, e)) then wordNumber(m, p, wordEnd(m, p, stop)) else
+  let i := if rb(m, p) = 45 then Bit.add(p, 1) else p;
+  let c := rb(m, i);
+  if s != 2 && s != 5 || !isDigit(c) || c = 48 && isDigit(rb(m, Bit.add(i, 1))) then numResult(p, stop, e, s, false) else
+  if s = 2 || c != 48 then numResult(p, stop, e, s, true) else
+  let z := zerosEnd(m, Bit.add(i, 2));
+  let lead := Bit.sub(z, Bit.add(i, 2));
+  numResult(p, stop, e, s, lead < 6 || lead = 6 && z >= e)
+
+-- Whether the number at p is nan (1), infinite (2) or neither (0).
+def wordKind(m: MutBytes, p: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let c := rb(m, p);
+  let d := Bit.or(if c = 45 || c = 43 then rb(m, Bit.add(p, 1)) else c, 32);
+  if d = 105 then 2 else if d = 110 || d = 115 then 1 else 0
+
+-- Text being tokenized: 512 H_TXTEND end, 520 H_TXTEOF whether it is all there
 
 def cellOf(k: u64, at: u64, stop: u64) : u64 :=
   Bit.or(at, Bit.or(Bit.shl(Bit.sub(stop, at), 32), Bit.shl(k, 60)))
@@ -741,24 +822,18 @@ partial def tokenize(m: MutBytes, p: u64, n: u64, cur: u64, mode: u64) : u64
     let z := wr(m, t, if code = 19 then Bit.or(w, 9223372036854775808) else w);
     if top then (let y := byteSet64(m, 16, Bit.add(e, 1)); let x := byteSet64(m, 24, Bit.add(t, 8)); 0) else
     tokenize(m, Bit.add(e, 1), Bit.add(t, 8), c2, if code = 18 then 4 else 7)
-  else if code = 23 then
-    let r := numFind(m, s);
-    let e := Bit.and(r, 1099511627775);
-    if !eof && digitsEnd(m, q) >= stop || !eof && e >= stop then 1 else
-    if r = 0 then (if !eof && Bit.add(q, 24) > stop then 1 else 32) else
-    let z := wr(m, t, cellOf(Bit.shr(r, 40), s, e));
-    if top then (let y := byteSet64(m, 16, e); let x := byteSet64(m, 24, Bit.add(t, 8)); 0) else
-    tokenize(m, e, Bit.add(t, 8), c2, 4)
   else
-  let c := rb(m, q);
   if code = 24 then 32 else
-  if q >= stop then (if !eof then 1 else if top then 2 else 32) else
-  if code = 22 && !eof && Bit.add(q, 5) > stop then 1 else
-  if code = 22 && c = 110 && rb(m, Bit.add(q, 1)) = 97 && rb(m, Bit.add(q, 2)) = 110 && !isWordByte(rb(m, Bit.add(q, 3))) then
-    let z := wr(m, t, cellOf(4, q, Bit.add(q, 3)));
-    if top then (let y := byteSet64(m, 16, Bit.add(q, 3)); let x := byteSet64(m, 24, Bit.add(t, 8)); 0) else
-    tokenize(m, Bit.add(q, 3), Bit.add(t, 8), c2, 4)
-  else 32
+  let at := if code = 23 then s else q;
+  if at >= stop then (if !eof then 1 else if top then 2 else 32) else
+  let r := if code = 22 || code = 23 then numFind(m, at, stop) else 0;
+  let next := wordEnd(m, if r = 0 then at else numPlace(r), stop);
+  if next >= stop && !eof then 1 else
+  if r = 0 then 32 else
+  if Bit.sub(numPlace(r), at) > 268435455 then 33 else
+  let z := wr(m, t, cellOf(numKind(r), at, numPlace(r)));
+  if top then (let y := byteSet64(m, 16, next); let x := byteSet64(m, 24, Bit.add(t, 8)); 0) else
+  tokenize(m, next, Bit.add(t, 8), c2, 4)
 
 -- A finished scalar outside any container.
 partial def topScalar(m: MutBytes, n: u64, k: u64, at: u64, stop: u64, next: u64) : u64
@@ -776,9 +851,6 @@ partial def topString(m: MutBytes, p: u64, n: u64) : u64
   let e := Bit.and(r, 1099511627775);
   if Bit.sub(e, p) > 268435455 then 33 else topScalar(m, n, Bit.shr(r, 40), Bit.add(p, 1), e, Bit.add(e, 1))
 
--- What may follow a number or word outside a container.
-def endsScalar(c: u64) : bool := c = 32 || c = 10 || c = 13 || c = 9 || c = 34 || c = 91 || c = 123
-
 -- As tokenize, for text that may start with a scalar: the hot loop only knows
 -- how a scalar ends inside a container.
 partial def tokenizeAt(m: MutBytes, p: u64, n: u64) : u64
@@ -787,21 +859,16 @@ partial def tokenizeAt(m: MutBytes, p: u64, n: u64) : u64
   if p >= byteGet64(m, 512) then (if byteGet64(m, 520) != 0 then 2 else 1) else
   if c = 123 || c = 91 then tokenize(m, p, n, 64, 0) else
   if c = 10 || c = 32 || c = 13 || c = 9 then tokenizeAt(m, Bit.add(p, 1), n) else
-  let stop := byteGet64(m, 512);
-  let eof := byteGet64(m, 520) != 0;
   if c = 34 then topString(m, p, n) else
-  if c = 45 || c >= 48 && c <= 57 then
-    let r := numFind(m, p);
-    let q := Bit.and(r, 1099511627775);
-    if !eof && (q >= stop || Bit.add(p, 24) > stop && r = 0) then 1 else
-    if r = 0 then 32 else
-    if q < stop && !endsScalar(rb(m, q)) then 32 else
-    topScalar(m, n, Bit.shr(r, 40), p, q, q)
-  else
-  if !eof && Bit.add(p, 6) > stop then 1 else
-  let w := if eqLit(m, p, lit("true"), 0) || eqLit(m, p, lit("null"), 0) then 4 else if eqLit(m, p, lit("false"), 0) then 5 else if eqLit(m, p, lit("nan"), 0) then 3 else 0;
-  if w = 0 || !endsScalar(rb(m, Bit.add(p, w))) && Bit.add(p, w) < stop then 32 else
-  topScalar(m, n, if w = 3 then 4 else 5, p, Bit.add(p, w), Bit.add(p, w))
+  let stop := byteGet64(m, 512);
+  let r := numFind(m, p, stop);
+  let next := wordEnd(m, if r = 0 then p else numPlace(r), stop);
+  if next >= stop && byteGet64(m, 520) = 0 then 1 else
+  let d := if next < stop then rb(m, next) else 32;
+  if d = 44 || d = 58 || d = 93 || d = 125 then 32 else
+  if r != 0 then (if Bit.sub(numPlace(r), p) > 268435455 then 33 else topScalar(m, n, numKind(r), p, numPlace(r), next)) else
+  let w := if eqLit(m, p, lit("true"), 0) || eqLit(m, p, lit("null"), 0) then 4 else if eqLit(m, p, lit("false"), 0) then 5 else 0;
+  if w = 0 || Bit.add(p, w) != next then 32 else topScalar(m, n, 5, p, next, next)
 
 -- Numbers. A literal keeps its decimal text until arithmetic needs a double, as
 -- jq does through decNumber.
@@ -810,6 +877,8 @@ def F_INF() : u64 := 9218868437227405312
 def F_SIGN() : u64 := 9223372036854775808
 def fabs(x: u64) : u64 := Bit.and(x, 9223372036854775807)
 def isNan(x: u64) : bool := fabs(x) > 9218868437227405312
+-- x >= y, false with nan
+def atLeast(x: u64, y: u64) : bool := !isNan(x) && !isNan(y) && Float.cmp(x, y) != 0
 
 partial def pow10(k: u64, acc: u64) : u64 := if k = 0 then acc else pow10(k - 1, Bit.mul(acc, 10))
 
@@ -830,9 +899,7 @@ partial def parseDouble(m: MutBytes, p: u64, n: u64) : u64
 
 -- Reads a decimal literal into scratch cells: sign, digit count without leading
 -- zeros, exponent of the last digit; the digits themselves go to `to`.
-def H_DNEG() : u64 := 528
-def H_DN() : u64 := 536
-def H_DEXP() : u64 := 544
+-- 528 H_DNEG, 536 H_DN, 544 H_DEXP
 
 partial def expVal(m: MutBytes, p: u64, stop: u64, acc: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -855,11 +922,36 @@ partial def takeDigits(m: MutBytes, p: u64, stop: u64, to: u64, n: u64, frac: u6
   let z := wb(m, Bit.add(to, k), c);
   takeDigits(m, Bit.add(p, 1), stop, to, Bit.add(k, 1), if dot then Bit.add(frac, 1) else frac, dot)
 
+def neg64(x: u64) : bool := x >= 9223372036854775808
+
+-- Adds one to the i digits at p; returns the carry into one more digit.
+partial def roundUp(m: MutBytes, p: u64, i: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if i = 0 then 1 else
+  let c := rb(m, Bit.add(p, i - 1));
+  let z := wb(m, Bit.add(p, i - 1), if c = 57 then 48 else Bit.add(c, 1));
+  if c = 57 then roundUp(m, p, i - 1) else 0
+
+-- decNumber has no digits below 10^-1147483646: rounds the number at `to`.
+partial def roundLow(m: MutBytes, to: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let n := byteGet64(m, 536);
+  let low := Bit.sub(18446744072562067970, byteGet64(m, 544));
+  if neg64(low) || low = 0 || !neg64(byteGet64(m, 544)) then 0 else
+  let k := if low > n then 0 else Bit.sub(n, low);
+  let carry := if low <= n && rb(m, Bit.add(to, k)) >= 53 then roundUp(m, to, k) else 0;
+  let a := if carry = 1 || k = 0 then (let b := wb(m, Bit.add(to, k), 48); wb(m, to, 48 + carry % 2)) else 0;
+  let c := byteSet64(m, 536, if carry = 1 || k = 0 then Bit.add(k, 1) else k);
+  byteSet64(m, 544, 18446744072562067970)
+
 partial def readDecimal(m: MutBytes, p: u64, n: u64, to: u64) : u64
   requires byteLen(m) >= 65536 :=
   let neg := rb(m, p) = 45;
   let a := byteSet64(m, 528, if neg then 1 else 0);
-  takeDigits(m, if neg || rb(m, p) = 43 then Bit.add(p, 1) else p, Bit.add(p, n), to, 0, 0, false)
+  -- infinity is above everything with an exponent
+  if wordKind(m, p) = 2 then (let b := wb(m, to, 49); let c := byteSet64(m, 536, 1); byteSet64(m, 544, 4000000000)) else
+  let b := takeDigits(m, if neg || rb(m, p) = 43 then Bit.add(p, 1) else p, Bit.add(p, n), to, 0, 0, false);
+  roundLow(m, to)
 
 -- Appends an unsigned number in decimal.
 partial def putU(m: MutBytes, o: u64, n: u64) : u64
@@ -879,12 +971,10 @@ partial def putRep(m: MutBytes, o: u64, c: u64, n: u64) : u64
   let z := wb(m, o, c);
   putRep(m, Bit.add(o, 1), c, n - 1)
 
-def neg64(x: u64) : bool := x >= 9223372036854775808
-
 -- Writes a literal the way decNumber prints it, at o; returns the offset after.
 partial def putCanonical(m: MutBytes, o: u64, p: u64, n: u64, tmp: u64) : u64
   requires byteLen(m) >= 65536 :=
-  if rb(m, p) = 110 || rb(m, Bit.add(p, 1)) = 110 then putLit(m, o, lit("null"), 0) else
+  if wordKind(m, p) = 1 then putLit(m, o, lit("null"), 0) else
   let r := readDecimal(m, p, n, tmp);
   let nd := byteGet64(m, 536);
   let e := byteGet64(m, 544);
@@ -892,8 +982,9 @@ partial def putCanonical(m: MutBytes, o: u64, p: u64, n: u64, tmp: u64) : u64
   let o1 := if byteGet64(m, 528) = 1 then putRep(m, o, 45, 1) else o;
   if e = 0 then putBytes(m, o1, tmp, nd) else
   -- the range of decNumber
-  if !neg64(adj) && adj > 999999999 then putLit(m, o1, lit("1.7976931348623157e+308"), 0) else
-  if neg64(adj) && Bit.sub(0, adj) > 1147483646 then putLit(m, o1, lit("0E-1147483646"), 0) else
+  if !neg64(adj) && adj > 999999999 then
+    putLit(m, o1, if rb(m, tmp) = 48 then lit("0E+999999999") else lit("1.7976931348623157e+308"), 0)
+  else
   if neg64(e) && Bit.add(adj, 6) < 9223372036854775808 then
     let frac := Bit.sub(0, e);
     if nd > frac then
@@ -910,16 +1001,6 @@ partial def putCanonical(m: MutBytes, o: u64, p: u64, n: u64, tmp: u64) : u64
   let o4 := putLit(m, o3, if neg64(adj) then lit("E-") else lit("E+"), 0);
   putU(m, o4, if neg64(adj) then Bit.sub(0, adj) else adj)
 
--- Rounds the n digits at p to 17, half to even; returns the carry into an
--- eighteenth digit as 1.
-partial def roundUp(m: MutBytes, p: u64, i: u64) : u64
-  requires byteLen(m) >= 65536 :=
-  if i = 0 then 1 else
-  let c := rb(m, Bit.add(p, i - 1));
-  if c = 57 then (let z := wb(m, Bit.add(p, i - 1), 48); roundUp(m, p, i - 1)) else
-  let y := wb(m, Bit.add(p, i - 1), Bit.add(c, 1));
-  0
-
 partial def allZero(m: MutBytes, p: u64, stop: u64) : bool
   requires byteLen(m) >= 65536 :=
   if p >= stop then true else if rb(m, p) != 48 then false else allZero(m, Bit.add(p, 1), stop)
@@ -927,7 +1008,9 @@ partial def allZero(m: MutBytes, p: u64, stop: u64) : bool
 -- Double of a literal: at most 17 digits count, as in jq.
 partial def literalDouble(m: MutBytes, p: u64, n: u64) : u64
   requires byteLen(m) >= 65536 :=
-  if rb(m, p) = 110 || rb(m, Bit.add(p, 1)) = 110 then 9221120237041090560 else
+  let word := wordKind(m, p);
+  if word = 1 then 9221120237041090560 else
+  if word = 2 then (if rb(m, p) = 45 then 18442240474082181120 else 9218868437227405312) else
   if n > 1048576 then 9218868437227405312 else
   let heap := byteGet64(m, 48);
   let tmp := alloc(m, Bit.add(n, 40));
@@ -1320,9 +1403,7 @@ partial def docFind(m: MutBytes, c: u64, s: u64) : u64
 -- every key (its length and first and last 8 bytes) in an open-addressed table of
 -- (stamp, fingerprint) pairs; meeting a fingerprint twice is a suspect that only
 -- an exact comparison can clear.
-def H_STAMP() : u64 := 552
-def H_DUPTAB() : u64 := 560
-def H_DUPSHIFT() : u64 := 568
+-- 552 H_STAMP, 560 H_DUPTAB, 568 H_DUPSHIFT
 def DUP_TABLE() : u64 := 4096
 
 -- Checks the object whose children are [k, kend), then every object in the
@@ -1453,7 +1534,7 @@ partial def sizeScan(m: MutBytes, o: u64, stop: u64, k: u64, kend: u64, stamp: u
 
 -- Length of the compact text of the cells [o, stop) plus one, 2^63 if jq spells
 -- some of it differently, or 0 if there may be an object with a duplicate key.
-def H_SIZESTAMP() : u64 := 1544
+-- 1544 H_SIZESTAMP
 partial def sizeUnique(m: MutBytes, o: u64, stop: u64) : u64
   requires byteLen(m) >= 65536 :=
   let stamp := byteGet64(m, 1544);
@@ -1467,7 +1548,7 @@ partial def sizeOnly(m: MutBytes, o: u64, stop: u64) : u64
 
 -- A tape container copied to the heap, one level deep. Large ones are remembered
 -- until the record ends, so indexing one in a loop does not rescan it.
-def FORCED() : u64 := 3072
+-- 3072 FORCED
 
 partial def fillArr(m: MutBytes, o: u64, stop: u64, to: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -1595,28 +1676,54 @@ partial def cmpDigits(m: MutBytes, a: u64, na: u64, b: u64, nb: u64, i: u64) : u
   let y := if i < nb then rb(m, Bit.add(b, i)) else 48;
   if x < y then 0 else if x > y then 2 else cmpDigits(m, a, na, b, nb, Bit.add(i, 1))
 
-partial def cmpLiteral(m: MutBytes, a: u64, b: u64, x: u64) : u64
+-- The number just read into the digits at t: 0 for zero, otherwise a word that
+-- orders magnitudes by where their first digit stands: 1 << 40 for infinity,
+-- which is all there is above the range of decNumber.
+partial def magnitude(m: MutBytes, t: u64) : u64
   requires byteLen(m) >= 65536 :=
-  let wa := rd(m, offOf(a));
-  let wb1 := rd(m, offOf(b));
-  if cellLen(wa) < 16 && cellLen(wb1) < 16 && fabs(x) != 0 && fabs(x) < 9218868437227405312 then 1 else
+  let high := Bit.add(byteGet64(m, 536), byteGet64(m, 544));
+  if rb(m, t) = 48 then 0 else
+  if !neg64(high) && high > 1000000000 then 1099511627776 else Bit.add(high, 2000000000)
+
+-- A number as it stands in the text is compared by its decimal digits, a computed
+-- one by its double. A short whole number is taken for one from the text, whose
+-- spelling was dropped when it was read. isShort: no exponent and few digits, so
+-- that the double tells all.
+partial def isShort(m: MutBytes, v: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  let w := rd(m, offOf(v));
+  tagOf(v) != 65531 || cellKind(w) = 3 && cellLen(w) < 16
+def isComputed(v: u64) : bool :=
+  tagOf(v) != 65531 && (fabs(v) > 4831355200913801216 || Float.floor(v) != v)
+
+partial def loadDecimal(m: MutBytes, v: u64, to: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let w := rd(m, offOf(v));
+  if tagOf(v) = 65531 then readDecimal(m, cellAt(w), cellLen(w), to) else
+  let e := putU(m, to, Float.toI64(fabs(v)));
+  let a := byteSet64(m, 528, Bit.shr(v, 63));
+  let b := byteSet64(m, 536, Bit.sub(e, to));
+  byteSet64(m, 544, 0)
+
+partial def cmpLiteral(m: MutBytes, a: u64, b: u64) : u64
+  requires byteLen(m) >= 65536 :=
   let heap := byteGet64(m, 48);
-  let ta := alloc(m, Bit.add(cellLen(wa), 16));
-  let tb := alloc(m, Bit.add(cellLen(wb1), 16));
-  let ra := readDecimal(m, cellAt(wa), cellLen(wa), ta);
-  let negA := byteGet64(m, 528);
+  let ta := alloc(m, if tagOf(a) = 65531 then Bit.add(cellLen(rd(m, offOf(a))), 16) else 40);
+  let tb := alloc(m, if tagOf(b) = 65531 then Bit.add(cellLen(rd(m, offOf(b))), 16) else 40);
+  let ra := loadDecimal(m, a, ta);
+  let ea := magnitude(m, ta);
   let na := byteGet64(m, 536);
-  let ea := Bit.add(Bit.add(na, byteGet64(m, 544)), 4611686018427387904);
-  let rb1 := readDecimal(m, cellAt(wb1), cellLen(wb1), tb);
-  let negB := byteGet64(m, 528);
+  let negA := byteGet64(m, 528);
+  let rb1 := loadDecimal(m, b, tb);
+  let eb := magnitude(m, tb);
   let nb := byteGet64(m, 536);
-  let eb := Bit.add(Bit.add(nb, byteGet64(m, 544)), 4611686018427387904);
+  let negB := byteGet64(m, 528);
   let below := if negA = 1 then 2 else 0;
   let r :=
-    if na = 0 then (if nb = 0 then 1 else if negB = 1 then 2 else 0) else
-    if nb = 0 then Bit.sub(2, Bit.xor(below, 2)) else
-    if negA != negB then below else
+    if ea = 0 then (if eb = 0 then 1 else if negB = 1 then 2 else 0) else
+    if eb = 0 || negA != negB then Bit.sub(2, below) else
     if ea != eb then (if ea < eb then below else Bit.sub(2, below)) else
+    if ea = 1099511627776 then 1 else
     let d := cmpDigits(m, ta, na, tb, nb, 0);
     if negA = 1 then Bit.sub(2, d) else d;
   let z := if full(m) then 0 else byteSet64(m, 48, heap);
@@ -1628,8 +1735,7 @@ partial def cmpNum(m: MutBytes, a: u64, b: u64) : u64
   let y := numOf(m, b);
   if isNan(x) then 0 else if isNan(y) then 2 else
   let r := Float.cmp(x, y);
-  if r = 1 && x != y then 1 else
-  if r = 1 && tagOf(a) = 65531 && tagOf(b) = 65531 then cmpLiteral(m, a, b, x) else r
+  if r != 1 || isShort(m, a) && isShort(m, b) || isComputed(a) || isComputed(b) then r else cmpLiteral(m, a, b)
 
 partial def prefixWord(m: MutBytes, p: u64, n: u64, i: u64, acc: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -1811,10 +1917,8 @@ partial def sortedRecs(m: MutBytes, keys: u64, vals: u64) : u64
 -- Sorted keys. A container is printed with its keys in order from a second
 -- tape, a copy of its cells in that order. In the copy the word after the start
 -- of a container only tells whether that is empty.
-def H_WCELL() : u64 := 1408      -- where `weave` stopped: cell, end of its range,
-def H_WSTOP() : u64 := 1416      -- next record, output
-def H_WREC() : u64 := 1424
-def H_WOUT() : u64 := 1432
+-- Where `weave` stopped: 1408 H_WCELL cell, 1416 H_WSTOP end of its range, 1424 H_WREC next record,
+-- 1432 H_WOUT output
 
 -- Copies the cells [o, stop) to w, then the entries that the records [r, rend) of
 -- (first bytes, key cell) stand for. Modes: 0 that; 1 and 2 save the position and
@@ -2083,16 +2187,10 @@ partial def putColor(m: MutBytes, o: u64, f: u64, k: u64) : u64
 -- go), 9 stop with code q; 10 to 13 save the position and stop, with code 1 when
 -- the buffer is full (12 inside a span) and 2 for the caller to print the cell
 -- (11) or the next bytes of the span (13).
-def H_PCELL() : u64 := 584
-def H_POUT() : u64 := 592
-def H_PSTOP() : u64 := 600
-def H_PIND() : u64 := 608
-def H_PMODE() : u64 := 616
-def H_PFROM() : u64 := 624
-def H_PTO() : u64 := 632
-def H_PSTEP() : u64 := 640      -- indent step and the eight blanks it is made of
-def H_PBLANK() : u64 := 648
-def H_PKIND() : u64 := 656      -- 0 nothing pending, 1 verbatim copy, 2 tape
+-- 584 H_PCELL, 592 H_POUT, 600 H_PSTOP, 608 H_PIND, 616 H_PMODE, 624 H_PFROM, 632 H_PTO
+-- 640 H_PSTEP: indent step and the eight blanks it is made of
+-- 648 H_PBLANK
+-- 656 H_PKIND: 0 nothing pending, 1 verbatim copy, 2 tape
 
 partial def tapeEmit(m: MutBytes, o: u64, w: u64, stop: u64, d: u64, mode: u64, p: u64, q: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -2262,9 +2360,7 @@ partial def emitGo(m: MutBytes, mode: u64, v: u64, o: u64, depth: u64, f: u64, i
 -- slots are elements; 2 one is a key; 3 one is the value after a key; 4 more
 -- saves the position and leaves, 8 more with the output where the text began.
 -- [q, r) is the text being copied, r = 0 none.
-def H_RUNSLOT() : u64 := 1552
-def H_RUNOUT() : u64 := 1560
-def H_RUNMODE() : u64 := 1568
+-- 1552 H_RUNSLOT, 1560 H_RUNOUT, 1568 H_RUNMODE
 partial def putRun(m: MutBytes, p: u64, stop: u64, o: u64, mode: u64, q: u64, r: u64) : u64
   requires byteLen(m) >= 65536 :=
   if mode = 0 then 0 else
@@ -2839,8 +2935,7 @@ def nE(m: MutBytes, n: u64) : u64
   rd(m, Bit.add(n, 48))
 
 -- Tokens. Single characters are their own code.
-def TK_EOF() : u64 := 0
-def TK_IDENT() : u64 := 1
+-- 0 TK_EOF, 1 TK_IDENT
 def TK_FIELD() : u64 := 2
 def TK_VAR() : u64 := 3
 def TK_NUM() : u64 := 4
@@ -2851,8 +2946,7 @@ def TK_IF() : u64 := 15
 def TK_THEN() : u64 := 16
 def TK_ELSE() : u64 := 17
 def TK_ELIF() : u64 := 18
-def TK_AND() : u64 := 19
-def TK_OR() : u64 := 20
+-- 19 TK_AND, 20 TK_OR
 def TK_END() : u64 := 21
 def TK_REDUCE() : u64 := 22
 def TK_FOREACH() : u64 := 23
@@ -2860,19 +2954,15 @@ def TK_TRY() : u64 := 24
 def TK_CATCH() : u64 := 25
 def TK_LABEL() : u64 := 26
 def TK_BREAK() : u64 := 27
-def TK_NEQ() : u64 := 130
-def TK_EQ() : u64 := 131
-def TK_ALT() : u64 := 132
+-- 130 TK_NEQ, 131 TK_EQ, 132 TK_ALT
 def TK_UPDATE() : u64 := 133
 def TK_ALTSET() : u64 := 139
-def TK_LE() : u64 := 140
-def TK_GE() : u64 := 141
+-- 140 TK_LE, 141 TK_GE
 def TK_REC() : u64 := 142
 def TK_DESTALT() : u64 := 143
 
 def isIdStart(c: u64) : bool := c >= 97 && c <= 122 || c >= 65 && c <= 90 || c = 95
 def isIdByte(c: u64) : bool := isIdStart(c) || c >= 48 && c <= 57
-def isDigit(c: u64) : bool := c >= 48 && c <= 57
 
 partial def idEnd(m: MutBytes, p: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -3086,7 +3176,7 @@ partial def isConstBut(m: MutBytes, n: u64) : bool
 -- operands each. A task pushes the tasks it consists of in the order in which
 -- they are to run; `flip` turns them round, so that the first one is on top.
 def TASK() : u64 := 40
-def H_TASKS() : u64 := 1216     -- top of the stack
+-- 1216 H_TASKS: top of the stack
 partial def task(m: MutBytes, kind: u64, a: u64, b: u64, c: u64, d: u64) : u64
   requires byteLen(m) >= 65536 :=
   let t := byteGet64(m, 1216);
@@ -3661,12 +3751,12 @@ def OP_DROPST() : u64 := 78   -- acc = delpaths(acc; slot x), unless that is nul
 def OP_NOT() : u64 := 79
 def OP_PATHAT() : u64 := 80   -- getpath tracking paths, the path in slot x
 
-def H_CP() : u64 := 664       -- next instruction
-def H_NSLOT() : u64 := 672    -- next free slot of the unit
-def H_GEN() : u64 := 680      -- instructions that may fork or backtrack, so far
-def H_LEVEL() : u64 := 688    -- nesting depth of the unit
-def H_WORK() : u64 := 696     -- units still to be compiled
-def H_PATHPAR() : u64 := 704  -- 1 if a closure parameter runs tracking paths
+-- 664 H_CP: next instruction
+-- 672 H_NSLOT: next free slot of the unit
+-- 680 H_GEN: instructions that may fork or backtrack, so far
+-- 688 H_LEVEL: nesting depth of the unit
+-- 696 H_WORK: units still to be compiled
+-- 704 H_PATHPAR: 1 if a closure parameter runs tracking paths
 def H_USES() : u64 := 720     -- program needs: 1 input, 2 line numbers
 def CODE_BASE() : u64 := 67207168
 def CODE_END() : u64 := 71401472
@@ -3756,8 +3846,8 @@ partial def globalVar(m: MutBytes, name: u64) : u64
 
 -- An operand that needs no code of its own: a constant or a variable's slot.
 -- Returns NONE for a constant found in H_LEAF, the slot, or 0.
-def H_LEAF() : u64 := 728
-def H_PRELUDE() : u64 := 736   -- text of the builtins written in jq: start, end
+-- 728 H_LEAF
+-- 736 H_PRELUDE: text of the builtins written in jq: start, end
 partial def leaf(m: MutBytes, n: u64, env: u64) : u64
   requires byteLen(m) >= 65536 :=
   let k := nKind(m, n);
@@ -4043,7 +4133,7 @@ partial def closureRec(m: MutBytes, n: u64, env: u64) : u64
   let z := byteSet64(m, 752, byteGet64(m, 696));
   let w := byteSet64(m, 696, work);
   c
-def H_WORK2() : u64 := 752
+-- 752 H_WORK2
 
 partial def callArgs(m: MutBytes, l: u64, env: u64, to: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -4786,7 +4876,7 @@ partial def markTails(m: MutBytes, at: u64) : u64
   markTails(m, Bit.add(at, 16))
 
 -- Compiles the program text at [from, stop); an error is left in H_BADMSG.
-def H_MAINSIZE() : u64 := 760
+-- 760 H_MAINSIZE
 partial def compileProgram(m: MutBytes, from: u64, stop: u64) : u64
   requires byteLen(m) >= 65536 :=
   let a := byteSet64(m, 296, from);
@@ -5206,46 +5296,45 @@ partial def buildStr(m: MutBytes, rec: u64, fp: u64) : u64
 -- finished piece can be moved or copied when a quantifier follows it.
 def RX_BASE() : u64 := 71401472
 def RX_STOP() : u64 := 75595776
-def RX_POS() : u64 := 768       -- pattern text: position, end
-def RX_END() : u64 := 776
-def RX_OUT() : u64 := 784       -- next free byte of the area
-def RX_FLAGS() : u64 := 792     -- RF_* in force here
-def RX_GROUPS() : u64 := 800    -- capture groups so far
-def RX_ERR() : u64 := 808       -- error message value, or 0
-def RX_NAMES() : u64 := 816     -- named groups: (name start, length, group, next)
-def RX_MARKS() : u64 := 824     -- registers used besides the captures
-def RX_LIST() : u64 := 832      -- compiled patterns
-def RX_QUOTE() : u64 := 840     -- inside \Q...\E
+-- 768 RX_POS: pattern text: position, end
+-- 776 RX_END
+-- 784 RX_OUT: next free byte of the area
+-- 792 RX_FLAGS: RF_* in force here
+-- 800 RX_GROUPS: capture groups so far
+-- 808 RX_ERR: error message value, or 0
+-- 816 RX_NAMES: named groups: (name start, length, group, next)
+-- 824 RX_MARKS: registers used besides the captures
+-- 832 RX_LIST: compiled patterns
+-- 840 RX_QUOTE: inside \Q...\E
 
-def RF_FOLD() : u64 := 1        -- i
-def RF_SPACE() : u64 := 2       -- x
-def RF_DOTALL() : u64 := 4      -- s
-def RF_LINES() : u64 := 8       -- m
-def RF_LONGEST() : u64 := 16    -- l
-def RF_NONEMPTY() : u64 := 32   -- n
+-- 1 RF_FOLD: i
+-- 2 RF_SPACE: x
+-- 4 RF_DOTALL: s
+-- 8 RF_LINES: m
+-- 16 RF_LONGEST: l
+-- 32 RF_NONEMPTY: n
 
-def I_MATCH() : u64 := 0
+-- 0 I_MATCH
 def I_CHAR() : u64 := 1         -- code point b
 def I_FOLD() : u64 := 2         -- the same after case folding
-def I_ANY() : u64 := 3
-def I_NOTNL() : u64 := 4
+-- 3 I_ANY, 4 I_NOTNL
 def I_SET() : u64 := 5          -- character class at b
 def I_JUMP() : u64 := 6
 def I_SPLIT() : u64 := 7        -- the next instruction, else b
 def I_LAZY() : u64 := 8         -- b, else the next instruction
 def I_SAVE() : u64 := 9         -- register a = position
 def I_ASSERT() : u64 := 10
-def I_BACKREF() : u64 := 11     -- group a, b 1 to fold case
+-- 11 I_BACKREF: group a, b 1 to fold case
 def I_MARK() : u64 := 12        -- register a = stack height, a + 1 = position
-def I_CUT() : u64 := 13         -- forget the choices made since the mark
-def I_LOOKEND() : u64 := 14     -- the same, and go back to its position
+-- 13 I_CUT: forget the choices made since the mark
+-- 14 I_LOOKEND: the same, and go back to its position
 def I_NEG() : u64 := 15         -- MARK, but continue at b when what follows fails
-def I_NEGEND() : u64 := 16      -- it did not
+-- 16 I_NEGEND: it did not
 def I_POSMARK() : u64 := 17     -- register a = position
-def I_CHECK() : u64 := 18       -- skip the next instruction if still there
-def I_BACK() : u64 := 19        -- b characters back
-def I_ANYBACK() : u64 := 20     -- any number of characters back
-def I_ATMARK() : u64 := 21      -- at the position of mark a
+-- 18 I_CHECK: skip the next instruction if still there
+-- 19 I_BACK: b characters back
+-- 20 I_ANYBACK: any number of characters back
+-- 21 I_ATMARK: at the position of mark a
 
 -- Whether c is in a table of ranges above 127: distance from the last range and
 -- size, in digits of base 45 of which all but the last are 45 higher.
@@ -5363,21 +5452,9 @@ partial def rxWidth(m: MutBytes, pc: u64, stop: u64, n: u64) : u64
 -- Character classes: two words of ASCII members, 1 if negated, properties for
 -- other characters (from bit 32 the ones that must not hold), 1 to fold case,
 -- number of ranges, ranges.
-def PR_WORD() : u64 := 1
-def PR_DIGIT() : u64 := 2
-def PR_SPACE() : u64 := 4
-def PR_UPPER() : u64 := 8
-def PR_LOWER() : u64 := 16
-def PR_ALPHA() : u64 := 32
-def PR_ALNUM() : u64 := 64
-def PR_PUNCT() : u64 := 128
-def PR_CNTRL() : u64 := 256
-def PR_GRAPH() : u64 := 512
-def PR_PRINT() : u64 := 1024
-def PR_XDIGIT() : u64 := 2048
-def PR_BLANK() : u64 := 4096
-def PR_ASCII() : u64 := 8192
-def PR_ANY() : u64 := 16384
+-- 1 PR_WORD, 2 PR_DIGIT, 4 PR_SPACE, 8 PR_UPPER, 16 PR_LOWER, 32 PR_ALPHA, 64 PR_ALNUM,
+-- 128 PR_PUNCT, 256 PR_CNTRL, 512 PR_GRAPH, 1024 PR_PRINT, 2048 PR_XDIGIT, 4096 PR_BLANK,
+-- 8192 PR_ASCII, 16384 PR_ANY
 
 partial def hasProp(c: u64, p: u64) : bool :=
   if p = 1 then isWordChar(c) else
@@ -5456,7 +5533,7 @@ partial def setNew(m: MutBytes, fold: bool) : u64
   let z := fill64(m, at, 6, 0);
   let y := wr(m, Bit.add(at, 32), if fold then 1 else 0);
   at
-def RX_SETS() : u64 := 848     -- next free byte for classes
+-- 848 RX_SETS: next free byte for classes
 partial def setDone(m: MutBytes, set: u64) : u64
   requires byteLen(m) >= 65536 :=
   byteSet64(m, 848, Bit.add(Bit.add(set, 48), Bit.mul(rd(m, Bit.add(set, 40)), 16)))
@@ -5513,11 +5590,6 @@ partial def rxEscape(m: MutBytes, c: u64) : u64
 def escProp(c: u64) : u64 :=
   if c = 119 then 1 else if c = 87 then 65537 else if c = 100 then 2 else if c = 68 then 65538 else if c = 115 then 4 else if c = 83 then 65540 else 0
 
-partial def eqFold(m: MutBytes, p: u64, q: u64, w: Bytes, i: u64) : bool
-  requires byteLen(m) >= 65536 :=
-  if Bit.sub(q, p) != byteLen(w) then false else
-  if i >= byteLen(w) then true else
-  if Bit.or(rb(m, Bit.add(p, i)), 32) != byteGet(w, i) then false else eqFold(m, p, q, w, i + 1)
 partial def propNamed(m: MutBytes, p: u64, q: u64) : u64
   requires byteLen(m) >= 65536 :=
   if eqFold(m, p, q, lit("alpha"), 0) || eqFold(m, p, q, lit("l"), 0) || eqFold(m, p, q, lit("letter"), 0) || eqFold(m, p, q, lit("alphabetic"), 0) then 32 else
@@ -5536,9 +5608,6 @@ partial def propNamed(m: MutBytes, p: u64, q: u64) : u64
   if eqFold(m, p, q, lit("ascii"), 0) then 8192 else
   if eqFold(m, p, q, lit("any"), 0) then 16384 else 0
 
-partial def findByte(m: MutBytes, p: u64, stop: u64, c: u64) : u64
-  requires byteLen(m) >= 65536 :=
-  if p >= stop || rb(m, p) = c then p else findByte(m, Bit.add(p, 1), stop, c)
 
 -- \p{NAME} or \P{NAME}, after the letter c.
 partial def namedProp(m: MutBytes, c: u64) : u64
@@ -5996,18 +6065,15 @@ partial def compileRegex(m: MutBytes, s: u64, f: u64) : u64
 -- Matching. Registers (captures, then marks) are words at `regs`; the choice
 -- stack grows from sp in pairs: an instruction and position to resume at, or, with
 -- bit 63 set, a register and its old value.
-def M_SP() : u64 := 856        -- stack bounds and what the match runs on
-def M_SP0() : u64 := 864
-def M_FROM() : u64 := 872
-def M_STOP() : u64 := 880
-def M_REGS() : u64 := 888
-def M_BEST() : u64 := 896      -- end of the longest match so far, for the l flag
-def M_MARKS() : u64 := 904
-def M_START() : u64 := 912     -- where the search began, for \G
-def M_FLAGS() : u64 := 920     -- RF_LONGEST and RF_NONEMPTY
-def M_SAVED() : u64 := 928     -- captures of the longest match, and their number
-def M_NSAVED() : u64 := 936
-def M_AT() : u64 := 944        -- where this attempt began
+-- 856 M_SP: stack bounds and what the match runs on
+-- 864 M_SP0, 872 M_FROM, 880 M_STOP, 888 M_REGS
+-- 896 M_BEST: end of the longest match so far, for the l flag
+-- 904 M_MARKS
+-- 912 M_START: where the search began, for \G
+-- 920 M_FLAGS: RF_LONGEST and RF_NONEMPTY
+-- 928 M_SAVED: captures of the longest match, and their number
+-- 936 M_NSAVED
+-- 944 M_AT: where this attempt began
 
 -- Takes the choices above `to` off the stack, keeping register records.
 partial def keepUndo(m: MutBytes, from: u64, sp: u64, to: u64) : u64
@@ -6612,7 +6678,7 @@ partial def explainWord(m: MutBytes, p: u64, stop: u64, pending: u64) : u64
     if c = 116 then (if n = 4 && eqLit(m, p, lit("true"), 0) then 0 else 1) else
     if c = 102 then (if n = 5 && eqLit(m, p, lit("false"), 0) then 0 else 1) else
     if c = 110 && rb(m, Bit.add(p, 1)) = 117 then (if n = 4 && eqLit(m, p, lit("null"), 0) then 0 else 1) else
-    if n = 3 && eqLit(m, p, lit("nan"), 0) || Bit.and(numFind(m, p), 1099511627775) = stop then 0 else 2;
+    if numFind(m, p, stop) != 0 then 0 else 2;
   if bad != 0 then bad else if pending != 0 then 8 else 66
 partial def explainString(m: MutBytes, p: u64, stop: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -6730,25 +6796,6 @@ partial def putBadText(m: MutBytes, o: u64, from: u64, stop: u64, line: u64, col
   let c := Bit.sub(p, start);
   putU(m, putLit(m, o2, lit(", column "), 0), if start = from then Bit.add(c, col) else c)
 
--- jq takes numbers inside strings the way decNumber does, which is laxer than
--- JSON. Whether [p, stop) is one; for nan and infinity H_DN is 2 or 3.
-partial def laxNumber(m: MutBytes, p: u64, stop: u64) : bool
-  requires byteLen(m) >= 65536 :=
-  let i := if rb(m, p) = 45 || rb(m, p) = 43 then Bit.add(p, 1) else p;
-  let a := digitsEnd(m, i);
-  let dot := rb(m, a) = 46 && a < stop;
-  let b := if dot then digitsEnd(m, Bit.add(a, 1)) else a;
-  let n := Bit.sub(Bit.sub(b, i), if dot then 1 else 0);
-  let z := byteSet64(m, 536, 1);
-  if n = 0 then
-    if eqFold(m, i, stop, lit("nan"), 0) then (let y := byteSet64(m, 536, 2); true) else
-    if eqFold(m, i, stop, lit("infinity"), 0) || eqFold(m, i, stop, lit("inf"), 0) then (let y := byteSet64(m, 536, 3); true) else false
-  else if b >= stop then b = stop else
-  if Bit.or(rb(m, b), 32) != 101 then false else
-  let c := Bit.add(b, if rb(m, Bit.add(b, 1)) = 45 || rb(m, Bit.add(b, 1)) = 43 then 2 else 1);
-  let d := digitsEnd(m, c);
-  d > c && d = stop
-
 -- Parses the JSON text in a string. `num` accepts nothing but a number.
 partial def parseString(m: MutBytes, v: u64, num: bool) : u64
   requires byteLen(m) >= 65536 :=
@@ -6763,15 +6810,6 @@ partial def parseString(m: MutBytes, v: u64, num: bool) : u64
   let c := byteSet64(m, 512, stop);
   let d := byteSet64(m, 520, 1);
   let first := skipBlanks(m, text, stop);
-  let last := dropBlanks(m, first, stop);
-  let c0 := rb(m, first);
-  if c0 != 123 && c0 != 91 && c0 != 34 && first < last && laxNumber(m, first, last) then
-    let kind := byteGet64(m, 536);
-    if kind = 2 then F_NAN() else if kind = 3 then (if c0 = 45 then Bit.or(F_INF(), F_SIGN()) else F_INF()) else
-    let cell := alloc(m, 8);
-    let z := wr(m, cell, cellOf(4, first, last));
-    box(65531, cell)
-  else
   let e := tokenizeAt(m, first, tape);
   let used := byteGet64(m, 24);
   -- 34 for a text without a value, 35 for one with several
@@ -6788,7 +6826,7 @@ partial def parseString(m: MutBytes, v: u64, num: bool) : u64
   let at := textStart(m, Bit.add(n, 200));
   let o := strBody(at);
   let o1 := if e2 = 34 then putLit(m, o, lit("Expected JSON value"), 0) else if e2 = 35 then putLit(m, o, lit("Unexpected extra JSON values"), 0) else putBadText(m, o, text, stop, 1, 0);
-  let o2 := putBytes(m, putLit(m, o1, lit(" (while parsing '"), 0), text, n);
+  let o2 := putBytes(m, putLit(m, o1, lit(" (while parsing '"), 0), text, Bit.sub(findByte(m, text, stop, 0), text));
   fail(m, textEnd(m, at, putLit(m, o2, lit("')"), 0)))
 
 partial def lengthOf(m: MutBytes, v: u64) : u64
@@ -6814,7 +6852,7 @@ partial def trimAffix(m: MutBytes, v: u64, w: u64, end: bool) : u64
   let n := spanLen(strSpan(m, w));
   strOf(m, if end then spanAt(s) else Bit.add(spanAt(s), n), Bit.sub(spanLen(s), n))
 
-def H_KINDS() : u64 := 960     -- names of the kinds as string values, kind 1 to 7
+-- 960 H_KINDS: names of the kinds as string values, kind 1 to 7
 partial def makeKinds(m: MutBytes, k: u64) : u64
   requires byteLen(m) >= 65536 :=
   if k > 7 then 0 else
@@ -6824,18 +6862,16 @@ partial def makeKinds(m: MutBytes, k: u64) : u64
 
 -- Dates. A broken-down time is eight signed words from H_TM on: year, month from
 -- 0, day, hour, minute, second, weekday, day of the year from 0.
-def H_TM() : u64 := 1256
-def H_NOW() : u64 := 1320        -- seconds since 1970, 0 when unknown
-def H_ZONE() : u64 := 1328       -- local time zone: a TZif file and its size, or 0
-def H_ZONELEN() : u64 := 1336
-def H_AT() : u64 := 1344         -- position in the text `parseTime` reads
-def H_FLAGS() : u64 := 1352      -- of `parseTime`: 1 weekday, 2 month, 4 day, 8 day of the year,
-                                 -- 16 weekday wanted, 32 hour of 12, 64 pm, 128 century, 256 year
-def H_CENTURY() : u64 := 1360
-def H_WEEK() : u64 := 1392
-def H_OFFSET() : u64 := 1368     -- what `zoneAt` found: seconds ahead of UTC, the same for
-def H_STDOFF() : u64 := 1376     -- standard time, and the name of standard time (a span,
-def H_STDNAME() : u64 := 1384    -- 0 for UTC)
+-- 1256 H_TM
+-- 1320 H_NOW: seconds since 1970, 0 when unknown
+-- 1328 H_ZONE: local time zone: a TZif file and its size, or 0
+-- 1336 H_ZONELEN
+-- 1344 H_AT: position in the text `parseTime` reads
+-- 1352 H_FLAGS: of `parseTime`: 1 weekday, 2 month, 4 day, 8 day of the year,
+-- 16 weekday wanted, 32 hour of 12, 64 pm, 128 century, 256 year
+-- 1360 H_CENTURY, 1392 H_WEEK
+-- What `zoneAt` found: 1368 H_OFFSET seconds ahead of UTC, 1376 H_STDOFF the same for standard time,
+-- 1384 H_STDNAME the name of standard time (a span, 0 for UTC)
 
 def tm(m: MutBytes, i: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -7660,7 +7696,7 @@ partial def twoOverPi(i: u64) : u64 :=
   if i = 28 then 1330003814 else if i = 29 then 2657085997 else if i = 30 then 1965537991 else if i = 31 then 3957715323 else
   if i = 32 then 1023883767 else if i = 33 then 2320667370 else if i = 34 then 1811636145 else if i = 35 then 529358088 else
   if i = 36 then 1443049542 else if i = 37 then 4235946923 else if i = 38 then 4040145952 else if i = 39 then 2599695901 else 0
-def H_LIMBS() : u64 := 2560      -- a product: 14 words of 32 bits, least significant first
+-- 2560 H_LIMBS: a product: 14 words of 32 bits, least significant first
 partial def addRow(m: MutBytes, i: u64, top: u64, at: u64, f: u64, carry: u64) : u64
   requires byteLen(m) >= 65536 :=
   if i > 9 then wr(m, at, carry) else
@@ -8193,11 +8229,10 @@ def D_KIDS() : u64 := 2       -- all its elements have to be there
 def P_UNSET() : u64 := 0      -- a place: not reached yet,
 def P_PLAIN() : u64 := 1      -- a value that is not part of the input,
 def P_MIXED() : u64 := 2      -- one of several places, all of them marked, or a node
-def H_DEMAND() : u64 := 1504  -- the tree, 0 if everything is used
-def H_KEPT() : u64 := 1512    -- array of what has been kept so far
-def H_PLACES() : u64 := 1520  -- place in acc per instruction; place per slot follows
-def H_CHANGED() : u64 := 1528
-def H_GIVEUP() : u64 := 1536
+-- 1504 H_DEMAND: the tree, 0 if everything is used
+-- 1512 H_KEPT: array of what has been kept so far
+-- 1520 H_PLACES: place in acc per instruction; place per slot follows
+-- 1528 H_CHANGED, 1536 H_GIVEUP
 
 partial def placeNew(m: MutBytes, key: u64, next: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -8448,22 +8483,22 @@ def OPT_STREAM() : u64 := 128
 def OPT_NUL() : u64 := 256        -- --raw-output0
 def OPT_FLUSH() : u64 := 512      -- --unbuffered
 def OPT_FILE() : u64 := 1024      -- -f
-def OPT_ASCII() : u64 := 2048     -- -a
+-- 2048 OPT_ASCII: -a
 def hasOpt(m: MutBytes, o: u64) : bool
   requires byteLen(m) >= 65536 :=
   Bit.and(byteGet64(m, 232), o) != 0
 
 def H_FOFF() : u64 := 1024        -- file offset of the window's first byte
 def H_SIZE() : u64 := 1032        -- size of the current file if it is a regular one, else 0
-def H_NULLED() : u64 := 1040      -- 1 once -n has had its input
-def H_FAILED() : u64 := 1048      -- 1 after an input file could not be read
-def H_VALUE() : u64 := 1056       -- the input just read
-def H_HOME() : u64 := 1064        -- where the window goes when nothing is live
+-- 1040 H_NULLED: 1 once -n has had its input
+-- 1048 H_FAILED: 1 after an input file could not be read
+-- 1056 H_VALUE: the input just read
+-- 1064 H_HOME: where the window goes when nothing is live
 def H_FILES() : u64 := 1072       -- file names
-def H_EVENTS() : u64 := 1080      -- --stream: open containers of the event cursor, 0 if at the end
-def H_LEVELS() : u64 := 1088      -- their stack: container, next cell, last key or index
-def H_STREAMTOP() : u64 := 1096   -- end of the tape being streamed
-def H_COL() : u64 := 1232         -- column of the window's first byte, from 0
+-- 1080 H_EVENTS: --stream: open containers of the event cursor, 0 if at the end
+-- 1088 H_LEVELS: their stack: container, next cell, last key or index
+-- 1096 H_STREAMTOP: end of the tape being streamed
+-- 1232 H_COL: column of the window's first byte, from 0
 def H_WANT() : u64 := 1112        -- bytes to read before looking at the window again
 
 -- Line jq is at: it takes in whole lines, or 4095 bytes of a longer one.
@@ -8601,7 +8636,7 @@ partial def nextEvent(m: MutBytes) : u64
 
 -- A byte order mark in front of the first input is not part of it. Returns 0, 1
 -- when more text has to be read to tell, or an error.
-def H_BOM() : u64 := 1240         -- 0 not looked at yet, 1 done, 2 malformed
+-- 1240 H_BOM: 0 not looked at yet, 1 done, 2 malformed
 partial def skipBom(m: MutBytes) : u64
   requires byteLen(m) >= 65536 :=
   let p := byteGet64(m, 168);
@@ -8627,7 +8662,7 @@ partial def parseMessage(m: MutBytes, o: u64) : u64
 
 -- --seq: texts follow RS characters. One that is broken or cut short is passed
 -- over with a message.
-def H_SEQ() : u64 := 1400         -- 0 before the first RS, 1 in a text, 2 at the end
+-- 1400 H_SEQ: 0 before the first RS, 1 in a text, 2 at the end
 partial def seqMessage(m: MutBytes, from: u64, at: u64, what: Bytes) : u64
   requires byteLen(m) >= 65536 :=
   let text := textStart(m, 256);
@@ -8665,7 +8700,7 @@ partial def checkText(m: MutBytes, r: u64, p: u64, stop: u64, tape: u64) : u64
   let end := byteGet64(m, 512);
   let cut := end < stop;
   let c := rb(m, p);
-  let number := c = 45 || c >= 48 && c <= 57;
+  let number := r = 0 && (cellKind(rd(m, tape)) = 3 || cellKind(rd(m, tape)) = 4);
   let base := align8(byteGet64(m, 48));
   let short := r = 32 && cut && explain(m, p, end, 0, 0, base, base) >= 128;
   if short || r = 0 && byteGet64(m, 16) = end && (number || cut && c >= 97 && c <= 122) then
@@ -8899,13 +8934,13 @@ partial def settle(m: MutBytes) : u64
 -- registers and leave whatever they have no arm for to `run`, before changing
 -- anything. Modes shared by both: 0 the instruction at pc; 3 loads the value of
 -- cell x; 4 saves the registers and leaves with code x; 9 leaves.
-def Q_SLOW() : u64 := 0          -- the instruction at pc has no arm here
+-- 0 Q_SLOW: the instruction at pc has no arm here
 def Q_NUMBER() : u64 := 1        -- acc is a cell with a number still to be read
 def Q_RESULT() : u64 := 2
 def Q_PROBE() : u64 := 3         -- go on with `probe`
 def Q_MOVE() : u64 := 4          -- go on with `quick`
 def Q_END() : u64 := 5           -- no fork is left
-def H_RUNHEAP() : u64 := 1488    -- values below this outlive every fork of the run
+-- 1488 H_RUNHEAP: values below this outlive every fork of the run
 
 -- Moves, jumps, forks, collecting, `.[]` over arrays and backtracking: mode 2
 -- takes the newest fork record, 5 the next element of the EACH record at x, 6
@@ -9079,11 +9114,8 @@ partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64) : 
 -- `.key` of objects, and == and != with a constant. Mode 5 prepares the constant
 -- string of the instruction; 6 starts looking for it as a key and 7 compares it;
 -- 1 looks at the key cell x, y being the last match and z the key's first bytes.
-def H_QSTOP() : u64 := 1440      -- the search: end, upper half of a matching cell,
-def H_QHEAD() : u64 := 1448      -- mask of the first bytes; the last 8 bytes, their
-def H_QMASK() : u64 := 1456      -- offset
-def H_QTAIL() : u64 := 1464
-def H_QTOFF() : u64 := 1480
+-- The search: 1440 H_QSTOP end, 1448 H_QHEAD upper half of a matching cell, 1456 H_QMASK mask of the
+-- first bytes, 1464 H_QTAIL the last 8 bytes, 1480 H_QTOFF their offset
 
 partial def probe(m: MutBytes, pc: u64, acc: u64, mode: u64, x: u64, y: u64, z: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -9490,16 +9522,16 @@ partial def eachNext(m: MutBytes, v: u64, at: u64) : u64
   if n >= rd(m, offOf(v)) then NONE() else n
 
 -- Status codes of `run`. All but the first three resume at the saved registers.
-def ST_DONE() : u64 := 0        -- no more outputs
+-- 0 ST_DONE: no more outputs
 def ST_VALUE() : u64 := 1       -- output in H_ACC; resume to get the next
-def ST_ERROR() : u64 := 2       -- uncaught, value in H_ERR
-def ST_GROW() : u64 := 3        -- the heap is full
-def ST_INPUT() : u64 := 4       -- wants the next input in H_ACC
-def ST_HALT() : u64 := 5        -- message in H_ACC, status in H_HALT
-def ST_NOTE() : u64 := 6        -- text for stderr in H_HALT
-def ST_DEEP() : u64 := 7        -- out of stack
-def PC_BACK() : u64 := 1        -- backtrack; H_* as the records say
-def PC_RAISE() : u64 := 2       -- unwind an error; acc counts TRYEND records to match
+-- 2 ST_ERROR: uncaught, value in H_ERR
+-- 3 ST_GROW: the heap is full
+-- 4 ST_INPUT: wants the next input in H_ACC
+-- 5 ST_HALT: message in H_ACC, status in H_HALT
+-- 6 ST_NOTE: text for stderr in H_HALT
+-- 7 ST_DEEP: out of stack
+-- 1 PC_BACK: backtrack; H_* as the records say
+-- 2 PC_RAISE: unwind an error; acc counts TRYEND records to match
 
 -- The machine's registers are the address of the next instruction, the current
 -- value and the frame. Each of the functions below carries out one step; it
@@ -9550,7 +9582,7 @@ partial def backtrack(m: MutBytes, acc: u64, fp: u64) : u64
   if kind = FK_RANGE() then
     let x := rd(m, Bit.add(k, 40));
     let n := Float.add(x, 4607182418800017408);
-    let c := if Float.cmp(n, v) = 0 then wr(m, Bit.add(k, 40), n) else popFork(m, k);
+    let c := if atLeast(n, v) then popFork(m, k) else wr(m, Bit.add(k, 40), n);
     go(m, next, x, fp2)
   else
   if kind = FK_WALK() && nextValue(m, rd(m, Bit.add(k, 40)), rd(m, Bit.add(k, 48))) < rd(m, Bit.add(k, 48)) then
@@ -9698,10 +9730,10 @@ partial def runFold(m: MutBytes, pc: u64, w: u64, acc: u64, fp: u64) : u64
     if !isNum(from) || !isNum(acc) then (let e := failLit(m, lit("Range bounds must be numeric")); go(m, 2, 0, fp)) else
     let x := numOf(m, from);
     let to := numOf(m, acc);
-    if Float.cmp(x, to) != 0 || isNan(x) || isNan(to) then go(m, 1, acc, fp) else
+    if atLeast(x, to) then go(m, 1, acc, fp) else
     let n := Float.add(x, 4607182418800017408);
-    if Float.cmp(n, to) != 0 then go(m, next, x, fp) else
-    if pushFork(m, fp, 7, next, to, n, 0) = 0 then leave(m, 7, pc, acc, fp) else go(m, next, x, fp)
+    if atLeast(n, to) then go(m, next, from, fp) else
+    if pushFork(m, fp, 7, next, to, n, 0) = 0 then leave(m, 7, pc, acc, fp) else go(m, next, from, fp)
   else
   0
 
@@ -9878,7 +9910,7 @@ partial def resume(m: MutBytes) : u64
 -- [H_SPANOUT, H_SPANEND), 2 the tape.
 def OUT_BASE() : u64 := 8192
 def OUT_FULL() : u64 := 73728
-def H_FORMAT() : u64 := 1120      -- FM_* flags and indent of results
+-- 1120 H_FORMAT: FM_* flags and indent of results
 def OPT_PLAIN() : u64 := 4096      -- -M
 
 partial def outByte(m: MutBytes, c: u64) : u64
@@ -10042,19 +10074,17 @@ partial def emitEnd(m: MutBytes, v: u64) : u64
 
 -- Everything that needs no system call happens in `pump`, which works through
 -- the states below and returns what it needs done.
-def S_NEXT() : u64 := 0       -- take the next input
-def S_RUN() : u64 := 1
-def S_PRINT() : u64 := 2      -- H_ACC is a result
-def S_INPUT() : u64 := 3      -- the program waits for an input
-def S_END() : u64 := 4
-def IO_END() : u64 := 0       -- exit status in H_EXIT
-def IO_READ() : u64 := 1
-def IO_WRITE() : u64 := 2
-def IO_GROW() : u64 := 3
-def IO_NOTE() : u64 := 4      -- H_HALT is a string for stderr
-def IO_ERROR() : u64 := 5     -- uncaught error in H_ERR
-def IO_BADTEXT() : u64 := 6   -- input is not JSON
-def IO_HALT() : u64 := 7      -- message in H_ACC, status in H_HALT
+-- 0 S_NEXT: take the next input
+-- 1 S_RUN
+-- 2 S_PRINT: H_ACC is a result
+-- 3 S_INPUT: the program waits for an input
+-- 4 S_END
+-- 0 IO_END: exit status in H_EXIT
+-- 1 IO_READ, 2 IO_WRITE, 3 IO_GROW
+-- 4 IO_NOTE: H_HALT is a string for stderr
+-- 5 IO_ERROR: uncaught error in H_ERR
+-- 6 IO_BADTEXT: input is not JSON
+-- 7 IO_HALT: message in H_ACC, status in H_HALT
 
 partial def hasNul(m: MutBytes, s: u64) : bool
   requires byteLen(m) >= 65536 :=
@@ -10123,14 +10153,13 @@ partial def pump(m: MutBytes, state: u64) : u64 :=
   pump(m, 1)
 
 -- Command line. The arguments are strings in H_ARGV.
-def H_ARGV() : u64 := 1128
-def H_ARGI() : u64 := 1136
+-- 1128 H_ARGV, 1136 H_ARGI
 def H_PROGRAM() : u64 := 1144     -- program text or the name of its file, 0 if none
-def H_REST() : u64 := 1152        -- after --args 1, after --jsonargs 2
-def H_POSITIONAL() : u64 := 1160
+-- 1152 H_REST: after --args 1, after --jsonargs 2
+-- 1160 H_POSITIONAL
 def H_FILENAME() : u64 := 1168    -- file to load, name of the variable it is for
-def H_FILEVAR() : u64 := 1176
-def H_LASTARG() : u64 := 1184     -- 1 after --
+-- 1176 H_FILEVAR
+-- 1184 H_LASTARG: 1 after --
 
 def argAt(m: MutBytes, i: u64) : u64
   requires byteLen(m) >= 65536 :=

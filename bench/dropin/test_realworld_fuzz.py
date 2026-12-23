@@ -396,15 +396,9 @@ def test_fjq(tools_dir, rng, env, work, quick):
             raise AssertionError(f'fjq bad#{i}: expected nonzero exit on {raw!r}, got stdout={cand.stdout!r}')
         fuzz_cases += 1
 
-    # Strict RFC 8259 rejections (jq accepts these non-standard extensions).
-    strict_rfc8259 = [b'01', b'-01', b'1.', b'.5', b'NaN', b'Infinity']
-    for i, raw in enumerate(strict_rfc8259):
-        cand = run(fjq, ['.'], work, env, raw)
-        if cand.returncode == 0 or cand.stdout or not cand.stderr:
-            raise AssertionError(
-                f'fjq rfc8259#{i}: expected strict rejection on {raw!r}, '
-                f'got rc={cand.returncode} out={cand.stdout!r} err={cand.stderr!r}'
-            )
+    # Numbers beyond RFC 8259 that jq reads, and some that it does not.
+    for raw in (b'01', b'-01', b'1.', b'.5', b'+1', b'NaN', b'Infinity', b'1e', b'0x1', b'--1', b'1.2.3', b'[-]', b'[007,1.50]'):
+        assert_eq(f'fjq number {raw!r}', run(fjq, ['-c', '.'], work, env, raw), run(jq, ['-c', '.'], work, env, raw), check_stderr=True)
         fuzz_cases += 1
 
     print(f'fjq  : PASS ({real_cases} real + {fuzz_cases} fuzz = {real_cases + fuzz_cases} cases, {time.monotonic() - t0:.2f}s)')

@@ -34,7 +34,7 @@ cache_setup() {
         if [ -f "$solver" ]; then set -- "$@" "$solver"; fi
     done
     stamp=$(exec /usr/bin/stat -Lf '%z:%u:%Lp:%i:%Fm:%Fc' "$@" 2>/dev/null) || return 0
-    [ "${stamp%%:*}" -le 524288 ] || return 0
+    [ "${stamp%%:*}" -le 1048576 ] || return 0
     # Omit the input and cache directory timestamps (the latter changes
     # on every write). Only an owner-private directory can supply objects.
     nl='
