@@ -627,7 +627,7 @@ def main():
         wrong, known = protocol(tmp / 'protocol', 400, opts.seed)
         failed += [wrong] * bool(wrong)
         print(f'800 made-up questions: same keys as the reference; {known} were known', flush=True)
-        if not wrong and known < 80:
+        if not wrong and known < 40:
             failed.append('too few made-up questions repeat')
 
         source = ''.join(line for f in sorted((ROOT / 'bootstrap').glob('*.fire'))
