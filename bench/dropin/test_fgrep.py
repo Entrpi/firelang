@@ -1,4 +1,14 @@
-"""Strict differential conformance suite for fgrep (drop-in replacement for grep)."""
+"""Strict differential conformance suite for fgrep (drop-in replacement for grep).
+
+Known differences from GNU grep 3.11, found by fuzzing. No check here covers them, so a pass does not mean
+that these cases agree:
+
+- -w with -o and several patterns, one of them with a back-reference: when a match is not a whole word, GNU
+  measures the next try from where the search began and can skip a later match. `grep -w -o -E -e '(c) \\1b'
+  -e 'a.' -e .` prints C and _ for the line "C.a._"; fgrep prints a, too.
+- A back-reference to a group that may repeat zero times: `grep -E '(ab){0,2}\\1'` finds nothing in "abab",
+  where fgrep, as POSIX describes it, finds "abab".
+"""
 import argparse
 import os
 from pathlib import Path
@@ -7,7 +17,9 @@ import re
 import resource
 import shutil
 import subprocess
+import sys
 import tempfile
+import termios
 import time
 
 
@@ -861,6 +873,9 @@ def run_threads(candidate, args, threads, cwd, env, stdin_data=b'', stdout=None,
 def on_terminal(argv, cwd, env):
     """Run with stdout and stderr on a pseudo terminal; returns the exit code and what appeared there."""
     here, there = os.openpty()
+    modes = termios.tcgetattr(there)
+    modes[1] &= ~termios.OPOST  # or macOS writes some line ends as \r\r\n, for cat as well
+    termios.tcsetattr(there, termios.TCSANOW, modes)
     child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=there, stderr=there)
     os.close(there)
     shown = b''
@@ -915,6 +930,9 @@ def check_limits(candidate, ref_grep, root, env):
     limits = [(resource.RLIMIT_NOFILE, n) for n in (20, 40, 64, 100, 256)]
     if os.uname().sysname == 'Linux':  # which tells a process about the others in /proc/self/limits
         limits += [(resource.RLIMIT_AS, n << 20) for n in (400, 700, 1000, 2000, 4000)]
+        if is_emulated(candidate):
+            limits.remove((resource.RLIMIT_AS, 400 << 20))
+            print('test_fgrep: left out the address space limit of 400 MB, because the emulator itself uses most of it')
         limits += [(resource.RLIMIT_DATA, n << 20) for n in (400, 1000)]
     # files that the caller has left open count as well, and no table tells about those
     cases = [(kind, value, 0) for kind, value in limits]
@@ -963,7 +981,7 @@ def check_large_files(candidate, ref_grep, root, env):
     files['long_end'] = text + b' end' * 200_000
     files['one_line'] = text.replace(b'\n', b' ')
     files['zeros'] = text.replace(b'\n', b'\0')
-    for name, places in {'nul_start': [70], 'nul_late': [40 * block + 5000], 'nul_border': [36 * block],
+    for name, places in {'nul_start': [70], 'nul_late': [40 * block + 5000], 'nul_inside': [29 * block + 90000], 'nul_border': [36 * block],
                          'nul_before': [36 * block - 1], 'nul_block': [37 * block - 1], 'nul_two': [30 * block + 9, 50 * block + 9],
                          'nul_end': [len(text)]}.items():
         data = bytearray(text + b'\n')
@@ -1004,7 +1022,26 @@ def check_large_files(candidate, ref_grep, root, env):
             raise AssertionError(f'threads 4, large {args} {redirect}: exit {got.returncode} for {want.returncode}, '
                                  f'{len(got.stdout)} for {len(want.stdout)} bytes, {got.stderr[:200]!r}')
         passed += 1
-    return passed + check_changing_file(candidate, ref_grep, work, env)
+    return passed + check_changing_file(candidate, ref_grep, work, env) + check_exhausted(candidate, root, env)
+
+
+def check_exhausted(candidate, root, env):
+    """A back-reference that needs more memory than there is ends the run with a message and exit code 2.
+
+    GNU grep takes minutes for such a line, so this looks for what it documents for an error, not at its output.
+    The line comes last: a thread that finds the end of the list must not take that for the end of a good run.
+    """
+    work = root / 'exhausted'
+    work.mkdir()
+    names = [f'small{i:03}' for i in range(300)]
+    for name in names:
+        (work / name).write_bytes(b'one line\nab ab\n')
+    (work / 'long').write_bytes(b'a' * 4_000_000 + b'bz\n')
+    for threads in ('1', '2', '4', '4', '8'):
+        code, out, err = run_threads(candidate, ['-c', '-E', '^(.)*\\1z$', *names, 'long'], threads, work, env)
+        if code != 2 or not err.endswith(b': memory exhausted\n') or not out.startswith(b'small000:0\n'):
+            raise AssertionError(f'threads {threads}, a line that needs too much memory: exit {code}, {len(out)} bytes, {err[:200]!r}')
+    return 5
 
 
 def check_changing_file(candidate, ref_grep, work, env):
@@ -1047,6 +1084,28 @@ def other_places(root):
             yield Path(tmp) / 'place'
 
 
+def elf_machine(path):
+    with open(path, 'rb') as fh:
+        head = fh.read(20)
+    return head[18:20] if head[:4] == b'\x7fELF' else None
+
+
+def machines(candidate):
+    """The processors that the candidate, or the programs which it names if it is a script, are made for."""
+    own = elf_machine(candidate)
+    if own is not None:
+        return {own}
+    text = Path(candidate).read_bytes()
+    names = [os.fsdecode(word) for word in text.split()] if text[:2] == b'#!' else []
+    return {elf_machine(name) for name in names if os.path.isfile(name)} - {None}
+
+
+def is_emulated(candidate):
+    """Is the candidate, or a program that this script starts, made for another processor than Python here?"""
+    native = elf_machine(sys.executable)
+    return native is not None and bool(machines(candidate) - {native})
+
+
 def check_read_error(candidate, ref_grep, root, env):
     """A read that fails is reported, also when the one before it brought less than it could.
 
@@ -1061,10 +1120,13 @@ def check_read_error(candidate, ref_grep, root, env):
         disk = os.major(place.stat().st_dev) != 0
         for i in range(40):
             (place / f'f{i}').write_bytes(b'0123456789abcde\n' * (32 * (i % 5)) + b'an end\n' * (i % 3))
-        for size in (512, 4096, 36864, 200704, 1 << 20):
+        for size in (512, 4096, 36864, 200704, 397312, 1 << 20):
             (place / f'blocks{size}').write_bytes(b'0123456789abcde\n' * (size // 16))
         # which read of which file fails first: the last one, which brings nothing, or one in the middle
-        trials = [('f3', 2), ('blocks512', 2), ('blocks4096', 2), ('blocks36864', 2), ('blocks200704', 3), ('blocks1048576', 2)]
+        trials = [('f3', 2), ('blocks512', 2), ('blocks4096', 2), ('blocks36864', 2), ('blocks200704', 2), ('blocks397312', 3),
+                  ('blocks1048576', 2)]
+        if b'\xb7\0' not in machines(candidate):  # on ARM64 two reads are enough for this one, so no third can fail
+            trials.append(('blocks200704', 3))
         for name, when in trials if disk else [*trials, ('f1', 2), ('f4', 2), ('f12', 2)]:
             broken = place / name
             strace = ['strace', '-f', '-qq', '-o', os.devnull, '-P', str(broken), '-e', f'inject=read:error=EIO:when={when}+']

@@ -43,6 +43,13 @@ enum {
     FIRE_AT_SYMLINK_NOFOLLOW = 1u
 };
 
+/* What fire_os_faccessat asks for, as in one digit of a mode. */
+enum {
+    FIRE_ACCESS_EXECUTE = 1u,
+    FIRE_ACCESS_WRITE   = 2u,
+    FIRE_ACCESS_READ    = 4u
+};
+
 /* Portable dirent / stat kind values matching POSIX DT_* across macOS & Linux. */
 enum {
     FIRE_DT_UNKNOWN = 0,
@@ -128,6 +135,8 @@ uint64_t fire_os_getcwd(FireByteBuf *dst);
 uint64_t fire_os_fstat(uint64_t fd, FireStat *out);
 uint64_t fire_os_lstat(const FireBytes *path, FireStat *out);
 uint64_t fire_os_fstatat(uint64_t dirfd, const FireBytes *path, FireStat *out, uint64_t flags);
+/* 0 if the effective user may do all that `access` asks for with what path leads to, links followed. */
+uint64_t fire_os_faccessat(uint64_t dirfd, const FireBytes *path, uint64_t access);
 uint64_t fire_os_isatty(uint64_t fd);
 uint64_t fire_os_cpus(void);
 uint64_t fire_os_now(void);

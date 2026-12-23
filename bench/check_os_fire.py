@@ -8,6 +8,7 @@ import re
 import shutil
 import stat as pystat
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -680,6 +681,9 @@ NEGATIVE_CASES = [
      'def main() : u64 := let b := byteBuf(0); try Io.getcwd(mutBuf(b)) catch Io.Invalid then 0 catch Io.Failure then 0',
      'requires uses [Io]'),
     ('Io.now missing cap', 'def main() : u64 := Io.now()', 'requires uses [Io]'),
+    ('Io.faccessat missing cap',
+     'def main() : u64 := try Io.faccessat(0, lit("x"), 1) catch Io.Missing then 1 catch Io.Denied then 1 catch Io.Invalid then 1 catch Io.Failure then 1',
+     'requires uses [Io]'),
     ('Cli.environ missing cap',
      'def main() : u64 := let b := byteBuf(0); Cli.environ(mutBuf(b))',
      'requires uses [Cli]'),
@@ -811,7 +815,14 @@ def test_linux_cross_builds(work):
     return True
 
 
-WAVE3A_PROGRAM = r'''def writeOut(s: Bytes) : u64 uses [Io] :=
+WAVE3A_PROGRAM = r'''def access(dir: u64, path: Bytes, what: u64) : u64 uses [Io] :=
+  try Io.faccessat(dir, path, what)
+  catch Io.Missing then 9
+  catch Io.Denied then 10
+  catch Io.Invalid then 11
+  catch Io.Failure then 12
+
+def writeOut(s: Bytes) : u64 uses [Io] :=
   let wr := try Io.write(Io.stdout, s)
             catch Io.Denied then 0
             catch Io.Invalid then 0
@@ -995,7 +1006,16 @@ partial def main() : u64 uses [Cli, Io, Dir] :=
   let me := try Io.lstat(lit("mapped.txt"), mutStat(made))
             catch Io.Missing then 21 catch Io.Denied then 21 catch Io.Invalid then 21 catch Io.Failure then 21;
   let now := Io.now();
-  if now < statMtime(made) || now - statMtime(made) > 86400 then 22 else 0
+  if now < statMtime(made) || now - statMtime(made) > 86400 then 22 else
+
+  -- Read and write, but not run; search a directory; a link leads to its target; nothing there; no such question.
+  let name := lit("mapped.txt");
+  if access(Io.cwd, name, 0) != 0 || access(Io.cwd, name, 6) != 0 || access(Io.cwd, name, 1) != 10 || access(Io.cwd, name, 7) != 10 then 23 else
+  if access(Io.cwd, lit("."), 1) != 0 || access(Io.cwd, lit("../w3a_link"), 4) != 0 || access(Io.cwd, lit("../w3a_link"), 1) != 10 then 24 else
+  if access(Io.cwd, lit("gone"), 4) != 9 || access(Io.cwd, name, 8) != 11 || access(99999999999, name, 4) != 11 then 25 else
+  let here := try Io.open(lit("."), Io.O_RDONLY, 0)
+              catch Io.Missing then 99999999999 catch Io.Denied then 99999999999 catch Io.Invalid then 99999999999 catch Io.Failure then 99999999999;
+  if access(here, name, 6) != 0 || access(here, name, 1) != 10 then 26 else 0
 '''
 
 
@@ -1003,6 +1023,8 @@ def test_wave3a(work):
     wdir = work / 'w3a_sandbox'
     wdir.mkdir()
     (wdir / 'mapped.txt').write_bytes(b'hello-world')
+    (wdir / 'mapped.txt').chmod(0o644)
+    (work / 'w3a_link').symlink_to('w3a_sandbox/mapped.txt')
 
     def check_w3a(exe, prefix):
         # `arch` on macOS adds a variable of its own, so set the environment after it.
@@ -1024,6 +1046,7 @@ def test_wave3a(work):
     assert 'fire_os_dir_readnames [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'fire_os_environ [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'fire_os_now [standard: runtime/os.c]' in ax.stdout, ax.stdout
+    assert 'fire_os_faccessat [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'non_standard_symbols: none\n' in ax.stdout, ax.stdout
     # Pure inline ByteBuf + Float.* should emit no fire_f64_* / inline fire_os_buf_* calls
     pure_inl = work / 'pure_inl.fire'
@@ -1997,9 +2020,9 @@ int main(int argc, char **argv) {
     CHECK(b_keep->len == 64 && b_keep->cap == 64 && b_keep->error == 0);
     memset(b_keep->data, 0xA5, 64);
     CHECK(fire_os_buf_free(b_keep) == 0);
-    /* Ensure >65536 bypasses the pool without replacing b_keep. */
-    FireByteBuf *b_over = fire_os_buf_alloc(65537);
-    memset(b_over->data, 0xA5, 65537);
+    /* A buffer above 131072 bytes is not kept: b_keep stays the next one. */
+    FireByteBuf *b_over = fire_os_buf_alloc(131073);
+    memset(b_over->data, 0xA5, 131073);
     CHECK(fire_os_buf_free(b_over) == 0);
     FireByteBuf *b_pop = fire_os_buf_alloc(128);
     CHECK(b_pop == b_keep && b_pop->len == 128 && b_pop->cap == 128 && b_pop->error == 0);
@@ -2021,6 +2044,23 @@ int main(int argc, char **argv) {
     CHECK(b_tiny == b64k && b_tiny->cap == 65536);
     for (size_t j = 0; j < 792; ++j) CHECK(b_tiny->data[j] == 0);
     CHECK(fire_os_buf_free(b_tiny) == 0);
+
+    /* 65537 to 131072 bytes: always new zero pages, but kept afterwards; what they held is not seen again. */
+    for (uint64_t n = 65537; n <= 131072; n += 65535) {
+        FireByteBuf *b_big = fire_os_buf_alloc(n);
+        CHECK(b_big != b64k && b_big->len == n && b_big->cap == n && b_big->error == 0);
+        for (size_t j = 0; j < n; ++j) CHECK(b_big->data[j] == 0);
+        memset(b_big->data, 0xA5, (size_t)n);
+        CHECK(fire_os_buf_free(b_big) == 0);
+        FireByteBuf *b_again = fire_os_buf_alloc(65536);
+        CHECK(b_again == b_big && b_again->len == 65536 && b_again->cap == n && b_again->error == 0);
+        for (size_t j = 0; j < 65536; ++j) CHECK(b_again->data[j] == 0);
+        b_again = fire_os_buf_grow(b_again, n);
+        CHECK(b_again->len == n && b_again->cap == n);
+        for (size_t j = 65536; j < n; ++j) CHECK(b_again->data[j] == 0);
+        b_big = fire_os_buf_alloc(300000); /* leaves the pool as it is */
+        CHECK(fire_os_buf_free(b_again) == 0 && fire_os_buf_free(b_big) == 0);
+    }
 
     /* Four concurrent threads with independent _Thread_local pools. */
     pthread_t th[4];
@@ -2384,6 +2424,20 @@ def test_bytebuf_pool(work, require_r5=False, require_r7=False):
         assert res.returncode == 0, f'pool C test compile failed:\n{res.stderr}'
         run = subprocess.run([str(c_exe), str(map_path)], capture_output=True, text=True)
         assert run.returncode == 0, f'pool C test failed ({run.returncode}):\n{run.stderr}'
+        # The C test of the whole shim, with the C library of this host and, on Linux, the static one of Zig.
+        compilers = [[cc]]
+        if sys.platform == 'linux' and shutil.which('zig') and platform.machine() in ('x86_64', 'aarch64'):
+            compilers.append(['zig', 'cc', '-target', f'{platform.machine()}-linux-musl'])
+        for compiler in compilers:
+            exe = work / 'check_os_runtime'
+            res = subprocess.run(
+                [*compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread', str(ROOT / 'runtime' / 'os.c'),
+                 str(ROOT / 'runtime' / 'float.c'), str(ROOT / 'bench' / 'check_os_runtime.c'), '-lm', '-o', str(exe)],
+                capture_output=True, text=True,
+            )
+            assert res.returncode == 0, f'{compiler[0]}: check_os_runtime.c does not compile:\n{res.stderr}'
+            run = subprocess.run([str(exe)], cwd=str(work), capture_output=True, text=True)
+            assert run.returncode == 0, f'{compiler[0]}: check_os_runtime.c failed ({run.returncode}):\n{run.stdout}{run.stderr}'
 
 
 def main():

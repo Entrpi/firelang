@@ -681,6 +681,31 @@ def constants():
     return source, want
 
 
+def masks():
+    """Every word that ARM64 has as an immediate operand, and for each third one a neighbour, which mostly is none."""
+    words = []
+    for size in (2, 4, 8, 16, 32, 64):
+        for ones in range(1, size):
+            for turn in range(size):
+                run = (1 << ones) - 1
+                element = (run >> turn | run << size - turn) & (1 << size) - 1
+                words.append(sum(element << place for place in range(0, 64, size)))
+    assert len(set(words)) == 5334
+    source, want, start = 'def mix(v: u64, x: u64) : u64 := Bit.add(Bit.mul(v, 31), x)\n', [], 0x0123456789ABCDEF
+    ops = [('and', lambda a, b: a & b), ('or', lambda a, b: a | b), ('xor', lambda a, b: a ^ b)]
+    for first in range(0, len(words), 127):
+        source += f'partial def m{first}(n: u64, x: u64, v0: u64) : u64 := if n = 0 then v0 else\n'
+        value, tests = 1, []
+        for i, word in enumerate(words[first:first + 127]):
+            tests += [(*ops[i % 3], w) for w in ([word, word ^ 1 << i % 64] if i % 3 == first % 3 else [word])]
+        for i, (name, op, word) in enumerate(tests):
+            source += f'  let v{i + 1} := mix(v{i}, Bit.{name}(x, {word}));\n'
+            value = value * 31 + op(start, word) & MASK
+        source += f'  m{first}(n - 1, x, v{len(tests)})\n#eval m{first}(1, {start}, 1)\n'
+        want.append(str(value))
+    return source, want
+
+
 # The ARM64 loop pass keeps a product a*7 for later in a register. It must forget it when a gets a new value.
 PRODUCTS = """partial def mix(a: u64, b: u64) : u64 := Bit.add(Bit.mul(a, 7), b)
 partial def products(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64) : u64 :=
@@ -801,7 +826,7 @@ def spilled_values():
 
 FIXED = {'moved offsets': moved_offsets, 'connectives': connectives, 'captured lets': captured_lets,
          'parked products': parked_products, 'unused stores': unused_store, 'operand order': operand_order,
-         'spilled values': spilled_values, 'constants': constants}
+         'spilled values': spilled_values, 'constants': constants, 'masks': masks}
 
 
 def variants():

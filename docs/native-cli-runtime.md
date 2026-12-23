@@ -30,7 +30,7 @@ Capabilities in `D[15]` (`uses [...]`):
 |---:|---|---|
 | `1`..`64` | `Console.Write`, `Disk.Read`, `Disk.Write`, `Disk.Test`, `Lock`, `Atomic`, `Files.Read` | Existing capabilities |
 | `128` | `Cli` | `Cli.argc`, `Cli.arg`, `Cli.argCopy`, `Cli.environ`, `Cli.exit` |
-| `256` | `Io` | `Io.open`, `Io.openat`, `Io.close`, `Io.read`, `Io.pread`, `Io.write`, `Io.mapFile`, `Io.getcwd`, `Io.fstat`, `Io.lstat`, `Io.fstatat`, `Io.isatty`, `Io.cpus`, `Io.now` |
+| `256` | `Io` | `Io.open`, `Io.openat`, `Io.close`, `Io.read`, `Io.pread`, `Io.write`, `Io.mapFile`, `Io.getcwd`, `Io.fstat`, `Io.lstat`, `Io.fstatat`, `Io.faccessat`, `Io.isatty`, `Io.cpus`, `Io.now` |
 | `512` | `Dir` | `Dir.opendir`, `Dir.fdopendir`, `Dir.dirfd`, `Dir.readdir`, `Dir.readbulk`, `Dir.readnames`, `Dir.closedir` |
 
 The ambient `#eval` mask in `bootstrap/types.fire` is `16383` (covering `Console.Write` through `Dir` plus PR #28 services), and the proof query buffer is `8 MiB` (`bootstrap/proof.fire`). Pure `Io.*` constants, `ByteBuf` ops, `Stat` ops, `lit(...)`, `Bit.*`/`bit*`/`ctz`, and `Float.*` require no capability.
@@ -93,8 +93,9 @@ Folded at type-checking time to literal `u64` (`op = 1`) nodes (usable in pure f
 | `118` | `Dir.closedir(dir: u64) : u64` | `Dir` | `Io.Invalid, Io.Failure` | `0` | `fire_os_closedir` |
 | `119` | `Io.getcwd(dst: MutByteBuf) : u64` | `Io` | `Io.Invalid, Io.Failure` | `0` | `fire_os_getcwd` |
 | `128` | `Io.mapFile(fd: u64) : ByteBuf` (non-regular -> `Io.Invalid`; 0-byte -> empty heap; else `MAP_PRIVATE` COW mmap with `cap=0, error=size`) | `Io` | `Io.Denied, Io.Invalid, Io.Failure` | `12` | `fire_os_map_file` |
-| `129` | `Dir.readbulk(fd: u64, dst: MutByteBuf) : u64` (takes an open directory descriptor, not a `Dir` handle, and replaces what `dst` holds by the next entries; `0`=EOF, else entry count; 8-byte-aligned 64-byte headers `[kind,mode,nlink,dev,ino,size,blocks,nameLen]` + zero-padded name; macOS uses public `getattrlistbulk(2)`, with `fstatat` for mount points, firmlinks and what is no file, link or directory, and gives `0` as the `nlink` and `size` of a directory; elsewhere it is `Dir.readnames` + `fstatat`; `.` and `..` are left out) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_dir_readbulk` |
+| `129` | `Dir.readbulk(fd: u64, dst: MutByteBuf) : u64` (takes an open directory descriptor, not a `Dir` handle, and replaces what `dst` holds by the next entries; `0`=EOF, else entry count; 8-byte-aligned 64-byte headers `[kind,mode,nlink,dev,ino,size,blocks,nameLen]` + zero-padded name; macOS uses public `getattrlistbulk(2)`, with `fstatat` for mount points, firmlinks and what is no file, link or directory; elsewhere it is `Dir.readnames` + `fstatat`; the `nlink` of a directory is `0`, and its `size` is the number of its entries plus 1, or `0` if the system does not say; `.` and `..` are left out) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_dir_readbulk` |
 | `148` | `Dir.readnames(fd: u64, dst: MutByteBuf) : u64` (takes an open directory descriptor, not a `Dir` handle, and appends all of its entries that have not been read yet to `dst`, whose length has to be a multiple of 8; returns their count; each entry is one word `d_type + 256 * nameLen` then the name, zero-padded to 8 bytes; `.` and `..` are left out; `d_type` is `0` where the filesystem does not report it; the descriptor stays open and at its end; on macOS a stream belongs to it from then on, which `Io.close` closes) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_dir_readnames` |
+| `157` | `Io.faccessat(dirfd: u64, path: Bytes, access: u64) : u64` (`access` is a sum of 4 to read, 2 to write and 1 to run or search; 0 if the effective user may do all of that with what `path` leads to, links followed; `Io.Denied` if not; on Windows it goes by the mode that `Io.fstatat` gives) | `Io` | `Io.Missing, Io.Denied, Io.Invalid, Io.Failure` | `0` | `fire_os_faccessat` |
 | `152` | `Io.cpus() : u64` (processors this process may run on: the affinity mask on Linux, the online count elsewhere; never 0) | `Io` | — | — | `fire_os_cpus` |
 
 ### 4.3 Types (`12..15`), `ByteBuf`, `Stat`, and `lit("...")`
@@ -151,7 +152,7 @@ All `Float.*` values are `u64` IEEE-754 binary64 bit patterns and require no cap
 
 ### 4.5 Wrapping `Bit.*` (`bootstrap/slice.fire`, `bootstrap/loop.fire`)
 
-Checked `+`/`*` must prove they fit in `u64`. Ops `136`–`144` are wrapping/bitwise and require no capability: `Bit.and`/`or`/`xor`/`shl`/`shr`, `ctz`, `Bit.add`/`sub`/`mul`. ARM64 `loopBit`/`cgBitEmit` emit `AND`/`ORR`/`EOR`/`ADD`/`SUB`/`MUL`/`LSLV`/`LSRV`; x64 uses `and`/`or`/`xor`/`add`/`sub`/`imul`/`shl`/`shr`. Immediate shifts below 64 become UBFM. The x64 scalar `IMUL` path uses REX.B so the saved right-hand register is the RM operand.
+Checked `+`/`*` must prove they fit in `u64`. Ops `136`–`144` are wrapping/bitwise and require no capability: `Bit.and`/`or`/`xor`/`shl`/`shr`, `ctz`, `Bit.add`/`sub`/`mul`. ARM64 `loopBit` emits `AND`/`ORR`/`EOR`/`ADD`/`SUB`/`MUL`/`LSLV`/`LSRV`; x64 uses `and`/`or`/`xor`/`add`/`sub`/`imul`/`shl`/`shr`. Immediate shifts below 64 become UBFM. The x64 scalar `IMUL` path uses REX.B so the saved right-hand register is the RM operand.
 
 All nine ops are pure (usable in `def`, `partial def`, `requires`, `ensures`, and `theorem`):
 
@@ -171,7 +172,7 @@ When `cell(120) != 0` (`ctz` used), `smQuery` emits the `fire_ctz` prelude and r
 
 ### 4.6 `parFor` Worker Capabilities (`bootstrap/atomics.fire`)
 
-`atomWorker` and `atomFor` accept `(u64, Atomics) -> u64` workers declaring any subset of `[Atomic, Files.Read, Io, Dir]` (bitmask `864`) when the caller holds every capability bit used by the worker. Inside a `partial def`, `parFor(owner, n, worker, threads)` also accepts a `partial def` worker. It lowers to `fire_heap_for_threads`, which runs exactly `min(threads, n)` lanes on ordinary threads with 8 MiB stacks (never on a dispatch pool, because lanes may block). `Cli` stays out of workers: it exits the process.
+`atomWorker` and `atomFor` accept `(u64, Atomics) -> u64` workers declaring any subset of `[Atomic, Files.Read, Cli, Io, Dir]` (bitmask `992`) when the caller holds every capability bit used by the worker. Inside a `partial def`, `parFor(owner, n, worker, threads)` also accepts a `partial def` worker. It lowers to `fire_heap_for_threads`, which runs exactly `min(threads, n)` lanes on ordinary threads with 8 MiB stacks (never on a dispatch pool, because lanes may block). `Cli.exit` in a worker ends the process without joining the other lanes. `fire_os_exit` waits for the `Io.write` calls that other lanes have begun, because the kernel may cut a write short when the process ends, and holds up later ones. So a lane that waits for a full pipe delays the end, as it would delay the join. Only the first caller gets through (C leaves concurrent calls of `exit` undefined), and its code is the exit status. The command line is read-only, so the other `Cli` operations are safe in workers.
 
 What a worker shares with the others:
 

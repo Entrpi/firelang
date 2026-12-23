@@ -13,9 +13,16 @@ went wrong, with the same function written in C:
   the scan for zero bits, used for loops that only look like it (x64, ARM64)
   the `n < j` overflow test of `let n := j + step` at the end of a loop (x64)
   everything that is still needed after a call in an arm of an `if` (both)
+  a word of a slice that was loaded once, before the length test, and kept over calls (x64)
+  the word a loop remembers for an offset, after a store to the same offset (ARM64)
+  a length test of `let o := i * 8` whose let stays in the register of i (ARM64)
+  the two registers that hold `pointer + index`: taken for a temporary or a loaded word (ARM64)
+  a loop that jumped back to its prologue and saved x19 to x28 on every round (ARM64)
+The general_* programs call a function on every round, so they are compiled by the
+general path: operands in their homes, their order, and the parameters of the next round.
 SHAPES are loops with seven words, three slices and masks in every position of a
 condition. They have no C form: --lib-reference on x64, which has no register
-loops, gives the expected words.
+loops, gives the expected words. check_random_loops.py makes more loops.
 
 Each program runs on slices that end before a guard page or start after one; the
 bytes of the MutBytes are compared too. Targets: native, linux-x64-v3, linux-arm64 under
@@ -43,6 +50,10 @@ partial def walk(k: u64, x: u64, y: u64, acc: u64) : u64 :=
   if Bit.and(s, 1) = 1 then walk(k - 1, Bit.add(x, s), y, Bit.add(Bit.mul(acc, 5), Bit.add(Bit.mul(x, 2147483647), Bit.mul(y, 1023))))
   else walk(k - 1, Bit.add(x, y), Bit.add(y, 3), Bit.sub(Bit.mul(acc, 5), Bit.mul(x, 2147483647)))
 partial def far(x: u64, y: u64, z: u64) : u64 := if x = 987654321 then far(y, x, z) else Bit.add(walk(3, x, y, z), Bit.mul(z, 7))'''
+POKE = '''
+partial def poke(m: MutBytes, i: u64, x: u64) : u64 :=
+  if i = 987654321 then poke(m, x, i) else
+  if byteLen(m) < 8 || i > byteLen(m) - 8 then x else Bit.xor(byteSet64(m, i, Bit.mul(x, 2147483647)), 77)'''
 TURN = f'''
 partial def turn(k: u64, x: u64, acc: u64) : u64 :=
   if k = 0 then acc else
@@ -93,6 +104,41 @@ partial def go(n: u64, x: u64, l: u64) : u64
     x = z ^ y ^ w * 0;
   }}
   return x;'''
+
+
+def mask_words():
+    """Runs of ones in repeated elements of every size, turned by every kind of distance, and words that are close to one."""
+    words = []
+    for size in (2, 4, 8, 16, 32, 64):
+        for ones in sorted({1, size // 2, size - 1}):
+            for turn in sorted({0, 1, size // 2 - 1, size - 1}):
+                run = (1 << ones) - 1
+                element = (run >> turn | run << size - turn) & (1 << size) - 1
+                words.append(sum(element << place for place in range(0, 64, size)))
+    return words + [0x00FF00FF00FF00FE, 0xFFFF1234FFFF1234, 0x1234567812345678, 0x1234567812345679, 0x5C5C00005C5C0000, 0x100000002]
+
+
+def wide_words():
+    """Every operation with a constant on either side."""
+    fire, c = '', ''
+    ops = [('and', '&'), ('or', '|'), ('xor', '^'), ('add', '+'), ('mul', '*'), ('sub', '-')]
+    for i, word in enumerate(mask_words()):
+        name, sign = ops[i % 3]
+        other, sign2 = ops[3 + i % 3]
+        x, y = f'Bit.{name}(x, {word})', f'Bit.{other}({word}, y)'
+        fire += f'  let v{i + 1} := Bit.xor(Bit.mul(v{i}, 31), Bit.add({x}, {y}));\n'
+        c += f'    v = v * 31 ^ ((x {sign} {word}u) + ({word}u {sign2} y));\n'
+    count = len(mask_words())
+    return f'''
+partial def go(n: u64, x: u64, y: u64, v0: u64) : u64 :=
+  if n = 0 then v0 else
+{fire}  go(n - 1, Bit.add(x, v{count}), Bit.xor(y, x), v{count})
+{MAIN}go(Bit.and(n, 7), p, q, 1)''', f'''
+  u64 x = p, y = q, v = 1;
+  for (n &= 7; n; n--) {{
+{c}    u64 z = x; x += v; y ^= z;
+  }}
+  return v;'''
 
 
 # name -> (Fire, statements of the C function, which returns a word)
@@ -556,10 +602,7 @@ partial def go(n: u64, x: u64, k: u64, acc: u64) : u64 :=
   for (; n; n--) { u64 y = U(D(x) * 0.5), z = n & 1 ? turn(3, n, k) : k; x = U(D(y) + D(y)); k = z + 1; acc = acc * 3 + (U(D(y) + 1) ^ z); }
   return acc ^ x;'''),
     # Pointers and lengths of the slices are in registers too, and the callee changes one of them.
-    'call_and_slices': (f'''{FAR}
-partial def poke(m: MutBytes, i: u64, x: u64) : u64 :=
-  if i = 987654321 then poke(m, x, i) else
-  if byteLen(m) < 8 || i > byteLen(m) - 8 then x else Bit.xor(byteSet64(m, i, Bit.mul(x, 2147483647)), 77)
+    'call_and_slices': (f'''{FAR}{POKE}
 partial def go(b: Bytes, m: MutBytes, n: u64, i: u64, acc: u64) : u64 :=
   if byteLen(b) < 8 || i > byteLen(b) - 8 || byteLen(m) < 16 || i > byteLen(m) - 16 || n = 0 then Bit.xor(acc, i) else
   let x := byteGet64(b, i);
@@ -576,6 +619,398 @@ partial def go(b: Bytes, m: MutBytes, n: u64, i: u64, acc: u64) : u64 :=
     v += load(m, i); memcpy(m->p + i + 8, &v, 8); acc = acc * 31 + (x ^ v);
   }
   return acc ^ i;'''),
+    # The callee writes the word that the loop compares.
+    'call_writes_word': (f'''{POKE}
+partial def go(m: MutBytes, n: u64, x: u64, y: u64, z: u64, w: u64, acc: u64, s: u64) : u64 :=
+  if n = 0 || byteLen(m) < 32 then Bit.add(acc, w) else
+  if byteGet64(m, 16) = x then go(m, n - 1, Bit.add(x, 1), y, z, w, Bit.add(acc, 7), 1) else
+  let v := if Bit.and(n, 1) = 0 then poke(m, 16, Bit.add(acc, y)) else y;
+  let u := if byteGet64(m, 16) > z then 3 else 5;
+  if s = 1 then go(m, n - 1, x, Bit.add(y, v), z, Bit.add(w, u), Bit.add(Bit.mul(acc, 31), u), 0)
+  else go(m, n - 1, x, y, Bit.add(z, 1), w, Bit.add(Bit.mul(acc, 5), u), 1)
+{MAIN}go(m, n, p, q, f, g, 1, 0)''', '''
+  u64 x = p, y = q, z = f, w = g, acc = 1, s = 0;
+  for (; n && m->n >= 32; n--) {
+    if (load(m, 16) == x) { x++; acc += 7; s = 1; continue; }
+    u64 v = n & 1 ? y : poke(m, 16, acc + y), u = load(m, 16) > z ? 3 : 5;
+    if (s == 1) { y += v; w += u; acc = acc * 31 + u; s = 0; } else { z++; acc = acc * 5 + u; s = 1; }
+  }
+  return acc + w;'''),
+    # b ends before the word at 280 unless its length says otherwise: no load before the test.
+    'word_behind_length': (f'''
+partial def go(b: Bytes, n: u64, x: u64, y: u64, z: u64, w: u64, acc: u64, s: u64) : u64 :=
+  if byteLen(b) < 288 then acc else
+  if n = 0 then Bit.add(acc, w) else
+  let u := if byteGet64(b, 280) > z then 3 else 5;
+  if s = 1 then go(b, n - 1, x, Bit.add(y, u), z, Bit.add(w, u), Bit.add(Bit.mul(acc, 31), u), 0)
+  else go(b, n - 1, x, y, Bit.add(z, 1), w, Bit.add(Bit.mul(acc, 5), u), 1)
+{MAIN}go(b, n, p, q, f, g, 1, 0)''', '''
+  u64 z = f, w = g, acc = 1, s = 0;
+  for (; n && b->n >= 288; n--) { u64 u = load(b, 280) > z ? 3 : 5; if (s) { w += u; acc = acc * 31 + u; s = 0; } else { z++; acc = acc * 5 + u; s = 1; } }
+  return b->n < 288 ? acc : acc + w;'''),
+    # The loop remembers u as the word at 16; the store has to end that.
+    'store_after_load': (f'''
+partial def go(m: MutBytes, n: u64, x: u64, acc: u64, s: u64) : u64 :=
+  if n = 0 || byteLen(m) < 32 then Bit.add(acc, x) else
+  let u := byteGet64(m, 16);
+  let w := byteSet64(m, 16, Bit.add(x, n));
+  let v := byteGet64(m, 16);
+  if s = 0 then go(m, n - 1, Bit.add(x, u), Bit.add(Bit.mul(acc, 31), v), 1)
+  else go(m, n - 1, Bit.xor(x, v), Bit.add(Bit.mul(acc, 7), u), 0)
+{MAIN}go(m, n, p, q, 0)''', '''
+  u64 x = p, acc = q, s = 0;
+  for (; n && m->n >= 32; n--, s ^= 1) {
+    u64 u = load(m, 16), v = x + n; memcpy(m->p + 16, &v, 8);
+    if (s) { x ^= v; acc = acc * 7 + u; } else { x += u; acc = acc * 31 + v; }
+  }
+  return acc + x;'''),
+    # o may stay in the register of i for the accesses, but the length test is about i * 8.
+    'scaled_let_bound': (f'''
+partial def go(b: Bytes, n: u64, i: u64, acc: u64) : u64 :=
+  if n = 0 || byteLen(b) < 8 then Bit.add(acc, i) else
+  let o := Bit.mul(i, 8);
+  if o > byteLen(b) - 8 then go(b, n - 1, Bit.shr(i, 2), Bit.add(Bit.mul(acc, 31), 7))
+  else go(b, n - 1, Bit.add(i, 1), Bit.add(Bit.mul(acc, 31), byteGet64(b, o)))
+{MAIN}Bit.add(go(b, n, Bit.and(q, 63), 1), go(b, n, Bit.shl(p, 60), 2))''', '''
+  u64 r = 0;
+  for (u64 k = 0; k < 2; k++) {
+    u64 i = k ? p << 60 : q & 63, acc = k + 1;
+    for (u64 c = b->n < 8 ? 0 : n; c; c--) if (i * 8 > b->n - 8) { acc = acc * 31 + 7; i >>= 2; } else acc = acc * 31 + load(b, i++ * 8);
+    r += acc + i;
+  }
+  return r;'''),
+    # Neither the test of another slice nor its other arm says anything about o and b.
+    'scaled_let_other_bound': (f'''
+partial def go(a: Bytes, b: Bytes, n: u64, i: u64, acc: u64) : u64 :=
+  if n = 0 || byteLen(a) < 8 || byteLen(b) < 8 then Bit.add(acc, i) else
+  if i > (byteLen(a) - 8) / 8 then (let o := Bit.mul(i, 8);
+  if o > byteLen(b) - 8 || acc = 77 then go(a, b, n - 1, Bit.shr(i, 2), Bit.add(Bit.mul(acc, 31), 7))
+  else go(a, b, n - 1, Bit.add(i, 1), Bit.add(Bit.mul(acc, 31), byteGet64(b, o)))) else
+  let o := Bit.mul(i, 8);
+  if o > byteLen(b) - 8 || acc = 78 then go(a, b, n - 1, Bit.add(i, 3), Bit.add(Bit.mul(acc, 31), byteGet64(a, o)))
+  else go(a, b, n - 1, Bit.add(i, 1), Bit.add(Bit.mul(acc, 7), byteGet64(b, o)))
+{MAIN}go(a, b, n, Bit.and(q, 31), 1)''', '''
+  u64 i = q & 31, acc = 1;
+  for (u64 c = a->n < 8 || b->n < 8 ? 0 : n; c; c--)
+    if (i > (a->n - 8) / 8) {
+      if (i * 8 > b->n - 8 || acc == 77) { acc = acc * 31 + 7; i >>= 2; } else acc = acc * 31 + load(b, i++ * 8);
+    } else if (i * 8 > b->n - 8 || acc == 78) { acc = acc * 31 + load(a, i * 8); i += 3; } else acc = acc * 7 + load(b, i++ * 8);
+  return acc + i;'''),
+    # A reader that does not scale: o needs a register of its own.
+    'scaled_let_read': (f'''
+partial def go(b: Bytes, n: u64, i: u64, acc: u64) : u64 :=
+  if n = 0 || byteLen(b) < 8 then acc else
+  let o := Bit.mul(i, 8);
+  if o > byteLen(b) - 8 then go(b, n - 1, Bit.shr(i, 1), Bit.add(Bit.mul(acc, 31), o))
+  else go(b, n - 1, Bit.add(i, 1), Bit.add(Bit.mul(acc, 31), byteGet64(b, o)))
+{MAIN}go(b, n, Bit.and(q, 63), 1)''', '''
+  u64 i = q & 63, acc = 1;
+  for (; n && b->n >= 8; n--) if (i * 8 > b->n - 8) { acc = acc * 31 + i * 8; i >>= 1; } else acc = acc * 31 + load(b, i++ * 8);
+  return acc;'''),
+    # o does not change: it is computed once in front of the loop, in a register of its own.
+    'scaled_let_hoisted': (f'''
+partial def go(b: Bytes, i: u64, n: u64, acc: u64) : u64 :=
+  let o := Bit.shl(i, 3);
+  if n = 0 || byteLen(b) < 8 then acc else
+  if o > byteLen(b) - 8 then go(b, i, n - 1, Bit.add(Bit.mul(acc, 3), 1))
+  else go(b, i, n - 1, Bit.add(Bit.mul(acc, 3), byteGet64(b, o)))
+{MAIN}go(b, Bit.and(q, 31), n, 1)''', '''
+  u64 i = q & 31, acc = 1;
+  for (; n && b->n >= 8; n--) acc = acc * 3 + (i * 8 > b->n - 8 ? 1 : load(b, i * 8));
+  return acc;'''),
+    # x21 holds m + i * 24 for the second access and then a part of the sums: it must not move on with i.
+    # x20 holds m + i * 24 for the first access and then c, the next x.
+    **{f'row_pointer_{name}': (f'''
+partial def go(m: MutBytes, n: u64, i: u64, x: u64, acc: u64) : u64 :=
+  if n = 0 || byteLen(m) < 160 || i >= 4 then Bit.add(acc, x) else
+  let a := byteGet64(m, Bit.add(Bit.mul(i, 24), 8));
+  let c := byteGet64(m, 24);
+  let d := byteGet64(m, 32);
+  let e := byteGet64(m, 40);
+  let f := byteGet64(m, 48);
+  let g := byteGet64(m, 56);
+  let h := byteGet64(m, Bit.add(Bit.mul(i, 24), 16));
+  let b := byteGet64(m, 16);
+  if Bit.and(x, 1) = 0 then go(m, n - 1, i + 1, {word}, Bit.add(Bit.mul(acc, 31), Bit.xor(Bit.xor(a, c), Bit.add(d, Bit.xor(e, Bit.add(f, Bit.xor(g, h)))))))
+  else go(m, n - 1, i + 1, {word}, Bit.add(Bit.mul(acc, 7), Bit.xor(Bit.add(a, c), Bit.xor(d, Bit.add(e, Bit.xor(f, Bit.add(g, Bit.xor(b, h))))))))
+{MAIN}go(m, n, 0, p, 1)''', f'''
+  u64 i = 0, x = p, acc = 1;
+  if (m->n >= 160) for (; n && i < 4; n--, i++) {{
+    u64 a = load(m, i * 24 + 8), b = load(m, 16), c = load(m, 24), d = load(m, 32), e = load(m, 40), v = load(m, 48), w = load(m, 56), h = load(m, i * 24 + 16);
+    acc = x & 1 ? acc * 7 + ((a + c) ^ d ^ (e + (v ^ (w + (b ^ h))))) : acc * 31 + (a ^ c ^ (d + (e ^ (v + (w ^ h)))));
+    x = {word};
+  }}
+  return acc + x;''') for name, word in (('temporary', 'b'), ('word', 'c'))},
+    # Without a product x16 and x17 are plain temporaries: the next index in one of them is another one.
+    'index_in_temporary': (f'''
+partial def go(m: MutBytes, n: u64, acc: u64) : u64 :=
+  if n = 0 || byteLen(m) < 64 then acc else
+  let a := byteGet64(m, Bit.and(acc, 56));
+  let b := byteGet64(m, Bit.and(Bit.add(acc, 8), 56));
+  let c := byteGet64(m, Bit.and(Bit.add(acc, 16), 56));
+  let d := byteGet64(m, Bit.and(Bit.add(acc, 24), 56));
+  let e := byteGet64(m, Bit.and(Bit.add(acc, 32), 56));
+  let f := byteGet64(m, Bit.and(Bit.add(acc, 40), 56));
+  let g := byteGet64(m, Bit.and(Bit.add(acc, 48), 56));
+  let h := Bit.xor(Bit.xor(Bit.xor(a, b), Bit.xor(c, d)), Bit.xor(e, Bit.xor(f, g)));
+  if byteGet64(m, Bit.add(Bit.and(Bit.shl(acc, 4), 48), 8)) < a then go(m, n - 1, Bit.add(h, b))
+  else if byteGet64(m, Bit.add(Bit.and(Bit.shl(Bit.xor(acc, 24), 5), 48), 8)) < b then go(m, n - 1, Bit.add(h, Bit.shl(c, 1)))
+  else if byteGet64(m, Bit.add(Bit.and(Bit.add(acc, 40), 48), 8)) < c then go(m, n - 1, Bit.add(h, Bit.shl(d, 2)))
+  else go(m, n - 1, Bit.add(h, Bit.xor(Bit.xor(e, f), g)))
+{MAIN}go(m, n, p)''', '''
+  if (m->n >= 64) for (; n; n--) {
+    u64 w[7], h = 0;
+    for (int k = 0; k < 7; k++) h ^= w[k] = load(m, p + k * 8 & 56);
+    p = h + (load(m, (p << 4 & 48) + 8) < w[0] ? w[1] : load(m, ((p ^ 24) << 5 & 48) + 8) < w[1] ? w[2] << 1
+             : load(m, (p + 40 & 48) + 8) < w[2] ? w[3] << 2 : w[4] ^ w[5] ^ w[6]);
+  }
+  return p;'''),
+    # Fourteen words fit in the registers only if nothing is hoisted. A round must not save x19 to x28 again.
+    'saved_once': (f'''
+partial def go(m: MutBytes, n: u64, w: u64, acc: u64) : u64 :=
+  let o := Bit.shl(w, 3);
+  if n = 0 || byteLen(m) < 160 || w > (byteLen(m) - 8) / 8 then acc else
+  let t0 := byteGet64(m, 0);
+  let t1 := byteGet64(m, 8);
+  let t2 := byteGet64(m, 16);
+  let t3 := byteGet64(m, 24);
+  let t4 := byteGet64(m, 32);
+  let t5 := byteGet64(m, 40);
+  let t6 := byteGet64(m, 48);
+  let t7 := byteGet64(m, 56);
+  let t8 := byteGet64(m, 64);
+  let t9 := byteGet64(m, 72);
+  let t10 := byteGet64(m, 80);
+  let t11 := byteGet64(m, 88);
+  let t12 := byteGet64(m, 96);
+  let t13 := byteGet64(m, 104);
+  let u := byteSet64(m, o, Bit.xor(Bit.add(Bit.xor(Bit.add(Bit.xor(Bit.add(Bit.xor(Bit.add(Bit.xor(Bit.add(Bit.xor(Bit.add(Bit.xor(Bit.add(acc, t0), t1), t2), t3), t4), t5), t6), t7), t8), t9), t10), t11), t12), t13));
+  let v := byteGet64(m, 8);
+  go(m, n - 1, w, Bit.add(Bit.shl(u, 1), Bit.xor(v, Bit.add(t13, Bit.xor(t12, Bit.add(t11, Bit.xor(t10, Bit.add(t9, Bit.xor(t8, Bit.add(t7, Bit.xor(t6, Bit.add(t5, Bit.xor(t4, Bit.add(t3, Bit.xor(t2, Bit.add(t1, t0))))))))))))))))
+{MAIN}go(m, n, Bit.and(q, 15), p)''', '''
+  u64 w = q & 15, acc = p;
+  for (; n && m->n >= 160 && w <= (m->n - 8) / 8; n--) {
+    u64 t[14], x = acc, y;
+    for (int k = 0; k < 14; k++) t[k] = load(m, k * 8);
+    for (int k = 0; k < 14; k++) x = k & 1 ? x ^ t[k] : x + t[k];
+    memcpy(m->p + w * 8, &x, 8);
+    y = t[0];
+    for (int k = 1; k < 14; k++) y = k & 1 ? t[k] + y : t[k] ^ y;
+    acc = (x << 1) + (load(m, 8) ^ y);
+  }
+  return acc;'''),
+    # Every parameter of the next round is needed by one that is computed later.
+    'general_rotate': (f'''{FAR}
+partial def go(n: u64, x: u64, y: u64, z: u64, w: u64) : u64 :=
+  if n = 0 then Bit.xor(Bit.mul(Bit.xor(Bit.mul(x, 31), y), 31), Bit.xor(Bit.mul(z, 7), w)) else
+  let s := far(x, y, n);
+  go(n - 1, Bit.add(y, 1), Bit.add(z, s), w, Bit.xor(x, Bit.mul(y, n)))
+{MAIN}go(n, p, q, 5, Bit.xor(p, q))''', '''
+  u64 x = p, y = q, z = 5, w = p ^ q;
+  for (; n; n--) { u64 s = far(x, y, n), v = x ^ y * n; x = y + 1; y = z + s; z = w; w = v; }
+  return (x * 31 ^ y) * 31 ^ z * 7 ^ w;'''),
+    # The same, and the next w is there before two loads at offsets made of the old one, through one let and through two.
+    'general_scaled': (f'''{FAR}
+partial def go(m: MutBytes, n: u64, w: u64, x: u64, y: u64, z: u64, v: u64) : u64 :=
+  if n = 0 || byteLen(m) < 32 then Bit.xor(Bit.mul(Bit.xor(Bit.mul(x, 31), y), 31), Bit.xor(Bit.mul(z, 7), v)) else
+  let t := Bit.mul(w, 8);
+  let s := far(x, y, n);
+  if w > (byteLen(m) - 32) / 8 then go(m, n - 1, 0, Bit.add(y, 1), Bit.add(z, s), v, Bit.xor(x, Bit.mul(y, n))) else
+  let u := Bit.add(t, 8);
+  go(m, n - 1, Bit.add(w, 1), Bit.add(y, byteGet64(m, t)), byteSet64(m, u, Bit.xor(byteGet64(m, u), Bit.add(z, s))), v, Bit.xor(x, Bit.mul(y, n)))
+{MAIN}go(m, n, Bit.and(q, 7), p, q, 5, Bit.xor(p, q))''', '''
+  u64 w = q & 7, x = p, y = q, z = 5, v = p ^ q;
+  for (; n && m->n >= 32; n--) {
+    u64 t = w * 8, s = far(x, y, n), next = x ^ y * n;
+    if (w > (m->n - 32) / 8) { w = 0; x = y + 1; y = z + s; }
+    else { x = y + load(m, t); y = load(m, t + 8) ^ z + s; memcpy(m->p + t + 8, &y, 8); w++; }
+    z = v; v = next;
+  }
+  return (x * 31 ^ y) * 31 ^ z * 7 ^ v;'''),
+    # More values than registers: some live in the frame, and no register is left to load all of them.
+    'general_many': (f'''{FAR}
+partial def go(n: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if n = 0 then Bit.xor(acc, Bit.xor(x, y)) else
+  let a := far(x, y, n);
+  let b := far(y, a, n);
+  let c := far(a, b, x);
+  let d := far(b, c, y);
+  let e := far(c, d, a);
+  let f := far(d, e, b);
+  let g := far(e, f, c);
+  let h := far(f, g, d);
+  let i := far(g, h, e);
+  let j := far(h, i, f);
+  let k := Bit.sub(Bit.mul(h, 3), Bit.sub(i, j));
+  let l := Bit.sub(Bit.xor(a, Bit.mul(b, c)), Bit.sub(Bit.xor(d, Bit.mul(e, f)), Bit.sub(Bit.xor(g, Bit.mul(h, i)), Bit.sub(j, Bit.mul(x, Bit.sub(y, acc))))));
+  go(n - 1, k, l, Bit.add(Bit.mul(acc, 31), Bit.xor(e, g)))
+{MAIN}go(Bit.and(n, 7), p, q, 1)''', '''
+  u64 acc = 1, x = p, y = q;
+  for (n &= 7; n; n--) {
+    u64 a = far(x, y, n), b = far(y, a, n), c = far(a, b, x), d = far(b, c, y), e = far(c, d, a), f = far(d, e, b);
+    u64 g = far(e, f, c), h = far(f, g, d), i = far(g, h, e), j = far(h, i, f);
+    u64 l = (a ^ b * c) - ((d ^ e * f) - ((g ^ h * i) - (j - x * (y - acc))));
+    x = h * 3 - (i - j); y = l; acc = acc * 31 + (e ^ g);
+  }
+  return acc ^ x ^ y;'''),
+    # A load comes before the call that overwrites the same bytes, and another one after it.
+    'general_order': (f'''{FAR}{POKE}
+partial def go(m: MutBytes, n: u64, x: u64) : u64 :=
+  if n = 0 || byteLen(m) < 16 then x else
+  let s := Bit.sub(byteGet64(m, 0), poke(m, 0, Bit.add(x, n)));
+  let t := far(byteGet64(m, 8), poke(m, 8, s), byteGet64(m, 8));
+  go(m, n - 1, Bit.add(Bit.mul(s, 31), t))
+{MAIN}go(m, n, p)''', '''
+  u64 x = p;
+  if (m->n < 16) return x;
+  for (; n; n--) {
+    u64 a = load(m, 0), s = a - poke(m, 0, x + n), b = load(m, 8), c = poke(m, 8, s);
+    x = s * 31 + far(b, c, load(m, 8));
+  }
+  return x;'''),
+    # An if whose arms end with an instruction that could write its target directly.
+    'general_merge': (f'''{FAR}
+partial def go(n: u64, x: u64, y: u64, z: u64) : u64 :=
+  if n = 0 then Bit.xor(x, Bit.xor(y, z)) else
+  let v := far(x, y, n);
+  let w := Bit.xor(z, if v > x then Bit.mul(v, 5) else v);
+  go(n - 1, if Bit.and(v, 2) = 0 then Bit.add(x, v) else Bit.mul(y, n), if w < x then Bit.sub(w, 3) else x, if y = 0 then 9 else w)
+{MAIN}go(n, p, q, 1)''', '''
+  u64 x = p, y = q, z = 1;
+  for (; n; n--) {
+    u64 v = far(x, y, n), w = z ^ (v > x ? v * 5 : v), a = v & 2 ? y * n : x + v, b = w < x ? w - 3 : x;
+    z = y ? w : 9; x = a; y = b;
+  }
+  return x ^ y ^ z;'''),
+    # Conditions with a call in them, compared both ways round, with zero, negated and as a value.
+    'general_tests': (f'''{FAR}
+partial def go(n: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if n = 0 then Bit.xor(acc, Bit.xor(x, y)) else
+  let s := if far(x, y, n) < x || !(y <= n) then 1 else 2;
+  let t := if Bit.and(far(y, x, s), 3) = 0 && x != 0 then 3 else if Bit.and(x, 1) != 0 then 4 else 5;
+  let u := !(x < y) && (acc > x || s = 1);
+  let v := if u != (y >= 3) then far(s, t, n) else 7;
+  go(n - 1, Bit.add(y, v), Bit.xor(x, t), Bit.add(Bit.mul(acc, 31), Bit.add(s, if u then t else 0)))
+{MAIN}go(n, p, q, 1)''', '''
+  u64 acc = 1, x = p, y = q;
+  for (; n; n--) {
+    u64 s = far(x, y, n) < x || y > n ? 1 : 2, t = !(far(y, x, s) & 3) && x ? 3 : x & 1 ? 4 : 5;
+    int u = x >= y && (acc > x || s == 1);
+    u64 v = u != (y >= 3) ? far(s, t, n) : 7, w = x ^ t;
+    x = y + v; y = w; acc = acc * 31 + s + (u ? t : 0);
+  }
+  return acc ^ x ^ y;'''),
+    # The product is rounded before the sum, whether or not its rounding error is all that is left.
+    'general_float': (f'''{FAR}
+partial def go(n: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if n = 0 then acc else
+  let a := Bit.or(Bit.and(far(x, y, n), 4503599627370495), {ONE});
+  let b := Bit.or(Bit.and(far(y, a, n), 4503599627370495), {ONE});
+  let c := Float.mul(a, b);
+  let d := Float.sub(Float.mul(a, b), c);
+  let e := Float.sub(c, Float.mul(a, b));
+  let f := Float.add(Float.mul(a, b), Float.mul(b, b));
+  go(n - 1, f, Bit.add(y, 1), Bit.add(Bit.mul(acc, 31), Bit.xor(f, Bit.xor(d, Bit.mul(e, 3)))))
+{MAIN}go(n, p, q, 1)''', '''
+  u64 acc = 1, x = p, y = q, low = ((u64)1 << 52) - 1;
+  for (; n; n--, y++) {
+    u64 i = far(x, y, n) & low | U(1);
+    double a = D(i), b = D(far(y, i, n) & low | U(1)), c = a * b, d = a * b - c, e = c - a * b, f = a * b + b * b;
+    x = U(f); acc = acc * 31 + (U(f) ^ U(d) ^ U(e) * 3);
+  }
+  return acc;'''),
+    # Masks as immediates, and constants on the left of an operation.
+    'const_masks': wide_words(),
+    # Constants that wait in registers: more of them than registers, in a loop whose caller keeps values.
+    'const_registers': ('''
+partial def scan(k: u64, w: u64, a: u64, b: u64) : u64 :=
+  if k = 0 then Bit.xor(w, Bit.add(a, b)) else
+  let s := Bit.xor(Bit.mul(w, 1311768467294899695), Bit.add(a, 81985529216486895));
+  let t := Bit.add(Bit.xor(s, 1147797409030816545), Bit.mul(b, 81985529216486895));
+  let u := if Bit.and(t, 4) = 0 then Bit.mul(t, 1311768467294899695) else Bit.sub(1147797409030816545, t);
+  let v := Bit.xor(Bit.add(u, 2459565876494606883), Bit.mul(s, 2459565876494606883));
+  scan(k - 1, Bit.add(v, 3689348814741910325), Bit.xor(t, 3689348814741910325), Bit.add(u, s))
+partial def go(n: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if n = 0 then Bit.xor(acc, Bit.mul(x, y)) else
+  let v := scan(3, x, y, n);
+  go(n - 1, Bit.add(y, v), Bit.xor(x, n), Bit.add(Bit.mul(acc, 31), v))
+''' + MAIN + 'go(n, p, q, 1)', '''
+  u64 x = p, y = q, acc = 1, A = 1311768467294899695u, B = 81985529216486895u, C = 1147797409030816545u;
+  for (; n; n--) {
+    u64 w = x, a = y, b = n;
+    for (int k = 0; k < 3; k++) {
+      u64 s = w * A ^ (a + B), t = (s ^ C) + b * B, u = t & 4 ? C - t : t * A;
+      w = ((u + 2459565876494606883u) ^ (s * 2459565876494606883u)) + 3689348814741910325u;
+      a = t ^ 3689348814741910325u; b = u + s;
+    }
+    u64 v = w ^ (a + b), z = x ^ n;
+    x = y + v; y = z; acc = acc * 31 + v;
+  }
+  return acc ^ x * y;'''),
+    # Ten values at once need saved registers too, and the caller keeps its own values in them during the call.
+    'const_pressure': ('''
+partial def crowd(n: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if n = 0 then Bit.xor(acc, Bit.xor(x, y)) else
+  let a := Bit.xor(Bit.mul(x, 1311768467294899695), y);
+  let b := Bit.add(Bit.mul(a, 1311768467294899695), n);
+  let c := Bit.xor(a, Bit.shr(b, 3));
+  let d := Bit.add(b, Bit.shl(c, 1));
+  let e := Bit.xor(c, Bit.shr(d, 5));
+  let f := Bit.add(d, Bit.shl(e, 2));
+  let g := Bit.xor(e, Bit.shr(f, 7));
+  let h := Bit.add(f, Bit.shl(g, 3));
+  let i := Bit.xor(Bit.add(a, h), Bit.mul(b, Bit.xor(g, Bit.add(c, Bit.mul(f, Bit.xor(d, Bit.add(e, Bit.mul(a, g))))))));
+  let j := Bit.add(Bit.xor(b, g), Bit.mul(c, Bit.add(f, Bit.xor(d, e))));
+  crowd(n - 1, Bit.add(i, a), Bit.xor(j, b), Bit.add(Bit.mul(acc, 31), Bit.xor(Bit.add(c, d), Bit.xor(Bit.add(e, f), Bit.add(g, h)))))
+partial def keep(n: u64, x: u64, y: u64, z: u64, w: u64) : u64 :=
+  if n = 987654321 then keep(x, n, y, z, w) else
+  let u := crowd(n, x, y, 1);
+  let v := crowd(3, y, z, u);
+  Bit.add(Bit.mul(Bit.xor(x, u), 3), Bit.add(Bit.mul(Bit.xor(y, v), 5), Bit.add(Bit.mul(Bit.xor(z, w), 7), n)))
+''' + MAIN + 'keep(n, p, q, f, g)', '''
+  u64 u = 1, v = 0, s[5] = { p, q, 0, q, f };
+  for (int k = 0; k < 2; k++) {
+    u64 x = s[3 * k], y = s[3 * k + 1], acc = k ? v : 1;
+    for (u64 l = k ? 3 : n; l; l--) {
+      u64 a = x * 1311768467294899695u ^ y, b = a * 1311768467294899695u + l, c = a ^ b >> 3, d = b + (c << 1), e = c ^ d >> 5;
+      u64 f = d + (e << 2), g = e ^ f >> 7, h = f + (g << 3);
+      u64 i = (a + h) ^ b * (g ^ (c + f * (d ^ (e + a * g)))), j = (b ^ g) + c * (f + (d ^ e));
+      x = i + a; y = j ^ b; acc = acc * 31 + ((c + d) ^ (e + f) ^ (g + h));
+    }
+    v = acc ^ x ^ y;
+    if (!k) u = v;
+  }
+  return (p ^ u) * 3 + (q ^ v) * 5 + (f ^ g) * 7 + n;'''),
+    # A call in the loop keeps the registers of constants, also when the call has constants of its own,
+    # and the loop saves them for its caller.
+    'const_call': (f'''{FAR}
+partial def turn(k: u64, x: u64, acc: u64) : u64 :=
+  if k = 0 then acc else turn(k - 1, Bit.xor(Bit.mul(x, 1234605616436508552), 7), Bit.add(Bit.mul(acc, 1234605616436508552), Bit.xor(x, 987654321234567)))
+partial def go(n: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if n = 0 then acc else
+  if Bit.and(Bit.xor(x, 81985529216486895), 3) = 0 then go(n - 1, Bit.add(far(x, 81985529216486895, y), y), turn(3, y, x), Bit.add(acc, 1147797409030816545))
+  else go(n - 1, Bit.add(Bit.mul(x, 1147797409030816545), y), Bit.add(y, 81985529216486895), Bit.xor(Bit.mul(acc, 5), x))
+partial def hold(n: u64, x: u64, y: u64) : u64 :=
+  if n = 987654321 then hold(x, n, y) else
+  let u := go(n, x, y, 1);
+  let v := go(3, y, u, n);
+  Bit.add(Bit.mul(Bit.xor(x, u), 3), Bit.add(Bit.mul(Bit.xor(y, v), 5), n))
+{MAIN}hold(n, p, q)''', '''
+  u64 r[2], A = 81985529216486895u, B = 1147797409030816545u, C = 1234605616436508552u;
+  for (int k = 0; k < 2; k++) {
+    u64 x = k ? q : p, y = k ? r[0] : q, acc = k ? n : 1;
+    for (u64 l = k ? 3 : n; l; l--) {
+      if (((x ^ A) & 3) == 0) {
+        u64 z = far(x, A, y) + y, w = y, t = x;
+        for (int m = 0; m < 3; m++) { t = t * C + (w ^ 987654321234567u); w = w * C ^ 7; }
+        x = z; y = t; acc += B;
+      } else {
+        acc = acc * 5 ^ x; x = x * B + y; y += A;
+      }
+    }
+    r[k] = acc;
+  }
+  return (p ^ r[0]) * 3 + (q ^ r[1]) * 5 + n;'''),
 }
 
 # Three slices, two counters and two words, with a let that can lose its register.
@@ -647,6 +1082,11 @@ static u64 far(u64 x, u64 y, u64 z) {
   }
   return acc + z * 7;
 }
+static u64 poke(const Slice *m, u64 i, u64 x) {
+  if (m->n < 8 || i > m->n - 8) return x;
+  x *= 2147483647; memcpy(m->p + i, &x, 8);
+  return x ^ 77;
+}
 static u64 turn(u64 k, u64 x, u64 acc) {
   for (; k; k--, x++) { double y = D(x & 255 | U(1)) * 3; acc = acc * 3 + ((y + y < 3 ? 7 : y > 3 ? 5 : 6) ^ U(y - y * 0.5)); }
   return acc;
@@ -681,8 +1121,8 @@ int main(void) {
       for (int j = 0; j < 3; j++) { memset(area[j] + page, 0xAA, page); memcpy(s[j].p, data[j], s[j].n); }
       printf("%u %d ", k, t); fflush(stdout);
       Res r = run[k](&s[0], &s[1], &s[2], n, p, q, f, g);
-      u64 h = memcmp(s[0].p, data[0], s[0].n) || memcmp(s[1].p, data[1], s[1].n);
-      for (size_t j = 0; j < page; j++) h = h * 1099511628211ull + area[2][page + j];
+      u64 h = memcmp(s[1].p, data[1], s[1].n);
+      for (size_t j = 0; j < 2 * page; j++) h = h * 1099511628211ull + area[j < page ? 0 : 2][page + j % page];
       printf("%016llx %d %016llx\n", (unsigned long long)r.v, (int)r.ok, (unsigned long long)h);
     }
   }
@@ -690,13 +1130,13 @@ int main(void) {
 '''
 
 
-def build(firec, work, variant, sources):
+def build(firec, work, variant, sources, each=map):
     """Link the driver with the programs, or with their C form when variant is None."""
     label, target, form, cc, launch, _ = variant or ('c', '', '', ['cc'], [], 0)
     tag, windows = label.split()[0] + target, target == 'windows-x64'
     abi = '__attribute__((ms_abi)) ' if windows else ''
     if variant:
-        objs = [masks.compile_obj(firec, work, f'{tag}-{k}', src, [f'--{target}', form, f'k_{k}']) for k, src in enumerate(sources)]
+        objs = list(each(lambda k: masks.compile_obj(firec, work, f'{tag}-{k}', sources[k], [f'--{target}', form, f'k_{k}']), range(len(sources))))
         text = '\n'.join(f'extern Res {abi}k_{k}(ARGS);' for k in range(len(sources)))
         for obj in objs if windows else []:
             subprocess.run(['objcopy', '-I', 'pe-x86-64', '-O', 'elf64-x86-64', str(obj)], check=True)
@@ -727,6 +1167,16 @@ def difference(cmd, want, names):
 MUTATIONS = [
     ('loop.fire', 'let v:=if cell(229)<16 then 16 else cell(229);', 'let v:=1;', 'linux-arm64', 'mask_parked'),
     ('loop.fire', 'let v:=if cell(229)<16 then 16 else cell(229);', 'let v:=0;', 'linux-arm64', 'mask_in_float_index'),
+    ('loop.fire', 'if cell(185)=g+1 then put(185,0)else 0;let m', 'if(!c||w!=8)&&cell(185)=g+1 then put(185,0)else 0;let m', 'linux-arm64', 'store_after_load'),
+    ('loop.fire', 'else if q!=0&&cell(o+13)=qG(q)then', 'else if false then', 'linux-arm64', 'scaled_let_bound'),
+    ('loop.fire', 'else if q!=0&&cell(o+13)=qG(q)then', 'else if q!=0 then', 'linux-arm64', 'scaled_let_hoisted'),
+    # An earlier `i > (byteLen(s) - 8) / 8` taken as an answer to the test of o.
+    ('loop.fire', '(lCi(e)&&lCe(e,cell(168)))||', '(lCi(e)&&lCe(e,cell(168)))||(let a:=lOb(e);let q:=if a=0 then 0 else lRB(a);q!=0&&cell(166)=qG(q)+1)||', 'linux-arm64', 'scaled_let_other_bound'),
+    ('loop.fire', '||lRr(cell(e+3),e)then 0 else i', ' then 0 else i', 'linux-arm64', 'scaled_let_read'),
+    ('loop.fire', 'if r>=19&&r=cell(184)+1 then put(216,0)+put(268,1)else 0', '0', 'linux-arm64', 'row_pointer_temporary'),
+    ('loop.fire', 'if cell(188)!=0&&cell(189)=b+1', 'if cell(189)=b+1', 'linux-arm64', 'row_pointer_word'),
+    ('loop.fire', 'let pk:=(h=16||h=17)&&cell(277)=1;', 'let pk:=h=16||h=17;', 'linux-arm64', 'index_in_temporary'),
+    ('loop.fire', 'loopStateBody(e,d,8,pc(),0)', 'loopStateBody(e,d,8,b,0)', 'linux-arm64', 'saved_once'),
     ('loop.fire', 'if cell(215)=e then r else let mv', 'if cell(215)!=0 then r else let mv', 'linux-arm64', 'store_in_value'),
     ('loop.fire', 'if cell(215)=e then r else let mv', 'if cell(215)!=0 then r else let mv', 'linux-arm64', 'store_in_index'),
     ('bytebuf.fire', 'if b>3 then 0 else if e>=32 then b else if f>=32 then b-1 else b-2', '0', 'linux-arm64', 'multiply_sub'),
@@ -777,6 +1227,26 @@ MUTATIONS = [
     ('bytebuf.fire', '(cell(e)=6&&cell(e+7)!=0)||', '', 'linux-arm64', 'call_in_float_index'),
     ('xloop.fire', 'if i>8 then 32 else if i<3 then i else', 'if i>8 then 32 else if i<3 then 0 else', 'native', 'call_many'),
     ('xloop.fire', 'if!xlToAbi(xl5(e),n+1)then false else let d:=bB(n);let c:=if d>=8 then a7(65)else 0;let f:=a7(88+d%8);true', 'let d:=bB(n);let c:=if d>=8 then a7(65)else 0;let f:=a7(88+d%8);xlToAbi(xl5(e),n+1)', 'native', 'call_swaps'),
+    # The general path: where a branch lands, free registers, order, two roundings, old parameters.
+    ('scalar.fire', 'if pc()=e||pc()=cell(209)then 0 else rtHalf', 'if pc()=e then 0 else rtHalf', 'linux-arm64', 'general_merge'),
+    ('frame.fire', 'else if c then aW(e,r)else aB(e,r)', 'else if c then aW(e,8)else aB(e,8)', 'linux-arm64', 'general_many'),
+    ('frame.fire', '(!a&&cgAll(e))', '(!a&&cgOK(e))', 'linux-arm64', 'general_order'),
+    ('bytebuf.fire', 'let u:=if cell(264)=0 then b else 0;', 'let u:=b;', 'linux-arm64', 'general_float'),
+    ('generate.fire', '(if w=(o!=15||!z)then', '(if w then', 'linux-arm64', 'general_tests'),
+    ('frame.fire', 'let b:=cgReads(n,h);', 'let b:=false;', 'linux-arm64', 'general_rotate'),
+    ('frame.fire', '(b6(e)=h||cgReads(loopScaleOf(e,8),h))', 'b6(e)=h', 'linux-arm64', 'general_scaled'),
+    ('frame.fire', 'let d:=cgTail(cell(p+2),n,i+1);if b&&!k then aH(i,h)else 0',
+     'if b&&!k then aH(i,h)+cgTail(cell(p+2),n,i+1)else cgTail(cell(p+2),n,i+1)', 'linux-arm64', 'general_rotate'),
+    ('xgenerate.fire', 'let h:=if xClash(g,a,g)then', 'let h:=if false then', 'native', 'general_rotate'),
+    # Constants: the fields of a mask, equal halves, operands that change places, and registers of their own.
+    ('arm.fire', '+(s-r)%s*65536+', '+r*65536+', 'linux-arm64', 'const_masks'),
+    ('arm.fire', '65536-s*2048)', '65536-s*1024)', 'linux-arm64', 'const_masks'),
+    ('arm.fire', 'if s>2&&a%p=a/p then', 'if s>2 then', 'linux-arm64', 'const_masks'),
+    ('arm.fire', '&&g=a/4294967296 then', ' then', 'linux-arm64', 'const_registers'),
+    ('loop.fire', '(op<139||op=142||op=144)&&', '(op<139||op>141)&&', 'linux-arm64', 'const_masks'),
+    ('loop.fire', '+lKz(cell(286)))', ')', 'linux-arm64', 'const_registers'),
+    ('loop.fire', 'let a:=put(b+3,r+1);lKy(r+1)', 'let a:=put(b+3,r);lKy(r+1)', 'linux-arm64', 'const_pressure'),
+    ('loop.fire', '10+(t-17)/2)&&', '10+(h-17)/2)&&', 'linux-arm64', 'const_call'),
 ]
 
 

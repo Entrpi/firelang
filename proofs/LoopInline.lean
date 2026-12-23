@@ -8,7 +8,8 @@ import Lean.Util.CollectAxioms
 --     constant offsets folded once, and zero-frame inline leaf-loop lowering
 --     xlInlineLoop)
 --   * bootstrap/loop.fire (zero-frame inline leaf-loop lowering loopInlineCall,
---     and short-circuit compound || / && guard rotation in loopEmit)
+--     short-circuit compound || / && guard rotation in loopEmit, and lets of
+--     i * 8 that stay in the register of i, lRB)
 --   * bootstrap/xbytes.fire (32-byte unrolled SSE2 fill64 with 16B and 8B tails)
 --
 -- Scope: model-level proofs of the mathematical invariants and failure
@@ -87,6 +88,66 @@ theorem offset_twice_unsound :
     let k := 8#64
     let len := 19#64
     Held.whole.register x k ≤ len - 4#64 ∧ ¬ Held.whole.register x k + k ≤ len - 4#64 := by
+  decide
+
+/-! ## 1c. A let `off := i * 8` stays in the register of `i` (`lRB`, `lRr` in `loop.fire`)
+
+The register may stand for `i * 8` only while every reader of the let scales what it finds there: an
+access through `[base, i, lsl #3]`, and the length test through `cmp len8, i, lsl #3`. Any other reader
+would take it for `i`, so `lRr` then gives the let a register of its own. A let that already has its
+own register (a hoisted one) must not be scaled again. No test is left out because of an earlier one:
+that one may be about another slice. -/
+
+/-- How an instruction uses the register of a let. -/
+inductive Reader
+  | scaled
+  | plain
+  deriving DecidableEq
+
+def Reader.sees (r : Reader) (reg : BitVec 64) : BitVec 64 :=
+  match r with
+  | .scaled => reg <<< 3#64
+  | .plain => reg
+
+/-- Soundness 1c: a reader finds the value of the let in the register of `i` for every `i`, those whose
+    product wraps included, if and only if it scales. -/
+theorem kept_index_iff (r : Reader) : (∀ i : BitVec 64, r.sees i = i * 8#64) ↔ r = .scaled := by
+  cases r with
+  | scaled =>
+    simp only [iff_true]
+    intro i
+    have h := sib_scale8_shl_eq_mul 0#64 i 0#64
+    rwa [BitVec.zero_add, BitVec.zero_add, BitVec.add_zero, BitVec.add_zero] at h
+  | plain =>
+    simp only [reduceCtorEq, iff_false]
+    intro h
+    exact absurd (h 1#64) (by decide)
+
+/-- The length test `len - 8 < off` on the register of `i` is the test on `i * 8`. -/
+theorem kept_index_test_sound (i len8 : BitVec 64) :
+    len8 < Reader.scaled.sees i ↔ len8 < i * 8#64 := by
+  rw [(kept_index_iff .scaled).mpr rfl i]
+
+/-- Negative Counterexample 1c: with `i = 8` and 64 bytes the unscaled test passes offset 64. -/
+theorem kept_index_plain_test_unsound :
+    let i := 8#64
+    let len := 64#64
+    ¬ len - 8#64 < Reader.plain.sees i ∧ len - 8#64 < i * 8#64 ∧ ¬ i * 8#64 < len := by
+  decide
+
+/-- Negative Counterexample 1d: a register that holds `i * 8` itself and is scaled once more. -/
+theorem kept_index_own_register_unsound :
+    let i := 1#64
+    Reader.scaled.sees (i * 8#64) ≠ i * 8#64 := by
+  decide
+
+/-- Negative Counterexample 1e: `i <= (lenA - 8) / 8` for a slice of 64 bytes does not make the test
+    `i * 8 > lenB - 8` redundant for another one of 16. -/
+theorem kept_index_other_slice_unsound :
+    let i := 7#64
+    let lenA := 64#64
+    let lenB := 16#64
+    i ≤ (lenA - 8#64) / 8#64 ∧ i * 8#64 ≤ lenA - 8#64 ∧ lenB - 8#64 < i * 8#64 := by
   decide
 
 /-! ## 2. Zero-Frame Inline Leaf-Loop Lowering (`loop.fire` & `xloop.fire`) -/
@@ -692,6 +753,11 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``offset_once_sound,
     ``offset_twice_iff,
     ``offset_twice_unsound,
+    ``kept_index_iff,
+    ``kept_index_test_sound,
+    ``kept_index_plain_test_unsound,
+    ``kept_index_own_register_unsound,
+    ``kept_index_other_slice_unsound,
     ``inlineLeafLoop_sound,
     ``inlineLeafLoop_alias_mut_clobbers_outer_unsound,
     ``inlineLeafLoop_early_ret_exits_outer_unsound,

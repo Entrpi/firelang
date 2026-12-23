@@ -66,7 +66,12 @@ FireByteBuf *fire_os_arg_copy(uint64_t i, FireByteBuf *dst) {
     if (n > 0) memcpy(out->data, s, (size_t)n);
     out->len = n; out->error = 0; return out;
 }
-_Noreturn void fire_os_exit(uint64_t code) { fflush(NULL); exit((int)(code & 0xffU)); }
+static volatile LONG64 g_writes; /* low half: writes under way in any thread; high half: calls of fire_os_exit */
+_Noreturn void fire_os_exit(uint64_t code) { /* the first call ends the process, once the writes of other threads are complete */
+    if (InterlockedExchangeAdd64(&g_writes, 1LL << 32) >> 32) Sleep(INFINITE);
+    while ((uint32_t)InterlockedExchangeAdd64(&g_writes, 0)) Sleep(1);
+    fflush(NULL); exit((int)(code & 0xffU));
+}
 
 typedef struct { FireByteBuf *b[8]; uint32_t n; } BufPool;
 static FIRE_TLS BufPool g_pool;
@@ -254,8 +259,10 @@ static FireBuffer *transfer(uint64_t fd, void *buf, uint64_t len, int write, uin
         if (!SetFilePointerEx(h, pos, NULL, FILE_BEGIN)) { CloseHandle(h); return invalid(); }
     }
     DWORD n = len > INT_MAX ? INT_MAX : (DWORD)len, done = 0;
+    if (write && InterlockedExchangeAdd64(&g_writes, 1) >> 32) { InterlockedDecrement64(&g_writes); Sleep(INFINITE); }
     BOOL ok = write ? WriteFile(h, buf, n, &done, NULL) : ReadFile(h, buf, n, &done, NULL);
     DWORD err = GetLastError(); CloseHandle(h);
+    if (write) InterlockedDecrement64(&g_writes);
     if (!ok && !write && (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF)) return make_pair(0, 0);
     return ok ? make_pair(done, 0) : failure();
 }
@@ -336,6 +343,10 @@ uint64_t fire_os_fstatat(uint64_t d, const FireBytes *p, FireStat *out, uint64_t
     DWORD err = GetLastError(); free(w);
     return h == INVALID_HANDLE_VALUE ? winerr(err) : stat_handle(h, out);
 }
+uint64_t fire_os_faccessat(uint64_t d, const FireBytes *p, uint64_t access) { /* as far as the mode tells */
+    FireStat st; uint64_t err = access > 7 ? FIRE_OS_ERR_INVALID : fire_os_fstatat(d, p, &st, 0);
+    return err ? err : access & ~(st.mode >> 6) ? FIRE_OS_ERR_DENIED : 0;
+}
 uint64_t fire_os_lstat(const FireBytes *p, FireStat *out) { return fire_os_fstatat(FIRE_OS_AT_FDCWD, p, out, FIRE_AT_SYMLINK_NOFOLLOW); }
 uint64_t fire_os_cpus(void) { DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS); return n ? n : 1; }
 uint64_t fire_os_now(void) { return (uint64_t)time(NULL); }
@@ -399,6 +410,7 @@ static FireBuffer *dir_batch(uint64_t fd, FireByteBuf *dst, int names) {
         if (name.data[0] == '.' && (name.len == 1 || (name.len == 2 && name.data[1] == '.'))) continue;
         FireBytes path = {name.data, name.len}; FireStat st;
         if (!names && fire_os_fstatat(h ^ DIR_TAG, &path, &st, FIRE_AT_SYMLINK_NOFOLLOW)) continue;
+        if (!names && st.kind == FIRE_DT_DIR) st.nlink = st.size = 0;
         uint64_t brief = name.len << 8 | (tag - 1), pos = dst->len, bytes = names ? 8 : 64;
         uint64_t full[8] = {0};
         if (!names) memcpy(full, (uint64_t[]){st.kind, st.mode, st.nlink, st.dev, st.ino, st.size, st.blocks, name.len}, 64);

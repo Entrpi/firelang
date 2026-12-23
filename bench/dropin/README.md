@@ -39,7 +39,7 @@ python3 -B bench/dropin/test_realworld_fuzz.py --tools-dir .fire-build/tools --q
 ```
 
 Results on `.fire-build/tools` (0 failures across every run; `2,037` cases/seed in `~17s`, `739` quick in `~7s`):
-- `fjq`: `137 real + 728 fuzz = 865` cases/seed (exact match vs `/usr/bin/jq` on all tracked repo JSON and valid fuzz docs; explicitly checks `fjq`'s strict RFC 8259 rejections on `01`/`-01`/`1.`/`.5`/`NaN`/`Infinity` and fail-fast exit `5` on mid-stream NDJSON/single-doc runtime filter errors, whereas `/usr/bin/jq` accepts those extensions and continues past mid-stream NDJSON errors).
+- `fjq`: `298 real + 735 fuzz = 1033` cases/seed (exact match vs `/usr/bin/jq` on all tracked repo JSON and valid fuzz docs; numbers beyond RFC 8259 such as `01`, `1.`, `.5`, `NaN` and `Infinity` match as well; explicitly checks fail-fast exit `5` on mid-stream NDJSON/single-doc runtime filter errors, where `/usr/bin/jq` continues past mid-stream NDJSON errors).
 - `fawk`: `31 real + 481 fuzz = 512` cases/seed (exact match vs `/usr/bin/awk`).
 - `fgrep`: `50 real + 100 fuzz = 150` cases/seed (exact match vs `/usr/bin/grep`).
 - `ffd`: `64 real + 180 fuzz = 244` cases/seed (exact match vs `fd -j 1`).
@@ -81,7 +81,20 @@ Passing `--blood-dir DIR` adds `bdu -j N`, `bfd -j N`, `bgrep --no-config -j N` 
 
 `bench/dropin/bench_corpora.py` covers public corpora at real sizes, in two splits that share no file: tune on `--split dev`, publish from `--split held` (`AGENTS.md` Rule 6). The held-out queries are packed in `bench/dropin/held_out.py`, which nobody who tunes the tools may open; one that was seen must be replaced by someone who does no tuning.
 
+### Blood's own benchmark
+
+`--split blood` asks what Blood's `blood-dev bench-cli-suite` asks of the five tools that Fire has a counterpart for: 12 workloads on the files of its corpus `cli-suite-corpus-v3`, generated here and checked against the SHA-256s that Blood's tests pin (`bench/dropin/blood_suite.py`).
+
+```sh
+python3 -B bench/dropin/bench_corpora.py fetch --root DIR --splits blood
+python3 -B bench/dropin/bench_corpora.py run --root DIR --split blood --fire-dir DIR --blood-dir DIR
+```
+
+Two differences from Blood's runner: every tool gets the same `-j`, and `rg` and `bgrep` get `--include-zero` in `tree_count`, because `grep -c` names every file it reads. The files are synthetic and uniform, so by `AGENTS.md` Rule 6 they are neither for tuning nor for a headline. Name the split wherever a number from it appears.
+
 ## Held-Out 3-Way Results (Apple Silicon, `--threads 1`, `--seed 20261231`)
+
+> **Historical.** These rows compare the 2026-12-19 tools with Blood releases that have been replaced since (`bgrep 0.1.9`, `bfd 0.1.5`, `bdu 0.1.3`, `bjq 0.1.2` and `bawk 0.1.3` are newer and faster), on generated files so small that much of each time is process start. Do not quote them for the current tools. Results against the current releases come from `bench_corpora.py`, and get published here from one run of its held-out split.
 
 Generated **once** from `.fire-build/tools` (built from frozen `d05db42`, `v0.0.3.7` + Wave 3, after `sh bootstrap/build.sh --seed` produced byte-identical stage 2/3 compiler objects) with **zero tuning or re-runs on `--seed 20261231`** (`AGENTS.md` Rule 6). Raw samples, unrounded medians/mins/maxes, Blood binary metadata, and SHA-256 digests live verbatim in [`results_macos_arm64.json`](results_macos_arm64.json).
 
