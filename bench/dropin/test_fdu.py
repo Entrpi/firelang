@@ -235,6 +235,10 @@ GNU_FLAGS = [
     ['-k', '-a', '--exclude=sub1*'], ['-k', '-a', '--exclude=s*b*1'], ['-k', '-a', '--exclude=*b1/d*p'], ['-k', '-a', '--exclude=t*/*.bin'],
     ['-k', '-a', '--exclude='], ['-k', '-a', '--exclude=*/'], ['-k', '-a', '--exclude=sub1\\'], ['-k', '-a', '--exclude=*1\\'],
     ['-k', '-a', '--exclude=\\sub1'],
+    # Names in brackets as glibc reads them: one that does not exist makes the whole pattern match nothing.
+    ['-k', '-a', '--exclude=[[.s.]]*'], ['-k', '-a', '--exclude=[[=s=]x]*'], ['-k', '-a', '--exclude=[[.su.]]*'], ['-k', '-a', '--exclude=[s[.su.]]*'],
+    ['-k', '-a', '--exclude=[[:none:]s]*'], ['-k', '-a', '--exclude=[s[:none:]]*'], ['-k', '-a', '--exclude=[[.a.]-[.m.]]*'], ['-k', '-a', '--exclude=[a-[.m.]]*'],
+    ['-k', '-a', '--exclude=[[.s.]-]*'], ['-k', '-a', '--exclude=[![.x.]]*'], ['-k', '-a', '--exclude=[[.s'], ['-k', '-a', '--exclude=[[=s]*'], ['-k', '-a', '--exclude=[s[=]*'],
     # Patterns that the name alone decides, together with some that need the path.
     ['-k', '-a', '--exclude=*.bin', '--exclude=sub1/deep'], ['-k', '-a', '--exclude=tree/s*1', '--exclude=f*', '--exclude=[a-c]*'],
     ['-k', '-a', '--exclude=sub1\\/deep'], ['-k', '-a', '--exclude=sub1[/]deep'], ['-k', '-a', '--exclude=tree[!a]sub1', '--exclude=deep'],

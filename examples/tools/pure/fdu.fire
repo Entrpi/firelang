@@ -403,22 +403,51 @@ partial def classId(p: Bytes, i: u64) : u64 :=
   else if equalAt(p, i, lit("[:xdigit:]"), 0) then 12
   else 0
 
--- Match `c` against the bracket items from `i`. Returns 0 when there is no closing `]`,
--- otherwise twice the offset after it, plus one if the byte is in the set.
+-- Whether p[i..end] starts with [.x.] or [=x=], by `mark`. Without a locale both stand for `x`.
+def isSymbol(p: Bytes, i: u64, end: u64, mark: u64) : bool :=
+  end <= byteLen(p) && end <= maxLen() && i < end && i + 4 < end && byteGet(p, i) = 91 && byteGet(p, i + 1) = mark
+    && byteGet(p, i + 3) = mark && byteGet(p, i + 4) = 93
+
+-- The offset after the next `.]`, or after the `:]` that ends the letters at `i`, by `mark`. 0 if there
+-- is none. Like glibc this does not take a `z` for one of the letters.
+partial def symbolEnd(p: Bytes, i: u64, end: u64, mark: u64) : u64 :=
+  if end > byteLen(p) || i >= end || end - i < 2 then 0
+  else if byteGet(p, i) = mark && byteGet(p, i + 1) = 93 then i + 2
+  else if mark = 58 && (byteGet(p, i) < 97 || byteGet(p, i) >= 122) then 0
+  else symbolEnd(p, i + 1, end, mark)
+
+-- Match `c` against the bracket items from `i`. Returns 0 when there is no closing `]`, 1 when the
+-- pattern matches nothing, because it has a name that does not exist, and otherwise twice the offset
+-- after the `]`, plus one if the byte is in the set.
 partial def bracketItems(p: Bytes, i: u64, end: u64, c: u64, hit: bool, first: bool) : u64 :=
   if i >= end || end > byteLen(p) || end > maxLen() then 0 else
   let b := byteGet(p, i);
   if b = 93 && !first then (i + 1) * 2 + (if hit then 1 else 0) else
-  let class := if b = 91 then classId(p, i) else 0;
+  let mark := if b = 91 && i + 1 < end then byteGet(p, i + 1) else 0;
+  let class := if mark = 58 then classId(p, i) else 0;
   if class != 0 then
     bracketItems(p, i + (if class = 12 then 10 else 9), end, c, hit || inClass(c, class), false)
+  else if mark = 61 && isSymbol(p, i, end, 61) then
+    bracketItems(p, i + 5, end, c, hit || c = byteGet(p, i + 2), false)
   else
-  let loAt := if b = 92 && i + 1 < end then i + 1 else i;
+  let after := if mark = 46 || mark = 58 then symbolEnd(p, i + 2, end, mark) else 0;
+  if mark = 61 && hit then 1
+  else if (mark = 46 && !isSymbol(p, i, end, 46)) || (mark = 58 && after != 0) then
+    if hit && after != 0 then bracketItems(p, after, end, c, hit, false) else 1
+  else
+  let named := mark = 46;
+  let loAt := if named then i + 2 else if b = 92 && i + 1 < end then i + 1 else i;
   let lo := byteGet(p, loAt);
-  if loAt + 2 < end && byteGet(p, loAt + 1) = 45 && byteGet(p, loAt + 2) != 93 then
-    let hiAt := if byteGet(p, loAt + 2) = 92 && loAt + 3 < end then loAt + 3 else loAt + 2;
-    bracketItems(p, hiAt + 1, end, c, hit || (c >= lo && c <= byteGet(p, hiAt)), false)
-  else bracketItems(p, loAt + 1, end, c, hit || c = lo, false)
+  let next := if named then i + 5 else loAt + 1;
+  if !hit && next + 1 < end && byteGet(p, next) = 45 && byteGet(p, next + 1) != 93 then
+    let to := isSymbol(p, next + 1, end, 46);
+    if !to && next + 2 < end && byteGet(p, next + 1) = 91 && byteGet(p, next + 2) = 46 then 1 else
+    let hiAt := if to then next + 3 else if byteGet(p, next + 1) = 92 && next + 2 < end then next + 2 else next + 1;
+    bracketItems(p, if to then next + 6 else hiAt + 1, end, c, c >= lo && c <= byteGet(p, hiAt), false)
+  else
+  -- glibc has it that [.x.] before a last `-` stands for nothing.
+  let lost := named && next + 1 < end && byteGet(p, next) = 45;
+  bracketItems(p, next, end, c, hit || (c = lo && !lost), false)
 
 -- Match one pattern element at `i` of cfg against `c`. Returns the offset after it, or 0 for no
 -- match. When POSIXLY_CORRECT is set glibc takes a `^` that begins a bracket for a member.
@@ -506,7 +535,7 @@ partial def hasNoSlash(p: Bytes, i: u64, end: u64) : bool :=
   else
   let neg := i + 1 < end && (byteGet(p, i + 1) = 33 || (byteGet(p, i + 1) = 94 && setting(p, cPosix()) = 0));
   let r := bracketItems(p, if neg then i + 2 else i + 1, end, 47, false, true);
-  if r = 0 then hasNoSlash(p, i + 1, end) else (r % 2 = 1) = neg && hasNoSlash(p, r / 2, end)
+  if r = 1 then false else if r = 0 then hasNoSlash(p, i + 1, end) else (r % 2 = 1) = neg && hasNoSlash(p, r / 2, end)
 
 -- Whether a pattern with the tag `n` leaves out what has this name.
 partial def isNamed(cfg: Bytes, off: u64, name: Bytes) : bool :=
