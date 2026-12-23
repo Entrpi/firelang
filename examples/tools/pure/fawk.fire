@@ -990,22 +990,114 @@ partial def textOf(m: MutBytes, k: u64, v: u64, end: u64) : u64
     else numText(m, k, v, end, byteGet64(m, sConvG()));
   if k = 1 then textOf(m, k, v, never()) else r
 
+-- Number of the text at p if it is digits with at most one point and perhaps a minus sign, else never().
+-- Starts with s = 256 and the length in e. Up to 8 bytes are converted in one word, with no branch that
+-- depends on what they are: lengths, signs and points are different from field to field. For that step
+-- p holds the digits, e how many there are and s 257, or 258 with a minus sign. Longer texts start with
+-- the same step for their first 8 bytes, with s 259 and in acc where the text goes on. Up to 19 bytes go through
+-- a loop that takes a sign, a point or up to 8 digits per step, with e the end of the text and
+-- acc the digits so far. The low 6 bits of s hold the number of digits after the point, plus one; 64 is added for
+-- a minus sign and 128 for any digit. The quotient is of two exact numbers, so it rounds once.
+partial def shortNum(m: MutBytes, k: u64, p: u64, e: u64, acc: u64, s: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if p = never() then acc else
+  if s = 256 then
+    if Bit.sub(e, 1) < 8 then
+      let w := Bit.xor(byteGet64(m, Bit.and(p, k)), 0);
+      let neg := minusIn(w);
+      shortNum(m, k, digitBytes(w, e, neg), Bit.sub(e, neg), never(), Bit.add(257, neg))
+    else if span(p, e) = byteGet64(m, sLastNum()) then shortNum(m, k, never(), 0, byteGet64(m, sLastVal()), 0)
+    else if Bit.sub(e, 1) < 19 then -- not an empty field, whose bytes are those of the next one
+      let q1 := byteSet64(m, sLastNum(), span(p, e));
+      let q2 := byteSet64(m, sLastVal(), never());
+      let w := Bit.xor(byteGet64(m, Bit.and(p, k)), zeros());
+      shortNum(m, k, w, Bit.add(p, e), Bit.add(p, 8), 259)
+    else shortNum(m, k, never(), 0, never(), 0)
+  else if s > 256 then
+    let x := Bit.xor(p, points());
+    let z := Bit.and(zeroMarks(x), highs());
+    let low := Bit.sub(Bit.shr(Bit.and(z, Bit.sub(0, z)), 7), 1); -- the bytes below the point
+    let one := if low = never() then 0 else 8; -- the width of a point if there is one
+    let v := Bit.or(Bit.shl(Bit.and(p, low), Bit.and(one, 63)), Bit.and(p, Bit.xor(Bit.or(Bit.shl(low, 8), 255), never())));
+    if notDigits(v) = 0 && e != Bit.shr(one, 3) then
+      let after := Bit.shr(Bit.mul(Bit.and(Bit.xor(low, never()), ones()), ones()), 56);
+      let unit := byteGet64(m, Bit.and(Bit.sub(sPow10() + after * 8, one), k));
+      let pairs := digitPairs(v);
+      let quads := digitQuads(pairs);
+      let n := digitsOf(quads);
+      if s = 259 then shortNum(m, k, acc, e, n, Bit.add(after, 128)) -- after counts the point too
+      else
+        let q := Float.div(Float.fromI64(n), unit);
+        shortNum(m, k, never(), 0, Bit.or(q, Bit.shl(Bit.sub(s, 257), 63)), 0)
+    else if s = 259 then shortNum(m, k, Bit.sub(acc, 8), e, 0, 0)
+    else shortNum(m, k, never(), 0, never(), 0)
+  else if p < e then
+    let w := Bit.xor(byteGet64(m, Bit.and(p, k)), zeros());
+    let marks := notDigits(w);
+    let run := Bit.shr(ctz(marks), 3);
+    let left := Bit.sub(e, p);
+    let n := if run < left then run else left;
+    if n != 0 then
+      let up := Bit.and(Bit.sub(64, Bit.shl(n, 3)), 63);
+      let v := Bit.shl(w, up);
+      let pairs := digitPairs(v);
+      let quads := digitQuads(pairs);
+      let more := digitsOf(quads);
+      let unit := byteGet64(m, sWhole10() + Bit.and(n, 15) * 8);
+      let places := if Bit.and(s, 63) = 0 then 0 else n;
+      shortNum(m, k, Bit.add(p, n), e, Bit.add(Bit.mul(acc, unit), more), Bit.or(Bit.add(s, places), 128))
+    else if Bit.and(w, 255) = 30 && Bit.and(s, 63) = 0 then shortNum(m, k, Bit.add(p, 1), e, acc, Bit.add(s, 1)) -- a point
+    else if Bit.and(w, 255) = 29 && s = 0 then shortNum(m, k, Bit.add(p, 1), e, 0, 64) -- a minus sign
+    else shortNum(m, k, never(), 0, never(), 0)
+  else if s < 128 || acc >= 9007199254740992 || Bit.and(s, 63) > 20 then shortNum(m, k, never(), 0, never(), 0)
+  else if Bit.and(s, 63) < 2 then shortNum(m, k, never(), 0, Bit.or(Float.fromI64(acc), Bit.shl(Bit.and(s, 64), 57)), 0)
+  else
+    let v := Bit.or(Float.div(Float.fromI64(acc), byteGet64(m, sPow10() + Bit.and(s, 63) * 8 - 8)), Bit.shl(Bit.and(s, 64), 57));
+    let q := byteSet64(m, sLastVal(), v);
+    shortNum(m, k, never(), 0, v, 0)
+
+-- The text s as a number if all of it is one, short and without exponent and blanks, else never().
+partial def quickNum(m: MutBytes, k: u64, s: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if s = never() then 0
+  else if Bit.sub(spanLen(s), 1) < 8 then
+    let r := shortNum(m, k, spanOff(s), spanLen(s), 0, 256);
+    if k = 1 then quickNum(m, k, never()) else r
+  else if Bit.sub(spanLen(s), 1) < 19 then
+    -- What shortNum remembers is for fields: other texts change their place or are changed in it.
+    let q := byteSet64(m, sLastNum(), never());
+    let w := Bit.xor(byteGet64(m, Bit.and(spanOff(s), k)), zeros());
+    let r := shortNum(m, k, w, Bit.add(spanOff(s), spanLen(s)), Bit.add(spanOff(s), 8), 259);
+    if k = 1 then quickNum(m, k, never()) else r
+  else never()
+
 partial def numOf(m: MutBytes, k: u64, v: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  if v < tagUninit() then v else
-  let r := if v >= tagStr() then parseNum(m, k, byteGet64(m, Bit.and(v, k))) else 0;
-  if k = 1 then numOf(m, k, 0) else r
+  if v < tagUninit() then v
+  else if v < tagStr() then 0
+  else
+    let r := if k != 0 then quickNum(m, k, byteGet64(m, Bit.and(v, k))) else 0;
+    if r != never() then numOf(m, k, r)
+    else
+      let x := parseNum(m, k, byteGet64(m, Bit.and(v, k)));
+      if k = 1 then numOf(m, k, 0) else x
 
 -- v as a number if it compares as one, else tagUninit.
 partial def numericOf(m: MutBytes, k: u64, v: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  if v < tagUninit() then v else
-  let r := if v < tagStr() then 0
-    else if Bit.and(Bit.shr(v, 48), 1) = 0 then tagUninit()
-    else parseWhole(m, k, byteGet64(m, Bit.and(v, k)));
-  if k = 1 then numericOf(m, k, 0) else r
+  if v < tagUninit() then v
+  else if v < tagStr() then 0
+  else if Bit.and(Bit.shr(v, 48), 1) = 0 then tagUninit()
+  else
+    let r := if k != 0 then quickNum(m, k, byteGet64(m, Bit.and(v, k))) else 0;
+    if r != never() then numericOf(m, k, r)
+    else
+      let x := parseWhole(m, k, byteGet64(m, Bit.and(v, k)));
+      if k = 1 then numericOf(m, k, 0) else x
 
 -- Order of two byte strings: 0 less, 1 equal, 2 greater.
 partial def cmpWords(m: MutBytes, k: u64, a: u64, b: u64, na: u64, nb: u64) : u64
@@ -2517,6 +2609,38 @@ partial def tryPlaces(m: MutBytes, k: u64, re: u64, p: u64, z: u64, e: u64) : u6
     else
       let x := firstMask(m, k, re, next);
       tryPlaces(m, k, re, next, x, e)
+
+-- For a regex that matches only at the start: whether [p, e) matches, by the known transitions from state s on, a
+-- hundred at most; 2 if that does not tell.
+partial def headTest(m: MutBytes, k: u64, s: u64, p: u64, e: u64, left: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if left = 0 then s
+  else if s = 0 then headTest(m, k, 2, 0, 0, 0)
+  else if p >= e then
+    let t := byteGet64(m, Bit.and(Bit.add(s, 2048), k));
+    headTest(m, k, if t = 0 then 2 else Bit.and(t, 1), 0, 0, 0)
+  else
+    let t := byteGet64(m, Bit.and(Bit.add(s, Bit.shl(byteGet(m, Bit.and(p, k)), 3)), k));
+    if t = dfaDead() then headTest(m, k, 0, 0, 0, 0)
+    else if Bit.and(t, 1) = 1 then headTest(m, k, 1, 0, 0, 0)
+    else if left = 1 then headTest(m, k, 2, 0, 0, 0)
+    else headTest(m, k, t, Bit.add(p, 1), e, Bit.sub(left, 1))
+
+-- Whether a byte of [p, e) is in the set of bytes that a match of re can start with, which has 4 edges at most.
+partial def setTest(m: MutBytes, k: u64, re: u64, p: u64, e: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if p >= e then re
+  else
+    let i := Bit.and(p, k);
+    let a := byteLtMask(m, i, byteGet64(m, Bit.and(Bit.add(re, rxEdges() + 8), k)));
+    let b := byteLtMask(m, i, byteGet64(m, Bit.and(Bit.add(re, rxEdges() + 16), k)));
+    let c := byteLtMask(m, i, byteGet64(m, Bit.and(Bit.add(re, rxEdges() + 24), k)));
+    let d := byteLtMask(m, i, byteGet64(m, Bit.and(Bit.add(re, rxEdges() + 32), k)));
+    let z := Bit.xor(Bit.xor(a, b), Bit.xor(c, d));
+    if z = 0 then (if Bit.add(p, 64) >= e then setTest(m, k, 0, e, e) else setTest(m, k, re, Bit.add(p, 64), e))
+    else setTest(m, k, if Bit.add(p, ctz(z)) < e then 1 else 0, e, e)
 
 -- 1 if the automaton of re finds a match in the text s, whose first occurrence of the literal is at `at`.
 partial def dfaTest(m: MutBytes, k: u64, re: u64, s: u64, at: u64) : u64
@@ -4584,6 +4708,8 @@ def oSubst() : u64 := 26    -- a, next word a: count and text of sub (x 0) or gs
 def oSetField() : u64 := 27 -- field numbered by the value of a = b
 def oOutAs() : u64 := 28    -- print b as the conversion that constant c describes (see specOf), then what is at slot a,
                             -- which is like sepSlot(0); x: 1 for text and 2 for a number if the fast ways may do, else 0
+def oBump() : u64 := 29     -- a = element c of array b as a number, to which then 1 is added (x 1 or 5) or from which 1 is
+                            -- taken (2 or 6); for x of 4 and more a is the new value
 
 def oPow() : u64 := 32      -- a = b ^ c
 def oNeg() : u64 := 33
@@ -4958,7 +5084,9 @@ partial def updatePlace(m: MutBytes, k: u64, n: u64, key: u64, rhs: u64, used: b
   let op := arithOp(partC(m, k, n));
   let isElem := kindOf(m, k, place) = nElem();
   let old := kindOf(m, k, n) = nPost() && used;
-  if isElem && !old then
+  if isElem && used && (old || kindOf(m, k, n) = nPre()) then
+    newest(m, k, oBump(), if old then op else Bit.add(op, 4), arraySlot(m, k, partA(m, k, place)), key)
+  else if isElem then
     let arr := arraySlot(m, k, partA(m, k, place));
     let q := emit(m, k, oPut(), op, arr, key, rhs);
     if used then newest(m, k, oGet(), 0, arr, key) else 0
@@ -5872,7 +6000,7 @@ partial def sureField(m: MutBytes, k: u64, p: u64, best: u64, most: u64) : u64
   let op := Bit.and(w, 255);
   let i := Bit.and(Bit.shr(w, 32), 65535);
   if op = oField() || op = oFieldNum() then sureField(m, k, Bit.add(p, 8), if i > best && i <= most then i else best, most)
-  else if (op >= oAdd() && op <= oMod()) || op = oMove() || op = oRef() || op = oOut() || op = oOutAs() || (op >= oPut() && op <= oLength()) || op = oFieldAt() then sureField(m, k, Bit.add(p, 8), best, most)
+  else if (op >= oAdd() && op <= oMod()) || op = oMove() || op = oRef() || op = oOut() || op = oOutAs() || op = oBump() || (op >= oPut() && op <= oLength()) || op = oFieldAt() then sureField(m, k, Bit.add(p, 8), best, most)
   else if op = oCount() then sureField(m, k, Bit.add(p, 8), if Bit.and(Bit.shr(w, 8), 255) = 0 && most = 60 then 60 else best, most)
   else if op = oSubst() then
     let own := Bit.and(Bit.shr(w, 8), 255) >= 2;
@@ -6414,6 +6542,7 @@ partial def swapText(m: MutBytes, k: u64, p: u64, z: u64, from: u64, d: u64) : u
   if z = 0 then
     let next := Bit.add(p, 64);
     if next >= byteGet64(m, sSwapStop()) then
+      if byteGet64(m, sSubCount()) = 0 then swapText(m, k, never(), 0, 0, 0) else
       let end := swapEnd(m, k, from, d);
       swapText(m, k, never(), 0, 0, end)
     else
@@ -7211,24 +7340,18 @@ partial def subReady(m: MutBytes, k: u64, w: u64, more: u64, s: u64) : u64
       let v := byteGet64(m, Bit.and(Bit.add(byteGet64(m, sFieldVal()), slotB(w)), k));
       if v < tagStr() then 1 else subReady(m, k, w, 0, byteGet64(m, Bit.and(v, k)))
 
--- Replaces in the text that subReady has set, stores the number of matches and returns the length of the result,
--- which is behind the first 8 bytes of the free temporary space.
+-- Replaces in the text that subReady has set, counts the matches and returns the end of the result, for the ways that
+-- are not swapText.
 partial def swapAll(m: MutBytes, k: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if w = 0 then 0
   else if byteGet64(m, sSwapHow()) = 1 then
     let end := swap(m, k, Bit.sub(byteGet64(m, sSubBase()), 64), 0, byteGet64(m, sSubBase()), byteGet64(m, sSwapTo()));
-    let q0 := byteSet64(m, slotA(w), Float.fromI64(byteGet64(m, sSubCount())));
-    if k = 1 then swapAll(m, k, 0) else Bit.sub(end, byteGet64(m, sSwapTo()))
-  else if byteGet64(m, sSwapHow()) = 3 then
-    let end := swapCopy(m, k, byteGet64(m, sSwapTo()));
-    let q0 := byteSet64(m, slotA(w), Float.fromI64(byteGet64(m, sSubCount())));
-    if k = 1 then swapAll(m, k, 0) else Bit.sub(end, byteGet64(m, sSwapTo()))
+    if k = 1 then swapAll(m, k, 0) else end
   else
-    let end := swapText(m, k, Bit.sub(byteGet64(m, sSubBase()), 64), 0, byteGet64(m, sSubBase()), byteGet64(m, sSwapTo()));
-    let q0 := byteSet64(m, slotA(w), Float.fromI64(byteGet64(m, sSubCount())));
-    if k = 1 then swapAll(m, k, 0) else Bit.sub(end, byteGet64(m, sSwapTo()))
+    let end := swapCopy(m, k, byteGet64(m, sSwapTo()));
+    if k = 1 then swapAll(m, k, 0) else end
 
 -- Stores the new text of a field, in a block that a text as long as the old one will do without this if possible.
 partial def storeWide(m: MutBytes, k: u64, at: u64, s: u64) : u64
@@ -7278,16 +7401,21 @@ partial def subOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
       let to := subSlow(m, k, pc, w);
       subOp(m, k, never(), to)
     else
-      let q0 := swapAll(m, k, w);
+      let end := if byteGet64(m, sSwapHow()) = 2 then swapText(m, k, Bit.sub(byteGet64(m, sSubBase()), 64), 0, byteGet64(m, sSubBase()), byteGet64(m, sSwapTo())) else swapAll(m, k, w);
       if byteGet64(m, sSubCount()) = 0 then
+        let q0 := byteSet64(m, slotA(w), 0);
         let q1 := byteSet64(m, slotA(byteGet64(m, Bit.and(Bit.add(pc, 8), k))), 0);
         subOp(m, k, never(), Bit.add(pc, 16))
-      else if extra(w) < 2 then
+      else
+      let q0 := Bit.sub(end, byteGet64(m, sSwapTo()));
+      if extra(w) < 2 then
         let v := tmpClose(m, k, byteGet64(m, sTmp()), q0);
         let q6 := byteSet64(m, slotA(byteGet64(m, Bit.and(Bit.add(pc, 8), k))), v);
+        let q9 := byteSet64(m, slotA(w), Float.fromI64(byteGet64(m, sSubCount())));
         subOp(m, k, never(), Bit.add(pc, 16))
       else if slotB(w) = 0 then
         let q1 := recordDone(m, k, q0, 0);
+        let q9 := byteSet64(m, slotA(w), Float.fromI64(byteGet64(m, sSubCount())));
         subOp(m, k, never(), Bit.add(pc, 16))
       else
         let at := Bit.add(byteGet64(m, sFieldVal()), slotB(w));
@@ -7299,6 +7427,7 @@ partial def subOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
         let q3 := byteSet64(m, Bit.and(Bit.add(byteGet64(m, sFields()), slotB(w)), k), assignedSpan());
         let q4 := byteSet64(m, sAssigned(), 1);
         let q5 := byteSet64(m, sStale(), 1);
+        let q9 := byteSet64(m, slotA(w), Float.fromI64(byteGet64(m, sSubCount())));
         subOp(m, k, never(), Bit.add(pc, 16))
 
 def sAltFields() : u64 := 1112 -- field tables for split(), exchanged with the record's while it runs
@@ -7868,73 +7997,6 @@ partial def moveOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
     else 0;
   if k = 1 then moveOp(m, k, never(), w) else r
 
--- Number of the text at p if it is digits with at most one point and perhaps a minus sign, else never().
--- Starts with s = 256 and the length in e. Up to 8 bytes are converted in one word, with no branch that
--- depends on what they are: lengths, signs and points are different from field to field. For that step
--- p holds the digits, e how many there are and s 257, or 258 with a minus sign. Longer texts start with
--- the same step for their first 8 bytes, with s 259 and in acc where the text goes on. Up to 19 bytes go through
--- a loop that takes a sign, a point or up to 8 digits per step, with e the end of the text and
--- acc the digits so far. The low 6 bits of s hold the number of digits after the point, plus one; 64 is added for
--- a minus sign and 128 for any digit. The quotient is of two exact numbers, so it rounds once.
-partial def shortNum(m: MutBytes, k: u64, p: u64, e: u64, acc: u64, s: u64) : u64
-  requires okMem(byteLen(m), k)
-:=
-  if p = never() then acc else
-  if s = 256 then
-    if Bit.sub(e, 1) < 8 then
-      let w := Bit.xor(byteGet64(m, Bit.and(p, k)), 0);
-      let neg := minusIn(w);
-      shortNum(m, k, digitBytes(w, e, neg), Bit.sub(e, neg), never(), Bit.add(257, neg))
-    else if span(p, e) = byteGet64(m, sLastNum()) then shortNum(m, k, never(), 0, byteGet64(m, sLastVal()), 0)
-    else if Bit.sub(e, 1) < 19 then -- not an empty field, whose bytes are those of the next one
-      let q1 := byteSet64(m, sLastNum(), span(p, e));
-      let q2 := byteSet64(m, sLastVal(), never());
-      let w := Bit.xor(byteGet64(m, Bit.and(p, k)), zeros());
-      shortNum(m, k, w, Bit.add(p, e), Bit.add(p, 8), 259)
-    else shortNum(m, k, never(), 0, never(), 0)
-  else if s > 256 then
-    let x := Bit.xor(p, points());
-    let z := Bit.and(zeroMarks(x), highs());
-    let low := Bit.sub(Bit.shr(Bit.and(z, Bit.sub(0, z)), 7), 1); -- the bytes below the point
-    let one := if low = never() then 0 else 8; -- the width of a point if there is one
-    let v := Bit.or(Bit.shl(Bit.and(p, low), Bit.and(one, 63)), Bit.and(p, Bit.xor(Bit.or(Bit.shl(low, 8), 255), never())));
-    if notDigits(v) = 0 && e != Bit.shr(one, 3) then
-      let after := Bit.shr(Bit.mul(Bit.and(Bit.xor(low, never()), ones()), ones()), 56);
-      let unit := byteGet64(m, Bit.and(Bit.sub(sPow10() + after * 8, one), k));
-      let pairs := digitPairs(v);
-      let quads := digitQuads(pairs);
-      let n := digitsOf(quads);
-      if s = 259 then shortNum(m, k, acc, e, n, Bit.add(after, 128)) -- after counts the point too
-      else
-        let q := Float.div(Float.fromI64(n), unit);
-        shortNum(m, k, never(), 0, Bit.or(q, Bit.shl(Bit.sub(s, 257), 63)), 0)
-    else if s = 259 then shortNum(m, k, Bit.sub(acc, 8), e, 0, 0)
-    else shortNum(m, k, never(), 0, never(), 0)
-  else if p < e then
-    let w := Bit.xor(byteGet64(m, Bit.and(p, k)), zeros());
-    let marks := notDigits(w);
-    let run := Bit.shr(ctz(marks), 3);
-    let left := Bit.sub(e, p);
-    let n := if run < left then run else left;
-    if n != 0 then
-      let up := Bit.and(Bit.sub(64, Bit.shl(n, 3)), 63);
-      let v := Bit.shl(w, up);
-      let pairs := digitPairs(v);
-      let quads := digitQuads(pairs);
-      let more := digitsOf(quads);
-      let unit := byteGet64(m, sWhole10() + Bit.and(n, 15) * 8);
-      let places := if Bit.and(s, 63) = 0 then 0 else n;
-      shortNum(m, k, Bit.add(p, n), e, Bit.add(Bit.mul(acc, unit), more), Bit.or(Bit.add(s, places), 128))
-    else if Bit.and(w, 255) = 30 && Bit.and(s, 63) = 0 then shortNum(m, k, Bit.add(p, 1), e, acc, Bit.add(s, 1)) -- a point
-    else if Bit.and(w, 255) = 29 && s = 0 then shortNum(m, k, Bit.add(p, 1), e, 0, 64) -- a minus sign
-    else shortNum(m, k, never(), 0, never(), 0)
-  else if s < 128 || acc >= 9007199254740992 || Bit.and(s, 63) > 20 then shortNum(m, k, never(), 0, never(), 0)
-  else if Bit.and(s, 63) < 2 then shortNum(m, k, never(), 0, Bit.or(Float.fromI64(acc), Bit.shl(Bit.and(s, 64), 57)), 0)
-  else
-    let v := Bit.or(Float.div(Float.fromI64(acc), byteGet64(m, sPow10() + Bit.and(s, 63) * 8 - 8)), Bit.shl(Bit.and(s, 64), 57));
-    let q := byteSet64(m, sLastVal(), v);
-    shortNum(m, k, never(), 0, v, 0)
-
 -- Drops what the previous record left behind.
 partial def tidy(m: MutBytes, k: u64) : u64
   requires okMem(byteLen(m), k)
@@ -8283,6 +8345,27 @@ partial def putSlow(m: MutBytes, k: u64, pc: u64, w: u64) : u64
       else updateCell(m, k, pc, w, cell)
     else 0;
   if k = 1 then putSlow(m, k, never(), w) else r
+
+partial def bumpOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if pc = never() then w else
+  let cell := if k != 0 then arrCell(m, k, Bit.and(byteGet64(m, slotB(w)), k), byteGet64(m, slotC(w))) else 0;
+  if cell = 0 then
+    let to := stop(m, k, pc, exitGrow());
+    bumpOp(m, k, never(), to)
+  else if byteGet64(m, Bit.and(cell, k)) >= tagStr() then -- a text: its number takes its place first
+    let n := numOf(m, k, byteGet64(m, Bit.and(cell, k)));
+    let q := storeValue(m, k, cell, n);
+    bumpOp(m, k, pc, w)
+  else
+    let was := byteGet64(m, Bit.and(cell, k));
+    let old := if was < tagUninit() then was else 0;
+    let one := if Bit.and(extra(w), 3) = 1 then 4607182418800017408 else 13830554455654793216;
+    let new := Float.add(old, one);
+    let q0 := byteSet64(m, Bit.and(cell, k), new);
+    let q1 := byteSet64(m, slotA(w), if extra(w) >= 4 then new else old);
+    bumpOp(m, k, never(), Bit.add(pc, 8))
 
 partial def getOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
@@ -8666,6 +8749,16 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
       else if v >= 18445055223849287680 && (byteGet64(m, Bit.and(Bit.add(re, rxLit()), k)) = 0 || byteGet64(m, Bit.and(Bit.add(re, rxKind()), k)) = 3) && Bit.add(byteGet64(m, sHeap()), rxRoom()) < byteGet64(m, sLimit()) then
         -- Nothing to look for first: no text that every match has, or one place for it only.
         let s := byteGet64(m, Bit.and(v, k));
+        let kind := byteGet64(m, Bit.and(Bit.add(re, rxKind()), k));
+        let start := byteGet64(m, Bit.and(Bit.add(re, rxAnchor()), k));
+        if kind = 3 && spanLen(s) != 0 && start != 0 && byteGet64(m, Bit.and(Bit.add(start, Bit.shl(byteGet(m, Bit.and(spanOff(s), k)), 3)), k)) = dfaDead() then
+          run(m, k, if extra(w) = 0 then target(w) else Bit.add(pc, 8)) -- most texts are out with the first byte
+        else
+        let sure := if kind = 3 then headTest(m, k, start, spanOff(s), Bit.add(spanOff(s), spanLen(s)), 100)
+          else if kind != 0 && spanLen(s) != 0 && byteGet64(m, Bit.and(Bit.add(re, rxEdges()), k)) <= 4 then setTest(m, k, re, spanOff(s), Bit.add(spanOff(s), spanLen(s)))
+          else 2;
+        if sure != 2 then run(m, k, if sure = extra(w) then target(w) else Bit.add(pc, 8))
+        else
         let hit := dfaTest(m, k, re, s, spanOff(s));
         run(m, k, if hit = extra(w) then target(w) else Bit.add(pc, 8))
       else
@@ -8726,6 +8819,9 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
         run(m, k, Bit.add(pc, 8))
     else if op = 26 then
       let p := subOp(m, k, pc, w);
+      run(m, k, p)
+    else if op = 29 then
+      let p := bumpOp(m, k, pc, w);
       run(m, k, p)
     else if op = 28 then
       let p := if extra(w) = 1 then padText(m, k, pc, 0, 0, 0) else if extra(w) = 2 then padNum(m, k, pc, w) else outOther(m, k, pc, w);

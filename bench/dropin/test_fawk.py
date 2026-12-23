@@ -18,6 +18,11 @@ PRINTED = (b'0\n1\n-1\n0.5\n1.5\n2.5\n-0.5\n0.125\n0.375\n2.675\n0.00001\n0.0001
            b'0.005\n1.005\n-0.004\n12345678\n-12345678.12345678\n1e-12\n1e-300\n33554432.5\n16777216.25\n0.24999999999999997\n0.75\n100\n1234.5678\n')
 
 
+# Lines that start with a pattern, or nearly, with ends on both sides of 8, 64 and 128 bytes.
+HEADS = b'\n'.join([b'', b'a', b'ab', b'abe', b'cd', b'cde', b'cdee', b'xab', b'ax', b'cx 1', b'dx', b'ab 12', b'ab 12x', b'-ab 7', b' ', b'\xc3\xa9', b'\t']
+                   + [b'a' * n + t for n in (7, 8, 9, 55, 63, 64, 65, 99, 100, 101, 128, 200) for t in (b'', b'b', b'4', b' 4', b'z')]) + b'\n'
+
+
 def resolve_bin(arg):
     path = Path(arg)
     if path.exists() or os.sep in arg:
@@ -418,6 +423,20 @@ def run_suite(candidate, ref_awk):
              b'12 b c 3.75\n-7.9x 0x1f +3 1e12\n\n5\n'),
             ('printf %d of special values',
              ['BEGIN { printf "%d %d %d %d %d\\n", -0.5, "-0", 1e15, "abc", ""; printf "%i %d %d %d\\n", "12abc", 2 ^ 53, -2 ^ 53 - 1, 2147483648 * 4; printf "%d %s %s\\n", -7.9, 123456789012, 0.1 + 0.2; CONVFMT = "%.2g"; printf "%s %d\\n", 3.14159, 3.14159 }'], None),
+            ('patterns that match only at the start, and sets of bytes',
+             ['/^ab/ { n["^ab"]++ } /^[a-c]x/ { n["set"]++ } /^a*$/ { n["a*"]++; m = m "," NR } /^(ab|cd)e?$/ { n["alt"]++ } /^$/ { n["empty"]++ } '
+              '/./ { n["."]++ } /[0-9]/ { n["digit"]++; d = d "," NR } /[xyz]/ { n["xyz"]++ } !/[^ -~]/ { n["plain"]++ } $2 ~ /^[0-9]+$/ { n["$2"]++ } $1 !~ /^-/ { n["$1"]++ } '
+              'END { print m; print d; c = split("^ab set a* alt empty . digit xyz plain $2 $1", k, " "); for (i = 1; i <= c; i++) print k[i], n[k[i]] + 0 }', '-'], HEADS),
+            # The comparisons come first: the BSD awk takes a text for a number once it was used as one.
+            ('texts from many places as numbers',
+             ['function p(x, y) { print (x < y), (x == y), (x > 5); if (x) n++; print n; print x + 0, -x, x * 1 y } '
+              '{ p($1, $2); p($2, $1); p(substr($0, 2), $1); p($1 "", $2); split($0, q); p(q[2], q[1]); $3 = $1; p($3, $2); $1 = $2; p($1, $3); t = $2; sub(/1/, "23", t); p(t, $2); e["k"] = $2; p(e["k"], q[1]); $0 = $2 " " q[1]; p($1, $2) }', '-'],
+             b'1 2\n-1 1\n12345678 9\n-1234567 1234567\n123456789 12345678.5\n-0.5 .5\n1. -.\n. -\n1234567890123456789 12345678901234567890\n0.1234567890123456 1.00000000000000001\n'
+             b'1e3 1E-2\n12x x12\n+5 5\n007 7\n-0 0\n1.2.3 1.2\n99999999 -99999999\n00000001 000000001\n12:30 12\n'),
+            ('++ and -- of elements that are missing, numbers and texts',
+             ['{ print x[$1]++, ++x[$1], x[$2]--, --x[$2]; x[$1] = $2; print x[$1]++, x[$1]; x[$1] = $2 ""; print --x[$1], x[$1]; s = s x[$2]-- "" ++x[NR]; if (!seen[$1]++) print "new", $1 } '
+              'END { print s, length(x), length(seen); y["a"] = "long text that has a block of its own"; print y["a"]--, y["a"]; print y["b"]++ + y["b"]++, y["b"]; print -y["c"]--, z[y["b"]++]++, z[2], ++z[y["b"]--] }', '-'],
+             b'a b\nb a\n1 2\n2 1\n1 1.5\n3 x\n x\n1 1e3\n'),
             ('printf conversions of many numbers',
              ['{ printf "%d|%5d|%-7d|%08d|%.0f|%.1f|%10.2f|%-9.3f|%09.4f|%f|%.8f|%.9f|%+d|% .2f\\n", $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1; '
               'printf "%g|%.3g|%12g|%-12.4g|%010g|%.8g|%.10g|%G|%e|%#.3g|%032.8f|%-33.2f|\\n", $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1 }', '-'], PRINTED),
