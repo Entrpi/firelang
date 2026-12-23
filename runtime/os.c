@@ -400,7 +400,7 @@ FireBuffer *fire_os_dir_readnames(uint64_t fd, FireByteBuf *dst) {
     uint64_t count = 0; int err = 0; const struct dirent *de;
 #ifdef __linux__
     for (long got = 1; got > 0;) { /* packed in place, since no record gets longer; 8 bytes are left to read past the last */
-        buf_ensure_cap(dst, dst->len + 32768); uint8_t *in = dst->data + dst->len, *out = in, *end = in;
+        buf_ensure_cap(dst, dst->len + (dst->len ? 32768 : BULK_CAP)); uint8_t *in = dst->data + dst->len, *out = in, *end = in;
         if ((got = syscall(SYS_getdents64, (int)fd, in, 32760)) < 0) err = errno; else end += got;
         while (in < end) {
             de = (void *)in; const char *s = de->d_name; uint64_t tag = de->d_type, n = 0, w, z; in += de->d_reclen;
