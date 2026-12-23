@@ -5030,9 +5030,12 @@ partial def countUsers(c: Atomics, dir: u64) : u64 uses [Atomic]
   let slots := atomicLoad(c, 60);
   if slots = 0 || slots > 63 then dir else newSlot(c, dir, dir % slots + 1, slots, slots)
 
--- Is this the device number of a disk on Linux? Network, overlay and process file systems have major 0.
-def onDisk(dev: u64) : bool := Bit.and(Bit.shr(dev, 8), 4095) != 0 || Bit.shr(dev, 44) != 0
+-- Is this the device number of a disk? On Linux, network, overlay and process file systems have major 0. On macOS,
+-- disks have major 1, and file systems without one get numbers above those of all drivers.
 def isLinux() : bool := Io.target = 1 || Io.target = 4
+def isMac() : bool := Io.target = 0 || Io.target = 3
+def onDisk(dev: u64) : bool :=
+  if isLinux() then Bit.and(Bit.shr(dev, 8), 4095) != 0 || Bit.shr(dev, 44) != 0 else isMac() && Bit.shr(dev, 24) = 1
 
 -- Further bits of a handle: the files of the directory are on a disk, see lastRead; one of them may be the
 -- file that output goes to. A file has the device of its directory, except on file systems without a disk.
@@ -5044,9 +5047,9 @@ partial def newDir(a: MutBytes, c: Atomics, fd: u64) : u64 uses [Atomic, Io]
   requires byteLen(a) >= AR() && len(c) >= 1024
 :=
   let prints := byteGet64(a, G_OUTREG()) != 0;
-  let known := (isLinux() || prints) && statFd(a, fd) = 4;
+  let known := (isLinux() || isMac() || prints) && statFd(a, fd) = 4;
   let dev := byteGet64(a, F_DEV());
-  let disk := isLinux() && known && onDisk(dev);
+  let disk := known && onDisk(dev);
   let apart := known && dev != byteGet64(a, G_OUTDEV()) && (disk || !isLinux());
   let h := if byteGet64(a, W_MODE()) != 1 then fd else countUsers(c, fd);
   Bit.or(h, Bit.or(if disk then DISK() else 0, if prints && !apart then OUTPUT() else 0))
@@ -5867,7 +5870,7 @@ partial def lastLine(a: MutBytes, io: ByteBuf, c: Atomics, fill: u64) : ByteBuf 
 
 -- A read of a file on a disk that brings less than it asked for has reached the end, unless the next block
 -- cannot be read. Then it stops at the start of a block, which has at least 512 bytes, and the next read gives
--- the error. `stop` is the offset in the file.
+-- the error. (On macOS such a read gives the error at once.) `stop` is the offset in the file.
 def lastRead(a: MutBytes, short: bool, stop: u64) : u64
   requires byteLen(a) >= AR()
 := if short && byteGet64(a, F_WHOLE()) = 1 && Bit.and(stop, 511) != 0 then byteSet64(a, F_WHOLE(), 2) else 0
@@ -6936,7 +6939,7 @@ partial def operand(a: MutBytes, io: ByteBuf, c: Atomics, log: Bytes, name: Byte
                 else mode = 1 && kind = 8 && !std && !shared(name) && byteGet64(a, W_WAIT()) != 0;
     let v := byteSet64(a, W_SHARE(), if more then 1 else 0);
     let s := setSplit(a, mode = 0 || kind != 8 || std, byteGet64(a, F_SIZE()));
-    let w := byteSet64(a, F_WHOLE(), if isLinux() && kind = 8 && !std && onDisk(byteGet64(a, F_DEV())) then 1 else 0);
+    let w := byteSet64(a, F_WHOLE(), if kind = 8 && !std && onDisk(byteGet64(a, F_DEV())) then 1 else 0);
     let i2 := searchOpen(a, i1, c, fd, kind);
     let paused := byteGet64(a, W_PAUSE()) != 0;
     let y := if !paused || mode != 2 then 0 else (
@@ -7383,7 +7386,7 @@ partial def putFile(b: Buffer, a: MutBytes, fd: u64, threads: u64) : Buffer
   requires byteLen(a) >= AR()
 :=
   let i := blockAt(1);
-  let whole := if isLinux() && onDisk(byteGet64(a, F_DEV())) then 4294967296 else 0;
+  let whole := if onDisk(byteGet64(a, F_DEV())) then 4294967296 else 0;
   let name := nameOf(a);
   let b0 := putBytes(b, Bit.add(i, B_DATA()), byteBufBytes(name), 0);
   let d := byteBufDrop(name);
