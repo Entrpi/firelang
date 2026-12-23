@@ -6,7 +6,12 @@ partial def immHalfCount(a:u64):u64:=(if a%65536!=0 then 1 else 0)+(if a/65536%6
 partial def immNegRest(c:u64,a:u64,b:u64):u64:=if a=0||b>=4 then 0 else let d:=a%65536;let e:=if d=0 then 0 else emit(4068474880+b*2097152+(65535-d)*32+c);immNegRest(c,a/65536,b+1)
 partial def immNegStart(c:u64,a:u64,b:u64):u64:=if a!=0&&a%65536=0&&b<3 then immNegStart(c,a/65536,b+1)else let d:=emit(2457862144+b*2097152+a%65536*32+c);immNegRest(c,a/65536,b+1)
 partial def immStart(b:u64,a:u64,c:u64):u64:=if a!=0&&a%65536=0 then immStart(b,a/65536,c+1)else let d:=emit(3531603968+c*2097152+a%65536*32+b);immRest(b,a/65536,c+1)
-partial def imm(b:u64,a:u64):u64:=let c:=18446744073709551615-a;if a!=0&&immHalfCount(c)<immHalfCount(a)then immNegStart(b,c,0)else immStart(b,a,0)
+-- The immediate field of AND, ORR and EOR for a: a rotated run of ones in an element of s bits
+-- that repeats. p is 2^(s/2), and r counts the rotations. 1 if a has no such form.
+partial def maskRun(a:u64,s:u64,p:u64,r:u64):u64:=let k:=scalarShift(a+1,0);if r=s then 1 else if k>0&&k<s then(if s=64 then 4194304 else 65536-s*2048)+(s-r)%s*65536+k*1024-1024 else maskRun(a/2+a%2*(p/2*p),s,p,r+1)
+partial def maskSize(a:u64,s:u64,p:u64):u64:=if s>2&&a%p=a/p then maskSize(a%p,s/2,if s=64 then 65536 else if s=32 then 256 else if s=16 then 16 else if s=8 then 4 else 2)else maskRun(a,s,p,0)
+partial def maskImm(a:u64):u64:=if a=0||a=18446744073709551615 then 1 else maskSize(a,64,4294967296)
+partial def imm(b:u64,a:u64):u64:=let c:=18446744073709551615-a;let d:=immHalfCount(a);let e:=immHalfCount(c);let f:=if d>1&&e>1 then maskImm(a)else 1;let g:=a%4294967296;if f!=1 then emit(2986345440+f+b)else if d=4&&e>3&&g=a/4294967296 then(let h:=imm(b,g);emit(2852159488+b*65569))else if a!=0&&e<d then immNegStart(b,c,0)else immStart(b,a,0)
 partial def armBranch(a:u64,b:u64,c:u64):u64:=patch(a,c+(b-a)%67108864)
 partial def jumpTo(a:u64):u64:=armBranch(emit(0),a,335544320)
 partial def jumpHere(a:u64):u64:=let b:=put(209,pc());armBranch(a,pc(),335544320)
