@@ -509,13 +509,18 @@ partial def tok(m: MutBytes, p: u64, n: u64, cur: u64, at: u64, s: u64, hits: u6
       if Bit.and(w, 65535) = 14882 then
         let c := Bit.shr(w, 16);
         if Bit.sub(Bit.and(c, 255), 48) < 10 then
-          -- a number of up to 7 digits with another key after it
+          -- a number of up to 8 bytes: digits, and a point with more of them
           let x := Bit.xor(byteGet64(m, e + 2), 3472328296227680304);
-          let f := e + Bit.and(Bit.shr(ctz(Bit.and(Bit.or(Bit.add(x, 8536140394893047414), x), 9259542123273814144)), 3), 15);
-          if Bit.and(byteGet32(m, f + 2), 65535) = 8748 && (Bit.and(x, 255) != 0 || f = e + 1) then
-            let y := byteSet64(m, n + 8, Bit.add(Bit.add(Bit.shl(Bit.sub(f, e), 32), e), 3458764513820540930));
-            tok(m, f + 4, n + 16, cur, at, f + 4, Bit.and(rest, Bit.sub(rest, 1)))
-          else tok(m, e + 2, n + 8, cur, Bit.add(block, 9), e + 2, rest)
+          let h := Bit.and(Bit.or(Bit.add(x, 8536140394893047414), x), 9259542123273814144);
+          let a := e + Bit.and(Bit.shr(ctz(h), 3), 15);
+          let b := e + Bit.and(Bit.shr(ctz(Bit.and(h, Bit.sub(h, 1))), 3), 15);
+          let v := byteGet32(m, a + 2);
+          let f := if Bit.and(v, 255) = 46 && b > a + 1 && (Bit.and(x, 255) != 0 || a = e + 1 && byteGet32(m, a + 3) != 808464432) then b else a;
+          let u := if f = a then v else byteGet32(m, f + 2);
+          let last := Bit.and(u, 255);
+          if Bit.and(x, 255) = 0 && a != e + 1 || last != 44 && last != 125 && last != 93 && last != 10 then tok(m, f + 2, n + 8, cur, Bit.add(block, if f = a then 9 else 11), e + 2, rest) else
+          let y := byteSet64(m, n + 8, Bit.add(Bit.add(Bit.shl(Bit.sub(f, e), 32), e), 3458764513820540930));
+          if Bit.and(u, 65535) = 8748 then tok(m, f + 4, n + 16, cur, at, f + 4, Bit.and(rest, Bit.sub(rest, 1))) else tok(m, f + 2, n + 16, cur, Bit.add(block, 4), s, rest)
         else
         if Bit.and(c, 255) != 32 then tok(m, e + 2, n + 8, cur, block, s, rest) else
         let y := byteSet64(m, 1640, 1);
@@ -603,6 +608,7 @@ partial def tok(m: MutBytes, p: u64, n: u64, cur: u64, at: u64, s: u64, hits: u6
       let up := byteGet64(m, o + 8);
       let z := byteSet64(m, o + 8, n);
       let y := byteSet64(m, n, Bit.add(p, 8070450532247928832));
+      if up != 64 && Bit.and(byteGet32(m, p + 1), 65535) = 8748 then tok(m, p + 3, n + 8, up, Bit.add(block, 32 + Bit.and(up, 1)), p + 3, Bit.and(hits, Bit.sub(hits, 1))) else
       tok(m, p + 1, n + 8, up, if up = 64 then 16 else Bit.add(block, 4), s, hits)
     else
     if c > 32 then tok(m, p, n, cur, 20, s, hits) else
@@ -629,7 +635,9 @@ partial def tok(m: MutBytes, p: u64, n: u64, cur: u64, at: u64, s: u64, hits: u6
     let object := Bit.and(Bit.shr(c, 5), 1);
     let z := byteSet64(m, n, Bit.add(p, Bit.add(6917529027641081856, Bit.shl(object, 32))));
     let y := byteSet64(m, n + 8, cur);
-    tok(m, p + 1, n + 16, Bit.add(Bit.add(deep, 1099511627776), Bit.add(n, object)), Bit.add(block, 1 + object), s, hits)
+    let inner := Bit.add(Bit.add(deep, 1099511627776), Bit.add(n, object));
+    if byteGet(m, p + 1) = 34 then tok(m, p + 2, n + 16, inner, Bit.add(block, 32 + object), p + 2, Bit.and(hits, Bit.sub(hits, 1))) else
+    tok(m, p + 1, n + 16, inner, Bit.add(block, 1 + object), s, hits)
   else
   let w := byteGet32(m, p);
   if w = 1702195828 || w = 1819047278 then
@@ -10173,7 +10181,8 @@ partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y:
     let s := Bit.and(w, 4294967295);
     if s > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), fp, 0, 0, 0) else
     let next := if Bit.shr(byteGet64(m, x + 8), 60) = 6 then Bit.add(byteGet64(m, x + 16), 8) else x + 16;
-    let e := y + 64 + Bit.shr(Bit.mul(Bit.add(Bit.shl(byteGet64(m, s), 48), Bit.shr(w, 32)), byteGet64(m, y)), 60) * 48;
+    let two := byteGet64(m, s + Bit.and(Bit.and(Bit.sub(Bit.shr(w, 32), 2), byteGet64(m, y + 40)), 31));
+    let e := y + 64 + Bit.shr(Bit.mul(Bit.add(Bit.shl(two, 48), Bit.shr(w, 32)), byteGet64(m, y)), 60) * 48;
     if byteGet64(m, e) != Bit.shr(w, 32) then
       -- an escaped key has to be looked at
       if Bit.shr(w, 60) = 8 then quick(m, pc, acc, fp, 9, next, y) else quick(m, byteGet64(m, 128), byteGet64(m, 136), fp, 0, 0, 0)
@@ -11773,6 +11782,14 @@ partial def makeArgs(m: MutBytes) : u64 :=
   let d := set(m, 264, shared(c));
   set(m, 256, shared(get(m, 256)))
 
+-- An instruction of code that `prepare` adds, one after the other on the heap.
+partial def moreCode(m: MutBytes, w: u64, b: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let at := alloc(m, 16);
+  let a := wr(m, at, w);
+  let c := wr(m, add(at, 8), b);
+  at
+
 -- After the program has been compiled, `prepare` gives the fast path what it can
 -- know beforehand. A FIELD with a short string as its key gets the length in y, and a
 -- copy of the string with a mask for its first 8 bytes in the second word: only the
@@ -11795,30 +11812,66 @@ partial def shortField(m: MutBytes, pc: u64) : u64
   let to := wr(m, add(pc, 8), strVal(own));
   wr(m, pc, Bit.or(Bit.and(w, 1099511627775), Bit.shl(n, 40)))
 
--- How many of the instructions from pc on read a field of slot x into one of the
--- slots from `to` on, in order.
+-- The first instruction from pc on that is not a FIELD.
+partial def pastFields(m: MutBytes, pc: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if Bit.and(rd(m, pc), 255) = OP_FIELD() then pastFields(m, add(pc, 16)) else pc
+
+-- How many groups of instructions from pc on read a field of slot x, or something
+-- in it, into one of the slots from `to` on, in order.
 partial def fieldRun(m: MutBytes, pc: u64, x: u64, to: u64, n: u64) : u64
   requires byteLen(m) >= 65536 :=
   let w := rd(m, add(pc, 16));
+  let last := pastFields(m, add(pc, 32));
   if n = 8 || rd(m, pc) != word(OP_LOAD(), 0, x, 0) || Bit.and(w, 1099511627775) != OP_FIELD() || Bit.shr(w, 40) = 0 ||
-    rd(m, add(pc, 32)) != word(OP_STORE(), 0, add8(to, n), 0) then n else
-  fieldRun(m, add(pc, 48), x, to, add(n, 1))
+    rd(m, last) != word(OP_STORE(), 0, add8(to, n), 0) then n else
+  fieldRun(m, add(last, 16), x, to, add(n, 1))
+-- The address after n such groups.
+partial def runEnd(m: MutBytes, pc: u64, n: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if n = 0 then pc else runEnd(m, add(pastFields(m, add(pc, 32)), 16), n - 1)
+-- The last of the n groups from pc on, counted from i, with the key of string k, or `best`.
+partial def lastWith(m: MutBytes, pc: u64, i: u64, n: u64, k: u64, best: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if i >= n then best else
+  lastWith(m, runEnd(m, pc, 1), add(i, 1), n, k, if eqSpan(m, strSpan(m, rd(m, add(pc, 24))), strSpan(m, k)) then i else best)
 
--- The table for the n fields read from pc on: a multiplier, the address after them,
+-- What is left to do once the first fields of the n groups are in their slots: the
+-- fields in them, and values that more than one group begins with, which are in the
+-- slot of the last of those groups.
+partial def copyFields(m: MutBytes, pc: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if Bit.and(rd(m, pc), 255) != OP_FIELD() then pc else
+  let a := moreCode(m, rd(m, pc), rd(m, add(pc, 8)));
+  copyFields(m, add(pc, 16))
+partial def restOfRun(m: MutBytes, pc: u64, to: u64, i: u64, n: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if i >= n then moreCode(m, word(OP_LOAD(), 0, add8(to, sub(n, 1)), 0), 0) else
+  let home := lastWith(m, pc, i, n, rd(m, add(pc, 24)), i);
+  if home = i && Bit.and(rd(m, add(pc, 32)), 255) != OP_FIELD() then restOfRun(m, runEnd(m, pc, 1), to, add(i, 1), n) else
+  let a := moreCode(m, word(OP_LOAD(), 0, add8(to, home), 0), 0);
+  let last := copyFields(m, add(pc, 32));
+  let b := moreCode(m, rd(m, last), 0);
+  restOfRun(m, add(last, 16), to, add(i, 1), n)
+
+-- The table for the n fields read from pc on: a multiplier, the address to go on at,
 -- the first slot, a bit for each field, the last slot; and from offset 64 on 16
 -- entries of 48 bytes: the upper half of the cell of the key, its first 8 bytes, a mask
 -- for them, its last 8 bytes, their offset with the slot from bit 32 on, and its bit.
--- The place of a key comes from its length and first two bytes; the multiplier is one
--- that gives each its own. False if there is none.
+-- The place of a key comes from its length and first two bytes, or last two if 31 is at
+-- offset 40; the multiplier is one that gives each its own. False if there is none.
 partial def seatKeys(m: MutBytes, t: u64, pc: u64, i: u64, n: u64) : bool
   requires byteLen(m) >= 65536 :=
   if i >= n then true else
+  if lastWith(m, pc, i, n, rd(m, add(pc, 24)), i) != i then seatKeys(m, t, runEnd(m, pc, 1), add(i, 1), n) else
   let k := offOf(rd(m, add(pc, 24)));
   let len := Bit.and(rd(m, k), 31);
   let upper := Bit.or(len, 2147483648);
   let text := rd(m, add(k, 16));
+  let end := rd(m, add(t, 40)) != 0;
+  if end && len < 2 then false else
   -- the quote is the second byte after a key of one
-  let two := if len = 1 then Bit.or(Bit.and(text, 255), 8704) else text;
+  let two := if end then rd(m, add(add(k, 14), len)) else if len = 1 then Bit.or(Bit.and(text, 255), 8704) else text;
   let e := add(t, add(64, Bit.mul(Bit.shr(Bit.mul(Bit.add(Bit.shl(two, 48), upper), rd(m, t)), 60), 48)));
   if rd(m, e) != 0 then false else
   let far := if len <= 8 then 0 else len - 8;
@@ -11828,29 +11881,38 @@ partial def seatKeys(m: MutBytes, t: u64, pc: u64, i: u64, n: u64) : bool
   let d := wr(m, add(e, 24), rd(m, add(add(k, 16), far)));
   let f := wr(m, add(e, 32), Bit.or(far, Bit.shl(add8(rd(m, add(t, 16)), i), 32)));
   let g := wr(m, add(e, 40), Bit.shl(1, Bit.and(i, 7)));
-  seatKeys(m, t, add(pc, 48), add(i, 1), n)
+  let h := wr(m, add(t, 24), Bit.or(rd(m, add(t, 24)), Bit.shl(1, Bit.and(i, 7))));
+  seatKeys(m, t, runEnd(m, pc, 1), add(i, 1), n)
 partial def seatAll(m: MutBytes, t: u64, pc: u64, n: u64, tries: u64) : bool
   requires byteLen(m) >= 65536 :=
   if tries = 0 then false else
   let a := wr(m, t, Bit.add(rd(m, t), 13787848793156543930));
   let b := fill64(m, add(t, 64), 96, 0);
+  let c := wr(m, add(t, 24), 0);
   if seatKeys(m, t, pc, 0, n) then true else seatAll(m, t, pc, n, tries - 1)
 partial def wantKeys(m: MutBytes, pc: u64) : u64
   requires byteLen(m) >= 65536 :=
   let w := rd(m, pc);
   if Bit.and(w, 65535) != OP_DUP() then 0 else
   let first := add(pc, 16);
-  let to := Bit.and(Bit.shr(rd(m, add(pc, 48)), 16), 16777215);
+  let to := Bit.and(Bit.shr(rd(m, pastFields(m, add(first, 32))), 16), 16777215);
   let n := fieldRun(m, first, Bit.shr(w, 16), to, 0);
   if n < 2 || add8(to, n) > 32767 then 0 else
   let t := alloc(m, 832);
   if full(m) then 0 else
   let a := wr(m, t, 11400714819323198485);
-  let b := wr(m, add(t, 8), add(first, Bit.mul(n, 48)));
+  let after := runEnd(m, first, n);
+  let rest := add(t, 832);
   let c := wr(m, add(t, 16), to);
-  let d := wr(m, add(t, 24), sub(Bit.shl(1, Bit.and(n, 15)), 1));
   let e := wr(m, add(t, 32), add8(to, sub(n, 1)));
-  if !seatAll(m, t, first, n, 64) then 0 else
+  let d := wr(m, add(t, 40), 0);
+  let seated := seatAll(m, t, first, n, 64) || (let z := wr(m, add(t, 40), 31); seatAll(m, t, first, n, 64));
+  if !seated then 0 else
+  -- nothing is left if each field is a value itself and none is read twice
+  let b := if after = add(first, Bit.mul(n, 48)) && rd(m, add(t, 24)) = sub(Bit.shl(1, Bit.and(n, 15)), 1) then after else
+    (let x := restOfRun(m, first, to, 0, n); let y := moreCode(m, OP_JUMP(), after); rest);
+  if full(m) then 0 else
+  let g := wr(m, add(t, 8), b);
   let f := wr(m, add(pc, 8), t);
   wr(m, pc, Bit.or(w, 256))
 partial def prepare(m: MutBytes, pc: u64, stop: u64, step: u64) : u64
