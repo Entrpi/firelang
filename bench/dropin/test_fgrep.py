@@ -77,6 +77,9 @@ def run_tool(binary, args, cwd, env, stdin_data=None):
     )
 
 
+# A few words among many empty lines.
+EMPTY = b'a a\nxyz\nab\nb b\n' + b'\n' * 7 + b'_x9k\n' + b'\n' * 3
+
 # Cases of the kind that fuzz_fgrep.py prints for a difference: 'how' is file, stdin or pipe, and `files` is what to
 # search. Each of these has told a broken fgrep from a right one. The searches for places that stand out are only
 # planned for more than 8 KiB, and only what is well before the end of the file is searched with them.
@@ -108,6 +111,10 @@ FOUND = [
     # a back-reference repeats the text of its group in any case, and not the assertions in it
     {'args': ['-E', '-i', '-e', '(a|b)\\1'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'aA\nab\nxBb\n'}},
     {'args': ['-E', '-e', '(\\<a|b)\\1'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'aa\nab\nxaa\nbb\n'}},
+    # two bytes may be all of a word, but not where its line begins or ends
+    *({'args': args, 'names': ['f'], 'how': 'file', 'threads': '1',
+       'files': {'f': EMPTY * 600 + b'xab\nabx\n' + EMPTY * 600}}
+      for args in (['-c', '-x', '-e', 'ab', '-e', '_x9k'], ['-c', '-e', '^ab', '-e', '_x9k'], ['-c', '-e', 'ab$', '-e', '_x9k'])),
 ]
 
 
