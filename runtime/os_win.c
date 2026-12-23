@@ -387,9 +387,12 @@ FireBuffer *fire_os_readdir(uint64_t h, FireByteBuf *out) {
     int ok = utf8(out, e->FileName, e->FileNameLength / sizeof(wchar_t));
     ReleaseSRWLockExclusive(&lock); return ok ? make_pair(tag, 0) : failure();
 }
-static FireBuffer *dir_batch(uint64_t h, FireByteBuf *dst, int names) {
-    FireByteBuf name = {0}; uint64_t count = 0, err = 0;
-    while (names || dst->len < 65536) {
+/* Appends all that is left of the open directory fd, which is a stream only for as long as that takes. */
+static FireBuffer *dir_batch(uint64_t fd, FireByteBuf *dst, int names) {
+    FireBuffer *o = fire_os_fdopendir(fd);
+    if (o->words[1]) return o;
+    free(o); FireByteBuf name = {0}; uint64_t h = DIR_TAG | fd, count = 0, err = 0;
+    for (;;) {
         FireBuffer *r = fire_os_readdir(h, &name);
         uint64_t tag = r->words[0]; err = r->words[1]; free(r);
         if (!tag || err) break;
@@ -403,22 +406,16 @@ static FireBuffer *dir_batch(uint64_t h, FireByteBuf *dst, int names) {
         memcpy(dst->data + pos, names ? &brief : full, bytes);
         memcpy(dst->data + pos + bytes, name.data, name.len); ++count;
     }
-    free(name.data); return make_pair(err ? 0 : count, err);
-}
-FireBuffer *fire_os_dir_readbulk(uint64_t h, FireByteBuf *dst) {
-    if (!dst) return invalid();
-    dst->len = 0; return dir_batch(h, dst, 0);
-}
-/* Appends all that is left of the open directory fd, which is a stream only for as long as that takes. */
-FireBuffer *fire_os_dir_readnames(uint64_t fd, FireByteBuf *dst) {
-    if (!dst || dst->len % 8) return invalid();
-    FireBuffer *r = fire_os_fdopendir(fd);
-    if (r->words[1]) return r;
-    free(r); r = dir_batch(DIR_TAG | fd, dst, 1);
+    free(name.data);
     AcquireSRWLockExclusive(&lock);
     Slot *s = lookup(fd);
     if (s) { free(s->buf); s->buf = NULL; s->next = NULL; }
-    ReleaseSRWLockExclusive(&lock); return r;
+    ReleaseSRWLockExclusive(&lock); return make_pair(err ? 0 : count, err);
 }
+FireBuffer *fire_os_dir_readbulk(uint64_t fd, FireByteBuf *dst) {
+    if (!dst) return invalid();
+    dst->len = 0; return dir_batch(fd, dst, 0);
+}
+FireBuffer *fire_os_dir_readnames(uint64_t fd, FireByteBuf *dst) { return !dst || dst->len % 8 ? invalid() : dir_batch(fd, dst, 1); }
 uint64_t fire_os_closedir(uint64_t h) { return finish(h ^ DIR_TAG, 1); }
 #endif
