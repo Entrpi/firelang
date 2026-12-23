@@ -293,6 +293,55 @@ partial def go(x: u64, s: u64, y: u64) : u64 :=
   if s = 7 then z else go(1, 7, 1)
 {MAIN}go(1, 0, 7)''', '''
   return 15;'''),
+    # The scan for zero bits skips whole bytes: j stops at n + 1, and s is computed from the last j and c.
+    'bit_scan': (f'''
+partial def go(b: Bytes, j: u64, n: u64, c: u64) : u64 :=
+  let s := Bit.xor(Bit.mul(c, 1000), j);
+  if j > n then s else
+  let k := Bit.shr(j, 3);
+  let t := if k >= byteLen(b) then 1 else Bit.and(Bit.shr(byteGet(b, k), Bit.and(j, 7)), 1);
+  if t = 0 then go(b, Bit.add(j, 1), n, Bit.add(c, 1)) else go(b, Bit.add(j, 1), n, c)
+{MAIN}go(b, 0, Bit.mul(n, 9), 0)''', '''
+  u64 c = 0, j = 0;
+  for (; j <= n * 9; j++) c += j / 8 < b->n && !(b->p[j / 8] >> j % 8 & 1);
+  return c * 1000 ^ j;'''),
+    'bit_scan_end': (f'''
+partial def go(b: Bytes, j: u64, n: u64, c: u64) : u64 :=
+  if j > n then Bit.xor(Bit.mul(c, 1000), j) else
+  let k := Bit.shr(j, 3);
+  let t := if k >= byteLen(b) then 1 else Bit.and(Bit.shr(byteGet(b, k), Bit.and(j, 7)), 1);
+  if t = 0 then go(b, Bit.add(j, 1), n, Bit.add(c, 1)) else go(b, Bit.add(j, 1), n, c)
+{MAIN}go(b, p, Bit.mul(n, 9), 0)''', '''
+  u64 c = 0, j = p;
+  for (; j <= n * 9; j++) c += j / 8 < b->n && !(b->p[j / 8] >> j % 8 & 1);
+  return c * 1000 ^ j;'''),
+    # The guard before the scan is tested in every round.
+    'bit_scan_guard': (f'''
+partial def go(b: Bytes, j: u64, n: u64, c: u64) : u64 :=
+  if c > 3 then Bit.add(j, 1000) else
+  if j > n then c else
+  let k := Bit.shr(j, 3);
+  let t := if k >= byteLen(b) then 1 else Bit.and(Bit.shr(byteGet(b, k), Bit.and(j, 7)), 1);
+  if t = 0 then go(b, Bit.add(j, 1), n, Bit.add(c, 1)) else go(b, Bit.add(j, 1), n, c)
+{MAIN}go(b, 0, Bit.mul(n, 9), 0)''', '''
+  u64 c = 0, j = 0;
+  for (; c <= 3 && j <= n * 9; j++) c += j / 8 < b->n && !(b->p[j / 8] >> j % 8 & 1);
+  return c > 3 ? j + 1000 : c;'''),
+    # t is computed from the x of the last round, after a loop that handles two or four words at a time.
+    'axpy_header_let': (f'''
+partial def go(m: MutBytes, a: Bytes, x: u64, y: u64, j: u64, n: u64, s: u64) : u64
+  requires byteLen(m) >= 160 && byteLen(a) >= 160
+:=
+  let t := Bit.xor(x, j);
+  if j >= n then t else
+  if x > 152 || y > 152 then t else
+  let w := byteSet64(m, x, Float.add(byteGet64(m, x), Float.mul(s, byteGet64(a, y))));
+  go(m, a, Bit.add(x, 8), Bit.add(y, 8), Bit.add(j, 1), n, s)
+{MAIN}if byteLen(m) < 160 || byteLen(a) < 160 then 1 else go(m, a, 0, 0, 0, n, {TWO})''', '''
+  if (m->n < 160 || a->n < 160) return 1;
+  u64 j = 0;
+  for (; j < n && j < 20; j++) { u64 v = U(D(load(m, j * 8)) + 2 * D(load(a, j * 8))); memcpy(m->p + j * 8, &v, 8); }
+  return j * 8 ^ j;'''),
 }
 
 # Three slices, two counters and two words, with a let that can lose its register.
@@ -451,6 +500,9 @@ MUTATIONS = [
     ('xloop.fire', '&&xlWA(xl2(f),xl2(d),xl7(r),e)then', ' then', 'native', 'wrap_swap'),
     ('xloop.fire', 'if W0=e then xlOB(e,H)else put(261,0)', 'xlOB(e,H)', 'native', 'wrap_let'),
     ('xloop.fire', 'xlUP(xl4(e),p)))||xlUP(xl5(e),p))', 'xlUP(xl4(e),p)||xlUP(xl5(e),p))))', 'native', 'literal_first'),
+    ('xloop.fire', '(W0=e||xlFL(W0,e,J)!=32)&&xlEp(e,J)', 'xlEp(e,J)', 'native', 'bit_scan'),
+    ('xloop.fire', 'let cg:=aN(59,g,i);let jh:=xPatch(a9(134),P0)', 'let jh:=xPatch(a9(233),j)', 'native', 'bit_scan_end'),
+    ('loop.fire', 'if e!=cell(d+6)||cell(c)!=19', 'if r>=16||cell(c)!=19', 'linux-arm64', 'bit_scan_guard'),
 ]
 
 
