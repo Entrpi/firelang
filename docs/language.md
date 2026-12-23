@@ -146,6 +146,23 @@ def count(b: Bytes, i: u64, x: u64, n: u64) : u64
 - Such a loop cannot be a map callback, use a `Buffer`, declare `throws`, or call a definition that does. It cannot call a `partial def`, and two definitions cannot call each other.
 - An `ensures` that mentions a `ByteBuf` or `Stat` parameter is proved but not passed on, neither to callers nor to the loop's own calls, because the value may change during the call.
 
+To say exactly what a loop computes, write that down as a second, plain definition. If its `ensures` repeats its body, every caller can use it one step at a time:
+
+```fire
+def above(b: Bytes, i: u64, limit: u64) : u64
+  requires i <= byteLen(b)
+  ensures result <= byteLen(b) - i
+  ensures result = if i = byteLen(b) then 0 else (if byteGet(b, i) > limit then 1 else 0) + above(b, i + 1, limit)
+  decreases byteLen(b) - i
+:= if i = byteLen(b) then 0 else (if byteGet(b, i) > limit then 1 else 0) + above(b, i + 1, limit)
+
+def countAbove(b: Bytes, i: u64, limit: u64, n: u64) : u64
+  requires i <= byteLen(b) && n <= i
+  ensures result = n + above(b, i, limit)
+  decreases byteLen(b) - i
+:= if i = byteLen(b) then n else countAbove(b, i + 1, limit, if byteGet(b, i) > limit then n + 1 else n)
+```
+
 Callers also rely on the `ensures` of a definition that writes to a slice or uses a service, because its result is unknown to them otherwise. A definition with `throws` does not pass its `ensures` on. [`square_root.fire`](../examples/square_root.fire) finds a square root and proves it right. The compiler proves it with whole numbers first; the portable checker behind `fire lint` has only 64-bit vectors and gives up on it. `fire verify` does not replay loops yet. Use `partial def` for a loop that need not end.
 
 ### Owned buffers and parallel updates

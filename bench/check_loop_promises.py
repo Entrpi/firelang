@@ -35,6 +35,12 @@ WIDTH = '''def width(x: u64) : u64
 := let b := byteBuf(0); let r := Float.format(Float.fromU64(x), lit("%.0f"), mutBuf(b)); let n := byteBufLen(b); if n > 100 then 100 else n
 '''
 SUM = ' + '.join(f'low(x + {i})' for i in range(40))
+# The meaning of a count, one step at a time, and a loop that computes it.
+STEP = 'if i = byteLen(b) then 0 else (if byteGet(b, i) > m then 1 else 0) + above(b, i + 1, m)'
+ABOVE = ('def above(b: Bytes, i: u64, m: u64) : u64\n  requires i <= byteLen(b)\n  ensures result <= byteLen(b) - i\n'
+         f'  ensures result = {STEP}\n  decreases byteLen(b) - i\n:= {STEP}\n'
+         'def count(b: Bytes, i: u64, m: u64, n: u64) : u64\n  requires i <= byteLen(b) && n <= i\n  ensures result = n + above(b, i, m)\n  decreases byteLen(b) - i\n'
+         ':= if i = byteLen(b) then n else count(b, i + 1, m, if byteGet(b, i) > m then n + 1 else n)\n')
 BYTES = '  requires i <= byteLen(b)\n  ensures result <= byteLen(b)\n  ensures result = byteLen(b) || byteGet(b, result) = x\n  decreases byteLen(b) - i\n'
 ROOT_OF = ('def root(lo: u64, hi: u64, n: u64) : u64\n  requires lo < hi && hi <= 4294967296\n'
            '  requires lo * lo <= n && (hi = 4294967296 || n < hi * hi)\n  ensures result * result <= n\n'
@@ -73,6 +79,7 @@ RIGHT = {
     'the word is not reserved': ('def decreases(decreases: u64) : u64\n  ensures result = decreases\n:= decreases\n#eval decreases(4)\n', '4'),
     'mentions itself': (loop('requires n <= 10\n  ensures result = n && (n = 0 || f(n - 1) = n - 1)\n  decreases n', 'if n = 0 then 0 else f(n - 1) + 1')
                         + 'def g() : u64\n  ensures result = 1\n:= f(4) - f(3)\n#eval g()\n', '1'),
+    'says exactly what it computes': (ABOVE + '#eval count(lit("a!b?c"), 0, 64, 0)\n', '3'),
     'many results': (LOW + f'def g(x: u64) : u64\n  requires x <= 1000\n  ensures result <= 360\n:= {SUM}\n#eval g(990)\n', '120'),
     'buffer that changes in a branch': (LOW + TOUCH + '''def g(n: u64) : u64
   ensures result <= 27
@@ -111,6 +118,7 @@ WRONG = {
     'leaks out of or': (SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x >= 10 || h(x) = 0 then 1 else 2\n', POST),
     'leaks out of and': (SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x < 10 && h(x) = 0 then 1 else 2\n', POST),
     'leaks out of implies': (SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x > 3 then (if (x < 10 -> h(x) = 0) then 1 else 2) else 0\n', POST),
+    'computes something else': (ABOVE.replace('byteGet(b, i) > m then n + 1', 'byteGet(b, i) >= m then n + 1'), POST),
     'promise before the call is checked': (loop('ensures n < n\n  decreases n', 'f(n)'), MEASURE),
     'mentions itself, not smaller': (loop('ensures result <= f(n)\n  decreases n', 'if n = 0 then 5 else f(n - 1)'), MEASURE),
     'bit operations in a promise': (XOR + 'def g(b: MutBytes, x: u64) : u64\n  requires x = 1 && f(b, x) = 1\n  ensures false\n:= 0\n', 'no input satisfies these requirements'),
