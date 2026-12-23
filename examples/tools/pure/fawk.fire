@@ -5786,6 +5786,7 @@ def sSwapPut() : u64 := 4016  -- length of the replacement
 def sSwapWide() : u64 := 4024 -- 1 if the first bytes have more than 2 edges
 def sSwapHow() : u64 := 4032  -- what replaces: 1 swap, 2 swapText, 0 subLoop
 def sSwapFirst() : u64 := 4048 -- 1 if a match can only start where the text does
+def sSwapMost() : u64 := 4072 -- length from which on a text is not for subOp; 0 if the replacement is not
 def sSwapAll() : u64 := 1416
 def sSwapText() : u64 := 1424 -- for swapText: the text to replace, the mask of its bytes in a word, its length
 def sSwapMask() : u64 := 1432
@@ -5962,6 +5963,7 @@ partial def swapSetup(m: MutBytes, k: u64, re: u64, all: u64, repl: u64) : u64
   let bits := byteGet64(m, Bit.and(re, k));
   let how := if Bit.and(bits, 4) != 0 then 0 else if plain = 1 && Bit.and(bits, 1) = 1 && spanLen(text) <= 8 then 2 else 1;
   let r2 := byteSet64(m, sSwapHow(), how);
+  let r4 := byteSet64(m, sSwapMost(), if how = 0 || spanLen(repl) > 8 then 0 else 65536);
   let r3 := byteSet64(m, sSwapFirst(), if byteGet64(m, Bit.and(Bit.add(re, rxKind()), k)) = 3 then 1 else 0);
   if k = 1 then swapSetup(m, k, never(), 0, 0) else how
 
@@ -6605,7 +6607,7 @@ partial def fieldText(m: MutBytes, k: u64, i: u64) : u64
   let v := fieldValue(m, k, i);
   if v = never() then never() else textOf(m, k, v, sNumBuf())
 
-partial def subOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
+partial def subSlow(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if pc = never() then w else
@@ -6622,7 +6624,7 @@ partial def subOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   let all := Bit.and(extra(w), 1);
   if s = never() || Bit.add(Bit.add(byteGet64(m, sHeap()), Bit.shl(spanLen(s), 2)), 4718592) >= byteGet64(m, sLimit()) then
     let to := growFor(m, k, pc, Bit.add(if s = never() then 0 else Bit.shl(spanLen(s), 2), rxRoom()));
-    subOp(m, k, never(), to)
+    subSlow(m, k, never(), to)
   else
     -- Prepared for the same regex and a replacement of the same 8 bytes at most?
     let known := re = byteGet64(m, sSwapRe()) && repl = byteGet64(m, sSubRepl()) && spanLen(repl) <= 8 && all = byteGet64(m, sSwapAll())
@@ -6640,7 +6642,7 @@ partial def subOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
       let n := edit(m, k, re, all, s);
       let v := if n = 0 then 0 else bufClose(m, k);
       let to := subDone(m, k, pc, w, n, v);
-      subOp(m, k, never(), to)
+      subSlow(m, k, never(), to)
     else
       let d := if Bit.add(Bit.add(byteGet64(m, sTmp()), most), 24) <= byteGet64(m, sTmpEnd()) then byteGet64(m, sTmp()) else tmpOpen(m, k, most);
       let end := if how = 1 then swap(m, k, Bit.sub(spanOff(s), 64), 0, spanOff(s), Bit.add(d, 8))
@@ -6649,17 +6651,90 @@ partial def subOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
       let q4 := byteSet64(m, slotA(w), Float.fromI64(n));
       if n = 0 then
         let q5 := byteSet64(m, slotA(more), 0);
-        subOp(m, k, never(), Bit.add(pc, 16))
+        subSlow(m, k, never(), Bit.add(pc, 16))
       else if split then
         let q6 := storeText(m, k, Bit.add(byteGet64(m, sFieldVal()), Bit.shl(i, 3)), span(Bit.add(d, 8), Bit.sub(end, Bit.add(d, 8))), 0);
         let q7 := byteSet64(m, at, assignedSpan());
         let q8 := byteSet64(m, sAssigned(), 1);
         let q9 := byteSet64(m, sStale(), 1);
-        subOp(m, k, never(), Bit.add(pc, 16))
+        subSlow(m, k, never(), Bit.add(pc, 16))
       else
         let v := tmpClose(m, k, d, Bit.sub(end, Bit.add(d, 8)));
         let to := subDone(m, k, pc, w, n, v);
-        subOp(m, k, never(), to)
+        subSlow(m, k, never(), to)
+
+-- Whether instruction w is as usual, 0 if so: the regex and the replacement, of up to 8 bytes, are those that
+-- are prepared, and the text is a string of less than 64 KB for which there is room. Sets the text then.
+partial def subReady(m: MutBytes, k: u64, w: u64, more: u64, s: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if s != 0 then
+    if spanLen(s) >= byteGet64(m, sSwapMost()) then 1
+    else if Bit.add(byteGet64(m, sHeap()), 5242880) >= byteGet64(m, sLimit()) then 1
+    else if Bit.add(Bit.add(byteGet64(m, sTmp()), Bit.mul(spanLen(s), Bit.add(byteGet64(m, sSwapPut()), 1))), 96) > byteGet64(m, sTmpEnd()) then 1
+    else
+      let e := Bit.add(spanOff(s), spanLen(s));
+      let q0 := byteSet64(m, sSubBase(), spanOff(s));
+      let q1 := byteSet64(m, sSubEnd(), e);
+      let q2 := byteSet64(m, sSwapStop(), if byteGet64(m, sSwapFirst()) = 1 && spanLen(s) != 0 then Bit.add(spanOff(s), 1) else e);
+      let q3 := byteSet64(m, sSubCount(), 0);
+      0
+  else if byteGet64(m, slotB(more)) < tagStr() then 1
+  else if byteGet64(m, Bit.and(byteGet64(m, slotB(more)), k)) != byteGet64(m, sSubRepl()) then 1
+  else if byteGet64(m, Bit.and(spanOff(byteGet64(m, sSubRepl())), k)) != byteGet64(m, sSwapWord()) then 1
+  else if byteGet64(m, slotC(w)) != byteGet64(m, sSwapRe()) || byteGet64(m, slotC(w)) != byteGet64(m, sSeekRe()) then 1
+  else if Bit.and(extra(w), 1) != byteGet64(m, sSwapAll()) then 1
+  else if extra(w) < 2 then
+    let v := byteGet64(m, slotB(w));
+    if v < tagStr() then 1 else subReady(m, k, w, more, byteGet64(m, Bit.and(v, k)))
+  else if Bit.sub(Bit.shr(slotB(w), 3), 1) >= byteGet64(m, sSplit()) then 1
+  else
+    let f := byteGet64(m, Bit.and(Bit.add(byteGet64(m, sFields()), slotB(w)), k));
+    if f != assignedSpan() then subReady(m, k, w, more, f)
+    else
+      let v := byteGet64(m, Bit.and(Bit.add(byteGet64(m, sFieldVal()), slotB(w)), k));
+      if v < tagStr() then 1 else subReady(m, k, w, more, byteGet64(m, Bit.and(v, k)))
+
+-- Replaces in the text that subReady has set, stores the number of matches and returns the length of the result,
+-- which is behind the first 8 bytes of the free temporary space.
+partial def swapAll(m: MutBytes, k: u64, w: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if w = 0 then 0
+  else if byteGet64(m, sSwapHow()) = 1 then
+    let end := swap(m, k, Bit.sub(byteGet64(m, sSubBase()), 64), 0, byteGet64(m, sSubBase()), Bit.add(byteGet64(m, sTmp()), 8));
+    let q0 := byteSet64(m, slotA(w), Float.fromI64(byteGet64(m, sSubCount())));
+    if k = 1 then swapAll(m, k, 0) else Bit.sub(Bit.sub(end, byteGet64(m, sTmp())), 8)
+  else
+    let end := swapText(m, k, Bit.sub(byteGet64(m, sSubBase()), 64), 0, byteGet64(m, sSubBase()), Bit.add(byteGet64(m, sTmp()), 8));
+    let q0 := byteSet64(m, slotA(w), Float.fromI64(byteGet64(m, sSubCount())));
+    if k = 1 then swapAll(m, k, 0) else Bit.sub(Bit.sub(end, byteGet64(m, sTmp())), 8)
+
+partial def subOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if pc = never() then w
+  else if k = 0 then subOp(m, k, never(), 0)
+  else
+    let slow := subReady(m, k, w, byteGet64(m, Bit.and(Bit.add(pc, 8), k)), 0);
+    if slow = 1 then
+      let to := subSlow(m, k, pc, w);
+      subOp(m, k, never(), to)
+    else
+      let q0 := swapAll(m, k, w);
+      if byteGet64(m, sSubCount()) = 0 then
+        let q1 := byteSet64(m, slotA(byteGet64(m, Bit.and(Bit.add(pc, 8), k))), 0);
+        subOp(m, k, never(), Bit.add(pc, 16))
+      else if extra(w) < 2 then
+        let v := tmpClose(m, k, byteGet64(m, sTmp()), q0);
+        let q6 := byteSet64(m, slotA(byteGet64(m, Bit.and(Bit.add(pc, 8), k))), v);
+        subOp(m, k, never(), Bit.add(pc, 16))
+      else
+        let q2 := storeText(m, k, Bit.add(byteGet64(m, sFieldVal()), slotB(w)), span(Bit.add(byteGet64(m, sTmp()), 8), q0), 0);
+        let q3 := byteSet64(m, Bit.and(Bit.add(byteGet64(m, sFields()), slotB(w)), k), assignedSpan());
+        let q4 := byteSet64(m, sAssigned(), 1);
+        let q5 := byteSet64(m, sStale(), 1);
+        subOp(m, k, never(), Bit.add(pc, 16))
 
 def sAltFields() : u64 := 1112 -- field tables for split(), exchanged with the record's while it runs
 def sAltCap() : u64 := 1120
@@ -7942,8 +8017,10 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
       let p := inOp(m, k, pc, w);
       run(m, k, p)
     else if op = 25 then
-      let q := tmpReset(m, k, byteGet64(m, sTmpBase()));
-      run(m, k, Bit.add(pc, 8))
+      if byteGet64(m, sTmp()) = byteGet64(m, sTmpBase()) then run(m, k, Bit.add(pc, 8))
+      else
+        let q := tmpReset(m, k, byteGet64(m, sTmpBase()));
+        run(m, k, Bit.add(pc, 8))
     else if op = 26 then
       let p := subOp(m, k, pc, w);
       run(m, k, p)
