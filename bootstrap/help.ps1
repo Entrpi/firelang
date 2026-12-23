@@ -116,11 +116,12 @@ function Get-FireHelp([string]$Program, [int]$At, [string]$Said) {
         $out = $byName[(Get-FirePlainName $word)]
         if (!$out) {
             $own = $Program.Substring(0, $Program.IndexOf("`n#std"))
-            $bound = @([regex]::Matches($own, '([A-Za-z_][A-Za-z0-9_]*)[ \t]*:') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+            $bound = @([regex]::Matches($own, '(?:\b(?:for|let)[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::|(?<=\b(?:for|let)[ \t]+[A-Za-z0-9_]+[ \t]*))') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
             $near = Get-FireNear $word $bound
-            if ($near.Count) { $out = @('Did you mean one of these?') + $near }
+            if ($bound -ccontains $word) { $out = @("``$word`` ends with the block or the loop in which it begins. Begin it before: let $word := 0;") }
+            elseif ($near.Count) { $out = @('Did you mean one of these?') + $near }
             elseif ($signs.Contains($word)) { $out = @("``$word`` is a function: $($signs[$word])") }
-            else { $out = @('A name is bound by a parameter or by let NAME := VALUE; and holds up to the end of that expression.') }
+            else { $out = @('A name begins as a parameter or with let NAME := VALUE; and ends with its block.') }
         }
     } else {
         foreach ($entry in $byMessage) { if ($Said.Contains($entry[0])) { $out = $entry[1]; break } }

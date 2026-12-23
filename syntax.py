@@ -75,7 +75,8 @@ def _lex(source):
         if text.isspace() or text.startswith("--"):
             continue
         if match.lastgroup == "bad":
-            raise FireError(pos, f"unexpected character {text!r}")
+            hint = '; this tool reads expressions only, statements in braces are for fire check, build and run' if text == '{' else ''
+            raise FireError(pos, f"unexpected character {text!r}{hint}")
         if text[0].isdigit():
             if re.fullmatch(r"0x[0-9A-Fa-f]+(?:_[0-9A-Fa-f]+)*", text):
                 text = str(int(text, 16))

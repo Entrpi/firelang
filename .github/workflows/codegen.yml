@@ -62,6 +62,9 @@ jobs:
       - name: Owned buffers in branches and arguments, with each rule broken in turn
         if: ${{ !cancelled() }}
         run: python3 -B bench/check_moves.py
+      - name: Stack slots that are used again, with each rule broken in turn
+        if: ${{ !cancelled() }}
+        run: python3 -B bench/check_slots.py
       - name: False claims must be rejected
         if: ${{ !cancelled() }}
         run: |
@@ -73,6 +76,7 @@ jobs:
           for seed in 1 2 3 4; do python3 -B bench/fuzz_loops.py --seed "$seed" --batches 100; done
           for seed in 1 2; do python3 -B bench/fuzz_float.py --seed "$seed" --batches 100; done
           for seed in 1 2; do python3 -B bench/fuzz_buffers.py --seed "$seed" --batches 40; done
+          for seed in 1 2; do python3 -B bench/fuzz_statements.py --seed "$seed" --batches 60; done
       - name: hbench results against C
         if: ${{ !cancelled() }}
         run: python3 -B bench/check_hbench.py

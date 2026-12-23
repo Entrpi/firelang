@@ -31,8 +31,8 @@ file == 2 {
 }
 function add(name, head) { if (!(name in sign)) order[++names] = name; sign[name] = head }
 function variables(s) {
-    while (match(s, /[A-Za-z_][A-Za-z0-9_]*[ \t]*:/)) {
-        name = substr(s, RSTART, RLENGTH); sub(/[ \t]*:$/, "", name)
+    while (match(s, /[A-Za-z_][A-Za-z0-9_]*[ \t]*:|(for|let)[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        name = substr(s, RSTART, RLENGTH); sub(/[ \t]*:$/, "", name); sub(/^(for|let)[ \t]+/, "", name)
         if (!(name in bound)) { bound[name] = 1; vars[++variable] = name }
         s = substr(s, RSTART + RLENGTH)
     }
@@ -108,9 +108,10 @@ END {
         word = substr(program, at + 1, 80)
         if (match(word, /^[A-Za-z_][A-Za-z0-9_.]*/)) word = substr(word, 1, RLENGTH)
         out = block("=", word)
+        if (out == "" && word in bound) out = "\n  `" word "` ends with the block or the loop in which it begins. Begin it before: let " word " := 0;"
         if (out == "") { out = near(word, vars, variable); if (out != "") out = "\n  Did you mean one of these?" out }
         if (out == "" && word in sign) out = "\n  `" word "` is a function: " sign[word]
-        if (out == "") out = "\n  A name is bound by a parameter or by let NAME := VALUE; and holds up to the end of that expression."
+        if (out == "") out = "\n  A name begins as a parameter or with let NAME := VALUE; and ends with its block."
     } else out = block("?", said)
     if (said ~ /^expected (u64|bool|Bytes|ByteBuf|MutBytes|MutByteBuf|Buffer|View|owned|nat)|argument|call requirement|this call|unhandled|error|service/) {
         word = call(at)

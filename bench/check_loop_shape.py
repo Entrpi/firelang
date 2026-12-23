@@ -137,7 +137,10 @@ def run(firec, arm64, work, program, want):
 
 
 def both(firec, arm64, work):
-    return run(firec, arm64, work, PROGRAM, expected()) or run(firec, arm64, work, LARGE, [('large(1)', large())])
+    got = run(firec, arm64, work, PROGRAM, expected()) or run(firec, arm64, work, LARGE, [('large(1)', large())])
+    # 150 calls of `mix` stay calls: as copies they are 300 multiplications and three times the code.
+    size = (work / 'a.o').stat().st_size
+    return got or (f'{size} bytes for `large`' if size > 14000 else '')
 
 
 BROKEN = [

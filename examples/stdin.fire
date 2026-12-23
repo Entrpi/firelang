@@ -1,10 +1,13 @@
 -- Sum the decimal numbers on standard input: `printf '12 x 30\n' | ./stdin`
 -- prints `2 numbers, sum 42`. Any byte that is not a digit is a separator.
-partial def total(xs: Bytes, i: u64, t: u64) : u64 :=
-  if i >= count(xs) then t else total(xs, i + 1, t +% item(xs, i))
-
-partial def main() : u64 uses [Io] :=
-  let s := readStdin();
-  let xs := numbers(s);
-  let b := append(pushNumber(byteBuf(0), count(xs)), " numbers, sum ");
-  print(push(pushNumber(b, total(xs, 0, 0)), '\n'))
+def main() : u64 uses [Io] := {
+  let xs := numbers(readStdin());
+  let sum := 0;
+  for i in 0..count(xs) { sum += item(xs, i); }
+  let b := byteBuf(0);
+  pushNumber(b, count(xs));
+  append(b, " numbers, sum ");
+  pushNumber(b, sum);
+  push(b, '\n');
+  print(b)
+}

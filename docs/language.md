@@ -140,9 +140,50 @@ fire build --release   # target/release/hello or hello.exe
 
 `fire rules` lists all ten warnings. `fire rules F301` explains one, and `fire rules --json` exposes the catalog to editors. The rules cover unused parameters and bindings, incomplete or redundant contracts, suspicious conditions and recursion. No source is executed. These two commands require Python 3.9+; release kits bundle the Z3 executable for lint. A checkout or standalone `fire.pyz` needs `z3` on `PATH`.
 
-### Loops
+### Statements and loops
 
-Fire has no `while` in checked code. A loop is a `partial def` that calls itself in tail position. The compiler turns it into a jump, so it uses no stack. A buffer that was made for one round is freed before the jump. Only a call that lends a buffer of this round to the next one, as in `go(i - 1, b[0..])`, is a real call, because the buffer has to outlive it. `partial` means that Fire does not prove that the loop ends.
+A body is one expression, or statements in braces that end with a value:
+
+```fire
+def colon(s: Bytes) : u64 := {
+  for i in 0..len(s) {
+    if s[i] = ':' { return i; }
+  }
+  len(s)
+}
+
+def digits(s: Bytes) : u64 := {
+  let n := 0;
+  let i := 0;
+  while i < len(s) {
+    if s[i] >= '0' && s[i] <= '9' { n += 1; }
+    i += 1;
+  }
+  n
+}
+```
+
+| Statement | Meaning |
+|---|---|
+| `let x := e;` | begins the name `x`; it ends with its block |
+| `x := e;` or `x = e;` | changes a name that exists already |
+| `x += e;` `-=` `*=` `/=` `%=` | the same with an operator; `+= -= *=` wrap at 2^64 like `+% -% *%` |
+| `push(b, 1);` | changes `b`: a call that takes a `ByteBuf` first and returns one gives it back to the same name |
+| `if c { } else if d { } else { }` | without a value; `if c then a else b` is a value |
+| `while c { }` | |
+| `for i in a..b { }` | `i` from `a` to `b - 1`; `b` is read once; `i += 1;` in the body skips one |
+| `break;` `continue;` `return e;` `throw E;` | `return` and `throw` leave the function |
+
+There are no variables underneath. The compiler turns each loop into a `partial def` that calls itself, an assignment into a `let` that uses the name again, and an `if` with blocks into one value for each name that it changes ([`bootstrap/stmt.fire`](../bootstrap/stmt.fire)). Proofs, ownership and the code generators work on that, so everything on this page about loops as definitions holds for these as well. What follows from it:
+
+- Inside a loop the solver knows its condition, the tests around the place, and what held for names that the loop does not change. `for i in a..b` gives `a <= i && i < b`. Behind `while c` it knows that `c` is false, if `c` compares names, numbers and lengths and neither `break` nor `return` leaves the loop.
+- A name that only goes up by one, `let j := i; while j < len(s) && ... { j += 1; }`, stays between its start and the limit. So `s[i..j]` needs no test behind the loop. For other facts about a changed name, test it, or write the loop as a definition with `requires` and `ensures`.
+- A loop can use eight names from outside of it, among them those that it changes. Put a part of a larger loop into a function.
+- A part of a text (`Bytes`) cannot be changed in a loop. Keep the numbers `i` and `j`, and take `s[i..j]` inside.
+- `fire explain` shows the plan of a loop like that of a definition.
+- `fire lint`, `fire wasm` and `fire verify` are separate tools in Python. They read the form with expressions only, no statements in braces.
+
+A **definition as a loop** is the form with a contract: a `partial def` that calls itself in tail position. The compiler turns the call into a jump, so it uses no stack. A buffer that was made for one round is freed before the jump. Only a call that lends a buffer of this round to the next one, as in `go(i - 1, b[0..])`, is a real call, because the buffer has to outlive it. `partial` means that Fire does not prove that the loop ends.
 
 ```fire
 partial def find(b: Bytes, i: u64, c: u64) : u64
@@ -170,7 +211,7 @@ A program that reads input is a loop too. See [`examples/stdin.fire`](../example
 
 `fire guide` prints the language on one page: [`std/guide.md`](../std/guide.md). The rules behind it:
 
-- The body of a definition is one expression. `let x := e; rest` binds a name, which may be a name that is in use: the new one hides the old one up to the end of `rest`. `let x: u64 := e; rest` checks the type too. `e; rest` runs `e` and goes on. It binds weaker than `if`, and inside the value of a `let` the first `;` ends that value: `let x := (print(s); 3); x`.
+- The body of a definition is one expression; braces with statements are one too. `let x := e; rest` binds a name, which may be a name that is in use: the new one hides the old one up to the end of `rest`. `let x: u64 := e; rest` checks the type too. `e; rest` runs `e` and goes on. It binds weaker than `if`, and inside the value of a `let` the first `;` ends that value: `let x := (print(s); 3); x`.
 - `"text"` is a `Bytes` and `'a'` is the number of one byte. `len(x)`, `x[i]` and `set(x, i, v)` work on every text and buffer, `x[i..j]` and `x[i..]` on texts. A `ByteBuf` with a name can be passed where `Bytes` is expected: it is lent for the call. So can the result of a call, `f(push(b, 1))`; it is freed after the call. An `if` works the same way when both branches make a new buffer; when only one of them does, give the buffer a name first.
 - `+ - *` are proved to stay in range. `+% -% *%` wrap at 2^64. `& | ^ << >>` are the operators for `Bit.and`, `Bit.or`, `Bit.xor`, `Bit.shl` and `Bit.shr`, with the precedence of Rust; a shift distance is proved to be below 64.
 - `push`, `append` and `push64` do not ask for a proof that the buffer stays below 2^44 bytes. The runtime stops the program there, as it does when memory runs out.

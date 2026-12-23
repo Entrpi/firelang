@@ -14,7 +14,7 @@ def neByt(b):=let a:=sys_calloc(1,b);if a=0 then aC(0,"out of memory")else a
 -- ce(n) reads arena cell n. Comments and docs write cell(n).
 def ce(a):=if a>=8388608 then aC(0,"invalid arena read")else rtLoad(rtRoot()+a*8)
 def put(a,b):=if a=0||a>=8388608 then aC(0,"invalid arena write")else rtStore(rtRoot()+a*8,b)
-def alloc(b):=let a:=ce(1);if b>8388608-a then aC(0,"compiler arena exhausted")else let c:=put(1,a+b);a
+def alloc(b):=let a:=ce(1);if b>8380000-a then aC(0,"compiler arena exhausted")else let c:=put(1,a+b);a
 def source():=ce(2)
 def size():=ce(3)
 def a4():bool:=ce(4)=1||ce(4)=3
