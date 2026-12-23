@@ -132,6 +132,30 @@ NESTING = {
 }
 
 
+# Programs that fill a table while they are read: each has n different things of a kind. The output is what
+# the program prints if it fits.
+FILLING = {
+    'strings': (lambda n: 'BEGIN { ' + ''.join(f'x = "{i}s"; ' for i in range(n)) + 'print x }', lambda n: f'{n - 1}s'),
+    'numbers': (lambda n: 'BEGIN { ' + ''.join(f'x = {i}.5; ' for i in range(n)) + 'print x }', lambda n: f'{n - 1}.5'),
+    'variables': (lambda n: 'BEGIN { ' + ''.join(f'v{i} = 7; ' for i in range(n)) + f'print v0 + v{n - 1} }}', lambda n: '14'),
+    'variables that are only read': (lambda n: 'BEGIN { x = 1; ' + ''.join(f'x = v{i}; ' for i in range(n)) + 'print x "." }', lambda n: '.'),
+    'arrays': (lambda n: 'BEGIN { ' + ''.join(f'a{i}[1] = 7; ' for i in range(n)) + f'print a0[1] + a{n - 1}[1] }}', lambda n: '14'),
+    'regular expressions': (lambda n: 'BEGIN { s = "x1y"; ' + ''.join(f'if (s ~ /x{i}y/) c++; ' for i in range(n)) + 'print c }', lambda n: '1'),
+    'cases': (lambda n: 'BEGIN { switch (3) { ' + ''.join(f'case "{i}x": y = 1; ' for i in range(n)) + 'default: print 1 } }', lambda n: '1'),
+    'cases that are numbers': (lambda n: 'BEGIN { switch (3) { ' + ''.join(f'case {i}: y = {i}; break; ' for i in range(n)) + '} print y }', lambda n: '3'),
+    'functions': (lambda n: ''.join(f'function f{i}(a) {{ return a + 1 }}\n' for i in range(n)) + f'BEGIN {{ print f{n - 1}(f0(1)) }}', lambda n: '3'),
+    'functions that call the one before': (lambda n: 'function f0(a) { a[1] = 5 }\n' + ''.join(f'function f{i}(a) {{ f{i - 1}(a) }}\n' for i in range(1, n)) + f'BEGIN {{ f{n - 1}(z); print z[1] }}', lambda n: '5'),
+    'functions that call the next one': (lambda n: ''.join(f'function f{i}(a) {{ f{i + 1}(a) }}\n' for i in range(n - 1)) + f'function f{n - 1}(a) {{ a[1] = 5 }}\nBEGIN {{ f0(z); print z[1] }}', lambda n: '5'),
+    'parameters': (lambda n: 'function f(' + ', '.join(f'p{i}' for i in range(n)) + f') {{ p{n - 1} = 4; return p0 + p{n - 1} }}\nBEGIN {{ print f(3) }}', lambda n: '7'),
+    'rules': (lambda n: ''.join(f'{i} == 3 {{ print "r" }}\n' for i in range(n)), lambda n: ''),
+    'BEGIN rules': (lambda n: 'BEGIN { x++ }\n' * n + 'BEGIN { print x }', lambda n: str(n)),
+    'range rules': (lambda n: ''.join(f'/a{i}/, /b/ {{ x++ }}\n' for i in range(n)) + 'END { print x + 0 }', lambda n: '0'),
+    'jumps to one place': (lambda n: 'BEGIN { if (' + ' || '.join(f'x == {i + 1}' for i in range(n)) + ') print 1; else print 2 }', lambda n: '2'),
+    'breaks of one loop': (lambda n: 'BEGIN { while (1) { ' + ''.join(f'if (x == {i}) break; ' for i in range(1, n)) + 'break }; print 3 }', lambda n: '3'),
+    'long strings': (lambda n: 'BEGIN { ' + ''.join(f'x = "{i}{"-" * 40}"; ' for i in range(n)) + 'print length(x) }', lambda n: str(40 + len(str(n - 1)))),
+}
+
+
 def small_stack():
     """The stack a program usually gets."""
     resource.setrlimit(resource.RLIMIT_STACK, (8 << 20, resource.getrlimit(resource.RLIMIT_STACK)[1]))
@@ -150,6 +174,27 @@ def nesting(candidate, work, env):
             else:
                 ok = r.returncode == 2 and not r.stdout and (b'too' in r.stderr)
             yield f'{label}, {n} deep: status {r.returncode}, {r.stdout[:60]!r}, {r.stderr[:100]!r}', ok
+
+
+def filling(candidate, work, env):
+    """Programs that fill a table: (label, passed) at sizes that fit, about at the limits of 65536, and past
+    them. Each has to end soon, and either prints the right thing or says with status 2 what is too large."""
+    path = work / 'filled.awk'
+    for label, (text, output) in FILLING.items():
+        for n in (1000, 15000, 32700, 50000, 64990, 65432, 65536, 70000, 100000, 150000):
+            path.write_text(text(n))
+            if path.stat().st_size > 4 << 20:
+                continue
+            try:
+                r = subprocess.run([str(candidate), '-f', str(path)], cwd=work, env=env, input=b'', capture_output=True, timeout=60, preexec_fn=small_stack)
+            except subprocess.TimeoutExpired:
+                yield f'{n} {label}: does not end', False
+                continue
+            if r.returncode == 0:
+                ok = not r.stderr and r.stdout.rstrip(b'\n') == output(n).encode()
+            else:
+                ok = n > 1000 and r.returncode == 2 and not r.stdout and b'too' in r.stderr
+            yield f'{n} {label}: status {r.returncode}, {r.stdout[:60]!r}, {r.stderr[:100]!r}', ok
 
 
 def streams(candidate, work, env):
@@ -567,6 +612,11 @@ def run_suite(candidate, ref_awk):
             extra += 1
             if not ok:
                 failures.append(f'nesting: {label}')
+
+        for label, ok in filling(candidate, work, env):
+            extra += 1
+            if not ok:
+                failures.append(f'filling: {label}')
 
         error_cases = [
             ('syntax error', ['{ print $'], None),

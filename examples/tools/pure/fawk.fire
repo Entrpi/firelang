@@ -20,6 +20,7 @@ def never() : u64 := 18446744073709551615
 
 -- Addresses are kept in range by a mask: any address up to 120 bytes past a masked one is in the arena too.
 def okMem(n: u64, k: u64) : bool := k >= 4194303 && k < 17179869184 && n > k + 128
+def rxRoom() : u64 := 4194304 -- memory a regex may take, besides 64 bytes for each of its own
 def slack() : u64 := 145 -- bytes the arena has beyond k
 
 -- Slots are 8-byte cells from address 0; the first 512 hold interpreter state, not awk values.
@@ -2982,6 +2983,27 @@ partial def syntaxError(m: MutBytes, k: u64, text: Bytes) : u64
   let q3 := byteSet64(m, sSrcPos(), byteGet64(m, sSrcEnd()));
   0
 
+def sNoCell() : u64 := 4000  -- stands in for a table cell there is no memory for
+
+-- True if n bytes are free for something the program being read needs; if not, launch starts again with a
+-- larger arena. Ask before anything that may take more than the 4096 bytes alloc shares out in need.
+partial def hold(m: MutBytes, k: u64, n: u64) : bool
+  requires okMem(byteLen(m), k)
+:=
+  if byteGet64(m, sOom()) = 0 && room(m, k, n) then true else
+  let q := byteSet64(m, sOom(), 1);
+  false
+
+-- Cell of value v in table a of the program being read: new ones hold tagUninit().
+partial def tableCell(m: MutBytes, k: u64, a: u64, v: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let cell := if hold(m, k, 65536) then arrCell(m, k, a, v) else 0;
+  if cell != 0 then cell else
+  let q0 := byteSet64(m, sOom(), 1);
+  let q1 := byteSet64(m, sNoCell(), tagUninit());
+  sNoCell()
+
 partial def tooMuch(m: MutBytes, k: u64, text: Bytes) : u64
   requires okMem(byteLen(m), k)
 := let q := if byteGet64(m, sSynErr()) = 0 then byteSet64(m, sTooMuch(), 1) else 0; syntaxError(m, k, text)
@@ -3204,7 +3226,8 @@ partial def next(m: MutBytes, k: u64) : u64
   let w0 := byteSet64(m, sTokPos(), p);
   let c := srcAt(m, k, 0);
   let d := srcAt(m, k, 1);
-  if c = 256 || byteGet64(m, sOom()) != 0 then byteSet64(m, sTok(), tEof())
+  -- What follows from a token takes less than 2 MB, besides its own text.
+  if c = 256 || !hold(m, k, Bit.add(Bit.shl(Bit.sub(e, p), 1), 2097152)) then byteSet64(m, sTok(), tEof())
   else if isDigit(c) || (c = 46 && isDigit(d)) then
     let v := lexNumber(m, k, p, e);
     let w1 := byteSet64(m, sTokVal(), v);
@@ -3398,7 +3421,8 @@ def yHi() : u64 := 72
 def yDefined() : u64 := 80
 def yParams() : u64 := 88
 def yActive() : u64 := 96 -- for a variable: 1 if the program mentions it
-def symSize() : u64 := 104
+def yLocal() : u64 := 104 -- the last parameter of this name, and for a parameter the function it belongs to
+def symSize() : u64 := 112
 
 def clGlobal() : u64 := 0
 def clLocal() : u64 := 1
@@ -3441,12 +3465,22 @@ def slotUser() : u64 := 540
 def slotNone() : u64 := 0
 def sSlotDown() : u64 := 800 -- last global slot handed out
 def sSlotUp() : u64 := 808   -- next free frame slot
+def sTempTop() : u64 := 880  -- end of the current frame
 
+-- True if slots up to `top` leave some between them and the globals.
+partial def slotsLeft(m: MutBytes, k: u64, top: u64) : bool
+  requires okMem(byteLen(m), k)
+:= Bit.add(top, 64) < byteGet64(m, sSlotDown())
+
+-- A global slot with value v. When there are none left, nothing may be stored: below them are the slots of
+-- the frames and then the state of the interpreter.
 partial def newGlobal(m: MutBytes, k: u64, v: u64) : u64
   requires okMem(byteLen(m), k)
 :=
+  let up := byteGet64(m, sSlotUp());
+  let top := byteGet64(m, sTempTop());
+  if !slotsLeft(m, k, if top > up then top else up) then (let q0 := tooMuch(m, k, lit("program too large")); slotUser()) else
   let s := Bit.sub(byteGet64(m, sSlotDown()), 1);
-  let q0 := if s <= Bit.add(byteGet64(m, sSlotUp()), 64) then tooMuch(m, k, lit("program too large")) else 0;
   let q1 := byteSet64(m, sSlotDown(), s);
   let q2 := byteSet64(m, Bit.and(s, 65535) * 8, v);
   s
@@ -3464,10 +3498,6 @@ partial def sameName(m: MutBytes, k: u64, a: u64, b: u64) : bool
   requires okMem(byteLen(m), k)
 := spanLen(a) = spanLen(b) && diffWords(m, k, spanOff(a), spanOff(b), spanLen(a)) = 0
 
-partial def findParam(m: MutBytes, k: u64, y: u64, name: u64) : u64
-  requires okMem(byteLen(m), k)
-:= if y = 0 then 0 else if sameName(m, k, ld(m, k, y), name) then y else findParam(m, k, ld(m, k, Bit.add(y, yNext())), name)
-
 -- A string value for a span that is not in a value cell yet.
 partial def nameCell(m: MutBytes, k: u64, s: u64) : u64
   requires okMem(byteLen(m), k)
@@ -3477,18 +3507,25 @@ partial def nameCell(m: MutBytes, k: u64, s: u64) : u64
 partial def globalSym(m: MutBytes, k: u64, name: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let cell := arrCell(m, k, byteGet64(m, sNames()), Bit.or(tagStr(), nameCell(m, k, name)));
+  let cell := tableCell(m, k, byteGet64(m, sNames()), Bit.or(tagStr(), nameCell(m, k, name)));
   let have := ld(m, k, cell);
   if have != tagUninit() then have else
   let y := newSymbol(m, k, name, clGlobal());
   let q := st(m, k, cell, y);
   y
 
+-- Parameter `name` of function f, or 0.
+partial def findParam(m: MutBytes, k: u64, f: u64, name: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let p := ld(m, k, Bit.add(globalSym(m, k, name), yLocal()));
+  if p != 0 && ld(m, k, Bit.add(p, yLocal())) = f then p else 0
+
 partial def symbolFor(m: MutBytes, k: u64, name: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let f := byteGet64(m, sFunc());
-  let p := if f = 0 then 0 else findParam(m, k, ld(m, k, Bit.add(f, yParams())), name);
+  let p := if f = 0 then 0 else findParam(m, k, f, name);
   if p != 0 then p else
   let y := globalSym(m, k, name);
   let q0 := if ld(m, k, Bit.add(y, yClass())) = clFunction() then 0 else st(m, k, Bit.add(y, yActive()), 1);
@@ -4060,9 +4097,11 @@ partial def params(m: MutBytes, k: u64, f: u64, last: u64, n: u64) : u64
   let name := byteGet64(m, sTokVal());
   let q1 := expect(m, k, tName());
   if byteGet64(m, sSynErr()) != 0 then n else
-  let q2 := if findParam(m, k, ld(m, k, Bit.add(f, yParams())), name) != 0 then syntaxError(m, k, lit("duplicate parameter name")) else 0;
+  let q2 := if findParam(m, k, f, name) != 0 then syntaxError(m, k, lit("duplicate parameter name")) else 0;
   let y := newSymbol(m, k, name, clLocal());
   let q3 := st(m, k, if last = 0 then Bit.add(f, yParams()) else Bit.add(last, yNext()), y);
+  let q6 := st(m, k, Bit.add(y, yLocal()), f);
+  let q7 := st(m, k, Bit.add(globalSym(m, k, name), yLocal()), y);
   let q4 := skipNl(m, k);
   if byteGet64(m, sTok()) != 44 then Bit.add(n, 1) else
   let q5 := next(m, k);
@@ -4192,7 +4231,6 @@ def oIterEnd() : u64 := 70  -- free iterator a
 
 def sCode() : u64 := 864      -- number of the next instruction
 def sTemp() : u64 := 872      -- next temporary slot
-def sTempTop() : u64 := 880   -- end of the current frame
 def sTempLow() : u64 := 888   -- temporaries below this belong to enclosing statements
 def sMakesTmp() : u64 := 896  -- 1 once the current statement can allocate temporary strings
 def sBreaks() : u64 := 904    -- jumps waiting for the end of the innermost loop
@@ -4219,7 +4257,8 @@ partial def emit(m: MutBytes, k: u64, op: u64, x: u64, a: u64, b: u64, c: u64) :
 partial def patch(m: MutBytes, k: u64, chain: u64, to: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  if chain = 0 then 0 else
+  -- After an error or for want of memory a chain may be anything, and the instructions are not run.
+  if chain = 0 || byteGet64(m, sOom()) != 0 || byteGet64(m, sSynErr()) != 0 then 0 else
   let p := Bit.add(codeBase(), Bit.shl(chain, 3));
   let w := ld(m, k, p);
   let q := st(m, k, p, Bit.or(Bit.and(w, 18446744069414649855), Bit.shl(Bit.and(to, 65535), 16)));
@@ -4236,7 +4275,7 @@ partial def temps(m: MutBytes, k: u64, n: u64) : u64
   let e := Bit.add(t, n);
   let q0 := byteSet64(m, sTemp(), e);
   let q1 := if e > byteGet64(m, sTempTop()) then byteSet64(m, sTempTop(), e) else 0;
-  let q2 := if Bit.add(e, 64) >= byteGet64(m, sSlotDown()) then tooMuch(m, k, lit("program too large")) else 0;
+  let q2 := if slotsLeft(m, k, e) then 0 else tooMuch(m, k, lit("program too large"));
   t
 
 partial def temp(m: MutBytes, k: u64) : u64
@@ -4254,7 +4293,9 @@ partial def constNum(m: MutBytes, k: u64, v: u64) : u64
   let a := byteGet64(m, sNums());
   let have := arrFind(m, k, a, intHash(v), intHash(v));
   if have != 0 then ld(m, k, have) else
-  let cell := arrInsert(m, k, a, intHash(v));
+  let new := arrInsert(m, k, a, intHash(v));
+  let q2 := if new = 0 then byteSet64(m, sOom(), 1) else 0;
+  let cell := if new = 0 then sNoCell() else new;
   let slot := newGlobal(m, k, v);
   let q1 := st(m, k, cell, slot);
   slot
@@ -4262,20 +4303,21 @@ partial def constNum(m: MutBytes, k: u64, v: u64) : u64
 partial def constText(m: MutBytes, k: u64, s: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let cell := arrCell(m, k, byteGet64(m, sStrs()), Bit.or(tagStr(), nameCell(m, k, s)));
+  let cell := tableCell(m, k, byteGet64(m, sStrs()), Bit.or(tagStr(), nameCell(m, k, s)));
   if ld(m, k, cell) != tagUninit() then ld(m, k, cell) else
   -- A constant is never owned: its slot refers to a block that is never freed.
-  let slot := newGlobal(m, k, borrowed(ownSpan(m, k, s, 0)));
+  let slot := newGlobal(m, k, if hold(m, k, Bit.add(Bit.shl(spanLen(s), 1), 4096)) then borrowed(ownSpan(m, k, s, 0)) else tagUninit());
   let q := st(m, k, cell, slot);
   slot
 
 partial def constRegex(m: MutBytes, k: u64, s: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let cell := arrCell(m, k, byteGet64(m, sRegs()), Bit.or(tagStr(), nameCell(m, k, s)));
+  let cell := tableCell(m, k, byteGet64(m, sRegs()), Bit.or(tagStr(), nameCell(m, k, s)));
   if ld(m, k, cell) != tagUninit() then ld(m, k, cell) else
-  let re := rxCompile(m, k, s);
-  let q0 := if re != 0 || byteGet64(m, sSynErr()) != 0 then 0 else byteSet64(m, sSynErr(), byteGet64(m, sRxBad()));
+  let fits := byteGet64(m, sSynErr()) = 0 && hold(m, k, Bit.add(rxRoom(), Bit.shl(spanLen(s), 6)));
+  let re := if fits then rxCompile(m, k, s) else 0;
+  let q0 := if !fits || re != 0 || byteGet64(m, sSynErr()) != 0 then 0 else byteSet64(m, sSynErr(), byteGet64(m, sRxBad()));
   let slot := newGlobal(m, k, re);
   let q := st(m, k, cell, slot);
   slot
@@ -5113,6 +5155,7 @@ partial def openFrame(m: MutBytes, k: u64, n: u64) : u64
 :=
   let lo := byteGet64(m, sSlotUp());
   let q0 := byteSet64(m, sTemp(), Bit.add(lo, n));
+  let q1 := if slotsLeft(m, k, Bit.add(lo, n)) then 0 else tooMuch(m, k, lit("program too large"));
   byteSet64(m, sTempTop(), Bit.add(lo, n))
 
 partial def genFuncs(m: MutBytes, k: u64, f: u64) : u64
@@ -6102,7 +6145,6 @@ partial def spare(m: MutBytes, k: u64, n: u64) : bool
 := room(m, k, Bit.add(n, 262144))
 
 -- Space for the DFA states a search may add.
-def rxRoom() : u64 := 4194304
 
 partial def arith(op: u64, x: u64, y: u64) : u64 :=
   if op = 1 then Float.add(x, y) else if op = 2 then Float.sub(x, y) else if op = 3 then Float.mul(x, y)
@@ -7726,6 +7768,7 @@ partial def setup(m: MutBytes, k: u64) : u64
   let q0 := byteSet64(m, sHeap(), heapBase());
   let q1 := byteSet64(m, sLimit(), Bit.sub(k, 4095));
   let q2 := fillPowers(m, k, 0, f1());
+  let own := alloc(m, k, 4096); -- what alloc gives out when there is no room
   let q3 := byteSet64(m, sNames(), newArray(m, k));
   let q4 := byteSet64(m, sNums(), newArray(m, k));
   let q5 := byteSet64(m, sStrs(), newArray(m, k));
@@ -8569,12 +8612,14 @@ partial def environ(mem: ByteBuf) : ByteBuf uses [Cli] :=
   let n := Cli.environ(mutBuf(vars));
   copyEnviron(withRoom(mem, Bit.shl(byteBufLen(vars), 1)), vars)
 
+partial def noMemory() : u64 uses [Io] := let q := writeSome(2, lit("fawk: error: out of memory\n")); 2
+
 -- Sets everything up in an arena with mask k and runs; starts over with a larger one if the
 -- program does not fit.
 partial def launch(k: u64) : u64 uses [Cli, Io] :=
-  if k < 4194303 || k >= 8589934592 then 2 else
+  if k < 4194303 || k >= 8589934592 then noMemory() else
   let mem := byteBuf(k + slack());
-  if !okMem(byteBufLen(mem), k) then (let gone := discard(mem); 2) else
+  if !okMem(byteBufLen(mem), k) then (let gone := discard(mem); noMemory()) else
   let q0 := setup(byteBufMutBytes(mem), k);
   let text := alloc(byteBufMutBytes(mem), k, maxProgram() + 16);
   let q1 := st(byteBufMutBytes(mem), k, sProg(), span(text, 0));
@@ -8585,7 +8630,7 @@ partial def launch(k: u64) : u64 uses [Cli, Io] :=
     let q3 := complain(opened, if bad = 1 then lit("cannot read program file") else lit("error: program too large"), 0);
     2
   else if bad != 0 then (let q4 := complain(opened, lit("error"), bad); 1)
-  else if !okMem(byteBufLen(opened), k) then (let gone := discard(opened); 2) else
+  else if !okMem(byteBufLen(opened), k) then (let gone := discard(opened); noMemory()) else
   let ok := compile(byteBufMutBytes(opened), k);
   let first := word(byteBufBytes(opened), sArgFirst());
   if word(byteBufBytes(opened), sOom()) = 1 then (let gone := discard(opened); launch(k * 2 + 1))
@@ -8598,7 +8643,7 @@ partial def launch(k: u64) : u64 uses [Cli, Io] :=
   -- ARGV, ENVIRON and the values of -v are at most 2 MB each on the systems there are.
   let ready := withRoom(environ(withRoom(operands(opened, first, first), 4194304)), 8388608);
   let k2 := maskOf(byteBufLen(ready));
-  if !okMem(byteBufLen(ready), k2) then (let gone := discard(ready); 2) else
+  if !okMem(byteBufLen(ready), k2) then (let gone := discard(ready); noMemory()) else
   let q6 := begin(byteBufMutBytes(ready), k2);
   let wrong := word(byteBufBytes(ready), sBadOpt());
   if wrong != 0 then (let q7 := complain(ready, lit("error"), wrong); 2) else
