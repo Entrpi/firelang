@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every pure Fire tool compiles for all six targets.
+"""Every pure Fire tool compiles for every target.
 
 The two backends lay out frames differently, so a tool can build on the machine
 where it is written and be refused for another one, for example because a frame
@@ -24,14 +24,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from proof_replay import Replay  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGETS = ('macos-arm64', 'macos-x64', 'linux-arm64', 'linux-x64', 'windows-x64', 'windows-arm64')
+TARGETS = ('macos-arm64', 'macos-x64', 'linux-arm64', 'linux-x64', 'linux-x64-v3', 'windows-x64', 'windows-arm64')
 LIMIT = 4080
 MAGIC = {'macos': b'\xcf\xfa\xed\xfe', 'linux': b'\x7fELF', 'windows': {'x64': b'\x64\x86', 'arm64': b'\x64\xaa'}}
 
 
 def largest_frame(target, code):
     """The largest amount that a prologue takes from the stack pointer."""
-    if target.endswith('x64'):  # push rbp; mov rbp, rsp; sub rsp, n
+    if 'x64' in target:  # push rbp; mov rbp, rsp; sub rsp, n
         short = [m[1][0] for m in re.finditer(rb'\x55\x48\x89\xe5\x48\x83\xec(.)', code, re.S)]
         return max(short + [struct.unpack('<I', m[1])[0] for m in re.finditer(rb'\x55\x48\x89\xe5\x48\x81\xec(.{4})', code, re.S)])
     words = struct.unpack(f'<{len(code) // 4}I', code[:len(code) // 4 * 4])
@@ -56,7 +56,7 @@ def main():
             run = replay.compile(args.compiler.resolve(), [f'--{target}'], program.read_bytes(), program.stem)
             if run.returncode:
                 return None, f'{program.stem} {target}: {run.stderr.decode(errors="replace").strip()[-300:]}'
-            system, machine = target.split('-')
+            system, machine = target.split('-')[:2]
             magic = MAGIC[system] if system != 'windows' else MAGIC[system][machine]
             if not run.stdout.startswith(magic):
                 return None, f'{program.stem} {target}: not an object file for this target'
