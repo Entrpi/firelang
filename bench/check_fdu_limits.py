@@ -42,7 +42,7 @@ def small_limits(source, queue, table, room, take, part, whole, held, depth, spi
         ('atomicAdd(c, hHeld(), 1) < 100', f'atomicAdd(c, hHeld(), 1) < {held}', 1),
         ('if depth > 1000 then 0', f'if depth > {depth} then 0', 1),
         ('def spinTries() : u64 := 1000', f'def spinTries() : u64 := {spins}', 1),
-        ('(waiting >= 64 || (waiting >= 2 &&', f'(waiting >= {start} || (waiting >= 2 &&', 1),
+        ('waiting >= 2 && Bit.add(Bit.shl(waiting, 1), word(arena, aScans() * 8)) >= 64', f'waiting >= {start}', 1),
         ('word(arena, aWaiting() * 8)) >= 64', f'word(arena, aWaiting() * 8)) >= {start}', 1),
     ):
         if source.count(old) != count:

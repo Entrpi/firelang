@@ -71,7 +71,7 @@ def aScanErr() : u64 := 4
 def aSum() : u64 := 5
 def aSerial() : u64 := 6       -- 1: no more scanning ahead
 def aUsed() : u64 := 7         -- where in `ahead` the next block may go
-def aScans() : u64 := 8        -- directories this thread scanned since the last scan ahead
+def aScans() : u64 := 8        -- work in those this thread scanned since the last scan ahead
 def aOpened() : u64 := 9       -- what openDir gave for the record that was opened last
 def aSorts() : u64 := 10       -- what sortsHere says about the directory that is being scanned
 def aBase() : u64 := 12
@@ -1145,10 +1145,10 @@ partial def isOpen(arena: Bytes, f: u64, dev: u64, ino: u64) : bool :=
   else if byteGet64(arena, (f + fIno()) * 8) = ino && byteGet64(arena, (f + fDev()) * 8) = dev then true
   else isOpen(arena, byteGet64(arena, (f + fPrev()) * 8), dev, ino)
 
--- How much work a directory is likely to be, from its own size: 1 for a small one. Most
--- filesystems store the names in it, so a big one has many entries. On macOS that does not
+-- How much work a directory is likely to be, from its own size: 1 for a small one of about 16 names.
+-- Most filesystems store the names in it, so a big one has many entries. On macOS that does not
 -- matter, because Dir.readbulk leaves nothing to share.
-def workIn(size: u64) : u64 := if size <= 4096 || isMac() then 1 else Bit.add(1, (size - 4096) / 1024)
+def workIn(size: u64) : u64 := if size <= 4096 || isMac() then 1 else size / 512
 
 -- The work in the directories among the records from word `rec` on.
 partial def workFrom(arena: Bytes, rec: u64, sum: u64) : u64 :=
@@ -1875,8 +1875,8 @@ partial def openFrame(arena: ByteBuf, path: Bytes, prev: u64, rec: u64, bits: u6
   let a4 := byteBufSet64(byteBufSet64(a3, f + fOwn(), Bit.add(own, sum)), f + fEnd(), end);
   if byteBufGet64(a4, aSerial()) != 0 then a4 else
   let work := workFrom(byteBufBytes(a4), f + frameWords(), 0);
-  let scans := byteBufGet64(a4, aScans());
-  addWaiting(byteBufSet64(a4, aScans(), Bit.add(scans, 1)), work)
+  let scans := Bit.add(byteBufGet64(a4, aScans()), workIn(byteBufGet64(a4, rec + rSize())));
+  addWaiting(byteBufSet64(a4, aScans(), scans), work)
 
 -- A frame for a directory that was scanned ahead, with `path` bytes in its path. `flat` says that
 -- nothing below it will be printed; if its records do not matter either, its total is enough.
@@ -2058,14 +2058,14 @@ def startOver(arena: ByteBuf, last: bool) : ByteBuf :=
   if byteBufLen(arena) < 96 then arena else
   byteBufSet64(if last then byteBufSet64(arena, aSerial(), 1) else arena, aScans(), 0)
 
--- Whether starting threads is likely to pay off: starting them takes as long as scanning about 64
--- small directories, or one of 2000 names. Where directories have few subdirectories only few ever
--- wait, but after 64 scans the rest is likely to be a lot as well. Places in the Buffer have to fit
--- in 32 bits.
+-- Whether starting threads is likely to pay off: starting them and waiting for them takes as long as
+-- scanning 10 to 40 small directories. What waits is known to be left, and has more below it as a rule,
+-- so it counts twice. What was scanned says that the tree is not small. Places in the Buffer have to
+-- fit in 32 bits.
 def isWorth(arena: Bytes) : bool :=
   let waiting := word(arena, aWaiting() * 8);
   word(arena, aUsed() * 8) < 1073741824 && byteLen(arena) < 4294967296
-    && (waiting >= 64 || (waiting >= 2 && word(arena, aScans() * 8) >= 64))
+    && waiting >= 2 && Bit.add(Bit.shl(waiting, 1), word(arena, aScans() * 8)) >= 64
 
 -- One step at a time: `f` is the open directory's frame and `rec` a record whose turn it is (0:
 -- none). `path` is the open directory, or the record's path once that is needed.
