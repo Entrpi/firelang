@@ -147,6 +147,12 @@ def build_ignore_fixtures(root, home):
     write(root / 'odd/.gitignore', 'a[!x]*\nb[.-0]c*\nd\\/e\n')
     write(root / 'none/.ignore', '*\n!\n')
     write(root / 'dirs/.ignore', '**//\n')
+    write(root / 'mores/.ignore', '**/**//\n')
+    write(root / 'mores/in/f')
+    write(root / 'mores/f')
+    write(root / 'tied/.fdignore', '/in\nf/x\n')
+    for name in ('in/a', 'f/x', 'f/in/x', 'g/f/x'):
+        write(root / 'tied' / name)
     # `**/` as the first alternative of a group, after something else than a slash.
     write(root / 'mids/.ignore', 'a{**/,x}c\n[bd]{**/b}\ne{**/**}/*\n')
     write(root / 'stars/.ignore', '**\n!/{b,*}*\n!{x,**}/k**\n')
@@ -217,6 +223,7 @@ IGNORE_PLACES = [
 EXCLUDES = [
     ['*.txt'], ['sub'], ['sub/'], ['/sub'], ['sub/*.txt'], ['/s*'], ['**/x'], ['x/'], ['{a,b}*'], ['{sub,order}/{**}/f'], ['{sub/**,order/**}/f'], ['{order,sub}/**{,/x}'], ['{*,}*.{o,txt}'], ['*.t[xy]t', '!keep*'], ['sizes/s?'], ['order/**'], ['a{**/,x}c1', 's{**/f,ub}'],
     ['*[é-é].txt', '[日-本]*'], ['*[!é-é].txt'], ['c[à-é]*', '[+-é-a]c?'], ['*[^本-語]*.txt'], ['a{}'], ['m{,}.o', '{}ac1'], ['a{,{}}c1', 's{}{}2'], ['{{}}*.txt'], ['*{}*c?'], ['{}**.o'], ['sub{,}/x'], ['{}'], ['{,sub,{}}/x'],
+    ['**/**//'], ['/**/**/**//'], ['**/**/'], ['sub/**/**//'], ['!**/**//'],
     [''], [' '], ['!'], ['#hash'], ['!bang'], ['-dash'], ['sub/x/deep_up.txt'], ['*[ab]'], ['a{b'], ['[ab'], ['*'], ['.git'],
 ]
 REGEXES = [
@@ -276,6 +283,7 @@ OTHERS = [
     ['-q'], ['-q', 'nothing_here'], ['-q', 's1', '-t', 'd'], ['--has-results', 's1'], ['--regex', '-g', '^s1$'], ['-g', '--regex', '^s1$'],
     ['-u', '.', 'deep'], ['-1', '^s1$'], ['--max-results=1', '^s1$'], ['--max-results', '1', '-1', '^s1$'],
     ['.', './.'], ['.', './/.//', 'sub'], ['.', './sub/.'], ['-a', '.', 'links/ld/..', '-d1'], ['-a', '.', 'links/loop/links/ld'], ['.', 'links/loop/./links/ld/../order/a/'], ['-a', '.', 'links/loop/sub'],
+    ['.', '././tied'], ['.', './/././tied/.'], ['.', './tied'], ['-E', '/x', '.', '././sub'], ['-E', 'sub/x', '.', './././/sub/', './order'], ['-p', '-F', '.', '././/./sub', '-tf'], ['-p', '^/.*/work/sub/x', '.', '././/sub/./x/'],
     ['-d', '+2'], ['--min-depth=+3'], ['--max-results', '+3', '^s[0-2]$'], ['-j+2', 's1'], ['--changed-within', '+1d'], ['--changed-before', '+20y', '-u'],
 ]
 BAD_COMMAND_LINES = [
@@ -487,7 +495,8 @@ def run_option_suite(candidate, ref_fd, base):
         passed += 1
 
     # Up to 1000 results come out sorted, in the same order, however long the search takes.
-    for args in ([], ['-u', '-E', 'm*', '-E', 'case*'], ['-a', '-E', 'm*', '-E', 'case*'], ['-u', '.', 'order', 'sizes'], ['-0', '-u', '.', 'order'], ['-u', '-d', '3', '-E', 'm*', '-E', 'case*', '--', '.', '..', './odd', '-dd', ',dir', '.-dir', '..dir', '../work/odd']):
+    for args in ([], ['-u', '-E', 'm*', '-E', 'case*'], ['-a', '-E', 'm*', '-E', 'case*'], ['-u', '.', 'order', 'sizes'], ['-0', '-u', '.', 'order'], ['-u', '-d', '3', '-E', 'm*', '-E', 'case*', '--', '.', '..', './odd', '-dd', ',dir', '.-dir', '..dir', '../work/odd'],
+                 ['-u', '.', './././order', 'order/../sizes/.', './/..//work/./odd/', 'dirs/./', '././none', './stars//.'], ['-u', '.', '/etc/../bin/./', './order', '//bin/.//', '-d1', '-E', 'm*']):
         wait = ['--max-buffer-time', '100000', *args]
         ref = run_tool(ref_fd, wait, work, env)
         cand = run_tool(candidate, wait, work, env)

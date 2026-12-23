@@ -1167,6 +1167,10 @@ partial def emptyUntil(s: Bytes, i: u64, depth: u64) : u64 :=
   else if depth = 0 then i
   else emptyUntil(s, Bit.add(i, 1), if c = 125 then depth - 1 else depth)
 
+-- Whether s[i..end) is nothing but `**/`, once or several times.
+partial def onlyDeep(s: Bytes, i: u64, end: u64) : bool :=
+  Bit.add(i, 3) <= end && equalAt(s, i, lit("**/"), 0) && (Bit.add(i, 3) = end || onlyDeep(s, Bit.add(i, 3), end))
+
 partial def glob(rx: ByteBuf, pat: Bytes, start: u64, depth: u64) : ByteBuf :=
   let i := at(byteBufBytes(rx), rPos());
   if i >= byteLen(pat) || i > 1048576 || at(byteBufBytes(rx), rBad()) != 0 then rx else
@@ -1179,10 +1183,10 @@ partial def glob(rx: ByteBuf, pat: Bytes, start: u64, depth: u64) : ByteBuf :=
   -- As in globset, `**` as a whole alternative is no more than `*`.
   let last := before = 47 && (next + 1 >= byteLen(pat) || (depth > 0 && (after = 44 || after = 125)));
   -- `**/` alone is about everything too.
-  let whole := i = 0 && after = 47 && byteLen(pat) = 3;
+  let whole := i = 0 && onlyDeep(pat, 0, byteLen(pat));
   if c = 42 && byteAt(pat, next) = 42 && edge && (last || after = 47) then
     -- The slash before `**` has been emitted, so only what may come between it and the next.
-    if last || whole then glob(emitStar(put(rx, rPos(), if whole then 3 else next + 1), anyNewline()), pat, start, depth) else
+    if last || whole then glob(emitStar(put(rx, rPos(), if whole then byteLen(pat) else next + 1), anyNewline()), pat, start, depth) else
     let r1 := emit(emitStar(put(rx, rPos(), next + 2), anyNewline()), opRange(), 47 + 47 * 256);
     glob(repeat(r1, here, 0, 1), pat, start, depth)
   else if c = 42 then glob(emitStar(put(rx, rPos(), next), anyNewline() + anyInName()), pat, start, depth)
@@ -1859,7 +1863,7 @@ partial def addPattern(a: ByteBuf, block: u64, s: Bytes, i: u64, end: u64, flags
   let cut := if !dirOnly then end else if end > Bit.add(from, 1) && byteAt(s, Bit.sub(end, 2)) = 92 then Bit.sub(end, 2) else Bit.sub(end, 1);
   -- A pattern with nothing in it, such as `!` alone or an empty -E, is about every entry. So is
   -- `**/`, once the slash that stands for directories is gone.
-  let every := (cut <= from && !anchored) || (Bit.sub(cut, from) = 3 && equalAt(s, from, lit("**/"), 0));
+  let every := (cut <= from && !anchored) || onlyDeep(s, from, cut);
   let anywhere := every || (!anchored && find(s, from, cut, 47) = cut);
   let p := if every then push(byteBuf(0), 42) else appendRange(byteBuf(0), s, from, if cut < from then 0 else Bit.sub(cut, from));
   expand(a, block, byteBufBytes(p), Bit.or(flags, Bit.or(if dirOnly then uDirOnly() else 0, if anywhere then uAnywhere() else 0)), strict, 0)
@@ -2177,7 +2181,10 @@ partial def enter(a: ByteBuf, cfg: Bytes, names: Bytes, i: u64, q: u64, bits: u6
   let before := at(byteBufBytes(a), Bit.add(list, lGit())) != 0;
   let git := vcs && (before || border);
   let a1 := loadOwn(a, cfg, byteBufBytes(prefix), found, git);
-  let e1 := ownElements(byteBuf(0), byteBufBytes(a1), kFdignore(), n, 0, 0);
+  -- fd takes "./" from the front of a path twice, but once from that of a directory with rules. If both
+  -- are there, it no longer sees that the path is below the directory.
+  let skip := if startsWith(byteBufBytes(prefix), lit("././")) then 4 else n;
+  let e1 := ownElements(byteBuf(0), byteBufBytes(a1), kFdignore(), skip, 0, 0);
   let changed := border || byteBufLen(e1) > 0;
   let first := Bit.add(list, lFirst());
   let last := Bit.add(first, Bit.mul(at(byteBufBytes(a1), Bit.add(list, lCount())), eSize()));
@@ -2513,6 +2520,46 @@ def rank(s: Bytes, i: u64, dots: bool) : u64 :=
   let c := byteAt(s, i);
   if c = 0 then 0 else if c = 47 then 1 else if c = 46 && dots && isDots(s, i) then 2 else Bit.add(c, 3)
 
+-- Where the next name of a path begins: after slashes, and after a "." that does not begin the line.
+partial def nextName(s: Bytes, i: u64) : u64 :=
+  if byteAt(s, i) = 47 || (byteAt(s, i) = 46 && isBound(s, Bit.add(i, 1)) && byteAt(s, Bit.sub(i, 1)) = 47) then nextName(s, Bit.add(i, 1)) else i
+
+partial def commonBytes(s: Bytes, i: u64, j: u64, n: u64) : u64 :=
+  let c := byteAt(s, Bit.add(i, n));
+  if c != byteAt(s, Bit.add(j, n)) || isBound(s, Bit.add(i, n)) then n else commonBytes(s, i, j, Bit.add(n, 1))
+
+-- The same as lineBefore for paths with `a//b` or `a/./b`, which only search roots have: name by name.
+partial def namesBefore(s: Bytes, i: u64, j: u64) : bool :=
+  let a := nextName(s, i);
+  let b := nextName(s, j);
+  let x := rank(s, a, true);
+  let y := rank(s, b, true);
+  let n := commonBytes(s, a, b, 0);
+  let p := Bit.add(a, n);
+  let q := Bit.add(b, n);
+  if x = 0 || y = 0 then x = 0
+  else if isBound(s, p) then !isBound(s, q) || namesBefore(s, p, q)
+  else if isBound(s, q) then false
+  else if x = 2 || y = 2 then x < y || (x = y && isBound(s, Bit.add(a, 1)))
+  else byteAt(s, p) < byteAt(s, q)
+
+partial def lineStart(s: Bytes, i: u64) : u64 := if i = 0 || byteAt(s, i - 1) = 0 then i else lineStart(s, i - 1)
+
+-- Whether what is at `i` does not count in a path, a slash after a slash or a "." after one, or ends
+-- such a dot.
+def isNothing(s: Bytes, i: u64) : bool :=
+  if byteAt(s, Bit.sub(i, 1)) = 47 then byteAt(s, i) = 47 || (byteAt(s, i) = 46 && isBound(s, Bit.add(i, 1)))
+  else isBound(s, i) && byteAt(s, Bit.sub(i, 1)) = 46 && byteAt(s, Bit.sub(i, 2)) = 47
+
+-- Whether `i` comes before `j`, the first places where two lines differ.
+partial def placeBefore(s: Bytes, i: u64, j: u64, dots: bool) : bool :=
+  if dots && (isNothing(s, i) || isNothing(s, j)) then
+    let from := lineStart(s, i);
+    let back := Bit.sub(i, from);
+    let other := Bit.sub(j, back);
+    if byteAt(s, from) != byteAt(s, other) && (byteAt(s, from) = 47 || byteAt(s, other) = 47) then byteAt(s, from) = 47 else namesBefore(s, from, other)
+  else rank(s, i, dots) <= rank(s, j, dots)
+
 -- Whether the line at `i`, which ends at `iEnd`, comes before the line at `j` or is the same: the
 -- first difference decides.
 partial def lineBefore(s: Bytes, i: u64, iEnd: u64, j: u64, dots: bool) : bool :=
@@ -2521,11 +2568,9 @@ partial def lineBefore(s: Bytes, i: u64, iEnd: u64, j: u64, dots: bool) : bool :
     let x := Bit.xor(byteGet64(s, i), byteGet64(s, j));
     if x = 0 then lineBefore(s, i + 8, iEnd, j + 8, dots) else
     let k := Bit.shr(ctz(x), 3);
-    rank(s, Bit.add(i, k), dots) <= rank(s, Bit.add(j, k), dots)
+    placeBefore(s, Bit.add(i, k), Bit.add(j, k), dots)
   else
-  let a := rank(s, i, dots);
-  let b := rank(s, j, dots);
-  if a != b then a < b else lineBefore(s, Bit.add(i, 1), iEnd, Bit.add(j, 1), dots)
+  if byteAt(s, i) != byteAt(s, j) then placeBefore(s, i, j, dots) else lineBefore(s, Bit.add(i, 1), iEnd, Bit.add(j, 1), dots)
 
 -- Merge the sorted lines w[i..mid) and w[j..end) into w from `to` + i + j - mid on. A line is one
 -- word: where it begins, above bit 32, and where it ends.
@@ -3025,7 +3070,10 @@ partial def fullPath(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64) : ByteB
   let n := at(a, Bit.add(q, qLength()));
   let cwd := at(cfg, cCwd());
   let absolute := byteAt(a, prefix) = 47;
-  let skip := if !absolute && n >= 2 && byteAt(a, prefix) = 46 && byteAt(a, Bit.add(prefix, 1)) = 47 then 2 else 0;
+  let dot := !absolute && n >= 2 && byteAt(a, prefix) = 46 && byteAt(a, Bit.add(prefix, 1)) = 47;
+  -- without what the path begins with that does not count, such as "././"
+  let name := Bit.sub(nextName(a, Bit.add(prefix, 1)), prefix);
+  let skip := if !dot then 0 else if name < n then name else n;
   let p := if absolute then byteBuf(0) else appendRange(byteBuf(0), cfg, cwd, Bit.sub(nulFrom(cfg, cwd), cwd));
   appendRange(appendRange(p, a, Bit.add(prefix, skip), Bit.sub(n, skip)), names, nameAt(i), nameLen(names, i))
 
@@ -5122,7 +5170,7 @@ partial def aboveRules(a: ByteBuf, els: ByteBuf, cfg: Bytes, real: Bytes, end: u
 
 -- How much of `prefix` a pattern given with -E is not about: a "./", or the first root.
 partial def excludeSkip(prefix: Bytes, first: Bytes) : u64 :=
-  let i := if startsWith(prefix, lit("./")) then 2 else 0;
+  let i := if startsWith(prefix, lit("././")) then 4 else if startsWith(prefix, lit("./")) then 2 else 0;
   let j := if startsWith(first, lit("./")) then 2 else 0;
   let root := appendRange(byteBuf(0), first, j, Bit.sub(Bit.sub(byteLen(first), 1), j));
   let n := byteBufLen(root);
