@@ -6,7 +6,7 @@ The 16 tasks were written for this benchmark. Each is a stdin to stdout program 
 
 Languages: Fire, Rust, Zig and Go, and since round 2 [Blood](https://github.com/anomalyco/blood). Rattle compiles Rust, so it gets the contest's Rust programs and is compared with `rustc`.
 
-Results: [round 1](results/2026-12/README.md), in which Fire came last in track A, and [round 2](results/2026-12-round-2/README.md), with Fire after changes that round 1 suggested and with Blood.
+Results: [round 1](results/2026-12/README.md), in which Fire came last in track A, [round 2](results/2026-12-round-2/README.md), with Fire after changes that round 1 suggested and with Blood, and [round 3](results/2026-12-round-3/README.md), with the new surface of Fire: all tasks solved, but more mistakes that nobody notices.
 
 ## Rules, fixed before the first measurement
 

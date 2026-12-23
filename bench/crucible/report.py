@@ -49,10 +49,12 @@ def main() -> int:
     tasks = final[models[0]]['tasks']
     row = {(m, r['lang'], r['task']): r for m in models for r in final[m]['rows']}
     row1 = {(m, r['lang'], r['task']): r for m in models for r in first[m]['rows']}
-    tries = {(m, l, t): attempts[f'{m}-{l}'][t] for m in models for l in langs for t in tasks}
+    new = [l for l in langs if f'{models[0]}-{l}' in attempts]      # the others are programs of an earlier round
+    tries = {(m, l, t): attempts[f'{m}-{l}'][t] for m in models for l in new for t in tasks}
 
-    def rate(pick, ms_=models):
-        return {l: share(sum(pick(m, l, t) for m in ms_ for t in tasks), len(ms_) * len(tasks)) for l in langs}
+    def rate(pick, ms_=models, all_=True):
+        return {l: share(sum(pick(m, l, t) for m in ms_ for t in tasks), len(ms_) * len(tasks)) if all_ or l in new else '–'
+                for l in langs}
 
     def ok(r):
         return r['verdict'] == 'correct'
@@ -64,12 +66,12 @@ def main() -> int:
             ('**first try**', lambda m, l, t: ok(row1[m, l, t])),
             ('**escaped**', lambda m, l, t: not ok(row[m, l, t]) and tries[m, l, t][-1]),
             ('**caught**', lambda m, l, t: not ok(row[m, l, t]) and not tries[m, l, t][-1])):
-        rows.append([name, *rate(pick).values()])
+        rows.append([name, *rate(pick, all_=name == '**solved**').values()])
     for name, pick in (
             ('attempts until the examples pass, median (most)', lambda v: v.index(True) + 1 if True in v else len(v) + 1),
             ('all attempts, median (most)', len)):
-        counts = {l: [pick(tries[m, l, t]) for m in models for t in tasks] for l in langs}
-        rows.append([name, *(f'{statistics.median(c):g} ({max(c)})' for c in counts.values())])
+        counts = {l: [pick(tries[m, l, t]) for m in models for t in tasks] for l in new}
+        rows.append([name, *(f'{statistics.median(counts[l]):g} ({max(counts[l])})' if l in new else '–' for l in langs)])
     table(['', *(NAMES[l] for l in langs)], rows)
 
     print('Solved, by model:\n')
