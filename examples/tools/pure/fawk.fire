@@ -123,7 +123,7 @@ def sScratch() : u64 := 3400 -- 600 bytes for short-lived bitsets and tokens
 -- takeBlank, 1 if its last byte is a blank.
 def sBlockFor() : u64 := 1568
 def sBlockAt() : u64 := 1576
-def sBlockAll() : u64 := 1584
+def sBlockSeps() : u64 := 1584
 def sBlockEnds() : u64 := 1592
 def sBlockTail() : u64 := 1600
 def sSplitTail() : u64 := 1608 -- the same for splitBlank
@@ -2426,8 +2426,9 @@ def rsBlank() : u64 := 2  -- blank-line separated paragraphs
 def sSplitLim() : u64 := 648 -- last field the running split may store
 
 def sSplitOk() : u64 := 656  -- result of splitTo
-def sSplitTo() : u64 := 1536 -- the place of that field in the field table
-def sSure() : u64 := 1544    -- highest field that every record is asked for
+def sSplitTo() : u64 := 1536 -- the place in the field table of the last field to split
+def sSureTo() : u64 := 4064  -- that of field sSure
+def sSure() : u64 := 1544    -- highest field to split at once: every record is asked for it, or many may be
 def sOnePass() : u64 := 1552 -- how records are read if a single byte ends them:
 def passWhole() : u64 := 0   -- unsplit, by takeChar
 def passChar() : u64 := 1    -- split by takeChar up to field sSure
@@ -2438,6 +2439,7 @@ partial def choosePass(m: MutBytes, k: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let q := byteSet64(m, sBlockFor(), 0);
+  let q1 := byteSet64(m, sSureTo(), Bit.add(byteGet64(m, sFields()), Bit.shl(byteGet64(m, sSure()), 3)));
   let mode := byteGet64(m, sFsMode());
   byteSet64(m, sOnePass(), if byteGet64(m, sSure()) = 0 then passWhole() else if mode = fsChar() then passChar() else if mode = fsBlank() && byteGet64(m, sRsPat()) = 723401728380766730 then passBlank() else passWhole())
 
@@ -2511,117 +2513,118 @@ partial def splitBlank(m: MutBytes, k: u64, f: u64, p: u64, start: u64, z: u64) 
         splitBlank(m, k, never(), 0, 0, 0)
 
 -- The bits of x above the lowest bit set in z.
-def above(x: u64, z: u64) : u64 := Bit.and(x, Bit.xor(Bit.xor(z, Bit.sub(z, 1)), never()))
+def above(x: u64, z: u64) : u64 := Bit.xor(x, Bit.and(x, Bit.xor(z, Bit.sub(z, 1))))
+
+-- The bits of x below the lowest bit set in z, all if there is none; x has not that bit itself.
+def before(x: u64, z: u64) : u64 := Bit.and(x, Bit.xor(z, Bit.sub(z, 1)))
 
 -- Reads the next record and splits it at the byte sFsPat up to field sSure, 64 bytes at a time. f is the
 -- place in the field table for the field that starts at `start`, or 0 when no more fields are wanted. z
--- has a bit for each byte of the block at p that is still to be looked at: the separators, or just the
--- record ends if f is 0. Returns 1, or 0 if the record ends in the last 63 bytes of the input buffer or
--- not at all; no more than the field table is changed in that case.
+-- has a bit for each separator of the block at p that is still to be looked at and is before the end of the
+-- record. Returns 1, or 0 if the record ends in the last 63 bytes of the input buffer or not at all; no
+-- more than the field table is changed in that case.
 partial def takeChar(m: MutBytes, k: u64, f: u64, p: u64, start: u64, z: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  if f = never() then p else
-  if z = 0 then
-    if Bit.add(p, 128) > byteGet64(m, sInEnd()) then
-      let w0 := byteSet64(m, sBlockFor(), 0);
-      takeChar(m, k, never(), 0, 0, 0)
-    else
-      let ends := byteEqMask(m, Bit.and(Bit.add(p, 64), k), Bit.and(byteGet64(m, sRsPat()), 255));
-      let seps := byteEqMask(m, Bit.and(Bit.add(p, 64), k), Bit.and(byteGet64(m, sFsPat()), 255));
-      let all := Bit.or(ends, seps);
-      let w1 := byteSet64(m, sBlockEnds(), ends);
-      let w2 := byteSet64(m, sBlockAll(), all);
-      takeChar(m, k, f, Bit.add(p, 64), start, if f = 0 then ends else all)
-  else
+  if z != 0 then
     let q := Bit.add(p, ctz(z));
-    if f = 0 then
+    let w1 := byteSet64(m, Bit.and(f, k), span(start, Bit.sub(q, start)));
+    if f < byteGet64(m, sSureTo()) then takeChar(m, k, Bit.add(f, 8), p, Bit.add(q, 1), Bit.and(z, Bit.sub(z, 1)))
+    else
+      let w4 := byteSet64(m, sSplit(), Bit.shr(Bit.sub(f, byteGet64(m, sFields())), 3));
+      let w5 := byteSet64(m, sSplitAll(), 0);
+      let w6 := byteSet64(m, sSplitPos(), Bit.add(q, 1));
+      takeChar(m, k, 0, p, 0, 0)
+  else
+    let ends := byteGet64(m, sBlockEnds());
+    if ends = 0 then
+      if Bit.add(p, 128) > byteGet64(m, sInEnd()) then
+        let w0 := byteSet64(m, sBlockFor(), 0);
+        0
+      else
+        let e := byteEqMask(m, Bit.and(Bit.add(p, 64), k), Bit.and(byteGet64(m, sRsPat()), 255));
+        let c := byteEqMask(m, Bit.and(Bit.add(p, 64), k), Bit.and(byteGet64(m, sFsPat()), 255));
+        let seps := Bit.xor(c, Bit.and(c, e));
+        let w1 := byteSet64(m, sBlockEnds(), e);
+        let w2 := byteSet64(m, sBlockSeps(), seps);
+        takeChar(m, k, f, Bit.add(p, 64), start, if f = 0 then 0 else before(seps, e))
+    else
+      let q := Bit.add(p, ctz(ends));
       let from := byteGet64(m, sInPos());
-      let w1 := byteSet64(m, sNr(), Bit.add(byteGet64(m, sNr()), 1));
-      let w2 := byteSet64(m, sFnr(), Bit.add(byteGet64(m, sFnr()), 1));
+      let last := if f = 0 then 0 else
+        (let w1 := byteSet64(m, Bit.and(f, k), span(start, Bit.sub(q, start)));
+         let w2 := byteSet64(m, sSplit(), if q = from then 0 else Bit.shr(Bit.sub(f, byteGet64(m, sFields())), 3));
+         byteSet64(m, sSplitAll(), 1));
       let w3 := byteSet64(m, Bit.and(byteGet64(m, sFields()), k), span(from, Bit.sub(q, from)));
+      let n1 := byteSet64(m, sNr(), Bit.add(byteGet64(m, sNr()), 1));
+      let n2 := byteSet64(m, sFnr(), Bit.add(byteGet64(m, sFnr()), 1));
       let w4 := byteSet64(m, sRecEnd(), q);
       let next := Bit.add(q, 1);
       let w5 := byteSet64(m, sInPos(), next);
       let w6 := byteSet64(m, sInScan(), next);
       let w7 := byteSet64(m, sBlockFor(), next);
       let w8 := byteSet64(m, sBlockAt(), p);
-      let all := byteGet64(m, sBlockAll());
-      let w9 := byteSet64(m, sBlockAll(), above(all, z));
-      takeChar(m, k, never(), 1, 0, 0)
-    else
-      let w1 := byteSet64(m, Bit.and(f, k), span(start, Bit.sub(q, start)));
-      let rest := Bit.and(z, Bit.sub(z, 1));
-      if Bit.and(Bit.xor(z, rest), byteGet64(m, sBlockEnds())) != 0 then
-        let w2 := byteSet64(m, sSplit(), if q = byteGet64(m, sInPos()) then 0 else Bit.shr(Bit.sub(f, byteGet64(m, sFields())), 3));
-        let w3 := byteSet64(m, sSplitAll(), 1);
-        takeChar(m, k, 0, p, 0, z)
-      else if f < byteGet64(m, sSplitTo()) then takeChar(m, k, Bit.add(f, 8), p, Bit.add(q, 1), rest)
-      else
-        let w4 := byteSet64(m, sSplit(), Bit.shr(Bit.sub(f, byteGet64(m, sFields())), 3));
-        let w5 := byteSet64(m, sSplitAll(), 0);
-        let w6 := byteSet64(m, sSplitPos(), Bit.add(q, 1));
-        let ends := byteGet64(m, sBlockEnds());
-        takeChar(m, k, 0, p, 0, above(ends, z))
+      let w9 := byteSet64(m, sBlockSeps(), above(byteGet64(m, sBlockSeps()), ends));
+      let x0 := byteSet64(m, sBlockEnds(), Bit.and(ends, Bit.sub(ends, 1)));
+      1
 
 -- takeChar for fields between blanks and records that end at a newline. The marks are where a field
 -- starts or ends, and the newlines. `start` is 0 between fields.
 partial def takeBlank(m: MutBytes, k: u64, f: u64, p: u64, start: u64, z: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  if f = never() then p else
-  if z = 0 then
-    if Bit.add(p, 128) > byteGet64(m, sInEnd()) then
-      let w0 := byteSet64(m, sBlockFor(), 0);
-      takeBlank(m, k, never(), 0, 0, 0)
-    else
-      let b := Bit.and(Bit.add(p, 64), k);
-      let ends := byteEqMask(m, b, 10);
-      let spaces := byteEqMask(m, b, 32);
-      let tabs := byteEqMask(m, b, 9);
-      let blank := Bit.or(ends, Bit.or(spaces, tabs));
-      let all := Bit.or(ends, Bit.xor(blank, Bit.or(Bit.shl(blank, 1), byteGet64(m, sBlockTail()))));
-      let w1 := byteSet64(m, sBlockTail(), Bit.shr(blank, 63));
-      let w2 := byteSet64(m, sBlockEnds(), ends);
-      let w3 := byteSet64(m, sBlockAll(), all);
-      takeBlank(m, k, f, Bit.add(p, 64), start, if f = 0 then ends else all)
-  else
+  if z != 0 then
     let q := Bit.add(p, ctz(z));
-    if f = 0 then
+    let rest := Bit.and(z, Bit.sub(z, 1));
+    if start = 0 && rest = 0 then takeBlank(m, k, f, p, q, 0) -- the field goes on in the next block or to the end
+    else
+      -- Now to the end of the field, whose start may be in this block or in one before.
+      let from := if start = 0 then q else start;
+      let to := if start = 0 then Bit.add(p, ctz(rest)) else q;
+      let w1 := byteSet64(m, Bit.and(f, k), span(from, Bit.sub(to, from)));
+      if f < byteGet64(m, sSureTo()) then takeBlank(m, k, Bit.add(f, 8), p, 0, if start = 0 then Bit.and(rest, Bit.sub(rest, 1)) else rest)
+      else
+        let w4 := byteSet64(m, sSplit(), Bit.shr(Bit.sub(f, byteGet64(m, sFields())), 3));
+        let w5 := byteSet64(m, sSplitAll(), 0);
+        let w6 := byteSet64(m, sSplitPos(), to);
+        takeBlank(m, k, 0, p, 0, 0)
+  else
+    let ends := byteGet64(m, sBlockEnds());
+    if ends = 0 then
+      if Bit.add(p, 128) > byteGet64(m, sInEnd()) then
+        let w0 := byteSet64(m, sBlockFor(), 0);
+        0
+      else
+        let b := Bit.and(Bit.add(p, 64), k);
+        let e := byteEqMask(m, b, 10);
+        let spaces := byteEqMask(m, b, 32);
+        let tabs := byteEqMask(m, b, 9);
+        let blank := Bit.or(e, Bit.or(spaces, tabs));
+        let edges := Bit.xor(blank, Bit.or(Bit.shl(blank, 1), byteGet64(m, sBlockTail())));
+        let seps := Bit.xor(edges, Bit.and(edges, e));
+        let w1 := byteSet64(m, sBlockTail(), Bit.shr(blank, 63));
+        let w2 := byteSet64(m, sBlockEnds(), e);
+        let w3 := byteSet64(m, sBlockSeps(), seps);
+        takeBlank(m, k, f, Bit.add(p, 64), start, if f = 0 then 0 else before(seps, e))
+    else
+      let q := Bit.add(p, ctz(ends));
       let from := byteGet64(m, sInPos());
-      let w1 := byteSet64(m, sNr(), Bit.add(byteGet64(m, sNr()), 1));
-      let w2 := byteSet64(m, sFnr(), Bit.add(byteGet64(m, sFnr()), 1));
+      let last := if f = 0 then 0 else
+        (let w1 := if start = 0 then 0 else byteSet64(m, Bit.and(f, k), span(start, Bit.sub(q, start)));
+         let w2 := byteSet64(m, sSplit(), Bit.sub(Bit.shr(Bit.sub(f, byteGet64(m, sFields())), 3), if start = 0 then 1 else 0));
+         byteSet64(m, sSplitAll(), 1));
       let w3 := byteSet64(m, Bit.and(byteGet64(m, sFields()), k), span(from, Bit.sub(q, from)));
+      let n1 := byteSet64(m, sNr(), Bit.add(byteGet64(m, sNr()), 1));
+      let n2 := byteSet64(m, sFnr(), Bit.add(byteGet64(m, sFnr()), 1));
       let w4 := byteSet64(m, sRecEnd(), q);
       let next := Bit.add(q, 1);
       let w5 := byteSet64(m, sInPos(), next);
       let w6 := byteSet64(m, sInScan(), next);
       let w7 := byteSet64(m, sBlockFor(), next);
       let w8 := byteSet64(m, sBlockAt(), p);
-      let all := byteGet64(m, sBlockAll());
-      let w9 := byteSet64(m, sBlockAll(), above(all, z));
-      takeBlank(m, k, never(), 1, 0, 0)
-    else if start = 0 then
-      let rest := Bit.and(z, Bit.sub(z, 1));
-      if Bit.and(Bit.xor(z, rest), byteGet64(m, sBlockEnds())) = 0 then takeBlank(m, k, f, p, q, rest)
-      else
-        let w2 := byteSet64(m, sSplit(), Bit.sub(Bit.shr(Bit.sub(f, byteGet64(m, sFields())), 3), 1));
-        let w3 := byteSet64(m, sSplitAll(), 1);
-        takeBlank(m, k, 0, p, 0, z)
-    else
-      let w1 := byteSet64(m, Bit.and(f, k), span(start, Bit.sub(q, start)));
-      let rest := Bit.and(z, Bit.sub(z, 1));
-      if Bit.and(Bit.xor(z, rest), byteGet64(m, sBlockEnds())) != 0 then
-        let w2 := byteSet64(m, sSplit(), Bit.shr(Bit.sub(f, byteGet64(m, sFields())), 3));
-        let w3 := byteSet64(m, sSplitAll(), 1);
-        takeBlank(m, k, 0, p, 0, z)
-      else if f < byteGet64(m, sSplitTo()) then takeBlank(m, k, Bit.add(f, 8), p, 0, rest)
-      else
-        let w4 := byteSet64(m, sSplit(), Bit.shr(Bit.sub(f, byteGet64(m, sFields())), 3));
-        let w5 := byteSet64(m, sSplitAll(), 0);
-        let w6 := byteSet64(m, sSplitPos(), q);
-        let ends := byteGet64(m, sBlockEnds());
-        takeBlank(m, k, 0, p, 0, above(ends, z))
+      let w9 := byteSet64(m, sBlockSeps(), above(byteGet64(m, sBlockSeps()), ends));
+      let x0 := byteSet64(m, sBlockEnds(), Bit.and(ends, Bit.sub(ends, 1)));
+      1
 
 -- Separator match at or after p that is not empty, by its start; 0 if none.
 partial def sepFind(m: MutBytes, k: u64, re: u64, base: u64, p: u64, e: u64) : u64
@@ -2678,6 +2681,7 @@ partial def growFields(m: MutBytes, k: u64, want: u64) : u64
   let q5 := byteSet64(m, sFields(), g);
   let q6 := byteSet64(m, sFieldVal(), w);
   let q7 := byteSet64(m, sFieldCap(), cap);
+  let q8 := byteSet64(m, sSureTo(), Bit.add(g, Bit.shl(byteGet64(m, sSure()), 3)));
   1
 
 -- Splits on from field `done` in the modes that are not worth keeping in registers.
@@ -4267,7 +4271,8 @@ def oJbool() : u64 := 8     -- to a if truth of b is x
 def oMove() : u64 := 9      -- variable a = b
 def oRef() : u64 := 10      -- temporary a = b, sharing string bytes
 def oField() : u64 := 11    -- a = field number b; or, if x is not 0, print it like oOut with x - 1
-def oFieldNum() : u64 := 12 -- a = number of field b; for x = 1 the text if it is not a numeric string
+def oFieldNum() : u64 := 12 -- a = number of field b; for x = 1 the text if it is not a numeric string; for x = 3
+                            -- the same, and an oJcmp of a with a number follows, whose jump may be made at once
 def oNext() : u64 := 13     -- fetch a record and go to a; falls through at the end of the input
 def oOut() : u64 := 14      -- print b, then OFS if x is 1 or ORS if it is 2
 def oJmatch() : u64 := 15   -- to a if (b matches regex c) is x
@@ -4468,7 +4473,7 @@ partial def appendsTo(m: MutBytes, k: u64, n: u64, y: u64) : bool
   let l := partA(m, k, n);
   if kindOf(m, k, l) = nVar() then partA(m, k, l) = y else appendsTo(m, k, l, y)
 
-def skipQueue() : u64 := 16384 -- bytes in the queue of records to run the rules on
+def skipQueue() : u64 := 2048 -- bytes in the queue of records to run the rules on; cleared for each search
 
 -- Special variables tell the interpreter when they change.
 partial def hook(m: MutBytes, k: u64, slot: u64) : u64
@@ -4810,6 +4815,18 @@ partial def fetchNumber(m: MutBytes, k: u64, slot: u64, x: u64) : u64
   if Bit.and(w, 65535) = oField() && Bit.and(Bit.shr(w, 16), 65535) = slot then st(m, k, p, Bit.add(w, Bit.add(Bit.shl(x, 8), 1))) else slot
 
 -- Operand i of node n is in `slot`: only its number matters to arithmetic.
+-- Jumps to `to` if bit cmpValues(b, c) of x is set.
+partial def compareTo(m: MutBytes, k: u64, x: u64, to: u64, b: u64, c: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let p := Bit.add(codeBase(), Bit.shl(Bit.sub(byteGet64(m, sCode()), 1), 3));
+  let w := ld(m, k, p);
+  let at := Bit.and(Bit.shr(w, 16), 65535);
+  if Bit.and(w, 65535) != oFieldNum() + 256 || (at != b && at != c) then emit(m, k, oJcmp(), x, to, b, c) else
+  let q := st(m, k, p, Bit.add(w, 512));
+  if at = b then emit(m, k, oJcmp(), x, to, b, c)
+  else emit(m, k, oJcmp(), Bit.or(Bit.and(x, 10), Bit.or(Bit.shl(Bit.and(x, 1), 2), Bit.and(Bit.shr(x, 2), 1))), to, c, b)
+
 partial def typedOperand(m: MutBytes, k: u64, n: u64, i: u64, slot: u64) : u64
   requires okMem(byteLen(m), k)
 :=
@@ -4941,7 +4958,7 @@ partial def gen(m: MutBytes, k: u64, mode: u64, n: u64, x: u64) : u64
     else if step = genRight() then
       let v := typedOperand(m, k, node, 1, x);
       let o := partC(m, k, node);
-      gen(m, k, gDone(), 0, if t = nCmp() then emit(m, k, oJcmp(), if want = 1 then o else Bit.xor(o, 15), to, d, v)
+      gen(m, k, gDone(), 0, if t = nCmp() then compareTo(m, k, if want = 1 then o else Bit.xor(o, 15), to, d, v)
         else emit(m, k, oJmatch(), Bit.xor(o, want), to, d, v))
     else if step = genBoth() then gen(m, k, c, b, x)
     else if step = genOther() then (let q6 := later(m, k, genAfter(), 0, 0, x, 0); gen(m, k, c, b, to))
@@ -5359,18 +5376,20 @@ partial def planSkip(m: MutBytes, k: u64) : u64
 
 -- Highest field, up to 60, that the instructions from p on fetch before they branch or change one. NF
 -- takes them all.
-partial def sureField(m: MutBytes, k: u64, p: u64, best: u64) : u64
+partial def sureField(m: MutBytes, k: u64, p: u64, best: u64, most: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let w := ld(m, k, p);
   let op := Bit.and(w, 255);
   let i := Bit.and(Bit.shr(w, 32), 65535);
-  if op = oField() || op = oFieldNum() then sureField(m, k, Bit.add(p, 8), if i > best && i <= 60 then i else best)
-  else if (op >= oAdd() && op <= oMod()) || op = oMove() || op = oRef() || op = oOut() || (op >= oPut() && op <= oLength()) || op = oFieldAt() then sureField(m, k, Bit.add(p, 8), best)
-  else if op = oCount() then sureField(m, k, Bit.add(p, 8), if Bit.and(Bit.shr(w, 8), 255) = 0 then 60 else best)
+  if op = oField() || op = oFieldNum() then sureField(m, k, Bit.add(p, 8), if i > best && i <= most then i else best, most)
+  else if (op >= oAdd() && op <= oMod()) || op = oMove() || op = oRef() || op = oOut() || (op >= oPut() && op <= oLength()) || op = oFieldAt() then sureField(m, k, Bit.add(p, 8), best, most)
+  else if op = oCount() then sureField(m, k, Bit.add(p, 8), if Bit.and(Bit.shr(w, 8), 255) = 0 && most = 60 then 60 else best, most)
   else if op = oSubst() then
     let own := Bit.and(Bit.shr(w, 8), 255) >= 2;
-    if own then (if i > best && i <= 60 then i else best) else sureField(m, k, Bit.add(p, 16), best)
+    if own then (if i > best && i <= most then i else best) else sureField(m, k, Bit.add(p, 16), best, most)
+  -- After a jump that not every record makes, splitting on by a field or two costs less than doing it later.
+  else if best != 0 && (op = oJcmp() || op = oJbool() || op = oJmatch()) then sureField(m, k, Bit.add(p, 8), best, if most = 60 && best < 59 then Bit.add(best, 2) else most)
   else best
 
 partial def genProgram(m: MutBytes, k: u64) : u64
@@ -5392,7 +5411,7 @@ partial def genProgram(m: MutBytes, k: u64) : u64
      let q7 := patchHere(m, k, byteGet64(m, sNexts()));
      let q8 := byteSet64(m, sNextPc(), Bit.add(codeBase(), Bit.shl(here(m, k), 3)));
      let q9 := emit(m, k, oNext(), 0, top, 0, 0);
-     let q10 := byteSet64(m, sSure(), sureField(m, k, Bit.add(codeBase(), Bit.shl(top, 3)), 0));
+     let q10 := byteSet64(m, sSure(), sureField(m, k, Bit.add(codeBase(), Bit.shl(top, 3)), 0, 60));
      let q11 := choosePass(m, k);
      patchHere(m, k, finish));
   let r0 := byteSet64(m, sEndPc(), Bit.add(codeBase(), Bit.shl(here(m, k), 3)));
@@ -6662,6 +6681,7 @@ partial def swapSplit(m: MutBytes, k: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let q := exchange(m, k, sFields(), sRecEnd() + 8, sAltFields() - sFields());
+  let q1 := byteSet64(m, sSureTo(), Bit.add(byteGet64(m, sFields()), Bit.shl(byteGet64(m, sSure()), 3)));
   exchange(m, k, sFsMode(), sFsPat() + 8, sSaveSplit() + 32 - sFsMode())
 
 partial def splitOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
@@ -7625,6 +7645,23 @@ partial def countOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
 
 partial def borrow(v: u64) : u64 := if v = never() then 0 else if v < tagOwned() then v else if v = 7 then borrow(never()) else Bit.sub(v, ownBit())
 
+-- Splits on up to field i, which the field table has room for, in the usual two modes.
+partial def splitOn(m: MutBytes, k: u64, i: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if i = never() then 0 else
+  let last := if i < byteGet64(m, sSure()) then byteGet64(m, sSure()) else i;
+  let q := byteSet64(m, sSplitTo(), Bit.add(byteGet64(m, sFields()), Bit.shl(last, 3)));
+  let f := Bit.add(byteGet64(m, sFields()), Bit.shl(Bit.add(byteGet64(m, sSplit()), 1), 3));
+  if byteGet64(m, sFsMode()) = 0 then
+    let t := byteSet64(m, sSplitTail(), 1);
+    let r := splitBlank(m, k, f, Bit.sub(byteGet64(m, sSplitPos()), 64), 0, 0);
+    splitOn(m, k, never())
+  else if byteGet64(m, sFsMode()) = 1 then
+    let r := splitChar(m, k, f, byteGet64(m, sSplitPos()), Bit.sub(byteGet64(m, sSplitPos()), 64), 0);
+    splitOn(m, k, never())
+  else 0
+
 -- The dispatch loop. Arithmetic on plain numbers, comparisons and jumps are done here; the rest is
 -- one call away.
 partial def run(m: MutBytes, k: u64, pc: u64) : u64
@@ -7696,26 +7733,53 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
       else
         let p := moveOp(m, k, pc, w);
         run(m, k, p)
-  else if op < 15 then
-    if op = 10 then
-      let v := borrow(byteGet64(m, slotB(w)));
-      let q := byteSet64(m, slotA(w), v);
-      run(m, k, Bit.add(pc, 8))
-    else if op < 13 then
+  else if op < 13 then
+    if op = 12 then
       let i := Bit.and(Bit.shr(w, 32), 65535);
-      -- Split on if the record may have more fields, in the usual two modes.
+      let at := Bit.add(byteGet64(m, sFields()), Bit.shl(i, 3));
+      if i <= byteGet64(m, sSplit()) && (byteGet64(m, sAssigned()) = 0 || (i != 0 && byteGet64(m, Bit.and(at, k)) != never())) then
+        let s := byteGet64(m, Bit.and(at, k));
+        let t := Bit.xor(byteGet64(m, Bit.and(spanOff(s), k)), 0);
+        let neg := minusIn(t);
+        let d := digitBytes(t, spanLen(s), neg);
+        let v := if Bit.sub(spanLen(s), 1) < 8 && notDigits(d) = 0 && spanLen(s) != neg then
+            let pairs := digitPairs(d);
+            let quads := digitQuads(pairs);
+            let n := digitsOf(quads);
+            Bit.or(Float.fromI64(n), Bit.shl(neg, 63))
+          else
+            let r := shortNum(m, k, spanOff(s), spanLen(s), 0, 256);
+            r;
+        if v != never() then
+          let j := byteGet64(m, Bit.and(Bit.add(pc, 8), k));
+          let y := if extra(w) = 3 then byteGet64(m, slotC(j)) else never();
+          if y < 18444773748872577024 then
+            let c := Float.cmp(v, y);
+            run(m, k, if Bit.and(Bit.shr(j, Bit.and(c, 3) + 8), 1) = 1 then target(j) else Bit.add(pc, 16))
+          else
+            let q := byteSet64(m, slotA(w), v);
+            run(m, k, Bit.add(pc, 8))
+        else if extra(w) = 0 then
+          let u := parseNum(m, k, s);
+          let q := byteSet64(m, slotA(w), u);
+          run(m, k, Bit.add(pc, 8))
+        else
+          let p := fieldOp(m, k, pc, w);
+          run(m, k, p)
+      else if Bit.or(Bit.and(w, 65535), byteGet64(m, sAssigned())) = 12 && i > byteGet64(m, sSplit()) && byteGet64(m, sSplitAll()) = 1 then
+        let q := byteSet64(m, slotA(w), 0); -- the number of a field past the last
+        run(m, k, Bit.add(pc, 8))
+      else if i > byteGet64(m, sSplit()) && byteGet64(m, sSplitAll()) = 0 && i < byteGet64(m, sFieldCap()) && byteGet64(m, sFsMode()) < 2 then
+        let r := splitOn(m, k, i);
+        run(m, k, pc)
+      else
+        let p := fieldOp(m, k, pc, w);
+        run(m, k, p)
+    else if op = 11 then
+      let i := Bit.and(Bit.shr(w, 32), 65535);
       let more := if i > byteGet64(m, sSplit()) && byteGet64(m, sSplitAll()) = 0 && i < byteGet64(m, sFieldCap()) then
-          let last := if i < byteGet64(m, sSure()) then byteGet64(m, sSure()) else i;
-          let q := byteSet64(m, sSplitTo(), Bit.add(byteGet64(m, sFields()), Bit.shl(last, 3)));
-          let f := Bit.add(byteGet64(m, sFields()), Bit.shl(Bit.add(byteGet64(m, sSplit()), 1), 3));
-          if byteGet64(m, sFsMode()) = 0 then
-            let t := byteSet64(m, sSplitTail(), 1);
-            let r := splitBlank(m, k, f, Bit.sub(byteGet64(m, sSplitPos()), 64), 0, 0);
-            r
-          else if byteGet64(m, sFsMode()) = 1 then
-            let r := splitChar(m, k, f, byteGet64(m, sSplitPos()), Bit.sub(byteGet64(m, sSplitPos()), 64), 0);
-            r
-          else 0
+          let r := splitOn(m, k, i);
+          r
         else 0;
       let at := Bit.add(byteGet64(m, sFields()), Bit.shl(i, 3));
       let own := if byteGet64(m, sAssigned()) != 0 && Bit.sub(i, 1) < byteGet64(m, sSplit()) && byteGet64(m, Bit.and(at, k)) = never() then
@@ -7724,7 +7788,7 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
         if Bit.and(w, 65535) = 11 then
           let q := byteSet64(m, slotA(w), Bit.or(at, 18445336698825998336));
           run(m, k, Bit.add(pc, 8))
-        else if op = 11 then
+        else
           let s := byteGet64(m, Bit.and(at, k));
           let e := Bit.add(byteGet64(m, sOutPos()), spanLen(s));
           if Bit.add(e, byteGet64(m, sOutSep() - 8 + Bit.and(extra(w), 3) * 16)) <= byteGet64(m, sOutEnd()) then
@@ -7733,30 +7797,7 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
           else
             let p := fieldOp(m, k, pc, w);
             run(m, k, p)
-        else
-          let s := byteGet64(m, Bit.and(at, k));
-          let t := Bit.xor(byteGet64(m, Bit.and(spanOff(s), k)), 0);
-          let neg := minusIn(t);
-          let d := digitBytes(t, spanLen(s), neg);
-          if Bit.sub(spanLen(s), 1) < 8 && notDigits(d) = 0 && spanLen(s) != neg then
-            let pairs := digitPairs(d);
-            let quads := digitQuads(pairs);
-            let n := digitsOf(quads);
-            let q := byteSet64(m, slotA(w), Bit.or(Float.fromI64(n), Bit.shl(neg, 63)));
-            run(m, k, Bit.add(pc, 8))
-          else
-            let v := shortNum(m, k, spanOff(s), spanLen(s), 0, 256);
-            if v != never() then
-              let q := byteSet64(m, slotA(w), v);
-              run(m, k, Bit.add(pc, 8))
-            else if extra(w) = 0 then
-              let u := parseNum(m, k, s);
-              let q := byteSet64(m, slotA(w), u);
-              run(m, k, Bit.add(pc, 8))
-            else
-              let p := fieldOp(m, k, pc, w);
-              run(m, k, p)
-      else if own != never() && own >= 18445055223849287680 && op = 11 && extra(w) != 0 then -- print the text assigned to a field
+      else if own != never() && own >= 18445055223849287680 && extra(w) != 0 then -- print the text assigned to a field
         let s := byteGet64(m, Bit.and(own, k));
         let e := Bit.add(byteGet64(m, sOutPos()), spanLen(s));
         if Bit.add(e, byteGet64(m, sOutSep() - 8 + Bit.and(extra(w), 3) * 16)) <= byteGet64(m, sOutEnd()) then
@@ -7765,29 +7806,29 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
         else
           let p := fieldOp(m, k, pc, w);
           run(m, k, p)
-      else if Bit.or(Bit.and(w, 65535), byteGet64(m, sAssigned())) = 12 && i > byteGet64(m, sSplit()) && byteGet64(m, sSplitAll()) = 1 then
-        let q := byteSet64(m, slotA(w), 0); -- the number of a field past the last
-        run(m, k, Bit.add(pc, 8))
       else
         let p := fieldOp(m, k, pc, w);
         run(m, k, p)
-    else if op = 13 then
+    else
+      let v := borrow(byteGet64(m, slotB(w)));
+      let q := byteSet64(m, slotA(w), v);
+      run(m, k, Bit.add(pc, 8))
+  else if op < 15 then
+    if op = 13 then
       let from := byteGet64(m, sInPos());
       let used := Bit.xor(byteGet64(m, sTmp()), byteGet64(m, sTmpBase()));
       let slow := byteGet64(m, sScan());
       let untidy := Bit.or(used, byteGet64(m, sAssigned()));
       if Bit.or(Bit.or(slow, untidy), Bit.xor(byteGet64(m, sBlockFor()), from)) = 0 then
-        let last := byteGet64(m, sSure());
-        let q := byteSet64(m, sSplitTo(), Bit.add(byteGet64(m, sFields()), Bit.shl(last, 3)));
         let mode := byteGet64(m, sOnePass());
         let ok := if mode = 2 then
-            let r := takeBlank(m, k, Bit.add(byteGet64(m, sFields()), 8), byteGet64(m, sBlockAt()), 0, byteGet64(m, sBlockAll()));
+            let r := takeBlank(m, k, Bit.add(byteGet64(m, sFields()), 8), byteGet64(m, sBlockAt()), 0, before(byteGet64(m, sBlockSeps()), byteGet64(m, sBlockEnds())));
             r
           else if mode = 1 then
-            let r := takeChar(m, k, Bit.add(byteGet64(m, sFields()), 8), byteGet64(m, sBlockAt()), from, byteGet64(m, sBlockAll()));
+            let r := takeChar(m, k, Bit.add(byteGet64(m, sFields()), 8), byteGet64(m, sBlockAt()), from, before(byteGet64(m, sBlockSeps()), byteGet64(m, sBlockEnds())));
             r
           else
-            let r := takeChar(m, k, 0, byteGet64(m, sBlockAt()), 0, Bit.and(byteGet64(m, sBlockAll()), byteGet64(m, sBlockEnds())));
+            let r := takeChar(m, k, 0, byteGet64(m, sBlockAt()), 0, 0);
             r;
         if ok = 0 then
           let p := nextOp(m, k, pc, from);
@@ -7809,7 +7850,8 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
       else if Bit.or(slow, untidy) = 0 && byteGet64(m, sInScan()) = from && Bit.add(from, 64) <= byteGet64(m, sInEnd()) then -- start a new block here
         let w1 := byteSet64(m, sBlockFor(), from);
         let w2 := byteSet64(m, sBlockAt(), Bit.sub(from, 64));
-        let w3 := byteSet64(m, sBlockAll(), 0);
+        let w3 := byteSet64(m, sBlockEnds(), 0);
+        let w5 := byteSet64(m, sBlockSeps(), 0);
         let w4 := byteSet64(m, sBlockTail(), 1);
         run(m, k, pc)
       else
@@ -8441,7 +8483,7 @@ partial def searchFor(mem: ByteBuf, k: u64, from: u64, stop: u64, offs: u64) : B
   next
 
 -- Refills the queue of records to run the rules on. The fastest search stops at each occurrence of
--- one byte of the text, chosen by its number in a sample. Beyond a stop per 1024 bytes a search for
+-- one byte of the text, chosen by its number in a sample. Unless it is not there at all, a search for
 -- two bytes does better. If the last search found too many records, scanning normally is cheaper.
 partial def search(mem: ByteBuf, k: u64) : ByteBuf :=
   let from := word(byteBufBytes(mem), sSkipFrom());
@@ -8461,10 +8503,9 @@ partial def search(mem: ByteBuf, k: u64) : ByteBuf :=
   let sample := if Bit.sub(stop, from) < 4096 then stop else Bit.add(from, 4096);
   let off := Bit.and(word(byteBufBytes(mem), sSkipOff()), low32());
   let last := rarestHere(byteBufBytes(mem), span(Bit.add(spanOff(s), off), 1), from, sample, 0, never());
-  let many := Bit.shr(Bit.sub(sample, from), 10);
-  let best := if Bit.shr(last, 32) <= many then Bit.or(last, off) else rarestHere(byteBufBytes(mem), s, from, sample, 0, never());
+  let best := if Bit.shr(last, 32) = 0 then Bit.or(last, off) else rarestHere(byteBufBytes(mem), s, from, sample, 0, never());
   let use := Bit.and(best, low32());
-  if Bit.shr(best, 32) > many then
+  if Bit.shr(best, 32) != 0 then
     let before := rarestHere(byteBufBytes(mem), span(spanOff(s), use), from, sample, 0, never());
     let other := rarestHere(byteBufBytes(mem), s, from, sample, Bit.add(use, 1), before);
     let next := if other = never() then use else Bit.and(other, low32());
