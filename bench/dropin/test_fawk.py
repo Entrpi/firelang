@@ -339,6 +339,72 @@ def commands(candidate, ref_awk, gnu, work, env):
                 yield f'{awk} {flag} {program}: {r!r:.500}', (r.returncode, r.stdout, bool(r.stderr)) == (code, out, code != 0) and not (work / 'o1.txt').exists()
 
 
+# The parts of Fire Code around kitRun: the fields of a request come from the environment instead of JSON, and a tool is
+# not started but its arguments are printed, one per line.
+FIRE_CODE = r"""
+partial def field(o: u64, name: u64) : u64 := name
+partial def textOf(o: u64, name: u64) : u64 := env(name)
+partial def workspaceFile(path: u64, before: u64, after: u64) : u64 := cat("data", "")
+partial def showWords(argv: u64, i: u64) : u64 :=
+  if ptr(argv, i) = 0 then 0 else
+  let word := writeBytes(1, ptr(argv, i), len(ptr(argv, i)));
+  let end := newline(1);
+  showWords(argv, i + 1)
+partial def capture(argv: u64, body: u64, limit: u64) : u64 :=
+  let shown := showWords(argv, 0);
+  let run := buf(24);
+  let text := store(run, 1, "");
+  run
+"""
+FIRE_CODE_MAIN = """
+partial def main(argc: u64, argv: u64) : u64 :=
+  let root := rtSetRoot(sys_calloc(1, 512));
+  sys_exit(ptr(kitRun(env("name"), 0), 0))
+"""
+
+
+def fire_code(candidate, work, env):
+    """What Fire Code starts for a field expression that a model wrote can only read: the functions of
+    harness/toolbox.fire make the arguments, and the candidate runs with them."""
+    root = Path(__file__).resolve().parents[2]
+    compiler, cc = root / '.fire-build/firec', shutil.which('cc')
+    if not compiler.exists() or not cc:
+        print('test_fawk: how Fire Code runs fawk is NOT checked, which needs .fire-build/firec and cc', flush=True)
+        return
+    base = (root / 'harness/base.fire').read_text().split('-- Use cJSON')[0]
+    box = (root / 'harness/toolbox.fire').read_text()
+    visible = 'partial def visibleCommand(' + (root / 'harness/tool.fire').read_text().split('partial def visibleCommand(')[1].split('\n\n')[0] + '\n'
+    names = 'partial def kitName(' + box.split('partial def kitName(')[1].split('\n\n')[0] + '\n'
+    tools = 'partial def kitError(' + box.split('partial def kitError(')[1].split('partial def kitDispatch(')[0]
+    built = subprocess.run([str(compiler), '--system'], input=(base + visible + FIRE_CODE + names + tools + FIRE_CODE_MAIN).encode(), capture_output=True, timeout=LIMIT)
+    (work / 'kit.o').write_bytes(built.stdout)
+    (work / 'kit.c').write_text('int cJSON_IsString(const void *item) { return item != 0; }\n')
+    linked = subprocess.run([cc, 'kit.o', 'kit.c', '-o', 'kit'], cwd=work, capture_output=True, timeout=LIMIT)
+    yield f'the toolbox of Fire Code compiles: {built.stderr!r:.300} {linked.stderr!r:.300}', built.returncode == 0 and linked.returncode == 0
+
+    def words(expression, separator=','):
+        request = {'name': 'fawk', 'path': 'key1.txt', 'separator': separator, 'expression': expression, 'FIRE_CODE_TOOLS': '/tools', 'FIRE_CODE_DEADLINE': '/deadline'}
+        r = subprocess.run([str(work / 'kit')], env=request, capture_output=True, timeout=LIMIT)
+        return r.returncode, r.stdout.decode().splitlines()
+
+    rows = b'a,b\nc,d\n'
+    for expression, code, out in [
+        ('{ print $2 }', 0, b'b\nd\n'), ('{ print > "o1.txt" }', 2, b''), ('{ print >> "o1.txt" }', 2, b''), ('{ print | "cat > o1.txt" }', 2, b''),
+        ('BEGIN { "echo x > o1.txt; echo y" | getline; print }', 2, b''), ('BEGIN { system("echo x > o1.txt") }', 2, b''), ('BEGIN { getline < "key1.txt"; print }', 2, b''),
+        ('BEGIN { ARGV[ARGC++] = "key1.txt" } { print }', 2, b''),
+    ]:
+        (work / 'o1.txt').unlink(missing_ok=True)
+        code_kit, argv = words(expression)
+        yield f'Fire Code starts {argv} ({code_kit}) for {expression}', code_kit == 0 and argv[:4] == ['/deadline', '--tool', '10', '/tools/fawk'] and argv[4:5] == ['-S'] and argv[-1] == expression
+        r = subprocess.run([str(candidate), *argv[4:]], cwd=work, env=env, input=rows, capture_output=True, timeout=LIMIT)
+        yield f'as Fire Code runs it, {expression}: {r!r:.400}', (r.returncode, r.stdout, bool(r.stderr)) == (code, out, code != 0) and not (work / 'o1.txt').exists()
+    # Nothing that fawk could take for an option gets that far.
+    for expression in ('-f', '-fkey1.txt', '-e', '--file=key1.txt', '-', ''):
+        yield f'Fire Code refuses the expression {expression!r}: {words(expression)}', words(expression) == (2, [])
+    for separator in ('', ',,', '\t'):
+        yield f'Fire Code refuses the separator {separator!r}: {words("1", separator)}', words('1', separator) == (2, [])
+
+
 # What other awks do differently or not at all: (label, arguments, standard input, exit status, standard output), all of
 # which GNU awk has to do too. A status that is not 0 needs a message on standard error.
 AS_GNU = [
@@ -941,6 +1007,10 @@ def run_suite(candidate, ref_awk):
             extra += 1
             if not ok:
                 failures.append(f'commands: {label}')
+        for label, ok in fire_code(candidate, work, env):
+            extra += 1
+            if not ok:
+                failures.append(f'Fire Code: {label}')
 
         for label, ok in nesting(candidate, work, env):
             extra += 1
