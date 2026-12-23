@@ -23,7 +23,7 @@
 enum { FIRE_VREG = 1, FIRE_VDIR = 2, FIRE_VLNK = 5 }; /* documented fsobj_type_t values from getattrlist(2) */
 #endif
 
-enum { DIR_CHUNK = 64, DIR_CHUNKS = 1024, BULK_CAP = 65536 };
+enum { DIR_CHUNK = 64, DIR_CHUNKS = 1024, BULK_CAP = 65536, POOL_CAP = 131072 };
 /* One slot per descriptor, so threads on different descriptors never contend. `own` is the stream that dir_readnames
    made and fire_os_close closes. */
 typedef struct { pthread_mutex_t lock; DIR *dp, *own; uint32_t gen; } DirSlot;
@@ -95,16 +95,16 @@ _Noreturn void fire_os_exit(uint64_t code) { /* the first call ends the process,
 }
 
 /* ByteBuf */
-typedef struct { FireByteBuf *b[8]; uint32_t n; } BufPool;
+typedef struct BufPool { FireByteBuf *b[8]; uint32_t n; struct BufPool *next; } BufPool;
 static _Thread_local BufPool *g_pool;
-static pthread_key_t g_pool_key;
-static pthread_once_t g_pool_once = PTHREAD_ONCE_INIT;
-static void pool_drain(void *p) { BufPool *pl = p; while (pl->n) { FireByteBuf *b = pl->b[--pl->n]; free(b->data); free(b); } free(pl); }
-static void pool_key(void) { if (pthread_key_create(&g_pool_key, pool_drain)) os_fatal("cannot create thread key"); }
-static BufPool *pool_open(void) { /* the key frees a worker's spare buffers when its thread ends */
-    BufPool *pl = calloc(1, sizeof(*pl)); pthread_once(&g_pool_once, pool_key);
-    if (!pl || pthread_setspecific(g_pool_key, pl)) os_fatal("cannot allocate buffer pool");
-    return (g_pool = pl);
+/* The key hands the pool of a thread that ends to the next that starts: unmapping it would interrupt all that still run. */
+static struct { pthread_mutex_t lock; pthread_key_t key; int made; BufPool *spare; } g_pools = { .lock = PTHREAD_MUTEX_INITIALIZER };
+static void pool_end(void *p) { BufPool *pl = p; g_pool = NULL; pthread_mutex_lock(&g_pools.lock); pl->next = g_pools.spare; g_pools.spare = pl; pthread_mutex_unlock(&g_pools.lock); }
+static BufPool *pool_open(void) {
+    pthread_mutex_lock(&g_pools.lock); BufPool *pl = g_pools.spare ? g_pools.spare : calloc(1, sizeof(*pl));
+    if (!g_pools.made) g_pools.made = !pthread_key_create(&g_pools.key, pool_end);
+    if (!pl || !g_pools.made || pthread_setspecific(g_pools.key, pl)) os_fatal("cannot allocate buffer pool");
+    g_pools.spare = pl->next; pthread_mutex_unlock(&g_pools.lock); return (g_pool = pl);
 }
 static inline BufPool *pool(void) { return g_pool ? g_pool : pool_open(); }
 FireByteBuf *fire_os_buf_fill(uint64_t len, uint64_t v) {
@@ -135,7 +135,7 @@ FireByteBuf *fire_os_buf_trunc(FireByteBuf *b, uint64_t n) { if (!b || n > b->le
 uint64_t fire_os_buf_free(FireByteBuf *b) {
     if (!b) return 0;
     BufPool *pl = pool();
-    if (!b->error && b->cap > 0 && b->cap <= BULK_CAP && pl->n < 8) { pl->b[pl->n++] = b; return 0; }
+    if (!b->error && b->cap > 0 && b->cap <= POOL_CAP && pl->n < 8) { pl->b[pl->n++] = b; return 0; }
     if (b->error) munmap(b->data, (size_t)b->error); else free(b->data);
     free(b); return 0;
 }
@@ -400,7 +400,7 @@ FireBuffer *fire_os_dir_readnames(uint64_t fd, FireByteBuf *dst) {
     uint64_t count = 0; int err = 0; const struct dirent *de;
 #ifdef __linux__
     for (long got = 1; got > 0;) { /* packed in place, since no record gets longer; 8 bytes are left to read past the last */
-        buf_ensure_cap(dst, dst->len + 32768); uint8_t *in = dst->data + dst->len, *out = in, *end = in;
+        buf_ensure_cap(dst, dst->len + (dst->len ? 32768 : BULK_CAP)); uint8_t *in = dst->data + dst->len, *out = in, *end = in;
         if ((got = syscall(SYS_getdents64, (int)fd, in, 32760)) < 0) err = errno; else end += got;
         while (in < end) {
             de = (void *)in; const char *s = de->d_name; uint64_t tag = de->d_type, n = 0, w, z; in += de->d_reclen;
