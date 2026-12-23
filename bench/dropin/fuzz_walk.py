@@ -221,13 +221,20 @@ class Tools:
                 print('note: nobody cannot get into the work directory; as root, directories without permission are read')
                 self.user = {}
 
-    def run(self, name, flags):
+    def run(self, name, flags, seconds=30):
         few = {'preexec_fn': lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (self.files,) * 2)} if self.files and name in ('ffd', 'fdu') else {}
         try:
             done = subprocess.run([self.path[name], *flags], cwd=self.work / TREE, env=self.env, stdin=subprocess.DEVNULL,
-                                  capture_output=True, timeout=30, **self.user, **few)
-        except subprocess.TimeoutExpired: return 'none after 30 s', b'', b''
+                                  capture_output=True, timeout=seconds, **self.user, **few)
+        except subprocess.TimeoutExpired: return f'none after {seconds} s', b'', b''
         return done.returncode, done.stdout, done.stderr
+
+    def reference(self, name, flags):
+        # On a busy machine fd was once not done after 30 seconds. That says nothing about ffd.
+        for seconds in 30, 300:
+            answer = self.run(name, flags, seconds)
+            if isinstance(answer[0], int): return answer
+        raise SystemExit(f'fuzz_walk: {name} {b" ".join(map(os.fsencode, flags))!r} was not done after five minutes')
 
     def differs(self, name, flags):
         """How `name` differs from its reference, as (threads, text), or None."""
@@ -237,7 +244,7 @@ class Tools:
     def fd(self, flags):
         # A long time for collecting what is sorted, since fd's 100 ms are over early on a busy machine.
         same = ['--max-buffer-time', '100000']
-        code, out, _ = self.run('fd', ['-j1', *same, *flags])
+        code, out, _ = self.reference('fd', ['-j1', *same, *flags])
         if code == 2: return  # what fd does not accept is for test_ffd.py
         end = b'\0' if '-0' in flags else b'\n'
         for j in self.threads:
@@ -250,7 +257,7 @@ class Tools:
             yield j, text if a != b or got[0] != code else 'another order'
 
     def du(self, flags):
-        code, out, err = self.run('du', flags)
+        code, out, err = self.reference('du', flags)
         for j in self.threads:
             got = self.run('fdu', [f'-j{j}', *flags])
             if (got[0], got[1], got[2].count(b': cannot ')) == (code, out, err.count(b': cannot ')): continue
