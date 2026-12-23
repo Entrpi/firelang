@@ -280,7 +280,7 @@ def workloads(split, threads):
 
     def grep(name, fire, rg, unordered=False):
         rg = ['--no-config', '-j', j, *rg]
-        add('fgrep', 'grep-' + name, fire, ['rg', *rg], blood=rg, unordered=unordered)
+        add('fgrep', 'grep-' + name, ['-j', j, *fire], ['rg', *rg], blood=rg, unordered=unordered)
 
     lit, rare = ask('literals', ('return nil', 'runtime.gopark'))
     grep('common-count', ['-c', '-F', lit, 'source.txt'], ['-c', '-F', lit, 'source.txt'])
@@ -298,8 +298,8 @@ def workloads(split, threads):
     grep('only-matching', ['-o', '-E', r'[A-Za-z0-9._-]+@[A-Za-z0-9.-]+', 'packages.txt'],
          ['-o', r'[A-Za-z0-9._-]+@[A-Za-z0-9.-]+', 'packages.txt'])
     # -I / rg's default: neither prints a "binary file matches" notice. -uu makes rg search what grep -r does.
-    grep('tree-list', ['-j', j, '-r', '-l', '-I', '-F', lit, 'tree'], ['-uu', '-l', '-F', lit, 'tree'], unordered=True)
-    grep('tree-lines', ['-j', j, '-r', '-I', '-F', rare, 'tree'], ['-uu', '--no-heading', '-F', rare, 'tree'], unordered=True)
+    grep('tree-list', ['-r', '-l', '-I', '-F', lit, 'tree'], ['-uu', '-l', '-F', lit, 'tree'], unordered=True)
+    grep('tree-lines', ['-r', '-I', '-F', rare, 'tree'], ['-uu', '--no-heading', '-F', rare, 'tree'], unordered=True)
 
     def fd(name, args):
         args = ['-j', j, *args]
