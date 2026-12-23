@@ -41,7 +41,7 @@ Upstream has Go and Node programs without a clock inside; `ports/` has versions 
 | `Fire` (x86-64 without extensions) | C (`gcc -O3`), Rust, Go; with `--variants` also `C clang` and `C++ no -march` |
 | `Fire v3` (`--target linux-x64-v3`) | `C x86-64-v3` (`--variants`) |
 
-Upstream builds C++ with `-march=native -Ofast` and Zig for the CPU it runs on. Java and Node choose instructions while they run. None of these has a Fire counterpart. Fire counts in 64 bits where the C programs use `int`; that is part of the result, above all in `loops`.
+Upstream builds C++ with `-march=native -Ofast` and Zig for the CPU it runs on. Java and Node choose instructions while they run. None of these has a Fire counterpart. Fire counts in 64 bits where the C programs use `int`. In `loops`, where nearly all the time goes into the remainder, Fire tests whether both operands fit in 32 bits and then divides in 32 bits.
 
 ## The clock
 
@@ -53,31 +53,36 @@ Upstream builds C++ with `-march=native -Ofast` and Zig for the CPU it runs on. 
 
 ## Results
 
-Linux x86_64, Intel Xeon at 2.30 GHz nominal (about 3.85 GHz measured), four processors shared with other work, one of them kept for the timed program. Fire `c2051b6`, 2026-12-23, `--variants --rounds 5 --run-ms 600 --warmup-ms 150 --starts 20`. gcc 13.3.0, g++ 14.2.0, clang 18.1.3, rustc 1.97.0, zig 0.13.0, go 1.27.5, OpenJDK 21.0.13.1, node 22.24.0. Milliseconds, mean / minimum. The other work makes the means noisy; compare the minima.
+Linux x86_64, Intel Xeon at 2.30 GHz nominal (about 3.85 GHz measured), four processors shared with other work, one of them kept for the timed program. Fire `04f04d6`, 2026-12-23, `--variants --rounds 5 --run-ms 600 --warmup-ms 150 --starts 20`. gcc 13.3.0, g++ 14.2.0, clang 18.1.3, rustc 1.97.0, zig 0.13.0, go 1.27.5, OpenJDK 21.0.13.1, node 22.24.0. Milliseconds, mean / minimum. The other work makes the means noisy, more so in this run than in the one before; compare the minima.
 
 | | fibonacci | loops | levenshtein | hello-world |
 |---|---:|---:|---:|---:|
-| **Fire** | 162.0 / 156.9 | 270.7 / 261.4 | 109.8 / 101.5 | 0.91 / 0.84 |
-| **Fire v3** | 157.8 / 157.2 | 269.3 / 261.4 | 111.8 / 103.5 | 0.93 / 0.85 |
-| C | 36.8 / 35.4 | 161.5 / 156.7 | 60.1 / 58.7 | 0.96 / 0.90 |
-| C x86-64-v3 | 36.3 / 33.6 | 161.7 / 152.0 | 63.2 / 58.4 | 1.28 / 0.88 |
-| C clang | 61.9 / 58.0 | 158.1 / 156.3 | 59.3 / 57.8 | 0.97 / 0.88 |
-| C++ | 34.9 / 33.5 | 162.4 / 156.8 | 50.6 / 46.1 | 1.14 / 1.08 |
-| C++ no -march | 35.0 / 33.2 | 157.2 / 156.4 | 46.2 / 45.3 | 1.15 / 1.08 |
-| Rust | 48.6 / 46.7 | 163.5 / 156.8 | 56.3 / 49.7 | 1.12 / 1.06 |
-| Zig | 52.0 / 49.1 | 162.5 / 156.8 | 55.4 / 50.7 | 0.19 / 0.15 |
-| Go (port) | 99.1 / 98.4 | 168.9 / 156.9 | 107.8 / 103.7 | 0.78 / 0.67 |
-| Java | 76.9 / 75.2 | 169.5 / 157.0 | 105.9 / 93.6 | 36.94 / 31.48 |
-| Node (port) | 219.7 / 201.6 | 187.2 / 184.1 | 268.7 / 258.7 | 20.09 / 16.03 |
+| **Fire** | 166.2 / 157.1 | 175.5 / 156.4 | 108.4 / 94.3 | 1.04 / 0.87 |
+| **Fire v3** | 161.9 / 155.9 | 176.7 / 154.8 | 107.8 / 94.4 | 1.10 / 0.87 |
+| C | 42.3 / 35.1 | 161.5 / 153.0 | 66.4 / 58.5 | 1.15 / 0.91 |
+| C x86-64-v3 | 41.4 / 35.1 | 160.9 / 156.8 | 64.2 / 58.6 | 1.19 / 0.92 |
+| C clang | 63.1 / 59.0 | 160.5 / 156.9 | 71.2 / 59.2 | 1.13 / 0.92 |
+| C++ | 39.8 / 32.5 | 163.2 / 156.8 | 54.5 / 46.4 | 1.40 / 1.08 |
+| C++ no -march | 39.3 / 33.6 | 159.9 / 156.9 | 50.8 / 45.2 | 1.25 / 1.09 |
+| Rust | 49.6 / 46.7 | 160.3 / 157.1 | 57.2 / 50.6 | 1.35 / 1.05 |
+| Zig | 51.4 / 48.6 | 160.4 / 156.8 | 60.7 / 51.9 | 0.24 / 0.16 |
+| Go (port) | 103.1 / 98.3 | 171.3 / 155.9 | 114.8 / 105.6 | 1.12 / 0.76 |
+| Java | 80.1 / 75.5 | 166.3 / 157.0 | 104.0 / 93.7 | 44.42 / 35.35 |
+| Node (port) | 249.3 / 201.5 | 198.0 / 183.8 | 319.7 / 259.6 | 26.92 / 17.93 |
 
 Millions of instructions of one call (callgrind, with the start of the process):
 
 | | fibonacci | loops | levenshtein |
 |---|---:|---:|---:|
-| Fire, Fire v3 | 1407 | 1901 | 1635 |
+| Fire | 1407 | 1800 | 1016 |
 | C | 809 | 700 | 702 |
 | C clang | 860 | 575 | 699 |
 | C++ no -march | 794 | 701 | 808 |
 | Rust | 791 | 576 | 790 |
+
+Before the two changes to the x86-64 compiler of `c1170cb` (32-bit division) and `04f04d6` (addresses), with `c2051b6`, the minima of Fire were 156.9, 261.4 and 101.5 ms. Why Fire is behind C where it is:
+
+- `fibonacci`: gcc nests several levels of the recursion in one function of 321 instructions with loops and a single call. Fire makes both calls, with a stack frame for each.
+- `levenshtein`: each cell loads the number that the cell before it has just stored. gcc keeps it, and the one diagonally above, in registers: 14 instructions per cell, Fire 22. A Fire program that passes the number on as an argument takes 1.4 ns per cell instead of 2.1; the one here stays close to upstream's.
 
 These are microbenchmarks of generated code, not results of the command line tools (`bench/dropin/`).

@@ -9,14 +9,12 @@ partial def bA(a:u64,b:u64):u64:=let c:=a7(a);a7(b)
 partial def a3(a:u64,b:u64,c:u64):u64:=let d:=bA(a,b);a7(c)
 partial def b4(v:u64):u64:=aK(cell(251)+xSpace(4),v%4294967296)
 partial def bF(d:u64,v:u64):u64:=let a:=v>=4294967296;let b:=if a then a7(72+d/8)else if d>=8 then a7(65)else 0;let c:=a7(184+d%8);let e:=b4(v);if a then b4(v/4294967296)else 0
--- Prefix+opcode. kind: 0=MOV64, 1=MOV32, 2=MOVSD, 3=MOVUPD, 4=CMP, 5=VMOVUPD ymm, >=80=SSE2.
+-- Prefix+opcode. kind: 0=MOV64, 1=MOV32, 2=MOVSD, 3=MOVUPD, 4=CMP, 5=VMOVUPD ymm, 6=byte store, 7=MOVZX byte load, >=80=SSE2.
 partial def xImm(v:u64):u64:=bF(0,v)
--- [base+idx*scale+disp]. sc≠0 → scale-8 and always disp8; else scale-1.
-partial def xMemOp(d:u64,e:bool,g:u64,h:u64,f:u64):u64:=if d=5 then(let v:=a3(196,(1-g/8)*128+(1-h/8)*64+(1-f/8)*32+1,125);a7(if e then 17 else 16))else let a:=d=2||d=3||d>=80;let b:=if a then a7(if d=3 then 102 else 242)else 0;let i:=g/8*4+h/8*2+f/8;let c:=if d=0||d=4 then a7(72+i)else if i!=0||(d=6&&g>=4)then a7(64+i)else 0;if d=4 then a7(59)else if a then bA(15,if d>=80 then d else if e then 17 else 16)else a7(if d=6 then 136 else if e then 137 else 139)
--- MOVZX dst32, byte [base+idx] (zero-extends to 64). rbp/r13 need disp8.
-partial def xSib(g:u64,c:bool,h:u64,a:u64,f:u64,b:u64,i:u64):u64:=let j:=xMemOp(g,c,h,f,a);let d:=i!=0||b!=0||a%8=5;let k:=a7((if d then 64 else 0)+h%8*8+4);let e:=a7((if i!=0 then 192 else 0)+f%8*8+a%8);if d then a7(b)else 0
+-- [base+idx*2^i+b] with a signed disp8 b.
+partial def xMemOp(d:u64,e:bool,g:u64,h:u64,f:u64):u64:=if d=5 then(let v:=a3(196,(1-g/8)*128+(1-h/8)*64+(1-f/8)*32+1,125);a7(if e then 17 else 16))else let a:=d=2||d=3||d>=80;let b:=if a then a7(if d=3 then 102 else 242)else 0;let i:=g/8*4+h/8*2+f/8;let c:=if d=0||d=4 then a7(72+i)else if i!=0||(d=6&&g>=4)then a7(64+i)else 0;if d=4 then a7(59)else if d=7 then bA(15,182)else if a then bA(15,if d>=80 then d else if e then 17 else 16)else a7(if d=6 then 136 else if e then 137 else 139)
+partial def xSib(g:u64,c:bool,h:u64,a:u64,f:u64,b:u64,i:u64):u64:=let j:=xMemOp(g,c,h,f,a);let d:=b!=0||a%8=5;let k:=a7((if d then 64 else 0)+h%8*8+4);let e:=a7(i*64+f%8*8+a%8);if d then a7(b)else 0
 -- BT/BTS [base], idx. Register bit offset addresses base+idx/8.
-partial def xLoadZxByte(f:u64,e:u64,g:u64):u64:=let b:=a7(64+f/8*4+g/8*2+e/8);let c:=bA(15,182);let a:=e%8=5;let h:=a7((if a then 64 else 0)+f%8*8+4);let d:=a7(g%8*8+e%8);if a then a7(0)else 0
 -- BT/BTS dst, idx (register form; bit number is idx mod operand width).
 partial def xCnt(c:u64,src:u64,d:u64):u64:=let a:=a7(243);let b:=a7(72+c/8*4+src/8);a3(15,d,192+c%8*8+src%8)
 -- OR [base+idx], r8. sil/dil/r8b+ and r12/r13 need a REX; rbp/r13 get disp8=0.
@@ -59,5 +57,8 @@ partial def xIntrinsic(t:u64,f:u64):u64:=if!a4()then aC(pos(t),"intrinsic outsid
 partial def xCondition(b:u64,a:bool):u64:=if b=15 then 4 else if b=16 then 5 else if b=17 then(if a then 12 else 2)else if b=18 then(if a then 14 else 6)else if b=19 then(if a then 15 else 7)else(if a then 13 else 3)
 -- RAX is the accumulator. RDX is scratch, never an input register.
 partial def xSet(d:u64,b:bool):u64:=let c:=xCondition(d,b);let a:=a3(15,144+c,192);a3(15,182,192)
-partial def xWordReg(g:u64,i:u64,j:u64):u64:=let a:=72+j/8;let h:=192+j%8;if g=10 then a3(a,3,h)else if g=11 then a3(a,43,h)else if g=12 then(let c:=a7(a);a3(15,175,h))else if g>=15 then(let b:=a3(a,59,h);xSet(g,false))else if g=14&&i!=0 then(let d:=a3(72,137,194);let b:=a3(a,43,h+16);let c:=a7(72);a3(15,67,194))else let e:=bA(49,210);let f:=a3(a,247,h+48);if g=14 then a3(72,137,208)else 0
+-- Divide rax by r (not rax, not rdx): quotient in rax, remainder in rdx. DIV r32 is faster (6
+-- cycles against 10 where measured) and right if (rax | r) >> 32 is 0; that also clears rdx for it.
+partial def xDiv(r:u64):u64:=let R:=72+r/8;let R3:=r%8;let a:=a3(72,137,194);let b:=a3(R,11,208+R3);let c:=a3(72,193,234);let d:=a3(32,116,7);let e:=bA(49,210);let f:=a3(R,247,240+R3);let g:=bA(235,3);a3(R-8,247,240+R3)
+partial def xWordReg(g:u64,i:u64,j:u64):u64:=let a:=72+j/8;let h:=192+j%8;if g=10 then a3(a,3,h)else if g=11 then a3(a,43,h)else if g=12 then(let c:=a7(a);a3(15,175,h))else if g>=15 then(let b:=a3(a,59,h);xSet(g,false))else if g=14&&i!=0 then(let d:=a3(72,137,194);let b:=a3(a,43,h+16);let c:=a7(72);a3(15,67,194))else let e:=xDiv(j);if g=14 then a3(72,137,208)else 0
 partial def xWordOp(b:u64,a:u64):u64:=xWordReg(b,a,1)
