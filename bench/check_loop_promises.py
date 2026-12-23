@@ -5,6 +5,8 @@
   faults    compilers with one broken rule each. A false program below must expose it.
   random    loops with random measures and postconditions. Whatever the compiler proves,
             Python then runs, exactly: the loop must end and keep every postcondition.
+  closed    random programs without inputs over buffers, slices, loops and contracts. Each is
+            run first. Then the compiler must refuse to prove any other result.
 
 Run it after bootstrap/build.sh. For a longer search use --count 5000 --seed N.
 """
@@ -65,6 +67,7 @@ RIGHT = {
                        + 'def g(b: MutBytes) : u64\n  ensures result <= byteLen(b)\n:= f(b, 0, 7)\n#eval 1\n', '1'),
 }
 
+ID = 'def id(b: MutBytes, x: u64) : u64\n  ensures result = x\n:= x\n'  # Callers do not know its body.
 MEASURE, POST, CALL = 'cannot prove that the measure gets smaller', 'cannot prove postcondition', 'cannot prove call requirement'
 WRONG = {
     'never ends': (loop('ensures result = 7\n  decreases n', 'f(n)'), MEASURE),
@@ -81,6 +84,13 @@ WRONG = {
     'impossible requirement': (LOW + 'def g(x: u64) : u64\n  requires low(x) > 9\n  ensures false\n:= 1\n', 'no input satisfies these requirements'),
     'buffer that changed': (loop('requires n <= 9 && byteBufLen(b) <= 99 - n\n  ensures byteBufLen(b) = 5\n  decreases n',
                                  'if n = 0 then b else f(byteBufPush(b, 32), n - 1)', 'b: ByteBuf, n: u64', 'ByteBuf'), POST),
+    'unknown in a promise': (ID + 'def f(b: MutBytes, x: u64) : u64\n  ensures id(b, x) = x\n:= x\n'
+                             'def g(b: MutBytes) : u64\n  ensures false\n:= let a := f(b, 0); f(b, 1)\n', POST),
+    'unknown in a measure': (ID + loop('ensures false\n  decreases if id(b, x) = x then 1 else 0', 'f(b, if x = 0 then 1 else 0)', 'b: MutBytes, x: u64'), MEASURE),
+    'unknown in a requirement': (ID + loop('requires id(b, x) = 5\n  decreases n', 'if n = 0 then x else f(b, 6, n - 1)', 'b: MutBytes, x: u64, n: u64'), CALL),
+    'buffer that changes later': ('def f(b: ByteBuf) : u64\n  ensures result = 0 || byteBufLen(b) > 0\n  decreases 0\n'
+                                  ':= let k := Float.format(Float.fromU64(5), lit("%.0f"), mutBuf(b)); if byteBufLen(b) > 0 then 1 else 0\n'
+                                  'def g() : u64\n  ensures result = 0\n:= f(byteBuf(0))\n', POST),
     'requires itself': (loop('requires f(n) = 1\n  ensures result = 7\n  decreases n', 'f(n)'), 'unknown function (recursion needs decreases or partial def)'),
     'measures itself': (loop('ensures result = 7\n  decreases f(n)', 'f(n)'), 'unknown function (recursion needs decreases or partial def)'),
     'no measure': (loop('ensures result = 7', 'f(n)'), 'unknown function (recursion needs decreases or partial def)'),
@@ -106,6 +116,8 @@ FAULTS = [
      SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x > 3 then (if x >= 10 || h(x) = 0 then 1 else 2) else 0\n'),
     ('else is read as then', 'smPath(b,cell(e+4),1,p)', 'smPath(b,cell(e+4),0,p)',
      SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x > 3 then (if x >= 10 then 0 else h(x)) else 0\n'),
+    ('unknown results are shared', 'then smUnknown(s,0)else 0;', 'then 0 else 0;', WRONG['unknown in a promise'][0]),
+    ('a changed buffer is passed on', 'let a:=if smMut(c)then 0 else put(296', 'let a:=if false then 0 else put(296', WRONG['buffer that changes later'][0]),
     ('postcondition is not checked', 'let b:=smGoal(c,"cannot prove postcondition");', 'let b:=0;', WRONG['wrong promise'][0]),
 ]
 
@@ -229,6 +241,80 @@ class Loop:
                     return
 
 
+HELPERS = '''def id(b: MutBytes, x: u64) : u64
+  ensures result = x
+:= x
+def peek(b: MutBytes) : u64
+  requires byteLen(b) > 0
+  ensures result < 256
+:= byteGet(b, 0)
+def poke(b: MutBytes, x: u64) : u64
+  requires byteLen(b) > 0 && x < 256
+  ensures result = x
+:= byteSet(b, 0, x)
+def view(b: ByteBuf, x: u64) : u64
+  requires x <= byteBufLen(b)
+:= let s := byteBufSlice(b, 0, x); byteLen(s)
+'''
+
+
+def closed(r):
+    """A program without inputs: helpers with random contracts, then g() that calls them."""
+    known = [('id', 1), ('poke', 1)]  # Take a MutBytes and a number below 9.
+    text = HELPERS
+    small = lambda names: r.choice([str(r.randrange(9)), *names, *names])
+    fits = lambda x: f'({x}) % 9'
+    use = lambda names, slice_: '{}({}, {})'.format(r.choice(known)[0], slice_, fits(small(names)))
+
+    def clause(opaque):
+        x = r.choice(['x', 'result', 'n'])
+        return r.choice([f'{x} < {r.choice([9, 9, 300])}', 'result <= x + 9', f'{x} = {x}', f'result != {r.choice([9, 77])}',
+                         *([f'id(b, {x}) = {x}', f'peek(b) < {r.choice([9, 256])}', f'id(b, {x}) <= {r.choice([8, 300])}', f'peek(b) != {x}',
+                            f'poke2(b, {x}) = {x}'] if opaque else [])])
+
+    text += 'def poke2(b: MutBytes, x: u64) : u64\n  ensures result = x || byteLen(b) = 0\n:= x\n'
+    for i in range(r.randrange(1, 4)):
+        name, rec = f'f{i}', r.random() < .7
+        inner = [f'let a := {use(["x", "n"], "b")}; ', f'let c := peek(b); let a := (c + x) % 9; ', 'let a := x; '][r.randrange(3)]
+        step = f'{name}(b, {r.choice(["a", "x", fits("x + 1"), fits("a + 3")])}, n - 1)'
+        last = r.choice(['x', 'a', fits('a + x'), 'if a < x then a else x'])
+        body = f'if n = 0 then ({inner}{last}) else ({inner}{r.choice([step, step, f"let d := {step}; {fits("a + d")}"])})' if rec else f'{inner}{last}'
+        promises = ''.join(f'  ensures {clause(True)}\n' for _ in range(r.randrange(3)))
+        text += (f'def {name}(b: MutBytes, x: u64, n: u64) : u64\n  requires byteLen(b) > 0 && x < 9 && n < 9\n'
+                 f'  ensures result < 9\n{promises}{"  decreases n" + chr(10) if rec else ""}:= {body}\n')
+        call = f'def h{i}(b: MutBytes, x: u64) : u64\n  requires byteLen(b) > 0 && x < 9\n  ensures result < 9\n:= {name}(b, x, {r.randrange(9)})\n'
+        text += call
+        known.append((f'h{i}', 1))
+    lines, names = ['let b := byteBuf(4)'], []
+    for i in range(r.randrange(2, 6)):
+        value = r.choice([use(names, 'byteBufMut(b, 0, 4)'), use(names, 'byteBufMut(b, 1, 3)'), f'view(byteBuf({r.randrange(4, 9)}), {r.randrange(5)})',
+                          f'(if {small(names)} < {small(names)} then {use(names, "byteBufMut(b, 0, 4)")} else {small(names)})'])
+        lines.append(f'let v{i} := {value}')
+        names.append(f'v{i}')
+    total = names[0]
+    for n in names[1:]:
+        total = f'Bit.add(Bit.mul({total}, 10), {n})'
+    return text, ':= ' + '; '.join(lines) + f'; {total}\n'
+
+
+def refute(job):
+    compiler, seed = job
+    r = random.Random(f'closed{seed}')
+    text, body = closed(r)
+    head = 'def g() : u64\n'
+    code, _, error = compile_fire(compiler, text + head + body + '#eval 1\n', '--check')
+    if code:
+        return ('inconclusive' if 'inconclusive' in error else 'rejected'), text + head + body, error
+    got = evaluate(text + head + body + '#eval g()\n')
+    if len(got) != 1 or not got[0].isdigit():
+        return 'wrong', text + head + body, f'does not run: {got}'
+    for claim in ('false', f'result != {got[0]}', f'result = {int(got[0]) + 1}'):
+        program = text + head + f'  ensures {claim}\n' + body
+        if compile_fire(compiler, program + '#eval 1\n', '--check')[0] == 0:
+            return 'wrong', program, f'g() is {got[0]}, but this was proved: {claim}'
+    return 'accepted', text, ''
+
+
 def judge(job):
     compiler, seed, run = job
     one = Loop(random.Random(f'loop{seed}'))
@@ -297,6 +383,14 @@ def main():
         print(f'{opts.count} random loops: {seen}', flush=True)
         if min(seen.get('accepted', 0), seen.get('rejected', 0)) < opts.count // 20:
             failed.append(f'too few useful loops: {seen}')
+        seen = {}
+        for result, text, why in pool.map(refute, [(opts.compiler, f'{opts.seed}.{i}') for i in range(opts.count // 3)]):
+            seen[result] = seen.get(result, 0) + 1
+            if result == 'wrong':
+                failed.append(f'{why}\n{text}')
+        print(f'{opts.count // 3} closed programs: {seen}', flush=True)
+        if seen.get('accepted', 0) < opts.count // 20:
+            failed.append(f'too few useful programs: {seen}')
     for f in failed[:6]:
         print('FAIL:', f)
     if failed:

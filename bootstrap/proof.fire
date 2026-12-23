@@ -87,7 +87,7 @@ partial def smCallPre(e:u64,a:u64):u64:=if a=0 then 0 else let b:=bE();let d:=sm
 -- A clause about a ByteBuf or Stat parameter is not passed on, as its value can change.
 partial def smMut(e:u64):bool:=let a:=cell(e);if a=5 then cell(e+7)!=0&&cell(e+6)>11 else a=31||a>5&&(smMuts(cell(e+2))||a<24&&(smMuts(cell(e+3))||smMuts(cell(e+4))))
 partial def smMuts(e:u64):bool:=e!=0&&(smMut(e)||smMuts(cell(e+5)))
-partial def smClauses(d:u64,c:u64):u64:=if c=0 then 0 else let a:=if smMut(c)then 0 else aV("(define-fun f",c)+a2(" ((v0 ")+smSort(cell(d+3))+a2(")")+smFormals(cell(d+2),0)+a2("Bool")+smArg(c)+a2(") ");smClauses(d,cell(c+5))
+partial def smClauses(d:u64,c:u64):u64:=if c=0 then 0 else let a:=if smMut(c)then 0 else smDefine(d,c,c,0,1);smClauses(d,cell(c+5))
 partial def smGive(e:u64,c:u64,p:u64):u64:=if c=0 then 0 else let a:=if smMut(c)then 0 else put(296,cell(296)+1)+aV("(assert (=> f",p)+aV(" (f",c)+smArg(e)+smArgs(cell(e+2))+a2(")) ");smGive(e,cell(c+5),p)
 partial def smGives(e:u64,p:u64):u64:=let d:=cell(e+7);if d=0||cell(d+16)!=0||cell(d+21)+cell(d+22)=0&&!serviceOpaque(e)then 0 else smGive(e,cell(d+5),p)
 -- Leaving a branch or a let drops its text, and the facts (296 counts them) with it. State them
@@ -106,7 +106,19 @@ partial def smCheck(e:u64):u64:=let a:=cell(e);let b:=cell(e+2);let c:=cell(e+3)
 partial def Zs(p:u64):u64:=if p=0 then 0 else let a:=Zn(p,p);let b:=aV("(declare-const v",p);let c:=smChar(32);let d:=smSort(cell(p+1));let e:=a2(") ");let f:=if tAk(cell(p+1))then smSliceBound(p)else 0;let g:=if cell(p+1)=12||cell(p+1)=13 then smByteBufBound(p)else 0;let h:=if cell(p+1)=1 then smRange("v",p)else if cell(p+1)!=3 then 0 else let i:=aV("(assert (>= v",p);a2(" 0)) ");Zs(cell(p+2))
 partial def smFormals(p:u64,a:u64):u64:=if p=0 then a2(") ")else let b:=if a=1 then 0 else aV("(v",p);let c:=smChar(32);let d:=smSort(cell(p+1));let e:=if a=1 then 0 else a2(")");smFormals(cell(p+2),a)
 -- A separate symbol for each precondition lets the caller check them in order.
-partial def Zm(d:u64,a:u64,b:u64):u64:=let c:=aV(if b=0 then"(declare-fun f"else"(define-fun f",a);let e:=a2(" (");let f:=smFormals(cell(d+2),if b=0 then 1 else 0);let g:=smSort(if b=0 then cell(d+3)else cell(b+6));let h:=if b=0 then 0 else smArg(b);let i:=put(d+20,cell(295));a2(") ")
+-- An io constant is one unknown result: of a call, or of a view of memory. A definition serves
+-- many calls, so there each io is an unknown function of the parameters: (let ((io7 (f8 v1))) ...).
+-- smUnknown lists the io constants in the text from i on. Without parameters one constant is right.
+-- r = 1 adds v0, the result, for a clause.
+partial def smNode(p:u64,n:u64):u64:=let c:=byte(p,0)-48;if c>9 then n else smNode(p+1,n*10+c)
+partial def smListed(l:u64,n:u64):bool:=l!=0&&(cell(l)=n||smListed(cell(l+1),n))
+partial def smUnknown(i:u64,l:u64):u64:=let p:=cell(150)+i;if i>=cell(151)then l else if byte(p,0)!=105||byte(p,1)!=111||byte(p,2)-48>9 then smUnknown(i+1,l)else let n:=smNode(p+2,0);smUnknown(i+3,if smListed(l,n)then l else let a:=alloc(2);let b:=put(a,n)+put(a+1,l);a)
+partial def smNames(p:u64):u64:=if p=0 then a2(")")else let a:=aV(" v",p);smNames(cell(p+2))
+partial def smHead(d:u64,a:u64,r:u64):u64:=a2(" (")+(if r=0 then 0 else a2(if a=1 then" "else"(v0 ")+smSort(cell(d+3))+a2(if a=1 then""else")"))+smFormals(cell(d+2),a)
+partial def smFuns(d:u64,l:u64,r:u64):u64:=if l=0 then 0 else let e:=cell(l);let a:=aV("(declare-fun f",e+1)+smHead(d,1,r)+(if servicePair(e)then a2("(Array W W)")else smSort(cell(e+6)))+a2(") ");smFuns(d,cell(l+1),r)
+partial def smBody(p:u64,b:u64,l:u64,r:u64):u64:=if l=0 then smArg(b)else let e:=cell(l);let w:=cell(e+6)=1&&!servicePair(e);aV(" (let ((io",e)+a2(if w then" (cl"else"")+aV(" (f",e+1)+a2(if r=0 then""else" v0")+smNames(p)+a2(if w then")"else"")+a2("))")+smBody(p,b,cell(l+1),r)+a2(")")
+partial def smDefine(d:u64,a:u64,b:u64,l:u64,r:u64):u64:=let s:=cell(151);let c:=smFuns(d,l,r)+aV("(define-fun f",a)+smHead(d,0,r)+smSort(cell(b+6))+smBody(cell(d+2),b,l,r)+a2(") ");let m:=if l=0&&cell(d+2)+r!=0 then smUnknown(s,0)else 0;if m=0 then 0 else let n:=put(151,s);smDefine(d,a,b,m,r)
+partial def Zm(d:u64,a:u64,b:u64):u64:=let c:=if b!=0 then smDefine(d,a,b,0,0)else aV("(declare-fun f",a)+smHead(d,1,0)+smSort(cell(d+3))+a2(") ");put(d+20,cell(295))
 partial def ZL(d:u64,c:u64):u64:=if c=0 then 0 else let a:=Zm(d,c,c);ZL(d,cell(c+5))
 partial def smRequires(c:u64):u64:=if c=0 then 0 else let a:=smCheck(c);let b:=smAssert(c,0);if cell(c+5)!=0 then smRequires(cell(c+5))else let d:=smQuery(cell(151),2);if d=2 then 0 else aC(pos(cell(c+1)),if d=1 then"no input satisfies these requirements"else"could not establish that these requirements are satisfiable")
 partial def smEnsures(c:u64):u64:=if c=0 then 0 else let a:=smCheck(c);let b:=smGoal(c,"cannot prove postcondition");let d:=tAa(c,"Postcondition proved");smEnsures(cell(c+5))
