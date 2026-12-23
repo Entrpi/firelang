@@ -39,7 +39,7 @@ python3 -B bench/dropin/test_realworld_fuzz.py --tools-dir .fire-build/tools --q
 ```
 
 Results on `.fire-build/tools` (0 failures across every run; `2,037` cases/seed in `~17s`, `739` quick in `~7s`):
-- `fjq`: `298 real + 735 fuzz = 1033` cases/seed (exact match vs `/usr/bin/jq` on all tracked repo JSON and valid fuzz docs; numbers beyond RFC 8259 such as `01`, `1.`, `.5`, `NaN` and `Infinity` match as well; explicitly checks fail-fast exit `5` on mid-stream NDJSON/single-doc runtime filter errors, where `/usr/bin/jq` continues past mid-stream NDJSON errors).
+- `fjq`: `298 real + 736 fuzz = 1034` cases/seed (exact match vs `/usr/bin/jq` on all tracked repo JSON and valid fuzz docs; numbers beyond RFC 8259 such as `01`, `1.`, `.5`, `NaN` and `Infinity` match as well, and after a runtime error both go on with the next input).
 - `fawk`: `31 real + 481 fuzz = 512` cases/seed (exact match vs `/usr/bin/awk`).
 - `fgrep`: `50 real + 100 fuzz = 150` cases/seed (exact match vs `/usr/bin/grep`).
 - `ffd`: `64 real + 180 fuzz = 244` cases/seed (exact match vs `fd -j 1`).
