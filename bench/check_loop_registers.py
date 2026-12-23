@@ -1078,6 +1078,10 @@ MUTATIONS = [
     ('arm.fire', 'c<1409286160&&c%8<2&&', 'c<1409286160&&', 'linux-arm64', 'fuse_branches'),
     ('loop.fire', '(if s+g>63 then 63 else s+g-1)', '(s+g-1)%64', 'linux-arm64', 'fuse_fields'),
     ('loop.fire', '!=63 then b else cell(b+2)', '!=31 then b else cell(b+2)', 'linux-arm64', 'fuse_fields'),
+    # A slot that is still in a register: not behind a label, a write to that register or a call.
+    ('object.fire', 'let l:=put(209,pc());', '', 'linux-arm64', 'general_merge'),
+    ('arm.fire', '(let r:=slotReg(p-1,s,k-1);if r=t then 32 else r)', ' slotReg(p-1,s,k-1)', 'linux-arm64', 'general_many'),
+    ('frame.fire', 'let b:=put(e,emit(a));', 'let b:=put(e,emit(0));', 'linux-arm64', 'general_order'),
 ]
 
 
