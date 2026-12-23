@@ -112,6 +112,8 @@ class Gen:
         a = self.expr('u64', scope, depth - 1)
         if pick < .6:
             return self.shift(a, self.leaf('u64', scope))
+        if pick < .64:
+            return self.divide(a, self.expr('u64', scope, depth - 2))
         if pick < .68:
             n, op = rng.choice([1, 3, 10, 256, 2**32]), rng.choice('/%*')
             if op == '*':
@@ -134,6 +136,13 @@ class Gen:
         left = rng.random() < .5
         return (f'Bit.{"shl" if left else "shr"}({a[0]}, {text})',
                 lambda env: (a[1](env) << (by(env) & 63)) & MASK if left else a[1](env) >> (by(env) & 63))
+
+    def divide(self, a, b):
+        """a divided by b with its lowest bit set, which is not 0. Small operands may use a shorter division."""
+        by, quotient = self.rng.choice([0, 0, 33, 60]), self.rng.random() < .5
+        text = f'Bit.shr({b[0]}, {by})' if by else b[0]
+        return (f'({a[0]} {"/" if quotient else "%"} Bit.or({text}, 1))',
+                lambda env: a[1](env) // (b[1](env) >> by | 1) if quotient else a[1](env) % (b[1](env) >> by | 1))
 
     def index(self, scope, lets=None):
         """An offset: a variable, moved, masked or scaled. With `lets`, some steps are bound there."""
@@ -204,6 +213,8 @@ class Gen:
             op, x, n = rng.choice(list(COMPARE)), self.leaf('u64', scope), rng.choice([0, 1, 7, 8, 31, 63, 300, 301])
             return f'(if {x[0]} {op} {n} then {a[0]} else {b[0]})', lambda env: a[1](env) if COMPARE[op](x[1](env), n) else b[1](env)
         a, b = self.small(scope, depth - 1), self.small(scope, depth - 1)
+        if rng.random() < .15:
+            return self.divide(a, b)
         op = rng.choice(list(ARITHMETIC))
         return f'{op}({a[0]}, {b[0]})', lambda env: ARITHMETIC[op](a[1](env), b[1](env)) & MASK
 
@@ -333,6 +344,8 @@ class Gen:
             return self.leaf('u64', scope if rng.random() < .85 else [])
         sub = [self.word(scope, depth - 1, helpers) for _ in range(4)]
         a, b = sub[0][1], sub[1][1]
+        if pick < .15:
+            return self.divide(sub[0], sub[1])
         if pick < .4:
             op = rng.choice(list(ARITHMETIC))
             return f'{op}({sub[0][0]}, {sub[1][0]})', lambda env: ARITHMETIC[op](a(env), b(env)) & MASK
@@ -415,6 +428,8 @@ class Gen:
                     return self.leaf('u64', scope)
                 a, b, c, d = (value(depth - 1) for _ in range(4))
                 op = rng.choice(list(ARITHMETIC if kind < .85 else COMPARE))
+                if kind < .4:
+                    return self.divide(a, b)
                 if kind < .85:
                     return f'{op}({a[0]}, {b[0]})', lambda env: ARITHMETIC[op](a[1](env), b[1](env)) & MASK
                 return (f'(if {a[0]} {op} {b[0]} then {c[0]} else {d[0]})',
@@ -473,6 +488,8 @@ class Gen:
                 return f'{op}({a[0]}, {b[0]})', lambda env: ARITHMETIC[op](a[1](env), b[1](env)) & MASK
             if pick < .75:
                 return self.shift(a, b)
+            if pick < .78:
+                return self.divide(a, b)
             if pick < .8:
                 n = rng.choice([1, 3, 10, 256, 2**32])
                 return f'({a[0]} % {n})', lambda env: a[1](env) % n
@@ -681,6 +698,31 @@ def constants():
     return source, want
 
 
+def divisions():
+    """Operands on both sides of 2**32 in every combination: x64 divides in 32 bits if both are below it. Once in a
+    function without a loop, once in a loop, and once in a loop whose other variables fill the registers of DIV."""
+    source = """def one(a: u64, b: u64) : u64 := if b = 0 then 0 else Bit.add(Bit.mul(a / b, 31), a % b)
+partial def loop(n: u64, a: u64, b: u64, r: u64) : u64 :=
+  if n = 0 || b = 0 then r else loop(n - 1, a, b, Bit.add(Bit.mul(Bit.add(Bit.mul(r, 3), a / b), 31), Bit.add(a, n) % b))
+partial def full(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) : u64 :=
+  if n = 0 || b = 0 then Bit.add(Bit.mul(Bit.add(Bit.mul(Bit.add(Bit.mul(c, 3), d), 3), e), 3), f) else
+  let q := a / b; let r := Bit.add(a, c) % b; full(n - 1, a, b, Bit.add(d, q), Bit.add(e, r), Bit.xor(f, q), Bit.add(c, r))
+"""
+    want = []
+    for a in (0, 7, 2**31, 2**32 - 1, 2**32, 2**32 + 7, 2**63 + 9, MASK):
+        for b in (1, 5, 2**32 - 1, 2**32, 2**32 + 1, 2**33 + 5, MASK):
+            r = 1
+            for n in range(5, 0, -1):
+                r = (r * 3 + a // b) * 31 + (a + n & MASK) % b & MASK
+            c, d, e, f = 1, 2, 3, 4
+            for _ in range(5):
+                q, m = a // b, (a + c & MASK) % b
+                c, d, e, f = d + q & MASK, e + m & MASK, f ^ q, c + m & MASK
+            source += f'#eval one({a}, {b})\n#eval loop(5, {a}, {b}, 1)\n#eval full(5, {a}, {b}, 1, 2, 3, 4)\n'
+            want += [str(a // b * 31 + a % b & MASK), str(r), str(((c * 3 + d) * 3 + e) * 3 + f & MASK)]
+    return source, want
+
+
 def masks():
     """Every word that ARM64 has as an immediate operand, and for each third one a neighbour, which mostly is none."""
     words = []
@@ -826,7 +868,7 @@ def spilled_values():
 
 FIXED = {'moved offsets': moved_offsets, 'connectives': connectives, 'captured lets': captured_lets,
          'parked products': parked_products, 'unused stores': unused_store, 'operand order': operand_order,
-         'spilled values': spilled_values, 'constants': constants, 'masks': masks}
+         'spilled values': spilled_values, 'constants': constants, 'masks': masks, 'divisions': divisions}
 
 
 def variants():

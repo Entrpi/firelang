@@ -59,5 +59,8 @@ partial def xIntrinsic(t:u64,f:u64):u64:=if!a4()then aC(pos(t),"intrinsic outsid
 partial def xCondition(b:u64,a:bool):u64:=if b=15 then 4 else if b=16 then 5 else if b=17 then(if a then 12 else 2)else if b=18 then(if a then 14 else 6)else if b=19 then(if a then 15 else 7)else(if a then 13 else 3)
 -- RAX is the accumulator. RDX is scratch, never an input register.
 partial def xSet(d:u64,b:bool):u64:=let c:=xCondition(d,b);let a:=a3(15,144+c,192);a3(15,182,192)
-partial def xWordReg(g:u64,i:u64,j:u64):u64:=let a:=72+j/8;let h:=192+j%8;if g=10 then a3(a,3,h)else if g=11 then a3(a,43,h)else if g=12 then(let c:=a7(a);a3(15,175,h))else if g>=15 then(let b:=a3(a,59,h);xSet(g,false))else if g=14&&i!=0 then(let d:=a3(72,137,194);let b:=a3(a,43,h+16);let c:=a7(72);a3(15,67,194))else let e:=bA(49,210);let f:=a3(a,247,h+48);if g=14 then a3(72,137,208)else 0
+-- Divide rax by r (not rax, not rdx): quotient in rax, remainder in rdx. DIV r32 is faster (6
+-- cycles against 10 where measured) and right if (rax | r) >> 32 is 0; that also clears rdx for it.
+partial def xDiv(r:u64):u64:=let R:=72+r/8;let R3:=r%8;let a:=a3(72,137,194);let b:=a3(R,11,208+R3);let c:=a3(72,193,234);let d:=a3(32,116,7);let e:=bA(49,210);let f:=a3(R,247,240+R3);let g:=bA(235,3);a3(R-8,247,240+R3)
+partial def xWordReg(g:u64,i:u64,j:u64):u64:=let a:=72+j/8;let h:=192+j%8;if g=10 then a3(a,3,h)else if g=11 then a3(a,43,h)else if g=12 then(let c:=a7(a);a3(15,175,h))else if g>=15 then(let b:=a3(a,59,h);xSet(g,false))else if g=14&&i!=0 then(let d:=a3(72,137,194);let b:=a3(a,43,h+16);let c:=a7(72);a3(15,67,194))else let e:=xDiv(j);if g=14 then a3(72,137,208)else 0
 partial def xWordOp(b:u64,a:u64):u64:=xWordReg(b,a,1)
