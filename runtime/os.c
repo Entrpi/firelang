@@ -35,6 +35,7 @@ typedef struct { pthread_mutex_t lock; DIR *dp, *own; uint32_t gen; } DirSlot;
 static uint64_t g_argc;
 static const char *const *g_argv;
 static DirSlot *g_dir_chunks[DIR_CHUNKS];
+static uint64_t g_writes; /* low half: writes under way in any thread; high half: calls of fire_os_exit */
 
 static _Noreturn void os_fatal(const char *s) { fprintf(stderr, "Fire os: %s\n", s); _Exit(1); }
 static uint64_t map_errno(int e) {
@@ -97,7 +98,11 @@ uint64_t fire_os_cpus(void) {
 #endif
     long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (uint64_t)n : 1;
 }
-_Noreturn void fire_os_exit(uint64_t code) { fflush(NULL); exit((int)(code & 0xffU)); }
+_Noreturn void fire_os_exit(uint64_t code) { /* the first call ends the process, once the writes of other threads are complete */
+    if (__atomic_fetch_add(&g_writes, 1ULL << 32, __ATOMIC_SEQ_CST) >> 32) for (;;) pause();
+    while ((uint32_t)__atomic_load_n(&g_writes, __ATOMIC_SEQ_CST)) nanosleep(&(struct timespec){0, 50000}, NULL);
+    fflush(NULL); exit((int)(code & 0xffU));
+}
 
 /* ByteBuf */
 typedef struct { FireByteBuf *b[8]; uint32_t n; } BufPool;
@@ -237,8 +242,10 @@ static FireBuffer *do_io(int kind, uint64_t fd, void *buf, uint64_t len, uint64_
     if (fd > INT_MAX || (len > 0 && !buf) || (kind == 1 && off > (uint64_t)INT64_MAX)) return invalid();
     uint8_t dummy = 0; void *p = len ? buf : &dummy;
     size_t n = len > INT_MAX ? INT_MAX : len; ssize_t rc;
+    if (kind == 2 && __atomic_fetch_add(&g_writes, 1, __ATOMIC_SEQ_CST) >> 32) { __atomic_fetch_sub(&g_writes, 1, __ATOMIC_SEQ_CST); for (;;) pause(); }
     do { rc = (kind == 0) ? read((int)fd, p, n) : (kind == 1) ? pread((int)fd, p, n, (off_t)off) : write((int)fd, p, n); }
     while (rc < 0 && errno == EINTR);
+    if (kind == 2) __atomic_fetch_sub(&g_writes, 1, __ATOMIC_SEQ_CST);
     return rc < 0 ? make_pair(0, clamp_err(map_errno(errno), 0, 1)) : make_pair((uint64_t)rc, 0);
 }
 FireBuffer *fire_os_read(uint64_t fd, const FireMutBytes *d) { return d ? do_io(0, fd, d->ptr, d->len, 0) : invalid(); }
@@ -246,13 +253,11 @@ FireBuffer *fire_os_pread(uint64_t fd, const FireMutBytes *d, uint64_t off) { re
 FireBuffer *fire_os_write(uint64_t fd, const FireBytes *s) { return s ? do_io(2, fd, (void *)(uintptr_t)s->ptr, s->len, 0) : invalid(); }
 
 FireBuffer *fire_os_map_file(uint64_t fd) {
-    if (fd > INT_MAX) return invalid();
-    struct stat st;
+    struct stat st; if (fd > INT_MAX) return invalid();
     if (fstat((int)fd, &st) != 0) return make_pair(0, clamp_err(map_errno(errno), 0, 1));
     if (!S_ISREG(st.st_mode)) return invalid();
     if (st.st_size <= 0) return make_pair((uint64_t)(uintptr_t)fire_os_buf_alloc(0), 0);
-    uint64_t sz = (uint64_t)st.st_size;
-    if (sz > FIRE_OS_MAX_BYTES) return invalid();
+    uint64_t sz = (uint64_t)st.st_size; if (sz > FIRE_OS_MAX_BYTES) return invalid();
     void *m = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE, (int)fd, 0);
     if (m == MAP_FAILED) return make_pair(0, clamp_err(map_errno(errno), 0, 1));
     FireByteBuf *b = calloc(1, sizeof(FireByteBuf));
@@ -270,19 +275,16 @@ uint64_t fire_os_getcwd(FireByteBuf *dst) {
     }
 }
 
-/* The type bits of a mode are the d_type values, shifted. */
-static uint64_t mode_to_kind(mode_t m) { return (m & S_IFMT) >> 12; }
 static uint64_t finish_stat(int rc, int saved, const struct stat *st, FireStat *out) {
     if (rc != 0) return map_errno(saved);
     out->dev = st->st_dev; out->ino = st->st_ino; out->mode = st->st_mode; out->nlink = st->st_nlink;
     out->size = st->st_size >= 0 ? (uint64_t)st->st_size : 0;
     out->blocks = st->st_blocks >= 0 ? (uint64_t)st->st_blocks : 0;
-    out->mtime_sec = st->st_mtime; out->kind = mode_to_kind(st->st_mode); return 0;
+    out->mtime_sec = st->st_mtime; out->kind = (st->st_mode & S_IFMT) >> 12; /* d_type */ return 0;
 }
 uint64_t fire_os_fstat(uint64_t fd, FireStat *out) {
     if (!out) return FIRE_OS_ERR_INVALID;
-    memset(out, 0, sizeof(*out)); if (fd > INT_MAX) return FIRE_OS_ERR_INVALID;
-    struct stat st;
+    struct stat st; memset(out, 0, sizeof(*out)); if (fd > INT_MAX) return FIRE_OS_ERR_INVALID;
     return fstat((int)fd, &st) ? clamp_err(map_errno(errno), 0, 0) : finish_stat(0, 0, &st, out);
 }
 uint64_t fire_os_fstatat(uint64_t dirfd, const FireBytes *path, FireStat *out, uint64_t flags) {
@@ -334,8 +336,7 @@ FireBuffer *fire_os_fdopendir(uint64_t fd) {
 FireBuffer *fire_os_dirfd(uint64_t h) {
     DirSlot *s = dir_acquire(h);
     if (!s) return invalid();
-    int fd = dirfd(s->dp); pthread_mutex_unlock(&s->lock);
-    return (fd < 0) ? invalid() : make_pair((uint64_t)fd, 0);
+    int fd = dirfd(s->dp); pthread_mutex_unlock(&s->lock); return (fd < 0) ? invalid() : make_pair((uint64_t)fd, 0);
 }
 FireBuffer *fire_os_readdir(uint64_t h, FireByteBuf *out) {
     if (!out) return invalid();
@@ -454,7 +455,6 @@ uint64_t fire_os_closedir(uint64_t h) {
     if (!s) return FIRE_OS_ERR_INVALID;
     DIR *dp = s->dp; s->dp = NULL;
     if (++s->gen == 0) s->gen = 1;
-    int rc = closedir(dp), saved = errno; /* before unlocking: the fd may be reused at once */
-    pthread_mutex_unlock(&s->lock);
+    int rc = closedir(dp), saved = errno; pthread_mutex_unlock(&s->lock); /* not earlier: the fd may be reused at once */
     return rc == 0 ? 0 : clamp_err(map_errno(saved), 0, 0);
 }
