@@ -3,24 +3,19 @@
 A program reads its input, computes and writes text:
 
 ```fire
--- Sum the numbers on standard input and count the lines.
+-- Print each line of standard input that is not empty with its number, and at the end the sum of all numbers in it.
 def main(): u64 uses [Io] := {
   let s := readStdin();
-  let lines := 0;
-  let i := 0;
-  while i < len(s) {
-    i := lineEnd(s, i) + 1;
-    lines += 1;
-  }
-  let xs := numbers(s);
-  let sum := 0;
-  for k in 0..count(xs) { sum += item(xs, k); }
   let b := byteBuf(0);
-  append(b, "sum ");
-  pushNumber(b, sum);
-  append(b, ", lines ");
-  pushNumber(b, lines);
-  push(b, '\n');
+  let n := 0;
+  let sum := 0;
+  for line in lines(s) {
+    if len(line) = 0 { continue; }
+    n += 1;
+    for x in items(numbers(line)) { sum += x; }
+    append(b, f"{n}: {line}\n");
+  }
+  append(b, f"sum {sum}\n");
   print(b)
 }
 ```
@@ -29,6 +24,13 @@ def main(): u64 uses [Io] := {
   `%=`. `if c { ... } else if d { ... } else { ... }`, `while c { ... }`, `for i in a..b { ... }` without `b`, `break;`,
   `continue;`, `return e;`. A function ends with its value, without `;`. A `let` in a block begins a name that ends with
   the block; to change a name from outside, leave out the `let`. Comments start with `--`. The order of definitions is free.
+- **Loops over data**: `for line in lines(s) { ... }`, `for w in words(s)`, `for field in split(s, ',')`: each a part of the
+  text. `for c in bytes(s)`: each byte. `for x in items(xs)`: each number of a list.
+- **Several names**: `let op, name, amount := words(line);` names the first parts, also with `split(s, ',')`, `lines(s)`
+  and `items(xs)`. A part that is not there is `""`, a number 0.
+- **Texts with values**: `f"{n}: {name}\n"` is a new `ByteBuf`. In the braces stands a number or a text of any kind,
+  `{count(xs)}`, `{s[i..j]}`. `{n:6}` has at least 6 places, `{n:02}` zeros in front, `{name:20}` spaces behind. `{{` is a
+  brace. Write it as `append(b, f"...");`, `print(f"...")` or `return f"...";`.
 - **Values**: `if c then a else b`, or `if c { a } else { b }`. A function can also be one expression:
   `def half(x: u64): u64 := x / 2`.
 - **Types**: `u64` for all numbers and bytes, `bool`, `Bytes` (text to read), `ByteBuf` (a buffer that grows; also for
@@ -41,13 +43,16 @@ def main(): u64 uses [Io] := {
   `requires i < len(s)` at the function. Or avoid the question: `+= -= *=` and `+% -% *%` wrap at 2^64 and need no proof,
   `at(s, i)` and `item(xs, i)` are 0 outside.
 - **Buffers**: `push(b, x);` as a statement changes `b`, and so does each function whose first parameter and result are a
-  `ByteBuf`: `def line(b: ByteBuf, x: u64): ByteBuf := { pushNumber(b, x); push(b, '\n'); b }`, then `line(b, 7);`. Within an
+  `ByteBuf`: `def line(b: ByteBuf, x: u64): ByteBuf := append(b, f"{x}\n")`, then `line(b, 7);`. Within an
   expression, `print(push(b, x))`, it takes `b` away. A function that only reads takes `Bytes`; you can pass it a
   `ByteBuf`, and keep it.
-- **Parts**: `s[i..j]` is a part of a text, without a copy. Fire proves `i <= j` and `j <= len(s)` for a loop like
-  `let j := i; while j < len(s) && s[j] != ',' { j += 1; }`; otherwise cut: `let j := min(j, len(s)); let i := min(i, j);`. It
-  cannot be returned: return `i` and `j`, or `append(byteBuf(0), t)`. To stay inside one line, make it a text:
-  `let e := lineEnd(s, i); let line := s[i..e];`, then `find(line, 0, ',')`, and go on at `e + 1`.
+- **Parts**: `s[i..j]` is a part of a text, without a copy. Fire has to prove `i <= j` and `j <= len(s)`. It knows that
+  `lineEnd`, `wordEnd`, `skipSpace`, `find`, `findText` and `numberEnd` give a place from `i` to `len(s)`, so this needs no test:
+  `let e := wordEnd(s, 0); let i := skipSpace(s, e); let t := s[i..wordEnd(s, i)];`. It also follows loops
+  like `let j := i; while j < len(s) && s[j] != ',' { j += 1; }`, `while i > 0 { i -= 1; ... s[i] ... }`, `for j in i..i + w`
+  behind a test `i + w <= n`, two ends that meet, and binary search. Only behind other arithmetic, cut:
+  `let j := min(j, len(s));`.
+  A part cannot be returned: return `i` and `j`, or `f"{t}"`, which is a copy.
 - **Input and output** need `uses [Io]` at the function and all its callers. The result of `main` is the exit status.
 - **Errors**: `def f(x: u64): u64 throws [Empty, Bad(u64)] := { if x = 0 { throw Empty; } ... throw Bad(x); ... }`.
   The caller handles them, `let n := try f(x) catch Bad(k) then k catch _ then 0;`, leaves the function,
@@ -65,7 +70,7 @@ The library, without an import (`fire std` lists it, `fire std WORD` searches it
 | For | Functions |
 |---|---|
 | Input, output | `readStdin()`, `print(s)`, `eprint(s)`: `print` returns 0 if all went well |
-| Numbers to text | `pushNumber(b, x)`, `pushSigned(b, x)`, `pushPadded(b, x, width)`, `pushHex(b, x, digits)` |
+| Numbers to text | `f"{x}"`, `f"{x:6}"`, `pushNumber(b, x)`, `pushSigned(b, x)`, `pushHex(b, x, digits)` |
 | Text to numbers | `number(s, i)`, `numberEnd(s, i)`, `signed(s, i)`, `numbers(s)` and `signedNumbers(s)` (lists), `parseNumber(s)` |
 | Walk through text | `lineEnd(s, i)`, `skipSpace(s, i)`, `wordEnd(s, i)`, `find(s, i, c)`, `findText(s, i, t)`: a place, `len(s)` if none |
 | Compare | `equal(s, t)`, `startsWith(s, t)`, `compare(s, t)`: 0 less, 1 equal, 2 greater |
@@ -81,27 +86,18 @@ The library, without an import (`fire std` lists it, `fire std WORD` searches it
 Count the words of a text, and go through the entries of a map:
 
 ```fire
-def words(s: Bytes): ByteBuf := {
+def counts(s: Bytes): ByteBuf := {
   let m := byteBuf(0);
-  let i := skipSpace(s, 0);
-  while i < len(s) {
-    let e := wordEnd(s, i);
-    mapAdd(m, s[i..e], 1);
-    i := skipSpace(s, e);
-  }
+  for w in words(s) { mapAdd(m, w, 1); }
   m
 }
 
 def main(): u64 uses [Io] := {
-  let m := words(readStdin());
-  let es := mapByKey(m);
+  let m := counts(readStdin());
   let b := byteBuf(0);
-  for k in 0..count(es) {
-    let e := item(es, k);
+  for e in items(mapByKey(m)) {
     pushKey(b, m, e);
-    push(b, ' ');
-    pushNumber(b, mapValue(m, e));
-    push(b, '\n');
+    append(b, f" {mapValue(m, e)}\n");
   }
   print(b)
 }

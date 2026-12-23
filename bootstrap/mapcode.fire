@@ -3,7 +3,7 @@
 -- dup.4s vr,w9
 -- bsl.16b
 -- Runtime only calls this with a nonzero multiple of four, separate buffers.
-def zl(e,r):bool:=if r>=8 then false else let a:=ce(e);if a=5 then(let c:=neonOp(1319115776,r,0,0);true)else if a=1 then(let n:=imm(9,aA(ce(e+1))%4294967296);let d:=emit(1308888352+r);true)else if!zl(ce(e+2),r)||!zl(ce(e+3),r+1)then false else if a=8 then(if!zl(ce(e+4),r+2)then false else let f:=neonOp(1851792384,r,r+1,r+2);true)else let g:=if a=10 then 1319142400 else if a=11 then 1856013312 else if a=12 then 1319148544 else if a<=16 then 1856015360 else if a=17||a=19 then 1855992832 else 1855994880;let h:=if a=17||a=18 then neonOp(g,r,r+1,r)else neonOp(g,r,r,r+1);let i:=if a=16 then emit(1847613440+r*33)else 0;true
+def zl(e,r):bool:=r<8&& let a:=ce(e);if a=5 then(let c:=neonOp(1319115776,r,0,0);true)else if a=1 then(let n:=imm(9,eN(e)%4294967296);let d:=emit(1308888352+r);true)else zl(ce(e+2),r)&&zl(ce(e+3),r+1)&& if a=8 then(zl(ce(e+4),r+2)&& let f:=neonOp(1851792384,r,r+1,r+2);true)else let g:=if a=10 then 1319142400 else if a=11 then 1856013312 else if a=12 then 1319148544 else if a<=16 then 1856015360 else if a=17||a=19 then 1855992832 else 1855994880;let h:=if a=17||a=18 then neonOp(g,r,r+1,r)else neonOp(g,r,r,r+1);let i:=if a=16 then emit(1847613440+r*33)else 0;true
 -- ldr q0,[x0],#16
 -- str q1,[x1],#16
 -- subs x2,x2,#4
@@ -12,11 +12,11 @@ def zl(e,r):bool:=if r>=8 then false else let a:=ce(e);if a=5 then(let c:=neonOp
 def zR(g):bool:=let b:=emit(1019282432);if!zl(g,1)then(let c:=put(250,b);false)else let d:=emit(1015088161);let a:=emit(4043313218);let e:=emit(1409286145+(b-pc())%524288*32);let f:=emit(3596551104);true
 def parSymbol(a):=if a=10 then"+"else if a=11 then"-"else if a=12 then"*"else if a=15 then"=="else if a=16 then"!="else if a=17 then"<"else if a=18 then"<="else if a=19 then">"else if a=20 then">="else aC(0,"unsupported map operator")
 -- The bounded proof text buffer is free after proveAll completes.
-def zo(e):=let h:=ce(e);if h=5 then a2("x")else if h=1 then(let n:=smNum(aA(ce(e+1))%4294967296);a2("u"))else let c:=smChar(40);let a:=zo(ce(e+2));let d:=a2(if h=8 then"?"else parSymbol(h));let b:=zo(ce(e+3));let f:=if h!=8 then 0 else(let g:=smChar(58);zo(ce(e+4)));smChar(41)
+def zo(e):=let h:=ce(e);if h=5 then a2("x")else if h=1 then(let n:=smNum(eN(e)%4294967296);a2("u"))else let c:=smChar(40);let a:=zo(ce(e+2));let d:=a2(if h=8 then"?"else parSymbol(h));let b:=zo(ce(e+3));let f:=if h!=8 then 0 else(let g:=smChar(58);zo(ce(e+4)));smChar(41)
 def Z1(i):=let a:=put(151,0);let b:=a2("#include <metal_stdlib>");let c:=smChar(10);let d:=a2("using namespace metal; kernel void fire_map(");let e:=a2("device const uint *src [[buffer(0)]], device uint *dst [[buffer(1)]], constant uint &n [[buffer(2)]], uint i [[thread_position_in_grid]]) {");let f:=a2("if (i >= n) return; uint x = src[i]; dst[i] = ");let g:=zo(i);let h:=a2("; }");literal(6,ce(150),ce(151))
 -- A relative address also works in a relocated PIE. Large source files can
 -- place the scalar function outside ADR's direct +/-1 MiB reach.
-def zW(b):=if b=0 then 0 else let a:=emit(aA(ce(b+1)));zW(ce(b+5))
+def zW(b):=if b=0 then 0 else let a:=emit(eN(b));zW(ce(b+5))
 -- adr xr,.
 def z5(r,c):=let a:=emit(268435456+r);let b:=imm(9,(a-c)*4);emit(3405774848+9*65536+r*33)
 def zp(d):=if d=0 then 0 else let a:=ce(d+1);let n:=ce(a+1)-2;let b:=emit(n);let c:=inByt(source()+pos(a)+1,n,0);zp(ce(d+5))

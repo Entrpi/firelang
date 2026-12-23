@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Random programs with assignments, `if` blocks, `while`, `for`, break, continue, return and throw against the
-same program in Python, on x86-64, with --reference and on ARM64 (under qemu).
+"""Random programs with assignments, `if` blocks, `while`, `for`, loops over lines, words, parts, bytes and lists,
+f"..." texts, break, continue, return and throw against the same program in Python, on x86-64, with --reference and on ARM64 (under qemu).
 
 The compiler turns statements into ordinary definitions (bootstrap/stmt.fire), so what can go wrong is the
 meaning: which value a name has behind a block or a loop, what a loop carries, what leaves it, and which facts
 the prover is told. A program is written twice from one tree, as Fire and as Python, which runs it directly.
 A `let` in a block may use a name from outside again; Python gets another name for it, because it has no blocks.
-A refusal is a failure too, except for a loop with more than eight variables or a function with too many.
+A refusal is a failure too, except for a loop with more than sixteen variables or a function with too many.
 
 usage: fuzz_statements.py [--seed N] [--batches N] [--functions N] [--arm64] [--firec PATH] [--keep DIR] [--only BATCH] [--shrink]
 """
@@ -24,14 +24,16 @@ RUNTIME = [str(ROOT / 'runtime' / f) for f in ('os.c', 'heap.c', 'float.c')]
 
 
 class Program:
-    """One function in both languages. A name has a type: u (number), b (truth value) or l (list of numbers)."""
+    """One function in both languages. A name has a type: u (number), b (truth value), l (list of
+    numbers), t (text, a ByteBuf) or s (a part of a text, which the loop over it has)."""
 
     def __init__(self, rng, name):
         self.r, self.name, self.fresh = rng, name, 0
         self.py = {}                                # the Python name of a Fire name that hides another one
         self.lines = []                             # (depth, Fire, Python or None)
+        self.counters = []                          # of loops that may be over
         self.throws = rng.random() < .3
-        self.result = rng.choice('uuul')
+        self.result = rng.choice('uuullt')
         if self.throws:
             self.result = 'u'
 
@@ -53,7 +55,14 @@ class Program:
         r = self.r
         names = [n for n in scope if n[0] in 'uip']
         lists = [n for n in scope if n[0] == 'l']
+        texts = [n for n in scope if n[0] in 'ts']
         k = r.random()
+        if texts and r.random() < .12:
+            n = r.choice(texts)
+            if depth and r.random() < .4:
+                a = self.number(scope, depth - 1)
+                return f'at({n}, {a[0]} % 9)', f'at({self.of(n)}, {a[1]} % 9)'
+            return r.choice([(f'len({n})', f'len({self.of(n)})'), (f'sumText({n})', f'fold({self.of(n)})')])
         if depth == 0 or k < .3:
             if names and r.random() < .75:
                 n = r.choice(names)
@@ -103,7 +112,34 @@ class Program:
         a, b, o = self.number(scope, 1), self.number(scope, 1), r.choice(['=', '!=', '<', '<=', '>', '>='])
         return f'({a[0]} {o} {b[0]})', f'({a[1]} {"==" if o == "=" else o} {b[1]})'
 
+    def text_value(self, scope, reads=True):
+        """An f"..." with some parts. A text gives at most 30 bytes, or a loop would double it each round."""
+        r, fire, py = self.r, '', []
+        for _ in range(r.randint(0, 4)):
+            k = r.random()
+            texts = [n for n in scope if n[0] == 's' or n[0] == 't' and reads]
+            if k < .4:
+                w = ''.join(r.choice('ab,  \n\t{}"\\-7') for _ in range(r.randint(1, 5)))
+                fire += ''.join({'{': '{{', '}': '}}', '\n': '\\n', '\t': '\\t', '"': '\\"', '\\': '\\\\'}.get(c, c) for c in w)
+                py.append(repr(w.encode()))
+            elif k < .6 and texts:
+                n, w = r.choice(texts), r.choice(['', '', 0, 3, 12])
+                x = n if n[0] == 's' else r.choice([f'few({n})', f'{n}[0..if len({n}) < 30 then len({n}) else 30]'])
+                fire += f'{{{x}' + (f':{w}' if w != '' else '') + '}'
+                py.append(f'{self.of(n)}{"[:30]" if n[0] == "t" else ""}.ljust({w or 0})')
+            elif k < .65:
+                c = self.truth(scope, 0)
+                fire += f'{{if {c[0]} then "yes" else "no,"}}'
+                py.append(f'(b"yes" if {c[1]} else b"no,")')
+            else:
+                a, w = self.number(scope if reads else [n for n in scope if n[0] != 't'], 1), r.choice(['', '', '', '4', '03', '22', '022', '0'])
+                fire += f'{{{a[0]}' + (f':{w}' if w else '') + '}'
+                py.append(f'num({a[1]}, {int(w or 0)}, {w[:1] == "0"})')
+        return f'f"{fire}"', 'b"".join([' + ', '.join(py) + '])'
+
     def value(self, kind, scope, own=None):
+        if kind == 't':
+            return self.text_value(scope)
         if kind == 'b':
             return self.truth(scope)
         if kind == 'l':
@@ -132,6 +168,11 @@ class Program:
             self.line(depth, f'return {a[0]};', f'return {a[1]}')
 
     def final(self, scope):
+        if self.result == 't':
+            if self.r.random() < .5:
+                n = self.r.choice([n for n in scope if n[0] == 't'])
+                return n, self.of(n)
+            return self.text_value(scope)
         if self.result == 'l':
             l = self.r.choice([n for n in scope if n[0] == 'l'])
             if self.r.random() < .5:
@@ -165,9 +206,11 @@ class Program:
         scope, r = list(scope), self.r
         for _ in range(r.randint(1, 3 if depth > 1 else 5)):
             k = r.random()
-            changeable = [n for n in scope if n[0] in 'ubpl']
-            if k < .2 and len([n for n in scope if n[0] != 'i']) < 6:
-                kind = r.choice('uuub')
+            changeable = [n for n in scope if n[0] in 'ubplt']
+            if r.random() < .07:
+                self.several(scope, depth, own)
+            elif k < .2 and len([n for n in scope if n[0] != 'i']) < 6:
+                kind = r.choice('uuubt')
                 a, n, note = self.value(kind, scope), self.new(kind), ''
                 if self.throws and kind == 'u' and r.random() < .4:
                     *a, note = self.tried(scope)
@@ -178,18 +221,22 @@ class Program:
                 n = r.choice(changeable)
                 if n[0] in 'up' and r.random() < .5:
                     a, o, note = self.number(scope), r.choice('+-*'), ''
+                    wraps = r.choice(['', '%'])
                     if self.throws and r.random() < .4:
                         *a, note = self.tried(scope)
-                    self.line(depth, f'{n} {o}= {a[0]};{note}', f'{self.of(n)} = ({self.of(n)} {o} {a[1]}) & M')
+                    self.line(depth, f'{n} {o}{wraps}= {a[0]};{note}', f'{self.of(n)} = ({self.of(n)} {o} {a[1]}) & M')
                 else:
                     a = self.value('u' if n[0] == 'p' else n[0], scope, n)
                     f = r.choice([f'let {n} := {a[0]};', f'{n} := {a[0]};', f'{n} = {a[0]};'])
                     if n[0] == 'l' and r.random() < .5:             # push64(l, x); alone changes l
                         f = a[0] + ';'
+                    if n[0] == 't' and r.random() < .85:            # append(t, f"..."); puts it behind t
+                        f = f'append({n}, {a[0]});'
+                        a = ('', f'{self.of(n)} + {a[1]}')
                     if f[:4] == 'let ' and n not in own:            # another name, which the block must use
-                        if n[0] == 'l':
+                        if n[0] in 'lt':
                             f = f'let {n} := byteBuf(0);'
-                            a = ('', '[]')
+                            a = ('', '[]' if n[0] == 'l' else 'b""')
                         self.py[n] = self.new('v')
                         own.add(n)
                     self.line(depth, f, f'{self.of(n)} = {a[1]}')
@@ -229,10 +276,26 @@ class Program:
 
     def loop(self, scope, depth, budget):
         r = self.r
+        if r.random() < .4:
+            return self.each(scope, depth, budget)
         if r.random() < .5:
             (i, y), a, b = self.hide(scope, 'i', .3), self.number(scope, 1), self.number(scope, 1)
             lo, n = r.choice([('0', '0'), ('1', '1'), (f'{a[0]} % 5', f'{a[1]} % 5')]), r.randint(1, 9)
-            self.line(depth, f'for {i} in {lo[0]}..{b[0]} % {n} {{', f'for {y} in range({lo[1]}, {b[1]} % {n}):')
+            over = [c for c in self.counters if c not in scope]
+            if over and r.random() < .5:            # the counter of an earlier loop again
+                i, y = r.choice(over), self.new('i')
+            self.counters.append(i)
+            hi = f'{b[0]} % {n}', f'{b[1]} % {n}'
+            if r.random() < .5:                     # a name as the bound, which other loops can have too
+                h = self.new('i')
+                self.line(depth, f'let {h} := {hi[0]};', f'{h} = {hi[1]}')
+                scope.append(h)
+                hi = h, h
+            bounds = [x for x in scope if x[0] == 'i' and x != i]
+            if bounds and r.random() < .4:
+                h = r.choice(bounds)
+                hi = h, self.of(h)
+            self.line(depth, f'for {i} in {lo[0]}..{hi[0]} {{', f'for {y} in range({lo[1]}, {hi[1]}):')
             old = dict(self.py)
             self.py[i] = y
             self.block(scope + [i], depth + 1, True, budget)
@@ -247,33 +310,102 @@ class Program:
             self.block(scope + [f], depth + 1, True, budget)
         self.line(depth, '}')
 
+    def several(self, scope, depth, own):
+        """let a, b := words(s);"""
+        r = self.r
+        way = r.choice(['lines', 'words', 'split', 'split', 'bytes', 'items'])
+        parts = [n for n in scope if n[0] == 's']
+        fire, py = self.text_value(scope)
+        if way == 'items':
+            l = r.choice([n for n in scope if n[0] == 'l'])
+            fire, py = l, self.of(l)
+        elif parts and r.random() < .5:
+            fire = r.choice(parts)
+            py = self.of(fire)
+        if way == 'split':
+            c = r.choice([(',', 44), (' ', 32), ('a', 97)])
+            fire += f", '{c[0]}'"
+            py += f', {c[1]}'
+        kind = 'u' if way in ('bytes', 'items') else 's'
+        names, taken = [], []
+        for _ in range(r.randint(2, 4)):
+            old = [n for n in scope if n[0] == kind and n not in taken]
+            n = r.choice(old) if old and r.random() < .3 else self.new(kind)
+            taken.append(n)
+            names.append((n, self.new('v')))
+        self.line(depth, f'let {", ".join(n for n, _ in names)} := {way}({fire});',
+                  f'{", ".join(y for _, y in names)} = first({way}({py}), {len(names)}, {"0" if kind == "u" else chr(98) + chr(34) * 2})')
+        for n, y in names:
+            hides = n in scope
+            self.py[n] = y
+            own.add(n)
+            if hides:                               # the block must use its own one
+                self.line(depth, f'p0 +%= {n if kind == "u" else f"len({n})"};',
+                          f'{self.of("p0")} = ({self.of("p0")} + {y if kind == "u" else f"len({y})"}) & M')
+            elif n not in scope:
+                scope.append(n)
+
+    def each(self, scope, depth, budget):
+        """A loop over the parts of a text, which is a new one, or over a list, which the body can change."""
+        r, old = self.r, dict(self.py)
+        way = r.choice(['items', 'items', 'lines', 'words', 'split', 'bytes', 'numbers'])
+        c = r.choice([(',', 44), (' ', 32), ('a', 97)])
+        if way == 'items':
+            l = r.choice([n for n in scope if n[0] == 'l'])
+            fire = l
+        else:
+            fire, py = self.text_value(scope)
+            if way == 'split':
+                fire += f", '{c[0]}'"
+                py += f', {c[1]}'
+            if way == 'numbers':
+                fire = f'numbers({fire})'
+        (n, y) = self.hide(scope, 's' if way in ('lines', 'words', 'split') else 'u', .3)
+        self.line(depth, f'for {n} in {"items" if way == "numbers" else way}({fire}) {{')
+        if way == 'items':
+            i, z = self.new('v'), self.of(l)
+            self.line(depth, None, f'{i} = 0')
+            self.line(depth, None, f'while {i} < len({z}):')
+            self.line(depth + 1, None, f'{y} = {z}[{i}]; {i} += 1')
+        else:
+            self.line(depth, None, f'for {y} in {way}({py}):')
+        self.py[n] = y
+        if way == 'items':
+            self.line(depth + 1, f'if count({l}) > 20 {{ break; }}', f'if len({z}) > 20: break')
+        self.block(scope + [n], depth + 1, True, budget)
+        self.py = old
+        self.line(depth, '}')
+
     def write(self):
         r = self.r
-        params = [f'p{i}' for i in range(r.randint(1, 3))]
+        params = [f'p{i}' for i in range(r.choice([1, 2, 3, 3, 7, 11]))]
         self.line(1, 'let l0 := byteBuf(0);', 'l0 = []')
-        if self.block(params + ['l0'], 1, False, 5):    # nothing follows a block that always leaves
-            a = self.final(params + ['l0'])
+        self.line(1, 'let t0 := byteBuf(0);', 't0 = b""')
+        if self.block(params + ['l0', 't0'], 1, False, 5):  # nothing follows a block that always leaves
+            a = self.final(params + ['l0', 't0'])
             self.line(1, a[0], f'return {a[1]}')
         self.params = params
         return self
 
     def text(self, lines=None):
         lines, params = self.lines if lines is None else lines, self.params
-        thrown = {x for x in 'AB' for _, f, _ in lines if x in f.partition(' -- throws ')[2]}
+        thrown = {x for x in 'AB' for _, f, _ in lines if f and x in f.partition(' -- throws ')[2]}
         throws = ' throws [' + ', '.join({'A': 'Aa', 'B': 'Bb(u64)'}[x] for x in sorted(thrown)) + ']' if thrown else ''
-        t = 'ByteBuf' if self.result == 'l' else 'u64'
+        t = 'u64' if self.result == 'u' else 'ByteBuf'
         head = ', '.join(f'{p}: u64' for p in params)
-        body = '\n'.join('  ' * d + f for d, f, _ in lines)
+        body = '\n'.join('  ' * d + f for d, f, _ in lines if f is not None)
         fire = f'def {self.name}({head}): {t}{throws} := {{\n{body}\n}}\n'
         call = f'{self.name}({", ".join(params)})'
         if self.result == 'l':
             show = f'let x := {call}; foldAll(x, 0, 7)'
+        elif self.result == 't':
+            show = f'let x := {call}; sumText(x)'
         elif throws:
             show = f'try {call}' + (' catch Aa then 111' if 'A' in thrown else '') + \
                 (' catch Bb(k) then k ^ 222' if 'B' in thrown else '')
         else:
             show = call
-        fire += f'def {self.name}Show({head}): u64 := {show}\n'
+        fire += f'def {self.name}Show({head}): u64 := {show}{";" if len(params) == 2 else ""}\n'
         py = [f'def {self.name}({", ".join(params)}):']
         code = [(d, p) for d, _, p in lines if p is not None]
         for i, (d, p) in enumerate(code):
@@ -285,6 +417,8 @@ class Program:
     def smaller(self, lines):
         """The program without one statement, for each statement; a block goes with its lines or leaves them."""
         for i, (d, f, p) in enumerate(lines):
+            if f is None:                           # goes with the line of the loop above it
+                continue
             f = f.partition(' -- ')[0]
             if f.startswith('}') or f[:1] == 'i' and f[:2] != 'if':     # the counter of a while must stay
                 continue
@@ -339,16 +473,39 @@ def caught(f, a=None, b=None):
 PRE = 'def check(n: u64): u64 throws [Aa, Bb(u64)] := ' \
       'if n % 7 = 3 then throw Aa else if n % 11 = 5 then throw Bb(n) else n\n' \
       'partial def foldAll(l: Bytes, i: u64, h: u64): u64 := if i >= count(l) then h else ' \
-      'foldAll(l, i + 1, (h ^ item(l, i)) *% 1099511628211)\n'
+      'foldAll(l, i + 1, (h ^ item(l, i)) *% 1099511628211)\n' \
+      'partial def foldText(s: Bytes, i: u64, h: u64): u64 := if i >= len(s) then h else ' \
+      'foldText(s, i + 1, (h ^ s[i]) *% 1099511628211)\n' \
+      'def sumText(s: Bytes): u64 := foldText(s, 0, 7)\n' \
+      'def few(s: Bytes): ByteBuf := append(byteBuf(0), s[0..if len(s) < 30 then len(s) else 30])\n'
+
+
+def fold(x):
+    h = 7
+    for v in x:
+        h = (h ^ v) * 1099511628211 & M
+    return h
 
 
 def shown(x):
-    if isinstance(x, list):
-        h = 7
-        for v in x:
-            h = (h ^ v) * 1099511628211 & M
-        return h
-    return x
+    return x if isinstance(x, int) else fold(x)
+
+
+def num(x, width, zeros):
+    return str(x).rjust(width, '0' if zeros else ' ').encode()
+
+
+def first(parts, n, none):
+    return (list(parts) + [none] * n)[:n]
+
+
+def lines_of(s):
+    parts = s.split(b'\n')
+    return parts[:-1] if parts[-1] == b'' else parts
+
+
+def numbers(s):
+    return [int(x) & M for x in re.findall(rb'\d+', s)]
 
 
 def put(l, i, v):
@@ -370,7 +527,9 @@ def run(firec, source, target, work):
 
 def case(q, lines, inputs):
     fire, py = q.text(lines)
-    space = {'M': M, 'Aa': Aa, 'Bb': Bb, 'check': check, 'caught': caught, 'at': lambda l, i: l[i] if i < len(l) else 0, 'put': put}
+    space = {'M': M, 'Aa': Aa, 'Bb': Bb, 'check': check, 'caught': caught, 'at': lambda l, i: l[i] if i < len(l) else 0, 'put': put,
+             'fold': fold, 'num': num, 'lines': lines_of, 'words': bytes.split, 'split': lambda t, c: t.split(bytes([c])),
+             'bytes': list, 'numbers': numbers, 'items': list, 'first': first}
     exec(py, space)
     return (fire, [f'#eval {q.name}Show({", ".join(map(str, x))})' for x in inputs],
             [shown(caught(lambda: space[q.name](*x), lambda: 111, lambda k: k ^ 222)) for x in inputs])
@@ -431,7 +590,7 @@ def main():
                     c = subprocess.run([a.firec], input=(PRE + fire + '#eval 1' + std).encode(), capture_output=True)
                 if c.returncode:
                     e = c.stderr.decode()
-                    if 'more than eight variables' in e or 'bytes of stack' in e:
+                    if 'more than sixteen variables' in e or 'bytes of stack' in e:
                         skipped += 1
                         continue
                     failures += 1

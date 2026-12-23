@@ -53,6 +53,15 @@ partial def std.pushPadded(b: ByteBuf, x: u64, width: u64) : ByteBuf :=
   if x >= 10 then push(std.pushPadded(b, x / 10, if width > 0 then width - 1 else 0), '0' + x % 10)
   else push(std.pushMany(b, ' ', if width > 0 then width - 1 else 0), '0' + x)
 
+-- The same with zeros in front.
+partial def std.pushZeros(b: ByteBuf, x: u64, width: u64) : ByteBuf :=
+  if x >= 10 then push(std.pushZeros(b, x / 10, if width > 0 then width - 1 else 0), '0' + x % 10)
+  else push(std.pushMany(b, '0', if width > 0 then width - 1 else 0), '0' + x)
+
+-- Add the text s to b, with spaces behind it so that it takes at least `width` places.
+partial def std.pushText(b: ByteBuf, s: Bytes, width: u64) : ByteBuf :=
+  std.pushMany(append(b, s), ' ', if width > len(s) then width - len(s) else 0)
+
 -- Add x in hexadecimal to b, with zeros in front so that it has at least `width` digits.
 partial def std.pushHex(b: ByteBuf, x: u64, width: u64) : ByteBuf :=
   let d := x % 16;

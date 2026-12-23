@@ -179,3 +179,27 @@ def firstOf(s: Bytes) : u64 := if len(s) > 0 then s[0] else 0
 def sameTwice(b: ByteBuf) : u64 := { let a := firstOf(b); let c := firstOf(b); if a = c { 1 } else { 100 / 0 } }
 def sameShown(x: u64) : u64 := sameTwice(push(byteBuf(0), x))
 #eval sameShown(3)  -- = 1
+-- What is known of a part or a borrowed text inside an arm is known behind it, under the same test.
+def partOfPart(p: u64, s: Bytes) : u64 := { if p > 1 && len(s) > 9 { let a := s[0..3]; let b := a[1..3]; p = len(b); } p }
+#eval partOfPart(5, "0123456789")  -- = 2
+#eval partOfPart(5, "012")  -- = 5
+def twoTests(p: u64, s: Bytes) : u64 := {
+  let k := 0;
+  if len(s) > 9 { let a := s[0..3]; k = len(a); }
+  if len(s) > 9 { p = s[k]; }
+  p
+}
+#eval twoTests(1, "0123456789")  -- = 51
+def bufferInArm(p: u64) : u64 := { if p > 1 { let b := byteBuf(3); let j := lineEnd(b, 0); let a := b[0..j]; p = len(a); } p }
+#eval bufferInArm(2)  -- = 3
+partial def total(v: MutBytes, i: u64) : u64 := if i >= len(v) then 0 else let _ := byteSet(v, i, i); i + 1 - 1 +% total(v, i + 1)
+partial def changedInArm(p: u64, s: Bytes) : u64 :=
+  let n := if p > 1 then
+      let b := byteBuf(5);
+      let t := total(byteBufMutBytes(b), 0);
+      let c := len(b);
+      t +% lineEnd(byteBufBytes(b), 1) *% 100 +% c *% 10000
+    else 0;
+  if p > 7 then changedInArm(p - 7, s) else n
+#eval changedInArm(3, "")  -- = 50510
+#eval changedInArm(8, "")  -- = 0

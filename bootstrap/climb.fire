@@ -5,7 +5,7 @@ def xLn(b):=if ce(4)!=5 then 0 else let a:=say(b);let c:=sBt(rtRoot()+8*40,0,10)
 -- Reject even unused effectful bindings before inlining. Only expand
 -- nonrecursive, first-order trees, and never reuse a source operator node.
 def z8(g,f,a,b,c,h):=let e:=aI(g,ce(f+1),a,b,c);let d:=put(e+6,h);e
-def zi(e):bool:=let a:=ce(e);if ce(e+6)!=1&&ce(e+6)!=2 then false else if a=1||a=2||a=3||a=5 then true else(a=7||a=8||(a>=10&&a<=12)||(a>=15&&a<=22))&&zi(ce(e+2))&&zi(ce(e+3))&&(a!=8||zi(ce(e+4)))
+def zi(e):bool:=let a:=ce(e);!(ce(e+6)!=1&&ce(e+6)!=2)&&(a=1||a=2||a=3||a=5||(a=7||a=8||(a>=10&&a<=12)||(a>=15&&a<=22))&&zi(ce(e+2))&&zi(ce(e+3))&&(a!=8||zi(ce(e+4))))
 def z7(e):=let b:=ce(e);if b<=5 then 1 else let a:=z7(ce(e+2))+z7(ce(e+3));if b=8 then a+3+z7(ce(e+4))else a+1
 def z6(e):=if ce(156)=0 then 0 else let d:=put(156,ce(156)-1);let g:=ce(e);let f:=ce(e+7);if g=5&&ce(f)=7 then z6(ce(f+2))else if g<=5 then e else if g=7 then z6(ce(e+3))else let a:=z6(ce(e+2));let b:=z6(ce(e+3));let c:=if g=8 then z6(ce(e+4))else 0;if a=0||b=0||(g=8&&c=0)then 0 else z8(g,e,a,b,c,ce(e+6))
 def zw(c,b):bool:=let a:=bE();let d:=Zy("(= ",c,b);bD(a,c,0)=1

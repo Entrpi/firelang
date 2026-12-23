@@ -2,14 +2,14 @@
 -- Only evaluate closed word arithmetic. Never enter another function, inspect
 -- memory, or speculate across a branch. Parameter P[3] and expression E[13]
 -- are scratch until register assignment; a failed attempt changes no code.
-def y1(p,b,c:bool):bool:=if p=0 then b=0 else if b=0||ce(p+1)!=1||(ce(b)!=1&&(!c||ce(b)!=5))then false else let a:=put(p+3,if c then b else aA(ce(b+1)));y1(ce(p+2),ce(b+5),c)
-def ZY(e):bool:=let f:=ce(e);if ce(e+6)!=1 then false else if f=1||f=5 then(let c:=put(e+13,if f=1 then aA(ce(e+1))else lRf(e));true)else if f!=7&&(f<10||f>14)then false else let a:=ce(e+2);let b:=ce(e+3);if!ZY(a)then false else let x:=ce(a+13);let d:=if f=7 then put(e+13,x)else 0;if!ZY(b)then false else let y:=ce(b+13);if f>=13&&y=0 then false else let c:=put(e+13,if f=7 then y else if f=10 then x+y else if f=11 then x-y else if f=12 then x*y else if f=13 then x/y else x%y);true
+def y1(p,b,c:bool):bool:=if p=0 then b=0 else b!=0&&ce(p+1)=1&&!(ce(b)!=1&&(!c||ce(b)!=5))&& let a:=put(p+3,if c then b else eN(b));y1(ce(p+2),ce(b+5),c)
+def ZY(e):bool:=let f:=ce(e);ce(e+6)=1&& if f=1||f=5 then(let c:=put(e+13,if f=1 then eN(e)else lRf(e));true)else!(f!=7&&(f<10||f>14))&& let a:=ce(e+2);let b:=ce(e+3);ZY(a)&& let x:=ce(a+13);let d:=if f=7 then put(e+13,x)else 0;ZY(b)&& let y:=ce(b+13);!(f>=13&&y=0)&& let c:=put(e+13,if f=7 then y else if f=10 then x+y else if f=11 then x-y else if f=12 then x*y else if f=13 then x/y else x%y);true
 -- A synthetic zero-length decimal b keeps the source position but
 -- carries the computed u64 directly. Preserve the argument-list link.
 -- Count down a node budget, rejecting non-word trees. In a candidate
 -- helper also exclude bindings, calls, strings, branches and memory.
 -- Wrapping bit ops (136..144) are word trees with an argument list at E[2].
-def foldCall(e,d):bool:=if ce(d+3)!=1||!y1(ce(d+2),ce(e+2),false)||!ZY(ce(d+6))then false else let b:=alloc(3);let a:=put(b,pos(ce(e+1)));let c:=put(b+2,ce(ce(d+6)+13));let f:=put(e,1);let g:=put(e+1,b);let h:=put(e+2,0);let i:=put(e+7,0);true
+def foldCall(e,d):bool:=ce(d+3)=1&&y1(ce(d+2),ce(e+2),false)&&ZY(ce(d+6))&& let b:=alloc(3);let a:=put(b,eP(e));let c:=put(b+2,ce(ce(d+6)+13));let f:=put(e,1);let g:=put(e+1,b);let h:=put(e+2,0);let i:=put(e+7,0);true
 -- Non-helper walks may include ByteBuf, float, wrapping bit ops and lets so
 -- tiny helpers (slot, mix, ...) are still inlined into those bodies.
 def y2(a):bool:=a=1||a=5||(a>=7&&a<=22)||a=127||(a>=136&&a<=144)
@@ -22,14 +22,14 @@ def foldSibOp(a):bool:=a=6||a=86||a=87||a=88||a=121||a=127||(a>=136&&a<=144)||fo
 -- Substitute only refs to this helper's parameters. Outer-function refs
 -- keep their binders. Sibling links always come from the helper tree so
 -- bitMul(x, 8) keeps the 8 after x is replaced.
-def ZM(p,b):bool:=if p=0||b=0 then false else p=b||ZM(ce(p+2),b)
+def ZM(p,b):bool:=p!=0&&b!=0&&(p=b||ZM(ce(p+2),b))
 -- A copy may add or subtract two constants, such as 32 - n in a rotation by n. A difference below 0 stays.
-def foldSum(e):=let k:=ce(e);if k!=11&&k!=142&&k!=143 then 0 else let a:=ce(e+2);let b:=if k=11 then ce(e+3)else ce(a+5);if ce(a)!=1||ce(b)!=1||ce(a+6)=3||ce(b+6)=3 then 0 else let x:=aA(ce(a+1));let y:=aA(ce(b+1));if k!=142&&x<y then 0 else let t:=erTok(ce(e+1));put(t+2,if k=142 then x+y else x-y)+put(e,1)+put(e+1,t)+put(e+2,0)+put(e+3,0)+put(e+7,0)
+def foldSum(e):=let k:=ce(e);if k!=11&&k!=142&&k!=143 then 0 else let a:=ce(e+2);let b:=if k=11 then ce(e+3)else ce(a+5);if ce(a)!=1||ce(b)!=1||ce(a+6)=3||ce(b+6)=3 then 0 else let x:=eN(a);let y:=eN(b);if k!=142&&x<y then 0 else let t:=erTok(ce(e+1));put(t+2,if k=142 then x+y else x-y)+put(e,1)+put(e+1,t)+put(e+2,0)+put(e+3,0)+put(e+7,0)
 def foldCopy(j,m,l:bool,k):=if j=0 then 0 else let b:=if ce(j)=5 then ce(j+7)else 0;if b!=0&&ZM(k,b)then(let e:=foldCopy(ce(b+3),m,false,0);let a:=if l then put(e+5,foldCopy(ce(j+5),0,true,k))else 0;e)else let e:=if m=0 then alloc(14)else m;let a:=ce(j);let n:=put(e,a);let c:=put(e+1,ce(j+1));let d:=put(e+2,foldCopy(ce(j+2),0,foldSibOp(a),k));let q:=if a=7 then put(j+9,e)else 0;let f:=put(e+3,foldCopy(ce(j+3),0,false,k))+put(e+4,foldCopy(ce(j+4),0,false,k));let o:=put(e+6,ce(j+6));let h:=put(e+7,if b!=0&&ce(b)=7&&ce(b+9)!=0 then ce(b+9)else ce(j+7));let r:=if a=7 then put(j+9,0)else 0;let g:=put(e+8,ce(j+8));let i:=if l then put(e+5,foldCopy(ce(j+5),0,true,k))else 0;let t:=foldSum(e);e
 def y3(e):bool:=let o:=ce(e);o=1||o=2||o=3||o=5||((o=43||o=81||o=84||o=86||o=87)&&ce(ce(e+2))=5)
 -- Bind each helper parameter to an atom, cheap length op, or single-use pure
 -- expression. wordOob(i, byteBufLen(a)) inlines; if/let/MutBytes/multi-use stay calls.
-def foldOk(e,w:bool):bool:=if e=0 then true else let o:=ce(e);let a:=if ce(e+6)=3 then false else if o=1||o=2||o=3||o=5 then true else if o=9||o=43||o=81||o=84||o=86||o=87||o=99 then foldOk(ce(e+2),false)else if o>=10&&o<=23 then foldOk(ce(e+2),false)&&foldOk(ce(e+3),false)else if o=44||o=88||o=121||(o>=136&&o<=144)||(o=127&&ce(e+8)!=15)then foldOk(ce(e+2),true)else if o=82||o=132||o=134||o=146 then ce(ce(e+2)+6)=9&&foldOk(ce(e+2),true)else false;a&&(!w||foldOk(ce(e+5),true))
+def foldOk(e,w:bool):bool:=e=0|| let o:=ce(e);let a:=ce(e+6)!=3&&(o=1||o=2||o=3||o=5|| if o=9||o=43||o=81||o=84||o=86||o=87||o=99 then foldOk(ce(e+2),false)else if o>=10&&o<=23 then foldOk(ce(e+2),false)&&foldOk(ce(e+3),false)else if o=44||o=88||o=121||(o>=136&&o<=144)||(o=127&&ce(e+8)!=15)then foldOk(ce(e+2),true)else(o=82||o=132||o=134||o=146)&&ce(ce(e+2)+6)=9&&foldOk(ce(e+2),true));a&&(!w||foldOk(ce(e+5),true))
 -- A name or constant takes the parameter's place, and so does a pure argument that is used once. Every
 -- other argument is bound by a let in front, in the order of the arguments. Cell 298 is the innermost let.
 def foldPure(c):bool:=c=0||(foldOk(c,false)&&foldPure(ce(c+5)))
@@ -40,7 +40,7 @@ def Z8(p,a):=if p=0 then 0 else let v:=put(p+3,ce(a));Z8(ce(p+2),ce(a+1))
 -- Fold arguments first so slotI() becomes a literal before wordOob inlines.
 -- The words cgPlan takes for e. No slot is used twice and a frame has 510, so a caller, cell 299, stops at 430.
 def foldSize(e):=if e=0 then 0 else(let o:=ce(e);if o=0||o=5||o=7||o<4 then 0 else if o=98 then 9 else if o=94||o=95||o=126||ce(e+6)=3 then 3 else 1)+foldSize(ce(e+2))+foldSize(ce(e+3))+foldSize(ce(e+4))+foldSize(ce(e+5))
-def foldInline(e,d):bool:=let b:=ce(d+6);let c:=ce(d+2);let r:=ce(e+2);if c=0||ce(b)<7||!foldTypes(c,r)||foRoo(b,48,true)=0||foldSize(ce(ce(299)+6))+foldSize(b)>430 then false else let z:=put(298,0);let f:=Zq(c);let h:=foldBind(c,r,b,e,foldPure(r));let l:=ce(298);let g:=foldCopy(b,if l=0 then e else 0,false,c);let i:=if l=0 then 0 else put(l+3,g);let a:=Z8(c,f);true
+def foldInline(e,d):bool:=let b:=ce(d+6);let c:=ce(d+2);let r:=ce(e+2);c!=0&&ce(b)>=7&&foldTypes(c,r)&&foRoo(b,48,true)!=0&&foldSize(ce(ce(299)+6))+foldSize(b)<=430&& let z:=put(298,0);let f:=Zq(c);let h:=foldBind(c,r,b,e,foldPure(r));let l:=ce(298);let g:=foldCopy(b,if l=0 then e else 0,false,c);let i:=if l=0 then 0 else put(l+3,g);let a:=Z8(c,f);true
 -- Walk every checked word function so tiny helpers inline into large
 -- ByteBuf/float loops too. Skip maps, grids and captured environments.
 def Zb(e):=if e=0 then 0 else let a:=Zb(ce(e+2));let b:=Zb(ce(e+3));let d:=Zb(ce(e+4));let f:=Zb(ce(e+5));let c:=if ce(e)=6 then ce(e+7)else 0;let g:=c!=0&&ce(c)<=2&&ce(c+13)=0&&(ce(c+15)=0||ce(c+15)=32)&&(foldCall(e,c)||foldInline(e,c));0
@@ -59,10 +59,10 @@ def stdOps(d):=if d=0 then 0 else let a:=ce(d+1);let b:=if ce(330)=0||pos(a)<ce(
 def foCAl(d):=if d=0 then 0 else let a:=ce(d+6);let b:=ce(d)<=2&&ce(d+13)=0&&ce(d+15)=0;let c:=if b then put(299,d)+Zb(a)else 0;let e:=shLoop(d);foCAl(ce(d+7))
 def Zr(t):bool:=a6(t,"rtLoad")||a6(t,"rtByte")||a6(t,"rtHalf")||a6(t,"rtWord")
 def Z2(e,b,a:bool):=if e=0||b=0 then b else let d:=ce(e);if ce(e+6)>2 then 0 else if d=1||d=2||d=3||d=5 then(if a then Z2(ce(e+5),b-1,true)else b-1)else if d=6 then(if ce(e+7)!=0||!Zr(ce(e+1))then 0 else let c:=Z2(ce(e+2),b-1,true);if c!=0&&a then Z2(ce(e+5),c,true)else c)else if d=8 then(let c:=Z2(ce(e+2),b-1,false);let f:=if c=0 then 0 else Z2(ce(e+3),c,false);let g:=if f=0 then 0 else Z2(ce(e+4),f,false);if g!=0&&a then Z2(ce(e+5),g,true)else g)else if d=9 then(let c:=Z2(ce(e+2),b-1,false);if c!=0&&a then Z2(ce(e+5),c,true)else c)else if d>=10&&d<=22 then(let c:=Z2(ce(e+2),b-1,false);let f:=if c=0 then 0 else Z2(ce(e+3),c,false);if f!=0&&a then Z2(ce(e+5),f,true)else f)else if d>=136&&d<=144 then(let c:=Z2(ce(e+2),b-1,true);if c!=0&&a then Z2(ce(e+5),c,true)else c)else 0
-def ZN(p,b):bool:=if p=0 then b=0 else if b=0||ce(p+1)>2||ce(b+6)>2 then false else let c:=ce(b);if c!=1&&c!=2&&c!=3&&c!=5 then false else let a:=put(p+3,b);ZN(ce(p+2),ce(b+5))
+def ZN(p,b):bool:=if p=0 then b=0 else b!=0&&ce(p+1)<=2&&ce(b+6)<=2&& let c:=ce(b);!(c!=1&&c!=2&&c!=3&&c!=5)&& let a:=put(p+3,b);ZN(ce(p+2),ce(b+5))
 def Zc(k,m,l:bool):=if k=0 then 0 else let a:=ce(k)=5;let b:=if a then lRf(k)else k;let f:=ce(b);let e:=if m=0 then alloc(14)else m;let r:=put(e,f);let c:=put(e+1,ce(b+1));let n:=put(e+2,if a then 0 else Zc(ce(b+2),0,f=6||(f>=136&&f<=144)));let o:=put(e+3,if a then 0 else Zc(ce(b+3),0,false));let p:=put(e+4,if a then 0 else Zc(ce(b+4),0,false));let q:=if l then put(e+5,Zc(ce(k+5),0,true))else 0;let s:=put(e+6,ce(b+6));let g:=put(e+7,ce(b+7));let d:=put(e+8,ce(b+8));let h:=put(e+11,0);let i:=put(e+12,0);let j:=put(e+13,0);e
-def ZX(e,d,l,k):bool:=if d=0||ce(d)>2||ce(d+3)>2||ce(d+13)!=0||ce(d+15)!=0 then false else let b:=ce(d+6);let h:=ce(b);if ce(d+2)=0&&h>=1&&h<=3 then(let o:=put(e,h);let t:=put(e+1,ce(b+1));let a:=put(e+2,0);let c:=put(e+7,0);true)else if foldCall(e,d)then true else if d=l||ce(d+2)=0 then false else let i:=rtLoad(k);if i=0 then false else let f:=Z2(b,13,false);if f=0 then false else let g:=13-f;if g>i||!ZN(ce(d+2),ce(e+2))then false else let j:=rtStore(k,i-g);let m:=Zc(b,e,false);true
+def ZX(e,d,l,k):bool:=d!=0&&ce(d)<=2&&ce(d+3)<=2&&ce(d+13)=0&&ce(d+15)=0&& let b:=ce(d+6);let h:=ce(b);if ce(d+2)=0&&h>=1&&h<=3 then(let o:=put(e,h);let t:=put(e+1,ce(b+1));let a:=put(e+2,0);let c:=put(e+7,0);true)else foldCall(e,d)||d!=l&&ce(d+2)!=0&& let i:=rtLoad(k);i!=0&& let f:=Z2(b,13,false);f!=0&& let g:=13-f;g<=i&&ZN(ce(d+2),ce(e+2))&& let j:=rtStore(k,i-g);let m:=Zc(b,e,false);true
 def Z4(e,n):=if e=0||n>=340 then n else let a:=ce(e);if a<=5 then Z4(ce(e+5),n+1)else let b:=Z4(ce(e+2),n+1);let c:=if a=7||(a>=8&&a<=23)||a=31 then Z4(ce(e+3),b)else b;let d:=if a=8 then Z4(ce(e+4),c)else c;Z4(ce(e+5),d)
-def Zd(e,c,b):=if e=0 then 0 else let d:=ce(e);let f:=if d>=6 then Zd(ce(e+2),c,b)else 0;let g:=if d=7||(d>=8&&d<=23)||d=31 then Zd(ce(e+3),c,b)else 0;let h:=if d=8 then Zd(ce(e+4),c,b)else 0;let a:=if d=6&&ce(e+7)!=0 then ZX(e,ce(e+7),c,b)else false;Zd(ce(e+5),c,b)
+def Zd(e,c,b):=if e=0 then 0 else let d:=ce(e);let f:=if d>=6 then Zd(ce(e+2),c,b)else 0;let g:=if d=7||(d>=8&&d<=23)||d=31 then Zd(ce(e+3),c,b)else 0;let h:=if d=8 then Zd(ce(e+4),c,b)else 0;let a:=d=6&&ce(e+7)!=0&&ZX(e,ce(e+7),c,b);Zd(ce(e+5),c,b)
 def Zf(d,e):=if d=0 then 0 else let a:=if ce(d)<=2&&ce(d+13)=0&&ce(d+15)=0 then(let c:=Z4(ce(d+6),0);let b:=rtStore(e,if c<340 then 340-c else 0);Zd(ce(d+6),d,e))else 0;Zf(ce(d+7),e)
 def foldSystemAll(d):=let a:=rtRoot()+alloc(1)*8;let b:=Zf(d,a);Zf(d,a)

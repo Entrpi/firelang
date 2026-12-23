@@ -24,7 +24,7 @@ def double(x: u64): u64 := x *% 2
 ### 1:5 [--linux-x64] standalone main must be a 0-argument u64 definition without requires or throws
 def main(): bool := true
 
-### 2:1 [--linux-arm64] map evaluations require Apple Silicon
+### 2:1 [--linux-arm64] map evaluations require the Apple backend
 def square(x: u64): u64 := x *% x
 #eval range(10).map(square)
 

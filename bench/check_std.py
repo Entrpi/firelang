@@ -157,7 +157,7 @@ REJECTED = [
     ('partial def main() : u64 := print("hi")', "1:29: missing service in caller's uses list", 'uses [Io]'),
     ('def f(s: Bytes) : u64 := number(s, 0)\ntheorem t(s: Bytes) : f(s) < 5 := by decide', '2:23: a theorem, a contract or a package cannot call `f`', 'always ends'),
     ('def even(x: u64) : bool := if x = 0 then true else odd(x - 1)\ndef odd(x: u64) : bool := if x = 0 then false else even(x - 1)', '2:52: functions cannot call each other in a circle', 'one function with a loop'),
-    ('def f(x: u64) : u64 := x;\ndef main() : u64 := f(1)', '2:1: `def` begins a definition, but the one before it is not complete', 'a ; or an operator too much'),
+    ('def f(x: u64) : u64 := let y := x;\ndef main() : u64 := f(1)', '2:1: `def` begins a definition, but the one before it is not complete', 'a ; or an operator too much'),
     ('partial def main() : u64 uses [Io] := print(5)', '1:45: expected Bytes', 'print(s: Bytes) : u64 uses [Io]'),
     ('partial def main() : u64 uses [Io] := let i := find("abc", 98); i', '1:48: too few arguments', 'find(s: Bytes, i: u64, c: u64) : u64'),
     ('partial def main() : u64 := let b := byteBuf(0); let c := push(b, 1); len(b)', '1:75: use of moved', 'takes the buffer away'),
@@ -178,9 +178,9 @@ REJECTED = [
     ('def f(b: ByteBuf): ByteBuf := { b[0] := 1; b }', '1:38: only a name can change', 'setAt(b, i, c)'),
     ('def f(s: Bytes): u64 := { let t := 0; for i in 0..=len(s) { t += 1; } t }', '1:', 'for i in 0..n goes'),
     ('def f(x: u64): u64 := { while x > 0 { x := x - 2; } x }', '1:46: cannot prove subtraction stays nonnegative', 'a -% b'),
-    ('def f(a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, k: u64): u64 := { let t := 0; for i in 0..a { t += b * c * d * e * g * h * k; } t }',
-     '1:93: this loop needs more than eight variables', 'into a function'),
-    ('partial def main() : u64 uses [Io] := print("a");', ": expected an expression, at the end of the file", 'Operators'),
+    ('def f(' + ', '.join(f'a{i}: u64' for i in range(16)) + '): u64 := { let t := 0; for i in 0..a0 { t += ' + ' *% '.join(f'a{i}' for i in range(16)) + '; } t }',
+     '1:179: this loop needs more than sixteen variables', 'into a function'),
+    ('partial def main() : u64 uses [Io] := print("a") +', ": expected an expression, at the end of the file", 'Operators'),
 ]
 
 
@@ -213,7 +213,7 @@ def words(scratch: Path) -> None:
     table = guide[guide.index('| For |'):]
     unknown = [x for x in re.findall(r'(\w+)\(', table[:table.index('\n\n')]) if x not in names]
     assert not unknown, f'std/guide.md names functions that do not exist: {unknown}'
-    results = [b'sum 42, lines 2\n', b'12 1\n30 1\na 1\nb 2\n']
+    results = [b'1: b 12 a\n2: b 30\nsum 42\n', b'12 1\n30 1\na 1\nb 2\n']
     assert len(codes) == len(results)
     for text, result in zip(codes, results):
         (scratch / 'guide.fire').write_text(text)

@@ -94,7 +94,7 @@ partial def digits(s: Bytes, i: u64, x: u64) : u64 throws [BadDigit(u64)] :=
 def main() : u64 uses [Io] :=
   let x := try digits("12x", 0, 0) catch BadDigit(k) then 100 + k % 100;
   let y := try digits("12", 0, 0) catch _ then return eprint("no number\n");
-  print(push(pushNumber(byteBuf(0), x +% y), '\n'))
+  print(f"{x +% y}\n")
 ```
 
 The native compiler checks a closed list of up to 32 distinct error names per definition returning `u64`, `bool`, `nat` or an owned `Buffer`. Borrowed views and slices still cannot escape. An error declared as `Name(u64)` carries a number: `throw Name(x)`, and `catch Name(k) then ...` binds it. Such a definition returns `u64` or `bool`. Put `throws` after `uses`, before contracts. `throw` is a return expression; `ensures` constrains successes only. A bare call must be proved unable to fail on that path, as in `half`. Otherwise use `try f(...)` with one `catch Name then expression` per handled case. At a return or `let x := try f(...); rest`, uncaught errors propagate only if declared by the caller. A handler gives the value of the call: after `let x := try f(...) catch Bad then 0; rest`, `x` is 0 and `rest` runs. `catch Bad then return e` leaves the function with `e` instead. `catch _` handles every error without a handler of its own. (Up to 0.0.3.12 a handler in the `let` form always left the function; add `return` to keep that.) A nested call cannot implicitly return from an arbitrary subexpression. Unknown or duplicate cases and unused error declarations are rejected. An inconclusive proof never excuses a missing case.
@@ -171,16 +171,27 @@ def digits(s: Bytes) : u64 := {
 | `push(b, 1);` | changes `b`: a call that takes a `ByteBuf` first and returns one gives it back to the same name |
 | `if c { } else if d { } else { }` | without a value; `if c then a else b` is a value |
 | `while c { }` | |
+| `for line in lines(s) { }` | every line without its `\n`, as a part of `s`; also `words(s)`, and `split(s, c)` for the parts between the bytes `c` |
+| `for x in items(xs) { }` | every number of a list; `bytes(s)`: every byte of a text |
+| `let a, b := words(s);` | names the first words; also `split(s, c)`, `lines(s)`, `items(xs)` and `bytes(s)`. What is not there is `""` or 0, what is left over is ignored |
 | `for i in a..b { }` | `i` from `a` to `b - 1`; `b` is read once; `i += 1;` in the body skips one |
 | `break;` `continue;` `return e;` `throw E;` | `return` and `throw` leave the function |
 | `s += try f(x);` | a `try` may stand inside of a value; without `catch`, its error leaves the function |
 
+`f"{n}: {name}\n"` builds a text: a new `ByteBuf` with the parts one after the other. A value in braces is a `u64`, which is written in decimal, or `Bytes` or a `ByteBuf`. A width follows a colon: `{n:6}` puts spaces in front of a number, `{n:06}` zeros, and `{name:20}` puts spaces behind a text. `{{` and `}}` stand for braces. `append(b, f"...")` writes the parts to `b` without a buffer in between.
+
 There are no variables underneath. The compiler turns each loop into a `partial def` that calls itself, an assignment into a `let` that uses the name again, and an `if` with blocks into one value for each name that it changes ([`bootstrap/stmt.fire`](../bootstrap/stmt.fire)). Proofs, ownership and the code generators work on that, so everything on this page about loops as definitions holds for these as well. What follows from it:
 
 - Inside a loop the solver knows its condition, the tests around the place, and what held for names that the loop does not change. `for i in a..b` gives `a <= i && i < b`. Behind `while c` it knows that `c` is false, if `c` compares names, numbers and lengths and neither `break` nor `return` leaves the loop.
-- A name that only goes up by one, `let j := i; while j < len(s) && ... { j += 1; }`, stays between its start and the limit. So `s[i..j]` needs no test behind the loop. For other facts about a changed name, test it, or write the loop as a definition with `requires` and `ensures`.
-- A loop can use eight names from outside of it, among them those that it changes. Put a part of a larger loop into a function.
+- About a name that the loop changes, the compiler finds these facts by itself, and the solver proves them:
+  - a counter that goes up stays between its start and the limit: `let j := i; while j < len(s) && ... { j += 1; }`. So `s[i..j]` needs no test behind the loop. Steps of more than one need the room in the test: `while i + 1 < len(s) { ... i += 2; }`;
+  - a counter that goes down, `while i > 0 { i -= 1; ... }`, stays below its start;
+  - a name that only gets values with a ceiling, like `a = (a + x) % 65521;` or `c & 255`, stays below it;
+  - two ends that move towards each other, `while i < j`, and binary search with `(lo + hi) / 2`, stay between their starts.
+- The limit of a `for` is known in its body, `for j in i..i + w` behind a test `i + w <= n`, and so are the length of a text such as `let d := "0123456789abcdef";` and that `max(w, 1)` is not 0. For other facts about a changed name, test it, or write the loop as a definition with `requires` and `ensures`. The programs in [`tests/language/bounds.fire`](../tests/language/bounds.fire) show what is proved, and [`rejected/bounds.txt`](../tests/language/rejected/bounds.txt) what is not.
+- A loop can use sixteen names from outside of it, among them those that it changes, and a function can have sixteen parameters. Up to eight they stay in registers; put the inner part of a larger loop that has to be fast into a function.
 - A part of a text (`Bytes`) cannot be changed in a loop. Keep the numbers `i` and `j`, and take `s[i..j]` inside.
+- `for line in lines(s)` is a `while` loop with `lineEnd`, `words` with `skipSpace` and `wordEnd`, `split` with `find`. `for x in items(xs)` asks for `count(xs)` in every round, so it also visits what the body appends to `xs`.
 - `fire explain` shows the plan of a loop like that of a definition.
 - `fire lint`, `fire wasm` and `fire verify` are separate tools in Python. They read the form with expressions only, no statements in braces.
 

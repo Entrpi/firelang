@@ -237,3 +237,8 @@ def firstStep(n: u64, y: u64) : u64 throws [One] := { let s := 1; for i in n..9 
 #eval try firstStep(2, 5) catch One then 1000  -- = 25
 #eval try firstStep(4, 5) catch One then 1000  -- = 40
 #eval try firstStep(9, 5) catch One then 1000  -- = 1
+-- What a throw carries can call functions that nothing else calls, also ones that come later.
+def carries(p: u64) : u64 throws [Low(u64)] := if p < 9 then throw Low(max(p, 1) +% laterOne(p)) else p
+def laterOne(p: u64) : u64 := p *% 10
+#eval try carries(4) catch Low(k) then k  -- = 44
+#eval try carries(9) catch Low(k) then k  -- = 9

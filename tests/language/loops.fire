@@ -450,3 +450,26 @@ def emptyRest(b: bool) : u64 := { let xs := byteBuf(0); let n := 0; if b { n := 
 -- The limit of a for is taken once, even if its name changes in the body.
 def once(n: u64) : u64 := { let k := n; let s := 0; for i in 0..k { k -= 1; s += 1; } s *% 10 +% k }
 #eval once(8)  -- = 80
+-- Up to sixteen names, and as many results.
+def eleven(n: u64, q: u64) : u64 := {
+  let a := 1; let b := 2; let c := 3; let d := 4; let e := 5; let g := 6; let h := 7; let i := 8; let j := 9; let k := 10; let l := 11;
+  for z in 0..n {
+    a += 1; b += a; c += b; d += c; e += d; g += e; h += g; i += h; j += i; k += j; l += k;
+    if z = q { return l *% 1000 +% a; }
+  }
+  a +% b *% 3 +% c *% 5 +% d *% 7 +% e *% 11 +% g *% 13 +% h *% 17 +% i *% 19 +% j *% 23 +% k *% 29 +% l *% 31
+}
+#eval eleven(3, 9)  -- = 83570
+#eval eleven(3, 1)  -- = 298003
+#eval eleven(0, 1)  -- = 1292
+-- A second loop with the same counter, behind one that gives back two values.
+def loopTwice(n: u64) : u64 := {
+  let a := 0;
+  let b := 0;
+  for p in 0..n { a := p; b += p; }
+  let t := 0;
+  for p in 0..n { t += p *% p; }
+  a *% 10000 +% b *% 100 +% t
+}
+#eval loopTwice(5)  -- = 41030
+#eval loopTwice(0)  -- = 0

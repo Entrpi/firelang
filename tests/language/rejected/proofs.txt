@@ -91,3 +91,15 @@ def f(n: u64): u64 := {
   }
   s
 }
+
+### 1:88 cannot prove byteBufSlice bounds: lo <= hi <= len
+def f(p: u64, s: Bytes): u64 := { if p > 1 && len(s) > 9 { let a := s[0..3]; let b := a[0..4]; } p }
+
+### 1:88 cannot prove byte slice index < length
+def f(s: Bytes): u64 := { let k := 0; if len(s) > 9 { let a := s[0..3]; k = len(a); } s[k] }
+
+### 1:120 cannot prove byte slice index < length
+def f(p: u64, s: Bytes): u64 := { let k := 0; if p > 9 && len(s) > 3 { let a := s[0..3]; k = len(a); } if p > 9 { p = s[k]; } p }
+
+### 1:56 cannot prove byteBufSlice bounds: lo <= hi <= len
+def f(p: u64, s: Bytes): u64 := { if p > 1 { let a := s[0..3]; let b := a[0..3]; } p }

@@ -2,19 +2,19 @@
 -- a function name or observed inputs. In the recursive arm q<y<=2^32,
 -- so q+y cannot wrap even without externally checked contracts.
 def rootRef(e,binder):bool:=ce(e)=5&&ce(e+6)=1&&ce(e+7)=binder
-def rootNum(e,value):bool:=ce(e)=1&&ce(e+6)=1&&aA(ce(e+1))=value
-def roPai(e,op,a,b):bool:=if ce(e)!=op&&woExc(ce(e))!=op then false else let x:=ce(e+2);let y:=ce(e+3);ce(x)=5&&ce(x+6)=1&&ce(y)=5&&ce(y+6)=1&&woPIs(ce(e),ce(x+7),ce(y+7),op,a,b)
+def rootNum(e,value):bool:=ce(e)=1&&ce(e+6)=1&&eN(e)=value
+def roPai(e,op,a,b):bool:=!(ce(e)!=op&&woExc(ce(e))!=op)&& let x:=ce(e+2);let y:=ce(e+3);ce(x)=5&&ce(x+6)=1&&ce(y)=5&&ce(y+6)=1&&woPIs(ce(e),ce(x+7),ce(y+7),op,a,b)
 -- Propagate an inclusive range down the initial-guess tree. At every leaf,
 -- the guess must cover the entire interval. Avoid squaring 2^32 in a u64.
-def roBou(e,x,low,high):bool:=if ce(e+6)!=1 then false else if ce(e)=1 then(let y:=aA(ce(e+1));y=4294967296||(y<=4294967295&&y*y>=high))else if ce(e)!=8 then false else let a:=spCut(ce(e+2),x);a>low&&a<=high&&roBou(spArm(e,true),x,low,a-1)&&roBou(spArm(e,false),x,a,high)
+def roBou(e,x,low,high):bool:=ce(e+6)=1&& if ce(e)=1 then(let y:=eN(e);y=4294967296||(y<=4294967295&&y*y>=high))else ce(e)=8&& let a:=spCut(ce(e+2),x);a>low&&a<=high&&roBou(spArm(e,true),x,low,a-1)&&roBou(spArm(e,false),x,a,high)
 -- Both calls must pass (n, y, n/y) to the same pure helper.
-def rootCall(e,fn,n,y):bool:=if ce(e)!=6||ce(e+7)!=fn then false else let a:=ce(e+2);let b:=ce(a+5);let c:=ce(b+5);rootRef(a,n)&&rootRef(b,y)&&roPai(c,13,n,y)&&ce(c+5)=0
-def rootStep(fn):bool:=if ce(fn)!=2||ce(fn+8)!=3||ce(fn+3)!=1||ce(fn+13)!=0||ce(fn+15)!=0 then false else let n:=ce(fn+2);let y:=ce(n+2);let q:=ce(y+2);if ce(n+1)!=1||ce(y+1)!=1||ce(q+1)!=1 then false else let a:=ce(fn+6);if ce(a)!=8||!roPai(ce(a+2),20,q,y)||!rootRef(ce(a+3),y)then false else let b:=ce(a+4);if ce(b)!=7 then false else let e:=ce(b+2);if ce(e)!=13||!roPai(ce(e+2),10,q,y)||!rootNum(ce(e+3),2)then false else let c:=ce(b+3);if ce(c)!=7 then false else let d:=ce(c+2);ce(d)=8&&spCut(ce(d+2),b)=1&&rootNum(spArm(d,true),1)&&rootRef(spArm(d,false),b)&&rootCall(ce(c+3),fn,n,c)
+def rootCall(e,fn,n,y):bool:=ce(e)=6&&ce(e+7)=fn&& let a:=ce(e+2);let b:=ce(a+5);let c:=ce(b+5);rootRef(a,n)&&rootRef(b,y)&&roPai(c,13,n,y)&&ce(c+5)=0
+def rootStep(fn):bool:=ce(fn)=2&&ce(fn+8)=3&&ce(fn+3)=1&&ce(fn+13)=0&&ce(fn+15)=0&& let n:=ce(fn+2);let y:=ce(n+2);let q:=ce(y+2);ce(n+1)=1&&ce(y+1)=1&&ce(q+1)=1&& let a:=ce(fn+6);ce(a)=8&&roPai(ce(a+2),20,q,y)&&rootRef(ce(a+3),y)&& let b:=ce(a+4);ce(b)=7&& let e:=ce(b+2);ce(e)=13&&roPai(ce(e+2),10,q,y)&&rootNum(ce(e+3),2)&& let c:=ce(b+3);ce(c)=7&& let d:=ce(c+2);ce(d)=8&&spCut(ce(d+2),b)=1&&rootNum(spArm(d,true),1)&&rootRef(spArm(d,false),b)&&rootCall(ce(c+3),fn,n,c)
 -- For x>=2, floor((y+floor(x/y))/2) stays at least floor(sqrt(x)).
 -- It decreases while y exceeds that root, then the helper returns y.
-def rootMatches(d):bool:=let x:=ce(d+2);let a:=ce(d+6);if ce(a)!=8||spCut(ce(a+2),x)!=2||!rootRef(spArm(a,true),x)then false else let y:=spArm(a,false);if ce(y)!=7 then false else let b:=ce(y+3);if ce(b)!=6||ce(b+7)=0 then false else let fn:=ce(b+7);rootCall(b,fn,x,y)&&rootStep(fn)&&roBou(ce(y+2),x,2,18446744073709551615)
+def rootMatches(d):bool:=let x:=ce(d+2);let a:=ce(d+6);ce(a)=8&&spCut(ce(a+2),x)=2&&rootRef(spArm(a,true),x)&& let y:=spArm(a,false);ce(y)=7&& let b:=ce(y+3);ce(b)=6&&ce(b+7)!=0&& let fn:=ce(b+7);rootCall(b,fn,x,y)&&rootStep(fn)&&roBou(ce(y+2),x,2,18446744073709551615)
 -- ARM64 binary64 conversion and sqrt introduce less than 2^-18 absolute
 -- error in the root (root<=2^32). Rounding to nearest integer therefore
 -- gives the floor or one above it. Check with integer arithmetic, treating
 -- 2^32 separately because its square would wrap. SBC subtracts !carry.
-def rootFunction(d):bool:=if!rootMatches(d)then false else if aO()then xRoot()else let a:=put(d+10,pc());let b:=emit(2657288192);let c:=emit(509722624);let e:=emit(2657157121);let f:=emit(2600565794);let g:=emit(4066377791);let h:=emit(4198629376);let i:=emit(3659464736);let j:=emit(3596551104);true
+def rootFunction(d):bool:=rootMatches(d)&& if aO()then xRoot()else let a:=put(d+10,pc());let b:=emit(2657288192);let c:=emit(509722624);let e:=emit(2657157121);let f:=emit(2600565794);let g:=emit(4066377791);let h:=emit(4198629376);let i:=emit(3659464736);let j:=emit(3596551104);true

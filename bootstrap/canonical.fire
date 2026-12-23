@@ -19,7 +19,7 @@ def woDif(test,yes,no):=if ce(test)<17||ce(test)>20||(ce(yes)!=11&&ce(no)!=11)th
 -- First put the literal on the right. For >= and > the lower interval
 -- is the else arm. Never turn an inclusive MAX into a wrapped boundary.
 def spRel(guard):=if ce(ce(guard+2))=1 then woExc(ce(guard))else ce(guard)
-def spCut(guard,binder):=if ce(guard)<17||ce(guard)>20 then 0 else let a:=ce(guard+2);let c:=ce(guard+3);let x:=if ce(a)=1 then c else a;let k:=if ce(a)=1 then a else c;if ce(x)!=5||ce(x+6)!=1||ce(x+7)!=binder||ce(k)!=1||ce(k+6)!=1 then 0 else let b:=aA(ce(k+1));let op:=spRel(guard);if op=17||op=20 then b else if b=18446744073709551615 then 0 else b+1
+def spCut(guard,binder):=if ce(guard)<17||ce(guard)>20 then 0 else let a:=ce(guard+2);let c:=ce(guard+3);let x:=if ce(a)=1 then c else a;let k:=if ce(a)=1 then a else c;if ce(x)!=5||ce(x+6)!=1||ce(x+7)!=binder||ce(k)!=1||ce(k+6)!=1 then 0 else let b:=eN(k);let op:=spRel(guard);if op=17||op=20 then b else if b=18446744073709551615 then 0 else b+1
 -- Call only for a validated split. Keep the two subtrees attached to
 -- their original intervals even when the predicate has reversed polarity.
 def spArm(branch,lower:bool):=let a:=spRel(ce(branch+2))<=18;if a=lower then ce(branch+3)else ce(branch+4)

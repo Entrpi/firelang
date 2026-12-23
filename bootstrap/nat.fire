@@ -7,7 +7,7 @@ def cgNumber(t,dst):=if dst>=16384 then imm(dst-16384,aA(t))else if dst<4096 the
 -- A decimal literal shorter than 20 bytes fits unsigned long on LP64 only.
 -- Use GMP's *_ui entry points without allocating a temporary mpz_t.
 def cgSmallNat(e):bool:=let b:=ce(e+3);!b5()&&ce(e)>=10&&ce(e)<=20&&ce(b)=1&&ce(b+6)=3&&ce(ce(b+1)+1)<20
-def cgNatArg(b,reg,small:bool):=if small then imm(reg,aA(ce(b+1)))else aE(reg,b6(b))
+def cgNatArg(b,reg,small:bool):=if small then imm(reg,eN(b))else aE(reg,b6(b))
 def cgNatOp(op,dst,a,b,small:bool):=if op>=15 then let x:=aE(0,a);let y:=cgNatArg(b,1,small);let c:=eXt(if small then"__gmpz_cmp_ui"else"__gmpz_cmp");
 -- sxtw x0,w0
 let d:=emit(2470476800);

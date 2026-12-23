@@ -22,7 +22,7 @@ FUZZ = [sys.executable, '-B', ROOT / 'bench/fuzz_loops.py']
 
 # (name, code, broken code). xlRx also restores the names, but no loop is known that needs it: its callers do so too.
 BROKEN = [
-    ('the names keep the registers they had in the first arm', 'let o:=xlEx(xl3(e),i);let r:=xlRs(S);if!o', 'let o:=xlEx(xl3(e),i);let r:=0;if!o'),
+    ('the names keep the registers they had in the first arm', 'let o:=xlEx(xl3(e),i);let r:=xlRs(S);o&&', 'let o:=xlEx(xl3(e),i);let r:=0;o&&'),
     ('the names keep the registers of a failed attempt', '+put(248,m)+xlRs(S);0)', '+put(248,m);0)'),
     ('a test that may be skipped moves a name', 'if v=32||(S!=0&&!xlKp(ce(S+2)))then 99', 'if v=32 then 99'),
     ('a way out does not return', 'let a:=aF(0,l);let b:=xlRet();true', 'let a:=aF(0,l);true'),

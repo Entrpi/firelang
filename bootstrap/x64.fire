@@ -40,7 +40,7 @@ def xLeave():=bA(201,195)
 def xStack(e,d,c):=let a:=a3(72+d/8*4,e,(if c<128 then 68 else 132)+d%8*8);let b:=a7(36);if c<128 then a7(c)else b4(c)
 def aM(b,a):=if a>=16384 then aF(a-16384,b)else let p:=xPc();let r:=xStack(137,b,a);put(285,p)+put(286,a*16+b)+put(287,1)+put(284,xPc())
 def xLast(a):bool:=ce(284)=xPc()&&ce(286)/16=a
-def aJ(b,a):=if a>=1048576 then(let e:=a-1048576;bF(b,if ce(e)=1 then aA(ce(e+1))else 3-ce(e)))else if a>=16384 then aF(b,a-16384)else if xLast(a)then aF(b,ce(286)%16)else xStack(if a>=4096&&a<8192 then 141 else 139,b,a%4096)
+def aJ(b,a):=if a>=1048576 then(let e:=a-1048576;bF(b,if ce(e)=1 then eN(e)else 3-ce(e)))else if a>=16384 then aF(b,a-16384)else if xLast(a)then aF(b,ce(286)%16)else xStack(if a>=4096&&a<8192 then 141 else 139,b,a%4096)
 def aJx(b,a):=let r:=ce(286)%16;if xLast(a)&&ce(287)=1 then(let z:=put(250,ce(285))+put(284,0);aF(b,r))else aJ(b,a)
 def xPair(f,g):=if xLast(g)&&f!=g then(let a:=aJx(1,g);aJx(0,f))else let a:=aJx(0,f);aJx(1,g)
 def xSaveCS():=let a:=aM(3,24);let b:=aM(12,32);let c:=aM(13,40);let d:=aM(14,48);if!aP()then 0 else(let e:=aM(6,56);aM(7,64))

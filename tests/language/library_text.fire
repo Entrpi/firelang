@@ -139,3 +139,9 @@ def highByte(c: u64) : u64 := compare(push(byteBuf(0), c), "a")
 #eval hash("ab") != hash("ba") -- = true
 def partHash(s: Bytes) : bool := if len(s) >= 5 then hash(s[1..5]) = hash("fire") else false
 #eval partHash("afirez") -- = true
+-- pushZeros and pushText, the functions behind {n:05} and {s:5}.
+def zeros(x: u64, w: u64) : ByteBuf := pushZeros(byteBuf(0), x, w)
+def behind(s: Bytes, w: u64) : ByteBuf := pushText(byteBuf(0), s, w)
+#eval equal(zeros(7, 3), "007") && equal(zeros(0, 1), "0") && equal(zeros(0, 0), "0") && equal(zeros(1234, 2), "1234")  -- = true
+#eval equal(zeros(18446744073709551615, 22), "0018446744073709551615")  -- = true
+#eval equal(behind("ab", 4), "ab  ") && equal(behind("", 2), "  ") && equal(behind("abc", 2), "abc")  -- = true

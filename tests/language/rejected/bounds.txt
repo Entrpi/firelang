@@ -1,0 +1,73 @@
+The functions of bounds.fire, each wrong by one or by one test.
+
+### 1:67 cannot prove byte slice index < length
+def front(s: Bytes, t: Bytes): bool := { for i in 0..len(t) { if s[i] != t[i] { return false; } } true }
+
+### 1:122 cannot prove byte slice index < length
+def back(s: Bytes, t: Bytes): bool := { let n := len(s); let m := len(t); if m > n { return false; } for i in 0..m { if s[n - m + i + 1] != t[i] { return false; } } true }
+
+### 1:150 cannot prove byte slice index < length
+def find(s: Bytes, t: Bytes): u64 := { let n := len(s); let m := len(t); if m > n { return n; } for i in 0..n - m + 1 { let j := 0; while j <= m && s[i + j] = 1 { j += 1; } if j = m { return i; } } n }
+
+### 1:85 cannot prove byte slice index < length
+def falls(s: Bytes): u64 := { let c := 0; let i := 0; while i < len(s) { if s[i] > s[i + 1] { c += 1; } i += 1; } c }
+
+### 1:80 cannot prove byte slice index < length
+def pairs2(s: Bytes): u64 := { let c := 0; let i := 0; while i != len(s) { if s[i] = 1 { c += 1; } i += 2; } c }
+
+### 1:84 cannot prove byte slice index < length
+def turned(s: Bytes): u64 := { let c := 0; let i := len(s); while i > 0 { c = c ^ s[i]; i = i - 1; } c }
+
+### 1:80 cannot prove byte slice index < length
+def same(s: Bytes): bool := { let n := len(s); for i in 0..n / 2 { if s[i] != s[n - i] { return false; } } true }
+
+### 1:86 cannot prove byte slice index < length
+def ends(s: Bytes): bool := { let i := 0; let j := len(s); while i < j { if s[i] != s[j] { return false; } j -= 1; i += 1; } true }
+
+### 1:86 cannot prove byte slice index < length
+def away(s: Bytes): bool := { let i := 0; let j := len(s); while i < j { j -= 1; if s[i] != s[j] { return false; } j += 2; } true }
+
+### 1:95 cannot prove byte slice index < length
+def partner(s: Bytes, t: u64): u64 := { let i := 0; let j := len(s); while i <= j { let x := s[i] + s[j - 1]; if x < t { i += 1; } else { j -= 1; } } 0 }
+
+### 1:124 cannot prove byte slice index < length
+def firstFrom(s: Bytes, x: u64): u64 := { let lo := 0; let hi := len(s) + 1; while lo < hi { let mid := (lo + hi) / 2; if s[mid] < x { lo = mid + 1; } else { hi = mid; } } lo }
+
+### 1:121 cannot prove byte slice index < length
+def firstFrom(s: Bytes, x: u64): u64 := { let lo := 0; let hi := len(s); while lo <= hi { let mid := (lo + hi) / 2; if s[mid] < x { lo = mid + 1; } else { hi = mid; } } lo }
+
+### 1:105 cannot prove addition fits u64
+def firstFrom(s: Bytes, x: u64): u64 := { let lo := 0; let hi := len(s); while lo < hi { let mid := (lo + hi) / 2; if s[mid] < x { lo = mid + 1; } else { hi = hi + mid; } } lo }
+
+### 1:45 cannot prove addition fits u64
+def anyMiddle(lo: u64, hi: u64): u64 := (lo + hi) / 2
+
+### 1:92 cannot prove byte slice index < length
+def runs(s: Bytes): u64 := { let c := 0; let i := 0; while i < len(s) { let j := i; while s[j] = s[i] { j += 1; } i = j; c += 1; } c }
+
+### 1:103 cannot prove byte slice index < length
+def twins(s: Bytes): u64 := { let n := len(s); let c := 0; for i in 0..n { for j in i..n { if s[i] = s[j + 1] { c += 1; } } } c }
+
+### 1:98 cannot prove divisor is nonzero
+def share(n: u64, w: u64): u64 := { let k := min(w, 1); let t := 0; for i in 0..n % 100 { t += i / k; } t }
+
+### 1:115 cannot prove divisor is nonzero
+def share2(n: u64, w: u64): u64 := { let k := if w = 1 { 1 } else { w }; let t := 0; for i in 0..n % 100 { t += i % k; } t }
+
+### 1:69 cannot prove addition fits u64
+def check(s: Bytes): u64 := { let a := 1; for x in bytes(s) { a = a + x * 1000000; } a }
+
+### 1:94 cannot prove byte slice index < length
+def hexa(n: u64): u64 := { let c := 0; let d := "0123456789abcdef"; for i in 0..4 { c = c ^ d[(n >> (12 - i * 4)) & 31]; } c }
+
+### 1:101 cannot prove byte slice index < length
+def names(s: Bytes): u64 := { let t := "aeiou"; let c := 0; for x in bytes(s) { for i in 0..6 { if t[i] = x { c = i; } } } c }
+
+### 1:123 cannot prove byte slice index < length
+def window(s: Bytes, i: u64): u64 := { let t := 0; let n := len(s); if i < n && i + 3 <= n { for j in i..i + 4 { t = t ^ s[j]; } } t }
+
+### 1:112 cannot prove byte slice index < length
+def apart(s: Bytes, k: u64): u64 := { let c := 0; if k > len(s) { return 0; } for i in 0..len(s) - k + 1 { if s[i] = s[i + k] { c += 1; } } c }
+
+### 1:138 cannot prove byte slice index < length
+def middle(s: Bytes, a: u64, b: u64): u64 := { let c := 0; if b > len(s) || a > b { return 0; } let m := b - a; for i in 0..m { c = c ^ s[b - i]; } c }

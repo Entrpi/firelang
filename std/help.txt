@@ -55,15 +55,15 @@ The same buffer is written and read in one call. Take what you read out with a l
 ? cannot alias a Mut
 Use it directly as an argument: Io.read(0, byteBufMut(b, 0, 100)).
 ? cannot escape
-A part of a buffer (Bytes) cannot be returned. Return the numbers i and j, or copy it: append(byteBuf(0), s).
+A part of a buffer (Bytes) cannot be returned. Return the numbers i and j, or copy it: return f"{s}";.
 ? give this ByteBuf a name
 Write let b := ...; before the call and pass b. If the branches of an `if` are a text and a new buffer, make both a
-buffer: append(byteBuf(0), "text").
+buffer: f"text".
 ? expected Bytes
 Bytes is a text "abc", a part s[i..j], or a ByteBuf with a name. A number becomes text with
 pushNumber(byteBuf(0), x).
 ? expected ByteBuf
-A ByteBuf is made by byteBuf(0), push, append and others. To make one from a text: append(byteBuf(0), "abc").
+A ByteBuf is made by byteBuf(0), push, append and others. To make one from a text: f"abc" or f"{s}".
 ? expected u64
 u64 is the only number type for most purposes. A bool becomes a number with: if b then 1 else 0.
 ? expected bool
@@ -103,9 +103,14 @@ b[i] cannot stand on the left. setAt(b, i, c); changes a byte and setItem(xs, i,
 for i in 0..n goes from 0 to n - 1.
 ? expected 'in'
 ? expected '..'
-for i in 0..count(xs) { ... }: from the first number up to, not including, the second.
-? more than eight variables of the function
-A loop can use eight names from outside of it. Move a part of the loop into a function, or keep some of the numbers
+? expected lines(s), words(s)
+for i in 0..count(xs) { ... } goes from the first number up to, not including, the second. for line in lines(s) { ... },
+words(s) and split(s, ',') go through the parts of a text, bytes(s) through its bytes, items(xs) through a list of numbers.
+let name, amount := words(line); names the first parts.
+? in a text with f in front
+f"{n}: {name}\n" puts values into a text, also {n:6}, {n:02} and {name:20}. {{ and }} are single braces.
+? more than sixteen variables of the function
+A loop can use sixteen names from outside of it. Move a part of the loop into a function, or keep some of the numbers
 in a list: setItem(st, 0, x);.
 ? the loop cannot give
 A part of a text ends with the loop. Keep the numbers i and j, and write s[i..j] behind the loop.
@@ -174,7 +179,7 @@ Contracts and theorems can use numbers, comparisons, len, s[i] and calls of plai
 ? unknown escape
 ? unterminated string
 Escapes: \n \t \r \0 \\ \" and \' for a character. A text ends on the same line.
-? at most eight parameters
+? at most sixteen parameters
 Keep some of the numbers in a list (ByteBuf) and pass that.
 ? use double quotes for text
 A character is one byte: 'a' or '\n'. For a text write "ab".
@@ -202,9 +207,9 @@ Every ( needs its ). Between two values an operator or a comma may be missing.
 ? unknown service
 For input, output and files write uses [Io]. That covers print, eprint and readStdin.
 = println printLine puts printf putStrLn writeLine printLn
-print("text\n") writes a text. For a number: print(push(pushNumber(byteBuf(0), x), '\n')).
+print("text\n") writes a text. With values: print(f"{x} {name}\n").
 = printNumber printU64 printInt printNat putU64 printNum print_u64
-print(push(pushNumber(byteBuf(0), x), '\n'))
+print(f"{x}\n")
 = readLine getLine readln read_line gets input stdinReadLine
 let s := readStdin(); then lineEnd(s, i) is the end of the line at i, and s[i..lineEnd(s, i)] is its text.
 = stdin getStdin readAllStdin stdinReadAll readBytes readInput readAll read io.stdin stdinBytes readByte getByte std.stdin
@@ -212,13 +217,14 @@ let s := readStdin(); reads all of standard input into a ByteBuf. len(s) is its 
 = write putStr stdout writeStdout output writeBytes
 print(s) writes a text or a ByteBuf to standard output, eprint(s) to standard error.
 = toString str itoa show format repr numToString u64ToString natToString intToString
-pushNumber(b, x) adds the number x in decimal to the ByteBuf b. pushSigned, pushHex and pushPadded are there too.
+f"{x}" is the number x as text, f"{x:6}" with at least 6 places, append(b, f"{x}\n"); adds it to the ByteBuf b.
+pushSigned(b, x) and pushHex(b, x, digits) write it signed and in hexadecimal.
 = parseInt atoi strtol toNat toInt parseU64 parse int
 number(s, i) is the value of the digits at i. numbers(s) is the list of all numbers in s. parseNumber(s) throws
 BadNumber(i) if s is not a number.
 = split words lines splitLines tokenize fields
-There is no list of texts. Go through s with i: i := skipSpace(s, i); let e := wordEnd(s, i); the word is s[i..e].
-For lines: let e := lineEnd(s, i); and the next line starts at e + 1.
+There is no list of texts, but loops: for line in lines(s) { ... }, for w in words(s) { ... } and
+for field in split(s, ',') { ... }. Each is a part of s.
 = substring substr sub_string
 s[i..j] is the part from i up to j.
 = concat cat join strcat extend appendBytes append_slice

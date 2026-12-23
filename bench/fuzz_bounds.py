@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Loops that index directly, with one to three tokens changed by chance.
+
+The compiler finds facts about loops by itself (bootstrap/stmt.fire). A wrong fact would accept a program that reads
+outside of a text or overflows. So each changed program runs in the small interpreter below, with many inputs. If one of
+them leaves the bounds, overflows or divides by 0, the compiler has to refuse the program. If it accepts the program,
+its results have to be those of the interpreter.
+
+  python3 bench/fuzz_bounds.py --seed 1 --count 2000 [--arm64]
+"""
+import argparse
+import random
+import re
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from fuzz_statements import ROOT, run
+
+M = 2**64 - 1
+SEEDS = '''
+def f(s: Bytes, p: u64, q: u64): u64 := { let i := 0; let t := 0; while i + 1 < len(s) { if s[i] > s[i + 1] { t += 1; } i += 1; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let t := 0; let i := len(s); while i > 0 { i -= 1; t = t *% 31 +% s[i]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let n := len(s); for i in 0..n / 2 { if s[i] != s[n - 1 - i] { return i; } } n }
+def f(s: Bytes, p: u64, q: u64): u64 := { let i := 0; let j := len(s); while i < j { j -= 1; if s[i] != s[j] { return 0; } i += 1; } i +% j }
+def f(s: Bytes, p: u64, q: u64): u64 := { let i := 0; let j := len(s); while i < j && s[i] = p { i += 1; } while j > i && s[j - 1] = p { j -= 1; } i *% 100 +% j }
+def f(s: Bytes, p: u64, q: u64): u64 := { let i := 0; let j := len(s); while i + 1 < j { let x := s[i] + s[j - 1]; if x = p { return i; } if x < p { i += 1; } else { j -= 1; } } j }
+def f(s: Bytes, p: u64, q: u64): u64 := { let lo := 0; let hi := len(s); while lo < hi { let mid := (lo + hi) / 2; if s[mid] < p { lo = mid + 1; } else { hi = mid; } } lo }
+def f(s: Bytes, p: u64, q: u64): u64 := { let lo := 0; let hi := len(s); while lo < hi { let mid := lo + (hi - lo) / 2; if s[mid] <= p { lo = mid + 1; } else { hi = mid; } } hi }
+def f(s: Bytes, p: u64, q: u64): u64 := { let i := 0; let t := 0; while i < len(s) { let j := i; while j < len(s) && s[j] = s[i] { j += 1; } t = t *% 10 +% (j - i); i = j; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let n := len(s); let t := 0; for i in 0..n { for j in i + 1..n { if s[i] = s[j] { t += 1; } } } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let n := len(s); let t := 0; if p > n { return 7; } for i in 0..n - p + 1 { for j in i..i + p { t = t *% 3 +% s[j]; } } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let t := 0; let n := len(s); if p < n && p + 3 <= n { for j in p..p + 3 { t = t *% 1000 +% s[j]; } } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let t := 0; if p > len(s) { return 0; } for i in 0..len(s) - p { if s[i] = s[i + p] { t += 1; } } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let t := 0; if q > len(s) || p > q { return 0; } let m := q - p; for i in 0..m { t = t *% 7 +% s[q - 1 - i]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let k := max(p, 1); let t := 0; for i in 0..q % 9 { t += i / k; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let k := if p = 0 { 1 } else { p }; let t := 0; for i in 0..q % 9 { t += i % k; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let a := 1; let b := 0; for x in bytes(s) { a = (a + x) % 65521; b = (b + a) % 65521; } b * 65536 + a }
+def f(s: Bytes, p: u64, q: u64): u64 := { let d := "0123456789abcdef"; let t := 0; for i in 0..4 { t = t *% 7 +% d[(p / 16) % 16]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let d := "abcde"; let t := 0; for x in bytes(s) { for i in 0..5 { if d[i] = x { t = i; } } } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let n := min(len(s), p); let i := 0; while i < n && s[i] != q { i += 1; } i }
+def f(s: Bytes, p: u64, q: u64): u64 := { let i := 0; let k := 0; let t := 0; while i < len(s) && k < 3 { if s[i] > p { k += 1; t += s[i]; } i += 1; } t +% k * 10 }
+def f(s: Bytes, p: u64, q: u64): u64 := { let t := 0; let i := p; let n := len(s); while i < n { t = t ^ s[i]; i += 2; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let z := 7; let t := 0; for i in 0..3 { for x in bytes(s) { z = x % 5; } t = t *% 3 +% z; } z +% t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let t := 0; let i := len(s); let j := i; while i > 0 { i -= 1; if s[i] = p { j = i; } } for k in j..len(s) { t += 1; } t }
+'''.strip().split('\n')
+
+
+class Bad(Exception):
+    """The program leaves the bounds, overflows or divides by 0."""
+
+
+class Long(Exception):
+    """The program runs too long to be judged."""
+
+
+class Return(Exception):
+    """`return` with its value."""
+
+
+TOKEN = re.compile(r'\s*("[^"]*"|\d+|\w+|:=|\+=|-=|\+%|-%|\*%|\.\.|&&|\|\||!=|<=|>=|.)')
+LEVELS = [('||',), ('&&',), ('=', '!=', '<', '<=', '>', '>='), ('^',), ('+', '-', '+%', '-%'), ('*', '/', '%', '*%')]
+
+
+class Parser:
+    """The part of Fire that SEEDS uses, as nested tuples."""
+    def __init__(self, tokens):
+        self.t, self.i = tokens, 0
+
+    def eat(self, x=None):
+        y = self.t[self.i]
+        if x is not None and y != x:
+            raise SyntaxError(y)
+        self.i += 1
+        return y
+
+    def block(self):
+        out = []
+        self.eat('{')
+        while self.t[self.i] != '}':
+            out.append(self.statement())
+        self.eat('}')
+        return out
+
+    def statement(self):
+        a, b = self.t[self.i], self.t[self.i + 1]
+        if a in ('while', 'if'):
+            self.eat()
+            c, body, other = self.value(), self.block(), []
+            if a == 'if' and self.t[self.i] == 'else':
+                self.eat()
+                other = self.block()
+            return a, c, body, other
+        if a == 'for':
+            self.eat()
+            x = self.eat()
+            self.eat('in')
+            if self.t[self.i] == 'bytes':
+                e = self.value()
+                return 'each', x, e, self.block()
+            low = self.value()
+            self.eat('..')
+            high = self.value()
+            return 'for', x, low, high, self.block()
+        if a == 'let':
+            self.eat()
+            x = self.eat()
+            self.eat(':=')
+            s = 'let', x, self.value()
+        elif a == 'return':
+            self.eat()
+            s = 'return', self.value()
+        elif b in ('=', '+=', '-=') and re.match(r'[a-z]', a):
+            self.eat()
+            self.eat()
+            e = self.value()
+            s = 'set', a, e if b == '=' else (b[0] + '%', ('name', a), e)     # += and -= wrap
+        else:
+            return 'value', self.value()
+        self.eat(';')
+        return s
+
+    def value(self, level=0):
+        if level == len(LEVELS):
+            return self.atom()
+        x = self.value(level + 1)
+        while self.t[self.i] in LEVELS[level]:
+            op = self.eat()
+            x = op, x, self.value(level + 1)
+            if level == 2:                          # comparisons do not chain
+                break
+        return x
+
+    def atom(self):
+        a = self.eat()
+        if a == '(':
+            x = self.value()
+            self.eat(')')
+        elif a.isdigit():
+            x = 'number', int(a)
+        elif a[0] == '"':
+            x = 'text', a[1:-1].encode()
+        elif a == 'if':
+            c = self.value()
+            y, z = self.block(), (self.eat('else'), self.block())[1]
+            x = 'choose', c, y, z
+        elif self.t[self.i] == '(':
+            self.eat()
+            args = [self.value()]
+            while self.t[self.i] == ',':
+                self.eat()
+                args.append(self.value())
+            self.eat(')')
+            x = 'call', a, args
+        elif re.match(r'[a-z]\w*$', a):
+            x = 'name', a
+        else:
+            raise SyntaxError(a)
+        while self.t[self.i] == '[':
+            self.eat()
+            x = 'index', x, self.value()
+            self.eat(']')
+        return x
+
+
+class Machine:
+    """Runs what Parser returns. Every operation that Fire has to prove is tested."""
+    def __init__(self, **names):
+        self.scopes, self.steps = [names], 0
+
+    def find(self, x):
+        for d in reversed(self.scopes):
+            if x in d:
+                return d
+        raise SyntaxError(x)
+
+    def block(self, body):
+        self.scopes.append({})
+        v = 0
+        for s in body:
+            v = self.do(s)
+        self.scopes.pop()
+        return v
+
+    def do(self, s):
+        self.steps += 1
+        if self.steps > 4000:
+            raise Long
+        k = s[0]
+        if k == 'let':
+            v = self.value(s[2])
+            self.scopes[-1][s[1]] = v
+        elif k == 'set':
+            v = self.value(s[2])
+            self.find(s[1])[s[1]] = v
+        elif k == 'return':
+            raise Return(self.value(s[1]))
+        elif k == 'if':
+            self.block(s[2] if self.value(s[1]) else s[3])
+        elif k == 'while':
+            while self.value(s[1]):
+                self.block(s[2])
+                self.do(('value', ('number', 0)))
+        elif k == 'for':
+            i, high = self.value(s[2]), self.value(s[3])
+            while i < high:
+                self.scopes.append({s[1]: i})
+                self.block(s[4])
+                i = self.scopes.pop()[s[1]] + 1
+                self.do(('value', ('number', 0)))
+        elif k == 'each':
+            for x in self.value(s[2][2][0]):
+                self.scopes.append({s[1]: x})
+                self.block(s[3])
+                self.scopes.pop()
+                self.do(('value', ('number', 0)))
+        else:
+            return self.value(s[1])
+        return 0
+
+    def value(self, e):
+        k = e[0]
+        if k in ('number', 'text'):
+            return e[1]
+        if k == 'name':
+            return self.find(e[1])[e[1]]
+        if k == 'choose':
+            return self.block(e[2] if self.value(e[1]) else e[3])
+        if k == '&&':
+            return self.value(e[1]) and self.value(e[2])
+        if k == '||':
+            return self.value(e[1]) or self.value(e[2])
+        if k == 'call':
+            args = [self.value(a) for a in e[2]]
+            if e[1] == 'len':
+                return len(args[0])
+            return {'min': min, 'max': max}[e[1]](*args)
+        a, b = self.value(e[1]), self.value(e[2])
+        if k == 'index':
+            if b >= len(a):
+                raise Bad
+            return a[b]
+        if k in ('/', '%') and b == 0:
+            raise Bad
+        v = {'+': lambda: a + b, '-': lambda: a - b, '*': lambda: a * b, '/': lambda: a // b, '%': lambda: a % b,
+             '+%': lambda: a + b & M, '-%': lambda: a - b & M, '*%': lambda: a * b & M, '^': lambda: a ^ b,
+             '=': lambda: a == b, '!=': lambda: a != b, '<': lambda: a < b, '<=': lambda: a <= b,
+             '>': lambda: a > b, '>=': lambda: a >= b}[k]()
+        if not 0 <= v <= M:
+            raise Bad
+        return v
+
+
+SWAPS = [('<', '<=', '!=', '>', '>=', '='), ('+', '-'), ('+=', '-='), ('*', '/', '%'), ('min', 'max'), ('&&', '||')]
+
+
+def change(rng, tokens):
+    """One token less, more or different, behind the head of the function."""
+    t = list(tokens)
+    start = t.index('{')
+    for _ in range(rng.choice((1, 1, 1, 2, 3))):
+        i = rng.randrange(start, len(t))
+        names = sorted({x for x in t[start:] if re.match(r'[a-z]\w*$', x)} & {'i', 'j', 'k', 'n', 'p', 'q', 'lo', 'hi', 'mid', 'm', 't'})
+        x = t[i]
+        for group in SWAPS:
+            if x in group:
+                t[i] = rng.choice(group)
+        if x.isdigit():
+            t[i] = str(max(0, int(x) + rng.choice((-1, 1, 1, 2))))
+        elif x in names and t[i - 1] != 'let' and t[i - 1] != 'for':
+            t[i] = rng.choice(names + ['0', '1', '(' + x + '+1)'])
+        elif x in (')', ']', ';') and rng.random() < .3:
+            t[i] = rng.choice(('+1', '-1', '*2', '/2')) + x
+    return TOKEN.findall(' '.join(t))
+
+
+def judge(rng, program):
+    """Expected results by input, or 'bad' if an input breaks the program. None: not a program."""
+    try:
+        body = Parser(program[program.index('{'):] + ['']).block()
+        results = {}
+        for n in range(90):
+            s = bytes(rng.choice(b'abc') for _ in range(rng.choice((0, 1, 2, 3, 4, 5, 6, 9))))
+            if n % 3 == 0:
+                s = bytes(sorted(s))
+            p, q = (rng.choice((0, 1, 2, 3, 4, 5, len(s), len(s) + 1, 97, 98, 196, M - 1, M)) for _ in 'pq')
+            m = Machine(s=s, p=p, q=q)
+            try:
+                v = m.block(body)
+            except Return as r:
+                v = r.args[0]
+            except Long:
+                continue
+            if isinstance(v, (bool, bytes)):
+                return None
+            results[s, p, q] = v
+        return results
+    except Bad:
+        return 'bad'
+    except (SyntaxError, IndexError, TypeError, ValueError, KeyError):
+        return None
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    p.add_argument('--seed', type=int, default=1)
+    p.add_argument('--count', type=int, default=1000)
+    p.add_argument('--arm64', action='store_true')
+    p.add_argument('--firec', default=str(ROOT / '.fire-build/firec'))
+    a = p.parse_args()
+    std = '\n#std\n' + (ROOT / 'std/std.fire').read_text()
+
+    def one(k):
+        rng = random.Random(f'{a.seed}/{k}')
+        seed = TOKEN.findall(SEEDS[k % len(SEEDS)])
+        tokens = seed if k < len(SEEDS) else change(rng, seed)
+        want = judge(rng, tokens)
+        if want is None:
+            return None
+        text = ' '.join(tokens).replace('def f ', f'def f{k} ').replace('. .', '..')
+        r = subprocess.run([a.firec, '--check'], input=(text + std).encode(), capture_output=True)
+        return k, text, want, r.returncode, r.stderr.decode(errors='replace')
+
+    failures = refused = 0
+    broken = good = 0
+    accepted = []
+    with ThreadPoolExecutor() as pool:
+        for x in pool.map(one, range(a.count)):
+            if x is None:
+                continue
+            k, text, want, code, error = x
+            if want == 'bad':
+                broken += 1
+                if not code:
+                    failures += 1
+                    print(f'program {k} breaks, but the compiler accepts it:\n{text}')
+                continue
+            good += 1
+            if code and k < len(SEEDS):
+                failures += 1
+                print(f'program {k} is right, but the compiler refuses it: {error[:200]}')
+            elif code:
+                refused += 1
+                if not re.match(r'firec: byte \d+: (cannot prove|proof solver|expected|unknown|type|.*(u64|bool|Bytes|name|value))', error):
+                    failures += 1
+                    print(f'program {k}: {error[:300]}\n{text}')
+            elif want:
+                accepted.append((k, text, dict(list(want.items())[:6])))
+    with tempfile.TemporaryDirectory() as t:
+        for n in range(0, len(accepted), 25):
+            part = accepted[n:n + 25]
+            calls = [(f'f{k}("{s.decode()}", {p}, {q})', v) for k, _, w in part for (s, p, q), v in w.items()]
+            source = '\n'.join(x for _, x, _ in part) + '\n' + '\n'.join('#eval ' + c for c, _ in calls) + std
+            for target in ['', '--reference'] + (['--linux-arm64'] if a.arm64 else []):
+                code, out = run(a.firec, source, target, Path(t))
+                got = [int(x) for x in re.findall(r'= (\d+)$', out, re.M)]
+                if code or got != [v for _, v in calls]:
+                    failures += 1
+                    wrong = [(c, v, g) for (c, v), g in zip(calls, got) if v != g]
+                    print(f'{target or "default"}: {str(wrong or out)[:600]}')
+    print(f'{"FAIL" if failures else "OK"}: {broken} broken programs refused, {len(accepted)} of {good} others accepted, '
+          f'{failures} failures')
+    return 1 if failures else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

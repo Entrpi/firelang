@@ -8,8 +8,9 @@ def saNum(a):=let b:=if a>=10 then saNum(a/10)else 0;sys_write(2,"0123456789"+a%
 def aC(a,b):=faNam(a,b,0,0)
 def sayAt(i,b,l,s):=if i<b&&i<size()then(let n:=src(i)=10;sayAt(i+1,b,if n then l+1 else l,if n then i+1 else s))else let a:=say(" (line ");let c:=saNum(l);let d:=say(", column ");let e:=saNum(b-s+1);let f:=say("): ");sayLine(s,s)
 def sayLine(s,i):=if i<size()&&src(i)!=10 then sayLine(s,i+1)else sys_write(2,source()+s,i-s)
-def faNam(b,c,a,d):=let e:=say("firec: byte ");let f:=saNum(b);let g:=say(": ");let h:=say(c);let i:=if a=0 then 0 else let i:=say(a);say(d);let k:=if size()=0 then 0 else sayAt(0,b,1,0);let j:=sBt(rtRoot()+8*40,0,10);let l:=sys_write(2,rtRoot()+8*40,1);sys_exit(1)
-def pNo(a,b):=if ce(7)=0 then 0 else let c:=say("fire-proof ");let d:=saNum(pos(ce(a+1)));let e:=say(" ");let f:=say(b);let g:=sBt(rtRoot()+8*40,0,10);sys_write(2,rtRoot()+8*40,1)
+-- A name that the compiler made stands behind the source: the place is then 353, the last one that was checked.
+def faNam(n,c,a,d):=let b:=if n>size()then ce(353)else n;let e:=say("firec: byte ");let f:=saNum(b);let g:=say(": ");let h:=say(c);let i:=if a=0 then 0 else let i:=say(a);say(d);let k:=if size()=0 then 0 else sayAt(0,b,1,0);let j:=sBt(rtRoot()+8*40,0,10);let l:=sys_write(2,rtRoot()+8*40,1);sys_exit(1)
+def pNo(a,b):=if ce(7)=0||ce(357)!=0 then 0 else let c:=say("fire-proof ");let d:=saNum(eP(a));let e:=say(" ");let f:=say(b);let g:=sBt(rtRoot()+8*40,0,10);sys_write(2,rtRoot()+8*40,1)
 def neByt(b):=let a:=sys_calloc(1,b);if a=0 then aC(0,"out of memory")else a
 -- ce(n) reads arena cell n. Comments and docs write cell(n).
 def ce(a):=if a>=8388608 then aC(0,"invalid arena read")else rtLoad(rtRoot()+a*8)
@@ -28,6 +29,9 @@ def woDig(a,c,b):=if a=c then b else let d:=src(a);if d=95 then woDig(a+1,c,b)el
 def hexOf(c):=if digit(c)then c-48 else if 65<=c&&c<=70 then c-55 else if 97<=c&&c<=102 then c-87 else 16
 def wordHex(a,c,b):=if a=c then b else let d:=hexOf(src(a));if d=16 then wordHex(a+1,c,b)else if b>=1152921504606846976 then aC(a,"literal does not fit in u64")else wordHex(a+1,c,b*16+d)
 def aA(a):=let p:=pos(a);let c:=p+ce(a+1);if c=p then ce(a+2)else if src(p)=39 then(if src(p+1)=92 then lexEscape(src(p+2),p)else src(p+1))else if c>p+2&&src(p+1)=120 then wordHex(p+2,c,0)else woDig(p,c,0)
+-- The number that a literal E stands for, and the place of a node E in the source.
+def eN(e):=aA(ce(e+1))
+def eP(e):=pos(ce(e+1))
 def newSolver(d):=let a:=sys_Z3_mk_config();let b:=sys_Z3_mk_context(a);let c:=sys_Z3_del_config(a);put(d,b)
 def solve(b):=let c:=if ce(154)=0 then newSolver(154)else ce(154);let a:=sys_Z3_eval_smtlib2_string(c,b);if sys_strncmp(a,"unsat",5)=0&&byte(a,5)=10&&byte(a,6)=0 then 1 else if sys_strncmp(a,"sat",3)=0&&byte(a,3)=10&&byte(a,4)=0 then 2 else 0
 def reSou(d,a,b):=if a>b then aC(a,"source exceeds 512 KiB")else let c:=sys_read(0,d+a,b+1-a);if c=0 then a else if c>b+1-a then aC(a,"cannot read input")else reSou(d,a+c,b)
