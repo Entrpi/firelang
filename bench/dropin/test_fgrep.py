@@ -8,6 +8,9 @@ that these cases agree:
   -e 'a.' -e .` prints C and _ for the line "C.a._"; fgrep prints a, too.
 - A back-reference to a group that may repeat zero times: `grep -E '(ab){0,2}\\1'` finds nothing in "abab",
   where fgrep, as POSIX describes it, finds "abab".
+- In a UTF-8 locale: a range with an end that is not ASCII, like [а-я], goes by code point; GNU grep sorts by the
+  locale or reports an invalid collation character. A UTF-8 locale that is not installed is UTF-8 all the same, not C.
+  U+1C80 to U+1C88 in a pattern outside of brackets stand for themselves only, also with -i.
 """
 import argparse
 import os
@@ -150,9 +153,10 @@ def check_found(candidate, ref_grep, root, env):
         work = root / f'found{number}'
         work.mkdir()
         write_found(case, work)
-        want = run_found(ref_grep, case, work, env, None)
+        place = {**env, 'LC_ALL': case.get('locale', 'C')}
+        want = run_found(ref_grep, case, work, place, None)
         for threads in dict.fromkeys(('1', case['threads'])):
-            got = run_found(candidate, case, work, env, threads)
+            got = run_found(candidate, case, work, place, threads)
             if got[:2] != want[:2] or (got[2] == b'') != (want[2] == b''):
                 raise AssertionError(f'FOUND[{number}], threads {threads}, {case["args"]}: exit {got[0]} for {want[0]}, '
                                      f'{got[1][:200]!r} for {want[1][:200]!r}, messages {got[2][:80]!r} for {want[2][:80]!r}')
@@ -193,6 +197,52 @@ def check_nul_bytes(candidate, ref_grep, root, env):
             if got != want or want[0] != 0:
                 raise AssertionError(f'NUL bytes next to byte {value}: {got} for {want}')
             passed += 1
+    return passed
+
+
+def check_first_match(candidate, ref_grep, root, env):
+    """Which files have a match, where the first one can be before, behind or across NUL bytes, in lines of any length."""
+    place = root / 'first_match'
+    place.mkdir()
+    rng = random.Random(23)
+    pieces = [b'ab', b'a\0b', b'xab', b'abx', b'a', b'b', b'\0', b'\0\0\0', b'\n', b'\n', b' ', b'the quick brown fox', b'\n\nab\n', b'\0ab\0', b'\0ab', b'ab\0',
+              b'\na\0b\n', b'\na\0b\n', b'\nxa\0b\0-a\0bx\n', b'a\nb', b'\xe9', b'-' * 70]
+    names = []
+    for number in range(120):
+        few = rng.sample(pieces, rng.randint(1, 5))
+        size = rng.choice([0, 1, 5, 60, 700, 9000, 9000, 100000, 400000, 450000])
+        fill = rng.choice([b'x', b'x\n', b'lorem ipsum\n', b'x\0', b'\0', b'lorem \0 ipsum \n', b'lorem ipsum '])
+        data = bytearray((fill * (size // len(fill) + 1))[:size])
+        for _ in range(rng.choice([0, 1, 1, 2, 6])):
+            at = rng.choice([0, size, 98304, 196608, 393216, rng.randint(0, size)]) + rng.randint(-3, 3)
+            at = max(0, min(size, at))
+            data[at:at] = b''.join(rng.choice(few) for _ in range(rng.randint(1, 4)))
+        names.append(f'f{number:03}')
+        (place / names[-1]).write_bytes(data)
+    for number, lines in enumerate((10, 5000, 5400, 5600, 7500, 8100, 8300, 17000)):  # a match first, and a NUL byte 12 bytes a line later
+        names.append(f'g{number}')
+        (place / names[-1]).write_bytes(b'ab a.b\n' + b'lorem ipsum\n' * lines + b'\0\n' + b'lorem ipsum\n' * 9000)
+    passed = 0
+    patterns = [['ab'], ['a.b'], ['a[^x]b'], ['-w', 'ab'], ['-x', 'ab'], ['^ab'], ['ab$'], ['-i', 'AB'], ['-v', 'x'], ['-v', '-e', 'x', '-e', '^$'], ['-e', 'ab', '-e', 'fox'],
+                ['-E', '(a|b)\\1|bab'], ['-E', 'a+b*'], ['x$'], ['']]
+    for pattern in patterns:
+        for flags in (['-l'], ['-L', '-c'], ['-l', '-a'], ['-l', '-z'], ['-l', '-n', '-A', '2']):
+            args = [*flags, *pattern, *names]
+            want = run_threads(ref_grep, args, None, place, env)
+            for threads in ('1', '4'):
+                got = run_threads(candidate, args, threads, place, env)
+                if got != want:
+                    raise AssertionError(f'first match {flags} {pattern}, threads {threads}: exit {got[0]} for {want[0]}, files that differ: '
+                                         f'{sorted(set(got[1].split()) ^ set(want[1].split()))[:5]}')
+                passed += len(names)
+        # what GNU grep says with -I about a NUL byte behind the first block depends on the files before
+        for flags in (['-q'], ['-l', '-I']):
+            for name in names[::9] + names[-8:]:
+                args = [*flags, *pattern, name]
+                want, got = (run_threads(tool, args, None, place, env) for tool in (ref_grep, candidate))
+                if got != want:
+                    raise AssertionError(f'first match {args}: {got} for {want}')
+                passed += 1
     return passed
 
 
@@ -1410,6 +1460,129 @@ def check_dense(candidate, ref_grep, root, env):
     return passed
 
 
+# Characters of one to four bytes, with letters whose case pairs have another length, are three, or are ASCII.
+CHARACTERS = '''é
+É
+aéb
+xéy
+a
+ab
+aa
+éé
+ééé
+naïve café
+Привет мир
+ПРИВЕТ МИР
+straße STRASSE ẞ
+\u017fun sun SUN
+\u0131i I i \u0130
+\u212a k K
+日本語 テキスト
+ελληνικά Σίσυφος ς
+a b
+a\u3000b
+a\u00a0b
+x😀y
+😀😀
+ǅ ǆ Ǆ
+\u212b å Å
+€ 5
+\u00b5 \u03bc \u039c
+\u1c80 в В [\u1c80] ⱥ Ⱥ ა Ა
+١٢٣ 123
+x^y \u0085 \u2028 \u200b \u0301 \U0010ffff
+
+'''.encode()
+CHARACTER_CASES = [
+    *(['-o', p] for p in ('.', '..', '[é]', '[^a]', '[[:alpha:]]*', '\\w*', '\\W*', '\\s', '\\S*', '😀*', 'é*')),
+    *(['-i', p] for p in ('é', 'É', 'привет', 'straße', 'ẞ', 'sun', '\u017f', '\u0131', '\u1c80', 'в', 'ⱥ', 'Ა', '\u212a')),
+    *(['-i', '-o', p] for p in ('s', 'i', 'k', '\u0130', 'ǆ', 'ǅ', 'Ǆ', '\u00b5', '\u03bc', 'ς', 'å', '\u212b', '[s]*', '[^s]*', '[\u017f]', '[^\u017f]*',
+                                '[\u0131]', '[σ]*', '[ς]', '[^σ]*', '[a-z]*', '[^a-z]*', '[[:upper:]]*', '[[:lower:]]*', '[^s ]*')),
+    *(['-E', '-o', p] for p in ('é{2}|^.$', '.{3}', '😀+', '(é|a)+', 'x.y', 'x[^a]y', '[[:upper:]]+', '[[:lower:]]+', '[[:punct:]]', '[[:digit:]]', '[[:space:]]',
+                                '[[:blank:]]', '[[:cntrl:]]', '[[:graph:]]+', '[[:print:]]+', '[^[:print:]]', '[é😀]', '[é日]+', '(.)\\1', 'a|é|日本',
+                                '[[:alpha:]é]+x*', '\\w{3,5}', '^.{2,4}', '.*b', 'é.*', '(é|É)?b', '[^[:alpha:]]+', '[^[:punct:]a-z]+', '[^😀]+', '[€]',
+                                '[[:digit:][:cntrl:]]+')),
+    *([*flags, p] for p in ('^a.b$', '^.$', '^..$', '[[:alpha:]]', 'é') for flags in ([], ['-c'], ['-v'], ['-n', '-A', '1'])),
+    ['-x', '.'], ['-x', '..'], ['-E', '-x', '.*'], ['-E', '(.)\\1'], ['-E', '^\\w{5}'], ['-E', '\\w{50}'], ['-E', 'é.*b'], ['-c', ''],
+    ['-F', 'é'], ['-F', '-i', 'é'], ['-F', '-i', '-e', 'é', '-e', 'сир'], ['-F', '-i', '-o', '-e', 'ПРИ', '-e', 'мир'], ['-F', '-x', '-i', 'éé'],
+    ['-o', '-b', 'é'], ['-o', '-b', '.b'], ['--color=always', 'é.'], ['--color=always', '-i', 'É'], ['-l', '-i', 'STRASSE'], ['-q', 'É'], ['-L', '日本'],
+    ['-e', 'é', '-e', '日.', '-e', 'x', '-o'], ['-i', '-e', 'k', '-e', 'ПРИВЕТ', '-n'], ['-m', '2', 'é'], ['-z', '-c', 'é']]
+# What decides about the locale: the first of these names that is set and not empty.
+LOCALES = [{'LC_ALL': 'C.UTF-8'}, {'LC_ALL': 'C.utf8'}, {'LC_ALL': 'C.UTF8'}, {'LC_ALL': 'C.utf-8'}, {'LC_ALL': 'C'}, {'LC_ALL': 'POSIX'}, {},
+           {'LANG': 'C.UTF-8'}, {'LC_CTYPE': 'C.UTF-8'}, {'LC_CTYPE': 'C.UTF-8', 'LANG': 'C'}, {'LC_CTYPE': 'C', 'LANG': 'C.UTF-8'},
+           {'LC_ALL': 'C', 'LC_CTYPE': 'C.UTF-8', 'LANG': 'C.UTF-8'}, {'LC_ALL': 'C.UTF-8', 'LC_CTYPE': 'C', 'LANG': 'C'},
+           {'LC_ALL': '', 'LC_CTYPE': 'C.UTF-8'}, {'LC_ALL': '', 'LC_CTYPE': '', 'LANG': 'C.UTF-8'}, {'LC_ALL': '', 'LC_CTYPE': 'C', 'LANG': 'C.UTF-8'},
+           {'LC_COLLATE': 'C.UTF-8'}]
+
+
+def character_files():
+    """Text whose blocks, reads and parts end inside of characters, and ASCII text with few other lines."""
+    rng = random.Random(22)
+    wide = ['é', 'É', 'Ж', 'ж', '日', '本', '😀', '𐐀', '𐐨', '\u212a', '\u017f', ' ']
+    words = ['this', 'string', 'STRING', 'License', 'return', 'reXurn', 'kick', 'call(this)', 'if', 'VERSION', '12.5', 'a_1', '']
+    plain = [' '.join(rng.choice(words) for _ in range(rng.randint(0, 9))) for _ in range(300)]
+    other = ['ſtring', '\u017fTRING', 'thi\u017f', '\u212aic\u212a', 'reéurn', 'é(ж)', 'жcall(это)', 'ВЕРСИЯ', 'this é', '日本 string 日本']
+    mixed = [rng.choice(plain) if rng.random() < .995 else rng.choice(other) for _ in range(24000)]
+    for i in range(9000, 9400):  # all in one place, too
+        mixed[i] = rng.choice(other)
+    turns = [rng.choice(plain) for _ in range(5000)] + [rng.choice(other) for _ in range(150000)] + [rng.choice(plain) for _ in range(5000)]
+    return {**{f'wide{n}': 'a' * n + '\n' + '\n'.join(''.join(rng.choice(wide) for _ in range(rng.choice([1, 2, 5, 40, 40, 3000])))
+                                                    for _ in range(1500)) for n in range(4)},
+            'mixed': '\n'.join(mixed) + '\n', 'turns': '\n'.join(turns) + '\n', 'last': '\n'.join(plain * 60 + ['a \u017fTRing']), 'first': '\n'.join(['reéurn'] + plain * 60) + '\n'}
+
+
+def check_characters(candidate, ref_grep, root, env):
+    """In a UTF-8 locale a pattern is about characters."""
+    work = root / 'characters'
+    work.mkdir()
+    (work / 'f').write_bytes(CHARACTERS)
+    utf8 = {**env, 'LC_ALL': 'C.UTF-8'}
+
+    def same(argv, place, stdin_data=None, threads=None, ref_argv=None, known=None):
+        want = (known or {}).get(tuple(argv)) or subprocess.run([str(ref_grep), *(ref_argv or argv)], cwd=work, env=place, input=stdin_data,
+                                                                capture_output=True, timeout=120)
+        if known is not None:
+            known[tuple(argv)] = want
+        got = subprocess.run([str(candidate), *(['-j', threads] if threads else []), *argv], cwd=work, env=place, input=stdin_data,
+                             capture_output=True, timeout=120)
+        if (got.returncode, got.stdout, messages(got.stderr)) != (want.returncode, want.stdout, messages(want.stderr)):
+            raise AssertionError(f'characters {argv}, threads {threads}, {[place.get(name) for name in ("LC_ALL", "LC_CTYPE", "LANG")]}: '
+                                 f'exit {got.returncode} for {want.returncode}, {got.stdout[:200]!r} for {want.stdout[:200]!r}, {got.stderr[:80]!r}')
+        return 1
+
+    # The tables follow the Unicode version of glibc; another C library knows other letters.
+    probe = subprocess.run([str(ref_grep), '-o', '-i', '[[:upper:]ა]'], input='éⱥ\u1c80𐐨აᲐ1'.encode(), env=utf8, capture_output=True).stdout
+    if probe.decode(errors='replace').split() != ['é', 'ⱥ', '\u1c80', '𐐨', 'ა', 'Ა']:
+        print(f'NOTE: {ref_grep} has other tables of characters, or no locale C.UTF-8; skipped the cases about characters.')
+        return 0
+    passed = sum(same([*args, 'f'], utf8) for args in CHARACTER_CASES)
+    passed += sum(same(args, utf8, CHARACTERS) for args in CHARACTER_CASES[::7])
+    # Whether a range may have ends that are not ASCII depends on the locale of the reference; here it goes by number.
+    for ends, first, last in (('а-я', 0x430, 0x44f), ('à-ö', 0xe0, 0xf6), ('Z-é', 0x5a, 0xe9), ('😀-😂', 0x1f600, 0x1f602), ('\u2028-日', 0x2028, 0x65e5)):
+        spelled = ''.join(chr(c) for c in range(first, last + 1) if chr(c) not in '[]\\^')
+        if ends == 'Z-é':
+            spelled = ']' + spelled.replace('-', '') + '\\[^'
+        for start, flags in (('[', ['-o']), ('[^', ['-o']), *([('[', ['-o', '-i'])] if ends == 'à-ö' else [])):
+            passed += same([*flags, f'{start}{ends}]', 'f'], utf8, None, None, [*flags, f'{start}{spelled}]', 'f'])
+    bare = {name: value for name, value in env.items() if name not in ('LC_ALL', 'LANG')}
+    passed += sum(same(args, {**bare, **names}) for names in LOCALES for args in (['-o', '.', 'f'], ['-c', '-i', 'é', 'f']))
+    (work / 'patterns').write_bytes('é\nПРИВЕТ\n\u212a\n'.encode())
+    passed += sum(same([*args, '-f', 'patterns', 'f'], utf8) for args in ([], ['-i'], ['-F', '-i'], ['-o', '-i']))
+    large, known = character_files(), {}
+    for name, text in large.items():
+        (work / name).write_bytes(text.encode())
+        for args in ([['-c', '.'], ['-o', '-b', '日.'], ['-c', '-E', '^.{40}$'], ['-n', '-i', 'éж'], ['-E', '-o', '[^é ]{5}'], ['-c', '\\w\\W'], ['-v', '-c', '😀.*😀']]
+                     if name.startswith('wide') else
+                     [['-c', '-i', 'string'], ['-n', '-i', 'this'], ['-i', '-o', 'kick'], ['-n', 're.urn'], ['-E', '-n', '\\w+\\(\\w+\\)'], ['-E', '-o', '\\w+\\(\\w+\\)'],
+                      ['-n', '-E', '[[:upper:]]{4,}'], ['-c', '-E', '^.{10}$'], ['-v', '-n', '-i', 'string'], ['-m', '3', 're.urn'], ['-i', '-A', '1', 'ſtring'],
+                      ['-n', '\\sreturn\\s'], ['-l', '-i', 'string'], ['-c', '[^a-zA-Z0-9 ().]'], ['-c', '[[:punct:]]'],
+                      ['-c', '-E', '[[:digit:][:cntrl:]]'], ['-b', '-i', '-e', 'string', '-e', 'kick'],
+                      ['-c', '-i', 'k'], ['-n', '-i', 'K'], ['-c', '-v', '-i', 's'], ['-c', '[é(]']]):
+            for threads in ('1', '2', '4', '8'):
+                passed += same([*args, name], utf8, None, threads, None, known)
+    return passed
+
+
 def check_threads(candidate, ref_grep, root, env):
     """Every thread count prints the same bytes, in the same order, and exits alike."""
     build_tree(root)
@@ -1566,6 +1739,8 @@ def check_threads(candidate, ref_grep, root, env):
     passed += check_scans(candidate, ref_grep, root, env)
     passed += check_dense(candidate, ref_grep, root, env)
     passed += check_found(candidate, ref_grep, root, env)
+    passed += check_first_match(candidate, ref_grep, root, env)
+    passed += check_characters(candidate, ref_grep, root, env)
     passed += check_nul_bytes(candidate, ref_grep, root, env)
     passed += check_vain_starts(candidate, root, env)
     passed += check_read_error(candidate, ref_grep, root, env)
