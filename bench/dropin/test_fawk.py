@@ -440,6 +440,15 @@ def run_suite(candidate, ref_awk):
             ('replacements with one & and a few bytes around it',
              ['{ s = $0; n = gsub(/[0-9]+/, "<&>", s); print n, s; s = $0; gsub(/[a-c]/, "&-", s); print s; s = $0; gsub(/ab+/, "\\x27&\\x27", s); print s; s = $0; print sub(/[a-z]+$/, "1234567&", s), s; '
               'gsub(/b/, "[&&]", $1); if (NF > 1) gsub(/./, "&1234567", $2); print $1, $2; if (gsub(/^a*/, "(&)")) print; if (gsub(/[0-9][0-9]/, "&\\\\&")) print }', '-'], HEADS + b'12 abc 34ab5\n0123456789012345678901234567890 b\n'),
+            ('records that are only counted',
+             ['END { print NR, FNR, NF, $0 }', '-', 'NR=5', '-'], b'a b\n' * 1000 + b'\n' * 300 + b'x' * 700 + b' y z\nlast one here' ),
+            ('records of another kind that are only counted', ['-v', 'RS=b', 'BEGIN { NR = 10 } END { print NR, FNR, NF; print }'], b'a b\n' * 1000 + b'\n' * 300 + b'x' * 700 + b' y z\nlast one here'),
+            ('texts appended to elements, and fields assigned by constant numbers',
+             ['function f(p) { a[1] = a[1] "<" p ">"; return p } '
+              '{ l[$1] = l[$1] " " $2; l[$1] = l[$1] NR; n[$2, "x"] = n[$2, "x"] $1 $1; a[1] = a[1] $1; a[2] = a[1] $1; f(a[1]); a[1] = a[1] f("q"); if (length(a[1]) > 200) a[1] = "r"; a[k = NR % 2] = a[k = NR % 2] "k"; '
+              's[1] = 5; s[1] = s[1] 1.5; s[1] = s[1] (s[1] > 7); s[1] = s[1] (1 in s) (9 in s); s[$1] = s[$1] substr(s[$1], 1, 2) toupper($1); print s[1], (l[$1] < 5), (l["12"] == 122) } '
+              '{ x = x substr($0, 1, 1); $1 = $1 + 1; $2 = "[" $2 "]"; print; $5 = "five"; print NF, $0; $0 = "new " $2; $1 = $3 = ""; print NF ":" $0; if (NR % 4 == 0) $300 = "far"; $255 = $255 1; print NF, length($0) } '
+              'END { for (i = 1; i < 5; i++) print length(l[i]), l[i]; print l["a"]; print l["12"]; print n["b", "x"], length(a[1]) % 1000, a[2], a[0], length(x), x }', '-'], HEADS),
             ('split into arrays again and again, with other uses of them between',
              ['function f(x, i) { return split(x, a, ",") } '
               '{ n = split($0, a, ","); for (i = 1; i in a; i++) printf "%s;", a[i]; print n, length(a), (n in a), (n + 1 in a); split($0, b); print b[1], b[2] + 0, length(b) } '

@@ -3240,17 +3240,25 @@ partial def fieldBytes(m: MutBytes, k: u64, i: u64, total: u64) : u64
   let n := if s = assignedSpan() then assignedLen(m, k, i) else spanLen(s);
   fieldBytes(m, k, Bit.add(i, 1), Bit.add(total, n))
 
--- The last of the fields after i that stand behind each other in the same text with just OFS, one byte, between them,
--- or i. The spans of all of these are moved by delta. The text of field i ends at `end`.
-partial def shiftRun(m: MutBytes, k: u64, i: u64, delta: u64, end: u64) : u64
+-- The last of the fields after i that stand behind each other in the same text with just one byte between them, or i.
+-- The text of field i ends at `end`.
+partial def runEnd(m: MutBytes, k: u64, i: u64, end: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let slot := Bit.and(Bit.add(byteGet64(m, sFields()), Bit.shl(Bit.add(i, 1), 3)), k);
-  let raw := byteGet64(m, slot);
-  if i >= byteGet64(m, sSplit()) || spanOff(raw) != Bit.add(end, 1) || byteGet(m, Bit.and(end, k)) != byteGet(m, Bit.and(spanOff(byteGet64(m, sOfs())), k)) then i
-  else
-    let q := byteSet64(m, slot, Bit.add(raw, Bit.shl(delta, 30)));
-    shiftRun(m, k, Bit.add(i, 1), delta, Bit.add(spanOff(raw), spanLen(raw)))
+  let raw := byteGet64(m, Bit.and(Bit.add(byteGet64(m, sFields()), Bit.add(Bit.shl(i, 3), 8)), k));
+  if i >= byteGet64(m, sSplit()) || spanOff(raw) != Bit.add(end, 1) then i
+  else runEnd(m, k, Bit.add(i, 1), Bit.add(spanOff(raw), spanLen(raw)))
+
+-- Moves the spans of the fields after i up to `last` by delta and puts the byte sep before each at its new place.
+partial def shiftRun(m: MutBytes, k: u64, i: u64, last: u64, delta: u64, sep: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if i >= last then 0 else
+  let slot := Bit.and(Bit.add(byteGet64(m, sFields()), Bit.add(Bit.shl(i, 3), 8)), k);
+  let new := Bit.add(byteGet64(m, slot), Bit.shl(delta, 30));
+  let q0 := byteSet64(m, slot, new);
+  let q1 := byteSet(m, Bit.and(Bit.sub(spanOff(new), 1), k), Bit.and(sep, 255));
+  shiftRun(m, k, Bit.add(i, 1), last, delta, sep)
 
 def nextField() : u64 := 18446744073709551615
 def wholeRun() : u64 := 18446744073709551614
@@ -3258,7 +3266,7 @@ def wholeRun() : u64 := 18446744073709551614
 -- Joins the fields by OFS. Moves the rest of the text of field i, [from, end), to `to`, then goes on with
 -- the next field and points it at its new place unless it has been assigned. Returns where it stopped. From is
 -- nextField() when field i has been moved, and wholeRun() when field i, whose text ended at `end`, and those that
--- stand behind it with OFS between them can be moved together.
+-- stand behind it with one byte between them can be moved together, as OFS is one byte, too.
 partial def joinFields(m: MutBytes, k: u64, i: u64, to: u64, from: u64, end: u64) : u64
   requires okMem(byteLen(m), k)
 :=
@@ -3284,10 +3292,11 @@ partial def joinFields(m: MutBytes, k: u64, i: u64, to: u64, from: u64, end: u64
       else joinFields(m, k, Bit.add(i, 1), start, spanOff(raw), stop)
   else if from = wholeRun() then
     let was := Bit.sub(end, spanLen(byteGet64(m, Bit.and(Bit.add(byteGet64(m, sFields()), Bit.shl(i, 3)), k))));
-    let last := if k != 0 then shiftRun(m, k, i, Bit.sub(to, was), end) else 0;
-    let s := byteGet64(m, Bit.and(Bit.add(byteGet64(m, sFields()), Bit.shl(last, 3)), k));
-    let e := Bit.add(spanOff(s), spanLen(s));
+    let last := if k != 0 then runEnd(m, k, i, end) else 0;
+    let s := byteGet64(m, Bit.and(Bit.add(byteGet64(m, sFields()), Bit.shl(last, 3)), k)); -- moved already if it is field i
+    let e := if last = i then Bit.add(to, spanLen(s)) else Bit.add(Bit.add(spanOff(s), spanLen(s)), Bit.sub(to, was));
     let q := if e > to then copyWords(m, k, to, was, Bit.add(was, Bit.sub(e, to))) else 0;
+    let r := if last != i then shiftRun(m, k, i, last, Bit.sub(to, was), byteGet(m, Bit.and(spanOff(byteGet64(m, sOfs())), k))) else 0;
     joinFields(m, k, last, e, nextField(), 0)
   else joinFields(m, k, i, Bit.sub(to, Bit.sub(from, end)), nextField(), 0) -- whole words were moved
 
@@ -3830,7 +3839,7 @@ def nRe() : u64 := 3       -- a: span of the pattern
 def nVar() : u64 := 4      -- a: symbol
 def nField() : u64 := 5    -- a: index
 def nElem() : u64 := 6     -- a: symbol, b: subscript
-def nAssign() : u64 := 7   -- a: lvalue, b: value, c: operator, 0 for plain "="
+def nAssign() : u64 := 7   -- a: lvalue, b: value, c: operator, 0 for plain "=", 7 to append to the text of an element
 def nCond() : u64 := 8     -- a ? b : c
 def nOr() : u64 := 9
 def nAnd() : u64 := 10
@@ -3997,6 +4006,7 @@ def sRulesEnd() : u64 := 760
 def sBegins() : u64 := 768   -- first and last statement sequence of the BEGIN rules, then of END
 def sEnds() : u64 := 784
 def sCalls() : u64 := 848    -- list of all calls: nList nodes
+def sOnlyCount() : u64 := 4272 -- 1 if there are no rules but END rules
 def sUses() : u64 := 856     -- bits: 1 getline, 2 NR or FNR, 4 a write to $0 or fields, 8 a write to RS
 
 -- Global slots are handed out downwards, frames upwards.
@@ -4313,6 +4323,66 @@ def afterItem() : u64 := 14    -- maybe ","; a: first element of the list, b: la
 def afterTarget() : u64 := 15  -- of getline; a: command or 0
 def afterFile() : u64 := 16    -- a: target of getline
 
+-- True if n mentions symbol y, or could change it indirectly, or nests more than 100 deep on its right.
+partial def mentions(m: MutBytes, k: u64, n: u64, y: u64, depth: u64) : bool
+  requires okMem(byteLen(m), k)
+:=
+  let t := kindOf(m, k, n);
+  let a := partA(m, k, n);
+  let b := partB(m, k, n);
+  let below := Bit.add(depth, 1);
+  if n = 0 || t = nNum() || t = nStr() || t = nRe() then false
+  else if t = nVar() then a = y
+  else if t = nCall() || t = nGetline() || depth > 100 || (t = nBuiltin() && callMarks(a) != 0) || (t = nIn() && b = y) then true
+  else if t = nBuiltin() then mentions(m, k, b, y, below)
+  else if t = nElem() then a = y || mentions(m, k, b, y, below)
+  else if t = nIn() || t = nField() || t = nGroup() || t = nNeg() || t = nPlus() || t = nNot() || t = nPre() || t = nPost() then mentions(m, k, a, y, depth)
+  else if t = nList() then (if mentions(m, k, a, y, below) then true else mentions(m, k, b, y, depth))
+  else if t = nCond() && mentions(m, k, partC(m, k, n), y, below) then true
+  else if mentions(m, k, b, y, below) then true
+  else mentions(m, k, a, y, depth)
+
+-- True if expressions a and b, which change nothing, have the same parts.
+partial def sameTree(m: MutBytes, k: u64, a: u64, b: u64, depth: u64) : bool
+  requires okMem(byteLen(m), k)
+:=
+  let t := kindOf(m, k, a);
+  let x := partA(m, k, a);
+  let y := partA(m, k, b);
+  if a = 0 || b = 0 then a = b
+  else if t != kindOf(m, k, b) || depth > 20 then false
+  else if t = nNum() || t = nVar() then x = y
+  else if t = nStr() then (if spanLen(x) = spanLen(y) then diffWords(m, k, spanOff(x), spanOff(y), spanLen(x)) = 0 else false)
+  else if t = nField() || t = nGroup() then sameTree(m, k, x, y, Bit.add(depth, 1))
+  else if t != nList() && t != nConcat() && t != nArith() && t != nElem() then false
+  else if t = nArith() && partC(m, k, a) != partC(m, k, b) then false
+  else if t = nElem() then (if x = y then sameTree(m, k, partB(m, k, a), partB(m, k, b), Bit.add(depth, 1)) else false)
+  else if !sameTree(m, k, x, y, Bit.add(depth, 1)) then false
+  else sameTree(m, k, partB(m, k, a), partB(m, k, b), Bit.add(depth, 1))
+
+def opAppend() : u64 := 7 -- operator of an assignment that appends a text to an element
+
+-- What element e gets appended if n is e e1 e2 ... and evaluating that changes nothing, else 0.
+partial def tailAfter(m: MutBytes, k: u64, n: u64, e: u64, depth: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let b := partB(m, k, n);
+  let l := partA(m, k, n);
+  if depth > 50 || kindOf(m, k, n) != nConcat() || mentions(m, k, b, partA(m, k, e), 50) then 0
+  else if kindOf(m, k, l) = nElem() then (if sameTree(m, k, l, e, 0) then b else 0)
+  else
+    let t := tailAfter(m, k, l, e, Bit.add(depth, 1));
+    if t = 0 then 0 else mk(m, k, nConcat(), t, b, 0)
+
+-- The node of an assignment of v to `place`; a[i] = a[i] x y ... becomes one that appends x y ... .
+partial def assignment(m: MutBytes, k: u64, place: u64, v: u64, op: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let t := if op != 0 || kindOf(m, k, place) != nElem() || kindOf(m, k, v) != nConcat() then 0
+    else if Bit.and(Bit.or(partD(m, k, v), partD(m, k, partB(m, k, place))), mActs()) != 0 then 0
+    else tailAfter(m, k, v, place, 0);
+  if t != 0 then mk(m, k, nAssign(), place, t, opAppend()) else mk(m, k, nAssign(), place, v, op)
+
 -- All expression rules in one function, since only a function may call itself. x is what the rule says,
 -- the parsed part for ruleDone.
 partial def expr(m: MutBytes, k: u64, rule: u64, x: u64, flags: u64) : u64
@@ -4357,7 +4427,7 @@ partial def expr(m: MutBytes, k: u64, rule: u64, x: u64, flags: u64) : u64
       if w != 0 || byteGet64(m, sSynErr()) != 0 then expr(m, k, ruleDone(), w, 0) else
       let q8 := later(m, k, afterValue(), x, byteGet64(m, sAssign()), 0, 0);
       expr(m, k, ruleTernary(), 0, Bit.and(c, 3))
-    else if step = afterValue() then expr(m, k, ruleDone(), mk(m, k, nAssign(), a, x, b), 0)
+    else if step = afterValue() then expr(m, k, ruleDone(), assignment(m, k, a, x, b), 0)
     else if step = afterDollar() then expr(m, k, ruleDone(), mk(m, k, nField(), x, 0, 0), 0)
     else if step = afterItems() then expr(m, k, ruleDone(), closeOperand(m, k, a, b, x, c), 0)
     else if step = afterItem() then
@@ -4744,7 +4814,7 @@ def oOut() : u64 := 14      -- print b, then OFS if x is 1 or ORS if it is 2; x 
                             -- not OFMT; x + 8: b as "%d" prints it. c is sepSlot(x), or if x is neither 1 nor 2 another
                             -- place that has up to 8 bytes to print and their number; so also in an oField that prints
 def oJmatch() : u64 := 15   -- to a if (b matches regex c) is x
-def oPut() : u64 := 16      -- array a, key b: element = c if x is 0, else element (op x) c
+def oPut() : u64 := 16      -- array a, key b: element = c if x is 0, its text followed by c if x is 7, else element (op x) c
 def oGet() : u64 := 17      -- a = element c of array b
 def oCmp() : u64 := 18      -- a = 1 or 0, as oJcmp
 def oConcat() : u64 := 19   -- a = b c
@@ -4756,7 +4826,7 @@ def oIn() : u64 := 24       -- a = (c in array b)
 def oReset() : u64 := 25    -- drop temporaries
 def oSubst() : u64 := 26    -- a, next word a: count and text of sub (x 0) or gsub (1) on text b, regex c, replacement next word b;
                             -- x 2 and 3: the same on field number b, which gets the text if the count is not 0
-def oSetField() : u64 := 27 -- field numbered by the value of a = b
+def oSetField() : u64 := 27 -- field numbered by the value of a = b; x is that number if it is a constant below 256, else 0
 def oOutAs() : u64 := 28    -- print b as the conversion that constant c describes (see specOf), then what is at slot a,
                             -- which is like sepSlot(0); x: 1 for text and 2 for a number if the fast ways may do, else 0
 def oBump() : u64 := 29     -- a = element c of array b as a number, to which then 1 is added (x 1 or 5) or from which 1 is
@@ -4919,24 +4989,6 @@ partial def arraySlot(m: MutBytes, k: u64, y: u64) : u64
 partial def acts(m: MutBytes, k: u64, n: u64) : bool
   requires okMem(byteLen(m), k)
 := Bit.and(partD(m, k, n), mActs()) != 0
-
--- True if n mentions symbol y, or could change it indirectly, or nests more than 100 deep on its right.
-partial def mentions(m: MutBytes, k: u64, n: u64, y: u64, depth: u64) : bool
-  requires okMem(byteLen(m), k)
-:=
-  let t := kindOf(m, k, n);
-  let a := partA(m, k, n);
-  let b := partB(m, k, n);
-  let below := Bit.add(depth, 1);
-  if n = 0 || t = nNum() || t = nStr() || t = nRe() then false
-  else if t = nVar() then a = y
-  else if t = nCall() || t = nGetline() || t = nBuiltin() || depth > 100 then true
-  else if t = nElem() then a = y || mentions(m, k, b, y, below)
-  else if t = nIn() || t = nField() || t = nGroup() || t = nNeg() || t = nPlus() || t = nNot() || t = nPre() || t = nPost() then mentions(m, k, a, y, depth)
-  else if t = nList() then (if mentions(m, k, a, y, below) then true else mentions(m, k, b, y, depth))
-  else if t = nCond() && mentions(m, k, partC(m, k, n), y, below) then true
-  else if mentions(m, k, b, y, below) then true
-  else mentions(m, k, a, y, depth)
 
 -- For y = y e1 e2 ...: true if the tree is a concatenation chain starting with y alone.
 partial def appendsTo(m: MutBytes, k: u64, n: u64, y: u64) : bool
@@ -5124,7 +5176,8 @@ partial def writePlace(m: MutBytes, k: u64, n: u64, key: u64, v: u64) : u64
     let q1 := hook(m, k, s);
     s
   else
-    let q := if t = nElem() then emit(m, k, oPut(), 0, arraySlot(m, k, partA(m, k, n)), key, v) else emit(m, k, oSetField(), 0, key, v, 0);
+    let i := if t != nElem() && isPlain(m, k, partA(m, k, n)) then intOf(partA(m, k, partA(m, k, n))) else 0;
+    let q := if t = nElem() then emit(m, k, oPut(), 0, arraySlot(m, k, partA(m, k, n)), key, v) else emit(m, k, oSetField(), if i < 256 then i else 0, key, v, 0);
     v
 
 -- ++, -- and compound assignments.
@@ -5306,7 +5359,7 @@ partial def typedOperand(m: MutBytes, k: u64, n: u64, i: u64, slot: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let t := kindOf(m, k, n);
-  let q := if t = nArith() || t = nNeg() || t = nPlus() || (t = nAssign() && i = 0 && partC(m, k, n) != 0) then fetchNumber(m, k, slot, 0)
+  let q := if t = nArith() || t = nNeg() || t = nPlus() || (t = nAssign() && i = 0 && partC(m, k, n) != 0 && partC(m, k, n) != opAppend()) then fetchNumber(m, k, slot, 0)
     else if t = nCmp() && isNumber(m, k, if i = 0 then partB(m, k, n) else partA(m, k, n)) then fetchNumber(m, k, slot, 1) else 0;
   slot
 
@@ -6042,7 +6095,7 @@ partial def planSkip(m: MutBytes, k: u64) : u64
      byteSet64(m, sSkipLit(), s));
   scanMode(m, k)
 
--- Highest field, up to 60, that the instructions from p on fetch before they change one. NF takes them all.
+-- Highest field, up to 60, that the instructions from p on fetch until they change one. NF takes them all.
 -- Where they branch before the first field it is the lower one of the two ways, but the higher one if the
 -- number of the record decides: that is most often about the first line or the first file. depth limits this.
 partial def sureField(m: MutBytes, k: u64, p: u64, best: u64, most: u64, depth: u64) : u64
@@ -6058,6 +6111,7 @@ partial def sureField(m: MutBytes, k: u64, p: u64, best: u64, most: u64, depth: 
     let own := Bit.and(Bit.shr(w, 8), 255) >= 2;
     if own then (if i > best && i <= most then i else best) else sureField(m, k, Bit.add(p, 16), best, most, depth)
   else if op = oJump() && Bit.add(codeBase(), Bit.shl(Bit.and(Bit.shr(w, 16), 65535), 3)) > p then sureField(m, k, Bit.add(codeBase(), Bit.shl(Bit.and(Bit.shr(w, 16), 65535), 3)), best, most, depth)
+  else if op = oSetField() then (if most = 60 then 60 else best) -- $0 is put together from all fields then
   else if op != oJcmp() && op != oJbool() && op != oJmatch() then best
   -- After a jump that not every record makes, splitting on by a field or two costs less than doing it later.
   else if best != 0 then sureField(m, k, Bit.add(p, 8), best, if most = 60 && best < 59 then Bit.add(best, 2) else most, depth)
@@ -6092,6 +6146,7 @@ partial def genProgram(m: MutBytes, k: u64) : u64
      let q10 := byteSet64(m, sSure(), sureField(m, k, Bit.add(codeBase(), Bit.shl(top, 3)), 0, 60, 5));
      let q11 := choosePass(m, k);
      patchHere(m, k, finish));
+  let q12 := byteSet64(m, sOnlyCount(), if rules = 0 && ends != 0 && Bit.and(byteGet64(m, sUses()), 9) = 0 then 1 else 0);
   let r0 := byteSet64(m, sEndPc(), Bit.add(codeBase(), Bit.shl(here(m, k), 3)));
   let r1 := emit(m, k, oEnding(), 0, 0, 0, 0);
   let r2 := genAll(m, k, ends);
@@ -8184,7 +8239,7 @@ partial def nextFileOp(m: MutBytes, k: u64) : u64
   let q4 := resetSkip(m, k);
   byteGet64(m, sNextPc())
 
-partial def assignOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
+partial def assignAny(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let v := byteGet64(m, slotB(w));
@@ -8196,6 +8251,25 @@ partial def assignOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   else if !spare(m, k, Bit.add(Bit.shl(n, 1), Bit.shl(at, 6))) then stop(m, k, pc, exitGrow())
   else if setField(m, k, at, v) = 0 then stop(m, k, pc, exitGrow())
   else Bit.add(pc, 8)
+
+-- Assigns to a field; one that the record is known to have needs nothing but its value.
+partial def assignOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if pc = never() then 0 else
+  let r := if k != 0 then
+      let v := byteGet64(m, slotB(w));
+      let x := extra(w);
+      let n := if v >= tagStr() then spanLen(byteGet64(m, Bit.and(v, k))) else 0;
+      if x = 0 || x > byteGet64(m, sSplit()) || Bit.add(Bit.add(byteGet64(m, sHeap()), Bit.shl(n, 1)), 65536) >= byteGet64(m, sLimit()) then assignAny(m, k, pc, w)
+      else
+        let q1 := storeValue(m, k, Bit.add(byteGet64(m, sFieldVal()), Bit.shl(x, 3)), v);
+        let q2 := byteSet64(m, Bit.and(Bit.add(byteGet64(m, sFields()), Bit.shl(x, 3)), k), assignedSpan());
+        let q3 := byteSet64(m, sAssigned(), 1);
+        let q4 := byteSet64(m, sStale(), 1);
+        Bit.add(pc, 8)
+    else 0;
+  if k = 1 then assignOp(m, k, never(), w) else r
 
 partial def fieldAtOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
@@ -8579,6 +8653,9 @@ partial def fieldOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if !spare(m, k, 4096) then stop(m, k, pc, exitGrow()) else
+  if Bit.and(Bit.shr(w, 32), 65535) = 0 && byteGet64(m, sStale()) = 1 then -- the instruction is quick once $0 is built
+    if freshRecord(m, k) = 0 then stop(m, k, pc, exitGrow()) else pc
+  else
   let v := fieldValue(m, k, Bit.and(Bit.shr(w, 32), 65535));
   if v = never() then stop(m, k, pc, exitGrow()) else
   if Bit.and(w, 255) = oField() && extra(w) != 0 then
@@ -8628,6 +8705,18 @@ partial def updateCell(m: MutBytes, k: u64, pc: u64, w: u64, cell: u64) : u64
     else updateSlow(m, k, pc, w, cell);
   if k = 1 then updateCell(m, k, pc, w, never()) else r
 
+-- Appends the text of v to that of an element.
+partial def appendCell(m: MutBytes, k: u64, pc: u64, v: u64, cell: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let old := byteGet64(m, Bit.and(cell, k));
+  let t := textOf(m, k, v, sNumBuf2());
+  let n := Bit.shl(Bit.add(spanLen(t), if old >= tagStr() then spanLen(byteGet64(m, Bit.and(old, k))) else 64), 2);
+  if Bit.add(Bit.add(byteGet64(m, sHeap()), n), 65536) >= byteGet64(m, sLimit()) then growFor(m, k, pc, n) else
+  let q := if old >= tagOwned() then 0 else storeText(m, k, cell, textOf(m, k, old, sNumBuf()), 0);
+  let q1 := appendTo(m, k, cell, t);
+  Bit.add(pc, 8)
+
 partial def putSlow(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
 :=
@@ -8642,6 +8731,7 @@ partial def putSlow(m: MutBytes, k: u64, pc: u64, w: u64) : u64
       else if extra(w) = 0 then
         let q := storeValue(m, k, cell, v);
         Bit.add(pc, 8)
+      else if extra(w) = 7 then appendCell(m, k, pc, v, cell)
       else updateCell(m, k, pc, w, cell)
     else 0;
   if k = 1 then putSlow(m, k, never(), w) else r
@@ -9055,7 +9145,9 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
           run(m, k, if extra(w) = 0 then target(w) else Bit.add(pc, 8)) -- most texts are out with the first byte
         else
         let sure := if kind = 3 then headTest(m, k, start, spanOff(s), Bit.add(spanOff(s), spanLen(s)), 100)
-          else if kind != 0 && spanLen(s) != 0 && byteGet64(m, Bit.and(Bit.add(re, rxEdges()), k)) <= 4 then setTest(m, k, re, spanOff(s), Bit.add(spanOff(s), spanLen(s)))
+          else if kind != 0 && spanLen(s) != 0 && byteGet64(m, Bit.and(Bit.add(re, rxEdges()), k)) <= 4 then
+            if byteGet64(m, Bit.and(Bit.add(re, rxEdges() + 16), k)) = 256 && byteGet64(m, Bit.and(Bit.add(re, rxEdges() + 8), k)) = 0 then 1 -- every byte is
+            else setTest(m, k, re, spanOff(s), Bit.add(spanOff(s), spanLen(s)))
           else 2;
         if sure != 2 then run(m, k, if sure = extra(w) then target(w) else Bit.add(pc, 8))
         else
@@ -9606,6 +9698,40 @@ partial def findRecords(b: Bytes, out: MutBytes, s: u64, how: u64, i: u64, stop:
 
 partial def less(a: u64, b: u64) : u64 := if a > b then Bit.sub(a, b) else 0
 
+def bitCount(x: u64) : u64 :=
+  let p := Bit.sub(x, Bit.and(Bit.shr(x, 1), 6148914691236517205));
+  let q := Bit.add(Bit.and(p, 3689348814741910323), Bit.and(Bit.shr(p, 2), 3689348814741910323));
+  Bit.shr(Bit.mul(Bit.and(Bit.add(q, Bit.shr(q, 4)), 1085102592571150095), 72340172838076673), 56)
+
+def sCountOld() : u64 := 4288   -- the place after the first c in a block that has one, and the number of c's up to there
+def sCountNew() : u64 := 4296   -- the same for the next such block
+
+-- Counts the bytes c in the 64-byte blocks of [p, e), of which n are known.
+partial def countBlocks(m: MutBytes, k: u64, p: u64, e: u64, c: u64, n: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if Bit.add(p, 64) > e then n else
+  let z := byteEqMask(m, Bit.and(p, k), Bit.and(c, 255));
+  if z = 0 then countBlocks(m, k, Bit.add(p, 64), e, c, n)
+  else
+    let q0 := byteSet64(m, sCountOld(), byteGet64(m, sCountNew()));
+    let q1 := byteSet64(m, sCountNew(), Bit.or(Bit.shl(Bit.add(Bit.add(p, ctz(z)), 1), 30), Bit.add(n, 1)));
+    countBlocks(m, k, Bit.add(p, 64), e, c, Bit.add(n, bitCount(z)))
+
+-- When no rule looks at the records, those in the new input from p on are just counted, but for the last ones.
+partial def countOnly(m: MutBytes, k: u64, p: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let q0 := byteSet64(m, sCountOld(), 0);
+  let q1 := byteSet64(m, sCountNew(), 0);
+  let q2 := countBlocks(m, k, p, byteGet64(m, sInEnd()), Bit.and(byteGet64(m, sRsPat()), 255), 0);
+  let s := byteGet64(m, sCountOld());
+  if s = 0 then 0 else
+  let q3 := byteSet64(m, sNr(), Bit.add(byteGet64(m, sNr()), spanLen(s)));
+  let q4 := byteSet64(m, sFnr(), Bit.add(byteGet64(m, sFnr()), spanLen(s)));
+  let q5 := byteSet64(m, sInPos(), spanOff(s));
+  byteSet64(m, sInScan(), spanOff(s))
+
 -- Takes note of input appended to the buffer from position p on: where its last record ends. Searching
 -- is taken up again here after a pause.
 partial def noteInput(m: MutBytes, k: u64, p: u64) : u64
@@ -9613,6 +9739,7 @@ partial def noteInput(m: MutBytes, k: u64, p: u64) : u64
 :=
   let n := Bit.add(Bit.shr(Bit.sub(byteGet64(m, sInEnd()), p), 17), 1);
   let w0 := byteSet64(m, sInReads(), Bit.add(byteGet64(m, sInReads()), 1));
+  let w3 := if byteGet64(m, sOnlyCount()) = 1 && byteGet64(m, sRsMode()) = 0 then countOnly(m, k, p) else 0;
   if byteGet64(m, sRsMode()) != 0 || byteGet64(m, sSkipLit()) = 0 then 0 else
   let w1 := byteSet64(m, sSkipPair(), less(byteGet64(m, sSkipPair()), n));
   if byteGet64(m, sSkipWait()) != 0 then byteSet64(m, sSkipWait(), less(byteGet64(m, sSkipWait()), n)) else
@@ -9620,11 +9747,6 @@ partial def noteInput(m: MutBytes, k: u64, p: u64) : u64
   let e := lastByte(m, k, byteGet64(m, sInEnd()), p, Bit.and(byteGet64(m, sRsPat()), 255));
   let q1 := byteSet64(m, sSkipTail(), if e = 0 then byteGet64(m, sInPos()) else e);
   byteSet64(m, sScan(), 4)
-
-def bitCount(x: u64) : u64 :=
-  let p := Bit.sub(x, Bit.and(Bit.shr(x, 1), 6148914691236517205));
-  let q := Bit.add(Bit.and(p, 3689348814741910323), Bit.and(Bit.shr(p, 2), 3689348814741910323));
-  Bit.shr(Bit.mul(Bit.and(Bit.add(q, Bit.shr(q, 4)), 1085102592571150095), 72340172838076673), 56)
 
 -- n and the number of bytes c in the 64-byte blocks of [i, stop).
 partial def countByte(b: Bytes, i: u64, stop: u64, c: u64, n: u64) : u64 :=
