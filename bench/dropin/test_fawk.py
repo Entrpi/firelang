@@ -11,6 +11,10 @@ import shutil
 import subprocess
 import tempfile
 
+from test_fgrep import is_emulated
+
+LIMIT = 30  # seconds for one run; an emulator on a busy machine can need more
+
 
 # Numbers for printf: exact halves, ends of ranges, small and large ones.
 PRINTED = (b'0\n1\n-1\n0.5\n1.5\n2.5\n-0.5\n0.125\n0.375\n2.675\n0.00001\n0.000123456\n0.0001\n0.00009999995\n99999999\n99999998.5\n99999999.5\n'
@@ -69,7 +73,7 @@ def run_tool(binary, args, cwd, env, stdin_data=None):
         env=env,
         input=stdin_data if stdin_data is not None else b'',
         capture_output=True,
-        timeout=30,
+        timeout=LIMIT,
     )
 
 
@@ -201,7 +205,7 @@ def filling(candidate, work, env):
             if path.stat().st_size > 4 << 20:
                 continue
             try:
-                r = subprocess.run([str(candidate), '-f', str(path)], cwd=work, env=env, input=b'', capture_output=True, timeout=60, preexec_fn=small_stack)
+                r = subprocess.run([str(candidate), '-f', str(path)], cwd=work, env=env, input=b'', capture_output=True, timeout=2 * LIMIT, preexec_fn=small_stack)
             except subprocess.TimeoutExpired:
                 yield f'{n} {label}: does not end', False
                 continue
@@ -216,7 +220,7 @@ def streams(candidate, work, env):
     """Files, descriptors and failures of the system: (label, passed) for each check. The awks differ in
     messages and in how many files they can keep open, so these follow GNU awk and POSIX."""
     def go(program, *operands, stdin=b'', **more):
-        return subprocess.run([str(candidate), program, *operands], cwd=work, env=env, input=stdin, capture_output=True, timeout=30, **more)
+        return subprocess.run([str(candidate), program, *operands], cwd=work, env=env, input=stdin, capture_output=True, timeout=LIMIT, **more)
 
     done = go('BEGIN { for (n = 1; n <= 3; n++) for (i = 0; i < 99; i++) print n, i > ("many" i); '
               'for (i = 0; i < 99; i++) { close("many" i); while ((getline line < ("many" i)) > 0) s = s line ";"; close("many" i) } print length(s); print substr(s, 1, 12) }',
@@ -234,12 +238,15 @@ def streams(candidate, work, env):
     if Path('/dev/full').exists():
         with open('/dev/full', 'wb') as full:
             for program, code in (('BEGIN { print "x" }', 1), ('BEGIN { for (;;) print "xyzzy" }', 2), ('BEGIN { print "x"; fflush(); print "y" > "/dev/stderr" }', 2)):
-                done = subprocess.run([str(candidate), program], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=full, stderr=subprocess.PIPE, timeout=30)
+                done = subprocess.run([str(candidate), program], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=full, stderr=subprocess.PIPE, timeout=LIMIT)
                 yield f'no space for the output of {program}', done.returncode == code and done.stderr and b'y\n' != done.stderr
 
 
 def run_suite(candidate, ref_awk):
+    global LIMIT
     failures, extra = [], 0
+    if is_emulated(candidate):
+        LIMIT = 150
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
