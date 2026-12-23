@@ -230,9 +230,10 @@ class Tools:
         return done.returncode, done.stdout, done.stderr
 
     def reference(self, name, flags):
-        # On a busy machine fd was once not done after 30 seconds. That says nothing about ffd.
-        for seconds in 30, 300:
-            answer = self.run(name, flags, seconds)
+        # On a busy machine fd was once not done after 30 seconds. That says nothing about ffd, which then
+        # gets as much time as fd did.
+        for self.seconds in 30, 300:
+            answer = self.run(name, flags, self.seconds)
             if isinstance(answer[0], int): return answer
         raise SystemExit(f'fuzz_walk: {name} {b" ".join(map(os.fsencode, flags))!r} was not done after five minutes')
 
@@ -248,7 +249,7 @@ class Tools:
         if code == 2: return  # what fd does not accept is for test_ffd.py
         end = b'\0' if '-0' in flags else b'\n'
         for j in self.threads:
-            got = self.run('ffd', [f'-j{j}', *same, *flags])
+            got = self.run('ffd', [f'-j{j}', *same, *flags], self.seconds)
             ours, want = got[1], out
             if j != '1': ours, want = sorted(ours.split(end)), sorted(want.split(end))
             if (got[0], ours) == (code, want): continue
@@ -259,7 +260,7 @@ class Tools:
     def du(self, flags):
         code, out, err = self.reference('du', flags)
         for j in self.threads:
-            got = self.run('fdu', [f'-j{j}', *flags])
+            got = self.run('fdu', [f'-j{j}', *flags], self.seconds)
             if (got[0], got[1], got[2].count(b': cannot ')) == (code, out, err.count(b': cannot ')): continue
             a, b = out.split(b'\n'), got[1].split(b'\n')
             text = f'exit {got[0]} for {code}, missing {[x for x in a if x not in b][:4]}, too many {[x for x in b if x not in a][:4]}'
