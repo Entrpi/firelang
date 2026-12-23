@@ -11,7 +11,10 @@ import sys
 import tempfile
 import threading
 
+from test_fgrep import is_emulated
 
+
+LIMIT = 30  # seconds for one run; an emulator on a busy machine can need more
 LINE_RE = re.compile(rb'^\d+\t.+\n$')
 
 
@@ -67,7 +70,7 @@ def run_tool(binary, args, cwd, env, stdin=b'', user=None):
         env=env,
         input=stdin,
         capture_output=True,
-        timeout=30,
+        timeout=LIMIT,
         user=user,
         group=user,
         extra_groups=None if user is None else [],
@@ -524,8 +527,7 @@ def run_thread_cases(candidate, gnu_du, work, env):
 
     # Starting threads costs more than they save on a small tree. The memory they share does not
     # fit in 40 MB of address space, so this fails if they are started. An emulator would not fit either.
-    machine = lambda path: Path(path).read_bytes()[18:20]
-    if sys.platform.startswith('linux') and machine(candidate) == machine('/proc/self/exe'):
+    if sys.platform.startswith('linux') and not is_emulated(candidate):
         for i in range(20):
             (top / 'small' / f'd{i}').mkdir(parents=True)
             (top / 'small' / f'd{i}' / 'f').write_bytes(b'x')
@@ -743,6 +745,9 @@ def compare_outputs(cand_out, ref_out, sort_mode, label):
 
 
 def run_suite(candidate):
+    global LIMIT
+    if is_emulated(candidate):
+        LIMIT = 150
     ref_du = find_ref_du()
     gnu_du = find_gnu_du(ref_du)
     bsd_stock = is_bsd_stock_du(candidate)
