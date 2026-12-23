@@ -125,7 +125,10 @@ partial def trDuty(a:u64):bool:=a=6||a>=10&&a<=14||a=16||a=31||a=33||a>=36&&a<=4
 partial def trAt(e:u64,at:u64):u64:=if e=0 then 0 else if pos(cell(e+1))=at&&trDuty(cell(e))then e else let a:=trAtAll(cell(e+2),at);if a!=0 then a else let b:=trAt(cell(e+3),at);if b!=0 then b else trAt(cell(e+4),at)
 partial def trAtAll(e:u64,at:u64):u64:=if e=0 then 0 else let a:=trAt(e,at);if a!=0 then a else trAtAll(cell(e+5),at)
 partial def trClauseAt(c:u64,at:u64):u64:=if c=0||pos(cell(c+1))=at then c else trClauseAt(cell(c+5),at)
-partial def trTarget(d:u64,at:u64):u64:=let s:=trAt(cell(d+6),at);let c:=if s!=0&&b7(s)=148 then 0 else trClauseAt(cell(d+5),at);let t:=if c!=0 then c else if cell(d)=3&&pos(cell(cell(d+6)+1))=at then cell(d+6)else trAt(cell(d+6),at);let p:=if t=0||c!=0 then 1 else trPath(cell(d+6),t,1);put(732,t)+put(733,p)
+-- The call that stops the program for a promise with "checks" at this position, or 0. The
+-- parser put it into the last bindings of the body.
+partial def trStopAt(e:u64,at:u64):u64:=if cell(e)!=7 then 0 else let b:=cell(e+2);let s:=if cell(b)=8 then cell(b+4)else 0;if s!=0&&cell(s)=6&&cell(s+8)=148&&pos(cell(s+1))=at then s else trStopAt(cell(e+3),at)
+partial def trTarget(d:u64,at:u64):u64:=let s:=trStopAt(cell(d+6),at);let c:=if s!=0 then 0 else trClauseAt(cell(d+5),at);let t:=if s!=0 then s else if c!=0 then c else if cell(d)=3&&pos(cell(cell(d+6)+1))=at then cell(d+6)else trAt(cell(d+6),at);let p:=if t=0||c!=0 then 1 else trPath(cell(d+6),t,1);put(732,t)+put(733,p)
 -- The first condition that has the wrong value.
 partial def trTurn(p:u64,g:u64):u64:=if p<=1 then 0 else let q:=trTurn(cell(p+2),g);if q!=0 then q else if trPeek(cell(p),g)=cell(p+1)then 0 else p
 partial def trClauseAny(c:u64):u64:=if cell(c+5)=0||trBelow(2)=0 then c else trClauseAny(cell(c+5))

@@ -148,6 +148,31 @@ broken: sum, line 1
 
 The search is a second program, `.fire-build/firetry`, built from [`bootstrap/try`](../bootstrap/try/run.fire) and the parser and type checker of the compiler. `fire build`, `run` and `test` show the same explanation. The native Windows driver does not have it yet.
 
+### Promises that are checked while the program runs
+
+If a promise is right but Fire cannot prove it, write `checks` instead of `ensures`. The function then tests it each time it returns, and stops the program if it is false:
+
+```fire
+def average(a: u64, b: u64) : u64
+  requires a <= 1000000000 && b <= 1000000000
+  ensures result <= 1000000000
+  checks result * 2 = a + b || result * 2 + 1 = a + b
+:= (a + b) / 2
+```
+
+```
+Fire: check failed in average: result * 2 = a + b || result * 2 + 1 = a + b
+```
+
+- Callers may rely on the promise, because they only go on if it was true. They see the promises of such a function, not its body.
+- `fire check` lists every promise that is not proved, and tries inputs against it. If it finds one that breaks the promise, it shows it, but the check still passes: the program will stop there. `fire axioms` lists `fire_os_stop` for a program that has such a test.
+- A contract or theorem cannot mention the function, nor anything that calls it. Nothing would run the test there.
+- `checks` comes after `ensures`. It needs a `def` or `partial def` that does not call itself, without `throws`. For a loop, put it on a function that calls the loop. This is also the only way for a `partial def` to promise something.
+- The test costs time at every return. It may call other functions, for example a slow but proved version of the same calculation.
+- The arithmetic and the calls inside the promise must be proved like any other code, and it cannot use a buffer that the body gave away.
+
+The portable checker behind `fire lint` does not know `checks`.
+
 ### Loops that end
 
 A `def` may call itself if it names a number that gets smaller at every call. Fire then proves that the loop ends, and the loop may promise `ensures` like any other definition:

@@ -390,6 +390,9 @@ case $action in
             compile "$input" --check
             "$compiler" < "$input" > "$work/main.o"
         fi
+        case ${message:-} in *'not proved, checked while it runs'*)
+            proof_str='verified, except promises that are checked while it runs (fire_os_stop)' ;;
+        esac
         if [ "$sys_mode" = yes ]; then
             caps='unproved (--system)'
         else

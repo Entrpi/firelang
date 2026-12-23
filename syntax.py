@@ -212,6 +212,8 @@ class _Parser:
             requires.append(self.expr())
         while self.accept("ensures"):
             ensures.append(self.expr())
+        if self.current.text == "checks":
+            raise FireError(self.current.pos, "'checks' needs the native compiler; use fire check")
         if partial and self.current.text == "decreases":
             raise FireError(self.current.pos, "'decreases' needs def, not partial def")
         decreases = self.expr() if self.accept("decreases") else None

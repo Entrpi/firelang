@@ -1,10 +1,10 @@
 name: Native codegen
 on:
   pull_request:
-    paths: ['bootstrap/**', 'runtime/**', 'bench/check_loop_codegen.py', 'bench/check_integer_proofs.py', 'bench/check_parallel_proofs.py', 'bench/check_loop_promises.py', 'bench/check_failing_inputs.py', 'bench/check_branch_free.py', '.github/workflows/native.yml']
+    paths: ['bootstrap/**', 'runtime/**', 'bench/check_loop_codegen.py', 'bench/check_integer_proofs.py', 'bench/check_parallel_proofs.py', 'bench/check_loop_promises.py', 'bench/check_failing_inputs.py', 'bench/check_run_time_checks.py', 'bench/check_branch_free.py', '.github/workflows/native.yml']
   push:
     branches: [main]
-    paths: ['bootstrap/**', 'runtime/**', 'bench/check_loop_codegen.py', 'bench/check_integer_proofs.py', 'bench/check_parallel_proofs.py', 'bench/check_loop_promises.py', 'bench/check_failing_inputs.py', 'bench/check_branch_free.py', '.github/workflows/native.yml']
+    paths: ['bootstrap/**', 'runtime/**', 'bench/check_loop_codegen.py', 'bench/check_integer_proofs.py', 'bench/check_parallel_proofs.py', 'bench/check_loop_promises.py', 'bench/check_failing_inputs.py', 'bench/check_run_time_checks.py', 'bench/check_branch_free.py', '.github/workflows/native.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,4 +36,5 @@ jobs:
       - run: python -B bench/check_parallel_proofs.py
       - run: python -B bench/check_loop_promises.py
       - run: python -B bench/check_failing_inputs.py
+      - run: python -B bench/check_run_time_checks.py
       - run: python -B bench/check_branch_free.py

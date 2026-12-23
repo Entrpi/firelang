@@ -65,6 +65,8 @@ partial def trReport(d:u64):u64:=
       else if cell(712)=0 then say("  It cannot be tried: a parameter has a type that this search cannot make.")
       else if cell(713)=0 then say("  Found no input that meets its requirements.")
       else say("  Every run was too long to finish.");
+    let clause:=trClauseAt(cell(d+5),cell(725));
+    let h:=if ran=0||clause=0||cell(d+21)+cell(d+16)!=0||trStopAt(cell(d+6),cell(725))!=0 then 0 else trLine()+say("  To test it while the program runs instead, write 'checks' for this 'ensures'.");
     let c:=trLine();3
 
 -- Usage: firetry BYTE < FILE.fire. BYTE is the position that the compiler named.
