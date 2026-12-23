@@ -252,8 +252,17 @@ partial def copyWords(m: MutBytes, k: u64, d: u64, s: u64, e: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if s >= e then d else
-  let q := byteSet64(m, Bit.and(d, k), byteGet64(m, Bit.and(s, k)));
-  copyWords(m, k, Bit.add(d, 8), Bit.add(s, 8), e)
+  if Bit.sub(e, s) > 24 then
+    let a := Bit.and(d, k);
+    let b := Bit.and(s, k);
+    let q := byteSet64(m, a, byteGet64(m, b));
+    let q1 := byteSet64(m, a + 8, byteGet64(m, b + 8));
+    let q2 := byteSet64(m, a + 16, byteGet64(m, b + 16));
+    let q3 := byteSet64(m, a + 24, byteGet64(m, b + 24));
+    copyWords(m, k, Bit.add(d, 32), Bit.add(s, 32), e)
+  else
+    let q := byteSet64(m, Bit.and(d, k), byteGet64(m, Bit.and(s, k)));
+    copyWords(m, k, Bit.add(d, 8), Bit.add(s, 8), e)
 
 partial def zeroWords(m: MutBytes, k: u64, p: u64, e: u64, v: u64) : u64
   requires okMem(byteLen(m), k)
@@ -4367,7 +4376,8 @@ def oField() : u64 := 11    -- a = field number b; or, if x is not 0, print it l
 def oFieldNum() : u64 := 12 -- a = number of field b; for x = 1 the text if it is not a numeric string; for x = 3
                             -- the same, and an oJcmp of a with a number follows, whose jump may be made at once
 def oNext() : u64 := 13     -- fetch a record and go to a; falls through at the end of the input
-def oOut() : u64 := 14      -- print b, then OFS if x is 1 or ORS if it is 2
+def oOut() : u64 := 14      -- print b, then OFS if x is 1 or ORS if it is 2; x + 4: a number as CONVFMT says and
+                            -- not OFMT; x + 8: b as "%d" prints it
 def oJmatch() : u64 := 15   -- to a if (b matches regex c) is x
 def oPut() : u64 := 16      -- array a, key b: element = c if x is 0, else element (op x) c
 def oGet() : u64 := 17      -- a = element c of array b
@@ -5135,18 +5145,60 @@ partial def genOut(m: MutBytes, k: u64, x: u64, v: u64, alone: bool) : u64
 :=
   let p := Bit.add(codeBase(), Bit.shl(Bit.sub(byteGet64(m, sCode()), 1), 3));
   let w := ld(m, k, p);
-  if alone && Bit.and(w, 65535) = oField() && Bit.and(Bit.shr(w, 16), 65535) = v then st(m, k, p, Bit.add(w, Bit.shl(Bit.add(x, 1), 8)))
+  if alone && Bit.and(w, 65535) = oField() && Bit.and(Bit.shr(w, 16), 65535) = v then st(m, k, p, Bit.add(w, Bit.shl(Bit.add(Bit.and(x, 3), 1), 8)))
   else emit(m, k, oOut(), x, 0, v, 0)
+
+-- Prints the value of n and what x says after it. The operands of a concatenation are printed one by one.
+partial def genParts(m: MutBytes, k: u64, n: u64, x: u64, depth: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if kindOf(m, k, n) = nGroup() && depth < 100 then genParts(m, k, partA(m, k, n), x, Bit.add(depth, 1))
+  else if kindOf(m, k, n) = nConcat() && depth < 100 then
+    let q := genParts(m, k, partA(m, k, n), 4, Bit.add(depth, 1));
+    genParts(m, k, partB(m, k, n), Bit.or(x, 4), Bit.add(depth, 1))
+  else
+    let v := gen(m, k, gValue(), n, 0);
+    genOut(m, k, x, v, true)
 
 -- Prints list n; `at` is the first of the temporaries holding its values, or 0 to evaluate here.
 partial def genPrint(m: MutBytes, k: u64, n: u64, at: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if n = 0 then 0 else
-  let v := if at = 0 then gen(m, k, gValue(), partA(m, k, n), 0) else at;
   let rest := partB(m, k, n);
-  let q := genOut(m, k, if rest = 0 then 2 else 1, v, at = 0);
+  let x := if rest = 0 then 2 else 1;
+  let q := if at = 0 then genParts(m, k, partA(m, k, n), x, 0) else genOut(m, k, x, at, false);
   genPrint(m, k, rest, if at = 0 then 0 else Bit.add(at, 1))
+
+-- True if the format in [p, e) consists of text, %%, and %s, %d and %i for each of the values in list.
+partial def isPlainFormat(m: MutBytes, k: u64, p: u64, e: u64, list: u64) : bool
+  requires okMem(byteLen(m), k)
+:=
+  let q := findByte(m, k, p, e, repeatByte(37));
+  if q >= e then list = 0 else
+  let c := if Bit.add(q, 1) < e then byteGet(m, Bit.and(Bit.add(q, 1), k)) else 0;
+  if c = 37 then isPlainFormat(m, k, Bit.add(q, 2), e, list)
+  else if list != 0 && (c = 115 || c = 100 || c = 105) then isPlainFormat(m, k, Bit.add(q, 2), e, partB(m, k, list))
+  else false
+
+partial def genLiteral(m: MutBytes, k: u64, p: u64, e: u64) : u64
+  requires okMem(byteLen(m), k)
+:= if p >= e then 0 else emit(m, k, oOut(), 4, 0, constText(m, k, span(p, Bit.sub(e, p))), 0)
+
+-- Prints the values in list with such a format.
+partial def genFormat(m: MutBytes, k: u64, p: u64, e: u64, list: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let q := findByte(m, k, p, e, repeatByte(37));
+  if q >= e then genLiteral(m, k, p, e) else
+  let c := byteGet(m, Bit.and(Bit.add(q, 1), k));
+  let q0 := genLiteral(m, k, p, if c = 37 then Bit.add(q, 1) else q);
+  if c = 37 then genFormat(m, k, Bit.add(q, 2), e, list) else
+  let q1 := if c = 115 then genParts(m, k, partA(m, k, list), 4, 0) else
+    (let v := gen(m, k, gValue(), partA(m, k, list), 0);
+     let n := fetchNumber(m, k, v, 0);
+     emit(m, k, oOut(), 8, 0, v, 0));
+  genFormat(m, k, Bit.add(q, 2), e, partB(m, k, list))
 
 partial def genOutput(m: MutBytes, k: u64, n: u64) : u64
   requires okMem(byteLen(m), k)
@@ -5154,7 +5206,13 @@ partial def genOutput(m: MutBytes, k: u64, n: u64) : u64
   let list := partA(m, k, n);
   let kind := partB(m, k, n);
   let isF := partD(m, k, n) = 1;
-  let early := isF || kind != 0 || Bit.and(marksOf(m, k, list, 0), mWhole()) != 0;
+  let first := partA(m, k, list);
+  let whole := kind != 0 || Bit.and(marksOf(m, k, list, 0), mWhole()) != 0;
+  let f := if isF && !whole && kindOf(m, k, first) = nStr() then partA(m, k, first) else never();
+  if f != never() && isPlainFormat(m, k, spanOff(f), Bit.add(spanOff(f), spanLen(f)), partB(m, k, list)) then
+    genFormat(m, k, spanOff(f), Bit.add(spanOff(f), spanLen(f)), partB(m, k, list))
+  else
+  let early := isF || whole;
   let count := listLen(m, k, list, 0);
   let at := if early && list != 0 then temps(m, k, count) else 0;
   let q0 := if at = 0 then 0 else gen(m, k, gArgs(), list, at);
@@ -5877,6 +5935,8 @@ def sSwapWord() : u64 := 1408
 def sSwapKind() : u64 := 4008 -- rxKind of the regex for gsub() with a replacement of up to 8 bytes that is
                               -- taken as it is, else 0
 def sSwapPut() : u64 := 4016  -- length of the replacement
+def sSwapGrow() : u64 := 1144 -- a text of n bytes becomes one of at most n times this
+def sSwapTo() : u64 := 1152   -- where subOp writes the new text: after 8 bytes in the block of the field or at sTmp
 def sSwapWide() : u64 := 4024 -- 1 if the first bytes have more than 2 edges, 2 if more than 16
 def sSwapHow() : u64 := 4032  -- what replaces: 1 swap, 2 swapText, 3 swapSame, 0 subLoop
 def sSwapFirst() : u64 := 4048 -- 1 if a match can only start where the text does
@@ -6098,6 +6158,7 @@ partial def swapSetup(m: MutBytes, k: u64, re: u64, all: u64, repl: u64) : u64
   let how := if Bit.and(bits, 4) != 0 then 0 else if plain = 1 && Bit.and(bits, 1) = 1 && spanLen(text) <= 8 then 2 else 1;
   let same := simple && spanLen(repl) = 1 && how != 0 && (byteGet64(m, sSwapKind()) = 2 || (how = 2 && spanLen(text) = 1));
   let r2 := byteSet64(m, sSwapHow(), if same then 3 else how);
+  let r5 := byteSet64(m, sSwapGrow(), if same then 1 else Bit.add(spanLen(repl), 1));
   let r4 := byteSet64(m, sSwapMost(), if how = 0 || spanLen(repl) > 8 then 0 else 65536);
   let r3 := byteSet64(m, sSwapFirst(), if byteGet64(m, Bit.and(Bit.add(re, rxKind()), k)) = 3 then 1 else 0);
   if k = 1 then swapSetup(m, k, never(), 0, 0) else if same then 3 else how
@@ -6808,14 +6869,20 @@ partial def subReady(m: MutBytes, k: u64, w: u64, more: u64, s: u64) : u64
   if more = 0 then
     if spanLen(s) >= byteGet64(m, sSwapMost()) then 1
     else if Bit.add(byteGet64(m, sHeap()), 5242880) >= byteGet64(m, sLimit()) then 1
-    else if Bit.add(Bit.add(byteGet64(m, sTmp()), Bit.mul(spanLen(s), Bit.add(byteGet64(m, sSwapPut()), 1))), 96) > byteGet64(m, sTmpEnd()) then 1
+    else if Bit.add(Bit.add(byteGet64(m, sTmp()), Bit.mul(spanLen(s), byteGet64(m, sSwapGrow()))), 96) > byteGet64(m, sTmpEnd()) then 1
     else
       let e := Bit.add(spanOff(s), spanLen(s));
       let q0 := byteSet64(m, sSubBase(), spanOff(s));
       let q1 := byteSet64(m, sSubEnd(), e);
       let q2 := byteSet64(m, sSwapStop(), if byteGet64(m, sSwapFirst()) = 1 && spanLen(s) != 0 then Bit.add(spanOff(s), 1) else e);
       let q3 := byteSet64(m, sSubCount(), 0);
-      0
+      if extra(w) < 2 || slotB(w) = 0 then subReady(m, k, w, 1, 0)
+      else if byteGet64(m, Bit.and(Bit.add(byteGet64(m, sFields()), slotB(w)), k)) = assignedSpan() then subReady(m, k, w, 1, 0)
+      else subReady(m, k, w, 1, byteGet64(m, Bit.and(Bit.add(byteGet64(m, sFieldVal()), slotB(w)), k)))
+  else if more = 1 then -- s is the last text a field had that is now as it was read; its block may do
+    let n := Bit.add(Bit.mul(Bit.sub(byteGet64(m, sSubEnd()), byteGet64(m, sSubBase())), byteGet64(m, sSwapGrow())), 80);
+    let q := byteSet64(m, sSwapTo(), Bit.add(if s >= tagOwned() && s < tagArray() && n <= Bit.shr(byteGet64(m, Bit.and(Bit.sub(s, 8), k)), 8) then Bit.and(s, k) else byteGet64(m, sTmp()), 8));
+    0
   else if byteGet64(m, slotB(more)) < tagStr() then 1
   else if byteGet64(m, Bit.and(byteGet64(m, slotB(more)), k)) != byteGet64(m, sSubRepl()) then 1
   else if byteGet64(m, Bit.and(spanOff(byteGet64(m, sSubRepl())), k)) != byteGet64(m, sSwapWord()) then 1
@@ -6841,17 +6908,32 @@ partial def swapAll(m: MutBytes, k: u64, w: u64) : u64
 :=
   if w = 0 then 0
   else if byteGet64(m, sSwapHow()) = 1 then
-    let end := swap(m, k, Bit.sub(byteGet64(m, sSubBase()), 64), 0, byteGet64(m, sSubBase()), Bit.add(byteGet64(m, sTmp()), 8));
+    let end := swap(m, k, Bit.sub(byteGet64(m, sSubBase()), 64), 0, byteGet64(m, sSubBase()), byteGet64(m, sSwapTo()));
     let q0 := byteSet64(m, slotA(w), Float.fromI64(byteGet64(m, sSubCount())));
-    if k = 1 then swapAll(m, k, 0) else Bit.sub(Bit.sub(end, byteGet64(m, sTmp())), 8)
+    if k = 1 then swapAll(m, k, 0) else Bit.sub(end, byteGet64(m, sSwapTo()))
   else if byteGet64(m, sSwapHow()) = 3 then
-    let end := swapCopy(m, k, Bit.add(byteGet64(m, sTmp()), 8));
+    let end := swapCopy(m, k, byteGet64(m, sSwapTo()));
     let q0 := byteSet64(m, slotA(w), Float.fromI64(byteGet64(m, sSubCount())));
-    if k = 1 then swapAll(m, k, 0) else Bit.sub(Bit.sub(end, byteGet64(m, sTmp())), 8)
+    if k = 1 then swapAll(m, k, 0) else Bit.sub(end, byteGet64(m, sSwapTo()))
   else
-    let end := swapText(m, k, Bit.sub(byteGet64(m, sSubBase()), 64), 0, byteGet64(m, sSubBase()), Bit.add(byteGet64(m, sTmp()), 8));
+    let end := swapText(m, k, Bit.sub(byteGet64(m, sSubBase()), 64), 0, byteGet64(m, sSubBase()), byteGet64(m, sSwapTo()));
     let q0 := byteSet64(m, slotA(w), Float.fromI64(byteGet64(m, sSubCount())));
-    if k = 1 then swapAll(m, k, 0) else Bit.sub(Bit.sub(end, byteGet64(m, sTmp())), 8)
+    if k = 1 then swapAll(m, k, 0) else Bit.sub(end, byteGet64(m, sSwapTo()))
+
+-- Stores the new text of a field, in a block that a text as long as the old one will do without this if possible.
+partial def storeWide(m: MutBytes, k: u64, at: u64, s: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if at = never() then 0 else
+  let n := Bit.add(Bit.mul(Bit.sub(byteGet64(m, sSubEnd()), byteGet64(m, sSubBase())), byteGet64(m, sSwapGrow())), 80);
+  let old := byteGet64(m, Bit.and(at, k));
+  let r := if k != 0 && n <= Bit.add(Bit.shl(spanLen(s), 3), 256) && !(old >= tagOwned() && old < tagArray() && blockSize(m, k, Bit.and(old, k)) >= n) then
+      let p := alloc(m, k, n);
+      let q := fillBlock(m, k, p, s);
+      let q1 := byteSet64(m, Bit.and(at, k), Bit.add(tagOwned(), p));
+      if old >= tagOwned() then dropValue(m, k, old) else 0
+    else storeText(m, k, at, s, 0);
+  if k = 1 then storeWide(m, k, never(), 0) else r
 
 partial def subOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
@@ -6877,7 +6959,12 @@ partial def subOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
         let to := subDone(m, k, pc, w, byteGet64(m, sSubCount()), v);
         subOp(m, k, never(), to)
       else
-        let q2 := storeText(m, k, Bit.add(byteGet64(m, sFieldVal()), slotB(w)), span(Bit.add(byteGet64(m, sTmp()), 8), q0), 0);
+        let at := Bit.add(byteGet64(m, sFieldVal()), slotB(w));
+        let q2 := if byteGet64(m, sSwapTo()) != Bit.add(byteGet64(m, sTmp()), 8) then
+            (let p := Bit.sub(byteGet64(m, sSwapTo()), 8);
+             let q6 := byteSet64(m, Bit.and(p, k), span(Bit.add(p, 8), q0));
+             byteSet64(m, Bit.and(at, k), Bit.add(tagOwned(), p)))
+          else storeWide(m, k, at, span(Bit.add(byteGet64(m, sTmp()), 8), q0));
         let q3 := byteSet64(m, Bit.and(Bit.add(byteGet64(m, sFields()), slotB(w)), k), assignedSpan());
         let q4 := byteSet64(m, sAssigned(), 1);
         let q5 := byteSet64(m, sStale(), 1);
@@ -7596,15 +7683,24 @@ partial def nextOp(m: MutBytes, k: u64, pc: u64, p: u64) : u64
     let to := nextQueued(m, k, pc);
     nextOp(m, k, to, never())
 
+-- v without its fraction; from 2^53 on numbers have none.
+partial def wholeOf(v: u64) : u64 :=
+  if Bit.and(v, 9223372036854775807) >= 4845873199050653696 then v else
+  let t := truncMag(Bit.and(v, 9223372036854775807));
+  Float.fromI64(if v >= signBit() then Bit.sub(0, t) else t)
+
 -- Text printed by an oOut instruction, and the separator after it.
 partial def outText(m: MutBytes, k: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if w = never() then 0 else
   let v := byteGet64(m, slotB(w));
-  let r := if v >= tagStr() then byteGet64(m, Bit.and(v, k))
+  let r := if extra(w) >= 8 then
+      let n := numOf(m, k, v);
+      numText(m, k, wholeOf(n), sNumBuf(), byteGet64(m, sConvG()))
+    else if v >= tagStr() then byteGet64(m, Bit.and(v, k))
     else if v >= tagUninit() then 0
-    else numText(m, k, v, sNumBuf(), byteGet64(m, sOutG()));
+    else numText(m, k, v, sNumBuf(), if extra(w) >= 4 then byteGet64(m, sConvG()) else byteGet64(m, sOutG()));
   if k = 1 then outText(m, k, never()) else r
 
 -- The output buffer has no room for this instruction: empty it, or enlarge it if it is empty.
@@ -7665,7 +7761,7 @@ partial def outOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   if pc = never() then 0 else
   let r := if k != 0 then
       let s := outText(m, k, w);
-      let x := extra(w);
+      let x := Bit.and(extra(w), 3);
       let t := if x = 0 then 0 else if x = 1 then byteGet64(m, sOfs()) else byteGet64(m, sOrs());
       let ok := put(m, k, s, t);
       if ok = 1 then Bit.add(pc, 8) else outFull(m, k, pc, w)
@@ -8091,7 +8187,7 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
         run(m, k, p)
     else
       let v := byteGet64(m, slotB(w));
-      let s := if v >= 18445055223849287680 then byteGet64(m, Bit.and(v, k)) else never();
+      let s := if v >= 18445055223849287680 && extra(w) < 8 then byteGet64(m, Bit.and(v, k)) else never();
       let e := Bit.add(byteGet64(m, sOutPos()), spanLen(s));
       if Bit.add(e, byteGet64(m, sOutSep() + 8 + Bit.and(extra(w), 3) * 16)) <= byteGet64(m, sOutEnd()) then
         let q := putText(m, k, byteGet64(m, sOutPos()), spanOff(s), Bit.add(spanOff(s), spanLen(s)), extra(w));

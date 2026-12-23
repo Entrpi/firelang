@@ -400,6 +400,18 @@ def run_suite(candidate, ref_awk):
             ('string constants are true, numeric strings by value',
              ['{ if ($1) print "t"; else print "f"; if ("0") print "t" }', '-'], b'0\n0.0\n1\na\n'),
             ('CONVFMT and OFMT', ['BEGIN { CONVFMT = "%.2g"; OFMT = "%.3f"; a = 3.14159; b = a ""; print b, a, 17, 17 "" }'], None),
+            ('a concatenation converts as CONVFMT says, a value of print as OFMT',
+             ['BEGIN { CONVFMT = "%.2g"; OFMT = "%.3f"; x = 3.14159; print x "", x, x " " x, x x, (x "-") (17 "") 1e6; print x "" > "/dev/stdout" }'], None),
+            ('operands of a printed concatenation that change something',
+             ['function f(s) { $1 = s; n++; return s "!" } { print $1 "-" f("k") n $1, $0 ":" NF; print n++ "" n (n = 7) n, m[NR] "|" length(m) }', '-'], b'a b\n\nc\n'),
+            ('operands of a printed concatenation of many kinds',
+             ['{ print -$1 "x" $1 / 2 ($1 > 5) "" ($1 ~ /2/) toupper($2) substr($0, 2, 3) NF $NF; print (($1 "a") $2) (u $3 "c"), $1 + 0.5 "" }', '-'],
+             b'12 b c 3.75\n-7.9x 0x1f +3 1e30\n\n5\n'),
+            ('printf with text and whole values only',
+             ['{ printf "%s %d\\n", $1, $4; printf "%d%%%s%i|", $1, $2, $4; printf "%s\\n", $4 * 1.5; printf "%s%s", $0, "\\n"; printf "100%%\\n"; printf ""; printf "%d:%s\\n", n++, n; printf "%s:%s\\n", m[NR], length(m) }', '-'],
+             b'12 b c 3.75\n-7.9x 0x1f +3 1e12\n\n5\n'),
+            ('printf %d of special values',
+             ['BEGIN { printf "%d %d %d %d %d\\n", -0.5, "-0", 1e15, "abc", ""; printf "%i %d %d %d\\n", "12abc", 2 ^ 53, -2 ^ 53 - 1, 2147483648 * 4; printf "%d %s %s\\n", -7.9, 123456789012, 0.1 + 0.2; CONVFMT = "%.2g"; printf "%s %d\\n", 3.14159, 3.14159 }'], None),
             ('integral values print as integers', ['BEGIN { print 1e6, 100000 * 100000, 2 ^ 31, 0.1 + 0.2, (1e300 * 10 > 1), -0.5 }'], None),
             ('operator precedence', ['BEGIN { print 2 ^ 3 ^ 2, -2 ^ 2, 1 - 1 - 1, 7 % 4 * 2, 1 " " 2 + 3 }'], None),
             ('increment and compound assignment',
@@ -661,10 +673,12 @@ def run_suite(candidate, ref_awk):
                 failures.append(f'{label}: GNU awk prints {ref.stdout[:200]!r}, not {out[:200]!r}')
             check(label, args, stdin_data, 0, out.encode())
 
-        # C, the BSD awk and mawk agree on these; GNU awk 5.2.1 prints "0" and "001".
+        # C, the BSD awk and mawk agree on the first two; GNU awk 5.2.1 prints "0" and "001".
         for label, args, out in [
             ('printf %#.0x of 0', ['BEGIN { printf "[%#.0x][%#.0X][%#.0x][%#.0X]\\n", 0, 0, 1, 1 }'], '[][][0x1][0X1]\n'),
             ('printf %#o where the precision has put a 0', ['BEGIN { printf "[%#.2o][%#.2o][%#5.3o][%#.2o]\\n", 0, 1, 1, 9 }'], '[00][01][  001][011]\n'),
+            # The others stop at the largest integer that C has.
+            ('printf %d of large numbers', ['BEGIN { printf "%d %d %s\\n", 1e19, -1e22, 2 ^ 70 }'], '10000000000000000000 -10000000000000000000000 1180591620717411303424\n'),
         ]:
             extra += 1
             check(label, args, None, 0, out.encode())
