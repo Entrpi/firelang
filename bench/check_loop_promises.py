@@ -424,7 +424,8 @@ def main():
         print(f'{len(WRONG)} wrong programs rejected for the right reason', flush=True)
 
         if shutil.which('z3'):
-            simple = lambda programs: {n: p for n, p in programs.items() if not any(w in p[0] for w in ('Byte', 'byte', '@parallel', 'range(', 'get('))}
+            # It has no slices, and only 64-bit vectors, on which Z3 gives up on the square root.
+            simple = lambda programs: {n: p for n, p in programs.items() if not any(w in p[0] for w in ('Byte', 'byte', '@parallel', 'range(', 'get(', 'root('))}
             for (name, (text, _)), (code, _, error) in zip(simple(RIGHT).items(), pool.map(lambda p: portable(p[0]), simple(RIGHT).values())):
                 if code and 'inconclusive' not in error:
                     failed.append(f'portable checker, {name}: {error}:\n{text}')
