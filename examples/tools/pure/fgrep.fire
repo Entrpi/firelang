@@ -47,8 +47,9 @@ def MARK_LO() : u64 := 8388608
 def MARK_CAP() : u64 := 1048576
 -- The input buffer: output staging, then a pad holding a line terminator, then data. Reads start at the
 -- beginning of a cache line, because the kernel copies faster to there and the scans load aligned blocks:
--- the buffer is a large block of memory, which starts 16 bytes into a page.
-def IO_LO() : u64 := 98416
+-- the buffer is a large block of memory, which starts at a page border on macOS and 16 bytes later elsewhere.
+-- musl puts it at a varying place if it can, so the size leaves no room for that: see bufferSize.
+def IO_LO() : u64 := if Io.target = 0 || Io.target = 3 then 98432 else 98416
 -- Not a position; larger than any buffer offset.
 def NONE() : u64 := 4611686018427387904
 -- Largest length the runtime can represent.
@@ -5581,6 +5582,11 @@ partial def nextNode(c: Atomics) : u64 uses [Atomic]
 -- Bytes per read: two of the 96 KiB blocks in which GNU grep looks for NUL bytes.
 def READ() : u64 := 196608
 def BLOCK() : u64 := 98304
+-- At least n, and 32 bytes less than a number of whole pages. glibc needs 16 bytes of the first page and musl 20.
+def bufferSize(n: u64) : u64
+  requires n <= 1048576
+  ensures result >= n && result <= n + 4096
+:= (n + 4127) / 4096 * 4096 - 32
 -- Bytes past the data that a scan may load.
 def PAD() : u64 := 96
 
@@ -6029,11 +6035,11 @@ partial def readStart(a: MutBytes, io: ByteBuf, fd: u64) : ByteBuf uses [Io]
   requires byteLen(a) >= AR()
 :=
   let f := nothingRead(a);
-  if byteBufLen(io) < 303312 then io else
-  let n := readInto(a, fd, byteBufMut(io, 98416, 295024));
-  if n > 196608 then io else
-  let stop := 98416 + n;
-  let short := n < 196608;
+  if byteBufLen(io) < IO_LO() + READ() + 8272 then io else
+  let n := readInto(a, fd, byteBufMut(io, IO_LO(), IO_LO() + READ()));
+  if n > READ() then io else
+  let stop := IO_LO() + n;
+  let short := n < READ();
   let e := lastRead(a, short, n);
   let m := if n = 0 || !short || byteGet64(a, F_WHOLE()) = 2 then 0 else readInto(a, fd, byteBufMut(io, stop, stop + 8192));
   let last := short && m = 0 && byteGet64(a, F_ERR()) = 0;
@@ -7269,7 +7275,7 @@ partial def lane(i: u64, c: Atomics) : u64 uses [Atomic, Cli, Io, Dir]
   -- all threads read the same patterns, so none of them goes on
   let u3 := if bad then (let e := st(c, SH_ERR(), 1); st(c, SH_FRONT(), 0)) else if first then checkStdout(byteBufMutBytes(arena)) else 0;
   let u4 := if bad then 0 else keepSeparator(byteBufMutBytes(arena), byteBufBytes(log));
-  let io := byteBuf(IO_LO() + (if first then READ() else PART()) + 65536);
+  let io := byteBuf(bufferSize(IO_LO() + (if first then READ() else PART()) + 65536));
   let p := p8(byteBufMutBytes(io), IO_LO() - 1, g64(byteBufMutBytes(arena), O_EOL()));
   let m := p64(byteBufMutBytes(arena), W_MODE(), if first then 0 else 2);
   let q := setQuick(byteBufMutBytes(arena));
