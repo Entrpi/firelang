@@ -81,7 +81,7 @@ REJECTED = [
      WORKER + 'def h(n: u64) : Buffer uses [Atomic] := parFor(buffer(1), n, bump)\n'
      'def first(n: u64) : u64 uses [Atomic] := let b := h(n); if 0 < len(b) then get(b, 0) else 0\n'
      'theorem t() : first(4) = 4 := by decide',
-     'missing service'),
+     'a contract or theorem cannot use a service'),
 ]
 
 # Eight workers and one word maximize contention: any lost update shows.

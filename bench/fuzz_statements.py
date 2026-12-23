@@ -5,6 +5,7 @@ same program in Python, on x86-64, with --reference and on ARM64 (under qemu).
 The compiler turns statements into ordinary definitions (bootstrap/stmt.fire), so what can go wrong is the
 meaning: which value a name has behind a block or a loop, what a loop carries, what leaves it, and which facts
 the prover is told. A program is written twice from one tree, as Fire and as Python, which runs it directly.
+A `let` in a block may use a name from outside again; Python gets another name for it, because it has no blocks.
 A refusal is a failure too, except for a loop with more than eight variables or a function with too many.
 
 usage: fuzz_statements.py [--seed N] [--batches N] [--functions N] [--arm64] [--firec PATH] [--keep DIR] [--only BATCH] [--shrink]
@@ -27,9 +28,9 @@ class Program:
 
     def __init__(self, rng, name):
         self.r, self.name, self.fresh = rng, name, 0
+        self.py = {}                                # the Python name of a Fire name that hides another one
         self.lines = []                             # (depth, Fire, Python or None)
         self.throws = rng.random() < .3
-        self.thrown = set()
         self.result = rng.choice('uuul')
         if self.throws:
             self.result = 'u'
@@ -37,6 +38,15 @@ class Program:
     def new(self, kind):
         self.fresh += 1
         return f'{kind}{self.fresh}' if f'{kind}{self.fresh}' != 'u64' else self.new(kind)
+
+    def of(self, name):
+        return self.py.get(name, name)
+
+    def hide(self, scope, kinds, chance):
+        """A name from outside that a new one may hide, or a new name; and what Python calls it."""
+        old = [n for n in scope if n[0] in kinds]
+        new = self.new(kinds[0])
+        return (self.r.choice(old), new) if old and self.r.random() < chance else (new, new)
 
     # expressions: (Fire, Python)
     def number(self, scope, depth=2):
@@ -47,22 +57,29 @@ class Program:
         if depth == 0 or k < .3:
             if names and r.random() < .75:
                 n = r.choice(names)
-                return n, n
+                return n, self.of(n)
             c = r.choice([0, 1, 2, 3, 7, 10, 255, 1000, r.getrandbits(64)])
             return str(c), str(c)
         if lists and k < .45:
             l = r.choice(lists)
             if r.random() < .4:
-                return f'count({l})', f'len({l})'
+                return f'count({l})', f'len({self.of(l)})'
             a = self.number(scope, depth - 1)
-            return f'item({l}, {a[0]})', f'at({l}, {a[1]})'
+            return f'item({l}, {a[0]})', f'at({self.of(l)}, {a[1]})'
         if k < .55:
             c, a, b = self.truth(scope, depth - 1), self.number(scope, depth - 1), self.number(scope, depth - 1)
             return f'(if {c[0]} then {a[0]} else {b[0]})', f'({a[1]} if {c[1]} else {b[1]})'
         if k < .62:
-            n, a = self.new('u'), self.number(scope, depth - 1)
+            a, (n, y), old = self.number(scope, depth - 1), self.hide(scope, 'ui', .3), dict(self.py)
+            self.py[n] = y
             b = self.number(scope + [n], depth - 1)
-            return f'(let {n} := {a[0]}; {b[0]})', f'(lambda {n}: {b[1]})({a[1]})'
+            self.py = old
+            return f'(let {n} := {a[0]}; {n} -% {n} +% {b[0]})', f'(lambda {y}: {b[1]})({a[1]})'
+        if k < .65:
+            a, b, n = self.number(scope, depth - 1), self.number(scope, depth - 1), self.new('u')
+            c = self.number(scope + [n], depth - 1)
+            return (f'(try check({a[0]}) catch Aa then {b[0]} catch Bb({n}) then {c[0]})',
+                    f'caught(lambda: check({a[1]}), lambda: {b[1]}, lambda {n}: {c[1]})')
         if k < .7:
             c, a = r.choice([1, 2, 3, 5, 10, 4096]), self.number(scope, depth - 1)
             o = r.choice(['/', '%'])
@@ -76,7 +93,7 @@ class Program:
         k = r.random()
         if names and k < .2:
             n = r.choice(names)
-            return n, n
+            return n, self.of(n)
         if depth > 0 and k < .4:
             a, b, o = self.truth(scope, depth - 1), self.truth(scope, depth - 1), r.choice(['&&', '||'])
             return f'({a[0]} {o} {b[0]})', f'({a[1]} {"and" if o == "&&" else "or"} {b[1]})'
@@ -91,13 +108,13 @@ class Program:
             return self.truth(scope)
         if kind == 'l':
             l = own or self.r.choice([n for n in scope if n[0] == 'l'])
-            a = self.number(scope)
+            a, y = self.number(scope), self.of(l)
             if self.r.random() < .15:
-                return f'pop({l})', f'{l}[:-1]'
+                return f'pop({l})', f'{y}[:-1]'
             if self.r.random() < .2:
                 b = self.number(scope)
-                return f'setItem({l}, {a[0]}, {b[0]})', f'put({l}, {a[1]}, {b[1]})'
-            return f'push64({l}, {a[0]})', f'{l} + [{a[1]}]'
+                return f'setItem({l}, {a[0]}, {b[0]})', f'put({y}, {a[1]}, {b[1]})'
+            return f'push64({l}, {a[0]})', f'{y} + [{a[1]}]'
         return self.number(scope)
 
     def line(self, depth, fire, py=None):
@@ -106,12 +123,10 @@ class Program:
     def leave(self, scope, depth):
         if self.throws and self.r.random() < .5:
             if self.r.random() < .5:
-                self.thrown.add('A')
-                self.line(depth, 'throw Aa;', 'return ("Aa", 0)')
+                self.line(depth, 'throw Aa; -- throws A', 'raise Aa()')
             else:
-                self.thrown.add('B')
                 a = self.number(scope)
-                self.line(depth, f'throw Bb({a[0]});', f'return ("Bb", {a[1]})')
+                self.line(depth, f'throw Bb({a[0]}); -- throws B', f'raise Bb({a[1]})')
         else:
             a = self.final(scope)
             self.line(depth, f'return {a[0]};', f'return {a[1]}')
@@ -120,37 +135,73 @@ class Program:
         if self.result == 'l':
             l = self.r.choice([n for n in scope if n[0] == 'l'])
             if self.r.random() < .5:
-                return l, l
+                return l, self.of(l)
             return self.value('l', scope, l)
         return self.number(scope)
 
+    def tried(self, scope):
+        """A call that may throw and does not handle everything itself, at the start of a value."""
+        a, b, n, k = self.number(scope), self.number(scope, 1), self.new('u'), self.r.random()
+        names = [n for n in scope if n[0] in 'uip']
+        x = self.r.choice(names) if names else '1'
+        if k < .4:
+            return f'{x} +% (try check({a[0]}))', f'(({self.of(x)} + check({a[1]})) & M)', ' -- throws AB'
+        if k < .7:
+            return (f'{x} +% (try check({a[0]}) catch Aa then {b[0]})',
+                    f'(({self.of(x)} + caught(lambda: check({a[1]}), lambda: {b[1]})) & M)', ' -- throws B')
+        return (f'(try check({a[0]}) catch Bb({n}) then {n} ^ 5) +% {x}',
+                f'((caught(lambda: check({a[1]}), None, lambda {n}: {n} ^ 5) + {self.of(x)}) & M)', ' -- throws A')
+
     # statements. A name that begins in a block is in the scope of this block only.
     def block(self, scope, depth, loop, budget):
+        old = dict(self.py)
+        end = self.inside(scope, depth, loop, budget)
+        self.py = old
+        return end
+
+    def inside(self, scope, depth, loop, budget):
         """True if the end of the block can be reached."""
+        own = set(scope) if depth == 1 else set()   # a let of these names is no other than x := ...
         scope, r = list(scope), self.r
         for _ in range(r.randint(1, 3 if depth > 1 else 5)):
             k = r.random()
             changeable = [n for n in scope if n[0] in 'ubpl']
             if k < .2 and len([n for n in scope if n[0] != 'i']) < 6:
                 kind = r.choice('uuub')
-                a, n = self.value(kind, scope), self.new(kind)
-                self.line(depth, f'let {n} := {a[0]};', f'{n} = {a[1]}')
+                a, n, note = self.value(kind, scope), self.new(kind), ''
+                if self.throws and kind == 'u' and r.random() < .4:
+                    *a, note = self.tried(scope)
+                self.line(depth, f'let {n} := {a[0]};{note}', f'{n} = {a[1]}')
                 scope.append(n)
+                own.add(n)
             elif k < .5 or budget <= 0:
                 n = r.choice(changeable)
                 if n[0] in 'up' and r.random() < .5:
-                    a, o = self.number(scope), r.choice('+-*')
-                    self.line(depth, f'{n} {o}= {a[0]};', f'{n} = ({n} {o} {a[1]}) & M')
+                    a, o, note = self.number(scope), r.choice('+-*'), ''
+                    if self.throws and r.random() < .4:
+                        *a, note = self.tried(scope)
+                    self.line(depth, f'{n} {o}= {a[0]};{note}', f'{self.of(n)} = ({self.of(n)} {o} {a[1]}) & M')
                 else:
                     a = self.value('u' if n[0] == 'p' else n[0], scope, n)
                     f = r.choice([f'let {n} := {a[0]};', f'{n} := {a[0]};', f'{n} = {a[0]};'])
                     if n[0] == 'l' and r.random() < .5:             # push64(l, x); alone changes l
                         f = a[0] + ';'
-                    self.line(depth, f, f'{n} = {a[1]}')
+                    if f[:4] == 'let ' and n not in own:            # another name, which the block must use
+                        if n[0] == 'l':
+                            f = f'let {n} := byteBuf(0);'
+                            a = ('', '[]')
+                        self.py[n] = self.new('v')
+                        own.add(n)
+                    self.line(depth, f, f'{self.of(n)} = {a[1]}')
+                    if f[:4] == 'let ':
+                        self.line(depth, f'{n} := {n};')
             elif k < .75:
                 budget -= 1
-                ends, c = [], self.truth(scope)
-                self.line(depth, f'if {c[0]} {{', f'if {c[1]}:')
+                ends, c, note = [], self.truth(scope), ''
+                if self.throws and r.random() < .2:
+                    *c, note = self.tried(scope)
+                    c = f'{c[0]} > 9', f'{c[1]} > 9'
+                self.line(depth, f'if {c[0]} {{{note}', f'if {c[1]}:')
                 ends.append(self.block(scope, depth + 1, loop, budget - 1))
                 while r.random() < .25:
                     c = self.truth(scope)
@@ -179,10 +230,13 @@ class Program:
     def loop(self, scope, depth, budget):
         r = self.r
         if r.random() < .5:
-            i, a, b = self.new('i'), self.number(scope, 1), self.number(scope, 1)
+            (i, y), a, b = self.hide(scope, 'i', .3), self.number(scope, 1), self.number(scope, 1)
             lo, n = r.choice([('0', '0'), ('1', '1'), (f'{a[0]} % 5', f'{a[1]} % 5')]), r.randint(1, 9)
-            self.line(depth, f'for {i} in {lo[0]}..{b[0]} % {n} {{', f'for {i} in range({lo[1]}, {b[1]} % {n}):')
+            self.line(depth, f'for {i} in {lo[0]}..{b[0]} % {n} {{', f'for {y} in range({lo[1]}, {b[1]} % {n}):')
+            old = dict(self.py)
+            self.py[i] = y
             self.block(scope + [i], depth + 1, True, budget)
+            self.py = old
         else:
             f, c, n = self.new('i'), self.truth(scope, 1), r.randint(1, 9)
             both = r.random() < .6
@@ -205,7 +259,7 @@ class Program:
 
     def text(self, lines=None):
         lines, params = self.lines if lines is None else lines, self.params
-        thrown = {x for x in 'AB' for _, f, _ in lines if f.startswith('throw ' + x)}
+        thrown = {x for x in 'AB' for _, f, _ in lines if x in f.partition(' -- throws ')[2]}
         throws = ' throws [' + ', '.join({'A': 'Aa', 'B': 'Bb(u64)'}[x] for x in sorted(thrown)) + ']' if thrown else ''
         t = 'ByteBuf' if self.result == 'l' else 'u64'
         head = ', '.join(f'{p}: u64' for p in params)
@@ -231,6 +285,7 @@ class Program:
     def smaller(self, lines):
         """The program without one statement, for each statement; a block goes with its lines or leaves them."""
         for i, (d, f, p) in enumerate(lines):
+            f = f.partition(' -- ')[0]
             if f.startswith('}') or f[:1] == 'i' and f[:2] != 'if':     # the counter of a while must stay
                 continue
             j = i + 1
@@ -252,7 +307,38 @@ class Program:
             yield lines[:i] + lines[j:]
 
 
-PRE = 'partial def foldAll(l: Bytes, i: u64, h: u64): u64 := if i >= count(l) then h else ' \
+class Aa(Exception):
+    pass
+
+
+class Bb(Exception):
+    pass
+
+
+def check(n):
+    if n % 7 == 3:
+        raise Aa()
+    if n % 11 == 5:
+        raise Bb(n)
+    return n
+
+
+def caught(f, a=None, b=None):
+    try:
+        return f()
+    except Aa:
+        if a:
+            return a()
+        raise
+    except Bb as e:
+        if b:
+            return b(e.args[0])
+        raise
+
+
+PRE = 'def check(n: u64): u64 throws [Aa, Bb(u64)] := ' \
+      'if n % 7 = 3 then throw Aa else if n % 11 = 5 then throw Bb(n) else n\n' \
+      'partial def foldAll(l: Bytes, i: u64, h: u64): u64 := if i >= count(l) then h else ' \
       'foldAll(l, i + 1, (h ^ item(l, i)) *% 1099511628211)\n'
 
 
@@ -262,8 +348,6 @@ def shown(x):
         for v in x:
             h = (h ^ v) * 1099511628211 & M
         return h
-    if isinstance(x, tuple):
-        return 111 if x[0] == 'Aa' else x[1] ^ 222
     return x
 
 
@@ -286,10 +370,10 @@ def run(firec, source, target, work):
 
 def case(q, lines, inputs):
     fire, py = q.text(lines)
-    space = {'M': M, 'at': lambda l, i: l[i] if i < len(l) else 0, 'put': put}
+    space = {'M': M, 'Aa': Aa, 'Bb': Bb, 'check': check, 'caught': caught, 'at': lambda l, i: l[i] if i < len(l) else 0, 'put': put}
     exec(py, space)
     return (fire, [f'#eval {q.name}Show({", ".join(map(str, x))})' for x in inputs],
-            [shown(space[q.name](*x)) for x in inputs])
+            [shown(caught(lambda: space[q.name](*x), lambda: 111, lambda k: k ^ 222)) for x in inputs])
 
 
 def fault(firec, q, lines, inputs, target, std, work):

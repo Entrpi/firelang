@@ -31,7 +31,7 @@ REJECTED = [
     ('declare an impossible error',
      'def f() : u64 uses [Files.Read] throws [Files.Missing, Files.Denied, Files.Invalid, Files.Failure] :=\n'
      '  let p := bytes("a"); try Files.fileBytes(borrow(p))',
-     'declared error is never raised or propagated'),
+     'is never raised or propagated'),
     ('unproved column',
      'def f(c: u64) : u64 uses [Files.Read] throws [Files.Missing, Files.Denied, Files.Invalid, Files.Failure] :=\n'
      '  let p := bytes("a"); try Files.sumColumn(borrow(p), c)',

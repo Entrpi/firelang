@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIREC = ROOT / '.fire-build/firec'
 TARGETS = ['linux-x64', 'macos-x64', 'windows-x64', 'linux-arm64', 'windows-arm64', 'macos-arm64']
 REFUSED = ('disk and lock services require POSIX', 'Files operations require', 'tool evaluations require', 'map evaluations require',
-           'Metal services require macOS', 'POSIX mmap/disk services require')
+           'Metal services require macOS', 'this service requires macOS or Linux')
 KNOWN = {('bench/hbench/18_mt_raytrace.fire', 'windows-x64'): 'more than 4080 bytes of stack'}
 NOT_RUN = {'files', 'crash_recovery', 'stdin', 'lines'}       # they work on files or read input
 STD = b'\n#std\n' + (ROOT / 'std/std.fire').read_bytes()         # firec puts the library behind each program

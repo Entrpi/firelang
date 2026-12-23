@@ -151,10 +151,18 @@ The largest number is 18446744073709551615.
 ? reserved or duplicate
 Two parameters need different names, and `result` is reserved for `ensures`.
 ? is a reserved word
-Choose another name.
+Choose another name. A theorem ends with := by decide.
 ? the proof does not know the value
 A contract can use a plain def only, not a partial def or input. State the fact with `ensures` instead.
-? a loop cannot pass byteSlice
+? this block does not use its new
+let x := ...; in a block begins another x, which ends with the block. To change the x outside, leave the let out:
+x := x + 1; or x += 1;. A name that begins with _ needs no use.
+? a loop cannot give away a buffer
+Lend it: a function that only reads it takes Bytes. One that changes it returns it: b := f(b);. To free or give it
+away after the first match, leave the loop with break and do it behind the loop.
+? a contract or theorem cannot use a service
+A contract is checked when the program is compiled, so it can only use its names, `result` and plain functions.
+? a loop cannot pass a part of a text
 Keep the whole text and the place in it, and take the part s[i..j] inside of the loop.
 ? slice must be bound directly by let
 Write let t := s[i..j]; and use t.
@@ -181,7 +189,7 @@ patterns.
 Numbers look like 42, 1_000_000 or 0xFF. They have no sign, no point and no suffix.
 ? duplicate declaration
 Every function, type and theorem has its own name, whatever its parameters are. Rename one of the two.
-? declared error is never raised or propagated
+? declared error `
 Take the error out of the throws list, or raise it: throw NAME. `try f(x)` without a catch passes on what f
 throws.
 ? a function that throws returns

@@ -60,8 +60,8 @@ def main(): u64 uses [Io] := {
 
 - **Statements** end with `;`. `let x := e;` begins a name, `x := e;` changes it, and so do `x += e;`, `-=`, `*=`, `/=`,
   `%=`. `if c { ... } else if d { ... } else { ... }`, `while c { ... }`, `for i in a..b { ... }` without `b`, `break;`,
-  `continue;`, `return e;`. A function ends with its value, without `;`. A name from inside of a block ends with the block.
-  Comments start with `--`. The order of definitions is free.
+  `continue;`, `return e;`. A function ends with its value, without `;`. A `let` in a block begins a name that ends with
+  the block; to change a name from outside, leave out the `let`. Comments start with `--`. The order of definitions is free.
 - **Values**: `if c then a else b`, or `if c { a } else { b }`. A function can also be one expression:
   `def half(x: u64): u64 := x / 2`.
 - **Types**: `u64` for all numbers and bytes, `bool`, `Bytes` (text to read), `ByteBuf` (a buffer that grows; also for
@@ -84,7 +84,8 @@ def main(): u64 uses [Io] := {
 - **Input and output** need `uses [Io]` at the function and all its callers. The result of `main` is the exit status.
 - **Errors**: `def f(x: u64): u64 throws [Empty, Bad(u64)] := { if x = 0 { throw Empty; } ... throw Bad(x); ... }`.
   The caller handles them, `let n := try f(x) catch Bad(k) then k catch _ then 0;`, leaves the function,
-  `catch Empty then return 1;`, or declares the same `throws` and hands them on: `let n := try f(x);`.
+  `catch Empty then return 1;`, or declares the same `throws` and hands them on: `let n := try f(x);`, `sum += try f(x);`.
+  A function that throws returns a number or a `bool`, no `ByteBuf`.
 - **Files, arguments, threads**: `let f := try openFile("a.txt") catch _ then return eprint("no a.txt\n");` and
   `readAll(f, byteBuf(0))`. With `uses [Cli, Io]`: `if 1 < Cli.argc() { let name := Cli.arg(1); ... }`.
   `parRows` and `parSum` run a function on all processors, see `fire std thread`.

@@ -1,0 +1,125 @@
+-- A partial def that calls itself in tail position is a loop and needs no stack.
+partial def sumTo(n: u64, acc: u64) : u64 := if n = 0 then acc else sumTo(n - 1, acc +% n)
+#eval sumTo(0, 7) -- = 7
+#eval sumTo(1, 0) -- = 1
+#eval sumTo(100, 0) -- = 5050
+#eval sumTo(10000000, 0) -- = 50000005000000
+partial def gcd(a: u64, b: u64) : u64 := if b = 0 then a else gcd(b, a % b)
+#eval gcd(0, 0) -- = 0
+#eval gcd(48, 0) -- = 48
+#eval gcd(0, 48) -- = 48
+#eval gcd(1071, 462) -- = 21
+#eval gcd(18446744073709551615, 4294967295) -- = 4294967295
+
+-- All arguments are computed before the names change.
+partial def swapping(n: u64, a: u64, b: u64) : u64 := if n = 0 then a *% 10 +% b else swapping(n - 1, b, a)
+#eval swapping(0, 1, 2) -- = 12
+#eval swapping(1, 1, 2) -- = 21
+#eval swapping(100000, 1, 2) -- = 12
+partial def shifting(n: u64, a: u64, b: u64, c: u64) : u64 :=
+  if n = 0 then a *% 100 +% b *% 10 +% c else shifting(n - 1, b, c, a +% b)
+#eval shifting(3, 1, 2, 3) -- = 356
+
+-- Two accumulators.
+partial def fib(n: u64, a: u64, b: u64) : u64 := if n = 0 then a else fib(n - 1, b, a +% b)
+#eval fib(0, 0, 1) -- = 0
+#eval fib(10, 0, 1) -- = 55
+#eval fib(93, 0, 1) -- = 12200160415121876738
+-- The next one does not fit and wraps.
+#eval fib(94, 0, 1) -- = 1293530146158671551
+partial def evensOdds(n: u64, evens: u64, odds: u64) : u64 :=
+  if n = 0 then evens *% 1000 +% odds
+  else if n % 2 = 0 then evensOdds(n - 1, evens +% n, odds)
+  else evensOdds(n - 1, evens, odds +% n)
+#eval evensOdds(10, 0, 0) -- = 30025
+
+-- Non-tail recursion keeps what it has to do after the call.
+partial def factorial(n: u64) : u64 := if n = 0 then 1 else n *% factorial(n - 1)
+#eval factorial(0) -- = 1
+#eval factorial(5) -- = 120
+#eval factorial(20) -- = 2432902008176640000
+partial def digits(n: u64) : u64 := if n < 10 then n else digits(n / 10) *% 100 +% n % 10
+#eval digits(7) -- = 7
+#eval digits(123) -- = 10203
+partial def depth(n: u64) : u64 := if n = 0 then 0 else 1 +% depth(n - 1)
+#eval depth(10000) -- = 10000
+-- Two calls of itself.
+partial def fibTree(n: u64) : u64 := if n < 2 then n else fibTree(n - 1) +% fibTree(n - 2)
+#eval fibTree(1) -- = 1
+#eval fibTree(20) -- = 6765
+partial def hanoi(n: u64, from: u64, to: u64, over: u64, moves: u64) : u64 :=
+  if n = 0 then moves
+  else
+    let m := hanoi(n - 1, from, over, to, moves);
+    let m := m *% 3 +% from *% 0 +% 1;
+    hanoi(n - 1, over, to, from, m)
+#eval hanoi(1, 1, 3, 2, 0) -- = 1
+#eval hanoi(3, 1, 3, 2, 0) -- = 1093
+-- A call of itself as an argument of a call of itself.
+partial def ackermann(m: u64, n: u64) : u64 :=
+  if m = 0 then n +% 1
+  else if n = 0 then ackermann(m - 1, 1)
+  else ackermann(m - 1, ackermann(m, n - 1))
+#eval ackermann(0, 0) -- = 1
+#eval ackermann(2, 3) -- = 9
+#eval ackermann(3, 3) -- = 61
+partial def collatz(n: u64, steps: u64) : u64 :=
+  if n <= 1 then steps else collatz(if n % 2 = 0 then n / 2 else 3 *% n +% 1, steps +% 1)
+#eval collatz(1, 0) -- = 0
+#eval collatz(27, 0) -- = 111
+
+-- A partial def with statements can call itself too.
+partial def count(n: u64, total: u64) : u64 := {
+  if n = 0 { return total; }
+  let add := 0;
+  for i in 0..n { add += 1; }
+  count(n - 1, total +% add)
+}
+#eval count(4, 0) -- = 10
+-- A recursion over a text, and one that builds a buffer.
+partial def spaces(s: Bytes, i: u64, n: u64) : u64 :=
+  if i >= len(s) then n else spaces(s, i + 1, if s[i] = ' ' then n +% 1 else n)
+#eval spaces("", 0, 0) -- = 0
+#eval spaces(" a b  ", 0, 0) -- = 4
+partial def binary(b: ByteBuf, x: u64) : ByteBuf :=
+  if x < 2 then push(b, '0' +% x) else push(binary(b, x / 2), '0' +% x % 2)
+def isBinary(x: u64, text: Bytes) : bool := let b := binary(byteBuf(0), x); equal(b, text)
+#eval isBinary(0, "0") -- = true
+#eval isBinary(10, "1010") -- = true
+#eval isBinary(10, "0101") -- = false
+
+-- requires is the invariant of the loop, ensures holds for its result.
+partial def seek(s: Bytes, i: u64, c: u64) : u64
+  requires i <= len(s)
+  ensures i <= result && result <= len(s)
+:= if i = len(s) then i else if s[i] = c then i else seek(s, i + 1, c)
+def between(s: Bytes) : u64 := {
+  let i := seek(s, 0, ':');
+  let t := s[0..i];
+  len(t) *% 100 +% (if i < len(s) then s[i] else 0)
+}
+#eval between("ab:c") -- = 258
+#eval between("abc") -- = 300
+#eval between("") -- = 0
+#eval between(":") -- = 58
+partial def up(i: u64, n: u64) : u64
+  requires i <= n
+  ensures result = n
+:= if i < n then up(i + 1, n) else i
+def zeroLeft(n: u64) : u64 := n - up(0, n)
+#eval up(0, 0) -- = 0
+#eval up(3, 9) -- = 9
+#eval zeroLeft(1000) -- = 0
+partial def root(x: u64, low: u64, high: u64) : u64
+  requires low < high && high <= 4294967296
+  ensures result < 4294967296
+:= if high - low = 1 then low
+  else
+    let mid := low + (high - low) / 2;
+    if mid *% mid <= x then root(x, mid, high) else root(x, low, mid)
+def isqrt(x: u64) : u64 := root(x, 0, 4294967296)
+#eval isqrt(0) -- = 0
+#eval isqrt(1) -- = 1
+#eval isqrt(99) -- = 9
+#eval isqrt(100) -- = 10
+#eval isqrt(18446744073709551615) -- = 4294967295

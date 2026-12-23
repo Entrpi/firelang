@@ -3,10 +3,10 @@ name: Linux code generation
 
 on:
   pull_request:
-    paths: ['bootstrap/**', 'runtime/**', 'std/**', 'bench/**', 'firec', '.github/workflows/codegen.yml']
+    paths: ['bootstrap/**', 'runtime/**', 'std/**', 'bench/**', 'tests/**', 'firec', '.github/workflows/codegen.yml']
   push:
     branches: [main, 'claude/**']
-    paths: ['bootstrap/**', 'runtime/**', 'std/**', 'bench/**', 'firec', '.github/workflows/codegen.yml']
+    paths: ['bootstrap/**', 'runtime/**', 'std/**', 'bench/**', 'tests/**', 'firec', '.github/workflows/codegen.yml']
 
 permissions:
   contents: read
@@ -94,4 +94,5 @@ jobs:
           python3 -B bench/check_stdin_example.py
           python3 -B bench/check_cookbook.py
           python3 -B bench/check_std.py
+          python3 -B bench/check_language.py
           python3 -B bench/check_numbers.py

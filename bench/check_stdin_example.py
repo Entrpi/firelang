@@ -48,7 +48,7 @@ def main() -> None:
   if byteLen(s) = 0 then n else let t := byteSlice(s, 1, byteLen(s)); skip(t, n + 0)
 ''')
         r = subprocess.run([FIREC, 'check', str(source)], cwd=ROOT, capture_output=True, text=True)
-        assert r.returncode != 0 and 'a loop cannot pass byteSlice to itself' in r.stderr, r.stderr
+        assert r.returncode != 0 and 'a loop cannot pass a part of a text to itself' in r.stderr, r.stderr
         source.write_text('''def f(s: Bytes, i: u64) : u64 := byteLen(s) - i
 def g(s: Bytes, i: u64) : u64
   requires byteLen(s) >= 2

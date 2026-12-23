@@ -1,0 +1,72 @@
+### 1:37 expected '{'
+def f(x: u64): u64 := { while x > 0 x -= 1; x }
+
+### 1:53 expected '{'
+def f(x: u64): u64 := { if x > 9 { return 9; } else return x; }
+
+### 1:36 expected ';'
+def f(x: u64): u64 := { let y := x return y }
+
+### 1:40 only a name can change: setAt(b, i, x); sets a byte, and setItem(xs, i, x); a number of a list
+def f(b: ByteBuf): ByteBuf := { len(b) := 0; b }
+
+### 1:57 a value cannot change a name outside of it: `t`; a new one begins with let
+def f(x: u64): u64 := { let t := 0; let y := if x > 0 { t := 1; 2 } else { 3 }; t +% y }
+
+### 1:25 unknown variable `total`; a new one begins with let
+def f(x: u64): u64 := { total := x; total }
+
+### 1:48 unknown variable `total`; a new one begins with let
+def f(s: Bytes): u64 := { for i in 0..len(s) { total += s[i]; } 0 }
+
+### 1:49 a..b ends before b; write a..b +% 1
+def f(n: u64): u64 := { let t := 0; for i in 0..=n { t += i; } t }
+
+### 1:63 the function ends here without a value; the last one has no ';'
+def f(n: u64): u64 := { let t := 0; for i in 0..n { t += i; } }
+
+### 1:65 a loop cannot use a local array; use a list of numbers
+def area(w: u64, h: u64): u64 := { let a := [w, h]; let t := 0; for i in 0..2 { t += get(a, i); } t }
+
+### 1:75 the loop cannot give `p` back; use u64
+def f(n: u64): u64 := { let p: nat := 1; let q: nat := 1; for i in 0..n { for j in 0..n { p := p * 2; q := q * 3; } } if p < q then 1 else 0 }
+
+### 1:75 the loop cannot give `t`, a part of a text, to what follows; keep the numbers i and j
+def f(s: Bytes, n: u64): u64 := { let t := s; let k := 0; for i in 0..n { for j in 0..n { t := s; k += 1; } } len(t) +% k }
+
+### 1:45 `return` cannot leave a loop inside a value
+def f(x: u64): u64 := { let y := if x > 0 { for i in 0..x { return i; } 1 } else { 2 }; y }
+
+### 1:21 an #eval has no loop with `return`; put it into a function
+#eval { let t := 0; for i in 0..3 { if i = 2 { return i; } t += i; } t }
+
+### 1:93 this loop needs more than eight variables of the function; put a part of it into a function of its own
+def f(a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, k: u64): u64 := { let t := 0; for i in 0..a { t += b + c + d + e + g + h + k; } t }
+
+### 1:39 `return`, `break` and `continue` cannot stand inside a value
+def f(x: u64): u64 := 1 + (if x > 0 { return 1; } else { 2 })
+
+### 1:34 expected ';' or '}' after a statement
+def f(x: u64): u64 := { return x x }
+
+### 1:45 `return`, `break` and `continue` cannot stand inside a value
+def f(x: u64): u64 := { let y := if x = 0 { return 1; } else { x }; y }
+
+### 1:43 expected 'in': for i in 0..n { ... }
+def f(n: u64): u64 := { let t := 0; for i := 0; i < n; i += 1 { t += i; } t }
+
+### 1:55 expected '..' between the bounds
+def f(n: u64): u64 := { let t := 0; for i in range(n) { t += i; } t }
+
+### 2:1 the function ends with a loop; its value comes after the loop
+def f(n: u64): u64 := let t := 0; while t < n { t += 1; }
+def g(): u64 := 0
+
+### 1:50 unknown variable
+def f(x: u64): u64 := { if x > 0 { let y := x; } y }
+
+### 1:63 unknown variable
+def f(n: u64): u64 := { let t := 0; for i in 0..n { t += i; } i }
+
+### 1:40 unknown variable
+def f(s: Bytes): u64 ensures result <= length := len(s)

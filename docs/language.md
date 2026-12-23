@@ -165,7 +165,7 @@ def digits(s: Bytes) : u64 := {
 
 | Statement | Meaning |
 |---|---|
-| `let x := e;` | begins the name `x`; it ends with its block |
+| `let x := e;` | begins the name `x`, which ends with its block. It may hide an `x` from outside. If the block then never uses the new one, that is an error, because `x := e;` was probably meant |
 | `x := e;` or `x = e;` | changes a name that exists already |
 | `x += e;` `-=` `*=` `/=` `%=` | the same with an operator; `+= -= *=` wrap at 2^64 like `+% -% *%` |
 | `push(b, 1);` | changes `b`: a call that takes a `ByteBuf` first and returns one gives it back to the same name |
@@ -173,6 +173,7 @@ def digits(s: Bytes) : u64 := {
 | `while c { }` | |
 | `for i in a..b { }` | `i` from `a` to `b - 1`; `b` is read once; `i += 1;` in the body skips one |
 | `break;` `continue;` `return e;` `throw E;` | `return` and `throw` leave the function |
+| `s += try f(x);` | a `try` may stand inside of a value; without `catch`, its error leaves the function |
 
 There are no variables underneath. The compiler turns each loop into a `partial def` that calls itself, an assignment into a `let` that uses the name again, and an `if` with blocks into one value for each name that it changes ([`bootstrap/stmt.fire`](../bootstrap/stmt.fire)). Proofs, ownership and the code generators work on that, so everything on this page about loops as definitions holds for these as well. What follows from it:
 

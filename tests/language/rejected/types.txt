@@ -1,0 +1,130 @@
+### 1:5 reserved service operation
+def Files.countLines(x: u64): u64 := x
+
+### 2:5 duplicate declaration
+def half(x: u64): u64 := x / 2
+def half(x: u64): u64 := x >> 1
+
+### 1:42 local arrays and slices can only be used with len, get or slice
+def f(x: u64): u64 := { let a := [x, 1]; a }
+
+### 1:15 @parallel requires a pure definition
+@parallel def f(x: u64): u64 uses [Console.Write] := printWord(x)
+
+### 1:13 a partial definition with a MutByteBuf or MutStat parameter cannot promise postconditions
+partial def fill(m: MutByteBuf, i: u64): u64 ensures result = 0 := 0
+
+### 1:26 printWord requires uses [Console.Write]
+def show(x: u64): u64 := printWord(x)
+
+### 1:20 unknown function `factorial`
+def main(): u64 := factorial(5)
+
+### 1:52 only a partial def can call itself: `fact`
+def fact(n: u64): u64 := if n = 0 then 1 else n *% fact(n - 1)
+
+### 2:51 functions cannot call each other in a circle; make them one partial def with a parameter that says which: `even`
+def even(x: u64): bool := if x = 0 then true else odd(x - 1)
+def odd(x: u64): bool := if x = 0 then false else even(x - 1)
+
+### 2:18 a theorem, a contract or a package cannot call `down`, which is a partial def or calls one, so it may not end
+partial def down(x: u64): u64 := if x > 0 then down(x - 1) else 0
+theorem ends() : down(3) = 0 := by decide
+
+### 1:23 too few arguments
+def f(x: u64): u64 := min(x)
+
+### 1:23 too many arguments
+def f(x: u64): u64 := min(x, 1, 2)
+
+### 1:20 write a nat in decimal
+def mask(): nat := 0xFF
+
+### 1:42 slice must be bound directly by let
+def f(x: u64): u64 := { let a := [x, 2]; slice(a, 1) }
+
+### 1:41 buffers are not scalar operands
+def same(a: Bytes, b: Bytes): bool := a = b
+
+### 1:36 operator requires numbers
+def f(a: bool, b: bool): bool := a < b
+
+### 2:39 expected Bytes; give this ByteBuf a name with let first
+def size(s: Bytes): u64 := len(s)
+def f(c: bool): u64 := size(if c then push(byteBuf(0), 'a') else "none")
+
+### 1:27 expected u64
+def f(x: u64): u64 := x + true
+
+### 1:26 expected bool
+def f(x: u64): u64 := if x then 1 else 0
+
+### 1:29 expected owned Buffer, not a shared view
+def f(v: View): u64 := drop(v)
+
+### 2:31 expected View; use borrow(owner)
+def size(v: View): u64 := len(v)
+def f(b: Buffer): u64 := size(b)
+
+### 1:22 expected Words
+def none(): Words := 0
+
+### 1:35 expected MutWords
+def f(dst: MutWords): MutWords := 0
+
+### 1:31 expected Atomics; only parFor lends one
+def f(c: Atomics): Atomics := 0
+
+### 1:22 expected Bytes
+def name(): Bytes := 0
+
+### 1:33 expected MutBytes
+def f(m: MutBytes): MutBytes := 0
+
+### 1:39 expected AtomicWords
+def f(a: AtomicWords): AtomicWords := 0
+
+### 1:25 expected ByteBuf
+def empty(): ByteBuf := 0
+
+### 2:45 expected MutByteBuf; use mutBuf(b)
+def size(m: MutByteBuf): u64 := 0
+def f(): u64 := { let b := byteBuf(4); size(b) }
+
+### 2:30 expected MutStat; use mutStat(st)
+def size(st: MutStat): u64 := 0
+def f(st: Stat): u64 := size(st)
+
+### 1:26 expected Stat
+def f(st: Stat): Stat := 0
+
+### 1:25 expected nat
+def f(n: nat): nat := n > 1
+
+### 1:15 @parallel expects one u64 input and a u64 result
+@parallel def add(x: u64, y: u64): u64 := x +% y
+
+### 1:5 at most eight parameters supported
+def f(a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64): u64 := a
+
+### 3:15 the proof does not know the value of this function, so it cannot be used in contracts or theorems
+def get0(b: Buffer): u64 requires len(b) > 0 := get(b, 0)
+def g(x: u64): u64 := { let s := push(byteBuf(0), x); at(s, 0) }
+theorem t() : g(3) = 3 := by decide
+
+### 1:37 this value cannot begin in a block; begin it before the if
+def f(x: u64): u64 := { let t := 0; if x > 0 { let b := buffer(4); t := len(b); } t }
+
+### 1:36 expected ';'
+def f(x: u64): u64 := { let t := x return t }
+
+### 1:38 literal does not fit in u64
+def big(): u64 := 18446744073709551616
+
+### 2:28 invalid expression in a proof or contract
+def f(x: u64): u64 throws [Zero] := if x = 0 then throw Zero else x
+def g(x: u64): u64 ensures try f(x) catch _ then 0 = x := x
+
+### 2:17 use a byte-pair function with .pairs.map or .orderedPairs.map
+def edit(a: bytes, b: bytes): u64 := let m := matrix(len(b) + 1, len(a) + 1); for r from 0 through len(b) do for c from 0 through len(a) do m[r, c] := if r = 0 then c else if c = 0 then r else 0; m[len(b), len(a)]
+def f(): u64 := edit("kitten", "sitting")

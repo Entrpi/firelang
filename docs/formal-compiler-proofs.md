@@ -63,11 +63,11 @@ Following [`rattle/docs/THREAT_MODEL.md`](https://github.com/anthropics/rattle/b
 | Checked source (`fire check`) | **Proved by Z3** | Overflow, bounds, preconditions, ownership and the contracts you wrote, for the source program under Fire's SMT encoding. Z3 and the encoding are trusted, and the encoding of byte buffers was wrong up to 0.0.3.12. This says nothing about the compiled code. |
 | Scalar obligations (`fire verify`) | **Proved twice** (Z3, Lean 4) | The same obligations, replayed without trusting the Z3 verdict (`proofs/Replay.lean`). Parser and term generation are shared, so a wrong translation passes both. |
 | Compiler passes (`proofs/*.lean`) | **Models proved, code not** | Properties of simplified models and concrete counterexamples. The match with `bootstrap/*.fire` is by reading. Some hypotheses do the hard part: `jumpThread_topLevel_sound` assumes that the jump table is right (`TableSound`). |
-| Compiler (`bootstrap/*.fire`, `--system`) | **Trusted, tested** | Differential tests and random loops. Stage 2 = stage 3 shows that the build is reproducible, not that the compiler is correct: the compiler with all of those miscompiles also reached that fixed point. |
+| Compiler (`bootstrap/*.fire`, `--system`) | **Trusted, tested** | Differential tests, random loops, and [`bench/check_language.py`](../bench/check_language.py), which has tests for every statement, operator, type, library function and error message of the checked language ([`tests/language`](../tests/language/README.md)). Stage 2 = stage 3 shows that the build is reproducible, not that the compiler is correct: the compiler with all of those miscompiles also reached that fixed point. |
 | C runtime (`runtime/os.c`, `runtime/heap.c`, `runtime/float.c`) | **Trusted** | Listed per binary by `./firec --axioms` and `nm`/`readelf -d` (`otool -L` on Darwin). |
 | CPU and operating system | **Trusted** | |
 
-Where the native tests run: most `bench/check_*.py` were written for macOS on ARM64 and skip or refuse to run elsewhere. `check_x64_miscompiles.py`, `check_x64_peephole.py`, `check_loop_shape.py`, `check_moves.py`, `check_numbers.py`, `check_miscompiled.py`, `check_false_claims.py`, `check_hbench.py`, `check_partial_posts.py`, `check_call_promises.py` and `check_stdin_example.py` execute code on x86-64 Linux.
+Where the native tests run: most `bench/check_*.py` were written for macOS on ARM64 and skip or refuse to run elsewhere. `check_x64_miscompiles.py`, `check_x64_peephole.py`, `check_loop_shape.py`, `check_moves.py`, `check_numbers.py`, `check_miscompiled.py`, `check_false_claims.py`, `check_hbench.py`, `check_partial_posts.py`, `check_call_promises.py`, `check_language.py` and `check_stdin_example.py` execute code on x86-64 Linux.
 
 ## Next steps
 
