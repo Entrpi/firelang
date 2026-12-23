@@ -39,7 +39,7 @@ python3 -B bench/dropin/test_realworld_fuzz.py --tools-dir .fire-build/tools --q
 ```
 
 Results on `.fire-build/tools` (0 failures across every run; `2,037` cases/seed in `~17s`, `739` quick in `~7s`):
-- `fjq`: `298 real + 735 fuzz = 1033` cases/seed (exact match vs `/usr/bin/jq` on all tracked repo JSON and valid fuzz docs; numbers beyond RFC 8259 such as `01`, `1.`, `.5`, `NaN` and `Infinity` match as well; explicitly checks fail-fast exit `5` on mid-stream NDJSON/single-doc runtime filter errors, where `/usr/bin/jq` continues past mid-stream NDJSON errors).
+- `fjq`: `298 real + 736 fuzz = 1034` cases/seed (exact match vs `/usr/bin/jq` on all tracked repo JSON and valid fuzz docs; numbers beyond RFC 8259 such as `01`, `1.`, `.5`, `NaN` and `Infinity` match as well, and after a runtime error both go on with the next input).
 - `fawk`: `31 real + 481 fuzz = 512` cases/seed (exact match vs `/usr/bin/awk`).
 - `fgrep`: `50 real + 100 fuzz = 150` cases/seed (exact match vs `/usr/bin/grep`).
 - `ffd`: `64 real + 180 fuzz = 244` cases/seed (exact match vs `fd -j 1`).
@@ -99,6 +99,8 @@ python3 -B bench/dropin/bench_normalized.py --candidate-dir .fire-build/tools --
 Passing `--blood-dir DIR` adds `bdu -j N`, `bfd -j N`, `bgrep --no-config -j N` (without `-E`, since ERE is default in `bgrep`/`rg`), `bjq`, and `bawk` with rotated 3-way round ordering; omitting `--blood-dir` preserves the original 2-way Fire vs reference mode. In addition to `du-posix-summary-k`, `du-posix-depth-c`, and `du-apparent-bytes`, the suite includes `du-posix-depth-k-c` (`-k -d 2 -c`) for exact 3-way 1K-block parity across `fdu`, `bdu -j 1`, and `/usr/bin/du`.
 
 `bench/dropin/bench_corpora.py` covers public corpora at real sizes, in two splits that share no file: tune on `--split dev`, publish from `--split held` (`AGENTS.md` Rule 6). The held-out queries are packed in `bench/dropin/held_out.py`, which nobody who tunes the tools may open; one that was seen must be replaced by someone who does no tuning.
+
+Every tool runs with `LC_ALL=C` unless `--locale C.UTF-8` is given, and so do the suites and the random searches above. With a UTF-8 locale `fgrep` and `fawk` still work on bytes, where GNU grep, gawk, `bgrep` and `bawk` work on characters: `length("é")` is 2 instead of 1, and `.` in a regular expression is one byte of it. On text that is all ASCII the results are the same. `awk-substr-length` is the one workload of the development split whose output differs for that reason. `ffd` and `fjq` work on characters in every locale.
 
 ### Blood's own benchmark
 

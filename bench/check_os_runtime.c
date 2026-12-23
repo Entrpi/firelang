@@ -441,10 +441,11 @@ static void *thread_worker(void *p) {
     FireByteBuf *scratch = fire_os_buf_alloc(64);
     for (int iter = 0; iter < 50; ++iter) {
         uint64_t dh = expect_ok(fire_os_opendir(&fb_root));
-        uint64_t dfd = expect_ok(fire_os_dirfd(dh));
+        uint64_t dfd = expect_ok(fire_os_dirfd(dh)), seen = 0;
         for (;;) {
             uint64_t tag = expect_ok(fire_os_readdir(dh, name));
             if (tag == 0) break;
+            if (name->data[0] != '.' || (name->len > 1 && (name->data[1] != '.' || name->len > 2))) ++seen;
             FireStat st;
             FireBytes nb = {name->data, name->len};
             CHECK(fire_os_fstatat(dfd, &nb, &st, FIRE_AT_SYMLINK_NOFOLLOW) == 0);
@@ -458,6 +459,12 @@ static void *thread_worker(void *p) {
             }
         }
         CHECK(fire_os_closedir(dh) == 0);
+        /* The same without a handle. On macOS a stream belongs to the descriptor then, whose number another thread
+           may have used for a file a moment ago and will use again. */
+        uint64_t raw = expect_ok(fire_os_open(&fb_root, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0));
+        FireByteBuf *names = fire_os_buf_alloc(0);
+        CHECK(expect_ok(fire_os_dir_readnames(raw, names)) == seen && seen > 0);
+        CHECK(fire_os_buf_free(names) == 0 && fire_os_close(raw) == 0);
     }
     CHECK(fire_os_buf_free(name) == 0);
     CHECK(fire_os_buf_free(scratch) == 0);

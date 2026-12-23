@@ -3522,25 +3522,28 @@ def hSettings() : u64 := 144    -- where the settings are, and how many words
 def hArena() : u64 := 146       -- where the arena is, and how many words
 def hBottom() : u64 := 148      -- where the stack begins in it
 def hDfa() : u64 := 149         -- where the DFA is, and how many words
-def hMail() : u64 := 151        -- where the first mailbox is, and the size of each
+def hMail() : u64 := 151        -- where the first box is, and the size of each
 def hWorkers() : u64 := 153
 def hWho() : u64 := 160         -- a bit for each idle worker
 def hEnd() : u64 := 176
 
--- A mailbox: 0 while nothing has come, 1 with a stack in it, 2 when all is done, or 3 while its
--- worker sleeps. Then how many words there are and how many directories wait among them. From word
--- mFirst() of the arena on they were mMoved() words further up.
-def mWords() : u64 := 1
-def mWaiting() : u64 := 2
-def mFirst() : u64 := 3
-def mMoved() : u64 := 4
-def mStack() : u64 := 16
+-- The box of a worker begins with a word for the others to call it: 0 before a call, 1 when there
+-- may be a gift, 2 when all is done, 3 while it sleeps. Its own gift is in the same box: 0 if there
+-- is none, 1 if anyone may take it, 2 while someone does. Then how many words there are and how many
+-- directories wait among them. From word mFirst() of the arena on they were mMoved() words further up.
+def mGift() : u64 := 16
+def mWords() : u64 := 17
+def mWaiting() : u64 := 18
+def mFirst() : u64 := 19
+def mMoved() : u64 := 20
+def mStack() : u64 := 32
 
 -- At most 1000 lines are sorted, and none is longer than two times 4096 bytes and a bit.
 def keptWords() : u64 := 1048576
 
 def loadAt(c: Atomics, i: u64) : u64 uses [Atomic] := if i < len(c) then atomicLoad(c, i) else 0
 def storeAt(c: Atomics, i: u64, v: u64) : u64 uses [Atomic] := if i < len(c) then atomicStore(c, i, v) else 0
+def casAt(c: Atomics, i: u64, old: u64, v: u64) : u64 uses [Atomic] := if i < len(c) then atomicCas(c, i, old, v) else none()
 
 partial def loadWords(b: ByteBuf, c: Atomics, i: u64, end: u64) : ByteBuf uses [Atomic] :=
   if i >= end || i >= len(c) || byteBufLen(b) > 17592180000000 then b else
@@ -3671,7 +3674,7 @@ partial def taken(a: ByteBuf, end: u64, first: u64, moved: u64) : ByteBuf :=
   let a2 := if at(byteBufBytes(a1), q) != 0 then put(a1, q, 1) else a1;
   taken(put(put(a2, Bit.add(q, qFd()), Io.cwd), Bit.add(q, qFrom()), 0), base, first, moved)
 
--- Pick an idle worker, which then counts as busy, or none().
+-- Pick an idle worker, or none().
 partial def pickIdle(c: Atomics, k: u64) : u64 uses [Atomic] requires len(c) >= 2097152 :=
   if k >= 16 then none() else
   let w := atomicLoad(c, hWho() + k);
@@ -3680,15 +3683,20 @@ partial def pickIdle(c: Atomics, k: u64) : u64 uses [Atomic] requires len(c) >= 
   let old := atomicAnd(c, hWho() + k, Bit.xor(bit, none()));
   if Bit.and(old, bit) = 0 then pickIdle(c, k) else
   let i := atomicSub(c, hIdle(), 1);
-  let b := atomicAdd(c, hBusy(), 1);
   k * 64 + ctz(bit)
 
--- Set the state of a mailbox, and wake its worker if it sleeps.
-def putBox(c: Atomics, box: u64, state: u64) : u64 uses [Atomic] :=
-  if box >= len(c) then 0 else if atomicSwap(c, box, state) = 3 then atomicWake(c, box) else 0
+-- The box of worker `k`.
+def boxOf(c: Atomics, k: u64) : u64 uses [Atomic] requires len(c) >= 2097152 :=
+  Bit.add(atomicLoad(c, hMail()), Bit.mul(k, atomicLoad(c, hMail() + 1)))
 
--- Give the lowest `n` of the waiting directories to an idle worker, or as many as its mailbox takes.
-partial def give(c: Atomics, a: ByteBuf, n: u64) : ByteBuf uses [Atomic] requires len(c) >= 2097152 :=
+-- Call the worker with box `p`, and wake it if it sleeps.
+def call(c: Atomics, p: u64, what: u64) : u64 uses [Atomic] :=
+  if p >= len(c) then 0 else if atomicSwap(c, p, what) = 3 then atomicWake(c, p) else 0
+
+-- Lay out the lowest `n` of the waiting directories as the gift of worker `me`, or as many as fit.
+-- Whoever becomes idle looks at all gifts afterwards, so only a worker that is idle by now has to be
+-- called.
+partial def give(c: Atomics, a: ByteBuf, me: u64, n: u64) : ByteBuf uses [Atomic] requires len(c) >= 2097152 :=
   let top := topRecord(byteBufBytes(a));
   let bottom := at(byteBufBytes(a), aBottom());
   let waiting := at(byteBufBytes(a), aWaiting());
@@ -3703,36 +3711,37 @@ partial def give(c: Atomics, a: ByteBuf, n: u64) : ByteBuf uses [Atomic] require
   let end := recordEnd(byteBufBytes(a), q);
   let rules := Bit.sub(first, bottom);
   let words := Bit.add(rules, Bit.sub(end, from));
-  if Bit.add(words, mStack()) > size then give(c, a, n / 2) else
-  let who := pickIdle(c, 0);
-  if who = none() then a else
-  let box := Bit.add(atomicLoad(c, hMail()), Bit.mul(who, size));
-  let to := Bit.add(box, mStack());
+  if Bit.add(words, mStack()) > size then give(c, a, me, n / 2) else
+  let p := boxOf(c, me);
+  let to := Bit.add(p, mStack());
   let w1 := storeWords(c, byteBufBytes(a), bottom, first, to);
   let w2 := storeWords(c, byteBufBytes(a), from, end, Bit.add(to, rules));
   let a1 := given(a, q, from);
-  let n1 := storeAt(c, Bit.add(box, mWords()), words);
-  let n2 := storeAt(c, Bit.add(box, mWaiting()), Bit.sub(waiting, at(byteBufBytes(a1), aWaiting())));
-  let n3 := storeAt(c, Bit.add(box, mFirst()), first);
-  let n4 := storeAt(c, Bit.add(box, mMoved()), Bit.sub(from, first));
-  let s := putBox(c, box, 1);
+  let n1 := storeAt(c, Bit.add(p, mWords()), words);
+  let n2 := storeAt(c, Bit.add(p, mWaiting()), Bit.sub(waiting, at(byteBufBytes(a1), aWaiting())));
+  let n3 := storeAt(c, Bit.add(p, mFirst()), first);
+  let n4 := storeAt(c, Bit.add(p, mMoved()), Bit.sub(from, first));
+  let b := atomicAdd(c, hBusy(), 1);
+  let s := storeAt(c, Bit.add(p, mGift()), 1);
+  let who := if atomicLoad(c, hIdle()) = 0 then none() else pickIdle(c, 0);
+  let w := if who = none() then 0 else call(c, boxOf(c, who), 1);
   put(a1, aLow(), end)
 
--- Wait for something to come. To look again for as long as it takes to read a few directories is
--- cheaper than to sleep: the next one with two of them waiting gives one away.
-partial def readBox(c: Atomics, box: u64, tries: u64) : u64 uses [Atomic] requires box < len(c) :=
-  let state := atomicLoad(c, box);
+-- Wait for a call. Most waits are for the first gift and for the end, and take longer than any number of
+-- tries worth its time: this many take about a microsecond.
+def spinTries() : u64 := 1000
+partial def called(c: Atomics, p: u64, tries: u64) : u64 uses [Atomic] requires p < len(c) :=
+  let state := atomicLoad(c, p);
   if state = 1 || state = 2 then state
-  else if tries > 0 then readBox(c, box, tries - 1)
+  else if tries > 0 then called(c, p, tries - 1)
   else
-  let s := atomicCas(c, box, 0, 3);
-  let w := if s = 1 || s = 2 then s else atomicWait(c, box, 3);
-  readBox(c, box, 0)
+  let s := atomicCas(c, p, 0, 3);
+  let w := if s = 1 || s = 2 then s else atomicWait(c, p, 3);
+  called(c, p, 0)
 
 partial def endAll(c: Atomics, k: u64) : u64 uses [Atomic] requires len(c) >= 2097152 :=
   if k >= atomicLoad(c, hWorkers()) then 0 else
-  let box := Bit.add(atomicLoad(c, hMail()), Bit.mul(k, atomicLoad(c, hMail() + 1)));
-  let s := putBox(c, box, 2);
+  let s := call(c, boxOf(c, k), 2);
   endAll(c, k + 1)
 
 -- This worker keeps no directories open any more.
@@ -3740,24 +3749,49 @@ def notLoose(c: Atomics) : u64 uses [Atomic] requires len(c) >= 2097152 :=
   let n := atomicSub(c, hLoose(), 1);
   if atomicLoad(c, hShallow()) != 0 then atomicWake(c, hLoose()) else 0
 
--- Worker `me` has an empty stack. Return it with what the next one gives, or still empty when all
--- is done.
+-- The box with a gift for worker `me`, which has it for itself then, or none(). It looks at its own
+-- first, then at those of the `n - 1` workers after it.
+partial def findGift(c: Atomics, me: u64, n: u64) : u64 uses [Atomic] requires len(c) >= 2097152 :=
+  if n = 0 then none() else
+  let p := boxOf(c, me);
+  if loadAt(c, Bit.add(p, mGift())) = 1 && casAt(c, Bit.add(p, mGift()), 1, 2) = 1 then p else
+  findGift(c, if Bit.add(me, 1) >= atomicLoad(c, hWorkers()) then 0 else Bit.add(me, 1), n - 1)
+
+-- Whether there is a gift among those of worker `k` and the ones after it.
+partial def anyGift(c: Atomics, k: u64) : bool uses [Atomic] requires len(c) >= 2097152 :=
+  if k >= atomicLoad(c, hWorkers()) then false
+  else if loadAt(c, Bit.add(boxOf(c, k), mGift())) = 1 then true
+  else anyGift(c, k + 1)
+
+-- Worker `me` has an empty stack. Return it with a gift, or still empty when all is done. A gift
+-- counts in hBusy, and so does a worker with something to do. If it finds none, it says that it is
+-- idle and looks once more: a gift that comes later than that comes with a call.
 partial def nextStack(c: Atomics, a: ByteBuf, me: u64, busy: bool, bits: u64) : ByteBuf uses [Atomic] requires len(c) >= 2097152 :=
-  let box := Bit.add(atomicLoad(c, hMail()), Bit.mul(me, atomicLoad(c, hMail() + 1)));
-  if box >= len(c) || me >= 1024 then a else
-  let s := if busy then atomicStore(c, box, 0) else 0;
+  let own := boxOf(c, me);
+  if own >= len(c) || me >= 1024 then a else
+  let p := findGift(c, me, atomicLoad(c, hWorkers()));
+  if p != none() then
+    let b := if busy then atomicSub(c, hBusy(), 1) else 0;
+    let l := if busy || has(bits, bShallow()) then 0 else atomicAdd(c, hLoose(), 1);
+    let from := Bit.add(p, mStack());
+    let a1 := loadWords(a, c, from, Bit.add(from, loadAt(c, Bit.add(p, mWords()))));
+    let end := wordCount(byteBufBytes(a1));
+    let first := loadAt(c, Bit.add(p, mFirst()));
+    let a2 := taken(a1, end, first, loadAt(c, Bit.add(p, mMoved())));
+    let waiting := loadAt(c, Bit.add(p, mWaiting()));
+    let s := storeAt(c, Bit.add(p, mGift()), 0);
+    put(put(put(a2, aWaiting(), waiting), aLow(), first), aStuck(), 0)
+  else
   let l := if busy && !has(bits, bShallow()) then notLoose(c) else 0;
-  let w := atomicOr(c, hWho() + me / 64, Bit.shl(1, me % 64));
+  let s := atomicCas(c, own, 1, 0);
+  let bit := Bit.shl(1, me % 64);
+  let w := atomicOr(c, hWho() + me / 64, bit);
   let i := atomicAdd(c, hIdle(), 1);
   let e := if busy && atomicSub(c, hBusy(), 1) = 1 then endAll(c, 0) else 0;
-  if readBox(c, box, 20000) != 1 then a else
-  let l1 := if has(bits, bShallow()) then 0 else atomicAdd(c, hLoose(), 1);
-  let from := Bit.add(box, mStack());
-  let a1 := loadWords(a, c, from, Bit.add(from, loadAt(c, Bit.add(box, mWords()))));
-  let end := wordCount(byteBufBytes(a1));
-  let first := loadAt(c, Bit.add(box, mFirst()));
-  let a2 := taken(a1, end, first, loadAt(c, Bit.add(box, mMoved())));
-  put(put(put(a2, aWaiting(), loadAt(c, Bit.add(box, mWaiting()))), aLow(), first), aStuck(), 0)
+  -- Not idle after all, unless somebody has picked this worker already: then the call is on its way.
+  let back := anyGift(c, 0) && Bit.and(atomicAnd(c, hWho() + me / 64, Bit.xor(bit, none())), bit) != 0;
+  let j := if back then atomicSub(c, hIdle(), 1) else 0;
+  if back || called(c, own, spinTries()) = 1 then nextStack(c, a, me, false, bits) else a
 
 -- Messages.
 --
@@ -3848,7 +3882,8 @@ partial def work(c: Atomics, cfg: Bytes, arena: ByteBuf, names: ByteBuf, out: By
     work(c, cfg, a1, names, out, dfa, i, Bit.or(bits, bShallow() + bFinal()))
   else
   let waiting := at(byteBufBytes(arena), aWaiting());
-  let a0 := if waiting < 2 || atomicLoad(c, hIdle()) = 0 || at(byteBufBytes(arena), aStuck()) != 0 then arena else give(c, arena, waiting / 2);
+  let me := at(byteBufBytes(out), oMe());
+  let a0 := if waiting < 2 || at(byteBufBytes(arena), aStuck()) != 0 || loadAt(c, Bit.add(boxOf(c, me), mGift())) != 0 then arena else give(c, arena, me, waiting / 2);
   let l := if has(bits, bShallow()) then Bit.add(lock(c, hTurn()), allClosed(c)) else 0;
   let a1 := openShared(c, add(a0, aWaiting(), none()), cfg, q, bits);
   let state := at(byteBufBytes(a1), q);
@@ -3887,11 +3922,13 @@ partial def putWords(b: Buffer, s: Bytes, i: u64, end: u64, to: u64) : Buffer :=
 -- 100 to 200 directories. What waits is known to be left, and has more below it as a rule, so it
 -- counts for more than what was read already, which only says that the tree is not small. Without
 -- -j a tree of up to about 200 directories is left to one thread; who asks for threads gets them
--- where they may pay off. A larger tree is shared after the first few directories.
+-- where they may pay off. A larger tree is shared after the first few directories. Where every file
+-- takes a stat, a directory is several times the work.
 def enough(cfg: Bytes, a: Bytes) : bool :=
   let waiting := at(a, aWaiting());
   let read := at(a, aDone());
-  waiting >= 2 && (if at(cfg, cThreads()) != 0 then Bit.add(Bit.shl(waiting, 2), read) >= 128 else Bit.add(Bit.shl(waiting, 1), read) >= 256)
+  let known := if at(cfg, cThreads()) != 0 then Bit.shl(Bit.add(Bit.shl(waiting, 2), read), 1) else Bit.add(Bit.shl(waiting, 1), read);
+  waiting >= 2 && known >= (if Bit.and(at(cfg, cBits()), bStats()) != 0 then 64 else 256)
 
 -- With -j N it is that many. Otherwise one for each processor, but not more than are of use: above
 -- that, threads mostly wait for each other in the kernel. Gigabytes of ignore rules are not copied

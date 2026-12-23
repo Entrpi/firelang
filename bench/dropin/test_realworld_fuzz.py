@@ -358,26 +358,21 @@ def test_fjq(tools_dir, rng, env, work, quick):
         check_stderr=True,
     )
     fuzz_cases += 1
-    # - Mid-stream NDJSON error: fjq is fail-fast (flushes preceding valid records, logs stderr, exits 5).
-    #   /usr/bin/jq logs stderr and continues past the failing record, exiting 0 if later records succeed.
+    # - An error in the middle of NDJSON or of one document: what came before it is
+    #   printed, and so are the results of the inputs after it.
     err_mid = b'{"x":"ok"}\n{"x":false}\n{"x":"tail"}\n'
-    cand_mid = run(fjq, ['-c', '{l: (.x | length)}'], work, env, err_mid)
-    if cand_mid.returncode != 5 or cand_mid.stdout != b'{"l":2}\n' or not cand_mid.stderr:
-        raise AssertionError(
-            f'fjq err-mid-ndjson: unexpected result rc={cand_mid.returncode} '
-            f'out={cand_mid.stdout!r} err={cand_mid.stderr!r}'
-        )
-    fuzz_cases += 1
-    # - Single-doc stream error: both jq and fjq exit 5 with stderr; fjq drops buffered stdout on error.
+    err_last = b'{"x":"ok"}\n{"x":false}\n'
     err_stream = b'{"items":[{"env":1,"name":{"a":"x"},"code":"a"},{"env":1,"name":true,"code":"a"}]}\n'
-    cand_st = run(fjq, ['.items[] | select(.env != 500) | .name[.code]'], work, env, err_stream)
-    ref_st = run(jq, ['.items[] | select(.env != 500) | .name[.code]'], work, env, err_stream)
-    if cand_st.returncode != 5 or ref_st.returncode != 5 or not cand_st.stderr or not ref_st.stderr:
-        raise AssertionError(
-            f'fjq err-stream: cand=({cand_st.returncode},{cand_st.stderr!r}) '
-            f'ref=({ref_st.returncode},{ref_st.stderr!r})'
-        )
-    fuzz_cases += 1
+    for fl, raw in (
+        (['-c', '{l: (.x | length)}'], err_mid),
+        (['-c', '{l: (.x | length)}'], err_last),
+        (['.items[] | select(.env != 500) | .name[.code]'], err_stream),
+    ):
+        cand, ref = run(fjq, fl, work, env, raw), run(jq, fl, work, env, raw)
+        assert_eq(f'fjq error {raw!r}', cand, ref, check_stderr=True)
+        if cand.stderr != ref.stderr:
+            raise AssertionError(f'fjq error {raw!r}: {cand.stderr!r} != {ref.stderr!r}')
+        fuzz_cases += 1
 
     # Malformed JSON must exit nonzero (matching jq).
     bad_inputs = [

@@ -6581,10 +6581,21 @@ partial def makeRoom(a: MutBytes, io: ByteBuf) : ByteBuf
   if fill > BIG() || len > 4398046511104 || fill + READ() + PAD() <= len then io else
   byteBufGrow(io, len * 2 + READ())
 
-partial def zapNuls(b: MutBytes, i: u64, stop: u64, eol: u64) : u64 :=
+-- Turn the NUL bytes of b[i .. stop) into eol, eight bytes at a time. (w & 7f..7f) + 7f..7f does not carry from
+-- one byte to the next, so the top bits of `t` mark exactly the bytes that are not 0.
+partial def zapWords(b: MutBytes, i: u64, stop: u64, eol: u64) : u64 :=
+  if i >= stop || stop > byteLen(b) || stop - i < 8 then i else
+  let w := byteGet64(b, i);
+  let t := Bit.or(Bit.or(Bit.add(Bit.and(w, 9187201950435737471), 9187201950435737471), w), 9187201950435737471);
+  let u := byteSet64(b, i, Bit.or(w, Bit.mul(Bit.shr(Bit.xor(t, 18446744073709551615), 7), eol)));
+  zapWords(b, i + 8, stop, eol)
+
+partial def zapBytes(b: MutBytes, i: u64, stop: u64, eol: u64) : u64 :=
   if i >= stop || i >= byteLen(b) then 0 else
   let u := if byteGet(b, i) = 0 then byteSet(b, i, eol) else 0;
-  zapNuls(b, i + 1, stop, eol)
+  zapBytes(b, i + 1, stop, eol)
+
+partial def zapNuls(b: MutBytes, i: u64, stop: u64, eol: u64) : u64 := zapBytes(b, zapWords(b, i, stop, eol), stop, eol)
 
 def moveTo(a: MutBytes, keep: u64, pos: u64) : u64
   requires byteLen(a) >= AR()
