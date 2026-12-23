@@ -3426,25 +3426,27 @@ partial def shut(a: ByteBuf, q: u64) : ByteBuf uses [Io] :=
   let c := closeFd(state - 2);
   add(byteBufSet64(a, q, 1), aHeld(), none())
 
+-- Close every directory from record `q` down. What is in them is then opened by its whole path. Below
+-- a record for which that was done before, it was done for all.
+partial def release(a: ByteBuf, q: u64) : ByteBuf uses [Io] :=
+  if q = 0 || (at(byteBufBytes(a), q) < 2 && at(byteBufBytes(a), Bit.add(q, qFd())) = Io.cwd) then a else
+  let under := below(byteBufBytes(a), q);
+  release(put(put(shut(a, q), Bit.add(q, qFd()), Io.cwd), Bit.add(q, qFrom()), 0), under)
+
 -- The directory of record `q` was read and has `dirs` directories to go into. Keep it open for
--- them, unless enough are open already.
+-- them. If enough are open already, those below it are closed: they are needed last.
 partial def hold(a: ByteBuf, q: u64, dirs: u64, bits: u64) : ByteBuf uses [Io] :=
   if dirs = 0 then shut(a, q) else
   let a1 := add(a, aWaiting(), dirs);
+  let under := below(byteBufBytes(a1), q);
   if Bit.and(bits, bShallow()) != 0 then shut(a1, q)
-  else if at(byteBufBytes(a1), aHeld()) > at(byteBufBytes(a1), aMayHold()) then shut(a1, q) else a1
+  else if at(byteBufBytes(a1), aHeld()) > at(byteBufBytes(a1), aMayHold()) then release(a1, under) else a1
 
 -- Drop record `q` and what is on top of it.
 partial def leave(a: ByteBuf, q: u64) : ByteBuf uses [Io] :=
   if q > 2199023255551 || q * 8 + 88 > byteBufLen(a) then a else
   let base := byteBufGet64(a, q + qBase());
   if byteBufGet64(a, q) < 2 then trunc(a, Bit.shl(base, 3)) else trunc(shut(a, q), Bit.shl(base, 3))
-
--- Close every directory from record `q` down. What is in them is then opened by its whole path.
-partial def release(a: ByteBuf, q: u64) : ByteBuf uses [Io] :=
-  if q = 0 then a else
-  let under := below(byteBufBytes(a), q);
-  release(put(put(shut(a, q), Bit.add(q, qFd()), Io.cwd), Bit.add(q, qFrom()), 0), under)
 
 -- Put record `q`, whose directory is being read, back to how it was before.
 partial def again(a: ByteBuf, q: u64) : ByteBuf uses [Io] :=

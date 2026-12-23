@@ -1069,10 +1069,11 @@ partial def scanSorted(arena: ByteBuf, names: Bytes, at: u64, left: u64, fd: u64
 def frameField(arena: Bytes, f: u64, field: u64) : u64 := word(arena, Bit.mul(Bit.add(f, field), 8))
 
 -- Close the directories that the walk keeps open in frame `f` and below, so that the paths are relative
--- to Io.cwd again.
+-- to Io.cwd again. Below a frame for which that is so none is open.
 partial def closeFrames(arena: ByteBuf, f: u64) : ByteBuf uses [Io] :=
   if f = 0 || f > 2199023255551 || f * 8 + 120 > byteBufLen(arena) then arena else
   let d := byteBufGet64(arena, f + fDir());
+  if d = none() && byteBufGet64(arena, f + fFd()) = Io.cwd then arena else
   let c := if d != none() then closeFd(d) else 0;
   let prev := byteBufGet64(arena, f + fPrev());
   let a := byteBufSet64(byteBufSet64(arena, f + fDir(), none()), f + fFd(), Io.cwd);
@@ -1873,9 +1874,14 @@ partial def pushFrame(arena: ByteBuf, prev: u64, n: u64, own: u64, dev: u64, ino
   byteBufPush64(byteBufPush64(byteBufPush64(a4, 0), used), 0)
 
 -- A frame for the directory `path` of record `rec`, which openDir opened as `d`. It stays open so
--- that its subdirectories can be opened relative to it. That is cheaper than a long path; to keep
--- the number of open files low, below 100 levels only one in about 1,000 bytes of path stays open.
-partial def openFrame(arena: ByteBuf, path: Bytes, prev: u64, rec: u64, bits: u64, d: u64, cfg: Bytes) : ByteBuf uses [Io, Dir] :=
+-- that its subdirectories can be opened relative to it. That is cheaper than a long path. To keep
+-- the number of open files low, those above it are closed every 32 levels: they are needed last. The
+-- kernel takes no path of 4,096 bytes, so of one that is nearly that long, one directory in about 1,000
+-- bytes stays open and no other.
+partial def openFrame(before: ByteBuf, path: Bytes, prev: u64, rec: u64, bits: u64, d: u64, cfg: Bytes) : ByteBuf uses [Io, Dir] :=
+  let level := Bit.add(frameField(byteBufBytes(before), prev, fDepth()), 1);
+  let many := d < noDir() && prev != 0 && byteLen(path) < 3000 && Bit.and(level, 31) = 0;
+  let arena := if many then closeFrames(before, prev) else before;
   let len := byteBufLen(arena);
   let n := byteLen(path);
   if len < 216 || len > 17592180000000 || rec > len / 8 - 8 || n = 0 then arena else
@@ -1887,7 +1893,7 @@ partial def openFrame(arena: ByteBuf, path: Bytes, prev: u64, rec: u64, bits: u6
   if byteBufLen(a1) < len + 120 then a1 else
   let opened := d < noDir();
   let depth := byteBufGet64(a1, f + fDepth());
-  let stays := opened && (depth < 100 || (depth < 20000 && Bit.sub(n, byteBufGet64(a1, f + fFdPath())) > 1000));
+  let stays := opened && (n < 3000 || (depth < 20000 && Bit.sub(n, byteBufGet64(a1, f + fFdPath())) > 1000));
   let from := if byteGet(path, n - 1) = 47 then n else n + 1;
   let a2 := if stays then byteBufSet64(byteBufSet64(byteBufSet64(a1, f + fDir(), d), f + fFd(), d), f + fFdPath(), from) else a1;
   let more := if inBulk(bits) then withCount(bits, byteBufGet64(a2, rec + rSize())) else bits;
