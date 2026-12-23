@@ -3,11 +3,14 @@
 
 The rules are proved for a small model in proofs/ExitArms.lean. This breaks each of them in a copy of
 the compiler, and random loops (fuzz_loops.py) must notice. Without the break they must all be right.
+Then two loops that once needed a stack frame, or read a buffer's address before every access, must
+not do so again.
 
 usage: check_exit_arms.py [--arm64]
 """
 import argparse
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,9 +26,47 @@ BROKEN = [
     ('the names keep the registers of a failed attempt', '+put(248,m)+xlRs(S);0)', '+put(248,m);0)'),
     ('a test that may be skipped moves a name', 'if v=32||(S!=0&&!xlKp(ce(S+2)))then 99', 'if v=32 then 99'),
     ('a way out does not return', 'let a:=aF(0,l);let b:=xlRet();true', 'let a:=aF(0,l);true'),
+    ('a - b, computed in the register of b', 'if!x then aF(h,q)else if o=143 then a3(72+h/8,247,216+h%8)else 0', 'if!x then aF(h,q)else 0'),
     ('a stored byte answers with all 64 bits', 'else if n=133 then u else xlSz(', 'else if n!=135 then u else xlSz('),
     ('a stored 32-bit word answers with all 64 bits', 'else if n=133 then u else xlSz(', 'else if n!=83 then u else xlSz('),
 ]
+
+# (name, loop, most reads of a buffer's address)
+FAST = [
+    ('a - b with a constant of 64 bits', '''partial def f(d: Bytes, i: u64, s: u64) : u64
+  requires byteLen(d) >= 64 && i <= byteLen(d) - 64
+:= if i = 0 then s else
+  let a := byteGet64(d, i);
+  let b := byteGet64(d, i + 8);
+  f(d, i - 1, Bit.add(s, Bit.and(Bit.and(Bit.sub(a, 0x0101010101010101), Bit.xor(a, 9)), Bit.and(Bit.sub(b, 0x0101010101010101), Bit.xor(b, 9)))))
+#eval 1''', 1),
+    ('a store in an arm of an if with a value', '''partial def f(i: u64, d: Bytes, t: MutBytes) : u64
+  requires byteLen(d) >= 64 && i <= byteLen(d) - 64 && byteLen(t) = 4096
+:= if i = 0 then 0 else
+  let v := byteGet64(d, i);
+  let o := Bit.and(v, 1016);
+  let m := if v > byteGet64(t, o) then byteSet64(t, o, v) else 0;
+  let n := byteSet64(t, o + 8, Bit.add(byteGet64(t, o + 8), 1));
+  f(i - 1, d, t)
+#eval 1''', 2),
+]
+
+
+def fast(work):
+    for name, source, most in FAST:
+        with open(work / 'f.o', 'wb') as o:
+            subprocess.run([FIREC], input=source.encode(), stdout=o, check=True)
+        r = subprocess.run(['objdump', '-d', '--no-show-raw-insn', '-M', 'intel', work / 'f.o'], capture_output=True, text=True, check=True)
+        code = []
+        for line in r.stdout.splitlines():
+            if re.match(r'\s+[0-9a-f]+:\t', line):
+                code.append(line.split('\t')[1].strip())
+                if code[-1].startswith('ret'):
+                    break
+        frame = [x for x in code if re.match(r'sub +rsp', x)]
+        reads = [x for x in code if re.fullmatch(r'mov +\w+,QWORD PTR \[(rdi|rsi|rdx|rcx|r8|r9)\]', x)]
+        assert len(code) > 8 and not frame and len(reads) <= most, f'{name}: {frame} {reads}'
+        print(f'  in registers: {name} ({len(code)} instructions)')
 
 
 def fuzz(firec, *more):
@@ -46,6 +87,7 @@ def main():
     parts = sorted((ROOT / 'bootstrap').glob('*.fire'), key=lambda p: p.name.encode())
     source = ''.join(l for p in parts for l in p.read_text().splitlines(True) if not l.lstrip(' \t').startswith('--'))
     with tempfile.TemporaryDirectory(prefix='fire-exits-') as d:
+        fast(Path(d))
         for name, old, new in BROKEN:
             assert source.count(old) == 1, f'{name}: the rule is not where this test expects it'
             work = Path(d)

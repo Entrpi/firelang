@@ -108,9 +108,16 @@ theorem skipped_test_spill_unsound :
     subst b
     simp at a
 
+/-- `a - b` in the register of `b` (xlBit): negate it, then add `a`. -/
+theorem sub_in_place_sound (a b : BitVec 64) : -b + a = a - b := by bv_decide
+
+/-- Without the negation, or with the operands of `sub` the other way round, it is another number. -/
+theorem sub_in_place_unsound :
+    ∃ a b : BitVec 64, b + a ≠ a - b ∧ b - a ≠ a - b := ⟨2, 1, by decide, by decide⟩
+
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [``spill_sound, ``spills_sound, ``arm_restored_sound, ``arm_not_restored_unsound,
-    ``skipped_test_sound, ``skipped_test_spill_unsound]
+    ``skipped_test_sound, ``skipped_test_spill_unsound, ``sub_in_place_sound, ``sub_in_place_unsound]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"
     for ax in ← Lean.collectAxioms name do

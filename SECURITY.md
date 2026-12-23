@@ -199,14 +199,17 @@ A miscompile is a program that `fire check` accepts, rightly, and that the compi
 | x86-64 | After `let b := a` for a floating-point `a`, the register of both was free as soon as `a` was not used any more | Wrong result |
 | x86-64, ARM64 | `a + b * c` in floating point was rounded once, which the checker does not know | Wrong last digit; code that was proved dead could run |
 | ARM64 | A loop with five parameters, three of them buffers: the register with the address of the third was also given the constant 1 | Crash, reads outside the buffer |
+| x86-64 | An index in register r12, which an address cannot use as index, was copied to the only free register; that one held the address of the buffer, just read from the stack | Crash, reads outside the buffer |
 
-All are fixed on the development branch. `bench/check_miscompiled.py` runs 85 programs that were wrong. `bench/check_x64_miscompiles.py`, `bench/check_x64_peephole.py`, `bench/fuzz_regloop.py`, `bench/fuzz_loops.py` and `bench/fuzz_float.py` look for new ones with random programs. `.github/workflows/codegen.yml` runs them on x86-64 and ARM64 Linux.
+All are fixed on the development branch. `bench/check_miscompiled.py` runs 86 programs that were wrong. `bench/check_x64_miscompiles.py`, `bench/check_x64_peephole.py`, `bench/fuzz_regloop.py`, `bench/fuzz_loops.py`, `bench/fuzz_buffers.py` and `bench/fuzz_float.py` look for new ones with random programs. `.github/workflows/codegen.yml` runs them on x86-64 and ARM64 Linux.
 
 In December 2026, `fuzz_loops.py` ran 2,000 random loops through 0.0.3.12 on each processor, using only what that version accepts: 73 were wrong on x86-64 and 64 on ARM64. The development version then got none of 38,400 wrong on either. After that the fuzzer learned more kinds of loops (32-bit remainders, reads in the call that moves a buffer, more values than registers) and found two more faults on x86-64, both also in 0.0.3.12. Since they were fixed, none of 24,000 has been wrong on either.
 
 Then ways out of a loop and functions without a loop got register code on x86-64. The fuzzer learned those shapes first, and found one fault in the new code before it was committed: 1 loop in 9,600. A shape made for it, with about as many names alive as there are registers, now finds that fault within a few hundred loops. With it fixed, none of 40,000 loops was wrong on x86-64 and none of 14,000 on ARM64. The Windows x64 code was fuzzed for the first time, under wine: none of 3,600 was wrong.
 
 None of those loops had floating-point tables. When the ray tracer of hbench crashed on ARM64, `fuzz_float.py` was written for them: of 500 random loops, 0.0.3.12 had 77 wrong on x86-64 and 147 on ARM64. With those faults fixed, longer runs with deeper expressions found four more on ARM64, in about one loop of 5,000. Since these were fixed too, none of 16,000 loops was wrong on either. That is evidence, not proof. The two ARM64 passes behind most of the first faults were written for one benchmark (n-body) and are gone, not repaired.
+
+The loop with three buffers was found by CI on a real ARM64 processor, not by a fuzzer: no fuzzer had more than one buffer. `fuzz_buffers.py` has up to five, at any place among the parameters, and nested loops over them. After 14,000 loops it found the fault with r12, which had been in the x86-64 code all along. Since then it has run 14,400 loops on x86-64, ARM64 and Windows x64 together, and none was wrong.
 
 In 0.0.3.12, `./firec --reference` avoids most of them: it proves the same and does not use the loop optimizer. It does not avoid the ones with `ctz` and with a `nat` `if`.
 

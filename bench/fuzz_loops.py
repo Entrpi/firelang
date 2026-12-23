@@ -294,6 +294,7 @@ class Loop:
                        ('set', r.choice([w, w, w, '', '32', '64']), ('c', 8 * r.randrange(SIZE // 8)), ('v', f'g{q}')) for q in range(k)]
         s.tail = s.arguments(env, acc)
         s.split = r.random() < .4
+        s.at = r.choice([0, 0, len(s.vs) + 1, r.randrange(len(s.vs) + 2)])  # the place of the buffer among the parameters
         s.extra = (r.choice(CMP_SOME), r.choice(first), ('c', r.choice([7, 40, 999]))) if r.random() < .2 else None
 
     def arguments(s, env, acc):
@@ -337,7 +338,7 @@ class Loop:
         r = s.r
         s.vs = s.vs[:r.choice([2, 2, 3, 4])]
         s.tests, s.head, s.writes, s.body, s.last, s.extra, s.copies, s.late = [], [], [], [], None, None, False, False
-        s.split = True
+        s.split, s.at = True, r.choice([0, 0, len(s.vs) + 1])
         env = [('v', v) for v in s.vs + ['s']]
         op = lambda a, b: (r.choice(['add', 'xor', 'sub', 'mul', 'or']), a, b)
         def all_of(names):
@@ -412,7 +413,9 @@ class Loop:
             of = ('add', ('mul', ('v', z), k), ('mul', ('v', z), k)) if r.random() < .5 else ('mul', ('v', z), k)
             return ('bind', z, s.expr(env, deep - 1), r.choice([of, s.expr(env + [('v', z)], deep - 1)]))
         o = r.choice(['add', 'add', 'xor', 'mul', 'sub', 'and', 'or', 'shr'])
-        return (o, r.choice(env), ('c', r.choice([1, 3, 13])) if o == 'shr' else r.choice([r.choice(env), ('c', r.choice([1, 2, 3, 10, 24]))]))
+        if o == 'shr':
+            return (r.choice(['shr', 'shr', 'shl']), r.choice(env), r.choice([('c', r.choice([1, 3, 13])), ('and', r.choice(env), ('c', 63))]))
+        return (o, r.choice(env), r.choice([r.choice(env), ('c', r.choice([1, 2, 3, 10, 24])), ('c', r.choice([0x0101010101010101, 1 << 31, M]))]))
 
     def look(s, env, *more):
         r = s.r
@@ -427,6 +430,7 @@ class Loop:
 
     def source(s):
         n = s.n
+        listed = lambda m, xs: ', '.join(xs[:s.at] + [m] + xs[s.at:])
         writes = s.heap and s.writing()
         ways, ends = iter(s.styles * 9), []
         def gives(q, way):
@@ -447,7 +451,7 @@ class Loop:
             return f'{line}if {t} then {v} else\n'
         kind = 'ByteBuf' if s.buf else 'Atomics' if writes else 'View' if s.heap else 'MutBytes'
         size = 'byteBufLen(m)' if s.buf else 'len(m)' if s.heap else 'byteLen(m)'
-        out = f'partial def L{n}(m: {kind}, {", ".join(v + ": u64" for v in s.vs)}, s: u64) : {"ByteBuf" if s.buf else "bool" if s.bool else "u64"}{" uses [Atomic]" if writes else ""}\n'
+        out = f'partial def L{n}({listed(f"m: {kind}", [v + ": u64" for v in s.vs + ["s"]])}) : {"ByteBuf" if s.buf else "bool" if s.bool else "u64"}{" uses [Atomic]" if writes else ""}\n'
         out += ':=\n' if s.buf else f'  requires len(m) = {WORDS}\n:=\n' if s.heap else f'  requires byteLen(m) >= {SIZE if s.copies else 8}\n:=\n'
         t = ['i = 0' if s.down else 'i >= n']
         for at, wide in s.tests:
@@ -471,7 +475,7 @@ class Loop:
                     ends.clear()
                     yield '    (\n'
                     yield from ('  ' + x for x in lines(b[2], '_f'))
-                    yield f'    L{n}(m, {", ".join(map(text, b[3]))})' + ''.join(reversed(ends)) + ')\n  else\n'
+                    yield f'    L{n}({listed("m", [*map(text, b[3])])})' + ''.join(reversed(ends)) + ')\n  else\n'
                     ends[:] = outer
                 elif b[0] == 'let':
                     yield f'  let {b[1]} := {text(b[2])};\n'
@@ -483,8 +487,8 @@ class Loop:
         m = 'm'
         for _, w, at, e in s.writes:
             m = f'byteBufSet{w}({m}, {text(at)}, {text(e)})'
-        out += f'  L{n}({m}, {", ".join(map(text, s.tail))})' + ''.join(reversed(ends)) + '\n'
-        call = lambda *a: f'if L{n}({", ".join(a)}) then 1 else 0' if s.bool else f'L{n}({", ".join(a)})'
+        out += f'  L{n}({listed(m, [*map(text, s.tail)])})' + ''.join(reversed(ends)) + '\n'
+        call = lambda m, *a: f'if L{n}({listed(m, [*a])}) then 1 else 0' if s.bool else f'L{n}({listed(m, [*a])})'
         ps = ', '.join(v + ': u64' for v in s.vs)
         then = lambda *a: f'F{n}({", ".join(a)}, r0)' if s.leaf else 'r0'
         if s.leaf and (writes or not s.heap):
@@ -493,7 +497,7 @@ class Loop:
             return out + f'''partial def W{n}({ps}) : u64 :=
   let b := byteBuf({SIZE});
   let f := fill(byteBufMutBytes(b), 0, 77);
-  let c := L{n}(b, {", ".join(s.vs)}, 1);
+  let c := {call("b", *s.vs, "1")};
   let h := hash(byteBufBytes(c), 0, 1);
   let d := byteBufDrop(c);
   h

@@ -33,6 +33,7 @@ partial def words(b: Buffer, i: u64) : Buffer
 :=
   if i >= len(b) then b else words(set(b, i, Bit.mul(Bit.add(i, 77), 6364136223846793005)), i + 1)
 '''
+WIDE = (0x0101010101010101, 0x8080808080808080, M, 1 << 31)    # constants that do not fit into an instruction
 CMP = {'<': lambda a, b: a < b, '>': lambda a, b: a > b, '=': lambda a, b: a == b, '!=': lambda a, b: a != b}
 
 
@@ -78,7 +79,7 @@ class Loop:
         s.top = r.choice([1, 2, 3, 4, 7])           # the last value of the counter
         s.down = r.random() < .3
         s.bases = [(f'o{q}', r.choice([4, 8, 16, 24, 32])) for q in range(r.choice([0, 1, 1, 2]))]     # with the largest value
-        s.words = [f'x{q}' for q in range(r.choice([0, 1, 1, 2, 3]))]
+        s.words = [f'x{q}' for q in range(r.choice([0, 1, 1, 2, 3, 7]))]
         s.words = s.words[:7 - len(s.bufs + s.bases)]                   # at most eight parameters
         s.order = [n for n, _ in s.bufs + s.bases] + s.words + ['i']
         r.shuffle(s.order)
@@ -146,9 +147,11 @@ class Loop:
             return s.load(r, env)
         if x < .4:
             return ('if', r.choice(list(CMP)), r.choice(env), r.choice(env + [3]), r.choice(env), s.expr(r, env, 0))
-        o = r.choice(['add', 'add', 'xor', 'mul', 'sub', 'and', 'or', 'shr', 'shl'])
+        o = r.choice(['add', 'add', 'xor', 'mul', 'sub', 'sub', 'and', 'or', 'shr', 'shl'])
         a = s.expr(r, env, deep - 1) if deep and r.random() < .4 else r.choice(env)
-        return (o, a, r.choice([1, 5, 13]) if o in ('shr', 'shl') else s.expr(r, env, deep - 1) if deep and r.random() < .3 else r.choice(env + [3, 8, 31]))
+        if o in ('shr', 'shl'):
+            return (o, a, r.choice([1, 5, 13, ('and', r.choice(env), 63)]))
+        return (o, a, s.expr(r, env, deep - 1) if deep and r.random() < .3 else r.choice(env + [3, 8, 31, *WIDE]))
 
     @staticmethod
     def base(r, top, outer, env):
