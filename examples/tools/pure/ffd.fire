@@ -4834,27 +4834,63 @@ partial def nameOfDir(dir: Bytes, names: Bytes, i: u64, dev: u64, ino: u64) : By
   if e = 0 && statIno(st) = ino && statDev(st) = dev then appendRange(byteBuf(0), names, nameAt(i), n)
   else nameOfDir(dir, names, nameNext(i, n), dev, ino)
 
--- The real path of the directory `p`, which ends in a slash, with `tail` after it: found by
--- going up, for when a symbolic link hides it.
-partial def climb(p: Bytes, tail: Bytes, left: u64) : ByteBuf uses [Io, Dir] :=
+-- Append the device and the inode of the directory `p`, which ends in a slash, then those of the
+-- directory above it, and so on up to the root.
+partial def upward(to: ByteBuf, p: Bytes, left: u64) : ByteBuf uses [Io] :=
+  let st := statNew();
+  let e := statAt(Io.cwd, p, mutStat(st), true);
+  let n := wordCount(byteBufBytes(to));
+  let top := n >= 2 && at(byteBufBytes(to), n - 2) = statDev(st) && at(byteBufBytes(to), n - 1) = statIno(st);
+  if e != 0 || top || left = 0 then to else
   let up := append(append(byteBuf(0), p), lit("../"));
-  let here := statNew();
-  let above := statNew();
-  let e1 := statAt(Io.cwd, p, mutStat(here), true);
-  let e2 := statAt(Io.cwd, byteBufBytes(up), mutStat(above), true);
-  let top := statDev(here) = statDev(above) && statIno(here) = statIno(above);
-  if e1 != 0 || e2 != 0 || top || left = 0 then append(append(byteBuf(0), lit("/")), tail) else
-  let fd := openDir(Io.cwd, byteBufBytes(up), true);
+  upward(pushWord(pushWord(to, statDev(st)), statIno(st)), byteBufBytes(up), left - 1)
+
+-- The same from the root down to `real`, a real path, each with the length of its path.
+partial def downward(to: ByteBuf, real: Bytes, i: u64) : ByteBuf uses [Io] :=
+  if i >= byteLen(real) then to else
+  let end := Bit.add(find(real, i, byteLen(real), 47), 1);
+  let st := statNew();
+  let p := appendRange(byteBuf(0), real, 0, end);
+  let e := statAt(Io.cwd, byteBufBytes(p), mutStat(st), true);
+  if e != 0 then to else downward(pushWord(pushWord(pushWord(to, statDev(st)), statIno(st)), end), real, end)
+
+-- How many directories from the root on are the same in both lists; the first n are.
+partial def shared(up: Bytes, down: Bytes, n: u64) : u64 :=
+  let i := Bit.mul(Bit.add(n, 1), 2);
+  let j := Bit.mul(n, 3);
+  if i > wordCount(up) || j >= wordCount(down) then n else
+  let k := wordCount(up) - i;
+  if at(up, k) = at(down, j) && at(up, Bit.add(k, 1)) = at(down, Bit.add(j, 1)) then shared(up, down, Bit.add(n, 1)) else n
+
+-- The names of the lowest `levels` directories of the list `up`, which are `p` and those above it, with
+-- `tail` after them. From word `i` on the list is about `p`, which ends in a slash.
+partial def climb(p: Bytes, up: Bytes, i: u64, levels: u64, tail: Bytes) : ByteBuf uses [Io, Dir] :=
+  if levels = 0 then append(byteBuf(0), tail) else
+  let above := append(append(byteBuf(0), p), lit("../"));
+  let fd := openDir(Io.cwd, byteBufBytes(above), true);
   let names := byteBuf(0);
   let n := if fd < noFd() then readNames(fd, mutBuf(names)) else 0;
   let c := if fd < noFd() then closeFd(fd) else 0;
-  let name := nameOfDir(byteBufBytes(up), byteBufBytes(names), 0, statDev(here), statIno(here));
+  let name := nameOfDir(byteBufBytes(above), byteBufBytes(names), 0, at(up, i), at(up, Bit.add(i, 1)));
   let t := append(push(name, 47), tail);
-  climb(byteBufBytes(up), byteBufBytes(t), left - 1)
+  climb(byteBufBytes(above), up, Bit.add(i, 2), levels - 1, byteBufBytes(t))
 
--- `real` and what is left of `path` from `i` on, as long as no symbolic link is on the way;
--- otherwise nothing. Everything ends in a slash.
-partial def resolve(real: ByteBuf, path: Bytes, i: u64) : ByteBuf uses [Io] :=
+-- The real path of the directory `p`, which ends in a slash, for when it is a symbolic link: found by
+-- going up until it is a directory on the way to `real`, a real path. The names of those are known,
+-- and to find a name takes a stat for every entry of the directory above.
+partial def linkedPath(p: Bytes, real: Bytes) : ByteBuf uses [Io, Dir] :=
+  let up := upward(byteBuf(0), p, 4096);
+  let down := downward(byteBuf(0), real, 0);
+  let n := shared(byteBufBytes(up), byteBufBytes(down), 0);
+  let levels := Bit.shr(wordCount(byteBufBytes(up)), 1);
+  let same := if n = 0 then 1 else n;
+  let names := climb(p, byteBufBytes(up), 0, if levels < same then 0 else levels - same, lit(""));
+  let known := if n = 0 then append(byteBuf(0), lit("/")) else appendRange(byteBuf(0), real, 0, at(byteBufBytes(down), Bit.sub(Bit.mul(n, 3), 1)));
+  append(known, byteBufBytes(names))
+
+-- The real path of what `path` says from `i` on, seen from the directory `real`, or nothing if that is
+-- not a directory. Everything ends in a slash.
+partial def resolve(real: ByteBuf, path: Bytes, i: u64) : ByteBuf uses [Io, Dir] :=
   if i >= byteLen(path) then real else
   let end := find(path, i, byteLen(path), 47);
   let n := Bit.sub(end, i);
@@ -4865,10 +4901,22 @@ partial def resolve(real: ByteBuf, path: Bytes, i: u64) : ByteBuf uses [Io] :=
     let cut := if len < 2 then len else afterLast(byteBufBytes(real), 0, len - 1, 47);
     resolve(trunc(real, cut), path, next)
   else
-  let r1 := appendRange(real, path, i, n);
+  let r1 := appendRange(append(byteBuf(0), byteBufBytes(real)), path, i, n);
   let st := statNew();
   let e := statAt(Io.cwd, byteBufBytes(r1), mutStat(st), false);
-  if e != 0 || typeOf(statMode(st)) != 4 then trunc(r1, 0) else resolve(push(r1, 47), path, next)
+  let named := push(r1, 47);
+  let straight := e = 0 && typeOf(statMode(st)) = 4;
+  let e2 := if straight then 0 else statAt(Io.cwd, byteBufBytes(named), mutStat(st), true);
+  if straight then
+    let d := byteBufDrop(real);
+    resolve(named, path, next)
+  else if e != 0 || e2 != 0 then
+    let d := byteBufDrop(named);
+    trunc(real, 0)
+  else
+  let there := linkedPath(byteBufBytes(named), byteBufBytes(real));
+  let d := Bit.or(byteBufDrop(named), byteBufDrop(real));
+  resolve(there, path, next)
 
 -- The absolute path of a directory without symbolic links, ending in a slash.
 partial def realPath(path: Bytes) : ByteBuf uses [Io, Dir] :=
@@ -4879,7 +4927,7 @@ partial def realPath(path: Bytes) : ByteBuf uses [Io, Dir] :=
   let r := if ok then resolve(start, path, 0) else trunc(start, 0);
   if byteBufLen(r) > 0 then r else
   let p := append(append(trunc(r, 0), path), lit("/"));
-  climb(byteBufBytes(p), lit(""), 4096)
+  linkedPath(byteBufBytes(p), lit("/"))
 
 partial def endsInSlash(s: Bytes) : bool := byteAt(s, Bit.sub(byteLen(s), 1)) = 47
 
