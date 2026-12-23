@@ -606,7 +606,7 @@ def addRec(log: ByteBuf, kind: u64, s: Bytes) : ByteBuf := app(push64(push64(log
 def nextRec(log: Bytes, o: u64) : u64 :=
   if o >= byteLen(log) || byteLen(log) - o < 16 then byteLen(log) else
   let n := rd64(log, Bit.add(o, 8));
-  if n > byteLen(log) - o - 16 then byteLen(log) else o + 16 + n
+  if n > byteLen(log) - o - 16 then byteLen(log) else Bit.add(o, Bit.add(n, 16))
 
 def recBytes(log: Bytes, o: u64) : ByteBuf := subBuf(log, Bit.add(o, 16), nextRec(log, o))
 
@@ -2268,7 +2268,7 @@ partial def dfaLong(a: MutBytes, b: Bytes, m: u64, i: u64, stop: u64, s: u64, la
   let n := fillEntry(a, m, byteGet64(a, X_ROW()), c);
   let end2 := if Bit.and(n, HIT()) != 0 then j else end1;
   if Bit.and(n, DEAD()) != 0 then end2 else
-  dfaLong(a, b, m, j + 1, stop, Bit.and(n, 8388607), end2)
+  dfaLong(a, b, m, Bit.add(j, 1), stop, Bit.and(n, 8388607), end2)
 
 -- Walk backwards from i to lo, marking the positions where a match starts. Returns 1 at an unknown entry.
 partial def markRun(a: MutBytes, b: Bytes, i: u64, lo: u64, s: u64, cm: u64) : u64
@@ -3256,8 +3256,8 @@ partial def sampleWords(a: MutBytes, b: Bytes, i: u64, hi: u64, stride: u64, k: 
 :=
   if i >= hi || k >= 4096 || stride > hi then k else
   -- not exactly every `stride` bytes, or lines of one length would be sampled at the same few columns
-  let shift := Bit.shr(Bit.mul(k, 11400714819323198485), 48) % (stride + 1);
-  let j := if shift < hi - i then i + shift else i;
+  let near := Bit.add(i, Bit.shr(Bit.mul(k, 11400714819323198485), 48) % (stride + 1));
+  let j := if near < hi then near else i;
   let x := byteGet32(b, j);
   let u := byteSet32(a, 262144 + k * 4, j);
   let v := byteSet32(a, 278528 + k * 4, x);
@@ -4104,10 +4104,12 @@ partial def sampleHits(a: MutBytes, b: Bytes, s: u64, lo: u64, hi: u64, part: u6
   requires byteLen(a) >= AR() && s <= 80000 && lo <= hi && hi <= 17592186044416
 :=
   if part >= 4 then n else
-  let size := (hi - lo) / 4;
-  let i := lo + size * part;
-  let n1 := someHits(a, b, s, i, i + size, n, part * 16 + 16);
-  let all := countHits(a, b, s, byteGet64(a, HITS_END()), i + least(size, 8192), Bit.sub(n1, n));
+  -- i + size is at most hi, but proving a product of two unknown numbers takes the solver seconds; a scan
+  -- checks its own bounds
+  let size := Bit.shr(hi - lo, 2);
+  let i := Bit.add(lo, Bit.mul(size, part));
+  let n1 := someHits(a, b, s, i, Bit.add(i, size), n, part * 16 + 16);
+  let all := countHits(a, b, s, byteGet64(a, HITS_END()), Bit.add(i, least(size, 8192)), Bit.sub(n1, n));
   let span := Bit.sub(byteGet64(a, HITS_END()), i);
   let rate := if span = 0 then 0 else Bit.shl(all, 20) / span;
   let u := byteSet64(a, HITS_RATE(), Bit.add(byteGet64(a, HITS_RATE()), rate));
@@ -5636,8 +5638,9 @@ partial def planIfDue(a: MutBytes, b: Bytes, pos: u64, stop: u64) : u64
 :=
   let mode := byteGet64(a, L_MODE());
   if mode < 2 || pos >= stop then 0 else
+  let more := stop - pos;
   let seen := byteGet64(a, L_SEEN());
-  let all := Bit.add(seen, stop - pos);
+  let all := Bit.add(seen, more);
   let u0 := byteSet64(a, L_SEEN(), all);
   let plans := byteGet64(a, L_PLANS());
   let cost := byteGet64(a, L_COST());
@@ -5645,24 +5648,24 @@ partial def planIfDue(a: MutBytes, b: Bytes, pos: u64, stop: u64) : u64
   let lately := byteGet64(a, L_LATELY());
   let false0 := byteGet64(a, L_FALSE());
   let patience := byteGet64(a, L_PATIENCE());
-  let due := if plans = 0 then all >= 16384 && (stop - pos >= 2048 || seen > 131072)
-             else if stop - pos < 16384 then false
+  let due := if plans = 0 then all >= 16384 && (more >= 2048 || seen > 131072)
+             else if more < 16384 then false
              -- rejected hits cost clearly more than the sample promised: the input has changed
              else if false0 > Bit.add(Bit.mul(lately, Bit.add(Bit.mul(byteGet64(a, L_PROMISE()), 2), 10)), Bit.mul(effort, patience / 2)) then true
              -- there may be something cheaper now
              else cost > 30 && Bit.mul(cost - 30, seen) > Bit.mul(effort, patience);
   if !due then (
     let old := lately > 2097152;
-    let u1 := byteSet64(a, L_LATELY(), Bit.add(if old then lately / 2 else lately, stop - pos));
+    let u1 := byteSet64(a, L_LATELY(), Bit.add(if old then lately / 2 else lately, more));
     let u2 := if old then byteSet64(a, L_FALSE(), false0 / 2) else 0;
     forgetHits(a, 0)
   ) else
   let v := byteSet64(a, L_PLANS(), Bit.add(plans, 1));
-  let w := byteSet64(a, L_SEEN(), stop - pos);
+  let w := byteSet64(a, L_SEEN(), more);
   let c := byteSet64(a, OLD_COST(), false0 / (if lately = 0 then 1 else lately));
   let o := if plans = 0 || mode != 2 then byteSet64(a, NOLD(), 0) else keepCover(a, 0);
   let x := byteSet64(a, L_FALSE(), 0);
-  let y := byteSet64(a, L_LATELY(), stop - pos);
+  let y := byteSet64(a, L_LATELY(), more);
   let z := makePlan(a, b, pos, stop);
   -- a plan for input that has just changed is looked at again sooner. Every byte costs some 100 anyway.
   let now := Bit.add(byteGet64(a, L_COST()), 100);
@@ -6083,7 +6086,7 @@ def EXACT() : u64 := 8589934592
 
 -- End of the part that starts at p in a file of `size` bytes, or 0 if only the end of the file is left.
 def partEnd(p: u64, size: u64) : u64 :=
-  let last := if size < OVER() then 0 else size - OVER() - (size - OVER()) % BLOCK();
+  let last := if size < OVER() then 0 else Bit.mul((size - OVER()) / BLOCK(), BLOCK());
   let e := least(Bit.mul(Bit.add(p / PART(), 1), PART()), last);
   if e > p then e else 0
 
