@@ -4368,13 +4368,26 @@ partial def sameTree(m: MutBytes, k: u64, a: u64, b: u64, depth: u64) : bool
 
 def opAppend() : u64 := 7 -- operator of an assignment that appends a text to an element
 
+-- True if n mentions an array that the subscript i takes an element from: reading that element creates it, which n
+-- could see. Subscripts are those sameTree accepts.
+partial def seesSubscript(m: MutBytes, k: u64, i: u64, n: u64, depth: u64) : bool
+  requires okMem(byteLen(m), k)
+:=
+  let t := kindOf(m, k, i);
+  let below := Bit.add(depth, 1);
+  if i = 0 || t = nNum() || t = nVar() || t = nStr() then false
+  else if depth > 20 then true
+  else if t = nField() || t = nGroup() then seesSubscript(m, k, partA(m, k, i), n, below)
+  else if t = nElem() then mentions(m, k, n, partA(m, k, i), 50) || seesSubscript(m, k, partB(m, k, i), n, below)
+  else seesSubscript(m, k, partA(m, k, i), n, below) || seesSubscript(m, k, partB(m, k, i), n, below)
+
 -- What element e gets appended if n is e e1 e2 ... and evaluating that changes nothing, else 0.
 partial def tailAfter(m: MutBytes, k: u64, n: u64, e: u64, depth: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let b := partB(m, k, n);
   let l := partA(m, k, n);
-  if depth > 50 || kindOf(m, k, n) != nConcat() || mentions(m, k, b, partA(m, k, e), 50) then 0
+  if depth > 50 || kindOf(m, k, n) != nConcat() || mentions(m, k, b, partA(m, k, e), 50) || seesSubscript(m, k, partB(m, k, e), b, 0) then 0
   else if kindOf(m, k, l) = nElem() then (if sameTree(m, k, l, e, 0) then b else 0)
   else
     let t := tailAfter(m, k, l, e, Bit.add(depth, 1));
