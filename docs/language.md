@@ -127,6 +127,27 @@ fire build --release   # target/release/hello or hello.exe
 
 `fire rules` lists all ten warnings. `fire rules F301` explains one, and `fire rules --json` exposes the catalog to editors. The rules cover unused parameters and bindings, incomplete or redundant contracts, suspicious conditions and recursion. No source is executed. These two commands require Python 3.9+; release kits bundle the Z3 executable for lint. A checkout or standalone `fire.pyz` needs `z3` on `PATH`.
 
+### When a proof fails
+
+`fire check` names the place and the obligation that it could not prove. Then it runs that function on many inputs and shows a small one that breaks it:
+
+```
+firec: byte 184: cannot prove call requirement
+broken: sum, line 1
+  i = 0
+  n = 1
+  a = 0
+  sum(i + 1, n, a + i) requires i <= n && a * 2 = i * (i + 1)
+  but it is called with i = 1, n = 1, a = 0
+```
+
+- **broken** means that the function was run with this input: it meets every `requires`, and the line below says what goes wrong.
+- **undecided** means that the search found no such input. The function may be right and the proof too hard, or a `requires` or `ensures` may be too weak to prove the next step. It is not a proof, however many inputs were tried.
+- The search only explains a failure. It never makes a check pass. It takes well under a second, uses a fixed amount of memory (below 400 MB), and gives the same answer every time.
+- It cannot run code that uses the system, floating point, `Stat` or atomics. It then says so.
+
+The search is a second program, `.fire-build/firetry`, built from [`bootstrap/try`](../bootstrap/try/run.fire) and the parser and type checker of the compiler. `fire build`, `run` and `test` show the same explanation. The native Windows driver does not have it yet.
+
 ### Loops that end
 
 A `def` may call itself if it names a number that gets smaller at every call. Fire then proves that the loop ends, and the loop may promise `ensures` like any other definition:
