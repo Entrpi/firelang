@@ -1,5 +1,6 @@
 // A checked owner and its read-only views share one pointer. Fire controls
 // their lifetimes; the runtime checks allocation sizes, indices and map shapes.
+#define _GNU_SOURCE
 #include "heap.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +10,11 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#ifdef __linux__
+#include <limits.h>
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#endif
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
 #endif
@@ -255,43 +261,75 @@ FireBuffer *fire_heap_for_threads(FireBuffer *shared, uint64_t n, uint64_t threa
     return shared;
 }
 
-// Let an idle worker sleep until a shared word changes. One lock and condition
-// serve every word: sleepers recheck their own word after each wake.
+// Let an idle worker sleep until a shared word changes. A sleeper registers before it
+// reads the word, so a waker that sees no sleeper changed the word early enough for
+// every later one to notice, and each sleeper reads its own word again after a wake.
+#ifdef __linux__
+// Words that differ in the last bits of their index have a futex and a count of their own.
+typedef struct { uint32_t turn, count; uint64_t apart[15]; } Idle;
+static Idle idle_words[64];
+static Idle *idle_at(uint64_t i) { return &idle_words[i % 64]; }
+static uint64_t idle_until(Idle *idle, const uint64_t *word, uint64_t old) {
+    for (;;) {
+        const uint32_t turn = __atomic_load_n(&idle->turn, __ATOMIC_SEQ_CST);
+        const uint64_t now = __atomic_load_n(word, __ATOMIC_SEQ_CST);
+        if (now != old) return now;
+        syscall(SYS_futex, &idle->turn, FUTEX_WAIT_PRIVATE, turn, NULL, NULL, 0);
+    }
+}
+static void idle_notify(Idle *idle) {
+    __atomic_add_fetch(&idle->turn, 1, __ATOMIC_SEQ_CST);
+    syscall(SYS_futex, &idle->turn, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+}
+#else
+// One lock and condition serve every word.
+typedef struct { uint32_t count; } Idle;
+static Idle idle_words;
+static Idle *idle_at(uint64_t i) { (void)i; return &idle_words; }
 #ifdef _WIN32
 static SRWLOCK idle_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE idle_wake = CONDITION_VARIABLE_INIT;
 static void idle_enter(void) { AcquireSRWLockExclusive(&idle_lock); }
 static void idle_leave(void) { ReleaseSRWLockExclusive(&idle_lock); }
 static void idle_sleep(void) { SleepConditionVariableSRW(&idle_wake, &idle_lock, INFINITE, 0); }
-static void idle_notify(void) { WakeAllConditionVariable(&idle_wake); }
+static void idle_wake_all(void) { WakeAllConditionVariable(&idle_wake); }
 #else
 static pthread_mutex_t idle_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t idle_wake = PTHREAD_COND_INITIALIZER;
 static void idle_enter(void) { pthread_mutex_lock(&idle_lock); }
 static void idle_leave(void) { pthread_mutex_unlock(&idle_lock); }
 static void idle_sleep(void) { pthread_cond_wait(&idle_wake, &idle_lock); }
-static void idle_notify(void) { pthread_cond_broadcast(&idle_wake); }
+static void idle_wake_all(void) { pthread_cond_broadcast(&idle_wake); }
 #endif
-static uint64_t idle_count;
-
-uint64_t fire_heap_wait(FireBuffer *shared, uint64_t i, uint64_t old) {
-    if (i >= fire_heap_len(shared)) fatal("index out of bounds");
+static uint64_t idle_until(Idle *idle, const uint64_t *word, uint64_t old) {
     uint64_t now;
+    (void)idle;
     idle_enter();
-    __atomic_add_fetch(&idle_count, 1, __ATOMIC_SEQ_CST);
-    while ((now = __atomic_load_n(&shared->words[i], __ATOMIC_SEQ_CST)) == old) idle_sleep();
-    __atomic_sub_fetch(&idle_count, 1, __ATOMIC_SEQ_CST);
+    while ((now = __atomic_load_n(word, __ATOMIC_SEQ_CST)) == old) idle_sleep();
     idle_leave();
     return now;
 }
+static void idle_notify(Idle *idle) {
+    (void)idle;
+    idle_enter();
+    idle_wake_all();
+    idle_leave();
+}
+#endif
 
-// The caller changed the word first. A sleeper registers before it reads the word,
-// so a zero count here means that every later sleeper sees the change.
+uint64_t fire_heap_wait(FireBuffer *shared, uint64_t i, uint64_t old) {
+    if (i >= fire_heap_len(shared)) fatal("index out of bounds");
+    Idle *idle = idle_at(i);
+    __atomic_add_fetch(&idle->count, 1, __ATOMIC_SEQ_CST);
+    const uint64_t now = idle_until(idle, &shared->words[i], old);
+    __atomic_sub_fetch(&idle->count, 1, __ATOMIC_SEQ_CST);
+    return now;
+}
+
+// The caller changed the word first.
 uint64_t fire_heap_wake(FireBuffer *shared, uint64_t i) {
     if (i >= fire_heap_len(shared)) fatal("index out of bounds");
-    if (__atomic_load_n(&idle_count, __ATOMIC_SEQ_CST) == 0) return 0;
-    idle_enter();
-    idle_notify();
-    idle_leave();
+    Idle *idle = idle_at(i);
+    if (__atomic_load_n(&idle->count, __ATOMIC_SEQ_CST)) idle_notify(idle);
     return 0;
 }

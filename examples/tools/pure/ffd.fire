@@ -3476,10 +3476,14 @@ partial def loadWords(b: ByteBuf, c: Atomics, i: u64, end: u64) : ByteBuf uses [
   if i >= end || i >= len(c) || byteBufLen(b) > 17592180000000 then b else
   loadWords(byteBufPush64(b, atomicLoad(c, i)), c, i + 1, end)
 
+-- `n` words from c[from] on. To make room for them once is cheaper than to grow, above all while other
+-- threads run: memory that is given back has to be taken from all processors.
+partial def loadAll(c: Atomics, from: u64, n: u64) : ByteBuf uses [Atomic] :=
+  loadWords(if n < 536870912 then byteBufReserve(byteBuf(0), n * 8) else byteBuf(0), c, from, Bit.add(from, n))
+
 -- The words at c[c[at]..), as many as c[at+1] says.
 partial def loadPart(c: Atomics, at: u64) : ByteBuf uses [Atomic] :=
-  let from := loadAt(c, at);
-  loadWords(byteBuf(0), c, from, Bit.add(from, loadAt(c, Bit.add(at, 1))))
+  loadAll(c, loadAt(c, at), loadAt(c, Bit.add(at, 1)))
 
 partial def storeWords(c: Atomics, s: Bytes, i: u64, end: u64, to: u64) : u64 uses [Atomic] :=
   if i >= end || i > 2199023255551 || i * 8 + 8 > byteLen(s) then 0 else
@@ -3794,8 +3798,7 @@ partial def worker(i: u64, c: Atomics) : u64 uses [Atomic, Io, Dir] requires len
   let dfa := loadPart(c, hDfa());
   let first := atomicSwap(c, hTaken(), 1) = 0;
   let bottom := atomicLoad(c, hBottom());
-  let from := atomicLoad(c, hArena());
-  let arena := loadWords(byteBuf(0), c, from, Bit.add(from, if first then atomicLoad(c, hArena() + 1) else bottom));
+  let arena := loadAll(c, atomicLoad(c, hArena()), if first then atomicLoad(c, hArena() + 1) else bottom);
   let out := put(put(put(byteBuf(4096), oEnd(), oLines()), oMe(), i), oBusy(), if first then 1 else 0);
   let bits := at(byteBufBytes(cfg), cBits());
   let quietly := if has(bits, bShowErrors()) then Bit.or(Bit.xor(bits, bShowErrors()), bNotes()) else bits;

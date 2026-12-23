@@ -70,6 +70,17 @@ Passing `--blood-dir DIR` adds `bdu -j N`, `bfd -j N`, `bgrep --no-config -j N` 
 
 `bench/dropin/bench_corpora.py` covers public corpora at real sizes, in two splits that share no file: tune on `--split dev`, publish from `--split held` (`AGENTS.md` Rule 6). The held-out queries are packed in `bench/dropin/held_out.py`, which nobody who tunes the tools may open; one that was seen must be replaced by someone who does no tuning.
 
+### Blood's own benchmark
+
+`--split blood` asks what Blood's `blood-dev bench-cli-suite` asks of the five tools that Fire has a counterpart for: 12 workloads on the files of its corpus `cli-suite-corpus-v3`, generated here and checked against the SHA-256s that Blood's tests pin (`bench/dropin/blood_suite.py`).
+
+```sh
+python3 -B bench/dropin/bench_corpora.py fetch --root DIR --splits blood
+python3 -B bench/dropin/bench_corpora.py run --root DIR --split blood --fire-dir DIR --blood-dir DIR
+```
+
+Two differences from Blood's runner: every tool gets the same `-j`, and `rg` and `bgrep` get `--include-zero` in `tree_count`, because `grep -c` names every file it reads. The files are synthetic and uniform, so by `AGENTS.md` Rule 6 they are neither for tuning nor for a headline. Name the split wherever a number from it appears.
+
 ## Held-Out 3-Way Results (Apple Silicon, `--threads 1`, `--seed 20261231`)
 
 > **Historical.** These rows compare the 2026-12-19 tools with Blood releases that have been replaced since (`bgrep 0.1.9`, `bfd 0.1.5`, `bdu 0.1.3`, `bjq 0.1.2` and `bawk 0.1.3` are newer and faster), on generated files so small that much of each time is process start. Do not quote them for the current tools. Results against the current releases come from `bench_corpora.py`, and get published here from one run of its held-out split.

@@ -11,6 +11,8 @@ JSON and flight records, from a few MB up to 100 MB and 150,000 files.
 Two disjoint splits (AGENTS.md rule 6). Tune on `dev`. `held` is for
 publishing: it shares no file with `dev` and asks different questions of it.
 Its queries are in held_out.py, which nobody who tunes the tools may open.
+A third split, `blood`, is Blood's own benchmark on its own generated files
+(blood_suite.py). It is synthetic: neither for tuning nor for headlines.
 Every timed run must first produce the same bytes as the host reference.
 Sorting unordered output is the only normalization. Nothing is rewritten.
 """
@@ -33,6 +35,8 @@ import tarfile
 import tempfile
 from threading import Timer
 from time import perf_counter_ns
+
+import blood_suite
 
 UBUNTU = 'http://archive.ubuntu.com/ubuntu'
 NPM = 'https://registry.npmjs.org'
@@ -167,6 +171,11 @@ def fetch(args):
             print(f'{split}: already prepared')
             continue
         shutil.rmtree(root, ignore_errors=True)
+        if split == 'blood':
+            root.mkdir(parents=True)
+            blood_suite.build(root)
+            finish(split, root, dict(generated=blood_suite.VERSION))
+            continue
         dl = root / 'dl'
         dl.mkdir(parents=True)
         jobs = [(name, url, subprocess.Popen(['curl', '-fsSL', '--retry', '3', '-o', dl / name, url]))
@@ -177,11 +186,15 @@ def fetch(args):
         manifest = {name: dict(url=url, sha256=sha256_file(dl / name)) for name, url, _ in jobs}
         build(split, root, dl)
         shutil.rmtree(dl)
-        manifest['files'] = {p.name: dict(bytes=p.stat().st_size, sha256=sha256_file(p))
-                             for p in sorted(root.iterdir()) if p.is_file()}
-        manifest['tree_files'] = sum(len(f) for _, _, f in os.walk(root / 'tree'))
-        (root / 'manifest.json').write_text(json.dumps(manifest, indent=1) + '\n')
-        print(f'{split}: ready, {manifest["tree_files"]} files in tree')
+        finish(split, root, manifest)
+
+
+def finish(split, root, manifest):
+    manifest['files'] = {p.name: dict(bytes=p.stat().st_size, sha256=sha256_file(p))
+                         for p in sorted(root.iterdir()) if p.is_file()}
+    manifest['tree_files'] = sum(len(f) for _, _, f in os.walk(root / 'tree'))
+    (root / 'manifest.json').write_text(json.dumps(manifest, indent=1) + '\n')
+    print(f'{split}: ready, {manifest["tree_files"]} files in tree')
 
 
 def build(split, root, dl):
@@ -230,6 +243,8 @@ def build(split, root, dl):
 
 def workloads(split, threads):
     """(tool, name, fire args, blood args, reference argv, sorted?) for one split."""
+    if split == 'blood':
+        return blood_suite.workloads(threads)
     j = str(threads)
     out = []
     held = None
@@ -435,7 +450,7 @@ def main():
     f.set_defaults(go=fetch)
     r = sub.add_parser('run')
     r.add_argument('--root', type=Path, required=True)
-    r.add_argument('--split', choices=('dev', 'held'), default='dev')
+    r.add_argument('--split', choices=('dev', 'held', 'blood'), default='dev')
     r.add_argument('--fire-dir', type=Path)
     r.add_argument('--old-dir', type=Path, help='a previous Fire build, timed in the same rotation')
     r.add_argument('--blood-dir', type=Path)

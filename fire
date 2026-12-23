@@ -182,9 +182,9 @@ def wasm_lib(declarations, checked, target, typescript):
 
 def read_source(path):
     with path.open(encoding='utf8') as handle:
-        source = handle.read(524289)
-    if len(source) > 524288:
-        raise RuntimeError('source exceeds 512 Ki characters')
+        source = handle.read(1048577)
+    if len(source) > 1048576:
+        raise RuntimeError('source exceeds 1 Mi characters')
     return source
 
 
