@@ -13,21 +13,21 @@ partial def foldCall(e:u64,d:u64):bool:=if cell(d+3)!=1||!y1(cell(d+2),cell(e+2)
 -- Non-helper walks may include ByteBuf, float, wrapping bit ops and lets so
 -- tiny helpers (slot, mix, ...) are still inlined into those bodies.
 partial def y2(a:u64):bool:=a=1||a=5||(a=8&&cell(294)!=0)||(a>=10&&a<=22)||(a>=136&&a<=144)
-partial def foldWalkOk(a:u64):bool:=a<30||a=86||a=88||a=89||a=121||a=122||a=127||(a>=136&&a<=144)||a=146
+partial def qCt(a:u64):bool:=a<30||a=86||a=88||a=89||a=121||a=122||a=127||(a>=136&&a<=144)||a=146
 -- Argument lists live in E[2] for calls, slice/ByteBuf reads, Float.* and bit ops.
-partial def foldRoom(e:u64,n:u64,d:bool):u64:=if e=0||n=0 then n else let f:=cell(e);let g:=cell(e+6);if(g>2&&g!=12)||(d&&!y2(f))||(!d&&!foldWalkOk(f))then 0 else let a:=foldRoom(cell(e+2),n-1,d);let b:=foldRoom(cell(e+3),a,d);let c:=foldRoom(cell(e+4),b,d);foldRoom(cell(e+5),c,d)
-partial def foldSibOp(a:u64):bool:=a=6||a=44||a=82||a=86||a=87||a=88||a=121||a=127||a=132||a=134||(a>=136&&a<=144)||a=146
+partial def foldRoom(e:u64,n:u64,d:bool):u64:=if e=0||n=0 then n else let f:=cell(e);let g:=cell(e+6);if(g>2&&g!=12)||(d&&!y2(f))||(!d&&!qCt(f))then 0 else let a:=foldRoom(cell(e+2),n-1,d);let b:=foldRoom(cell(e+3),a,d);let c:=foldRoom(cell(e+4),b,d);foldRoom(cell(e+5),c,d)
+partial def qCw(a:u64):bool:=a=6||a=44||a=82||a=86||a=87||a=88||a=121||a=127||a=132||a=134||(a>=136&&a<=144)||a=146
 -- Substitute only refs to this helper's parameters. Outer-function refs
 -- keep their binders. Sibling links always come from the helper tree so
 -- bitMul(x, 8) keeps the 8 after x is replaced.
 partial def ZM(p:u64,b:u64):bool:=if p=0||b=0 then false else p=b||ZM(cell(p+2),b)
-partial def foldCopy(j:u64,m:u64,l:bool,k:u64):u64:=if j=0 then 0 else let b:=if cell(j)=5 then cell(j+7)else 0;if ZM(k,b)then(let e:=foldCopy(cell(b+3),m,false,0);let a:=if l then put(e+5,foldCopy(cell(j+5),0,true,k))else 0;e)else let e:=if m=0 then alloc(14)else m;let a:=cell(j);let n:=put(e,a);let c:=put(e+1,cell(j+1));let d:=put(e+2,foldCopy(cell(j+2),0,foldSibOp(a),k));let f:=put(e+3,foldCopy(cell(j+3),0,false,k))+put(e+4,foldCopy(cell(j+4),0,false,k));let o:=put(e+6,cell(j+6));let h:=put(e+7,cell(j+7));let g:=put(e+8,cell(j+8));let i:=if l then put(e+5,foldCopy(cell(j+5),0,true,k))else 0;e
+partial def foldCopy(j:u64,m:u64,l:bool,k:u64):u64:=if j=0 then 0 else let b:=if cell(j)=5 then cell(j+7)else 0;if ZM(k,b)then(let e:=foldCopy(cell(b+3),m,false,0);let a:=if l then put(e+5,foldCopy(cell(j+5),0,true,k))else 0;e)else let e:=if m=0 then alloc(14)else m;let a:=cell(j);let n:=put(e,a);let c:=put(e+1,cell(j+1));let d:=put(e+2,foldCopy(cell(j+2),0,qCw(a),k));let f:=put(e+3,foldCopy(cell(j+3),0,false,k))+put(e+4,foldCopy(cell(j+4),0,false,k));let o:=put(e+6,cell(j+6));let h:=put(e+7,cell(j+7));let g:=put(e+8,cell(j+8));let i:=if l then put(e+5,foldCopy(cell(j+5),0,true,k))else 0;e
 partial def y0(e:u64,p:u64):u64:=if e=0 then 0 else(if cell(e)=5&&cell(e+7)=p then 1 else 0)+y0(cell(e+2),p)+y0(cell(e+3),p)+y0(cell(e+4),p)+y0(cell(e+5),p)
 partial def y3(e:u64):bool:=let o:=cell(e);o=1||o=2||o=3||o=5||((o=43||o=81||o=84||o=86||o=87)&&cell(cell(e+2))=5)
 -- Bind each helper parameter to an atom, cheap length op, or single-use pure
 -- expression. wordOob(i, byteBufLen(a)) inlines; if/let/MutBytes/multi-use stay calls.
-partial def foldOk(e:u64,w:bool):bool:=if e=0 then true else let o:=cell(e);let a:=if cell(e+6)=3 then false else if o=1||o=2||o=3||o=5 then true else if o=9||o=43||o=81||o=84||o=86||o=87||o=99 then foldOk(cell(e+2),false)else if o>=10&&o<=23 then foldOk(cell(e+2),false)&&foldOk(cell(e+3),false)else if o=44||o=88||o=121||(o>=136&&o<=144)||(o=127&&cell(e+8)!=15)then foldOk(cell(e+2),true)else if o=82||o=132||o=134||o=146 then(cell(cell(e+2)+6)=9||cell(295)=1)&&foldOk(cell(e+2),true)else false;a&&(!w||foldOk(cell(e+5),true))
-partial def foldBind(p:u64,c:u64,b:u64):bool:=if p=0 then c=0 else if c=0||cell(p+1)>2||cell(c+6)>2 then false else if!y3(c)&&(y0(b,p)>1||!foldOk(c,false))then false else let a:=put(p+3,c);foldBind(cell(p+2),cell(c+5),b)
+partial def qCa(e:u64,w:bool):bool:=if e=0 then true else let o:=cell(e);let a:=if cell(e+6)=3 then false else if o=1||o=2||o=3||o=5 then true else if o=9||o=43||o=81||o=84||o=86||o=87||o=99 then qCa(cell(e+2),false)else if o>=10&&o<=23 then qCa(cell(e+2),false)&&qCa(cell(e+3),false)else if o=44||o=88||o=121||(o>=136&&o<=144)||(o=127&&cell(e+8)!=15)then qCa(cell(e+2),true)else if o=82||o=132||o=134||o=146 then(cell(cell(e+2)+6)=9||cell(295)=1)&&qCa(cell(e+2),true)else false;a&&(!w||qCa(cell(e+5),true))
+partial def foldBind(p:u64,c:u64,b:u64):bool:=if p=0 then c=0 else if c=0||cell(p+1)>2||cell(c+6)>2 then false else if!y3(c)&&(y0(b,p)>1||!qCa(c,false))then false else let a:=put(p+3,c);foldBind(cell(p+2),cell(c+5),b)
 partial def Zq(p:u64):u64:=if p=0 then 0 else let a:=alloc(2);let v:=put(a,cell(p+3));let b:=put(a+1,Zq(cell(p+2)));a
 partial def Z8(p:u64,a:u64):u64:=if p=0 then 0 else let v:=put(p+3,cell(a));Z8(cell(p+2),cell(a+1))
 -- In a loop a call costs the registers. The first ten helpers inlined into a
@@ -35,9 +35,9 @@ partial def Z8(p:u64,a:u64):u64:=if p=0 then 0 else let v:=put(p+3,cell(a));Z8(c
 -- frame within 4080 bytes when it is not compiled to registers after all. And an argument that foldBind refuses is bound first: f(a) becomes
 -- let t:=a;f(t). No argument may have an effect, so none is reordered; reading
 -- mutable bytes (295) is fine, because it stays ahead of the helper's body.
-partial def rL(e:u64,d:u64,q:u64,p:u64):bool:=let a:=cell(q);if a=0 then false else if y3(a)||cell(a+6)>2||y0(cell(d+6),p)<2&&foldOk(a,false)then rL(e,d,a+5,cell(p+2))else let v:=alloc(14);let n:=alloc(14);let w:=put(v,5)+put(v+1,cell(a+1))+put(v+5,cell(a+5))+put(v+6,cell(a+6))+put(v+7,e)+put(a+5,0)+put(q,v);let x:=put(n,6)+put(n+1,cell(e+1))+put(n+2,cell(e+2))+put(n+6,cell(e+6))+put(n+7,d);let y:=put(e,7)+put(e+2,a)+put(e+3,n)+put(e+7,0)+put(e+8,0);foldInline(n,d)||true
+partial def rL(e:u64,d:u64,q:u64,p:u64):bool:=let a:=cell(q);if a=0 then false else if y3(a)||cell(a+6)>2||y0(cell(d+6),p)<2&&qCa(a,false)then rL(e,d,a+5,cell(p+2))else let v:=alloc(14);let n:=alloc(14);let w:=put(v,5)+put(v+1,cell(a+1))+put(v+5,cell(a+5))+put(v+6,cell(a+6))+put(v+7,e)+put(a+5,0)+put(q,v);let x:=put(n,6)+put(n+1,cell(e+1))+put(n+2,cell(e+2))+put(n+6,cell(e+6))+put(n+7,d);let y:=put(e,7)+put(e+2,a)+put(e+3,n)+put(e+7,0)+put(e+8,0);foldInline(n,d)||true
 -- Fold arguments first so slotI() becomes a literal before wordOob inlines.
-partial def foldInline(e:u64,d:u64):bool:=let b:=cell(d+6);let c:=cell(d+2);if c=0||cell(b)<8||foldRoom(b,if cell(294)=0 then 16 else 32,true)=0 then false else let f:=Zq(c);if!foldBind(c,cell(e+2),b)then(let a:=Z8(c,f);cell(294)!=0&&(let x:=put(295,1);let o:=foldOk(cell(e+2),true);let y:=put(295,0);o&&rL(e,d,e+2,c)))else let g:=foldCopy(b,e,false,c);let a:=Z8(c,f)+(if cell(294)=0 then 0 else put(294,cell(294)-1));true
+partial def foldInline(e:u64,d:u64):bool:=let b:=cell(d+6);let c:=cell(d+2);if c=0||cell(b)<8||foldRoom(b,if cell(294)=0 then 16 else 32,true)=0 then false else let f:=Zq(c);if!foldBind(c,cell(e+2),b)then(let a:=Z8(c,f);cell(294)!=0&&(let x:=put(295,1);let o:=qCa(cell(e+2),true);let y:=put(295,0);o&&rL(e,d,e+2,c)))else let g:=foldCopy(b,e,false,c);let a:=Z8(c,f)+(if cell(294)=0 then 0 else put(294,cell(294)-1));true
 -- Range checks, after the proofs: a<=x&&x<=b is x-a<=b-a, and x<a||x>b is
 -- x-a>b-a, because the subtraction wraps below a. One comparison instead of
 -- two branches. x is a variable, a and b are literals with 0<a<=b.
