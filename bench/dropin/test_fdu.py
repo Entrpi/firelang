@@ -496,6 +496,15 @@ def run_thread_cases(candidate, gnu_du, work, env):
     for args in THREAD_CASES:
         passed += check(args)
 
+    # Starting threads costs more than they save on a small tree. The memory they share does not
+    # fit in 40 MB of address space, so this fails if they are started.
+    if sys.platform.startswith('linux'):
+        for i in range(20):
+            (top / 'small' / f'd{i}').mkdir(parents=True)
+            (top / 'small' / f'd{i}' / 'f').write_bytes(b'x')
+        limit = ('sh', '-c', 'ulimit -v 40000; exec "$@"', 'sh')
+        passed += check(['-k', 'small'], prefix=limit)
+
     # Where to look and what to say when directories cannot be opened, searched or read.
     exe = work.parent / 'candidate'
     shutil.copy(candidate, exe)

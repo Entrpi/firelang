@@ -1865,7 +1865,7 @@ def takeLocal(arena: ByteBuf, f: u64, next: u64) : ByteBuf
 def isBig(arena: Bytes, f: u64, rec: u64) : bool :=
   let work := workIn(word(arena, Bit.mul(Bit.add(rec, rSize()), 8)));
   work > 1 && frameField(arena, f, fAhead()) = 0
-    && Bit.add(work, word(arena, aWaiting() * 8)) >= 16
+    && Bit.add(work, word(arena, aWaiting() * 8)) >= 64
 
 -- Undo takeLocal.
 def giveBack(arena: ByteBuf, f: u64, rec: u64) : ByteBuf :=
@@ -1916,13 +1916,14 @@ def startOver(arena: ByteBuf, last: bool) : ByteBuf :=
   if byteBufLen(arena) < 96 then arena else
   byteBufSet64(if last then byteBufSet64(arena, aSerial(), 1) else arena, aScans(), 0)
 
--- Whether starting threads is likely to pay off: starting them takes as long as scanning about 16
--- small directories. Where directories have few subdirectories only few ever wait, but after 64
--- of them the rest is likely to be a lot as well. Places in the Buffer have to fit in 32 bits.
+-- Whether starting threads is likely to pay off: starting them takes as long as scanning about 64
+-- small directories, or one of 2000 names. Where directories have few subdirectories only few ever
+-- wait, but after 64 scans the rest is likely to be a lot as well. Places in the Buffer have to fit
+-- in 32 bits.
 def isWorth(arena: Bytes) : bool :=
   let waiting := word(arena, aWaiting() * 8);
   word(arena, aUsed() * 8) < 1073741824 && byteLen(arena) < 4294967296
-    && (waiting >= 16 || (waiting >= 2 && word(arena, aScans() * 8) >= 64))
+    && (waiting >= 64 || (waiting >= 2 && word(arena, aScans() * 8) >= 64))
 
 -- One step at a time: `f` is the open directory's frame and `rec` a record whose turn it is (0:
 -- none). `path` is the open directory, or the record's path once that is needed.
