@@ -302,6 +302,45 @@ theorem table_restored_after_arm_unsound :
   obtain ⟨b, hs, hn⟩ := pointer_kept_over_write_unsound
   exact ⟨b, hs, step_sound one_apart row_sound hs, hn⟩
 
+/-! ## A jump back goes to a place after the prologue (`loopFunction`)
+
+The prologue pushes the registers that the caller still needs and the exit pops them, once each. `loopFunction`
+compiles a loop in one of several ways; in each the target of the jump back is a `pc()` taken after the prologue
+(`loopEmit`, `loopStateHoist`, `loopStateBody`). xloop.fire takes every loop head after `xlPv` in the same way. -/
+
+structure Frame where
+  saved : List Nat
+  reg : Nat
+  deriving DecidableEq
+
+def save (f : Frame) : Frame := { f with saved := f.reg :: f.saved }
+
+def restore (f : Frame) : Frame :=
+  match f.saved with
+  | [] => f
+  | r :: rest => ⟨rest, r⟩
+
+def round (body : Nat → Nat) (f : Frame) : Frame := { f with reg := body f.reg }
+
+def rounds (again : Frame → Frame) : Nat → Frame → Frame
+  | 0, f => f
+  | n + 1, f => rounds again n (again f)
+
+theorem rounds_saved (body : Nat → Nat) (n : Nat) (f : Frame) : (rounds (round body) n f).saved = f.saved := by
+  induction n generalizing f with
+  | zero => rfl
+  | succ n ih => exact ih (round body f)
+
+theorem prologue_once_sound (body : Nat → Nat) (n : Nat) (f : Frame) :
+    restore (rounds (round body) n (save f)) = f := by
+  simp only [restore, rounds_saved, save]
+
+/-- `saved_once`: the loop jumped to the first instruction of the function. After one round the caller's register is
+    lost and its stack is one word longer. -/
+theorem prologue_each_round_unsound :
+    ∃ (body : Nat → Nat) (f : Frame), restore (rounds (fun g => save (round body g)) 1 (save f)) ≠ f :=
+  ⟨fun r => r + 1, ⟨[], 5⟩, by decide⟩
+
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``loadWord_congr,
@@ -317,7 +356,9 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``pointer_kept_over_new_index_unsound,
     ``word_moved_with_index_unsound,
     ``unscaled_test_unsound,
-    ``table_restored_after_arm_unsound
+    ``table_restored_after_arm_unsound,
+    ``prologue_once_sound,
+    ``prologue_each_round_unsound
   ]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"
