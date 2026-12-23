@@ -25,7 +25,7 @@ cache_setup() {
     link_tools=$tools
     [ "${FIRE_CACHE:-1}" = 1 ] && [ -x /usr/bin/openssl ] || return 0
     store=$root/.fire-build/cache
-    if [ ! -d "$store" ]; then (umask 077; /bin/mkdir "$store") 2>/dev/null || return 0; fi
+    if [ ! -d "$store" ]; then (umask 077; /bin/mkdir -p "$store") 2>/dev/null || return 0; fi
     [ ! -L "$store" ] && [ -w "$store" ] || return 0
     # System libraries live in the dyld shared cache. Track the OS build,
     # SDK and actual toolchain, not the nonexistent /usr/lib files.

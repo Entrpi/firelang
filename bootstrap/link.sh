@@ -13,6 +13,8 @@ case ${OSTYPE-}:${HOSTTYPE-} in
     *) host=$(uname -sm) ;;
 esac
 profile=${FIRE_PROFILE:-dev}
+# firec sources this file after setting root. $0 is then firec itself.
+[ "$prepared" = --prepared ] ||
 root=$(CDPATH='' cd "${0%/*}/.." && pwd)
 if [ "${host%% *}" = Linux ]; then
     tool_work=
@@ -218,7 +220,6 @@ if [ "$kind" = program ] || [ "$kind" = tune ] || [ "$kind" = evolve ]; then
         set -- "$@" "$bridge/float.o"
     fi
     if [ "$sys_codec" = yes ]; then
-        if [ "$prepared" = --prepared ]; then : > "$work/external"; fi
         /bin/sh "$root/bootstrap/sys-codec-runtime.sh" "$root" "$bridge" "$imports" "macos-$arch"
         set -- "$@" "$bridge/sys_codec.a"
     fi

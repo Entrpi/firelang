@@ -462,7 +462,7 @@ esac
 cache=
 # shellcheck disable=SC3028
 case ${lib_sym:+lib}:$action:$target:${OSTYPE:-} in
-    build::darwin*)
+    :build::darwin*)
         if [ -f "$input" ] && [ -r "$root/bootstrap/build-cache.sh" ]; then
             # shellcheck source=bootstrap/build-cache.sh
             . "$root/bootstrap/build-cache.sh"
