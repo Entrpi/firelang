@@ -7,6 +7,7 @@ import re
 import resource
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -915,6 +916,9 @@ def check_limits(candidate, ref_grep, root, env):
     limits = [(resource.RLIMIT_NOFILE, n) for n in (20, 40, 64, 100, 256)]
     if os.uname().sysname == 'Linux':  # which tells a process about the others in /proc/self/limits
         limits += [(resource.RLIMIT_AS, n << 20) for n in (400, 700, 1000, 2000, 4000)]
+        if is_emulated(candidate):
+            limits.remove((resource.RLIMIT_AS, 400 << 20))
+            print('test_fgrep: left out the address space limit of 400 MB, because the emulator itself uses most of it')
         limits += [(resource.RLIMIT_DATA, n << 20) for n in (400, 1000)]
     # files that the caller has left open count as well, and no table tells about those
     cases = [(kind, value, 0) for kind, value in limits]
@@ -1045,6 +1049,28 @@ def other_places(root):
     if os.path.isdir('/dev/shm') and os.access('/dev/shm', os.W_OK) and os.stat('/dev/shm').st_dev != os.stat(root).st_dev:
         with tempfile.TemporaryDirectory(prefix='test_fgrep_', dir='/dev/shm') as tmp:
             yield Path(tmp) / 'place'
+
+
+def elf_machine(path):
+    with open(path, 'rb') as fh:
+        head = fh.read(20)
+    return head[18:20] if head[:4] == b'\x7fELF' else None
+
+
+def machines(candidate):
+    """The processors that the candidate, or the programs which it names if it is a script, are made for."""
+    own = elf_machine(candidate)
+    if own is not None:
+        return {own}
+    text = Path(candidate).read_bytes()
+    names = [os.fsdecode(word) for word in text.split()] if text[:2] == b'#!' else []
+    return {elf_machine(name) for name in names if os.path.isfile(name)} - {None}
+
+
+def is_emulated(candidate):
+    """Is the candidate, or a program that this script starts, made for another processor than Python here?"""
+    native = elf_machine(sys.executable)
+    return native is not None and bool(machines(candidate) - {native})
 
 
 def check_read_error(candidate, ref_grep, root, env):
