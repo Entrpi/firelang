@@ -66,7 +66,7 @@ partial def trReport(d:u64):u64:=
 -- Usage: firetry BYTE < FILE.fire. BYTE is the position that the compiler named.
 -- "all" tries every declaration instead, also those that are proved.
 partial def trFind(d:u64,at:u64,best:u64):u64:=if d=0 then best else trFind(cell(d+7),at,if cell(d+17)<=at then d else best)
-partial def trReset(d:u64,at:u64):u64:=put(709,d)+put(710,0)+put(711,88172645463325252)+put(712,0)+put(713,0)+put(714,0)+put(718,if at=0 then 3000000 else 30000000)+put(721,0)+put(725,at)+put(726,0)+put(728,0)
+partial def trReset(d:u64,at:u64):u64:=put(709,d)+put(710,0)+put(711,88172645463325252)+put(712,0)+put(713,0)+put(714,0)+put(718,if at=0 then 3000000 else 8000000)+put(721,0)+put(725,at)+put(726,0)+put(728,0)
 partial def trCount(p:u64):u64:=if p=0 then 0 else 1+trCount(cell(p+2))
 partial def trSearch(d:u64,at:u64):u64:=
   let a:=trReset(d,at);

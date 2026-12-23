@@ -143,7 +143,7 @@ broken: sum, line 1
 
 - **broken** means that the function was run with this input: it meets every `requires`, and the line below says what goes wrong.
 - **undecided** means that the search found no such input. The function may be right and the proof too hard, or a `requires` or `ensures` may be too weak to prove the next step. It is not a proof, however many inputs were tried.
-- The search only explains a failure. It never makes a check pass. It takes well under a second, uses a fixed amount of memory (below 400 MB), and gives the same answer every time.
+- The search only explains a failure. It never makes a check pass. It mostly takes a few milliseconds, and about a second when it finds nothing. It uses a fixed amount of memory (below 400 MB), and gives the same answer every time.
 - It cannot run code that uses the system, floating point, `Stat` or atomics. It then says so.
 
 The search is a second program, `.fire-build/firetry`, built from [`bootstrap/try`](../bootstrap/try/run.fire) and the parser and type checker of the compiler. `fire build`, `run` and `test` show the same explanation. The native Windows driver does not have it yet.

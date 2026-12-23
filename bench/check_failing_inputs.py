@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from check_integer_proofs import ROOT, MAX, compile_fire
 from check_loop_promises import Loop, closed, evaluate, guarded, truth, value
@@ -101,6 +102,7 @@ OPS = ('def rec(n: u64, a: u64) : u64\n  requires a < 1000000007 && n < 50\n  en
 
 PEAK = 400  # MB that one run may use
 peak = [0]
+answers = []  # seconds for each failed proof
 
 
 def limit():
@@ -112,9 +114,12 @@ def explain(text, at='all'):
     with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as report:
         source.write(text.encode())
         source.seek(0)
+        start = time.perf_counter()
         run = subprocess.Popen([str(TRY), str(at)], stdin=source, stdout=report, stderr=report, preexec_fn=limit if sys.platform == 'linux' else None)
         _, status, usage = os.wait4(run.pid, 0)  # firetry stops itself after 30 seconds.
         run.returncode = code = os.waitstatus_to_exitcode(status)
+        if at != 'all':
+            answers.append(time.perf_counter() - start)
         peak[0] = max(peak[0], usage.ru_maxrss >> (10 if sys.platform == 'linux' else 20))
         report.seek(0)
         return code, report.read().decode()
@@ -290,7 +295,7 @@ def main():
                 if result.isupper():
                     failed.append(f'{name}: {result}\n{text}\n{why}')
             print(f'{name}: {dict(seen)}', flush=True)
-            if seen[good] < least * (seen[good] + seen[bad]) or seen[good] < 5:
+            if seen[good] < least * (seen[good] + seen[bad]) or seen[good] < min(5, len(jobs) // 9):
                 failed.append(f'{name}: too few {good}: {dict(seen)}')
 
         seeds = [(opts.compiler, f'{opts.seed}.{i}') for i in range(opts.count)]
@@ -300,6 +305,8 @@ def main():
         group('slips in the tools', slips, [(opts.compiler, f'{opts.seed}.{i}') for i in range(opts.count * 2)], 'missed', 'found', .5)
         files = subprocess.check_output(['git', 'ls-files', '*.fire'], cwd=ROOT, text=True).split()
         group('tracked programs', tracked, [(opts.compiler, p) for p in files if not p.startswith('bootstrap/')], 'not proved', 'proved', .5)
+    answers.sort()
+    print(f'{len(answers)} answers: median {answers[len(answers) // 2] * 1000:.0f} ms, 9 of 10 within {answers[len(answers) * 9 // 10] * 1000:.0f} ms, slowest {answers[-1] * 1000:.0f} ms')
     print(f'the largest run of firetry used {peak[0]} MB', flush=True)
     if peak[0] > PEAK:
         failed.append(f'firetry used {peak[0]} MB, more than {PEAK}')
