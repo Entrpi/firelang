@@ -762,6 +762,11 @@ partial def invertClassLoop(cls: MutBytes, base: u64, c: u64) : u64
   let u := byteSet(cls, base + c, if v = 0 then 1 else 0);
   invertClassLoop(cls, base, c + 1)
 
+-- [.x.] and [=x=] with one byte x, from the inner bracket on: they mean that byte.
+def collates(pat: Bytes, i: u64, stop: u64) : bool
+  requires i < stop && stop <= byteLen(pat)
+:= i + 1 < stop && byteGet(pat, i) = 91 && (byteGet(pat, i + 1) = 46 || byteGet(pat, i + 1) = 61)
+
 partial def parseCharClassLoop(pat: Bytes, i: u64, stop: u64, first: bool, cls: MutBytes, base: u64) : u64
   requires stop <= byteLen(pat) && base <= 17592186044416 && base + 256 <= byteLen(cls)
 :=
@@ -779,6 +784,11 @@ partial def parseCharClassLoop(pat: Bytes, i: u64, stop: u64, first: bool, cls: 
       let u := byteSet(cls, base + c, 1);
       parseCharClassLoop(pat, i + 1, stop, false, cls, base)
     )
+  ) else if collates(pat, i, stop) then (
+    if stop - i < 5 || byteGet(pat, i + 3) != byteGet(pat, i + 1) || byteGet(pat, i + 4) != 93 ||
+       stop - i >= 7 && byteGet(pat, i + 5) = 45 && byteGet(pat, i + 6) != 93 then 18446744073709551615 else
+    let u := byteSet(cls, base + byteGet(pat, i + 2), 1);
+    parseCharClassLoop(pat, i + 5, stop, false, cls, base)
   ) else if i + 2 < stop && byteGet(pat, i + 1) = 45 && byteGet(pat, i + 2) != 93 then (
     let hi := byteGet(pat, i + 2);
     if c > hi then 18446744073709551615 else
@@ -1150,6 +1160,8 @@ partial def regexCompileEscape(pat: Bytes, i: u64, stop: u64, nfa: ByteBuf,
   let isEre := csGet(cs, 88) != 0;
   let ig := csGet(cs, 96);
   let e := byteGet(pat, i + 1);
+  -- \1 to \9 refer back to a group. No automaton can do that, so it is an error and not a digit.
+  if e >= 49 && e <= 57 then (let u := csSet(cs, 72, 1); let w := writeU64(aux, 48, stop); nfa) else
   if !isEre && e = 124 then (
     let w := writeU64(aux, 48, i + 2);
     regexJoinAlt(nfa, cs)
@@ -1282,7 +1294,8 @@ partial def skipClassEndInPat(pat: Bytes, i: u64, stop: u64, first: bool) : u64
     if closeC >= i + 2 && closeC < stop && closeC + 1 < stop && byteGet(pat, closeC + 1) = 93 then
       skipClassEndInPat(pat, closeC + 2, stop, false)
     else skipClassEndInPat(pat, i + 1, stop, false)
-  ) else skipClassEndInPat(pat, i + 1, stop, false)
+  ) else if collates(pat, i, stop) && stop - i >= 5 then skipClassEndInPat(pat, i + 5, stop, false)
+  else skipClassEndInPat(pat, i + 1, stop, false)
 
 -- The position after an interval whose `{` ends before i. When it is none, the
 -- digits and commas are skipped all the same.

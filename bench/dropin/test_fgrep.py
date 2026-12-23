@@ -131,6 +131,10 @@ GNU_CASES = [
     ('buffer anchors', ['-n', '-e', r'\`foo\>', '-e', r"end-\'"], EDGE_TEXT),
     ('repeated group of assertions', ['-E', '-n', r'(\<foo\>.?)+$'], EDGE_TEXT),
 
+    # One byte named inside brackets
+    *[(f'bracket {pat}', ['-n', pat], EDGE_TEXT) for pat in
+      ('[[=a=]]', '[[.a.]b]*b', '[^[=a=]]', '[[=]=]a]', '[[.ab.]]', '[[=a]', '[[=a=]-c]', '[[.-.]]')],
+
     # Empty alternatives
     *[(f'empty alternative {" ".join(args)}', args, EDGE_TEXT) for args in (
         ['-E', 'zz|'], ['-E', '|zz'], ['-E', 'foo(x|)bar'], ['-E', '(|x)1'], ['-E', 'a||zz'], ['-E', '(|)'], ['-E', '-o', '(foo|)(bar|)'],
@@ -429,6 +433,13 @@ def run_suite(candidate, random_cases, seed):
         if gnu and not rg_mode:
             check_random(candidate, ref_grep, work, env, random_cases, seed)
             passed += random_cases
+
+        # Back-references are not supported. They have to be an error, never a wrong answer.
+        if not rg_mode and not candidate.samefile(ref_grep):
+            for args in ([r'\(a\)\1'], ['-E', r'(a)\1']):
+                r = run_tool(candidate, args, work, env, b'aa\na1\n')
+                assert (r.returncode, r.stdout) == (2, b''), f'back-reference {args}: {r}'
+                passed += 1
 
     if not candidate.samefile(ref_grep):  # BSD grep takes 32 times as long
         check_pattern_scaling(candidate)
