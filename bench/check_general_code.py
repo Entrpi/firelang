@@ -8,6 +8,7 @@ and store at offsets that they compute or have loaded, and loops whose operands
 write memory or call functions that do."""
 from pathlib import Path
 import argparse
+import functools
 import itertools
 import platform
 import random
@@ -824,9 +825,23 @@ def spilled_values():
     return SPILLED, want
 
 
+# The compiler looked at the instruction before a branch, and there is none when the object begins with one.
+FIRST = {'p': lambda p, q, a: p, '!p': lambda p, q, a: not p, 'p && q': lambda p, q, a: p and q, '!p || a = 7': lambda p, q, a: not p or a == 7,
+         'p = q': lambda p, q, a: p == q, 'a != 0': lambda p, q, a: a != 0}
+
+
+def first_branch(test):
+    """The program whose object begins with this test, and its expected output."""
+    calls = [(p, q, a) for p in (True, False) for q in (True, False) for a in (0, 7, MASK)]
+    evals = '\n'.join(f'#eval first({str(p).lower()}, {str(q).lower()}, {a})' for p, q, a in calls)
+    return (f'def first(p: bool, q: bool, a: u64) : u64 := if {test} then (if q then 3 else a) else Bit.add(a, 5)\n{evals}\n',
+            [str((3 if q else a) if FIRST[test](p, q, a) else a + 5 & MASK) for p, q, a in calls])
+
+
 FIXED = {'moved offsets': moved_offsets, 'connectives': connectives, 'captured lets': captured_lets,
          'parked products': parked_products, 'unused stores': unused_store, 'operand order': operand_order,
-         'spilled values': spilled_values, 'constants': constants, 'masks': masks}
+         'spilled values': spilled_values, 'constants': constants, 'masks': masks,
+         **{f'first branch on {test}': functools.partial(first_branch, test) for test in FIRST}}
 
 
 def variants():

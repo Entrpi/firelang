@@ -800,6 +800,11 @@ partial def go(m: MutBytes, n: u64, w: u64, acc: u64) : u64 :=
     acc = (x << 1) + (load(m, 8) ^ y);
   }
   return acc;'''),
+    # The object begins with a branch on a bool, so there is no instruction before it.
+    'first_branch': (f'''
+def pick(t: bool, x: u64, y: u64) : u64 := if t then (if x < y then x else 9) else Bit.add(y, 1)
+{MAIN}pick(Bit.and(n, 1) = 1, p, q)''', '''
+  return n & 1 ? p < q ? p : 9 : q + 1;'''),
     # Every parameter of the next round is needed by one that is computed later.
     'general_rotate': (f'''{FAR}
 partial def go(n: u64, x: u64, y: u64, z: u64, w: u64) : u64 :=
@@ -1511,11 +1516,12 @@ MUTATIONS = [
     ('xloop.fire', 'if i>8 then 32 else if i<3 then i else', 'if i>8 then 32 else if i<3 then 0 else', 'native', 'call_many'),
     ('xloop.fire', 'if!xlToAbi(xl5(e),n+1)then false else let d:=bB(n);let c:=if d>=8 then a7(65)else 0;let f:=a7(88+d%8);true', 'let d:=bB(n);let c:=if d>=8 then a7(65)else 0;let f:=a7(88+d%8);xlToAbi(xl5(e),n+1)', 'native', 'call_swaps'),
     # The general path: where a branch lands, free registers, order, two roundings, old parameters.
-    ('scalar.fire', 'if pc()=e||pc()=cell(209)then 0 else rtHalf', 'if pc()=e then 0 else rtHalf', 'linux-arm64', 'general_merge'),
+    ('scalar.fire', 'if pc()=e||pc()=cell(209)then 0 else wordAt', 'if pc()=e then 0 else wordAt', 'linux-arm64', 'general_merge'),
     ('frame.fire', 'else if c then aW(e,r)else aB(e,r)', 'else if c then aW(e,8)else aB(e,8)', 'linux-arm64', 'general_many'),
     ('frame.fire', '(!a&&cgAll(e))', '(!a&&cgOK(e))', 'linux-arm64', 'general_order'),
     ('bytebuf.fire', 'let u:=if cell(264)=0 then b else 0;', 'let u:=b;', 'linux-arm64', 'general_float'),
     ('generate.fire', '(if w=(o!=15||!z)then', '(if w then', 'linux-arm64', 'general_tests'),
+    ('arm.fire', 'if a>=pc()then 0 else let f', 'let f', 'linux-arm64', 'first_branch'),
     ('frame.fire', 'let b:=cgReads(n,h);', 'let b:=false;', 'linux-arm64', 'general_rotate'),
     ('frame.fire', '(b6(e)=h||cgReads(loopScaleOf(e,8),h))', 'b6(e)=h', 'linux-arm64', 'general_scaled'),
     ('frame.fire', 'let d:=cgTail(cell(p+2),n,i+1);if b&&!k then aH(i,h)else 0',
@@ -1565,6 +1571,7 @@ def main() -> int:
     parser.add_argument('--first', type=int, default=0, help='number of the first mutation to run')
     args = parser.parse_args()
     firec = args.firec.resolve()
+    masks.check_mutations(MUTATIONS)
     (ROOT / '.fire-build').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / '.fire-build', prefix='fire-loop-registers-') as td:
         work = Path(td)
@@ -1604,7 +1611,10 @@ def main() -> int:
                 names, sources = list(sets[kind][0]), list(sets[kind][0].values())
                 lines = [' '.join([str(picked.index(int(x.split()[0]))), *x.split()[1:]]) for x in want[kind] if int(x.split()[0]) in picked]
                 for v in run:
-                    bad = difference(build(broken, work, v, [sources[k] for k in picked]), lines, [names[k] for k in picked])
+                    try:
+                        bad = difference(build(broken, work, v, [sources[k] for k in picked]), lines, [names[k] for k in picked])
+                    except masks.CompilerCrash as e:
+                        bad = str(e)
                     assert bad, f'NOT CAUGHT on {v[0]} in {file}: {old!r} -> {new!r}'
                     print(f'CAUGHT {v[0]} {file}: {new!r}: {bad}', flush=True)
     print('OK live values in register loops')
