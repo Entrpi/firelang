@@ -34,7 +34,7 @@ cache_setup() {
         if [ -f "$solver" ]; then set -- "$@" "$solver"; fi
     done
     stamp=$(exec /usr/bin/stat -Lf '%z:%u:%Lp:%i:%Fm:%Fc' "$@" 2>/dev/null) || return 0
-    [ "${stamp%%:*}" -le 524288 ] || return 0
+    [ "${stamp%%:*}" -le 1048576 ] || return 0
     # Omit the input and cache directory timestamps (the latter changes
     # on every write). Only an owner-private directory can supply objects.
     nl='
@@ -58,7 +58,7 @@ cache_hashes() {
         "$root/runtime/float.c" "$root/runtime/float.h" "$root/runtime/disk.c" "$root/runtime/distances.c" "$root/runtime/grid.h" \
         "$root/runtime/sys_services.h" "$root/runtime/sys_store.c" "$root/runtime/sys_io.c" "$root/runtime/sys_math.c" \
         "$root/runtime/sys_codec.fire" "$root/runtime/sys_codec_abi.c" "$root/runtime/sys_image.m" \
-        "$root/runtime/sys_metal_internal.h" "$root/runtime/sys_metal_core.m" "$root/runtime/sys_metal_queue.m" "$root/runtime/sys_metal_buf.m" "$root/runtime/sys_metal_src.m" "$root/runtime/sys_metal_tex.m" "$root/runtime/sys_metal_rt.m" "$root/runtime/sys_metal_rt_dyn.m" \
+        "$root/runtime/sys_metal_internal.h" "$root/runtime/sys_metal_core.m" "$root/runtime/sys_metal_queue.m" "$root/runtime/sys_metal_buf.m" "$root/runtime/sys_metal_src.m" "$root/runtime/sys_metal_tex.m" "$root/runtime/sys_metal_rt.m" "$root/runtime/sys_metal_rt_dyn.m" "$root/runtime/sys_metal_graph.m" "$root/runtime/sys_metal_ane_mil.h" "$root/runtime/sys_metal_ane_mil.c" "$root/runtime/sys_metal_ane.m" \
         "$root/bench/levenshtein.m"
 }
 

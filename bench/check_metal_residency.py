@@ -133,11 +133,12 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix='fire-residency-') as td:
         source, program = Path(td) / 'residency.m', Path(td) / 'residency'
         source.write_text(HARNESS)
-        runtime = sorted((ROOT / 'runtime').glob('sys_metal_*.m'))
+        runtime = sorted((ROOT / 'runtime').glob('sys_metal_*.[cm]'))
         runtime += [ROOT / 'runtime' / name for name in ('sys_store.c', 'sys_io.c', 'os.c')]
         subprocess.run(
             ['xcrun', 'clang', '-O1', '-fobjc-arc', '-Wall', f'-I{ROOT / "runtime"}', str(source), *map(str, runtime),
-             '-framework', 'Foundation', '-framework', 'Metal', '-o', str(program)],
+             '-framework', 'Foundation', '-framework', 'Metal', '-framework', 'CoreML', '-framework', 'CoreVideo', '-framework', 'IOSurface',
+             '-o', str(program)],
             check=True,
         )
         if subprocess.run([str(program)], timeout=60).returncode != 0:
