@@ -1466,10 +1466,11 @@ partial def sortParts(arena: ByteBuf, c: Atomics, blocks: u64, part: u64, parts:
   if left <= sortedAtOnce() then b else sortParts(b, c, blocks, end, parts, left - sortedAtOnce())
 
 -- scanList for a worker.
-partial def scanShared(c: Atomics, names: ByteBuf, fd: u64, top: Bytes, cfg: Bytes, entry: u64, bits: u64) : ByteBuf uses [Atomic, Io] :=
-  let some := Bit.and(bits, bText() + bWhole()) != 0 && byteBufLen(names) != 0;
-  let path := if some then entryPath(byteBuf(0), c, top, entry) else byteBuf(0);
-  let a := scanList(byteBuf(96), names, fd, bits, loadAt(c, Bit.add(Bit.and(entry, 4294967295), rDev())), cfg, byteBufBytes(path));
+partial def scanShared(c: Atomics, arena: ByteBuf, names: ByteBuf, fd: u64, top: Bytes, cfg: Bytes, entry: u64, bits: u64) : ByteBuf uses [Atomic, Io] :=
+  let dev := loadAt(c, Bit.add(Bit.and(entry, 4294967295), rDev()));
+  if Bit.and(bits, bText() + bWhole()) = 0 || byteBufLen(names) = 0 then scanList(arena, names, fd, bits, dev, cfg, lit("")) else
+  let path := entryPath(byteBuf(0), c, top, entry);
+  let a := scanList(arena, names, fd, bits, dev, cfg, byteBufBytes(path));
   let d := byteBufDrop(path);
   a
 
@@ -1485,7 +1486,7 @@ partial def scanPart(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, task: u
   let parts := loadAt(c, Bit.add(list, lParts()));
   let sorted := loadAt(c, Bit.add(list, lSorted()));
   let names := loadWords(byteBuf(0), c, loadAt(c, at), loadAt(c, Bit.add(at, 1)));
-  let a := scanShared(c, names, dir, top, cfg, entry, if sorted != 0 then sortedBits(bits) else bits);
+  let a := scanShared(c, byteBuf(96), names, dir, top, cfg, entry, if sorted != 0 then sortedBits(bits) else bits);
   let block := publish(c, byteBufBytes(a), entry, 0, bits, 1);
   let blocks := Bit.add(Bit.add(list, lTable()), Bit.add(parts, 1));
   let w := storeAt(c, Bit.add(blocks, Bit.and(task, 4294967295)), block);
@@ -1520,20 +1521,24 @@ partial def scanEntry(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, entry:
   let opened := d < noDir();
   let own := if opened then ownSize(c, rec, d, Bit.and(bits, 3)) else none();
   let totals := Bit.and(bits, bTotals()) != 0;
+  -- In this order, and dropped the other way round, each gets the same buffer again and again.
+  let arena := byteBuf(96);
   let names := byteBuf(0);
   let bulk := inBulk(bits);
   let got := if own = none() then none() else if bulk then 0 else readNames(d, mutBuf(names));
   if got = none() then
     let e := if opened then closeFd(d) else 0;
     let s := if totals then settle(c, entry, 0, 1) else 0;
-    let n := byteBufDrop(names);
+    let n1 := byteBufDrop(names);
+    let n2 := byteBufDrop(arena);
     stack
   else if got > 1250 then
     let parts := splitNames(c, stack, byteBufBytes(names), got, entry, d, own, bits);
-    let n := byteBufDrop(names);
+    let n1 := byteBufDrop(names);
+    let n2 := byteBufDrop(arena);
     parts
   else
-  let listed := scanShared(c, names, d, top, cfg, entry, bits);
+  let listed := scanShared(c, arena, names, d, top, cfg, entry, bits);
   let known := if bulk then withCount(bits, loadAt(c, Bit.add(rec, rSize()))) else 0;
   let a := if bulk then scanBulk(listed, byteBuf(0), d, 0, 0, known, loadAt(c, Bit.add(rec, rDev())), cfg) else listed;
   let ok := byteBufLen(a) >= 96 && byteBufGet64(a, aScanErr()) = 0;
