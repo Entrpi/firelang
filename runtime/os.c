@@ -123,6 +123,10 @@ static FireByteBuf *buf_alloc_fill(uint64_t len, int val) {
     }
     FireByteBuf *b = calloc(1, sizeof(FireByteBuf)); if (!b) os_fatal("cannot allocate ByteBuf");
     if (len > 0) { if (!(b->data = val ? malloc((size_t)len) : calloc(1, (size_t)len))) os_fatal("cannot allocate ByteBuf data"); if (val) memset(b->data, val, (size_t)len); b->len = b->cap = len; }
+#ifdef MADV_HUGEPAGE
+    enum { HUGE_PAGE = 1 << 21 }; /* only advice: large buffers take far fewer page faults and TLB misses with it */
+    if (len >= 1ULL << 28) madvise((void *)(((uintptr_t)b->data + HUGE_PAGE - 1) / HUGE_PAGE * HUGE_PAGE), (size_t)len - 2 * HUGE_PAGE, MADV_HUGEPAGE);
+#endif
     return b;
 }
 FireByteBuf *fire_os_buf_alloc(uint64_t len) {
