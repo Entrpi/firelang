@@ -248,8 +248,8 @@ partial def nbFind2GuardOk(g:u64,iR:u64,stopR:u64,bufR:u64,dR:u64):bool :=
  if ce(g)=22 then nbFind2GuardOk(ce(g+2),iR,stopR,bufR,dR)&&nbFind2GuardOk(ce(g+3),iR,stopR,bufR,dR)
  else nbCmpLt(g,iR,stopR)||nbCmpLen(g,iR,bufR)||nbCmpRemDelta(g,bufR,iR,dR)
 
-def xbOk(a:u64):bool:=a<10&&a!=0&&a!=3&&a!=4&&a!=5
-def nbR(a:u64,x:bool):bool:=if x then xbOk(a)else a<8
+def xbOk(a):bool:=a<10&&a!=0&&a!=3&&a!=4&&a!=5
+def nbR(a,x:bool):bool:=if x then xbOk(a)else a<8
 -- The six registers of a two-byte scan, or 0. x: for x86-64, whose vector loop is xbEF2.
 def nbFind2(d:u64,e:u64,x:bool):u64 :=
  if ce(d+8)!=6||lHs(ce(e+3),d) then 0 else

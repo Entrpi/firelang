@@ -1,26 +1,26 @@
-partial def arrItems(b:u64,a:u64):u64:=if a>=256 then aC(pos(ce(50)),"array exceeds 256 elements")else let c:=put(b,pExpr(1));if pEat(",")then arrItems(c+5,a+1)else let d:=qN("]","expected ']' after array elements");a+1
-partial def arrLiteral():u64:=let a:=aI(30,pTake(),0,0,0);let b:=put(a+8,if pEat("]")then 0 else arrItems(a+2,0));a
-partial def arLoc(a:u64):bool:=ce(a)=30||ce(a)=31
-partial def arrSource(c:u64,d:u64):u64:=let b:=ce(c+2);if ce(b)!=5 then 0 else let a:=tyLocal(ce(b+1),d);if ce(a)=7&&arLoc(ce(a+2))then ce(a+2)else 0
-partial def arrOp(b:u64,d:u64):u64:=if ce(b)!=6||a4()then 0 else let a:=ce(b+1);let c:=if ce(b+8)=22 then 33 else if ce(b+8)=23 then 31 else svK(a,31,"slice","len","get",0,0,0);if c!=0&&genOp(b,d)!=0 then 0 else if c=0||arrSource(b,d)!=0||tyDef(a)=0 then c else 0
-partial def arTIt(a:u64,b:u64):u64:=if a=0 then 0 else let c:=tyExpr(a,b,1);arTIt(ce(a+5),b)
-partial def arTCa(a:u64,d:u64,b:u64):u64:=let e:=arrSource(a,d);let f:=ce(a+1);if e=0 then aC(pos(f),"expected a local array or slice name")else let c:=ce(ce(a+2)+5);let g:=tyArgs(f,c,0,d,if b=31 then 2 else if b=32 then 0 else 1,0);let h:=jA(a,b,a+7,e);let i:=put(a+2,c);let j:=if b=31 then put(a+3,ce(c+5))else 0;1
-partial def arrTypeInit(a:u64,b:u64):u64:=if ce(a)=30 then arTIt(ce(a+2),b)else if arrOp(a,b)=31 then arTCa(a,b,31)else tyExpr(a,b,0)
-partial def smAWo(a:u64):u64:=let b:=qT("(_ bv");let c:=smNum(a);qT(" 64)")
-partial def smALe(a:u64):u64:=if ce(a)=30 then smAWo(ce(a+8))else let b:=qM("(bvsub v",ce(a+3)+1);let c:=qM(" v",ce(a+2)+1);qT(")")
-partial def smABi(a:u64,b:bool):u64:=if a=0 then 0 else let c:=if b then let c:=qM("(v",a+1);let d:=smArg(a);qT(")")else smBind(a+1,a);smABi(ce(a+5),b)
-partial def smArrLet(a:u64,b:u64):u64:=if ce(a+2)=0 then aD(b)else let c:=qT("(let (");let d:=smABi(ce(a+2),true);let e:=qT(") ");let f:=aD(b);qT(")")
-partial def smArrBounds(a:u64):u64:=let b:=bE();let c:=qM("(and (bvule v",ce(a+2)+1);let d:=qM(" v",ce(a+3)+1);let e:=qM(") (bvule v",ce(a+3)+1);let f:=smChar(32);let g:=smALe(ce(a+7));let h:=qT("))");let i:=bD(b,a,"cannot prove slice bounds: start <= end <= length");pNo(a,"Slice bounds proved: start <= end <= length")
-partial def smArrCheckLet(a:u64,b:u64):u64:=let c:=ce(151);let d:=smCAr(ce(a+2));let e:=smABi(ce(a+2),false);let f:=if ce(a)=31 then smArrBounds(a)else 0;let g:=smCheck(b);put(151,c)
-partial def smArrCheckGet(a:u64):u64:=let b:=ce(a+2);let d:=smCheck(b);let c:=bE();let e:=qT("(bvult ");let f:=aD(b);let g:=smChar(32);let h:=smALe(ce(a+7));let i:=qT(")");let j:=bD(c,a,"cannot prove array index < length");pNo(a,"Array index proved in bounds")
-partial def arrOwner(a:u64):u64:=if ce(a)=30 then a else arrOwner(ce(a+7))
-partial def smAIn(a:u64,b:u64):u64:=if ce(a)=30 then aD(b)else let c:=qM("(bvadd v",ce(a+2)+1);let d:=smChar(32);let e:=smAIn(ce(a+7),b);qT(")")
-partial def smASe(b:u64,a:u64,c:u64):u64:=if a=0 then smAWo(0)else if ce(a+5)=0 then qM("v",a+1)else let d:=qM("(ite (= i",b);let e:=smChar(32);let f:=smAWo(c);let g:=qM(") v",a+1);let h:=smChar(32);let i:=smASe(b,ce(a+5),c+1);qT(")")
-partial def smArrGet(a:u64):u64:=let b:=ce(a+7);let c:=qM("(let ((i",a);let d:=smChar(32);let e:=smAIn(b,ce(a+2));let f:=qT(")) ");let g:=smASe(a,ce(arrOwner(b)+2),0);qT(")")
-partial def arPIt(a:u64,b:u64):u64:=if a=0 then 0 else let c:=if ce(a)=1 then put(a+9,b)else cgPlan(a);arPIt(ce(a+5),b+8)
-partial def arrPlan(a:u64):u64:=let b:=put(a+9,ce(200));let c:=put(200,b+8*ce(a+8));let d:=arPIt(ce(a+2),b);b
-partial def arrEval(a:u64):u64:=if aO()then xExpr(a,false)else cgExpr(a,false)
-partial def arrInit(b:u64,a:u64):u64:=if b=0 then 0 else let c:=arrEval(b);let d:=if c=a then 0 else if aO()then xMove(a,c)else cgMove(a,c);arrInit(ce(b+5),a+8)
-partial def arrAccess(a:u64,d:u64):u64:=let b:=ce(a+7);let e:=arrEval(ce(a+2));let g:=if ce(a)=31 then arrEval(ce(a+3))else 0;let c:=arrOwner(b);let f:=b6(c);if aO()then let h:=aJ(0,e);let i:=if b=c then 0 else let i:=aJ(1,b6(b));xWordOp(10,0);let j:=if ce(a)=31 then 0 else if ce(c+8)=0 then xImm(0)else let j:=jF(72,139,132,196);b4(f);aM(0,d)else let h:=aE(9,e);let i:=if b=c then 0 else let i:=aE(10,b6(b));wordOp(10,0,9,9,10);let j:=if ce(a)=31 then 0 else if ce(c+8)=0 then imm(9,0)else qA(2432697322+f*1024,4167661897);aH(9,d)
-partial def arrLength(a:u64,b:u64):u64:=if aO()then let c:=if ce(a)=30 then xImm(ce(a+8))else let c:=aJ(0,b6(ce(a+3)));let d:=aJ(1,b6(ce(a+2)));xWordOp(11,0);aM(0,b)else let c:=if ce(a)=30 then imm(9,ce(a+8))else let c:=aE(9,b6(ce(a+3)));let d:=aE(10,b6(ce(a+2)));wordOp(11,0,9,9,10);aH(9,b)
-partial def arrEmit(a:u64,b:u64):u64:=if ce(a)=30 then arrInit(ce(a+2),b)else if ce(a)=32 then arrLength(ce(a+7),b)else arrAccess(a,b)
+def arrItems(b,a):=if a>=256 then aC(pos(ce(50)),"array exceeds 256 elements")else let c:=put(b,pExpr(1));if pEat(",")then arrItems(c+5,a+1)else let d:=qN("]","expected ']' after array elements");a+1
+def arrLiteral():=let a:=aI(30,pTake(),0,0,0);let b:=put(a+8,if pEat("]")then 0 else arrItems(a+2,0));a
+def arLoc(a):bool:=ce(a)=30||ce(a)=31
+def arrSource(c,d):=let b:=ce(c+2);if ce(b)!=5 then 0 else let a:=tyLocal(ce(b+1),d);if ce(a)=7&&arLoc(ce(a+2))then ce(a+2)else 0
+def arrOp(b,d):=if ce(b)!=6||a4()then 0 else let a:=ce(b+1);let c:=if ce(b+8)=22 then 33 else if ce(b+8)=23 then 31 else svK(a,31,"slice","len","get",0,0,0);if c!=0&&genOp(b,d)!=0 then 0 else if c=0||arrSource(b,d)!=0||tyDef(a)=0 then c else 0
+def arTIt(a,b):=if a=0 then 0 else let c:=tyExpr(a,b,1);arTIt(ce(a+5),b)
+def arTCa(a,d,b):=let e:=arrSource(a,d);let f:=ce(a+1);if e=0 then aC(pos(f),"expected a local array or slice name")else let c:=ce(ce(a+2)+5);let g:=tyArgs(f,c,0,d,if b=31 then 2 else if b=32 then 0 else 1,0);let h:=jA(a,b,a+7,e);let i:=put(a+2,c);let j:=if b=31 then put(a+3,ce(c+5))else 0;1
+def arrTypeInit(a,b):=if ce(a)=30 then arTIt(ce(a+2),b)else if arrOp(a,b)=31 then arTCa(a,b,31)else tyExpr(a,b,0)
+def smAWo(a):=let b:=qT("(_ bv");let c:=smNum(a);qT(" 64)")
+def smALe(a):=if ce(a)=30 then smAWo(ce(a+8))else let b:=qM("(bvsub v",ce(a+3)+1);let c:=qM(" v",ce(a+2)+1);qT(")")
+def smABi(a,b:bool):=if a=0 then 0 else let c:=if b then let c:=qM("(v",a+1);let d:=smArg(a);qT(")")else smBind(a+1,a);smABi(ce(a+5),b)
+def smArrLet(a,b):=if ce(a+2)=0 then aD(b)else let c:=qT("(let (");let d:=smABi(ce(a+2),true);let e:=qT(") ");let f:=aD(b);qT(")")
+def smArrBounds(a):=let b:=bE();let c:=qM("(and (bvule v",ce(a+2)+1);let d:=qM(" v",ce(a+3)+1);let e:=qM(") (bvule v",ce(a+3)+1);let f:=smChar(32);let g:=smALe(ce(a+7));let h:=qT("))");let i:=bD(b,a,"cannot prove slice bounds: start <= end <= length");pNo(a,"Slice bounds proved: start <= end <= length")
+def smArrCheckLet(a,b):=let c:=ce(151);let d:=smCAr(ce(a+2));let e:=smABi(ce(a+2),false);let f:=if ce(a)=31 then smArrBounds(a)else 0;let g:=smCheck(b);put(151,c)
+def smArrCheckGet(a):=let b:=ce(a+2);let d:=smCheck(b);let c:=bE();let e:=qT("(bvult ");let f:=aD(b);let g:=smChar(32);let h:=smALe(ce(a+7));let i:=qT(")");let j:=bD(c,a,"cannot prove array index < length");pNo(a,"Array index proved in bounds")
+def arrOwner(a):=if ce(a)=30 then a else arrOwner(ce(a+7))
+def smAIn(a,b):=if ce(a)=30 then aD(b)else let c:=qM("(bvadd v",ce(a+2)+1);let d:=smChar(32);let e:=smAIn(ce(a+7),b);qT(")")
+def smASe(b,a,c):=if a=0 then smAWo(0)else if ce(a+5)=0 then qM("v",a+1)else let d:=qM("(ite (= i",b);let e:=smChar(32);let f:=smAWo(c);let g:=qM(") v",a+1);let h:=smChar(32);let i:=smASe(b,ce(a+5),c+1);qT(")")
+def smArrGet(a):=let b:=ce(a+7);let c:=qM("(let ((i",a);let d:=smChar(32);let e:=smAIn(b,ce(a+2));let f:=qT(")) ");let g:=smASe(a,ce(arrOwner(b)+2),0);qT(")")
+def arPIt(a,b):=if a=0 then 0 else let c:=if ce(a)=1 then put(a+9,b)else cgPlan(a);arPIt(ce(a+5),b+8)
+def arrPlan(a):=let b:=put(a+9,ce(200));let c:=put(200,b+8*ce(a+8));let d:=arPIt(ce(a+2),b);b
+def arrEval(a):=if aO()then xExpr(a,false)else cgExpr(a,false)
+def arrInit(b,a):=if b=0 then 0 else let c:=arrEval(b);let d:=if c=a then 0 else if aO()then xMove(a,c)else cgMove(a,c);arrInit(ce(b+5),a+8)
+def arrAccess(a,d):=let b:=ce(a+7);let e:=arrEval(ce(a+2));let g:=if ce(a)=31 then arrEval(ce(a+3))else 0;let c:=arrOwner(b);let f:=b6(c);if aO()then let h:=aJ(0,e);let i:=if b=c then 0 else let i:=aJ(1,b6(b));xWordOp(10,0);let j:=if ce(a)=31 then 0 else if ce(c+8)=0 then xImm(0)else let j:=jF(72,139,132,196);b4(f);aM(0,d)else let h:=aE(9,e);let i:=if b=c then 0 else let i:=aE(10,b6(b));wordOp(10,0,9,9,10);let j:=if ce(a)=31 then 0 else if ce(c+8)=0 then imm(9,0)else qA(2432697322+f*1024,4167661897);aH(9,d)
+def arrLength(a,b):=if aO()then let c:=if ce(a)=30 then xImm(ce(a+8))else let c:=aJ(0,b6(ce(a+3)));let d:=aJ(1,b6(ce(a+2)));xWordOp(11,0);aM(0,b)else let c:=if ce(a)=30 then imm(9,ce(a+8))else let c:=aE(9,b6(ce(a+3)));let d:=aE(10,b6(ce(a+2)));wordOp(11,0,9,9,10);aH(9,b)
+def arrEmit(a,b):=if ce(a)=30 then arrInit(ce(a+2),b)else if ce(a)=32 then arrLength(ce(a+7),b)else arrAccess(a,b)

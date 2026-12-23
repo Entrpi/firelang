@@ -284,9 +284,9 @@ static void emit(Expr *e, int dst) {
     }
 }
 
+/* No type means u64. */
 static void type(void) {
-    need(":");
-    if (!eat("u64")) need("bool");
+    if (eat(":") && !eat("u64")) need("bool");
 }
 
 static void definition(int prototypes) {
