@@ -600,6 +600,27 @@ def thread_suite(candidate, ref_fd, base):
                     raise AssertionError(f'threads: {count + [*args]!r} --max-results {most}: rc={status}, {len(lines) - 1} lines of {len(found) - 1}, err={messages!r}')
                 passed += 1
 
+    # Names that end in what a pattern asks for, or in almost that, with and without ignore rules.
+    signs = ('a', 'b', 'B', '.', '_', '1', ' ', '\u00e9', '\u017f', 'k')
+    names = {x + y for x in ('', *signs) for y in signs} | {x + y for x in ('a.b', '.b1', 'ab_a', 'ba.a.b', 'k\u00e9.a', 'aaaaaaaa') for y in signs}
+    for place in (base / 'ends', base / 'ends-rules'):
+        for name in names - {'.', '..'}:
+            write(place / name)
+        for name in (b'a\xff', b'\xffb', b'a\xc3', b'ab\xa9'):
+            try:
+                open(os.path.join(os.fsencode(place), name), 'wb').close()
+            except OSError:
+                pass
+    (base / 'ends-rules' / '.git').mkdir()
+    (base / 'ends-rules' / '.gitignore').write_text('*_\n')
+    for args in (['a$'], ['^a$'], ['a.b$'], ['a\\.b$'], ['\\.(a|b1?)$'], ['(a|b)$'], ['a*$'], ['a+$'], ['^a+$'], ['a?b?$'], ['.$'], ['..$'], ['^.$'], ['^..$'], ['[^a]$'],
+                 ['[ab]$'], ['[^a-z]$'], ['\\w$'], ['\\W$'], ['\\d$'], ['\\ba$'], ['a\\b$'], ['\\Ba$'], ['a\\b'], ['\u00e9$'], ['(?i)\u00c9$'], ['(?i)s$'], ['(?i)K$'], ['a$|b'],
+                 ['a$|b$'], ['(a$)|(^b$)'], ['a(?m:$)'], ['(?m)a$'], ['a\\z'], ['(^|a)b$'], ['$'], ['^$'], ['a$b'], ['a$b*'], ['(a|b$)'], ['a{2}$'], ['(ab){0,2}$'], ['b.{3}$'], ['a[.]b.$'],
+                 ['-s', 'B$'], ['-i', 'b$'], ['a$', '--and', '^a'], ['-g', '*a'], ['-g', 'a'], ['-g', '?a'], ['-g', '*.b'], ['-g', '*.b?'], ['-g', '*[ab]'], ['-g', '*[!ab]'],
+                 ['-g', '*.{a,b}'], ['-g', '{a,*b}'], ['-g', '*'], ['-g', '**'], ['-g', 'a*'], ['-g', '*\u00e9'], ['--exact', 'ab'], ['-F', 'b'], ['.'], ['..'], ['b'], ['^b'], ['b.']):
+        for name in ('ends', 'ends-rules'):
+            check([*args, *(['-H'] if name == 'ends-rules' else ['-u'])], base / name, counts=(['-j1'], ['-j4']))
+
     # More directories in one than are given away at a time, below rules that are read after threads
     # were started, and some with rules of their own.
     place = base / 'wide'
@@ -736,6 +757,20 @@ def thread_suite(candidate, ref_fd, base):
             path.chmod(mode)
         for args in ROOT_CASES if recent else ():
             check(args, place, counts=(['-j1'], ['-j4']), wants=someone, **someone)
+        # Whether this user may run a file or search a directory: more bits than those of the mode decide.
+        place = base / 'access'
+        for number, mode in enumerate((0o100, 0o010, 0o001, 0o111, 0o500, 0o600, 0o644) * 2):
+            write(place / f'file{number}-{mode:o}', 'x' * (number % 3))
+            (place / f'dir{number}-{mode:o}').mkdir()
+            os.symlink(f'file{number}-{mode:o}', place / f'link{number}')
+            for path in (place / f'file{number}-{mode:o}', place / f'dir{number}-{mode:o}'):
+                if someone:
+                    os.chown(path, 65534 if number < 7 else 0, 65534)
+                path.chmod(mode)
+                shut.append(path)
+        os.symlink('missing', place / 'link')
+        for args in (['x'], ['x', 'd'], ['x', 'l'], ['x', 'e'], ['x', 'e', 'd', 'l'], ['x', '-S-1b'], ['x', '--changed-within=1d'], ['x', '-L'], ['x', 'd', 'l', '-L']):
+            check(['-u', *(f'-t{x}' if len(x) == 1 else x for x in args)], place, counts=(['-j1'], ['-j4']), wants=someone, **someone)
     finally:
         for path in shut:
             path.chmod(0o755)
