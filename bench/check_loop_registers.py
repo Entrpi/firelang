@@ -24,6 +24,9 @@ The buffer_* programs use ByteBufs and a Stat outside loops.
 SHAPES are loops with seven words, three slices and masks in every position of a
 condition. They have no C form: --lib-reference on x64, which has no register
 loops, gives the expected words. check_random_loops.py makes more loops.
+CALLS, on the same terms, are loops of one to seven words with calls of one to six arguments in every order.
+On x64 Linux the code is read as well: RSP at each call, what each POP restores, the registers a callee
+must preserve, and in call_saves_live that a call saves only what is read after it.
 
 Each program runs on slices that end before a guard page or start after one; the
 bytes of the MutBytes are compared too. Targets: native, linux-x64-v3, linux-arm64 under
@@ -34,6 +37,8 @@ linux-x64-v3 too when the CPU has it.
 """
 from pathlib import Path
 import argparse
+import re
+import shutil
 import sys
 import subprocess
 import tempfile
@@ -62,6 +67,14 @@ partial def turn(k: u64, x: u64, acc: u64) : u64 :=
   let c := if Float.cmp(y, 4613937818241073152) = 2 then 5 else 6;
   let d := if Float.cmp(Float.add(y, y), 4613937818241073152) = 0 then 7 else c;
   turn(k - 1, Bit.add(x, 1), Bit.add(Bit.mul(acc, 3), Bit.xor(d, Float.sub(y, Float.mul(y, 4602678819172646912)))))'''
+# mix1 to mix6 take one to six words and write every register that a callee may write.
+MIX = '''
+partial def spin(k: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64) : u64 :=
+  if k = 0 then Bit.xor(Bit.add(a, Bit.mul(b, 3)), Bit.xor(Bit.add(c, Bit.mul(d, 5)), Bit.xor(Bit.add(e, Bit.mul(f, 7)), g))) else
+  spin(k - 1, Bit.add(b, 1), Bit.xor(c, k), Bit.add(d, a), Bit.mul(e, 9), Bit.xor(f, b), Bit.add(g, c), Bit.xor(a, 77))
+''' + ''.join(f'''partial def mix{k}({', '.join(f'{x}: u64' for x in 'abcdef'[:k])}) : u64 :=
+  if a = 987654321 then mix{k}({', '.join('1bcdef'[:k])}) else spin(2, {', '.join([*'abcdef'[:k], '5', '40', '300', '2000', '1'][:6])}, 9)
+''' for k in range(1, 7))
 
 
 def bits(step='1', shift='j', index='k', limit='k >= byteLen(b)'):
@@ -536,6 +549,91 @@ partial def go(n: u64, x: u64, y: u64, acc: u64) : u64 :=
     x = y ^ v; y = w; acc = acc * 3 + v + w;
   }
   return acc ^ x ^ y;'''),
+    # Calls on every round: in the loop's own test, as an index, as a stored word and as its operand.
+    'call_every_round': (f'''{FAR}{POKE}
+partial def go(m: MutBytes, n: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if n != 0 && far(n, x, 3) != y && byteLen(m) >= 64 then
+    let a := byteGet64(m, Bit.and(far(x, y, n), 56));
+    let u := byteSet64(m, 8, Bit.sub(poke(m, 8, x), byteGet64(m, 8)));
+    let w := Bit.sub(byteGet64(m, 16), poke(m, 16, u));
+    go(m, n - 1, Bit.xor(y, a), Bit.add(x, w), Bit.add(Bit.mul(acc, 31), Bit.xor(u, w)))
+  else Bit.add(far(acc, x, y), n)
+{MAIN}go(m, n, p, q, 1)''', '''
+  u64 acc = 1, x = p, y = q;
+  for (; n && far(n, x, 3) != y && m->n >= 64; n--) {
+    u64 a = load(m, far(x, y, n) & 56), u = poke(m, 8, x), w, t; u -= load(m, 8); memcpy(m->p + 8, &u, 8);
+    w = load(m, 16); w -= poke(m, 16, u); t = y ^ a; y = x + w; x = t; acc = acc * 31 + (u ^ w);
+  }
+  return far(acc, x, y) + n;'''),
+    # The test that ends the loop calls: every parameter is needed after it, also y, which the last step does not read.
+    'call_in_test': (f'''{FAR}
+partial def go(n: u64, acc: u64, y: u64, x: u64, w: u64) : u64 :=
+  if n = 0 || far(n, x, 7) < 1152921504606846976 then acc else
+  let t := far(y, 1, 2);
+  go(n - 1, Bit.add(Bit.mul(acc, 5), w), Bit.add(w, 3), Bit.xor(x, w), t)
+{MAIN}go(n, 1, q, p, 5)''', '''
+  u64 acc = 1, w = 5, x = p, y = q;
+  for (; n && far(n, x, 7) >= 1ull << 60; n--) { u64 t = w; acc = acc * 5 + w; x ^= w; w = far(y, 1, 2); y = t + 3; }
+  return acc;'''),
+    # After the call the index is only read through the let before it.
+    'call_behind_let': (f'''{FAR}
+partial def go(b: Bytes, n: u64, i: u64, acc: u64) : u64 :=
+  let t := Bit.shl(i, 3);
+  if n = 0 || byteLen(b) < 8 || t > byteLen(b) - 8 then acc else
+  let v := far(n, acc, 5);
+  go(b, n - 1, Bit.and(v, 7), Bit.add(acc, Bit.xor(v, byteGet64(b, t))))
+{MAIN}go(b, n, Bit.and(p, 7), q)''', '''
+  u64 i = p & 7, acc = q;
+  for (; n && b->n >= 8 && i * 8 <= b->n - 8; n--) { u64 v = far(n, acc, 5); acc += v ^ load(b, i * 8); i = v & 7; }
+  return acc;'''),
+    # A million rounds with a call in each: a word that stays on the stack would end it.
+    'call_million': (f'''{FAR}
+partial def go(n: u64, x: u64, acc: u64) : u64 :=
+  if n = 0 then acc else
+  let v := if Bit.and(n, 255) = 7 then far(x, n, acc) else Bit.xor(x, acc);
+  let w := if Bit.and(n, 1) = 0 then far(v, 1, 987654321) else v;
+  go(n - 1, Bit.add(x, w), Bit.xor(acc, v))
+{MAIN}go(if n = 1 && q = 0 then 1000000 else n, p, 1)''', '''
+  u64 acc = 1, x = p;
+  for (n = n == 1 && q == 0 ? 1000000 : n; n; n--) { u64 v = (n & 255) == 7 ? far(x, n, acc) : x ^ acc; x += n & 1 ? v : far(v, 1, 987654321); acc ^= v; }
+  return acc;'''),
+    # Seven left operands wait in registers while the last right one is called.
+    'call_deep': (f'''{FAR}
+partial def go(n: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if n = 0 then Bit.xor(acc, x) else
+  let v := Bit.sub(Bit.xor(x, 1), Bit.mul(Bit.xor(y, 2), Bit.sub(Bit.xor(acc, 4), Bit.mul(Bit.xor(x, 8), Bit.sub(Bit.xor(y, 16), Bit.mul(Bit.xor(acc, 32), Bit.sub(Bit.xor(x, 64), far(x, y, n))))))));
+  go(n - 1, y, Bit.add(x, v), Bit.add(Bit.mul(acc, 3), v))
+{MAIN}go(n, p, q, 1)''', '''
+  u64 acc = 1, x = p, y = q;
+  for (; n; n--) {
+    u64 v = (x ^ 1) - (y ^ 2) * ((acc ^ 4) - (x ^ 8) * ((y ^ 16) - (acc ^ 32) * ((x ^ 64) - far(x, y, n)))), t = x;
+    x = y; y = t + v; acc = acc * 3 + v;
+  }
+  return acc ^ x;'''),
+    # Two computed arguments wait behind four operands while the third argument is called.
+    'call_staged': (f'''{FAR}
+partial def go(n: u64, x: u64, y: u64) : u64 :=
+  if n = 0 then Bit.xor(y, x) else
+  go(n - 1, y, Bit.sub(Bit.xor(x, 1), Bit.mul(Bit.xor(y, 2), Bit.sub(Bit.xor(n, 4), Bit.mul(Bit.xor(x, 8), far(Bit.add(x, 9), Bit.add(y, 5), far(x, y, n)))))))
+{MAIN}go(n, p, q)''', '''
+  u64 x = p, y = q;
+  for (; n; n--) { u64 v = (x ^ 1) - (y ^ 2) * ((n ^ 4) - (x ^ 8) * far(x + 9, y + 5, far(x, y, n))); x = y; y = v; }
+  return y ^ x;'''),
+    # No loop: two calls of itself, arms and lets with calls, the last value a call. The operands of sub are in order.
+    'value_calls': (f'''{FAR}{POKE}
+partial def tree(m: MutBytes, n: u64, x: u64) : u64 :=
+  if n < 2 then Bit.add(x, n) else
+  let i := Bit.shl(Bit.and(x, 7), 3);
+  if byteLen(m) < 64 then Bit.xor(tree(m, n - 1, Bit.xor(x, 5)), Bit.mul(tree(m, n - 2, Bit.add(x, n)), 3))
+  else Bit.sub(Bit.add(poke(m, i, x), tree(m, n - 2, Bit.xor(x, 5))), Bit.mul(tree(m, n - 1, Bit.add(i, n)), 3))
+partial def pick(m: MutBytes, a: u64, b: u64, c: u64, d: u64, e: u64) : u64 :=
+  let v := if a < b then far(b, a, c) else Bit.sub(far(a, b, d), far(b, a, e));
+  let w := if Bit.and(v, 1) = 0 && far(v, c, 1) > e then tree(m, Bit.and(c, 7), v) else Bit.xor(d, v);
+  far(Bit.add(w, a), Bit.xor(v, b), Bit.add(Bit.mul(d, 3), Bit.mul(e, 5)))
+{MAIN}Bit.add(pick(m, p, q, n, 7, Bit.xor(p, q)), Bit.mul(tree(m, Bit.and(n, 15), q), 3))''', '''
+  u64 e = p ^ q, v = p < q ? far(q, p, n) : far(p, q, 7) - far(q, p, e);
+  u64 w = !(v & 1) && far(v, n, 1) > e ? tree(m, n & 7, v) : 7 ^ v, r = far(w + p, v ^ q, 21 + e * 5);
+  return r + tree(m, n & 15, q) * 3;'''),
     # Thirteen words are needed behind the call.
     'call_many': (f'''{FAR}
 partial def go(n: u64, x: u64, y: u64, z: u64, w: u64, acc: u64) : u64 :=
@@ -620,6 +718,41 @@ partial def go(b: Bytes, m: MutBytes, n: u64, i: u64, acc: u64) : u64 :=
     v += load(m, i); memcpy(m->p + i + 8, &v, 8); acc = acc * 31 + (x ^ v);
   }
   return acc ^ i;'''),
+    # The arguments are calls, literals and lets, and the callee gets one of them twice.
+    'call_nested': (f'''{FAR}
+partial def go(n: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if n = 0 then Bit.xor(acc, Bit.xor(x, y)) else
+  let s := Bit.xor(x, n);
+  let v := if Bit.and(s, 1) = 0 then far(far(y, s, 7), far(x, far(s, n, y), y), s) else far(3, s, far(s, 5, s));
+  go(n - 1, Bit.add(y, s), Bit.xor(v, x), Bit.add(Bit.mul(acc, 31), Bit.xor(v, s)))
+{MAIN}go(n, p, q, 1)''', '''
+  u64 acc = 1, x = p, y = q;
+  for (; n; n--) { u64 s = x ^ n, v = s & 1 ? far(3, s, far(s, 5, s)) : far(far(y, s, 7), far(x, far(s, n, y), y), s), w = v ^ x; x = y + s; y = w; acc = acc * 31 + (v ^ s); }
+  return acc ^ x ^ y;'''),
+    # Only t, u and k are read after the calls, but the accesses scale i, h and j themselves.
+    'call_scaled_let': (f'''{FAR}
+partial def go(b: Bytes, m: MutBytes, n: u64, j: u64, x: u64, acc: u64) : u64 :=
+  if n = 0 || byteLen(b) < 72 || byteLen(m) < 72 then Bit.xor(acc, x) else
+  let i := Bit.and(x, 7);
+  let t := Bit.mul(i, 8);
+  let h := Bit.and(Bit.add(x, n), 7);
+  let u := Bit.shl(h, 3);
+  let k := Bit.shr(j, 3);
+  let r := Bit.and(j, 7);
+  let v := if Bit.and(x, 1) = 0 then far(x, 5, acc) else Bit.add(acc, 1);
+  let w := if Bit.and(v, 2) = 0 then far(v, n, 9) else Bit.xor(v, 3);
+  let y := Bit.add(byteGet64(b, t), Bit.mul(byteGet64(b, Bit.add(u, 8)), 3));
+  let z := if k < byteLen(b) && Bit.and(Bit.shr(byteGet(b, k), r), 1) = 0 then 5 else 6;
+  let o := byteSet64(m, u, w);
+  go(b, m, n - 1, Bit.and(Bit.add(v, w), 511), Bit.xor(v, y), Bit.add(Bit.mul(acc, 31), Bit.add(w, z)))
+{MAIN}go(b, m, n, Bit.and(p, 511), q, 1)''', '''
+  u64 acc = 1, j = p & 511, x = q;
+  for (; n && b->n >= 72 && m->n >= 72; n--) {
+    u64 i = x & 7, h = x + n & 7, v = x & 1 ? acc + 1 : far(x, 5, acc), w = v & 2 ? v ^ 3 : far(v, n, 9);
+    u64 y = load(b, i * 8) + load(b, h * 8 + 8) * 3, z = j / 8 < b->n && !(b->p[j / 8] >> j % 8 & 1) ? 5 : 6;
+    memcpy(m->p + h * 8, &w, 8); j = v + w & 511; x = v ^ y; acc = acc * 31 + (w + z);
+  }
+  return acc ^ x;'''),
     # The callee writes the word that the loop compares.
     'call_writes_word': (f'''{POKE}
 partial def go(m: MutBytes, n: u64, x: u64, y: u64, z: u64, w: u64, acc: u64, s: u64) : u64 :=
@@ -805,6 +938,29 @@ partial def go(m: MutBytes, n: u64, w: u64, acc: u64) : u64 :=
 def pick(t: bool, x: u64, y: u64) : u64 := if t then (if x < y then x else 9) else Bit.add(y, 1)
 {MAIN}pick(Bit.and(n, 1) = 1, p, q)''', '''
   return n & 1 ? p < q ? p : 9 : q + 1;'''),
+    # Only x is not read after the call, or in the other arm or the condition: it saves the other four.
+    'call_saves_live': (f'''{FAR}
+partial def go(n: u64, x: u64, y: u64, z: u64, acc: u64) : u64 :=
+  if n = 0 then Bit.xor(acc, x) else
+  let s := Bit.xor(y, z);
+  let v := if Bit.and(s, 1) = 0 then far(x, y, s) else z;
+  go(n - 1, v, Bit.add(v, 3), Bit.xor(v, n), Bit.add(Bit.mul(acc, 31), v))
+{MAIN}go(n, p, q, 5, 1)''', '''
+  u64 acc = 1, x = p, y = q, z = 5;
+  for (; n; n--) { u64 s = y ^ z, v = s & 1 ? z : far(x, y, s); x = v; y = v + 3; z = v ^ n; acc = acc * 31 + v; }
+  return acc ^ x;'''),
+    # The same behind a call with seven arguments, which no x64 register loop takes.
+    'general_rotate_7': (f'''
+partial def seven(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64) : u64 :=
+  if a = 987654321 then seven(b, a, c, d, e, f, g) else Bit.xor(Bit.mul(Bit.add(a, c), Bit.xor(b, d)), Bit.add(Bit.mul(e, f), g))
+partial def go(n: u64, x: u64, y: u64, z: u64, w: u64) : u64 :=
+  if n = 0 then Bit.xor(Bit.mul(Bit.xor(Bit.mul(x, 31), y), 31), Bit.xor(Bit.mul(z, 7), w)) else
+  let s := seven(x, y, n, z, 3, w, 5);
+  go(n - 1, Bit.add(y, 1), Bit.add(z, s), w, Bit.xor(x, Bit.mul(y, n)))
+{MAIN}go(n, p, q, 5, Bit.xor(p, q))''', '''
+  u64 x = p, y = q, z = 5, w = p ^ q;
+  for (; n; n--) { u64 s = (x + n) * (y ^ z) ^ 3 * w + 5, t = x ^ y * n; x = y + 1; y = z + s; z = w; w = t; }
+  return (x * 31 ^ y) * 31 ^ z * 7 ^ w;'''),
     # Every parameter of the next round is needed by one that is computed later.
     'general_rotate': (f'''{FAR}
 partial def go(n: u64, x: u64, y: u64, z: u64, w: u64) : u64 :=
@@ -1401,6 +1557,34 @@ def shapes():
     return res
 
 
+def calls():
+    """name -> program: all words and lets are needed after two calls, in arms, with nested and literal arguments."""
+    res = {}
+    for k in range(1, 8):
+        words = [f'x{i}' for i in range(k)]
+        for count in range(1, 7):
+            lets = [f's{i}' for i in range((k + count) % 5 + 1)]
+            pool = words + lets
+            text = ''.join(f'  let {s} := Bit.xor(Bit.mul({words[i * 3 % k]}, {2 * i + 3}), n);\n' for i, s in enumerate(lets))
+            back, forth = ([pool[(start + step * i) % len(pool)] for i in range(count)] for start, step in ((k - 1, -1), (1, 1)))
+            nested = [f'mix2(v, {lets[-1]})', *pool[::-1], '9', *pool][:count]
+            rest = 'w'
+            for x in pool[::-1]:
+                rest = f'Bit.add(Bit.mul({rest}, 31), {x})'
+            turn = [f'Bit.add({words[(i + 1) % k]}, {[*pool, "v", "w"][(5 * i + count) % (len(pool) + 2)]})' for i in range(k)]
+            turn[-1] = f'Bit.xor({turn[-1]}, {rest})'
+            out = 'n'
+            for x in words:
+                out = f'Bit.add(Bit.mul({out}, 31), {x})'
+            res[f'calls_{k}_{count}'] = f"""{MIX}partial def go(n: u64, {', '.join(f'{x}: u64' for x in words)}) : u64 :=
+  if n = 0 then {out} else
+{text}  let v := if Bit.and({lets[-1]}, 1) = 0 then mix{count}({', '.join(back)}) else mix{count}({', '.join(forth)});
+  let w := if v < {lets[0]} then mix{count}({', '.join(nested)}) else Bit.xor(v, {words[-1]});
+  go(n - 1, {', '.join(turn)})
+{MAIN}go(Bit.and(n, 15), {', '.join(['p', 'q', '3', 'Bit.xor(p, q)', '1', 'Bit.and(q, 255)', '0'][:k])})"""
+    return res
+
+
 DRIVER = r'''
 #include <math.h>
 #include <stdint.h>
@@ -1435,6 +1619,13 @@ static u64 poke(const Slice *m, u64 i, u64 x) {
   if (m->n < 8 || i > m->n - 8) return x;
   x *= 2147483647; memcpy(m->p + i, &x, 8);
   return x ^ 77;
+}
+static u64 tree(const Slice *m, u64 n, u64 x) {
+  if (n < 2) return x + n;
+  if (m->n < 64) { u64 l = tree(m, n - 1, x ^ 5); return l ^ tree(m, n - 2, x + n) * 3; }
+  u64 i = (x & 7) * 8, l = poke(m, i, x);
+  l += tree(m, n - 2, x ^ 5);
+  return l - tree(m, n - 1, i + n) * 3;
 }
 static u64 turn(u64 k, u64 x, u64 acc) {
   for (; k; k--, x++) { double y = D(x & 255 | U(1)) * 3; acc = acc * 3 + ((y + y < 3 ? 7 : y > 3 ? 5 : 6) ^ U(y - y * 0.5)); }
@@ -1505,15 +1696,128 @@ def build(firec, work, variant, sources, each=map):
     return [*launch, str(exe)]
 
 
-def difference(cmd, want, names):
+# A call that reads memory without a parameter to show for it. A loop must not take it for a constant.
+# Checked programs have no such call.
+HOST = ('''
+partial def next(k: u64) : u64 := sys_host_next(k)
+partial def go(acc: u64) : u64 :=
+  let u := next(7);
+  if next(u) >= 30 then acc else go(acc * 31 + u)
+partial def main(x: u64) : u64 := go(x)''', '''
+#include <stdint.h>
+static uint64_t count;
+uint64_t host_next(uint64_t k) { return ++count + k; }
+extern uint64_t host(uint64_t);
+int main(void) {
+  uint64_t acc = 5, k = 0, got = host(5), all = count;
+  for (;;) { uint64_t u = 7 + ++k; if (u + ++k >= 30) break; acc = acc * 31 + u; }
+  return got == acc && all == k ? 0 : 1;
+}''')
+
+
+def host_calls(firec, work, variant):
+    """What is wrong with HOST when it is compiled for this --system variant, or None."""
+    obj = masks.compile_obj(firec, work, 'host', HOST[0], [f'--{variant[1]}', '--system', 'host'])
+    (work / 'host.c').write_text(HOST[1])
+    subprocess.run([*variant[3], '-O1', str(work / 'host.c'), str(obj), '-o', str(work / 'host')], check=True)
+    try:
+        code = subprocess.run([*variant[4], str(work / 'host')], timeout=20).returncode
+    except subprocess.TimeoutExpired:
+        return 'host: no answer in 20 s'
+    return f'host: exit {code}' if code else None
+
+
+def difference(cmd, want, names, limit=None):
     """The first call that differs from the expected lines, or None."""
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=limit)
+    except subprocess.TimeoutExpired:
+        return f'no answer in {limit} s'
     got = res.stdout.splitlines()
     for a, b in zip(got, want):
         if a != b:
             k, t = map(int, b.split()[:2])
             return f'{names[k]} input {t}: got {" ".join(a.split()[2:]) or f"signal {-res.returncode}"} want {" ".join(b.split()[2:])}'
     return None if len(got) == len(want) and res.returncode == 0 else f'exit {res.returncode} after {len(got)} of {len(want)} lines'
+
+
+def check_frames(objs, windows):
+    """(object number, what is wrong) for each function that treats the stack wrong, and the registers that each call saves.
+    Wrong are a call at an RSP that is no multiple of 16, a POP of another register than was pushed, a return at another
+    depth than the entry had, and a write to a register that a callee must preserve and that was not saved."""
+    out = subprocess.run(['objdump', '-d', '--no-show-raw-insn', '-M', 'intel', *map(str, objs)], capture_output=True, text=True, check=True).stdout
+    keep = {n: r for r in ['rbx', 'rbp', 'r12', 'r13', 'r14'] + ['rsi', 'rdi'] * windows
+            for n in ([r, f'{r}d', f'{r}w', f'{r}b'] if r[1].isdigit() else [r, 'e' + r[1:], r[1:], r[1:] + 'l', r[1] + 'l'])}
+    reads = {'cmp', 'test', 'push', 'call', 'bt', 'mul', 'div', 'idiv', 'cmpxchg'}
+    bad, calls = [], {}
+    for number, text in enumerate(out.split('file format')[1:]):
+        code = [(int(a, 16), op, args.strip()) for a, op, args in re.findall(r'^ *([0-9a-f]+):\s+(\S+)(.*)$', text, re.M)]
+        at = {a: k for k, (a, _, _) in enumerate(code)}
+        target = [int(m[1], 16) if op[0] in 'jc' and (m := re.match(r'(?:0x)?([0-9a-f]+)\b', args)) else None for _, op, args in code]
+        # A call of the next instruction still waits for its relocation.
+        starts = {int(a, 16) for a in re.findall(r'^([0-9a-f]+) <', text, re.M)} | {
+            t for t, (_, op, _), (after, _, _) in zip(target, code, code[1:]) if op == 'call' and t != after}
+        for start in starts & at.keys():
+            seen, todo, saved, written = {}, [(at[start], (), 0)], {'rsp'}, {}
+            while todo:
+                k, stack, frame = todo.pop()
+                while k < len(code):
+                    pc, op, args = code[k]
+                    if k in seen:
+                        if seen[k] != stack:
+                            bad.append((number, f'{pc:x} is reached with {seen[k]} and with {stack}'))
+                        break
+                    seen[k] = stack
+                    first = args.split(',')[0]
+                    if op == 'push':
+                        stack += (first, 8),
+                        saved |= {first} - written.keys()
+                    elif op in ('pop', 'add') and (op == 'pop' or first == 'rsp'):
+                        if not stack or stack[-1] != ((first, 8) if op == 'pop' else ('', int(args.split(',')[1], 0))):
+                            bad.append((number, f'{pc:x}: {op} {args} after {stack[-3:]}'))
+                            break
+                        stack = stack[:-1]
+                    elif op == 'sub' and first == 'rsp':
+                        stack += ('', int(args.split(',')[1], 0)),
+                    elif args == 'rbp,rsp':
+                        frame = len(stack)
+                    elif op == 'leave':
+                        stack = stack[:frame - 1]
+                    elif op == 'call':
+                        calls.setdefault(number, []).append([r for r, _ in stack if r and r not in keep])
+                        if sum(n for _, n in stack) % 16 != 8:
+                            bad.append((number, f'{pc:x}: call with {stack}'))
+                    elif op == 'ret' and stack:
+                        bad.append((number, f'{pc:x}: return with {stack}'))
+                    elif op == 'mov' and (m := re.match(r'QWORD PTR \[rsp\S*\],(\w+)$', args)):
+                        saved |= {m[1]} - written.keys()
+                    elif op not in reads and op[0] != 'j':
+                        for r in args.split(',')[:1 + (op == 'xchg')]:
+                            written.setdefault(keep.get(r), pc)
+                        if windows and re.match(r'[xy]mm([6-9]|1[0-5])\b', args) and not op.startswith(('movups', 'movaps', 'movdq')):
+                            bad.append((number, f'{pc:x}: {op} {args}'))
+                    if op[0] == 'j' and target[k] in at:
+                        todo.append((at[target[k]], stack, frame))
+                    if op in ('jmp', 'ret', 'ud2', 'hlt'):
+                        break
+                    k += 1
+            bad += [(number, f'{pc:x}: writes {r}, which is not saved') for r, pc in written.items() if r and r not in saved]
+    return bad, calls
+
+
+def trouble(firec, work, variant, sources, want, names, limit=None):
+    """What is wrong with the programs when they are compiled for this variant, or None."""
+    cmd = build(firec, work, variant, sources)
+    bad = difference(cmd, want, names, limit)
+    if bad or sys.platform != 'linux' or not variant[1].startswith(('linux-x64', 'windows-x64')) or variant[2] != '--lib' or not shutil.which('objdump'):
+        return bad
+    frames, calls = check_frames([work / f'{variant[0].split()[0]}{variant[1]}-{k}.o' for k in range(len(names))], variant[1] == 'windows-x64')
+    if frames:
+        return f'{names[frames[0][0]]}: {frames[0][1]}'
+    if 'call_saves_live' in names and variant[1] != 'windows-x64':  # which has no calls in register loops
+        saved = sorted(len(regs) for regs in calls[names.index('call_saves_live')] if regs)  # in far, and in go
+        return None if saved == [1, 4] else f'call_saves_live: the calls save {saved} registers'
+    return None
 
 
 # (file, text, text without the fix, variant that must fail, program that shows it)
@@ -1581,8 +1885,30 @@ MUTATIONS = [
     ('loop.fire', '+(if cell(194)=1 then fmovImm(4,cell(193))else 0);r', ';r', 'linux-arm64', 'call_keeps_constant'),
     ('loop.fire', '||cell(229)!=16||!lCx', '||!lCx', 'linux-arm64', 'call_keeps_float'),
     ('bytebuf.fire', '(cell(e)=6&&cell(e+7)!=0)||', '', 'linux-arm64', 'call_in_float_index'),
-    ('xloop.fire', 'if i>8 then 32 else if i<3 then i else', 'if i>8 then 32 else if i<3 then 0 else', 'native', 'call_many'),
-    ('xloop.fire', 'if!xlToAbi(xl5(e),n+1)then false else let d:=bB(n);let c:=if d>=8 then a7(65)else 0;let f:=a7(88+d%8);true', 'let d:=bB(n);let c:=if d>=8 then a7(65)else 0;let f:=a7(88+d%8);xlToAbi(xl5(e),n+1)', 'native', 'call_swaps'),
+    # x64: one register less is saved (rax, rcx, rdi, r8, r10, r11), then each kind of value that needs one.
+    *[('xloop.fire', '(if(r>2&&r<6)||!xlNd(r)then 0', f'(if(r>2&&r<6)||r={r}||!xlNd(r)then 0', 'native', 'calls_') for r in (0, 1, 7, 8, 10, 11)],
+    ('xloop.fire', 'bool:=xlM(r)||r=cell(265)', 'bool:=r=cell(265)', 'native', 'call_deep'),
+    ('xloop.fire', '(xlPR(0,r)||xlLR(cell(241),r))', 'xlLR(cell(241),r)', 'native', 'call_swaps'),
+    ('xloop.fire', '(xlPR(0,r)||xlLR(cell(241),r))', 'xlPR(0,r)', 'native', 'call_many'),
+    ('xloop.fire', '||xlLA(cell(241),r,false)||', '||', 'native', 'call_staged'),
+    ('xloop.fire', 'if l&&cell(n+11)!=t&&foldPure(xl2(n))then', 'if false then', 'native', 'call_behind_let'),
+    ('xloop.fire', 'if cell(t)=0 then put(263,4095)else 0', '0', 'native', 'call_in_test'),
+    # A register that need not be saved, and a call at the wrong RSP.
+    ('xloop.fire', 'if cell(t)=0 then put(263,4095)else 0', 'put(263,4095)', 'native', 'call_saves_live'),
+    ('xloop.fire', 'let n:=(cell(289)+xlSs(0,N,false))%2', 'let n:=xlSs(0,N,false)%2', 'native', 'calls_'),
+    # A let before the test whose call reads memory without a parameter: it is not the same in every round.
+    ('xloop.fire', '&&xlOk(xl2(e),d,0,99)||', '||', 'system', 'host'),
+    # Arguments: a move over a source, no other name after XCHG, a literal over a source.
+    ('xloop.fire', 'if x<2&&xlAs(h,d)then', 'if false then', 'native', 'call_swaps'),
+    ('xloop.fire', 'aN(135,d,s)+xlSw(h,d,s)', 'aN(135,d,s)+put(a+13,d)', 'native', 'calls_'),
+    ('xloop.fire', 'xlMv(h,0,h,0)+xlLs(h,0)', 'xlLs(h,0)+xlMv(h,0,h,0)', 'native', 'call_nested'),
+    # The prologue saves what the loop writes: temporaries, pins, stacked parameters on Windows.
+    ('xloop.fire', '||xlSBt(230,r)*0!=0', '', 'native', 'calls_'),
+    ('xloop.fire', '%2=1||xlPinR(r))then xlP2(r)', '%2=1)then xlP2(r)', 'native', 'call_behind_let'),
+    ('xloop.fire', '+xlSBt(230,d);', ';', 'windows-x64', 'calls_'),
+    ('xloop.fire', 'if n>=(if aP()then 6 else 16)then', 'if n>=16 then', 'windows-x64', 'const_pressure'),
+    ('xloop.fire', 'aJ(d,(cell(289)+1)*8', 'aJ(d,7*8', 'native', 'calls_'),
+    ('xloop.fire', 'put(270,(cell(289)+1)*8', 'put(270,7*8', 'native', 'mask_parked'),
     # The general path: where a branch lands, free registers, order, two roundings, old parameters.
     ('scalar.fire', 'if pc()=e||pc()=cell(209)then 0 else wordAt', 'if pc()=e then 0 else wordAt', 'linux-arm64', 'general_merge'),
     ('frame.fire', 'else if c then aW(e,r)else aB(e,r)', 'else if c then aW(e,8)else aB(e,8)', 'linux-arm64', 'general_many'),
@@ -1594,7 +1920,7 @@ MUTATIONS = [
     ('frame.fire', '(b6(e)=h||cgReads(loopScaleOf(e,8),h))', 'b6(e)=h', 'linux-arm64', 'general_scaled'),
     ('frame.fire', 'let d:=cgTail(cell(p+2),n,i+1);if b&&!k then aH(i,h)else 0',
      'if b&&!k then aH(i,h)+cgTail(cell(p+2),n,i+1)else cgTail(cell(p+2),n,i+1)', 'linux-arm64', 'general_rotate'),
-    ('xgenerate.fire', 'let h:=if xClash(g,a,g)then', 'let h:=if false then', 'native', 'general_rotate'),
+    ('xgenerate.fire', 'let h:=if xClash(g,a,g)then', 'let h:=if false then', 'native', 'general_rotate_7'),
     # Constants: the fields of a mask, equal halves, operands that change places, and registers of their own.
     ('arm.fire', '+(s-r)%s*65536+', '+r*65536+', 'linux-arm64', 'const_masks'),
     ('arm.fire', '65536-s*2048)', '65536-s*1024)', 'linux-arm64', 'const_masks'),
@@ -1643,15 +1969,17 @@ def main() -> int:
     (ROOT / '.fire-build').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / '.fire-build', prefix='fire-loop-registers-') as td:
         work = Path(td)
-        todo = [v for v in masks.variants() if v[2] != '--system']
+        todo = list(masks.variants())
+        systems = [v for v in todo if v[2] == '--system']
+        todo = [v for v in todo if v[2] != '--system']
         host = todo[0][1]
         sets = {'programs': ({n: s for n, (s, _) in PROGRAMS.items()}, None)}
         # Only x64 has a reference without register loops.
         reference = next(v for v in todo if v[0].startswith('reference'))
         if host.endswith('x64'):
-            sets['shapes'] = (shapes(), reference)
+            sets |= {'shapes': (shapes(), reference), 'calls': (calls(), reference)}
         else:
-            print('SKIP shapes (needs an x64 host for the reference)')
+            print('SKIP shapes and calls (need an x64 host for the reference)')
         want = {}
         for kind, (programs, ref) in sets.items():
             sources = [c for _, c in PROGRAMS.values()] if ref is None else list(programs.values())
@@ -1660,13 +1988,25 @@ def main() -> int:
             want[kind] = lines
             for v in todo:
                 if v is not ref:
-                    bad = difference(build(firec, work, v, list(programs.values())), lines, list(programs))
+                    bad = trouble(firec, work, v, list(programs.values()), lines, list(programs))
                     assert bad is None, f'{v[0]}: {bad}'
                     print(f'PASS {v[0]}: {len(programs)} {kind}, {len(lines)} calls', flush=True)
+        for v in systems:
+            bad = host_calls(firec, work, v)
+            assert bad is None, f'{v[0]}: {bad}'
+            print(f'PASS {v[0]}: calls of the host in a loop', flush=True)
         if args.mutations:
             files = {p.name: p.read_text() for p in sorted((ROOT / 'bootstrap').glob('*.fire'))}
+            missed = 0
             for file, old, new, where, name in MUTATIONS[args.first:]:
-                kind = 'programs' if name in PROGRAMS else 'shapes'
+                if name == 'host':
+                    broken = masks.mutant(firec, work, files, file, old, new)
+                    for v in systems if host.endswith('x64') else []:
+                        bad = host_calls(broken, work, v)
+                        missed += not bad
+                        print(f'{"CAUGHT" if bad else "NOT CAUGHT"} {v[0]} {file}: {old!r} -> {new!r}: {bad}', flush=True)
+                    continue
+                kind = next((k for k, (programs, _) in sets.items() if any(n.startswith(name) for n in programs)), 'shapes')
                 run = [v for v in todo if v[0].startswith(where) and v[2] == '--lib' and (v[1] == 'linux-arm64' or v[1].endswith('x64'))]
                 if not run or kind not in sets:
                     print(f'SKIP mutation in {file} ({where} cannot run here)')
@@ -1680,11 +2020,12 @@ def main() -> int:
                 lines = [' '.join([str(picked.index(int(x.split()[0]))), *x.split()[1:]]) for x in want[kind] if int(x.split()[0]) in picked]
                 for v in run:
                     try:
-                        bad = difference(build(broken, work, v, [sources[k] for k in picked]), lines, [names[k] for k in picked])
+                        bad = trouble(broken, work, v, [sources[k] for k in picked], lines, [names[k] for k in picked], 20)
                     except masks.CompilerCrash as e:
                         bad = str(e)
-                    assert bad, f'NOT CAUGHT on {v[0]} in {file}: {old!r} -> {new!r}'
-                    print(f'CAUGHT {v[0]} {file}: {new!r}: {bad}', flush=True)
+                    missed += not bad
+                    print(f'{"CAUGHT" if bad else "NOT CAUGHT"} {v[0]} {file}: {old!r} -> {new!r}: {bad}', flush=True)
+            assert not missed, f'{missed} mutations went unnoticed'
     print('OK live values in register loops')
     return 0
 

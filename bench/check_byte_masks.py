@@ -784,7 +784,7 @@ class CompilerCrash(AssertionError):
 
 
 def compile_obj(firec, work, name, src, args):
-    res = subprocess.run([str(firec), *args], input=src.encode(), capture_output=True)
+    res = subprocess.run([str(firec), *args], input=src.encode(), capture_output=True, timeout=600)
     if res.returncode < 0:
         raise CompilerCrash(f'{name} {" ".join(args)}: the compiler died from signal {-res.returncode}')
     if res.returncode:
