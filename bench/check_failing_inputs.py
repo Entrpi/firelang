@@ -24,7 +24,7 @@ import sys
 import threading
 
 from check_integer_proofs import ROOT, MAX, compile_fire
-from check_loop_promises import Loop, closed, evaluate, guarded, truth
+from check_loop_promises import Loop, closed, evaluate, guarded, truth, value
 
 TRY = ROOT / '.fire-build/firetry'
 F = 'def f({}) : {}\n  {}\n:= {}\n'
@@ -129,9 +129,23 @@ def agrees(seed):
     return 'same', text, ''
 
 
+class Measured(Loop):
+    """Also checks the claim of `decreases`: a loop may end although its measure does not shrink."""
+    above = None
+
+    def run(self, env, fuel):
+        measure, above = value(self.measure, env), self.above
+        if all(truth(c, env) for c in self.requires) and (measure is None or above is not None and measure >= above):
+            raise ValueError(f'measure does not get smaller at {env}')
+        self.above = measure
+        result = super().run(env, fuel)
+        self.above = above
+        return result
+
+
 def loop(job):
     compiler, seed = job
-    one = Loop(random.Random(f'find{seed}'))
+    one = Measured(random.Random(f'find{seed}'))
     text = one.text()
     proved, error, report = check(compiler, text)
     if proved:
@@ -140,6 +154,7 @@ def loop(job):
     states, wrong = list(one.states(60)), ''
     try:
         for env in states:
+            one.above = None
             one.run(env, 3000)
     except ValueError as e:
         wrong = str(e)
@@ -148,6 +163,7 @@ def loop(job):
     env = {k: int(v) for k, v in re.findall(r'^  ([ina]) = (\d+)$', report, re.M)}
     if set(env) != set('ina') or not all(truth(c, env) for c in one.requires):
         return 'INPUT NOT ALLOWED', text, error + report
+    one.above = None
     try:
         one.run(env, 3000)
     except ValueError:
