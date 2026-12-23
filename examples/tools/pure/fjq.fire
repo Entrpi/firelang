@@ -3870,7 +3870,7 @@ def OP_BIN() : u64 := 67      -- acc op slot x; f the operator token
 def OP_BINK() : u64 := 68     -- acc op b
 def OP_KBIN() : u64 := 69     -- b op acc
 def OP_NEG() : u64 := 70
-def OP_OBJ() : u64 := 71      -- object of the entries in record b; f 1: up to 8 different constant keys
+def OP_OBJ() : u64 := 71      -- object of the entries in record b; f 1: up to 8 different constant keys, 3: which are short
 def OP_STR() : u64 := 72      -- string of the parts in record b
 def OP_FORMAT() : u64 := 73   -- f the format
 def OP_NATIVE() : u64 := 74   -- builtin b of acc and f arguments in slots from x
@@ -4388,7 +4388,8 @@ partial def pairs(m: MutBytes, l: u64, env: u64, y: u64, r: u64) : u64
   let g := if fixed then 0 else ins(m, OP_KEYCHK(), ks);
   pairs(m, nB(m, l), env, y, add(r, 16))
 
--- A constant key as it is printed: a cell whose text has quotes around it.
+-- A constant key as it is printed: a cell whose text has quotes around it, and a
+-- colon after them.
 partial def quotedKey(m: MutBytes, key: u64) : u64
   requires byteLen(m) >= 65536 :=
   let s := strSpan(m, key);
@@ -4400,6 +4401,7 @@ partial def quotedKey(m: MutBytes, key: u64) : u64
   let a := wb(m, sub(text, 1), 34);
   let e := putEscaped(m, spanAt(s), spanEnd(s), text, 0);
   let b := wb(m, e, 34);
+  let d := wb(m, add(e, 1), 58);
   if e != add(text, n) || text > 4294967295 then shared(plainStr(m, key)) else
   let c := wr(m, at, Bit.or(Bit.shl(n, 32), text));
   box(65530, at)
@@ -4420,6 +4422,20 @@ partial def fixedKeys(m: MutBytes, r: u64, i: u64, n: u64) : bool
   let a := wr(m, add(r, add(Bit.mul(n, 16), Bit.mul(i, 8))), hashSpan(m, s));
   let b := wr(m, at, quotedKey(m, key));
   fixedKeys(m, r, add(i, 1), n)
+-- Writes what `putFields` needs to print such an object without making it to `to`:
+-- for each entry where the text of its key is, up to the colon, with the length from
+-- bit 32 on, and where its value will be in the frame of the main unit. False if a key
+-- takes more than 32 bytes.
+partial def shortKeys(m: MutBytes, r: u64, to: u64, i: u64, n: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  if i >= n then true else
+  let at := add(r, Bit.mul(i, 16));
+  let w := rd(m, offOf(rd(m, at)));
+  let v := rd(m, add(at, 8));
+  let p := add(to, Bit.mul(i, 16));
+  let a := wr(m, p, add(sub(cellAt(w), 1), Bit.shl(add(cellLen(w), 3), 32)));
+  let b := wr(m, add(p, 8), if tagOf(v) = 65535 then add(98376, offOf(v)) else add(at, 8));
+  if cellKind(w) != 0 || cellLen(w) > 29 then false else shortKeys(m, r, to, add(i, 1), n)
 
 -- Parts of a string with the given format, last one first.
 partial def parts(m: MutBytes, l: u64, env: u64, format: u64, y: u64, r: u64) : u64
@@ -4914,14 +4930,15 @@ partial def expand(m: MutBytes, n: u64, env: u64, p: u64) : u64
   else if k = N_OBJ() || k = N_STR() then
     let list := if k = N_OBJ() then nA(m, n) else nB(m, n);
     let count := countItems(m, list, 0);
-    let rec := alloc(m, add(8, Bit.mul(count, 24)));
+    let rec := alloc(m, add(8, Bit.mul(count, 40)));
     let a := wr(m, rec, count);
     let s := slots(m, 1);
     let b := ins(m, OP_DUP(), s);
     let c := if k = N_OBJ() then pairs(m, list, env, s, add(rec, 8)) else parts(m, list, env, nA(m, n), s, add(rec, 8));
     if k = N_STR() then insB(m, OP_STR(), rec) else
     let fixed := count <= 8 && !full(m) && fixedKeys(m, add(rec, 8), 0, count);
-    insAll(m, OP_OBJ(), if fixed then 1 else 0, 0, 0, rec)
+    let short := fixed && count != 0 && shortKeys(m, add(rec, 8), add(rec, add(8, Bit.mul(count, 24))), 0, count);
+    insAll(m, OP_OBJ(), if full(m) then 0 else if short then 3 else if fixed then 1 else 0, 0, 0, rec)
   else if k = N_CALL() then genCall(m, n, env, p)
   else badLit(m, nPos(m, n), lit("cannot compile this expression"))
 
@@ -9116,6 +9133,8 @@ partial def settle(m: MutBytes) : u64
 def Q_NUMBER() : u64 := 1        -- acc is a cell with a number still to be read
 def Q_RESULT() : u64 := 2
 def Q_END() : u64 := 5           -- no fork is left
+def Q_OBJECT() : u64 := 6        -- at an OBJ whose object `putRecord` can print, if H_DIRECT is set
+-- 1648 H_DIRECT
 -- 1488 H_RUNHEAP: values below this outlive every fork of the run
 --
 -- While looking for a key the registers are saved already and hold other things:
@@ -9236,7 +9255,11 @@ partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y:
     if op = 2 then quick(m, if acc = 18444773748872577024 || acc = 18444773748872577025 then byteGet64(m, pc + 8) else pc + 16, acc, fp, 0, x, y) else
     if op = 3 then quick(m, pc + 16, byteGet64(m, pc + 8), fp, 0, x, y) else
     if op = 9 then quick(m, 1, acc, fp, 2, x, y) else
-    if Bit.and(w, 1097364144128) != 0 || op > 24 then quick(m, pc, acc, fp, 4, 0, y) else
+    if Bit.and(w, 1097364144128) != 0 || op > 24 then
+      -- an object that is a result right away
+      if Bit.and(w, 65535) = 839 && byteGet64(m, 1648) != 0 && byteGet64(m, pc + 16) = 0 && fp = 98376 then quick(m, pc, acc, fp, 4, 6, y) else
+      quick(m, pc, acc, fp, 4, 0, y)
+    else
     let slot := fp + Bit.and(Bit.shr(w, 16), 32767);
     if op = 5 then
       let v := byteGet64(m, slot);
@@ -9638,7 +9661,7 @@ partial def valueOp(m: MutBytes, w: u64, b: u64, acc: u64, fp: u64) : u64
   if op = OP_BINK() then binop(m, f, acc, b) else
   if op = OP_KBIN() then binop(m, f, b, acc) else
   if op = OP_INDEX() then access(m, acc, x, f >= 2) else
-  if op = OP_OBJ() && f = 1 then buildFixed(m, b, fp) else
+  if op = OP_OBJ() && f != 0 then buildFixed(m, b, fp) else
   if op = OP_OBJ() then buildObj(m, b, fp, 0, rd(m, b), objVal(objNew(m, rd(m, b)))) else
   if op = OP_STR() then buildStr(m, b, fp) else
   if op = OP_NOT() then boolVal(isFalsy(acc)) else
@@ -10052,6 +10075,7 @@ partial def run(m: MutBytes, pc: u64) : u64
   let code := if pc = 2 then 0 else quick(m, pc, acc, fp, if pc = 1 then 2 else 0, 0, 0);
   if code = Q_RESULT() then ST_VALUE() else
   if code = Q_END() then 0 else
+  if code = Q_OBJECT() then 8 else
   let o := byteGet64(m, 136);
   if code = Q_NUMBER() && rb(m, byteGet64(m, 128)) != OP_BINK() then
     let v := byteSet64(m, 136, tapeVal(m, o));
@@ -10295,6 +10319,84 @@ partial def emitPlain(m: MutBytes, v: u64, o: u64) : u64
   let z := wr(m, o, if v = V_NULL() then 1819047278 else if v = V_TRUE() then 1702195828 else 435728179558);
   Bit.add(o, if v = V_FALSE() then 5 else 4)
 
+-- Prints the fields [p, stop) of an object that was not made, as `shortKeys` left
+-- them, each with a comma after it. [q, r) is the text of a value being copied, r = 0
+-- none. Returns the offset after the last comma; or 0 at a value that takes more, with
+-- its field in H_FIELD (0 if the buffer is full) and the place for its text in
+-- H_FIELDOUT.
+-- 1656 H_FIELD, 1664 H_FIELDOUT
+partial def putFields(m: MutBytes, p: u64, stop: u64, o: u64, q: u64, r: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if o > byteLen(m) - 65536 || q > byteLen(m) - 65536 then (let z := byteSet64(m, 1656, 0); 0) else
+  if r != 0 then
+    -- jq escapes a DEL
+    if byteEqMask(m, q, 127) != 0 then (let z := byteSet64(m, 1656, p); 0) else
+    let left := Bit.sub(r, q);
+    let a := byteSet64(m, o, byteGet64(m, q));
+    let b := byteSet64(m, o + 8, byteGet64(m, q + 8));
+    let c := if left <= 16 then 0 else (let d := byteSet64(m, o + 16, byteGet64(m, q + 16)); byteSet64(m, o + 24, byteGet64(m, q + 24)));
+    let e := if left <= 32 then 0 else (let f := byteSet64(m, o + 32, byteGet64(m, q + 32)); byteSet64(m, o + 40, byteGet64(m, q + 40)));
+    let g := if left <= 48 then 0 else (let h := byteSet64(m, o + 48, byteGet64(m, q + 48)); byteSet64(m, o + 56, byteGet64(m, q + 56)));
+    if left > 64 then putFields(m, p, stop, o + 64, q + 64, r) else
+    let end := o + Bit.and(left, 127);
+    let z := byteSet(m, end, 44);
+    putFields(m, Bit.add(p, 16), stop, end + 1, 0, 0)
+  else
+  if p >= stop then o else
+  if o > 73728 || p > byteLen(m) - 65536 then (let z := byteSet64(m, 1656, 0); 0) else
+  let key := byteGet64(m, p);
+  let from := Bit.and(key, 4294967295);
+  if from > byteLen(m) - 65536 then (let z := byteSet64(m, 1656, 0); 0) else
+  let a := byteSet64(m, o, byteGet64(m, from));
+  let b := byteSet64(m, o + 8, byteGet64(m, from + 8));
+  let c := if Bit.shr(key, 32) <= 16 then 0 else (let d := byteSet64(m, o + 16, byteGet64(m, from + 16)); byteSet64(m, o + 24, byteGet64(m, from + 24)));
+  let to := o + Bit.shr(key, 32);
+  let e := byteSet64(m, 1664, to);
+  let at := byteGet64(m, p + 8);
+  if at > byteLen(m) - 65536 || to > byteLen(m) - 65536 then (let z := byteSet64(m, 1656, 0); 0) else
+  let v := byteGet64(m, at);
+  let tag := Bit.shr(v, 48);
+  if tag = 65529 then
+    let z := byteSet64(m, to, if v = 18444773748872577024 then 190797608302 else if v = 18444773748872577026 then 190680756852 else 48814239801702);
+    putFields(m, Bit.add(p, 16), stop, to + (if v = 18444773748872577025 then 6 else 5), 0, 0)
+  else
+  let cell := Bit.and(v, 140737488355327);
+  if tag != 65530 && tag != 65531 || cell > byteLen(m) - 65536 then (let z := byteSet64(m, 1656, p); 0) else
+  let w := byteGet64(m, cell);
+  let n := Bit.and(Bit.shr(w, 32), 268435455);
+  let kind := Bit.and(Bit.shr(w, 60), 7);
+  if n > 2048 || tag = 65531 && kind != 3 || tag = 65530 && kind > 1 then (let z := byteSet64(m, 1656, p); 0) else
+  let quote := Bit.and(tag, 1);
+  -- the tag of numbers is odd
+  let start := Bit.sub(Bit.add(Bit.and(w, 4294967295), quote), 1);
+  putFields(m, p, stop, to, start, Bit.add(Bit.add(start, n), Bit.sub(2, Bit.shl(quote, 1))))
+
+-- Prints the rest of an object that was not made, from the field at p on. Returns the
+-- offset after it, or 0 to have it made and printed in the common way.
+partial def putRest(m: MutBytes, p: u64, stop: u64, o: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let e := putFields(m, p, stop, o, 0, 0);
+  if e != 0 then (let z := wb(m, Bit.sub(e, 1), 125); e) else
+  let at := byteGet64(m, 1656);
+  if at = 0 then 0 else
+  let v := rd(m, rd(m, add(at, 8)));
+  let to := byteGet64(m, 1664);
+  let heap := byteGet64(m, 48);
+  let end := if isStr(v) then 0 else emitPlain(m, v, to);
+  let end2 := if end != 0 then end else putPlain(m, 0, v, to, 0, 0, 1);
+  if full(m) then (let z := byteSet64(m, 56, 0); let y := release(m, heap); 0) else
+  let y := release(m, heap);
+  if end2 = NONE() || end2 > OUT_FULL() then 0 else
+  let z := wb(m, end2, 44);
+  putRest(m, add(at, 16), stop, add(end2, 1))
+partial def putRecord(m: MutBytes, rec: u64, o: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if o > OUT_FULL() then 0 else
+  let n := rd(m, rec);
+  let p := add(rec, add(8, Bit.mul(n, 24)));
+  let z := wb(m, o, 123);
+  putRest(m, p, add(p, Bit.mul(n, 16)), add(o, 1))
+
 -- One record after the other, as long as neither the options nor the program ask
 -- for anything special. `mode` 0 takes the next record, 1 goes on after `run`
 -- returned r. Returns the state for `pump` to go on in: 2, 5, or 16 + r.
@@ -10304,17 +10406,25 @@ partial def records(m: MutBytes, mode: u64, r: u64) : u64
   requires byteLen(m) >= 65536 :=
   if mode = 1 then
     if r = 0 then records(m, 0, 0) else
-    if r != 1 then Bit.add(r, 16) else
+    if r != 1 && r != 8 then (let z := byteSet64(m, 1648, 0); Bit.add(r, 16)) else
     let v := byteGet64(m, 136);
-    let o := emitPlain(m, v, byteGet64(m, 72));
+    let o := if r = 8 then putRecord(m, rd(m, Bit.add(byteGet64(m, 128), 8)), byteGet64(m, 72)) else emitPlain(m, v, byteGet64(m, 72));
+    if o = 0 && r = 8 then
+      -- now with the object
+      let y := byteSet64(m, 1648, 0);
+      let s := run(m, byteGet64(m, 128));
+      let z := byteSet64(m, 1648, 1);
+      records(m, 1, s)
+    else
     let y := if o != 0 then 0 else byteSet64(m, 656, 0);
-    if o = 0 && emitValue(m, v) != 0 then 2 else
+    if o = 0 && emitValue(m, v) != 0 then (let z := byteSet64(m, 1648, 0); 2) else
     let e := if o != 0 then o else byteGet64(m, 72);
     let z := wb(m, e, 10);
     let x := byteSet64(m, 72, Bit.add(e, 1));
     if byteGet64(m, 96) = STACK_BASE() then records(m, 0, 0) else records(m, 1, run(m, 1))
   else
   let tape := byteGet64(m, 192);
+  let direct := byteSet64(m, 1648, 0);
   if byteGet64(m, 152) != byteGet64(m, 1064) || tape = 0 || byteGet64(m, 1240) != 1 || byteGet64(m, 1048) != 0 then 5 else
   let p := byteGet64(m, 168);
   let a := byteSet64(m, 512, byteGet64(m, 176));
@@ -10336,6 +10446,7 @@ partial def records(m: MutBytes, mode: u64, r: u64) : u64
   let k := if byteGet64(m, 368) = 0 then 0 else forgetForced(m);
   let l := byteSet64(m, 136, tapeVal(m, tape));
   let n := byteSet64(m, 144, fp);
+  let s := byteSet64(m, 1648, if byteGet64(m, 1120) = 0 then 1 else 0);
   records(m, 1, run(m, CODE_BASE()))
 partial def plainRun(m: MutBytes) : bool
   requires byteLen(m) >= 65536 :=
