@@ -539,11 +539,11 @@ NEGATIVE_CASES = [
     ('parFor missing Io cap in caller',
      'def w(i: u64, c: Atomics) : u64 uses [Atomic, Io] requires len(c) = 1 := atomicAdd(c, 0, Io.isatty(i))\n'
      'def main() : u64 uses [Atomic] := let b := parFor(buffer(1), 2, w); 0',
-     'operation requires uses [Io]'),
+     "missing service in caller's uses list"),
     ('parFor worker missing Dir cap in caller',
      'def w(i: u64, c: Atomics) : u64 uses [Atomic, Dir] requires len(c) = 1 := atomicAdd(c, 0, 1)\n'
      'def main() : u64 uses [Atomic] := let b := parFor(buffer(1), 2, w); 0',
-     'operation requires uses [Dir]'),
+     "missing service in caller's uses list"),
     ('ByteBuf use after move',
      'def main() : u64 := let b := byteBuf(4); let _ := byteBufDrop(b); byteBufLen(b)',
      'use of moved ByteBuf'),

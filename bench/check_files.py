@@ -53,12 +53,12 @@ REJECTED = [
      '  let n := try Files.fileBytes(borrow(p)) catch Files.Missing then 0 catch Files.Denied then 0 catch Files.Failure then 0;\n'
      '  atomicAdd(c, 0, n)\n'
      'def h(n: u64) : Buffer uses [Atomic] := parFor(buffer(1), n, w)',
-     'operation requires uses [Files.Read]'),
+     "missing service in caller's uses list"),
     ('parFor worker cannot propagate throws',
      'def w(i: u64, c: Atomics) : u64 uses [Files.Read] throws [Files.Missing, Files.Denied, Files.Failure] requires len(c) = 1 :=\n'
      '  let p := bytes("a"); try Files.fileBytes(borrow(p))\n'
      'def h(n: u64) : Buffer uses [Atomic, Files.Read] := parFor(buffer(1), n, w)',
-     'parFor requires a (u64, Atomics) to u64 worker'),
+     'a parallel worker takes (u64, Atomics) for parFor'),
     ('jsonCount missing effect',
      'def f() : u64 throws [Files.Missing, Files.Denied, Files.Invalid, Files.Failure] :=\n'
      '  let p := bytes("a"); let w := bytes("."); try Files.jsonCount(borrow(p), borrow(w))',

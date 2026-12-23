@@ -162,9 +162,9 @@ All nine ops are pure (usable in `def`, `partial def`, `requires`, `ensures`, an
 
 When `cell(120) != 0` (`ctz` used), `smQuery` emits the `fire_ctz` prelude and routes queries to the general BV solver.
 
-### 4.6 `parFor` Worker Capabilities (`bootstrap/atomics.fire`)
+### 4.6 Worker Capabilities of `parFor`, `parRows` and `parSum` (`bootstrap/atomics.fire`)
 
-`atomWorker` and `atomFor` accept `(u64, Atomics) -> u64` workers declaring any subset of `[Atomic, Files.Read, Io, Dir]` (bitmask `864`) when the caller holds every capability bit used by the worker.
+`atomWorker` and `atomFor` accept `(u64, Atomics, shared...) -> u64`, `(u64, MutBytes, shared...) -> u64` and `(u64, shared...) -> u64` workers declaring any subset of `[Atomic, Files.Read, Io, Dir]` (bitmask `864`) when the caller holds every capability bit used by the worker.
 
 ### 4.7 Generic Frame-Free Loop & NEON Byte Idioms (`bootstrap/loop.fire`, `bootstrap/neon_bytes.fire`)
 
