@@ -313,8 +313,8 @@ def fstatBoth(fd: u64, out: MutBytes) : u64 uses [Io]
 :=
   let st := statNew();
   let rc := try Io.fstat(fd, mutStat(st))
-            catch Io.Invalid then 1
-            catch Io.Failure then 1;
+            catch Io.Invalid then return 1
+            catch Io.Failure then return 1;
   if rc != 0 then 1 else (
     let wk := byteSet64(out, 0, statKind(st));
     let ws := byteSet64(out, 8, statSize(st));
@@ -327,8 +327,8 @@ def fstatKind(fd: u64, errSlot: MutBytes) : u64 uses [Io]
   let clr := byteSet(errSlot, 0, 0);
   let st := statNew();
   let rc := try Io.fstat(fd, mutStat(st))
-            catch Io.Invalid then (let e := byteSet(errSlot, 0, 11); 1)
-            catch Io.Failure then (let e := byteSet(errSlot, 0, 12); 1);
+            catch Io.Invalid then return (let e := byteSet(errSlot, 0, 11); 1)
+            catch Io.Failure then return (let e := byteSet(errSlot, 0, 12); 1);
   if rc != 0 then 0 else statKind(st)
 
 def lstatKind(path: Bytes, errSlot: MutBytes) : u64 uses [Io]
@@ -337,10 +337,10 @@ def lstatKind(path: Bytes, errSlot: MutBytes) : u64 uses [Io]
   let clr := byteSet(errSlot, 0, 0);
   let st := statNew();
   let rc := try Io.lstat(path, mutStat(st))
-            catch Io.Missing then (let e := byteSet(errSlot, 0, 9); 1)
-            catch Io.Denied then (let e := byteSet(errSlot, 0, 10); 1)
-            catch Io.Invalid then (let e := byteSet(errSlot, 0, 11); 1)
-            catch Io.Failure then (let e := byteSet(errSlot, 0, 12); 1);
+            catch Io.Missing then return (let e := byteSet(errSlot, 0, 9); 1)
+            catch Io.Denied then return (let e := byteSet(errSlot, 0, 10); 1)
+            catch Io.Invalid then return (let e := byteSet(errSlot, 0, 11); 1)
+            catch Io.Failure then return (let e := byteSet(errSlot, 0, 12); 1);
   if rc != 0 then 0 else statKind(st)
 
 def fstatatKind(dfd: u64, name: Bytes, errSlot: MutBytes) : u64 uses [Io]
@@ -349,10 +349,10 @@ def fstatatKind(dfd: u64, name: Bytes, errSlot: MutBytes) : u64 uses [Io]
   let clr := byteSet(errSlot, 0, 0);
   let st := statNew();
   let rc := try Io.fstatat(dfd, name, mutStat(st), Io.AT_SYMLINK_NOFOLLOW)
-            catch Io.Missing then (let e := byteSet(errSlot, 0, 9); 1)
-            catch Io.Denied then (let e := byteSet(errSlot, 0, 10); 1)
-            catch Io.Invalid then (let e := byteSet(errSlot, 0, 11); 1)
-            catch Io.Failure then (let e := byteSet(errSlot, 0, 12); 1);
+            catch Io.Missing then return (let e := byteSet(errSlot, 0, 9); 1)
+            catch Io.Denied then return (let e := byteSet(errSlot, 0, 10); 1)
+            catch Io.Invalid then return (let e := byteSet(errSlot, 0, 11); 1)
+            catch Io.Failure then return (let e := byteSet(errSlot, 0, 12); 1);
   if rc != 0 then 0 else statKind(st)
 
 def opendirErr(path: Bytes, errSlot: MutBytes) : u64 uses [Dir]

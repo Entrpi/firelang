@@ -50,7 +50,7 @@ The ambient `#eval` mask in `bootstrap/types.fire` is `16383` (covering `Console
 **Payload & Tail-Call Lowering**:
 - **Value-returning throwing ops (`errPayload = 1`)**: return `FireBuffer *` (`[value, errId]`). `errUnpack` reads `words[0]`, `errDispatch` checks `words[1]`, and ownership auto-drops the temporary pair via `fire_heap_drop`.
 - **Status-only throwing ops (`errPayload = 0`)**: return `uint64_t` directly (`0` = ok, `9..12` = error ID) with **zero** heap allocation.
-- In `partial def` (and any non-throwing `def`), `let x := try call(...) catch ...; body` drops the transient `[value, errId]` pair immediately at the end of the `try` expression before `body` executes, preserving zero-stack self-tail recursion (`readLoop`, `readdir` loops) without leaking memory.
+- In `partial def` (and any non-throwing `def`), `let x := try call(...) catch ...; body` binds `x` to the value or to what the handler gives (`catch E then return v` leaves the function instead), and drops the transient `[value, errId]` pair immediately at the end of the `try` expression before `body` executes, preserving zero-stack self-tail recursion (`readLoop`, `readdir` loops) without leaking memory.
 
 ---
 
@@ -118,10 +118,10 @@ Exact `ByteBuf`, `Stat`, and `lit` operations:
 | `94` | `byteSlice(s: Bytes, lo: u64, hi: u64) : Bytes` | Part of a named slice; req `lo <= hi <= byteLen(s)`. A loop cannot pass it to itself | Stack `{ ptr + lo, hi - lo }` |
 | `95` | `byteBufMut(b: ByteBuf, lo: u64, hi: u64) : MutBytes` | Exclusive mutable borrow of named `b`; req `lo <= hi <= byteBufLen(b)` | Stack `{ data + lo, hi - lo }` |
 | `96` | `mutBuf(b: ByteBuf) : MutByteBuf` | Exclusive mutable borrow of named `b` | Passes `b` pointer |
-| `97` | `byteBufPush(b: ByteBuf, byte: u64) : ByteBuf` | Moves `b`, appends 1 byte; req `byteBufLen(b) < 2^44` | Inline fast path (`len < cap`), else `fire_os_buf_push` |
+| `97` | `byteBufPush(b: ByteBuf, byte: u64) : ByteBuf` | Moves `b`, appends 1 byte; no proof duty: above `2^44` bytes the runtime stops the program | Inline fast path (`len < cap`), else `fire_os_buf_push` |
 | `98` | `statNew() : Stat` | Zero-alloc 64-byte zeroed stack `FireStat` | Stack `memset(0)` + addr |
 | `99` | `statDev(st)` .. `statKind(st)` (`Stat -> u64`) | Shared borrow of named `st` (`statDev`, `statIno`, `statMode`, `statNlink`, `statSize`, `statBlocks`, `statMtime`, `statKind`) | Inline `[st + field * 8]` |
-| `120` | `byteBufAppend(b: ByteBuf, src: Bytes) : ByteBuf` | Moves `b`, appends `src`; req `byteBufLen(b) + byteLen(src) <= 2^44` | `fire_os_buf_append` |
+| `120` | `byteBufAppend(b: ByteBuf, src: Bytes) : ByteBuf` | Moves `b`, appends `src`; no proof duty: above `2^44` bytes the runtime stops the program | `fire_os_buf_append` |
 | `121` | `byteBufGet64(b: ByteBuf, wordIdx: u64) : u64` | Shared borrow of named `b`; req `wordIdx * 8 + 8 <= byteBufLen(b)` | Inline unaligned `ldr` / `mov` (ARM64 + x64) |
 | `122` | `byteBufSet64(b: ByteBuf, wordIdx: u64, val: u64) : ByteBuf` | Moves `b`, writes little-endian u64; req `wordIdx * 8 + 8 <= byteBufLen(b)` | Inline unaligned `str` / `mov` (ARM64 + x64) |
 | `123` | `byteBufBytes(b: ByteBuf) : Bytes` | Zero-cost whole-buffer shared borrow of named `b` | Passes `b` pointer directly |
@@ -203,7 +203,7 @@ These optimizations are completely general (zero benchmark-shape matchers):
 
 ## 6. Example Pure-Fire Standalone CLI
 
-`examples/stdin.fire` is a complete program: it reads all input, handles partial writes and reports write errors. A program with arguments:
+`examples/stdin.fire` and `examples/lines.fire` are complete programs on top of the standard library (`std/std.fire`), which reads all input, handles partial writes and reports write errors. The same without the library:
 
 ```fire
 def writeSome(s: Bytes) : u64 uses [Io]

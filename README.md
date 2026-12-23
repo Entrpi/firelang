@@ -101,12 +101,12 @@ For the **`fire` CLI**, download `fire-0.0.3.12-<os>-<arch>` for macOS, Linux or
 fire --help
 fire init hello
 cd hello
+fire guide                # the language on one page
+fire std sort             # functions of the standard library
 fire fmt --check
-fire lint --strict
-fire rules F001
 fire check
 fire test
-fire run                  # main() = 42
+fire run                  # the answer is 42
 fire build --release
 ```
 

@@ -1,25 +1,25 @@
 -- Read-only normal forms for checked word optimizations. Inspect resolved
 -- values, never move source expressions across a call or a short circuit.
 -- Zero means that exchanging the operands is not a valid transformation.
-partial def wordExchange(op:u64):u64:=if op=10||op=12||op=15||op=16 then op else if op=17||op=18 then op+2 else if op=19||op=20 then op-2 else 0
+partial def woExc(op:u64):u64:=if op=10||op=12||op=15||op=16 then op else if op=17||op=18 then op+2 else if op=19||op=20 then op-2 else 0
 -- Compare identities (binders or lanes), not spellings. Only the operator
 -- decides whether an exchange preserves the requested relation.
-partial def wordPairIs(op:u64,x:u64,y:u64,want:u64,a:u64,b:u64):bool:=(op=want&&x=a&&y=b)||(x=b&&y=a&&wordExchange(op)=want)
+partial def woPIs(op:u64,x:u64,y:u64,want:u64,a:u64,b:u64):bool:=(op=want&&x=a&&y=b)||(x=b&&y=a&&woExc(op)=want)
 -- Both backends can use these range proofs in checked code and trusted
 -- exports. They cover every u64 input without relying on a requires clause.
 -- Leave --reference and --system-scalar on their ordinary lowering paths.
-partial def wordIntervals(d:u64):bool:=ce(4)<=1&&ce(d+13)=0&&ce(d+15)=0&&ce(d+8)=1&&ce(ce(d+2)+1)=1&&ce(d+3)=1&&(rootFunction(d)||thresholdFunction(d))
+partial def woInt(d:u64):bool:=ce(4)<=1&&ce(d+13)=0&&ce(d+15)=0&&ce(d+8)=1&&ce(ce(d+2)+1)=1&&ce(d+3)=1&&(rootFunction(d)||thresholdFunction(d))
 -- Identify two branches that differ only in their base register.
-partial def wordCommon(yes:u64,no:u64):bool:=ce(yes)>=10&&ce(yes)<=14&&ce(yes)=ce(no)&&ce(yes+6)=1&&ce(ce(yes+2))=5&&ce(ce(no+2))=5&&ce(ce(yes+3))=1&&ce(ce(no+3))=1&&a5(ce(yes+3))=a5(ce(no+3))
+partial def woCom(yes:u64,no:u64):bool:=ce(yes)>=10&&ce(yes)<=14&&ce(yes)=ce(no)&&ce(yes+6)=1&&ce(ce(yes+2))=5&&ce(ce(no+2))=5&&ce(ce(yes+3))=1&&ce(ce(no+3))=1&&a5(ce(yes+3))=a5(ce(no+3))
 partial def wordSub(e:u64,a:u64,b:u64):bool:=ce(e)=11&&ce(e+6)=1&&ce(ce(e+2))=5&&ce(ce(e+3))=5&&ce(ce(e+2)+7)=ce(a+7)&&ce(ce(e+3)+7)=ce(b+7)
 -- A guarded unsigned difference uses the comparison's borrow flag. Equal
 -- operands give zero either way. 1 = absolute; 2/3 = saturate a-b/b-a.
-partial def wordDifference(test:u64,yes:u64,no:u64):u64:=if ce(test)<17||ce(test)>20||(ce(yes)!=11&&ce(no)!=11)then 0 else let a:=ce(test+2);let b:=ce(test+3);if ce(a)!=5||ce(b)!=5||ce(a+6)!=1 then 0 else let c:=if ce(test)>=19 then yes else no;let d:=if ce(test)>=19 then no else yes;if wordSub(c,a,b)then(if wordSub(d,b,a)then 1 else if a5(d)=0 then 2 else 0)else if a5(c)=0&&wordSub(d,b,a)then 3 else 0
+partial def woDif(test:u64,yes:u64,no:u64):u64:=if ce(test)<17||ce(test)>20||(ce(yes)!=11&&ce(no)!=11)then 0 else let a:=ce(test+2);let b:=ce(test+3);if ce(a)!=5||ce(b)!=5||ce(a+6)!=1 then 0 else let c:=if ce(test)>=19 then yes else no;let d:=if ce(test)>=19 then no else yes;if wordSub(c,a,b)then(if wordSub(d,b,a)then 1 else if a5(d)=0 then 2 else 0)else if a5(c)=0&&wordSub(d,b,a)then 3 else 0
 -- View an unsigned comparison with one literal as `variable < cut`.
 -- First put the literal on the right. For >= and > the lower interval
 -- is the else arm. Never turn an inclusive MAX into a wrapped boundary.
-partial def splitRelation(guard:u64):u64:=if ce(ce(guard+2))=1 then wordExchange(ce(guard))else ce(guard)
-partial def splitCut(guard:u64,binder:u64):u64:=if ce(guard)<17||ce(guard)>20 then 0 else let a:=ce(guard+2);let c:=ce(guard+3);let x:=if ce(a)=1 then c else a;let k:=if ce(a)=1 then a else c;if ce(x)!=5||ce(x+6)!=1||ce(x+7)!=binder||ce(k)!=1||ce(k+6)!=1 then 0 else let b:=aA(ce(k+1));let op:=splitRelation(guard);if op=17||op=20 then b else if b=18446744073709551615 then 0 else b+1
+partial def spRel(guard:u64):u64:=if ce(ce(guard+2))=1 then woExc(ce(guard))else ce(guard)
+partial def spCut(guard:u64,binder:u64):u64:=if ce(guard)<17||ce(guard)>20 then 0 else let a:=ce(guard+2);let c:=ce(guard+3);let x:=if ce(a)=1 then c else a;let k:=if ce(a)=1 then a else c;if ce(x)!=5||ce(x+6)!=1||ce(x+7)!=binder||ce(k)!=1||ce(k+6)!=1 then 0 else let b:=aA(ce(k+1));let op:=spRel(guard);if op=17||op=20 then b else if b=18446744073709551615 then 0 else b+1
 -- Call only for a validated split. Keep the two subtrees attached to
 -- their original intervals even when the predicate has reversed polarity.
-partial def splitArm(branch:u64,lower:bool):u64:=let a:=splitRelation(ce(branch+2))<=18;if a=lower then ce(branch+3)else ce(branch+4)
+partial def spArm(branch:u64,lower:bool):u64:=let a:=spRel(ce(branch+2))<=18;if a=lower then ce(branch+3)else ce(branch+4)

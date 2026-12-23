@@ -38,6 +38,8 @@ help() {
         climb) echo 'usage: fire climb step [--from PR|best] [--bit 1|2|4] [--push [--fork OWNER]]
        fire climb board | verify PR | verify-file FILE  (Apple Silicon source checkout)' ;;
         doctor) echo 'usage: fire doctor [--json]' ;;
+        guide) echo 'usage: fire guide  (the language on one page)' ;;
+        std) echo 'usage: fire std [WORD]  (functions that every program can use)' ;;
         build) echo "usage: fire build [FILE] [-o PATH] [--lib SYMBOL] [--target TARGET] [PROFILE]
        fire build FILE --system --lib SYMBOL -o OUT.o [--target TARGET]  (unproved)
 $profiles
@@ -64,6 +66,8 @@ $profiles" ;;
   rules [CODE] [--json]       list lint rules or explain one warning
   test [FILE] [--json]        prove tests and run examples
   doctor [--json]             check the native toolchain
+  guide                       the language on one page
+  std [WORD]                  list or search the functions that every program can use
   --version, -V               print version
 Without FILE, use fire.toml and src/main.fire in the current directory.
 $profiles
@@ -94,7 +98,7 @@ locate() {
     [ -z "$pkgwork" ] || return 0
     # The name travels in the environment: awk -v would expand its backslashes.
     # shellcheck disable=SC2016 # $0 below is the awk record.
-    printf '%s\n' "$2" | LC_ALL=C name="$original_input" command -p awk '
+    printf '%s\n' "$2" | LC_ALL=C name="$original_input" second="${second-}" first="${first-}" command -p awk '
         FNR == NR {
             if (!said && sub(/^firec: byte /, "")) {
                 at = $0 + 0
@@ -114,10 +118,20 @@ locate() {
             gsub(/\t/, "    ", before)
             gsub(/\t/, "    ")
             sub(/\r$/, "")
-            printf "%s:%d:%d: %s\n  %s\n  %" (length(before) + 1) "s\n", ENVIRON["name"], FNR, column, said, $0, "^"
+            # Behind the program stands the library.
+            name = ENVIRON["name"]; line = FNR
+            if (ENVIRON["first"] != "" && line > ENVIRON["first"] + 0) { name = ENVIRON["second"]; line -= ENVIRON["first"] }
+            if ($0 == "#std") printf "%s: %s, at the end of the file\n", name, said
+            else printf "%s:%d:%d: %s\n  %s\n  %" (length(before) + 1) "s\n", name, line, column, said, $0, "^"
             exit
         }
         { seen += length($0) + 1 }' - "$1" >&2 || :
+    said=${2#*firec: byte }
+    at=${said%%:*}
+    case $at in ''|*[!0-9]*) return 0 ;; esac
+    said=${said#*: }
+    said=${said%%" (line "[0-9]*}
+    LC_ALL=C at=$at said=$said command -p awk -f "$root/std/help.awk" "$root/std/help.txt" "$root/std/builtins.txt" "$1" >&2 || :
 }
 # compile TEXT COMMAND [ARG ...]: run the compiler or the proof-cache helper on
 # TEXT. Its stdout stays ours; fd 3 is left for the helper's cache stats.
@@ -125,6 +139,7 @@ compile() {
     compiled=$1; shift
     proved=0
     { located=$("$@" < "$compiled" 2>&1 >&4); } 4>&1 || proved=$?
+    [ "$proved" = 0 ] || located=${located:-"the compiler ended with status $proved and no message; this is a bug in Fire"}
     locate "$compiled" "$located"
     return "$proved"
 }
@@ -133,6 +148,17 @@ load_project() {
     . "$root/bootstrap/project.sh"
 }
 pkgwork=
+stdwork=
+# add_std TEXT OUT: the program with the standard library behind the mark #std.
+# The compiler leaves out what the program does not use.
+add_std() {
+    [ -f "$root/std/std.fire" ] || fail "this copy of Fire is incomplete: $root/std/std.fire is missing"
+    { cat "$1"; printf '\n#std\n'; cat "$root/std/std.fire"; } > "$2"
+}
+clean_work() {
+    for dir in "$work" "$pkgwork" "$stdwork"; do [ -z "$dir" ] || rm -rf "$dir"; done
+}
+work=
 ensure_packages() {
     ensure_compiler
     helper=$root/.fire-build/firepkg
@@ -145,7 +171,7 @@ ensure_packages() {
 }
 new_work() {
     work=$(mktemp -d "$1/firec.XXXXXX")
-    trap 'rm -rf "$work"; if [ -n "$pkgwork" ]; then rm -rf "$pkgwork"; fi' EXIT
+    trap clean_work EXIT
     trap 'exit 1' INT TERM HUP
 }
 native_program() {
@@ -204,6 +230,9 @@ case $action in
     --version|-V) IFS= read -r version < "$root/VERSION"; printf 'fire %s\n' "$version"; exit ;;
     --help|-h) help; exit ;;
     help) help "${2:-}"; exit ;;
+    guide) [ $# = 1 ] || usage; cat "$root/std/guide.md"; exit ;;
+    std) [ $# -le 2 ] || usage
+        LC_ALL=C word=${2:-} command -p awk -f "$root/std/list.awk" "$root/std/std.fire" "$root/std/builtins.txt"; exit ;;
     lint|rules|port|transpile)
         command -v python3 >/dev/null || fail "$action requires Python 3.9+"
         # The native kit ships this same driver as both fire and firec.
@@ -381,6 +410,15 @@ if [ "${project:-no}" = yes ] && [ "$action" != fmt ] && { [ -e fire.lock ] || [
     input=$pkgwork/main.fire
     "$helper" compose "$input"
 fi
+program=$input
+case $action:$sys_mode in
+    fmt:*|test:*|*:yes) ;;
+    *)
+        new_work "${TMPDIR:-/tmp}"
+        stdwork=$work
+        add_std "$input" "$stdwork/main.fire"
+        input=$stdwork/main.fire ;;
+esac
 case $action in
     check|explain)
         if [ "$incremental" = yes ]; then
@@ -449,7 +487,7 @@ case $action in
                     if (has_eval) list = (list ? list ", " : "") "#eval (ambient)"
                     print (list ? list : "none")
                 }
-            ' < "$input")
+            ' < "$program")
         fi
         # Check nm itself before formatting. In POSIX sh a pipeline would
         # otherwise hide failures behind awk or sort and report an empty list.

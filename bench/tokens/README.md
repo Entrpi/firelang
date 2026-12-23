@@ -12,6 +12,7 @@ How many tokens does a model need until a small program is right, in Fire, Rust,
 4. The prompt is the same for every language and does not mention that tokens are counted.
 5. One model with one language is one run. The three models are called small, medium and large.
 6. Fire runs twice more: once **without documentation**, with only the files that `fire ainit` puts into a new project ("day 0"), and again after compiler changes. The other languages are in the training data of the models, Fire is not; that is a real disadvantage and not corrected for.
+7. The library, the guide and the help of the compiler were written after the first runs with Fire, so the twelve snippets are the set they were developed on. The number that counts for them is that of a **second set of twelve**, written by a model that saw only `snippets.py`. Its author was asked not to describe it, and nobody who works on Fire opened it before the measurement. The SHA-256 of that file is `e0e764e205c3270c43c1c926e074778c94670873a59f1455fc150fa1a58d72dc`; compiler, library and guide are those of the commit that adds this line.
 
 ## Not claimed
 

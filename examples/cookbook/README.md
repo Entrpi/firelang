@@ -1,6 +1,6 @@
 # Fire cookbook
 
-Six small blocks of code to copy into your own program. Each file has a header that lists its functions, limits and costs, then the block, then an example program. They need a Fire version after 0.0.3.12.
+Six small blocks of code to copy into your own program. The [standard library](../../std/std.fire) already has lists of numbers, merge sort and maps with texts as keys (`fire std`); take a block from here for number keys, for speed, or for what is missing there. Each file has a header that lists its functions, limits and costs, then the block, then an example program. They need a Fire version after 0.0.3.12.
 
 | File | What it is | Functions | Cost |
 |---|---|---|---|

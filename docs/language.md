@@ -51,12 +51,12 @@ The native compiler understands `library.member`, including namespaced refinemen
 ./fire -C halfkit pack
 ./fire ainit demo
 ./fire -C demo add ../halfkit/halfkit-0.1.0.firepkg
-# In demo/src/main.fire replace 42 with halfkit.half(84).
+# In demo/src/main.fire replace 6 * 7 with halfkit.half(84).
 ./fire -C demo pkg verify --json
 ./fire -C demo run
 ```
 
-`fire search TERM --json` searches the [registry](https://firelang.si/packages) by contract, source or name. Set `FIRE_REGISTRY=http://127.0.0.1:3000` for the local site. Review the source, then `fire add NAME@VERSION --sha256 HASH` in the project root. Add `--replace` to switch versions. `add` checks the exact SHA-256 of the source, proves each library in isolation, then checks main and each `tests/*.fire` with the proposed dependencies **before** replacing `fire.lock`. For example, a new `halfkit.half` that divides by three still satisfies its own upper-bound theorem, but the demo's `main() = 42` theorem blocks that upgrade. No install scripts, examples or tests execute during admission. Commit the self-contained lock; bare project `check`, `explain`, `test`, `build` and `run` consume it offline. Explicit-file commands do not include libraries.
+`fire search TERM --json` searches the [registry](https://firelang.si/packages) by contract, source or name. Set `FIRE_REGISTRY=http://127.0.0.1:3000` for the local site. Review the source, then `fire add NAME@VERSION --sha256 HASH` in the project root. Add `--replace` to switch versions. `add` checks the exact SHA-256 of the source, proves each library in isolation, then checks main and each `tests/*.fire` with the proposed dependencies **before** replacing `fire.lock`. For example, a new `halfkit.half` that divides by three still satisfies its own upper-bound theorem, but the demo's `answer() = 42` theorem blocks that upgrade. No install scripts, examples or tests execute during admission. Commit the self-contained lock; bare project `check`, `explain`, `test`, `build` and `run` consume it offline. Explicit-file commands do not include libraries.
 
 Use `fire pkg init NAME` for a lowercase namespace. Edit `fire.toml` (exact numeric version), `src/main.fire`, `description.txt` and `example.fire`. One self-contained ASCII source per library (32 KiB, no dependencies); include a pure total definition and a theorem, both qualified. `fire pack` checks the example too. `fire publish --dry-run` previews the public JSON. Sign in with Codegraff at [Fire Packages](https://firelang.si/packages#publish) for identity only. Confirm a file upload there or issue a package-specific Fire token (30 days; one active token per publisher). After review, inject `FIRE_PUBLISH_TOKEN` from a secret manager only for `fire publish --yes`. The command checks the current source again and publishes it to firelang.si only. Never put a credential in a prompt, manifest or repository. No raw native libraries, hooks or transitive resolution. Max 32 libraries and 256 KiB combined Fire input. Pins are not signatures. Review outside code and lock changes, and use an isolated environment: the compiler is not a sandbox and a proof only covers the stated properties.
 
@@ -84,9 +84,20 @@ def divide(a: u64, b: u64) : u64 throws [Zero]
 
 def half(a: u64) : u64 := divide(a, 2)
 def safe(a: u64, b: u64) : u64 := try divide(a, b) catch Zero then 0
+
+-- An error can carry a number, and a loop can throw.
+partial def digits(s: Bytes, i: u64, x: u64) : u64 throws [BadDigit(u64)] :=
+  if i >= len(s) then x
+  else if !isDigit(s[i]) then throw BadDigit(i)
+  else try digits(s, i + 1, x *% 10 +% (s[i] - '0'))
+
+partial def main() : u64 uses [Io] :=
+  let x := try digits("12x", 0, 0) catch BadDigit(k) then 100 + k % 100;
+  let y := try digits("12", 0, 0) catch _ then return eprint("no number\n");
+  print(push(pushNumber(byteBuf(0), x +% y), '\n'))
 ```
 
-The native compiler checks a closed list of up to 32 distinct error names per total definition returning `u64`, `bool`, `nat` or an owned `Buffer`. Borrowed views and slices still cannot escape. Put `throws` after `uses`, before contracts. `throw` is a return expression; `ensures` constrains successes only. A bare call must be proved unable to fail on that path, as in `half`. Otherwise use `try f(...)` with one `catch Name then expression` per handled case. At a return or `let x := try f(...); rest`, uncaught errors propagate only if declared by the caller. In the `let` form a handler replaces the whole continuation, not the value bound to `x`. A nested call cannot implicitly return from an arbitrary subexpression. Unknown or duplicate cases and unused error declarations are rejected. An inconclusive proof never excuses a missing case.
+The native compiler checks a closed list of up to 32 distinct error names per definition returning `u64`, `bool`, `nat` or an owned `Buffer`. Borrowed views and slices still cannot escape. An error declared as `Name(u64)` carries a number: `throw Name(x)`, and `catch Name(k) then ...` binds it. Such a definition returns `u64` or `bool`. Put `throws` after `uses`, before contracts. `throw` is a return expression; `ensures` constrains successes only. A bare call must be proved unable to fail on that path, as in `half`. Otherwise use `try f(...)` with one `catch Name then expression` per handled case. At a return or `let x := try f(...); rest`, uncaught errors propagate only if declared by the caller. A handler gives the value of the call: after `let x := try f(...) catch Bad then 0; rest`, `x` is 0 and `rest` runs. `catch Bad then return e` leaves the function with `e` instead. `catch _` handles every error without a handler of its own. (Up to 0.0.3.12 a handler in the `let` form always left the function; add `return` to keep that.) A nested call cannot implicitly return from an arbitrary subexpression. Unknown or duplicate cases and unused error declarations are rejected. An inconclusive proof never excuses a missing case.
 
 `defer cleanup; body` evaluates `body` once and then evaluates `cleanup` on success **or** a returned error, innermost first. For instance `let h := acquire(); defer release(h); use(borrow(h))` with an owned `Buffer` lets the checker reject transfers that would leave cleanup without its owner. `with lock(slot) do body` evaluates the key once and releases the slot mutex on either exit. It needs `uses [Lock]`. Neither construct unwinds a process crash or a fatal runtime error.
 
@@ -117,11 +128,11 @@ fire ainit hello
 cd hello
 fire check
 fire test
-fire run               # main() = 42
+fire run               # the answer is 42
 fire build --release   # target/release/hello or hello.exe
 ```
 
-`fire init [DIR]` creates `fire.toml`, `src/main.fire` and `tests/main.fire`. `fire ainit [DIR]` also writes `AGENTS.md`. Both default to the current directory and refuse to overwrite scaffold files. In a checkout without an installation, use `./fire ainit hello`, then `cd hello` and use `../fire` in place of `fire` (`..\firec.cmd` on Windows).
+`fire init [DIR]` creates `fire.toml`, `src/main.fire` and `tests/main.fire`. `fire ainit [DIR]` also writes `AGENTS.md`, with the language on one page (`fire guide`). Both default to the current directory and refuse to overwrite scaffold files. In a checkout without an installation, use `./fire ainit hello`, then `cd hello` and use `../fire` in place of `fire` (`..\firec.cmd` on Windows).
 
 ### Lint and rules
 
@@ -146,13 +157,29 @@ partial def find(b: Bytes, i: u64, c: u64) : u64
 - `requires` is the loop invariant. Fire proves it for the first call and for every recursive call, and may use it in the body. Here it makes `byteGet(b, i)` and `i + 1` safe without extra tests.
 - `ensures` states what holds **if the loop returns**. Fire proves it on each return path and may use it for the recursive calls on that path. Callers get it too: after `let i := find(b, 0, 58)`, the test `i < byteLen(b)` is enough for `byteGet(b, i)`. Without `ensures`, a caller knows nothing about the result.
 - State it for a returned buffer as well, such as `ensures byteBufLen(result) = n`. It saves the caller a length test.
+- A loop that throws is slower than one that does not (about 2 times in a loop over bytes), because the result travels with an error word. In a hot loop, return the place of the problem and throw outside.
 - A partial definition cannot be called in a contract or theorem, and one with a `MutByteBuf` or `MutStat` parameter cannot have `ensures`. Contracts cannot read the bytes of a `MutBytes`.
 
 A definition may be used above the place where it is defined; the order in the file does not matter. Definitions that call each other in a circle are rejected: write one `partial def` with a parameter that says which of them runs. A total definition cannot call a partial one, because the call might never return, so a function that calls a loop is a `partial def` too.
 
 A loop can take and return a `Buffer`, and can take a `View` or `Atomics`.
 
-A program that reads input is a loop too. See `examples/stdin.fire`, and the operation table in [the skill file](../web/public/skill.md). [`examples/cookbook`](../examples/cookbook) has an array, sorting, hash map, priority queue, ordered map and 128-bit arithmetic to copy.
+A program that reads input is a loop too. See [`examples/stdin.fire`](../examples/stdin.fire) and [`examples/lines.fire`](../examples/lines.fire). [`examples/cookbook`](../examples/cookbook) has an array, sorting, hash map, priority queue, ordered map and 128-bit arithmetic to copy.
+
+### Expressions, texts and the standard library
+
+`fire guide` prints the language on one page: [`std/guide.md`](../std/guide.md). The rules behind it:
+
+- The body of a definition is one expression. `let x := e; rest` binds a name, which may be a name that is in use: the new one hides the old one up to the end of `rest`. `let x: u64 := e; rest` checks the type too. `e; rest` runs `e` and goes on. It binds weaker than `if`, and inside the value of a `let` the first `;` ends that value: `let x := (print(s); 3); x`.
+- `"text"` is a `Bytes` and `'a'` is the number of one byte. `len(x)`, `x[i]` and `set(x, i, v)` work on every text and buffer, `x[i..j]` and `x[i..]` on texts. A `ByteBuf` with a name can be passed where `Bytes` is expected: it is lent for the call. So can the result of a call, `f(push(b, 1))`; it is freed after the call. That is not possible inside a branch of an argument, where a name is needed.
+- `+ - *` are proved to stay in range. `+% -% *%` wrap at 2^64. `& | ^ << >>` are the operators for `Bit.and`, `Bit.or`, `Bit.xor`, `Bit.shl` and `Bit.shr`, with the precedence of Rust; a shift distance is proved to be below 64.
+- `push`, `append` and `push64` do not ask for a proof that the buffer stays below 2^44 bytes. The runtime stops the program there, as it does when memory runs out.
+
+[`std/std.fire`](../std/std.fire) is the standard library, about 330 lines of checked Fire: input and output, numbers as text, search, lists of numbers, sorting, and maps from texts to numbers. Every program can use it without an import; `fire std` lists it. Fire checks and compiles only the functions that a program uses. A definition of your own with the same name wins, and `std.NAME` still means the one of the library. No function in it asks its caller for a proof. A place outside a text or a list reads as 0. Library packages and `--system` code do not get it. The hash of its maps is fixed, so someone who chooses the keys can make them slow.
+
+Changes after 0.0.3.12 that can affect old programs: a handler after `let` gives a value (add `return` to leave the function), and names of the library are known everywhere, so a misspelled name can mean one of them.
+
+An error of the compiler comes with its place and with help from [`std/help.txt`](../std/help.txt): what the message means, the names closest to an unknown one, and the type of the function in question. `fire check --json` has the same text in `diagnostic`.
 
 ### Owned buffers and parallel updates
 

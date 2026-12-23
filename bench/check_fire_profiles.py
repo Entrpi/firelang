@@ -30,7 +30,7 @@ NEGATIVE = {
                          'case.fire:2:27: cannot prove theorem\n  theorem t(n: u64) : n > 0 → id(n) = 0 := by decide\n'
                          + ' ' * 28 + '^'),
 }
-SYNTAX = {'zig_wrapping_add': ('#eval 18446744073709551615 +% 1', 'expected an expression')}
+SYNTAX = {'zig_saturating_add': ('#eval 18446744073709551615 +| 1', 'expected an expression')}
 # draw: Z3 5.5.0 segfaults on this division under its integer bit-vector tactic.
 CONTROL = """def inc(n: u64) : u64 requires n < 18446744073709551615 := n + 1
 #eval inc(3)

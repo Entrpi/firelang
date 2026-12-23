@@ -615,9 +615,9 @@ def open(path: Bytes) : u64 uses [Io] :=
 
 partial def run(fd: u64) : u64 uses [Io] :=
   let file := try Io.mapFile(fd)
-    catch Io.Denied then fail(lit("1brc: cannot read the file\n"))
-    catch Io.Invalid then fail(lit("1brc: cannot read the file\n"))
-    catch Io.Failure then fail(lit("1brc: cannot read the file\n"));
+    catch Io.Denied then return fail(lit("1brc: cannot read the file\n"))
+    catch Io.Invalid then return fail(lit("1brc: cannot read the file\n"))
+    catch Io.Failure then return fail(lit("1brc: cannot read the file\n"));
   solve(byteBufBytes(file))
 
 partial def main() : u64 uses [Cli, Io] :=

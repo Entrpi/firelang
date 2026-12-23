@@ -52,9 +52,9 @@ def run_target_variants(work, name, src, fn):
 
 CLI_PROGRAM = r'''def writeOut(s: Bytes) : u64 uses [Io] :=
   let wr := try Io.write(Io.stdout, s)
-            catch Io.Denied then 0
-            catch Io.Invalid then 0
-            catch Io.Failure then 0;
+            catch Io.Denied then return 0
+            catch Io.Invalid then return 0
+            catch Io.Failure then return 0;
   0
 
 def main() : u64 uses [Cli, Io] :=
@@ -80,9 +80,9 @@ def main() : u64 uses [Cli, Io] :=
 
 PARTIAL_CLI_PROGRAM = r'''partial def main() : u64 uses [Cli, Io] :=
   let wr := try Io.write(Io.stdout, lit("partial-ok\n"))
-            catch Io.Denied then 0
-            catch Io.Invalid then 0
-            catch Io.Failure then 0;
+            catch Io.Denied then return 0
+            catch Io.Invalid then return 0
+            catch Io.Failure then return 0;
   if Cli.argc() > 1 then 7 else 0
 '''
 
@@ -124,9 +124,9 @@ def test_cli_entrypoints(work):
 
 IO_DIR_PROGRAM = r'''def writeOut(s: Bytes) : u64 uses [Io] :=
   let wr := try Io.write(Io.stdout, s)
-            catch Io.Denied then 0
-            catch Io.Invalid then 0
-            catch Io.Failure then 0;
+            catch Io.Denied then return 0
+            catch Io.Invalid then return 0
+            catch Io.Failure then return 0;
   0
 
 def writeFd(fd: u64, s: Bytes) : u64 uses [Io] :=
@@ -163,19 +163,19 @@ def preadTry(fd: u64, dst: MutBytes, off: u64) : u64 uses [Io] :=
 def lstatKindTry(p: Bytes) : u64 uses [Io] :=
   let st := statNew();
   let ok := try Io.lstat(p, mutStat(st))
-            catch Io.Missing then 99
-            catch Io.Denied then 99
-            catch Io.Invalid then 99
-            catch Io.Failure then 99;
+            catch Io.Missing then return 99
+            catch Io.Denied then return 99
+            catch Io.Invalid then return 99
+            catch Io.Failure then return 99;
   statKind(st)
 
 def fstatatInfo(dirfd: u64, p: Bytes) : u64 uses [Io] :=
   let st := statNew();
   let ok := try Io.fstatat(dirfd, p, mutStat(st), Io.AT_SYMLINK_NOFOLLOW)
-            catch Io.Missing then 999999
-            catch Io.Denied then 999999
-            catch Io.Invalid then 999999
-            catch Io.Failure then 999999;
+            catch Io.Missing then return 999999
+            catch Io.Denied then return 999999
+            catch Io.Invalid then return 999999
+            catch Io.Failure then return 999999;
   let sz := if statSize(st) < 100000 then statSize(st) else 0;
   let sk := if statKind(st) < 100 then statKind(st) else 0;
   sk * 1000000 + sz
@@ -254,7 +254,7 @@ partial def main() : u64 uses [Cli, Io, Dir] :=
   let wn := writeFd(wfd, lit("hello-io-world!"));
   let tty := Io.isatty(wfd);
   let st := statNew();
-  let fs := try Io.fstat(wfd, mutStat(st)) catch Io.Invalid then 1 catch Io.Failure then 1;
+  let fs := try Io.fstat(wfd, mutStat(st)) catch Io.Invalid then return 1 catch Io.Failure then return 1;
   let l0 := writeLine(lit("fstat_size="), statSize(st));
   let l1 := writeLine(lit("fstat_kind="), statKind(st));
   let l2 := writeLine(lit("fstat_nlink="), statNlink(st));
@@ -350,9 +350,9 @@ def test_io_dir_stat(work):
 
 BYTEBUF_FLOAT_PROGRAM = r'''def writeOut(s: Bytes) : u64 uses [Io] :=
   let wr := try Io.write(Io.stdout, s)
-            catch Io.Denied then 0
-            catch Io.Invalid then 0
-            catch Io.Failure then 0;
+            catch Io.Denied then return 0
+            catch Io.Invalid then return 0
+            catch Io.Failure then return 0;
   0
 
 partial def byteFind(buf: Bytes, i: u64, stop: u64, target: u64) : u64 :=
@@ -615,10 +615,10 @@ NEGATIVE_CASES = [
      'def f(s: MutBytes) : u64 requires byteLen(s) >= 8 && byteGet64(s, 0) = 0 := 0',
      'byteGet on MutBytes cannot be used in contracts or theorems'),
     ('Io.mapFile missing catch',
-     'def main() : u64 uses [Io] := let b := try Io.mapFile(0) catch Io.Invalid then 0 catch Io.Failure then 0; byteBufLen(b)',
+     'def main() : u64 uses [Io] := let b := try Io.mapFile(0) catch Io.Invalid then return 0 catch Io.Failure then return 0; byteBufLen(b)',
      'Io.Denied'),
     ('Io.mapFile missing cap',
-     'def main() : u64 := let b := try Io.mapFile(0) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0; byteBufLen(b)',
+     'def main() : u64 := let b := try Io.mapFile(0) catch Io.Denied then return 0 catch Io.Invalid then return 0 catch Io.Failure then return 0; byteBufLen(b)',
      'requires uses [Io]'),
     ('Io.getcwd missing cap',
      'def main() : u64 := let b := byteBuf(0); try Io.getcwd(mutBuf(b)) catch Io.Invalid then 0 catch Io.Failure then 0',
@@ -720,9 +720,9 @@ def test_linux_cross_builds(work):
 
 WAVE3A_PROGRAM = r'''def writeOut(s: Bytes) : u64 uses [Io] :=
   let wr := try Io.write(Io.stdout, s)
-            catch Io.Denied then 0
-            catch Io.Invalid then 0
-            catch Io.Failure then 0;
+            catch Io.Denied then return 0
+            catch Io.Invalid then return 0
+            catch Io.Failure then return 0;
   0
 
 def sliceWordRoundtrip(b: MutBytes) : u64

@@ -20,7 +20,8 @@ TARGETS = ['linux-x64', 'macos-x64', 'windows-x64', 'linux-arm64', 'windows-arm6
 REFUSED = ('disk and lock services require POSIX', 'Files operations require', 'tool evaluations require', 'map evaluations require',
            'Metal services require macOS', 'POSIX mmap/disk services require')
 KNOWN = {('bench/hbench/18_mt_raytrace.fire', 'windows-x64'): 'more than 4080 bytes of stack'}
-NOT_RUN = {'files', 'crash_recovery', 'stdin'}       # they work on files or read input
+NOT_RUN = {'files', 'crash_recovery', 'stdin', 'lines'}       # they work on files or read input
+STD = b'\n#std\n' + (ROOT / 'std/std.fire').read_bytes()         # firec puts the library behind each program
 
 
 def compiled(source, *mode):
@@ -29,10 +30,10 @@ def compiled(source, *mode):
 
 def compile_all(path):
     """What went wrong with one program, as lines."""
-    source, name, first = path.read_bytes(), path.relative_to(ROOT).as_posix(), {}
+    plain, name, first = path.read_bytes(), path.relative_to(ROOT).as_posix(), {}
     for target in TARGETS:
-        r = compiled(source, '--' + target)
-        if r.returncode == 1 and compiled(source, '--' + target, '--system').returncode == 0:
+        r = compiled(plain + STD, '--' + target)
+        if r.returncode == 1 and compiled(plain, '--' + target, '--system').returncode == 0:
             continue
         if r.returncode:
             first[target] = r.stderr.decode(errors='replace').strip()[:200] if r.returncode > 0 else f'the compiler crashed ({r.returncode})'
@@ -70,7 +71,7 @@ def main():
     ran = 0
     with tempfile.TemporaryDirectory(prefix='fire-targets-') as d:
         for path in sorted((ROOT / 'examples').glob('*.fire')):
-            source = path.read_bytes()
+            source = path.read_bytes() + STD
             if path.stem in NOT_RUN or compiled(source).returncode:
                 continue
             want = output(source, Path(d), '--reference')

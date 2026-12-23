@@ -1,9 +1,9 @@
 -- GMP arithmetic for checked Fire. Nat values never become negative.
 partial def cgDigits(p:u64,i:u64,end:u64,n:u64):u64:=if i=end then n else if src(i)=95 then cgDigits(p,i+1,end,n)else let a:=sBt(p,n,src(i));cgDigits(p,i+1,end,n+1)
 -- Generated status constants have no decimal source span.
-partial def cgNatDecimal(p:u64,n:u64):u64:=let i:=if n<10 then 0 else cgNatDecimal(p,n/10);let a:=sBt(p,i,48+n%10);i+1
-partial def cgNatText(p:u64,t:u64):u64:=if ce(t+1)=0 then cgNatDecimal(p,aA(t))else cgDigits(p,pos(t),pos(t)+ce(t+1),0)
-partial def cgNumber(t:u64,dst:u64):u64:=if dst>=16384 then imm(dst-16384,aA(t))else if dst<4096 then let v:=imm(9,aA(t));aH(9,dst)else let a:=aE(0,dst);if!b5()&&ce(t+1)<20 then let b:=imm(1,aA(t));eXt("__gmpz_set_ui")else let c:=newBytes(ce(t+1)+21);let n:=cgNatText(c,t);let d:=literal(1,c,n);let e:=imm(2,10);eXt("__gmpz_set_str")
+partial def cgNDe(p:u64,n:u64):u64:=let i:=if n<10 then 0 else cgNDe(p,n/10);let a:=sBt(p,i,48+n%10);i+1
+partial def cgNatText(p:u64,t:u64):u64:=if ce(t+1)=0 then cgNDe(p,aA(t))else cgDigits(p,pos(t),pos(t)+ce(t+1),0)
+partial def cgNumber(t:u64,dst:u64):u64:=if dst>=16384 then imm(dst-16384,aA(t))else if dst<4096 then let v:=imm(9,aA(t));aH(9,dst)else let a:=aE(0,dst);if!b5()&&ce(t+1)<20 then let b:=imm(1,aA(t));eXt("__gmpz_set_ui")else let c:=neByt(ce(t+1)+21);let n:=cgNatText(c,t);let d:=literal(1,c,n);let e:=imm(2,10);eXt("__gmpz_set_str")
 -- A decimal literal shorter than 20 bytes fits unsigned long on LP64 only.
 -- Use GMP's *_ui entry points without allocating a temporary mpz_t.
 partial def cgSmallNat(e:u64):bool:=let b:=ce(e+3);!b5()&&ce(e)>=10&&ce(e)<=20&&ce(b)=1&&ce(b+6)=3&&ce(ce(b+1)+1)<20

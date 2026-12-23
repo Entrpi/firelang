@@ -1,0 +1,7 @@
+-- fire run builds and runs this program, fire test proves tests/main.fire.
+def answer() : u64 := 6 * 7
+
+partial def main() : u64 uses [Io] :=
+  let b := append(byteBuf(0), "the answer is ");
+  let b := pushNumber(b, answer());
+  print(push(b, '\n'))

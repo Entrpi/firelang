@@ -31,7 +31,7 @@ partial def nbFt(p:u64,ty:u64,skip:u64):u64 :=
 partial def nbFs(p:u64,arg:u64,op:u64,step:u64,skip:u64):u64 :=
  if p=0||arg=0 then 32 else
  let a:=ce(p+3);
- if a!=skip&&ce(p+1)=1&&neonIsStep(arg,a,op,step) then a else
+ if a!=skip&&ce(p+1)=1&&neISt(arg,a,op,step) then a else
  nbFs(ce(p+2),ce(arg+5),op,step,skip)
 
 partial def nbMg(e:u64,bufR:u64,iR:u64):bool :=
@@ -68,7 +68,7 @@ partial def nbFindLoop64(iR:u64):u64 :=
  let a:=pc();
  let l0:=emit(2906655009);
  let l1:=emit(2906722595);
- let c0:=neonQuad(1847626752,1,1,0,1,1,0,0);
+ let c0:=neQua(1847626752,1,1,0,1,1,0,0);
  let o0:=neonOp(1319115776,5,1,2);
  let o1:=neonOp(1319115776,6,3,4);
  let o2:=neonOp(1319115776,5,5,6);
@@ -147,7 +147,7 @@ partial def nbByteFind(d:u64,e:u64):bool :=
  let h:=ce(br+4);
  if ce(g)!=15||ce(h)!=6||ce(h+7)!=d then false else
  let iR:=nbFs(ce(d+2),ce(h+2),10,1,32);
- if iR>=8||!neonArgsKeep(ce(d+2),ce(h+2),iR,true) then false else
+ if iR>=8||!neAKe(ce(d+2),ce(h+2),iR,true) then false else
  let cl:=ce(g+2);
  let cr:=ce(g+3);
  let j:=if nIsP(cl)&&lRf(cl)!=iR&&lRf(cl)!=b then cl
@@ -156,7 +156,7 @@ partial def nbByteFind(d:u64,e:u64):bool :=
  let tR:=lRf(j);
  let ld:=if j=cl then cr else cl;
  let k:=if f=0 then nbMg(ld,b,iR)
-       else (neonIsLetRef(ld,f)&&nbMg(ce(f+2),b,iR));
+       else (neILR(ld,f)&&nbMg(ce(f+2),b,iR));
  if !k||tR>=8 then false else
  let s0:=if a=3 then 31 else nbFt(ce(d+2),1,iR);
  let s1:=if s0=tR then nbFt(ce(d+2),1,if s0>iR then s0 else iR) else s0;
@@ -171,9 +171,9 @@ partial def nbFind2Loop(iR:u64):u64 :=
  let e:=emit(2906722595);
  let f:=emit(2906670512);
  let g:=emit(2906738098);
- let ca:=neonQuad(1847626752,1,1,0,1,1,0,0);
- let cb:=neonQuad(1847626752,16,16,20,1,1,0,0);
- let ab:=neonQuad(1310727168,1,1,16,1,1,1,0);
+ let ca:=neQua(1847626752,1,1,0,1,1,0,0);
+ let cb:=neQua(1847626752,16,16,20,1,1,0,0);
+ let ab:=neQua(1310727168,1,1,16,1,1,1,0);
  let o0:=neonOp(1319115776,5,1,2);
  let o1:=neonOp(1319115776,6,3,4);
  let o2:=neonOp(1319115776,5,5,6);
@@ -259,7 +259,7 @@ def nbFind2(d:u64,e:u64,x:bool):u64 :=
  let b:=ce(br+4);
  if ce(b)!=6||ce(b+7)!=d then 0 else
  let iR:=nbFs(ce(d+2),ce(b+2),10,1,32);
- if !nbR(iR,x)||!neonArgsKeep(ce(d+2),ce(b+2),iR,true) then 0 else
+ if !nbR(iR,x)||!neAKe(ce(d+2),ce(b+2),iR,true) then 0 else
  let c:=ce(br+2);
  if ce(c)!=21 then 0 else
  let c0:=ce(c+2);
@@ -301,9 +301,9 @@ partial def nbFindEitherLoop64(iR:u64):u64 :=
  let a:=pc();
  let l0:=emit(2906655009);
  let l1:=emit(2906722595);
- let cb:=neonQuad(1847626752,16,1,20,1,1,0,0);
- let ca:=neonQuad(1847626752,1,1,0,1,1,0,0);
- let ob:=neonQuad(1319115776,1,1,16,1,1,1,0);
+ let cb:=neQua(1847626752,16,1,20,1,1,0,0);
+ let ca:=neQua(1847626752,1,1,0,1,1,0,0);
+ let ob:=neQua(1319115776,1,1,16,1,1,1,0);
  let o0:=neonOp(1319115776,5,1,2);
  let o1:=neonOp(1319115776,6,3,4);
  let o2:=neonOp(1319115776,5,5,6);
@@ -388,7 +388,7 @@ partial def nbByteFindEither(d:u64,e:u64):bool :=
  let h:=ce(br+4);
  if ce(g)!=22||ce(h)!=6||ce(h+7)!=d then false else
  let iR:=nbFs(ce(d+2),ce(h+2),10,1,32);
- if iR>=8||!neonArgsKeep(ce(d+2),ce(h+2),iR,true) then false else
+ if iR>=8||!neAKe(ce(d+2),ce(h+2),iR,true) then false else
  let c0:=ce(g+2);
  let c1:=ce(g+3);
  if ce(c0)!=15||ce(c1)!=15 then false else
@@ -401,9 +401,9 @@ partial def nbByteFindEither(d:u64,e:u64):bool :=
  let q:=lRf(n);
  if p>=8||q>=8||p=q||p=iR||q=iR||p=b||q=b then false else
  let i:=if f=0 then nbMg(m,b,iR)
-       else (neonIsLetRef(m,f)&&nbMg(ce(f+2),b,iR));
+       else (neILR(m,f)&&nbMg(ce(f+2),b,iR));
  let j:=if f=0 then nbMg(o,b,iR)
-       else neonIsLetRef(o,f);
+       else neILR(o,f);
  if !i||!j then false else
  let k:=if a=4 then 31 else nbFindStopOther(ce(d+2),iR,p,q);
  if (a=5&&k>=8)||!nbGuardStop(ce(e+2),iR,k,b) then false else
@@ -472,8 +472,8 @@ partial def nbCopyArgsOk(p:u64,arg:u64,sOffR:u64,dOffR:u64,nR:u64):bool :=
  if p=0 then arg=0 else
  if arg=0 then false else
  let r:=ce(p+3);
- let ok:=if r=sOffR||r=dOffR then neonIsStep(arg,r,10,1)
-      else if r=nR then neonIsStep(arg,r,11,1)
+ let ok:=if r=sOffR||r=dOffR then neISt(arg,r,10,1)
+      else if r=nR then neISt(arg,r,11,1)
       else nPr(arg,r);
  ok&&nbCopyArgsOk(ce(p+2),ce(arg+5),sOffR,dOffR,nR)
 
@@ -513,7 +513,7 @@ partial def nbByteCopy(d:u64,e:u64):bool :=
  let n:=nbCopyG(g,c,s,f,r,nR);
  if !nPr(o,r)||!n then false else
  let t:=if ce(a)=83 then nbMg(p,c,s)
-       else (neonIsLetRef(p,h)&&nbMg(a,c,s));
+       else (neILR(p,h)&&nbMg(a,c,s));
  if !t then false else
  nbEmitByteCopy(c,s,f,r,nR)
 

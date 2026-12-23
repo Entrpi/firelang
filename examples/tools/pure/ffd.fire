@@ -322,24 +322,24 @@ def readOnceSafe(fd: u64, dst: MutBytes) : u64 uses [Io] :=
 
 def fstatOk(fd: u64, out: MutStat) : bool uses [Io] :=
   let rc := try Io.fstat(fd, out)
-            catch Io.Invalid then false
-            catch Io.Failure then false;
+            catch Io.Invalid then return false
+            catch Io.Failure then return false;
   rc = 0
 
 def lstatOk(p: Bytes, out: MutStat) : bool uses [Io] :=
   let rc := try Io.lstat(p, out)
-            catch Io.Missing then false
-            catch Io.Denied then false
-            catch Io.Invalid then false
-            catch Io.Failure then false;
+            catch Io.Missing then return false
+            catch Io.Denied then return false
+            catch Io.Invalid then return false
+            catch Io.Failure then return false;
   rc = 0
 
 def fstatatOk(dfd: u64, p: Bytes, out: MutStat, flags: u64) : bool uses [Io] :=
   let rc := try Io.fstatat(dfd, p, out, flags)
-            catch Io.Missing then false
-            catch Io.Denied then false
-            catch Io.Invalid then false
-            catch Io.Failure then false;
+            catch Io.Missing then return false
+            catch Io.Denied then return false
+            catch Io.Invalid then return false
+            catch Io.Failure then return false;
   rc = 0
 
 def opendirSafe(p: Bytes) : u64 uses [Dir] :=
@@ -360,8 +360,8 @@ def dirfdSafe(d: u64) : u64 uses [Dir] :=
 
 def getcwdOk(dst: MutByteBuf) : bool uses [Io] :=
   let rc := try Io.getcwd(dst)
-            catch Io.Invalid then false
-            catch Io.Failure then false;
+            catch Io.Invalid then return false
+            catch Io.Failure then return false;
   rc = 0
 
 def readdirSafe(d: u64, out: MutByteBuf) : u64 uses [Dir] :=

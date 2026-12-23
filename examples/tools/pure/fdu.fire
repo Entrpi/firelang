@@ -122,14 +122,14 @@ def opendirSafe(path: Bytes) : u64 uses [Dir] :=
 
 def opendirNoFollow(path: Bytes) : u64 uses [Io, Dir] :=
   let fd := try Io.open(path, Io.O_RDONLY + Io.O_DIRECTORY + Io.O_NOFOLLOW, 0)
-            catch Io.Missing then 18446744073709551606
-            catch Io.Denied then 18446744073709551605
-            catch Io.Invalid then 18446744073709551604
-            catch Io.Failure then 18446744073709551603;
+            catch Io.Missing then return 18446744073709551606
+            catch Io.Denied then return 18446744073709551605
+            catch Io.Invalid then return 18446744073709551604
+            catch Io.Failure then return 18446744073709551603;
   if fd >= 18446744073709551600 then 18446744073709551615 - fd else
   let d := try Dir.fdopendir(fd)
-           catch Io.Invalid then 11
-           catch Io.Failure then 12;
+           catch Io.Invalid then return 11
+           catch Io.Failure then return 12;
   if d < 65536 then
     let c := try Io.close(fd) catch Io.Invalid then 0 catch Io.Failure then 0;
     d

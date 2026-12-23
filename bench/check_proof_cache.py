@@ -24,6 +24,7 @@ def test(folder):
         dest = folder / filename
         dest.parent.mkdir(mode=0o700, exist_ok=True)
         shutil.copy2(ROOT / filename, dest)
+    shutil.copytree(ROOT / 'std', folder / 'std')
     compiler = folder / '.fire-build/firec'
     database = compiler.parent / 'proof-cache/checks.sqlite3'
     project = folder / 'a project' / 'example'
@@ -146,12 +147,12 @@ def test(folder):
     payloads = '''def flag(x: u64) : bool throws [Absent] ensures result := if x = 0 then throw Absent else true
         def pred(n: nat) : nat throws [Underflow] ensures result + 1 = n := if n = 0 then throw Underflow else n - 1
         def make(n: u64) : Buffer throws [Empty] ensures len(result) = n := if n = 0 then throw Empty else buffer(n)
-        def read(n: u64) : u64 := let buf := try make(n) catch Empty then 7; get(buf, 0)
+        def read(n: u64) : u64 := let buf := try make(n) catch Empty then return 7; get(buf, 0)
         theorem payload(n: nat) : flag(1) && pred(n + 1) = n && read(0) = 7 := by decide'''
     warm(payloads, 5)
     check(payloads.replace('read(0) = 7', 'read(0) = 8'), 4, 1, 'cannot prove theorem')
     check(payloads.replace('pred(n + 1)', 'pred(n)'), 4, 1, 'unhandled error Underflow')
-    check(payloads.replace('then 7;', 'then 8;'), 3, 2, 'cannot prove theorem')
+    check(payloads.replace('return 7;', 'return 8;'), 3, 2, 'cannot prove theorem')
 
     # Each service result, even through a cached wrapper, is independently opaque.
     effects = '''def slot() : u64 := 1
@@ -169,9 +170,9 @@ def test(folder):
         def remove(path: View) : u64 uses [Disk.Write] throws [Disk.Missing, Disk.Interrupted, Disk.Failure]
           := try Disk.remove(path)
         def size(path: View) : u64 uses [Disk.Read] := let buf := try fetch(path)
-          catch Disk.Missing then 0 catch Disk.Interrupted then 1 catch Disk.Failure then 2; len(buf)'''
+          catch Disk.Missing then return 0 catch Disk.Interrupted then return 1 catch Disk.Failure then return 2; len(buf)'''
     warm(files, 4)
-    check(files.replace('catch Disk.Missing then 0 ', ''), 3, 1, 'unhandled error Disk.Missing')
+    check(files.replace('catch Disk.Missing then return 0 ', ''), 3, 1, 'unhandled error Disk.Missing')
     check(files + '\ndef readSize() : u64 uses [Disk.Read] := let p := bytes("test"); size(borrow(p))', 4, 1)
 
     # A mixed program changes the solver prelude once, not on each service call.

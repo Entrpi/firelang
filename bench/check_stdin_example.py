@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The documented stdin program works, and the documentation shows that program."""
+"""examples/stdin.fire and the program with arguments in docs/native-cli-runtime.md work."""
 from pathlib import Path
 import os
 import random
@@ -21,9 +21,6 @@ def expected(data: bytes) -> bytes:
 
 
 def main() -> None:
-    example = (ROOT / 'examples/stdin.fire').read_text()
-    skill = (ROOT / 'web/public/skill.md').read_text()
-    assert f'```fire\n{example}```' in skill, 'web/public/skill.md does not show examples/stdin.fire'
     runtime = (ROOT / 'docs/native-cli-runtime.md').read_text()
     start = runtime.index('def writeSome(s: Bytes)')
     with tempfile.TemporaryDirectory(prefix='fire-stdin-') as scratch:

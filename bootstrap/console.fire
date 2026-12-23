@@ -2,7 +2,7 @@
 -- imported printf stub otherwise costs a full 16 KiB Mach-O GOT page.
 -- Keep stdio for the entire program if any evaluation needs it: mixing
 -- buffered and unbuffered stdout could reorder effects or map output.
-partial def wordConsole(d:u64):bool:=if ce(112)!=0||ce(113)!=0||ce(114)!=0||ce(115)!=0||ce(118)!=0 then false else if d=0 then true else if ce(d)=4&&(ce(d+13)!=0||ce(d+3)!=1)then false else if ce(d)!=4&&ce(d+15)!=0 then false else wordConsole(ce(d+7))
+partial def woCon(d:u64):bool:=if ce(112)!=0||ce(113)!=0||ce(114)!=0||ce(115)!=0||ce(118)!=0 then false else if d=0 then true else if ce(d)=4&&(ce(d+13)!=0||ce(d+3)!=1)then false else if ce(d)!=4&&ce(d+15)!=0 then false else woCon(ce(d+7))
 -- write(1, x1, x2) on Darwin. Retry EINTR and short writes. Scratch x9/x10
 -- keep the remaining slice across the trap. No calls into the C runtime.
 partial def consoleWrite():u64:=let c:=mRg(9,1);let d:=mRg(10,2);let e:=mRg(1,9);let f:=mRg(2,10);let g:=imm(0,1);let h:=imm(16,4);
@@ -49,4 +49,4 @@ let l:=emit(3053453152);
 let m:=emit(3405840514);let n:=emit(0);let o:=aE(30,8);
 -- add sp,sp,#48
 let t:=emit(2432746495);let u:=emit(3596551104);let p:=armCall(d,pc());let q:=armCall(n,pc());consoleWrite()
-partial def consolePrint(value:u64,start:u64,bytes:u64):u64:=let a:=newBytes(bytes+4);let b:=sys_memcpy(a,source()+start,bytes);let c:=sys_memcpy(a+bytes," = ",3);let f:=aE(0,value);let d:=literal(1,a,bytes+3);let e:=imm(2,bytes+3);armCall(emit(0),ce(207)-1)
+partial def consolePrint(value:u64,start:u64,bytes:u64):u64:=let a:=neByt(bytes+4);let b:=sys_memcpy(a,source()+start,bytes);let c:=sys_memcpy(a+bytes," = ",3);let f:=aE(0,value);let d:=literal(1,a,bytes+3);let e:=imm(2,bytes+3);armCall(emit(0),ce(207)-1)
