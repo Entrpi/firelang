@@ -23,7 +23,7 @@
 enum { FIRE_VREG = 1, FIRE_VDIR = 2, FIRE_VLNK = 5 }; /* documented fsobj_type_t values from getattrlist(2) */
 #endif
 
-enum { DIR_CHUNK = 64, DIR_CHUNKS = 1024, BULK_CAP = 65536 };
+enum { DIR_CHUNK = 64, DIR_CHUNKS = 1024, BULK_CAP = 65536, POOL_CAP = 131072 };
 /* One slot per descriptor, so threads on different descriptors never contend. `own` is the stream that dir_readnames
    made and fire_os_close closes. */
 typedef struct { pthread_mutex_t lock; DIR *dp, *own; uint32_t gen; } DirSlot;
@@ -62,9 +62,15 @@ static uint64_t path_to_cstr(const FireBytes *path, char out[4096]) {
 }
 static void buf_ensure_cap(FireByteBuf *b, uint64_t need) {
     if (need > FIRE_OS_MAX_BYTES) os_fatal("ByteBuf capacity overflow");
-    if (need <= b->cap && !b->error) return;
+    if (need <= b->cap) return; /* `error` is the size of a mapping; one of a file has no capacity */
     uint64_t want = (b->error && b->len > need) ? b->len : need, cap = b->cap ? b->cap : 64;
     while (cap < want) cap = (cap <= FIRE_OS_MAX_BYTES / 2) ? cap * 2 : FIRE_OS_MAX_BYTES;
+#ifdef MREMAP_MAYMOVE
+    if (b->error && b->cap) {
+        if ((b->data = mremap(b->data, (size_t)b->error, (size_t)cap, MREMAP_MAYMOVE)) == MAP_FAILED) os_fatal("cannot grow ByteBuf");
+        b->cap = b->error = cap; return;
+    }
+#endif
     uint8_t *p = b->error ? malloc((size_t)cap) : realloc(b->data, (size_t)cap);
     if (!p) os_fatal("cannot grow ByteBuf");
     if (b->error) { if (b->len) memcpy(p, b->data, (size_t)b->len); munmap(b->data, (size_t)b->error); b->error = 0; }
@@ -95,16 +101,16 @@ _Noreturn void fire_os_exit(uint64_t code) { /* the first call ends the process,
 }
 
 /* ByteBuf */
-typedef struct { FireByteBuf *b[8]; uint32_t n; } BufPool;
+typedef struct BufPool { FireByteBuf *b[8]; uint32_t n; struct BufPool *next; } BufPool;
 static _Thread_local BufPool *g_pool;
-static pthread_key_t g_pool_key;
-static pthread_once_t g_pool_once = PTHREAD_ONCE_INIT;
-static void pool_drain(void *p) { BufPool *pl = p; while (pl->n) { FireByteBuf *b = pl->b[--pl->n]; free(b->data); free(b); } free(pl); }
-static void pool_key(void) { if (pthread_key_create(&g_pool_key, pool_drain)) os_fatal("cannot create thread key"); }
-static BufPool *pool_open(void) { /* the key frees a worker's spare buffers when its thread ends */
-    BufPool *pl = calloc(1, sizeof(*pl)); pthread_once(&g_pool_once, pool_key);
-    if (!pl || pthread_setspecific(g_pool_key, pl)) os_fatal("cannot allocate buffer pool");
-    return (g_pool = pl);
+/* The key hands the pool of a thread that ends to the next that starts: unmapping it would interrupt all that still run. */
+static struct { pthread_mutex_t lock; pthread_key_t key; int made; BufPool *spare; } g_pools = { .lock = PTHREAD_MUTEX_INITIALIZER };
+static void pool_end(void *p) { BufPool *pl = p; g_pool = NULL; pthread_mutex_lock(&g_pools.lock); pl->next = g_pools.spare; g_pools.spare = pl; pthread_mutex_unlock(&g_pools.lock); }
+static BufPool *pool_open(void) {
+    pthread_mutex_lock(&g_pools.lock); BufPool *pl = g_pools.spare ? g_pools.spare : calloc(1, sizeof(*pl));
+    if (!g_pools.made) g_pools.made = !pthread_key_create(&g_pools.key, pool_end);
+    if (!pl || !g_pools.made || pthread_setspecific(g_pools.key, pl)) os_fatal("cannot allocate buffer pool");
+    g_pools.spare = pl->next; pthread_mutex_unlock(&g_pools.lock); return (g_pool = pl);
 }
 static inline BufPool *pool(void) { return g_pool ? g_pool : pool_open(); }
 FireByteBuf *fire_os_buf_fill(uint64_t len, uint64_t v) {
@@ -113,6 +119,13 @@ FireByteBuf *fire_os_buf_fill(uint64_t len, uint64_t v) {
     if (!b) os_fatal("cannot allocate ByteBuf");
     b->len = b->error = 0; v &= 0xffU;
     if (len > BULK_CAP && !v) { /* zero pages that take no memory before they are used */
+#ifdef MREMAP_MAYMOVE /* the largest come from the kernel itself: some C libraries clear even fresh pages in calloc */
+        if (len >= 1ULL << 25) {
+            if ((b->data = mmap(NULL, (size_t)len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) == MAP_FAILED) os_fatal("cannot allocate ByteBuf data");
+            if (len >= 1ULL << 28) madvise(b->data, (size_t)len, MADV_HUGEPAGE); /* advice: far fewer page faults and TLB misses */
+            b->error = len;
+        } else
+#endif
         if (!(b->data = calloc(1, (size_t)len))) os_fatal("cannot allocate ByteBuf data");
         b->cap = len;
     } else if (len > 0) { buf_ensure_cap(b, len); memset(b->data, (int)v, (size_t)len); }
@@ -135,7 +148,7 @@ FireByteBuf *fire_os_buf_trunc(FireByteBuf *b, uint64_t n) { if (!b || n > b->le
 uint64_t fire_os_buf_free(FireByteBuf *b) {
     if (!b) return 0;
     BufPool *pl = pool();
-    if (!b->error && b->cap > 0 && b->cap <= BULK_CAP && pl->n < 8) { pl->b[pl->n++] = b; return 0; }
+    if (!b->error && b->cap > 0 && b->cap <= POOL_CAP && pl->n < 8) { pl->b[pl->n++] = b; return 0; }
     if (b->error) munmap(b->data, (size_t)b->error); else free(b->data);
     free(b); return 0;
 }
@@ -400,7 +413,7 @@ FireBuffer *fire_os_dir_readnames(uint64_t fd, FireByteBuf *dst) {
     uint64_t count = 0; int err = 0; const struct dirent *de;
 #ifdef __linux__
     for (long got = 1; got > 0;) { /* packed in place, since no record gets longer; 8 bytes are left to read past the last */
-        buf_ensure_cap(dst, dst->len + 32768); uint8_t *in = dst->data + dst->len, *out = in, *end = in;
+        buf_ensure_cap(dst, dst->len + (dst->len ? 32768 : BULK_CAP)); uint8_t *in = dst->data + dst->len, *out = in, *end = in;
         if ((got = syscall(SYS_getdents64, (int)fd, in, 32760)) < 0) err = errno; else end += got;
         while (in < end) {
             de = (void *)in; const char *s = de->d_name; uint64_t tag = de->d_type, n = 0, w, z; in += de->d_reclen;
@@ -416,16 +429,16 @@ FireBuffer *fire_os_dir_readnames(uint64_t fd, FireByteBuf *dst) {
     }
 #else
     /* The stream stays until fire_os_close: it cannot be closed without the descriptor. */
-    DirSlot *s = dir_slot((int)fd, 1); if (!s) return make_pair(0, FIRE_OS_ERR_FAILURE);
-    pthread_mutex_lock(&s->lock); if (!s->dp && !s->own) s->own = fdopendir((int)fd);
-    DIR *dp = s->dp ? s->dp : s->own;
-    while (dp && (errno = 0, de = readdir(dp))) {
-        uint64_t n = de->d_namlen, tag = n << 8 | de->d_type, zero = 0, size = 8 + ((n + 7) & ~7ULL);
-        if (n == 0 || is_dot(de->d_name, n)) continue;
-        buf_ensure_cap(dst, dst->len + size); uint8_t *out = dst->data + dst->len; dst->len += size; ++count;
-        memcpy(out, &tag, 8); memcpy(out + size - 8, &zero, 8); memcpy(out + 8, de->d_name, n);
+    DirSlot *slot = dir_slot((int)fd, 1); if (!slot) return make_pair(0, FIRE_OS_ERR_FAILURE); else pthread_mutex_lock(&slot->lock);
+    DIR *dp = slot->dp ? slot->dp : slot->own ? slot->own : (slot->own = fdopendir((int)fd)); int *e = &errno; /* a call per directory, not per name */
+    while (dp && (*e = 0, de = readdir(dp))) {
+        const uint64_t n = de->d_namlen, tag = n << 8 | de->d_type; const char *s = (const char *)de + offsetof(struct dirent, d_name);
+        if (n == 0 || is_dot(s, n)) continue; else if (dst->cap - dst->len < n + 15) buf_ensure_cap(dst, dst->len + BULK_CAP);
+        uint8_t *out = dst->data + dst->len; uint64_t w; dst->len += 8 + ((n + 7) & ~7ULL); ++count; memcpy(out, &tag, 8);
+        for (uint64_t i = 0; i + 8 < n; i += 8) memcpy(out + 8 + i, s + i, 8); /* then the last 1 to 8 bytes: other fields precede a short name */
+        memcpy(&w, s + n - 8, 8); w >>= 56 - (n - 1) % 8 * 8; memcpy(out + 8 + (n - 1) / 8 * 8, &w, 8);
     }
-    err = errno; pthread_mutex_unlock(&s->lock);
+    err = errno; pthread_mutex_unlock(&slot->lock);
 #endif
     return err ? make_pair(0, clamp_err(map_errno(err), 0, 0)) : make_pair(count, 0);
 }

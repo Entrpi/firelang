@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -113,6 +114,28 @@ static void test_cli(void) {
     int st = 0;
     CHECK(waitpid(pid, &st, 0) == pid);
     CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 42);
+}
+
+/* a large buffer of zeros takes memory only where it is written, also with a C library whose calloc clears fresh pages */
+static long page_faults(void) { struct rusage u; CHECK(getrusage(RUSAGE_SELF, &u) == 0); return u.ru_minflt; }
+static void test_bytebuf_large(void) {
+    enum { MIB = 1 << 20 };
+    for (uint64_t n = 31ULL * MIB; n <= 300ULL * MIB; n += 89ULL * MIB + 1) { /* 31, 120, 209 and 298 MiB */
+        long before = page_faults(); FireByteBuf *b = fire_os_buf_alloc(n);
+        CHECK(fire_os_buf_len(b) == n && fire_os_buf_cap(b) >= n);
+        for (uint64_t k = 0; k < n; k += 13ULL * MIB + 7) CHECK(fire_os_buf_get(b, k) == 0);
+        CHECK(n < 32ULL * MIB || page_faults() - before < 2000); /* 120 MiB have 30,720 pages of 4 KiB */
+        b = fire_os_buf_set(fire_os_buf_set(b, 0, 1), n - 1, 2);
+        CHECK(fire_os_buf_reserve(b, n) == b && fire_os_buf_get(b, 0) == 1); /* nothing to do */
+        b = fire_os_buf_push(b, 3); /* grows: the content moves, what is behind it is still zero */
+        CHECK(fire_os_buf_len(b) == n + 1 && fire_os_buf_cap(b) > n);
+        CHECK(fire_os_buf_get(b, 0) == 1 && fire_os_buf_get(b, n - 1) == 2 && fire_os_buf_get(b, n) == 3);
+        b = fire_os_buf_grow(fire_os_buf_trunc(b, n - 1), n + 9);
+        for (uint64_t k = n - 1; k < n + 9; ++k) CHECK(fire_os_buf_get(b, k) == 0);
+        b = fire_os_buf_reserve(b, 2 * n + 4097);
+        CHECK(fire_os_buf_cap(b) >= 2 * n + 4097 && fire_os_buf_len(b) == n + 9 && fire_os_buf_get(b, 0) == 1 && fire_os_buf_get(b, n / 2) == 0);
+        CHECK(fire_os_buf_free(b) == 0);
+    }
 }
 
 static void test_bytebuf(void) {
@@ -473,7 +496,7 @@ static void *stream_worker(void *arg) {
         expect_err(fire_os_readdir(handle + (UINT64_C(1) << 40), name), FIRE_OS_ERR_INVALID);
         stale = handle;
     }
-    CHECK(fire_os_buf_free(name) == 0); /* the thread's pool frees it at exit */
+    CHECK(fire_os_buf_free(name) == 0); /* the thread's pool keeps it for the next thread */
     return NULL;
 }
 
@@ -849,6 +872,7 @@ int main(void) {
     CHECK(root != NULL);
 
     test_cli();
+    test_bytebuf_large();
     test_bytebuf();
     test_float();
     test_float_parse_parity();
