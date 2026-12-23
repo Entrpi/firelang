@@ -169,6 +169,13 @@ void fire_metal_track(FireMetalCtx *c, id<MTLAllocation> object) API_AVAILABLE(m
 void fire_metal_retire(FireMetalCtx *c, id<MTLAllocation> object) API_AVAILABLE(macos(26.0));
 void fire_metal_flush_residency(FireMetalCtx *c) API_AVAILABLE(macos(26.0));
 
+// sys_metal_core.m
+uint64_t fire_metal_mark_timestamp(FireMetalCtx *c, unsigned index) API_AVAILABLE(macos(26.0));
+
+// sys_metal_buf.m
+FireMetalCtx *fire_metal_get_buf_ctx(uint64_t ctx, uint64_t buf_h, uint64_t off, uint64_t need) API_AVAILABLE(macos(26.0));
+void fire_metal_stage_dispatch(FireMetalCtx *c, uint64_t pso_h, const void *params, size_t params_len) API_AVAILABLE(macos(26.0));
+
 // sys_metal_src.m: the text with its quoted includes in place, or nil after setting the error.
 NSString *fire_metal_expand_includes(NSString *path, NSString *text);
 

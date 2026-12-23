@@ -158,7 +158,11 @@ uint64_t fire_sys_metal_sync(uint64_t ctx) {
 
 // One heap per context. Never reuse or resolve a slot while GPU writes are in
 // flight, including across automatic command-buffer commits from ring rollover.
-static uint64_t mark_timestamp(FireMetalCtx *c, unsigned index) API_AVAILABLE(macos(26.0)) {
+uint64_t fire_metal_mark_timestamp(FireMetalCtx *c, unsigned index) API_AVAILABLE(macos(26.0)) {
+    if (index >= FIRE_METAL_TIMESTAMPS) {
+        fire_metal_set_err("Timestamp slot out of range");
+        return 0;
+    }
     @autoreleasepool {
         uint64_t bit = UINT64_C(1) << index;
         if (c->pending_timestamps & bit) {
@@ -221,7 +225,7 @@ uint64_t fire_sys_metal_stat(uint64_t ctx, uint64_t which) {
         if (which == 6) return (uint64_t)fire_metal_commit(c);
         if (which == 7) return fire_metal_finished(c) >= c->seq ? 1u : 0u;
         if (which == 8) return c->indirect_dispatches;
-        if (which >= 64 && which < 128) return mark_timestamp(c, (unsigned)which - 64);
+        if (which >= 64 && which < 128) return fire_metal_mark_timestamp(c, (unsigned)which - 64);
         if (which >= 128 && which < 192) return timestamp_ns(c, (unsigned)which - 128);
     }
     return 0;

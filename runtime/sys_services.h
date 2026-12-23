@@ -143,6 +143,8 @@ uint64_t fire_sys_metal_tex_alloc(uint64_t ctx, uint64_t w, uint64_t h, uint64_t
 uint64_t fire_sys_metal_tex_upload(uint64_t ctx, uint64_t tex_h, uint64_t src_h, uint64_t src_off, uint64_t bytes);
 uint64_t fire_sys_metal_dyn_build(uint64_t ctx, uint64_t store, uint64_t off);
 uint64_t fire_sys_metal_dyn_update(uint64_t ctx, uint64_t accel_h, uint64_t store, uint64_t off, uint64_t rebuild);
+uint64_t fire_sys_metal_alloc_fast(uint64_t ctx, uint64_t bytes);
+uint64_t fire_sys_metal_exec_batch(uint64_t ctx, uint64_t store_h, uint64_t byte_off, uint64_t cmd_count);
 
 #ifdef __cplusplus
 }
