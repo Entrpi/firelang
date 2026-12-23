@@ -4,7 +4,9 @@
 partial def zh(i:u64,r:u64,f:u64,e:bool):u64:=let a:=if aP()&&i>=4 then i+2 else bB(i);let c:=64+r/8*4+a/8;let b:=if c=64 then 0 else a7(c);let d:=if e then a7(15)else 0;a3(f,r%8*8+4,(if i<4 then 88 else 24)+a%8)
 -- MOVZX for one lane, MOVDQU or MOVQ for eight. Only byte equality can
 -- compare before widening. XMM5 is zero throughout the vector loop.
-partial def aG(d:u64,c:u64,b:u64):u64:=let a:=a7(102);a3(15,d,192+c*8+b)
+-- <op d> xmm c, xmm b (66 0F). While cell(10) is 1 it is the VEX form on 32-byte
+-- vectors with c as the first operand too; MOVDQA and PMOVMSKB have only two.
+partial def aG(d:u64,c:u64,b:u64):u64:=let a:=if cell(10)=1 then a3(197,(if c<8 then 133 else 5)+8*(if d=111||d=215 then 15 else 15-c),d)else a7(102)+(if c<8 then 0 else a7(68))+bA(15,d);a7(192+c%8*8+b)
 -- punpcklbw
 partial def zb(i:u64,r:u64,c:bool,d:bool):u64:=if!c then zh(i,r,if i<4 then 183 else 182,true)else let a:=a7(243);let b:=zh(i,r,if i<4 then 111 else 126,true);if i<4||d then 0 else aG(96,r,5)
 -- Compare a = b or a > b, optionally negated. A lone input in the sum
