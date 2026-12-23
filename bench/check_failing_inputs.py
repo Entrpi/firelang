@@ -296,6 +296,20 @@ def launcher():
             if r.returncode != 1 or re.sub(r'(?m)^proof cache: .*\n', '', r.stderr) != want:
                 return f'{args[0]} {args[1]}: {r}'
         r = subprocess.run([str(ROOT / 'firec'), 'check', '--json', str(path)], capture_output=True, text=True, timeout=120)
+        # A copy of the launcher with a compiler that leaves a busy worker behind.
+        copy = Path(tmp) / 'copy'
+        (copy / '.fire-build').mkdir(parents=True)
+        (copy / 'firec').write_bytes((ROOT / 'firec').read_bytes())
+        for name in ('bootstrap', 'runtime'):
+            (copy / name).symlink_to(ROOT / name)
+        compiler = copy / '.fire-build/firec'
+        compiler.write_text('#!/bin/sh\nsleep 25 < /dev/null > /dev/null 2>&1 &\necho "firec: a failure" >&2\nexit 1\n')
+        compiler.chmod(0o700)
+        for action in ('check', 'build', 'axioms'):
+            start = time.monotonic()
+            late = subprocess.run(['/bin/sh', str(copy / 'firec'), action, str(path)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+            if late.returncode != 1 or late.stderr != 'firec: a failure\n' or time.monotonic() - start > 15:
+                return f'{action} waits for a worker: {late}'
     return None if r.returncode == 1 and '"ok":false' in r.stdout and 'broken: f, line 1' in r.stdout else f'json: {r}'
 
 

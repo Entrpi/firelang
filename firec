@@ -132,9 +132,13 @@ explained() { # SOURCE COMMAND [OPTION ...]
     code=$1
     shift
     status=0
-    { message=$("$@" < "$code" 2>&1 >&4); } 4>&1 || status=$?
-    [ "$status" = 0 ] || { explain_failure "$code" "$message"; return "$status"; }
-    [ -z "$message" ] || explain_checks "$code" "$message"
+    # A proof worker may outlive a failure. It must not keep this output open.
+    { message=$("$@" < "$code" 2>&1 >&4 4>&-); } 4>&1 || status=$?
+    outcome "$code" "$status" "$message"
+}
+outcome() { # SOURCE STATUS MESSAGE
+    [ "$2" = 0 ] || { explain_failure "$1" "$3"; return "$2"; }
+    [ -z "$3" ] || explain_checks "$1" "$3"
 }
 # A promise with "checks" is not proved. Say so in every build, but not each time a program runs.
 # A check also tries inputs, so that a wrong promise is seen before it runs.
@@ -157,12 +161,15 @@ native_program() {
     elif [ "$use_driver_link" = cold ]; then
         # Without an existing executable there is nothing to look up. Prove
         # the source while discovering the compiler, SDK and cache settings.
-        compile "$1" > "$work/main.o" &
+        # A plain command, so that an interrupt stops the compiler itself.
+        "$compiler" < "$1" > "$work/main.o" 2> "$work/message" &
         proof_pid=$!
         trap 'kill "$proof_pid" 2>/dev/null || :; wait "$proof_pid" || :; exit 1' INT TERM HUP
         cache_setup "$1"
-        wait "$proof_pid"
+        status=0
+        wait "$proof_pid" || status=$?
         trap 'exit 1' INT TERM HUP
+        outcome "$1" "$status" "$(cat "$work/message")"
     else
         compile "$1" > "$work/main.o"
     fi
