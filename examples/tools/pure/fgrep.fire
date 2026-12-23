@@ -2134,7 +2134,7 @@ partial def escapeAtom(a: MutBytes, d: u64) : u64
   else if d = 119 || d = 87 then namedSet(a, 13, d = 87)
   else if d = 115 || d = 83 then namedSet(a, 6, d = 83)
   else if d = 60 || d = 62 || d = 98 || d = 66 then (
-    let u := byteSet64(a, P_REGEX(), 1);
+    let u := if byteGet64(a, O_UTF8()) != 0 then byteSet64(a, P_REGEX(), 1) else 0;
     mk(a, T_ASSERT(), if d = 60 then A_WBEG() else if d = 62 then A_WEND() else if d = 98 then A_EDGE() else A_INNER(), 0)
   )
   else if d = 96 then mk(a, T_ASSERT(), A_BOL(), 0)
