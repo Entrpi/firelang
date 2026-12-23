@@ -24,9 +24,9 @@ enum { FIRE_VREG = 1, FIRE_VDIR = 2, FIRE_VLNK = 5 }; /* documented fsobj_type_t
 #endif
 
 enum { DIR_CHUNK = 64, DIR_CHUNKS = 1024, BULK_CAP = 65536, POOL_CAP = 131072 };
-/* One slot per descriptor, so threads on different descriptors never contend. `own` is the stream that dir_readnames
-   made and fire_os_close closes. */
-typedef struct { pthread_mutex_t lock; _Atomic(DIR *) dp, own; uint32_t gen; } DirSlot;
+/* One slot per descriptor, and 128 bytes, a cache line on macOS, for each, so threads on different descriptors never
+   contend. `own` is the stream that dir_readnames made and fire_os_close closes. */
+typedef struct { pthread_mutex_t lock; _Atomic(DIR *) dp, own; uint32_t gen; char apart[124 - sizeof(pthread_mutex_t) - 2 * sizeof(DIR *)]; } DirSlot;
 static uint64_t g_argc;
 static const char *const *g_argv;
 static DirSlot *g_dir_chunks[DIR_CHUNKS];
