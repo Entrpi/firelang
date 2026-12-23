@@ -75,6 +75,8 @@ EXAMPLES = {
     'error': ('def g(x: u64) : u64 throws [Odd]\n:= if x % 2 = 1 then throw Odd else x\n' + f('x: u64', NONE, 'g(x)'), ['x = 1', 'fails with Odd']),
     'refined type': ('type Digit := u64 where self < 10\n' + f('x: u64', '', 'x / 10', 'Digit'), ['x = 100', 'but the result is 10']),
     'steers to rare inputs': (f('a: u64, b: u64, c: u64', 'requires a < 1000000 && b < 1000000 && c < 1000 && a * 3 = b + 8 && b = c * c && c > 100 && c % 3 = 1\n  ensures result != a', 'a'), ['but the result is']),
+    'through a call with bindings': ('def at(b: Bytes, i: u64) : u64\n:= let n := byteLen(b); let j := i + 0; let k := (if j < n then byteGet(b, j) else 0); let l := (if k > 3 then k else 0); l * 2\n'
+                                     + f('b: Bytes, i: u64', 'requires i < 1000', 'if at(b, i) = 14 && at(b, i + 1) = 200 then at(b, i + 2) - 9 else 1'), ['would be negative: 0 - 9']),
     'long input': (f('b: Bytes', 'requires byteLen(b) = 100 && byteGet(b, 50) = 200\n  ensures result = 0', '1'), ['length 100', 'but the result is 1']),
 }
 HONEST = {
@@ -243,6 +245,8 @@ def slips(job):
     proved, error, report = check(compiler, text)
     if proved or not re.search(r'cannot prove|inconclusive|unhandled error', error):
         return 'still proved' if proved else 'other error', text, ''
+    if not report:
+        error += f' (slip {seed})'
     if 'uses the system' in report or 'cannot be tried' in report:
         return 'cannot be tried', text, error + report
     return ('found' if 'broken: ' in report else 'missed' if 'undecided: ' in report else 'NO REPORT'), text, error + report
@@ -300,7 +304,7 @@ def main():
     if peak[0] > PEAK:
         failed.append(f'firetry used {peak[0]} MB, more than {PEAK}')
     for problem in failed[:8]:
-        print('FAIL:', problem)
+        print('FAIL:', problem if len(problem) < 3000 else f'{problem[:200]}\n...\n{problem[-2500:]}')
     if failed:
         raise SystemExit(f'FAIL: {len(failed)} problems')
     print('PASS: every reported input breaks its function')
