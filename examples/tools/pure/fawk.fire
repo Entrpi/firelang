@@ -109,7 +109,7 @@ def sSkipTail() : u64 := 544 -- end of the last complete record in the input buf
 def sNumAcc() : u64 := 552  -- results of scanDigits: digits as an integer, their counts, where it stopped
 def sNumCnt() : u64 := 560
 def sNumEnd() : u64 := 568
-def sConvG() : u64 := 576   -- CONVFMT and OFMT: P + 1 for "%.Pg", else the address of a parsed format
+def sConvG() : u64 := 576   -- CONVFMT and OFMT: P + 1 for "%.Pg", 1000 + P for "%.Pf" up to P = 8, else the address of a parsed format
 def sOutG() : u64 := 584
 def sLastNum() : u64 := 2768 -- the last long number converted in a field, or never(), and its value or never()
 def sLastVal() : u64 := 2776
@@ -626,17 +626,61 @@ partial def truncMag(x: u64) : u64 :=
   let r := if ex >= 1075 then Bit.shl(mant, up) else small;
   if ex = 2048 then truncMag(0) else r
 
--- n - 1, or 0 for 0, without a branch.
-def lessOne(n: u64) : u64 := Bit.sub(n, Bit.shr(Bit.or(n, Bit.sub(0, n)), 63))
+-- The eight decimal digits of n < 10^8 as bytes 0 to 9, the first one in the lowest: parts of four digits,
+-- then of two, then single ones, side by side in a word.
+def fourDigits(n: u64) : u64 :=
+  let hi := Bit.shr(Bit.mul(n, 3518437209), 45); -- n / 10^4
+  Bit.or(hi, Bit.shl(Bit.sub(n, Bit.mul(hi, 10000)), 32))
+def twoDigits(x: u64) : u64 :=
+  let hi := Bit.and(Bit.shr(Bit.mul(x, 10486), 20), 545460846719); -- / 100 in each half
+  Bit.or(hi, Bit.shl(Bit.sub(x, Bit.mul(hi, 100)), 16))
+def oneDigits(x: u64) : u64 :=
+  let hi := Bit.and(Bit.shr(Bit.mul(x, 103), 10), 4222189076152335);
+  Bit.or(hi, Bit.shl(Bit.sub(x, Bit.mul(hi, 10)), 8))
 
--- Writes v in decimal so that it ends just before p, at least `width` digits; returns its start.
+-- Bytes that are 0 before the first digit that is not 0, or before the last digit.
+def zerosFirst(digits: u64) : u64 := Bit.shr(ctz(Bit.or(digits, 72057594037927936)), 3)
+
+-- Writes v in decimal so that it ends just before p, at least `width` digits; returns its start. Up to 8 bytes
+-- before the text are written as well.
 partial def writeUInt(m: MutBytes, k: u64, p: u64, v: u64, width: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if v = 0 && width = 0 then p else
-  let q := if v < 4294967296 then Bit.shr(Bit.mul(v, 3435973837), 35) else v / 10;
-  let x := byteSet(m, Bit.and(Bit.sub(p, 1), k), Bit.and(Bit.add(48, Bit.sub(v, Bit.mul(q, 10))), 255));
-  writeUInt(m, k, Bit.sub(p, 1), q, lessOne(width))
+  let q := if v < 100000000 then 0 else v / 100000000;
+  let digits := oneDigits(twoDigits(fourDigits(Bit.sub(v, Bit.mul(q, 100000000)))));
+  let x := byteSet64(m, Bit.and(Bit.sub(p, 8), k), Bit.or(digits, zeros()));
+  let n := if q != 0 || width > 8 then 8 else
+    (let own := Bit.sub(8, zerosFirst(digits));
+     if own > width then own else width);
+  writeUInt(m, k, Bit.sub(p, n), q, if width > 8 then Bit.sub(width, 8) else 0)
+
+-- |x| truncated, for magnitudes below 2^53.
+def wholePart(x: u64) : u64 :=
+  let down := Bit.sub(1075, Bit.and(Bit.shr(x, 52), 2047));
+  if down < 53 then Bit.shr(Bit.or(Bit.and(x, 4503599627370495), 4503599627370496), Bit.and(down, 63)) else 0
+
+-- v, not negative and below 10^8 - 1, rounded to a multiple of 1/u, half to even: the whole part, and from bit 32 on the
+-- rest times u. u is a power of ten, at most 10^8. All of it is exact: f / 2^(t + 27) is the fraction of v, and f
+-- times u is made of two products of 27 bits each. Starts with t = 0 and ends with t = 64, when the result is v.
+partial def roundAt(v: u64, u: u64, f: u64, t: u64) : u64 :=
+  if t = 0 then
+    let ex := Bit.shr(v, 52);
+    let mant := Bit.or(Bit.and(v, 4503599627370495), 4503599627370496);
+    if ex < 986 then roundAt(0, 0, 0, 64) -- below 2^-37
+    else if ex < 1023 then roundAt(v, u, mant, Bit.sub(1048, ex))
+    else roundAt(v, u, Bit.and(Bit.shl(mant, Bit.and(Bit.sub(ex, 1023), 63)), 4503599627370495), 25)
+  else if t < 64 then
+    let lo := Bit.mul(Bit.and(f, 134217727), u);
+    let hi := Bit.add(Bit.mul(Bit.shr(f, 27), u), Bit.shr(lo, 27));
+    let q := Bit.shr(hi, Bit.and(t, 63));
+    let rest := Bit.shl(Bit.sub(hi, Bit.shl(q, Bit.and(t, 63))), 1);
+    -- The bits of lo that hi lacks, and an odd digit before a rest of one half, make it round up.
+    let odd := if u = 1 then wholePart(v) else q;
+    let more := if Bit.or(Bit.and(lo, 134217727), Bit.and(odd, 1)) = 0 then rest else Bit.add(rest, 1);
+    let r := if more > Bit.shl(1, Bit.and(t, 63)) then Bit.add(q, 1) else q;
+    roundAt(if r = u then Bit.add(wholePart(v), 1) else Bit.or(wholePart(v), Bit.shl(r, 32)), 0, 0, 64)
+  else v
 
 -- v rounded half to even to n decimals, times 10^n, computed exactly; never() if out of range.
 -- The fraction is f / 2^sh, mask is 2^sh - 1, n decimals are wanted and acc is what precedes them.
@@ -798,6 +842,106 @@ partial def numByFormat(m: MutBytes, k: u64, v: u64, at: u64, f: u64) : u64
   let q4 := copyWords(m, k, end, spanOff(after), Bit.add(spanOff(after), spanLen(after)));
   Bit.sub(Bit.add(end, spanLen(after)), at)
 
+-- How the text of number v is made up, as one word for putParts: bits 0 to 26 the number before the point,
+-- 27 to 53 the one behind it, 54 to 57 how many digits that has, 58 set for a point between the two, 59 if zeros at
+-- the end are dropped, 60 for a minus sign. never() if this does not cover v. kind is the letter of the conversion, 100, 102
+-- or 103, with precision prec; or 0 or 2 for the text of other numbers as CONVFMT or OFMT says: "%.<prec>g" or "%.<prec>f"
+-- for those with a fraction.
+partial def partsOf(m: MutBytes, k: u64, v: u64, kind: u64, prec: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let sign := Bit.and(Bit.shr(v, 3), 1152921504606846976);
+  let mag := Bit.shr(Bit.shl(v, 1), 1);
+  if kind = never() then v
+  else if kind = 100 then
+    let whole := wholePart(v);
+    if mag >= 4841369599423283200 then partsOf(m, k, never(), never(), 0) -- 2^52
+    else if whole < 100000000 then partsOf(m, k, if whole = 0 then prec else Bit.or(whole, sign), never(), 0)
+    else
+      let hi := whole / 100000000;
+      let parts := Bit.or(Bit.or(hi, Bit.shl(Bit.sub(whole, Bit.mul(hi, 100000000)), 27)), Bit.or(sign, 144115188075855872));
+      partsOf(m, k, parts, never(), 0)
+  else if kind = 102 then
+    if prec > 8 || mag >= 4726483295817170944 then partsOf(m, k, never(), never(), 0) else
+    let u := byteGet64(m, sWhole10() + Bit.and(prec, 15) * 8);
+    let r := if k != 0 then roundAt(mag, u, 0, 0) else 0;
+    let digits := Bit.or(Bit.shl(prec, 54), if prec = 0 then 0 else 288230376151711744);
+    partsOf(m, k, Bit.or(Bit.or(Bit.and(r, 134217727), Bit.shl(Bit.shr(r, 32), 27)), Bit.or(digits, sign)), never(), 0)
+  else if kind = 1 then
+    -- Digits before the point; those after it that count start with the first that is not 0.
+    let lead := if mag >= 4607182418800017408 then Bit.sub(8, zerosFirst(oneDigits(twoDigits(fourDigits(wholePart(v))))))
+      else if mag >= 4591870180066957722 then 0 else if mag >= 4576918229304087675 then 18446744073709551615
+      else if mag >= 4562254508917369340 then 18446744073709551614 else 18446744073709551613;
+    let n := Bit.sub(prec, lead);
+    if n > 8 then partsOf(m, k, never(), never(), 0) else
+    let u := byteGet64(m, sWhole10() + Bit.and(n, 15) * 8);
+    let r := if k != 0 then roundAt(mag, u, 0, 0) else 0;
+    if Bit.and(r, 134217727) >= byteGet64(m, sWhole10() + Bit.and(prec, 15) * 8) then partsOf(m, k, never(), never(), 0) else
+    let tail := if Bit.shr(r, 32) = 0 then 0 else Bit.or(Bit.shl(Bit.shr(r, 32), 27), Bit.or(Bit.shl(n, 54), 864691128455135232));
+    partsOf(m, k, Bit.or(Bit.or(Bit.and(r, 134217727), sign), tail), never(), 0)
+  else
+    let ex := Bit.shr(mag, 52);
+    let part := if ex < 1023 then mag else Bit.shl(v, Bit.and(Bit.sub(ex, 1011), 63)); -- 0 if there is no fraction
+    if part = 0 && kind < 3 then partsOf(m, k, v, 100, 0)
+    else if kind = 2 then partsOf(m, k, v, 102, prec)
+    else if Bit.sub(prec, 1) > 7 || mag >= byteGet64(m, sPow10() + Bit.and(prec, 15) * 8) then partsOf(m, k, never(), never(), 0)
+    else if part = 0 then partsOf(m, k, v, 100, sign)
+    else if mag < 4547007122018943789 then partsOf(m, k, never(), never(), 0)
+    else partsOf(m, k, v, 1, prec)
+
+-- For partsOf: what a value of sConvG or sOutG says.
+def kindFor(g: u64) : u64 := if Bit.sub(g, 1000) < 9 then 2 else 0
+def precFor(g: u64) : u64 := if g < 1000 then Bit.sub(g, 1) else Bit.sub(g, 1000)
+
+-- How many bytes of digits, each 0 to 9, are left without the zeros at the end.
+def bytesUsed(digits: u64) : u64 :=
+  let a := Bit.or(digits, Bit.shr(digits, 8));
+  let b := Bit.or(a, Bit.shr(a, 16));
+  let c := Bit.or(b, Bit.shr(b, 32));
+  Bit.shr(ctz(Bit.xor(Bit.and(Bit.add(c, 9187201950435737471), highs()), highs())), 3)
+
+-- 32 bytes at p.
+def fill32(m: MutBytes, k: u64, p: u64, c: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let a := Bit.and(p, k);
+  let w0 := byteSet64(m, a, c);
+  let w1 := byteSet64(m, a + 8, c);
+  let w2 := byteSet64(m, a + 16, c);
+  byteSet64(m, a + 24, c)
+
+-- The digits after the point.
+def lastDigits(parts: u64) : u64 := Bit.shr(oneDigits(twoDigits(fourDigits(Bit.and(Bit.shr(parts, 27), 134217727)))), Bit.and(Bit.shl(Bit.sub(8, Bit.and(Bit.shr(parts, 54), 15)), 3), 63))
+
+-- Writes at p what `parts` says, filled up at the left to the width in fmt, which is at most 32, + 256 to use zeros.
+-- Returns the end; bytes behind it are written too, but none from p + 40 on.
+partial def putParts(m: MutBytes, k: u64, p: u64, parts: u64, fmt: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if fmt = never() then p else
+  let d := Bit.and(Bit.shr(parts, 54), 15);
+  let r := oneDigits(twoDigits(fourDigits(Bit.and(parts, 134217727))));
+  let neg := Bit.and(Bit.shr(parts, 60), 1);
+  if fmt = 0 then
+    let w0 := if neg = 0 then 0 else byteSet(m, Bit.and(p, k), 45);
+    let w1 := byteSet64(m, Bit.and(Bit.add(p, neg), k), Bit.shr(Bit.or(r, zeros()), Bit.and(Bit.shl(zerosFirst(r), 3), 63)));
+    let e := Bit.sub(Bit.add(Bit.add(p, neg), 8), zerosFirst(r));
+    if d = 0 then putParts(m, k, e, 0, never()) else
+    let f := lastDigits(parts);
+    let w2 := byteSet(m, Bit.and(e, k), 46);
+    let e1 := Bit.add(e, Bit.and(Bit.shr(parts, 58), 1));
+    let w3 := byteSet64(m, Bit.and(e1, k), Bit.or(f, zeros()));
+    putParts(m, k, Bit.add(e1, if Bit.and(parts, 576460752303423488) = 0 then d else bytesUsed(f)), 0, never())
+  else
+    let used := if Bit.and(parts, 576460752303423488) = 0 then d else bytesUsed(lastDigits(parts));
+    let len := Bit.add(Bit.add(Bit.sub(8, zerosFirst(r)), neg), Bit.add(used, Bit.and(Bit.shr(parts, 58), 1)));
+    let gap := if Bit.and(fmt, 255) > len then Bit.sub(Bit.and(fmt, 255), len) else 0;
+    let w0 := fill32(m, k, p, if fmt < 256 then 2314885530818453536 else zeros());
+    if neg = 0 || fmt < 256 then putParts(m, k, Bit.add(p, gap), parts, 0)
+    else -- the sign goes before the zeros
+      let w1 := byteSet(m, Bit.and(p, k), 45);
+      putParts(m, k, Bit.add(p, Bit.add(gap, 1)), Bit.and(parts, 1152921504606846975), 0)
+
 -- Text of number v when it is not an integer; g is sConvG or sOutG.
 partial def numTextSlow(m: MutBytes, k: u64, v: u64, end: u64, g: u64) : u64
   requires okMem(byteLen(m), k)
@@ -811,22 +955,27 @@ partial def numTextSlow(m: MutBytes, k: u64, v: u64, end: u64, g: u64) : u64
      else span(p, Bit.sub(end, p)))
   else if !isFinite(v) then span(long, writeSpecial(m, k, long, v))
   else if intOf(v) = never() && mag >= 4841369599423283200 then span(long, formatC(m, k, long, v, 0, 0, 102))
-  else if g < 1000 then span(long, formatC(m, k, long, v, 0, Bit.sub(g, 1), 103))
+  else if g < 1009 then span(long, formatC(m, k, long, v, 0, precFor(g), if g < 1000 then 103 else 102))
   else span(long, numByFormat(m, k, v, long, g))
 
 -- Text of a number, written before `end`; g is sConvG or sOutG.
 partial def numText(m: MutBytes, k: u64, v: u64, end: u64, g: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  if end = never() then 0 else
-  let r := if k != 0 then
-      let i := intOf(v);
-      if i != never() then
-        let s := writeSigned(m, k, end, i, if i = 0 then 0 else Bit.shr(v, 63));
-        span(s, Bit.sub(end, s))
-      else numTextSlow(m, k, v, end, g)
-    else 0;
-  if k = 1 then numText(m, k, v, never(), g) else r
+  if end = never() then v else
+  let parts := if k = 0 then 0 else partsOf(m, k, v, kindFor(g), precFor(g));
+  if parts != never() then
+    let p := Bit.sub(end, 40);
+    let e := putParts(m, k, p, parts, 0);
+    numText(m, k, span(p, Bit.sub(e, p)), never(), 0)
+  else
+    let i := intOf(v);
+    if i != never() then
+      let s := writeSigned(m, k, end, i, if i = 0 then 0 else Bit.shr(v, 63));
+      numText(m, k, span(s, Bit.sub(end, s)), never(), 0)
+    else
+      let s := numTextSlow(m, k, v, end, g);
+      numText(m, k, s, never(), 0)
 
 -- The empty text. It has an address because searches return 0 when there is no match.
 def noText() : u64 := span(heapBase(), 0)
@@ -4417,7 +4566,8 @@ def oFieldNum() : u64 := 12 -- a = number of field b; for x = 1 the text if it i
                             -- the same, and an oJcmp of a with a number follows, whose jump may be made at once
 def oNext() : u64 := 13     -- fetch a record and go to a; falls through at the end of the input
 def oOut() : u64 := 14      -- print b, then OFS if x is 1 or ORS if it is 2; x + 4: a number as CONVFMT says and
-                            -- not OFMT; x + 8: b as "%d" prints it. c is sepSlot(x), also in an oField that prints
+                            -- not OFMT; x + 8: b as "%d" prints it. c is sepSlot(x), or if x is neither 1 nor 2 another
+                            -- place that has up to 8 bytes to print and their number; so also in an oField that prints
 def oJmatch() : u64 := 15   -- to a if (b matches regex c) is x
 def oPut() : u64 := 16      -- array a, key b: element = c if x is 0, else element (op x) c
 def oGet() : u64 := 17      -- a = element c of array b
@@ -4432,6 +4582,8 @@ def oReset() : u64 := 25    -- drop temporaries
 def oSubst() : u64 := 26    -- a, next word a: count and text of sub (x 0) or gsub (1) on text b, regex c, replacement next word b;
                             -- x 2 and 3: the same on field number b, which gets the text if the count is not 0
 def oSetField() : u64 := 27 -- field numbered by the value of a = b
+def oOutAs() : u64 := 28    -- print b as the conversion that constant c describes (see specOf), then what is at slot a,
+                            -- which is like sepSlot(0); x: 1 for text and 2 for a number if the fast ways may do, else 0
 
 def oPow() : u64 := 32      -- a = b ^ c
 def oNeg() : u64 := 33
@@ -5181,15 +5333,47 @@ partial def settle(m: MutBytes, k: u64, base: u64) : u64
 -- Where sOutSep has what x says, as a slot.
 partial def sepSlot(x: u64) : u64 := Bit.add(sOutSep() / 8, Bit.shl(Bit.and(x, 3), 1))
 
+def sSepPool() : u64 := 2736 -- slot of the first of 32 pairs like those of sOutSep, for short texts of formats
+def sSepUsed() : u64 := 2744
+
+partial def findSep(m: MutBytes, k: u64, text: u64, n: u64, i: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if i >= 32 then 0 else
+  let slot := Bit.add(byteGet64(m, sSepPool()), Bit.shl(i, 1));
+  let p := Bit.and(slot, 65535) * 8;
+  if i < byteGet64(m, sSepUsed()) then
+    if byteGet64(m, p) = text && byteGet64(m, p + 8) = n then slot else findSep(m, k, text, n, i + 1)
+  else
+    let q0 := byteSet64(m, sSepUsed(), i + 1);
+    let q1 := byteSet64(m, p, text);
+    let q2 := byteSet64(m, p + 8, n);
+    slot
+
+partial def newSlots(m: MutBytes, k: u64, n: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let s := newGlobal(m, k, 0);
+  if n <= 1 then s else newSlots(m, k, n - 1)
+
+-- Slot of a pair with the bytes [p, e), 8 at most; 0 if the program has too many different ones.
+partial def sepText(m: MutBytes, k: u64, p: u64, e: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let q := if byteGet64(m, sSepPool()) != 0 then 0 else byteSet64(m, sSepPool(), newSlots(m, k, 64));
+  let n := Bit.sub(e, p);
+  findSep(m, k, Bit.and(byteGet64(m, Bit.and(p, k)), if n >= 8 then never() else lowMask(n)), n, 0)
+
 -- Prints the value in slot v and what x says after it. If v was just fetched from a field and nothing
--- else can jump here, the instruction that fetches it prints it as well.
+-- else can jump here, the instruction that fetches it prints it as well. x may have a slot from sepText in its bits from 8 on.
 partial def genOut(m: MutBytes, k: u64, x: u64, v: u64, alone: bool) : u64
   requires okMem(byteLen(m), k)
 :=
   let p := Bit.add(codeBase(), Bit.shl(Bit.sub(byteGet64(m, sCode()), 1), 3));
   let w := ld(m, k, p);
-  if alone && Bit.and(w, 65535) = oField() && Bit.and(Bit.shr(w, 16), 65535) = v then st(m, k, p, Bit.add(w, Bit.add(Bit.shl(Bit.add(x, 1), 8), Bit.shl(sepSlot(x), 48))))
-  else emit(m, k, oOut(), x, 0, v, sepSlot(x))
+  let sep := if x < 256 then sepSlot(x) else Bit.shr(x, 8);
+  if alone && Bit.and(w, 65535) = oField() && Bit.and(Bit.shr(w, 16), 65535) = v then st(m, k, p, Bit.add(w, Bit.add(Bit.shl(Bit.add(Bit.and(x, 255), 1), 8), Bit.shl(sep, 48))))
+  else emit(m, k, oOut(), x, 0, v, sep)
 
 -- Prints the value of n and what x says after it. The operands of a concatenation are printed one by one.
 partial def genParts(m: MutBytes, k: u64, n: u64, x: u64, depth: u64) : u64
@@ -5213,16 +5397,111 @@ partial def genPrint(m: MutBytes, k: u64, n: u64, at: u64) : u64
   let q := if at = 0 then genParts(m, k, partA(m, k, n), x, 0) else genOut(m, k, x, at, false);
   genPrint(m, k, rest, if at = 0 then 0 else Bit.add(at, 1))
 
--- True if the format in [p, e) consists of text, %%, and %s, %d and %i for each of the values in list.
+def sFmtFlags() : u64 := 984  -- 1 '#', 2 '+', 4 ' ', 8 '-', 16 '0'
+def sFmtWidth() : u64 := 992
+def sFmtPrec() : u64 := 1000  -- never() when absent
+def sFmtArg() : u64 := 1008   -- next argument
+def sFmtArgs() : u64 := 1016  -- first and one past the last argument
+def sFmtArgEnd() : u64 := 1024
+def sFmtUpper() : u64 := 2752 -- 1 if the letter of the conversion is a capital one
+
+partial def fatal(m: MutBytes, k: u64, text: Bytes) : u64
+  requires okMem(byteLen(m), k)
+:= if byteGet64(m, sErrText()) != 0 then 0 else byteSet64(m, sErrText(), textBlock(m, k, text))
+
+partial def takeArg(m: MutBytes, k: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let p := byteGet64(m, sFmtArg());
+  if p >= byteGet64(m, sFmtArgEnd()) then (let q0 := fatal(m, k, lit("not enough arguments to satisfy format string")); tagUninit()) else
+  let q1 := byteSet64(m, sFmtArg(), Bit.add(p, 8));
+  ld(m, k, p)
+
+-- |v| truncated, capped far above any sensible width.
+partial def sizeArg(v: u64) : u64 := if Bit.and(v, 9223372036854775807) >= 4746794007244308480 then 2147483647 else truncMag(v)
+
+-- Reads flags, width and precision from p and returns the position of the conversion letter.
+-- part: 0 flags, 1 width, 2 precision.
+partial def fmtSpec(m: MutBytes, k: u64, p: u64, e: u64, part: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let c := if p < e then byteGet(m, Bit.and(p, k)) else 0;
+  let flag := if c = 35 then 1 else if c = 43 then 2 else if c = 32 then 4 else if c = 45 then 8 else if c = 48 then 16 else if c = 39 then 32 else 0;
+  let at := if part = 2 then sFmtPrec() else sFmtWidth();
+  if part = 0 && flag != 0 then
+    let q0 := byteSet64(m, sFmtFlags(), Bit.or(byteGet64(m, sFmtFlags()), flag));
+    fmtSpec(m, k, Bit.add(p, 1), e, 0)
+  else if c = 42 && part < 3 then
+    let v := numOf(m, k, takeArg(m, k));
+    let neg := v > signBit();
+    let q1 := if neg && part < 2 then byteSet64(m, sFmtFlags(), Bit.or(byteGet64(m, sFmtFlags()), 8)) else 0;
+    let q2 := byteSet64(m, at, if neg && part = 2 then never() else sizeArg(v));
+    fmtSpec(m, k, Bit.add(p, 1), e, if part = 0 then 1 else part)
+  else if isDigit(c) then
+    let old := if part = 0 then 0 else byteGet64(m, at);
+    let q3 := byteSet64(m, at, if old > 100000000 then old else Bit.add(Bit.mul(old, 10), Bit.sub(c, 48)));
+    fmtSpec(m, k, Bit.add(p, 1), e, if part = 0 then 1 else part)
+  else if c = 36 && part = 1 then
+    -- "%2$s": the number was an argument position.
+    let n := byteGet64(m, sFmtWidth());
+    let q4 := byteSet64(m, sFmtArg(), Bit.add(byteGet64(m, sFmtArgs()), Bit.shl(Bit.sub(n, 1), 3)));
+    let q5 := byteSet64(m, sFmtWidth(), 0);
+    fmtSpec(m, k, Bit.add(p, 1), e, 0)
+  else if c = 46 && part < 2 then
+    let q6 := byteSet64(m, sFmtPrec(), 0);
+    fmtSpec(m, k, Bit.add(p, 1), e, 2)
+  else if c = 104 || c = 108 || c = 76 || c = 106 || c = 122 || c = 116 || c = 113 then fmtSpec(m, k, Bit.add(p, 1), e, 3)
+  else p
+
+-- The letter of the conversion that starts behind a % at p, if there are only flags, a width and a precision before it.
+partial def specLetter(m: MutBytes, k: u64, p: u64, e: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let c := if p < e then byteGet(m, Bit.and(p, k)) else 0;
+  if isDigit(c) || c = 32 || c = 35 || c = 43 || c = 45 || c = 46 then specLetter(m, k, Bit.add(p, 1), e)
+  else p
+
+-- What fmtSpec has found and conversion letter c, as the constant for oOutAs: bits 0 to 7 the precision, 255 if there
+-- is none, 8 to 15 the letter, 16 to 23 the flags, 24 to 39 the width; the rest is for the fast ways: 40 to 48 for putParts,
+-- 50 to 55 a width to fill behind the text, 56 to 62 what partsOf wants to know as `kind`. The precision has its default
+-- in that case, in bits 0 to 7. 0 if it does not fit.
+partial def specOf(m: MutBytes, k: u64, c: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let flags := byteGet64(m, sFmtFlags());
+  let width := byteGet64(m, sFmtWidth());
+  let prec := byteGet64(m, sFmtPrec());
+  if width > 60000 || (prec != never() && prec > 200) || flags >= 32 then 0 else
+  let kind := if c = 100 || c = 105 then (if prec = never() then 100 else 0) else if c = 102 || c = 70 then 102 else if c = 103 || c = 71 then 103 else 0;
+  let fast := width <= 32 && Bit.and(flags, 7) = 0 && (c = 115 || kind != 0);
+  let p := if prec = never() then (if kind = 102 || kind = 103 then 6 else 255) else if prec = 0 && kind = 103 then 1 else prec;
+  let left := Bit.and(flags, 8) != 0;
+  let w := Bit.or(Bit.or(p, Bit.shl(c, 8)), Bit.or(Bit.shl(flags, 16), Bit.shl(width, 24)));
+  if !fast then w else
+  let f := if left then Bit.shl(width, 50) else Bit.shl(Bit.or(width, if Bit.and(flags, 16) != 0 && width != 0 then 256 else 0), 40);
+  Bit.or(w, Bit.or(f, Bit.shl(if c = 115 then 1 else kind, 56)))
+
+-- Reads the conversion at p, behind the %, whose letter is at q: its constant, or 0 if printf has to look at it.
+partial def readSpec(m: MutBytes, k: u64, p: u64, q: u64, e: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let c := if q < e then byteGet(m, Bit.and(q, k)) else 0;
+  if !(c = 115 || c = 100 || c = 105 || c = 102 || c = 70 || c = 103 || c = 71 || c = 101 || c = 69 || c = 120 || c = 88 || c = 111 || c = 117 || c = 99) then 0 else
+  let q0 := byteSet64(m, sFmtFlags(), 0);
+  let q1 := byteSet64(m, sFmtWidth(), 0);
+  let q2 := byteSet64(m, sFmtPrec(), never());
+  if fmtSpec(m, k, p, e, 0) != q then 0 else specOf(m, k, c)
+
+-- True if the format in [p, e) consists of text, %% and one conversion for each of the values in list.
 partial def isPlainFormat(m: MutBytes, k: u64, p: u64, e: u64, list: u64) : bool
   requires okMem(byteLen(m), k)
 :=
   let q := findByte(m, k, p, e, repeatByte(37));
   if q >= e then list = 0 else
-  let c := if Bit.add(q, 1) < e then byteGet(m, Bit.and(Bit.add(q, 1), k)) else 0;
-  if c = 37 then isPlainFormat(m, k, Bit.add(q, 2), e, list)
-  else if list != 0 && (c = 115 || c = 100 || c = 105) then isPlainFormat(m, k, Bit.add(q, 2), e, partB(m, k, list))
-  else false
+  let at := specLetter(m, k, Bit.add(q, 1), e);
+  if at = Bit.add(q, 1) && at < e && byteGet(m, Bit.and(at, k)) = 37 then isPlainFormat(m, k, Bit.add(q, 2), e, list)
+  else if list = 0 || readSpec(m, k, Bit.add(q, 1), at, e) = 0 then false
+  else isPlainFormat(m, k, Bit.add(at, 1), e, partB(m, k, list))
 
 partial def genLiteral(m: MutBytes, k: u64, p: u64, e: u64) : u64
   requires okMem(byteLen(m), k)
@@ -5234,14 +5513,29 @@ partial def genFormat(m: MutBytes, k: u64, p: u64, e: u64, list: u64) : u64
 :=
   let q := findByte(m, k, p, e, repeatByte(37));
   if q >= e then genLiteral(m, k, p, e) else
-  let c := byteGet(m, Bit.and(Bit.add(q, 1), k));
-  let q0 := genLiteral(m, k, p, if c = 37 then Bit.add(q, 1) else q);
-  if c = 37 then genFormat(m, k, Bit.add(q, 2), e, list) else
-  let q1 := if c = 115 then genParts(m, k, partA(m, k, list), 4, 0) else
-    (let v := gen(m, k, gValue(), partA(m, k, list), 0);
-     let n := fetchNumber(m, k, v, 0);
-     emit(m, k, oOut(), 8, 0, v, sepSlot(8)));
-  genFormat(m, k, Bit.add(q, 2), e, partB(m, k, list))
+  let at := specLetter(m, k, Bit.add(q, 1), e);
+  if byteGet(m, Bit.and(at, k)) = 37 then
+    let q0 := genLiteral(m, k, p, at);
+    genFormat(m, k, Bit.add(at, 1), e, list)
+  else
+  let q0 := genLiteral(m, k, p, q);
+  let spec := readSpec(m, k, Bit.add(q, 1), at, e);
+  -- A short text up to the next % is printed along with the value.
+  let next := findByte(m, k, Bit.add(at, 1), e, repeatByte(37));
+  let isShort := next > Bit.add(at, 1) && Bit.sub(next, at) <= 9 && (next >= e || byteGet(m, Bit.and(Bit.add(next, 1), k)) != 37);
+  let sep := if isShort then sepText(m, k, Bit.add(at, 1), next) else 0;
+  let c := Bit.and(Bit.shr(spec, 8), 255);
+  let node := partA(m, k, list);
+  let isBare := at = Bit.add(q, 1);
+  let q1 := if isBare && c = 115 then genParts(m, k, node, Bit.or(4, Bit.shl(sep, 8)), 0) else
+    (let v := gen(m, k, gValue(), node, 0);
+     let n := if c = 115 || c = 99 then 0 else fetchNumber(m, k, v, 0);
+     let after := if sep = 0 then sepSlot(0) else sep;
+     if isBare && (c = 100 || c = 105) then emit(m, k, oOut(), 8, 0, v, after)
+     else
+       let kind := Bit.shr(spec, 56);
+       emit(m, k, oOutAs(), if kind > 1 then 2 else kind, after, v, constNum(m, k, spec)));
+  genFormat(m, k, if sep = 0 then Bit.add(at, 1) else next, e, partB(m, k, list))
 
 partial def genOutput(m: MutBytes, k: u64, n: u64) : u64
   requires okMem(byteLen(m), k)
@@ -5578,7 +5872,7 @@ partial def sureField(m: MutBytes, k: u64, p: u64, best: u64, most: u64) : u64
   let op := Bit.and(w, 255);
   let i := Bit.and(Bit.shr(w, 32), 65535);
   if op = oField() || op = oFieldNum() then sureField(m, k, Bit.add(p, 8), if i > best && i <= most then i else best, most)
-  else if (op >= oAdd() && op <= oMod()) || op = oMove() || op = oRef() || op = oOut() || (op >= oPut() && op <= oLength()) || op = oFieldAt() then sureField(m, k, Bit.add(p, 8), best, most)
+  else if (op >= oAdd() && op <= oMod()) || op = oMove() || op = oRef() || op = oOut() || op = oOutAs() || (op >= oPut() && op <= oLength()) || op = oFieldAt() then sureField(m, k, Bit.add(p, 8), best, most)
   else if op = oCount() then sureField(m, k, Bit.add(p, 8), if Bit.and(Bit.shr(w, 8), 255) = 0 && most = 60 then 60 else best, most)
   else if op = oSubst() then
     let own := Bit.and(Bit.shr(w, 8), 255) >= 2;
@@ -5676,61 +5970,6 @@ partial def bufClose(m: MutBytes, k: u64) : u64
 -- printf
 -- ---------------------------------------------------------------------------------------------
 
-def sFmtFlags() : u64 := 984  -- 1 '#', 2 '+', 4 ' ', 8 '-', 16 '0'
-def sFmtWidth() : u64 := 992
-def sFmtPrec() : u64 := 1000  -- never() when absent
-def sFmtArg() : u64 := 1008   -- next argument
-def sFmtArgs() : u64 := 1016  -- first and one past the last argument
-def sFmtArgEnd() : u64 := 1024
-
-partial def fatal(m: MutBytes, k: u64, text: Bytes) : u64
-  requires okMem(byteLen(m), k)
-:= if byteGet64(m, sErrText()) != 0 then 0 else byteSet64(m, sErrText(), textBlock(m, k, text))
-
-partial def takeArg(m: MutBytes, k: u64) : u64
-  requires okMem(byteLen(m), k)
-:=
-  let p := byteGet64(m, sFmtArg());
-  if p >= byteGet64(m, sFmtArgEnd()) then (let q0 := fatal(m, k, lit("not enough arguments to satisfy format string")); tagUninit()) else
-  let q1 := byteSet64(m, sFmtArg(), Bit.add(p, 8));
-  ld(m, k, p)
-
--- |v| truncated, capped far above any sensible width.
-partial def sizeArg(v: u64) : u64 := if Bit.and(v, 9223372036854775807) >= 4746794007244308480 then 2147483647 else truncMag(v)
-
--- Reads flags, width and precision from p and returns the position of the conversion letter.
--- part: 0 flags, 1 width, 2 precision.
-partial def fmtSpec(m: MutBytes, k: u64, p: u64, e: u64, part: u64) : u64
-  requires okMem(byteLen(m), k)
-:=
-  let c := if p < e then byteGet(m, Bit.and(p, k)) else 0;
-  let flag := if c = 35 then 1 else if c = 43 then 2 else if c = 32 then 4 else if c = 45 then 8 else if c = 48 then 16 else if c = 39 then 32 else 0;
-  let at := if part = 2 then sFmtPrec() else sFmtWidth();
-  if part = 0 && flag != 0 then
-    let q0 := byteSet64(m, sFmtFlags(), Bit.or(byteGet64(m, sFmtFlags()), flag));
-    fmtSpec(m, k, Bit.add(p, 1), e, 0)
-  else if c = 42 && part < 3 then
-    let v := numOf(m, k, takeArg(m, k));
-    let neg := v > signBit();
-    let q1 := if neg && part < 2 then byteSet64(m, sFmtFlags(), Bit.or(byteGet64(m, sFmtFlags()), 8)) else 0;
-    let q2 := byteSet64(m, at, if neg && part = 2 then never() else sizeArg(v));
-    fmtSpec(m, k, Bit.add(p, 1), e, if part = 0 then 1 else part)
-  else if isDigit(c) then
-    let old := if part = 0 then 0 else byteGet64(m, at);
-    let q3 := byteSet64(m, at, if old > 100000000 then old else Bit.add(Bit.mul(old, 10), Bit.sub(c, 48)));
-    fmtSpec(m, k, Bit.add(p, 1), e, if part = 0 then 1 else part)
-  else if c = 36 && part = 1 then
-    -- "%2$s": the number was an argument position.
-    let n := byteGet64(m, sFmtWidth());
-    let q4 := byteSet64(m, sFmtArg(), Bit.add(byteGet64(m, sFmtArgs()), Bit.shl(Bit.sub(n, 1), 3)));
-    let q5 := byteSet64(m, sFmtWidth(), 0);
-    fmtSpec(m, k, Bit.add(p, 1), e, 0)
-  else if c = 46 && part < 2 then
-    let q6 := byteSet64(m, sFmtPrec(), 0);
-    fmtSpec(m, k, Bit.add(p, 1), e, 2)
-  else if c = 104 || c = 108 || c = 76 || c = 106 || c = 122 || c = 116 || c = 113 then fmtSpec(m, k, Bit.add(p, 1), e, 3)
-  else p
-
 -- Appends prefix (up to three bytes, low first), `zeros` zeros and the body, padded to the width.
 partial def fmtPad(m: MutBytes, k: u64, prefix: u64, plen: u64, zeros: u64, body: u64) : u64
   requires okMem(byteLen(m), k)
@@ -5799,6 +6038,7 @@ partial def fmtFloat(m: MutBytes, k: u64, v: u64, conv: u64) : u64
   if !isFinite(v) then
     -- Like gawk, without padding.
     let q1 := writeSpecial(m, k, sScratch() + 16, v);
+    let q2 := if byteGet64(m, sFmtUpper()) = 0 then 0 else byteSet64(m, sScratch() + 16, Bit.and(byteGet64(m, sScratch() + 16), 18446744073170575359));
     bufText(m, k, sScratch() + 16, sScratch() + 20)
   else
     let n := if prec = never() then 6 else prec;
@@ -5837,6 +6077,7 @@ partial def fmtInteger(m: MutBytes, k: u64, v: u64, conv: u64) : u64
   if !isFinite(v) then fmtFloat(m, k, v, 102)
   else if big && isSigned then
     let w0 := byteSet64(m, sFmtPrec(), 0);
+    let w1 := if prec = never() then 0 else byteSet64(m, sFmtFlags(), Bit.and(flags, 15)); -- a precision turns off '0'
     fmtFloat(m, k, v, 102)
   else if big && (neg || mag >= 4895412794951729152) then fmtFloat(m, k, v, 103)
   else
@@ -5865,18 +6106,41 @@ partial def fmtChar(m: MutBytes, k: u64, v: u64) : u64
   let q := byteSet(m, sScratch() + 16, Bit.and(c, 255));
   fmtPad(m, k, 0, 0, 0, span(sScratch() + 16, 1))
 
+-- Appends number v the fast way if spec, from specOf, has one and it covers v; else returns 0.
+partial def fmtFast(m: MutBytes, k: u64, v: u64, spec: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if spec = never() then v
+  else if Bit.shr(spec, 56) < 100 then fmtFast(m, k, 0, never())
+  else
+  let parts := if k != 0 then partsOf(m, k, v, Bit.shr(spec, 56), if Bit.shr(spec, 56) = 100 then 0 else Bit.and(spec, 255)) else 0;
+  if parts = never() then fmtFast(m, k, 0, never())
+  else
+    let p := bufRoom(m, k, 96);
+    if p = 0 then fmtFast(m, k, 1, never())
+    else
+      let e := putParts(m, k, p, parts, Bit.and(Bit.shr(spec, 40), 511));
+      let w0 := fill32(m, k, e, 2314885530818453536);
+      let used := Bit.sub(e, p);
+      let least := Bit.and(Bit.shr(spec, 50), 63);
+      let q := byteSet64(m, sBufLen(), Bit.add(Bit.sub(byteGet64(m, sBufLen()), 96), if used < least then least else used));
+      fmtFast(m, k, 1, never())
+
 partial def fmtOne(m: MutBytes, k: u64, conv: u64, from: u64, p: u64) : u64
   requires okMem(byteLen(m), k)
 :=
+  let q0 := byteSet64(m, sFmtUpper(), if conv < 97 then 1 else 0);
   if conv = 115 then
     let s := textOf(m, k, takeArg(m, k), sNumBuf());
     let prec := byteGet64(m, sFmtPrec());
     fmtPad(m, k, 0, 0, 0, if prec < spanLen(s) then span(spanOff(s), prec) else s)
   else if conv = 99 then fmtChar(m, k, takeArg(m, k))
   else if conv = 100 || conv = 105 || conv = 111 || conv = 120 || conv = 88 || conv = 117 then
-    fmtInteger(m, k, numOf(m, k, takeArg(m, k)), conv)
+    let v := numOf(m, k, takeArg(m, k));
+    if fmtFast(m, k, v, specOf(m, k, conv)) != 0 then 0 else fmtInteger(m, k, v, conv)
   else if conv = 101 || conv = 102 || conv = 103 || conv = 69 || conv = 70 || conv = 71 || conv = 97 || conv = 65 then
-    fmtFloat(m, k, numOf(m, k, takeArg(m, k)), if conv = 70 then 102 else conv)
+    let v := numOf(m, k, takeArg(m, k));
+    if fmtFast(m, k, v, specOf(m, k, conv)) != 0 then 0 else fmtFloat(m, k, v, if conv = 70 then 102 else conv)
   else bufText(m, k, from, Bit.add(p, 1)) -- not a conversion: copied as it is
 
 partial def fmtRun(m: MutBytes, k: u64, p: u64, e: u64) : u64
@@ -6703,8 +6967,10 @@ partial def parseFormat(m: MutBytes, k: u64, s: u64) : u64
   let conv := if at < e then byteGet(m, Bit.and(at, k)) else 0;
   let flags := byteGet64(m, sFmtFlags());
   let prec := byteGet64(m, sFmtPrec());
-  let plain := conv = 103 && flags = 0 && byteGet64(m, sFmtWidth()) = 0 && q = p && Bit.add(at, 1) = e;
-  if plain && prec < 60 then Bit.add(if prec = 0 then 1 else prec, 1)
+  let bare := flags = 0 && byteGet64(m, sFmtWidth()) = 0 && q = p && Bit.add(at, 1) = e;
+  let plain := bare && conv = 103;
+  if bare && (conv = 102 || conv = 70) && (prec = never() || prec <= 8) then Bit.add(1000, if prec = never() then 6 else prec)
+  else if plain && prec < 60 then Bit.add(if prec = 0 then 1 else prec, 1)
   else if plain && prec = never() then 7
   else
     let f := alloc(m, k, 48);
@@ -7768,17 +8034,16 @@ partial def outText(m: MutBytes, k: u64, w: u64) : u64
     else numText(m, k, v, sNumBuf(), if extra(w) >= 4 then byteGet64(m, sConvG()) else byteGet64(m, sOutG()));
   if k = 1 then outText(m, k, never()) else r
 
--- The output buffer has no room for this instruction: empty it, or enlarge it if it is empty.
-partial def outFull(m: MutBytes, k: u64, pc: u64, w: u64) : u64
+-- The output buffer has no room for the n bytes of this instruction: empty it, or enlarge it if it is empty.
+partial def outFull(m: MutBytes, k: u64, pc: u64, n: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let n := Bit.add(spanLen(outText(m, k, w)), Bit.add(spanLen(byteGet64(m, sOfs())), spanLen(byteGet64(m, sOrs()))));
   let out := byteGet64(m, sOutCur());
   let buf := ld(m, k, Bit.add(out, 24));
   if byteGet64(m, sOutPos()) != buf then stop(m, k, pc, exitFlush()) else
   if !spare(m, k, Bit.shl(n, 2)) then stop(m, k, pc, exitGrow()) else
   let size := Bit.add(Bit.shl(n, 1), 65536);
-  let b := alloc(m, k, Bit.add(size, 32)); -- putText writes up to 31 bytes too many
+  let b := alloc(m, k, Bit.add(size, 40)); -- up to 39 bytes too many are written
   let q0 := release(m, k, buf);
   let q1 := st(m, k, Bit.add(out, 24), b);
   let q2 := byteSet64(m, sOutPos(), b);
@@ -7800,8 +8065,8 @@ partial def putText(m: MutBytes, k: u64, d: u64, s: u64, e: u64, x: u64) : u64
     putText(m, k, Bit.add(d, 32), Bit.add(s, 32), e, x)
   else
     let end := Bit.sub(d, Bit.sub(s, e));
-    let q1 := byteSet64(m, Bit.and(end, k), byteGet64(m, Bit.and(x, 2040)));
-    let q2 := byteSet64(m, sOutPos(), Bit.add(end, byteGet64(m, Bit.and(x, 2040) + 8)));
+    let q1 := byteSet64(m, Bit.and(end, k), byteGet64(m, Bit.and(x, k)));
+    let q2 := byteSet64(m, sOutPos(), Bit.add(end, byteGet64(m, Bit.and(x, k) + 8)));
     putText(m, k, 0, 0, 0, 0)
 
 -- Appends s and then t to the output buffer; 0 if they do not fit.
@@ -7827,11 +8092,125 @@ partial def outOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   let r := if k != 0 then
       let s := outText(m, k, w);
       let x := Bit.and(extra(w), 3);
-      let t := if x = 0 then 0 else if x = 1 then byteGet64(m, sOfs()) else byteGet64(m, sOrs());
+      let t := if x = 0 then span(slotC(w), byteGet64(m, slotC(w) + 8)) else if x = 1 then byteGet64(m, sOfs()) else byteGet64(m, sOrs());
       let ok := put(m, k, s, t);
-      if ok = 1 then Bit.add(pc, 8) else outFull(m, k, pc, w)
+      if ok = 1 then Bit.add(pc, 8) else outFull(m, k, pc, Bit.add(spanLen(s), spanLen(t)))
     else 0;
   if k = 1 then outOp(m, k, never(), w) else r
+
+-- oOut for v, which is a number or has no room left; integers below 10^8 need no other function.
+partial def outNum(m: MutBytes, k: u64, pc: u64, w: u64, v: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if pc = never() then w else
+  -- 0 if it is whole or printed as if it were
+  let part := Bit.and(Bit.shl(v, Bit.and(Bit.sub(Bit.shr(v, 52), 1011), 63)), Bit.sub(Bit.and(Bit.shr(w, 11), 1), 1));
+  if Bit.sub(v, 4607182418800017408) < 119300877084262400 && part = 0 && Bit.add(byteGet64(m, sOutPos()), 64) <= byteGet64(m, sOutEnd()) then
+    let r := oneDigits(twoDigits(fourDigits(wholePart(v))));
+    let p := byteGet64(m, sOutPos());
+    let w0 := byteSet64(m, Bit.and(p, k), Bit.shr(Bit.or(r, zeros()), Bit.and(Bit.shl(zerosFirst(r), 3), 63)));
+    let e := Bit.sub(Bit.add(p, 8), zerosFirst(r));
+    let w1 := byteSet64(m, Bit.and(e, k), byteGet64(m, slotC(w)));
+    let w2 := byteSet64(m, sOutPos(), Bit.add(e, byteGet64(m, slotC(w) + 8)));
+    outNum(m, k, never(), Bit.add(pc, 8), 0)
+  else if v >= 18444773748872577024 || Bit.add(byteGet64(m, sOutPos()), 128) > byteGet64(m, sOutEnd()) then
+    let to := outOp(m, k, pc, w);
+    outNum(m, k, never(), to, 0)
+  else
+    let g := if extra(w) >= 4 then byteGet64(m, sConvG()) else byteGet64(m, sOutG());
+    let parts := if k != 0 then partsOf(m, k, v, if extra(w) >= 8 then 100 else kindFor(g), if extra(w) >= 8 then 0 else precFor(g)) else 0;
+    if parts = never() then
+      let to := outOp(m, k, pc, w);
+      outNum(m, k, never(), to, 0)
+    else
+      let e := putParts(m, k, byteGet64(m, sOutPos()), parts, 0);
+      let w1 := byteSet64(m, Bit.and(e, k), byteGet64(m, slotC(w)));
+      let w2 := byteSet64(m, sOutPos(), Bit.add(e, byteGet64(m, slotC(w) + 8)));
+      outNum(m, k, never(), Bit.add(pc, 8), 0)
+
+-- oOutAs through the code for all formats.
+partial def outOther(m: MutBytes, k: u64, pc: u64, w: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if !spare(m, k, 65536) then stop(m, k, pc, exitGrow()) else
+  let spec := byteGet64(m, slotC(w));
+  let prec := Bit.and(spec, 255);
+  let q0 := byteSet64(m, sFmtFlags(), Bit.and(Bit.shr(spec, 16), 255));
+  let q1 := byteSet64(m, sFmtWidth(), Bit.and(Bit.shr(spec, 24), 65535));
+  let q2 := byteSet64(m, sFmtPrec(), if prec = 255 then never() else prec);
+  let q3 := byteSet64(m, sFmtArg(), slotB(w));
+  let q4 := byteSet64(m, sFmtArgEnd(), slotB(w) + 8);
+  let was := byteGet64(m, sTmp());
+  let q5 := bufOpen(m, k, 512);
+  let q6 := fmtOne(m, k, Bit.and(Bit.shr(spec, 8), 255), 0, 0);
+  let v := bufClose(m, k);
+  if byteGet64(m, sErrText()) != 0 then stop(m, k, pc, exitFatal())
+  else if v = never() then stop(m, k, pc, exitGrow())
+  else
+    let s := byteGet64(m, Bit.and(v, k));
+    let t := span(slotA(w), byteGet64(m, slotA(w) + 8));
+    let ok := put(m, k, s, t);
+    let q7 := tmpReset(m, k, was);
+    if ok = 1 then Bit.add(pc, 8) else outFull(m, k, pc, Bit.add(spanLen(s), spanLen(t)))
+
+-- oOutAs for text. Starts with d = 0; then [s, e) is still to be copied to d.
+partial def padText(m: MutBytes, k: u64, pc: u64, d: u64, s: u64, e: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if pc = never() then d
+  else if d = 0 then
+    let w := byteGet64(m, Bit.and(pc, k));
+    let v := byteGet64(m, slotB(w));
+    let spec := byteGet64(m, slotC(w));
+    let t := if v >= 18445055223849287680 then byteGet64(m, Bit.and(v, k)) else 0;
+    let prec := Bit.and(spec, 255);
+    let n := if prec = 255 || prec > spanLen(t) then spanLen(t) else prec;
+    let p := byteGet64(m, sOutPos());
+    if t = 0 || Bit.add(Bit.add(p, n), 128) > byteGet64(m, sOutEnd()) then
+      let to := outOther(m, k, pc, w);
+      padText(m, k, never(), to, 0, 0)
+    else
+      let width := Bit.and(Bit.shr(spec, 40), 255);
+      let w0 := fill32(m, k, p, 2314885530818453536);
+      padText(m, k, pc, if width > n then Bit.add(p, Bit.sub(width, n)) else p, spanOff(t), Bit.add(spanOff(t), n))
+  else if s < e then
+    let q0 := byteSet64(m, Bit.and(d, k), byteGet64(m, Bit.and(s, k)));
+    let q1 := byteSet64(m, Bit.and(d, k) + 8, byteGet64(m, Bit.and(s, k) + 8));
+    padText(m, k, pc, Bit.add(d, 16), Bit.add(s, 16), e)
+  else if s > e then padText(m, k, pc, Bit.sub(d, Bit.sub(s, e)), 0, 0) -- too many were copied
+  else
+    let q0 := fill32(m, k, d, 2314885530818453536);
+    let w := byteGet64(m, Bit.and(pc, k));
+    let least := Bit.add(byteGet64(m, sOutPos()), Bit.and(Bit.shr(byteGet64(m, slotC(w)), 50), 63));
+    let to := if d < least then least else d;
+    let q1 := byteSet64(m, Bit.and(to, k), byteGet64(m, slotA(w)));
+    let q2 := byteSet64(m, sOutPos(), Bit.add(to, byteGet64(m, slotA(w) + 8)));
+    padText(m, k, never(), Bit.add(pc, 8), 0, 0)
+
+-- oOutAs for a number.
+partial def padNum(m: MutBytes, k: u64, pc: u64, w: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if pc = never() then w else
+  let v := byteGet64(m, slotB(w));
+  let spec := byteGet64(m, slotC(w));
+  if v >= 18444773748872577024 || Bit.add(byteGet64(m, sOutPos()), 128) > byteGet64(m, sOutEnd()) then
+    let to := outOther(m, k, pc, w);
+    padNum(m, k, never(), to)
+  else
+  let parts := if k != 0 then partsOf(m, k, v, Bit.shr(spec, 56), if Bit.shr(spec, 56) = 100 then 0 else Bit.and(spec, 255)) else 0;
+  if parts = never() then
+    let to := outOther(m, k, pc, w);
+    padNum(m, k, never(), to)
+  else
+    let p := byteGet64(m, sOutPos());
+    let e := putParts(m, k, p, parts, Bit.and(Bit.shr(spec, 40), 511));
+    let q0 := fill32(m, k, e, 2314885530818453536);
+    let least := Bit.add(byteGet64(m, sOutPos()), Bit.and(Bit.shr(byteGet64(m, slotC(w)), 50), 63));
+    let to := if e < least then least else e;
+    let q1 := byteSet64(m, Bit.and(to, k), byteGet64(m, slotA(w)));
+    let q2 := byteSet64(m, sOutPos(), Bit.add(to, byteGet64(m, slotA(w) + 8)));
+    padNum(m, k, never(), Bit.add(pc, 8))
 
 -- Fetches a field, or its number, when that takes more than looking it up; oField prints it if x is not 0.
 partial def fieldOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
@@ -7842,7 +8221,7 @@ partial def fieldOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   if v = never() then stop(m, k, pc, exitGrow()) else
   if Bit.and(w, 255) = oField() && extra(w) != 0 then
     let q := byteSet64(m, slotA(w), v);
-    outOp(m, k, pc, Bit.or(Bit.or(oOut(), Bit.shl(Bit.sub(extra(w), 1), 8)), Bit.shl(Bit.and(Bit.shr(w, 16), 65535), 32)))
+    outOp(m, k, pc, Bit.or(Bit.or(Bit.or(oOut(), Bit.shl(Bit.sub(extra(w), 1), 8)), Bit.shl(Bit.and(Bit.shr(w, 16), 65535), 32)), Bit.shl(Bit.shr(w, 48), 48)))
   else
   let n := if Bit.and(w, 255) = oField() then v else if extra(w) = 0 then numOf(m, k, v) else numericOf(m, k, v);
   let q := byteSet64(m, slotA(w), if n != tagUninit() then n else v);
@@ -8258,7 +8637,7 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
         let q := putText(m, k, byteGet64(m, sOutPos()), spanOff(s), Bit.add(spanOff(s), spanLen(s)), slotC(w));
         run(m, k, Bit.add(pc, 8))
       else
-        let p := outOp(m, k, pc, w);
+        let p := outNum(m, k, pc, w, v);
         run(m, k, p)
   else if op < 19 then
     if op = 15 then
@@ -8347,6 +8726,9 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
         run(m, k, Bit.add(pc, 8))
     else if op = 26 then
       let p := subOp(m, k, pc, w);
+      run(m, k, p)
+    else if op = 28 then
+      let p := if extra(w) = 1 then padText(m, k, pc, 0, 0, 0) else if extra(w) = 2 then padNum(m, k, pc, w) else outOther(m, k, pc, w);
       run(m, k, p)
     else
       let p := assignOp(m, k, pc, w);

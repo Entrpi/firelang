@@ -12,6 +12,12 @@ import subprocess
 import tempfile
 
 
+# Numbers for printf: exact halves, ends of ranges, small and large ones.
+PRINTED = (b'0\n1\n-1\n0.5\n1.5\n2.5\n-0.5\n0.125\n0.375\n2.675\n0.00001\n0.000123456\n0.0001\n0.00009999995\n99999999\n99999998.5\n99999999.5\n'
+           b'100000000\n123456789012\n-99999999.5\n4503599627370495.5\n4503599627370496\n9.9999995\n999999.5\n99999.95\n1000000\n1e15\n0.1\n0.05\n'
+           b'0.005\n1.005\n-0.004\n12345678\n-12345678.12345678\n1e-12\n1e-300\n33554432.5\n16777216.25\n0.24999999999999997\n0.75\n100\n1234.5678\n')
+
+
 def resolve_bin(arg):
     path = Path(arg)
     if path.exists() or os.sep in arg:
@@ -412,6 +418,21 @@ def run_suite(candidate, ref_awk):
              b'12 b c 3.75\n-7.9x 0x1f +3 1e12\n\n5\n'),
             ('printf %d of special values',
              ['BEGIN { printf "%d %d %d %d %d\\n", -0.5, "-0", 1e15, "abc", ""; printf "%i %d %d %d\\n", "12abc", 2 ^ 53, -2 ^ 53 - 1, 2147483648 * 4; printf "%d %s %s\\n", -7.9, 123456789012, 0.1 + 0.2; CONVFMT = "%.2g"; printf "%s %d\\n", 3.14159, 3.14159 }'], None),
+            ('printf conversions of many numbers',
+             ['{ printf "%d|%5d|%-7d|%08d|%.0f|%.1f|%10.2f|%-9.3f|%09.4f|%f|%.8f|%.9f|%+d|% .2f\\n", $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1; '
+              'printf "%g|%.3g|%12g|%-12.4g|%010g|%.8g|%.10g|%G|%e|%#.3g|%032.8f|%-33.2f|\\n", $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1 }', '-'], PRINTED),
+            ('the same through sprintf and a format in a variable',
+             ['BEGIN { f = "%5d|%-7d|%08d|%.1f|%10.2f|%-9.3f|%09.4f|%.8f|%g|%12g|%-12.4g|%010g" } { print sprintf("<%d|%.2f>", $1, $1) sprintf(f, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1) }', '-'], PRINTED),
+            ('numbers printed as OFMT and CONVFMT say',
+             ['{ x = $1 + 0; print x, x / 8, -x; y = x / 8 "|" x * 3; print y; $3 = x / 5; print } NR % 9 == 0 { OFMT = "%." NR / 9 "f"; CONVFMT = "%." 10 - NR / 9 "g" } NR % 9 == 4 { OFMT = "%.4e"; CONVFMT = "%.3f" }', '-'], PRINTED),
+            ('printf conversions of texts',
+             ['{ printf "%5s|%-5s|%.2s|%7.3s|%-7.3s|%s|%32s|%-32s|%33s|%-40.1s\\n", $1, $1, $1, $1, $1, $1, $0, $0, $0, $0; printf "%5s%-5s%d%.1f%s%5d|\\n", $2, m, $1, $1, $3, $2 }', '-'],
+             b'a b\nabcdef 12 x\n\n12 7x\nthis-is-a-text-of-more-than-32-bytes and more\n-7.9 y\n'),
+            ('printf conversions with short and long texts between them',
+             ['{ printf "%s 1234567%s 12345678%s, %s%%%s%% %s%%", $1, $1, $1, $1, $1, $1; printf "\\t%d.%d,%d\\n", $1, $1, $1; printf "%d%d%s%s\\n\\n", $1, $1, $1, $1 }', '-'], b'1\nab\n\n-30\n'),
+            ('formatted output of every length up to the end of a buffer',
+             ['BEGIN { s = "abcdefghijklmnopqrstuvwxyz0123456789"; for (i = 0; i < 9000; i++) { printf "%5d %s %-9s|%08.3f%s\\n", i, substr(s, 1, i % 37), "ab", i / 7, i % 3 ? "x" : ""; print i / 3, i; printf "%7.2f%-" i % 30 "d|%s\\n", i / 9, i, s }; '
+              'printf "%300s|%-400d|%0200.3f|\\n", s, 5, -1.5 }'], None),
             ('keys that share a hash value', ['{ n[$1]++; n[$2] += 10; m[$2] = $1 } ($1 $2) in n { print } END { for (i = 1; i <= split(k, q); i++) print q[i], n[q[i]]; print length(n), length(m) } { k = k $1 " " $2 " " }', '-'],
              # Pairs that are equal in the 32 bits that fawk compares before it looks at the text.
              b'bqnc xlid\nsmfihmg foqebnv\nezgmzqjx dolkgcxi\ncwlneayqz karujpzru\nprefix-auuse prefix-ahgsc\nprefix-aegimwkgx prefix-axvjhqffi\n'
