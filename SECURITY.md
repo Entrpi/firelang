@@ -206,6 +206,8 @@ In December 2026, `fuzz_loops.py` ran 2,000 random loops through 0.0.3.12 on eac
 
 Then ways out of a loop and functions without a loop got register code on x86-64. The fuzzer learned those shapes first, and found one fault in the new code before it was committed: 1 loop in 9,600. A shape made for it, with about as many names alive as there are registers, now finds that fault within a few hundred loops. With it fixed, none of 40,000 loops was wrong on x86-64 and none of 14,000 on ARM64. The Windows x64 code was fuzzed for the first time, under wine: none of 3,600 was wrong.
 
+The tests of pull request #113 then found two more faults on x86-64 that the fuzzers had missed. Vector passes for `y[d] += k * x[s]` were used without checking strides, limits, buffers and exit values: 60 of 240 random loops of that shape were wrong. And a loop with two headers could return the exit value of the wrong one. `bench/check_loop_codegen.py` keeps those programs and draws random ones; none of 7,000 axpy loops has been wrong since.
+
 None of those loops had floating-point tables. When the ray tracer of hbench crashed on ARM64, `fuzz_float.py` was written for them: of 500 random loops, 0.0.3.12 had 77 wrong on x86-64 and 147 on ARM64. With those faults fixed, longer runs with deeper expressions found four more on ARM64, in about one loop of 5,000. Since these were fixed too, none of 16,000 loops was wrong on either. That is evidence, not proof. The two ARM64 passes behind most of the first faults were written for one benchmark (n-body) and are gone, not repaired.
 
 In 0.0.3.12, `./firec --reference` avoids most of them: it proves the same and does not use the loop optimizer. It does not avoid the ones with `ctz` and with a `nat` `if`.
