@@ -150,6 +150,51 @@ theorem kept_index_other_slice_unsound :
     i ≤ (lenA - 8#64) / 8#64 ∧ i * 8#64 ≤ lenA - 8#64 ∧ lenB - 8#64 < i * 8#64 := by
   decide
 
+/-! ## 1d. An offset as one signed byte (`xlDO` in `xloop.fire`, `xSib` in `x64.fire`)
+
+`x * 2^s + k` with `k < 128` and `x * 2^s - k` with `k <= 128` are addresses of a single load or store of
+1, 4 or 8 bytes. All arithmetic is modulo 2^64, as in the index that the checker proved in bounds. -/
+
+/-- `[base + idx * 2^s + disp8]`: the processor extends the sign of the byte. -/
+def sibAddr (base idx : BitVec 64) (s : Nat) (disp : BitVec 8) : BitVec 64 :=
+  base + (idx <<< s) + disp.signExtend 64
+
+/-- Soundness 1f: for `k < 128` the lowest byte of `k` gives `base + (x * 2^s + k)`. -/
+theorem disp8_plus_sound (base x : BitVec 64) (s : Nat) (k : BitVec 64) (hk : k < 128#64) :
+    sibAddr base x s (k.setWidth 8) = base + ((x <<< s) + k) := by
+  have h : (k.setWidth 8).signExtend 64 = k := by
+    have hn : k.toNat < 128 := by simpa [BitVec.lt_def] using hk
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_signExtend, BitVec.toNat_setWidth, BitVec.toNat_setWidth, BitVec.msb_eq_decide, BitVec.toNat_setWidth]
+    have hm : k.toNat % 2 ^ 8 = k.toNat := Nat.mod_eq_of_lt (by omega)
+    simp only [hm]
+    have : ¬ 2 ^ (8 - 1) ≤ k.toNat := by omega
+    simp only [this, decide_false, Bool.false_eq_true, ite_false]
+    omega
+  rw [sibAddr, h, BitVec.add_assoc]
+
+/-- For `0 < k <= 128` the lowest byte of `-k` gives `base + (x * 2^s - k)`. -/
+theorem disp8_minus_sound (base x : BitVec 64) (s : Nat) (k : BitVec 64) (h0 : 0#64 < k) (hk : k ≤ 128#64) :
+    sibAddr base x s ((0#64 - k).setWidth 8) = base + ((x <<< s) - k) := by
+  have h : ((0#64 - k).setWidth 8).signExtend 64 = 0#64 - k := by
+    have h1 : 0 < k.toNat := by simpa [BitVec.lt_def] using h0
+    have h2 : k.toNat ≤ 128 := by simpa [BitVec.le_def] using hk
+    have hz : (0#64 - k).toNat = 2 ^ 64 - k.toNat := by
+      rw [BitVec.toNat_sub, BitVec.toNat_ofNat]; omega
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_signExtend, BitVec.toNat_setWidth, BitVec.toNat_setWidth, BitVec.msb_eq_decide, BitVec.toNat_setWidth, hz]
+    have hb : (2 ^ 64 - k.toNat) % 2 ^ 8 = 256 - k.toNat := by omega
+    simp only [hb]
+    have : 2 ^ (8 - 1) ≤ 256 - k.toNat := by omega
+    simp only [this, decide_true, ite_true]
+    omega
+  rw [sibAddr, h, BitVec.add_assoc, BitVec.sub_eq_add_neg (x := x <<< s), BitVec.zero_sub]
+
+/-- Negative Counterexample 1f: both limits are exact. 128 and -129 are read as -128 and 127. -/
+theorem disp8_plus_128_unsound : sibAddr 4096#64 0#64 2 ((128#64).setWidth 8) ≠ 4096#64 + ((0#64 <<< 2) + 128#64) := by decide
+theorem disp8_minus_129_unsound :
+    sibAddr 4096#64 0#64 2 ((0#64 - 129#64).setWidth 8) ≠ 4096#64 + ((0#64 <<< 2) - 129#64) := by decide
+
 /-! ## 2. Zero-Frame Inline Leaf-Loop Lowering (`loop.fire` & `xloop.fire`) -/
 
 abbrev Reg := Fin 16
@@ -758,6 +803,10 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``kept_index_plain_test_unsound,
     ``kept_index_own_register_unsound,
     ``kept_index_other_slice_unsound,
+    ``disp8_plus_sound,
+    ``disp8_minus_sound,
+    ``disp8_plus_128_unsound,
+    ``disp8_minus_129_unsound,
     ``inlineLeafLoop_sound,
     ``inlineLeafLoop_alias_mut_clobbers_outer_unsound,
     ``inlineLeafLoop_early_ret_exits_outer_unsound,

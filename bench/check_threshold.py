@@ -37,8 +37,8 @@ def tree(cuts, results=None, *, deep=False, rng=None):
 
 
 def programs():
-    # Changing the length of the preceding helper exercises every alignment.
-    for i, literal in enumerate((1, 65537, 0x100010001, 0x1000100010001)):
+    # Changing the length of the preceding helper exercises every alignment: no literal is an immediate of ORR.
+    for i, literal in enumerate((1, 0x20001, 0x300020001, 0x4000300020001)):
         prefix = f'def prefix(u: u64) : u64 := {literal}\n'
         yield f'decimal-{i}', prefix+tree(DECIMAL), DECIMAL, None, True
     boundaries = [1 << i for i in range(64)]

@@ -45,6 +45,36 @@ Results on `.fire-build/tools` (0 failures across every run; `2,037` cases/seed 
 - `ffd`: `64 real + 180 fuzz = 244` cases/seed (exact match vs `fd -j 1`).
 - `fdu`: `56 real + 210 fuzz = 266` cases/seed (exact match vs `/usr/bin/du` and GNU `du -b` oracle; on cross-directory hardlink trees, non-summary modes assert exact `<size>\t<path>\n` format, directory set, non-hardlink file sizes, single-count hardlink inode dedup, and root `.`/`total` because `readdir` and `fts_read` order differ on which sibling link is credited first).
 
+### Random Searches Against GNU grep (`fuzz_fgrep.py`)
+
+`fuzz_fgrep.py` compares `fgrep` with `/usr/bin/grep` on random expressions and options in short lines, on what `-o` prints, on hits and line ends around the borders of 64-byte blocks and of reads, on directory trees, and on files of several megabytes that 1, 2, 4 or 8 threads divide among themselves. Standard output, the exit code and whether there is a message must agree. Case `i` of a seed is always the same. The three differences from GNU grep 3.11 that are known are proved for each case by the rules in the file's docstring, never passed over by the look of a case. A case that fails is made smaller and printed as an entry for `FOUND` in `test_fgrep.py`, which the conformance suite then repeats.
+
+```sh
+python3 -B bench/dropin/fuzz_fgrep.py .fire-build/tools/fgrep                        # 1200 cases of seed 1, about a minute
+python3 -B bench/dropin/fuzz_fgrep.py .fire-build/tools/fgrep --cases 20000 --seed 7
+python3 -B bench/dropin/fuzz_fgrep.py .fire-build/tools/fgrep --kind large --seed 3
+```
+
+### Random Trees for `ffd` and `fdu` (`fuzz_walk.py`)
+
+`fuzz_walk.py` builds random trees (hidden and odd names, links, hard links, ignore files, closed directories) and compares `ffd` with `fd` and `fdu` with GNU `du` on random flags, with one and with several threads and sometimes with few open files allowed. With `-j 1` both sides must print the same bytes; the lines of `fd` with several threads are sorted, since it has no order then. A tree and its commands follow from the seed and the number of the tree. A failing case is made smaller and printed as shell commands.
+
+```sh
+python3 -B bench/dropin/fuzz_walk.py .fire-build/tools/ffd .fire-build/tools/fdu
+python3 -B bench/dropin/fuzz_walk.py .fire-build/tools/ffd --trees 2000 --seed 7 --threads 1,4,8
+```
+
+### Random Programs for `fawk` (`fuzz_fawk.py`)
+
+`fuzz_fawk.py` writes random awk programs with an input for each and compares `fawk` with an awk of the host: `gawk` decides, else `original-awk` (the BSD awk), else `/usr/bin/awk`; the first line of the output says which. Case `I` of seed `S` is always the same one. The docstring has the exact rule for differences that are known between the awks; more than 3 % of these fail the run too. A failing case is made smaller and printed as an entry for `cases` in `test_fawk.py`: when the fault is fixed, put it there.
+
+```sh
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk                         # 4,000 cases, about a minute
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk --cases 50000 --seed 7
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk --kind keys --cases 500 # one kind of programs only
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk --seed 7 --case 4711    # one case again
+```
+
 ## Normalized Benchmark Runner
 
 `bench/dropin/bench_normalized.py` generates **held-out, non-uniform** fixtures on each run (seeded via `--seed`):

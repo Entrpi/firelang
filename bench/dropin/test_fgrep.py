@@ -77,6 +77,81 @@ def run_tool(binary, args, cwd, env, stdin_data=None):
     )
 
 
+# Cases of the kind that fuzz_fgrep.py prints for a difference: 'how' is file, stdin or pipe, and `files` is what to
+# search. Each of these has told a broken fgrep from a right one. The searches for places that stand out are only
+# planned for more than 8 KiB, and only what is well before the end of the file is searched with them.
+FOUND = [
+    # what selects lines may leave out the beginning of a match, but -o prints all of it
+    {'args': ['-E', '-o', '-e', 'a+bc'], 'names': ['f'], 'how': 'file', 'threads': '1',
+     'files': {'f': b'the quick, brown fox; 3 dogs. a1 b_2 ab ba\n' * 205 + b'xaaabc aabc\n' + b'the quick, brown fox; 3 dogs. a1 b_2 ab ba\n' * 205}},
+    {'args': ['-E', '-o', '-e', '[0-9]?_(ab|x)*'], 'names': ['f'], 'how': 'file', 'threads': '2',
+     'files': {'f': b'- , ; :\n' * 1200 + b'a 9_abxab 77_x\n' + b'- , ; :\n' * 1200}},
+    {'args': ['-E', '-o', '-e', 'needle[0-9]*'], 'names': ['f'], 'how': 'pipe', 'threads': '1',
+     'files': {'f': b'0 12 345. 6789, 01 a\n' * 450 + b'a needle12 needle3\n' + b'0 12 345. 6789, 01 a\n' * 450}},
+    # runs of one class: their length, and what else they are made of
+    {'args': ['-E', '-e', '[ab]{20}_'], 'names': ['f'], 'how': 'file', 'threads': '1',
+     'files': {'f': b'ab b a aab x abba\n' * 500 + b'a' * 20 + b'_\n' + b'ab b a aab x abba\n' * 500}},
+    {'args': ['-E', '-o', '-e', '[0-9]{20}[ab]'], 'names': ['f'], 'how': 'file', 'threads': '1',
+     'files': {'f': b'0 12 345. 6789, 01 a\n' * 450 + b'01' * 10 + b'a\n' + b'0 12 345. 6789, 01 a\n' * 450}},
+    {'args': ['-E', '-c', '-e', '[0-9]{8}[a-z0-9]{8}'], 'names': ['f'], 'how': 'file', 'threads': '1',
+     'files': {'f': b'0 12 345. 6789, 01 a\n' * 450 + b'abcdefgh12345678\n12345678abcdefgh\n' + b'0 12 345. 6789, 01 a\n' * 450}},
+    {'args': ['-E', '-o', '-e', '[a-c]{3}'], 'names': ['f'], 'how': 'file', 'threads': '1',
+     'files': {'f': b'- , ; :\n' * 1200 + b'abcabcab Q abc\n' + b'- , ; :\n' * 1200}},
+    # -w: no match begins inside a word, and an empty one counts, although it is not printed
+    {'args': ['-E', '-o', '-w', '-e', '[ab]+1?'], 'names': ['f'], 'how': 'file', 'threads': '1',
+     'files': {'f': b'xab ab1 1ab a_ab ab\n'}},
+    {'args': ['-E', '-o', '-w', '-e', 'b?\\.?'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'a  b.a\n'}},
+    # a hit of one word is not the end of the search for the other
+    {'args': ['-F', '-i', '-e', 'abcabcabd', '-e', 'Zq'], 'names': ['f'], 'how': 'file', 'threads': '1',
+     'files': {'f': b'a' * 1149 + b'Zq' + b'a' * 2115 + b'\n' + b'a' * 863 + b'\n' + b'a' * 629 + b'\n' + b'a' * 163 + b'\n'
+                    + b'a' * 303 + b'\n' + b'a' * 698}},
+]
+
+
+def write_found(case, work):
+    for name, data in case['files'].items():
+        path = work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+def run_found(binary, case, work, env, threads):
+    """Exit code, output and messages of one case; `threads` is None for the reference."""
+    argv = [str(binary), *([] if threads is None else ['-j', threads]), *case['args']]
+    data = case['files'][case['names'][0]] if case['how'] == 'pipe' else None
+    source = open(work / case['names'][0], 'rb') if case['how'] == 'stdin' else subprocess.DEVNULL if data is None else None
+    try:
+        done = subprocess.run(argv + case['names'] if case['how'] == 'file' else argv, cwd=work, env=env, timeout=30,
+                              capture_output=True, **({'stdin': source} if data is None else {'input': data}))
+    finally:
+        if case['how'] == 'stdin':
+            source.close()
+    return done.returncode, done.stdout, done.stderr
+
+
+def check_found(candidate, ref_grep, root, env):
+    for number, case in enumerate(FOUND):
+        work = root / f'found{number}'
+        work.mkdir()
+        write_found(case, work)
+        want = run_found(ref_grep, case, work, env, None)
+        for threads in dict.fromkeys(('1', case['threads'])):
+            got = run_found(candidate, case, work, env, threads)
+            if got[:2] != want[:2] or (got[2] == b'') != (want[2] == b''):
+                raise AssertionError(f'FOUND[{number}], threads {threads}, {case["args"]}: exit {got[0]} for {want[0]}, '
+                                     f'{got[1][:200]!r} for {want[1][:200]!r}, messages {got[2][:80]!r} for {want[2][:80]!r}')
+    return len(FOUND)
+
+
+def check_vain_starts(candidate, root, env):
+    """A line where -o could begin at every byte takes no longer for that. GNU grep would need more than ten minutes."""
+    (root / 'starts.txt').write_bytes(b'a' * 400000 + b' ab\n')
+    got = run_tool(candidate, ['-o', '-E', 'a+b', 'starts.txt'], root, env)
+    if (got.returncode, got.stdout, got.stderr) != (0, b'ab\n', b''):
+        raise AssertionError(f'starts.txt: exit {got.returncode}, {got.stdout[:60]!r}, {got.stderr[:80]!r}')
+    return 1
+
+
 def run_redirected(binary, args, cwd, env, redirect):
     """Run with a shell redirection such as `<&-`."""
     return subprocess.run(['/bin/sh', '-c', f'exec "$0" "$@" {redirect}', str(binary), *args],
@@ -1381,6 +1456,8 @@ def check_threads(candidate, ref_grep, root, env):
             passed += 1
 
     passed += check_scans(candidate, ref_grep, root, env)
+    passed += check_found(candidate, ref_grep, root, env)
+    passed += check_vain_starts(candidate, root, env)
     passed += check_read_error(candidate, ref_grep, root, env)
     passed += check_output_file(candidate, ref_grep, root, env)
     passed += check_large_files(candidate, ref_grep, root, env)

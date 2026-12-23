@@ -266,7 +266,7 @@ uint64_t fire_os_getcwd(FireByteBuf *dst) {
     }
 }
 
-static uint64_t finish_stat(uint64_t err, const struct stat *st, FireStat *out) {
+static uint64_t finish_stat(uint64_t err, struct stat *st, FireStat *out) { /* nothing reads *st after an error */
     if (err) { memset(out, 0, sizeof(*out)); return err; }
     out->dev = st->st_dev; out->ino = st->st_ino; out->mode = st->st_mode; out->nlink = st->st_nlink;
     out->size = st->st_size >= 0 ? (uint64_t)st->st_size : 0;

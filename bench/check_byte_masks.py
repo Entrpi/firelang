@@ -779,8 +779,14 @@ def driver_source(names, system, ms_abi):
     return source
 
 
+class CompilerCrash(AssertionError):
+    """The compiler died from a signal: an answer that no program may get, so it also counts as catching a mutation."""
+
+
 def compile_obj(firec, work, name, src, args):
     res = subprocess.run([str(firec), *args], input=src.encode(), capture_output=True)
+    if res.returncode < 0:
+        raise CompilerCrash(f'{name} {" ".join(args)}: the compiler died from signal {-res.returncode}')
     if res.returncode:
         raise AssertionError(f'{name} {" ".join(args)}: {res.stderr.decode().strip()}')
     obj = work / f'{name}.o'
@@ -936,7 +942,7 @@ MUTATIONS = [
     ('neon_bytes.fire', '4043309087+261120+c*32', '4043309087+262144+c*32', 'linux-arm64'),
     ('neon_bytes.fire', '(if q then 2592079872 else 3665821696)', '2592079872', 'linux-arm64'),
     ('neon_bytes.fire', '1863271524+w,1863205956+w', '1863271524+w,1863271492+w', 'linux-arm64'),
-    ('neon_bytes.fire', 'neonQuad(1847604224,v+1,v,v+1', 'neonQuad(1847606272,v+1,v,v+1', 'linux-arm64'),
+    ('neon_bytes.fire', 'neonQuad(1847604224,v+5,v,v+1', 'neonQuad(1847606272,v+5,v,v+1', 'linux-arm64'),
     ('loop.fire', 'aB(c,aU(aU(r,s),i))', 'aB(c,aU(r,s))', 'linux-arm64'),
     # Vectors of 32 bytes: the byte in both halves, the step to a multiple of 32, the
     # second 64 of 128 positions, the clean upper halves, TZCNT.
@@ -1113,6 +1119,13 @@ def check_proofs(firec):
     print(f'PASS prover: {len(REJECT)} programs refused, {len(ACCEPT)} accepted', flush=True)
 
 
+def check_mutations(mutations):
+    """Every mutation finds its text once: one that does not would stop --mutations there, and the rest would never run."""
+    sources = {p.name: p.read_text() for p in (ROOT / 'bootstrap').glob('*.fire')}
+    stale = [f'{file}: {sources[file].count(old)} copies of {old!r}' for file, old, *_ in mutations if sources[file].count(old) != 1]
+    assert not stale, 'mutations out of date:\n' + '\n'.join(stale)
+
+
 def mutant(firec, work, sources, file, old, new):
     """A compiler built from the sources with one guard replaced."""
     parts = []
@@ -1138,6 +1151,7 @@ def main() -> int:
     parser.add_argument('--seed', type=int, default=1, help='number of the first random loop')
     args = parser.parse_args()
     firec = args.firec.resolve()
+    check_mutations(MUTATIONS)
     (ROOT / '.fire-build').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / '.fire-build', prefix='fire-byte-masks-') as td:
         work = Path(td)

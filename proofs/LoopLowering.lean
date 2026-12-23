@@ -208,6 +208,70 @@ theorem naive_add1_overflows_u64 :
     Nat.shiftRight_eq_div_pow, hn, hhi]
   decide
 
+/-! ### Division by a variable on x86-64 (`xDiv` in `bootstrap/x64.fire`)
+
+`DIV` divides a dividend of twice its width and faults if the divisor is 0 or the quotient does not fit.
+The code takes the short form if `(a ||| b) >>> 32` is 0, and that word is then the upper half of its
+dividend. A write to a 32-bit register clears the upper half of the 64-bit one. -/
+
+def divInst (w : Nat) (hi lo d : BitVec w) : Option (BitVec w × BitVec w) :=
+  let n := hi.toNat * 2 ^ w + lo.toNat
+  if d.toNat = 0 ∨ 2 ^ w ≤ n / d.toNat then none
+  else some (BitVec.ofNat w (n / d.toNat), BitVec.ofNat w (n % d.toNat))
+
+/-- `t` is what the test looks at: the short form runs if its upper half is 0. -/
+def divCode (t a b : BitVec 64) : Option (BitVec 64 × BitVec 64) :=
+  if t >>> 32 = 0#64 then
+    (divInst 32 ((t >>> 32).setWidth 32) (a.setWidth 32) (b.setWidth 32)).map
+      fun (q, r) => (q.setWidth 64, r.setWidth 64)
+  else divInst 64 0#64 a b
+
+theorem both_below_of_or (a b : BitVec 64) (h : (a ||| b) >>> 32 = 0#64) :
+    a.toNat < 2 ^ 32 ∧ b.toNat < 2 ^ 32 := by
+  have h' := congrArg BitVec.toNat h
+  rw [BitVec.toNat_ushiftRight, BitVec.toNat_or, BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow] at h'
+  have ha : a.toNat ≤ a.toNat ||| b.toNat := Nat.left_le_or
+  have hb : b.toNat ≤ a.toNat ||| b.toNat := Nat.right_le_or
+  omega
+
+theorem x64_div_sound (a b : BitVec 64) (hb : b ≠ 0#64) :
+    divCode (a ||| b) a b = some (a / b, a % b) := by
+  have hb' : 0 < b.toNat := by
+    rcases Nat.eq_zero_or_pos b.toNat with h | h
+    · exact absurd (BitVec.eq_of_toNat_eq (by simpa using h)) hb
+    · exact h
+  have hq : a.toNat / b.toNat ≤ a.toNat := Nat.div_le_self _ _
+  have hr : a.toNat % b.toNat < b.toNat := Nat.mod_lt _ hb'
+  unfold divCode
+  split
+  · rename_i h
+    obtain ⟨ha32, hb32⟩ := both_below_of_or a b h
+    have ea : (a.setWidth 32).toNat = a.toNat := by
+      rw [BitVec.toNat_setWidth]; exact Nat.mod_eq_of_lt ha32
+    have eb : (b.setWidth 32).toNat = b.toNat := by
+      rw [BitVec.toNat_setWidth]; exact Nat.mod_eq_of_lt hb32
+    have hn : ¬(b.toNat = 0 ∨ 2 ^ 32 ≤ a.toNat / b.toNat) := by omega
+    simp only [divInst, h, ea, eb, BitVec.toNat_setWidth, BitVec.toNat_ofNat, Nat.zero_mod, Nat.zero_mul,
+      Nat.zero_add, ite_eq_right hn, Option.map_some, Option.some.injEq, Prod.mk.injEq]
+    constructor <;> apply BitVec.eq_of_toNat_eq <;>
+      simp only [BitVec.toNat_setWidth, BitVec.toNat_ofNat, BitVec.toNat_udiv, BitVec.toNat_umod] <;>
+      rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  · have hn : ¬(b.toNat = 0 ∨ 2 ^ 64 ≤ a.toNat / b.toNat) := by have := a.isLt; omega
+    simp only [divInst, BitVec.toNat_ofNat, Nat.zero_mod, Nat.zero_mul, Nat.zero_add, ite_eq_right hn,
+      Option.some.injEq, Prod.mk.injEq]
+    constructor <;> apply BitVec.eq_of_toNat_eq <;>
+      simp only [BitVec.toNat_ofNat, BitVec.toNat_udiv, BitVec.toNat_umod] <;>
+      exact Nat.mod_eq_of_lt (by have := a.isLt; have := b.isLt; omega)
+
+-- A test of the dividend alone faults (the divisor's lower half is 0) or divides by the wrong number.
+theorem x64_div_dividend_test_unsound :
+    divCode 5#64 5#64 0x100000000#64 = none ∧
+      divCode 5#64 5#64 0x100000002#64 = some (2#64, 1#64) ∧ 5#64 / 0x100000002#64 = 0#64 := by decide
+
+-- A test of the divisor alone loses the upper half of the dividend.
+theorem x64_div_divisor_test_unsound :
+    divCode 3#64 0x100000000#64 3#64 = some (0#64, 0#64) ∧ 0x100000000#64 / 3#64 = 0x55555555#64 := by decide
+
 /-! ## 4. Signed-Bias `2^63` Compare Folding & Pure `min`/`max` `CSEL`/`CMOV` -/
 
 private theorem testBit_add_two_pow_63 (y : Nat) (hy : y < 2 ^ 63) (i : Nat) :
@@ -447,6 +511,10 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``magic_mod_sufficiency,
     ``naive_add1_overflows_u64,
     ``signed_bias_add_lt_iff_slt,
+    ``both_below_of_or,
+    ``x64_div_sound,
+    ``x64_div_dividend_test_unsound,
+    ``x64_div_divisor_test_unsound,
     ``signed_bias_xor_lt_iff_slt,
     ``signed_bias_add_le_iff_sle,
     ``unsigned_lt_unsound_on_negative,
