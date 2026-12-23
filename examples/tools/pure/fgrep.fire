@@ -47,8 +47,9 @@ def MARK_LO() : u64 := 8388608
 def MARK_CAP() : u64 := 1048576
 -- The input buffer: output staging, then a pad holding a line terminator, then data. Reads start at the
 -- beginning of a cache line, because the kernel copies faster to there and the scans load aligned blocks:
--- the buffer is a large block of memory, which starts 16 bytes into a page.
-def IO_LO() : u64 := 98416
+-- the buffer is a large block of memory, which starts at a page border on macOS and 16 bytes later elsewhere.
+-- musl puts it at a varying place if it can, so the size leaves no room for that: see bufferSize.
+def IO_LO() : u64 := if Io.target = 0 || Io.target = 3 then 98432 else 98416
 -- Not a position; larger than any buffer offset.
 def NONE() : u64 := 4611686018427387904
 -- Largest length the runtime can represent.
@@ -231,6 +232,7 @@ def W_QUICK() : u64 := 67288  -- regular files need no other checks, and nothing
 def W_SPLIT() : u64 := 67304  -- after so many bytes, look whether the current file can be divided; 0 = it cannot
 def W_LANES() : u64 := 67312  -- threads that the parts of a divided file can keep busy
 def W_LOW() : u64 := 67336  -- depth of the first directory that this thread has opened itself, or got with its node
+def W_ENDED() : u64 := 67352  -- this thread has printed the last output of a group
 def W_AGAIN() : u64 := 67344  -- the current entry could not be opened once, for want of descriptors
 def W_PART() : u64 := 67328  -- searching a part of a file ahead of its turn: nothing found is certain yet
 def F_SEEK() : u64 := 67320  -- read the current file by position: other threads use its descriptor, too
@@ -604,7 +606,7 @@ def addRec(log: ByteBuf, kind: u64, s: Bytes) : ByteBuf := app(push64(push64(log
 def nextRec(log: Bytes, o: u64) : u64 :=
   if o >= byteLen(log) || byteLen(log) - o < 16 then byteLen(log) else
   let n := rd64(log, Bit.add(o, 8));
-  if n > byteLen(log) - o - 16 then byteLen(log) else o + 16 + n
+  if n > byteLen(log) - o - 16 then byteLen(log) else Bit.add(o, Bit.add(n, 16))
 
 def recBytes(log: Bytes, o: u64) : ByteBuf := subBuf(log, Bit.add(o, 16), nextRec(log, o))
 
@@ -2266,7 +2268,7 @@ partial def dfaLong(a: MutBytes, b: Bytes, m: u64, i: u64, stop: u64, s: u64, la
   let n := fillEntry(a, m, byteGet64(a, X_ROW()), c);
   let end2 := if Bit.and(n, HIT()) != 0 then j else end1;
   if Bit.and(n, DEAD()) != 0 then end2 else
-  dfaLong(a, b, m, j + 1, stop, Bit.and(n, 8388607), end2)
+  dfaLong(a, b, m, Bit.add(j, 1), stop, Bit.and(n, 8388607), end2)
 
 -- Walk backwards from i to lo, marking the positions where a match starts. Returns 1 at an unknown entry.
 partial def markRun(a: MutBytes, b: Bytes, i: u64, lo: u64, s: u64, cm: u64) : u64
@@ -3254,8 +3256,8 @@ partial def sampleWords(a: MutBytes, b: Bytes, i: u64, hi: u64, stride: u64, k: 
 :=
   if i >= hi || k >= 4096 || stride > hi then k else
   -- not exactly every `stride` bytes, or lines of one length would be sampled at the same few columns
-  let shift := Bit.shr(Bit.mul(k, 11400714819323198485), 48) % (stride + 1);
-  let j := if shift < hi - i then i + shift else i;
+  let near := Bit.add(i, Bit.shr(Bit.mul(k, 11400714819323198485), 48) % (stride + 1));
+  let j := if near < hi then near else i;
   let x := byteGet32(b, j);
   let u := byteSet32(a, 262144 + k * 4, j);
   let v := byteSet32(a, 278528 + k * 4, x);
@@ -4102,10 +4104,12 @@ partial def sampleHits(a: MutBytes, b: Bytes, s: u64, lo: u64, hi: u64, part: u6
   requires byteLen(a) >= AR() && s <= 80000 && lo <= hi && hi <= 17592186044416
 :=
   if part >= 4 then n else
-  let size := (hi - lo) / 4;
-  let i := lo + size * part;
-  let n1 := someHits(a, b, s, i, i + size, n, part * 16 + 16);
-  let all := countHits(a, b, s, byteGet64(a, HITS_END()), i + least(size, 8192), Bit.sub(n1, n));
+  -- i + size is at most hi, but proving a product of two unknown numbers takes the solver seconds; a scan
+  -- checks its own bounds
+  let size := Bit.shr(hi - lo, 2);
+  let i := Bit.add(lo, Bit.mul(size, part));
+  let n1 := someHits(a, b, s, i, Bit.add(i, size), n, part * 16 + 16);
+  let all := countHits(a, b, s, byteGet64(a, HITS_END()), Bit.add(i, least(size, 8192)), Bit.sub(n1, n));
   let span := Bit.sub(byteGet64(a, HITS_END()), i);
   let rate := if span = 0 then 0 else Bit.shl(all, 20) / span;
   let u := byteSet64(a, HITS_RATE(), Bit.add(byteGet64(a, HITS_RATE()), rate));
@@ -5167,6 +5171,13 @@ def moved(c: Atomics, ended: bool) : u64 uses [Atomic]
   requires len(c) >= 1024
 := if ended || atomicLoad(c, 10) != 0 then tellEvent(c) else 0
 
+-- Nothing comes after this in the list.
+partial def lastPrint(a: MutBytes, c: Atomics) : u64 uses [Atomic, Io]
+  requires byteLen(a) >= AR() && len(c) >= 1024
+:=
+  let p := printReady(a, c);
+  byteSet64(a, W_ENDED(), 1)
+
 -- Node n is done and the first of the list, and this thread owns it: pass its output on, and go on with
 -- the nodes after it that are done. Printing gives n back for use by other threads, so the first node is
 -- called NONE() meanwhile; a match with -q can end the run at any time by setting it to 0.
@@ -5200,7 +5211,7 @@ partial def commit(a: MutBytes, c: Atomics, n: u64) : u64 uses [Atomic, Io]
   if mine then commit(a, c, after) else
   let e := moved(c, after = 0);
   -- the last nodes had no output of their own, so what was collected before is still there
-  if after = 0 && !stop then printReady(a, c) else 0
+  if after = 0 && !stop then lastPrint(a, c) else 0
 
 -- Is this thread's node no longer wanted? Then nothing it does will be seen.
 partial def unwanted(a: MutBytes, c: Atomics) : bool uses [Atomic]
@@ -5524,7 +5535,7 @@ partial def closeNode(a: MutBytes, c: Atomics, n: u64, used: bool, err: u64, any
   let r := unlock(c);
   let w3 := byteSet64(a, W_NEXT(), more);
   let x := if mine && !silent then commit(a, c, n)
-           else if after = NONE() then (let e := moved(c, true); printReady(a, c))
+           else if after = NONE() then (let e := moved(c, true); lastPrint(a, c))
            else if after != 0 then commit(a, c, after)
            else if silent then moved(c, false)
            else if all || quiet || bad != 0 then tellEvent(c) else 0;
@@ -5570,9 +5581,17 @@ partial def nextNode(c: Atomics) : u64 uses [Atomic]
 -- Section 13: searching one file
 -- ============================================================================
 
--- Bytes per read: two of the 96 KiB blocks in which GNU grep looks for NUL bytes.
-def READ() : u64 := 196608
+-- Bytes per read: two of the 96 KiB blocks in which GNU grep looks for NUL bytes, or four on ARM64, where the
+-- kernel takes less time for larger pieces.
+def READ() : u64 := if Io.target = 0 || Io.target = 4 then 393216 else 196608
+-- The first read of a file by readStart, which is the only one for most.
+def FIRST() : u64 := 196608
 def BLOCK() : u64 := 98304
+-- At least n, and 32 bytes less than a number of whole pages. glibc needs 16 bytes of the first page and musl 20.
+def bufferSize(n: u64) : u64
+  requires n <= 1048576
+  ensures result >= n && result <= n + 4096
+:= (n + 4127) / 4096 * 4096 - 32
 -- Bytes past the data that a scan may load.
 def PAD() : u64 := 96
 
@@ -5619,8 +5638,9 @@ partial def planIfDue(a: MutBytes, b: Bytes, pos: u64, stop: u64) : u64
 :=
   let mode := byteGet64(a, L_MODE());
   if mode < 2 || pos >= stop then 0 else
+  let more := stop - pos;
   let seen := byteGet64(a, L_SEEN());
-  let all := Bit.add(seen, stop - pos);
+  let all := Bit.add(seen, more);
   let u0 := byteSet64(a, L_SEEN(), all);
   let plans := byteGet64(a, L_PLANS());
   let cost := byteGet64(a, L_COST());
@@ -5628,24 +5648,24 @@ partial def planIfDue(a: MutBytes, b: Bytes, pos: u64, stop: u64) : u64
   let lately := byteGet64(a, L_LATELY());
   let false0 := byteGet64(a, L_FALSE());
   let patience := byteGet64(a, L_PATIENCE());
-  let due := if plans = 0 then all >= 16384 && (stop - pos >= 2048 || seen > 131072)
-             else if stop - pos < 16384 then false
+  let due := if plans = 0 then all >= 16384 && (more >= 2048 || seen > 131072)
+             else if more < 16384 then false
              -- rejected hits cost clearly more than the sample promised: the input has changed
              else if false0 > Bit.add(Bit.mul(lately, Bit.add(Bit.mul(byteGet64(a, L_PROMISE()), 2), 10)), Bit.mul(effort, patience / 2)) then true
              -- there may be something cheaper now
              else cost > 30 && Bit.mul(cost - 30, seen) > Bit.mul(effort, patience);
   if !due then (
     let old := lately > 2097152;
-    let u1 := byteSet64(a, L_LATELY(), Bit.add(if old then lately / 2 else lately, stop - pos));
+    let u1 := byteSet64(a, L_LATELY(), Bit.add(if old then lately / 2 else lately, more));
     let u2 := if old then byteSet64(a, L_FALSE(), false0 / 2) else 0;
     forgetHits(a, 0)
   ) else
   let v := byteSet64(a, L_PLANS(), Bit.add(plans, 1));
-  let w := byteSet64(a, L_SEEN(), stop - pos);
+  let w := byteSet64(a, L_SEEN(), more);
   let c := byteSet64(a, OLD_COST(), false0 / (if lately = 0 then 1 else lately));
   let o := if plans = 0 || mode != 2 then byteSet64(a, NOLD(), 0) else keepCover(a, 0);
   let x := byteSet64(a, L_FALSE(), 0);
-  let y := byteSet64(a, L_LATELY(), stop - pos);
+  let y := byteSet64(a, L_LATELY(), more);
   let z := makePlan(a, b, pos, stop);
   -- a plan for input that has just changed is looked at again sooner. Every byte costs some 100 anyway.
   let now := Bit.add(byteGet64(a, L_COST()), 100);
@@ -5979,7 +5999,7 @@ partial def searchFile(a: MutBytes, io: ByteBuf, c: Atomics, fd: u64, fill: u64,
   requires byteLen(a) >= AR() && len(c) >= 1024
 :=
   let u := newFile(a, fill, pos);
-  let v := filled(a, fill, fill < IO_LO() + READ() && fill > IO_LO(), byteBufLen(io));
+  let v := filled(a, fill, fill < IO_LO() + FIRST() && fill > IO_LO(), byteBufLen(io));
   restOfFile(a, if fill > IO_LO() then digest(a, io, c, IO_LO(), fill) else io, c, fd)
 
 -- Does a file without a matching line leave no trace?
@@ -6021,11 +6041,11 @@ partial def readStart(a: MutBytes, io: ByteBuf, fd: u64) : ByteBuf uses [Io]
   requires byteLen(a) >= AR()
 :=
   let f := nothingRead(a);
-  if byteBufLen(io) < 303312 then io else
-  let n := readInto(a, fd, byteBufMut(io, 98416, 295024));
-  if n > 196608 then io else
-  let stop := 98416 + n;
-  let short := n < 196608;
+  if byteBufLen(io) < IO_LO() + FIRST() + 8272 then io else
+  let n := readInto(a, fd, byteBufMut(io, IO_LO(), IO_LO() + FIRST()));
+  if n > FIRST() then io else
+  let stop := IO_LO() + n;
+  let short := n < FIRST();
   let e := lastRead(a, short, n);
   let m := if n = 0 || !short || byteGet64(a, F_WHOLE()) = 2 then 0 else readInto(a, fd, byteBufMut(io, stop, stop + 8192));
   let last := short && m = 0 && byteGet64(a, F_ERR()) = 0;
@@ -6066,7 +6086,7 @@ def EXACT() : u64 := 8589934592
 
 -- End of the part that starts at p in a file of `size` bytes, or 0 if only the end of the file is left.
 def partEnd(p: u64, size: u64) : u64 :=
-  let last := if size < OVER() then 0 else size - OVER() - (size - OVER()) % BLOCK();
+  let last := if size < OVER() then 0 else Bit.mul((size - OVER()) / BLOCK(), BLOCK());
   let e := least(Bit.mul(Bit.add(p / PART(), 1), PART()), last);
   if e > p then e else 0
 
@@ -7241,7 +7261,9 @@ partial def keepStdin(a: MutBytes) : u64 uses [Io]
   let u := byteSet64(a, G_NOIN(), 1);
   openAt(a, Io.cwd, lit("/dev/null"), Io.O_WRONLY)
 
-partial def lane(i: u64, c: Atomics) : u64 uses [Atomic, Io, Dir]
+def exitCode(bad: bool, any: bool, quiet: bool) : u64 := if bad && !(any && quiet) then 2 else if any then 0 else 1
+
+partial def lane(i: u64, c: Atomics) : u64 uses [Atomic, Cli, Io, Dir]
   requires len(c) >= 1024
 :=
   let size := ld(c, SH_ARENA());
@@ -7259,13 +7281,16 @@ partial def lane(i: u64, c: Atomics) : u64 uses [Atomic, Io, Dir]
   -- all threads read the same patterns, so none of them goes on
   let u3 := if bad then (let e := st(c, SH_ERR(), 1); st(c, SH_FRONT(), 0)) else if first then checkStdout(byteBufMutBytes(arena)) else 0;
   let u4 := if bad then 0 else keepSeparator(byteBufMutBytes(arena), byteBufBytes(log));
-  let io := byteBuf(IO_LO() + (if first then READ() else PART()) + 65536);
+  let io := byteBuf(bufferSize(IO_LO() + (if first || READ() > PART() then READ() else PART()) + 65536));
   let p := p8(byteBufMutBytes(io), IO_LO() - 1, g64(byteBufMutBytes(arena), O_EOL()));
   let m := p64(byteBufMutBytes(arena), W_MODE(), if first then 0 else 2);
   let q := setQuick(byteBufMutBytes(arena));
   let i2 := if bad then io
             else if first then alone(byteBufMutBytes(arena), io, c, byteBufBytes(log))
             else serve(byteBufMutBytes(arena), io, c, byteBufBytes(log));
+  -- everything is printed: nobody has to wait until all threads have given back their memory
+  let last := !first && g64(byteBufMutBytes(arena), W_ENDED()) != 0 && ld(c, SH_HALT()) = 0;
+  let x := if last then Cli.exit(exitCode(ld(c, SH_ERR()) != 0, ld(c, SH_ANY()) != 0, g64(byteBufMutBytes(arena), O_QUIET()) != 0)) else 0;
   let d1 := byteBufDrop(i2);
   let d2 := byteBufDrop(log);
   let d3 := byteBufDrop(arena);
@@ -7344,7 +7369,7 @@ partial def fitFree(b: Buffer, a: MutBytes) : Buffer uses [Io]
   let deep := least(each, word(borrow(b), SH_DEEP()));
   put(put(put(b, SH_GO(), threads), SH_SLOTS(), slots), SH_DEEP(), deep)
 
-partial def runGroup(b: Buffer) : Buffer uses [Atomic, Io, Dir] :=
+partial def runGroup(b: Buffer) : Buffer uses [Atomic, Cli, Io, Dir] :=
   let threads := word(borrow(b), SH_GO());
   let b2 := put(put(b, SH_PHASE(), 1), SH_RAN(), 0);
   if threads = 0 || len(b2) < 1024 then b2 else parFor(b2, threads, lane, threads)
@@ -7398,7 +7423,7 @@ partial def putFile(b: Buffer, a: MutBytes, fd: u64, threads: u64) : Buffer
   put(put(b5, SH_SPARE(), BLOCKS() - 2), SH_GO(), least(threads, byteGet64(a, F_SIZE()) / PART()))
 
 -- Search the operands, and return the exit status.
-partial def launch(a0: ByteBuf, log: Bytes, pats: Bytes, skipFirst: bool, count: u64) : u64 uses [Atomic, Io, Dir]
+partial def launch(a0: ByteBuf, log: Bytes, pats: Bytes, skipFirst: bool, count: u64) : u64 uses [Atomic, Cli, Io, Dir]
 :=
   let ask := g64(byteBufMutBytes(a0), O_THREADS());
   let quiet := g64(byteBufMutBytes(a0), O_QUIET()) != 0;
@@ -7444,9 +7469,9 @@ partial def launch(a0: ByteBuf, log: Bytes, pats: Bytes, skipFirst: bool, count:
   -- not before: glibc would then place blocks of up to this size where they do not start in a page as IO_LO says
   let d := byteBufDrop(a0);
   if halt = 2 || !ran then (let s := say(lit("memory exhausted\n")); 2)
-  else if bad && !(any && quiet) then 2 else if any then 0 else 1
+  else exitCode(bad, any, quiet)
 
-partial def runLog(a0: ByteBuf, log: Bytes) : u64 uses [Atomic, Io, Dir]
+partial def runLog(a0: ByteBuf, log: Bytes) : u64 uses [Atomic, Cli, Io, Dir]
 :=
   if byteBufLen(a0) < AR() then (let d := byteBufDrop(a0); 2) else
   let own := g64(byteBufMutBytes(a0), P_NPAT()) = 0;

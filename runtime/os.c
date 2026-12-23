@@ -1,11 +1,6 @@
 // Thin portable POSIX/Darwin C11 OS runtime for pure-Fire standalone CLIs.
-#ifdef __APPLE__
-#ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE
-#endif
-#else
 #define _GNU_SOURCE
-#endif
 #include "os.h"
 #include <dirent.h>
 #include <errno.h>
@@ -35,6 +30,7 @@ typedef struct { pthread_mutex_t lock; DIR *dp, *own; uint32_t gen; } DirSlot;
 static uint64_t g_argc;
 static const char *const *g_argv;
 static DirSlot *g_dir_chunks[DIR_CHUNKS];
+static uint64_t g_writes; /* low half: writes under way in any thread; high half: calls of fire_os_exit */
 
 static _Noreturn void os_fatal(const char *s) { fprintf(stderr, "Fire os: %s\n", s); _Exit(1); }
 static uint64_t map_errno(int e) {
@@ -57,13 +53,12 @@ static FireBuffer *make_pair(uint64_t v, uint64_t err) {
     pair[2] = v; pair[3] = err; return (FireBuffer *)pair;
 }
 static FireBuffer *invalid(void) { return make_pair(0, FIRE_OS_ERR_INVALID); }
-static uint64_t path_to_cstr(const FireBytes *path, char stack[4096], char **out) {
-    if (!path || (path->len > 0 && !path->ptr) || path->len >= FIRE_OS_MAX_BYTES) return FIRE_OS_ERR_INVALID;
+/* No system takes a path of PATH_MAX bytes, which is 4096 at most: what does not fit is what it calls invalid. */
+static uint64_t path_to_cstr(const FireBytes *path, char out[4096]) {
+    if (!path || (path->len > 0 && !path->ptr) || path->len >= 4096) return FIRE_OS_ERR_INVALID;
     if (path->len > 0 && memchr(path->ptr, 0, path->len)) return FIRE_OS_ERR_INVALID;
-    size_t n = (size_t)path->len; char *dst = (n < 4096) ? stack : malloc(n + 1);
-    if (!dst) return FIRE_OS_ERR_FAILURE;
-    if (n > 0) memcpy(dst, path->ptr, n);
-    dst[n] = '\0'; *out = dst; return FIRE_OS_OK;
+    if (path->len > 0) memcpy(out, path->ptr, path->len);
+    out[path->len] = '\0'; return FIRE_OS_OK;
 }
 static void buf_ensure_cap(FireByteBuf *b, uint64_t need) {
     if (need > FIRE_OS_MAX_BYTES) os_fatal("ByteBuf capacity overflow");
@@ -82,12 +77,8 @@ uint64_t fire_os_argc(void) { return g_argc; }
 const char *fire_os_argv_raw(uint64_t i) { return (i < g_argc && g_argv) ? g_argv[i] : NULL; }
 FireByteBuf *fire_os_arg_copy(uint64_t i, FireByteBuf *dst) {
     if (i >= g_argc || !g_argv) os_fatal("argv index out of bounds");
-    const char *s = g_argv[i] ? g_argv[i] : ""; uint64_t n = (uint64_t)strlen(s);
-    if (n > FIRE_OS_MAX_BYTES) os_fatal("argv string too long");
-    FireByteBuf *out = dst ? dst : fire_os_buf_alloc(n);
-    if (dst) { out->len = 0; buf_ensure_cap(out, n); }
-    if (n > 0) memcpy(out->data, s, (size_t)n);
-    out->len = n; out->error = 0; return out;
+    const char *s = g_argv[i] ? g_argv[i] : ""; FireByteBuf *out = dst ? dst : fire_os_buf_alloc(0);
+    out->len = 0; return fire_os_buf_append(out, &(FireBytes){(const uint8_t *)s, strlen(s)});
 }
 /* The processors this process may run on. */
 uint64_t fire_os_cpus(void) {
@@ -97,7 +88,11 @@ uint64_t fire_os_cpus(void) {
 #endif
     long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (uint64_t)n : 1;
 }
-_Noreturn void fire_os_exit(uint64_t code) { fflush(NULL); exit((int)(code & 0xffU)); }
+_Noreturn void fire_os_exit(uint64_t code) { /* the first call ends the process, once the writes of other threads are complete */
+    if (__atomic_fetch_add(&g_writes, 1ULL << 32, __ATOMIC_SEQ_CST) >> 32) for (;;) pause();
+    while ((uint32_t)__atomic_load_n(&g_writes, __ATOMIC_SEQ_CST)) nanosleep(&(struct timespec){0, 50000}, NULL);
+    fflush(NULL); exit((int)(code & 0xffU));
+}
 
 /* ByteBuf */
 typedef struct { FireByteBuf *b[8]; uint32_t n; } BufPool;
@@ -112,25 +107,18 @@ static BufPool *pool_open(void) { /* the key frees a worker's spare buffers when
     return (g_pool = pl);
 }
 static inline BufPool *pool(void) { return g_pool ? g_pool : pool_open(); }
-static FireByteBuf *buf_alloc_fill(uint64_t len, int val) {
+FireByteBuf *fire_os_buf_fill(uint64_t len, uint64_t v) {
     if (len > FIRE_OS_MAX_BYTES) os_fatal("ByteBuf size overflow");
-    BufPool *pl = pool();
-    if (len <= BULK_CAP && pl->n > 0) {
-        FireByteBuf *b = pl->b[--pl->n];
-        if (len > b->cap) { uint8_t *p = realloc(b->data, (size_t)len); if (!p) os_fatal("cannot allocate ByteBuf data"); b->data = p; b->cap = len; }
-        if (len > 0) memset(b->data, val, (size_t)len);
-        b->len = len; b->error = 0; return b;
-    }
-    FireByteBuf *b = calloc(1, sizeof(FireByteBuf)); if (!b) os_fatal("cannot allocate ByteBuf");
-    if (len > 0) { if (!(b->data = val ? malloc((size_t)len) : calloc(1, (size_t)len))) os_fatal("cannot allocate ByteBuf data"); if (val) memset(b->data, val, (size_t)len); b->len = b->cap = len; }
-    return b;
+    BufPool *pl = pool(); FireByteBuf *b = len <= BULK_CAP && pl->n > 0 ? pl->b[--pl->n] : calloc(1, sizeof(FireByteBuf));
+    if (!b) os_fatal("cannot allocate ByteBuf");
+    b->len = b->error = 0; v &= 0xffU;
+    if (len > BULK_CAP && !v) { /* zero pages that take no memory before they are used */
+        if (!(b->data = calloc(1, (size_t)len))) os_fatal("cannot allocate ByteBuf data");
+        b->cap = len;
+    } else if (len > 0) { buf_ensure_cap(b, len); memset(b->data, (int)v, (size_t)len); }
+    b->len = len; return b;
 }
-FireByteBuf *fire_os_buf_alloc(uint64_t len) {
-    BufPool *pl = pool();
-    if (len == 0 && pl->n > 0) { FireByteBuf *b = pl->b[--pl->n]; b->len = 0; b->error = 0; return b; }
-    return buf_alloc_fill(len, 0);
-}
-FireByteBuf *fire_os_buf_fill(uint64_t len, uint64_t v) { return buf_alloc_fill(len, (int)(v & 0xffU)); }
+FireByteBuf *fire_os_buf_alloc(uint64_t len) { return fire_os_buf_fill(len, 0); }
 uint64_t fire_os_buf_len(const FireByteBuf *b) { if (!b) os_fatal("null ByteBuf"); return b->len; }
 uint64_t fire_os_buf_cap(const FireByteBuf *b) { if (!b) os_fatal("null ByteBuf"); return b->cap; }
 FireByteBuf *fire_os_buf_grow(FireByteBuf *b, uint64_t n) {
@@ -188,28 +176,23 @@ uint64_t fire_os_environ(FireByteBuf *dst) {
 /* Io */
 uint64_t fire_os_now(void) { return (uint64_t)time(NULL); }
 static int translate_flags(uint64_t flags, int *oflags) {
-    static const struct { uint64_t f; int p; } map[] = {
-        {FIRE_O_CREAT, O_CREAT}, {FIRE_O_EXCL, O_EXCL}, {FIRE_O_TRUNC, O_TRUNC}, {FIRE_O_APPEND, O_APPEND},
-        {FIRE_O_DIRECTORY, O_DIRECTORY}, {FIRE_O_NOFOLLOW, O_NOFOLLOW}, {FIRE_O_NONBLOCK, O_NONBLOCK}
-    };
     uint64_t acc = flags & FIRE_O_ACCMODE;
     if (flags > 1023 || acc == 3) return -1;
-    int f = acc == FIRE_O_RDONLY ? O_RDONLY : acc == FIRE_O_WRONLY ? O_WRONLY : O_RDWR;
-    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); ++i) if (flags & map[i].f) f |= map[i].p;
-    *oflags = f | O_CLOEXEC; return 0;
+    *oflags = O_CLOEXEC | (acc == FIRE_O_RDONLY ? O_RDONLY : acc == FIRE_O_WRONLY ? O_WRONLY : O_RDWR) |
+        (flags & FIRE_O_CREAT ? O_CREAT : 0) | (flags & FIRE_O_EXCL ? O_EXCL : 0) | (flags & FIRE_O_TRUNC ? O_TRUNC : 0) |
+        (flags & FIRE_O_APPEND ? O_APPEND : 0) | (flags & FIRE_O_DIRECTORY ? O_DIRECTORY : 0) |
+        (flags & FIRE_O_NOFOLLOW ? O_NOFOLLOW : 0) | (flags & FIRE_O_NONBLOCK ? O_NONBLOCK : 0);
+    return 0;
 }
 static int parse_dirfd(uint64_t dfd, int *out) {
     if (dfd == FIRE_OS_AT_FDCWD) { *out = AT_FDCWD; return 0; }
     return dfd > INT_MAX ? -1 : (*out = (int)dfd, 0);
 }
 FireBuffer *fire_os_openat(uint64_t dirfd, const FireBytes *path, uint64_t flags, uint64_t mode) {
-    int dfd = 0, oflags = 0, fd;
-    if (parse_dirfd(dirfd, &dfd) || translate_flags(flags, &oflags)) return invalid();
-    char stack[4096], *cpath = NULL; uint64_t perr = path_to_cstr(path, stack, &cpath);
-    if (perr) return make_pair(0, perr);
-    do fd = openat(dfd, cpath, oflags, (mode_t)(mode & 07777U)); while (fd < 0 && errno == EINTR);
-    int saved = errno; if (cpath != stack) free(cpath);
-    return fd < 0 ? make_pair(0, map_errno(saved)) : make_pair((uint64_t)fd, 0);
+    char name[4096]; int dfd = 0, oflags = 0, fd;
+    if (parse_dirfd(dirfd, &dfd) || translate_flags(flags, &oflags) || path_to_cstr(path, name)) return invalid();
+    do fd = openat(dfd, name, oflags, (mode_t)(mode & 07777U)); while (fd < 0 && errno == EINTR);
+    return fd < 0 ? make_pair(0, map_errno(errno)) : make_pair((uint64_t)fd, 0);
 }
 FireBuffer *fire_os_open(const FireBytes *p, uint64_t f, uint64_t m) { return fire_os_openat(FIRE_OS_AT_FDCWD, p, f, m); }
 static DirSlot *dir_slot(int fd, int create) {
@@ -237,8 +220,10 @@ static FireBuffer *do_io(int kind, uint64_t fd, void *buf, uint64_t len, uint64_
     if (fd > INT_MAX || (len > 0 && !buf) || (kind == 1 && off > (uint64_t)INT64_MAX)) return invalid();
     uint8_t dummy = 0; void *p = len ? buf : &dummy;
     size_t n = len > INT_MAX ? INT_MAX : len; ssize_t rc;
+    if (kind == 2 && __atomic_fetch_add(&g_writes, 1, __ATOMIC_SEQ_CST) >> 32) { __atomic_fetch_sub(&g_writes, 1, __ATOMIC_SEQ_CST); for (;;) pause(); }
     do { rc = (kind == 0) ? read((int)fd, p, n) : (kind == 1) ? pread((int)fd, p, n, (off_t)off) : write((int)fd, p, n); }
     while (rc < 0 && errno == EINTR);
+    if (kind == 2) __atomic_fetch_sub(&g_writes, 1, __ATOMIC_SEQ_CST);
     return rc < 0 ? make_pair(0, clamp_err(map_errno(errno), 0, 1)) : make_pair((uint64_t)rc, 0);
 }
 FireBuffer *fire_os_read(uint64_t fd, const FireMutBytes *d) { return d ? do_io(0, fd, d->ptr, d->len, 0) : invalid(); }
@@ -246,13 +231,11 @@ FireBuffer *fire_os_pread(uint64_t fd, const FireMutBytes *d, uint64_t off) { re
 FireBuffer *fire_os_write(uint64_t fd, const FireBytes *s) { return s ? do_io(2, fd, (void *)(uintptr_t)s->ptr, s->len, 0) : invalid(); }
 
 FireBuffer *fire_os_map_file(uint64_t fd) {
-    if (fd > INT_MAX) return invalid();
-    struct stat st;
+    struct stat st; if (fd > INT_MAX) return invalid();
     if (fstat((int)fd, &st) != 0) return make_pair(0, clamp_err(map_errno(errno), 0, 1));
     if (!S_ISREG(st.st_mode)) return invalid();
     if (st.st_size <= 0) return make_pair((uint64_t)(uintptr_t)fire_os_buf_alloc(0), 0);
-    uint64_t sz = (uint64_t)st.st_size;
-    if (sz > FIRE_OS_MAX_BYTES) return invalid();
+    uint64_t sz = (uint64_t)st.st_size; if (sz > FIRE_OS_MAX_BYTES) return invalid();
     void *m = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE, (int)fd, 0);
     if (m == MAP_FAILED) return make_pair(0, clamp_err(map_errno(errno), 0, 1));
     FireByteBuf *b = calloc(1, sizeof(FireByteBuf));
@@ -270,30 +253,29 @@ uint64_t fire_os_getcwd(FireByteBuf *dst) {
     }
 }
 
-/* The type bits of a mode are the d_type values, shifted. */
-static uint64_t mode_to_kind(mode_t m) { return (m & S_IFMT) >> 12; }
-static uint64_t finish_stat(int rc, int saved, const struct stat *st, FireStat *out) {
-    if (rc != 0) return map_errno(saved);
+static uint64_t finish_stat(uint64_t err, const struct stat *st, FireStat *out) {
+    if (err) { memset(out, 0, sizeof(*out)); return err; }
     out->dev = st->st_dev; out->ino = st->st_ino; out->mode = st->st_mode; out->nlink = st->st_nlink;
     out->size = st->st_size >= 0 ? (uint64_t)st->st_size : 0;
     out->blocks = st->st_blocks >= 0 ? (uint64_t)st->st_blocks : 0;
-    out->mtime_sec = st->st_mtime; out->kind = mode_to_kind(st->st_mode); return 0;
+    out->mtime_sec = st->st_mtime;
+    out->kind = (st->st_mode & S_IFMT) >> 12; return 0; /* the type bits are the d_type values, shifted */
 }
 uint64_t fire_os_fstat(uint64_t fd, FireStat *out) {
     if (!out) return FIRE_OS_ERR_INVALID;
-    memset(out, 0, sizeof(*out)); if (fd > INT_MAX) return FIRE_OS_ERR_INVALID;
     struct stat st;
-    return fstat((int)fd, &st) ? clamp_err(map_errno(errno), 0, 0) : finish_stat(0, 0, &st, out);
+    return finish_stat(fd > INT_MAX ? FIRE_OS_ERR_INVALID : fstat((int)fd, &st) ? clamp_err(map_errno(errno), 0, 0) : 0, &st, out);
 }
 uint64_t fire_os_fstatat(uint64_t dirfd, const FireBytes *path, FireStat *out, uint64_t flags) {
     if (!out) return FIRE_OS_ERR_INVALID;
-    memset(out, 0, sizeof(*out)); int dfd = 0;
-    if (parse_dirfd(dirfd, &dfd) || (flags & ~(uint64_t)FIRE_AT_SYMLINK_NOFOLLOW)) return FIRE_OS_ERR_INVALID;
-    char stack[4096], *cpath = NULL; uint64_t perr = path_to_cstr(path, stack, &cpath);
-    if (perr) return perr;
-    struct stat st; int rc = fstatat(dfd, cpath, &st, flags ? AT_SYMLINK_NOFOLLOW : 0), saved = errno;
-    if (cpath != stack) free(cpath);
-    return finish_stat(rc, saved, &st, out);
+    char name[4096]; struct stat st; int dfd = 0;
+    if (parse_dirfd(dirfd, &dfd) || (flags & ~(uint64_t)FIRE_AT_SYMLINK_NOFOLLOW) || path_to_cstr(path, name)) return finish_stat(FIRE_OS_ERR_INVALID, &st, out);
+    return finish_stat(fstatat(dfd, name, &st, flags ? AT_SYMLINK_NOFOLLOW : 0) ? map_errno(errno) : 0, &st, out);
+}
+uint64_t fire_os_faccessat(uint64_t dirfd, const FireBytes *path, uint64_t access) {
+    char name[4096]; int dfd = 0, ask = (access & FIRE_ACCESS_READ ? R_OK : 0) | (access & FIRE_ACCESS_WRITE ? W_OK : 0) | (access & FIRE_ACCESS_EXECUTE ? X_OK : 0);
+    if (parse_dirfd(dirfd, &dfd) || access > 7 || path_to_cstr(path, name)) return FIRE_OS_ERR_INVALID;
+    return faccessat(dfd, name, ask, AT_EACCESS) ? map_errno(errno) : 0;
 }
 uint64_t fire_os_lstat(const FireBytes *p, FireStat *out) { return fire_os_fstatat(FIRE_OS_AT_FDCWD, p, out, FIRE_AT_SYMLINK_NOFOLLOW); }
 uint64_t fire_os_isatty(uint64_t fd) { return fd <= INT_MAX && isatty((int)fd) == 1; }
@@ -307,55 +289,42 @@ static DirSlot *dir_acquire(uint64_t h) {
     if (s->dp && s->gen == h >> 32) return s;
     pthread_mutex_unlock(&s->lock); return NULL;
 }
-static FireBuffer *dir_adopt(DirSlot *s, int fd, DIR *dp, int saved) {
-    s->dp = dp;
-    uint64_t h = ((uint64_t)s->gen << 32) | (uint64_t)fd;
-    pthread_mutex_unlock(&s->lock);
-    return dp ? make_pair(h, 0) : make_pair(0, clamp_err(map_errno(saved), 0, 0));
+static FireBuffer *dir_adopt(int fd) {
+    DirSlot *s = dir_slot(fd, 1); if (!s) return make_pair(0, FIRE_OS_ERR_FAILURE);
+    pthread_mutex_lock(&s->lock); int taken = s->dp || s->own, saved = 0;
+    if (!taken && !(s->dp = fdopendir(fd))) saved = errno;
+    uint64_t h = ((uint64_t)s->gen << 32) | (uint64_t)fd; pthread_mutex_unlock(&s->lock);
+    return taken ? invalid() : saved ? make_pair(0, clamp_err(map_errno(saved), 0, 0)) : make_pair(h, 0);
 }
 FireBuffer *fire_os_opendir(const FireBytes *path) {
-    char stack[4096], *cpath = NULL; uint64_t perr = path_to_cstr(path, stack, &cpath);
-    if (perr) return make_pair(0, perr);
-    DIR *dp = opendir(cpath); int saved = errno;
-    if (cpath != stack) free(cpath);
-    if (!dp) return make_pair(0, map_errno(saved));
-    int fd = dirfd(dp); DirSlot *s = dir_slot(fd, 1);
-    if (s) { pthread_mutex_lock(&s->lock); if (!s->dp) return dir_adopt(s, fd, dp, 0); pthread_mutex_unlock(&s->lock); }
-    closedir(dp); return make_pair(0, FIRE_OS_ERR_FAILURE);
+    FireBuffer *r = fire_os_openat(FIRE_OS_AT_FDCWD, path, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0); if (r->words[1]) return r;
+    int fd = (int)r->words[0]; if ((r = dir_adopt(fd))->words[1]) close(fd);
+    return r;
 }
-FireBuffer *fire_os_fdopendir(uint64_t fd) {
-    if (fd <= 2 || fd > (uint64_t)INT_MAX) return invalid();
-    DirSlot *s = dir_slot((int)fd, 1); if (!s) return make_pair(0, FIRE_OS_ERR_FAILURE);
-    pthread_mutex_lock(&s->lock);
-    if (s->dp || s->own) { pthread_mutex_unlock(&s->lock); return invalid(); }
-    DIR *dp = fdopendir((int)fd);
-    return dir_adopt(s, (int)fd, dp, errno);
-}
+FireBuffer *fire_os_fdopendir(uint64_t fd) { return fd <= 2 || fd > INT_MAX ? invalid() : dir_adopt((int)fd); }
 FireBuffer *fire_os_dirfd(uint64_t h) {
     DirSlot *s = dir_acquire(h);
     if (!s) return invalid();
-    int fd = dirfd(s->dp); pthread_mutex_unlock(&s->lock);
-    return (fd < 0) ? invalid() : make_pair((uint64_t)fd, 0);
+    int fd = dirfd(s->dp); pthread_mutex_unlock(&s->lock); return (fd < 0) ? invalid() : make_pair((uint64_t)fd, 0);
 }
 FireBuffer *fire_os_readdir(uint64_t h, FireByteBuf *out) {
     if (!out) return invalid();
     out->len = 0; DirSlot *s = dir_acquire(h);
     if (!s) return invalid();
-    errno = 0; struct dirent *de = readdir(s->dp); int saved = errno;
-    if (!de) { pthread_mutex_unlock(&s->lock); return saved ? make_pair(0, clamp_err(map_errno(saved), 0, 0)) : make_pair(0, 0); }
-    uint64_t n = strlen(de->d_name), tag = 1ULL + (uint64_t)(unsigned char)de->d_type;
-    buf_ensure_cap(out, n); if (n > 0) memcpy(out->data, de->d_name, (size_t)n);
-    out->len = n; pthread_mutex_unlock(&s->lock); return make_pair(tag, 0);
+    errno = 0; struct dirent *de = readdir(s->dp); uint64_t err = de || !errno ? 0 : clamp_err(map_errno(errno), 0, 0);
+    if (de) fire_os_buf_append(out, &(FireBytes){(const uint8_t *)de->d_name, strlen(de->d_name)});
+    uint64_t tag = de ? 1ULL + de->d_type : 0; pthread_mutex_unlock(&s->lock); return make_pair(tag, err);
 }
-static void pack_rec(FireByteBuf *dst, const uint64_t *hdr, uint64_t bytes, const char *name, uint64_t n) {
-    uint64_t rec = bytes + ((n + 7ULL) & ~7ULL);
-    buf_ensure_cap(dst, dst->len + rec); uint8_t *p = dst->data + dst->len;
-    memmove(p + bytes, name, n); memset(p + bytes + n, 0, rec - bytes - n); memcpy(p, hdr, bytes); dst->len += rec;
+static void pack_rec(FireByteBuf *dst, const uint64_t hdr[8], const char *name) {
+    uint64_t n = hdr[7], size = 64 + ((n + 7ULL) & ~7ULL);
+    buf_ensure_cap(dst, dst->len + size); uint8_t *p = dst->data + dst->len; dst->len += size;
+    memmove(p + 64, name, n); memset(p + 64 + n, 0, size - 64 - n); memcpy(p, hdr, 64);
 }
 static int is_dot(const char *n, uint64_t len) { return n[0] == '.' && (len == 1 || (len == 2 && n[1] == '.')); }
 static int pack_stat_rec(FireByteBuf *dst, uint64_t fd, const char *name, uint64_t n) {
     FireStat f; if (fire_os_fstatat(fd, &(FireBytes){(const uint8_t *)name, n}, &f, FIRE_AT_SYMLINK_NOFOLLOW)) return 0;
-    pack_rec(dst, (uint64_t[]){f.kind, f.mode, f.nlink, f.dev, f.ino, f.size, f.blocks, n}, 64, name, n); return 1;
+    if (f.kind == FIRE_DT_DIR) f.nlink = f.size = 0;
+    pack_rec(dst, (uint64_t[]){f.kind, f.mode, f.nlink, f.dev, f.ino, f.size, f.blocks, n}, name); return 1;
 }
 #ifdef __APPLE__
 static int bulk_take(const char **p, const char *eend, uint32_t on, void *dst, size_t sz) {
@@ -364,8 +333,8 @@ static int bulk_take(const char **p, const char *eend, uint32_t on, void *dst, s
 }
 static uint64_t readbulk_apple(int fd, FireByteBuf *dst, uint64_t *err) {
     const uint32_t nc = ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS | ATTR_CMN_FILEID,
-                   nd = ATTR_DIR_MOUNTSTATUS | ATTR_DIR_ALLOCSIZE, nf = ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE;
-    struct attrlist al = {ATTR_BIT_MAP_COUNT, 0, ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | nc, 0, nd, nf, 0};
+                   nd = ATTR_DIR_MOUNTSTATUS | ATTR_DIR_ALLOCSIZE, ne = ATTR_DIR_ENTRYCOUNT, nf = ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE;
+    struct attrlist al = {ATTR_BIT_MAP_COUNT, 0, ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | nc, 0, nd | ne, nf, 0};
     /* Read into the second half. No record gets twice as long, so those made of it never reach what is left. The pool
        keeps a buffer of this size, so one lasts for a whole walk. */
     enum { HALF = BULK_CAP / 2 }; buf_ensure_cap(dst, BULK_CAP);
@@ -378,7 +347,7 @@ static uint64_t readbulk_apple(int fd, FireByteBuf *dst, uint64_t *err) {
             if (elen < 36 || elen > (size_t)(end - cur)) { *err = FIRE_OS_ERR_FAILURE; break; }
             const char *eend = cur + elen, *p = cur + 4, *name = NULL;
             attribute_set_t r; memcpy(&r, p, sizeof(r)); p += sizeof(r);
-            attrreference_t nr = {0}; dev_t dev = 0; uint32_t bad = 0, obj = 0, acc = 0, flags = 0, links = 0;
+            attrreference_t nr = {0}; dev_t dev = 0; uint32_t bad = 0, obj = 0, acc = 0, flags = 0, links = 0, inside = 0;
             uint64_t ino = 0, nlen = 0; off_t size = 0, alloc = 0;
             bulk_take(&p, eend, r.commonattr & ATTR_CMN_ERROR, &bad, 4);
             if (bulk_take(&p, eend, r.commonattr & ATTR_CMN_NAME, &nr, 8)) {
@@ -391,6 +360,7 @@ static uint64_t readbulk_apple(int fd, FireByteBuf *dst, uint64_t *err) {
             bulk_take(&p, eend, r.commonattr & ATTR_CMN_ACCESSMASK, &acc, 4);
             bulk_take(&p, eend, r.commonattr & ATTR_CMN_FLAGS, &flags, 4);
             bulk_take(&p, eend, r.commonattr & ATTR_CMN_FILEID, &ino, 8);
+            if (bulk_take(&p, eend, r.dirattr & ne, &inside, 4)) size = (off_t)inside + 1;
             bulk_take(&p, eend, r.dirattr & ATTR_DIR_MOUNTSTATUS, &bad, 4);
             bulk_take(&p, eend, r.dirattr & ATTR_DIR_ALLOCSIZE, &alloc, 8);
             bulk_take(&p, eend, r.fileattr & ATTR_FILE_LINKCOUNT, &links, 4);
@@ -402,7 +372,7 @@ static uint64_t readbulk_apple(int fd, FireByteBuf *dst, uint64_t *err) {
             if (!bad && (r.commonattr & nc) == nc && (dir || ((obj == FIRE_VREG || obj == FIRE_VLNK) && (r.fileattr & nf) == nf))) {
                 uint64_t kind = dir ? FIRE_DT_DIR : obj == FIRE_VREG ? FIRE_DT_REG : FIRE_DT_LNK;
                 pack_rec(dst, (uint64_t[]){kind, kind << 12 | (acc & 07777U), links, (uint64_t)dev, ino, size > 0 ? (uint64_t)size : 0,
-                    alloc > 0 ? ((uint64_t)alloc + 511) / 512 : 0, nlen}, 64, name, nlen); ++count;
+                    alloc > 0 ? ((uint64_t)alloc + 511) / 512 : 0, nlen}, name); ++count;
             } else count += (uint64_t)pack_stat_rec(dst, (uint64_t)fd, name, nlen);
         }
     }
@@ -424,27 +394,37 @@ FireBuffer *fire_os_dir_readbulk(uint64_t fd, FireByteBuf *dst) {
 #endif
     return err ? make_pair(0, err) : make_pair(count, 0);
 }
-static int pack_name(FireByteBuf *dst, const struct dirent *de) {
-    uint64_t n = strlen(de->d_name), tag = n << 8 | de->d_type; int real = !is_dot(de->d_name, n);
-    if (real) pack_rec(dst, &tag, 8, de->d_name, n);
-    return real;
-}
 /* Appends all that is left of the open directory fd. */
 FireBuffer *fire_os_dir_readnames(uint64_t fd, FireByteBuf *dst) {
     if (!dst || fd > INT_MAX || dst->len % 8) return invalid();
     uint64_t count = 0; int err = 0; const struct dirent *de;
 #ifdef __linux__
-    for (long got = 1; got > 0;) {
-        buf_ensure_cap(dst, dst->len + 32768); uint8_t *in = dst->data + dst->len, *end = in;
-        if ((got = syscall(SYS_getdents64, (int)fd, in, 32768)) < 0) err = errno; else end += got;
-        while (in < end) { de = (void *)in; in += de->d_reclen; count += pack_name(dst, de); } /* in place: never longer */
+    for (long got = 1; got > 0;) { /* packed in place, since no record gets longer; 8 bytes are left to read past the last */
+        buf_ensure_cap(dst, dst->len + 32768); uint8_t *in = dst->data + dst->len, *out = in, *end = in;
+        if ((got = syscall(SYS_getdents64, (int)fd, in, 32760)) < 0) err = errno; else end += got;
+        while (in < end) {
+            de = (void *)in; const char *s = de->d_name; uint64_t tag = de->d_type, n = 0, w, z; in += de->d_reclen;
+            if (s[0] == '.' && is_dot(s, strlen(s))) continue;
+            for (;; n += 8) { /* the lowest bit of z is the top bit of the first zero byte of w */
+                memcpy(&w, s + n, 8); z = (w - 0x0101010101010101ULL) & ~w & 0x8080808080808080ULL;
+                if (z) w &= ((z & -z) >> 7) - 1;
+                memcpy(out + 8 + n, &w, 8); if (z) break;
+            }
+            n += (uint64_t)__builtin_ctzll(z) >> 3; tag |= n << 8; memcpy(out, &tag, 8); out += 8 + ((n + 7) & ~7ULL); ++count;
+        }
+        dst->len = (uint64_t)(out - dst->data);
     }
 #else
     /* The stream stays until fire_os_close: it cannot be closed without the descriptor. */
     DirSlot *s = dir_slot((int)fd, 1); if (!s) return make_pair(0, FIRE_OS_ERR_FAILURE);
     pthread_mutex_lock(&s->lock); if (!s->dp && !s->own) s->own = fdopendir((int)fd);
     DIR *dp = s->dp ? s->dp : s->own;
-    while (dp && (errno = 0, de = readdir(dp))) count += pack_name(dst, de);
+    while (dp && (errno = 0, de = readdir(dp))) {
+        uint64_t n = de->d_namlen, tag = n << 8 | de->d_type, zero = 0, size = 8 + ((n + 7) & ~7ULL);
+        if (n == 0 || is_dot(de->d_name, n)) continue;
+        buf_ensure_cap(dst, dst->len + size); uint8_t *out = dst->data + dst->len; dst->len += size; ++count;
+        memcpy(out, &tag, 8); memcpy(out + size - 8, &zero, 8); memcpy(out + 8, de->d_name, n);
+    }
     err = errno; pthread_mutex_unlock(&s->lock);
 #endif
     return err ? make_pair(0, clamp_err(map_errno(err), 0, 0)) : make_pair(count, 0);
@@ -454,7 +434,6 @@ uint64_t fire_os_closedir(uint64_t h) {
     if (!s) return FIRE_OS_ERR_INVALID;
     DIR *dp = s->dp; s->dp = NULL;
     if (++s->gen == 0) s->gen = 1;
-    int rc = closedir(dp), saved = errno; /* before unlocking: the fd may be reused at once */
-    pthread_mutex_unlock(&s->lock);
+    int rc = closedir(dp), saved = errno; pthread_mutex_unlock(&s->lock); /* not earlier: the fd may be reused at once */
     return rc == 0 ? 0 : clamp_err(map_errno(saved), 0, 0);
 }

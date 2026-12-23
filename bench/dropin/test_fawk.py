@@ -400,6 +400,18 @@ def run_suite(candidate, ref_awk):
             ('string constants are true, numeric strings by value',
              ['{ if ($1) print "t"; else print "f"; if ("0") print "t" }', '-'], b'0\n0.0\n1\na\n'),
             ('CONVFMT and OFMT', ['BEGIN { CONVFMT = "%.2g"; OFMT = "%.3f"; a = 3.14159; b = a ""; print b, a, 17, 17 "" }'], None),
+            ('a concatenation converts as CONVFMT says, a value of print as OFMT',
+             ['BEGIN { CONVFMT = "%.2g"; OFMT = "%.3f"; x = 3.14159; print x "", x, x " " x, x x, (x "-") (17 "") 1e6; print x "" > "/dev/stdout" }'], None),
+            ('operands of a printed concatenation that change something',
+             ['function f(s) { $1 = s; n++; return s "!" } { print $1 "-" f("k") n $1, $0 ":" NF; print n++ "" n (n = 7) n, m[NR] "|" length(m) }', '-'], b'a b\n\nc\n'),
+            ('operands of a printed concatenation of many kinds',
+             ['{ print -$1 "x" $1 / 2 ($1 > 5) "" ($1 ~ /2/) toupper($2) substr($0, 2, 3) NF $NF; print (($1 "a") $2) (u $3 "c"), $1 + 0.5 "" }', '-'],
+             b'12 b c 3.75\n-7.9x 0x1f +3 1e30\n\n5\n'),
+            ('printf with text and whole values only',
+             ['{ printf "%s %d\\n", $1, $4; printf "%d%%%s%i|", $1, $2, $4; printf "%s\\n", $4 * 1.5; printf "%s%s", $0, "\\n"; printf "100%%\\n"; printf ""; printf "%d:%s\\n", n++, n; printf "%s:%s\\n", m[NR], length(m) }', '-'],
+             b'12 b c 3.75\n-7.9x 0x1f +3 1e12\n\n5\n'),
+            ('printf %d of special values',
+             ['BEGIN { printf "%d %d %d %d %d\\n", -0.5, "-0", 1e15, "abc", ""; printf "%i %d %d %d\\n", "12abc", 2 ^ 53, -2 ^ 53 - 1, 2147483648 * 4; printf "%d %s %s\\n", -7.9, 123456789012, 0.1 + 0.2; CONVFMT = "%.2g"; printf "%s %d\\n", 3.14159, 3.14159 }'], None),
             ('integral values print as integers', ['BEGIN { print 1e6, 100000 * 100000, 2 ^ 31, 0.1 + 0.2, (1e300 * 10 > 1), -0.5 }'], None),
             ('operator precedence', ['BEGIN { print 2 ^ 3 ^ 2, -2 ^ 2, 1 - 1 - 1, 7 % 4 * 2, 1 " " 2 + 3 }'], None),
             ('increment and compound assignment',
@@ -438,6 +450,7 @@ def run_suite(candidate, ref_awk):
             ('sub on a field rebuilds $0', ['{ n = gsub(/o/, "0", $2); print n, $0; sub(/^a/, "A"); print $1 }', '-'], b'a  foo   b\na bar c\n'),
             ('gsub with a longer and a shorter text',
              ['{ gsub(/[0-9]+/, "<number>"); print; gsub(/<number>/, ""); print }', '-'], b'a1b22c333\n12345\nnone\n'),
+            ('gsub on the record without input', ['BEGIN { print gsub(/x/, "y"), NF; print gsub(/^/, "x"), $0; $0 = "a a"; print gsub(/a/, "b"), $1, $0 } END { print gsub(/a/, "c"), $0 }', '-'], b'a b a\n'),
             ('gsub with anchors and classes', ['{ gsub(/^[ \\t]+|[ \\t]+$/, ""); print "[" $0 "]" }', '-'], b'  a b \t\n\t\nx\n'),
 
             # Regular expressions
@@ -448,6 +461,10 @@ def run_suite(candidate, ref_awk):
             # printf
             ('printf conversions',
              ['BEGIN { printf "%5s|%-5s|%.2s|%c|%c|%d|%i|%o|%x|%X|%u|%e|%G|%%\\n", "ab", "ab", "abc", 65, "hello", -7.9, 3, 8, 255, 255, 7, 12345.678, 0.0001 }'], None),
+            ('printf of 0 with precision 0',
+             ['BEGIN { printf "[%.d][%5.0d][%.0u][%.0x][%#.0o][%#6.o][%#.3o][%#o]\\n", 0, 0, 0, 0, 0, 0, 0, 0 }'], None),
+            ('printf of 0 and 1 with # and a precision',
+             ['BEGIN { n = split("%#.0o %#o %#.1o %#x %#.3x %#5.0o %-#5.0o| %#05o %#6o %.0o %.0x %#.0d", f, " "); for (i = 1; i <= n; i++) for (j = 0; j < 9; j += 1 + 6 * (j == 1)) printf "[" f[i] "]\\n", j; printf "%#.0o,%#o,%#.0o,%#.0x,%#o\\n", 0, 0, 1, 1, 1 }'], None),
             ('printf * width and precision', ['BEGIN { printf "%*d|%-*d|%.*f\\n", 6, 42, 6, 42, 2, 3.14159 }'], None),
             ('print with a parenthesised list and >', ['BEGIN { print("a", "b"); print (1 > 2) ? "y" : "n"; print "x" (3 > 2) }'], None),
 
@@ -465,7 +482,12 @@ def run_suite(candidate, ref_awk):
             'texts.txt': ''.join('x' * i + 'lib/longname.so.1.2' + 'y' * (199 - i) + '\n' + 'x' * i + 'lib/longnamf.so.x\n' for i in range(200)),
             # Records of 16 bytes fill the input buffer the same way each time it is used again.
             'same.txt': ''.join('k%07d %06d\n' % (i * 7919 % 1000003, i * 104729 % 1000003) for i in range(40000)),
+            'large.txt': ''.join('k%07d %06d\n' % (i * 7919 % 1000003, i * 104729 % 1000003) for i in range(700000)),
+            'uneven.txt': ''.join(f'{i} {"y" * (1 + i * 7 % 61)} {i % 1000}\n' for i in range(280000)),
         }
+        # What a regex can match at every distance from the start, with beginnings that lead nowhere before it.
+        blocks['places.txt'] = ''.join('x' * i + w + 'y' * (130 - i) + '\n' + 'cod' * (i // 3) + 'x' * (i % 3) + w + '\n'
+                                       for i in range(131) for w in ('og', 'cat', 'dog', 'cow'))
         for i in (1, 2, 3):
             blocks[f'key{i}.txt'] = f'k{i} {i + 10}\nx y\n'
         for name, text in blocks.items():
@@ -484,6 +506,14 @@ def run_suite(candidate, ref_awk):
             ('literal before a pattern', ['/lib\\/.*\\.so(\\.[0-9]+)+/ { print NR, length($0) }', 'texts.txt']),
             *((f'a rare text: {t}', [f'/{t}/ {{ print length($0), $0; n++ }} END {{ print n }}', 'rare.txt']) for t in
               ('needle', 'needle-in', 'needle-in-a-haystack', 'q', 'a-haystack')),
+            *((f'a regex at every place: {r}', [f'/{r}/ {{ print NR }}', 'places.txt']) for r in
+              ('cat|dog', 'dog|ow', 'co[wd]|o.x|at$', '[cd][ao][tg]', '(cat|dow)y*$', '^x*(cat|dog)', '^(cod)*cat', '^c', '[^x]o[^dw]|xt$', 't$|^d', 'c.*g|w$',
+               '[a-cf-hk-mz]ow', '[ad-fh-jl-nq-su-wz]o[^dg]', '[acegikmoqsuwz02468!%+]t', '(x|c)(x|o|a)*(gy|t$)', 'x*w', '.at')),
+            ('a regex tried often, then a field', ['/x[^x]|y[^y]/ { n++; if ($1 ~ /g|w$/) m++; if (!($0 ~ /^(x|d)/)) k++ } END { print n, m, k }', 'places.txt']),
+            *((f'one byte for another: {r}', [f'{{ n = gsub(/{r}/, "."); print n, $0, NF, $1 }}', 'places.txt']) for r in
+              ('o', '[ao]', '[^y]', '[a-ct]', '[acegikmoqsuwz02468!%+]', '.')),
+            ('one byte for another in a field', ['-Fo', 'NF > 1 { n = gsub(/[xy]/, "-", $2); m = sub(/[xy]/, "+"); print n, m, $0; print $2, NF }', 'places.txt']),
+            ('one byte for a separator', ['{ n = gsub(/[ao]/, " "); print n, NF, $2; gsub(/ /, "x"); print NF, $1 }', 'places.txt']),
             ('literal in a field', ['$1 ~ /name\\.so\\.1/ { print index($0, "lib"), match($0, /so\\.[0-9]/) }', 'texts.txt']),
             ('substitution', ['{ print gsub(/b+/, "<&>"), $0 }', 'blanks.txt']),
             ('substitution in a field', ['{ gsub(/[0-9]+/, "#", $2); print; print $2 }', 'same.txt']),
@@ -493,6 +523,12 @@ def run_suite(candidate, ref_awk):
             ('a key per file', ['FNR == 1 { a[$1]++ } END { print a["k1"], a["k2"], a["k3"] }', 'key1.txt', 'key2.txt', 'key1.txt', 'key3.txt']),
             ('a number per file', ['FNR == 1 { a[$2]++ } END { print a[11], a[12], a[13] }', 'key1.txt', 'key2.txt', 'key1.txt', 'key3.txt']),
             ('a key per buffer', ['NR % 8192 == 1 { a[$1] = NR } END { for (k in a) t += a[k] * substr(k, 2); print t }', 'same.txt']),
+            # Input is read 512 KB at a time after the first 8 MB.
+            ('a key per large buffer', ['NR % 32768 == 1 { a[$1] = NR; b[$2]++ } END { for (k in a) t += a[k] * substr(k, 2); for (k in b) u += b[k] * k; print t, u }', 'large.txt']),
+            ('records at the ends of large buffers', ['{ n += length($2); s += $1; t += $NF; if (NF != 3) m++ } END { print NR, n, s, t, m, $0 }', 'uneven.txt']),
+            ('a rare text in large buffers', ['/8y* 77/ { print $1, NF }', 'uneven.txt']),
+            ('a rare literal in large buffers', ['/99 y/ { print $1, NF }', 'uneven.txt']),
+            ('gsub in large buffers', ['{ n += gsub(/7/, "seven"); s += length($0); gsub(/y/, "", $2); if ($2 != "") m++ } END { print n, s, m + 0, $0 }', 'uneven.txt']),
             ('a number per buffer', ['NR % 8192 == 1 { a[$2] = NR } END { for (k in a) t += a[k] * k; print t }', 'same.txt']),
             ('keys from two inputs', ['{ a[$1]++; if ((getline x < "same.txt") > 0) { split(x, y); b[y[1]]++; if (y[1] != $1 || a[$1] != b[$1]) bad++ } } END { print NR, bad + 0 }', 'same.txt']),
         ]
@@ -547,7 +583,7 @@ def run_suite(candidate, ref_awk):
         ]
         cases += [
             ('edits: fields', ['NF { n = gsub(/[0-9]+/, "#", $1); m = sub(/[a-c]/, "<&&&&&&&&&&&&>", $1); print n, m, $1; print; gsub(/#/, "a b", $1); print $1, NF; $0 = $0; print $1, NF; print $2 }', 'runs.txt'], None),
-            ('edits: fields that are numbers', ['{ $1 = NR; $2 = "x" NR; gsub(/1/, "", $1); print $1, $2, ($1 < 5); sub(/x/, 0, $2); print $2 + 1, ($2 < 5); $1 = 0; print $1; $1 += 0; print $1 $2 }', 'runs.txt'], None),
+            ('edits: fields that are numbers', ['{ $1 = NR; $2 = "x" NR; gsub(/1/, "", $1); print $1, $2, ($1 < 5); sub(/x/, 0, $2); print ($2 < 5), $2 + 1; $1 = 0; print $1; $1 += 0; print $1 $2 }', 'runs.txt'], None),
             ('edits: a field of the next record', ['{ gsub(/a/, "A", $1); if (NR % 3) getline; print $1; n += gsub(/b/, "BB", $1); print; if (NR % 7 == 0) $1 = "long enough for more than one word" } END { print n, $0 }', 'runs.txt'], None),
             ('edits: two texts of one length', ['{ gsub(/[a-c]/, NR % 2 ? "x" : "y"); r = substr("pqrstuvw", NR % 7 + 1, 2); gsub(/4+/, r); print; gsub(r, "[&]"); print }', 'runs.txt'], None),
             ('edits: a file opened in between', ['{ sub(/4/, "#"); print; if (NR % 9 == 0) { while ((getline l < "key1.txt") > 0) k++; close("key1.txt") } n += gsub(/a/, "e", $1) } END { print n, k, $0 }', 'runs.txt', 'key1.txt', 'runs.txt'], None),
@@ -596,6 +632,9 @@ def run_suite(candidate, ref_awk):
             # The awk of macOS (20200816) goes back to the record as it was read when END starts.
             ('blocks: gsub on a field and the record at the end',
              ['{ gsub(/[0-9]+/, "#", $2) } END { print; print NF, $1, $2 }', 'same.txt'], None, f'{last} #\n2 {last} #\n'),
+            # There a text that a program has once used as a number compares as one from then on.
+            ('edits: a text used as a number stays a text', ['{ sub(/x/, 0, $2); print $2 + 1, ($2 < 5); s = "05"; print s + 1, (s < 5) }', '-'], b'4 x4\n5 x5\n9 x9\n',
+             '5 1\n6 1\n6 1\n6 1\n10 1\n6 1\n'),
             # It also copies the whole text for each piece appended, and recurses on the C stack.
             ('large: text', ['BEGIN { for (i = 0; i < 500000; i++) s = s "xy"; t = s s s; print length(t), index(t, "yy"), toupper(substr(t, 1500000, 4)) }'], None,
              '3000000 0 YXYX\n'),
@@ -633,6 +672,20 @@ def run_suite(candidate, ref_awk):
             if gnu and (ref := run_tool(ref_awk, args, work, env, stdin_data)).stdout != out.encode():
                 failures.append(f'{label}: GNU awk prints {ref.stdout[:200]!r}, not {out[:200]!r}')
             check(label, args, stdin_data, 0, out.encode())
+
+        # C, the BSD awk and mawk agree on the first two; GNU awk 5.2.1 prints "0" and "001".
+        for label, args, out in [
+            ('printf %#.0x of 0', ['BEGIN { printf "[%#.0x][%#.0X][%#.0x][%#.0X]\\n", 0, 0, 1, 1 }'], '[][][0x1][0X1]\n'),
+            ('printf %#o where the precision has put a 0', ['BEGIN { printf "[%#.2o][%#.2o][%#5.3o][%#.2o]\\n", 0, 1, 1, 9 }'], '[00][01][  001][011]\n'),
+            # POSIX, GNU awk and mawk; the BSD awk converts such a field as OFMT says.
+            ('a number assigned to a field, printed alone and in a concatenation',
+             ['BEGIN { CONVFMT = "%.2g"; OFMT = "%.3f"; $1 = 3.14159; print $1; print $1 "", $1; print "<" $1 ">" $1; printf "%s %d\\n", $1, $1 }'],
+             '3.142\n3.1 3.142\n<3.1>3.1\n3.1 3\n'),
+            # The others stop at the largest integer that C has.
+            ('printf %d of large numbers', ['BEGIN { printf "%d %d %s\\n", 1e19, -1e22, 2 ^ 70 }'], '10000000000000000000 -10000000000000000000000 1180591620717411303424\n'),
+        ]:
+            extra += 1
+            check(label, args, None, 0, out.encode())
 
         for label, ok in streams(candidate, work, env):
             extra += 1

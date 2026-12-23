@@ -403,22 +403,51 @@ partial def classId(p: Bytes, i: u64) : u64 :=
   else if equalAt(p, i, lit("[:xdigit:]"), 0) then 12
   else 0
 
--- Match `c` against the bracket items from `i`. Returns 0 when there is no closing `]`,
--- otherwise twice the offset after it, plus one if the byte is in the set.
+-- Whether p[i..end] starts with [.x.] or [=x=], by `mark`. Without a locale both stand for `x`.
+def isSymbol(p: Bytes, i: u64, end: u64, mark: u64) : bool :=
+  end <= byteLen(p) && end <= maxLen() && i < end && i + 4 < end && byteGet(p, i) = 91 && byteGet(p, i + 1) = mark
+    && byteGet(p, i + 3) = mark && byteGet(p, i + 4) = 93
+
+-- The offset after the next `.]`, or after the `:]` that ends the letters at `i`, by `mark`. 0 if there
+-- is none. Like glibc this does not take a `z` for one of the letters.
+partial def symbolEnd(p: Bytes, i: u64, end: u64, mark: u64) : u64 :=
+  if end > byteLen(p) || i >= end || end - i < 2 then 0
+  else if byteGet(p, i) = mark && byteGet(p, i + 1) = 93 then i + 2
+  else if mark = 58 && (byteGet(p, i) < 97 || byteGet(p, i) >= 122) then 0
+  else symbolEnd(p, i + 1, end, mark)
+
+-- Match `c` against the bracket items from `i`. Returns 0 when there is no closing `]`, 1 when the
+-- pattern matches nothing, because it has a name that does not exist, and otherwise twice the offset
+-- after the `]`, plus one if the byte is in the set.
 partial def bracketItems(p: Bytes, i: u64, end: u64, c: u64, hit: bool, first: bool) : u64 :=
   if i >= end || end > byteLen(p) || end > maxLen() then 0 else
   let b := byteGet(p, i);
   if b = 93 && !first then (i + 1) * 2 + (if hit then 1 else 0) else
-  let class := if b = 91 then classId(p, i) else 0;
+  let mark := if b = 91 && i + 1 < end then byteGet(p, i + 1) else 0;
+  let class := if mark = 58 then classId(p, i) else 0;
   if class != 0 then
     bracketItems(p, i + (if class = 12 then 10 else 9), end, c, hit || inClass(c, class), false)
+  else if mark = 61 && isSymbol(p, i, end, 61) then
+    bracketItems(p, i + 5, end, c, hit || c = byteGet(p, i + 2), false)
   else
-  let loAt := if b = 92 && i + 1 < end then i + 1 else i;
+  let after := if mark = 46 || mark = 58 then symbolEnd(p, i + 2, end, mark) else 0;
+  if mark = 61 && hit then 1
+  else if (mark = 46 && !isSymbol(p, i, end, 46)) || (mark = 58 && after != 0) then
+    if hit && after != 0 then bracketItems(p, after, end, c, hit, false) else 1
+  else
+  let named := mark = 46;
+  let loAt := if named then i + 2 else if b = 92 && i + 1 < end then i + 1 else i;
   let lo := byteGet(p, loAt);
-  if loAt + 2 < end && byteGet(p, loAt + 1) = 45 && byteGet(p, loAt + 2) != 93 then
-    let hiAt := if byteGet(p, loAt + 2) = 92 && loAt + 3 < end then loAt + 3 else loAt + 2;
-    bracketItems(p, hiAt + 1, end, c, hit || (c >= lo && c <= byteGet(p, hiAt)), false)
-  else bracketItems(p, loAt + 1, end, c, hit || c = lo, false)
+  let next := if named then i + 5 else loAt + 1;
+  if !hit && next + 1 < end && byteGet(p, next) = 45 && byteGet(p, next + 1) != 93 then
+    let to := isSymbol(p, next + 1, end, 46);
+    if !to && next + 2 < end && byteGet(p, next + 1) = 91 && byteGet(p, next + 2) = 46 then 1 else
+    let hiAt := if to then next + 3 else if byteGet(p, next + 1) = 92 && next + 2 < end then next + 2 else next + 1;
+    bracketItems(p, if to then next + 6 else hiAt + 1, end, c, c >= lo && c <= byteGet(p, hiAt), false)
+  else
+  -- glibc has it that [.x.] before a last `-` stands for nothing.
+  let lost := named && next + 1 < end && byteGet(p, next) = 45;
+  bracketItems(p, next, end, c, hit || (c = lo && !lost), false)
 
 -- Match one pattern element at `i` of cfg against `c`. Returns the offset after it, or 0 for no
 -- match. When POSIXLY_CORRECT is set glibc takes a `^` that begins a bracket for a member.
@@ -506,7 +535,7 @@ partial def hasNoSlash(p: Bytes, i: u64, end: u64) : bool :=
   else
   let neg := i + 1 < end && (byteGet(p, i + 1) = 33 || (byteGet(p, i + 1) = 94 && setting(p, cPosix()) = 0));
   let r := bracketItems(p, if neg then i + 2 else i + 1, end, 47, false, true);
-  if r = 0 then hasNoSlash(p, i + 1, end) else (r % 2 = 1) = neg && hasNoSlash(p, r / 2, end)
+  if r = 1 then false else if r = 0 then hasNoSlash(p, i + 1, end) else (r % 2 = 1) = neg && hasNoSlash(p, r / 2, end)
 
 -- Whether a pattern with the tag `n` leaves out what has this name.
 partial def isNamed(cfg: Bytes, off: u64, name: Bytes) : bool :=
@@ -654,7 +683,9 @@ def addRecord(arena: ByteBuf, name: Bytes, st: Stat, err: u64) : ByteBuf :=
   let kind := if mode = 0 then kindDir() else statKind(st);
   let a1 := byteBufPush64(byteBufPush64(arena, kind), if mode = 0 then lateMode() else if err = 0 then mode else 0);
   let a2 := byteBufPush64(byteBufPush64(a1, statNlink(st)), statDev(st));
-  let a3 := byteBufPush64(byteBufPush64(a2, if err = 0 then statIno(st) else err), statSize(st));
+  -- The size of a directory matters to workIn alone, and on macOS stands for a count (see scanBulk).
+  let size := if isMac() && kind = kindDir() then 0 else statSize(st);
+  let a3 := byteBufPush64(byteBufPush64(a2, if err = 0 then statIno(st) else err), size);
   let a4 := byteBufPush64(byteBufPush64(a3, statBlocks(st)), n);
   let end := byteBufLen(a4);
   if end > 17592184000000 then a4 else
@@ -866,14 +897,20 @@ partial def scanList(arena: ByteBuf, names: ByteBuf, fd: u64, bits: u64, dev: u6
 -- one call. It does not follow links.
 def inBulk(bits: u64) : bool := isMac() && Bit.and(bits, bFollow()) = 0
 
+def withCount(bits: u64, count: u64) : u64 := Bit.add(Bit.and(bits, 4294967295), Bit.shl(count, 32))
+
 -- scanList with Dir.readbulk: the same choices, from records that come with their metadata. `bulk` has
 -- the last batch, and `off` is the word where its next record is. Only patterns that need the whole path
--- are left to the walk.
+-- are left to the walk. Above the option bits is how many entries are still to come, plus 1, or 0 if
+-- that is not known; Dir.readbulk gives it as the size of a directory. It saves the last call, which
+-- gives nothing, when it is reached exactly at the end of a batch that had room for more: a record is
+-- at most a third longer in the 32 KB that it is read to.
 partial def scanBulk(arena: ByteBuf, bulk: ByteBuf, d: u64, off: u64, sum: u64, bits: u64, dev: u64, cfg: Bytes) : ByteBuf uses [Dir] :=
   let len := byteBufLen(bulk);
   if off > 2199023255551 || off * 8 + 72 > len then
-    let n := readBatch(d, mutBuf(bulk));
-    if n != 0 && n != none() then scanBulk(arena, bulk, d, 0, sum, bits, dev, cfg) else
+    let left := Bit.shr(bits, 32);
+    let n := if left = 1 && off != 0 && len < 16384 then 0 else readBatch(d, mutBuf(bulk));
+    if n != 0 && n != none() then scanBulk(arena, bulk, d, 0, sum, withCount(bits, if n < left then left - n else 0), dev, cfg) else
     let b := byteBufDrop(bulk);
     scanned(arena, sum, if n = 0 then 0 else 12)
   else
@@ -1497,7 +1534,8 @@ partial def scanEntry(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, entry:
     parts
   else
   let listed := scanShared(c, names, d, top, cfg, entry, bits);
-  let a := if bulk then scanBulk(listed, byteBuf(0), d, 0, 0, bits, loadAt(c, Bit.add(rec, rDev())), cfg) else listed;
+  let known := if bulk then withCount(bits, loadAt(c, Bit.add(rec, rSize()))) else 0;
+  let a := if bulk then scanBulk(listed, byteBuf(0), d, 0, 0, known, loadAt(c, Bit.add(rec, rDev())), cfg) else listed;
   let ok := byteBufLen(a) >= 96 && byteBufGet64(a, aScanErr()) = 0;
   let block := if ok then publish(c, byteBufBytes(a), entry, own, bits, 0) else 0;
   let more := pushBlock(c, stack, byteBufBytes(a), block);
@@ -1705,10 +1743,13 @@ partial def nextRoots(arena: ByteBuf, cfg: Bytes, bits: u64, seen: Bytes) : Byte
   addWaiting(a3, work)
 
 -- The stat that record `rec` of frame `f` still lacks, once openDir gave `d`. If that is an error, the
--- stat by name decides whether the directory is still there.
-partial def lateStat(arena: ByteBuf, rec: u64, f: u64, path: Bytes, d: u64) : ByteBuf uses [Io] :=
+-- stat by name decides whether the directory is still there. A directory only counts with its blocks,
+-- and its size says how much work it may be as long as threads can still be started.
+partial def lateStat(arena: ByteBuf, rec: u64, f: u64, path: Bytes, d: u64, bits: u64) : ByteBuf uses [Io] :=
   let st := statNew();
-  if d < noDir() then
+  if d < noDir() && Bit.and(bits, 3) != 0 && word(byteBufBytes(arena), aSerial() * 8) != 0 && rec < 2199023255551 && rec * 8 + 64 <= byteBufLen(arena) then
+    byteBufSet64(arena, rec + rMode(), Bit.shl(kindDir(), 12))
+  else if d < noDir() then
     let e := statFd(d, mutStat(st));
     if e != 0 || rec > 2199023255551 || rec * 8 + 64 > byteBufLen(arena) then setRecord(arena, rec, st, e) else
     -- It is a directory, as the record says already.
@@ -1721,8 +1762,8 @@ partial def lateStat(arena: ByteBuf, rec: u64, f: u64, path: Bytes, d: u64) : By
   setRecord(arena, rec, st, e)
 
 -- Note what openDir gave for record `rec`, with the stat that it may still lack.
-partial def noteOpened(arena: ByteBuf, path: Bytes, f: u64, rec: u64, late: bool, d: u64) : ByteBuf uses [Io] :=
-  let r := if late then lateStat(arena, rec, f, path, d) else arena;
+partial def noteOpened(arena: ByteBuf, path: Bytes, f: u64, rec: u64, late: bool, d: u64, bits: u64) : ByteBuf uses [Io] :=
+  let r := if late then lateStat(arena, rec, f, path, d, bits) else arena;
   if byteBufLen(r) < 96 then r else byteBufSet64(r, aOpened(), d)
 
 -- Append a frame for a directory whose path has `n` bytes, without its records.
@@ -1758,7 +1799,8 @@ partial def openFrame(arena: ByteBuf, path: Bytes, prev: u64, rec: u64, bits: u6
   let stays := opened && (depth < 100 || (depth < 20000 && Bit.sub(n, byteBufGet64(a1, f + fFdPath())) > 1000));
   let from := if byteGet(path, n - 1) = 47 then n else n + 1;
   let a2 := if stays then byteBufSet64(byteBufSet64(byteBufSet64(a1, f + fDir(), d), f + fFd(), d), f + fFdPath(), from) else a1;
-  let a3 := if opened then scanDir(a2, f, d, bits, dev, cfg, path) else scanned(a2, 0, Bit.sub(d, noDir()));
+  let more := if inBulk(bits) then withCount(bits, byteBufGet64(a2, rec + rSize())) else bits;
+  let a3 := if opened then scanDir(a2, f, d, more, dev, cfg, path) else scanned(a2, 0, Bit.sub(d, noDir()));
   let c := if opened && !stays then closeFd(d) else 0;
   let end := byteBufLen(a3) / 8;
   if end < f + frameWords() then a3 else
@@ -1932,12 +1974,12 @@ partial def openRecord(arena: ByteBuf, path: Bytes, name: Bytes, from: u64, f: u
   let follow := Bit.and(bits, if f = aBase() then bFollow() + bFollowRoots() else bFollow()) != 0;
   let at := byteBufGet64(arena, f + fFd());
   let d := openDir(at, name, follow);
-  if d < noDir() then noteOpened(arena, path, f, rec, late, d) else
+  if d < noDir() then noteOpened(arena, path, f, rec, late, d, bits) else
   let first := orStepwise(d, at, path, from, follow);
   -- Too many open files look like this. Try again without the ones of the walk.
   if first = noDir() + 12 && holdsOpen(byteBufBytes(arena), f) then
-    noteOpened(closeFrames(arena, f), path, f, rec, late, openPath(path, follow))
-  else noteOpened(arena, path, f, rec, late, first)
+    noteOpened(closeFrames(arena, f), path, f, rec, late, openPath(path, follow), bits)
+  else noteOpened(arena, path, f, rec, late, first, bits)
 
 -- How many of the threads to start: up to 16 however little is waiting, because every directory can
 -- lead to more.

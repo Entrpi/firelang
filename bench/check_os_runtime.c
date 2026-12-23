@@ -16,6 +16,7 @@
 #include "../runtime/os.h"
 #include "../runtime/float.h"
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <time.h>
@@ -115,6 +116,15 @@ static void test_cli(void) {
 }
 
 static void test_bytebuf(void) {
+    /* new and used buffers, up to and above the size that is kept for the next one */
+    static const uint64_t lengths[] = {0, 1, 24, 65535, 65536, 65537, 300000};
+    for (int i = 0; i < 28; ++i) {
+        uint64_t n = lengths[i % 7]; int v = i & 1 ? 0 : 0x107;
+        FireByteBuf *b = v ? fire_os_buf_fill(n, (uint64_t)v) : fire_os_buf_alloc(n);
+        CHECK(fire_os_buf_len(b) == n && fire_os_buf_cap(b) >= n);
+        for (uint64_t k = 0; k < n; ++k) CHECK(fire_os_buf_get(b, k) == (uint64_t)(v & 255));
+        CHECK(fire_os_buf_free(b) == 0);
+    }
     CHECK(fire_os_buf_free(NULL) == 0);
     FireByteBuf *b = fire_os_buf_alloc(0);
     CHECK(fire_os_buf_len(b) == 0 && b->error == 0 && (fire_os_buf_cap(b) == 0 ? b->data == NULL : b->data != NULL));
@@ -249,8 +259,12 @@ static void test_io_and_stat(const char *root) {
     CHECK(fire_os_close(afd) == 0);
     CHECK(unlink(p_app) == 0);
 
-    /* >= 4096-byte path triggers heap allocation path in path_to_cstr */
-    char huge[4200];
+    /* The longest path a system takes has PATH_MAX - 1 bytes. */
+    char huge[4200], slashes[PATH_MAX];
+    memset(slashes, '/', sizeof(slashes));
+    FireBytes fb_longest = {(const uint8_t *)slashes, PATH_MAX - 1}, fb_longer = {(const uint8_t *)slashes, PATH_MAX};
+    CHECK(fire_os_close(expect_ok(fire_os_open(&fb_longest, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0))) == 0);
+    expect_err(fire_os_open(&fb_longer, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0), FIRE_OS_ERR_INVALID);
     memset(huge, 'a', sizeof(huge) - 1);
     huge[sizeof(huge) - 1] = '\0';
     FireBytes fb_huge = {(const uint8_t *)huge, sizeof(huge) - 1};
@@ -314,6 +328,17 @@ static void test_io_and_stat(const char *root) {
     expect_err(fire_os_read(999999, &mslice), FIRE_OS_ERR_INVALID);
     expect_err(fire_os_pread(0, &mslice, (uint64_t)INT64_MAX + 1), FIRE_OS_ERR_INVALID);
     CHECK(fire_os_fstatat(FIRE_OS_AT_FDCWD, &fb_file, &st_at, 99) == FIRE_OS_ERR_INVALID);
+
+    /* faccessat: a file of mode 0644, a link to it, a directory, and the bits that belong to others */
+    const uint64_t rw = FIRE_ACCESS_READ | FIRE_ACCESS_WRITE, x = FIRE_ACCESS_EXECUTE;
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, rw) == 0 && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, 0) == 0);
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, x) == FIRE_OS_ERR_DENIED);
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_sym, x) == FIRE_OS_ERR_DENIED && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_sym, rw) == 0);
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_sub, x) == 0);
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_huge, x) == FIRE_OS_ERR_INVALID && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, 8) == FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_faccessat(1ULL << 40, &fb_file, x) == FIRE_OS_ERR_INVALID);
+    CHECK(chmod(p_file, 0010) == 0 && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, x) == (geteuid() ? FIRE_OS_ERR_DENIED : 0));
+    CHECK(chmod(p_file, 0100) == 0 && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, x) == 0 && chmod(p_file, 0644) == 0);
 
     if (geteuid() != 0) {
         FireBytes fb_den = cbytes(p_denied);
@@ -574,6 +599,20 @@ static void test_float_parse_parity(void) {
     }
 }
 
+/* Names of 1 to 205 bytes, some that begin with dots, and with bytes next to 0 and to the top bit. */
+static void many_name(char *out, size_t size, const char *dir, int i) {
+    static const char *const start[] = {"", ".", "..", "..."};
+#ifdef __APPLE__
+    static const char fill[] = "\x01n.\x7f"; /* APFS takes only UTF-8 */
+#else
+    static const char fill[] = "\x01\x80\xff\x7f";
+#endif
+    char tail[200]; int n = i % 200;
+    for (int k = 0; k < n; ++k) tail[k] = fill[(k + i / 200) % 4];
+    if (i < 26) snprintf(out, size, "%s/%c%s", dir, 'a' + i, i % 2 ? "x" : "");
+    else snprintf(out, size, "%s/%s%03d%.*s", dir, start[i % 4], i, n, tail);
+}
+
 static void test_wave3a_os(const char *root) {
     /* now: seconds since the epoch */
     uint64_t before = (uint64_t)time(NULL), now = fire_os_now();
@@ -725,9 +764,12 @@ static void test_wave3a_os(const char *root) {
                 FireBytes nb = {nm, nlen};
                 FireStat st;
                 CHECK(fire_os_fstatat(inner, &nb, &st, FIRE_AT_SYMLINK_NOFOLLOW) == 0);
-#ifdef __APPLE__
-                if (st.kind == FIRE_DT_DIR) st.nlink = st.size = 0; /* not in what the bulk call gives for one */
-#endif
+                if (st.kind == FIRE_DT_DIR) { /* the number of entries plus 1 as its size, if the system says it */
+                    uint64_t sfd = expect_ok(fire_os_openat(inner, &nb, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0));
+                    FireByteBuf *in = fire_os_buf_alloc(0); st.nlink = 0;
+                    st.size = hdr[5] ? 1 + expect_ok(fire_os_dir_readnames(sfd, in)) : 0;
+                    CHECK(fire_os_close(sfd) == 0 && fire_os_buf_free(in) == 0);
+                }
                 if (hdr[0] != st.kind || hdr[1] != st.mode || hdr[2] != st.nlink || hdr[3] != st.dev ||
                     hdr[4] != st.ino || hdr[5] != st.size || hdr[6] != st.blocks) {
                     fprintf(stderr, "MISMATCH %.*s: bulk={%llu,%#llx,%llu,%llu,%llu,%llu,%llu} stat={%llu,%#llx,%llu,%llu,%llu,%llu,%llu}\n",
@@ -757,12 +799,11 @@ static void test_wave3a_os(const char *root) {
     expect_err(fire_os_dir_readbulk(inner, bulk), FIRE_OS_ERR_INVALID);
 
     /* dir_readnames: the same entries with their d_type, all in one call, after what the buffer already holds */
-    char p_many[512], p_one[800], long_name[201]; FireBytes fb_dot = cbytes(".");
+    char p_many[512], p_one[800]; FireBytes fb_dot = cbytes(".");
     join_path(p_many, sizeof(p_many), root, "many");
     CHECK(mkdir(p_many, 0755) == 0);
-    memset(long_name, 'n', 200); long_name[200] = 0;
     for (int i = 0; i < 700; ++i) {
-        snprintf(p_one, sizeof(p_one), "%s/%03d%.*s", p_many, i, i % 200, long_name);
+        many_name(p_one, sizeof(p_one), p_many, i);
         FireBytes fb_one = cbytes(p_one);
         CHECK(fire_os_close(expect_ok(fire_os_open(&fb_one, FIRE_O_WRONLY | FIRE_O_CREAT, 0644))) == 0);
     }
@@ -794,7 +835,7 @@ static void test_wave3a_os(const char *root) {
         expect_err(fire_os_dir_readnames(nfd, bulk), FIRE_OS_ERR_INVALID);
     }
     for (int i = 0; i < 700; ++i) {
-        snprintf(p_one, sizeof(p_one), "%s/%03d%.*s", p_many, i, i % 200, long_name);
+        many_name(p_one, sizeof(p_one), p_many, i);
         CHECK(unlink(p_one) == 0);
     }
     CHECK(rmdir(p_many) == 0);
