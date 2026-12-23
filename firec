@@ -99,6 +99,8 @@ locate() {
             if (!said && sub(/^firec: byte /, "")) {
                 at = $0 + 0
                 sub(/^[0-9]+: /, "")
+                # The compiler adds the place and the line too. They follow below.
+                sub(/ \(line [0-9]+, column [0-9]+\): .*/, "")
                 said = $0
             }
             next
