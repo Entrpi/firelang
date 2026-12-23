@@ -33,10 +33,17 @@ partial def trFail(e:u64,kind:u64,x:u64,y:u64,f:u64):u64:=if cell(700)!=0 then 0
 -- 1: too long or too deep, 2: needs the system, 3: number above 64 bits,
 -- 4: operation not supported here, 5: too much memory
 partial def trGiveUp(reason:u64):u64:=if cell(700)!=0 then 0 else let a:=put(700,2);if cell(710)=0 then put(710,reason)*0 else 0
-partial def trMemory(bytes:u64):u64:=let left:=cell(701);let s:=put(701,if left<bytes/32 then 0 else left-bytes/32);let a:=cell(707);let n:=(bytes+15)/16*16;if bytes>1048576||a+n>cell(708)then(let g:=trGiveUp(5);cell(715))else let b:=put(707,a+n);a
+-- After a failure the search goes on with other questions about the same run, so what a
+-- failed operation returns must stay harmless. 738 is an object with nothing in it: length and
+-- address 0, never written. 739 is memory that nothing else uses, for what is still written.
+partial def trNothing():u64:=cell(738)
+partial def trGood(o:u64):u64:=if cell(700)=0 then o else trNothing()
+partial def trMemory(bytes:u64):u64:=let left:=cell(701);let s:=put(701,if left<bytes/32 then 0 else left-bytes/32);let a:=cell(707);let n:=(bytes+15)/16*16;if bytes>1048576||a+n>cell(708)then(let g:=trGiveUp(5);cell(739))else let b:=put(707,a+n);a
 partial def trSlot(b:u64):u64:=if cell(b)=7 then cell(b+9)else cell(b+4)
 partial def trGet(f:u64,slot:u64):u64:=rtLoad(f+slot*8)
 partial def trSet(f:u64,slot:u64,v:u64):u64:=rtStore(f+slot*8,v)
+-- A value that could not be computed is stored as 0, like a binding that was not reached.
+partial def trKeepValue(f:u64,slot:u64,v:u64):u64:=trSet(f,slot,if cell(700)=0 then v else 0)
 
 -- Number the bindings of a declaration, read its literals, and note the numbers
 -- near which it may change its behaviour.
@@ -48,7 +55,7 @@ partial def trBinding():u64:=let s:=cell(716);let a:=put(716,s+1);s
 partial def trVisit(e:u64,d:u64):u64:=if e=0||cell(e+12)=d then 0 else let a:=cell(e);let b:=cell(e+2);let m:=put(e+12,d);let c:=if a=1 then trLiteral(e)else if a=7 then(let s:=put(e+9,trBinding());if arrLocal(b)then put(b+9,cell(e+9))else 0)else 0;let g:=trVisit(b,d);let h:=trVisit(cell(e+3),d);let i:=trVisit(cell(e+4),d);trVisit(cell(e+5),d)
 partial def trSlots(p:u64):u64:=if p=0 then 0 else let a:=put(p+4,trBinding());trSlots(cell(p+2))
 -- A binding that this run has not reached is 0. For a list that is no address: give up.
-partial def trObject(v:u64):u64:=if v!=0 then v else let a:=trGiveUp(5);cell(715)
+partial def trObject(v:u64):u64:=if v!=0 then v else let a:=trGiveUp(5);trNothing()
 partial def trVariable(e:u64,v:u64):u64:=if cell(e+6)>3 then trObject(v)else v
 partial def trPrepare(d:u64):u64:=if cell(d+19)!=0 then 0 else let s:=cell(716);let a:=put(716,5);let b:=trSlots(cell(d+2));let c:=trVisit(cell(d+4),d);let e:=trVisit(cell(d+5),d);let g:=trVisit(cell(d+21),d);let h:=trVisit(cell(d+6),d);let i:=put(d+19,cell(716));put(716,s)
 partial def trFrame(d:u64):u64:=let a:=trPrepare(d);let n:=cell(d+19)*8;let f:=trMemory(n);let b:=sys_memset(f,0,n)+rtStore(f+8,d);f
@@ -63,7 +70,7 @@ partial def trExpr(e:u64,f:u64,n:u64):u64:=
   if a=1 then(if cell(e+10)=1 then trGiveUp(3)else cell(e+9))
   else if a=5 then(let b:=cell(e+7);if cell(e+8)=1||b=0 then trVariable(e,trGet(f,2))else trVariable(e,trGet(f,trSlot(b))))
   else if a=8 then(let c:=trExpr(cell(e+2),f,n+1);trExpr(if c=0 then cell(e+4)else cell(e+3),f,n))
-  else if a=7 then(let b:=cell(e+2);let v:=if arrLocal(b)then trArray(b,f,n+1)else trExpr(b,f,n+1);let w:=trSet(f,cell(e+9),v);trExpr(cell(e+3),f,n))
+  else if a=7 then(let b:=cell(e+2);let v:=if arrLocal(b)then trArray(b,f,n+1)else trExpr(b,f,n+1);let w:=trKeepValue(f,cell(e+9),v);trExpr(cell(e+3),f,n))
   else if a=6&&cell(e+7)!=0 then(let d:=cell(e+7);let g:=trEnter(e,d,f,n+1);trExpr(cell(d+6),g,n))
   else if a=2 then 1 else if a=3 then 0
   else if a=9 then(let v:=trExpr(cell(e+2),f,n+1);if v=0 then 1 else 0)
@@ -96,7 +103,7 @@ partial def trBinary(e:u64,a:u64,f:u64,n:u64):u64:=
 
 -- Calls. Only the function under test has open obligations: the requirements of
 -- its calls, and that the measure of a loop gets smaller.
-partial def trArgs(e:u64,p:u64,f:u64,g:u64,n:u64):u64:=if e=0||p=0 then 0 else let v:=trExpr(e,f,n);let a:=trSet(g,cell(p+4),v);trArgs(cell(e+5),cell(p+2),f,g,n)
+partial def trArgs(e:u64,p:u64,f:u64,g:u64,n:u64):u64:=if e=0||p=0 then 0 else let v:=trExpr(e,f,n);let a:=trKeepValue(g,cell(p+4),v);trArgs(cell(e+5),cell(p+2),f,g,n)
 partial def trRequires(c:u64,g:u64,n:u64):u64:=if c=0 then 0 else let v:=trExpr(c,g,n);if v=0||cell(700)!=0 then c else trRequires(cell(c+5),g,n)
 partial def trEnter(e:u64,d:u64,f:u64,n:u64):u64:=
   let g:=trFrame(d);
@@ -111,12 +118,12 @@ partial def trService(e:u64,f:u64,n:u64):u64:=if a6(cell(e+1),"printWord")then t
 
 -- Local arrays: the length, then the elements.
 partial def trItems(e:u64,o:u64,i:u64,f:u64,n:u64):u64:=if e=0 then o else let v:=trExpr(e,f,n);let a:=rtStore(o+8+i*8,v);trItems(cell(e+5),o,i+1,f,n)
-partial def trArray(e:u64,f:u64,n:u64):u64:=if cell(e)=30 then(let o:=trMemory(8+cell(e+8)*8);let a:=rtStore(o,cell(e+8));trItems(cell(e+2),o,0,f,n))else let x:=trExpr(cell(e+2),f,n);let y:=trExpr(cell(e+3),f,n);let from:=trObject(trGet(f,cell(cell(e+7)+9)));if cell(700)!=0 then cell(715)else if x>y||y>rtLoad(from)then(let a:=trFail(e,31,x,y,f);cell(715))else let o:=trMemory(8+(y-x)*8);let a:=rtStore(o,y-x)+sys_memcpy(o+8,from+8+x*8,(y-x)*8);o
+partial def trArray(e:u64,f:u64,n:u64):u64:=if cell(e)=30 then(let o:=trMemory(8+cell(e+8)*8);if cell(700)!=0 then trNothing()else let a:=rtStore(o,cell(e+8));trItems(cell(e+2),o,0,f,n))else let x:=trExpr(cell(e+2),f,n);let y:=trExpr(cell(e+3),f,n);let from:=trObject(trGet(f,cell(cell(e+7)+9)));if cell(700)!=0 then trNothing()else if x>y||y>rtLoad(from)then(let a:=trFail(e,31,x,y,f);trNothing())else let o:=trMemory(8+(y-x)*8);if cell(700)!=0 then trNothing()else let a:=rtStore(o,y-x)+sys_memcpy(o+8,from+8+x*8,(y-x)*8);o
 partial def trArrayGet(e:u64,f:u64,n:u64):u64:=let i:=trExpr(cell(e+2),f,n);let o:=trObject(trGet(f,cell(cell(e+7)+9)));if cell(700)!=0 then 0 else if i>=rtLoad(o)then trFail(e,33,i,rtLoad(o),f)else rtLoad(o+8+i*8)
 
 -- A Buffer is its length, its error and its words. An update makes a new one, as
 -- in the proofs: a contract still sees the old value.
-partial def trBuffer(len:u64,err:u64):u64:=if len>65536 then(let g:=trGiveUp(5);cell(715))else let o:=trMemory(16+len*8);let a:=if cell(700)!=0 then 0 else rtStore(o,len)+rtStore(o+8,err)+sys_memset(o+16,0,len*8);o
+partial def trBuffer(len:u64,err:u64):u64:=if len>65536 then(let g:=trGiveUp(5);trNothing())else let o:=trMemory(16+len*8);let a:=if cell(700)!=0 then 0 else rtStore(o,len)+rtStore(o+8,err)+sys_memset(o+16,0,len*8);trGood(o)
 partial def trCopyBuffer(b:u64):u64:=let o:=trBuffer(rtLoad(b),0);let a:=if cell(700)!=0 then 0 else sys_memcpy(o+16,b+16,rtLoad(b)*8);o
 partial def trHeap(e:u64,a:u64,f:u64,n:u64):u64:=
   let b:=cell(e+2);let k:=cell(e+8);
@@ -138,7 +145,7 @@ partial def trMap(e:u64,from:u64,i:u64,to:u64,f:u64,n:u64):u64:=if cell(700)!=0|
 partial def trAll(e:u64,b:u64,i:u64,f:u64,n:u64):u64:=if cell(700)!=0 then 0 else if i>=rtLoad(b)then 1 else let v:=trApply(e,rtLoad(b+16+i*8),f,n);if v=0 then 0 else trAll(e,b,i+1,f,n)
 
 -- A slice is an address and a length. Writes go to the shared memory.
-partial def trView(address:u64,len:u64):u64:=let o:=trMemory(16);let a:=rtStore(o,address)+rtStore(o+8,len);o
+partial def trView(address:u64,len:u64):u64:=let o:=trMemory(16);let a:=rtStore(o,address)+rtStore(o+8,len);trGood(o)
 partial def trLargest(p:u64,n:u64,m:u64):u64:=if n=0 then m else trLargest(p+8,n-1,if rtLoad(p)>m then rtLoad(p)else m)
 partial def trSlice(e:u64,a:u64,f:u64,n:u64):u64:=
   if a=126 then trView(cell(e+11),cell(e+8))else
@@ -180,7 +187,7 @@ partial def trBits(e:u64,a:u64,f:u64,n:u64):u64:=
 
 -- A ByteBuf is its length and the address of its bytes. The operations that take
 -- the owner make a new one; those on byteBufMutBytes(b) or mutBuf(b) change b.
-partial def trNewBytes(len:u64):u64:=if len>524288 then(let g:=trGiveUp(5);cell(715))else let o:=trMemory(16);let p:=trMemory(len);let a:=if cell(700)!=0 then 0 else rtStore(o,len)+rtStore(o+8,p);o
+partial def trNewBytes(len:u64):u64:=if len>524288 then(let g:=trGiveUp(5);trNothing())else let o:=trMemory(16);let p:=trMemory(len);let a:=if cell(700)!=0 then 0 else rtStore(o,len)+rtStore(o+8,p);trGood(o)
 partial def trResize(b:u64,len:u64):u64:=let o:=trNewBytes(len);let old:=rtLoad(b);let k:=if old<len then old else len;let a:=if cell(700)!=0 then 0 else sys_memcpy(rtLoad(o+8),rtLoad(b+8),k)+sys_memset(rtLoad(o+8)+k,0,len-k);o
 partial def trByteBuf(e:u64,a:u64,f:u64,n:u64):u64:=
   let mx:=17592186044416;
