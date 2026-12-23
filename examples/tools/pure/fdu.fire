@@ -1705,10 +1705,13 @@ partial def nextRoots(arena: ByteBuf, cfg: Bytes, bits: u64, seen: Bytes) : Byte
   addWaiting(a3, work)
 
 -- The stat that record `rec` of frame `f` still lacks, once openDir gave `d`. If that is an error, the
--- stat by name decides whether the directory is still there.
-partial def lateStat(arena: ByteBuf, rec: u64, f: u64, path: Bytes, d: u64) : ByteBuf uses [Io] :=
+-- stat by name decides whether the directory is still there. A directory only counts with its blocks,
+-- and its size says how much work it may be as long as threads can still be started.
+partial def lateStat(arena: ByteBuf, rec: u64, f: u64, path: Bytes, d: u64, bits: u64) : ByteBuf uses [Io] :=
   let st := statNew();
-  if d < noDir() then
+  if d < noDir() && Bit.and(bits, 3) != 0 && word(byteBufBytes(arena), aSerial() * 8) != 0 && rec < 2199023255551 && rec * 8 + 64 <= byteBufLen(arena) then
+    byteBufSet64(arena, rec + rMode(), Bit.shl(kindDir(), 12))
+  else if d < noDir() then
     let e := statFd(d, mutStat(st));
     if e != 0 || rec > 2199023255551 || rec * 8 + 64 > byteBufLen(arena) then setRecord(arena, rec, st, e) else
     -- It is a directory, as the record says already.
@@ -1721,8 +1724,8 @@ partial def lateStat(arena: ByteBuf, rec: u64, f: u64, path: Bytes, d: u64) : By
   setRecord(arena, rec, st, e)
 
 -- Note what openDir gave for record `rec`, with the stat that it may still lack.
-partial def noteOpened(arena: ByteBuf, path: Bytes, f: u64, rec: u64, late: bool, d: u64) : ByteBuf uses [Io] :=
-  let r := if late then lateStat(arena, rec, f, path, d) else arena;
+partial def noteOpened(arena: ByteBuf, path: Bytes, f: u64, rec: u64, late: bool, d: u64, bits: u64) : ByteBuf uses [Io] :=
+  let r := if late then lateStat(arena, rec, f, path, d, bits) else arena;
   if byteBufLen(r) < 96 then r else byteBufSet64(r, aOpened(), d)
 
 -- Append a frame for a directory whose path has `n` bytes, without its records.
@@ -1932,12 +1935,12 @@ partial def openRecord(arena: ByteBuf, path: Bytes, name: Bytes, from: u64, f: u
   let follow := Bit.and(bits, if f = aBase() then bFollow() + bFollowRoots() else bFollow()) != 0;
   let at := byteBufGet64(arena, f + fFd());
   let d := openDir(at, name, follow);
-  if d < noDir() then noteOpened(arena, path, f, rec, late, d) else
+  if d < noDir() then noteOpened(arena, path, f, rec, late, d, bits) else
   let first := orStepwise(d, at, path, from, follow);
   -- Too many open files look like this. Try again without the ones of the walk.
   if first = noDir() + 12 && holdsOpen(byteBufBytes(arena), f) then
-    noteOpened(closeFrames(arena, f), path, f, rec, late, openPath(path, follow))
-  else noteOpened(arena, path, f, rec, late, first)
+    noteOpened(closeFrames(arena, f), path, f, rec, late, openPath(path, follow), bits)
+  else noteOpened(arena, path, f, rec, late, first, bits)
 
 -- How many of the threads to start: up to 16 however little is waiting, because every directory can
 -- lead to more.

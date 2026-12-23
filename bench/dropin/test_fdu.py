@@ -501,8 +501,9 @@ def run_thread_cases(candidate, gnu_du, work, env):
         passed += check(args)
 
     # Starting threads costs more than they save on a small tree. The memory they share does not
-    # fit in 40 MB of address space, so this fails if they are started.
-    if sys.platform.startswith('linux'):
+    # fit in 40 MB of address space, so this fails if they are started. An emulator would not fit either.
+    machine = lambda path: Path(path).read_bytes()[18:20]
+    if sys.platform.startswith('linux') and machine(candidate) == machine('/proc/self/exe'):
         for i in range(20):
             (top / 'small' / f'd{i}').mkdir(parents=True)
             (top / 'small' / f'd{i}' / 'f').write_bytes(b'x')
