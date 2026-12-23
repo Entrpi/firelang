@@ -774,6 +774,24 @@ partial def go(n: u64, x: u64, y: u64, z: u64, w: u64) : u64 :=
   u64 x = p, y = q, z = 5, w = p ^ q;
   for (; n; n--) { u64 s = far(x, y, n), v = x ^ y * n; x = y + 1; y = z + s; z = w; w = v; }
   return (x * 31 ^ y) * 31 ^ z * 7 ^ w;'''),
+    # The same, and the next w is there before two loads at offsets made of the old one, through one let and through two.
+    'general_scaled': (f'''{FAR}
+partial def go(m: MutBytes, n: u64, w: u64, x: u64, y: u64, z: u64, v: u64) : u64 :=
+  if n = 0 || byteLen(m) < 32 then Bit.xor(Bit.mul(Bit.xor(Bit.mul(x, 31), y), 31), Bit.xor(Bit.mul(z, 7), v)) else
+  let t := Bit.mul(w, 8);
+  let s := far(x, y, n);
+  if w > (byteLen(m) - 32) / 8 then go(m, n - 1, 0, Bit.add(y, 1), Bit.add(z, s), v, Bit.xor(x, Bit.mul(y, n))) else
+  let u := Bit.add(t, 8);
+  go(m, n - 1, Bit.add(w, 1), Bit.add(y, byteGet64(m, t)), byteSet64(m, u, Bit.xor(byteGet64(m, u), Bit.add(z, s))), v, Bit.xor(x, Bit.mul(y, n)))
+{MAIN}go(m, n, Bit.and(q, 7), p, q, 5, Bit.xor(p, q))''', '''
+  u64 w = q & 7, x = p, y = q, z = 5, v = p ^ q;
+  for (; n && m->n >= 32; n--) {
+    u64 t = w * 8, s = far(x, y, n), next = x ^ y * n;
+    if (w > (m->n - 32) / 8) { w = 0; x = y + 1; y = z + s; }
+    else { x = y + load(m, t); y = load(m, t + 8) ^ z + s; memcpy(m->p + t + 8, &y, 8); w++; }
+    z = v; v = next;
+  }
+  return (x * 31 ^ y) * 31 ^ z * 7 ^ v;'''),
     # More values than registers: some live in the frame, and no register is left to load all of them.
     'general_many': (f'''{FAR}
 partial def go(n: u64, x: u64, y: u64, acc: u64) : u64 :=
@@ -1180,6 +1198,7 @@ MUTATIONS = [
     ('bytebuf.fire', 'let u:=if cell(264)=0 then b else 0;', 'let u:=b;', 'linux-arm64', 'general_float'),
     ('generate.fire', '(if w=(o!=15||!z)then', '(if w then', 'linux-arm64', 'general_tests'),
     ('frame.fire', 'let b:=cgReads(n,h);', 'let b:=false;', 'linux-arm64', 'general_rotate'),
+    ('frame.fire', '(b6(e)=h||cgReads(loopScaleOf(e,8),h))', 'b6(e)=h', 'linux-arm64', 'general_scaled'),
     ('frame.fire', 'let d:=cgTail(cell(p+2),n,i+1);if b&&!k then aH(i,h)else 0',
      'if b&&!k then aH(i,h)+cgTail(cell(p+2),n,i+1)else cgTail(cell(p+2),n,i+1)', 'linux-arm64', 'general_rotate'),
     ('xgenerate.fire', 'let h:=if xClash(g,a,g)then', 'let h:=if false then', 'native', 'general_rotate'),
