@@ -119,8 +119,8 @@ FireByteBuf *fire_os_buf_fill(uint64_t len, uint64_t v) {
     if (!b) os_fatal("cannot allocate ByteBuf");
     b->len = b->error = 0; v &= 0xffU;
     if (len > BULK_CAP && !v) { /* zero pages that take no memory before they are used */
-#ifdef MREMAP_MAYMOVE /* the largest come from the kernel itself: some C libraries clear even fresh pages in calloc */
-        if (len >= 1ULL << 25) {
+#ifdef MREMAP_MAYMOVE /* large ones come from the kernel itself: some C libraries clear even fresh pages in calloc */
+        if (len >= 1ULL << 20) {
             if ((b->data = mmap(NULL, (size_t)len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) == MAP_FAILED) os_fatal("cannot allocate ByteBuf data");
             if (len >= 1ULL << 28) madvise(b->data, (size_t)len, MADV_HUGEPAGE); /* advice: far fewer page faults and TLB misses */
             b->error = len;
