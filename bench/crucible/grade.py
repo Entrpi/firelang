@@ -124,7 +124,7 @@ def time_perf(rows: list[dict], tests: dict, bins: Path, runs: int) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('submissions', type=Path)
-    ap.add_argument('--langs', default=','.join(tc.LANGS))
+    ap.add_argument('--langs', help='comma-separated; default: every language with a folder in submissions')
     ap.add_argument('--task', action='append')
     ap.add_argument('--seed', type=int, default=None, help='default: a fresh random seed')
     ap.add_argument('--no-perf', action='store_true')
@@ -133,7 +133,7 @@ def main() -> int:
     ap.add_argument('--json', type=Path)
     args = ap.parse_args()
     seed = args.seed if args.seed is not None else secrets.randbelow(1 << 31)
-    langs = [x for x in args.langs.split(',') if x]
+    langs = args.langs.split(',') if args.langs else [x for x in tc.LANGS if (args.submissions / x).is_dir()]
     build = tc.ROOT / '.fire-build' / 'crucible'
     bins = build / 'bin' / args.submissions.resolve().name
     bins.mkdir(parents=True, exist_ok=True)

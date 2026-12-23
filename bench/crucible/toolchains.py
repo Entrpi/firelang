@@ -9,8 +9,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-EXT = {'c': 'c', 'fire': 'fire', 'rust': 'rs', 'zig': 'zig', 'go': 'go', 'rattle': 'rs'}
-LANGS = ('fire', 'rust', 'zig', 'go', 'rattle')
+EXT = {'c': 'c', 'fire': 'fire', 'rust': 'rs', 'zig': 'zig', 'go': 'go', 'rattle': 'rs', 'blood': 'blood'}
+LANGS = ('fire', 'rust', 'zig', 'go', 'rattle', 'blood')
+# Blood builds packages, not files. A program is the namespace `app` of this one.
+BLOOD_PACKAGE = 'Package {\n    name: "app"\n    entry: "app.main"\n}\n'
 
 
 def fire() -> str:
@@ -39,20 +41,22 @@ def command(lang: str, src: Path, out: Path) -> list[str]:
         if not tool:
             raise FileNotFoundError('no Rattle build wrapper; set CRUCIBLE_RATTLE')
         return [tool, s, '-o', o, '-O3']
+    if lang == 'blood':
+        return ['blood', 'build', '--release', '-o', o]
     raise ValueError(lang)
 
 
 def available(lang: str) -> bool:
     if lang == 'rattle':
         return rattle() is not None
-    tool = {'c': 'gcc', 'fire': fire(), 'rust': 'rustc', 'zig': 'zig', 'go': 'go'}[lang]
+    tool = {'c': 'gcc', 'fire': fire(), 'rust': 'rustc', 'zig': 'zig', 'go': 'go', 'blood': 'blood'}[lang]
     return bool(shutil.which(tool) or Path(tool).exists())
 
 
 def version(lang: str) -> str:
     cmd = {
         'c': ['gcc', '--version'], 'fire': [fire(), '--version'], 'rust': ['rustc', '--version'],
-        'zig': ['zig', 'version'], 'go': ['go', 'version'],
+        'zig': ['zig', 'version'], 'go': ['go', 'version'], 'blood': ['blood', '--version'],
     }.get(lang)
     if cmd is None:
         return os.environ.get('CRUCIBLE_RATTLE_VERSION', 'unknown revision')
@@ -65,6 +69,8 @@ def build(lang: str, src: Path, out: Path, timeout: float = 300) -> tuple[bool, 
     with tempfile.TemporaryDirectory(prefix='crucible-') as tmp:
         work = Path(tmp) / f'main.{EXT[lang]}'
         shutil.copyfile(src, work)
+        if lang == 'blood':
+            (Path(tmp) / 'package.blood').write_text(BLOOD_PACKAGE)
         try:
             r = subprocess.run(command(lang, work, out), cwd=tmp, capture_output=True, text=True,
                                timeout=timeout, errors='replace')

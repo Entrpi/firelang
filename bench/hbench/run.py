@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Build and time the hbench kernels: Fire against C and, with --upstream, Rust, Zig and Go.
+With --langs also Blood (https://github.com/anomalyco/blood): blood/ has our ports, hbench has none.
 
 Each run is a new process: 1 warmup and 5 timed runs, median. All languages take turns, so that
 noise falls on all of them alike. Every run has to print the same RESULT= line, or nothing is reported.
@@ -46,7 +47,7 @@ BENCHES = {
     '19_mt_blake3': 'threads, 256 MiB',
     '20_mt_binary_trees': 'threads, trees of depth 4 to 16',
 }
-LANGS = {'fire': 'Fire', 'c': 'C', 'rs': 'Rust', 'zig': 'Zig', 'go': 'Go'}
+LANGS = {'fire': 'Fire', 'c': 'C', 'rs': 'Rust', 'zig': 'Zig', 'go': 'Go', 'blood': 'Blood'}
 TIMEOUT_S = 180.0   # a program that hangs must not hang the host
 
 
@@ -66,6 +67,11 @@ def command(lang: str, name: str, out: Path, upstream: Path | None, cache: str) 
         return [str(cli), 'build', '--release', str(HERE / f'{name}.fire'), '-o', str(out)]
     if lang == 'c':
         return c_command(HERE / 'c' / f'{name}.c', out)
+    if lang == 'blood':
+        # Blood builds packages: this one is the single namespace `app`.
+        shutil.copyfile(HERE / 'blood' / f'{name}.blood', Path(cache) / 'main.blood')
+        (Path(cache) / 'package.blood').write_text('Package {\n    name: "app"\n    entry: "app.main"\n}\n')
+        return ['blood', 'build', '--release', '-o', str(out)]
     src = str(upstream / 'benchmarks' / name / f'bench.{lang}')
     return {
         'rs': ['rustc', '-C', 'opt-level=3', src, '-o', str(out)],
@@ -77,7 +83,7 @@ def command(lang: str, name: str, out: Path, upstream: Path | None, cache: str) 
 def build(lang: str, name: str, upstream: Path | None, cache: str) -> Path:
     out = BUILD / f'{name}_{lang}{".exe" if os.name == "nt" else ""}'
     out.unlink(missing_ok=True)
-    r = subprocess.run(command(lang, name, out, upstream, cache), cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run(command(lang, name, out, upstream, cache), cwd=cache if lang == 'blood' else ROOT, capture_output=True, text=True)
     if r.returncode or not out.exists():
         raise SystemExit(f'{name}: {LANGS[lang]} build failed:\n{r.stderr}\n{r.stdout}')
     return out
@@ -127,7 +133,7 @@ def main() -> int:
     langs = a.langs.split(',') if a.langs else ['fire', 'c'] + (['rs', 'zig', 'go'] if a.upstream else [])
     if set(langs) - set(LANGS) or set(a.only or []) - set(BENCHES):
         ap.error(f'languages: {",".join(LANGS)}; kernels: {" ".join(BENCHES)}')
-    if set(langs) - {'fire', 'c'} and not a.upstream:
+    if set(langs) - {'fire', 'c', 'blood'} and not a.upstream:
         ap.error('Rust, Zig and Go need --upstream')
     BUILD.mkdir(parents=True, exist_ok=True)
 

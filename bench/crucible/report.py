@@ -13,7 +13,7 @@ import statistics
 import sys
 from pathlib import Path
 
-NAMES = {'fire': 'Fire', 'rust': 'Rust', 'zig': 'Zig', 'go': 'Go', 'rattle': 'Rattle'}
+NAMES = {'fire': 'Fire', 'rust': 'Rust', 'zig': 'Zig', 'go': 'Go', 'rattle': 'Rattle', 'blood': 'Blood'}
 
 
 def wilson(k: int, n: int) -> tuple[float, float]:
