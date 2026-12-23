@@ -198,8 +198,14 @@ def G_MEMOGEN() : u64 := 66552  -- changes with every line
 def G_NREF() : u64 := 66560  -- number of groups that back-references name
 def G_GLOBS() : u64 := 66568  -- number of include and exclude patterns
 def G_SHOW() : u64 := 66576  -- printing needs to know where the matches are: -o or --color
-def G_MARKS() : u64 := 66584  -- position of the first match-start mark, NONE = no marks yet
+def G_MARKS() : u64 := 66584  -- position of the first match-start mark, NONE = no marks yet, 0 = do without
 def G_NOIN() : u64 := 66592  -- standard input was closed
+def G_FREE() : u64 := 66624  -- the matches of -o can be printed without looking for the lines that hold them
+def G_AHEAD() : u64 := 66632  -- for how many bytes that was done the last time
+def G_CREDIT() : u64 := 66640  -- bytes that may still be read in vain before match starts are marked
+def G_AWAY() : u64 := 66648  -- how many more times to mark them right away
+def G_EMPTY() : u64 := 66656  -- the patterns match the empty string as well
+def P_CUT() : u64 := 66664  -- what selects lines leaves out the beginning of some matches
 
 -- One thread of a search that may use several (section 12).
 def O_THREADS() : u64 := 67072  -- -j plus one, 0 = not given
@@ -1652,6 +1658,7 @@ partial def flatten(a: MutBytes, n: u64, trim: bool) : u64
   let next := nNext(a, n);
   let lo := Bit.and(nY(a, n), 65535);
   let edge := trim && itemCount(a) = 0;
+  let cut := if edge && op = T_REP() && Bit.shr(nY(a, n), 16) != lo then byteSet64(a, P_CUT(), 1) else 0;
   let u := if op = T_GROUP() || op = T_CAT() then flatten(a, nX(a, n), trim)
            else if op = T_EMPTY() then 0
            else if op != T_REP() || !edge then pushItem(a, copyNode(a, n))
@@ -2335,6 +2342,60 @@ partial def nextStart(a: MutBytes, b: Bytes, p: u64, le: u64) : u64
   let end0 := if Bit.sub(le, p) < MARK_CAP() then le else Bit.add(p, MARK_CAP() - 1);
   let v := markStarts(a, b, end0, p, skipBack(a, b, le, end0, startRow(a, M_REV(), 2, 1)));
   nextStart(a, b, p, le)
+
+-- Most matches can be found without marks: a byte on which the first state u dies cannot begin one. A state
+-- that accepts at once and then dies matches nothing but the empty string, which is never printed.
+partial def skipDead(a: MutBytes, b: Bytes, i: u64, stop: u64, u: u64, cm: u64) : u64
+  requires byteLen(a) >= 9437184 && u < 8388608 && stop <= byteLen(b) && cm <= 130000
+:=
+  if i >= stop then i else
+  if Bit.and(byteGet32(a, u + byteGet(a, cm + byteGet(b, i)) * 4), 2684354560) = 536870912 then skipDead(a, b, i + 1, stop, u, cm) else i
+
+-- The same for two first states: after a word byte and after another one.
+partial def skipBoth(a: MutBytes, b: Bytes, i: u64, stop: u64, u: u64, v: u64, cm: u64) : u64
+  requires byteLen(a) >= 9437184 && u < 8388608 && v < 8388608 && stop <= byteLen(b) && cm <= 130000
+:=
+  if i >= stop then i else
+  let c := byteGet(a, cm + byteGet(b, i)) * 4;
+  if Bit.and(byteGet32(a, u + c), 2684354560) = 536870912 && Bit.and(byteGet32(a, v + c), 2684354560) = 536870912
+  then skipBoth(a, b, i + 1, stop, u, v, cm) else i
+
+-- First position from p on, in the line that starts at ls, where a match may start.
+partial def nextTry(a: MutBytes, b: Bytes, ls: u64, p: u64, le: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  if p = ls || p >= le || le > byteLen(b) then p else
+  let flushes := mg(a, M_FWD(), M_FLUSHES());
+  let u := startRow(a, M_FWD(), 0, 0);
+  let v := startRow(a, M_FWD(), 1, 0);
+  let cm := mg(a, M_FWD(), M_CM());
+  if u >= 8388608 || v >= 8388608 || cm > 130000 || mg(a, M_FWD(), M_FLUSHES()) != flushes then p else
+  let s := if u = v then skipDead(a, b, p, le, u, cm) else skipBoth(a, b, p, le, u, v, cm);
+  -- with -w a match does not start inside a word
+  if byteGet64(a, O_WORD()) = 0 || s >= le || !isWord(at(b, Bit.sub(s, 1))) then s else nextTry(a, b, ls, Bit.add(s, 1), le)
+
+-- A start came to nothing after n bytes. Many of them could make the time grow with the square of the length of
+-- a line, so there is a credit, and after that the possible starts are marked, which takes one pass for all.
+def inVain(a: MutBytes, n: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  let left := byteGet64(a, G_CREDIT());
+  if n <= left then byteSet64(a, G_CREDIT(), left - n) else
+  let u := byteSet64(a, G_AWAY(), 64);
+  byteSet64(a, G_MARKS(), NONE())
+
+-- Printing the matches of the next n bytes begins.
+def beginMatches(a: MutBytes, n: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  let away := byteGet64(a, G_AWAY());
+  let sum := Bit.add(byteGet64(a, G_CREDIT()), n);
+  let u := byteSet64(a, G_CREDIT(), if sum < 4096 || n >= 65536 then (if n < 65536 then 4096 else Bit.add(n, 4096)) else if sum > 65536 then 65536 else sum);
+  if away != 0 then (let v := byteSet64(a, G_AWAY(), away - 1); byteSet64(a, G_MARKS(), NONE()))
+  else
+  -- with -w an empty match counts: the next one is measured from there
+  let need := byteGet64(a, P_BREF()) != 0 || (byteGet64(a, O_WORD()) != 0 && byteGet64(a, G_EMPTY()) != 0);
+  byteSet64(a, G_MARKS(), if need then NONE() else 0)
 
 -- Byte classes: bytes that no part of the NFA tells apart share a table column.
 -- Work arrays: class of each byte at K_CLS, renumbering maps at K_MAP and K_MAP2, single bytes at K_ONE.
@@ -4644,12 +4705,15 @@ partial def putMatches(a: MutBytes, io: ByteBuf, ls: u64, le: u64, cur: u64, p: 
   let plain := byteGet64(a, P_PLAIN()) != 0;
   let fresh := plain && p = cur && cur > ls && byteGet64(a, O_WORD()) != 0;
   let s := if fresh then p
-           else if le - ls >= MARK_CAP() then nextStart(a, byteBufBytes(io), p, le)
-           else Bit.add(ls, Bit.sub(nextMark(a, MARK_LO() + (p - ls), MARK_LO() + (le - ls)), MARK_LO()));
+           else if byteGet64(a, G_MARKS()) != 0 then nextStart(a, byteBufBytes(io), p, le)
+           else nextTry(a, byteBufBytes(io), ls, p, le);
   if s < p || s >= le then putMatches(a, io, ls, le, cur, le, sep, done) else
   let kind := if fresh then 0 else kindBefore(a, byteBufBytes(io), s);
   let e := matchEnd(a, byteBufBytes(io), s, kind, le, le, if plain then 0 else cur - ls);
-  if e < s || e > le then putMatches(a, io, ls, le, cur, s + 1, sep, done) else
+  if e < s || e > le then (
+    let v := if byteGet64(a, G_MARKS()) != 0 then 0 else inVain(a, Bit.sub(byteGet64(a, X_POS()), s));
+    putMatches(a, io, ls, le, cur, s + 1, sep, done)
+  ) else
   if e = s then putMatches(a, io, ls, le, s + 1, s + 1, sep, done) else
   let i2 := if only then putPrefix(a, io, s, false, sep) else putSpan(a, io, done, s);
   let i3 := putMatch(a, i2, s, e);
@@ -4678,9 +4742,7 @@ partial def putLine(a: MutBytes, io: ByteBuf, ls: u64, le: u64, sep: u64) : Byte
     )
     else (
       let i2 := if only then io else putPrefix(a, io, ls, ls = le, sep);
-      -- nextStart marks a longer line part by part
-      let m := if le - ls >= MARK_CAP() then byteSet64(a, G_MARKS(), NONE())
-               else markStarts(a, byteBufBytes(i2), le, ls, startRow(a, M_REV(), 2, 1));
+      let m := beginMatches(a, le - ls);
       putMatches(a, i2, ls, le, ls, ls, sep, ls)
     );
   if byteGet64(a, O_FLUSH()) != 0 then flushOut(a, i4) else i4
@@ -4712,6 +4774,89 @@ partial def putRegion(a: MutBytes, io: ByteBuf, pos: u64, stop: u64) : ByteBuf u
   let u := byteSet64(a, F_HITS(), Bit.add(byteGet64(a, F_HITS()), if pos < stop then 1 else 0));
   putSpan(a, io, pos, stop)
 
+-- What freeRun leaves: the position s and the end o of the staged output.
+def freeEnd(a: MutBytes, s: u64, o: u64) : u64
+  requires byteLen(a) >= AR() && o >= 131072
+:=
+  let u := byteSet64(a, G_OUT(), o - OUT_LO());
+  s
+
+-- If one scan finds the lines, and its hits have a fixed distance from the start of a match: that distance. Else 64.
+def scanBack(a: MutBytes) : u64
+  requires byteLen(a) >= AR()
+:=
+  if byteGet64(a, L_MODE()) != 2 || byteGet64(a, L_SCANS()) != 1 || byteGet64(a, P_CUT()) != 0 then 64 else
+  least(64, if sg(a, SCANS(), S_EXACT()) != 0 then Bit.sub(32, sg(a, SCANS(), S_AT()))
+            else if sg(a, SCANS(), S_ND()) = 1 then Bit.sub(sg(a, SCANS(), S_DIST()), 1) else 64)
+
+-- First position from p on where a match can start, or stop.
+partial def nextFree(a: MutBytes, b: Bytes, p: u64, stop: u64, u: u64, cm: u64, back: u64) : u64
+  requires byteLen(a) >= 9437184 && u < 8388608 && stop <= byteLen(b) && cm <= 130000
+:=
+  if back >= 64 then skipDead(a, b, p, stop, u, cm) else
+  let w := runScan(a, b, SCANS(), Bit.add(p, back), stop);
+  if w >= stop then stop else Bit.sub(w, back)
+
+-- Stage the matches in b[p .. stop), each with a line end, as long as nothing unusual happens: a transition that
+-- is not known yet, a long match, no more room, or too many bytes read in vain. Returns where it stopped.
+partial def freeRun(a: MutBytes, b: Bytes, p: u64, stop: u64, u: u64, cm: u64, back: u64, o: u64) : u64
+  requires byteLen(a) >= 9437184 && u < 8388608 && stop <= 17592186044416 && stop + 80 <= byteLen(b) && cm <= 130000 && o >= 131072
+:=
+  let s := nextFree(a, b, p, stop, u, cm, back);
+  if s >= stop || s < p || o > 188416 then freeEnd(a, s, o) else
+  let r := longRun(a, b, s, stop, u, cm, 0);
+  if r != 0 then freeEnd(a, s, o) else
+  let e := byteGet64(a, X_LAST());
+  if e <= s then (
+    let n := Bit.sub(byteGet64(a, X_POS()), s);
+    let left := Bit.add(byteGet64(a, G_CREDIT()), Bit.sub(s, p));
+    let v := byteSet64(a, G_CREDIT(), if n <= left then left - n else 0);
+    if n <= left then freeRun(a, b, s + 1, stop, u, cm, back, o) else freeEnd(a, s, o)
+  ) else
+  let n := e - s;
+  if n > 4096 then freeEnd(a, s, o) else
+  let v := if n <= 8 then byteSet64(a, o, byteGet64(b, s)) else byteCopy(b, s, a, o, n);
+  let w := byteSet(a, o + n, byteGet64(a, O_EOL()));
+  freeRun(a, b, e, stop, u, cm, back, o + n + 1)
+
+-- Print the matches of -o in the lines b[p .. stop).
+partial def freeMatches(a: MutBytes, io: ByteBuf, p: u64, stop: u64) : ByteBuf uses [Io]
+  requires byteLen(a) >= AR()
+:=
+  if p >= stop || stop > BIG() || stop + 80 > byteBufLen(io) || byteGet64(a, G_HALT()) != 0 then io else
+  let i1 := if byteGet64(a, G_OUT()) > OUT_CAP() - 8192 then flushOut(a, io) else io;
+  let marked := byteGet64(a, G_MARKS()) != 0;
+  let u := startRow(a, M_FWD(), 0, 0);
+  let cm := mg(a, M_FWD(), M_CM());
+  if u >= 8388608 || cm > 130000 || stop + 80 > byteBufLen(i1) then i1 else
+  let back := scanBack(a);
+  let easy := !marked && !hasPrefix(a) && byteGet64(a, O_COLOR()) = 0;
+  let q := if easy then freeRun(a, byteBufBytes(i1), p, stop, u, cm, back, OUT_LO() + least(byteGet64(a, G_OUT()), OUT_CAP())) else p;
+  let s := if marked then nextStart(a, byteBufBytes(i1), q, stop - 1) else nextFree(a, byteBufBytes(i1), q, stop, u, cm, back);
+  if s >= stop || s < q then i1 else
+  let e := dfaLong(a, byteBufBytes(i1), M_FWD(), s, stop, u, 0);
+  if e <= s || e > stop then (
+    let v := if marked then 0 else inVain(a, Bit.sub(byteGet64(a, X_POS()), s));
+    freeMatches(a, i1, s + 1, stop)
+  ) else
+  let i2 := putPrefix(a, i1, s, false, 58);
+  let i3 := putMatch(a, i2, s, e);
+  let n := putByte(a, byteGet64(a, O_EOL()));
+  freeMatches(a, i3, e, stop)
+
+-- With -o alone, a line that matches is searched once more for its matches. Where matches are dense, it is quicker
+-- to go on with that and not to look for lines: for more bytes each time that the next line is close, for fewer
+-- if it is not. A scan with a fixed distance finds matches as fast as lines, and the automaton has to read every
+-- byte in any case. Returns the end of the last line that is done this way.
+partial def freeStop(a: MutBytes, b: Bytes, pos: u64, m: u64, stop: u64) : u64
+  requires byteLen(a) >= AR()
+:=
+  let old := byteGet64(a, G_AHEAD());
+  let n := if Bit.sub(m, pos) < 64 then least(Bit.add(Bit.mul(old, 2), 256), 1048576) else old / 4;
+  let u := byteSet64(a, G_AHEAD(), n);
+  let to := Bit.add(m, if byteGet64(a, L_MODE()) = 4 || scanBack(a) < 64 then stop else n);
+  if to >= stop then stop else least(Bit.add(byteFind(b, to, stop, byteGet64(a, O_EOL())), 1), stop)
+
 -- Print the selected lines of b[pos .. stop) without context.
 partial def printPlain(a: MutBytes, io: ByteBuf, pos: u64, stop: u64) : ByteBuf uses [Io]
   requires byteLen(a) >= AR()
@@ -4721,6 +4866,13 @@ partial def printPlain(a: MutBytes, io: ByteBuf, pos: u64, stop: u64) : ByteBuf 
   let m := nextMatch(a, byteBufBytes(io), pos, stop);
   if m >= stop then (if byteGet64(a, O_INVERT()) != 0 then putRegion(a, io, pos, stop) else io) else
   let ls := lineStart(byteBufBytes(io), pos, m, eol);
+  if byteGet64(a, G_FREE()) != 0 && byteGet64(a, O_FLUSH()) = 0 && byteGet64(a, F_LEFT()) >= BIG() then (
+    let hi := freeStop(a, byteBufBytes(io), pos, m, stop);
+    let v := took(a, 1);
+    let w := beginMatches(a, Bit.sub(hi, ls));
+    let i2 := freeMatches(a, io, ls, hi);
+    if hi <= pos then i2 else printPlain(a, i2, hi, stop)
+  ) else
   let le := byteFind(byteBufBytes(io), m, stop, eol);
   let i2 := if byteGet64(a, O_INVERT()) != 0 then putRegion(a, io, pos, ls) else (
               let i3 := putLine(a, io, ls, le, 58);
@@ -7023,6 +7175,16 @@ def classBytes(n: u64) : u64 requires n <= 68719476736 := 65536 + n * 40
 def nfaBytes(n: u64, fixed: bool) : u64 requires n <= 68719476736 := if fixed then 65536 + n * 64 else 25165824 + n * 128
 def stackBytes() : u64 := 67108864
 
+-- Does the automaton for match ends accept without reading a byte, if all assertions hold?
+partial def matchesEmpty(a: MutBytes, start: u64) : bool
+  requires byteLen(a) >= AR()
+:=
+  let u0 := newGen(a, M_FWD());
+  let u1 := ms(a, M_FWD(), M_RESN(), 0);
+  let u2 := addNode(a, M_FWD(), start, 2);
+  let set := mg(a, M_FWD(), M_RES());
+  hasAccept(a, set, Bit.add(set, Bit.mul(mg(a, M_FWD(), M_RESN()), 4)))
+
 -- Turn the pattern text into automata in the area from `mem` on. Returns the first free byte.
 partial def build(a: MutBytes, pats: Bytes, mem: u64) : u64 uses [Io]
   requires byteLen(a) >= AR()
@@ -7080,6 +7242,9 @@ partial def build(a: MutBytes, pats: Bytes, mem: u64) : u64 uses [Io]
   let m1 := makeDfa(a, M_SEL(), 0, selStart, q0, q1, nfaEnd);
   let m2 := if show then makeDfa(a, M_FWD(), 1, fullStart, q1, q2, m1) else m1;
   let m3 := if show then makeDfa(a, M_REV(), 2, revStart, q2, q3, m2) else m2;
+  let free := show && !two && !bref && byteGet64(a, O_ONLY()) != 0 && byteGet64(a, O_INVERT()) = 0 && byteGet64(a, O_WORD()) = 0
+              && byteGet64(a, O_WHOLE()) = 0 && mg(a, M_FWD(), M_CTX()) = 0;
+  let u9 := byteSet64(a, G_FREE(), if free then 1 else 0);
   -- capture positions and back-tracking stack
   let groups := Bit.add(Bit.add(byteGet64(a, P_GBASE()), byteGet64(a, P_GROUP())), 1);
   let capEnd := Bit.add(m3, Bit.mul(groups, 16));
@@ -7095,6 +7260,7 @@ partial def build(a: MutBytes, pats: Bytes, mem: u64) : u64 uses [Io]
   let w2 := addNode(a, M_SEL(), selStart, 0);
   let list := mg(a, M_SEL(), M_LIST());
   let acc := hasAccept(a, list, Bit.add(list, Bit.mul(mg(a, M_SEL(), M_LISTN()), 4)));
+  let x0 := if show then byteSet64(a, G_EMPTY(), if matchesEmpty(a, fullStart) then 1 else 0) else 0;
   let w3 := byteSet64(a, L_MODE(), if acc && !bref then 1 else 4);
   capEnd
 
