@@ -283,6 +283,9 @@ def build_block_fixtures(root):
     every = bytes(c for c in range(1, 256) if c != 10)
     (root / 'patterns_bytes').write_bytes(every + b'\nq\n')
     (root / 'every_byte.txt').write_bytes(b'q ' + every + b' q\n' + every[:200] + b'\n')
+    # Hits in one, some and all places of a block, and more of them in one read than fit in 8 or 16 bits.
+    for name, unit in (('all', b'q'), ('lines', b'q\n'), ('last', b'x' * 63 + b'q'), ('ends', b'q' * 31 + b'\n'), ('pairs', b'qq\n\n')):
+        (root / f'count_{name}.txt').write_bytes((b'-\n' + unit * 200000)[:200001])
     # Text in which one method after the other is the best: a hit in every line, in none, in each word, on
     # lines of a few bytes, and a line that does not end for a long time.
     plain = filler(210000)
@@ -363,6 +366,9 @@ def block_cases():
                 add(['-o', '-w', '-E', pattern], head + tail + b'\n')
     for args in (['-o', '-b'], ['-c'], ['-n', '-x'], ['-o', '-i'], ['-o', '-w']):
         add(['-a', *args, '-F', '-f', 'patterns_bytes', 'every_byte.txt'])
+    for name in ('all', 'lines', 'last', 'ends', 'pairs'):
+        for args in (['-c', 'q'], ['-c', '-v', 'q'], ['-c', ''], ['-c', '-m', '65537', 'q'], ['-n', '-v', '-E', 'q|^$'], ['-b', '-n', '-x', 'q*'], ['-z', '-c', 'q']):
+            add([*args, f'count_{name}.txt'])
     # The automaton of GNU grep, which selects the lines, and regcomp, which finds the matches in them, read some patterns differently.
     ways = (['-c'], ['-o'], ['-o', '-b', '-i'], ['--color=always'], ['-o', '-w'], ['-n', '-v'])
     for pattern in (r'{[a-z]+}', r'{', r'{{', r'({a)', r'(({a))', r'a|{b', r'^{a', r'{1}', r'{1}a', r'{1,2}a', r'{,2}', r'{}a', r'{,,x}', r'{2,1}', r'{x}', r'a{}', r'a{1,2,3}',

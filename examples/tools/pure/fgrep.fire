@@ -304,52 +304,14 @@ partial def moveDown(m: MutBytes, s: u64, stop: u64, d: u64) : u64 :=
   let u := byteSet64(m, d, byteGet64(m, s));
   moveDown(m, s + 8, stop, d + 8)
 
--- Occurrences of byte c in b[i .. stop) for short spans.
-partial def countShort(b: Bytes, i: u64, stop: u64, c: u64, acc: u64) : u64 :=
-  if i >= stop || i >= byteLen(b) then acc else
-  if byteGet(b, i) = c then countShort(b, i + 1, stop, c, Bit.add(acc, 1)) else countShort(b, i + 1, stop, c, acc)
-
--- Newlines in the whole pairs of 64-byte blocks of b[i .. stop). The two masks are added up in lanes of
--- four bits before the lanes are summed. The byte is a constant so that it stays in a vector register,
--- and the rest is left to the caller because a call here would move the loop to the stack.
-partial def newlines(b: Bytes, i: u64, stop: u64, acc: u64) : u64
-  requires i <= stop && stop <= byteLen(b)
-:=
-  if stop - i < 128 then acc else
-  let m := byteEqMask(b, i, 10);
-  let p := Bit.sub(m, Bit.and(Bit.shr(m, 1), 6148914691236517205));
-  let q := Bit.add(Bit.and(p, 3689348814741910323), Bit.and(Bit.shr(p, 2), 3689348814741910323));
-  let n := byteEqMask(b, i + 64, 10);
-  let s := Bit.sub(n, Bit.and(Bit.shr(n, 1), 6148914691236517205));
-  let t := Bit.add(q, Bit.add(Bit.and(s, 3689348814741910323), Bit.and(Bit.shr(s, 2), 3689348814741910323)));
-  let r := Bit.add(Bit.and(t, 1085102592571150095), Bit.and(Bit.shr(t, 4), 1085102592571150095));
-  newlines(b, i + 128, stop, Bit.add(acc, Bit.shr(Bit.mul(r, 72340172838076673), 56)))
-
 def bitCount(x: u64) : u64 :=
   let p := Bit.sub(x, Bit.and(Bit.shr(x, 1), 6148914691236517205));
   let q := Bit.add(Bit.and(p, 3689348814741910323), Bit.and(Bit.shr(p, 2), 3689348814741910323));
   Bit.shr(Bit.mul(Bit.and(Bit.add(q, Bit.shr(q, 4)), 1085102592571150095), 72340172838076673), 56)
 
--- The same for any byte and single blocks. The popcount is spelled out: a call would cost more than all
--- the rest of the loop.
-partial def bytesLike(b: Bytes, i: u64, stop: u64, c: u64, acc: u64) : u64
-  requires i <= stop && stop <= byteLen(b)
-:=
-  if stop - i < 64 then acc else
-  let m := byteEqMask(b, i, c);
-  let p := Bit.sub(m, Bit.and(Bit.shr(m, 1), 6148914691236517205));
-  let q := Bit.add(Bit.and(p, 3689348814741910323), Bit.and(Bit.shr(p, 2), 3689348814741910323));
-  bytesLike(b, i + 64, stop, c, Bit.add(acc, Bit.shr(Bit.mul(Bit.and(Bit.add(q, Bit.shr(q, 4)), 1085102592571150095), 72340172838076673), 56)))
-
 -- Occurrences of byte c in b[i .. stop), added to acc.
-partial def countByte(b: Bytes, i: u64, stop: u64, c: u64, acc: u64) : u64 :=
-  if i >= stop || stop > BIG() || stop > byteLen(b) then acc else
-  -- loads that cross no cache line are faster
-  let near := (i + 15) / 16 * 16;
-  if near >= stop then countShort(b, i, stop, c, acc) else
-  let head := countShort(b, i, near, c, acc);
-  let body := if c = 10 then newlines(b, near, stop, head) else bytesLike(b, near, stop, c, head);
-  countShort(b, Bit.sub(stop, Bit.and(Bit.sub(stop, near), if c = 10 then 127 else 63)), stop, c, body)
+def countByte(b: Bytes, i: u64, stop: u64, c: u64, acc: u64) : u64 :=
+  if i >= stop || stop > byteLen(b) then acc else Bit.add(acc, byteCount(b, i, stop, c))
 
 -- Lines with byte c in the whole 64-byte blocks of b[i .. stop), or without it if flip is all ones. In a
 -- mask, adding the hits to the bytes that end no line carries a bit into the end of every line with a hit:
