@@ -1202,6 +1202,31 @@ partial def sum(b: Bytes, i: u64, x: u64) : u64 := if i >= byteLen(b) / 8 then x
   }
   for (int k = 0; k < 8; k++) r = r * 31 + w[k];
   return r;'''),
+    # In a loop: the ByteBuf of a store is itself a value-if, so its handle is in a temporary and is still needed.
+    'buffer_value_if': (f'''
+partial def go(n: u64, b: ByteBuf, i: u64, j: u64, x: u64) : ByteBuf :=
+  if n = 0 || byteBufLen(b) < 64 || i > 5 || j > 7 then b else
+  let k := if Bit.and(x, 2) = 0 then i else j;
+  let d := byteBufSet64(if Bit.and(x, 1) = 0 then b else byteBufSet64(b, j, x), Bit.and(x, 7), Bit.xor(x, k));
+  go(n - 1, byteBufSet(byteBufSet64(if Bit.and(x, 4) = 0 then d else byteBufSet(d, i, k), i, x), j, k), i, j, Bit.add(Bit.mul(x, 7), 3))
+partial def sum(b: Bytes, i: u64, x: u64) : u64 := if i >= byteLen(b) / 8 then x else sum(b, i + 1, Bit.add(Bit.mul(x, 31), byteGet64(b, i * 8)))
+{MAIN}
+  let c := go(Bit.and(n, 63), byteBuf(64), Bit.and(p, 3), Bit.and(q, 7), n);
+  let r := sum(byteBufBytes(c), 0, n);
+  let z := byteBufDrop(c);
+  r''', '''
+  u64 w[8] = {0}, i = p & 3, j = q & 7, x = n, r = n;
+  for (u64 t = n & 63; t; t--) {
+    u64 k = x & 2 ? j : i;
+    if (x & 1) w[j] = x;
+    w[x & 7] = x ^ k;
+    if (x & 4) ((unsigned char *)w)[i] = k;
+    w[i] = x;
+    ((unsigned char *)w)[j] = k;
+    x = x * 7 + 3;
+  }
+  for (int k = 0; k < 8; k++) r = r * 31 + w[k];
+  return r;'''),
     'buffer_bytes': (f'''
 partial def turn(b: ByteBuf, i: u64, x: u64) : ByteBuf :=
   if byteBufLen(b) < 65 || i >= 63 then b else
@@ -1476,6 +1501,7 @@ MUTATIONS = [
     ('xloop.fire', 'let b:=xlPN(249,a9(233))+xlRs(S);true', 'let b:=xlPN(249,a9(233));true', 'native', 'last'),
     ('xloop.fire', '+put(275,C)+xlRs(S);', '+put(275,C);', 'native', 'length'),
     ('xloop.fire', 'xlXm(v)&&!xlLR(cell(241),v)then', 'xlXm(v)then', 'native', 'alias_in_arm'),
+    ('xloop.fire', 'let Q:=xlHold(o);let B', 'let Q:=cell(259);let B', 'native', 'buffer_value_if'),
     ('xloop.fire', 'let a:=if xlXm(r)then xlSBt(240,r-16)else 0;xlLv(', 'let a:=0;xlLv(', 'native', 'used_alias'),
     ('xloop.fire', 'let z:=bF(h,0);let G', 'let z:=bF(0,0);let G', 'native', 'compare_as_argument'),
     ('xloop.fire', '&&xlWA(xl2(f),xl2(d),xl7(r),e)then', ' then', 'native', 'wrap_swap'),
