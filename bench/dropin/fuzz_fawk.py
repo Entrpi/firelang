@@ -18,7 +18,7 @@ difference is known, and does not fail the run, exactly if
 
 Everything else fails. So that these rules cannot hide a fault, the run fails too if more than 3 % of the cases
 are known differences. What the generators leave out on purpose, because the awks do not agree and more than one
-is right: "nan" and "inf" as input, sub() on a field after the last one, a number assigned to $0,
+is right: "nan" and "inf" as input, sub() and getline on a field after the last one, a number assigned to $0,
 printf of 0 with the precision 0, %c of 0 or of more than a byte, escapes other than \\. in a dynamic regex, and
 a[249999.875] next to a[250000], which are one element by CONVFMT but two in GNU awk 5.2.1.
 If the BSD awk decides, also numbers above 2^53, a minus before zero, texts compared after use as a number, an
@@ -427,7 +427,39 @@ def counting(r):
     return Case(r.choice([[], [], ['-F,'], ['-v', 'RS=;']]), '', [], '', after, data if r.random() < .7 else data.rstrip('\n'))
 
 
-KINDS = [fields, record, numbers, comparisons, printing, formats, keys, regexes, substitutions, splitting, appending, searches, counting]
+def commands(r):
+    """Pipes to and from commands, and system(). What is written to goes to commands that say nothing before the end
+    of their input, since it is chance which of two that run at once is first."""
+    status = lambda: r.choice(['0', '1', '3', '42', '127', '255'])
+    sinks = r.sample(['sort', 'sort -r', 'sort -n', 'tail -n 2', "sed -n '$p'", 'cat > /dev/null; exit ' + status(), 'cat > /dev/null; echo end; exit ' + status(), 'sort | uniq -c | sort -rn | tail -n 3'], r.randint(1, 3))
+    sources = r.sample(['echo one', "printf 'a b\\\\nc d e\\\\n'", 'echo 5; echo 6; exit ' + status(), 'exit ' + status(), "echo ' x  y '", 'printf last', "printf '\\\\n\\\\nq r\\\\n'", 'yes | head -n 9000'], 2)
+    sink, source = lambda: '"%s"' % r.choice(sinks), lambda: r.choice(['"%s"' % r.choice(sources), '"%s"' % r.choice(sources), '("echo " NR " " %s)' % r.choice(['NF', 'n', '"x"'])])
+    value = lambda: r.choice(['$1', '$2', '$0', 'NR', 'n', 'v', '"text"', 'length($0)', '$1 " " NR', 'k'])
+    result = (lambda c: 'print "r", %s' % c) if GNU else (lambda c: c)  # the BSD awk of 2020 says 0 for any status
+    def one():
+        return r.choice([
+            lambda: 'print %s | %s' % (', '.join(value() for _ in range(r.choice([1, 1, 2]))), sink()),
+            lambda: 'print %s | %s' % (value(), sink()),
+            lambda: 'printf "%%s-%%d\\n", %s, %s | %s' % (value(), value(), sink()),
+            lambda: result('close(%s)' % sink()),
+            lambda: 'n = close(%s)' % r.choice([sink(), source()]) if GNU else 'close(%s)' % source(),
+            lambda: 'print %s; printf "%%s;", %s' % (value(), value()),
+            lambda: 'print %s > "/dev/stdout"' % value(),
+            lambda: result('system("%s")' % r.choice(['echo s1; exit ' + status(), 'exit ' + status(), 'echo s2', ''])),
+            lambda: 'k = (%s | getline v); print k, v, NR' % source(),
+            lambda: 'k = (%s | getline); print k, $0, $1, NF, NR' % source(),
+            lambda: 'while (("%s" | getline v) > 0) n++; close(%s); print n' % (r.choice(sources), source()),
+            lambda: 'c = %s; if (NF > 1 && (c | getline $2) > 0) print; close(c)' % source(),
+            lambda: 'fflush()' if r.random() < .5 or not GNU else 'fflush(%s)' % sink(),
+            lambda: 'if (NR == %d) exit %s' % (r.randrange(1, 9), status()),
+            lambda: 'f(%s, %s)' % (value(), sink()),
+        ])()
+    before = 'function f(s, c) { print s | c; %s }\n' % r.choice(['close(c)', '"echo f" | getline s; print s', 'n++']) + r.choice(['', '', 'BEGIN { RS = "" }\n', 'BEGIN { ORS = "|\\n"; OFS = "-" }\n', 'BEGIN { "echo 1 2" | getline; print $2 }\n']) + '{ '
+    end = r.choice(['print "end"', 'print "end"; close(%s); print "more"' % sink(), 'print "end"; print "z" | %s' % sink(), 'print | %s; exit %s' % (sink(), status())])
+    return Case([], before, [one() for _ in range(r.randint(1, 6))], '; ', ' }\nEND { ' + end + ' }', table(r, ' ', word, 1, 2, 4, 9))
+
+
+KINDS = [fields, record, numbers, comparisons, printing, formats, keys, regexes, substitutions, splitting, appending, searches, counting, commands]
 
 
 # ----------------------------------------------------------------------------------------------

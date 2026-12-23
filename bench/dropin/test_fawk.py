@@ -242,6 +242,103 @@ def streams(candidate, work, env):
                 yield f'no space for the output of {program}', done.returncode == code and done.stderr and b'y\n' != done.stderr
 
 
+# Pipes to and from commands, and system(). An entry is a label, the program, its input, and either None, if any
+# awk of the host decides, or False, if GNU awk does and others are not asked, or the output and the exit
+# status, if awks of the BSDs differ: that of 2020 has no status from close(). GNU awk has to agree with these.
+COMMANDS = [
+    ('print to a command', '{ print $2 | "sort -n" } END { print NR }', b'x 30\ny 4\nz 100\n', None),
+    ('printf to a command', '{ printf "%s:%d\\n", $1, $2 | "sort -r" }', b'x 30\ny 4\nz 100\n', None),
+    ('the order of output around commands', 'BEGIN { printf "a"; system("printf b"); printf "c"; print "d" | "cat"; close("cat"); printf "e"; "printf f" | getline x; printf x; print "g"; system(""); print "h" }', b'', None),
+    ('all output is written before a command starts', 'BEGIN { print "1" > "o1.txt"; print "2" | "cat > o2.txt; sleep 0.2"; print "3"; system("cat o1.txt"); close("cat > o2.txt; sleep 0.2"); print "4" > "o1.txt"; print "5" | "cat o1.txt -"; '
+     'close("cat o1.txt -"); system("cat o2.txt") }', b'', None),
+    ('several pipes at once', '{ print $1 | "sort"; print $2 | "sort -n"; print $3 | "sort -r" } END { close("sort"); print "-"; close("sort -n"); print "-"; close("sort -r"); print "end" }',
+     b''.join(b'%d %d %d\n' % (i * 7919 % 997, i * 31 % 100, i * 17 % 89) for i in range(3000)), False),
+    ('as many pipes as lines', '{ c = "sort; echo " $1; print $2 | c } END { for (i = 1; i <= NR; i++) close("sort; echo " i); print "end" }', b''.join(b'%d v%d\n' % (i, i) for i in range(1, 41)), None),
+    ('a command used again after close', 'BEGIN { for (i = 0; i < 5; i++) { print i, "a" | "cat"; print i, "b" | "cat"; close("cat"); print "-" } while (("echo x" | getline v) > 0) n++; close("echo x"); while (("echo x" | getline v) > 0) n++; '
+     '"echo x" | getline v; print n, v }', b'', None),
+    ('pipes are closed and waited for at the end', '{ print $0 | "sort; sleep 0.2; echo done" }', b'b\na\n', None),
+    ('the end of several commands', 'BEGIN { print "1" | "cat > /dev/null; sleep 0.2; echo one"; print "2" | "cat > /dev/null; echo two"; "echo r; sleep 0.1; echo in" | getline x; print x > "/dev/stdout"; print "last" }', b'', None),
+    ('the exit status with open pipes', 'BEGIN { print "x" | "cat; exit 4"; print "y"; exit 3 }', b'', None),
+    ('getline from a command', 'BEGIN { while (("printf \'a b\\\\nc d e\\\\n\\\\nlast\'" | getline) > 0) print NF ":" $0 "," $2; print $0, NF }', b'', None),
+    ('getline from a command into a variable, a field and an element', 'NR == 1 { "echo 12 3" | getline v; "echo 7" | getline $2; "echo q r" | getline a[$1]; print v, $0, a["l1"], NF, NR, (v > 5), ($2 < 10); $2++; print $2 }', b'l1 x y\nl2\n', None),
+    ('getline from a command leaves NR alone', '{ "echo c" NR | getline; print $0, NR, FNR, NF }', b'a b\nc d\n', 'c1 1 1 1\nc2 2 2 1\n', 0),
+    ('RS and commands', 'BEGIN { RS = ""; while ("printf \'a b\\\\nc\\\\n\\\\n\\\\nd\\\\n\'" | getline) print NF ":" $0; RS = "x"; while ("printf 1x2x3" | getline z) print z }', b'', None),
+    ('much text to and from commands', '{ s += length($0); print | "sort | tail -n 1" } END { close("sort | tail -n 1"); while (("yes 0123456789 | head -n 40000" | getline v) > 0) { n++; s += length(v) } print n, s }', b'some words and more of them\n' * 30000, None),
+    ('a long record from a command', 'BEGIN { "yes 0123456789 | head -n 100000 | tr -d \\"\\\\n\\"" | getline v; print length(v), substr(v, 999991) }', b'', None),
+    ('a command that is not read to its end', 'BEGIN { "yes" | getline x; close("yes"); print x; "yes" | getline x; print x }', b'', None),
+    ('commands and the main input', 'NR % 2 { print | "sort -r"; next } { "echo " $1 | getline v; print v; getline; print "after", $0 } END { print NR }', b''.join(b'%d\n' % i for i in range(1, 12)), None),
+    ('commands that read what awk was given', 'BEGIN { system("cat"); print "-" }', b'one\ntwo\n', None),
+    ('a file and a command of one name', 'BEGIN { print "echo out" > "sh"; print "echo run" | "sh"; print close("sh"), close("sh") + 0; while ((getline x < "sh") > 0) print x }', b'', 'run\n0 0\necho out\n', 0),
+    ('one command that is read and one that is written', 'BEGIN { print "b" | "sort"; r = ("sort" | getline a); print "a" | "sort"; print r, close("sort"); print "mid"; print close("sort"); print close("sort") }', b'', '0 0\nmid\na\nb\n0\n-1\n', 0),
+    ('the status of system', 'BEGIN { print system("exit 0"), system("exit 3"), system("exit 255"), system("exit 256"), system("/no/such/command 2> /dev/null"), system("true") + system("false"); x = system("echo hi"); print x }', b'', None),
+    ('the status after a signal', 'BEGIN { print system("kill -9 $$"), system("kill -15 $$"); c = "cat > /dev/null; kill -9 $$"; print "x" | c; print close(c) }', b'', '265 271\n265\n', 0),
+    ('the status of close', 'BEGIN { c = "cat; exit 5"; print "x" | c; print close(c), close(c); d = "echo 1; echo 2; exit 6"; d | getline v; d | getline v; r = (d | getline v); print v, r, close(d), close(d); '
+     'print "k" > "o3.txt"; print close("o3.txt"), close("o3.txt"), close("none") }', b'', 'x\n5 -1\n2 0 6 -1\n0 -1 -1\n', 0),
+    ('a command that is not there', 'BEGIN { r = ("/no/such/command 2> /dev/null" | getline v); print r, v "."; print close("/no/such/command 2> /dev/null") }', b'', '0 .\n127\n', 0),
+    ('fflush', 'BEGIN { print "a" | "cat"; print fflush("cat"); system("sleep 0.3"); print "b"; print fflush(), fflush(""), fflush("/dev/stdout"); print "c" > "o4.txt"; print fflush("o4.txt"); system("cat o4.txt"); print "d"; close("cat"); print "e" }', b'', '0\na\nb\n0 0 0\n0\nc\nd\ne\n', 0),
+    ('commands that are numbers, or made of parts', 'BEGIN { system("echo " 1 + 1); c = "cat"; print "x", 2 | c " -"; close(c " -"); print "y" | (c); close("cat"); ("echo " "p") | getline v; "echo " "q" | getline w; print v, w }', b'', '2\nx 2\ny\np q\n', 0),
+    ('a command of several lines', 'BEGIN { system("echo a\\necho b"); "for i in 1 2 3\\ndo echo $i; done | tail -n 1" | getline x; print x }', b'', None),
+    ('a long command', 'BEGIN { s = "x"; while (length(s) < 60000) s = s s; system(": " s "; echo end"); (": " s "; echo two") | getline v; print v }', b'', None),
+    ('commands in functions', 'function run(c, l, s) { while ((c | getline l) > 0) s = s "<" l ">"; close(c); return s } function put(x) { print x | "sort"; return x + 1 } { print run("echo " $1 "; echo " $2), put(NR) }', b'a b\nc d\ne f\n', None),
+    ('print evaluates its operands before it writes', 'BEGIN { print "a", system("echo b"); print "c" system("echo d") > "/dev/stdout"; print system("echo e"), "f" | "cat"; close("cat") }', b'', 'b\na 0\nd\nc0\ne\n0 f\n', 0),
+]
+
+
+def commands(candidate, ref_awk, gnu, work, env):
+    """COMMANDS, and commands that fail, where the message differs: (label, passed) for each."""
+    def go(awk, program, stdin=b'', **more):
+        for name in ('o1.txt', 'o2.txt', 'o3.txt', 'o4.txt', 'sh'):
+            (work / name).unlink(missing_ok=True)
+        r = subprocess.run([str(awk), program], cwd=work, env=env, input=stdin, capture_output=True, timeout=LIMIT, **more)
+        return r.returncode, r.stdout, r.stderr
+
+    for label, program, stdin, *known in COMMANDS:
+        want = go(ref_awk, program, stdin) if gnu or known == [None] else None
+        if known == [False] and not gnu:
+            continue
+        if len(known) == 2:
+            text, code = known
+            if want and want[:2] != (code, text.encode()):
+                yield f'{label}: GNU awk prints {want!r}, not {text!r}', False
+            want = code, text.encode(), b''
+        got = go(candidate, program, stdin)
+        yield f'{label}: {program}\n  expected {want!r:.300}\n  got      {got!r:.300}', got == want
+
+    lines = b''.join(b'line %d\n' % i for i in range(60000))
+    for label, program, stdin, code, out in [
+        ('a command that ends early', '{ print | "head -n 1" } END { print "not reached" }', lines, 2, b'line 0\n'),
+        ('a command that has ended, at close', 'BEGIN { c = "exec <&-; sleep 0.4"; print "x" | c; system("sleep 0.2"); print "y" | c; r = close(c); print "not reached" }', b'', 2, b''),
+        ('a command that has ended, at the end', 'BEGIN { c = "exec <&-; sleep 0.4"; print "x" | c; system("sleep 0.2"); print "y" | c; exit 7 }', b'', 2, b''),
+        ('output to an empty command', 'BEGIN { print "a"; print "b" | ""; print "c" }', b'', 2, b'a\n'),
+        ('input from an empty command', 'BEGIN { print "a"; "" | getline; print "c" }', b'', 2, b'a\n'),
+        ('an error with open pipes', 'BEGIN { print "b" | "cat > o1.txt"; print "a"; print 1 % (x + 0) }', b'', 2, b'a\n'),
+    ]:
+        got = go(candidate, program, stdin)
+        yield f'{label}: {got!r:.300}', got[:2] == (code, out) and got[2]
+        if gnu and code == 2:
+            want = go(ref_awk, program, stdin)
+            yield f'{label}: GNU awk does {want!r:.300}', want[:2] == (code, out)
+    got = go(candidate, 'BEGIN { print "a" |& "cat" }')
+    yield f'a co-process is refused: {got!r:.300}', got[0] in (1, 2) and not got[1] and b'|&' in got[2]
+    got = go(candidate, 'BEGIN { for (i = 0; i < 60; i++) print i > ("many" i); print "x" | "cat"; close("cat"); "echo y" | getline v; print v; for (i = 0; i < 60; i++) print i, i > ("many" i); system("cat many7 many59 | wc -l | tr -d \\" \\"") }',
+             preexec_fn=few_files)
+    yield f'pipes when files have taken all descriptors: {got!r:.300}', got == (0, b'x\ny\n4\n', b'')
+
+    # With -S, or --sandbox, a program can do nothing but read its operands and write to standard output.
+    (work / 'secret.txt').write_text('secret\n')
+    for program, code, out in [
+        ('{ print "a"; print > "o1.txt" }', 2, b'a\n'), ('{ print >> "o1.txt" }', 2, b''), ('{ print > "/dev/stdout" }', 2, b''), ('{ print | "cat > o1.txt" }', 2, b''), ('{ printf "x" | "cat" }', 2, b''),
+        ('BEGIN { print "a"; system("echo b > o1.txt"); print "c" }', 2, b'a\n'), ('BEGIN { "echo b > o1.txt; echo c" | getline; print }', 2, b''), ('BEGIN { getline < "secret.txt"; print }', 2, b''),
+        ('BEGIN { ARGV[1] = "secret.txt" } { print }', 2, b''), ('BEGIN { ARGV[ARGC++] = "secret.txt" } END { print NR }', 2, b''), ('BEGIN { ARGV[2] = ARGV[1]; ARGC = 3 } { n++ } END { print n; if (0) system("x"); print close("x") }', 0, b'4\n-1\n'),
+        ('{ s = s $1; getline; s = s $2 } END { print s }', 0, b'k1y\n'),
+    ]:
+        for flag in ('-S', '--sandbox'):
+            (work / 'o1.txt').unlink(missing_ok=True)
+            for awk in (candidate, ref_awk) if gnu else (candidate,):
+                r = subprocess.run([str(awk), flag, program, 'key1.txt'], cwd=work, env=env, input=b'', capture_output=True, timeout=LIMIT)
+                yield f'{awk} {flag} {program}: {r!r:.500}', (r.returncode, r.stdout, bool(r.stderr)) == (code, out, code != 0) and not (work / 'o1.txt').exists()
+
+
 def run_suite(candidate, ref_awk):
     global LIMIT
     failures, extra = [], 0
@@ -782,6 +879,11 @@ def run_suite(candidate, ref_awk):
             extra += 1
             if not ok:
                 failures.append(f'streams: {label}')
+
+        for label, ok in commands(candidate, ref_awk, gnu, work, env):
+            extra += 1
+            if not ok:
+                failures.append(f'commands: {label}')
 
         for label, ok in nesting(candidate, work, env):
             extra += 1

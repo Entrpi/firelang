@@ -168,6 +168,7 @@ def exitFlushAll() : u64 := 8
 def exitTime() : u64 := 9
 def exitSkip() : u64 := 10   -- search the input for more records holding sSkipLit
 def exitNextFile() : u64 := 11 -- the main input's current file has ended
+def exitSystem() : u64 := 12 -- run the command with the text sArg
 
 -- ---------------------------------------------------------------------------------------------
 -- Heap
@@ -3534,6 +3535,7 @@ def tIncr() : u64 := 277
 def tDecr() : u64 := 278
 def tAppend() : u64 := 279
 def tAssignOp() : u64 := 280 -- 280 + operator: += -= *= /= %= ^=
+def tCoproc() : u64 := 288 -- |&, which only gawk has
 def tBegin() : u64 := 300
 def tEnd() : u64 := 301
 def tFunction() : u64 := 302
@@ -3828,6 +3830,7 @@ partial def lexWord(m: MutBytes, k: u64, p: u64, e: u64) : u64
 def operator(c: u64, d: u64, e: u64) : u64 :=
   if c = 38 && d = 38 then 2048 + tAnd()
   else if c = 124 && d = 124 then 2048 + tOr()
+  else if c = 124 && d = 38 then 2048 + tCoproc()
   else if c = 33 && d = 126 then 2048 + tNoMatch()
   else if c = 33 && d = 61 then 2048 + tNe()
   else if c = 60 && d = 61 then 2048 + tLe()
@@ -3870,6 +3873,7 @@ partial def next(m: MutBytes, k: u64) : u64
     byteSet64(m, sTok(), tString())
   else
     let op := operator(c, d, srcAt(m, k, 2));
+    if op = 2048 + tCoproc() then syntaxError(m, k, lit("|& is not supported: no co-processes")) else
     let w3 := byteSet64(m, sTok(), Bit.and(op, 1023));
     byteSet64(m, sSrcPos(), Bit.add(p, Bit.shr(op, 10)))
 
@@ -8127,10 +8131,13 @@ partial def exitOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
 -- Input streams are [next][name][fd][buffer][capacity][position][end][at end of file][scan
 -- position]; output streams [next][name][fd][buffer][position][end][1 if never buffered][1 if
 -- parked]. The selected ones are kept in sIn* and sOut*. fd is never() while a stream is not open, or
--- parked: closed for now to free its descriptor, and to be opened again to append.
+-- parked: closed for now to free its descriptor, and to be opened again to append. The pipes of commands
+-- are both, in a list of their own, and fd is the handle of the pipe. The word at 72 says which it is, see
+-- `ofPipe`.
 def sOpenErr() : u64 := 1184 -- set by drive when the stream in sArg could not be opened or read
 def sFinished() : u64 := 1192 -- set by drive when the rerun instruction's outside work is done
-def sNow() : u64 := 1200     -- clock for srand()
+def sResult() : u64 := 1200  -- and what that gave: the clock for srand(), what close and system return
+def sPipes() : u64 := 4312   -- pipes of commands, linked, the newest first
 
 partial def selectIn(m: MutBytes, k: u64, s: u64) : u64
   requires okMem(byteLen(m), k)
@@ -8167,36 +8174,69 @@ partial def selectOut(m: MutBytes, k: u64, s: u64) : u64
   let r1 := byteSet64(m, sOutEnd(), ld(m, k, Bit.add(s, 40)));
   byteSet64(m, sOutCur(), s)
 
-partial def findStream(m: MutBytes, k: u64, s: u64, name: u64) : u64
-  requires okMem(byteLen(m), k)
-:= if s = 0 then 0 else if sameName(m, k, ld(m, k, Bit.add(s, 8)), name) then s else findStream(m, k, ld(m, k, s), name)
+def sSandbox() : u64 := 2760 -- 1 after -S: no redirection, no system(), no input but the operands and what they name
+def sGiven() : u64 := 2872   -- the operands then, linked like streams
 
--- Stream called `name` in the list at `list`, created closed if missing.
-partial def streamFor(m: MutBytes, k: u64, list: u64, name: u64) : u64
+def ofPipe() : u64 := 0   -- also of files: written, or not a pipe
+def ofReader() : u64 := 1 -- the pipe of a command that is read
+def ofStdout() : u64 := 2 -- no pipe but the name of stdout, which gawk closes in its turn at the end
+def anyKind() : u64 := 3
+
+partial def findStream(m: MutBytes, k: u64, s: u64, name: u64, kind: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let have := findStream(m, k, ld(m, k, list), name);
+  if s = 0 then 0 else
+  if (kind = anyKind() || ld(m, k, Bit.add(s, 72)) = kind) && sameName(m, k, ld(m, k, Bit.add(s, 8)), name) then s
+  else findStream(m, k, ld(m, k, s), name, kind)
+
+-- Stream called `name` in the list at `list`, created closed if missing.
+partial def streamFor(m: MutBytes, k: u64, list: u64, name: u64, kind: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let have := findStream(m, k, ld(m, k, list), name, kind);
   if have != 0 then have else
-  let s := alloc(m, k, 72);
-  let q0 := zeroWords(m, k, s, Bit.add(s, 72), 0);
+  let s := alloc(m, k, 80);
+  let q0 := zeroWords(m, k, s, Bit.add(s, 80), 0);
   let q1 := st(m, k, s, ld(m, k, list));
   let q2 := st(m, k, Bit.add(s, 8), copySpan(m, k, name));
   let q3 := st(m, k, Bit.add(s, 16), never());
-  let q4 := st(m, k, list, s);
+  let q4 := st(m, k, Bit.add(s, 72), kind);
+  let q5 := st(m, k, list, s);
   s
+
+-- Takes stream s out of the list whose first link is at `at`.
+partial def dropStream(m: MutBytes, k: u64, at: u64, s: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let next := ld(m, k, at);
+  if next = 0 then 0 else
+  if next != s then dropStream(m, k, next, s) else
+  let q0 := st(m, k, at, ld(m, k, s));
+  let q1 := release(m, k, spanOff(ld(m, k, Bit.add(s, 8))));
+  release(m, k, s)
+
+-- What close and system return for the status of a command: its exit code, or 256 more than the signal that
+-- ended it, and as much again if that left a core.
+partial def exitCodeOf(status: u64) : u64 :=
+  let signal := Bit.and(status, 127);
+  if status = never() then Bit.xor(f1(), signBit()) else
+  Float.fromU64(if signal = 0 then Bit.and(Bit.shr(status, 8), 255) else Bit.add(Bit.add(256, signal), Bit.shl(Bit.and(status, 128), 1)))
 
 partial def redirectOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let name := textOf(m, k, byteGet64(m, slotB(w)), sNumBuf());
   if !spare(m, k, Bit.shl(spanLen(name), 1)) then stop(m, k, pc, exitGrow())
-  else if extra(w) = 2 then fail(m, k, pc, lit("output pipes are not available"))
+  else if byteGet64(m, sSandbox()) = 1 then fail(m, k, pc, lit("redirection not allowed in sandbox mode"))
   else if spanLen(name) = 0 then fail(m, k, pc, lit("expression for output redirection has null string value"))
-  else if spanIs(m, k, name, lit("/dev/stdout"), 0) || spanIs(m, k, name, lit("-"), 0) then Bit.add(pc, 8)
+  else if extra(w) != 2 && (spanIs(m, k, name, lit("/dev/stdout"), 0) || spanIs(m, k, name, lit("-"), 0)) then
+    let q3 := st(m, k, Bit.add(streamFor(m, k, sPipes(), name, ofStdout()), 56), 1);
+    Bit.add(pc, 8)
   else
-    let s := streamFor(m, k, sOutputs(), name);
+    let s := streamFor(m, k, if extra(w) = 2 then sPipes() else sOutputs(), name, ofPipe());
     let q0 := byteSet64(m, sArg(), s);
-    if byteGet64(m, sOpenErr()) = 1 then fail(m, k, pc, lit("cannot open file for output"))
+    if byteGet64(m, sOpenErr()) = 1 then
+      fail(m, k, pc, if extra(w) = 2 then lit("cannot open pipe for output") else lit("cannot open file for output"))
     else if ld(m, k, Bit.add(s, 16)) = never() then
       let q1 := byteSet64(m, sErrArg(), Bit.or(extra(w), ld(m, k, Bit.add(s, 56))));
       stop(m, k, pc, exitOpenOut())
@@ -8241,21 +8281,23 @@ partial def getlineOpRun(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   let minus := Bit.xor(f1(), signBit());
   let name := if kind = 0 then 0 else textOf(m, k, byteGet64(m, slotB(w)), sNumBuf());
   if !spare(m, k, Bit.shl(spanLen(name), 1)) then stop(m, k, pc, exitGrow())
-  else if kind = 2 then fail(m, k, pc, lit("input pipes are not available"))
-  else if kind = 1 && byteGet64(m, sOpenErr()) = 1 then
+  else if kind != 0 && byteGet64(m, sSandbox()) = 1 then fail(m, k, pc, lit("redirection not allowed in sandbox mode"))
+  else if kind = 2 && spanLen(name) = 0 then fail(m, k, pc, lit("expression for input pipe has null string value"))
+  else if kind != 0 && byteGet64(m, sOpenErr()) = 1 then
     let q0 := byteSet64(m, sOpenErr(), 0);
     gotLine(m, k, pc, w, 0, minus)
   else
-    let s := if kind = 0 then byteGet64(m, sMainIn()) else streamFor(m, k, sInputs(), name);
-    if kind = 1 && byteGet64(m, sInCur()) != s && ld(m, k, Bit.add(s, 16)) = never() then
+    let s := if kind = 0 then byteGet64(m, sMainIn()) else streamFor(m, k, if kind = 2 then sPipes() else sInputs(), name, if kind = 2 then ofReader() else ofPipe());
+    if kind != 0 && byteGet64(m, sInCur()) != s && ld(m, k, Bit.add(s, 16)) = never() then
       let q1 := byteSet64(m, sArg(), s);
+      let q3 := byteSet64(m, sErrArg(), kind);
       stop(m, k, pc, exitOpenIn())
     else
       let q2 := selectIn(m, k, s);
       let line := scanRecord(m, k, byteGet64(m, sInScan()));
       if line != 0 then gotLine(m, k, pc, w, line, f1())
       else if byteGet64(m, sInEof()) = 0 then refill(m, k, pc)
-      else if kind = 1 || byteGet64(m, sDone()) = 1 then gotLine(m, k, pc, w, 0, 0)
+      else if kind != 0 || byteGet64(m, sDone()) = 1 then gotLine(m, k, pc, w, 0, 0)
       else if detachRecord(m, k) = 0 then stop(m, k, pc, exitGrow()) else stop(m, k, pc, exitNextFile())
 
 -- Moves $0 out of the buffer of stream s before that is freed; 0 if the arena must grow first.
@@ -8267,35 +8309,60 @@ partial def detachFrom(m: MutBytes, k: u64, s: u64) : u64
   let q1 := selectIn(m, k, byteGet64(m, sMainIn()));
   ok
 
+-- Has drive do the outside work `why` for this instruction and then run it again.
+partial def askFor(m: MutBytes, k: u64, pc: u64, why: u64, arg: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let q0 := byteSet64(m, sArg(), arg);
+  let q1 := byteSet64(m, sFinished(), 1);
+  stop(m, k, pc, why)
+
+-- Ends an instruction of which drive did the work: its value is v.
+partial def answer(m: MutBytes, k: u64, pc: u64, w: u64, v: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let q0 := byteSet64(m, slotA(w), v);
+  let q1 := byteSet64(m, sFinished(), 0);
+  Bit.add(pc, 8)
+
+partial def isOpen(m: MutBytes, k: u64, s: u64) : bool
+  requires okMem(byteLen(m), k)
+:= s != 0 && (ld(m, k, Bit.add(s, 16)) != never() || ld(m, k, Bit.add(s, 56)) = 1)
+
 partial def closeOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
 :=
+  if byteGet64(m, sFinished()) = 1 then answer(m, k, pc, w, byteGet64(m, sResult())) else
   let name := textOf(m, k, byteGet64(m, slotB(w)), sNumBuf());
-  let out := findStream(m, k, byteGet64(m, sOutputs()), name);
-  let isOut := out != 0 && (ld(m, k, Bit.add(out, 16)) != never() || ld(m, k, Bit.add(out, 56)) = 1);
-  let s := if isOut then out else findStream(m, k, byteGet64(m, sInputs()), name);
-  let isOpen := isOut || (s != 0 && ld(m, k, Bit.add(s, 16)) != never());
-  if isOpen then
-    if !isOut && detachFrom(m, k, s) = 0 then stop(m, k, pc, exitGrow()) else
-    let q0 := byteSet64(m, sArg(), s);
-    let q1 := byteSet64(m, sErrArg(), if isOut then 1 else 0);
-    let q2 := byteSet64(m, sFinished(), 1);
-    stop(m, k, pc, exitClose())
-  else
-    let q3 := byteSet64(m, slotA(w), if byteGet64(m, sFinished()) = 1 then 0 else Bit.xor(f1(), signBit()));
-    let q4 := byteSet64(m, sFinished(), 0);
-    Bit.add(pc, 8)
+  let pipe := findStream(m, k, byteGet64(m, sPipes()), name, anyKind());
+  let out := findStream(m, k, byteGet64(m, sOutputs()), name, ofPipe());
+  let isPipe := isOpen(m, k, pipe);
+  let isOut := !isPipe && isOpen(m, k, out);
+  let s := if isPipe then pipe else if isOut then out else findStream(m, k, byteGet64(m, sInputs()), name, ofPipe());
+  if !isOpen(m, k, s) then answer(m, k, pc, w, Bit.xor(f1(), signBit())) else
+  let isRead := if isPipe then ld(m, k, Bit.add(s, 72)) = ofReader() else !isOut;
+  if isRead && detachFrom(m, k, s) = 0 then stop(m, k, pc, exitGrow()) else
+  let q := byteSet64(m, sErrArg(), if isPipe then 2 else if isOut then 1 else 0);
+  askFor(m, k, pc, exitClose(), s)
 
+-- fflush(): all output without an argument or with an empty one.
 partial def flushOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  if byteGet64(m, sFinished()) = 0 then
-    let q0 := byteSet64(m, sFinished(), 1);
-    stop(m, k, pc, exitFlushAll())
-  else
-    let q1 := byteSet64(m, sFinished(), 0);
-    let q2 := byteSet64(m, slotA(w), 0);
-    Bit.add(pc, 8)
+  if byteGet64(m, sFinished()) = 1 then answer(m, k, pc, w, 0) else
+  let name := if extra(w) = 0 then 0 else textOf(m, k, byteGet64(m, slotB(w)), sNumBuf());
+  if spanLen(name) = 0 then askFor(m, k, pc, exitFlushAll(), 0) else
+  let pipe := findStream(m, k, byteGet64(m, sPipes()), name, ofPipe());
+  let s := if spanIs(m, k, name, lit("/dev/stdout"), 0) then byteGet64(m, sStdout())
+    else if isOpen(m, k, pipe) then pipe else findStream(m, k, byteGet64(m, sOutputs()), name, ofPipe());
+  if isOpen(m, k, s) then askFor(m, k, pc, exitFlushAll(), s) else answer(m, k, pc, w, Bit.xor(f1(), signBit()))
+
+partial def systemOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if byteGet64(m, sFinished()) = 1 then answer(m, k, pc, w, byteGet64(m, sResult()))
+  else if byteGet64(m, sSandbox()) = 1 then fail(m, k, pc, lit("system() not allowed in sandbox mode"))
+  else askFor(m, k, pc, exitSystem(), textOf(m, k, byteGet64(m, slotB(w)), sNumBuf()))
 
 partial def srandOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
@@ -8306,7 +8373,7 @@ partial def srandOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
     stop(m, k, pc, exitTime())
   else
     let q1 := byteSet64(m, sFinished(), 0);
-    let v := if extra(w) = 0 then byteGet64(m, sNow()) else numOf(m, k, byteGet64(m, slotB(w)));
+    let v := if extra(w) = 0 then byteGet64(m, sResult()) else numOf(m, k, byteGet64(m, slotB(w)));
     let q2 := randSeed(m, k, if v >= signBit() then Bit.sub(0, truncMag(v)) else truncMag(v));
     let q3 := byteSet64(m, slotA(w), byteGet64(m, sSeed()));
     let q4 := byteSet64(m, sSeed(), v);
@@ -8424,7 +8491,7 @@ partial def slowOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   else if op = oGetline() then getlineOpRun(m, k, pc, w)
   else if op = oClose() then closeOp(m, k, pc, w)
   else if op = oFlush() then flushOp(m, k, pc, w)
-  else if op = oSystem() then fail(m, k, pc, if extra(w) = 0 then lit("system() is not available") else lit("function not defined"))
+  else if op = oSystem() then (if extra(w) = 0 then systemOp(m, k, pc, w) else fail(m, k, pc, lit("function not defined")))
   else if op = oRand() then
     if !spare(m, k, 4096) then stop(m, k, pc, exitGrow()) else
     let q := byteSet64(m, slotA(w), random(m, k));
@@ -9694,9 +9761,13 @@ partial def writeSome(fd: u64, b: Bytes) : u64 uses [Io] :=
 partial def readSome(fd: u64, b: MutBytes) : u64 uses [Io] :=
   try Io.read(fd, b) catch Io.Denied then never() catch Io.Invalid then never() catch Io.Failure then never()
 
-partial def writeSpan(mem: ByteBuf, lo: u64, hi: u64, fd: u64) : ByteBuf uses [Io] :=
+-- The same to a command. That it has ended is a failure too.
+partial def sendSome(pipe: u64, b: Bytes) : u64 uses [Proc] :=
+  try Proc.write(pipe, b) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def writeSpan(mem: ByteBuf, lo: u64, hi: u64, fd: u64) : ByteBuf uses [Io, Proc] :=
   if lo >= hi || hi > byteBufLen(mem) then mem else
-  let n := writeSome(fd, byteBufSlice(mem, lo, hi));
+  let n := if fd > low32() then sendSome(fd, byteBufSlice(mem, lo, hi)) else writeSome(fd, byteBufSlice(mem, lo, hi));
   if n = 0 || n > hi - lo then setWord(mem, sIoErr(), 1) else writeSpan(mem, lo + n, hi, fd)
 
 partial def say(b: Bytes) : u64 uses [Io] := writeSome(2, b)
@@ -9724,6 +9795,27 @@ partial def openPath(path: Bytes, flags: u64) : u64 uses [Io] :=
     catch Io.Failure then noFd();
   if fd > 2 then fd else openPath(path, flags)
 
+def fromCommand() : u64 := 1024 -- flags that openFile starts a command with, to read what it writes
+def toCommand() : u64 := 1025   -- and to write what it reads
+
+-- The text of a command as the system takes it: a NUL ends it, and "-" at its start is no option of the shell.
+partial def commandLine(text: Bytes) : ByteBuf :=
+  let start := if byteLen(text) > 0 && byteGet(text, 0) = 45 then byteBufPush(byteBuf(0), 32) else byteBuf(0);
+  if byteLen(text) > 1073741823 then byteBufPush(start, 0) else byteBufPush(byteBufAppend(start, text), 0)
+
+-- Handle of the pipe of a command, or never() or noFd().
+partial def startCommand(text: Bytes, flags: u64) : u64 uses [Proc] :=
+  let cmd := commandLine(text);
+  try Proc.popen(byteBufBytes(cmd), if flags = toCommand() then 1 else 0) catch Io.Invalid then never() catch Io.Failure then noFd()
+
+partial def runCommand(text: Bytes) : u64 uses [Proc] :=
+  let cmd := commandLine(text);
+  try Proc.system(byteBufBytes(cmd)) catch Io.Invalid then never() catch Io.Failure then never()
+
+-- Closes the pipe of a command and waits for its status.
+partial def endCommand(pipe: u64) : u64 uses [Proc] :=
+  try Proc.pclose(pipe) catch Io.Invalid then never() catch Io.Failure then never()
+
 partial def closeFd(fd: u64) : u64 uses [Io] :=
   if fd <= 2 || fd > 2147483647 then 0 else
   try Io.close(fd) catch Io.Invalid then 0 catch Io.Failure then 0
@@ -9747,7 +9839,7 @@ partial def unreadable(mem: ByteBuf, fd: u64) : ByteBuf uses [Io] :=
 -- Appends up to hi - lo bytes from fd to the selected input buffer, or marks its end.
 partial def fill(mem: ByteBuf, lo: u64, hi: u64, fd: u64) : ByteBuf uses [Io] :=
   if lo >= hi || hi > byteBufLen(mem) then setWord(mem, sInEof(), 1) else
-  let n := readSome(fd, byteBufMut(mem, lo, hi));
+  let n := readSome(Bit.and(fd, low32()), byteBufMut(mem, lo, hi)); -- the low half of a pipe's handle is its descriptor
   if n = never() then unreadable(mem, fd)
   else if n = 0 then setWord(mem, sInEof(), 1)
   else setWord(mem, sInEnd(), Bit.add(lo, n))
@@ -9965,24 +10057,33 @@ partial def search(mem: ByteBuf, k: u64) : ByteBuf :=
 partial def takeOutput(m: MutBytes, k: u64, s: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  if s = 0 || ld(m, k, Bit.add(s, 16)) = never() then 0 else
+  if s = 0 || ld(m, k, Bit.add(s, 16)) = never() || ld(m, k, Bit.add(s, 72)) = ofReader() then 0 else
   let live := byteGet64(m, sOutCur()) = s;
   let buf := ld(m, k, Bit.add(s, 24));
   let pos := if live then byteGet64(m, sOutPos()) else ld(m, k, Bit.add(s, 32));
   let q := if live then byteSet64(m, sOutPos(), buf) else st(m, k, Bit.add(s, 32), buf);
   span(buf, Bit.sub(pos, buf))
 
-partial def flushFrom(mem: ByteBuf, k: u64, s: u64) : ByteBuf uses [Io] :=
+partial def flushOne(mem: ByteBuf, k: u64, s: u64) : ByteBuf uses [Io, Proc] :=
   if s = 0 || !okMem(byteBufLen(mem), k) then mem else
   let t := takeOutput(byteBufMutBytes(mem), k, s);
   let fd := word(byteBufBytes(mem), Bit.add(s, 16));
-  let after := word(byteBufBytes(mem), s);
-  flushFrom(writeSpan(mem, spanOff(t), Bit.add(spanOff(t), spanLen(t)), fd), k, after)
+  writeSpan(mem, spanOff(t), Bit.add(spanOff(t), spanLen(t)), fd)
 
-partial def flushAll(mem: ByteBuf, k: u64) : ByteBuf uses [Io] :=
+partial def flushFrom(mem: ByteBuf, k: u64, s: u64) : ByteBuf uses [Io, Proc] :=
+  if s = 0 || !okMem(byteBufLen(mem), k) then mem else
+  let after := word(byteBufBytes(mem), s);
+  flushFrom(flushOne(mem, k, s), k, after)
+
+partial def flushAll(mem: ByteBuf, k: u64) : ByteBuf uses [Io, Proc] :=
   let out := word(byteBufBytes(mem), sStdout());
   let list := word(byteBufBytes(mem), sOutputs());
-  flushFrom(flushFrom(mem, k, out), k, list)
+  let pipes := word(byteBufBytes(mem), sPipes());
+  flushFrom(flushFrom(flushFrom(mem, k, out), k, list), k, pipes)
+
+-- gawk gives a command each print at once. This is as good if it happens before all that can wait, or that
+-- another process could notice.
+partial def flushPipes(mem: ByteBuf, k: u64) : ByteBuf uses [Io, Proc] := let pipes := word(byteBufBytes(mem), sPipes()); flushFrom(mem, k, pipes)
 
 -- Address mask of a larger arena with room for `need` bytes: twice the size, and again until it fits.
 -- Returns k if it is as large as it can be.
@@ -10024,7 +10125,7 @@ partial def detach(m: MutBytes, k: u64, s: u64) : u64
 
 -- Writes out and closes the files among the output streams from s on until they are used again. Sets
 -- sParked if there were any.
-partial def park(mem: ByteBuf, k: u64, s: u64) : ByteBuf uses [Io] :=
+partial def park(mem: ByteBuf, k: u64, s: u64) : ByteBuf uses [Io, Proc] :=
   if s = 0 || !okMem(byteBufLen(mem), k) then mem else
   let fd := word(byteBufBytes(mem), Bit.add(s, 16));
   let after := word(byteBufBytes(mem), s);
@@ -10060,14 +10161,15 @@ partial def standard(b: Bytes) : u64 :=
   else if sameBytes(b, lit("/dev/stdout"), 0) then 1 else if sameBytes(b, lit("/dev/stderr"), 0) then 2
   else if startsWith(b, lit("/dev/fd/"), 0) then numberIn(b, 8, never()) else never()
 
--- Leaves the descriptor of the file `name` in sOpened, or never(). For want of descriptors it parks the
--- output streams and tries again.
-partial def openFile(mem: ByteBuf, k: u64, name: u64, flags: u64) : ByteBuf uses [Io] :=
+-- Leaves the descriptor of the file `name`, or the pipe of that command, in sOpened, or never(). For want
+-- of descriptors it parks the output streams and tries again.
+partial def openFile(mem: ByteBuf, k: u64, name: u64, flags: u64) : ByteBuf uses [Io, Proc] :=
   let lo := spanOff(name);
   let hi := Bit.add(lo, spanLen(name));
   if lo > hi || hi > byteBufLen(mem) then setWord(mem, sOpened(), never()) else
-  let known := standard(byteBufSlice(mem, lo, hi));
-  let fd := if known != never() then known else openPath(byteBufSlice(mem, lo, hi), flags);
+  let isPipe := flags >= fromCommand();
+  let known := if isPipe then never() else standard(byteBufSlice(mem, lo, hi));
+  let fd := if known != never() then known else if isPipe then startCommand(byteBufSlice(mem, lo, hi), flags) else openPath(byteBufSlice(mem, lo, hi), flags);
   if fd != noFd() then setWord(mem, sOpened(), fd) else
   let list := word(byteBufBytes(mem), sOutputs());
   let fewer := park(setWord(mem, sParked(), 0), k, list);
@@ -10094,17 +10196,43 @@ partial def nameStdin(m: MutBytes, k: u64) : u64
 
 partial def discard(mem: ByteBuf) : u64 := 0
 
--- Writes out all there is at the end of the program and returns its exit status. A failure on stdout
--- that nothing depends on any more is 1 to gawk and 2 to the awk of the BSDs and macOS.
-partial def finishRun(mem: ByteBuf, k: u64) : u64 uses [Io] :=
+-- Closes the pipes from s on, one after the other as their commands end.
+partial def endPipes(mem: ByteBuf, k: u64, s: u64) : ByteBuf uses [Io, Proc] :=
+  if s = 0 || !okMem(byteBufLen(mem), k) then mem else
+  let fd := word(byteBufBytes(mem), Bit.add(s, 16));
+  let after := word(byteBufBytes(mem), s);
+  let isStdout := word(byteBufBytes(mem), Bit.add(s, 72)) = ofStdout();
+  let out := word(byteBufBytes(mem), sStdout());
+  let done := flushOne(mem, k, if isStdout then out else s);
+  let status := if fd = never() then 0 else endCommand(fd);
+  endPipes(done, k, after)
+
+-- Turns the list s around; `before` is what has been turned already.
+partial def turnList(m: MutBytes, k: u64, s: u64, before: u64) : u64
+  requires okMem(byteLen(m), k)
+:= if s = 0 then before else (let next := ld(m, k, s); let q := st(m, k, s, before); turnList(m, k, next, s))
+
+-- Writes out all there is at the end of the program, waits for the commands and returns the exit status. A
+-- failure on stdout that nothing depends on any more is 1 to gawk and 2 to the awk of the BSDs and macOS.
+-- gawk ends the commands before it writes the rest of stdout, the newest first; the other awk after that and
+-- the oldest first.
+partial def finishRun(mem: ByteBuf, k: u64) : u64 uses [Io, Proc] :=
   let code := word(byteBufBytes(mem), sExitCode());
   let out := word(byteBufBytes(mem), sStdout());
   let list := word(byteBufBytes(mem), sOutputs());
-  let first := flushFrom(mem, k, out);
-  let early := word(byteBufBytes(first), sIoErr());
-  let last := flushFrom(first, k, list);
-  let failed := word(byteBufBytes(last), sIoErr());
-  let shown := if failed = 0 then last else complain(last, lit("error writing output"), 0);
+  let pipes := word(byteBufBytes(mem), sPipes());
+  let gnu := pipes != 0 && hasProc();
+  let isFirst := gnu && word(byteBufBytes(mem), sTty()) = 0;
+  let ended := if isFirst then endPipes(flushFrom(mem, k, list), k, pipes) else mem;
+  let broken := word(byteBufBytes(ended), sIoErr());
+  let first := flushFrom(ended, k, out);
+  let early := if broken != 0 then 0 else word(byteBufBytes(first), sIoErr());
+  let last := if isFirst then first else flushFrom(first, k, list);
+  if !okMem(byteBufLen(last), k) then (let gone := discard(last); 2) else
+  let turned := if isFirst || gnu then pipes else turnList(byteBufMutBytes(last), k, pipes, 0);
+  let whole := if isFirst then last else endPipes(last, k, turned);
+  let failed := word(byteBufBytes(whole), sIoErr());
+  let shown := if failed = 0 then whole else complain(whole, lit("error writing output"), 0);
   let gone := discard(shown);
   if failed = 0 then code else if early = 0 then 2 else if code != 0 then code else if hasProc() then 1 else 2
 
@@ -10117,7 +10245,7 @@ partial def readEnd(b: Bytes, lo: u64) : u64 :=
   Bit.add(buf, if near then smallSize() else cap)
 
 -- Runs the program: the interpreter until it needs something, then that, until it is done.
-partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
+partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io, Proc] :=
   if !okMem(byteBufLen(mem), k) then (let gone := discard(mem); 2) else
   let failed := word(byteBufBytes(mem), sIoErr());
   if failed != 0 then
@@ -10138,7 +10266,8 @@ partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
     let big := biggerMask(k, need);
     if big = k then (let out := complain(flushAll(mem, k), lit("out of memory"), 0); 2) else
     let next := enlarge(mem, big);
-    drive(next, big)
+    -- The instruction asks once more, since nothing has been done for it yet.
+    drive(if why = exitGrow() then next else setWord(next, sFinished(), 0), big)
   else if why = exitFill() then
     let ok := makeSpace(byteBufMutBytes(mem), k);
     let lo := word(byteBufBytes(mem), sInEnd());
@@ -10147,7 +10276,7 @@ partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
     let tty := word(byteBufBytes(mem), sTty());
     if ok = 0 then drive(enlarge(mem, biggerMask(k, need)), biggerMask(k, need))
     else
-      let full := fill(if tty = 1 then flushAll(mem, k) else mem, lo, hi, fd);
+      let full := fill(if tty = 1 then flushAll(mem, k) else flushPipes(mem, k), lo, hi, fd);
       if !okMem(byteBufLen(full), k) then (let gone := discard(full); 2) else
       let w := noteInput(byteBufMutBytes(full), k, lo);
       drive(search(full, k), k)
@@ -10160,6 +10289,9 @@ partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
   else if why = exitNextFile() then
     let old := closeFd(word(byteBufBytes(mem), sInFd()));
     let name := nextInput(byteBufMutBytes(mem), k);
+    let given := word(byteBufBytes(mem), sGiven());
+    let isNew := if name <= 1 || word(byteBufBytes(mem), sSandbox()) = 0 then false else findStream(byteBufMutBytes(mem), k, given, name, anyKind()) = 0;
+    if isNew then (let gone := complain(flushAll(mem, k), lit("fatal: a new file in ARGV is not allowed in sandbox mode"), name); 2) else
     let next := if name <= 1 then setWord(mem, sOpened(), if name = 0 then never() else 0) else openFile(mem, k, name, Io.O_RDONLY);
     let fd := word(byteBufBytes(next), sOpened());
     if (name > 1 && fd = never()) || !okMem(byteBufLen(next), k) then
@@ -10171,24 +10303,38 @@ partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
       drive(next, k)
   else if why = exitOpenIn() || why = exitOpenOut() then
     let name := word(byteBufBytes(mem), Bit.add(s, 8));
-    let flags := if why = exitOpenIn() then Io.O_RDONLY
-      else Io.O_WRONLY + Io.O_CREAT + (if word(byteBufBytes(mem), sErrArg()) = 0 then Io.O_TRUNC else Io.O_APPEND);
-    let next := openFile(mem, k, name, flags);
+    let how := word(byteBufBytes(mem), sErrArg());
+    let flags := if how = 2 then (if why = exitOpenIn() then fromCommand() else toCommand())
+      else if why = exitOpenIn() then Io.O_RDONLY
+      else Io.O_WRONLY + Io.O_CREAT + (if how = 0 then Io.O_TRUNC else Io.O_APPEND);
+    -- As in gawk a command that writes to a pipe sees all output so far, and one that is read what a terminal shows.
+    let out := word(byteBufBytes(mem), sStdout());
+    let told := if how = 2 && why = exitOpenOut() then flushAll(mem, k)
+      else if how = 2 && word(byteBufBytes(mem), sTty()) = 1 then flushOne(flushPipes(mem, k), k, out)
+      else flushPipes(mem, k);
+    let next := openFile(told, k, name, flags);
     if !okMem(byteBufLen(next), k) then (let gone := discard(next); 2) else
     let fd := word(byteBufBytes(next), sOpened());
     let w := attach(byteBufMutBytes(next), k, s, fd, why = exitOpenOut(), if fd = 2 then 1 else 0);
     drive(next, k)
   else if why = exitClose() then
-    let isOut := word(byteBufBytes(mem), sErrArg()) = 1;
-    let t := if isOut then takeOutput(byteBufMutBytes(mem), k, s) else 0;
+    let how := word(byteBufBytes(mem), sErrArg());
     let fd := word(byteBufBytes(mem), Bit.add(s, 16));
-    let done := writeSpan(mem, spanOff(t), Bit.add(spanOff(t), spanLen(t)), fd);
-    let c := closeFd(fd);
+    let out := word(byteBufBytes(mem), sStdout());
+    let done := if how = 0 then mem else if how = 1 then flushOne(mem, k, s) else flushPipes(flushOne(mem, k, out), k);
+    let status := if how != 2 then closeFd(fd) else if fd = never() then 0 else endCommand(fd);
     if !okMem(byteBufLen(done), k) then (let gone := discard(done); 2) else
-    let w := detach(byteBufMutBytes(done), k, s);
-    drive(done, k)
-  else if why = exitFlushAll() then drive(flushAll(mem, k), k)
-  else if why = exitTime() then drive(setWord(mem, sNow(), Float.fromU64(Io.now())), k)
+    let w0 := detach(byteBufMutBytes(done), k, s);
+    let w1 := dropStream(byteBufMutBytes(done), k, if how = 0 then sInputs() else if how = 1 then sOutputs() else sPipes(), s);
+    drive(setWord(done, sResult(), if how = 2 then exitCodeOf(status) else 0), k)
+  else if why = exitFlushAll() then drive(if s = 0 then flushAll(mem, k) else flushOne(mem, k, s), k)
+  else if why = exitSystem() then
+    let ready := flushAll(mem, k);
+    let lo := spanOff(s);
+    let hi := Bit.add(lo, spanLen(s));
+    let status := if word(byteBufBytes(ready), sIoErr()) != 0 || lo > hi || hi > byteBufLen(ready) then never() else runCommand(byteBufSlice(ready, lo, hi));
+    drive(setWord(ready, sResult(), exitCodeOf(status)), k)
+  else if why = exitTime() then drive(setWord(mem, sResult(), Float.fromU64(Io.now())), k)
   else if why = exitFatal() then
     let out := flushAll(mem, k);
     let text := word(byteBufBytes(out), sErrText());
@@ -10249,6 +10395,7 @@ partial def classify(a: Bytes) : u64 :=
     let c := byteGet(a, 1);
     if c = 70 || c = 118 || c = 102 then (if n = 2 then c else 512 + c)
     else if sameBytes(a, lit("--version"), 0) then 86
+    else if sameBytes(a, lit("-S"), 0) || sameBytes(a, lit("--sandbox"), 0) then 83
     else 63
 
 partial def loadProgramFile(mem: ByteBuf, path: Bytes) : ByteBuf uses [Io] :=
@@ -10262,7 +10409,7 @@ partial def loadProgramFile(mem: ByteBuf, path: Bytes) : ByteBuf uses [Io] :=
 partial def options(mem: ByteBuf, k: u64, i: u64, haveProg: u64) : ByteBuf uses [Cli, Io] :=
   if !okMem(byteBufLen(mem), k) then mem else
   if i >= Cli.argc() || word(byteBufBytes(mem), sBadOpt()) != 0 then
-    (let q := if haveProg = 0 then badOption(byteBufMutBytes(mem), k, lit("usage: fawk [-F fs] [-v var=value] ['program' | -f file] [file ...]")) else 0;
+    (let q := if haveProg = 0 then badOption(byteBufMutBytes(mem), k, lit("usage: fawk [-S] [-F fs] [-v var=value] ['program' | -f file] [file ...]")) else 0;
      setWord(mem, sArgFirst(), i)) else
   let a := Cli.arg(i);
   let c := classify(byteBufBytes(a));
@@ -10277,6 +10424,7 @@ partial def options(mem: ByteBuf, k: u64, i: u64, haveProg: u64) : ByteBuf uses 
     let o := c % 256;
     let from := c / 256;
     if o = 63 then (let q0 := badOption(byteBufMutBytes(mem), k, lit("unknown option")); options(mem, k, i + 1, 1))
+    else if o = 83 then (let q5 := st(byteBufMutBytes(mem), k, sSandbox(), 1); options(mem, k, i + 1, haveProg))
     else if o = 86 then (let q1 := st(byteBufMutBytes(mem), k, sBadOpt(), 2); options(mem, k, i + 1, 1))
     else if from = 0 && i + 1 >= Cli.argc() then (let q2 := badOption(byteBufMutBytes(mem), k, lit("option requires an argument")); options(mem, k, i + 1, 1))
     else
@@ -10301,6 +10449,8 @@ partial def addOperand(mem: ByteBuf, i: u64, first: u64) : ByteBuf uses [Cli] :=
   let a := Cli.arg(i);
   let ok := if !spare(byteBufMutBytes(mem), k, Bit.shl(byteBufLen(a), 2)) then 0 else
     (let s := textBlock(byteBufMutBytes(mem), k, byteBufBytes(a));
+     let bound := word(byteBufBytes(mem), sSandbox());
+     let q := if bound = 1 then streamFor(byteBufMutBytes(mem), k, sGiven(), s, ofPipe()) else 0;
      setElement(byteBufMutBytes(mem), k, slotArgv(), Bit.add(1, i - first), s));
   if ok = 0 then addOperand(enlarge(mem, biggerMask(k, 0)), i, first) else mem
 
@@ -10341,7 +10491,7 @@ partial def noMemory() : u64 uses [Io] := let q := writeSome(2, lit("fawk: error
 
 -- Sets everything up in an arena with mask k and runs; starts over with a larger one if the
 -- program does not fit.
-partial def launch(k: u64) : u64 uses [Cli, Io] :=
+partial def launch(k: u64) : u64 uses [Cli, Io, Proc] :=
   if k < 4194303 || k >= 8589934592 then noMemory() else
   let mem := byteBuf(k + slack());
   if !okMem(byteBufLen(mem), k) then (let gone := discard(mem); noMemory()) else
@@ -10376,4 +10526,4 @@ partial def launch(k: u64) : u64 uses [Cli, Io] :=
   drive(ready, k2)
 
 -- Memory that is never used costs nothing, so start with enough that few programs have to move it.
-partial def main() : u64 uses [Cli, Io] := launch(134217727)
+partial def main() : u64 uses [Cli, Io, Proc] := launch(134217727)
