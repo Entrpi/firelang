@@ -3582,11 +3582,12 @@ partial def closeCall(m: MutBytes, k: u64, what: u64, v: u64, args: u64) : u64
   let q3 := if what = openBuiltin() && (v = fnSub() || v = fnGsub()) then noteUse(m, k, 4) else 0;
   node
 
-partial def deeper(m: MutBytes, k: u64, step: u64) : u64
+-- Sets the depth of the syntax tree being built to d. Parsing it and generating code for it are
+-- recursive, and the stack is 8 MB. Each part of a chain like "a + b + c" counts 1, a level of nesting 5.
+partial def setDepth(m: MutBytes, k: u64, d: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let d := Bit.add(byteGet64(m, sDepth()), step);
-  let q := if d = 400 then syntaxError(m, k, lit("program nests too deeply")) else 0;
+  let q := if d > 2000 then syntaxError(m, k, lit("program nests too deeply")) else 0;
   byteSet64(m, sDepth(), d)
 
 -- All expression rules in one function, since only a function may recurse into itself.
@@ -3594,14 +3595,18 @@ partial def expr(m: MutBytes, k: u64, rule: u64, x: u64, flags: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if rule = ruleTernary() then
-    let d0 := deeper(m, k, 1);
+    let depth := byteGet64(m, sDepth());
+    let d0 := setDepth(m, k, Bit.add(depth, 5));
     let a := expr(m, k, ruleBinary(), 1, flags);
-    let d1 := deeper(m, k, never());
-    if byteGet64(m, sTok()) != 63 then a else
+    let isCond := byteGet64(m, sTok()) = 63;
+    let d1 := byteSet64(m, sDepth(), if isCond then Bit.sub(byteGet64(m, sDepth()), 3) else depth);
+    if !isCond then a else
     let q0 := nextNl(m, k);
     let b := expr(m, k, ruleTernary(), 0, Bit.and(flags, 3));
     let q1 := expectNl(m, k, 58);
-    mk(m, k, nCond(), a, b, expr(m, k, ruleTernary(), 0, Bit.and(flags, 3)))
+    let c := expr(m, k, ruleTernary(), 0, Bit.and(flags, 3));
+    let d2 := byteSet64(m, sDepth(), depth);
+    mk(m, k, nCond(), a, b, c)
   else if rule = ruleBinary() then
     if x < 16 then
       (let first := expr(m, k, ruleUnary(), 0, flags);
@@ -3612,6 +3617,7 @@ partial def expr(m: MutBytes, k: u64, rule: u64, x: u64, flags: u64) : u64
     let op := infix(m, k, flags);
     let level := Bit.shr(op, 10);
     if op = 0 || level < min then left else
+    let d3 := setDepth(m, k, Bit.add(byteGet64(m, sDepth()), 1));
     let node := if level = 3 then inTail(m, k, left)
       else if op = 5136 then (let q2 := next(m, k); let q3 := next(m, k); expr(m, k, ruleGetline(), left, flags))
       else
@@ -3622,11 +3628,13 @@ partial def expr(m: MutBytes, k: u64, rule: u64, x: u64, flags: u64) : u64
     let t := byteGet64(m, sTok());
     if t = 33 || t = 45 || t = 43 then
       let q5 := next(m, k);
+      let d4 := setDepth(m, k, Bit.add(byteGet64(m, sDepth()), 1));
       mk(m, k, if t = 33 then nNot() else if t = 45 then nNeg() else nPlus(), expr(m, k, ruleUnary(), 0, flags), 0, 0)
     else
       let base := expr(m, k, rulePostfix(), 0, flags);
       if byteGet64(m, sTok()) != 94 then base else
       let q6 := next(m, k);
+      let d5 := setDepth(m, k, Bit.add(byteGet64(m, sDepth()), 1));
       mk(m, k, nArith(), base, expr(m, k, ruleUnary(), 0, flags), 6)
   else if rule = rulePostfix() then
     let t := byteGet64(m, sTok());
@@ -3662,7 +3670,11 @@ partial def expr(m: MutBytes, k: u64, rule: u64, x: u64, flags: u64) : u64
     let first := expr(m, k, ruleTernary(), 0, flags);
     if byteGet64(m, sTok()) != 44 then mk(m, k, nList(), first, 0, 0) else
     let r0 := nextNl(m, k);
-    mk(m, k, nList(), first, expr(m, k, ruleList(), 0, flags), 0)
+    let depth := byteGet64(m, sDepth());
+    let d6 := setDepth(m, k, Bit.add(depth, 1));
+    let rest := expr(m, k, ruleList(), 0, flags);
+    let d7 := byteSet64(m, sDepth(), depth);
+    mk(m, k, nList(), first, rest, 0)
   else
     let t := byteGet64(m, sTok());
     let target := if t = 36 || t = tName() then expr(m, k, ruleOperand(), 0, 4) else 0;
@@ -3814,16 +3826,23 @@ partial def caseHead(m: MutBytes, k: u64) : u64
 def stmtOne() : u64 := 0
 def stmtList() : u64 := 1  -- statements up to "}" or, in a switch, the next label
 def stmtCases() : u64 := 2
+def stmtMore() : u64 := 3  -- the same as stmtList, added to the nSeq whose address * 4 is added to this
 
 partial def stmt(m: MutBytes, k: u64, rule: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let t := byteGet64(m, sTok());
-  if rule = stmtList() then
+  if Bit.and(rule, 3) = stmtMore() then
     if t = 125 || t = tEof() || t = tCase() || t = tDefault() then 0 else
-    let first := stmt(m, k, stmtOne());
-    let rest := stmt(m, k, stmtList());
-    if first = 0 then rest else mk(m, k, nSeq(), first, rest, 0)
+    let one := stmt(m, k, stmtOne());
+    if one = 0 then stmt(m, k, rule) else
+    let node := mk(m, k, nSeq(), one, 0, 0);
+    let q0 := setPart(m, k, Bit.shr(rule, 2), 2, node);
+    stmt(m, k, Bit.add(Bit.shl(node, 2), stmtMore()))
+  else if rule = stmtList() then
+    let head := mk(m, k, nSeq(), 0, 0, 0);
+    let q0 := stmt(m, k, Bit.add(Bit.shl(head, 2), stmtMore()));
+    partB(m, k, head)
   else if rule = stmtCases() then
     let head := caseHead(m, k);
     if head = 0 then 0 else
@@ -3831,13 +3850,14 @@ partial def stmt(m: MutBytes, k: u64, rule: u64) : u64
     setPart(m, k, head, 3, stmt(m, k, stmtCases()))
   else if t = 59 || t = 10 then (let q1 := skipSeparators(m, k); 0)
   else if t = 123 then
-    let d0 := deeper(m, k, 1);
+    let depth := byteGet64(m, sDepth());
+    let d0 := setDepth(m, k, Bit.add(depth, 5));
     let q2 := next(m, k);
     let q3 := skipSeparators(m, k);
     let body := stmt(m, k, stmtList());
     let q4 := expect(m, k, 125);
     let q5 := skipSeparators(m, k);
-    let d1 := deeper(m, k, never());
+    let d1 := byteSet64(m, sDepth(), depth);
     body
   else if t = tIf() then
     let c := condition(m, k);
@@ -3845,7 +3865,11 @@ partial def stmt(m: MutBytes, k: u64, rule: u64) : u64
     let yes := stmt(m, k, stmtOne());
     if byteGet64(m, sTok()) != tElse() then mk(m, k, nIf(), c, yes, 0) else
     let q7 := nextNl(m, k);
-    mk(m, k, nIf(), c, yes, stmt(m, k, stmtOne()))
+    let depth := byteGet64(m, sDepth());
+    let d2 := setDepth(m, k, Bit.add(depth, 1));
+    let no := stmt(m, k, stmtOne());
+    let d3 := byteSet64(m, sDepth(), depth);
+    mk(m, k, nIf(), c, yes, no)
   else if t = tWhile() then
     let c := condition(m, k);
     let q8 := if byteGet64(m, sTok()) = 10 then skipNl(m, k) else 0;
