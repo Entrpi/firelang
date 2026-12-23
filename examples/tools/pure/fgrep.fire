@@ -204,6 +204,7 @@ def G_FREE() : u64 := 66624  -- the matches of -o can be printed without looking
 def G_AHEAD() : u64 := 66632  -- for how many bytes that was done the last time
 def G_CREDIT() : u64 := 66640  -- bytes that may still be read in vain before match starts are marked
 def G_AWAY() : u64 := 66648  -- how many more times to mark them right away
+def G_FOUND() : u64 := 66672  -- the match in the line that lineRun or gapRun has left
 def G_EMPTY() : u64 := 66656  -- the patterns match the empty string as well
 def P_CUT() : u64 := 66664  -- 1 = what selects lines leaves out the beginning of some matches, 2 = only if more follows
 
@@ -281,7 +282,18 @@ partial def lineStart(b: Bytes, lo: u64, hi: u64, eol: u64) : u64
   requires hi <= byteLen(b)
 :=
   if hi <= lo then lo else
-  if byteGet(b, hi - 1) = eol then hi else lineStart(b, lo, hi - 1, eol)
+  if hi < 64 then (if byteGet(b, hi - 1) = eol then hi else lineStart(b, lo, hi - 1, eol)) else
+  let m := byteEqMask(b, hi - 64, eol);
+  if m = 0 then lineStart(b, lo, hi - 64, eol) else
+  -- the bits below the highest one are filled up, so that the lowest that is not set is the one after it
+  let m1 := Bit.or(m, Bit.shr(m, 1));
+  let m2 := Bit.or(m1, Bit.shr(m1, 2));
+  let m3 := Bit.or(m2, Bit.shr(m2, 4));
+  let m4 := Bit.or(m3, Bit.shr(m3, 8));
+  let m5 := Bit.or(m4, Bit.shr(m4, 16));
+  let m6 := Bit.or(m5, Bit.shr(m5, 32));
+  let p := hi - 64 + ctz(Bit.add(m6, 1));
+  if p < lo then lo else p
 
 partial def sameBytes(x: Bytes, xo: u64, y: Bytes, yo: u64, n: u64) : bool :=
   if n = 0 then true else
@@ -4712,13 +4724,32 @@ partial def putSpaces(a: MutBytes, n: u64) : u64
   let u := putByte(a, 32);
   putSpaces(a, n - 1)
 
+-- The last eight digits of n, a byte each, the first one lowest: n in halves, those in pairs, and those in
+-- digits, all lanes at once. A quotient is a product and a shift that is exact for such small numbers.
+def eightDigits(n: u64) : u64 :=
+  let v := Bit.or(n / 10000 % 10000, Bit.shl(n % 10000, 32));
+  let q := Bit.and(Bit.shr(Bit.mul(v, 10486), 20), 545460846719);
+  let w := Bit.or(q, Bit.shl(Bit.sub(v, Bit.mul(q, 100)), 16));
+  let r := Bit.and(Bit.shr(Bit.mul(w, 103), 10), 4222189076152335);
+  Bit.or(r, Bit.shl(Bit.sub(w, Bit.mul(r, 10)), 8))
+
+-- Write n, less than 100000000, to a[o ..], and up to seven bytes more. Returns the end of the number.
+def writeNum(a: MutBytes, o: u64, n: u64) : u64
+  requires byteLen(a) >= AR() && o <= 1048576
+:=
+  let d := eightDigits(n);
+  let zeros := Bit.shr(ctz(Bit.or(d, 72057594037927936)), 3);
+  let u := byteSet64(a, o, Bit.shr(Bit.or(d, 3472328296227680304), Bit.mul(zeros, 8)));
+  o + Bit.sub(8, zeros)
+
 -- Decimal n, padded on the left to `width`.
 partial def putNum(a: MutBytes, n: u64, width: u64) : u64
   requires byteLen(a) >= AR()
 :=
-  let k := digitCount(n, 1);
+  let k := if width = 0 && n < 100000000 then 1 else digitCount(n, 1);
   let s := if width > k then putSpaces(a, width - k) else 0;
   let at0 := byteGet64(a, G_OUT());
+  if n < 100000000 && at0 <= OUT_CAP() - 8 then byteSet64(a, G_OUT(), Bit.sub(writeNum(a, OUT_LO() + at0, n), OUT_LO())) else
   if at0 >= OUT_CAP() || k > 20 || at0 + k > OUT_CAP() then 0 else
   let d := digitsBack(a, n, OUT_LO() + at0 + k);
   byteSet64(a, G_OUT(), at0 + k)
@@ -5038,13 +5069,95 @@ partial def freeStop(a: MutBytes, b: Bytes, pos: u64, m: u64, stop: u64) : u64
   let to := Bit.add(m, if byteGet64(a, L_MODE()) = 4 || scanBack(a) < 64 then stop else n);
   if to >= stop then stop else least(Bit.add(byteFind(b, to, stop, byteGet64(a, O_EOL())), 1), stop)
 
--- Print the selected lines of b[pos .. stop) without context.
-partial def printPlain(a: MutBytes, io: ByteBuf, pos: u64, stop: u64) : ByteBuf uses [Io]
+-- What goes before a line that starts at ls: name and number as putPrefix has them, without colors and padding.
+-- Returns the end of the staged output.
+partial def linePrefix(a: MutBytes, b: Bytes, ls: u64, o: u64) : u64
+  requires byteLen(a) >= AR() && o >= 131072 && o <= 188416
+:=
+  let n := least(byteGet64(a, F_NAME()), 4000);
+  let o1 := if byteGet64(a, O_SHOWNAME()) = 0 then o else (
+              let u := moveDown(a, NAME_LO(), NAME_LO() + n, o);
+              let v := byteSet(a, o + n, 58);
+              o + n + 1
+            );
+  if byteGet64(a, O_NUM()) = 0 then o1 else
+  let k := Bit.add(linesBefore(a, b, ls), 1);
+  let e := least(writeNum(a, o1, k), 196000);
+  let w := byteSet(a, e, 58);
+  -- the line itself ends once
+  let x := byteSet64(a, F_LNO(), k);
+  Bit.add(e, 1)
+
+-- What lineRun and gapRun leave: the end o of the staged output, n more lines, and a match that is still to be
+-- dealt with. Returns pos.
+def endRun(a: MutBytes, pos: u64, o: u64, n: u64, found: u64) : u64
+  requires byteLen(a) >= AR() && o >= 131072
+:=
+  let u := byteSet64(a, G_OUT(), o - OUT_LO());
+  let v := byteSet64(a, G_FOUND(), found);
+  let w := if n = 0 then 0 else byteSet64(a, F_LAST(), pos);
+  let x := byteSet64(a, F_HITS(), Bit.add(byteGet64(a, F_HITS()), n));
+  let y := byteSet64(a, F_LEFT(), Bit.sub(byteGet64(a, F_LEFT()), n));
+  pos
+
+-- Stage the selected lines of b[pos .. stop) until one is long or there is no more room. Returns the end of the
+-- last one, or stop if there are no more. This runs for every line, so what cannot change was looked at before.
+partial def lineRun(a: MutBytes, b: Bytes, pos: u64, stop: u64, o: u64, n: u64) : u64
+  requires byteLen(a) >= AR() && stop <= 17592186044416 && stop + 80 <= byteLen(b) && o >= 131072
+:=
+  if n >= byteGet64(a, F_LEFT()) then endRun(a, pos, o, n, NONE()) else
+  let m := nextMatch(a, b, pos, stop);
+  if m >= stop then (let u := endRun(a, pos, o, n, NONE()); stop) else
+  let eol := byteGet64(a, O_EOL());
+  let ls := lineStart(b, pos, m, eol);
+  let le := byteFind(b, m, stop, eol);
+  if le >= stop || ls > le || le - ls > 4000 || o > 188416 || byteGet64(a, G_HALT()) != 0 then endRun(a, pos, o, n, m) else
+  let o1 := if hasPrefix(a) then linePrefix(a, b, ls, o) else o;
+  let v := if byteGet64(a, O_NUM()) = 0 then 0 else byteSet64(a, F_LNPOS(), le + 1);
+  if o1 < o || o1 > 192540 then endRun(a, pos, o, n, m) else
+  let size := le + 1 - ls;
+  let c := byteCopy(b, ls, a, o1, size);
+  lineRun(a, b, le + 1, stop, o1 + size, n + 1)
+
+-- The same for the lines between matches, which are selected with -v: whole gaps without any prefix. The gap
+-- after the last match is left over.
+partial def gapRun(a: MutBytes, b: Bytes, pos: u64, stop: u64, o: u64) : u64
+  requires byteLen(a) >= AR() && stop <= 17592186044416 && stop + 80 <= byteLen(b) && o >= 131072
+:=
+  let m := nextMatch(a, b, pos, stop);
+  if m >= stop then endRun(a, pos, o, 0, NONE()) else
+  let eol := byteGet64(a, O_EOL());
+  let ls := lineStart(b, pos, m, eol);
+  let le := byteFind(b, m, stop, eol);
+  if le >= stop || ls < pos || ls - pos > 4096 || o > 188416 || byteGet64(a, G_HALT()) != 0 then endRun(a, pos, o, 0, m) else
+  if ls = pos then gapRun(a, b, le + 1, stop, o) else
+  let c := byteCopy(b, pos, a, o, ls - pos);
+  gapRun(a, b, le + 1, stop, o + (ls - pos))
+
+-- Can lines be printed by lineRun (1) or gapRun (2), or does something need more care (0)?
+def printKind(a: MutBytes, stop: u64) : u64
   requires byteLen(a) >= AR()
 :=
-  if pos >= stop || stop > byteBufLen(io) || byteGet64(a, F_LEFT()) = 0 || byteGet64(a, G_HALT()) != 0 then io else
+  if byteGet64(a, O_ONLY()) != 0 || byteGet64(a, O_FLUSH()) != 0 || byteGet64(a, O_COLOR()) != 0 || byteGet64(a, O_BYTE()) != 0
+     || byteGet64(a, O_TAB()) != 0 then 0 else
+  if byteGet64(a, O_INVERT()) != 0 then (if hasPrefix(a) || byteGet64(a, F_LEFT()) < BIG() then 0 else 2) else
+  if byteGet64(a, O_SHOWNAME()) != 0 && (byteGet64(a, O_NAMESEP()) = 0 || byteGet64(a, F_NAME()) > 4000) then 0 else
+  if byteGet64(a, O_NUM()) != 0 && Bit.add(byteGet64(a, F_LNO()), stop) >= 99999999 then 0 else 1
+
+-- Print the selected lines of b[pos .. stop) without context.
+partial def printPlain(a: MutBytes, io: ByteBuf, pos0: u64, stop: u64) : ByteBuf uses [Io]
+  requires byteLen(a) >= AR()
+:=
+  if pos0 >= stop || stop > byteBufLen(io) || byteGet64(a, F_LEFT()) = 0 || byteGet64(a, G_HALT()) != 0 then io else
   let eol := byteGet64(a, O_EOL());
-  let m := nextMatch(a, byteBufBytes(io), pos, stop);
+  let staged := byteGet64(a, G_OUT());
+  let kind := if stop > BIG() || stop + 80 > byteBufLen(io) || staged > OUT_CAP() then 0 else printKind(a, stop);
+  let pos := if kind = 1 then lineRun(a, byteBufBytes(io), pos0, stop, OUT_LO() + staged, 0)
+             else if kind = 2 then gapRun(a, byteBufBytes(io), pos0, stop, OUT_LO() + staged)
+             else pos0;
+  let u0 := if kind = 2 && byteGet64(a, G_OUT()) != staged then byteSet64(a, F_HITS(), Bit.add(byteGet64(a, F_HITS()), 1)) else 0;
+  if pos >= stop || byteGet64(a, F_LEFT()) = 0 then io else
+  let m := if kind != 0 then byteGet64(a, G_FOUND()) else nextMatch(a, byteBufBytes(io), pos, stop);
   if m >= stop then (if byteGet64(a, O_INVERT()) != 0 then putRegion(a, io, pos, stop) else io) else
   let ls := lineStart(byteBufBytes(io), pos, m, eol);
   if byteGet64(a, G_FREE()) != 0 && byteGet64(a, O_FLUSH()) = 0 && byteGet64(a, F_LEFT()) >= BIG() then (
