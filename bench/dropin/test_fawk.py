@@ -451,6 +451,9 @@ def run_suite(candidate, ref_awk):
               'END { for (i = 1; i < 5; i++) print length(l[i]), l[i]; print l["a"]; print l["12"]; print n["b", "x"], length(a[1]) % 1000, a[2], a[0], length(x), x }', '-'], HEADS),
             ('an element that the subscript of an append creates is there for the rest',
              ['{ b[a[1]] = b[a[1]] "x" (1 in a) length(a); c[a[$1]] = c[a[$1]] $2 ($1 in a) } END { print b[""], c[""], length(a); d[e[2], 1] = d[e[2], 1] (2 in e); print d["", 1] }', '-'], b'k v\nl w\n'),
+            ('keys that come again: numbers, texts like numbers, and -1',
+             ['{ x[$1]++; print x[$2]--, x[$2], x[$1]; y[$2] = y[$2] $1; if (NR % 7 == 0) delete x[$1]; if (NR % 11 == 0) delete y; print ($2 in x), ($2 in y), length(x), length(y) } END { print x["-1"], x["332;65"], x["12"], x["abcdefgh"], x["abcdefghi"] }', '-'],
+             b'-1 332;65\n-1 -1\n332;65 -1\n12 012\n+12 12\nabcdefgh abcdefghi\nabcdefghi abcdefgh\nxbcdefghi abcdefghj\nab ab\n1a 1\n-0 0\n1234567 12345678\n' * 20),
             ('split into arrays again and again, with other uses of them between',
              ['function f(x, i) { return split(x, a, ",") } '
               '{ n = split($0, a, ","); for (i = 1; i in a; i++) printf "%s;", a[i]; print n, length(a), (n in a), (n + 1 in a); split($0, b); print b[1], b[2] + 0, length(b) } '
