@@ -685,6 +685,16 @@ def takes_nan_digits(ref_jq, work, env):
     return lambda text: taken and re.search(rb'(?<![\w.])s?nan[0-9]', text, re.I) is not None
 
 
+def cuts_at_nul(ref_jq, work, env):
+    """Whether an input is one that this jq loses a part of: up to 1.7.1, as in Apple's, a NUL byte ends what fgets has
+    read when that has no newline. It is a part of the text since the fix of that. Such inputs are not compared."""
+    cuts = run_tool(ref_jq, ['-c', '.'], work, env, b'[1\0,2]').stdout != b'[1,2]\n'
+    if cuts:
+        print('note: this jq drops what follows a NUL byte in a line without a newline, so such lines are not compared')
+    return lambda data: cuts and data is not None and any(
+        b'\0' in line and (len(line) >= 4095 or at == 0) for at, line in enumerate(reversed(data.split(b'\n'))))
+
+
 def check_numbers(ref_jq, candidate, agree, work, env, unfit):
     """Which texts are numbers, and how they are printed, in every place and use."""
     passed = 0
@@ -877,9 +887,13 @@ def run_suite(candidate):
                 raise AssertionError(f'{label}: expected empty stdout on error, got {cand.stdout[:200]!r}')
             passed += 1
 
+        cut = cuts_at_nul(ref_jq, work, env)
+
         def agree(label, args, stdin_data):
             ref = run_tool(ref_jq, args, work, env, stdin_data)
             cand = run_tool(candidate, args, work, env, stdin_data)
+            if cut(stdin_data) and cand.returncode in (0, 5):
+                return
             got, want = (cand.returncode, cand.stdout, cand.stderr), (ref.returncode, ref.stdout, ref.stderr)
             # jq pads the program text in its message about a compile error
             if got[0] == want[0] == 3 and got[2].split() == want[2].split():
