@@ -122,8 +122,7 @@ SCALES = [
     ('packed Floats at a byte offset', 'word_loop', True, 'xloop.fire', 'if byte then 0 else 3', 'if byte then 1 else 3'),
 ]
 # The search in xbytes.fire and lqOp have their mutation in check_byte_masks.py, the two of xlBitEmit theirs in
-# check_loop_registers.py. No program reaches xlBtLoad and xlHeap: xlBtJ takes the index of the load from xl5(g), where
-# xl5(xl2(g)) has it, and aT refuses the Buffer or View that is the first operand of xlHeap.
+# check_loop_registers.py. No program reaches xlHeap: aT refuses the Buffer or View that is its first operand.
 
 
 def random_loop(seed, loops=True):
