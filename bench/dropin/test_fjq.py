@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import random
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -99,6 +100,10 @@ PROGRAMS = [
     (r'.[1:], .[:-1], .[-2:], .[1:3][0], .[5:], .[1.7], .[null:2]', b'[0,1,2,3]'),
     (r'.[2:4], .[-3:-1], .[1:]', '"añb😀c"'.encode()),
     (r'.a?, .[0]?, (.a.b.c)?, [.[]?]', b'"text"'),
+    # any value as the index of any other
+    (r'(.[null], .[true], .["a"], .[0], .[1.5], .[[1]], .[{}], .[{"start": 0}], .[{"start": 0, "end": null}], .[{"start": 0, "end": "a"}])?', b'null true 1 "ab" [1] [] {} {"a":1}'),
+    (r'try .[null] catch ., try .[true] catch ., try .["a"] catch ., try .[0] catch ., try .[{}] catch .', b'null true 1 "ab" [1] [] {} {"a":1}'),
+    (r'try (.[{"start": 0}] = [9]) catch ., try del(.[{"end": 1}]) catch ., (.[{"start": 0, "end": null}] = [7])', b'null [1,2]'),
     (r'.. | numbers', b'[1,[2,{"a":3}],"4"]'),
     (r'[..]', b'{"a":[1,{"b":null}]}'),
     (r'.a.b', b'{"a":5}'),
@@ -479,6 +484,73 @@ def number_text(rng):
     return text or '0'
 
 
+# What programs do with the fields of many small records.
+RECORD_KEYS = ['', 'a', 'b', 'ab', 'abc', 'abcd', 'abcdefg', 'abcdefgh', 'abcdefgi', 'abcdefghi', 'abcdefghijklmno',
+               'abcdefghijklmnop', 'abcdefghijklmnoq', 'abcdefghijklmnopq', 'abcdefghijklmnopr', 'é', 'k 1']
+RECORD_USES = [
+    ['-c', '.'], ['.'], ['-r', '.a'], ['-r', '.abc, ."abcdefg"'], ['-c', '.abcdefgh'], ['-c', '.abcdefghi, .abcdefgi'], ['-c', '.abcdefghijklmnop, .abcdefghijklmnopq'],
+    ['-c', '.[""], ."é", ."k 1"'], ['-c', '.a.b'], ['-c', '.a?.b?, .b[0]?'], ['-c', '.a[0]?, (.b | .[true]?, .[null]?)'], ['-c', '.a[true]'], ['-c', '.missing, .a'], ['-c', 'select(.a >= 3) | {a, b, abc}'],
+    ['-c', 'select(.a < 40 and .b != null) | [.a, .b]'], ['-c', 'select(.a == "x" or .b == true or .ab == "abcdefgh")'], ['-c', '[.a == 7, .a != 7.5, .a <= 1, .a > -2, 5 < .a]'],
+    ['-c', '[.a == "x", .a != "abcdefghi", .a == null, .a == false, .a == "", .a == "é"]'], ['-c', '.a + 1, .a - 0.5'], ['-c', '.a * 3, .a / 4'], ['-c', '.a % 7, -.a'],
+    ['-c', '.a / 0'], ['-c', '.a == .b, .a < .b'], ['-c', '.a | not'], ['-c', 'if .a then .b else .ab end'], ['-c', '.a // "none"'], ['-c', '.[]'], ['-r', '.[]? | .a?'],
+    ['-c', '[.[] | numbers]'], ['-c', 'map_values(type)'], ['-c', 'keys_unsorted, length'], ['-c', 'to_entries'], ['-c', '.a |= 1 | .b = .a'], ['-c', 'del(.a)'], ['-c', 'has("a")'],
+    ['-S', '-c', '.'], ['-a', '-c', '.a, .'], ['-e', '.a'], ['-j', '.a'], ['-c', '.a as $x | [$x, $x]'], ['-c', '[.a, .a] | .[1]'], ['-c', '{(.abc? // "k" | tostring): .a}'],
+    ['-sc', 'map(.a)'], ['-sc', 'map(select(.a == 1)) | length'], ['-c', '.a | tojson, tostring, length?'], ['-c', '.a, input.b'],
+]
+
+
+def record_text(rng, depth=1):
+    """An object with short values of all kinds; the strings move what follows to every place in a block."""
+    def string(words):
+        text = rng.choice(words)
+        if '\\' not in text and rng.random() < 0.15:
+            text = ''.join(rng.choice([c, '\\u%04x' % ord(c)]) if c.isalnum() else c for c in text)
+        return '"' + text + '"'
+
+    def value(depth):
+        kind = rng.random()
+        if kind < 0.35:
+            return rng.choice(['0', '1', '3', '7', '7.0', '7.5', '40', '-2', '-0', '1e1', '12345678', '123456789', '1234567890123456789', '0.1', '-1.25', '1E-7',
+                               '%d' % rng.randrange(10 ** rng.randint(1, 9)), '%d.%d' % (rng.randrange(100), rng.randrange(1000))])
+        if kind < 0.65:
+            return string(['', 'x', 'é', 'abcdefgh', 'abcdefghi', '€uro', '😀', 'a\\n\\"b\\/', '\\ud83d\\ude00', '\x7f', 'y' * rng.randint(0, 130), 'é' * rng.randint(0, 40)])
+        if kind < 0.85 or depth == 0:
+            return rng.choice(['true', 'false', 'null'])
+        if kind < 0.93:
+            return '[' + ','.join(value(depth - 1) for _ in range(rng.randint(0, 3))) + ']'
+        return record_text(rng, depth - 1)
+
+    gap = (lambda: '') if rng.random() < 0.6 else lambda: rng.choice(['', ' ', '  ', '\t', '\r'])
+    members = [gap() + string(RECORD_KEYS[:6] if rng.random() < 0.6 else RECORD_KEYS) + gap() + ':' + gap() + value(depth) + gap() for _ in range(rng.choice([0, 1, 3, 5, 9]))]
+    return '{' + (','.join(members) or gap()) + '}'
+
+
+def broken(rng, text):
+    """The same text with a byte or a few changed, most often no longer JSON."""
+    at = rng.randrange(len(text))
+    piece = rng.choice([b'', b'', b'"', b'\\', b',', b':', b'{', b'}', b'[', b']', b'\0', b'\x1f', b'\n', b'\x80', b'\xc3', b'\xe2\x82', b'\xf0\x9f', b'\xed\xa0\x80', b'\xc0\xaf',
+                        b'\xf4\x90\x80\x80', b'\\u', b'\\ud800', b'\\udc00', b'\\x', b'0', b'-', b'.', b'e', b'nul', b'tru', b' 1', b'//'])
+    return text[:at] + piece + text[at + rng.choice([0, 1, 1, 2]):]
+
+
+def check_records(agree, work):
+    rng, passed = random.Random(6174), 0
+    for _ in range(3):
+        (work / 'records.ndjson').write_bytes(''.join(record_text(rng) + rng.choice(['\n', '\n', '\n', '\n\n', ' ', '']) for _ in range(700)).encode())
+        for args in RECORD_USES:
+            agree('records', [*args, 'records.ndjson'], None)
+            passed += 1
+    for _ in range(500):
+        texts = [record_text(rng).encode() for _ in range(rng.choice([1, 1, 2]))]
+        texts[-1] = broken(rng, texts[-1])
+        # what jq calls a lone n depends on the word before it
+        if re.search(rb'(?<![\w"\\.+-])n(?![\w.+-])', texts[-1]):
+            continue
+        agree('broken record', rng.choice([['-c', '.'], ['.a'], ['-c', '[.a, .b]'], ['-c', '.[]']]), b'\n'.join(texts) + rng.choice([b'', b'\n', b'\n{"a":1}\n']))
+        passed += 1
+    return passed
+
+
 def trickle(binary, args, cwd, env, pieces):
     """Run a tool that gets its input one piece after the other: a piece is only
     written after the tool has taken the one before it out of the pipe."""
@@ -771,6 +843,8 @@ def run_suite(candidate):
             # at the end of the text without a last newline jq loses what follows two RS
             agree('--seq', ['--seq', '-c', '.'], rng.choice([b'\x1e', b'\x1e', b'']) + b''.join(pieces) + b'\n')
             passed += 1
+
+        passed += check_records(agree, work)
 
         rng = random.Random(4099)
         for _ in range(400):
