@@ -8,6 +8,7 @@ import resource
 import shutil
 import subprocess
 import tempfile
+import termios
 import time
 
 
@@ -861,6 +862,9 @@ def run_threads(candidate, args, threads, cwd, env, stdin_data=b'', stdout=None,
 def on_terminal(argv, cwd, env):
     """Run with stdout and stderr on a pseudo terminal; returns the exit code and what appeared there."""
     here, there = os.openpty()
+    modes = termios.tcgetattr(there)
+    modes[1] &= ~termios.OPOST  # or macOS writes some line ends as \r\r\n, for cat as well
+    termios.tcsetattr(there, termios.TCSANOW, modes)
     child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=there, stderr=there)
     os.close(there)
     shown = b''
