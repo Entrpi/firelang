@@ -13,6 +13,8 @@ went wrong, with the same function written in C:
   the scan for zero bits, used for loops that only look like it (x64, ARM64)
   the `n < j` overflow test of `let n := j + step` at the end of a loop (x64)
   everything that is still needed after a call in an arm of an `if` (both)
+  a word of a slice that was loaded once, before the length test, and kept over calls (x64)
+  the word a loop remembers for an offset, after a store to the same offset (ARM64)
 The general_* programs call a function on every round, so they are compiled by the
 general path: operands in their homes, their order, and the parameters of the next round.
 SHAPES are loops with seven words, three slices and masks in every position of a
@@ -614,6 +616,51 @@ partial def go(b: Bytes, m: MutBytes, n: u64, i: u64, acc: u64) : u64 :=
     v += load(m, i); memcpy(m->p + i + 8, &v, 8); acc = acc * 31 + (x ^ v);
   }
   return acc ^ i;'''),
+    # The callee writes the word that the loop compares.
+    'call_writes_word': (f'''{POKE}
+partial def go(m: MutBytes, n: u64, x: u64, y: u64, z: u64, w: u64, acc: u64, s: u64) : u64 :=
+  if n = 0 || byteLen(m) < 32 then Bit.add(acc, w) else
+  if byteGet64(m, 16) = x then go(m, n - 1, Bit.add(x, 1), y, z, w, Bit.add(acc, 7), 1) else
+  let v := if Bit.and(n, 1) = 0 then poke(m, 16, Bit.add(acc, y)) else y;
+  let u := if byteGet64(m, 16) > z then 3 else 5;
+  if s = 1 then go(m, n - 1, x, Bit.add(y, v), z, Bit.add(w, u), Bit.add(Bit.mul(acc, 31), u), 0)
+  else go(m, n - 1, x, y, Bit.add(z, 1), w, Bit.add(Bit.mul(acc, 5), u), 1)
+{MAIN}go(m, n, p, q, f, g, 1, 0)''', '''
+  u64 x = p, y = q, z = f, w = g, acc = 1, s = 0;
+  for (; n && m->n >= 32; n--) {
+    if (load(m, 16) == x) { x++; acc += 7; s = 1; continue; }
+    u64 v = n & 1 ? y : poke(m, 16, acc + y), u = load(m, 16) > z ? 3 : 5;
+    if (s == 1) { y += v; w += u; acc = acc * 31 + u; s = 0; } else { z++; acc = acc * 5 + u; s = 1; }
+  }
+  return acc + w;'''),
+    # b ends before the word at 280 unless its length says otherwise: no load before the test.
+    'word_behind_length': (f'''
+partial def go(b: Bytes, n: u64, x: u64, y: u64, z: u64, w: u64, acc: u64, s: u64) : u64 :=
+  if byteLen(b) < 288 then acc else
+  if n = 0 then Bit.add(acc, w) else
+  let u := if byteGet64(b, 280) > z then 3 else 5;
+  if s = 1 then go(b, n - 1, x, Bit.add(y, u), z, Bit.add(w, u), Bit.add(Bit.mul(acc, 31), u), 0)
+  else go(b, n - 1, x, y, Bit.add(z, 1), w, Bit.add(Bit.mul(acc, 5), u), 1)
+{MAIN}go(b, n, p, q, f, g, 1, 0)''', '''
+  u64 z = f, w = g, acc = 1, s = 0;
+  for (; n && b->n >= 288; n--) { u64 u = load(b, 280) > z ? 3 : 5; if (s) { w += u; acc = acc * 31 + u; s = 0; } else { z++; acc = acc * 5 + u; s = 1; } }
+  return b->n < 288 ? acc : acc + w;'''),
+    # The loop remembers u as the word at 16; the store has to end that.
+    'store_after_load': (f'''
+partial def go(m: MutBytes, n: u64, x: u64, acc: u64, s: u64) : u64 :=
+  if n = 0 || byteLen(m) < 32 then Bit.add(acc, x) else
+  let u := byteGet64(m, 16);
+  let w := byteSet64(m, 16, Bit.add(x, n));
+  let v := byteGet64(m, 16);
+  if s = 0 then go(m, n - 1, Bit.add(x, u), Bit.add(Bit.mul(acc, 31), v), 1)
+  else go(m, n - 1, Bit.xor(x, v), Bit.add(Bit.mul(acc, 7), u), 0)
+{MAIN}go(m, n, p, q, 0)''', '''
+  u64 x = p, acc = q, s = 0;
+  for (; n && m->n >= 32; n--, s ^= 1) {
+    u64 u = load(m, 16), v = x + n; memcpy(m->p + 16, &v, 8);
+    if (s) { x ^= v; acc = acc * 7 + u; } else { x += u; acc = acc * 31 + v; }
+  }
+  return acc + x;'''),
     # Every parameter of the next round is needed by one that is computed later.
     'general_rotate': (f'''{FAR}
 partial def go(n: u64, x: u64, y: u64, z: u64, w: u64) : u64 :=
@@ -964,6 +1011,7 @@ def difference(cmd, want, names):
 MUTATIONS = [
     ('loop.fire', 'let v:=if cell(229)<16 then 16 else cell(229);', 'let v:=1;', 'linux-arm64', 'mask_parked'),
     ('loop.fire', 'let v:=if cell(229)<16 then 16 else cell(229);', 'let v:=0;', 'linux-arm64', 'mask_in_float_index'),
+    ('loop.fire', 'if cell(185)=g+1 then put(185,0)else 0;let m', 'if(!c||w!=8)&&cell(185)=g+1 then put(185,0)else 0;let m', 'linux-arm64', 'store_after_load'),
     ('loop.fire', 'if cell(215)=e then r else let mv', 'if cell(215)!=0 then r else let mv', 'linux-arm64', 'store_in_value'),
     ('loop.fire', 'if cell(215)=e then r else let mv', 'if cell(215)!=0 then r else let mv', 'linux-arm64', 'store_in_index'),
     ('bytebuf.fire', 'if b>3 then 0 else if e>=32 then b else if f>=32 then b-1 else b-2', '0', 'linux-arm64', 'multiply_sub'),
