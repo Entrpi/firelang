@@ -848,6 +848,102 @@ partial def go(n: u64, x: u64, y: u64, acc: u64) : u64 :=
     acc = acc * 5 + (a ^ b) + (c ^ d); x = x * 31 + a; y = y * 7 ^ b;
   }
   return acc;'''),
+    # Several masks of one block, and of another one with the same index in between.
+    'block_shared': (f'''
+partial def go(a: Bytes, b: Bytes, i: u64, x: u64, acc: u64) : u64 :=
+  if byteLen(b) < 64 || i > byteLen(b) - 64 || byteLen(a) < 64 || i > byteLen(a) - 64 then acc else
+  let p := Bit.or(byteEqMask(b, i, 97), Bit.and(byteLtMask(b, i, 98), byteEqMask(b, i, x)));
+  let q := Bit.or(byteEqMask(a, i, 97), byteLtMask(b, i, Bit.and(x, 127)));
+  go(a, b, i + 1, Bit.add(x, p), Bit.add(Bit.mul(acc, 5), Bit.xor(p, Bit.xor(q, byteLtMask(a, i, 99)))))
+{MAIN}go(a, b, 0, p, 1)''', '''
+  u64 acc = 1, x = p;
+  for (u64 i = 0; b->n >= 64 && i <= b->n - 64 && a->n >= 64 && i <= a->n - 64; i++) {
+    u64 r = mask(b, i, 0, 97) | (mask(b, i, 1, 98) & mask(b, i, 0, x)), t = mask(a, i, 0, 97) | mask(b, i, 1, x & 127);
+    acc = acc * 5 + (r ^ t ^ mask(a, i, 1, 99)); x += r;
+  }
+  return acc;'''),
+    # A store between two masks of the block changes the second one.
+    'block_stored': (f'''
+partial def go(m: MutBytes, i: u64, x: u64, acc: u64) : u64 :=
+  if byteLen(m) < 72 || i > byteLen(m) - 72 then acc else
+  let p := byteLtMask(m, i, 99);
+  let s := byteSet64(m, i + 8, Bit.mul(x, 2147483647));
+  let q := byteLtMask(m, i, 99);
+  let t := byteSet(m, i + 1, Bit.and(q, 255));
+  let r := byteLtMask(m, i, 99);
+  go(m, i + 1, Bit.add(x, Bit.xor(p, q)), Bit.add(Bit.mul(acc, 5), Bit.xor(Bit.mul(p, 3), Bit.xor(q, Bit.mul(r, 7)))))
+{MAIN}go(m, 0, p, 1)''', '''
+  u64 acc = 1, x = p;
+  for (u64 i = 0; m->n >= 72 && i <= m->n - 72; i++) {
+    u64 a = mask(m, i, 1, 99), w = x * 2147483647u, c, d;
+    memcpy(m->p + i + 8, &w, 8); c = mask(m, i, 1, 99);
+    m->p[i + 1] = c; d = mask(m, i, 1, 99);
+    acc = acc * 5 + (a * 3 ^ c ^ d * 7); x += a ^ c;
+  }
+  return acc;'''),
+    # Only one of two ways to the last mask has loaded the block.
+    'block_merged': (f'''
+partial def go(b: Bytes, i: u64, x: u64, acc: u64) : u64 :=
+  if byteLen(b) < 64 || i > byteLen(b) - 64 then acc else
+  let p := if Bit.and(x, 4) != 0 then Bit.add(x, acc) else byteEqMask(b, i, 97);
+  let q := byteLtMask(b, i, 99);
+  go(b, i + 1, Bit.add(Bit.mul(x, 3), q), Bit.add(Bit.mul(acc, 5), Bit.xor(p, q)))
+{MAIN}go(b, 0, p, 1)''', '''
+  u64 acc = 1, x = p;
+  for (u64 i = 0; b->n >= 64 && i <= b->n - 64; i++) {
+    u64 a = x & 4 ? x + acc : mask(b, i, 0, 97), c = mask(b, i, 1, 99);
+    x = x * 3 + c; acc = acc * 5 + (a ^ c);
+  }
+  return acc;'''),
+    # The second index takes over the register of the first one.
+    'block_index': (f'''
+partial def go(b: Bytes, n: u64, x: u64, y: u64) : u64 :=
+  if n = 0 || byteLen(b) < 95 then Bit.xor(x, Bit.mul(y, 3)) else
+  let i := Bit.and(x, 31);
+  let j := Bit.and(i, byteLtMask(b, i, 99));
+  let k := byteLtMask(b, j, 99);
+  if Bit.and(k, 1) = 0 then go(b, n - 1, Bit.add(x, 1), Bit.add(y, k)) else go(b, n - 1, Bit.add(x, k), Bit.add(Bit.mul(y, 5), Bit.xor(j, k)))
+{MAIN}go(b, n, p, q)''', '''
+  for (; n && b->n >= 95; n--) {
+    u64 j = p & 31 & mask(b, p & 31, 1, 99), k = mask(b, j, 1, 99);
+    if (k & 1) { p += k; q = q * 5 + (j ^ k); } else { p++; q += k; }
+  }
+  return p ^ q * 3;'''),
+    # Float values between masks, and a mask while one is kept.
+    'block_float': (f'''
+partial def go(b: Bytes, i: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if byteLen(b) < 128 || i > byteLen(b) - 128 then Bit.add(acc, x) else
+  let p := byteEqMask(b, i, 97);
+  let z := Float.add(Float.mul(x, {HALF}), Float.add(Float.mul(y, {HALF}), Float.add(Float.mul(x, y), Float.mul(y, y))));
+  let q := byteLtMask(b, i, 99);
+  let w := Float.add(Float.mul(x, {HALF}), byteGet64(b, Bit.and(ctz(byteLtMask(b, i, 98)), 56)));
+  go(b, i + 1, Float.mul(z, {HALF}), Float.mul(y, {HALF}), Bit.add(Bit.mul(acc, 5), Bit.xor(Bit.xor(p, w), Bit.xor(q, z))))
+{MAIN}go(b, 0, f, g, 1)''', '''
+  u64 acc = 1;
+  for (u64 i = 0; b->n >= 128 && i <= b->n - 128; i++) {
+    double x = D(f), y = D(g), z = x * 0.5 + (y * 0.5 + (x * y + y * y));
+    u64 w = U(x * 0.5 + D(load(b, ctz(mask(b, i, 1, 98)) & 56)));
+    acc = acc * 5 + (mask(b, i, 0, 97) ^ w ^ mask(b, i, 1, 99) ^ U(z)); f = U(z * 0.5); g = U(y * 0.5);
+  }
+  return acc + f;'''),
+    # An inner loop that starts with the block of its argument and goes on with another one.
+    'block_inner': (f'''
+partial def inner(b: Bytes, k: u64, i: u64, acc: u64) : u64 :=
+  if k = 0 || byteLen(b) < 128 || i > byteLen(b) - 128 then acc else
+  let p := byteLtMask(b, i, 99);
+  let q := byteLtMask(b, i + 64, 99);
+  inner(b, k - 1, i, Bit.add(Bit.mul(acc, 5), Bit.xor(p, Bit.mul(q, 3))))
+partial def go(b: Bytes, i: u64, x: u64) : u64 :=
+  if byteLen(b) < 128 || i > byteLen(b) - 128 then x else
+  let z := inner(b, 3, i, byteEqMask(b, i, 97));
+  go(b, i + 1, Bit.add(Bit.mul(x, 7), z))
+{MAIN}go(b, 0, p)''', '''
+  for (u64 i = 0; b->n >= 128 && i <= b->n - 128; i++) {
+    u64 z = mask(b, i, 0, 97);
+    for (int k = 0; k < 3; k++) z = z * 5 + (mask(b, i, 1, 99) ^ mask(b, i + 64, 1, 99) * 3);
+    p = p * 7 + z;
+  }
+  return p;'''),
 }
 
 # Three slices, two counters and two words, with a let that can lose its register.
@@ -1082,6 +1178,12 @@ MUTATIONS = [
     ('object.fire', 'let l:=put(209,pc());', '', 'linux-arm64', 'general_merge'),
     ('arm.fire', '(let r:=slotReg(p-1,s,k-1);if r=t then 32 else r)', ' slotReg(p-1,s,k-1)', 'linux-arm64', 'general_many'),
     ('frame.fire', 'let b:=put(e,emit(a));', 'let b:=put(e,emit(0));', 'linux-arm64', 'general_order'),
+    # A block that is still in vector registers: same slice, index and registers, and nothing in between that writes them.
+    ('loop.fire', 'if p<q||p<cell(209)then false', 'if p<q then false', 'linux-arm64', 'block_merged'),
+    ('loop.fire', '(k=1&&t!=cell(n)%32&&t!=cell(n)/32)', 'k=1', 'linux-arm64', 'block_index'),
+    ('loop.fire', 'cell(n)=s+i*32&&cell(n+1)=v&&', 'cell(n)/32=i&&cell(n+1)=v&&', 'linux-arm64', 'block_shared'),
+    ('loop.fire', 'let lb:=lTop();', 'let lb:=pc();', 'linux-arm64', 'block_inner'),
+    ('arm.fire', '(a%64=57&&w/4194304%4=1)', '(a%64=57&&w/4194304%4<2)', 'linux-arm64', 'block_stored'),
 ]
 
 

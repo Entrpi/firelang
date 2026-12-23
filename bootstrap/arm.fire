@@ -23,11 +23,14 @@ partial def brTo(a:u64,c:u64,t:u64):u64:=let w:=wordAt(a);patch(a,(t-a)%524288*3
 partial def condHere(a:u64,b:u64):u64:=brTo(a,1409286144+b,pc())
 partial def armCall(a:u64,b:u64):u64:=armBranch(a,b,2483027968)
 partial def zeroHere(a:u64,b:bool):u64:=if pc()-a>=262144 then aC(0,"conditional branch out of range")else patch(a,(if b then 3036676105 else 3019898889)+(pc()-a)*32)
+-- What an instruction can change: 0 nothing (a branch forward, or a place for one), 1 one general
+-- register, 2 the vector register or the general one that it names, 3 more or something else.
+partial def insKind(w:u64):u64:=let t:=w%32;let a:=w/16777216;if w=0||((a=84||a=180||a=181)&&w/8388608%2=0)then 0 else if w/33554432%8=5||(w/67108864%8=4&&(t<31||(a!=145&&a!=209)))||(a%64=57&&w/4194304%4=1)||(a%64=56&&w/2097152%8=3&&w/1024%4=2)then 1 else if w/33554432%8=7 then 2 else 3
 -- The register that still holds a frame slot, or 32. s is the store of the slot from register 0. The
 -- scan goes back from p over at most k instructions that write one register, the frame or nothing, and
 -- stops at the last label (209), at a call, and at a store through a pointer. The last one is only
 -- caution, as no emitter has a pointer to a slot that aE loads (scan_sound in proofs/SlotReg.lean).
-partial def slotReg(p:u64,s:u64,k:u64):u64:=let w:=wordAt(p);let t:=w%32;let a:=w/16777216;if p<cell(209)||p=0||k=0 then 32 else if w-t=s||w-t=s+4194304 then t else if w=0||a=84||a=180||a=181||(w/4194304=996&&w/32%32=31)then slotReg(p-1,s,k-1)else if w/33554432%8=5||(w/67108864%8=4&&(t<31||(a!=145&&a!=209)))||(a%64=57&&w/4194304%4=1)||(a%64=56&&w/2097152%8=3&&w/1024%4=2)then(let r:=slotReg(p-1,s,k-1);if r=t then 32 else r)else 32
+partial def slotReg(p:u64,s:u64,k:u64):u64:=let w:=wordAt(p);let t:=w%32;let a:=insKind(w);if p<cell(209)||p=0||k=0 then 32 else if w-t=s||w-t=s+4194304 then t else if a=0||(w/4194304=996&&w/32%32=31)then slotReg(p-1,s,k-1)else if a=1 then(let r:=slotReg(p-1,s,k-1);if r=t then 32 else r)else 32
 partial def aE(b:u64,a:u64):u64:=if a>=16384 then movReg(b,a-16384)else if a>=4096&&a<8192 then emit(2432697312+(a-4096)*1024+b)else let s:=a%4096*128;let r:=slotReg(pc()-1,4177527776+s,64);if r<32 then movReg(b,r)else emit(4181722080+s+b)
 partial def aH(b:u64,a:u64):u64:=if a=4095 then movReg(0,b)else if a>=16384 then movReg(a-16384,b)else emit(4177527776+a*128+b)
 partial def cgCalleePairs(a:u64,b:u64,c:bool):u64:=if a>=b then 0 else let d:=emit((if c then 2843694003 else 2839499699)-a*63486);cgCalleePairs(a+1,b,c)
