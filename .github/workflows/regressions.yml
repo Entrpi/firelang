@@ -84,6 +84,7 @@ jobs:
           python -B bench/check_byte_masks.py
           python -B bench/check_hbench.py
           python -B bench/check_languages.py
+          python -B bench/check_source_limit.py
       - name: Runtime
         run: |
           python -B bench/check_os_fire.py
