@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import termios
 import time
@@ -611,6 +612,11 @@ def check_changes(agree):
     rng, passed = random.Random(8128), 0
     for kinds in ['s', 'i', 'n', 'si', 'sn', 'snc', 'a', 'sinca', 'o', 'sincao', 'c'] * 12:
         text = '[' + ','.join(sort_text(rng, kinds) for _ in range(rng.choice([0, 1, 2, 5, 11, 12, 13, 24, 40, 100, 300]))) + ']'
+        if sys.platform == 'darwin' and 'nan' in text:
+            # each nan is less than every other one for jq, so their order is that of the C library's qsort. fjq has the
+            # one of glibc everywhere, and only the first nan stays here.
+            at = text.index('nan') + 3
+            text = text[:at] + re.sub(r'\bnan\b', '0.7', text[at:])
         agree('sorting', ['-c', rng.choice(SORTS)], text.encode())
         passed += 1
     for _ in range(300):
@@ -893,6 +899,9 @@ def run_suite(candidate):
             ref = run_tool(ref_jq, args, work, env, stdin_data)
             cand = run_tool(candidate, args, work, env, stdin_data)
             if cut(stdin_data) and cand.returncode in (0, 5):
+                return
+            if ref.returncode < 0 <= cand.returncode:
+                print(f'note: this jq died of signal {-ref.returncode}: {label} {args!r}')
                 return
             got, want = (cand.returncode, cand.stdout, cand.stderr), (ref.returncode, ref.stdout, ref.stderr)
             # jq pads the program text in its message about a compile error
