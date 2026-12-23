@@ -40,7 +40,7 @@ sh tools/package_tools.sh dist/utilities
 (cd dist/utilities && shasum -a 256 -c SHA256SUMS)  # or sha256sum -c SHA256SUMS
 ```
 
-The packager runs `./firec build --release --target` for each of the five `examples/tools/pure/*.fire` programs on `macos-x64`, `macos-arm64`, `linux-x64`, `linux-x64-v3`, `linux-arm64`, `windows-x64` and `windows-arm64`. It writes seven native archives, `VERSION` and `SHA256SUMS`. There is no Go fallback. Of the two for x64 Linux, take `linux-x64-v3` on a CPU with AVX2 and BMI2 (2013 and later): it scans faster, but needs glibc 2.33 or later and stops with a message on an older CPU. `linux-x64` is static, runs everywhere and [starts sooner](../../docs/language.md#x86-64-v3), which matters more on small inputs.
+The packager runs `./firec build --release --target` for each of the five `examples/tools/pure/*.fire` programs on `macos-x64`, `macos-arm64`, `linux-x64`, `linux-x64-v3`, `linux-arm64`, `windows-x64` and `windows-arm64`. It writes seven native archives, `VERSION` and `SHA256SUMS`. There is no Go fallback. Of the two for x64 Linux, take `linux-x64-v3` on a CPU with AVX2 and BMI2 (2013 and later): it scans faster, and [on an older CPU](../../docs/language.md#x86-64-v3) it stops with a message and status 127. `linux-x64` runs everywhere. Both are static.
 
 On each target, extract the matching archive and run this command from the checkout, replacing `EXTRACTED_DIR` with the directory containing the binaries:
 

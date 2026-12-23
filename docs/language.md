@@ -337,13 +337,15 @@ Fire emits machine code directly. `zig cc` supplies the target linker, startup f
 | `macos-arm64` | Mach-O | Native Apple Silicon; C seed and self-rebuild |
 | `macos-x64` | Mach-O | Rosetta on Apple Silicon, not a physical Intel Mac |
 | `linux-x64` | ELF | Daytona x86-64 guest, glibc |
-| `linux-x64-v3` | ELF | x86-64 Linux host with AVX2, glibc 2.33 or later |
+| `linux-x64-v3` | ELF | x86-64 Linux host with AVX2; older CPUs in QEMU |
 | `linux-arm64` | ELF | ARM64 Linux VM, glibc |
 | `windows-x64` | COFF | Daytona x86-64 guest with app-local VC runtime |
 | `windows-arm64` | COFF | Cross-linked PE executables only; Windows ARM64 execution unverified |
 
 <a id="x86-64-v3"></a>
-**`linux-x64-v3`** is `linux-x64` for CPUs of the [x86-64-v3 level](https://gitlab.com/x86-psABIs/x86-64-ABI): AVX, AVX2, BMI1, BMI2, LZCNT, POPCNT and MOVBE, in most x86 CPUs since 2013. The byte scans, the byte masks and `byteCount` then use 32-byte vectors, and `ctz` is one `TZCNT`. Everything else is the same code. Pick it when you know the CPU, and `linux-x64` when you do not: a program contains one level, with no test at run time. The file says what it needs (`readelf -n`: `x86 ISA needed: x86-64-v3`), so on an older CPU the loader of glibc 2.33 or later stops with `CPU ISA level is lower than required` before the first instruction of the program. That check needs a loader, so these files are dynamically linked to glibc, also when Zig links them. An older glibc or another C library does not look at the note. The start of glibc has a price: it asks the CPU for its caches with `CPUID`, which virtual machines trap. In one such machine these programs started 0.8 ms later than static `linux-x64` ones, which is more than the wider vectors save on a few megabytes.
+**`linux-x64-v3`** is `linux-x64` for CPUs of the [x86-64-v3 level](https://gitlab.com/x86-psABIs/x86-64-ABI): AVX, AVX2, BMI1, BMI2, LZCNT, POPCNT and MOVBE, in most x86 CPUs since 2013. The byte scans, the byte masks and `byteCount` then use 32-byte vectors, and `ctz` is one `TZCNT`. Everything else is the same code. Pick it when you know the CPU, and `linux-x64` when you do not: a program contains one level. On a CPU that lacks one of these, or under a system that does not save the AVX registers, `main` writes one line to stderr and ends with status 127 before it runs any such instruction (`xCpu` in `bootstrap/xfunction.fire`, tested by `bench/check_cpu_level.py`). An object made with `--lib` has no `main` and so no test: the program that links it has to know the CPU. Zig links these programs like the `linux-x64` ones, static with musl. Without Zig, an x86-64 Linux host links them with its own C compiler and C library.
+
+The test costs two `CPUID` instructions. Virtual machines trap that instruction, for 9 µs each in one of them, where the test made a program start 0.01 to 0.02 ms later. A program linked to glibc started 0.7 to 0.9 ms later there, because the start of glibc runs many more of them: use Zig where start-up time matters.
 
 The table records backend checks, not certification of the current installers. The guest checks run the example, accept a valid proof, reject `broken.fire` and regenerate both objects byte-for-byte. They use prelinked compilers; they do not validate a fresh Windows installation or every library. The x64 Daytona checks exercise the compiler directly, not the 0.1.0 project commands.
 

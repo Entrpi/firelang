@@ -24,7 +24,8 @@ prover: every block and range needs a bounds proof, a count is at most the lengt
 its range, and neither can stand in a contract.
 
 Random loops mix masks, ctz, Bit operations, loads and conditions with up to four
-state words and four lets, and must give the same words as --lib-reference.
+state words and four lets. Half of them also count, call functions that scan or count,
+and use Float values. They must give the same words as --lib-reference.
 
 --mutations also builds compilers with one guard broken each and requires that
 the driver fails on them.
@@ -189,6 +190,13 @@ partial def shifts(w: u64, n: u64, a: u64) : u64 :=
   if n = 0 then a else shifts(Bit.add(w, w), n - 1, Bit.add(Bit.mul(a, 65), ctz(w)))
 partial def main(b: Bytes, c: u64, d: u64) : u64 := Bit.xor(go(b, 0, c, 0), shifts(d, 66, 0))
 '''),
+    # ctz and a shift by a variable, which needs rcx, in a function that stays in registers without a
+    # loop and is too large to be copied. rcx holds x for the System V ABI and p for the Windows one.
+    'ctz_call': ('u64,u64', 'c, d', '1', 'ref_ctz_call(c, d)', '''
+def low(p: u64, q: u64, r: u64, x: u64) : u64 := ''' + 'Bit.add(' * 9 + 'Bit.shr(x, Bit.and(q, 63))' + ''.join(
+    f', {t})' for t in ['ctz(x)', 'Bit.shl(p, Bit.and(r, 63))', 'ctz(p)', *(f'ctz(Bit.shl(x, {k}))' for k in range(1, 5)), 'p', 'x']) + '''
+partial def main(b: Bytes, c: u64, d: u64) : u64 := low(c, d, c, Bit.shl(d, 61))
+'''),
     # A mask that needs the register of t, which an earlier argument already names.
     'spill': ('u64,u64', 'c, d', '1', 'ref_spill(s, c, d)', f'''
 partial def go(x: u64, z: u64, n: u64, i: u64, b: Bytes, w: u64, y: u64) : u64 :=
@@ -327,6 +335,8 @@ REJECT = {
     'count past the end': (SPAN, 'def main(b: Bytes, i: u64, stop: u64) : u64 requires i <= stop := byteCount(b, i, stop, 1)'),
     'count one past the end': (SPAN, 'def main(b: MutBytes) : u64 requires byteLen(b) < 9 := byteCount(b, 0, byteLen(b) + 1, 1)'),
     'count from behind': (SPAN, 'def main(b: Bytes, i: u64, stop: u64) : u64 requires stop <= byteLen(b) := byteCount(b, i, stop, 1)'),
+    'count as an index at the end': ('cannot prove byte slice index < length', 'def main(b: Bytes) : u64 requires byteLen(b) >= 1 := byteGet(b, byteCount(b, 0, byteLen(b), 1))'),
+    'count to a stop that wraps': (SPAN, 'def main(b: Bytes, i: u64) : u64 := byteCount(b, Bit.sub(i, 1), i, 1)'),
     'count in a contract': ('byte masks and counts cannot be used in contracts or theorems',
                             'def main(b: Bytes) : u64 ensures result = byteCount(b, 0, byteLen(b), 1) := 0'),
     'count in words': ('byte masks and counts require Bytes or MutBytes', 'def main(w: Words) : u64 := byteCount(w, 0, 0, 1)'),
@@ -526,6 +536,11 @@ static u64 ref_ctz(const Slice *s, u64 c, u64 d) {
   for (int k = 0; k < 66; k++, d += d) b = b * 65 + ref_ct(d);
   return a ^ b;
 }
+static u64 ref_ctz_call(u64 p, u64 q) {
+  u64 x = q << 61, n = (x >> (q & 63)) + ref_ct(x) + (p << (p & 63)) + ref_ct(p) + p + x;
+  for (int k = 1; k < 5; k++) n += ref_ct(x << k);
+  return n;
+}
 static u64 ref_spill(const Slice *s, u64 c, u64 d) {
   u64 x = d, z = 7, w = c;
   for (u64 i = 0, n = 99; n && has(s, i); i += 64, n--) {
@@ -718,19 +733,37 @@ class WideError(AssertionError):
 
 
 def check_wide(obj):
-    """No SSE instruction, call or return from the first 32-byte one to VZEROUPPER, in layout order.
+    """On no path does an SSE instruction, a call or a return follow a 32-byte instruction without VZEROUPPER between.
     A CPU that saves and restores all upper halves there loses about 70 cycles each time."""
     objdump = shutil.which('objdump') or shutil.which('llvm-objdump')
     if not objdump:
         return
-    wide, text = False, subprocess.run([objdump, '-d', '--no-show-raw-insn', str(obj)], capture_output=True, text=True, check=True).stdout
-    for op, args in re.findall(r'^ *[0-9a-f]+:\s+(\S+)(.*)$', text, re.M):
-        if op == 'vzeroupper':
-            wide = False
-        elif 'ymm' in args:
-            wide = True
-        elif wide and ('xmm' in args and op[0] != 'v' or op.startswith(('ret', 'call'))):
-            raise WideError(f'{obj.name}: {op}{args} before vzeroupper')
+    text = subprocess.run([objdump, '-d', '--no-show-raw-insn', str(obj)], capture_output=True, text=True, check=True).stdout
+    code = [(int(a, 16), op, args) for a, op, args in re.findall(r'^ *([0-9a-f]+):\s+(\S+)(.*)$', text, re.M)]
+    at, seen = {a: k for k, (a, _, _) in enumerate(code)}, set()
+    target = [int(m[1], 16) if (m := re.match(r'\s*(?:0x)?([0-9a-f]+)\b', args)) and op[0] in 'jc' else None for _, op, args in code]
+    # Functions start at 0, at a symbol and where a call goes.
+    starts = {0, *(int(a, 16) for a in re.findall(r'^([0-9a-f]+) <', text, re.M)),
+              *(t for t, (_, op, _) in zip(target, code) if op.startswith('call') and t is not None)}
+    todo = [(at[a], False) for a in starts if a in at]
+    while todo:
+        k, wide = todo.pop()
+        while k < len(code) and (k, wide) not in seen:
+            seen.add((k, wide))
+            _, op, args = code[k]
+            if op == 'vzeroupper':
+                wide = False
+            elif 'ymm' in args:
+                wide = True
+            elif wide and ('xmm' in args and op[0] != 'v' or op.startswith(('ret', 'call'))):
+                raise WideError(f'{obj.name}: {op}{args} before vzeroupper')
+            if op.startswith('ret'):
+                break
+            if op[0] == 'j':
+                todo.append((at[target[k]], wide))
+            if op.startswith('jmp'):
+                break
+            k += 1
 
 
 def build(firec, work, variant, names):
@@ -745,7 +778,8 @@ def build(firec, work, variant, names):
             print('SKIP --system-scalar (needs objcopy)')
             names.pop(), objs.pop()
         else:
-            subprocess.run([objcopy, '--redefine-sym', 'main=sys_scalar', str(objs[1])], check=True)
+            u = '_' if target.startswith('macos') else ''  # Mach-O names start with an underscore
+            subprocess.run([objcopy, '--redefine-sym', f'{u}main={u}sys_scalar', str(objs[1])], check=True)
     else:
         sources = {n: KERNELS[n][1] for n in names} | {n: m[4] for n, m in (MASKS | COUNTS).items() if (target, n) != ('windows-x64', 'push')}
         objs = [compile_obj(firec, work, f'{tag}-{n}', src, [f'--{target}', form, f'k_{n}']) for n, src in sources.items()]
@@ -825,7 +859,16 @@ MUTATIONS = [
     ('xbytes.fire', 'a3(72,131,200)+a7(31)', 'a3(72,131,200)+a7(63)', 'linux-x64-v3'),
     ('xbytes.fire', 'aX(10,11,64)+xbBi', 'aX(10,11,63)+xbBi', 'linux-x64-v3'),
     ('xbytes.fire', 'let a:=a3(197,248,119);put(10,0)', 'put(10,0)', 'linux-x64-v3'),
+    # Each VZEROUPPER by itself: behind a mask, a scan and a count.
+    ('xbytes.fire', 'if cell(10)=1 then xbVz()else 0', 'if cell(10)=1 then put(10,0)else 0', 'linux-x64-v3'),
+    ('xbytes.fire', 'cell(d+2))+xbVz();j)', 'cell(d+2))+put(10,0);j)', 'linux-x64-v3'),
+    ('xbytes.fire', 'aS(y)+xbVz()', 'aS(y)+put(10,0)', 'linux-x64-v3'),
     ('xbytes.fire', 'a7(243)+aN(188,r,q)else', 'aN(188,r,q)else', 'linux-x64-v3'),
+    # rcx holds a parameter in a small function: the temporary of ctz, the distance of a shift.
+    ('xscalar.fire', 'then xbTz(0,0,2)else', 'then 0 else', 'linux-x64-v3'),
+    ('xscalar.fire', 'then xbTz(0,0,2)else', 'then xbTz(0,0,1)else', 'native'),
+    ('xscalar.fire', 'if d then a3(72,137,209)else 0 else', '0 else', 'native'),
+    ('xscalar.fire', 'if d then a3(72,137,209)else 0 else', '0 else', 'linux-x64-v3'),
     # byteCount: rounds before a lane wraps, what is left, the first and last sums.
     ('xbytes.fire', 'bF(0,63)', 'bF(0,64)', 'native'),
     ('xbytes.fire', 'bF(0,63)', 'bF(0,64)', 'linux-x64-v3'),
@@ -863,13 +906,26 @@ CONSTANTS = [0, 1, 2, 3, 5, 7, 8, 9, 10, 32, 63, 64, 127, 128, 129, 255, 256, 40
              2**32 - 1, 2**32, 2**63, 2**64 - 2, 2**64 - 1, 0x5555555555555555]
 
 
-def random_expr(r, names, depth):
+# Calls that random loops make: each uses vector registers, and scan returns early.
+HELPERS = f'''partial def scan(b: Bytes, i: u64, stop: u64, c: u64) : u64 :=
+  if i >= stop || i >= byteLen(b) then stop else
+  if byteGet(b, i) = c then i else scan(b, i + 1, stop, c)
+def block(b: Bytes, i: u64, c: u64) : u64 {HAS_BLOCK} := byteCount(b, i, i + 61, c)
+'''
+
+
+def random_expr(r, names, depth, calls):
     if depth == 0 or r.random() < .15:
         return r.choice(names) if r.random() < .75 else str(r.choice(CONSTANTS))
 
     def sub():
-        return random_expr(r, names, depth - 1)
+        return random_expr(r, names, depth - 1, calls)
     kind = r.randrange(17)
+    if calls and r.random() < .25:
+        x = r.choice(names)
+        return r.choice([f'scan(b, {r.choice(["i", "0", x])}, {r.choice(["byteLen(b)", x])}, {sub()})', f'block(b, i, {sub()})',
+                         f'byteCount(b, {r.choice(["i, byteLen(b)", "0, i", f"i, i + {r.randrange(65)}"])}, {sub()})',
+                         f'Float.add(Float.fromI64(Bit.and({sub()}, 65535)), Float.mul(Float.fromI64(Bit.and({x}, 255)), 4602678819172646912))'])
     if kind < 6:
         op = ['and', 'or', 'xor', 'add', 'sub', 'mul'][kind]
         return f'Bit.{op}({sub()}, {r.choice(CONSTANTS) if r.random() < .4 else sub()})'
@@ -891,25 +947,26 @@ def random_expr(r, names, depth):
 
 def random_loop(seed):
     r = random.Random(seed)
+    calls = r.random() < .5
     state = [f'x{k}' for k in range(r.randrange(1, 5))]
     params = [('b', 'Bytes'), ('i', 'u64'), ('n', 'u64')] + [(x, 'u64') for x in state]
     r.shuffle(params)
     names, lets, step = state + ['i', 'n'], '', r.choice([1, 8, 13, 64])
     for k in range(r.randrange(5)):
-        lets += f'  let t{k} := {random_expr(r, names, r.randrange(1, 4))};\n'
+        lets += f'  let t{k} := {random_expr(r, names, r.randrange(1, 4), calls)};\n'
         names = names + [f't{k}'] * 2
 
     def call():
-        new = {'b': 'b', 'i': f'i + {step}', 'n': 'n - 1'} | {x: random_expr(r, names, r.randrange(1, 4)) for x in state}
+        new = {'b': 'b', 'i': f'i + {step}', 'n': 'n - 1'} | {x: random_expr(r, names, r.randrange(1, 4), calls) for x in state}
         return f'go({", ".join(new[p] for p, _ in params)})'
     body = call()
     if r.random() < .4:
-        body = f'if {random_expr(r, names, 2)} {r.choice(["<", "=", "!="])} {random_expr(r, names, 1)} then {body} else {call()}'
+        body = f'if {random_expr(r, names, 2, calls)} {r.choice(["<", "=", "!="])} {random_expr(r, names, 1, calls)} then {body} else {call()}'
     result = state[0]
     for k, x in enumerate(state[1:]):
         result = f'Bit.xor({result}, Bit.mul({x}, {2 * k + 3}))'
     first = {'b': 'b', 'i': '0', 'n': 'n'} | dict(zip(state, ['c', 'd', 'Bit.xor(c, d)', '7']))
-    return (f'partial def go({", ".join(f"{p}: {t}" for p, t in params)}) : u64 :=\n'
+    return (HELPERS * calls + f'partial def go({", ".join(f"{p}: {t}" for p, t in params)}) : u64 :=\n'
             f'  if n = 0 || {DONE} then {result} else\n{lets}  {body}\n'
             f'partial def main(b: Bytes, n: u64, c: u64, d: u64) : u64 := go({", ".join(first[p] for p, _ in params)})\n')
 
@@ -948,6 +1005,8 @@ def random_loops(firec, work, todo, first, count):
     runs = [v for v in todo if v[0].startswith('reference')] + [v for v in todo if v[2] == '--lib' and v[1] != 'windows-x64']
     for label, target, form, cc, launch, _ in runs:
         objs = [compile_obj(firec, work, f'random-{k}', src, [f'--{target}', form, f'k_{k}']) for k, src in programs.items()]
+        for obj in objs if target.endswith('-v3') else []:
+            check_wide(obj)
         subprocess.run([*cc, '-O1', str(work / 'random.c'), *map(str, objs), '-o', str(work / 'random')], check=True)
         got = subprocess.run([*launch, str(work / 'random')], capture_output=True, text=True, check=True).stdout.split()
         assert len(got) == count, label

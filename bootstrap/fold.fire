@@ -26,14 +26,14 @@ partial def foldOk(e:u64,w:bool):bool:=if e=0 then true else let o:=cell(e);let 
 partial def Zq(p:u64):u64:=if p=0 then 0 else let a:=alloc(2);let v:=put(a,cell(p+3));let b:=put(a+1,Zq(cell(p+2)));a
 partial def Z8(p:u64,a:u64):u64:=if p=0 then 0 else let v:=put(p+3,cell(a));Z8(cell(p+2),cell(a+1))
 -- Helpers may also branch, bind, and read or write bytes. foldSmall counts down n
--- nodes and rejects calls, heap buffers and nats; a ByteBuf must move out of the
+-- nodes and rejects calls, byteCount, heap buffers and nats; a ByteBuf must move out of the
 -- helper on every path, so nothing is dropped at its end. Constants and variables
 -- replace their parameter. If the body is arithmetic (foldPure) and no argument
 -- writes (foldOk), so does a length or an argument that is used at most once. Every
 -- other argument becomes a let, so each is evaluated once and in order.
 -- cell(297) counts the nodes on one path through the caller: cgPlan needs a slot
 -- for each, and a frame has 4080 bytes.
-partial def foldSmall(e:u64,n:u64,d:u64):u64:=if e=0||n=0 then n else let a:=cell(e);let t:=cell(e+6);let k:=cell(e+8);if a=4||(a>=23&&a<=42)||a=127&&(k=8||k=9||k>13||aO()&&(k=2||k=3||k=12))||t=0||t=3||t=4||(t>2&&t!=12&&a!=5)||a=6 then 0 else foldSmall(cell(e+5),foldSmall(cell(e+4),foldSmall(cell(e+3),foldSmall(cell(e+2),n-1,d),d),d),d)
+partial def foldSmall(e:u64,n:u64,d:u64):u64:=if e=0||n=0 then n else let a:=cell(e);let t:=cell(e+6);let k:=cell(e+8);if a=4||(a>=23&&a<=42)||a=127&&(k=8||k=9||k>13||aO()&&(k=2||k=3||k=12))||t=0||t=3||t=4||(t>2&&t!=12&&a!=5)||a=6||a=156 then 0 else foldSmall(cell(e+5),foldSmall(cell(e+4),foldSmall(cell(e+3),foldSmall(cell(e+2),n-1,d),d),d),d)
 partial def foldLets(p:u64,c:u64,m:u64,d:u64,s:bool):u64:=if p=0 then foldCopy(cell(d+6),m,false,cell(d+2))else let n:=cell(c+5);let a:=cell(c);if a<=3||a=5||s&&(y3(c)||y0(cell(d+6),p)<2)then(let b:=put(p+3,c);foldLets(cell(p+2),n,m,d,s))else let e:=if m=0 then alloc(14)else m;let v:=alloc(14);let f:=put(v,5)+put(v+1,cell(p))+put(v+6,cell(p+1))+put(v+7,e);let g:=put(p+3,v);let h:=put(c+5,0);let i:=put(e+3,foldLets(cell(p+2),n,0,d,s));let j:=put(e,7)+put(e+1,cell(p))+put(e+2,c)+put(e+6,cell(d+3))+put(e+7,0);e
 partial def foldSize(e:u64):u64:=Z4(cell(e+4),Z4(cell(e+3),Z4(cell(e+2),0)))
 partial def foldHelper(e:u64,d:u64):bool:=let p:=cell(d+2);let n:=foldSmall(cell(d+6),32,d);let r:=32-n+cell(d+8);if n=0||(cell(d+3)>2&&cell(d+3)!=12)||cell(d+16)!=0||cgHasOwnerDrop(p)||cgHasNat(p)||cell(297)+r>340 then false else let f:=Zq(p);let a:=foldSize(e);let g:=foldLets(p,cell(e+2),e,d,foldPure(cell(d+6))&&foldOk(cell(e+2),true));let h:=Z8(p,f);let i:=put(297,cell(297)+foldSize(e)-a);true

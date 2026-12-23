@@ -8,6 +8,9 @@ went wrong, with the same function written in C:
   nested Float subtraction, an index evaluated between two Float loads (ARM64)
   a store inside the index or value of a store whose result is unused (ARM64)
   a let that moves to an XMM register in code a jump can skip (x64)
+  a let that such a register holds as operand of % or of an overflow test (x64)
+  a let without a register because its uses looked like a bit test (x64)
+  the scan for zero bits, used for loops that only look like it (x64, ARM64)
   the `n < j` overflow test of `let n := j + step` at the end of a loop (x64)
 SHAPES are loops with seven words, three slices and masks in every position of a
 condition. They have no C form: --lib-reference on x64, which has no register
@@ -17,7 +20,8 @@ Each program runs on slices that end before a guard page or start after one; the
 bytes of the MutBytes are compared too. Targets: native, linux-x64-v3, linux-arm64 under
 qemu and windows-x64 with ms_abi when the host can run them.
 
---mutations also builds a compiler without each fix and requires a wrong answer.
+--mutations also builds a compiler without each fix and requires a wrong answer, on x64 from
+linux-x64-v3 too when the CPU has it.
 """
 from pathlib import Path
 import argparse
@@ -31,6 +35,50 @@ ROOT = Path(__file__).resolve().parents[1]
 MAIN = 'partial def main(a: Bytes, b: Bytes, m: MutBytes, n: u64, p: u64, q: u64, f: u64, g: u64) : u64 := '
 ONE, TWO, HALF, MINUS = 4607182418800017408, 4611686018427387904, 4602678819172646912, 13830554455654793216
 DONE = 'n = 0 || byteLen(b) < 64'
+
+
+def bits(step='1', shift='j', index='k', limit='k >= byteLen(b)'):
+    """Count the zero bits of b that a scan by bytes would count, with one detail changed."""
+    c = limit.replace('byteLen(b)', 'b->n')
+    return f'''
+partial def go(b: Bytes, j: u64, n: u64, c: u64, z: u64) : u64 :=
+  if j > n then c else
+  let k := Bit.shr(j, 3);
+  let t := if {limit} then 1 else Bit.and(Bit.shr(byteGet(b, {index}), Bit.and({shift}, 7)), 1);
+  if t = 0 then go(b, Bit.add(j, {step}), n, Bit.add(c, 1), z) else go(b, Bit.add(j, {step}), n, c, z)
+{MAIN}go(b, 0, Bit.mul(n, 9), 0, Bit.and(p, 1))''', f'''
+  u64 c = 0, z = p & 1;
+  for (u64 j = 0; j <= n * 9; j += {step}) {{ u64 k = j / 8; c += !(z * 0 + ({c}) || b->p[{index}] >> {shift} % 8 & 1); }}
+  return c;'''
+
+
+def crowded(use, c, v=('Bit.and(n, 63)', 'n & 63'), test=''):
+    """v and w, then so many lets that they lose their registers, then z := use."""
+    lets = [f'Bit.xor(Bit.mul(x, {2 * k + 3}), Bit.shr(x, {k + 1}))' for k in range(7)]
+    mix = 'x'
+    for k in range(7):
+        mix = f'Bit.add(Bit.mul({mix}, 31), t{k})'
+    body = ''.join(f'  let t{k} := {e};\n' for k, e in enumerate(lets))
+    return f'''
+partial def go(n: u64, x: u64, l: u64) : u64
+  requires l < 1000
+:=
+  if n = 0 then x else
+  let w := l + 64;
+  let v := {v[0]};
+{body}  let z := {use};
+  {test}
+  go(Bit.sub(n, 1), Bit.xor(z, {mix}), l)
+{MAIN}go(Bit.and(n, 31), Bit.xor(p, q), Bit.and(q, 511))''', f'''
+  u64 x = p ^ q, w = (q & 511) + 64;
+  for (n &= 31; n; n--) {{
+    u64 v = {v[1]}, z = {c}, y = x;
+    {'if (z < v) return 0;' if test else ''}
+    for (u64 k = 0; k < 7; k++) y = y * 31 + (x * (2 * k + 3) ^ x >> k + 1);
+    x = z ^ y ^ w * 0;
+  }}
+  return x;'''
+
 
 # name -> (Fire, statements of the C function, which returns a word)
 PROGRAMS = {
@@ -342,6 +390,47 @@ partial def go(m: MutBytes, a: Bytes, x: u64, y: u64, j: u64, n: u64, s: u64) : 
   u64 j = 0;
   for (; j < n && j < 20; j++) { u64 v = U(D(load(m, j * 8)) + 2 * D(load(a, j * 8))); memcpy(m->p + j * 8, &v, 8); }
   return j * 8 ^ j;'''),
+    # The scan is only for a j that grows by one and tests bit j of byte j / 8 below byteLen(b).
+    'bit_scan_step': bits(step='2'),
+    'bit_scan_shift': bits(shift='c'),
+    'bit_scan_index': bits(index='k / 2'),
+    'bit_scan_limit': bits(limit='k >= byteLen(b) || c > 5'),
+    'bit_scan_bound': bits(limit='j >= byteLen(b)'),
+    # k has no register when it is only the index of a byteSet that becomes a BTS. These need it.
+    'bit_byte': (f'''
+partial def go(b: Bytes, j: u64, n: u64, c: u64) : u64 :=
+  if j >= n || Bit.shr(j, 3) >= byteLen(b) then c else
+  let k := Bit.shr(j, 3);
+  go(b, Bit.add(j, 1), n, Bit.add(Bit.mul(c, 31), byteGet(b, k)))
+{MAIN}go(b, 0, n, 1)''', '''
+  u64 c = 1;
+  for (u64 j = 0; j < n && j / 8 < b->n; j++) c = c * 31 + b->p[j / 8];
+  return c;'''),
+    'bit_store_byte': (f'''
+partial def go(m: MutBytes, j: u64, n: u64, c: u64) : u64 :=
+  if j >= n || Bit.shr(j, 3) >= byteLen(m) then c else
+  let k := Bit.shr(j, 3);
+  let w := byteSet(m, k, Bit.and(c, 255));
+  go(m, Bit.add(j, 1), n, Bit.add(Bit.mul(c, 31), j))
+{MAIN}go(m, 0, n, 1)''', '''
+  u64 c = 1;
+  for (u64 j = 0; j < n && j / 8 < m->n; j++) { m->p[j / 8] = c; c = c * 31 + j; }
+  return c;'''),
+    'bit_set_from': (f'''
+partial def go(m: MutBytes, j: u64, n: u64, c: u64) : u64 :=
+  if j >= n || Bit.shr(j, 3) >= byteLen(m) then c else
+  let w := byteSet(m, Bit.shr(j, 3), Bit.or(byteGet(m, 0), Bit.shl(1, Bit.and(j, 7))));
+  go(m, Bit.add(j, 3), n, Bit.add(Bit.mul(c, 31), j))
+{MAIN}go(m, 0, n, 1)''', '''
+  u64 c = 1;
+  for (u64 j = 0; j < n && j / 8 < m->n; j += 3) { m->p[j / 8] = m->p[0] | 1 << j % 8; c = c * 31 + j; }
+  return c;'''),
+    # v has moved to an XMM register when each operation uses it.
+    'moved_mod': crowded('v % 4294967296', 'v & 0xffffffff', v=('Bit.shr(x, 7)', 'x >> 7')),
+    'moved_mod_sum': crowded('(v + v) % 4294967296', '2 * v & 0xffffffff'),
+    'moved_mod_next': crowded('(v + 1) % w', '(v + 1) % w'),
+    'moved_mod_once': crowded('(v + 60) % w', '(v + 60) % w'),
+    'moved_wrap': crowded('Bit.add(x, v)', 'x + v', test='if z < v then 0 else'),
 }
 
 # Three slices, two counters and two words, with a let that can lose its register.
@@ -503,6 +592,21 @@ MUTATIONS = [
     ('xloop.fire', '(W0=e||xlFL(W0,e,J)!=32)&&xlEp(e,J)', 'xlEp(e,J)', 'native', 'bit_scan'),
     ('xloop.fire', 'let cg:=aN(59,g,i);let jh:=xPatch(a9(134),P0)', 'let jh:=xPatch(a9(233),j)', 'native', 'bit_scan_end'),
     ('loop.fire', 'if e!=cell(d+6)||cell(c)!=19', 'if r>=16||cell(c)!=19', 'linux-arm64', 'bit_scan_guard'),
+    ('loop.fire', '||!loopSameP(cell(b+2),j)||', '||', 'native', 'bit_scan_shift'),
+    ('loop.fire', '||cell(lUf(cell(cell(g+2)+5))+2)!=j||', '||', 'native', 'bit_scan_index'),
+    ('loop.fire', '||cell(c)!=20||cell(lUf(cell(c+2))+2)!=j||(cell(l)!=81&&cell(l)!=84)||!loopSameP(cell(l+2),cell(g+2))then', ' then', 'native', 'bit_scan_limit'),
+    ('loop.fire', '||cell(lUf(cell(c+2))+2)!=j||', '||', 'linux-arm64', 'bit_scan_bound'),
+    ('loop.fire', 'p=k then(if lInc(ya,p)&&lInc(na,p)then', 'p=k then(if true then', 'linux-arm64', 'bit_scan_step'),
+    ('xloop.fire', 'p=e then(if lInc(c,p)&&lInc(d,p)then', 'p=e then(if true then', 'native', 'bit_scan_step'),
+    ('xloop.fire', 'if a=5 then xl7(e)!=r else if k=0', 'if a=5 then k=1||xl7(e)!=r else if k=0', 'native', 'bit_byte'),
+    ('xloop.fire', '=12 then xlBtsIdx(xl5(o),b,o)else 0', '=12 then b else 0', 'native', 'bit_store_byte'),
+    ('xloop.fire', '&&xlSR(xlShr3(xl5(xl2(g))),f)then j', 'then j', 'native', 'bit_set_from'),
+    ('xloop.fire', 'xlDivMod(e,i,true))else let a:=xlAG(aT(p,i),i);', 'xlDivMod(e,i,true))else let a:=aT(p,i);', 'native', 'moved_mod'),
+    ('xloop.fire', 'let a:=xlAG(aT(loopLow(xl2(p)),i),i);', 'let a:=aT(loopLow(xl2(p)),i);', 'native', 'moved_mod_sum'),
+    ('xloop.fire', 'loopLow(xl3(p)),xlN(i,a),1)', 'loopLow(xl3(p)),xlN(i,a),0)', 'native', 'moved_mod_sum'),
+    ('xloop.fire', '&&s!=32&&xlR(c)<16 then', '&&s!=32 then', 'native', 'moved_mod_next'),
+    ('xloop.fire', 'cell(q)=5&&xlR(q)<16&&s!=32', 'cell(q)=5&&s!=32', 'native', 'moved_mod_once'),
+    ('xloop.fire', 'if p>15||aQ(', 'if p=32||aQ(', 'native', 'moved_wrap'),
 ]
 
 
@@ -544,13 +648,16 @@ def main() -> int:
                 if not run or kind not in sets:
                     print(f'SKIP mutation in {file} ({where} cannot run here)')
                     continue
+                if run[0][1] == 'linux-x64':  # linux-x64-v3 has other scans, masks and ctz in the same loops
+                    run = run[:1] + [v for v in todo if v[1] == 'linux-x64-v3' and v[2] == '--lib']
                 broken = masks.mutant(firec, work, files, file, old, new)
                 picked = [k for k, n in enumerate(sets[kind][0]) if n.startswith(name)]
                 names, sources = list(sets[kind][0]), list(sets[kind][0].values())
                 lines = [' '.join([str(picked.index(int(x.split()[0]))), *x.split()[1:]]) for x in want[kind] if int(x.split()[0]) in picked]
-                bad = difference(build(broken, work, run[0], [sources[k] for k in picked]), lines, [names[k] for k in picked])
-                assert bad, f'NOT CAUGHT in {file}: {old!r} -> {new!r}'
-                print(f'CAUGHT {file}: {new!r}: {bad}', flush=True)
+                for v in run:
+                    bad = difference(build(broken, work, v, [sources[k] for k in picked]), lines, [names[k] for k in picked])
+                    assert bad, f'NOT CAUGHT on {v[0]} in {file}: {old!r} -> {new!r}'
+                    print(f'CAUGHT {v[0]} {file}: {new!r}: {bad}', flush=True)
     print('OK live values in register loops')
     return 0
 
