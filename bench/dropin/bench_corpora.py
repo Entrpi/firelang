@@ -10,6 +10,7 @@ JSON and flight records, from a few MB up to 100 MB and 150,000 files.
 
 Two disjoint splits (AGENTS.md rule 6). Tune on `dev`. `held` is for
 publishing: it shares no file with `dev` and asks different questions of it.
+Its queries are in held_out.py, which nobody who tunes the tools may open.
 Every timed run must first produce the same bytes as the host reference.
 Sorting unordered output is the only normalization. Nothing is rewritten.
 """
@@ -229,9 +230,16 @@ def build(split, root, dl):
 
 def workloads(split, threads):
     """(tool, name, fire args, blood args, reference argv, sorted?) for one split."""
-    held = split == 'held'
     j = str(threads)
     out = []
+    held = None
+    if split == 'held':
+        from held_out import queries
+        held = queries()
+
+    def ask(key, dev):
+        """What `dev` asks, or its held-out counterpart."""
+        return held[key] if held else dev
 
     def add(tool, name, fire, ref, blood=None, unordered=False):
         out.append(dict(tool=tool, name=name, fire=fire, blood=blood or fire, ref=ref, sort=unordered))
@@ -239,18 +247,16 @@ def workloads(split, threads):
     def awk(name, args, **kw):
         add('fawk', 'awk-' + name, args, ['awk', *args], **kw)
 
-    csv_n, csv_key, csv_a, csv_b = (('$16', '$10', '$1', '$14') if held else ('$2', '$1', '$3', '$2'))
+    csv_n, csv_key, csv_a, csv_b = ask('csv', ('$2', '$1', '$3', '$2'))
     awk('csv-sum', ['-F,', f'{{ s += {csv_n} }} END {{ printf "%.3f\\n", s }}', 'table.csv'])
     awk('csv-project', ['-F,', f'{{ print {csv_a}, {csv_b} }}', 'table.csv'])
     awk('csv-group', ['-F,', f'{{ n[{csv_key}]++; s[{csv_key}] += {csv_n} }} END {{ for (k in n) print k, n[k], s[k] / n[k] }}',
                       'table.csv'], unordered=True)
     awk('print-first', ['{ print $1 }', 'contents.txt'])
     awk('count-key', ['{ c[$NF]++ } END { for (k in c) print c[k], k }', 'contents.txt'], unordered=True)
-    awk('regex-filter', [r'/\/(doc|man)\/.*\.(gz|html)[ \t]/ { n++ } END { print n }' if held else
-                         r'/lib\/.*\.so(\.[0-9]+)+/ { n++ } END { print n }', 'contents.txt'])
-    awk('literal-filter', ['/python3/ { print $2 }' if held else '/firmware/ { print $2 }', 'contents.txt'])
-    awk('tsv-where', ['-F\t', '$4 > 20000 && $3 ~ /^(universe\\/)?(devel|libs)$/ { print $1, $5 }' if held else
-                      '$4 > 10000 && $3 != "universe/libs" { print $1, $4 }', 'packages.tsv'])
+    awk('regex-filter', [ask('regex-filter', r'/lib\/.*\.so(\.[0-9]+)+/ { n++ } END { print n }'), 'contents.txt'])
+    awk('literal-filter', [ask('literal-filter', '/firmware/ { print $2 }'), 'contents.txt'])
+    awk('tsv-where', ['-F\t', ask('tsv-where', '$4 > 10000 && $3 != "universe/libs" { print $1, $4 }'), 'packages.tsv'])
     awk('gsub', ['-F\t', '{ gsub(/[0-9]+/, "#", $3); print $3 }', 'access.tsv'])
     awk('log-stats', ['-F\t', '$4 >= 400 { e[$4]++; if ($5 != "-") b += $5; if ($6 > m) m = $6 } '
                       'END { for (k in e) print k, e[k]; print b, m }', 'access.tsv'], unordered=True)
@@ -276,15 +282,15 @@ def workloads(split, threads):
         rg = ['--no-config', '-j', j, *rg]
         add('fgrep', 'grep-' + name, fire, ['rg', *rg], blood=rg, unordered=unordered)
 
-    lit, rare = ('return nullptr;', 'getOrInsertFunction') if held else ('return nil', 'runtime.gopark')
+    lit, rare = ask('literals', ('return nil', 'runtime.gopark'))
     grep('common-count', ['-c', '-F', lit, 'source.txt'], ['-c', '-F', lit, 'source.txt'])
     grep('common-lines', ['-n', '-F', lit, 'source.txt'], ['-n', '-F', lit, 'source.txt'])
     grep('rare', ['-n', '-F', rare, 'source.txt'], ['-n', '-F', rare, 'source.txt'])
     grep('ignore-case', ['-c', '-i', 'license', 'packages.txt'], ['-c', '-i', 'license', 'packages.txt'])
     grep('word', ['-c', '-w', 'data', 'packages.txt'], ['-c', '-w', 'data', 'packages.txt'])
-    alt = 'llvm|clang|libc\\+\\+' if held else 'django|numpy|scipy'
+    alt = ask('alternation', 'django|numpy|scipy')
     grep('alternation', ['-c', '-E', alt, 'packages.txt'], ['-c', alt, 'packages.txt'])
-    rx = r'std::[a-z_]+<[A-Za-z]+>' if held else r'func \([a-z]+ \*?[A-Z][A-Za-z]*\) [A-Z]'
+    rx = ask('regex', r'func \([a-z]+ \*?[A-Z][A-Za-z]*\) [A-Z]')
     grep('regex', ['-c', '-E', rx, 'source.txt'], ['-c', rx, 'source.txt'])
     grep('regex-noliteral', ['-c', '-E', r'[a-z]+_[0-9]+\.[a-z]+[[:space:]]', 'contents.txt'],
          ['-c', r'[a-z]+_[0-9]+\.[a-z]+[[:space:]]', 'contents.txt'])
@@ -301,10 +307,10 @@ def workloads(split, threads):
 
     fd('default', ['.', 'tree'])
     fd('unrestricted', ['-u', '.', 'tree'])
-    fd('extension', ['-H', '-I', '-e', 'll' if held else 'go', '.', 'tree'])
+    fd('extension', ['-H', '-I', '-e', ask('extension', 'go'), '.', 'tree'])
     fd('symlinks', ['-H', '-I', '-t', 'l', '.', 'tree'])
-    fd('regex', [r'[0-9]\.cpp$' if held else r'_test\.(go|py)$', 'tree'])
-    fd('glob', ['-g', '*Info*.td' if held else 'z*_linux_*.go', 'tree'])
+    fd('regex', [ask('fd-regex', r'_test\.(go|py)$'), 'tree'])
+    fd('glob', ['-g', ask('glob', 'z*_linux_*.go'), 'tree'])
     fd('type-depth', ['-t', 'd', '-d', '4', '.', 'tree'])
 
     def du(name, args):
