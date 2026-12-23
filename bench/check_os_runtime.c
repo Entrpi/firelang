@@ -622,7 +622,7 @@ static void test_wave3a_os(const char *root) {
     /* 0-byte regular file */
     efd = expect_ok(fire_os_open(&fb_empty, FIRE_O_RDONLY, 0));
     FireByteBuf *eb = (FireByteBuf *)(uintptr_t)expect_ok(fire_os_map_file(efd));
-    CHECK(eb->len == 0 && eb->error == 0 && (eb->cap == 0 ? eb->data == NULL : eb->data != NULL));
+    CHECK(eb->len == 0 && eb->error == 0 && (eb->room == 0 ? eb->data == NULL : eb->data != NULL));
     CHECK(fire_os_buf_free(eb) == 0 && fire_os_close(efd) == 0);
 
     /* Pipe + dir + bad fd fallbacks */
