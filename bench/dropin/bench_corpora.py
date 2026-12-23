@@ -366,7 +366,7 @@ def digest(path, unordered):
 def run(args):
     cwd = args.root / args.split
     manifest = json.loads((cwd / 'manifest.json').read_text())
-    env = {**os.environ, 'LC_ALL': 'C', 'NO_COLOR': '1'}
+    env = {**os.environ, 'LC_ALL': args.locale, 'NO_COLOR': '1'}
     for k in ('GREP_OPTIONS', 'JQ_COLORS', 'POSIXLY_CORRECT', 'BLOCKSIZE', 'BLOCK_SIZE', 'DU_BLOCK_SIZE'):
         env.pop(k, None)
     scratch = Path('/dev/shm') if Path('/dev/shm').is_dir() else None
@@ -459,6 +459,7 @@ def main():
     r.add_argument('--budget', type=float, default=6, help='seconds per workload; at least 3 rounds always run')
     r.add_argument('--tools', help='comma list of fgrep,ffd,fdu,fjq,fawk')
     r.add_argument('--only', help='substring of the workload name')
+    r.add_argument('--locale', default='C', help='LC_ALL of every tool; with C.UTF-8 awk and grep work on characters')
     r.add_argument('--no-ref-timing', dest='ref_timing', action='store_false')
     for t in ('awk', 'jq', 'rg', 'fd', 'du'):
         r.add_argument('--' + t, help=f'path of the reference {t}')
