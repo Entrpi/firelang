@@ -607,6 +607,17 @@ def update(rng):
                                        f'[({changes}), .] | (.[0] |= {value()}), .'])
 
 
+def check_equal_strings(agree):
+    """Strings of 0 to 19 bytes against strings that differ in one byte, wherever it is, or in length."""
+    letters = 'abcdefghijklmnopqrs'
+    for n in range(len(letters) + 1):
+        text = letters[:n]
+        others = [text, text + 'x', text[:-1], *(text[:at] + 'x' + text[at + 1:] for at in range(n))]
+        records = ''.join(json.dumps({'a': other, 'b': n}) + '\n' for other in others).encode()
+        agree('equal strings', ['-c', f'[.a == "{text}", .a != "{text}"], (select(.a == "{text}") | .b)'], records)
+    return len(letters) + 1
+
+
 def check_changes(agree):
     """Sorting and updating of random values."""
     rng, passed = random.Random(8128), 0
@@ -915,6 +926,125 @@ def check_blocks(ref_jq, candidate, agree, work, env):
     return passed
 
 
+CATEGORIES = 'L Lu Ll Lt LC Lm Lo M Mn Mc Me N Nd Nl No P Pc Pd Ps Pe Pi Pf Po S Sm Sc Sk So Z Zs Zl Zp C Cc Cf Co Cn'.split()
+CLASSES = 'word digit space upper lower alpha alnum punct cntrl graph print xdigit blank ascii'.split()
+CHARACTER_PATTERNS = [
+    r'\w+', r'\W+', r'\d+', r'\D+', r'\s+', r'\S+', r'\b', r'[\w]+', r'[^\w]+', r'[\W]+', r'[\d\s]+', r'[^\D]+', '.+', '[^a-z]+',
+    *[f'[[:{name}:]]+' for name in CLASSES], *[f'[[:^{name}:]]+' for name in ('word', 'alpha', 'punct', 'xdigit', 'ascii')],
+    *[rf'\p{{{name}}}+' for name in CATEGORIES + CLASSES], r'\P{Lu}+', r'\p{^M}+', r'[\p{Lu}\p{^L}]+', r'[^\p{P}\x{3000}-\x{ffff}]+',
+    *[f'(?i)[[:{name}:]]+' for name in ('upper', 'lower', 'ascii', 'alpha', 'xdigit', '^upper', '^lower', '^ascii')], '(?i)[^[:upper:]]+',
+    r'(?i)\w+', r'(?i)[\w]+', r'(?i)[a-z]+', r'(?i)[^k-s]+', r'(?i)[\x{100}-\x{2000}]+', r'(?i)[^\x{100}-\x{2000}]+', r'(?i)\p{Lu}+', r'(?i)[\p{Lu}]+',
+]
+# What a pattern means in places where it is easy to get wrong: pattern, flags, text
+PATTERNS = [
+    ('strasse', 'gi', 'Straße STRASSE STRAẞE ſtraſſe'), ('ß+', 'gi', 'ssSSßẞs'), ('[ß]', 'gi', 'ss ß s'), ('[^ß]', 'gi', 'ssßs'), ('s+', 'gi', 'ßs'), ('(s)s', 'gi', 'ßss'),
+    ('s(?:s)', 'gi', 'ßss'), ('(?i:s)(?i:s)', 'g', 'ßss'), ('s s', 'gix', 'ßss'), ('^sss$', 'i', 'sß'), ('^sss$', 'i', 'ßs'), ('^ffi$', 'i', 'ﬀi'), ('^ffi$', 'i', 'ﬃ'),
+    ('[^k]', 'gi', 'kKKs'), ('k', 'gi', 'kKK'), ('ſ', 'gi', 'sSſ'), ('[s]', 'gi', 'sSſß'), ('(é)\\1', 'gi', 'éÉ'), ('(ß)\\1', 'gi', 'ßẞßss'), ('(K)\\1', 'gi', 'KkKK'),
+    ('a {2}', 'gx', 'aaa'), ('a #x\n+', 'gx', 'aaa'), ('a(?#x)+', 'g', 'aaa'), ('(?=a) *', 'gx', 'a'), ('\\1(a)', 'g', 'aa'), ('(?:\\1b|(a))+', 'g', 'aab'), ('\\2(a)', 'g', 'aa'),
+    ('\\k<1>(a)', 'g', 'aa'), ('(a)\\k<-1>', 'g', 'aa'), ('\\k<-1>(a)', 'g', 'aa'), ('(a)\\k<+1>(b)', 'g', 'aab'), ('(?:^|a)+', 'g', 'aa'), ('(?:a|(?=b))?', 'g', 'aab'),
+    ('(?i:^|a)*', 'g', 'aa'), ('(^|a)*', 'g', 'aa'), ('(?:^a)*', 'g', 'aa'), ('[[:l:]]', '', 'l'), ('[[:ALPHA:]]', '', 'l'), ('[[:foo:]]', '', 'l'), ('\\p{Al_Pha}', '', 'l'),
+    ('\\p{foo}', '', 'l'), ('[[:alpha:]-z]', '', 'l'), ('[\\w-z]', '', 'l'), ('[[:alpha:]-]', 'g', 'l-'), ('\\b', 'g', '²a é'), ('\\B', 'g', '²a日éb é'), ('\\w', 'g', '²¼x'), ('[\\w]', 'g', '²¼x'),
+    ('(?<=a+)b', '', 'ab'), ('(?<=a|bc)d', 'g', 'adbcd'), ('(?<!(a))b', '', 'b'), ('(?<=(?=a))a', '', 'a'), ('(?<=(?>a))b', '', 'ab'), ('(?<=ß)', 'i', 'ss'), ('(?<=[ß])', 'i', 'ss'),
+    ('(?<=$)', '', 'a'), ('(?<=a{1,2}b)c', '', 'abc'), ('(?<=ab{2})c', '', 'abbc'), ('a|bb', 'gl', 'abb'), ('b?', 'gl', 'abb'), ('[a-c]', 'gl', 'xaéb'), ('', 'g', 'é日'),
+    ('[^é]*', 'g', 'éa'), ('[^é]?', 'g', 'béab'), ('([^é])?', 'g', 'béab'), ('[a-ÿ]?', 'g', '日é'), ('(?!\\W)', 'g', 'é²'), ('(?![\\W])', 'g', 'é²'),
+]
+PATTERN_LETTERS = 'sSsSßẞſfFfiIiﬀﬁﬃﬄlﬆﬅtTkKKéÉeʼnNŉİ\u0307ιΙᾳᾼΑα\u0342ᾶᾷjJǰ\u030caÅåÅǅǄǆσςΣжЖ²x1_ '
+
+
+def pattern(rng, depth=2):
+    """A random pattern whose letters have to do with each other when case does not count."""
+    def one_class():
+        letters, out = PATTERN_LETTERS.strip(), ''
+        for _ in range(rng.randrange(1, 4)):
+            some = rng.random()
+            first, last = sorted(rng.choices(letters, k=2))
+            out += first if some < 0.5 else f'{first}-{last}' if some < 0.7 else rng.choice(
+                ['[:alpha:]', '[:upper:]', '[:lower:]', '[:^lower:]', '[:punct:]', '[:ascii:]', r'\w', r'\W', r'\s', r'\p{Lu}', r'\P{Ll}'])
+        return rng.choice(['[', '[', '[', '[^']) + out + ']'
+
+    def atom():
+        some = rng.random()
+        if some < 0.62 or some >= 0.79 and not depth:
+            return rng.choice(PATTERN_LETTERS)
+        if some < 0.72:
+            return one_class()
+        if some < 0.79:
+            return rng.choice([r'\w', r'\W', '.', r'\b', r'\B', r'\s', r'\1', '^', '$'])
+        return rng.choice(['(', '(', '(?:', '(?:', '(?:', '(?i:', '(?-i:', '(?=', '(?!', '(?>', '(?<x>']) + pattern(rng, depth - 1) + ')'
+
+    def sequence():
+        return ''.join(atom() + rng.choice(['', '', '', '', '', '', rng.choice(['+', '*', '?', '{2}', '{1,2}', '+?', '??'])]) for _ in range(rng.randrange(1, 5)))
+    return '|'.join(sequence() for _ in range(rng.choice([1, 1, 1, 2])))
+
+
+def check_patterns(ref_jq, candidate, work, env):
+    """Regular expressions: every character in every class, letters that differ by case, and random patterns."""
+    def ask(binary, args, items):
+        text = '\n'.join(json.dumps(item, ensure_ascii=False) for item in items).encode()
+        done = subprocess.run([str(binary), '-c', *args], cwd=work, env=env, input=text, capture_output=True, timeout=600)
+        if done.returncode or done.stderr:
+            raise AssertionError(f'{binary} {args!r}: {done.returncode} {done.stderr!r}')
+        return done.stdout.splitlines()
+
+    def text_of(codes):
+        return ''.join(map(chr, codes))
+
+    def both(what, args, items, names):
+        items = list(items)
+        want, got = ask(ref_jq, args, items), ask(candidate, args, items)
+        if want != got:
+            i = next((i for i, (a, b) in enumerate(zip(want, got)) if a != b), min(len(want), len(got)))
+            raise AssertionError(f'{what} {names(i)}\njq  ={want[i:i + 1]!r}\nhere={got[i:i + 1]!r}')
+        return len(want)
+
+    def texts(codes):
+        """The characters in strings, short ones where neighbours differ, as jq needs long for many matches in a long one."""
+        out, i = [], 0
+        while i < len(codes):
+            out.append(codes[i:i + (256 if codes[i] < 0x20000 else 8192)])
+            i += len(out[-1])
+        return out
+
+    # The numbers of the tables are read as the script that made them wrote them.
+    root = Path(__file__).resolve().parents[2] / 'examples' / 'tools'
+    subprocess.run([sys.executable, '-B', str(root / 'unicode_tables.py'), '--reread', str(root / 'pure' / 'fjq.fire')], check=True, stdout=subprocess.DEVNULL)
+
+    every = [c for c in range(0x110000) if not 0xD800 <= c < 0xE000]
+    # A jq with the tables of another version of Unicode is compared on what both versions have, or both have not.
+    assigned, parts = [], texts(every)
+    for binary in (ref_jq, candidate):
+        lines = ask(binary, [r'[match("\\P{Cn}+"; "g") | [.offset, .length]]'], map(text_of, parts))
+        assigned.append({part[at + k] for part, line in zip(parts, lines) for at, n in json.loads(line) for k in range(n)})
+    other = assigned[0] ^ assigned[1]
+    if other:
+        print(f'note: this jq has another version of Unicode, so {len(other)} characters are not compared')
+        if not (assigned[0] < assigned[1] or assigned[1] < assigned[0]):
+            raise AssertionError(f'characters of no version of Unicode: {sorted(assigned[0] ^ assigned[1])[:20]}')
+        # these six differ by case only from 15.1 on
+        other |= {0x390, 0x3B0, 0x1FD3, 0x1FE3, 0xFB05, 0xFB06}
+    codes = [c for c in every if c not in other]
+    parts = texts(codes)
+    program = '. as $s | $ARGS.positional[] as $p | [$s | match($p; "g") | .offset, .length]'
+    passed = both('characters', [program, '--args', *CHARACTER_PATTERNS], map(text_of, parts),
+                  lambda i: f'{CHARACTER_PATTERNS[i % len(CHARACTER_PATTERNS)]} from U+{parts[i // len(CHARACTER_PATTERNS)][0]:04X} on')
+
+    changes = {c: {chr(c).lower(), chr(c).upper(), chr(c).title(), chr(c).casefold()} - {chr(c)} for c in codes}
+    letters = sorted({c for c, some in changes.items() if some} | {ord(x) for some in changes.values() for other_case in some for x in other_case} - other)
+    passed += both('letters that differ by case', ['--arg', 's', text_of(letters), '. as $p | [$s | match($p; "gi") | .offset, .length]'],
+                   [chr(c) for c in letters], lambda i: f'U+{letters[i]:04X}')
+    full = [(chr(c), chr(c).casefold()) for c in letters if len(chr(c).casefold()) > 1 and not other & set(map(ord, chr(c).casefold()))]
+    items = [item for one, some in full for item in ([one, some], [some, one], [some.upper(), one], [f'[{one}]', some], [f'[{one}]+', one + some], [some[:-1], one], [one + '+', some * 2])]
+    passed += both('letters that are several', ['. as [$p, $s] | [$s | match($p; "gi") | .offset, .length, .string]'], items, lambda i: items[i])
+
+    rng = random.Random(1789)
+    items = [list(item) for item in PATTERNS]
+    for _ in range(0 if other else 1500):
+        some = [PATTERN_LETTERS, 'sSsSßſfiﬀﬁﬃ']
+        items.append([pattern(rng), rng.choice(['i', 'gi', 'gi', 'g', 'gix']), ''.join(rng.choice(rng.choice(some)) for _ in range(rng.randrange(1, 10)))])
+    program = '. as [$p, $f, $s] | [try ($s | [match($p; $f) | [.offset, .length, .string, (.captures | map([.offset, .length, .string, .name]))]]) catch .]'
+    return passed + both('pattern', [program], items, lambda i: items[i])
+
+
 def run_suite(candidate):
     ref_jq = find_ref_jq()
 
@@ -1096,6 +1226,7 @@ def run_suite(candidate):
         passed += check_numbers(ref_jq, candidate, agree, work, env, unfit)
 
         passed += check_blocks(ref_jq, candidate, agree, work, env)
+        passed += check_patterns(ref_jq, candidate, work, env)
 
         # an error ends the work on one input, not on the ones after it
         for documents in ERROR_TEXT + BROKEN_TEXT:
@@ -1134,6 +1265,7 @@ def run_suite(candidate):
 
         passed += check_records(agree, work)
         passed += check_changes(agree)
+        passed += check_equal_strings(agree)
         passed += check_parts(agree)
 
         rng = random.Random(4099)
