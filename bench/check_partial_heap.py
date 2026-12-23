@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Check owned storage in partial definitions: a self-tail call may reuse the
 frame only when no argument borrows from that frame or from an owner it frees,
-and Buffers may be moved, returned and dropped there."""
+and Buffers may be moved, returned and dropped there, and returned by functions
+that throw."""
 from pathlib import Path
 import platform
 import shutil
@@ -88,6 +89,12 @@ partial def go(n: u64) : u64 :=
 #eval go(10)
 #eval go(11)
 ''', ['285001001', '385001050']),
+    ('a Buffer or an error from a function that throws', '''
+def make(n: u64) : Buffer throws [Empty] := if n = 0 then throw Empty else buffer(n)
+def size(n: u64) : u64 := let b := try make(n) catch Empty then 77; len(b)
+#eval size(0)
+#eval size(3)
+''', ['77', '3']),
 ]
 
 

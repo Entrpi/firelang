@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Differential fuzzer for ordinary code generation: random expressions, branches,
 calls, byte stores and self-tail loops must give the values that a Python model of
-the language gives. Some loops are large and permute their arguments, which suits
+the language gives. Some functions are small and stay in the registers of their
+parameters. Some loops are large and permute their arguments, which suits
 the frame path. The others are small, for a register loop pass: scans that load
 and store at offsets that they compute or have loaded, and loops whose operands
 write memory or call functions that do."""
@@ -110,10 +111,7 @@ class Gen:
             return self.memory(scope, depth)
         a = self.expr('u64', scope, depth - 1)
         if pick < .6:
-            n = rng.choice([0, 1, 5, 31, 32, 63])
-            left = rng.random() < .5
-            return (f'Bit.{"shl" if left else "shr"}({a[0]}, {n})',
-                    lambda env: (a[1](env) << n) & MASK if left else a[1](env) >> n)
+            return self.shift(a, self.leaf('u64', scope))
         if pick < .68:
             n, op = rng.choice([1, 3, 10, 256, 2**32]), rng.choice('/%*')
             if op == '*':
@@ -125,6 +123,17 @@ class Gen:
                     lambda env: TEXT[i] if (i := a[1](env) % 16) < len(TEXT) else 300)
         op, b = rng.choice(list(ARITHMETIC)), self.expr('u64', scope, depth - 1)
         return f'{op}({a[0]}, {b[0]})', lambda env: ARITHMETIC[op](a[1](env), b[1](env)) & MASK
+
+    def shift(self, a, by):
+        """a shifted by a constant or by the low bits of `by`, or the number of zeros below its lowest set bit."""
+        rng = self.rng
+        if rng.random() < .3:
+            return f'ctz({a[0]})', lambda env: ((x := a[1](env)) & -x).bit_length() - 1 if a[1](env) else 64
+        n = rng.choice([0, 1, 5, 31, 32, 63])
+        text, by = (f'Bit.and({by[0]}, 63)', by[1]) if rng.random() < .5 else (n, lambda env: n)
+        left = rng.random() < .5
+        return (f'Bit.{"shl" if left else "shr"}({a[0]}, {text})',
+                lambda env: (a[1](env) << (by(env) & 63)) & MASK if left else a[1](env) >> (by(env) & 63))
 
     def index(self, scope, lets=None):
         """An offset: a variable, moved, masked or scaled. With `lets`, some steps are bound there."""
@@ -449,6 +458,41 @@ class Gen:
             loops.append((name, ['u64'] * len(names), 'u64', run, False))
         return source, loops
 
+    def registers(self, count):
+        """Functions of one to six words without calls or memory: most run without a frame, in the registers of
+        their parameters. #eval calls them directly."""
+        rng, source, functions = self.rng, '', []
+
+        def value(scope, depth):
+            pick = rng.random()
+            if depth <= 0 or pick < .1:
+                return self.leaf('u64', scope)
+            a, b = value(scope, depth - 1), value(scope, rng.choice([0, 0, 1, depth - 1]))
+            if pick < .5:
+                op = rng.choice(list(ARITHMETIC))
+                return f'{op}({a[0]}, {b[0]})', lambda env: ARITHMETIC[op](a[1](env), b[1](env)) & MASK
+            if pick < .75:
+                return self.shift(a, b)
+            if pick < .8:
+                n = rng.choice([1, 3, 10, 256, 2**32])
+                return f'({a[0]} % {n})', lambda env: a[1](env) % n
+            if pick < .9:
+                op, c, d = rng.choice(list(COMPARE)), value(scope, 1), value(scope, 1)
+                return (f'(if {a[0]} {op} {b[0]} then {c[0]} else {d[0]})',
+                        lambda env: c[1](env) if COMPARE[op](a[1](env), b[1](env)) else d[1](env))
+            name = self.fresh()
+            c = value(scope + [(name, 'u64')] * 2, depth - 1)
+            return f'(let {name} := {a[0]}; {c[0]})', lambda env: c[1]({**env, name: a[1](env)})
+        for i in range(count):
+            name, names = f'r{i}', [f'p{k}' for k in range(rng.randint(1, 6))]
+            body = value([(n, 'u64') for n in names], rng.choice([3, 4, 5, 6]))
+            # Every parameter is read again after the rest.
+            for n in names:
+                body = f'Bit.add(Bit.mul({body[0]}, 3), {n})', lambda env, x=body[1], n=n: x(env) * 3 + env[n] & MASK
+            source += f'partial def {name}({", ".join(f"{n}: u64" for n in names)}) : u64 :=\n  {body[0]}\n'
+            functions.append((name, ['u64'] * len(names), 'u64', lambda m, *args, names=names, body=body: body[1](dict(zip(names, args))), False))
+        return source, functions
+
     def start(self, name, kinds, kind):
         """A wrapper that #eval can call: its result depends on every byte that `name` leaves behind."""
         head, args = ', '.join(f'p{i}: {k}' for i, k in enumerate(kinds)), ''.join(f', p{i}' for i in range(len(kinds)))
@@ -464,7 +508,9 @@ class Gen:
             source += self.function(depth)
         text, more = self.crowded(8)
         source += MIX + text
-        self.functions += loops + more
+        text, small = self.registers(12)
+        source += text
+        self.functions += loops + more + small
         for name, kinds, kind, run, memory in self.functions:
             source += self.start(name, kinds, kind) if memory else ''
             for _ in range(6):
@@ -763,6 +809,9 @@ def variants():
     cc = shutil.which('clang') or shutil.which('gcc')
     yield 'native', [], [cc], []
     yield 'reference', ['--reference'], [cc], []
+    info = Path('/proc/cpuinfo')
+    if platform.machine() == 'x86_64' and info.exists() and ' avx2 ' in info.read_text():
+        yield 'linux-x64-v3', ['--linux-x64-v3'], [cc], []
     cross, qemu = shutil.which('aarch64-linux-gnu-gcc'), shutil.which('qemu-aarch64-static')
     if platform.machine() == 'x86_64' and cross and qemu:
         yield 'linux-arm64', ['--linux-arm64'], [cross, '-static'], [qemu]

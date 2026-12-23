@@ -14,6 +14,10 @@ a read outside the slice faults or changes the answer. After every call of a v3
 kernel the driver also reads XINUSE: the upper halves of the vector registers must be
 clean, or the SSE code that follows would run many times slower.
 
+The chain kernels hold several scans, masks and counts in one program, in functions that
+follow each other and are called one after the other: an OR scan before and after each
+other kind, two OR scans with different literals, and a chain of ten.
+
 The mask kernels cover byteEqMask and byteLtMask in functions without a loop, in
 register loops with a byte from a parameter, from a literal and from a load, with
 several slices, with live words and floats around them, and the usual loop that
@@ -24,7 +28,8 @@ prover: every block and range needs a bounds proof, a count is at most the lengt
 its range, and neither can stand in a contract.
 
 Random loops mix masks, ctz, Bit operations, loads and conditions with up to four
-state words and four lets, and must give the same words as --lib-reference.
+state words and four lets. Half of them also count, call functions that scan or count,
+and use Float values. They must give the same words as --lib-reference.
 
 --mutations also builds compilers with one guard broken each and requires that
 the driver fails on them.
@@ -96,6 +101,78 @@ partial def scan(b: Bytes, i: u64, delta: u64, c: u64, d: u64) : u64 :=
 partial def main(b: Bytes, i: u64, delta: u64, c: u64, d: u64) : u64 := scan(b, i, delta, c, d)
 '''),
 }
+# The pair scan with bits that are set in both bytes first, as (first, second); None is a side without them.
+# Different masks have no vector form. 255 turns every byte into 255.
+ORS = {'or': (32, 32), 'or_low': (8, 8), 'or_all': (255, 255), 'or_top': (128, 128), 'or_two': (32, 8), 'or_first': (32, None), 'or_second': (None, 32)}
+for name, masks in ORS.items():
+    left, right = (x if m is None else f'Bit.or({x}, {m})' for x, m in zip(('byteGet(b, i)', 'byteGet(b, i + delta)'), masks))
+    # the first one is asked for bytes with these bits, the others for any
+    c, d = (f'Bit.or({x}, 32)' if name == 'or' else x for x in 'cd')
+    KERNELS[f'find2_{name}'] = (f'S3{name}', f'''
+partial def scan(b: Bytes, i: u64, stop: u64, delta: u64, c: u64, d: u64) : u64 :=
+  if i >= stop || i >= byteLen(b) || delta >= byteLen(b) - i then stop else
+  if {left} = c && {right} = d then i else scan(b, i + 1, stop, delta, c, d)
+partial def main(b: Bytes, i: u64, stop: u64, delta: u64, c: u64, d: u64) : u64 := scan(b, i, stop, delta, {c}, {d})
+''')
+KERNELS['find2_or_len'] = ('S3or_len', '''
+partial def scan(b: Bytes, i: u64, delta: u64, c: u64, d: u64) : u64 :=
+  if i >= byteLen(b) || delta >= byteLen(b) - i then byteLen(b) else
+  if Bit.or(byteGet(b, i), 32) = c && Bit.or(byteGet(b, i + delta), 32) = d then i else scan(b, i + 1, delta, c, d)
+partial def main(b: Bytes, i: u64, delta: u64, c: u64, d: u64) : u64 := scan(b, i, delta, Bit.or(c, 32), Bit.or(d, 32))
+''')
+
+def pair_scan(name, m):
+    x, y = (f if m is None else f'Bit.or({f}, {m})' for f in ('byteGet(b, i)', 'byteGet(b, i + delta)'))
+    return f'''
+partial def {name}(b: Bytes, i: u64, stop: u64, delta: u64, c: u64, d: u64) : u64 :=
+  if i >= stop || i >= byteLen(b) || delta >= byteLen(b) - i then stop else
+  if {x} = c && {y} = d then i else {name}(b, i + 1, stop, delta, c, d)'''
+
+
+# Several scans in one program: what one of them sets, in the compiler or in a register, must not reach the next.
+# name -> (source of a function, a call that starts at I, the reference)
+STEPS = {
+    'pair': (pair_scan('pair', None), 'pair(b, I, stop, delta, c, d)', 'ref_scan(s, I, stop, 3, c, d, delta, stop)'),
+    'or32': (pair_scan('or32', 32), 'or32(b, I, stop, delta, Bit.or(c, 32), Bit.or(d, 32))', 'ref_or(s, I, stop, c | 32, d | 32, delta, 32, 32, stop)'),
+    'or1': (pair_scan('or1', 1), 'or1(b, I, stop, delta, Bit.or(c, 1), Bit.or(d, 1))', 'ref_or(s, I, stop, c | 1, d | 1, delta, 1, 1, stop)'),
+    'one': ('''
+partial def one(b: Bytes, i: u64, stop: u64, c: u64) : u64 :=
+  if i >= stop || i >= byteLen(b) then stop else
+  if byteGet(b, i) = c then i else one(b, i + 1, stop, c)''', 'one(b, I, stop, c)', 'ref_scan(s, I, stop, 1, c, 0, 0, stop)'),
+    'either': ('''
+partial def either(b: Bytes, i: u64, stop: u64, c: u64, d: u64) : u64 :=
+  if i >= stop || i >= byteLen(b) then stop else
+  if byteGet(b, i) = c || byteGet(b, i) = d then i else either(b, i + 1, stop, c, d)''', 'either(b, I, stop, c, d)', 'ref_scan(s, I, stop, 2, c, d, 0, stop)'),
+    'mask': ('''
+def mask(b: Bytes, i: u64, c: u64) : u64 :=
+  if byteLen(b) < 64 || i > byteLen(b) - 64 then 7 else Bit.xor(byteEqMask(b, i, c), byteLtMask(b, i, 88))''', 'mask(b, I, c)', 'ref_step_mask(s, I, c)'),
+    'loop': ('''
+partial def loop(b: Bytes, i: u64, c: u64, a: u64) : u64 :=
+  if byteLen(b) < 64 || i > byteLen(b) - 64 then a else
+  loop(b, i + 64, c, Bit.add(Bit.mul(a, 31), Bit.xor(byteEqMask(b, i, 88), byteEqMask(b, i, c))))''', 'loop(b, I, c, 1)', 'ref_step_loop(s, I, c)'),
+    'count': ('''
+def count(b: Bytes, i: u64, stop: u64, c: u64) : u64 :=
+  if i <= stop && stop <= byteLen(b) then byteCount(b, i, stop, c) else 7''', 'count(b, I, stop, c)', 'ref_step_count(s, I, stop, c)'),
+}
+CHAINS = [('or32', x) for x in STEPS if x != 'or32'] + [(x, 'or32') for x in ('pair', 'one', 'loop')] + [
+    ('or1', 'or32'), ('one', 'or1', 'loop', 'pair', 'or32', 'either', 'count', 'or1', 'mask', 'pair')]
+CHAIN_REFS = {}
+for chain in CHAINS:
+    name = '_then_'.join(chain) if len(chain) == 2 else 'chain'
+    # A step that comes twice is two functions. The calls run in the order of the functions and then back, and the last
+    # ones start where the first scan stopped.
+    parts = [[t.replace(f'{x}(', f'{x}_{k}(') for t in STEPS[x][:2]] + [STEPS[x][2]] for k, x in enumerate(chain)]
+    runs = [(k, 'i') for k in range(len(chain))] + [(k, 'v0') for k in reversed(range(len(chain)))]
+    lets = [f'  let v{n} := {parts[k][1].replace("I", at)};\n' for n, (k, at) in enumerate(runs)]
+    total = 'v0'
+    for n in range(1, len(runs)):
+        total = f'Bit.add(Bit.mul({total}, 31), v{n})'
+    KERNELS[name] = (f'Q{name}', ''.join(x[0] for x in parts) + f'''
+partial def main(b: Bytes, i: u64, stop: u64, delta: u64, c: u64, d: u64) : u64 :=
+{"".join(lets)}  {total}
+''')
+    CHAIN_REFS[f'Q{name}'] = '({ u64 v0 = ' + parts[0][2].replace('I', 'i') + ', t = v0; ' + ' '.join(
+        f't = t * 31 + {parts[k][2].replace("I", at)};' for k, at in runs[1:]) + ' t; })'
 
 HAS_BLOCK = 'requires byteLen(b) >= 64 && i <= byteLen(b) - 64'
 DONE = 'byteLen(b) < 64 || i > byteLen(b) - 64'
@@ -169,6 +246,13 @@ partial def go(b: Bytes, i: u64, c: u64, a: u64) : u64 :=
 partial def shifts(w: u64, n: u64, a: u64) : u64 :=
   if n = 0 then a else shifts(Bit.add(w, w), n - 1, Bit.add(Bit.mul(a, 65), ctz(w)))
 partial def main(b: Bytes, c: u64, d: u64) : u64 := Bit.xor(go(b, 0, c, 0), shifts(d, 66, 0))
+'''),
+    # ctz and a shift by a variable, which needs rcx, in a function that stays in registers without a
+    # loop and is too large to be copied. rcx holds x for the System V ABI and p for the Windows one.
+    'ctz_call': ('u64,u64', 'c, d', '1', 'ref_ctz_call(c, d)', '''
+def low(p: u64, q: u64, r: u64, x: u64) : u64 := ''' + 'Bit.add(' * 9 + 'Bit.shr(x, Bit.and(q, 63))' + ''.join(
+    f', {t})' for t in ['ctz(x)', 'Bit.shl(p, Bit.and(r, 63))', 'ctz(p)', *(f'ctz(Bit.shl(x, {k}))' for k in range(1, 5)), 'p', 'x']) + '''
+partial def main(b: Bytes, c: u64, d: u64) : u64 := low(c, d, c, Bit.shl(d, 61))
 '''),
     # A mask that needs the register of t, which an earlier argument already names.
     'spill': ('u64,u64', 'c, d', '1', 'ref_spill(s, c, d)', f'''
@@ -308,6 +392,8 @@ REJECT = {
     'count past the end': (SPAN, 'def main(b: Bytes, i: u64, stop: u64) : u64 requires i <= stop := byteCount(b, i, stop, 1)'),
     'count one past the end': (SPAN, 'def main(b: MutBytes) : u64 requires byteLen(b) < 9 := byteCount(b, 0, byteLen(b) + 1, 1)'),
     'count from behind': (SPAN, 'def main(b: Bytes, i: u64, stop: u64) : u64 requires stop <= byteLen(b) := byteCount(b, i, stop, 1)'),
+    'count as an index at the end': ('cannot prove byte slice index < length', 'def main(b: Bytes) : u64 requires byteLen(b) >= 1 := byteGet(b, byteCount(b, 0, byteLen(b), 1))'),
+    'count to a stop that wraps': (SPAN, 'def main(b: Bytes, i: u64) : u64 := byteCount(b, Bit.sub(i, 1), i, 1)'),
     'count in a contract': ('byte masks and counts cannot be used in contracts or theorems',
                             'def main(b: Bytes) : u64 ensures result = byteCount(b, 0, byteLen(b), 1) := 0'),
     'count in words': ('byte masks and counts require Bytes or MutBytes', 'def main(w: Words) : u64 := byteCount(w, 0, 0, 1)'),
@@ -420,10 +506,36 @@ static u64 ref_scan(const Slice *s, u64 i, u64 stop, int m, u64 c, u64 d, u64 de
   for (; i < stop && i < s->n && !(m == 3 && delta >= s->n - i); i++) if (hits(s, i, m, c, d, delta)) return i;
   return none;
 }
+static u64 ref_or(const Slice *s, u64 i, u64 stop, u64 c, u64 d, u64 delta, u64 m, u64 k, u64 none) {
+  for (; i < stop && i < s->n && delta < s->n - i; i++) if ((s->p[i] | m) == c && (s->p[i + delta] | k) == d) return i;
+  return none;
+}
+static u64 ref_step_mask(const Slice *s, u64 i, u64 c) {
+  u64 m = 0;
+  if (s->n < 64 || i > s->n - 64) return 7;
+  for (int k = 0; k < 64; k++) m |= (u64)((s->p[i + k] == c) ^ (s->p[i + k] < 88)) << k;
+  return m;
+}
+static u64 ref_step_loop(const Slice *s, u64 i, u64 c) {
+  u64 a = 1;
+  for (; s->n >= 64 && i <= s->n - 64; i += 64) {
+    u64 m = 0;
+    for (int k = 0; k < 64; k++) m |= (u64)((s->p[i + k] == 88) ^ (s->p[i + k] == c)) << k;
+    a = a * 31 + m;
+  }
+  return a;
+}
+static u64 ref_step_count(const Slice *s, u64 i, u64 stop, u64 c) {
+  u64 n = 0;
+  if (i > stop || stop > s->n) return 7;
+  for (; i < stop; i++) n += s->p[i] == c;
+  return n;
+}
 @EXTERN@
+static u64 turn;
 static void scans(const Slice *s, u64 i, u64 stop, u64 c, u64 d, u64 delta) {
   cur = *s; now[0] = i; now[1] = stop; now[2] = c; now[3] = d; now[4] = delta;
-  u64 got, want;
+  u64 got, want; turn++;
 @SCANS@
 }
 static void scan_family(int step) {
@@ -454,6 +566,11 @@ static void scan_family(int step) {
       for (u64 k = 0; k < len; k++) p[k] = rnd() >> 13;
       for (int t = 0; t < 8; t++) for (int v = 0; v < 8; v++)
         if (t == v || step == 1 || !(rnd() % 4)) scans(&s, rnd() % (len / 4 + 1), len, odd[t], odd[v], rnd() % 9);
+      /* the wanted bytes, bytes that differ from them in one bit, and few others */
+      for (int t = 0; t < 24; t++) {
+        for (u64 k = 0; k < len; k++) { u64 x = rnd() >> 9; p[k] = x % 16 < (u64)t / 3 ? 'X' + (x >> 8 & 1) : ('X' + (x >> 8 & 1)) ^ 1 << (x >> 16) % 8; }
+        scans(&s, rnd() % (len / 4 + 1), t & 1 ? len : rnd() % (len + 80), 'X', t & 2 ? 'Y' : 'X', rnd() % 20);
+      }
     }
 }
 static int has(const Slice *s, u64 i) { return s->n >= 64 && i <= s->n - 64; }
@@ -497,6 +614,11 @@ static u64 ref_ctz(const Slice *s, u64 c, u64 d) {
   for (u64 i = 0; has(s, i); i += 17) a = a * 65 + ref_ct(ref_mask(s, i, 0, c));
   for (int k = 0; k < 66; k++, d += d) b = b * 65 + ref_ct(d);
   return a ^ b;
+}
+static u64 ref_ctz_call(u64 p, u64 q) {
+  u64 x = q << 61, n = (x >> (q & 63)) + ref_ct(x) + (p << (p & 63)) + ref_ct(p) + p + x;
+  for (int k = 1; k < 5; k++) n += ref_ct(x << k);
+  return n;
 }
 static u64 ref_spill(const Slice *s, u64 c, u64 d) {
   u64 x = d, z = 7, w = c;
@@ -615,7 +737,15 @@ SCAN_KINDS = {
     'S2L': ('u64,u64,u64', 'i, c, d', 'ref_scan(s, i, MAX, 2, c, d, 0, s->n)'),
     'S3': ('u64,u64,u64,u64,u64', 'i, stop, delta, c, d', 'ref_scan(s, i, stop, 3, c, d, delta, stop)'),
     'S3L': ('u64,u64,u64,u64', 'i, delta, c, d', 'ref_scan(s, i, MAX, 3, c, d, delta, s->n)'),
+    'S3or_len': ('u64,u64,u64,u64', 'i, delta, c, d', 'ref_or(s, i, MAX, c | 32, d | 32, delta, 32, 32, s->n)'),
 }
+for name, (m, k) in ORS.items():
+    c, d = ('c | 32', 'd | 32') if name == 'or' else ('c', 'd')
+    SCAN_KINDS[f'S3{name}'] = ('u64,u64,u64,u64,u64', 'i, stop, delta, c, d', f'ref_or(s, i, stop, {c}, {d}, delta, {m or 0}, {k or 0}, stop)')
+
+
+for kind, want in CHAIN_REFS.items():
+    SCAN_KINDS[kind] = ('u64,u64,u64,u64,u64', 'i, stop, delta, c, d', want)
 
 
 def driver_source(names, system, ms_abi):
@@ -630,9 +760,11 @@ def driver_source(names, system, ms_abi):
                         f'  calls++; clean(); if (got != want) bad(got, want);')
     else:
         for name in names:
-            params, args, want = SCAN_KINDS[KERNELS[name][0]]
+            kind = KERNELS[name][0]
+            params, args, want = SCAN_KINDS[kind]
+            when = f'if (turn % {len(CHAINS)} == {list(CHAIN_REFS).index(kind)}) ' if kind in CHAIN_REFS else ''  # one of them each time
             ext.append(f'extern Res ABI k_{name}(const Slice *, {params});')
-            body.append(f'  kernel = "{name}"; {{ Res r = k_{name}(s, {args}); got = r.v; want = {want};\n'
+            body.append(f'  kernel = "{name}"; {when}{{ Res r = k_{name}(s, {args}); got = r.v; want = {want};\n'
                         f'  calls++; clean(); if (!r.ok || got != want) bad(got, want); }}')
         for mark, kernels in (('@MASKS@', MASKS), ('@COUNTS@', COUNTS)):
             for name, (params, args, ok, want, _) in kernels.items():
@@ -686,19 +818,37 @@ class WideError(AssertionError):
 
 
 def check_wide(obj):
-    """No SSE instruction, call or return from the first 32-byte one to VZEROUPPER, in layout order.
+    """On no path does an SSE instruction, a call or a return follow a 32-byte instruction without VZEROUPPER between.
     A CPU that saves and restores all upper halves there loses about 70 cycles each time."""
     objdump = shutil.which('objdump') or shutil.which('llvm-objdump')
     if not objdump:
         return
-    wide, text = False, subprocess.run([objdump, '-d', '--no-show-raw-insn', str(obj)], capture_output=True, text=True, check=True).stdout
-    for op, args in re.findall(r'^ *[0-9a-f]+:\s+(\S+)(.*)$', text, re.M):
-        if op == 'vzeroupper':
-            wide = False
-        elif 'ymm' in args:
-            wide = True
-        elif wide and ('xmm' in args and op[0] != 'v' or op.startswith(('ret', 'call'))):
-            raise WideError(f'{obj.name}: {op}{args} before vzeroupper')
+    text = subprocess.run([objdump, '-d', '--no-show-raw-insn', str(obj)], capture_output=True, text=True, check=True).stdout
+    code = [(int(a, 16), op, args) for a, op, args in re.findall(r'^ *([0-9a-f]+):\s+(\S+)(.*)$', text, re.M)]
+    at, seen = {a: k for k, (a, _, _) in enumerate(code)}, set()
+    target = [int(m[1], 16) if (m := re.match(r'\s*(?:0x)?([0-9a-f]+)\b', args)) and op[0] in 'jc' else None for _, op, args in code]
+    # Functions start at 0, at a symbol and where a call goes.
+    starts = {0, *(int(a, 16) for a in re.findall(r'^([0-9a-f]+) <', text, re.M)),
+              *(t for t, (_, op, _) in zip(target, code) if op.startswith('call') and t is not None)}
+    todo = [(at[a], False) for a in starts if a in at]
+    while todo:
+        k, wide = todo.pop()
+        while k < len(code) and (k, wide) not in seen:
+            seen.add((k, wide))
+            _, op, args = code[k]
+            if op == 'vzeroupper':
+                wide = False
+            elif 'ymm' in args:
+                wide = True
+            elif wide and ('xmm' in args and op[0] != 'v' or op.startswith(('ret', 'call'))):
+                raise WideError(f'{obj.name}: {op}{args} before vzeroupper')
+            if op.startswith('ret'):
+                break
+            if op[0] == 'j':
+                todo.append((at[target[k]], wide))
+            if op.startswith('jmp'):
+                break
+            k += 1
 
 
 def build(firec, work, variant, names):
@@ -757,6 +907,17 @@ MUTATIONS = [
     ('neon_bytes.fire', 'qA(4043570207+f*32,0)', 'qA(4044356639+f*32,0)', 'linux-arm64'),
     ('neon_bytes.fire', 'qA(3942645770+d*65536+10*32,0)', 'qA(3942645791+d*65536+10*32,0)', 'linux-arm64'),
     ('neon_bytes.fire', '2592079882+10*65536+3*4096+b*32', '2592079882+10*65536+2*4096+b*32', 'linux-arm64'),
+    # The pair scan with bits set first: each operand, the mask itself, equal masks, the tree for the last bytes.
+    ('xbytes.fire', 'aG(235,x,5)+aG(235,4,5)', 'aG(235,x,5)', 'native'),
+    ('xbytes.fire', 'aG(235,x,5)+aG(235,4,5)', 'aG(235,4,5)', 'linux-x64-v3'),
+    ('xbytes.fire', 'bF(0,cell(12))+xbBB(5,0)', 'bF(0,cell(12)/2)+xbBB(5,0)', 'native'),
+    ('xbytes.fire', '&&qC(cell(d+5),n)', '', 'native'),
+    ('xbytes.fire', 'let t:=put(p+2,x)+put(q+2,y)', 'let t:=put(p+2,x)', 'native'),
+    ('xbytes.fire', 'put(q+2,y)+put(12,0);v', 'put(q+2,y);v', 'native'),
+    ('xbytes.fire', 'put(q+2,y)+put(12,0);v', 'put(q+2,y);v', 'linux-x64-v3'),
+    ('xbytes.fire', 'put(q+2,y)+put(12,0);v', 'put(q+2,y);v', 'linux-arm64'),
+    ('neon_bytes.fire', '+neonQuad(1319115776,16,16,21,1,1,0,a)', '', 'linux-arm64'),
+    ('neon_bytes.fire', 'M/32*65536+M%32*32', 'M%32*32', 'linux-arm64'),
     # Byte masks: the lanes, the byte above 255, the literal byte, the registers.
     ('xbytes.fire', 'xbDq(false,y,p,q,f*16)', 'xbDq(false,y,p,q,f*16+1)', 'native'),
     ('xbytes.fire', 'xlSh(t,224,f*16)', 'xlSh(t,224,f*16-1)', 'native'),
@@ -785,7 +946,16 @@ MUTATIONS = [
     ('xbytes.fire', 'a3(72,131,200)+a7(31)', 'a3(72,131,200)+a7(63)', 'linux-x64-v3'),
     ('xbytes.fire', 'aX(10,11,64)+xbBi', 'aX(10,11,63)+xbBi', 'linux-x64-v3'),
     ('xbytes.fire', 'let a:=a3(197,248,119);put(10,0)', 'put(10,0)', 'linux-x64-v3'),
+    # Each VZEROUPPER by itself: behind a mask, a scan and a count.
+    ('xbytes.fire', 'if cell(10)=1 then xbVz()else 0', 'if cell(10)=1 then put(10,0)else 0', 'linux-x64-v3'),
+    ('xbytes.fire', 'cell(d+2))+xbVz();j)', 'cell(d+2))+put(10,0);j)', 'linux-x64-v3'),
+    ('xbytes.fire', 'aS(y)+xbVz()', 'aS(y)+put(10,0)', 'linux-x64-v3'),
     ('xbytes.fire', 'a7(243)+aN(188,r,q)else', 'aN(188,r,q)else', 'linux-x64-v3'),
+    # rcx holds a parameter in a small function: the temporary of ctz, the distance of a shift.
+    ('xscalar.fire', 'then xbTz(0,0,2)else', 'then 0 else', 'linux-x64-v3'),
+    ('xscalar.fire', 'then xbTz(0,0,2)else', 'then xbTz(0,0,1)else', 'native'),
+    ('xscalar.fire', 'if d then a3(72,137,209)else 0 else', '0 else', 'native'),
+    ('xscalar.fire', 'if d then a3(72,137,209)else 0 else', '0 else', 'linux-x64-v3'),
     # byteCount: rounds before a lane wraps, what is left, the first and last sums.
     ('xbytes.fire', 'bF(0,63)', 'bF(0,64)', 'native'),
     ('xbytes.fire', 'bF(0,63)', 'bF(0,64)', 'linux-x64-v3'),
@@ -823,13 +993,26 @@ CONSTANTS = [0, 1, 2, 3, 5, 7, 8, 9, 10, 32, 63, 64, 127, 128, 129, 255, 256, 40
              2**32 - 1, 2**32, 2**63, 2**64 - 2, 2**64 - 1, 0x5555555555555555]
 
 
-def random_expr(r, names, depth):
+# Calls that random loops make: each uses vector registers, and scan returns early.
+HELPERS = f'''partial def scan(b: Bytes, i: u64, stop: u64, c: u64) : u64 :=
+  if i >= stop || i >= byteLen(b) then stop else
+  if byteGet(b, i) = c then i else scan(b, i + 1, stop, c)
+def block(b: Bytes, i: u64, c: u64) : u64 {HAS_BLOCK} := byteCount(b, i, i + 61, c)
+'''
+
+
+def random_expr(r, names, depth, calls):
     if depth == 0 or r.random() < .15:
         return r.choice(names) if r.random() < .75 else str(r.choice(CONSTANTS))
 
     def sub():
-        return random_expr(r, names, depth - 1)
+        return random_expr(r, names, depth - 1, calls)
     kind = r.randrange(17)
+    if calls and r.random() < .25:
+        x = r.choice(names)
+        return r.choice([f'scan(b, {r.choice(["i", "0", x])}, {r.choice(["byteLen(b)", x])}, {sub()})', f'block(b, i, {sub()})',
+                         f'byteCount(b, {r.choice(["i, byteLen(b)", "0, i", f"i, i + {r.randrange(65)}"])}, {sub()})',
+                         f'Float.add(Float.fromI64(Bit.and({sub()}, 65535)), Float.mul(Float.fromI64(Bit.and({x}, 255)), 4602678819172646912))'])
     if kind < 6:
         op = ['and', 'or', 'xor', 'add', 'sub', 'mul'][kind]
         return f'Bit.{op}({sub()}, {r.choice(CONSTANTS) if r.random() < .4 else sub()})'
@@ -851,25 +1034,26 @@ def random_expr(r, names, depth):
 
 def random_loop(seed):
     r = random.Random(seed)
+    calls = r.random() < .5
     state = [f'x{k}' for k in range(r.randrange(1, 5))]
     params = [('b', 'Bytes'), ('i', 'u64'), ('n', 'u64')] + [(x, 'u64') for x in state]
     r.shuffle(params)
     names, lets, step = state + ['i', 'n'], '', r.choice([1, 8, 13, 64])
     for k in range(r.randrange(5)):
-        lets += f'  let t{k} := {random_expr(r, names, r.randrange(1, 4))};\n'
+        lets += f'  let t{k} := {random_expr(r, names, r.randrange(1, 4), calls)};\n'
         names = names + [f't{k}'] * 2
 
     def call():
-        new = {'b': 'b', 'i': f'i + {step}', 'n': 'n - 1'} | {x: random_expr(r, names, r.randrange(1, 4)) for x in state}
+        new = {'b': 'b', 'i': f'i + {step}', 'n': 'n - 1'} | {x: random_expr(r, names, r.randrange(1, 4), calls) for x in state}
         return f'go({", ".join(new[p] for p, _ in params)})'
     body = call()
     if r.random() < .4:
-        body = f'if {random_expr(r, names, 2)} {r.choice(["<", "=", "!="])} {random_expr(r, names, 1)} then {body} else {call()}'
+        body = f'if {random_expr(r, names, 2, calls)} {r.choice(["<", "=", "!="])} {random_expr(r, names, 1, calls)} then {body} else {call()}'
     result = state[0]
     for k, x in enumerate(state[1:]):
         result = f'Bit.xor({result}, Bit.mul({x}, {2 * k + 3}))'
     first = {'b': 'b', 'i': '0', 'n': 'n'} | dict(zip(state, ['c', 'd', 'Bit.xor(c, d)', '7']))
-    return (f'partial def go({", ".join(f"{p}: {t}" for p, t in params)}) : u64 :=\n'
+    return (HELPERS * calls + f'partial def go({", ".join(f"{p}: {t}" for p, t in params)}) : u64 :=\n'
             f'  if n = 0 || {DONE} then {result} else\n{lets}  {body}\n'
             f'partial def main(b: Bytes, n: u64, c: u64, d: u64) : u64 := go({", ".join(first[p] for p, _ in params)})\n')
 
@@ -908,6 +1092,8 @@ def random_loops(firec, work, todo, first, count):
     runs = [v for v in todo if v[0].startswith('reference')] + [v for v in todo if v[2] == '--lib' and v[1] != 'windows-x64']
     for label, target, form, cc, launch, _ in runs:
         objs = [compile_obj(firec, work, f'random-{k}', src, [f'--{target}', form, f'k_{k}']) for k, src in programs.items()]
+        for obj in objs if target.endswith('-v3') else []:
+            check_wide(obj)
         subprocess.run([*cc, '-O1', str(work / 'random.c'), *map(str, objs), '-o', str(work / 'random')], check=True)
         got = subprocess.run([*launch, str(work / 'random')], capture_output=True, text=True, check=True).stdout.split()
         assert len(got) == count, label

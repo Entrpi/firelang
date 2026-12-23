@@ -36,7 +36,8 @@ partial def xbSt2(d:u64,b:u64,c:u64,a:u64,e:u64):u64:=let f:=aX(10,d,16)+(if b<3
 -- the first part of a scan on x86-64-v3.
 -- Kinds m: 0 system rtByte scan, 1 byteFind, 2 byteFindEither, 3 byteFind2, 4 byteCount.
 -- xmm x := 0xff where one of the w positions at b+o hits. xmm0 and xmm1
--- hold the wanted bytes, xmm4 is scratch, l is the delta register.
+-- hold the wanted bytes, xmm4 is scratch, l is the delta register. cell(12) is the mask
+-- of a masked byteFind2, see xbF3, or 0; xmm5 holds 16 or 32 copies of it.
 -- Bit j of h = byte j of the 64 bytes at p+q equals the byte in x (o=154), or is
 -- at least that byte, unsigned (o=155: min(s,c)=c). Lane f is 16 bytes; t and y
 -- are temporaries. x keeps its low 16 bytes, which may be a constant of the loop.
@@ -44,7 +45,7 @@ partial def xbMl(o:u64,p:u64,q:u64,h:u64,t:u64,x:u64,y:u64,f:u64):u64:=if f>3 th
 -- The byte c (32 = a literal below 256) can be above 255: no byte equals it, all
 -- are below it. xbMl has "at least" for o=155, so the last step inverts it.
 partial def xbMg(o:u64,h:u64,t:u64,c:u64):u64:=let a:=if c=32 then 0 else(let a:=aX(15,c,256)+aN(27,t,t);aN(35,h,t));if o=154 then 0 else a3(72+h/8,247,208+h%8)
-partial def xbCm(x:u64,b:u64,o:u64,m:u64,l:u64):u64:=let a:=xbDq(false,x,b,32,o)+(if m<2 then 0 else if m=2 then aG(111,4,x)else xbDq(false,4,b,l,o))+aG(116,x,0);if m<2 then 0 else let d:=aG(116,4,1);aG(if m=2 then 235 else 219,x,4)
+partial def xbCm(x:u64,b:u64,o:u64,m:u64,l:u64):u64:=let a:=xbDq(false,x,b,32,o)+(if m<2 then 0 else if m=2 then aG(111,4,x)else xbDq(false,4,b,l,o))+(if cell(12)=0 then 0 else aG(235,x,5)+aG(235,4,5))+aG(116,x,0);if m<2 then 0 else let d:=aG(116,4,1);aG(if m=2 then 235 else 219,x,4)
 -- Four vectors at r11 into xmm2, joined with q: POR, or PADDB for a count.
 partial def xbBk(q:u64,m:u64,l:u64,o:u64):u64:=if o>3 then 0 else let a:=xbCm(if o=0 then 2 else 3,11,o*16*(1+cell(10)),m,l)+(if o=0 then 0 else aG(q,2,3));xbBk(q,m,l,o+1)
 -- rax = hits of the 64 positions at r11, one bit each
@@ -80,7 +81,7 @@ let a:=if m=0 then aF(10,e)else xOff(0,false,10,f,8);
 let x:=if m=3 then(let x:=aN(43,10,l);a9(130))else 0;
 let c:=(if m=0||e=31 then 0 else aN(59,e,10)+aN(66,10,e))+aN(43,10,b);let y:=a9(134);
 let g:=(if m>0 then xOff(0,false,11,f,0)else if l<32 then aF(11,l)else 0)+(if m=0&&l=32 then aF(11,b)else aN(3,11,b))+(if p<32 then aF(0,k)+aN(11,0,p)+aX(15,0,255)else aX(15,k,255));let z:=a9(135);
-let d:=alloc(3);let t:=put(10,cell(9))+xbBB(0,k)+(if p<32 then xbBB(1,p)else 0)+jC(d,x,y,z);d
+let d:=alloc(3);let t:=put(10,cell(9))+xbBB(0,k)+(if p<32 then xbBB(1,p)else 0)+(if cell(12)=0 then 0 else bF(0,cell(12))+xbBB(5,0))+jC(d,x,y,z);d
 -- One vector, vectors one by one while fewer than four are left, then four at a time.
 -- Ends with rax = distance from r11 to the hit. Returns the three jumps taken with
 -- less than one vector left. Loads of 32 bytes start at multiples of 32 after the
@@ -150,7 +151,12 @@ let v:=if!b then 0 else if d!=0 then cell(d+2)else if qP(cell(g+2))then G else c
 if b&&!(if c=3 then xbPR(cell(v+2),a)else let x:=cell(v+2);xbOk(q)&&cell(x)=10&&(xbPR(cell(x+2),q)&&xbPR(cell(x+3),a)||xbPR(cell(x+3),q)&&xbPR(cell(x+2),a)))then false else
 let N:=cell(r+3);let R:=xbPR(cell(j+3),a);
 if!aO()then nbEmitFind(m,f,a,e,k,p,l,R)else(!K||(R&&(xbKN(N)||(qP(N)&&qG(N)!=a)||(!b&&xbLn(N,f)))))&&xbEFd(f,a,e,k,p,if b then q else l,m,if K then N else 0)
-partial def xbFind(d:u64,g:u64,K:bool):bool:=let c:=xPc();if xbFd(d,g,0,K)||xbFd(d,g,1,K)||xbFd(d,g,2,K)||xbFd(d,g,3,K)then true else qR(c)
+-- byteFind2, or the same with a literal below 256 that is OR'ed into both bytes before
+-- they are compared: Bit.or(byteGet(b, i), 32) = c finds both cases of a letter. The
+-- match and the vector code then see the plain form and the mask in cell(12). The loop
+-- that takes the last bytes is compiled from the tree as it was.
+partial def xbF3(h:u64,r:u64,K:bool):bool:=xbFd(h,r,3,K)||!K&&let j:=cell(r+4);cell(j)=8&&let g:=cell(j+2);cell(g)=21&&let p:=cell(g+2);let q:=cell(g+3);cell(p)=15&&cell(q)=15&&let x:=cell(p+2);let y:=cell(q+2);cell(x)=137&&cell(y)=137&&let c:=cell(x+2);let d:=cell(y+2);let k:=cell(c+5);xbKN(k)&&let n:=aA(cell(k+1));n<256&&qC(cell(d+5),n)&&let s:=put(p+2,c)+put(q+2,d)+put(12,n);let v:=xbFd(h,r,3,false);let t:=put(p+2,x)+put(q+2,y)+put(12,0);v
+partial def xbFind(d:u64,g:u64,K:bool):bool:=let c:=xPc();if xbFd(d,g,0,K)||xbFd(d,g,1,K)||xbFd(d,g,2,K)||xbF3(d,g,K)then true else qR(c)
 partial def xbISt(a:u64,b:bool):bool:=if b then a!=0&&cell(a)=6&&cell(a+7)=0&&(a6(cell(a+1),"rtSetByte")||a6(cell(a+1),"rtStore"))else cell(a)=133
 partial def xbFSt(a:u64):u64:=if a=0 then 0 else if cell(a)=133 then a else xbFSt(cell(a+5))
 partial def xbFG(a:u64,b:u64,c:u64,d:u64,e:u64,f:bool):bool:=if cell(a)=22 then if f then xbFG(cell(a+2),b,c,d,e,true)||xbFG(cell(a+3),b,c,d,e,true)else xbFG(cell(a+2),b,c,d,e,false)&&xbFG(cell(a+3),b,c,d,e,false)else let g:=c<31&&(xbRl(a,b,c,20,false)||xbRl(a,b,c,19,false)||e=8&&(xbAk(a,b,c,8,false)||xbSk(a,b,c,8,false)));if f then g else g||d<32&&(xbRl(a,b,d,20,true)||xbRl(a,b,d,19,true)||xbAk(a,b,d,8,true)||xbSk(a,b,d,8,true)||c<31&&xbRl(a,c,d,19,true))

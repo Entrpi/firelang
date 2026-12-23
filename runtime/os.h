@@ -137,7 +137,7 @@ FireBuffer *fire_os_opendir(const FireBytes *path);
 FireBuffer *fire_os_fdopendir(uint64_t fd);
 FireBuffer *fire_os_dirfd(uint64_t dir_handle);
 FireBuffer *fire_os_readdir(uint64_t dir_handle, FireByteBuf *name_out);
-FireBuffer *fire_os_dir_readbulk(uint64_t dir_handle, FireByteBuf *dst);
+FireBuffer *fire_os_dir_readbulk(uint64_t fd, FireByteBuf *dst);
 FireBuffer *fire_os_dir_readnames(uint64_t fd, FireByteBuf *dst);
 uint64_t fire_os_closedir(uint64_t dir_handle);
 

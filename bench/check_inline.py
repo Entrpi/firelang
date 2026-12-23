@@ -145,6 +145,13 @@ def runGet64(off: u64) : u64
   requires off <= 8
 := pickByte(lit("01234567A1234567"), off)
 '''
+# byteCount is a loop of its own and needs a frame. A copy of it would take the loop
+# around it off the register loop pass, for a call that costs nothing beside a count.
+COUNT = '''partial def commas(s: Bytes, i: u64, stop: u64) : u64 := if i <= stop && stop <= byteLen(s) then byteCount(s, i, stop, 44) else 0
+partial def fold(s: Bytes, i: u64, a: u64) : u64 :=
+  if i >= byteLen(s) then a else fold(s, i + 1, Bit.add(Bit.mul(a, 3), commas(s, 0, i)))
+partial def run(k: u64) : u64 := fold(lit("a,b,,c"), 0, k)
+'''
 # Loops with helpers of several shapes: an argument that reads memory, a statement that
 # may store, a value from a let and a store, and arithmetic on floats behind a branch.
 # Copying a helper must not cost its caller the register loop pass: with the call or
@@ -226,6 +233,7 @@ CASES = [
     ('order', ORDER, 1, [('order(3)', 33070708), ('order(9)', 99070708)]),
     ('store_first', STORE_FIRST, 2, [('exchange(3)', 37), ('exchange(9)', 97)]),
     ('read_first', READ_FIRST, 1, [('shifted(3)', 7003), ('shifted(200)', 7200)]),
+    ('count', COUNT, 0, [('run(0)', 45), ('run(5)', 3690)]),
     ('byte_get_arg', BYTE_GET_ARG, 3, [('runByte(0)', 7), ('runByte(1)', 42)]),
     ('byte_get64_arg', BYTE_GET64_ARG, 3, [('runGet64(0)', 48), ('runGet64(8)', 65)]),
 ]
