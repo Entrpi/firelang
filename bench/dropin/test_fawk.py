@@ -508,7 +508,9 @@ def run_suite(candidate, ref_awk):
             ('large: split', ['{ n = split($0, a, ","); print n, a[1], a[n] }', 'wide.txt'], None),
             ('large: fields', ['-F,', '{ $2 = "z"; print NF, $NF, length($0); for (i = 1; i <= NF; i++) s += $i; print s }', 'wide.txt'], None),
             ('large: a record from standard input', ['{ n++ } END { print n, length($0), substr($0, 5000000) }'], b'x' * 5000001),
-            ('large: operands', ['BEGIN { print ARGC, length(ARGV), ARGV[1], ARGV[70000] }', *(f'x={i}' for i in range(70000))], None),
+            # macOS takes 1 MiB of arguments, with 8 bytes more for each.
+            ('large: operands', ['BEGIN { print ARGC, length(ARGV), ARGV[1], ARGV[30000] }',
+                                 *(f'x={i}' for i in range(70000 if os.sysconf('SC_ARG_MAX') > 1 << 20 else 40000))], None),
         ]
 
         # Numbers of every length, with the point, a sign, or something that is no digit at every place.
