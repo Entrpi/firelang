@@ -800,6 +800,29 @@ partial def go(m: MutBytes, n: u64, w: u64, acc: u64) : u64 :=
     acc = (x << 1) + (load(m, 8) ^ y);
   }
   return acc;'''),
+    # A second name for a value, in one arm: the value is still read in the other one, after a new value came.
+    # (From random programs that a register plan got wrong: it took the register of t for v.)
+    'general_alias': (f'''{FAR}
+partial def pick(m: MutBytes, n: u64, x: u64, y: u64, z: u64) : u64 :=
+  if byteLen(m) < 16 then 5 else
+  let s := far(x, y, n);
+  let r := far(s, z, n);
+  let t := Bit.xor(s, 7);
+  if Bit.and(r, 1) = 1 then (let c := t; let w := byteGet64(m, 8); Bit.add(Bit.mul(w, 5), c)) else
+  let v := byteGet64(m, 0);
+  let u := far(v, r, n);
+  Bit.xor(Bit.add(Bit.mul(u, 3), t), Bit.mul(v, 5))
+{MAIN}Bit.add(pick(m, n, p, q, f), Bit.mul(pick(m, n, q, p, g), 3))''', '''
+  u64 sum = 0;
+  for (int k = 0; k < 2; k++) {
+    u64 x = k ? q : p, y = k ? p : q, z = k ? g : f, one = 5;
+    if (m->n >= 16) {
+      u64 s = far(x, y, n), r = far(s, z, n), t = s ^ 7, w = load(m, 8), v = load(m, 0);
+      one = r & 1 ? w * 5 + t : far(v, r, n) * 3 + t ^ v * 5;
+    }
+    sum += k ? one * 3 : one;
+  }
+  return sum;'''),
     # The object begins with a branch on a bool, so there is no instruction before it.
     'first_branch': (f'''
 def pick(t: bool, x: u64, y: u64) : u64 := if t then (if x < y then x else 9) else Bit.add(y, 1)
