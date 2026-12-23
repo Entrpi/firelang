@@ -17,8 +17,11 @@
 #include <dispatch/dispatch.h>
 #else
 #include <pthread.h>
+#include <signal.h>
 #endif
 #endif
+
+enum { MAX_THREADS = 16 }; // Of one job, with the caller.
 
 static void fatal(const char *reason) {
     fprintf(stderr, "Fire heap: %s\n", reason);
@@ -156,6 +159,125 @@ static uint64_t nanoseconds(void) {
 #endif
 }
 
+// Does one piece of a job, or returns 0 when no piece is left to start.
+// Several threads call it at once with the same job.
+typedef int (*Piece)(void *job);
+
+// share(piece, job, count) runs all pieces of a job on the caller and at most
+// count - 1 other threads. It returns when every started piece has finished.
+#if defined(__APPLE__) || defined(_WIN32)
+typedef struct { Piece piece; void *job; } Shared;
+static void finish(const Shared *s) {
+    while (s->piece(s->job)) {}
+}
+#endif
+#ifdef __APPLE__
+static void dispatch_worker(void *shared, size_t idx) {
+    (void)idx;
+    finish(shared);
+}
+static void share(Piece piece, void *job, uint64_t count) {
+    dispatch_apply_f((size_t)count, DISPATCH_APPLY_AUTO, &(Shared){piece, job}, dispatch_worker);
+}
+#elif defined(_WIN32)
+static DWORD WINAPI worker(LPVOID shared) {
+    finish(shared);
+    return 0;
+}
+static void share(Piece piece, void *job, uint64_t count) {
+    HANDLE threads[MAX_THREADS - 1];
+    Shared shared = {piece, job};
+    uint64_t started = 0;
+    while (started + 1 < count && (threads[started] = CreateThread(NULL, 0, worker, &shared, 0, NULL))) ++started;
+    // The caller works too, and does everything if no thread could start.
+    finish(&shared);
+    while (started) {
+        if (WaitForSingleObject(threads[--started], INFINITE) != WAIT_OBJECT_0) fatal("worker join failed");
+        CloseHandle(threads[started]);
+    }
+}
+#else
+// Threads outlive the job that started them, because starting them costs more
+// than most jobs. `busy` admits one job at a time and `lock` guards the rest.
+// A worker joins only while a seat is free, and the caller waits only for
+// those that joined, so one that wakes late delays nobody.
+static struct {
+    pthread_mutex_t busy, lock;
+    pthread_cond_t opened, idle;
+    Piece piece; // Fixed while a worker is active, like `job` and `mask`.
+    void *job;
+    uint64_t seats, active, threads;
+    sigset_t mask, all; // Callbacks see the caller's signals. Idle workers take none.
+} pool = {.busy = PTHREAD_MUTEX_INITIALIZER, .lock = PTHREAD_MUTEX_INITIALIZER,
+          .opened = PTHREAD_COND_INITIALIZER, .idle = PTHREAD_COND_INITIALIZER};
+
+static void *worker(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&pool.lock);
+    for (;;) {
+        while (!pool.seats) pthread_cond_wait(&pool.opened, &pool.lock);
+        --pool.seats;
+        ++pool.active;
+        pthread_mutex_unlock(&pool.lock);
+        pthread_sigmask(SIG_SETMASK, &pool.mask, NULL);
+        while (pool.piece(pool.job)) {}
+        pthread_sigmask(SIG_SETMASK, &pool.all, NULL);
+        pthread_mutex_lock(&pool.lock);
+        pool.seats = 0; // Every piece has started.
+        if (!--pool.active) pthread_cond_signal(&pool.idle);
+    }
+    return NULL;
+}
+
+// A fork copies the pool but not its threads, one of which may hold the lock.
+// The child therefore starts again with an empty pool.
+static void reset_in_child(void) {
+    pthread_mutex_init(&pool.busy, NULL);
+    pthread_mutex_init(&pool.lock, NULL);
+    pthread_cond_init(&pool.opened, NULL);
+    pthread_cond_init(&pool.idle, NULL);
+    pool.seats = pool.active = pool.threads = 0;
+}
+
+// The caller holds `busy`. Missing threads only leave it more pieces to run.
+static void add_threads(uint64_t want) {
+    static int guarded; // A child keeps the handler too.
+    pthread_attr_t attr;
+    if (pool.threads >= want) return;
+    if (!guarded && pthread_atfork(NULL, NULL, reset_in_child)) return;
+    guarded = 1;
+    if (pthread_attr_init(&attr)) return;
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
+    pthread_sigmask(SIG_SETMASK, &pool.all, NULL); // A new thread copies this.
+    for (pthread_t t; pool.threads < want && !pthread_create(&t, &attr, worker, NULL);) ++pool.threads;
+    pthread_sigmask(SIG_SETMASK, &pool.mask, NULL);
+    pthread_attr_destroy(&attr);
+}
+
+static void share(Piece piece, void *job, uint64_t count) {
+    // Another job has the pool, perhaps the one that this is a piece of. Carry
+    // on alone, and ask for the pool again after each piece.
+    while (pthread_mutex_trylock(&pool.busy))
+        if (!piece(job)) return;
+    pthread_mutex_lock(&pool.lock);
+    pthread_sigmask(SIG_BLOCK, NULL, &pool.mask);
+    sigfillset(&pool.all);
+    pool.piece = piece;
+    pool.job = job;
+    pool.seats = count - 1;
+    pthread_cond_broadcast(&pool.opened);
+    pthread_mutex_unlock(&pool.lock);
+    add_threads(count - 1);
+    while (piece(job)) {}
+    pthread_mutex_lock(&pool.lock);
+    pool.seats = 0;
+    while (pool.active) pthread_cond_wait(&pool.idle, &pool.lock);
+    pthread_mutex_unlock(&pool.lock);
+    pthread_mutex_unlock(&pool.busy);
+}
+#endif
+
 // Every thread takes the next block of indices until none is left, so one
 // that gets expensive indices takes fewer blocks.
 typedef struct {
@@ -168,80 +290,50 @@ typedef struct {
 #endif
 } Job;
 
-static void take_blocks(Job *job) {
-    for (;;) {
-        Slice s = job->all;
+static int take_block(void *blocks) {
+    Job *job = blocks;
+    Slice s = job->all;
 #ifdef _WIN32
-        s.first = (uint64_t)InterlockedExchangeAdd64(&job->next, (LONG64)job->step);
+    s.first = (uint64_t)InterlockedExchangeAdd64(&job->next, (LONG64)job->step);
 #else
-        s.first = atomic_fetch_add_explicit(&job->next, job->step, memory_order_relaxed);
+    s.first = atomic_fetch_add_explicit(&job->next, job->step, memory_order_relaxed);
 #endif
-        if (s.first >= s.end) return;
-        if (s.end - s.first > job->step) s.end = s.first + job->step;
-        const uint64_t sum = map_slice(&s);
-        if (!s.sum) continue;
+    if (s.first >= s.end) return 0;
+    if (s.end - s.first > job->step) s.end = s.first + job->step;
+    const uint64_t sum = map_slice(&s);
+    if (!s.sum) return 1;
 #ifdef _WIN32
-        InterlockedExchangeAdd64(&job->total, (LONG64)sum);
+    InterlockedExchangeAdd64(&job->total, (LONG64)sum);
 #else
-        atomic_fetch_add_explicit(&job->total, sum, memory_order_relaxed);
+    atomic_fetch_add_explicit(&job->total, sum, memory_order_relaxed);
 #endif
-    }
+    return 1;
 }
-
-#ifdef __APPLE__
-static void dispatch_worker(void *job, size_t idx) {
-    (void)idx;
-    take_blocks(job);
-}
-#elif defined(_WIN32)
-typedef HANDLE Thread;
-static DWORD WINAPI worker(LPVOID job) {
-    take_blocks(job);
-    return 0;
-}
-static int start(Thread *thread, Job *job) {
-    *thread = CreateThread(NULL, 0, worker, job, 0, NULL);
-    return *thread != NULL;
-}
-static void join(Thread thread) {
-    if (WaitForSingleObject(thread, INFINITE) != WAIT_OBJECT_0) fatal("worker join failed");
-    CloseHandle(thread);
-}
-#else
-typedef pthread_t Thread;
-static void *worker(void *job) {
-    take_blocks(job);
-    return NULL;
-}
-static int start(Thread *thread, Job *job) {
-    pthread_attr_t attr;
-    int rc;
-    if (pthread_attr_init(&attr) != 0)
-        return pthread_create(thread, NULL, worker, job) == 0;
-    (void)pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
-    rc = pthread_create(thread, &attr, worker, job);
-    pthread_attr_destroy(&attr);
-    return rc == 0;
-}
-static void join(Thread thread) {
-    if (pthread_join(thread, NULL)) fatal("worker join failed");
-}
-#endif
 
 // Each index is given to one thread. A pure callback reads and writes only its
 // own index, so it can safely map a buffer in place.
 static uint64_t map_ranges(Slice all, uint64_t n) {
-    enum { MAX_THREADS = 16, BLOCKS = 8, ALONE = 50000 };
+    // Blocks per thread, then nanoseconds. Sleeping threads wake sooner than new ones start.
+#if defined(__APPLE__) || defined(_WIN32)
+    enum { BLOCKS = 8, ALONE = 50000, SETTLED = ALONE, WORTH_WAKING = ALONE };
+#else
+    enum { BLOCKS = 8, ALONE = 50000, SETTLED = 4000, WORTH_WAKING = 40000 };
+#endif
     uint64_t count = processors(), done = 0, total = 0;
     if (count > MAX_THREADS) count = MAX_THREADS;
     if (count > 1) {
-        // Starting the threads takes about as long as this work alone, whose
-        // cost per index is unknown. A short job therefore starts none.
+        // The length says little about the work: an index may take a nanosecond
+        // or read a file. Run growing blocks here until the time they took, or
+        // what it predicts for the rest, is worth other threads. No block is
+        // more than one thread's share.
         const uint64_t begin = nanoseconds();
-        for (uint64_t step = 1; done < n && nanoseconds() - begin < ALONE; step *= 2) {
+        for (uint64_t step = 1; done < n; step = step < n / count / 2 ? step * 2 : n / count + 1) {
             all.first = done;
             all.end = done = n - done > step ? done + step : n;
             total += map_slice(&all);
+            const uint64_t spent = nanoseconds() - begin;
+            if (spent >= ALONE || (spent >= SETTLED &&
+                (double)spent * (double)(n - done) >= (double)WORTH_WAKING * (double)done)) break;
         }
         if (count > n - done) count = n - done;
     }
@@ -250,16 +342,7 @@ static uint64_t map_ranges(Slice all, uint64_t n) {
     if (count < 2) return done < n ? total + map_slice(&all) : total;
     Job job = {.all = all, .step = (n - done) / (count * BLOCKS), .next = done, .total = total};
     if (!job.step) job.step = 1;
-#ifdef __APPLE__
-    dispatch_apply_f((size_t)count, DISPATCH_APPLY_AUTO, &job, dispatch_worker);
-#else
-    Thread threads[MAX_THREADS - 1];
-    uint64_t started = 0;
-    while (started + 1 < count && start(&threads[started], &job)) ++started;
-    // The caller works too, and does everything if no thread could start.
-    take_blocks(&job);
-    while (started) join(threads[--started]);
-#endif
+    share(take_block, &job, count);
     return (uint64_t)job.total;
 }
 

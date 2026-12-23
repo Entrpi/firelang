@@ -713,6 +713,69 @@ let h2:=setWordAt(h1,uSlot+8,kMeta);
 let h3:=setWordAt(h2,uSlot+16,vId);
 dedupObjInPlace(inp,pMem,h3,entOff,i+1,cnt,used+1)
 
+-- Large objects find duplicate keys through a temporary hash index: open
+-- addressing, at most half full, holding entry number + 1 (0 is empty).
+def keyHashMix(acc:u64,w:u64):u64:=
+let m:=Bit.mul(Bit.xor(acc,w),11400714819323198485);
+Bit.xor(m,Bit.shr(m,32))
+
+partial def keyHashLoop(b:Bytes,p:u64,rem:u64,acc:u64):u64:=
+if rem=0 then acc else
+if rem>=8&&byteLen(b)>=8&&p<=byteLen(b)-8 then keyHashLoop(b,p+8,rem-8,keyHashMix(acc,byteGet64(b,p)))else
+if p>=byteLen(b)then acc else
+keyHashLoop(b,p+1,rem-1,keyHashMix(acc,byteGet(b,p)))
+
+partial def keyHash(inp:Bytes,hMem:Bytes,pMem:Bytes,kOff:u64,kMeta:u64):u64:=
+let src:=kMeta%4;
+keyHashLoop(if src=1 then inp else if src=2 then pMem else hMem,kOff,kMeta/4,kMeta/4)
+
+partial def hashCapFor(cnt:u64,cap:u64):u64:=
+if cap>=1099511627776||cap/2>=cnt then cap else hashCapFor(cnt,cap*2)
+
+partial def findHashSlot(inp:Bytes,hMem:Bytes,pMem:Bytes,tbl:MutBytes,pos:u64,entOff:u64,kOff:u64,kMeta:u64):u64:=
+if pos>=byteLen(tbl)/8 then 18446744073709551615 else
+let e:=byteGet64(tbl,pos*8);
+if e=0 then pos else
+if e>17592186044416/24||entOff>17592186044416 then 18446744073709551615 else
+let eOff:=entOff+(e-1)*24;
+if readU64(hMem,eOff+8)/4=kMeta/4&&
+sliceEqSrc(readU64(hMem,eOff+8)%4,readU64(hMem,eOff),kMeta%4,kOff,kMeta/4,inp,hMem,pMem)then pos else
+findHashSlot(inp,hMem,pMem,tbl,if pos+1>=byteLen(tbl)/8 then 0 else pos+1,entOff,kOff,kMeta)
+
+-- The first occurrence keeps its place and takes the last value.
+partial def dedupObjHashLoop(inp:Bytes,pMem:Bytes,h:ByteBuf,tbl:MutBytes,entOff:u64,i:u64,cnt:u64,used:u64):ByteBuf:=
+if i>=cnt||entOff>17592186044384||cnt>17592186044416/24||i*24>17592186044384-entOff||
+used>17592186044416/24||used*24>17592186044384-entOff then setWordAt(h,32,used)else
+let slot:=entOff+i*24;
+let kOff:=readU64(byteBufBytes(h),slot);
+let kMeta:=readU64(byteBufBytes(h),slot+8);
+let vId:=readU64(byteBufBytes(h),slot+16);
+let hv:=keyHash(inp,byteBufBytes(h),pMem,kOff,kMeta);
+let pos:=findHashSlot(inp,byteBufBytes(h),pMem,tbl,Bit.and(hv,Bit.sub(byteLen(tbl)/8,1)),entOff,kOff,kMeta);
+if pos>=byteLen(tbl)/8 then heapSetErr(h,3,lit("out of memory"))else
+let e:=byteGet64(tbl,pos*8);
+if e!=0 then
+let dst:=if e<=17592186044416/24 then entOff+(e-1)*24+16 else slot+16;
+dedupObjHashLoop(inp,pMem,setWordAt(h,dst,vId),tbl,entOff,i+1,cnt,used)
+else
+let _w:=byteSet64(tbl,pos*8,used+1);
+if used=i then dedupObjHashLoop(inp,pMem,h,tbl,entOff,i+1,cnt,used+1)else
+let uSlot:=entOff+used*24;
+let h1:=setWordAt(setWordAt(setWordAt(h,uSlot,kOff),uSlot+8,kMeta),uSlot+16,vId);
+dedupObjHashLoop(inp,pMem,h1,tbl,entOff,i+1,cnt,used+1)
+
+-- Removes duplicate keys from cnt entries in place; the new count is returned
+-- in the H_RET2 word. Comparing every pair is quicker for a few keys.
+partial def dedupObj(inp:Bytes,pMem:Bytes,h:ByteBuf,entOff:u64,cnt:u64):ByteBuf:=
+if cnt<2 then setWordAt(h,32,cnt)else
+if cnt<=32 then dedupObjInPlace(inp,pMem,h,entOff,1,cnt,1)else
+let cap:=hashCapFor(cnt,64);
+if cap>1099511627776||cap/2<cnt then heapSetErr(h,3,lit("object too large"))else
+let tbl:=byteBuf(cap*8);
+let h1:=dedupObjHashLoop(inp,pMem,h,byteBufMutBytes(tbl),entOff,0,cnt,0);
+let dr:=byteBufDrop(tbl);
+h1
+
 def emitFlatNode(h:ByteBuf,hUsed:u64,w0:u64,w1:u64):ByteBuf:=
 let id:=align8(hUsed);
 let cur:=byteBufLen(h);
@@ -752,7 +815,8 @@ if byteBufLen(h1)<128||id>17592186044400||nbytes>17592186044400-id||need>byteBuf
 heapSetErr(h1,3,lit("out of memory"))
 else
 let w:=copyWords(ctx,204928+baseOff,byteBufMut(h1,id,id+nbytes),0,cnt*3);
-let h2:=if cnt>1&&cnt<=32 then dedupObjInPlace(inp,pMem,h1,id,1,cnt,1)else setWordAt(h1,32,cnt);
+let h2:=dedupObj(inp,pMem,h1,id,cnt);
+if byteBufLen(h2)<128||byteBufGet64(h2,2)!=0 then h2 else
 let realCnt:=minU64(if byteBufLen(h2)>=128 then byteBufGet64(h2,4)else cnt,cnt);
 let nodeId:=id+nbytes;
 if byteBufLen(h2)<128||nodeId+16>byteBufLen(h2)||nodeId>17592186044400 then heapSetErr(h2,3,lit("out of memory"))else
@@ -1027,7 +1091,8 @@ else if cnt<=32&&id<=17592186043648&&dedupFastCore(inp,byteBufMut(h1,0,byteBufLe
 let nodeId:=id+nbytes;
 byteBufSet64(byteBufSet64(byteBufSet64(byteBufSet64(h1,nodeId/8,6+cnt*16),nodeId/8+1,id),0,nodeId+16),3,nodeId)
 else
-let h2:=if cnt<=32 then dedupObjFast(inp,h1,id,1,cnt,1)else setWordAt(h1,32,cnt);
+let h2:=if cnt<=32 then dedupObjFast(inp,h1,id,1,cnt,1)else dedupObj(inp,lit(""),h1,id,cnt);
+if byteBufLen(h2)<128||byteBufGet64(h2,2)!=0 then h2 else
 let realCnt:=minU64(if byteBufLen(h2)>=128 then byteBufGet64(h2,4)else cnt,cnt);
 let nodeId:=id+nbytes;
 if byteBufLen(h2)<128||nodeId+16>byteBufLen(h2)||nodeId>17592186044400 then setWordAt(h2,16,98)else
@@ -1295,9 +1360,21 @@ else
 let o2:=appendQuotedSrc(o1,kMeta%4,kOff,kMeta/4,inp,hMem,pMem);
 if compact then bufPushByte(o2,58)else bufAppendStr(o2,lit(": "))
 
+-- The frame stack is part of the shared context, or a buffer of its own when
+-- EMIT_OWN is set. A run that needs more room marks its root frame, whose link
+-- is otherwise 0, and the caller starts again with a larger buffer.
+def EMIT_OWN():u64:=1099511627776
+def emitBase(flags:u64):u64:=if flags>=1099511627776 then 16 else 73856
+def emitLimit(st:MutBytes,flags:u64):u64:=
+if flags<1099511627776&&byteLen(st)>204928 then 204928 else byteLen(st)
+def emitFull(st:MutBytes,flags:u64,out:ByteBuf):ByteBuf:=
+let b:=emitBase(flags);
+if byteLen(st)<8||b>byteLen(st)-8 then out else
+let w:=byteSet64(st,b,1);
+out
 partial def emitValLoopM(inp:Bytes,hMem:Bytes,pMem:Bytes,out:ByteBuf,st:MutBytes,sp:u64,flags:u64):ByteBuf:=
 let sLen:=byteLen(st);
-let eLim:=if sLen>204928 then 204928 else sLen;
+let eLim:=if flags<1099511627776&&sLen>204928 then 204928 else sLen;
 if sp=0||sp>17592186044352||eLim<40||sp>eLim-40 then out else
 let compact:=(flags/2)%2!=0;
 let sortKeys:=(flags/4)%2!=0;
@@ -1334,7 +1411,7 @@ else
 let cCnt:=cw0/16;
 let w:=byteSet64(st,sp+16,idx+1);
 let endSp:=pushEmitFrameM(st,childSp,sp,childId,cCnt,depth+1,if cTag=6 then cCnt else 0);
-if endSp=0||endSp>eLim then o1 else
+if endSp=0||endSp>eLim then emitFull(st,flags,o1)else
 let ws:=if cTag=6&&cCnt>0&&childSp<=17592186044352 then sortObjIdxM(inp,hMem,pMem,getW2(hMem,childId),st,childSp+40,cCnt,sortKeys)else 0;
 emitValLoopM(inp,hMem,pMem,o1,st,childSp,flags)
 else
@@ -1352,7 +1429,7 @@ else
 let cCnt:=cw0/16;
 let w:=byteSet64(st,sp+16,idx+1);
 let endSp:=pushEmitFrameM(st,childSp,sp,childId,cCnt,depth+1,if cTag=6 then cCnt else 0);
-if endSp=0||endSp>eLim then o1 else
+if endSp=0||endSp>eLim then emitFull(st,flags,o1)else
 let ws:=if cTag=6&&cCnt>0&&childSp<=17592186044352 then sortObjIdxM(inp,hMem,pMem,getW2(hMem,childId),st,childSp+40,cCnt,sortKeys)else 0;
 emitValLoopM(inp,hMem,pMem,o1,st,childSp,flags)
 
@@ -1428,6 +1505,26 @@ else(let wa:=byteSet(dst,pos,123);emitObjFlatMut(inp,hMem,pMem,getW2(hMem,valId)
 else if tag=5&&w0/16=0 then(let wa:=byteSet(dst,pos,91);let wb:=byteSet(dst,pos+1,93);pos+2)
 else if tag!=5 then emitPrimMut(inp,hMem,pMem,valId,dst,pos)
 else 18446744073709551615
+-- Emits one non-empty container. The root frame's link is 0 on success.
+partial def emitFrom(inp:Bytes,hMem:Bytes,pMem:Bytes,valId:u64,out:ByteBuf,st:MutBytes,flags:u64):ByteBuf:=
+let w0:=getW0(hMem,valId);
+let cnt:=w0/16;
+let isObj:=w0%16=6;
+let baseSp:=emitBase(flags);
+if cnt>17592186044416/8 then emitFull(st,flags,out)else
+let endSp:=pushEmitFrameM(st,baseSp,0,valId,cnt,0,if isObj then cnt else 0);
+if endSp=0||endSp>emitLimit(st,flags)then emitFull(st,flags,out)else
+let ws:=if isObj then sortObjIdxM(inp,hMem,pMem,getW2(hMem,valId),st,baseSp+40,cnt,(flags/4)%2!=0)else 0;
+emitValLoopM(inp,hMem,pMem,out,st,baseSp,flags)
+partial def emitOwnStack(inp:Bytes,hMem:Bytes,pMem:Bytes,valId:u64,out:ByteBuf,flags:u64,size:u64):ByteBuf:=
+if size<65536||size>1099511627776||flags>=1099511627776 then out else
+let out0:=byteBufLen(out);
+let own:=byteBuf(size);
+let o1:=emitFrom(inp,hMem,pMem,valId,out,byteBufMutBytes(own),flags+EMIT_OWN());
+let full:=byteBufLen(own)<24||byteBufGet64(own,2)!=0;
+let dr:=byteBufDrop(own);
+if!full||out0>byteBufLen(o1)then o1 else
+emitOwnStack(inp,hMem,pMem,valId,byteBufTrunc(o1,out0),flags,size*8)
 partial def emitJsonToBuf(inp:Bytes,hMem:Bytes,pMem:Bytes,valId:u64,out:ByteBuf,ctx:MutBytes,flags:u64):ByteBuf:=
 if valId>17592186044400 then out else
 let w0:=getW0(hMem,valId);
@@ -1436,22 +1533,10 @@ if tag!=5&&tag!=6 then emitPrimitive(inp,hMem,pMem,valId,out,flags%2!=0)else
 let cnt:=w0/16;
 if cnt=0 then bufAppendStr(out,if tag=5 then lit("[]")else lit("{}"))else
 if cnt>17592186044416/8 then out else
-let extra:=if tag=6 then cnt else 0;
-let sortKeys:=(flags/4)%2!=0;
-let baseSp:=if byteLen(ctx)>=204928 then 73856 else 16;
-let eLim:=if byteLen(ctx)>=204928 then 204928 else byteLen(ctx);
-let endSp:=pushEmitFrameM(ctx,baseSp,0,valId,cnt,0,extra);
-if endSp=0||endSp>eLim then
-let need:=if extra<=17592186044416/8 then 65536+extra*8 else 17592186044416;
-let big:=byteBuf(minU64(need,16777216));
-let eb:=pushEmitFrameM(byteBufMutBytes(big),16,0,valId,cnt,0,extra);
-let ws:=if tag=6&&eb!=0 then sortObjIdxM(inp,hMem,pMem,getW2(hMem,valId),byteBufMutBytes(big),56,cnt,sortKeys)else 0;
-let o1:=if eb!=0 then emitValLoopM(inp,hMem,pMem,out,byteBufMutBytes(big),16,flags)else out;
-let dr:=byteBufDrop(big);
-o1
-else
-let ws:=if tag=6 then sortObjIdxM(inp,hMem,pMem,getW2(hMem,valId),ctx,baseSp+40,cnt,sortKeys)else 0;
-emitValLoopM(inp,hMem,pMem,out,ctx,baseSp,flags)
+let out0:=byteBufLen(out);
+let tried:=if byteLen(ctx)>=204928 then emitFrom(inp,hMem,pMem,valId,out,ctx,flags%1099511627776)else out;
+if byteLen(ctx)>=204928&&byteGet64(ctx,73856)=0 then tried else
+emitOwnStack(inp,hMem,pMem,valId,if out0<=byteBufLen(tried)then byteBufTrunc(tried,out0)else tried,flags%1099511627776,65536)
 def makeBoolNode(b:bool):u64:=if b then 160 else 144
 def makeNumF64(h:ByteBuf,bits:u64):ByteBuf:=heapAllocNode(h,7,bits)
 def makeNumU64(h:ByteBuf,v:u64):ByteBuf:=heapAllocNode(h,7,Float.fromU64(v))
@@ -1837,19 +1922,6 @@ let kMeta:=readU64(byteBufBytes(h),srcEnt+i*24+8);
 let vId:=readU64(byteBufBytes(h),srcEnt+i*24+16);
 let h1:=setWordAt(setWordAt(setWordAt(h,dstEnt+i*24,kOff),dstEnt+i*24+8,kMeta),dstEnt+i*24+16,vId);
 copyObjRawLoop(h1,srcEnt,dstEnt,i+1,cnt)
-partial def mergeObjInsertLoop(inp:Bytes,pMem:Bytes,h:ByteBuf,entB:u64,i:u64,cntB:u64,dstEnt:u64,used:u64):ByteBuf:=
-if i>=cntB||entB>17592186044384||dstEnt>17592186044384||i>17592186044416/24||
-i*24>17592186044384-entB||used>17592186044416/24||used*24>17592186044384-dstEnt then setWordAt(h,32,used)else
-let kOff:=readU64(byteBufBytes(h),entB+i*24);
-let kMeta:=readU64(byteBufBytes(h),entB+i*24+8);
-let vId:=readU64(byteBufBytes(h),entB+i*24+16);
-let dup:=findObjDup(inp,byteBufBytes(h),pMem,dstEnt,0,used,kOff,kMeta);
-if dup<used then
-mergeObjInsertLoop(inp,pMem,setWordAt(h,dstEnt+dup*24+16,vId),entB,i+1,cntB,dstEnt,used)
-else
-let eOff:=dstEnt+used*24;
-let h1:=setWordAt(setWordAt(setWordAt(h,eOff,kOff),eOff+8,kMeta),eOff+16,vId);
-mergeObjInsertLoop(inp,pMem,h1,entB,i+1,cntB,dstEnt,used+1)
 partial def mergeObjsShallow(inp:Bytes,pMem:Bytes,h:ByteBuf,a:u64,b:u64):ByteBuf:=
 let cntA:=getW1(byteBufBytes(h),a);
 let cntB:=getW1(byteBufBytes(h),b);
@@ -1861,8 +1933,10 @@ let entB:=getW2(byteBufBytes(h),b);
 let h1:=heapAllocRaw(h,(cntA+cntB)*24,true);
 if byteBufLen(h1)<128||byteBufGet64(h1,2)!=0 then h1 else
 let dst:=byteBufGet64(h1,3);
-let h2:=mergeObjInsertLoop(inp,pMem,copyObjRawLoop(h1,entA,dst,0,cntA),entB,0,cntB,dst,cntA);
-let realCnt:=minU64(if byteBufLen(h2)>=128 then byteBufGet64(h2,4)else cntA,17592186044416/24);
+let hB:=if dst<=17592186044384&&cntA*24<=17592186044384-dst then copyObjRawLoop(copyObjRawLoop(h1,entA,dst,0,cntA),entB,dst+cntA*24,0,cntB)else h1;
+let h2:=dedupObj(inp,pMem,hB,dst,cntA+cntB);
+if byteBufLen(h2)<128||byteBufGet64(h2,2)!=0 then h2 else
+let realCnt:=minU64(byteBufGet64(h2,4),17592186044416/24);
 heapAllocNode(h2,6+realCnt*16,dst)
 partial def arrContainsVal(inp:Bytes,hMem:Bytes,pMem:Bytes,arrOff:u64,i:u64,cnt:u64,needle:u64):bool:=
 if i>=cnt||arrOff>17592186044384||cnt>17592186044416/8||i*8>17592186044384-arrOff then false else
@@ -2214,12 +2288,47 @@ let h1:=applyArithBin(inp,pMem,h,7,acc,_t21);
 if byteBufLen(h1)<128||byteBufGet64(h1,2)!=0 then h1 else
 let _t22:=byteBufGet64(h1,3);
 biAddLoop(inp,pMem,h1,elOff,i+1,cnt,_t22)
+-- 4, 5 or 6 when the elements, ignoring nulls, are all strings, all arrays or
+-- all objects; otherwise 0.
+def addClass(t:u64):u64:=if isStrTag(t)then 4 else if t=5||t=6 then t else 0
+partial def addKind(hMem:Bytes,elOff:u64,i:u64,cnt:u64,kind:u64):u64:=
+if i>=cnt||elOff>17592186044384||i>17592186044416/8||i*8>17592186044384-elOff then kind else
+let t:=getTag(hMem,readU64(hMem,elOff+i*8));
+if t=0 then addKind(hMem,elOff,i+1,cnt,kind)else
+let c:=addClass(t);
+if c=0||(kind!=0&&kind!=c)then 0 else addKind(hMem,elOff,i+1,cnt,c)
+partial def addTotal(hMem:Bytes,elOff:u64,i:u64,cnt:u64,acc:u64):u64:=
+if i>=cnt||elOff>17592186044384||i>17592186044416/8||i*8>17592186044384-elOff then acc else
+let id:=readU64(hMem,elOff+i*8);
+let n:=if getTag(hMem,id)=0 then 0 else getW1(hMem,id);
+if n>17592186044416||acc>17592186044416-n then 17592186044417 else addTotal(hMem,elOff,i+1,cnt,acc+n)
+partial def addCopyLoop(inp:Bytes,pMem:Bytes,h:ByteBuf,elOff:u64,i:u64,cnt:u64,kind:u64,dst:u64):ByteBuf:=
+if i>=cnt||elOff>17592186044384||i>17592186044416/8||i*8>17592186044384-elOff||dst>17592186044384 then h else
+let id:=readU64(byteBufBytes(h),elOff+i*8);
+let t:=getTag(byteBufBytes(h),id);
+let n:=if t=0 then 0 else getW1(byteBufBytes(h),id);
+if n=0||n>17592186044384/24||n*24>17592186044384-dst then addCopyLoop(inp,pMem,h,elOff,i+1,cnt,kind,dst)else
+let off:=getW2(byteBufBytes(h),id);
+if kind=4 then addCopyLoop(inp,pMem,copySrcIntoHeap(h,dst,strTagSrc(t),off,n,inp,pMem),elOff,i+1,cnt,kind,dst+n)
+else if kind=5 then addCopyLoop(inp,pMem,copyArrRangeLoop(h,off,dst,0,0,n),elOff,i+1,cnt,kind,dst+n*8)
+else addCopyLoop(inp,pMem,copyObjRawLoop(h,off,dst,0,n),elOff,i+1,cnt,kind,dst+n*24)
 partial def biAddExec(inp:Bytes,pMem:Bytes,h:ByteBuf,curVal:u64):ByteBuf:=
 if getTag(byteBufBytes(h),curVal)!=5 then heapSetErr(h,2,lit("Cannot add elements of non-array"))else
 let cnt:=getW1(byteBufBytes(h),curVal);
 if cnt=0 then setWordAt(h,24,128)else
-let _t23:=getW2(byteBufBytes(h),curVal);
-biAddLoop(inp,pMem,h,_t23,0,cnt,128)
+let elOff:=getW2(byteBufBytes(h),curVal);
+let kind:=addKind(byteBufBytes(h),elOff,0,cnt,0);
+let tot:=if kind=0 then 0 else addTotal(byteBufBytes(h),elOff,0,cnt,0);
+if cnt<3||tot=0||tot>17592186044384/24 then biAddLoop(inp,pMem,h,elOff,0,cnt,128)else
+let h1:=heapAllocRaw(h,if kind=4 then tot else if kind=5 then tot*8 else tot*24,kind!=4);
+if byteBufLen(h1)<128||byteBufGet64(h1,2)!=0 then h1 else
+let dst:=byteBufGet64(h1,3);
+let h2:=addCopyLoop(inp,pMem,h1,elOff,0,cnt,kind,dst);
+if kind!=6 then heapAllocNode(h2,(if kind=4 then 4 else 5)+tot*16,dst)else
+let h3:=dedupObj(inp,pMem,h2,dst,tot);
+if byteBufLen(h3)<128||byteBufGet64(h3,2)!=0 then h3 else
+let realCnt:=minU64(byteBufGet64(h3,4),tot);
+heapAllocNode(h3,6+realCnt*16,dst)
 partial def biMinMaxLoop(inp:Bytes,hMem:Bytes,pMem:Bytes,elOff:u64,i:u64,cnt:u64,best:u64,isMax:bool):u64:=
 if i>=cnt||elOff>17592186044384||cnt>17592186044416/8||i*8>17592186044384-elOff then best else
 let cur:=readU64(hMem,elOff+i*8);
@@ -2265,7 +2374,7 @@ heapAllocNode(h,3+(endP-lo)*16,sOff+lo)
 partial def biTostringExec(inp:Bytes,pMem:Bytes,h:ByteBuf,curVal:u64):ByteBuf:=
 if isStrTag(getTag(byteBufBytes(h),curVal))then setWordAt(h,24,curVal)else
 let tmp:=byteBufTrunc(byteBuf(64),0);
-let st:=byteBuf(256);
+let st:=byteBuf(0);
 let t1:=emitJsonToBuf(inp,byteBufBytes(h),pMem,curVal,tmp,byteBufMutBytes(st),2);
 let drs:=byteBufDrop(st);
 let h1:=makeStrCopy(h,byteBufBytes(t1),0,byteBufLen(t1));
@@ -2353,10 +2462,6 @@ let kSrc:=strTagSrc(kTag);
 let v0:=lookupKeyLit(inp,byteBufBytes(h),pMem,item,lit("value"));
 let v1:=if v0!=0 then v0 else lookupKeyLit(inp,byteBufBytes(h),pMem,item,lit("Value"));
 let vNode:=if v1!=0 then v1 else 128;
-let dup:=if used<=32 then findObjDup(inp,byteBufBytes(h),pMem,dstEnt,0,used,kOff,kLen*4+kSrc)else used;
-if dup<used then
-biFromEntriesLoop(inp,pMem,setWordAt(h,dstEnt+dup*24+16,vNode),elOff,i+1,cnt,dstEnt,used)
-else
 let eOff:=dstEnt+used*24;
 let h1:=setWordAt(setWordAt(setWordAt(h,eOff,kOff),eOff+8,kLen*4+kSrc),eOff+16,vNode);
 biFromEntriesLoop(inp,pMem,h1,elOff,i+1,cnt,dstEnt,used+1)
@@ -2369,7 +2474,10 @@ let elOff:=getW2(byteBufBytes(h),curVal);
 let h1:=heapAllocRaw(h,cnt*24,true);
 if byteBufLen(h1)<128||byteBufGet64(h1,2)!=0 then h1 else
 let dst:=byteBufGet64(h1,3);
-let h2:=biFromEntriesLoop(inp,pMem,h1,elOff,0,cnt,dst,0);
+let hE:=biFromEntriesLoop(inp,pMem,h1,elOff,0,cnt,dst,0);
+if byteBufLen(hE)<128||byteBufGet64(hE,2)!=0 then hE else
+let nE:=minU64(byteBufGet64(hE,4),cnt);
+let h2:=dedupObj(inp,pMem,hE,dst,nE);
 if byteBufLen(h2)<128||byteBufGet64(h2,2)!=0 then h2 else
 let realCnt:=minU64(byteBufGet64(h2,4),cnt);
 if realCnt=0 then setWordAt(h2,24,192)else heapAllocNode(h2,6+realCnt*16,dst)
@@ -3854,51 +3962,38 @@ else
 let nxt:=byteGet64(ctx,128+(cLen-1)*8);
 let wc:=byteSet64(ctx,32,cLen-1);
 evalDirectROEmit(inp,hMem,pMem,ctx,nxt,res,out,depth+1)
-partial def recDescentPushWl(h:ByteBuf,wl:u64,v:u64,head:u64,tail:u64):ByteBuf:=
-let h1:=appendStreamLink(h,wl,v);
+-- The worklist is a linked stack. A value joins the output when it is popped,
+-- then its children are pushed last to first, so they are visited in order.
+partial def recDescentPushChildren(h:ByteBuf,elOff:u64,i:u64,cnt:u64,isObj:bool,wl:u64):ByteBuf:=
+if i>=cnt||elOff>17592186044384 then setWordAt(h,24,wl)else
+let idx:=cnt-1-i;
+let ch:=readU64(byteBufBytes(h),Bit.add(elOff,if isObj then Bit.add(Bit.mul(idx,24),16)else Bit.mul(idx,8)));
+let h1:=appendStreamLink(h,0,ch);
 if byteBufLen(h1)<128||byteBufGet64(h1,2)!=0 then h1 else
 let nWl:=byteBufGet64(h1,3);
 if nWl>17592186044400 then h1 else
-let h2:=setWordAt(h1,nWl+8,wl);
-let h3:=appendStreamLink(h2,tail,v);
-if byteBufLen(h3)<128||byteBufGet64(h3,2)!=0 then h3 else
-let nTail:=byteBufGet64(h3,3);
-setWordAt(setWordAt(setWordAt(h3,8,nWl),24,if head=0 then nTail else head),32,nTail)
-partial def recDescentPushChildren(h:ByteBuf,elOff:u64,i:u64,cnt:u64,isObj:bool,wl:u64,hd:u64,tl:u64):ByteBuf:=
-if i>=cnt||elOff>17592186044384 then setWordAt(setWordAt(setWordAt(h,8,wl),24,hd),32,tl)else
-let idx:=cnt-1-i;
-if isObj&&(idx>17592186044416/24||idx*24>17592186044384-elOff)then setWordAt(setWordAt(setWordAt(h,8,wl),24,hd),32,tl)
-else if!isObj&&(idx>17592186044416/8||idx*8>17592186044384-elOff)then setWordAt(setWordAt(setWordAt(h,8,wl),24,hd),32,tl)
-else
-let ch:=if isObj then readU64(byteBufBytes(h),elOff+idx*24+16)else readU64(byteBufBytes(h),elOff+idx*8);
-let h1:=recDescentPushWl(h,wl,ch,hd,tl);
-if byteBufLen(h1)<128||byteBufGet64(h1,2)!=0 then h1 else
-let _t42:=byteBufGet64(h1,1);
-let _t43:=byteBufGet64(h1,3);
-let _t44:=byteBufGet64(h1,4);
-recDescentPushChildren(h1,elOff,i+1,cnt,isObj,_t42,_t43,_t44)
+recDescentPushChildren(setWordAt(h1,nWl+8,wl),elOff,i+1,cnt,isObj,nWl)
 partial def recDescentLoop(h:ByteBuf,wl:u64,hd:u64,tl:u64):ByteBuf:=
 if wl=0||byteBufLen(h)<128||byteBufGet64(h,2)!=0 then setRetStream(h,hd,tl)else
 let v:=linkVal(byteBufBytes(h),wl);
 let rest:=linkNext(byteBufBytes(h),wl);
-let t:=getTag(byteBufBytes(h),v);
-if t!=5&&t!=6 then recDescentLoop(h,rest,hd,tl)else
-let cnt:=getW1(byteBufBytes(h),v);
-if cnt=0 then recDescentLoop(h,rest,hd,tl)else
-let _t45:=getW2(byteBufBytes(h),v);
-let h1:=recDescentPushChildren(h,_t45,0,cnt,t=6,rest,hd,tl);
+let h1:=appendStreamLink(h,tl,v);
 if byteBufLen(h1)<128||byteBufGet64(h1,2)!=0 then h1 else
-let _t46:=byteBufGet64(h1,1);
-let _t47:=byteBufGet64(h1,3);
-let _t48:=byteBufGet64(h1,4);
-recDescentLoop(h1,_t46,_t47,_t48)
+let nTail:=byteBufGet64(h1,3);
+let nHead:=if hd=0 then nTail else hd;
+let t:=getTag(byteBufBytes(h1),v);
+let cnt:=if t=5||t=6 then getW1(byteBufBytes(h1),v)else 0;
+if cnt=0 then recDescentLoop(h1,rest,nHead,nTail)else
+let elOff:=getW2(byteBufBytes(h1),v);
+let h2:=recDescentPushChildren(h1,elOff,0,cnt,t=6,rest);
+if byteBufLen(h2)<128||byteBufGet64(h2,2)!=0 then h2 else
+let nWl:=byteBufGet64(h2,3);
+recDescentLoop(h2,nWl,nHead,nTail)
 partial def recDescentExec(h:ByteBuf,rootVal:u64):ByteBuf:=
-let h1:=recDescentPushWl(h,0,rootVal,0,0);
+let h1:=appendStreamLink(h,0,rootVal);
 if byteBufLen(h1)<128||byteBufGet64(h1,2)!=0 then h1 else
-let _t49:=byteBufGet64(h1,1);
-let _t50:=byteBufGet64(h1,3);
-let _t51:=byteBufGet64(h1,4);
-recDescentLoop(h1,_t49,_t50,_t51)
+let wl:=byteBufGet64(h1,3);
+recDescentLoop(h1,wl,0,0)
 partial def forEachPostApply(inp:Bytes,pMem:Bytes,h:ByteBuf,ast:u64,inputVal:u64,curLk:u64,accH:u64,accT:u64):ByteBuf:=
 if byteBufLen(h)<128||byteBufGet64(h,2)!=0 then h else
 if curLk=0 then setRetStream(h,accH,accT)else
