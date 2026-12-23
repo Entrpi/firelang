@@ -172,6 +172,17 @@ partial def main() : u64 uses [Io] :=
   scan(byteBufBytes(input), 0, 0, 0)
 ```
 
+To use several threads, split the work into rows or into numbers that are added up. This is `examples/rows.fire` (after 0.0.3.12). Each row has one writer; the values after the worker's name are shared and read-only, at most four of `u64`, `Bytes` or `View`:
+
+```fire
+-- worker(i, row, shared...) for i < 480; row is the bytes i * 640 to i * 640 + 640
+let b := parRows(byteBuf(307200), 480, 640, brighter, byteBufBytes(a), 100);
+-- the sum of worker(i, shared...) for i < 307200, modulo 2^64
+let white := parSum(307200, isWhite, byteBufBytes(b));
+```
+
+The worker states what it needs, for example `requires byteLen(row) = 640 && i < 480`, and Fire proves it for every index. For counters that all workers update, see `parFor` and `Atomics` in `docs/language.md`.
+
 If a proof fails, the message names the line. Add the missing fact as a `requires` on the loop, an `ensures` on the function that produced the value, or an `if` that handles the other case.
 
 ### Keep contracts honest

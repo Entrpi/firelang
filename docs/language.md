@@ -185,6 +185,26 @@ def invertBytes(b: Buffer) : Buffer
 
 Both maps are available in checked native definitions and `#eval`. They do not expose raw pointers, arbitrary heap object graphs or unrestricted threads. See [buffer contracts](../examples/buffer_contracts.fire) and the [safety model](../SECURITY.md).
 
+### Parallel loops over rows and sums
+
+`parRows` splits a `ByteBuf` into rows and gives each row to one worker, so no two threads can write the same byte. `parSum` adds up what the workers return. Run `./fire run examples/rows.fire` from a source checkout.
+
+```fire
+partial def brighter(y: u64, row: MutBytes, picture: Bytes, more: u64) : u64
+  requires y < 480 && byteLen(picture) = 307200 && byteLen(row) = 640 && more <= 255
+:= brighten(row, picture, more, y * 640, 0)
+
+let b := parRows(byteBuf(307200), 480, 640, brighter, byteBufBytes(a), 100);
+let white := parSum(307200, isWhite, byteBufBytes(b));
+```
+
+- `parRows(owner, count, width, worker, shared...)` consumes a `ByteBuf` that nobody reads, calls `worker(i, row, shared...)` for every `i < count`, and returns the owner. `row` is a `MutBytes` over the bytes from `i * width` up to `i * width + width`. Fire proves that `count * width` does not overflow and fits the buffer, and the worker's `requires` for every index and every row of that width. In the caller's proofs the buffer keeps its length; its bytes are unknown until you read them.
+- `parSum(count, worker, shared...)` calls `worker(i, shared...)` for every `i < count` and returns the sum of the results modulo 2^64. The sum is the same for any number of threads. Its value is unknown to the prover.
+- Up to four shared values follow the worker's name, here and in `parFor`. They are `u64`, `Bytes` or `View`. All workers read the same ones. Fire rejects a shared value that reads the owner itself.
+- Workers are ordinary definitions, with the rules of `parFor` below: they are total unless the caller is a `partial def`, use at most `Atomic`, `Files.Read`, `Io` and `Dir`, and the caller declares what they use. Threads start only if work remains after 50 microseconds.
+
+`bench/check_parallel.py` checks the rejected programs, breaks accepted ones on purpose, and compares results with a Python model on x86-64, ARM64 and Windows.
+
 ### Atomic counters
 
 When workers need to share words, `parFor` lends one owner to every worker as `Atomics`. Run `./fire run examples/atomics.fire` from a source checkout for a histogram, a running maximum and a first-writer-wins claim.
@@ -199,7 +219,7 @@ def histogram(n: u64) : Buffer uses [Atomic]
 := parFor(buffer(16), n, tally)
 ```
 
-- `parFor(owner, n, worker)` consumes a unique, unborrowed owner, calls `worker(i, counters)` for every `i < n`, and returns the owner when all have finished. The calling thread starts alone and hands out blocks to as many threads as there are processors (at most 16) only if work remains after 50 microseconds, or on Linux if the pace so far predicts 40 more, so a small loop costs no threads and items may take very different times. On Linux these threads are reused by later loops. A loop inside a worker runs on that worker. A worker must not wait for another one: they may run one after the other. Pure ARM64 workers compile inline to frame-free `RangeFn` loops via `fire_heap_for_range`. The worker is a `(u64, Atomics) → u64` definition: total, or a `partial def` with loops of its own if the caller is a `partial def`. It uses at most `Atomic` and `Files.Read`, handles all `Files.*` errors locally, and requires the caller to declare every service the worker uses. Fire proves its requirements for every index below `n`.
+- `parFor(owner, n, worker, shared...)` consumes a unique, unborrowed owner, calls `worker(i, counters, shared...)` for every `i < n`, and returns the owner when all have finished. The calling thread starts alone and hands out blocks to as many threads as there are processors (at most 16) only if work remains after 50 microseconds, or on Linux if the pace so far predicts 40 more, so a small loop costs no threads and items may take very different times. On Linux these threads are reused by later loops. A loop inside a worker runs on that worker. A worker must not wait for another one: they may run one after the other. Pure ARM64 workers without shared values compile inline to frame-free `RangeFn` loops via `fire_heap_for_range`. The worker is a `(u64, Atomics, shared...) → u64` definition: total, or a `partial def` with loops of its own if the caller is a `partial def`. It uses at most `Atomic` and `Files.Read`, handles all `Files.*` errors locally, and requires the caller to declare every service the worker uses. Fire proves its requirements for every index below `n`.
 - `atomicAdd(c, i, x)`, `atomicSub(c, i, x)`, `atomicAnd(c, i, x)`, `atomicOr(c, i, x)`, `atomicXor(c, i, x)`, `atomicMax(c, i, x)`, `atomicMin(c, i, x)` and `atomicSwap(c, i, x)` update word `i` and return its previous value. Addition and subtraction wrap modulo 2^64. `atomicStore(c, i, x)` atomically stores `x` at word `i` and returns `x`. `atomicCas(c, i, expected, desired)` stores `desired` only if the word equals `expected` and returns the previous value, so it succeeded exactly when that equals `expected`. `atomicLoad(c, i)` reads the word. Every index needs a proof that `i < len(c)`.
 - `len(c)` and passing `c` to another `(…, Atomics)` function are allowed. `get`, `set`, `borrow`, storing or returning `Atomics`, and atomics in contracts or theorems are rejected. Every caller up to `#eval` declares `uses [Atomic]`.
 - Each operation compiles inline (and frame-free in registers on ARM64 when scalar) to sequentially consistent hardware instructions with no lock or runtime call: `LDADDAL`, `LDCLRAL`, `LDSETAL`, `LDEORAL`, `LDUMAXAL`, `LDUMINAL`, `SWPAL`, `CASAL`, `LDAR` and `STLR` on Apple Silicon (using zero-register writeback `xzr` on single pure discarded constant-index RMW workers), an `LDAXR`/`STLXR` loop (`STLR` for stores) on other ARM64 targets, and `XCHG`, `LOCK XADD` or `LOCK CMPXCHG` on x86-64.
@@ -255,7 +275,7 @@ Run `./fire run examples/ring.fire` from a trusted checkout (`.\firec.cmd run ex
 - **Linux:** C11 compiler, binutils and Z3 development library (Debian: `build-essential libz3-dev`). `cc` compiles the initial seed and links native objects.
 - **Windows:** use PowerShell matching your CPU, Zig and the directory containing the matching `libz3.dll` on `PATH`. Install the matching Visual C++ Redistributable if required by that DLL. Zig compiles the initial C seed and links COFF objects. Use a trusted checkout allowed by local PowerShell policy.
 
-`nat` programs also need GMP for the target. `parMap`, `parMapInPlace` and `parFor` on owned buffers use native CPU threads on macOS, Linux and Windows. Numeric `#eval` list and range maps, Metal, tuning and evolution are Apple Silicon features; `#eval tools.*` runs on Apple Silicon and Linux (`linux-x64` and `linux-arm64`). `tune` and `evolve` also use Python at build time.
+`nat` programs also need GMP for the target. `parMap`, `parMapInPlace`, `parFor`, `parRows` and `parSum` use native CPU threads on macOS, Linux and Windows. Numeric `#eval` list and range maps, Metal, tuning and evolution are Apple Silicon features; `#eval tools.*` runs on Apple Silicon and Linux (`linux-x64` and `linux-arm64`). `tune` and `evolve` also use Python at build time.
 
 On Linux, `fire build` and `fire run` always check and link the program, but compile the C runtimes it needs (`runtime/*.c`) once. The objects stay in the compiler's private `.fire-build/cache`, under a SHA-256 key of the runtime sources and headers, the compiler flags and the C compiler. `FIRE_CACHE=0` compiles them each time.
 

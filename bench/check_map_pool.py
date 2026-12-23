@@ -25,6 +25,7 @@ POOL = platform.system() == 'Linux'
 HARNESS = r'''
 #define _DEFAULT_SOURCE
 #include "heap.h"
+#include "os.h"
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -39,7 +40,11 @@ FireBuffer *fire_heap_new(uint64_t);
 uint64_t fire_heap_drop(FireBuffer *);
 FireBuffer *fire_heap_map(FireBuffer *, const FireBuffer *, uint64_t (*)(uint64_t));
 FireBuffer *fire_heap_map_in_place(FireBuffer *, uint64_t (*)(uint64_t));
-FireBuffer *fire_heap_for(FireBuffer *, uint64_t, uint64_t (*)(uint64_t, FireBuffer *));
+typedef uint64_t (*Each)(uint64_t, FireBuffer *);
+FireBuffer *fire_heap_for(FireBuffer *, uint64_t, Each, uint64_t, uint64_t, uint64_t, uint64_t);
+FireByteBuf *fire_heap_rows(FireByteBuf *, uint64_t, uint64_t, uint64_t (*)(uint64_t, FireMutBytes *, uint64_t, uint64_t, uint64_t, uint64_t),
+                            uint64_t, uint64_t, uint64_t, uint64_t);
+uint64_t fire_heap_sum(uint64_t, uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t), uint64_t, uint64_t, uint64_t, uint64_t);
 FireBuffer *fire_heap_for_range(FireBuffer *, uint64_t, void (*)(uint64_t, FireBuffer *, uint64_t));
 
 // The pool sees this clock, which only callbacks advance. A busy machine then
@@ -70,6 +75,7 @@ int counted_create(pthread_t *t, const pthread_attr_t *a, void *(*f)(void *), vo
 
 #define NEED(ok, ...) do { if (!(ok)) { printf(__VA_ARGS__); putchar('\n'); fflush(stdout); _exit(1); } } while (0)
 
+static FireBuffer *par_for(FireBuffer *b, uint64_t n, Each each) { return fire_heap_for(b, n, each, 0, 0, 0, 0); }
 static uint64_t work(uint64_t x, uint64_t rounds) {
     clock_ns += rounds;
     while (rounds--) x = (x ^ (x >> 13)) * 0x9E3779B97F4A7C15u + 1;
@@ -84,6 +90,13 @@ static uint64_t slowMark(uint64_t i, FireBuffer *b) { return work(i, 2000) ^ mar
 static uint64_t briefMark(uint64_t i, FireBuffer *b) { clock_ns += 2000; return mark(i, b); }
 static uint64_t lateMark(uint64_t i, FireBuffer *b) { return mark(i, b) ^ (i * 4 > b->length ? work(i, 4000) : 0); }
 
+// Four shared values reach every row and every term, whichever thread runs it.
+static uint64_t row(uint64_t i, FireMutBytes *r, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    for (uint64_t k = 0; k < r->len; k++) ((uint8_t *)r->ptr)[k] += (uint8_t)(i * a + k * b + c + d);
+    return work(i, 2000);
+}
+static uint64_t term(uint64_t i, uint64_t a, uint64_t b, uint64_t c, uint64_t d) { return work(i, 2000), i * a + b + c + d; }
+
 static void once(const char *what, FireBuffer *b, uint64_t n) {
     for (uint64_t i = 0; i < n; i++) NEED(b->words[i] == 1, "%s of %llu ran index %llu %llu times", what,
         (unsigned long long)n, (unsigned long long)i, (unsigned long long)b->words[i]);
@@ -97,14 +110,23 @@ static void all_forms(uint64_t n) {
     for (uint64_t i = 0; i < n; i++) NEED(dst->words[i] == costly(cheap(i)), "map of %llu is wrong at %llu",
         (unsigned long long)n, (unsigned long long)i);
     fire_heap_drop(src); fire_heap_drop(dst);
-    once("parFor", fire_heap_for(fire_heap_new(n), n, mark), n);
+    once("parFor", par_for(fire_heap_new(n), n, mark), n);
     once("range parFor", fire_heap_for_range(fire_heap_new(n), n, marks), n);
-    once("costly parFor", fire_heap_for(fire_heap_new(n), n, slowMark), n);
-    once("uneven parFor", fire_heap_for(fire_heap_new(n), n, lateMark), n);
+    once("costly parFor", par_for(fire_heap_new(n), n, slowMark), n);
+    once("uneven parFor", par_for(fire_heap_new(n), n, lateMark), n);
+    uint8_t *bytes = calloc(n * 3 + 1, 1);
+    FireByteBuf rows = {.data = bytes, .len = n * 3 + 1};
+    fire_heap_rows(&rows, n, 3, row, 7, 5, 3, 1);
+    for (uint64_t i = 0; i < n * 3; i++) NEED(bytes[i] == (uint8_t)(i / 3 * 7 + i % 3 * 5 + 4), "parRows of %llu is wrong at byte %llu",
+        (unsigned long long)n, (unsigned long long)i);
+    NEED(!bytes[n * 3], "parRows wrote past the last row");
+    free(bytes);
+    const uint64_t sum = fire_heap_sum(n, term, 7, 5, 3, 1), want = n ? n * (n - 1) / 2 * 7 + n * 9 : 0;
+    NEED(sum == want, "parSum of %llu is %llu, not %llu", (unsigned long long)n, (unsigned long long)sum, (unsigned long long)want);
 }
 
 static uint64_t nested(uint64_t i, FireBuffer *b) {
-    if (i % 512 == 0) once("nested parFor", fire_heap_for(fire_heap_new(2048), 2048, slowMark), 2048);
+    if (i % 512 == 0) once("nested parFor", par_for(fire_heap_new(2048), 2048, slowMark), 2048);
     return mark(i, b);
 }
 static void *concurrent(void *seed) {
@@ -133,15 +155,15 @@ int main(void) {
     const uint64_t sizes[] = {0, 1, 511, 1023, 1024, 1025, 4096, 5456, 5457, 20011};
 #ifdef COUNT_THREADS
     // Usefulness first: a cheap map stays here, a costly one gets help.
-    for (int i = 0; i < 1000; i++) once("cheap parFor", fire_heap_for(fire_heap_new(1024), 1024, mark), 1024);
+    for (int i = 0; i < 1000; i++) once("cheap parFor", par_for(fire_heap_new(1024), 1024, mark), 1024);
     NEED(threads == 0, "1,000 cheap maps started %d threads", threads);
 #endif
     if (cpus > 1) {
-        for (int i = 0; i < 200 && workers < 2; i++) once("shared parFor", fire_heap_for(fire_heap_new(1024), 1024, here), 1024);
+        for (int i = 0; i < 200 && workers < 2; i++) once("shared parFor", par_for(fire_heap_new(1024), 1024, here), 1024);
         NEED(workers > 1, "a costly map of 1,024 stayed on one thread");
     }
     for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) all_forms(sizes[i]);
-    once("outer parFor", fire_heap_for(fire_heap_new(8192), 8192, nested), 8192);
+    once("outer parFor", par_for(fire_heap_new(8192), 8192, nested), 8192);
     pthread_t t[4];
     for (uintptr_t i = 0; i < 4; i++) NEED(!pthread_create(&t[i], NULL, concurrent, (void *)i), "no thread");
     for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
@@ -152,7 +174,7 @@ int main(void) {
     sigset_t one, pending;
     sigemptyset(&one); sigaddset(&one, SIGUSR2);
     pthread_sigmask(SIG_BLOCK, &one, NULL);
-    for (int i = 0; i < 50; i++) once("masked parFor", fire_heap_for(fire_heap_new(1024), 1024, maskMark), 1024);
+    for (int i = 0; i < 50; i++) once("masked parFor", par_for(fire_heap_new(1024), 1024, maskMark), 1024);
     NEED(!wrong_masks, "%d callbacks ran with another signal mask", wrong_masks);
     // A signal sent to the process must wait for a thread that accepts it.
     sigemptyset(&one); sigaddset(&one, SIGUSR1);
@@ -165,14 +187,14 @@ int main(void) {
     // child has none of them. It must finish, and start threads if it is allowed.
     for (int i = 0; i < 150; i++) {
         linger = 1;
-        once("parFor before fork", fire_heap_for(fire_heap_new(1024), 1024, briefMark), 1024);
+        once("parFor before fork", par_for(fire_heap_new(1024), 1024, briefMark), 1024);
         const pid_t child = fork();
         if (!child) {
             alarm(5);
             linger = 0;
             threads = 0;
             allowed = i % 3 ? 1000 : i % 2 * 2; // None, two or all.
-            once("parFor after fork", fire_heap_for(fire_heap_new(1024), 1024, slowMark), 1024);
+            once("parFor after fork", par_for(fire_heap_new(1024), 1024, slowMark), 1024);
             if (cpus > 2) NEED(allowed < 1000 ? threads == allowed : threads > 1, "a child started %d threads", threads);
             if (i % 50 == 1) all_forms(5456);
             _exit(0);
@@ -192,10 +214,12 @@ FAULTS = [
     ('return before workers finish', 'while (pool.active) pthread_cond_wait', 'while (0) pthread_cond_wait'),
     ('drop the last block', 'if (s.first >= s.end) return 0;', 'if (s.first + job->step >= s.end) return 0;'),
     ('run a block past its end', 'if (s.end - s.first > job->step) s.end = s.first + job->step;', 's.end = s.first + job->step;'),
+    ('lose the sum of other threads', 'atomic_fetch_add_explicit(&job->total, sum,', 'atomic_store_explicit(&job->total, sum,'),
+    ('lose the sum before the threads', '.total = total}', '.total = 0}'),
     ('admit two maps at once', 'while (pthread_mutex_trylock(&pool.busy))', 'if (pthread_mutex_trylock(&pool.busy) && 0)'),
     ('start threads for every map', 'if (pool.threads >= want) return;', 'pool.threads = 0;'),
     ('wake the pool for every map', 'if (spent >= ALONE ||', 'if (spent + 1 ||'),
-    ('never wake the pool', 'if (count < 2) {', 'if (count < 17) {'),
+    ('never wake the pool', 'if (count < 2) return', 'if (count < 17) return'),
     ('wait for a worker to join', 'add_threads(count - 1);',
      'add_threads(count - 1); pthread_mutex_lock(&pool.lock); '
      'while (pool.seats && !pool.active) pthread_cond_wait(&pool.idle, &pool.lock); pthread_mutex_unlock(&pool.lock);'),
@@ -210,7 +234,8 @@ def build_and_run(work: Path, name: str, source: str, sanitize: bool = False, li
     here = work / name
     here.mkdir()
     (here / 'heap.c').write_text(source)
-    (here / 'heap.h').write_text((ROOT / 'runtime/heap.h').read_text())
+    for header in ('heap.h', 'os.h'):
+        (here / header).write_text((ROOT / 'runtime' / header).read_text())
     (here / 'main.c').write_text(HARNESS)
     cc = [os.environ.get('CC', 'cc'), '-O2', '-pthread', f'-DROUNDS={2 if sanitize else 8}']
     if sanitize:

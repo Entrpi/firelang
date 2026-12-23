@@ -4,6 +4,7 @@
 #define _DEFAULT_SOURCE // clock_gettime with -std=c11
 #endif
 #include "heap.h"
+#include "os.h"
 #include <stdio.h>
 #include <stdlib.h>
 #ifdef _WIN32
@@ -78,30 +79,48 @@ uint64_t fire_heap_drop(FireBuffer *buf) {
 }
 
 typedef uint64_t (*MapFn)(uint64_t);
-// A parFor worker gets an index and the shared owner, or compiles to a frame-free
-// loop over [first, end). Generated code only touches words with atomics; see bootstrap/atomics.fire.
-typedef uint64_t (*ForFn)(uint64_t, FireBuffer *);
+// A parallel worker gets an index, what it may write, and up to four values that
+// all workers read. A worker with fewer parameters ignores the others.
+//   parFor: the owner, whose words generated code only touches with atomics
+//   parRows: the bytes [i * width, i * width + width) of the owner, its alone
+//   parSum: nothing; its results are added up
+// A parFor worker without shared values may compile to a frame-free loop over
+// [first, end). See bootstrap/atomics.fire.
+typedef uint64_t (*ForFn)(uint64_t, void *, uint64_t, uint64_t, uint64_t, uint64_t);
+typedef uint64_t (*SumFn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 typedef void (*RangeFn)(uint64_t, FireBuffer *, uint64_t);
 typedef struct {
     FireBuffer *dst;
     const FireBuffer *src;
     MapFn fn;
-    ForFn each;
+    ForFn each, row;
+    SumFn sum;
     RangeFn range;
+    uint8_t *bytes;
+    uint64_t width;
+    uint64_t a, b, c, d;
     uint64_t first, end;
 } Slice;
 
-static void map_slice(const Slice *s) {
+// Returns the sum of the workers' results for parSum.
+static uint64_t map_slice(const Slice *s) {
+    uint64_t total = 0;
     if (s->range) {
         s->range(s->first, s->dst, s->end);
-        return;
+    } else if (s->each) {
+        for (uint64_t i = s->first; i < s->end; ++i) s->each(i, s->dst, s->a, s->b, s->c, s->d);
+    } else if (s->row) {
+        for (uint64_t i = s->first; i < s->end; ++i) {
+            FireMutBytes row = {s->bytes + i * s->width, s->width};
+            s->row(i, &row, s->a, s->b, s->c, s->d);
+        }
+    } else if (s->sum) {
+        for (uint64_t i = s->first; i < s->end; ++i) total += s->sum(i, s->a, s->b, s->c, s->d);
+    } else {
+        for (uint64_t i = s->first; i < s->end; ++i)
+            s->dst->words[i] = s->fn(s->src->words[i]);
     }
-    if (s->each) {
-        for (uint64_t i = s->first; i < s->end; ++i) s->each(i, s->dst);
-        return;
-    }
-    for (uint64_t i = s->first; i < s->end; ++i)
-        s->dst->words[i] = s->fn(s->src->words[i]);
+    return total;
 }
 
 static uint64_t processors(void) {
@@ -265,9 +284,9 @@ typedef struct {
     Slice all;
     uint64_t step;
 #ifdef _WIN32
-    volatile LONG64 next;
+    volatile LONG64 next, total;
 #else
-    _Atomic uint64_t next;
+    _Atomic uint64_t next, total;
 #endif
 } Job;
 
@@ -281,20 +300,26 @@ static int take_block(void *blocks) {
 #endif
     if (s.first >= s.end) return 0;
     if (s.end - s.first > job->step) s.end = s.first + job->step;
-    map_slice(&s);
+    const uint64_t sum = map_slice(&s);
+    if (!s.sum) return 1;
+#ifdef _WIN32
+    InterlockedExchangeAdd64(&job->total, (LONG64)sum);
+#else
+    atomic_fetch_add_explicit(&job->total, sum, memory_order_relaxed);
+#endif
     return 1;
 }
 
 // Each index is given to one thread. A pure callback reads and writes only its
 // own index, so it can safely map a buffer in place.
-static FireBuffer *map_ranges(FireBuffer *dst, const FireBuffer *src, MapFn fn, ForFn each, RangeFn range, uint64_t n) {
+static uint64_t map_ranges(Slice all, uint64_t n) {
     // Blocks per thread, then nanoseconds. Sleeping threads wake sooner than new ones start.
 #if defined(__APPLE__) || defined(_WIN32)
     enum { BLOCKS = 8, ALONE = 50000, SETTLED = ALONE, WORTH_WAKING = ALONE };
 #else
     enum { BLOCKS = 8, ALONE = 50000, SETTLED = 4000, WORTH_WAKING = 40000 };
 #endif
-    uint64_t count = processors(), done = 0;
+    uint64_t count = processors(), done = 0, total = 0;
     if (count > MAX_THREADS) count = MAX_THREADS;
     if (count > 1) {
         // The length says little about the work: an index may take a nanosecond
@@ -303,48 +328,64 @@ static FireBuffer *map_ranges(FireBuffer *dst, const FireBuffer *src, MapFn fn, 
         // more than one thread's share.
         const uint64_t begin = nanoseconds();
         for (uint64_t step = 1; done < n; step = step < n / count / 2 ? step * 2 : n / count + 1) {
-            const uint64_t end = n - done > step ? done + step : n;
-            map_slice(&(Slice){dst, src, fn, each, range, done, end});
-            done = end;
+            all.first = done;
+            all.end = done = n - done > step ? done + step : n;
+            total += map_slice(&all);
             const uint64_t spent = nanoseconds() - begin;
             if (spent >= ALONE || (spent >= SETTLED &&
                 (double)spent * (double)(n - done) >= (double)WORTH_WAKING * (double)done)) break;
         }
         if (count > n - done) count = n - done;
     }
-    if (count < 2) {
-        if (done < n) map_slice(&(Slice){dst, src, fn, each, range, done, n});
-        return dst;
-    }
-    Job job = {{dst, src, fn, each, range, done, n}, (n - done) / (count * BLOCKS), done};
+    all.first = done;
+    all.end = n;
+    if (count < 2) return done < n ? total + map_slice(&all) : total;
+    Job job = {.all = all, .step = (n - done) / (count * BLOCKS), .next = done, .total = total};
     if (!job.step) job.step = 1;
     share(take_block, &job, count);
-    return dst;
+    return (uint64_t)job.total;
 }
 
 FireBuffer *fire_heap_map(FireBuffer *dst, const FireBuffer *src, MapFn fn) {
     if (!fn || dst == src) fatal("invalid map callback or aliased buffers");
     const uint64_t n = fire_heap_len(src);
     if (fire_heap_len(dst) != n) fatal("map length mismatch");
-    return map_ranges(dst, src, fn, NULL, NULL, n);
+    map_ranges((Slice){.dst = dst, .src = src, .fn = fn}, n);
+    return dst;
 }
 
 FireBuffer *fire_heap_map_in_place(FireBuffer *dst, MapFn fn) {
     const uint64_t n = fire_heap_len(dst);
     if (!n) return dst;
     if (!fn) fatal("invalid map callback");
-    return map_ranges(dst, dst, fn, NULL, NULL, n);
+    map_ranges((Slice){.dst = dst, .src = dst, .fn = fn}, n);
+    return dst;
 }
 
-// Joining every worker publishes their atomic updates to the caller.
-FireBuffer *fire_heap_for(FireBuffer *shared, uint64_t n, ForFn each) {
+// Joining every worker publishes their updates to the caller.
+FireBuffer *fire_heap_for(FireBuffer *shared, uint64_t n, ForFn each, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
     if (!each) fatal("invalid parFor worker");
     fire_heap_len(shared);
-    return map_ranges(shared, shared, NULL, each, NULL, n);
+    map_ranges((Slice){.dst = shared, .each = each, .a = a, .b = b, .c = c, .d = d}, n);
+    return shared;
 }
 
 FireBuffer *fire_heap_for_range(FireBuffer *shared, uint64_t n, RangeFn range) {
     if (!range) fatal("invalid parFor range worker");
     fire_heap_len(shared);
-    return map_ranges(shared, shared, NULL, NULL, range, n);
+    map_ranges((Slice){.dst = shared, .range = range}, n);
+    return shared;
+}
+
+FireByteBuf *fire_heap_rows(FireByteBuf *dst, uint64_t n, uint64_t width, ForFn row,
+                            uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    if (!dst || !row) fatal("invalid parRows worker");
+    if (width && n > dst->len / width) fatal("rows do not fit the buffer");
+    map_ranges((Slice){.row = row, .bytes = dst->data, .width = width, .a = a, .b = b, .c = c, .d = d}, n);
+    return dst;
+}
+
+uint64_t fire_heap_sum(uint64_t n, SumFn sum, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    if (!sum) fatal("invalid parSum worker");
+    return map_ranges((Slice){.sum = sum, .a = a, .b = b, .c = c, .d = d}, n);
 }
