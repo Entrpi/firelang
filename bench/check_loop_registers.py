@@ -27,6 +27,7 @@ loops, gives the expected words. check_random_loops.py makes more loops.
 CALLS, on the same terms, are loops of one to seven words with calls of one to six arguments in every order.
 On x64 Linux the code is read as well: RSP at each call, what each POP restores, the registers a callee
 must preserve, and in call_saves_live that a call saves only what is read after it.
+The bool_* programs keep bools in registers, as the word 0 or 1; the entry has to refuse any other word.
 
 Each program runs on slices that end before a guard page or start after one; the
 bytes of the MutBytes are compared too. Targets: native, linux-x64-v3, linux-arm64 under
@@ -949,6 +950,67 @@ partial def go(n: u64, x: u64, y: u64, z: u64, acc: u64) : u64 :=
   u64 acc = 1, x = p, y = q, z = 5;
   for (; n; n--) { u64 s = y ^ z, v = s & 1 ? z : far(x, y, s); x = v; y = v + 3; z = v ^ n; acc = acc * 31 + v; }
   return acc ^ x;'''),
+    # Bools in registers: parameters that change places, lets, operands of && || and !, compared with each other.
+    'bool_state': (f'''
+partial def go(t: bool, u: bool, n: u64, x: u64, acc: u64) : u64 :=
+  if n = 0 then (if t then acc else Bit.xor(acc, 1)) else
+  let v := x < acc;
+  let w := (t || v) && !(u && Bit.and(x, 1) = 0);
+  go(u, if v then !t else w, n - 1, Bit.add(Bit.mul(x, 5), 3), Bit.add(Bit.mul(acc, 31), if w = u then x else if t then 7 else n))
+{MAIN}go(p < q, n = 3, n, p, q)''', '''
+  u64 x = p, acc = q;
+  int t = p < q, u = n == 3;
+  for (; n; n--) {
+    int v = x < acc, w = (t || v) && !(u && !(x & 1));
+    acc = acc * 31 + (w == u ? x : t ? 7 : n); x = x * 5 + 3;
+    v = v ? !t : w; t = u; u = v;
+  }
+  return t ? acc : acc ^ 1;'''),
+    # As values, && and || still run the right side only when they need it: here it loads, stores and calls.
+    'bool_short_circuit': (f'''
+partial def mark(m: MutBytes, i: u64, x: u64) : bool :=
+  if byteLen(m) < 32 then i < x else
+  let o := Bit.and(i, 24);
+  let old := byteGet64(m, o);
+  let w := byteSet64(m, o, Bit.add(Bit.mul(x, 5), 1));
+  old < x
+partial def go(a: Bytes, m: MutBytes, i: u64, acc: u64) : u64 :=
+  if i > 40 then acc else
+  let t := i < byteLen(a) && byteGet(a, i) < 128;
+  let u := t || mark(m, i, acc);
+  let v := u && (t || byteLen(a) > i && byteGet(a, i) > 200);
+  go(a, m, i + 1, Bit.add(Bit.mul(acc, 31), Bit.add(if t then 1 else i, Bit.add(if u then 5 else 9, if v = t then acc else 3))))
+{MAIN}go(a, m, n, p)''', '''
+  u64 acc = p;
+  for (u64 i = n; i <= 40; i++) {
+    int t = i < a->n && a->p[i] < 128, u = t, v;
+    if (!t && m->n < 32) u = i < acc;
+    else if (!t) { u64 w = acc * 5 + 1; u = load(m, i & 24) < acc; memcpy(m->p + (i & 24), &w, 8); }
+    v = u && (t || a->n > i && a->p[i] > 200);
+    acc = acc * 31 + (t ? 1 : i) + (u ? 5 : 9) + (v == t ? acc : 3);
+  }
+  return acc;'''),
+    # Bools as arguments and results of register loops and of the general path, live across the calls.
+    'bool_calls': (f'''
+partial def seven(t: bool, a: u64, b: u64, c: u64, d: u64, e: u64, u: bool) : bool :=
+  if a = 987654321 then seven(u, b, a, c, d, e, t) else if t && a < b then u else (c < d) = (Bit.and(e, 1) = 0)
+partial def near(t: bool, x: u64, y: u64) : bool := if t then x < y else near(!t, y, x)
+partial def go(t: bool, n: u64, x: u64, acc: u64) : u64 :=
+  if n = 0 then (if t then acc else x) else
+  let s := seven(t, x, acc, n, 3, x, n = 2);
+  let r := near(s, x, acc) || seven(s, acc, x, x, acc, n, t);
+  go(r = t, n - 1, Bit.add(Bit.mul(x, 5), if s then 1 else 2), Bit.add(Bit.mul(acc, 31), if near(r, acc, x) && !s then x else if s = r then n else 7))
+{MAIN}go(p < q, n, p, q)''', '''
+#define SEVEN(t, a, b, c, d, e, u) ((t) && (a) < (b) ? (u) : ((c) < (d)) == !((e) & 1))
+#define NEAR(t, x, y) ((t) ? (x) < (y) : (y) < (x))
+  int t = p < q;
+  u64 x = p, acc = q;
+  for (; n; n--) {
+    int s = SEVEN(t, x, acc, n, 3, x, n == 2), r = NEAR(s, x, acc) || SEVEN(s, acc, x, x, acc, n, t);
+    u64 y = NEAR(r, acc, x) && !s ? x : s == r ? n : 7;
+    x = x * 5 + (s ? 1 : 2); acc = acc * 31 + y; t = r == t;
+  }
+  return t ? acc : x;'''),
     # The same behind a call with seven arguments, which no x64 register loop takes.
     'general_rotate_7': (f'''
 partial def seven(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64) : u64 :=
@@ -1714,17 +1776,36 @@ int main(void) {
   return got == acc && all == k ? 0 : 1;
 }''')
 
+# A bool is the word 0 or 1 everywhere behind the entry, so the entry refuses every other word.
+GUARD = ('''
+partial def go(t: bool, u: bool, n: u64) : bool := if n = 0 then t = u else go(u, !t, n - 1)
+partial def main(t: bool, n: u64) : bool := go(t, true, n)''', '''
+#include <stdint.h>
+typedef struct { uint64_t v, ok; } Res;
+extern Res guard(uint64_t, uint64_t);
+int main(void) {
+  const uint64_t words[] = {0, 1, 2, 3, 255, 256, 257, 1ull << 32, 1ull << 63, ~0ull};
+  for (int k = 0; k < 10; k++) for (uint64_t n = 0; n < 5; n++) {
+    uint64_t t = words[k], u = 1, x = t;
+    for (uint64_t i = n; i; i--) { uint64_t y = u; u = !x; x = y; }
+    Res r = guard(t, n);
+    if (r.ok != (t < 2) || (r.ok && r.v != (x == u))) return 1 + k;
+  }
+  return 0;
+}''')
 
-def host_calls(firec, work, variant):
-    """What is wrong with HOST when it is compiled for this --system variant, or None."""
-    obj = masks.compile_obj(firec, work, 'host', HOST[0], [f'--{variant[1]}', '--system', 'host'])
-    (work / 'host.c').write_text(HOST[1])
-    subprocess.run([*variant[3], '-O1', str(work / 'host.c'), str(obj), '-o', str(work / 'host')], check=True)
+
+def host_calls(firec, work, variant, name='host'):
+    """What is wrong with HOST or GUARD when it is compiled for this variant, or None."""
+    form, (text, driver) = (variant[2], GUARD) if name == 'guard' else ('--system', HOST)
+    obj = masks.compile_obj(firec, work, name, text, [f'--{variant[1]}', form, name])
+    (work / f'{name}.c').write_text(driver)
+    subprocess.run([*variant[3], '-O1', str(work / f'{name}.c'), str(obj), '-o', str(work / name)], check=True)
     try:
-        code = subprocess.run([*variant[4], str(work / 'host')], timeout=20).returncode
+        code = subprocess.run([*variant[4], str(work / name)], timeout=20).returncode
     except subprocess.TimeoutExpired:
-        return 'host: no answer in 20 s'
-    return f'host: exit {code}' if code else None
+        return f'{name}: no answer in 20 s'
+    return f'{name}: exit {code}' if code else None
 
 
 def difference(cmd, want, names, limit=None):
@@ -1898,6 +1979,11 @@ MUTATIONS = [
     ('xloop.fire', 'let n:=(cell(289)+xlSs(0,N,false))%2', 'let n:=xlSs(0,N,false)%2', 'native', 'calls_'),
     # A let before the test whose call reads memory without a parameter: it is not the same in every round.
     ('xloop.fire', '&&xlOk(xl2(e),d,0,99)||', '||', 'system', 'host'),
+    # Bools: another word than 0 and 1, let in or made, both sides of && at once, and the wrong branch.
+    ('slice.fire', 'let d:=a3(72,131,248);let e:=a7(1);Z3(a,a9(135))', 'let d:=a3(72,131,248);let e:=a7(3);Z3(a,a9(135))', 'native', 'guard'),
+    ('xloop.fire', 'else if cell(x)=2 then 1 else 0', 'else if cell(x)=2 then 3 else 0', 'native', 'bool_calls'),
+    ('xloop.fire', 'else if q=9||q>14&&q<23 then(', 'else if q=21 then(let a:=xlAG(aT(xl2(e),i),i);let c:=if a=32 then 32 else aF(l,a);let j:=xlN(i,l);let b:=if a=32 then 32 else xlAG(aT(xl3(e),j),j);if b=32 then 32 else let h:=aN(33,l,b);l)else if q=9||q>14&&q<23 then(', 'native', 'bool_short_circuit'),
+    ('xloop.fire', 'let t:=aN(133,r,r);xCondition(16,false)', 'let t:=aN(133,r,r);xCondition(15,false)', 'native', 'bool_state'),
     # Arguments: a move over a source, no other name after XCHG, a literal over a source.
     ('xloop.fire', 'if x<2&&xlAs(h,d)then', 'if false then', 'native', 'call_swaps'),
     ('xloop.fire', 'aN(135,d,s)+xlSw(h,d,s)', 'aN(135,d,s)+put(a+13,d)', 'native', 'calls_'),
@@ -1973,6 +2059,7 @@ def main() -> int:
         systems = [v for v in todo if v[2] == '--system']
         todo = [v for v in todo if v[2] != '--system']
         host = todo[0][1]
+        guarded = [v for v in todo if v[1].startswith(host.split('-')[0]) and v[2].startswith('--lib')]
         sets = {'programs': ({n: s for n, (s, _) in PROGRAMS.items()}, None)}
         # Only x64 has a reference without register loops.
         reference = next(v for v in todo if v[0].startswith('reference'))
@@ -1995,14 +2082,18 @@ def main() -> int:
             bad = host_calls(firec, work, v)
             assert bad is None, f'{v[0]}: {bad}'
             print(f'PASS {v[0]}: calls of the host in a loop', flush=True)
+        for v in guarded:
+            bad = host_calls(firec, work, v, 'guard')
+            assert bad is None, f'{v[0]}: {bad}'
+            print(f'PASS {v[0]}: only 0 and 1 are bools at the entry', flush=True)
         if args.mutations:
             files = {p.name: p.read_text() for p in sorted((ROOT / 'bootstrap').glob('*.fire'))}
             missed = 0
             for file, old, new, where, name in MUTATIONS[args.first:]:
-                if name == 'host':
+                if name in ('host', 'guard'):
                     broken = masks.mutant(firec, work, files, file, old, new)
-                    for v in systems if host.endswith('x64') else []:
-                        bad = host_calls(broken, work, v)
+                    for v in (systems if name == 'host' else [v for v in guarded if v[1].endswith('x64')]) if host.endswith('x64') else []:
+                        bad = host_calls(broken, work, v, name)
                         missed += not bad
                         print(f'{"CAUGHT" if bad else "NOT CAUGHT"} {v[0]} {file}: {old!r} -> {new!r}: {bad}', flush=True)
                     continue
