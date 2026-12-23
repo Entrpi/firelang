@@ -153,6 +153,43 @@ def check_found(candidate, ref_grep, root, env):
     return len(FOUND)
 
 
+def check_nul_bytes(candidate, ref_grep, root, env):
+    """NUL bytes that end lines, next to every other byte, at every place in a word and with every length of the rest.
+    `-c ''` counts them, so one byte too many or too few changes the number; `-c -x` counts the lines whose other bytes
+    are all as they were."""
+    place = root / 'nul_bytes'
+    place.mkdir()
+    files = {}
+    for value in range(256):  # each byte value at each place of a word, alone and after a NUL byte
+        byte = bytes([value])
+        files[f'v{value:03}'] = b'\0' + b''.join(before + byte + b'a' * (23 - at) for before in (b'', b'\0') for at in range(8)
+                                               for before in [b'b' * at + before])
+    for length in range(40):  # the rest behind the last whole word
+        files[f'n{length:02}'] = b'\0' * length
+        files[f'r{length:02}'] = b'\0' + bytes(0 if at * 7 % 5 < 2 else 0x80 | at for at in range(length))
+    for name, data in files.items():
+        (place / name).write_bytes(data)
+    passed = 0
+    for args in (['-c', ''], ['-c', '^$'], ['-c', 'a$'], ['-a', '-c', ''], ['-a', '-n', '-o', 'a$'], ['-z', '-c', '']):
+        names = sorted(files)
+        want = run_threads(ref_grep, [*args, *names], None, place, env)[:2]
+        got = run_threads(candidate, [*args, *names], None, place, env)[:2]
+        if got != want:
+            bad = [line for line, right in zip(got[1].splitlines(), want[1].splitlines()) if line != right]
+            raise AssertionError(f'NUL bytes {args}: exit {got[0]} for {want[0]}, first wrong {bad[:3]}')
+        passed += len(names)
+    for value in range(1, 256):
+        if value != 10:
+            byte = b'\\^' if value == 94 else b'[' + bytes([value]) + b']'
+            args = ['-c', '-x', '-E', b'b*(' + byte + b'a*)?', f'v{value:03}']
+            want = run_threads(ref_grep, args, None, place, env)[:2]
+            got = run_threads(candidate, args, None, place, env)[:2]
+            if got != want or want[0] != 0:
+                raise AssertionError(f'NUL bytes next to byte {value}: {got} for {want}')
+            passed += 1
+    return passed
+
+
 def check_vain_starts(candidate, root, env):
     """A line where -o could begin at every byte takes no longer for that. GNU grep would need more than ten minutes."""
     (root / 'starts.txt').write_bytes(b'a' * 400000 + b' ab\n')
@@ -1523,6 +1560,7 @@ def check_threads(candidate, ref_grep, root, env):
     passed += check_scans(candidate, ref_grep, root, env)
     passed += check_dense(candidate, ref_grep, root, env)
     passed += check_found(candidate, ref_grep, root, env)
+    passed += check_nul_bytes(candidate, ref_grep, root, env)
     passed += check_vain_starts(candidate, root, env)
     passed += check_read_error(candidate, ref_grep, root, env)
     passed += check_output_file(candidate, ref_grep, root, env)
