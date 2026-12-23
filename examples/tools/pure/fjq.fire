@@ -6079,7 +6079,12 @@ partial def buildStr(m: MutBytes, rec: u64, fp: u64) : u64
 -- opcode and operand a (from bit 8), then operand b. Jumps are relative, so a
 -- finished piece can be moved or copied when a quantifier follows it.
 def RX_BASE() : u64 := 71401472
-def RX_STOP() : u64 := 75595776
+def RX_STOP() : u64 := 75530240
+-- Behind it up to the heap at 75595776: the tables of characters, unpacked.
+def UT_KINDS() : u64 := 75530240
+def UT_FOLD() : u64 := 75563008
+def UT_NEXT() : u64 := 75571200
+def UT_FULL() : u64 := 75587584
 -- 768 RX_POS: pattern text: position, end
 -- 776 RX_END
 -- 784 RX_OUT: next free byte of the area
@@ -6090,6 +6095,14 @@ def RX_STOP() : u64 := 75595776
 -- 824 RX_MARKS: registers used besides the captures
 -- 832 RX_LIST: compiled patterns
 -- 840 RX_QUOTE: inside \Q...\E
+-- 1928 RX_FRESH: 1 if the next character does not join those before it
+-- 1944 RX_REFER: the last group that something refers to
+-- 1952 RX_HOLDS: the last code, as a span, of a group without parentheses of which an
+-- alternative only tests a position, as such a group cannot be repeated, or from bit
+-- 63 on that of a group with options, which always can
+-- 1960 RX_BEHIND: 1 after a look-behind that jq does not accept
+-- 1968 RX_LEAD: 1 at the start of a look-behind or an alternative of it
+-- 1936 RX_JOIN: 1 if there is something to do for rxJoin
 
 -- 1 RF_FOLD: i
 -- 2 RF_SPACE: x
@@ -6097,12 +6110,13 @@ def RX_STOP() : u64 := 75595776
 -- 8 RF_LINES: m
 -- 16 RF_LONGEST: l
 -- 32 RF_NONEMPTY: n
+-- 64 RF_BEHIND: inside a look-behind
 
 -- 0 I_MATCH
 def I_CHAR() : u64 := 1         -- code point b
-def I_FOLD() : u64 := 2         -- the same after case folding
+def I_FOLD() : u64 := 2         -- the same after case folding; a until rxJoin: J_*
 -- 3 I_ANY, 4 I_NOTNL
-def I_SET() : u64 := 5          -- character class at b
+def I_SET() : u64 := 5          -- character class at b; a until rxJoin: classFulls
 def I_JUMP() : u64 := 6
 def I_SPLIT() : u64 := 7        -- the next instruction, else b
 def I_LAZY() : u64 := 8         -- b, else the next instruction
@@ -6119,45 +6133,166 @@ def I_POSMARK() : u64 := 17     -- register a = position
 -- 19 I_BACK: b characters back
 -- 20 I_ANYBACK: any number of characters back
 -- 21 I_ATMARK: at the position of mark a
+def I_FULL() : u64 := 22        -- a characters to which one of the class at b folds
 
--- Whether c is in a table of ranges above 127: distance from the last range and
--- size, in digits of base 45 of which all but the last are 45 higher.
-partial def inRanges(t: Bytes, i: u64, c: u64, acc: u64, at: u64, size: bool) : bool :=
-  if i >= byteLen(t) then false else
+-- Characters. The tables are made by examples/tools/unicode_tables.py, which says how
+-- they are written; they are unpacked when a pattern first needs them, into:
+-- UT_KINDS: runs of characters of one kind (first character << 8 | kind)
+-- UT_FOLD, UT_NEXT: groups of characters (first << 32 | last) and what they turn into:
+-- 1 or 2 from one to the next | (difference << 1 | 1 if downwards) << 2, or 3 for
+-- pairs of neighbours that change places
+-- UT_FULL: characters that fold to several (character << 32 | first, second << 32 |
+-- third or 0)
+-- 1896 H_KINDS, 1904 H_FOLDS, 1912 H_NEXTS, 1920 H_FULLS: how many there are, or 0
+def digitOf(b: u64) : u64 := if b >= 93 then sub(b, 35) else if b >= 35 then sub(b, 34) else 0
+def digitByte(d: u64) : u64 := if d = 0 then 33 else if d < 58 then add(d, 34) else add(d, 35)
+theorem digitsAreReadAsWritten(d: u64) : d <= 89 → digitOf(digitByte(d)) = d := by decide
+theorem digitsNeedNoEscape(d: u64) : d <= 89 → digitByte(d) != 92 && digitByte(d) != 34 && digitByte(d) < 127 := by decide
+partial def tableNumber(t: Bytes, i: u64, acc: u64) : u64 :=
+  if i >= byteLen(t) then Bit.or(Bit.shl(acc, 16), i) else
   let b := byteGet(t, i);
-  let d := if b >= 94 then sub(b, 35) else if b >= 35 then sub(b, 34) else 0;
-  if d >= 45 then inRanges(t, i + 1, c, Bit.mul(add(acc, sub(d, 45)), 45), at, size) else
-  let v := add(at, add(acc, d));
-  if !size then (if c < v then false else inRanges(t, i + 1, c, 0, v, true)) else
-  if c <= v then true else inRanges(t, i + 1, c, 0, v, false)
+  let d := digitOf(b);
+  if d >= 45 then tableNumber(t, i + 1, Bit.mul(add(acc, sub(d, 45)), 45)) else Bit.or(Bit.shl(add(acc, d), 16), i + 1)
+partial def loadKinds(m: MutBytes, t: Bytes, i: u64, at: u64, c: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if i >= byteLen(t) then at else
+  let kind := tableNumber(t, i, 0);
+  let n := tableNumber(t, Bit.and(kind, 65535), 0);
+  let k := Bit.shr(kind, 16);
+  let many := add(Bit.shr(n, 16), 1);
+  let z := wr(m, at, Bit.or(Bit.shl(c, 8), k));
+  loadKinds(m, t, Bit.and(n, 65535), add(at, 8), add(c, if k = 0 then Bit.shl(many, 1) else many))
+partial def loadCases(m: MutBytes, t: Bytes, i: u64, at: u64, last: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if i >= byteLen(t) then at else
+  let far := tableNumber(t, i, 0);
+  let n := tableNumber(t, Bit.and(far, 65535), 0);
+  let step := tableNumber(t, Bit.and(n, 65535), 0);
+  let shift := tableNumber(t, Bit.and(step, 65535), 0);
+  let k := add(Bit.shr(step, 16), 1);
+  let from := add(last, Bit.shr(far, 16));
+  let to := add(from, Bit.mul(Bit.shr(n, 16), if k = 2 then 2 else 1));
+  let y := wr(m, at, Bit.or(Bit.shl(from, 32), to));
+  let z := wr(m, add(at, 8), Bit.or(k, Bit.shl(Bit.shr(shift, 16), 2)));
+  loadCases(m, t, Bit.and(shift, 65535), add(at, 16), to)
+partial def loadFulls(m: MutBytes, t: Bytes, i: u64, at: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if i >= byteLen(t) then at else
+  let c := tableNumber(t, i, 0);
+  let c1 := tableNumber(t, Bit.and(c, 65535), 0);
+  let c2 := tableNumber(t, Bit.and(c1, 65535), 0);
+  let c3 := tableNumber(t, Bit.and(c2, 65535), 0);
+  let y := wr(m, at, Bit.or(Bit.shl(Bit.shr(c, 16), 32), Bit.shr(c1, 16)));
+  let z := wr(m, add(at, 8), Bit.or(Bit.shl(Bit.shr(c2, 16), 32), Bit.shr(c3, 16)));
+  loadFulls(m, t, Bit.and(c3, 65535), add(at, 16))
 
-partial def isWordChar(c: u64) : bool :=
-  if c < 128 then c = 95 || c >= 48 && c <= 57 || c >= 97 && c <= 122 || c >= 65 && c <= 90 else
-  inRanges(lit("L!-!'!(8$@$Y)'-1&*!$!4Q<$)$!)!$Q5$R%$SD)J+N$!$#$#$M@,(P>'Q-$)%+$4%!3T&'%%P!5='I$',P>$QH%+$QH-!$Q?.Q6,Q>$!3Q53Q73%$S7(%*2-QA0P.(0$+JQG:#)+.!$!$!'P;$P+,!P/P>)PB%Q!$]<C13Q%&]D%2$;(P?&P;.R.&!'/D$$U@-R.I='QA0!+RD4*/Q;/P,+P2%P43$$`:$!&,&-'.(,P8#6!?!0!3.P)B4!'!%+$!&&)!$!$!$%$,%%(&'!4JP^;T%)*/Q72QHP%!Y6$<0$&%&'PN%$$PN$R-4AP&1Z4RZ7P6Yz2P9P!%TM&Q*$+$Q:H*%Q.%R7'!6P(/P:-I&!$P%%E/Q(1,)QA)8&Q+%1%Q0$/)QB$Ti?SVH[.$R!DW$5Q?K-'131&#;$CR'6+*;'!$;.Q>FT;P;P)R$T$BA0Q8%P$$WL/`7-8,@P77-7-;P<P,)#P6P4C>&>F)$?<P*-7-403Q7T30P.V.N&Q4-KB7M6>Q.BPI*!0Q7'P$%PC'%$.$!FP,)Q2*X'(+'Q/$T::Q0&7IP-*QA)T;Q.P>8P9/R,$Q#+PG&!5P=TIP52+;^0,P70Q(PEi+4Pd%2gF3Uv')QL.P+,%/+,aAQIT!$Xo4&#Q^<P;[%&&'+)%(A%R0$XI_?$:$@$:$@$:$@$:$@$:$P0Z4P+'P&+!1!9v'V)Q1Y7f8.R$j7S)Pn(ua7Vtk=T0"), 0, c, 0, 128, false)
-partial def isDigitChar(c: u64) : bool :=
-  if c < 128 then c >= 48 && c <= 57 else
-  inRanges(lit("q5+R!+S5+X*+Q?+Q?+Q?+Q?+Q?+Q?+Q?+Q?+Q?+Q)+Q?+P<+U++P<+y4+I+UA+QI+RB+)+S%+PL+R!+)+abF+_&+I+S5+9+PL+X$+YfA+o6+PR9+b%+QI+P2+R,+U++V>+Q?+W1+Q/+Q/+X4+Q/+`I+T8+P<+X4+XeG+PL+R!+]p!P&PV?+X4+Z*+hA+Q_D+"), 0, c, 0, 128, false)
-def isSpaceChar(c: u64) : bool :=
-  c = 32 || c >= 9 && c <= 13 || c = 133 || c = 160 || c = 5760 || c >= 8192 && c <= 8202 || c = 8232 || c = 8233 || c = 8239 || c = 8287 || c = 12288
+partial def kindCount(m: MutBytes) : u64
+  requires byteLen(m) >= 65536 :=
+  if get(m, 1896) != 0 then get(m, 1896) else
+  -- Unicode 15.1.0: kinds
+  let end := loadKinds(m, lit("F*G!H%F3C!<$>!<$8!9!<!=!<!7!<#0+<#=$<##;8!<!9!?!6!?!$;8!=!9!=!F'H!F;C!<!>%@!<!?!@!)!:!=!I!@!?!@!=!5#?!$!<#?!5!)!;!5$<!#8=!#($9=!$)!<#!$#!(#!$#!8##$!!!#!$$##$!!!##$!#$$##%$!##$!#$$$##$!##$!!###$!#!$#!!##$!#$$!!!##$#(!#!$$(%#!%!$!#!%!$!#!%!$!!(#!$#!)#!$##!%!$!!!#$$!!=#!$(##$!##$#!!#%$!!$#!$P9(!$<'*&('#?%&-?/'&?(&!?!&!?2*P9,!*K!#&!?!!!L#'!$$<!#!L%?##!<!#$L!#!L!##$!#2L!#*$D#!$##$$$!,#!$&!!=!!!##$##P'$P$!2@!*&/#!<##$!!&#!$#!P$L!#GL#&!<'$J<!7!L#@#>!L!*@+/7!+!<!+#<!+#<!+!L)(<L%(%<#L,I'=$<#>!<#@#+,<!I!<$(A&!(++.*!+(0+<%(#+!(Q*<!(!+(I!@!*#+%&#+#@!*$+!(#0+($@#(!</L!I!(!+!(?+1*,L#(PM+,(!L/0+(B**&#@!<$&!L#*!>#(7+#*#&!+*&!+$&!+%*!L#<0L!(:*$L#<!L!(,L&(9?!('L!I#L'*)(J&!*++-*#I!+(*'+4.!(P*+!.!*!(!.$+).%*!.#(!*%+$(++#<#0+<!&!(0+!.#L!()L#(#L#(7L!((L!(!L$(%L#*!(!.$+%L#.#L#.#*!(!L).!L%(#L!($+#L#0+(#>#4'@!>!(!<!*!L#+#.!L!('L%(#L#(7L!((L!(#L!(#L!(#L#*!L!.$+#L%+#L#+#*!L$+!L((%L!(!L(0++#($+!<!L++#.!L!(*L!($L!(7L!((L!(#L!(&L#*!(!.$+&L!+#.!L!.#*!L#(!L0(#+#L#0+<!>!L((!+$*$L!+!.#L!()L#(#L#(7L!((L!(#L!(&L#*!(!.!+!.!+%L#.#L#.#*!L(*!+!.!L%(#L!($+#L#0+@!(!4'L++!(!L!('L$($L!(%L$(#L!(!L!(#L$(#L$($L$(-L%.#+!.#L$.$L!.$*!L#(!L'.!L/0+4$@'>!@!L&+!.$+!()L!($L!(8L!(1L#*!(!+$.%L!+$L!+$*!L(+#L!($L#(!L#(#+#L#0+L(<!4(@!(!+!.#<!()L!($L!(8L!(+L!(&L#*!(!.!+!.&L!+!.#L!.#+!*!L(.#L'(#L!(#+#L#0+L!(#.!L-+#.#(*L!($L!(J*#(!.$+%L!.$L!.$*!(!@!L%($.!4(($+#L#0+4*@!('L!+!.#L!(3L$(9L!(*L!(!L#((L$*!L%.$+$L!+!L!.)L'0+L#.#<!L-(P$+!(#+(L%>!('&!*'+!*!<!0+<#LF(#L!(!L!(&L!(9L!(!L!(++!(#+'*!+#(!L#(&L!&!L!*&+!*!L!0+L#(%LA(!@$<0@!<!@$*#@'0+4+@!*!@!*!@!*!8!9!8!9!-#()L!(EL%+/.!+%*!<!*#(&+,L!+EL!@)*!@'L!@#<&@%<#LF(L.#+%.!+&*!.!*#.#+#(!0+<'('.#+#(%+$(!.$(#.(($+%(.+!.#+#.'+!(!.!0+.$+!@##GL!#!L&#!L#$L<!'!$$(V/L!(%L#((L!(!L!(%L#(JL!(%L#(BL!(%L#((L!(!L!(%L#(0L!(P-L!(%L#(P7L#*$<*45L$(1@+L'#PJL#$'L#7!(]D@!<!(2C!(;8!9!L$(P?<$1$()L((3+#*!-!L*(4+#-!<#L*(3+#L-(.L!($L!+#L-(P(*#.!+(.)+!.#*,<$&!<$>!(!*!L#0+L'4+L'<'7!<%*$I!*!0+L'(D&!(P)L((&+#(C+!(!L&(P:L+(@L!+$.%+#.$L%.#+!.'*$L%@!L$<#0+(?L#(&L,(ML%(;L'0+4!L$@C(8+#.#+!L#<#(P).!+!.!+(L!*!.!+!.#+).'+#*)L#*!0+L'0+L'<(&!<'L#*//!+#*,+$LP%+%.!(P#*!.!+&.!+!.&+!.!-!()L$0+<(@+**@*<#L!+#.!(?.!+%.#+#-!*!+#(#0+(M*!.!+#.$+!.!+$-#L)<%(E.)+).#+!*!L$<&0+L$($0+(?&'<#$*L(#LL##$<)L)*$<!*.-!*((%*!('*!(#-!*#(!L&$M'P3$.'!$C'F*H+/*,!P>#!$*!P$#!$*#)$'L##'L#$)#)$)#)$'L##'L#$)L!#!L!#!L!#!L!#!$)#)$/L#$)%)$)%)$)%)$&L!$##%%!?!$!?$$$L!$##%%!?$$%L#$##%L!?$$)#&?$L#$$L!$##%%!?#L!C,I&7'<#:!;!8!:#;!8!:!<)D!E!I&C!<*:!;!<%6#<$=!8!9!<,=!<!6!<+C!I&L!I+4!'!L#4'=$8!9!'!4+=$8!9!L!'.L$>BL0*./%*!/$*-L0@##!@%#!@#$!#$$##$$!@!#!@#=!#&@'#!@!#!@!#!@!#%@!$!#%$!(%$!@#$###=&#!$%@!=!@#$!@!4121311$!!1%4!@#L%=&@&=#@%=!@#=!@#=!@(=!@@=#@#=!@!=!@@=TL@)8!9!8!9!@5=#@(8!9!@PE=!@?=:@I='@P9L:@,L64P0@;A;B;47@S$=!@*=!@P*=)@Q6=!@T88!9!8!9!8!9!8!9!8!9!8!9!8!9!4?@M=&8!9!=@8!9!8!9!8!9!8!9!8!9!=1@T@=QJ8!9!8!9!8!9!8!9!8!9!8!9!8!9!8!9!8!9!8!9!8!9!=P38!9!8!9!=A8!9!=TB@P$=6@#='@HL#@AL!@Q0#P$$P$!!#$$#!$#%$!#!$##!$''##$$!!P$#!$#@'!#*$!!L&<%4!<#$GL!$!L&$!L#(P,L(&!<!L/*!(8L*((L!((L!((L!((L!((L!((L!((L!((L!+A<#:!;!:!;!<$:!;!<!:!;!<*7!<#7!<!:!;!<#:!;!8!9!8!9!8!9!8!9!<&&!<+7#<%7!<!8!<.@#<$8!9!8!9!8!9!8!9!7!LC@;L!@PML-@SCL;@1C!<$@!&!(!1!8!9!8!9!8!9!8!9!8!9!@#8!9!8!9!8!9!8!9!7!8!9#@!1**%-#7!&&@#1$&!(!<!@#L!(PJL#*#?#&#(!7!(PN<!&$(!L&(LL!(Q%L!@#4%@+(A@EL,@!(1@@L!4+@?4)@!40@A4+@H40@V&(RZ7@P4(Y`L&!(i3L$@P+L*(I&'<#(TL&!<$(10+(#L5!8(!*!/$<!+)*#<!&!!/'#+#(P:1+*#<'L)?8&*?#!'#!$$!@'!$)!###$!!%&!?#!#(!!!#!$$!+#&$!#&$!!(#%$!!!L&!!L!$!L!$!!#L9'$!!(!'#$!((+!($*!(%+!(8.#+#.!@%*!L$4'@#>!@!L'(P(<%L).#(P&.1*!+!L)<#0+L'*3('<$(!<!(#+!0+(=+&*$<#(8+,.!-!L,<!(>L$+$.!(P#*!.#+%.#+#.#-!<.L!&!0+L%<#(&+!&!(*0+(&L!(J+'.#+#.#+#L*($+!()+!.!L#0+L#<%(1&!('@$(!.!+!.!(P&+!(!+$(#+#(&+!*!(!*!(!L9(#&!<#(,.!+#.#<#(!&#.!*!L+('L#('L#('L*((L!((L!$L?!'%$*'!?#L%$PD(D.#+!.#+!.#<!-!*!L#0+L'(Tg-L-(8L%(P%L%JPO8KRV+(W'L#(Q1LG$(L-$&L&(!+!(+=!(.L!(&L!(!L!(#L!(#L!(Q3?2L1(W$9!8!@1(P4L#(P*L(@!LA(->!@$*1<(8!9!<!L'*1<!7#6#8!9!8!9!8!9!8!9!8!9!8!9!8!9!8!9!<#8!9!<%6$<$L!<%7!8!9!8!9!8!9!<$=!7!=$L!<!>!<#L%(&L!(QNL#I!L!<$>!<$8!9!<!=!<!7!<#0+<#=$<##;8!<!9!?!6!?!$;8!=!9!=!8!9!<!8!9!<#(+&!(N&#(@L$('L#('L#('L#($L$>#=!?!@!>#L!@!=%@#L+I$@#L#(-L!(;L!(4L!(#L!(0L#(/LC(QBL&<$L%4NL$@*1P)4%@24#@$L!@.L$@!LP#@N*!LQI(>L$(P%L0*!4<L%(A4%L*(51!()1!L&(G+&L&(?L!<!(EL%()<!1&LK#I$I(PBL#0+L'#EL%$EL%(IL)(P(L,<!#,L!#0L!#(L!##L!$,L!$0L!$(L!$#LP7(UJL*(7L+()L9'!&#'$L!'KL!'*LP9('L#(!L!(ML!(#L$(!L#(8L!<!4)(8@#4((@L)4*LP$(4L!(#L&4&(74'L$<!(;L&<!LP4(P,L%4#(#41L#4P!(!+$L!+#L&+%(%L!($L!(>L#*$L%*!4*L(<*L((>4#<!(>4$LA()@!(=*#L%4&<(L*(P*L$<((7L#4)(4L&4)(3L(<%L-4(LPD(P=LP+#P'L.$P'L(4'(E+%L)0+LU94@L!(KL!+#7!L#(#LP?*$(>4+(!L)(7*,4%<&L7(3*%<%LG(64(L5(8L*.!+!.!(P)+/*!<(L%450+*!(#+#(!L**!+#.!(N.$+%.#*#<#I!<%+!L+I!L#(:L(0+L'+$(E+&.!+'*#L!0+<%(!.#(!L)(D*!<#(!L*+#.!(P$.$+*.!-!(%<%*%<!.!+!0+(!<!(!<$L!45L,(3L!(:.$+$.#+!-!*!+!<'+!(#+!LP2((L!(!L!(%L!(0L!(+<!L'(P#+!.$+'*#L&0+L'+#.#L!()L#(#L#(7L!((L!(#L!(&L!*#(!.#+!.%L#.#L#.#-!L#(!L'.!L&(&.#L#*(L$*&LR%(P).$+).#*!+#.!*!(%<&0+<#L!<!*!($L?(P$.$+'.!+!.%+#.!*#(#<!(!L)0+LR@(P#.$+%L#.%+#.!*#<8(%+#LC(P$.$+).#+!.!*!+!<$(!L,0+L'<.L4(L+!.!+!.#+'-!*!(!<!L'0+LP*(<L#+$.#+%.!+%*!L%0+4#<$@!((LS&(M.$+*.!*#<!LQ+#A$A0+4*L-()L#(!L#()L!(#L!(9.'L!.#L#+#-!*!(!.!(!.!*!<$L*0+LP:()L#(H.$+%L#+#.%*!(!<!(!.!L<(!++(I*#+%.!(!+%<)*!L)(!+'.#+$(P!+..!*#<$(!<&L.(P=L(<+LT6(*L!(F.!+(L!+'.!*!(!<&L+0+44L$<#(?L#+7L!.!+(.!+#.!+#LP=((L!(#L!(G+'L$+!L!+#L!+$*!+!*#(!+!L)0+L'('L!(#L!(A.&L!+#L!.#+!.!*!(!L(0+LUI(4+#.#<#L(+#(!.!(.L!(C.#+&L$.#+!-!*!<.0+LPJ(!L046@)>%@2L.<!(d7LQ-1Q6L!<&L,(S1LP];(Q(<#L.(gFI1*!('*0LP|&([LLSZG([>L((@L!0+L%<#(PCL!0+L'(?L#*&<!L+(P$*(<&@%&%<!@!L+0+L!4(L!(6L&(4L_.#A$A48<%LQ,(P?L%+!(!.P+L(+%&.LP4&#<!&!*!L,.#L/(RP1L)(k8LK(*LSb:&%L!&(L!&#L!(U6L0(!L>($L#(!L/(%L)(WELPU.(Q2L&(.L$(*L((+L#@!*!+!<!I%LQ^5*P!L#*8L*@Q;LP0@T6L+@HL#@P0-#*$@$-'I)*)@#*(@?*%@P1L6@P6*$@!LQA45L-45L-@PKL*4:LQN#;$;#;$(L!$3#;$;#!L!##L##!L###L##%L!#)$%L!$!L!$(L!$,#;$;##L!#%L##)L!#(L!$;##L!#%L!#&L!#!L$#(L!$;#;$;#;$;#;$;#;$;#;$;#;$=L##:=!$:=!$'#:=!$:=!$'#:=!$:=!$'#:=!$:=!$'#:=!$:=!$'!!L#0P&@Z2*P+@%*P&@)*!@/*!@#<&L0*&L!*0Lh9$+(!$5L'$'LSB+(L!+2L#+(L!+#L!+&L&'P2LB+!LQ7(NL$*(&(L#0+L%(!@!LV&(?*!L2(M*%0+L&>!LY/(<&!*%0+L`7((L!(%L!(#L!(0L!(S2L#4**(LJ#C$C*$+!*$&!L%0+L%<#La54P/@!4$>!4%LP@4N@!40LS/(%L!(<L!(#L!(!L#(!L!(+L!(%L!(!L!(!L'(!L%(!L!(!L!(!L!($L!(#L!(!L#(!L!(!L!(!L!(!L!(!L!(#L!(!L#(%L!((L!(%L!(%L!(!L!(+L!(2L&($L!(&L!(2LP(=#LTN@ML%@Q+L-@0L#@0L!@0L!@FL+4.@DA;@'A;@'A;@ELP,@>L.@ML%@*L(@#L/@'LR4@T;?&@`)L%@2L$@.L$@Q>L%@Q&L'@-L%@!L0@-L%@P,L)@+L'@IL)@?L#@#LPB@V:L-@/L#@.L$@*L(@P!L!@(L)@/L%@*L(@*L(@R-L!@P+LF0+LfI(eS0LA(QQ/L'(SKL#(Qv#L/(Ro$L0(]FLPXE([#Lq6(QcCL&(QR(LVteJI!L?IQ'LQG*T0LpT0Kp`/L#Kp`/L#"), 0, UT_KINDS(), 0);
+  set(m, 1896, sub(end, UT_KINDS()) / 8)
+partial def foldCount(m: MutBytes) : u64
+  requires byteLen(m) >= 65536 :=
+  if get(m, 1904) != 0 then get(m, 1904) else
+  -- Unicode 15.1.0: fold
+  let end := loadCases(m, lit("P*!!r6-8!P5$(!P5D9#$&$#$%)#$%8#$$!!T4#$#$$!!ZL$!!X1###$$!!X)#!!$$#!X'#!!$%!!R9#!!WN#!!X##!!$$!!X'#!!X+$!!X3#!!X/#!!$&!!X3#!!X7$!!X9#$#$$!!XA#!!$$!!XA%!!$$!!XA#!!$$#!X?###$$!!XC#!!$&!!$*!!&#!!$$!!&#!!$$!!&#*#$%*#$%!!&###$$!!S1#!!Q9#5#$$!!TF$*#$*!!YmE#!!$$!!V.#!!Ym?%!!$$!!WA#!!R%#!!R)#&#$T8!!T)M##$&!!$+!!T))!!PA$$!P?$!!QH$#!QF$2!P5$*!P59!!$/!!2#!!P2#!!P(&!!A#!!P!$-#$$!!Q5#!!Q)%!!QA#!!QI$!!$$!!1#!!$%$!TF#1!R;#A!P5P&2#$,<#$$!!@#(#$%P$#$%G!Q(Pc,G!VVH$!!VVH(!!VVHb#'!3PR5!!UU;#!!UU9#!!UU'##!UU##!!UU%#!!UTD#!!USA#!!ru5*L!Q{B%$!Q{BV(P?#$)!!Q=%!!Vg7$P$#$,)!3+'!3-)!3+)!3+'!3.%#3+)!3;)!3+)!3+)!3+#!3##!R0#!!5$!!VRG,%!RH#!!5)!!VU<'#!3##!S7*!!VTI'#!3##!T!#!!1.#!TB##!T>#!!5U>!!Vc'&!!W[=#!!WV,)!!P-P#1!B6!!$b+;!P)xKP$!Q(P&!!$$!!Yk8#!!Rr:#!!YjE%$#$$!!Ym(#!!YkD#!!Ym.#!!Ym,$!!$%!!$+#!YnA#P&#$+##$'!!$__&8#$6/#$R#(#$&@#$-##$$!!rx1#&#$'!!$$!!yr(%##$&+#$$!!ys3#!!ysI#!!ysA#!!ys-#!!ys3$!!yq)#!!yr,#!!yq/#!!y-#)#$$!!Q)#!!ys1#!!rz?###$)!!$(##$?!!$cFPD!va0YON!!$g3;!P5k)I!PER$E!PER8,!PC$0!PC$(!PC$#!PCw2P'!QHPfIA!P5Yt5A!P5_f>C!P9"), 0, UT_FOLD(), 128);
+  set(m, 1904, sub(end, UT_FOLD()) / 16)
+partial def nextCount(m: MutBytes) : u64
+  requires byteLen(m) >= 65536 :=
+  if get(m, 1912) != 0 then get(m, 1912) else
+  -- Unicode 15.1.0: nextCase
+  let end := loadCases(m, lit("P*!!q#-8!P5$(!P5#!!Vg6#&!P6#!!WV+#2!P6$(!P6#!!T3#P$$!%'$!$1$!$P!$!#!!T4#'$!#!!]2#!!W@#!!X1#%$!#!!X)##$!##!X'##$!$!!R9#!!WN#!!X###$!#!!X'#!!X+#!!S0#!!X3#!!X/##$!#!!V-$!!X3#!!X7#!!TE#!!X9#'$!#!!XA##$!#!!XA%#$!#!!XA##$!##!X?#%$!#!!XC##$!%#$!$!!Q8'#!$#!!'##!$#!!'##!$#!!'#1$!#!!R:#3$!$#!$#!!'##$!#!!S1#!!Q9#I$!#!!TF$3$!)!!YmE##$!#!!V.#!!Ym?##!Yn@##$!#!!WA#!!R%#!!R)#+$!#!!Ym-#!!Ym'#!!Ym+#!!X2#!!X*$#!X($!!X!$!!X$#!!ysH&!!X(#!!ys@$!!X,$!!yr'#!!ys2$!!X0#!!X4#!!ys2#!!Yk7#!!ys,%!!X4$!!YkC#!!X8%!!X:*!!YjD%!!XB$!!ys0#!!XB&!!yr+#!!XB#!!R&##!X@#!!R*(!!XD-!!yq.#!!yq(RB!!RCM%$!%#$!&$!TE$!!T))!!PA$$!P?$!!QH$#!QF#!!VU;#2!P5$!!P3#)!P5#!!PB#$!P@#!!VTH#!!P6#!!P1##!P6#!!QH##!P6#!!P'#!!VRF#!!Q4#!!P6#!!r7#$!P6#!!N#!!Q(#!!$#$!P6#!!@##!P6#!!Vc&##!P6#!!QI##!QG#!!2#!!QE#!!P;&!!Q'#!!Q5#!!3#9$!#!!RH#!!R<#!!0#!!T*#!!S'#!!S/$#$!#!!1##$!$$!TF#1!R;#A!P5##!P6#!!UU:#!!P6#!!UU8#*!P6#!!UU&##!P6##!UU!#(!P6#!!UTC#&!P6#1!R<##$!#!!$#!!US@#?$!+P*$!#!!@#/$!#!!A#Q'$!$G!Q(-G!Q)Pb)G!VVH$!!VVH(!!VVH%L!Q{A%$!Q{A^MPD!va/#'!2%'!3PR5!!UVN#!!UVL#!!UV:#!!UV6#!!$#!!UV8#!!UV*#!!USC#!!ru3*L!Q{B%$!Q{BS(!!rx0&!!Rr93!!rz>Q:Q'$!#!!$#!!Q<#P($!(!!Q?%!!Vg7$Q'$!#)!2#)!3#'!2%'!3%)!2#)!3#)!2#)!3#'!2%'!3&%#2$%#3#)!2#)!3##!R/#%!RG##!S6##!TA##!SN##!T=%)!2#)!3#)!2#)!3#)!2#)!3##!2$!!4'#!3##!R0#!!5$!!VWN'!!4'%!RH#!!5&#!2$!!VU<'#!3##!S7'#!2$!!VTI$!!0%#!3##!T!#!!1)!!4'#!TB##!T>#!!5U>!!Vd:&!!W^##!!WW?)!!P->!!P.41!B#1!C&#$!b*;!P)#;!P*x1P$!Q(#P$!Q)##$!#!!Yk8#!!Rr:#!!YjE#!!YmF#!!Ym@#'$!#!!Ym(#!!YkD#!!Ym.#!!Ym,$#$!$#$!*#!YnA#Q+$!*%$!&#$!/G!VVI$!!VVI(!!VVI_]E+$!#!!$#!!ru6#C$!5=$!R!/$!%P2$!,%$!#!!rx1#+$!&#$!#!!yr(%%$!#!!Q($5$!#!!ys3#!!ysI#!!ysA#!!ys-#!!ys3$!!yq)#!!yr,#!!yq/#!!y-#1$!#!!Q)#!!ys1#!!rz?#%$!(#$!'%$!>#$!c(!!y.?PD!va0YON#$!g2;!P5);!P6j6I!PE#I!PFQ)E!PE'E!PFQ=,!PC$0!PC$(!PC$#!PC$,!PD$0!PD$(!PD$#!PDv8P'!QH0P'!QIPe6A!P5#A!P6YsBA!P5#A!P6_eKC!P9#C!P:"), 0, UT_NEXT(), 128);
+  set(m, 1912, sub(end, UT_NEXT()) / 16)
+partial def fullCount(m: MutBytes) : u64
+  requires byteLen(m) >= 65536 :=
+  if get(m, 1920) != 0 then get(m, 1920) else
+  -- Unicode 15.1.0: fullFold
+  let end := loadFulls(m, lit("SMQ;Q;!UDQ1a,!V0_;Q6!Z#Q2a1!d.e*a-a&dNe6a-a&o6nAo1!Rw!Q0b)!Rw#Q<a-!Rw$Q?a/!Rw%QAa/!Rw&Q)_=!R{(e6a8!R{*e6a8a%R{,e6a8a&R{.e6a8b:R|+Ry2e*!R|,Ry3e*!R|-Ry4e*!R|.Ry5e*!R|/Ry6e*!R|0Ry7e*!R|1Ry8e*!R|2Ry9e*!R|;Rz%e*!R|<Rz&e*!R|=Rz'e*!R|>Rz(e*!R|?Rz)e*!R|@Rz*e*!R|ARz+e*!R|BRz,e*!R|KR{8e*!R|LR{9e*!R|MR{:e*!R|NR{;e*!SO!R{<e*!SO#R{=e*!SO$R{>e*!SO%R{?e*!SO0R{He*!SO1e!e*!SO2dJe*!SO4e!b:!SO5e!b:e*SO@R{Le*!SOAe(e*!SOBdLe*!SODe(b:!SOEe(b:e*SP#e*a-a%SP'e*b:!SP(e*a-b:SP3e6a-a%SP5e2a8!SP7e6b:!SP8e6a-b:SPCR|'e*!SPDe:e*!SPEe?e*!SPGe:b:!SPHe:b:e*opKQ.Q.!opLQ.Q1!opMQ.Q4!opNQ.Q.Q1oq!Q.Q.Q4oq$Q;Q<!oq1o#o%!oq2o#nA!oq3o#nG!oq4o-o%!oq5o#nI!"), 0, UT_FULL());
+  set(m, 1920, sub(end, UT_FULL()) / 16)
 
--- Lower case of a letter, for the alphabets that pair cases regularly.
-def foldCase(c: u64) : u64 :=
-  if c < 65 then c else
-  if c < 128 then (if c <= 90 then add(c, 32) else c) else
-  if c < 192 then c else
-  if c < 223 then (if c = 215 then c else add(c, 32)) else
-  if c < 256 then c else
-  if c < 384 then
-    if c = 376 then 255 else if c = 383 then 115 else
-    if c >= 313 && c <= 328 || c >= 377 then add(c, Bit.and(c, 1)) else if c = 304 || c = 305 || c = 312 || c = 329 then c else Bit.or(c, 1)
+-- The last of n words from `at` on, `size` bytes apart, that is not above `key`,
+-- or the first of them.
+partial def lastUpTo(m: MutBytes, at: u64, n: u64, key: u64, size: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if n <= 1 then at else
+  let half := n / 2;
+  let mid := add(at, Bit.mul(half, size));
+  if rd(m, mid) <= key then lastUpTo(m, mid, sub(n, half), key, size) else lastUpTo(m, at, half, key, size)
+
+def byteAt(t: Bytes, i: u64) : u64 := if i < byteLen(t) then byteGet(t, i) else 0
+-- Kind of a character, a number below 43: the general category, and what else the
+-- classes below ask for.
+partial def charKind(m: MutBytes, c: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if c < 128 then
+    -- Unicode 15.1.0: asciiKinds
+    sub(byteAt(lit("TTTTTTTTTUVVVVTTTTTTTTTTTTTTTTTTQJJJLJJJFGJKJEJJ>>>>>>>>>>JJKKKJJ11111111111111111111111111FJGMDM22222222222222222222222222FKGKT"), c), 48)
   else
-  if c >= 913 && c <= 939 && c != 930 then add(c, 32) else
-  if c = 902 then 940 else if c >= 904 && c <= 906 then add(c, 37) else if c = 908 then 972 else if c = 910 || c = 911 then add(c, 63) else
-  if c = 962 then 963 else
-  if c >= 1040 && c <= 1071 then add(c, 32) else if c >= 1024 && c <= 1039 then add(c, 80) else
-  if c >= 1120 && c <= 1153 || c >= 1162 && c <= 1215 || c >= 1232 && c <= 1327 || c >= 7680 && c <= 7829 || c >= 7840 && c <= 7935 then Bit.or(c, 1) else
-  if c >= 1329 && c <= 1366 then add(c, 48) else
-  if c = 8490 then 107 else if c = 8491 then 229 else if c >= 65313 && c <= 65338 then add(c, 32) else c
+  let w := rd(m, lastUpTo(m, UT_KINDS(), kindCount(m), Bit.or(Bit.shl(c, 8), 255), 8));
+  let k := Bit.and(w, 255);
+  if k != 0 then k else add(1, Bit.and(sub(c, Bit.shr(w, 8)), 1))
+
+-- What c turns into by the table of n groups at `at`.
+partial def caseOf(m: MutBytes, at: u64, n: u64, c: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let e := lastUpTo(m, at, n, Bit.or(Bit.shl(c, 32), 4294967295), 16);
+  let w := rd(m, e);
+  let from := Bit.shr(w, 32);
+  if c < from || c > Bit.and(w, 4294967295) then c else
+  let v := rd(m, add(e, 8));
+  let odd := Bit.and(sub(c, from), 1) = 1;
+  let step := Bit.and(v, 3);
+  if step = 3 then (if odd then sub(c, 1) else add(c, 1)) else
+  if step = 2 && odd then c else
+  let shift := Bit.shr(v, 3);
+  if Bit.and(v, 4) != 0 then sub(c, shift) else add(c, shift)
+-- The character that stands for c and all that differ from it by case only.
+partial def foldCase(m: MutBytes, c: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if c < 128 then (if c >= 65 && c <= 90 then add(c, 32) else c) else caseOf(m, UT_FOLD(), foldCount(m), c)
+-- The next of these characters, and after the last of them the first.
+partial def nextCase(m: MutBytes, c: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if c >= 128 then caseOf(m, UT_NEXT(), nextCount(m), c) else
+  if c = 107 then 8490 else if c = 115 then 383 else
+  if c >= 65 && c <= 90 || c >= 97 && c <= 122 then Bit.xor(c, 32) else c
+-- Entry i or a later one of UT_FULL for the character c, or NONE.
+partial def fullOf(m: MutBytes, i: u64, c: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if i >= fullCount(m) then NONE() else
+  if Bit.shr(rd(m, add(UT_FULL(), Bit.mul(i, 16))), 32) = c then i else fullOf(m, i + 1, c)
+-- The same for the characters a, b and c, or a and b if c is 0.
+partial def fullWith(m: MutBytes, i: u64, a: u64, b: u64, c: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if i >= fullCount(m) then NONE() else
+  let at := add(UT_FULL(), Bit.mul(i, 16));
+  if Bit.and(rd(m, at), 4294967295) = a && rd(m, add(at, 8)) = Bit.or(Bit.shl(b, 32), c) then i else fullWith(m, i + 1, a, b, c)
+
+-- Properties are sets of kinds: bit k for kind k.
+def kinds(from: u64, to: u64) : u64 := Bit.sub(Bit.shl(2, Bit.and(to, 63)), Bit.shl(1, Bit.and(from, 63)))
+def PR_ALL() : u64 := 8796093022206
+def PR_WORD() : u64 := 6443761662
+def PR_DIGIT() : u64 := 16384
+def PR_SPACE() : u64 := 472446402560
+-- Digits such as U+00B2 are word characters outside of brackets only.
+def PR_WORD_DIGIT() : u64 := 524288
+-- What is no set of kinds, and which of these is to be left out
+def PR_XDIGIT() : u64 := 281474976710656
+def PR_ASCII() : u64 := 562949953421312
+def PR_NOT() : u64 := 1125899906842624
+-- Set in every property, as there is one that no character has.
+def PR_KNOWN() : u64 := 2251799813685248
+def hasKind(p: u64, k: u64) : bool := Bit.and(Bit.shr(p, Bit.and(k, 63)), 1) = 1
+def propNot(p: u64) : u64 := Bit.xor(p, if Bit.and(p, PR_XDIGIT() + PR_ASCII()) != 0 then PR_NOT() else PR_ALL())
+theorem notTwiceChangesNothing(p: u64) : propNot(propNot(p)) = p := by decide
+theorem notHasTheOtherKinds(p: u64, k: u64) : k >= 1 → k <= 42 → Bit.and(p, PR_XDIGIT() + PR_ASCII()) = 0 → hasKind(propNot(p), k) = !hasKind(p, k) := by decide
+
+partial def isWordChar(m: MutBytes, c: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  if c < 128 then c = 95 || c >= 48 && c <= 57 || c >= 97 && c <= 122 || c >= 65 && c <= 90 else
+  hasKind(PR_WORD() + PR_WORD_DIGIT(), charKind(m, c))
+def isSpaceChar(c: u64) : bool := c = 32 || c >= 9 && c <= 13
 
 partial def rxEmit(m: MutBytes, op: u64, a: u64, b: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -6227,35 +6362,19 @@ partial def rxWidth(m: MutBytes, pc: u64, stop: u64, n: u64) : u64
   let next := add(pc, 16);
   let to := add(pc, rxB(m, pc));
   if op >= I_CHAR() && op <= I_SET() then rxWidth(m, next, stop, add(n, 1)) else
+  if op = I_ASSERT() && (rxA(m, pc) = 2 || rxA(m, pc) = 3) then NONE() else
   if op = I_SAVE() || op = I_ASSERT() || op = I_POSMARK() then rxWidth(m, next, stop, n) else
   if op = I_JUMP() && to > pc then rxWidth(m, to, stop, n) else
+  -- A look-behind has no width either, but a look-ahead is not allowed.
+  if op = 12 || op = 13 || op = 15 || op = 21 then rxWidth(m, next, stop, n) else
+  if op = 19 then rxWidth(m, next, stop, sub(n, rxB(m, pc))) else
+  if op = 14 || op = 16 then (if rxOp(m, sub(pc, 16)) = 21 then rxWidth(m, next, stop, n) else NONE()) else
   if op != I_SPLIT() && op != I_LAZY() || to <= pc then NONE() else
   let a := rxWidth(m, next, stop, n);
   if a = rxWidth(m, to, stop, n) then a else NONE()
 
--- Character classes: two words of ASCII members, 1 if negated, properties for
--- other characters (from bit 32 the ones that must not hold), 1 to fold case,
--- number of ranges, ranges.
--- 1 PR_WORD, 2 PR_DIGIT, 4 PR_SPACE, 8 PR_UPPER, 16 PR_LOWER, 32 PR_ALPHA, 64 PR_ALNUM,
--- 128 PR_PUNCT, 256 PR_CNTRL, 512 PR_GRAPH, 1024 PR_PRINT, 2048 PR_XDIGIT, 4096 PR_BLANK,
--- 8192 PR_ASCII, 16384 PR_ANY
-
-partial def hasProp(c: u64, p: u64) : bool :=
-  if p = 1 then isWordChar(c) else
-  if p = 2 then isDigitChar(c) else
-  if p = 4 then isSpaceChar(c) else
-  if p = 8 then foldCase(c) != c else
-  if p = 16 then (if c < 128 then c >= 97 && c <= 122 else c >= 223 && isWordChar(c) && foldCase(c) = c && (foldCase(sub(c, 32)) = c || foldCase(sub(c, 1)) = c || foldCase(sub(c, 80)) = c || c = 223)) else
-  if p = 32 then (isWordChar(c) && !isDigitChar(c) && c != 95 && c != 8255) else
-  if p = 64 then isWordChar(c) && c != 95 && c != 8255 else
-  if p = 128 then (if c < 128 then c >= 33 && c <= 126 && (!isWordChar(c) || c = 95) else !isWordChar(c) && !isSpaceChar(c) && c > 160) else
-  if p = 256 then c < 32 || c >= 127 && c < 160 else
-  if p = 512 then c > 32 && c != 127 && !isSpaceChar(c) && (c < 128 || c > 160) else
-  if p = 1024 then c >= 32 && c != 127 && (c < 128 || c >= 160) else
-  if p = 2048 then c >= 48 && c <= 57 || c >= 97 && c <= 102 || c >= 65 && c <= 70 else
-  if p = 4096 then c = 32 || c = 9 || c = 160 || c = 5760 || c >= 8192 && c <= 8202 || c = 8239 || c = 8287 || c = 12288 else
-  if p = 8192 then c < 128 else true
-
+-- Character classes: two words of ASCII members, 1 if negated, kinds of other
+-- characters, 1 to fold case or 2 for \\w alone, number of ranges, ranges.
 partial def setBit(m: MutBytes, set: u64, c: u64) : u64
   requires byteLen(m) >= 65536 :=
   let at := if c < 64 then set else add(set, 8);
@@ -6268,7 +6387,7 @@ partial def addAscii(m: MutBytes, set: u64, c: u64, hi: u64, fold: bool) : u64
   addAscii(m, set, c + 1, hi, fold)
 partial def addRange(m: MutBytes, set: u64, lo: u64, hi: u64) : u64
   requires byteLen(m) >= 65536 :=
-  let fold := rd(m, add(set, 32)) != 0;
+  let fold := rd(m, add(set, 32)) = 1;
   let a := addAscii(m, set, lo, hi, fold);
   if hi < 128 then 0 else
   let n := rd(m, add(set, 40));
@@ -6277,38 +6396,59 @@ partial def addRange(m: MutBytes, set: u64, lo: u64, hi: u64) : u64
   let x := wr(m, at, lo);
   let y := wr(m, add(at, 8), hi);
   wr(m, add(set, 40), add(n, 1))
-partial def addPropAscii(m: MutBytes, set: u64, c: u64, p: u64, neg: bool) : u64
+partial def addKinds(m: MutBytes, set: u64, c: u64, p: u64) : u64
   requires byteLen(m) >= 65536 :=
   if c > 127 then 0 else
-  let z := if hasProp(c, p) != neg then setBit(m, set, c) else 0;
-  addPropAscii(m, set, c + 1, p, neg)
-partial def addProp(m: MutBytes, set: u64, p: u64, neg: bool) : u64
+  let z := if hasKind(p, charKind(m, c)) then addAscii(m, set, c, c, rd(m, add(set, 32)) = 1) else 0;
+  addKinds(m, set, c + 1, p)
+partial def addProp(m: MutBytes, set: u64, p: u64) : u64
   requires byteLen(m) >= 65536 :=
-  let a := addPropAscii(m, set, 0, p, neg);
+  let neg := Bit.and(p, PR_NOT()) != 0;
+  if Bit.and(p, PR_ASCII()) != 0 then (if neg then addRange(m, set, 128, 1114111) else addRange(m, set, 0, 127)) else
+  if Bit.and(p, PR_XDIGIT()) != 0 then
+    let a := if neg then addRange(m, set, 0, 47) else addRange(m, set, 48, 57);
+    let b := if neg then addRange(m, set, 58, 64) else addRange(m, set, 65, 70);
+    let c := if neg then addRange(m, set, 71, 96) else addRange(m, set, 97, 102);
+    if neg then (let d := addRange(m, set, 103, 127); addRange(m, set, 128, 1114111)) else 0
+  else
+  let a := addKinds(m, set, 0, p);
   let at := add(set, 24);
-  wr(m, at, Bit.or(rd(m, at), if neg then Bit.shl(p, 32) else p))
+  wr(m, at, Bit.or(rd(m, at), Bit.and(p, PR_ALL())))
 
-partial def anyProp(c: u64, props: u64, p: u64) : bool :=
-  if p > 16384 then false else
-  if Bit.and(props, p) != 0 && hasProp(c, p) || Bit.and(Bit.shr(props, 32), p) != 0 && !hasProp(c, p) then true else anyProp(c, props, p * 2)
-partial def anyRange(m: MutBytes, at: u64, n: u64, c: u64, folded: u64) : bool
+-- jq goes on behind a match of nothing one byte later, whatever is there. Such a byte
+-- is read as this and its value.
+def MIDDLE() : u64 := 1114112
+
+partial def anyRange(m: MutBytes, at: u64, n: u64, c: u64) : bool
   requires byteLen(m) >= 65536 :=
   if n = 0 then false else
-  let lo := rd(m, at);
-  let hi := rd(m, add(at, 8));
-  if c >= lo && c <= hi || folded >= lo && folded <= hi then true else
-  if folded != c || hi < 192 then anyRange(m, add(at, 16), n - 1, c, folded) else
-  -- c is lower case: its upper case is 1, 32 or 80 below.
-  let u := if foldCase(sub(c, 32)) = c then sub(c, 32) else if foldCase(sub(c, 1)) = c then sub(c, 1) else if foldCase(sub(c, 80)) = c then sub(c, 80) else c;
-  if u >= lo && u <= hi then true else anyRange(m, add(at, 16), n - 1, c, folded)
+  if c >= rd(m, at) && c <= rd(m, add(at, 8)) then true else anyRange(m, add(at, 16), n - 1, c)
+partial def middleIn(m: MutBytes, at: u64, n: u64, c: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  if n = 0 then false else
+  if rd(m, at) < 128 && rd(m, add(at, 8)) >= c then true else middleIn(m, add(at, 16), n - 1, c)
+def asciiIn(m: MutBytes, set: u64, c: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  Bit.and(Bit.shr(rd(m, add8(set, Bit.shr(c, 6))), Bit.and(c, 63)), 1) = 1
+-- Whether c, or one that differs by case, was given; x is c at first.
+partial def anyCase(m: MutBytes, set: u64, c: u64, x: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  if x < 128 then asciiIn(m, set, x) else
+  -- A byte from the middle of a character is in the ranges from ASCII to others only,
+  -- but \\w takes it for a character.
+  if x >= MIDDLE() then
+    if rd(m, add(set, 32)) = 2 then isWordChar(m, sub(x, MIDDLE())) = hasKind(rd(m, add(set, 24)), 1) else
+    middleIn(m, add(set, 48), rd(m, add(set, 40)), sub(x, MIDDLE()))
+  else
+  if anyRange(m, add(set, 48), rd(m, add(set, 40)), x) then true else
+  let some := rd(m, add(set, 24));
+  if some != 0 && hasKind(some, charKind(m, x)) then true else
+  if rd(m, add(set, 32)) != 1 then false else
+  let y := nextCase(m, x);
+  if y = c then false else anyCase(m, set, c, y)
 partial def inSet(m: MutBytes, set: u64, c: u64) : bool
   requires byteLen(m) >= 65536 :=
-  let hit :=
-    if c < 64 then Bit.and(Bit.shr(rd(m, set), Bit.and(c, 63)), 1) = 1 else
-    if c < 128 then Bit.and(Bit.shr(rd(m, add(set, 8)), Bit.and(c, 63)), 1) = 1 else
-    if anyRange(m, add(set, 48), rd(m, add(set, 40)), c, if rd(m, add(set, 32)) != 0 then foldCase(c) else c) then true else
-    anyProp(c, rd(m, add(set, 24)), 1);
-  hit != (rd(m, add(set, 16)) != 0)
+  anyCase(m, set, c, c) != (rd(m, add(set, 16)) != 0)
 
 -- Classes live in the area too, in front of the code: this skips over one.
 partial def setNew(m: MutBytes, fold: bool) : u64
@@ -6320,7 +6460,19 @@ partial def setNew(m: MutBytes, fold: bool) : u64
 -- 848 RX_SETS: next free byte for classes
 partial def setDone(m: MutBytes, set: u64) : u64
   requires byteLen(m) >= 65536 :=
-  set(m, 848, add(add(set, 48), Bit.mul(rd(m, add(set, 40)), 16)))
+  let n := rd(m, add(set, 40));
+  let more := rd(m, add(set, 32)) = 1 && (n != 0 || rd(m, add(set, 24)) != 0);
+  -- The two letters of ASCII that others differ from by case.
+  let k := if more && anyCase(m, set, 8490, 8490) then addAscii(m, set, 107, 107, true) else 0;
+  let s := if more && anyCase(m, set, 383, 383) then addAscii(m, set, 115, 115, true) else 0;
+  set(m, 848, add(add(set, 48), Bit.mul(n, 16)))
+-- Bit 0 if one of the class folds to two characters, bit 1 if one folds to three.
+partial def classFulls(m: MutBytes, set: u64, i: u64, acc: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if i >= fullCount(m) || acc = 3 then acc else
+  let at := add(UT_FULL(), Bit.mul(i, 16));
+  let bit := if Bit.and(rd(m, add(at, 8)), 4294967295) = 0 then 1 else 2;
+  classFulls(m, set, i + 1, if Bit.and(acc, bit) = 0 && inSet(m, set, Bit.shr(rd(m, at), 32)) then add(acc, bit) else acc)
 
 partial def rxHex(m: MutBytes, p: u64, stop: u64, n: u64, acc: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -6370,28 +6522,93 @@ partial def rxEscape(m: MutBytes, c: u64) : u64
   let z := set(m, 768, add(q, maxu(n, 1)));
   utf8Get(m, q, n)
 
--- Property a class escape names, plus 65536 if negated; 0 if it is not one.
+-- Property a class escape names; 0 if it is not one.
 def escProp(c: u64) : u64 :=
-  if c = 119 then 1 else if c = 87 then 65537 else if c = 100 then 2 else if c = 68 then 65538 else if c = 115 then 4 else if c = 83 then 65540 else 0
+  let l := Bit.or(c, 32);
+  let p := if l = 119 then PR_WORD() else if l = 100 then PR_DIGIT() else if l = 115 then PR_SPACE() else 0;
+  if p = 0 then 0 else Bit.or(PR_KNOWN(), if l = c then p else Bit.xor(p, PR_ALL()))
 
+-- Whether the text from p to q is the name w, but for case, spaces, - and _.
+partial def named(m: MutBytes, p: u64, q: u64, w: Bytes, i: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  if p >= q then i >= byteLen(w) else
+  let c := rb(m, p);
+  if c = 32 || c = 45 || c = 95 then named(m, add(p, 1), q, w, i) else
+  if i >= byteLen(w) then false else
+  if Bit.or(c, 32) != byteGet(w, i) then false else named(m, add(p, 1), q, w, i + 1)
+partial def either(m: MutBytes, p: u64, q: u64, short: Bytes, long: Bytes) : bool
+  requires byteLen(m) >= 65536 := named(m, p, q, short, 0) || named(m, p, q, long, 0)
+
+-- The names of both \p{NAME} and [:NAME:].
+partial def propPosix(m: MutBytes, p: u64, q: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if named(m, p, q, lit("alpha"), 0) then 6442686206 else
+  if named(m, p, q, lit("alnum"), 0) then 6442702590 else
+  if named(m, p, q, lit("upper"), 0) then 2147549186 else
+  if named(m, p, q, lit("lower"), 0) then 4295099556 else
+  if named(m, p, q, lit("digit"), 0) then PR_DIGIT() else
+  if named(m, p, q, lit("space"), 0) then PR_SPACE() else
+  if named(m, p, q, lit("word"), 0) then PR_WORD() else
+  if named(m, p, q, lit("punct"), 0) then kinds(20, 32) else
+  if named(m, p, q, lit("cntrl"), 0) then kinds(36, 38) else
+  if named(m, p, q, lit("graph"), 0) then 2757369004030 else
+  if named(m, p, q, lit("print"), 0) then 2765958938622 else
+  if named(m, p, q, lit("blank"), 0) then 146028888064 else
+  if named(m, p, q, lit("xdigit"), 0) then PR_XDIGIT() else
+  if named(m, p, q, lit("ascii"), 0) then PR_ASCII() else 0
+-- The general categories, and other names.
+partial def propLong(m: MutBytes, p: u64, q: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if either(m, p, q, lit("p"), lit("punctuation")) || named(m, p, q, lit("punct"), 0) then kinds(20, 26) else
+  if either(m, p, q, lit("l"), lit("letter")) then kinds(1, 7) else
+  if either(m, p, q, lit("lu"), lit("uppercaseletter")) then kinds(1, 1) else
+  if either(m, p, q, lit("ll"), lit("lowercaseletter")) then kinds(2, 2) else
+  if either(m, p, q, lit("lt"), lit("titlecaseletter")) then kinds(3, 3) else
+  if either(m, p, q, lit("lc"), lit("casedletter")) then kinds(1, 3) else
+  if either(m, p, q, lit("lm"), lit("modifierletter")) then kinds(4, 5) else
+  if either(m, p, q, lit("lo"), lit("otherletter")) then kinds(6, 7) else
+  if either(m, p, q, lit("m"), lit("mark")) || named(m, p, q, lit("combiningmark"), 0) then kinds(8, 13) else
+  if either(m, p, q, lit("mn"), lit("nonspacingmark")) then kinds(8, 10) else
+  if either(m, p, q, lit("mc"), lit("spacingmark")) then kinds(11, 12) else
+  if either(m, p, q, lit("me"), lit("enclosingmark")) then kinds(13, 13) else
+  if either(m, p, q, lit("n"), lit("number")) then kinds(14, 19) else
+  if either(m, p, q, lit("nd"), lit("decimalnumber")) then kinds(14, 14) else
+  if either(m, p, q, lit("nl"), lit("letternumber")) then kinds(15, 17) else
+  if either(m, p, q, lit("no"), lit("othernumber")) then kinds(18, 19) else
+  if either(m, p, q, lit("pc"), lit("connectorpunctuation")) then kinds(20, 20) else
+  if either(m, p, q, lit("pd"), lit("dashpunctuation")) then kinds(21, 21) else
+  if either(m, p, q, lit("ps"), lit("openpunctuation")) then kinds(22, 22) else
+  if either(m, p, q, lit("pe"), lit("closepunctuation")) then kinds(23, 23) else
+  if either(m, p, q, lit("pi"), lit("initialpunctuation")) then kinds(24, 24) else
+  if either(m, p, q, lit("pf"), lit("finalpunctuation")) then kinds(25, 25) else
+  if either(m, p, q, lit("po"), lit("otherpunctuation")) then kinds(26, 26) else
+  if either(m, p, q, lit("s"), lit("symbol")) then kinds(27, 32) else
+  if either(m, p, q, lit("sm"), lit("mathsymbol")) then kinds(27, 27) else
+  if either(m, p, q, lit("sc"), lit("currencysymbol")) then kinds(28, 28) else
+  if either(m, p, q, lit("sk"), lit("modifiersymbol")) then kinds(29, 29) else
+  if either(m, p, q, lit("so"), lit("othersymbol")) then kinds(30, 32) else
+  if either(m, p, q, lit("z"), lit("separator")) then kinds(33, 35) else
+  if either(m, p, q, lit("zs"), lit("spaceseparator")) then kinds(33, 33) else
+  if either(m, p, q, lit("zl"), lit("lineseparator")) then kinds(34, 34) else
+  if either(m, p, q, lit("zp"), lit("paragraphseparator")) then kinds(35, 35) else
+  if either(m, p, q, lit("c"), lit("other")) then kinds(36, 42) else
+  if either(m, p, q, lit("cc"), lit("control")) then kinds(36, 38) else
+  if either(m, p, q, lit("cf"), lit("format")) then kinds(39, 39) else
+  if either(m, p, q, lit("cs"), lit("surrogate")) then kinds(40, 40) else
+  if either(m, p, q, lit("co"), lit("privateuse")) then kinds(41, 41) else
+  if either(m, p, q, lit("cn"), lit("unassigned")) then kinds(42, 42) else
+  if named(m, p, q, lit("assigned"), 0) then kinds(1, 41) else
+  if named(m, p, q, lit("any"), 0) then PR_ALL() else
+  if named(m, p, q, lit("alphabetic"), 0) then 6442686206 else
+  if named(m, p, q, lit("uppercase"), 0) then 2147549186 else
+  if named(m, p, q, lit("lowercase"), 0) then 4295099556 else
+  if named(m, p, q, lit("cased"), 0) then 6442648750 else
+  if named(m, p, q, lit("asciihexdigit"), 0) then PR_XDIGIT() else
+  if named(m, p, q, lit("whitespace"), 0) then PR_SPACE() else propPosix(m, p, q)
 partial def propNamed(m: MutBytes, p: u64, q: u64) : u64
   requires byteLen(m) >= 65536 :=
-  if eqFold(m, p, q, lit("alpha"), 0) || eqFold(m, p, q, lit("l"), 0) || eqFold(m, p, q, lit("letter"), 0) || eqFold(m, p, q, lit("alphabetic"), 0) then 32 else
-  if eqFold(m, p, q, lit("digit"), 0) || eqFold(m, p, q, lit("nd"), 0) || eqFold(m, p, q, lit("n"), 0) then 2 else
-  if eqFold(m, p, q, lit("alnum"), 0) then 64 else
-  if eqFold(m, p, q, lit("upper"), 0) || eqFold(m, p, q, lit("lu"), 0) || eqFold(m, p, q, lit("uppercase"), 0) then 8 else
-  if eqFold(m, p, q, lit("lower"), 0) || eqFold(m, p, q, lit("ll"), 0) || eqFold(m, p, q, lit("lowercase"), 0) then 16 else
-  if eqFold(m, p, q, lit("space"), 0) || eqFold(m, p, q, lit("whitespace"), 0) then 4 else
-  if eqFold(m, p, q, lit("word"), 0) then 1 else
-  if eqFold(m, p, q, lit("punct"), 0) || eqFold(m, p, q, lit("p"), 0) || eqFold(m, p, q, lit("punctuation"), 0) then 128 else
-  if eqFold(m, p, q, lit("cntrl"), 0) || eqFold(m, p, q, lit("cc"), 0) then 256 else
-  if eqFold(m, p, q, lit("graph"), 0) then 512 else
-  if eqFold(m, p, q, lit("print"), 0) then 1024 else
-  if eqFold(m, p, q, lit("xdigit"), 0) then 2048 else
-  if eqFold(m, p, q, lit("blank"), 0) then 4096 else
-  if eqFold(m, p, q, lit("ascii"), 0) then 8192 else
-  if eqFold(m, p, q, lit("any"), 0) then 16384 else 0
-
+  let r := propLong(m, p, q);
+  if r = 0 then 0 else Bit.or(r, PR_KNOWN())
 
 -- \p{NAME} or \P{NAME}, after the letter c.
 partial def namedProp(m: MutBytes, c: u64) : u64
@@ -6403,11 +6620,16 @@ partial def namedProp(m: MutBytes, c: u64) : u64
   let r := propNamed(m, from, q);
   if r = 0 then rxFailName(m, lit("invalid character property name {"), from, q, lit("}")) else
   let z := set(m, 768, add(q, 1));
-  if (c = 80) != caret then add(r, 65536) else r
+  if (c = 80) != caret then propNot(r) else r
 
-partial def addEsc(m: MutBytes, set: u64, r: u64) : u64
+-- Whether a - at p would begin a range from a class to something else.
+def badRange(m: MutBytes, p: u64) : bool
   requires byteLen(m) >= 65536 :=
-  addProp(m, set, Bit.and(r, 65535), r >= 65536)
+  rb(m, p) = 45 && rb(m, add(p, 1)) != 93
+
+partial def upperOrSign(m: MutBytes, p: u64, q: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  if p >= q then false else if rb(m, p) < 97 then true else upperOrSign(m, add(p, 1), q)
 
 -- Members of a class up to its closing bracket. `last` is the character before,
 -- which a - may turn into a range, or NONE.
@@ -6425,11 +6647,12 @@ partial def rxClass(m: MutBytes, set: u64, last: u64, first: bool) : u64
     let q := findByte(m, add(next, 1), stop, 58);
     if rb(m, add(q, 1)) != 93 then (let b := addRange(m, set, 91, 91); rxClass(m, set, 91, false)) else
     let caret := rb(m, add(next, 1)) = 94;
-    let r := propNamed(m, add(next, if caret then 2 else 1), q);
+    let from := add(next, if caret then 2 else 1);
+    let r := if upperOrSign(m, from, q) then 0 else propPosix(m, from, q);
     if r = 0 then rxFail(m, lit("invalid POSIX bracket type")) else
     let z := set(m, 768, add(q, 2));
-    let y := addProp(m, set, r, caret);
-    rxClass(m, set, NONE(), false)
+    let y := addProp(m, set, if caret then propNot(Bit.or(r, PR_KNOWN())) else r);
+    if badRange(m, add(q, 2)) then rxFail(m, lit("unmatched range specifier in char-class")) else rxClass(m, set, NONE(), false)
   else
   if c = 45 && last != NONE() && rb(m, next) != 93 && next < stop then
     let e := rb(m, next);
@@ -6446,8 +6669,8 @@ partial def rxClass(m: MutBytes, set: u64, last: u64, first: bool) : u64
     let b := set(m, 768, add(next, 1));
     let r := if (e = 112 || e = 80) && rb(m, add(next, 1)) = 123 then namedProp(m, e) else escProp(e);
     if r != 0 then
-      let y := addEsc(m, set, r);
-      if rb(m, get(m, 768)) = 45 && rb(m, add(get(m, 768), 1)) != 93 then rxFail(m, lit("unmatched range specifier in char-class")) else rxClass(m, set, NONE(), false)
+      let y := addProp(m, set, r);
+      if badRange(m, get(m, 768)) then rxFail(m, lit("unmatched range specifier in char-class")) else rxClass(m, set, NONE(), false)
     else
     let v := if e = 98 then 8 else rxEscape(m, e);
     let y := addRange(m, set, v, v);
@@ -6457,11 +6680,18 @@ partial def rxClass(m: MutBytes, set: u64, last: u64, first: bool) : u64
   let y := addRange(m, set, v, v);
   rxClass(m, set, v, false)
 
+-- A character of the pattern. With case folding all are I_FOLD until rxJoin, with
+-- a: 1 J_JOINS: a string with the characters around it, as "ss" is with sharp s;
+-- 2 J_FIRST: not with the one before it; 4 J_BEHIND: in a look-behind, for one
+-- character only
 partial def rxChar(m: MutBytes, c: u64) : u64
   requires byteLen(m) >= 65536 :=
-  let fold := Bit.and(get(m, 792), 1) = 1;
-  let f := foldCase(c);
-  if fold && (f != c || c >= 97 && c <= 122 || c >= 223) then rxEmit(m, 2, 0, f) else rxEmit(m, 1, 0, c)
+  let f := get(m, 792);
+  if Bit.and(f, 1) = 0 then rxEmit(m, 1, 0, c) else
+  let a := set(m, 1936, 1);
+  let first := if get(m, 1928) != 0 then 2 else 0;
+  let b := set(m, 1928, 0);
+  rxEmit(m, 2, if Bit.and(f, 64) != 0 then 4 else first + 1, foldCase(m, c))
 
 partial def findGroup(m: MutBytes, l: u64, p: u64, n: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -6553,7 +6783,11 @@ partial def rxAtom(m: MutBytes) : u64
     let b := if neg then (let z := wr(m, add(set, 16), 1); set(m, 768, add(next, 1))) else 0;
     let d := rxClass(m, set, NONE(), true);
     let e := setDone(m, set);
-    let g := rxEmit(m, 5, 0, set);
+    let more := Bit.and(f, 1) = 1 && !neg && (rd(m, add(set, 24)) != 0 || rd(m, add(set, 40)) != 0);
+    let some := if more then classFulls(m, set, 0, 0) else 0;
+    let j := if some != 0 then set(m, 1936, 1) else 0;
+    let k := if some != 0 && Bit.and(f, 64) != 0 then set(m, 1960, 1) else 0;
+    let g := rxEmit(m, 5, some, set);
     0
   else
   if c != 92 then (let z := rxChar(m, if c < 128 then c else rxEscape(m, c)); 0) else
@@ -6564,7 +6798,9 @@ partial def rxAtom(m: MutBytes) : u64
   let r := if (e = 112 || e = 80) && rb(m, add(next, 1)) = 123 then namedProp(m, e) else escProp(e);
   if r != 0 then
     let set := setNew(m, false);
-    let g := addEsc(m, set, r);
+    let w := Bit.and(r, PR_ALL());
+    let v := if w = PR_WORD() || w = PR_ALL() - PR_WORD() then wr(m, add(set, 32), 2) else 0;
+    let g := addProp(m, set, if w = PR_WORD() then r + PR_WORD_DIGIT() else if w = PR_ALL() - PR_WORD() then sub(r, PR_WORD_DIGIT()) else r);
     let h := setDone(m, set);
     let i := rxEmit(m, 5, 0, set);
     0
@@ -6573,17 +6809,23 @@ partial def rxAtom(m: MutBytes) : u64
   if an != 0 then (let z := rxEmit(m, 10, an, 0); 1) else
   if e >= 49 && e <= 57 then
     let n := rxDec(m, next, stop, 0);
-    if n > get(m, 800) then (if n > 9 then (let z := set(m, 768, add(next, 1)); let y2 := rxChar(m, rxEscape(m, e)); 0) else rxFail(m, lit("invalid backref number/name"))) else
+    if n > get(m, 800) && n > 9 then (let z := set(m, 768, add(next, 1)); let y2 := rxChar(m, rxEscape(m, e)); 0) else
+    let y := set(m, 1944, maxu(get(m, 1944), n));
     let z := rxEmit(m, 11, n, Bit.and(f, 1));
     0
   else
   if e = 107 && rb(m, add(next, 1)) = 60 then
     let from := add(next, 2);
     let q := findByte(m, from, stop, 62);
-    let num := rb(m, from) >= 48 && rb(m, from) <= 57;
-    let g := if num then rxDec(m, from, q, 0) else findGroup(m, get(m, 816), from, sub(q, from));
+    let sign := rb(m, from);
+    let far := sign = 43 || sign = 45;
+    let num := far || sign >= 48 && sign <= 57;
+    let g0 := if num then rxDec(m, if far then add(from, 1) else from, q, 0) else findGroup(m, get(m, 816), from, sub(q, from));
+    -- The groups count from here with a sign.
+    let g := if sign = 43 then add(get(m, 800), g0) else if sign = 45 then (if g0 > get(m, 800) then 0 else sub(add(get(m, 800), 1), g0)) else g0;
     let z := set(m, 768, add(q, 1));
-    if g = 0 || g > get(m, 800) then (if num then rxFail(m, lit("invalid backref number/name")) else rxFailName(m, lit("undefined name <"), from, q, lit("> reference"))) else
+    let y := set(m, 1944, maxu(get(m, 1944), g));
+    if g = 0 then (if num then rxFail(m, lit("invalid backref number/name")) else rxFailName(m, lit("undefined name <"), from, q, lit("> reference"))) else
     let w := rxEmit(m, 11, g, Bit.and(f, 1));
     0
   else
@@ -6613,8 +6855,16 @@ partial def rxAtom(m: MutBytes) : u64
 partial def rxTimes(m: MutBytes, x: u64, y: u64) : u64
   requires byteLen(m) >= 65536 :=
   let lazy := Bit.and(y, 1) = 1;
+  -- A repeated character is a string of its own, and so is what follows.
+  let j := if rxOp(m, x) != 2 || get(m, 784) <= x then 0 else rxSet(m, x, 2, if add(x, 16) = get(m, 784) then Bit.and(rxA(m, x), 4) else Bit.or(rxA(m, x), 2), rxB(m, x));
+  let k := set(m, 1928, 1);
   let min := Bit.and(Bit.shr(y, 1), 8388607);
-  let max := Bit.shr(y, 24);
+  let p := get(m, 768);
+  let more := p < get(m, 776) && rb(m, p) != 124 && rb(m, p) != 41;
+  -- jq takes the least count at the start of a look-behind, but not of x* before
+  -- something else.
+  let least := get(m, 1968) != 0 && !(Bit.shr(y, 24) = MANY() && !lazy && more);
+  let max := if least then min else Bit.shr(y, 24);
   let len := sub(get(m, 784), x);
   if max = 0 then set(m, 784, x) else
   if max = MANY() && min <= 1 then rxLoop(m, x, min = 1, lazy) else
@@ -6631,15 +6881,40 @@ partial def rxTimes(m: MutBytes, x: u64, y: u64) : u64
   let d := rxOpen(m, x, 1);
   rxSet(m, x, split, 0, sub(get(m, 784), x))
 
+def codeSpan(x: u64, out: u64) : u64 := span(x, sub(out, x))
+-- Whether the code from x to out is one test of a position, as ^ or (?=...).
+partial def onlyHolds(m: MutBytes, x: u64, out: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  let group := get(m, 1952);
+  if group = codeSpan(x, out) then true else
+  if add(x, 16) > out || group = add(codeSpan(x, out), 9223372036854775808) then false else
+  let op := rxOp(m, x);
+  let last := sub(out, 16);
+  let end := rxOp(m, last);
+  op = 10 && x = last || (op = 12 && end = 14 || op = 15 && end = 16) && rxA(m, x) = rxA(m, last)
+
+-- Skips what stands for nothing: (?#...), and with the x flag spaces and # comments.
+partial def rxSkip(m: MutBytes, p: u64, stop: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if p >= stop then stop else
+  let c := rb(m, p);
+  let x := Bit.and(get(m, 792), 2) != 0;
+  if x && isSpaceChar(c) then rxSkip(m, add(p, 1), stop) else
+  if x && c = 35 then rxSkip(m, findByte(m, p, stop, 10), stop) else
+  if c != 40 || rb(m, add(p, 1)) != 63 || rb(m, add(p, 2)) != 35 then p else
+  let q := findByte(m, p, stop, 41);
+  if q >= stop then p else rxSkip(m, add(q, 1), stop)
+
 -- The repetition operators after an atom whose code starts at x.
 partial def rxRepeat(m: MutBytes, x: u64) : u64
   requires byteLen(m) >= 65536 :=
-  let p := get(m, 768);
   let stop := get(m, 776);
+  let p := rxSkip(m, get(m, 768), stop);
   let c := if p < stop then rb(m, p) else 0;
   let next := add(p, 1);
   let braces := c = 123 && rb(m, next) >= 48 && rb(m, next) <= 57;
   if c != 42 && c != 43 && c != 63 && !braces then 0 else
+  if onlyHolds(m, x, get(m, 784)) then rxFail(m, lit("target of repeat operator is invalid")) else
   let min := if c = 43 then 1 else if braces then rxDec(m, next, stop, 0) else 0;
   let q := if braces then get(m, 768) else p;
   let comma := braces && rb(m, q) = 44;
@@ -6676,23 +6951,38 @@ partial def rx(m: MutBytes, rule: u64) : u64
   if get(m, 808) != 0 || get(m, 784) >= RX_STOP() || full(m) then 2 else
   if rule = Q_ALT() then
     let s := get(m, 784);
+    let lead := get(m, 1968);
     let a := rx(m, Q_SEQ());
     let q := get(m, 768);
-    if q >= stop || rb(m, q) != 124 then 0 else
+    let end := get(m, 784);
+    let holds1 := onlyHolds(m, s, end);
+    if q >= stop || rb(m, q) != 124 then set(m, 1952, if holds1 then codeSpan(s, end) else 0) else
     let b := set(m, 768, add(q, 1));
+    let l0 := set(m, 1968, lead);
     let d := rxOpen(m, s, 1);
     let j := rxEmit(m, 6, 0, 0);
     let e := rxSet(m, s, 7, 0, sub(get(m, 784), s));
+    let g := set(m, 1928, 1);
+    let from := get(m, 784);
     let f := rx(m, Q_ALT());
+    let h := set(m, 1928, 1);
+    let out := get(m, 784);
+    let l := set(m, 1968, 0);
+    let i := set(m, 1952, if holds1 || get(m, 1952) = codeSpan(from, out) then codeSpan(s, out) else 0);
     wr(m, add(j, 8), sub(get(m, 784), j))
   else if rule = Q_SEQ() then
     let s := get(m, 784);
+    let lead := get(m, 1968);
     let r0 := rxAtom(m);
+    let l0 := if r0 = 3 && lead != 0 && rb(m, add(get(m, 768), 1)) != 60 then set(m, 1968, 0) else 0;
     let r := if r0 = 3 then rx(m, Q_GROUP()) else r0;
     if r = 2 then 0 else
+    let l1 := set(m, 1968, lead);
     let z := if r = 1 then 0 else rxRepeat(m, s);
-    let n := rb(m, get(m, 768));
-    if r = 1 && get(m, 768) < stop && (n = 42 || n = 43 || n = 63) && get(m, 784) != s then rxFail(m, lit("target of repeat operator is invalid")) else
+    let l2 := if get(m, 784) != s then set(m, 1968, 0) else 0;
+    let q := rxSkip(m, get(m, 768), stop);
+    let n := if r = 1 && q < stop then rb(m, q) else 0;
+    if (n = 42 || n = 43 || n = 63 || n = 123 && rb(m, add(q, 1)) >= 48 && rb(m, add(q, 1)) <= 57) && get(m, 784) != s then rxFail(m, lit("target of repeat operator is invalid")) else
     rx(m, Q_SEQ())
   else if rule = Q_BODY() then
     let f := get(m, 792);
@@ -6746,9 +7036,15 @@ partial def rx(m: MutBytes, rule: u64) : u64
     let s := rxEmit(m, if kind = 61 then 12 else 15, k, 0);
     let b := if behind then rxEmit(m, 20, 0, 0) else 0;
     let from := get(m, 784);
+    let old := get(m, 792);
+    let groups := get(m, 800);
+    let y := if behind then set(m, 792, Bit.or(old, 64)) else 0;
+    let l := set(m, 1968, if behind then 1 else 0);
     let f := rx(m, Q_BODY());
+    let x := set(m, 792, old);
+    let o := set(m, 1968, 0);
     let w := if behind then rxWidth(m, from, get(m, 784), 0) else 0;
-    let g := if behind && w != NONE() then rxSet(m, sub(from, 16), 19, 0, w) else 0;
+    let g := if !behind then 0 else if w = NONE() || kind = 33 && get(m, 800) != groups then set(m, 1960, 1) else rxSet(m, sub(from, 16), 19, 0, w);
     let h := if behind then rxEmit(m, 21, k, 0) else 0;
     let i := rxEmit(m, if kind = 61 then 14 else 16, k, 0);
     let j := if kind = 33 then wr(m, add(s, 8), sub(get(m, 784), s)) else 0;
@@ -6758,12 +7054,120 @@ partial def rx(m: MutBytes, rule: u64) : u64
   if f = NONE() then rxFail(m, lit("undefined group option")) else
   let q := get(m, 768);
   let old := get(m, 792);
+  let start := get(m, 784);
   let a := set(m, 792, f);
   let b := set(m, 768, add(q, 1));
+  let c1 := set(m, 1928, 1);
   if rb(m, q) = 41 then 1 else
   let g := rx(m, Q_BODY());
+  let c2 := set(m, 1928, 1);
+  let c3 := set(m, 1952, add(codeSpan(start, get(m, 784)), 9223372036854775808));
   let h := set(m, 792, old);
   0
+
+-- Characters that fold to several, and strings that one character folds to. The
+-- instructions from pc on that belong together, how many instructions they become
+-- (<< 8), and the entry of UT_FULL (<< 16).
+partial def joinUnit(m: MutBytes, pc: u64, out: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let op := rxOp(m, pc);
+  let a := rxA(m, pc);
+  let b := rxB(m, pc);
+  if op = 5 && a != 0 then (if a = 3 then 1793 else 1025) else
+  if op != 2 || a >= 4 then 257 else
+  let p2 := add(pc, 16);
+  let p3 := add(pc, 32);
+  let two := a != 0 && p2 < out && rxOp(m, p2) = 2 && rxA(m, p2) = 1;
+  let three := two && p3 < out && rxOp(m, p3) = 2 && rxA(m, p3) = 1;
+  let i3 := if three then fullWith(m, 0, b, rxB(m, p2), rxB(m, p3)) else NONE();
+  if i3 != NONE() then Bit.or(1539, Bit.shl(i3, 16)) else
+  let i2 := if two then fullWith(m, 0, b, rxB(m, p2), 0) else NONE();
+  if i2 != NONE() then Bit.or(1282, Bit.shl(i2, 16)) else
+  let i := fullOf(m, 0, b);
+  if i = NONE() then 257 else
+  Bit.or(if Bit.and(rd(m, add(UT_FULL(), add(Bit.mul(i, 16), 8))), 4294967295) = 0 then 1281 else 1537, Bit.shl(i, 16))
+
+-- Where each instruction goes, in instructions, as words from `map` on. Returns
+-- how many there will be.
+partial def joinMap(m: MutBytes, pc: u64, out: u64, map: u64, to: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let z := wr(m, map, to);
+  if pc >= out then to else
+  let u := joinUnit(m, pc, out);
+  let n := Bit.and(u, 255);
+  let y := if n > 1 then wr(m, add(map, 8), to) else 0;
+  let x := if n > 2 then wr(m, add(map, 16), to) else 0;
+  joinMap(m, add(pc, Bit.mul(n, 16)), out, add8(map, n), add(to, Bit.and(Bit.shr(u, 8), 255)))
+-- The second or third and the first character of an entry of UT_FULL
+partial def fullEmit(m: MutBytes, at: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let w := rd(m, add(at, 8));
+  let a := rxEmit(m, 2, 0, Bit.and(rd(m, at), 4294967295));
+  let b := rxEmit(m, 2, 0, Bit.shr(w, 32));
+  if Bit.and(w, 4294967295) = 0 then 0 else rxEmit(m, 2, 0, Bit.and(w, 4294967295))
+partial def joinEmit(m: MutBytes, pc: u64, out: u64, map: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if pc >= out then 0 else
+  let u := joinUnit(m, pc, out);
+  let n := Bit.and(u, 255);
+  let new := Bit.and(Bit.shr(u, 8), 255);
+  let at := add(UT_FULL(), Bit.mul(Bit.shr(u, 16), 16));
+  let w := rd(m, pc);
+  let op := Bit.and(w, 255);
+  let b := rxB(m, pc);
+  let z :=
+    if op = I_JUMP() || op = I_SPLIT() || op = I_LAZY() || op = I_NEG() then
+      -- Its target is as far away as the map says.
+      let far := sub(rd(m, sub(add(map, Bit.shr(add(b, 1099511627776), 1)), 549755813888)), rd(m, map));
+      rxEmit(m, op, Bit.shr(w, 8), Bit.mul(far, 16))
+    else if op = 5 then
+      if new = 1 then rxEmit(m, 5, 0, b) else
+      let a := Bit.shr(w, 8);
+      let s1 := rxEmit(m, 7, 0, 48);
+      let s2 := rxEmit(m, 5, 0, b);
+      let s3 := rxEmit(m, 6, 0, sub(Bit.mul(new, 16), 32));
+      if a != 3 then rxEmit(m, 22, if a = 1 then 2 else 3, b) else
+      let s4 := rxEmit(m, 7, 0, 48);
+      let s5 := rxEmit(m, 22, 2, b);
+      let s6 := rxEmit(m, 6, 0, 32);
+      rxEmit(m, 22, 3, b)
+    else if op != 2 then rxEmit(m, op, Bit.shr(w, 8), b)
+    else if new = 1 then rxEmit(m, if nextCase(m, b) = b then 1 else 2, 0, b)
+    else if n = 1 then
+      let s1 := rxEmit(m, 7, 0, 48);
+      let s2 := rxEmit(m, 2, 0, b);
+      let s3 := rxEmit(m, 6, 0, sub(Bit.mul(new, 16), 32));
+      fullEmit(m, at)
+    else
+      let s1 := rxEmit(m, 7, 0, sub(Bit.mul(new, 16), 16));
+      let s2 := fullEmit(m, at);
+      let s3 := rxEmit(m, 6, 0, 32);
+      rxEmit(m, 2, 0, Bit.shr(rd(m, at), 32));
+  joinEmit(m, add(pc, Bit.mul(n, 16)), out, add8(map, n))
+partial def rxJoin(m: MutBytes, code: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let out := get(m, 784);
+  if out >= RX_STOP() || get(m, 1936) = 0 then 0 else
+  -- The map and the new code go behind the old one, and the code then takes its place.
+  let n := sub(out, code) / 16;
+  let from := add8(out, n + 2);
+  if from >= RX_STOP() then set(m, 784, RX_STOP()) else
+  let to := joinMap(m, code, out, out, 0);
+  let a := set(m, 784, from);
+  let b := joinEmit(m, code, out, out);
+  let end := get(m, 784);
+  if end >= RX_STOP() then 0 else
+  let z := copyOver(m, from, code, sub(end, from));
+  set(m, 784, add(code, sub(end, from)))
+
+-- Adds the first byte of c, or of all that differ from it by case; x is c at first.
+partial def addLead(m: MutBytes, to: u64, c: u64, x: u64, fold: bool) : u64
+  requires byteLen(m) >= 65536 :=
+  let b := if x < 128 then x else if x < 2048 then Bit.or(192, Bit.shr(x, 6)) else if x < 65536 then Bit.or(224, Bit.shr(x, 12)) else Bit.or(240, Bit.shr(x, 18));
+  let at := add8(to, Bit.shr(b, 6));
+  let z := wr(m, at, Bit.or(rd(m, at), Bit.shl(1, Bit.and(b, 63))));
+  let y := if fold then nextCase(m, x) else c;
+  if y = c then 0 else addLead(m, to, c, y, fold)
 
 -- First bytes a match can start with, as four words at `to`. Returns false when
 -- that says nothing.
@@ -6773,12 +7177,7 @@ partial def firstBytes(m: MutBytes, pc: u64, to: u64, left: u64) : bool
   let op := rxOp(m, pc);
   let next := add(pc, 16);
   let b := rxB(m, pc);
-  if op = I_CHAR() || op = I_FOLD() then
-    if b >= 128 || op = 2 && (b = 107 || b = 115) then
-      let x := fill64(m, add(to, 16), 2, 18446744073709551615);
-      if b >= 128 then true else addAscii(m, to, b, b, true) = 0
-    else addAscii(m, to, b, b, op = 2) = 0
-  else
+  if op = I_CHAR() || op = I_FOLD() then addLead(m, to, b, b, op = 2) = 0 else
   if op = I_SET() then
     let flip := if rd(m, add(b, 16)) != 0 then 18446744073709551615 else 0;
     let x := wr(m, to, Bit.or(rd(m, to), Bit.xor(rd(m, b), flip)));
@@ -6823,10 +7222,19 @@ partial def compileRegex(m: MutBytes, s: u64, f: u64) : u64
   let b6 := set(m, 816, 0);
   let b7 := set(m, 824, 0);
   let b8 := set(m, 840, 0);
+  let ba := set(m, 1928, 1);
+  let bb := set(m, 1936, 0);
+  let bc := set(m, 1944, 0);
+  let bd := set(m, 1952, 0);
+  let be := set(m, 1960, 0);
+  let bf := set(m, 1968, 0);
   let b9 := set(m, 848, align8(add(add(text, n), 8)));
   let c := rx(m, Q_ALT());
-  let d := if get(m, 808) = 0 && get(m, 768) < get(m, 776) then rxFail(m, lit("unmatched close parenthesis")) else 0;
+  let d := if get(m, 808) = 0 && get(m, 768) < get(m, 776) then rxFail(m, lit("unmatched close parenthesis")) else
+    if get(m, 1944) > get(m, 800) then rxFail(m, lit("invalid backref number/name")) else
+    if get(m, 1960) != 0 then rxFail(m, lit("invalid pattern in look-behind")) else 0;
   let e := rxEmit(m, 0, 0, 0);
+  let j := rxJoin(m, code);
   if get(m, 784) >= RX_STOP() then
     if fresh then (let g := set(m, 832, 0); let h := rxFail(m, lit("too big pattern")); 0) else
     let g := set(m, 832, 0);
@@ -6880,7 +7288,7 @@ partial def wordAt(m: MutBytes, p: u64, stop: u64) : bool
   requires byteLen(m) >= 65536 :=
   if p >= stop then false else
   let n := utf8At(m, p, stop);
-  n < 8 && isWordChar(utf8Get(m, p, n))
+  isWordChar(m, if n < 8 then utf8Get(m, p, n) else rb(m, p))
 
 partial def prevChar(m: MutBytes, p: u64, from: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -6901,11 +7309,33 @@ partial def holds(m: MutBytes, a: u64, p: u64, from: u64, stop: u64, start: u64)
   let before := p > from && wordAt(m, prevChar(m, p, from), stop);
   (before != wordAt(m, p, stop)) = (a = 4)
 
-partial def backref(m: MutBytes, a: u64, p: u64, n: u64, fold: bool) : bool
+-- The character at p folded, or NONE at the end.
+partial def foldAt(m: MutBytes, p: u64, stop: u64) : u64
   requires byteLen(m) >= 65536 :=
-  if !fold then eqBytes(m, a, p, n) else
-  if n = 0 then true else
-  if foldCase(rb(m, a)) != foldCase(rb(m, p)) then false else backref(m, add(a, 1), add(p, 1), n - 1, fold)
+  if p >= stop then NONE() else foldCase(m, utf8Get(m, p, Bit.and(utf8At(m, p, stop), 7)))
+def afterChar(m: MutBytes, p: u64, stop: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  add(p, Bit.and(utf8At(m, p, stop), 7))
+-- Where the text at p ends that is equal to [a, e) but for case, or NONE.
+partial def backref(m: MutBytes, a: u64, e: u64, p: u64, stop: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if a >= e then p else
+  if p >= stop || foldAt(m, a, e) != foldAt(m, p, stop) then NONE() else backref(m, afterChar(m, a, e), e, afterChar(m, p, stop), stop)
+
+-- Whether an entry of UT_FULL from i on has these characters and is in the class.
+partial def anyFull(m: MutBytes, set: u64, i: u64, a: u64, b: u64, c: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  let k := fullWith(m, i, a, b, c);
+  if k = NONE() then false else
+  if inSet(m, set, Bit.shr(rd(m, add(UT_FULL(), Bit.mul(k, 16))), 32)) then true else anyFull(m, set, add(k, 1), a, b, c)
+-- Where the n characters at p end to which one of the class folds, or NONE.
+partial def fullAt(m: MutBytes, set: u64, p: u64, stop: u64, n: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let p2 := if p >= stop then stop else afterChar(m, p, stop);
+  let p3 := if p2 >= stop then stop else afterChar(m, p2, stop);
+  let c := if n = 3 then foldAt(m, p3, stop) else 0;
+  if p2 >= stop || c = NONE() then NONE() else
+  if !anyFull(m, set, 0, foldAt(m, p, stop), foldAt(m, p2, stop), c) then NONE() else if n = 3 then afterChar(m, p3, stop) else p3
 
 -- Runs the code at pc from position p. pc 0 backtracks. Returns the end of the
 -- match, or NONE; H_FULL is set if the stack ran out of room.
@@ -6943,10 +7373,10 @@ partial def rxRun(m: MutBytes, pc: u64, p: u64, sp: u64, stop: u64, regs: u64) :
     if p >= stop then rxRun(m, 0, 0, sp, stop, regs) else
     let c := rb(m, p);
     let n := if c < 128 then 1 else utf8At(m, p, stop);
-    let ch := if c < 128 then c else if n >= 8 then 1114112 else utf8Get(m, p, n);
+    let ch := if c < 128 then c else if n >= 8 then add(MIDDLE(), c) else utf8Get(m, p, n);
     let hit :=
       if op = 1 then ch = b else
-      if op = 2 then foldCase(ch) = b else
+      if op = 2 then foldCase(m, ch) = b else
       if op = 3 then true else
       if op = 4 then c != 10 else
       if c < 64 then Bit.and(Bit.shr(Bit.xor(rd(m, b), sub(0, rd(m, add(b, 16)))), Bit.and(c, 63)), 1) = 1 else inSet(m, b, ch);
@@ -6970,7 +7400,12 @@ partial def rxRun(m: MutBytes, pc: u64, p: u64, sp: u64, stop: u64, regs: u64) :
     if s = NONE() || e = NONE() then rxRun(m, 0, 0, sp, stop, regs) else
     let n := sub(e, s);
     if add(p, n) > stop then rxRun(m, 0, 0, sp, stop, regs) else
-    if backref(m, s, p, n, b = 1) then rxRun(m, next, add(p, n), sp, stop, regs) else rxRun(m, 0, 0, sp, stop, regs)
+    let to2 := if b = 1 then backref(m, s, e, p, add(p, n)) else if eqBytes(m, s, p, n) then add(p, n) else NONE();
+    if to2 = NONE() then rxRun(m, 0, 0, sp, stop, regs) else rxRun(m, next, to2, sp, stop, regs)
+  else
+  if op = 22 then
+    let q := fullAt(m, b, p, stop, a);
+    if q = NONE() then rxRun(m, 0, 0, sp, stop, regs) else rxRun(m, next, q, sp, stop, regs)
   else
   let mark := add8(get(m, 904), a);
   if op = 12 || op = 15 then
@@ -7017,6 +7452,20 @@ partial def rxSearch(m: MutBytes, r: u64, p: u64, stop: u64, regs: u64) : u64
   let n := utf8At(m, q, stop);
   rxSearch(m, r, add(q, if q >= stop then 1 else if n >= 8 then n - 8 else n), stop, regs)
 
+-- The same for the longest of all matches that start there, the first of these, which
+-- begins at `best` so far and has n bytes.
+partial def rxLongest(m: MutBytes, r: u64, p: u64, stop: u64, regs: u64, best: u64, n: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let a := fill64(m, regs, get(m, 936), NONE());
+  let e := if p > stop then NONE() else rxSearch(m, r, p, stop, regs);
+  if e = NONE() then
+    let b := fill64(m, regs, get(m, 936), NONE());
+    if best = NONE() || full(m) then NONE() else rxSearch(m, r, best, stop, regs)
+  else
+  let s := rd(m, regs);
+  let longer := best = NONE() || sub(e, s) > n;
+  rxLongest(m, r, if s >= stop then add(s, 1) else afterChar(m, s, stop), stop, regs, if longer then s else best, if longer then sub(e, s) else n)
+
 partial def groupName(m: MutBytes, l: u64, g: u64) : u64
   requires byteLen(m) >= 65536 :=
   if l = 0 then V_NULL() else
@@ -7033,6 +7482,21 @@ partial def matchKeys(m: MutBytes) : u64
   let z4 := wr(m, add(a, 32), strLit(m, lit("captures")));
   a
 
+-- Offset and length of the match [s, e) in characters. jq does not find the first
+-- when it begins inside of one, and says 0 and the length from the start.
+partial def matchOffset(m: MutBytes, from: u64, s: u64, e: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if s < e && Bit.and(rb(m, s), 192) = 128 then 0 else countCp(m, from, s, 0)
+partial def matchLength(m: MutBytes, from: u64, s: u64, e: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  countCp(m, if s < e && Bit.and(rb(m, s), 192) = 128 then from else s, e, 0)
+
+partial def matchText(m: MutBytes, s: u64, e: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if s >= e || Bit.and(rb(m, s), 192) != 128 then strOf(m, s, sub(e, s)) else
+  let at := textStart(m, Bit.mul(sub(e, s), 3));
+  textEnd(m, at, putUtf8(m, s, e, strBody(at)))
+
 partial def matchCaptures(m: MutBytes, r: u64, keys: u64, regs: u64, i: u64, a: u64, zero: bool, from: u64) : u64
   requires byteLen(m) >= 65536 :=
   if i > rd(m, add(r, 32)) || full(m) then a else
@@ -7040,11 +7504,11 @@ partial def matchCaptures(m: MutBytes, r: u64, keys: u64, regs: u64, i: u64, a: 
   let e := rd(m, add8(regs, add(Bit.mul(i, 2), 1)));
   let none := s = NONE() || e = NONE();
   let empty := zero || none || s = e;
-  let off := if zero then countCp(m, from, rd(m, regs), 0) else if none then 0 else countCp(m, from, s, 0);
+  let off := if zero then countCp(m, from, rd(m, regs), 0) else if none then 0 else matchOffset(m, from, s, e);
   let o := objVal(objNew(m, 4));
   let o1 := objPut(m, o, rd(m, keys), if none && !zero then 13830554455654793216 else Float.fromU64(off));
-  let str := if zero then strLit(m, lit("")) else if none then V_NULL() else shared(strOf(m, s, sub(e, s)));
-  let len := if empty then 0 else Float.fromU64(countCp(m, s, e, 0));
+  let str := if zero then strLit(m, lit("")) else if none then V_NULL() else shared(matchText(m, s, e));
+  let len := if empty then 0 else Float.fromU64(matchLength(m, from, s, e));
   let o2 := if empty then objPut(m, objPut(m, o1, rd(m, add(keys, 16)), str), rd(m, add(keys, 8)), len)
             else objPut(m, objPut(m, o1, rd(m, add(keys, 8)), len), rd(m, add(keys, 16)), str);
   let o3 := objPut(m, o2, rd(m, add(keys, 24)), shared(groupName(m, rd(m, add(r, 48)), i)));
@@ -7054,9 +7518,9 @@ partial def matchObj(m: MutBytes, r: u64, keys: u64, regs: u64, e: u64, from: u6
   requires byteLen(m) >= 65536 :=
   let s := rd(m, regs);
   let o := objVal(objNew(m, 4));
-  let o1 := objPut(m, o, rd(m, keys), Float.fromU64(countCp(m, from, s, 0)));
-  let o2 := objPut(m, o1, rd(m, add(keys, 8)), Float.fromU64(countCp(m, s, e, 0)));
-  let o3 := objPut(m, o2, rd(m, add(keys, 16)), shared(strOf(m, s, sub(e, s))));
+  let o1 := objPut(m, o, rd(m, keys), Float.fromU64(matchOffset(m, from, s, e)));
+  let o2 := objPut(m, o1, rd(m, add(keys, 8)), Float.fromU64(matchLength(m, from, s, e)));
+  let o3 := objPut(m, o2, rd(m, add(keys, 16)), shared(matchText(m, s, e)));
   let a := arrVal(arrNew(m, rd(m, add(r, 32))));
   objPut(m, o3, rd(m, add(keys, 32)), matchCaptures(m, r, keys, regs, 1, a, s = e, from))
 
@@ -7069,7 +7533,7 @@ partial def matchAll(m: MutBytes, r: u64, keys: u64, regs: u64, p: u64, global: 
   -- The choice stack needs whatever is free; it is given back after the search.
   let b := set(m, 864, align8(get(m, 48)));
   let c := set(m, 912, p);
-  let e := rxSearch(m, r, p, stop, regs);
+  let e := if Bit.and(get(m, 920), 16) = 0 then rxSearch(m, r, p, stop, regs) else rxLongest(m, r, p, stop, regs, NONE(), 0);
   if e = NONE() then out else
   let out2 := arrPush(m, out, matchObj(m, r, keys, regs, e, from));
   let next := if e = rd(m, regs) then add(e, 1) else e;
@@ -11836,7 +12300,7 @@ partial def setCeil(m: MutBytes) : u64 :=
   set(m, 576, sub(byteLen(m), 65536))
 partial def initArena(m: MutBytes) : u64 :=
   if byteLen(m) < 65536 then 0 else
-  let a := set(m, 48, RX_STOP());
+  let a := set(m, 48, 75595776);
   let b := setCeil(m);
   let c := set(m, 560, DUP_TABLE());
   let d := set(m, 568, 56);
