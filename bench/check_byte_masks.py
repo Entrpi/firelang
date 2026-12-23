@@ -14,6 +14,10 @@ a read outside the slice faults or changes the answer. After every call of a v3
 kernel the driver also reads XINUSE: the upper halves of the vector registers must be
 clean, or the SSE code that follows would run many times slower.
 
+The chain kernels hold several scans, masks and counts in one program, in functions that
+follow each other and are called one after the other: an OR scan before and after each
+other kind, two OR scans with different literals, and a chain of ten.
+
 The mask kernels cover byteEqMask and byteLtMask in functions without a loop, in
 register loops with a byte from a parameter, from a literal and from a load, with
 several slices, with live words and floats around them, and the usual loop that
@@ -116,6 +120,59 @@ partial def scan(b: Bytes, i: u64, delta: u64, c: u64, d: u64) : u64 :=
   if Bit.or(byteGet(b, i), 32) = c && Bit.or(byteGet(b, i + delta), 32) = d then i else scan(b, i + 1, delta, c, d)
 partial def main(b: Bytes, i: u64, delta: u64, c: u64, d: u64) : u64 := scan(b, i, delta, Bit.or(c, 32), Bit.or(d, 32))
 ''')
+
+def pair_scan(name, m):
+    x, y = (f if m is None else f'Bit.or({f}, {m})' for f in ('byteGet(b, i)', 'byteGet(b, i + delta)'))
+    return f'''
+partial def {name}(b: Bytes, i: u64, stop: u64, delta: u64, c: u64, d: u64) : u64 :=
+  if i >= stop || i >= byteLen(b) || delta >= byteLen(b) - i then stop else
+  if {x} = c && {y} = d then i else {name}(b, i + 1, stop, delta, c, d)'''
+
+
+# Several scans in one program: what one of them sets, in the compiler or in a register, must not reach the next.
+# name -> (source of a function, a call that starts at I, the reference)
+STEPS = {
+    'pair': (pair_scan('pair', None), 'pair(b, I, stop, delta, c, d)', 'ref_scan(s, I, stop, 3, c, d, delta, stop)'),
+    'or32': (pair_scan('or32', 32), 'or32(b, I, stop, delta, Bit.or(c, 32), Bit.or(d, 32))', 'ref_or(s, I, stop, c | 32, d | 32, delta, 32, 32, stop)'),
+    'or1': (pair_scan('or1', 1), 'or1(b, I, stop, delta, Bit.or(c, 1), Bit.or(d, 1))', 'ref_or(s, I, stop, c | 1, d | 1, delta, 1, 1, stop)'),
+    'one': ('''
+partial def one(b: Bytes, i: u64, stop: u64, c: u64) : u64 :=
+  if i >= stop || i >= byteLen(b) then stop else
+  if byteGet(b, i) = c then i else one(b, i + 1, stop, c)''', 'one(b, I, stop, c)', 'ref_scan(s, I, stop, 1, c, 0, 0, stop)'),
+    'either': ('''
+partial def either(b: Bytes, i: u64, stop: u64, c: u64, d: u64) : u64 :=
+  if i >= stop || i >= byteLen(b) then stop else
+  if byteGet(b, i) = c || byteGet(b, i) = d then i else either(b, i + 1, stop, c, d)''', 'either(b, I, stop, c, d)', 'ref_scan(s, I, stop, 2, c, d, 0, stop)'),
+    'mask': ('''
+def mask(b: Bytes, i: u64, c: u64) : u64 :=
+  if byteLen(b) < 64 || i > byteLen(b) - 64 then 7 else Bit.xor(byteEqMask(b, i, c), byteLtMask(b, i, 88))''', 'mask(b, I, c)', 'ref_step_mask(s, I, c)'),
+    'loop': ('''
+partial def loop(b: Bytes, i: u64, c: u64, a: u64) : u64 :=
+  if byteLen(b) < 64 || i > byteLen(b) - 64 then a else
+  loop(b, i + 64, c, Bit.add(Bit.mul(a, 31), Bit.xor(byteEqMask(b, i, 88), byteEqMask(b, i, c))))''', 'loop(b, I, c, 1)', 'ref_step_loop(s, I, c)'),
+    'count': ('''
+def count(b: Bytes, i: u64, stop: u64, c: u64) : u64 :=
+  if i <= stop && stop <= byteLen(b) then byteCount(b, i, stop, c) else 7''', 'count(b, I, stop, c)', 'ref_step_count(s, I, stop, c)'),
+}
+CHAINS = [('or32', x) for x in STEPS if x != 'or32'] + [(x, 'or32') for x in ('pair', 'one', 'loop')] + [
+    ('or1', 'or32'), ('one', 'or1', 'loop', 'pair', 'or32', 'either', 'count', 'or1', 'mask', 'pair')]
+CHAIN_REFS = {}
+for chain in CHAINS:
+    name = '_then_'.join(chain) if len(chain) == 2 else 'chain'
+    # A step that comes twice is two functions. The calls run in the order of the functions and then back, and the last
+    # ones start where the first scan stopped.
+    parts = [[t.replace(f'{x}(', f'{x}_{k}(') for t in STEPS[x][:2]] + [STEPS[x][2]] for k, x in enumerate(chain)]
+    runs = [(k, 'i') for k in range(len(chain))] + [(k, 'v0') for k in reversed(range(len(chain)))]
+    lets = [f'  let v{n} := {parts[k][1].replace("I", at)};\n' for n, (k, at) in enumerate(runs)]
+    total = 'v0'
+    for n in range(1, len(runs)):
+        total = f'Bit.add(Bit.mul({total}, 31), v{n})'
+    KERNELS[name] = (f'Q{name}', ''.join(x[0] for x in parts) + f'''
+partial def main(b: Bytes, i: u64, stop: u64, delta: u64, c: u64, d: u64) : u64 :=
+{"".join(lets)}  {total}
+''')
+    CHAIN_REFS[f'Q{name}'] = '({ u64 v0 = ' + parts[0][2].replace('I', 'i') + ', t = v0; ' + ' '.join(
+        f't = t * 31 + {parts[k][2].replace("I", at)};' for k, at in runs[1:]) + ' t; })'
 
 HAS_BLOCK = 'requires byteLen(b) >= 64 && i <= byteLen(b) - 64'
 DONE = 'byteLen(b) < 64 || i > byteLen(b) - 64'
@@ -453,10 +510,32 @@ static u64 ref_or(const Slice *s, u64 i, u64 stop, u64 c, u64 d, u64 delta, u64 
   for (; i < stop && i < s->n && delta < s->n - i; i++) if ((s->p[i] | m) == c && (s->p[i + delta] | k) == d) return i;
   return none;
 }
+static u64 ref_step_mask(const Slice *s, u64 i, u64 c) {
+  u64 m = 0;
+  if (s->n < 64 || i > s->n - 64) return 7;
+  for (int k = 0; k < 64; k++) m |= (u64)((s->p[i + k] == c) ^ (s->p[i + k] < 88)) << k;
+  return m;
+}
+static u64 ref_step_loop(const Slice *s, u64 i, u64 c) {
+  u64 a = 1;
+  for (; s->n >= 64 && i <= s->n - 64; i += 64) {
+    u64 m = 0;
+    for (int k = 0; k < 64; k++) m |= (u64)((s->p[i + k] == 88) ^ (s->p[i + k] == c)) << k;
+    a = a * 31 + m;
+  }
+  return a;
+}
+static u64 ref_step_count(const Slice *s, u64 i, u64 stop, u64 c) {
+  u64 n = 0;
+  if (i > stop || stop > s->n) return 7;
+  for (; i < stop; i++) n += s->p[i] == c;
+  return n;
+}
 @EXTERN@
+static u64 turn;
 static void scans(const Slice *s, u64 i, u64 stop, u64 c, u64 d, u64 delta) {
   cur = *s; now[0] = i; now[1] = stop; now[2] = c; now[3] = d; now[4] = delta;
-  u64 got, want;
+  u64 got, want; turn++;
 @SCANS@
 }
 static void scan_family(int step) {
@@ -665,6 +744,10 @@ for name, (m, k) in ORS.items():
     SCAN_KINDS[f'S3{name}'] = ('u64,u64,u64,u64,u64', 'i, stop, delta, c, d', f'ref_or(s, i, stop, {c}, {d}, delta, {m or 0}, {k or 0}, stop)')
 
 
+for kind, want in CHAIN_REFS.items():
+    SCAN_KINDS[kind] = ('u64,u64,u64,u64,u64', 'i, stop, delta, c, d', want)
+
+
 def driver_source(names, system, ms_abi):
     ext, body, tables = [], [], {'@MASKS@': [], '@COUNTS@': []}
     ext.append(f'#define ABI {"__attribute__((ms_abi))" if ms_abi else ""}')
@@ -677,9 +760,11 @@ def driver_source(names, system, ms_abi):
                         f'  calls++; clean(); if (got != want) bad(got, want);')
     else:
         for name in names:
-            params, args, want = SCAN_KINDS[KERNELS[name][0]]
+            kind = KERNELS[name][0]
+            params, args, want = SCAN_KINDS[kind]
+            when = f'if (turn % {len(CHAINS)} == {list(CHAIN_REFS).index(kind)}) ' if kind in CHAIN_REFS else ''  # one of them each time
             ext.append(f'extern Res ABI k_{name}(const Slice *, {params});')
-            body.append(f'  kernel = "{name}"; {{ Res r = k_{name}(s, {args}); got = r.v; want = {want};\n'
+            body.append(f'  kernel = "{name}"; {when}{{ Res r = k_{name}(s, {args}); got = r.v; want = {want};\n'
                         f'  calls++; clean(); if (!r.ok || got != want) bad(got, want); }}')
         for mark, kernels in (('@MASKS@', MASKS), ('@COUNTS@', COUNTS)):
             for name, (params, args, ok, want, _) in kernels.items():
@@ -829,6 +914,8 @@ MUTATIONS = [
     ('xbytes.fire', '&&qC(cell(d+5),n)', '', 'native'),
     ('xbytes.fire', 'let t:=put(p+2,x)+put(q+2,y)', 'let t:=put(p+2,x)', 'native'),
     ('xbytes.fire', 'put(q+2,y)+put(12,0);v', 'put(q+2,y);v', 'native'),
+    ('xbytes.fire', 'put(q+2,y)+put(12,0);v', 'put(q+2,y);v', 'linux-x64-v3'),
+    ('xbytes.fire', 'put(q+2,y)+put(12,0);v', 'put(q+2,y);v', 'linux-arm64'),
     ('neon_bytes.fire', '+neonQuad(1319115776,16,16,21,1,1,0,a)', '', 'linux-arm64'),
     ('neon_bytes.fire', 'M/32*65536+M%32*32', 'M%32*32', 'linux-arm64'),
     # Byte masks: the lanes, the byte above 255, the literal byte, the registers.
