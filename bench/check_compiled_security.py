@@ -76,9 +76,31 @@ def g() : u64
   ensures result = 1
 := let x := mk(1); let y := mk(2); if byteBufGet(x, 0) = byteBufGet(y, 0) then 1 else 0
 ''',
-        'a new buffer has no spare room': '''def g() : u64
+        'first of two unknown values': '''def two(b: ByteBuf, x: u64, y: u64) : u64
+  requires x <= byteBufLen(b) && y <= byteBufLen(b)
+:= let s := byteBufSlice(b, 0, x); let t := byteBufSlice(b, 0, y); if byteLen(t) > 9 then 0 else byteLen(s)
+def g() : u64
   ensures result = 0
-:= let b := byteBuf(0); byteBufCap(b)
+:= let a := two(byteBuf(9), 1, 3); let c := two(byteBuf(9), 5, 3); if a = c then 0 else 1
+''',
+        'second of two unknown values': '''def two(b: ByteBuf, x: u64, y: u64) : u64
+  requires x <= byteBufLen(b) && y <= byteBufLen(b)
+:= let s := byteBufSlice(b, 0, x); let t := byteBufSlice(b, 0, y); if byteLen(s) > 9 then 0 else byteLen(t)
+def g() : u64
+  ensures result = 0
+:= let a := two(byteBuf(9), 3, 1); let c := two(byteBuf(9), 3, 5); if a = c then 0 else 1
+''',
+        'a file has the size it had before fstat': '''def read(fd: u64, m: MutStat) : u64 uses [Io] :=
+  try Io.fstat(fd, m) catch Io.Invalid then 1 catch Io.Failure then 1
+def g(fd: u64) : u64 uses [Io] :=
+  let st := statNew(); let a := [10, 20, 30];
+  if statSize(st) = (let r := read(fd, mutStat(st)); statSize(st)) then 0 else get(a, 999999999)
+''',
+        'the console takes as much each time': '''def write(v: View) : u64 uses [Console.Write] := Console.writeView(1, v)
+def twice(v: View) : u64 uses [Console.Write] := write(v)
+def g() : u64 uses [Console.Write]
+  ensures result = 0
+:= let b := buffer(9); let a := twice(borrow(b)); let c := twice(borrow(b)); let d := drop(b); if a = c then 0 else 1
 ''',
     }
     for name, text in rejected.items():
@@ -91,16 +113,42 @@ def g() : u64
     src.write_text(size + '''def g() : u64
   ensures result <= 7
 := size(byteBuf(9), 8)
-def room(n: u64) : u64
-  requires n < 1000
-  ensures result >= n
-:= let b := byteBuf(n); byteBufCap(b)
+def say(x: u64) : u64 uses [Console.Write] := printWord(x)
+def print() : u64 uses [Console.Write]
+  ensures result = 3
+:= say(3)
 #eval g()
-#eval room(9) >= 9
+#eval print()
 ''')
     r = run_firec(['run', str(src)])
-    assert r.returncode == 0 and 'g() = 7' in r.stdout, f'{r.stdout}\n{r.stderr}'
+    assert r.returncode == 0 and 'g() = 7' in r.stdout and 'print() = 3' in r.stdout, f'{r.stdout}\n{r.stderr}'
     print(f'[PASS] {len(rejected)} false claims about unknown results rejected, true ones proved')
+
+
+def test_capacity_does_not_depend_on_reuse(work: Path):
+    """The proof knows the capacity of a new buffer, so a freed buffer that is used again must not show its own."""
+    src = work / 'capacity.fire'
+    src.write_text('''def make(n: u64) : ByteBuf
+  requires n <= 1000
+:= byteBuf(n)
+def room(n: u64) : u64
+  requires n <= 1000
+  ensures result = n
+:= let b := make(n); let c := byteBufCap(b); let d := byteBufDrop(b); c
+partial def push(b: ByteBuf, n: u64) : ByteBuf := if n = 0 || byteBufLen(b) > 5000 then b else push(byteBufPush(b, n % 256), n - 1)
+partial def sum(b: Bytes, i: u64, a: u64) : u64 := if i >= byteLen(b) then a else sum(b, i + 1, Bit.add(a, byteGet(b, i)))
+partial def used(n: u64) : u64 := let b := push(make(n % 7), n); let s := sum(byteBufBytes(b), 0, 0); let c := byteBufCap(b); let d := byteBufDrop(b); if s > 99999999 || c > 99999 then 0 else s * 100000 + c
+partial def main() : u64 :=
+  let first := used(300);
+  let big := byteBufDrop(push(byteBufFill(900, 255), 4000));
+  if used(300) = first && room(0) = 0 && room(5) = 5 && room(1000) = 1000 && used(300) = first then first else 0
+#eval main()
+''')
+    r = run_firec(['run', str(src)])
+    want = sum(i % 256 for i in range(1, 301)) * 100000
+    got = int(r.stdout.split('main() = ')[1]) if 'main() = ' in r.stdout else 0
+    assert r.returncode == 0 and got > want and got - want < 100000, f'{r.stdout}\n{r.stderr}'
+    print('[PASS] the capacity of a buffer depends on the calls that made it, not on reuse')
 
 
 def test_mapfile_grow_soundness(work: Path):
@@ -440,6 +488,7 @@ def main():
         work = Path(td)
         test_mapfile_grow_soundness(work)
         test_unknown_results_per_call(work)
+        test_capacity_does_not_depend_on_reuse(work)
         test_arm64_nan_cmp_soundness(work)
         test_disk_slot_bound_proof(work)
         test_lib_bool_nat_callee_saved(work)
