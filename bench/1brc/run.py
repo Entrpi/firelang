@@ -36,7 +36,7 @@ def build(src: Path) -> dict[str, Path]:
         (['clang', '-O3', '-pthread', src / 'gen_1brc.c', '-lm', '-o', BUILD / 'gen'], ROOT),
         (['rustc', '-C', 'opt-level=3', '-C', 'lto=thin', '-C', 'codegen-units=1', '-C', 'target-cpu=x86-64-v3',
           '-C', 'panic=abort', src / 'rust_1brc.rs', '-o', exe['Rust']], ROOT),
-        (['blood', 'build', '--release', '-o', exe['Blood']], pkg),
+        (['blood', 'build', '--release', '-o', exe['Blood'], 'brc.main'], pkg),
     ):
         subprocess.run(cmd, check=True, cwd=cwd, capture_output=True)
     return exe

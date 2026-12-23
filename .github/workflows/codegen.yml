@@ -53,6 +53,9 @@ jobs:
       - name: Rotations from two shifts, with each condition broken in turn
         if: ${{ !cancelled() }}
         run: python3 -B bench/check_rotate.py
+      - name: Byte searches, copies and comparisons in vector instructions
+        if: ${{ !cancelled() }}
+        run: python3 -B bench/check_bytes_linux.py
       - name: Parallel rows and sums, with accepted programs broken in turn
         if: ${{ !cancelled() }}
         run: python3 -B bench/check_parallel.py

@@ -44,7 +44,7 @@ ALLOWED_NEON_BYTES_DEFS = {
     'nbFs', 'nbMg', 'nbShrnFound', 'nbEmitHit64',
     'nbFindLoop64', 'nbFindLoop16', 'nbEmitByteFind', 'nbByteFind',
     'nbFind2Loop', 'nbEmitByteFind2', 'nbCmpRemDelta', 'nbFind2FindStop',
-    'nbFind2HasDelta', 'nbFind2GuardOk', 'nbByteFind2',
+    'nbFind2HasDelta', 'nbFind2GuardOk', 'nbFind2', 'xbOk', 'nbR',
     'nbFindStopOther', 'nbFindEitherLoop64', 'nbFindEitherLoop16',
     'nbEmitByteFindEither', 'nbByteFindEither',
     'nbCopyLoops', 'nbEmitByteCopy', 'nbCopyArgsOk', 'nbLenGuard', 'nbCopyG', 'nbByteCopy',
@@ -493,8 +493,8 @@ def verify_compiler_clean():
         assert not re.search(r'\bnbCgTry\b', txt), f'nbCgTry still referenced in {fire_file}'
 
 
-def compile_obj(work, name, src, sym, target=None, ref=False):
-    cmd = [str(FIREC)]
+def compile_obj(work, name, src, sym, target=None, ref=False, firec=FIREC):
+    cmd = [str(firec)]
     if target:
         cmd.append(f'--{target}')
     cmd += ['--lib-reference' if ref else '--lib', sym]

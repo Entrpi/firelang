@@ -234,7 +234,7 @@ partial def nbFind2FindStop(g:u64,iR:u64):u64 :=
  let op:=ce(g);
  if op=22 then (
   let l:=nbFind2FindStop(ce(g+2),iR);
-  if l<8 then l else nbFind2FindStop(ce(g+3),iR)
+  if l!=32 then l else nbFind2FindStop(ce(g+3),iR)
  ) else
  if op=20&&nPr(ce(g+2),iR)&&nIsP(ce(g+3)) then lRf(ce(g+3))
  else if op=18&&nPr(ce(g+3),iR)&&nIsP(ce(g+2)) then lRf(ce(g+2))
@@ -248,41 +248,47 @@ partial def nbFind2GuardOk(g:u64,iR:u64,stopR:u64,bufR:u64,dR:u64):bool :=
  if ce(g)=22 then nbFind2GuardOk(ce(g+2),iR,stopR,bufR,dR)&&nbFind2GuardOk(ce(g+3),iR,stopR,bufR,dR)
  else nbCmpLt(g,iR,stopR)||nbCmpLen(g,iR,bufR)||nbCmpRemDelta(g,bufR,iR,dR)
 
-partial def nbByteFind2(d:u64,e:u64):bool :=
- if ce(d+8)!=6||lHs(ce(e+3),d) then false else
+def xbOk(a:u64):bool:=a<10&&a!=0&&a!=3&&a!=4&&a!=5
+def nbR(a:u64,x:bool):bool:=if x then xbOk(a)else a<8
+-- The six registers of a two-byte scan, or 0. x: for x86-64, whose vector loop is xbEF2.
+def nbFind2(d:u64,e:u64,x:bool):u64 :=
+ if ce(d+8)!=6||lHs(ce(e+3),d) then 0 else
  let a:=nbFt(ce(d+2),9,32);
  let br:=ce(e+4);
- if a>=8||ce(br)!=8||lHs(ce(br+3),d) then false else
+ if !nbR(a,x)||ce(br)!=8||lHs(ce(br+3),d) then 0 else
  let b:=ce(br+4);
- if ce(b)!=6||ce(b+7)!=d then false else
+ if ce(b)!=6||ce(b+7)!=d then 0 else
  let iR:=nbFs(ce(d+2),ce(b+2),10,1,32);
- if iR>=8||!neonArgsKeep(ce(d+2),ce(b+2),iR,true) then false else
+ if !nbR(iR,x)||!neonArgsKeep(ce(d+2),ce(b+2),iR,true) then 0 else
  let c:=ce(br+2);
- if ce(c)!=21 then false else
+ if ce(c)!=21 then 0 else
  let c0:=ce(c+2);
  let c1:=ce(c+3);
- if ce(c0)!=15||ce(c1)!=15 then false else
+ if ce(c0)!=15||ce(c1)!=15 then 0 else
  let h:=if nIsP(ce(c0+2)) then ce(c0+2) else ce(c0+3);
  let i:=if h=ce(c0+2) then ce(c0+3) else ce(c0+2);
  let j:=if nIsP(ce(c1+2)) then ce(c1+2) else ce(c1+3);
  let k:=if j=ce(c1+2) then ce(c1+3) else ce(c1+2);
- if !nIsP(h)||!nIsP(j) then false else
+ if !nIsP(h)||!nIsP(j) then 0 else
  let l:=lRf(h);
  let m:=lRf(j);
- if l=m||l=iR||m=iR||l=a||m=a then false else
- if !nbMg(i,a,iR)||ce(k)!=82 then false else
+ if !nbR(l,x)||!nbR(m,x)||l=m||l=iR||m=iR||l=a||m=a then 0 else
+ if !nbMg(i,a,iR)||ce(k)!=82 then 0 else
  let n:=ce(ce(k+2)+5);
- if ce(n)!=10 then false else
+ if ce(n)!=10 then 0 else
  let dN:=if nPr(ce(n+2),iR) then ce(n+3)
       else if nPr(ce(n+3),iR) then ce(n+2) else 0;
- if dN=0||!nIsP(dN) then false else
+ if dN=0||!nIsP(dN) then 0 else
  let dR:=lRf(dN);
- if dR>=8||dR=iR||dR=l||dR=m||dR=a then false else
+ if !nbR(dR,x)||dR=iR||dR=l||dR=m||dR=a then 0 else
  let g:=ce(e+2);
  let f:=nbFind2FindStop(g,iR);
- if f>=8||f=iR||f=dR||f=l||f=m||f=a then false else
- if !nbFind2HasDelta(g,a,iR,dR)||!nbFind2GuardOk(g,iR,f,a,dR) then false else
- nbEmitByteFind2(a,iR,f,dR,l,m)
+ if !nbR(f,x)||f=iR||f=dR||f=l||f=m||f=a then 0 else
+ if !nbFind2HasDelta(g,a,iR,dR)||!nbFind2GuardOk(g,iR,f,a,dR) then 0 else
+ let o:=alloc(6);
+ let p:=jC(o,a,iR,f);
+ let q:=jC(o+3,dR,l,m);
+ o
 
 -- 3. Two-byte either-of scan (buf: Bytes, i:u64, [stop:u64], b0:u64, b1:u64).
 partial def nbFindStopOther(p:u64,iR:u64,b0R:u64,b1R:u64):u64 :=
@@ -599,7 +605,8 @@ partial def nbByteEqual(d:u64,e:u64):bool :=
 partial def neonBytesTry(d:u64,e:u64,start:u64):bool :=
  if nbByteFind(d,e) then true else
  let r0:=put(250,start);
- if nbByteFind2(d,e) then true else
+ let q:=nbFind2(d,e,false);
+ if q!=0&&nbEmitByteFind2(ce(q),ce(q+1),ce(q+2),ce(q+3),ce(q+4),ce(q+5)) then true else
  let r1:=put(250,start);
  if nbByteFindEither(d,e) then true else
  let r2:=put(250,start);
