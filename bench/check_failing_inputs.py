@@ -82,6 +82,7 @@ EXAMPLES = {
     'a byte out of reach': (f('b: Bytes, y: u64', 'requires byteLen(b) = 1 && y = 300 && (byteGet(b, 0) = y || byteGet(b, 0) * 3 = 132)\n  ensures result != 44', 'byteGet(b, 0)'), ['b = [44]']),
     'parentheses in text': (f('x: u64', 'ensures result > 0 && -- (((\n    (let s := lit("(("); byteLen(s)) = 2', 'x'), ['promised: result > 0 && (let s := lit("(("); byteLen(s)) = 2']),
     'number with throws': ('def f(x: nat) : nat throws [E]\n  ensures result > 10\n:= if x = 0 then throw E else x\n', ['x = 1', 'but the result is 1']),
+    'very long input': (f('b: Bytes, i: u64', 'requires byteLen(b) = 100000 && i < 100000', 'if i > 70000 && byteGet(b, i) = 7 then byteGet(b, i + 30000) else 0'), ['length 100000', 'but the length is 100000']),
     'long input': (f('b: Bytes', 'requires byteLen(b) = 100 && byteGet(b, 50) = 200\n  ensures result = 0', '1'), ['length 100', 'but the result is 1']),
 }
 HONEST = {
