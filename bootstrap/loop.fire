@@ -5,8 +5,8 @@
 -- Float-only u64 params and Float lets live in d16..d31; RMW f64 fields
 -- of a parked body use caller-saved d5..d7. A store via another ptr at the
 -- same #imm does cmp+fcsel into that home (alias-safe, no j!=i heuristic).
--- Return 32 on an unsupported expression or register exhaustion. No calls,
--- literals, relocations or fixup lists are emitted, so rollback only rewinds pc.
+-- Return 32 on an unsupported expression or register exhaustion. No literals
+-- or relocations are emitted, so rollback rewinds pc and drops the pending BLs (lCut).
 -- bench/climb.py varies: 1 fused add, 2 rotation, 4 in-place bump, 8 offset, 16 CCMP.
 -- Globals: 180 first hoisted length, 216/217 2nd body ptr,
 -- 218 saved pair count, 219 extra-temp mode (0 none, 1 x19-28, 2 skip pins),
