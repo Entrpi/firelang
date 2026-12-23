@@ -129,7 +129,8 @@ def Q_ACC() : u64 := 66024  -- accept node of the NFA compiled last
 -- Search plan. It belongs to the thread, not to the file: it is kept from one chunk and one file to the next, and
 -- what is written here never changes a result, so a chunk that is searched again needs none of it restored.
 def L_MODE() : u64 := 66032  -- how lines are found: 0 none, 1 all, 2 scans, 3 grams, 4 automaton
-def L_EXACT() : u64 := 66040  -- there is one scan and its hits are matches: 1 = that start there, 2 = at S_AT
+def L_EXACT() : u64 := 66040  -- there is one scan and its hits are matches: 1 = that start there, 2 = at S_AT, 3 = elsewhere,
+                                -- 4 = the same for several scans, whose hits are in the line of the match
 def L_SCANS() : u64 := 66048  -- number of scans
 def L_PROMISE() : u64 := 66056  -- picoseconds per byte that rejected candidates should cost
 def L_STEP() : u64 := 66064  -- distance between gram probes
@@ -2748,6 +2749,8 @@ def kindBefore(a: MutBytes, b: Bytes, p: u64) : u64
 -- at a distance, or members of two ranges at a distance. Every match holds a hit of at least one scan. Up
 -- to four records of 256 bytes; the gram scan keeps its distances in the first one.
 def SCANS() : u64 := 75776
+def MASK_AT() : u64 := 77056      -- 1280 bytes after each scan: for kind 4 the end of the block with the last hit and its
+                                  -- mask, and with several scans where the search ended that led to S_NEXT
 def RUN_SET() : u64 := 76800      -- a byte for each byte value: does it belong to the runs?
 def S_KIND() : u64 := 0   -- 1 the byte S_C, 2 also S_D, 3 S_C with S_D at S_GAP bytes after it, 4 ranges, 5 as 3 for
                          -- the bytes with the bit 32 set, 6 a run of S_C bytes that are all in the set RUN_SET
@@ -2937,6 +2940,8 @@ partial def rangeScan(a: MutBytes, b: Bytes, s: u64, i: u64, stop: u64, w: u64, 
   ) else
   let p := i - 64 + ctz(m);
   if p >= stop then stop else
+  let u1 := byteSet64(a, s + 1280, i);
+  let u2 := byteSet64(a, s + 1288, m);
   if Bit.and(byteGet64(a, s + 88), 1) = 0 then p else
   let q := Bit.sub(Bit.add(p, byteGet64(a, s + 176)), 32);
   let x := if q < byteLen(b) then byteGet(b, q) else 0;
@@ -2944,6 +2949,16 @@ partial def rangeScan(a: MutBytes, b: Bytes, s: u64, i: u64, stop: u64, w: u64, 
   if Bit.and(Bit.shr(set, Bit.and(x, 63)), 1) != 0 then p else
   let u := byteSet64(a, 66168, Bit.add(byteGet64(a, 66168), 8000));
   rangeScan(a, b, s, i, stop, w, gap, Bit.and(m, Bit.sub(m, 1)))
+
+-- rangeScan from i on. If that is in the block with the last hit, the rest of its mask is still good.
+partial def rangesFrom(a: MutBytes, b: Bytes, s: u64, i: u64, stop: u64, w: u64, gap: u64) : u64
+  requires byteLen(a) >= 9437184 && s <= 80000
+:=
+  if i < 64 || i > stop || gap > 64 || stop > 17592186044416 || stop + 96 > byteLen(b) then stop else
+  let j := byteGet64(a, s + 1280);
+  let m := byteGet64(a, s + 1288);
+  if i >= j || j > i + 64 || j > stop + 64 || j < 64 || i < Bit.add(j - 64, ctz(m)) then rangeScan(a, b, s, i, stop, w, gap, 0) else
+  rangeScan(a, b, s, j, stop, w, gap, Bit.and(m, Bit.shl(18446744073709551615, i + 64 - j)))
 
 -- First position from i on where n bytes in a row are in the table t. A byte that is not cannot be in a run, so
 -- the search looks at the last byte of a window first and goes on behind the byte that rules the window out.
@@ -3005,12 +3020,11 @@ partial def runScan(a: MutBytes, b: Bytes, s: u64, i: u64, stop: u64) : u64
            else if kind = 1 then byteFind(b, i, stop, c)
            else if kind = 5 then byteFindFold(b, i, stop, gap, c, d)
            else if kind = 6 then runOf(a, b, s, i, stop, c)
-           else if i < 64 || i > stop || gap > 64 || stop > 17592186044416 || stop + 96 > byteLen(b) then stop
-           else rangeScan(a, b, s, i, stop, c, gap, 0);
+           else rangesFrom(a, b, s, i, stop, c, gap);
   if p >= stop then stop else
   let tests := byteGet64(a, s + 88);
   if tests = 0 then p else
-  if (Bit.and(tests, 1) = 0 || setFits(a, b, s, p)) && (tests < 2 || wordsFit(a, b, s, p)) && (tests < 4 || standsAlone(a, b, s, p)) then p else
+  if (Bit.and(tests, 1) = 0 || setFits(a, b, s, p)) && (Bit.and(tests, 2) = 0 || wordsFit(a, b, s, p)) && (tests < 4 || standsAlone(a, b, s, p)) then p else
   let u := byteSet64(a, 66168, Bit.add(byteGet64(a, 66168), 30000));
   runScan(a, b, s, p + 1, stop)
 
@@ -3021,7 +3035,8 @@ def admits(a: MutBytes, b: Bytes, f: u64, p: u64) : bool
   let c := at(b, Bit.sub(Bit.add(p, byteGet64(a, f)), 32));
   Bit.and(Bit.shr(byteGet64(a, f + 8 + Bit.and(Bit.shr(c, 6), 3) * 8), Bit.and(c, 63)), 1) != 0
 
--- First hit at or after i of the scans from number k on. A scan goes on where it stopped the last time.
+-- First hit at or after i of the scans from number k on. A scan goes on where it stopped the last time, and one
+-- that is ahead has its hit already.
 partial def firstHit(a: MutBytes, b: Bytes, k: u64, i: u64, stop: u64, best: u64) : u64
   requires byteLen(a) >= AR()
 :=
@@ -3029,8 +3044,10 @@ partial def firstHit(a: MutBytes, b: Bytes, k: u64, i: u64, stop: u64, best: u64
   let s := SCANS() + k * 256;
   let next := sg(a, s, S_NEXT());
   let known := i >= sg(a, s, S_LO()) && i <= next;
+  if known && byteGet64(a, s + 1296) = stop then firstHit(a, b, k + 1, i, stop, least(best, next)) else
   let p := runScan(a, b, s, if known then next else i, stop);
   let u := if known then 0 else ss(a, s, S_LO(), i);
+  let w := byteSet64(a, s + 1296, stop);
   let v := ss(a, s, S_NEXT(), p);
   firstHit(a, b, k + 1, i, stop, least(best, p))
 
@@ -3061,6 +3078,7 @@ partial def forgetHits(a: MutBytes, k: u64) : u64
 :=
   if k >= byteGet64(a, L_SCANS()) || k >= 4 then 0 else
   let u := ss(a, SCANS() + k * 256, S_LO(), NONE());
+  let v := byteSet64(a, MASK_AT() + k * 256, 0);
   forgetHits(a, k + 1)
 
 -- A position inside the first line at or after `from` (a line start) that the automaton selects, or NONE.
@@ -3076,10 +3094,12 @@ partial def nextCandidate(a: MutBytes, b: Bytes, from: u64, stop: u64) : u64
   else if mode = 2 then (
     let u := byteSet64(a, L_RESUME(), 0);
     if byteGet64(a, L_EXACT()) = 1 then runScan(a, b, SCANS(), from, stop) else
+    if byteGet64(a, L_EXACT()) = 4 then firstHit(a, b, 0, from, stop, stop) else
     if byteGet64(a, L_EXACT()) != 0 then (
-      let back := Bit.sub(32, byteGet64(a, SCANS() + S_AT()));
-      let p := runScan(a, b, SCANS(), Bit.add(from, back), stop);
-      if p >= stop then NONE() else Bit.sub(p, back)
+      -- the hit may be one byte before the match
+      let dist := byteGet64(a, SCANS() + S_DIST());
+      let p := runScan(a, b, SCANS(), Bit.sub(Bit.add(from, dist), 1), stop);
+      if p >= stop then NONE() else Bit.sub(Bit.add(p, 1), dist)
     ) else selScan(a, b, Bit.sub(from, 1), from, stop)
   )
   else if mode = 4 then (
@@ -3118,7 +3138,7 @@ partial def countMatches(a: MutBytes, b: Bytes, pos: u64, stop: u64, eol: u64, l
   requires byteLen(a) >= AR()
 :=
   if pos >= stop || n >= limit then n else
-  let m := if byteGet64(a, L_EXACT()) != 0 then runScan(a, b, SCANS(), pos, stop) else nextMatch(a, b, pos, stop);
+  let m := if Bit.sub(byteGet64(a, L_EXACT()), 1) < 2 then runScan(a, b, SCANS(), pos, stop) else nextMatch(a, b, pos, stop);
   if m >= stop then n else
   let le := byteFind(b, m, stop, eol);
   if le >= stop then Bit.add(n, 1) else
@@ -4044,6 +4064,7 @@ partial def newScan(a: MutBytes, kind: u64, c: u64, d: u64, gap: u64) : u64
   let u8 := ss(a, s, S_NUSE(), 0);
   let u9 := fill64(a, s + 168, s + 256, 0);
   let v0 := ss(a, s, S_AT(), 32);
+  let v1 := byteSet64(a, MASK_AT() + k * 256, 0);
   s
 
 -- The scan that looks for the single byte c: one that does already, one with room for a second byte, or
@@ -4195,6 +4216,19 @@ partial def wholeBranch(a: MutBytes, s: u64) : u64
   let alone := Bit.or(if left = A_NWL() then 4 else 0, if right = A_NWR() then 8 else 0);
   Bit.or(2, if alone = 0 then 0 else Bit.or(alone, Bit.shl(count, 8)))
 
+-- Does the scan for a pair at position j of a whole branch look at all of its bytes?
+partial def pairIsAll(a: MutBytes, s: u64, src: u64, j: u64) : bool
+  requires byteLen(a) >= AR() && s <= 80000
+:=
+  let n := nthNode(a, byteGet64(a, R_SEL()), Bit.and(g64(a, src), 255));
+  let lead := Bit.sub(1, g64(a, Bit.add(src, 16)));
+  let kind := sg(a, s, S_KIND());
+  let gap := sg(a, s, S_GAP());
+  let size := Bit.mul(g32(a, srcSize(src, j)), g32(a, srcSize(src, Bit.add(j, 1))));
+  if j != lead || gap != (if kind = 4 then 33 else 1) || fixedLen(a, n, 0, 0) != 2 then false else
+  -- both cases of a letter, or one byte each
+  if kind = 5 then true else size = 1
+
 -- A scan that stands for one place in one source can compare whole words. The bits are 0 where they tell
 -- nothing.
 partial def setWords(a: MutBytes, s: u64) : u64
@@ -4209,7 +4243,9 @@ partial def setWords(a: MutBytes, s: u64) : u64
   let u3 := ss(a, s, S_BITS2(), wordOf(a, src, 8, 0, 8, 0));
   let u4 := ss(a, s, S_WORD2(), wordOf(a, src, 8, 0, 0, 0));
   let whole := wholeBranch(a, src);
-  let u5 := ss(a, s, S_TESTS(), Bit.or(sg(a, s, S_TESTS()), Bit.or(whole, 2)));
+  -- two bytes that are the whole match have been looked at
+  let pair := whole != 0 && Bit.sub(sg(a, s, S_KIND()), 3) < 3 && pairIsAll(a, s, src, Bit.and(use, 255));
+  let u5 := ss(a, s, S_TESTS(), Bit.or(sg(a, s, S_TESTS()), if pair then Bit.and(whole, 18446744073709551613) else Bit.or(whole, 2)));
   ss(a, s, S_EXACT(), if whole = 0 then 0 else if g64(a, Bit.add(src, 16)) = 1 then 1 else 2)
 
 -- Drop the words of scan s, which were not worth their time.
@@ -4339,6 +4375,20 @@ partial def priceHits(a: MutBytes, b: Bytes, s: u64, i: u64, n: u64, lo: u64, hi
   let after := if r < NONE() then Bit.add(byteFind(b, p, hi, byteGet64(a, O_EOL())), 1) else next;
   Bit.add(this, priceHits(a, b, s, i + 1, n, lo, hi, after))
 
+-- A pair that hits so often that starting again after every hit takes most of the time is cheaper to find in
+-- blocks, whose masks hold all hits at once.
+partial def inBlocks(a: MutBytes, s: u64) : u64
+  requires byteLen(a) >= AR() && s <= 80000
+:=
+  if sg(a, s, S_KIND()) != 3 || byteGet64(a, HITS_RATE()) < 24000 then 0 else
+  let c := sg(a, s, S_C());
+  let d := sg(a, s, S_D());
+  let u0 := ss(a, s, S_KIND(), 4);
+  let u1 := ss(a, s, S_C(), Bit.or(Bit.or(c, Bit.shl(c, 16)), Bit.or(Bit.shl(d, 32), Bit.shl(d, 48))));
+  let u2 := ss(a, s, S_D(), 2);
+  let u3 := ss(a, s, S_GAP(), Bit.add(sg(a, s, S_GAP()), 32));
+  byteSet64(a, s + 1280, 0)
+
 -- Choose the words and the set of the scans from number k on. Returns what their hits cost per byte of b[lo .. hi).
 partial def tuneScans(a: MutBytes, b: Bytes, k: u64, lo: u64, hi: u64, acc: u64) : u64
   requires byteLen(a) >= AR()
@@ -4348,6 +4398,7 @@ partial def tuneScans(a: MutBytes, b: Bytes, k: u64, lo: u64, hi: u64, acc: u64)
   let z := byteSet64(a, HITS_RATE(), 0);
   let hits := if lo > hi || hi > BIG() then 0 else sampleHits(a, b, s, lo, hi, 0, 0);
   let n := if hits > 64 then 64 else hits;
+  let u7 := inBlocks(a, s);
   -- the scan for ranges tests the set first, the others the words
   let ranges := sg(a, s, S_KIND()) = 4;
   let u0 := if ranges then withSet(a, b, s, n) else 0;
@@ -4536,10 +4587,20 @@ partial def useRun(a: MutBytes, b: Bytes, lo: u64, hi: u64, pick: u64) : u64
   let v0 := byteSet64(a, HITS_TRIED(), 0);
   tuneScans(a, b, 0, lo, hi, 0)
 
--- Is there one scan whose hits are matches?
-def noteExact(a: MutBytes) : u64
+-- Are the hits of all scans from number k on matches, and none of them before its match?
+partial def allExact(a: MutBytes, k: u64) : bool
   requires byteLen(a) >= AR()
-:= byteSet64(a, L_EXACT(), if byteGet64(a, L_SCANS()) = 1 && sg(a, SCANS(), S_EXACT()) = 1 then 2 else 0)
+:=
+  if k >= byteGet64(a, L_SCANS()) || k >= 4 then true else
+  let s := SCANS() + k * 256;
+  if sg(a, s, S_EXACT()) = 0 || sg(a, s, S_DIST()) = 0 then false else allExact(a, k + 1)
+
+-- Are the hits of the scans matches?
+partial def noteExact(a: MutBytes) : u64
+  requires byteLen(a) >= AR()
+:=
+  if byteGet64(a, L_SCANS()) > 1 && allExact(a, 0) then byteSet64(a, L_EXACT(), 4) else
+  byteSet64(a, L_EXACT(), if byteGet64(a, L_SCANS()) != 1 || sg(a, SCANS(), S_EXACT()) = 0 then 0 else Bit.add(sg(a, SCANS(), S_EXACT()), 1))
 
 -- Copy the records of the best choice from number i on to OLD.
 partial def keepCover(a: MutBytes, i: u64) : u64
@@ -5129,7 +5190,8 @@ def endRun(a: MutBytes, pos: u64, o: u64, n: u64, found: u64) : u64
   pos
 
 -- Stage the selected lines of b[pos .. stop) until one is long or there is no more room. Returns the end of the
--- last one, or stop if there are no more. This runs for every line, so what cannot change was looked at before.
+-- last one, or stop if there are no more. This runs for every line, so what cannot change was looked at before,
+-- and both ends of a line that is near come from one look at the 64 bytes after pos.
 partial def lineRun(a: MutBytes, b: Bytes, pos: u64, stop: u64, o: u64, n: u64) : u64
   requires byteLen(a) >= AR() && stop <= 17592186044416 && stop + 80 <= byteLen(b) && o >= 131072
 :=
@@ -5137,8 +5199,11 @@ partial def lineRun(a: MutBytes, b: Bytes, pos: u64, stop: u64, o: u64, n: u64) 
   let m := nextMatch(a, b, pos, stop);
   if m >= stop then (let u := endRun(a, pos, o, n, NONE()); stop) else
   let eol := byteGet64(a, O_EOL());
-  let ls := lineStart(b, pos, m, eol);
-  let le := byteFind(b, m, stop, eol);
+  let ends := if m < pos || m - pos >= 64 then 0 else byteEqMask(b, pos, eol);
+  let here := Bit.shl(1, Bit.and(Bit.sub(m, pos), 63));
+  let after := Bit.and(ends, Bit.sub(0, here));
+  let ls := if ends != 0 && Bit.and(ends, Bit.sub(here, 1)) = 0 then pos else lineStart(b, pos, m, eol);
+  let le := if after != 0 then pos + ctz(after) else byteFind(b, m, stop, eol);
   if le >= stop || ls > le || le - ls > 4000 || o > 188416 || byteGet64(a, G_HALT()) != 0 then endRun(a, pos, o, n, m) else
   let o1 := if hasPrefix(a) then linePrefix(a, b, ls, o) else o;
   let v := if byteGet64(a, O_NUM()) = 0 then 0 else byteSet64(a, F_LNPOS(), le + 1);
@@ -5155,8 +5220,11 @@ partial def gapRun(a: MutBytes, b: Bytes, pos: u64, stop: u64, o: u64) : u64
   let m := nextMatch(a, b, pos, stop);
   if m >= stop then endRun(a, pos, o, 0, NONE()) else
   let eol := byteGet64(a, O_EOL());
-  let ls := lineStart(b, pos, m, eol);
-  let le := byteFind(b, m, stop, eol);
+  let ends := if m < pos || m - pos >= 64 then 0 else byteEqMask(b, pos, eol);
+  let here := Bit.shl(1, Bit.and(Bit.sub(m, pos), 63));
+  let after := Bit.and(ends, Bit.sub(0, here));
+  let ls := if ends != 0 && Bit.and(ends, Bit.sub(here, 1)) = 0 then pos else lineStart(b, pos, m, eol);
+  let le := if after != 0 then pos + ctz(after) else byteFind(b, m, stop, eol);
   if le >= stop || ls < pos || ls - pos > 4096 || o > 188416 || byteGet64(a, G_HALT()) != 0 then endRun(a, pos, o, 0, m) else
   if ls = pos then gapRun(a, b, le + 1, stop, o) else
   let c := byteCopy(b, pos, a, o, ls - pos);
