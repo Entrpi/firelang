@@ -12,6 +12,21 @@ import subprocess
 import tempfile
 
 
+# Numbers for printf: exact halves, ends of ranges, small and large ones.
+PRINTED = (b'0\n1\n-1\n0.5\n1.5\n2.5\n-0.5\n0.125\n0.375\n2.675\n0.00001\n0.000123456\n0.0001\n0.00009999995\n99999999\n99999998.5\n99999999.5\n'
+           b'100000000\n123456789012\n-99999999.5\n4503599627370495.5\n4503599627370496\n9.9999995\n999999.5\n99999.95\n1000000\n1e15\n0.1\n0.05\n'
+           b'0.005\n1.005\n-0.004\n12345678\n-12345678.12345678\n1e-12\n1e-300\n33554432.5\n16777216.25\n0.24999999999999997\n0.75\n100\n1234.5678\n')
+
+
+# Lines that start with a pattern, or nearly, with ends on both sides of 8, 64 and 128 bytes.
+HEADS = b'\n'.join([b'', b'a', b'ab', b'abe', b'cd', b'cde', b'cdee', b'xab', b'ax', b'cx 1', b'dx', b'ab 12', b'ab 12x', b'-ab 7', b' ', b'\xc3\xa9', b'\t']
+                   + [b'a' * n + t for n in (7, 8, 9, 55, 63, 64, 65, 99, 100, 101, 128, 200) for t in (b'', b'b', b'4', b' 4', b'z')]) + b'\n'
+
+
+# Lines with more and fewer parts than the line before, with long ones and empty ones.
+SPLITS = b'\n'.join(b','.join(b'ab 1:2\t'[i % 3:i % 5 + 2] + b'x' * (i * n % 23) for i in range(n)) for n in (3, 3, 2, 5, 0, 1, 8, 9, 7, 2, 17, 4, 40, 40, 3, 100, 6, 2, 2, 1)) + b'\n,,,\n  \n , \n'
+
+
 def resolve_bin(arg):
     path = Path(arg)
     if path.exists() or os.sep in arg:
@@ -412,6 +427,58 @@ def run_suite(candidate, ref_awk):
              b'12 b c 3.75\n-7.9x 0x1f +3 1e12\n\n5\n'),
             ('printf %d of special values',
              ['BEGIN { printf "%d %d %d %d %d\\n", -0.5, "-0", 1e15, "abc", ""; printf "%i %d %d %d\\n", "12abc", 2 ^ 53, -2 ^ 53 - 1, 2147483648 * 4; printf "%d %s %s\\n", -7.9, 123456789012, 0.1 + 0.2; CONVFMT = "%.2g"; printf "%s %d\\n", 3.14159, 3.14159 }'], None),
+            ('patterns that match only at the start, and sets of bytes',
+             ['/^ab/ { n["^ab"]++ } /^[a-c]x/ { n["set"]++ } /^a*$/ { n["a*"]++; m = m "," NR } /^(ab|cd)e?$/ { n["alt"]++ } /^$/ { n["empty"]++ } '
+              '/./ { n["."]++ } /[0-9]/ { n["digit"]++; d = d "," NR } /[xyz]/ { n["xyz"]++ } !/[^ -~]/ { n["plain"]++ } $2 ~ /^[0-9]+$/ { n["$2"]++ } $1 !~ /^-/ { n["$1"]++ } '
+              'END { print m; print d; c = split("^ab set a* alt empty . digit xyz plain $2 $1", k, " "); for (i = 1; i <= c; i++) print k[i], n[k[i]] + 0 }', '-'], HEADS),
+            # The comparisons come first: the BSD awk takes a text for a number once it was used as one.
+            ('texts from many places as numbers',
+             ['function p(x, y) { print (x < y), (x == y), (x > 5); if (x) n++; print n; print x + 0, -x, x * 1 y } '
+              '{ p($1, $2); p($2, $1); p(substr($0, 2), $1); p($1 "", $2); split($0, q); p(q[2], q[1]); $3 = $1; p($3, $2); $1 = $2; p($1, $3); t = $2; sub(/1/, "23", t); p(t, $2); e["k"] = $2; p(e["k"], q[1]); $0 = $2 " " q[1]; p($1, $2) }', '-'],
+             b'1 2\n-1 1\n12345678 9\n-1234567 1234567\n123456789 12345678.5\n-0.5 .5\n1. -.\n. -\n1234567890123456789 12345678901234567890\n0.1234567890123456 1.00000000000000001\n'
+             b'1e3 1E-2\n12x x12\n+5 5\n007 7\n-0 0\n1.2.3 1.2\n99999999 -99999999\n00000001 000000001\n12:30 12\n'),
+            ('replacements with one & and a few bytes around it',
+             ['{ s = $0; n = gsub(/[0-9]+/, "<&>", s); print n, s; s = $0; gsub(/[a-c]/, "&-", s); print s; s = $0; gsub(/ab+/, "\\x27&\\x27", s); print s; s = $0; print sub(/[a-z]+$/, "1234567&", s), s; '
+              'gsub(/b/, "[&&]", $1); if (NF > 1) gsub(/./, "&1234567", $2); print $1, $2; if (gsub(/^a*/, "(&)")) print; if (gsub(/[0-9][0-9]/, "&\\\\&")) print }', '-'], HEADS + b'12 abc 34ab5\n0123456789012345678901234567890 b\n'),
+            ('records that are only counted',
+             ['END { print NR, FNR, NF, $0 }', '-', 'NR=5', '-'], b'a b\n' * 1000 + b'\n' * 300 + b'x' * 700 + b' y z\nlast one here' ),
+            ('records of another kind that are only counted', ['-v', 'RS=b', 'BEGIN { NR = 10 } END { print NR, FNR, NF; print }'], b'a b\n' * 1000 + b'\n' * 300 + b'x' * 700 + b' y z\nlast one here'),
+            ('texts appended to elements, and fields assigned by constant numbers',
+             ['function f(p) { a[1] = a[1] "<" p ">"; return p } '
+              '{ l[$1] = l[$1] " " $2; l[$1] = l[$1] NR; n[$2, "x"] = n[$2, "x"] $1 $1; a[1] = a[1] $1; a[2] = a[1] $1; f(a[1]); a[1] = a[1] f("q"); if (length(a[1]) > 200) a[1] = "r"; a[k = NR % 2] = a[k = NR % 2] "k"; '
+              's[1] = 5; s[1] = s[1] 1.5; s[1] = s[1] (s[1] > 7); s[1] = s[1] (1 in s) (9 in s); s[$1] = s[$1] substr(s[$1], 1, 2) toupper($1); print s[1], (l[$1] < 5), (l["12"] == 122) } '
+              '{ x = x substr($0, 1, 1); $1 = $1 + 1; $2 = "[" $2 "]"; print; $5 = "five"; print NF, $0; $0 = "new " $2; $1 = $3 = ""; print NF ":" $0; if (NR % 4 == 0) $300 = "far"; $255 = $255 1; print NF, length($0) } '
+              'END { for (i = 1; i < 5; i++) print length(l[i]), l[i]; print l["a"]; print l["12"]; print n["b", "x"], length(a[1]) % 1000, a[2], a[0], length(x), x }', '-'], HEADS),
+            ('split into arrays again and again, with other uses of them between',
+             ['function f(x, i) { return split(x, a, ",") } '
+              '{ n = split($0, a, ","); for (i = 1; i in a; i++) printf "%s;", a[i]; print n, length(a), (n in a), (n + 1 in a); split($0, b); print b[1], b[2] + 0, length(b) } '
+              'NR % 5 == 1 { a[1] = "own"; a[n + 1] = "more" } NR % 5 == 2 { delete a[1]; b[2]++ } NR % 5 == 3 { a["x"] = $1; delete b } '
+              'NR % 5 == 4 { for (j = n; j < n + 9; j++) a[j] = j; n = split(a[1], a, ""); print n, a[1], a[n] } '
+              '{ v = a[1]; print f($0), a[1] split($0, a, ","), a[2] v; c = 0; for (i in a) c++; print c; n = split($2, a, "\t"); m[a[1]]++; n = split(a[1], a, ":"); print a[1], n, length(m) } '
+              'END { print length(a), length(b); print split("", a), length(a); print split("  p  q ", a, " "), a[1] a[2]; print split("p.q", a, "."), split("p\\\\q", a, "\\\\"), a[2] }', '-'], SPLITS),
+            ('++ and -- of elements that are missing, numbers and texts',
+             ['{ print x[$1]++, ++x[$1], x[$2]--, --x[$2]; x[$1] = $2; print x[$1]++, x[$1]; x[$1] = $2 ""; print --x[$1], x[$1]; s = s x[$2]-- "" ++x[NR]; if (!seen[$1]++) print "new", $1 } '
+              'END { print s, length(x), length(seen); y["a"] = "long text that has a block of its own"; print y["a"]--, y["a"]; print y["b"]++ + y["b"]++, y["b"]; print -y["c"]--, z[y["b"]++]++, z[2], ++z[y["b"]--] }', '-'],
+             b'a b\nb a\n1 2\n2 1\n1 1.5\n3 x\n x\n1 1e3\n'),
+            ('printf conversions of many numbers',
+             ['{ printf "%d|%5d|%-7d|%08d|%.0f|%.1f|%10.2f|%-9.3f|%09.4f|%f|%.8f|%.9f|%+d|% .2f\\n", $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1; '
+              'printf "%g|%.3g|%12g|%-12.4g|%010g|%.8g|%.10g|%G|%e|%#.3g|%032.8f|%-33.2f|\\n", $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1 }', '-'], PRINTED),
+            ('the same through sprintf and a format in a variable',
+             ['BEGIN { f = "%5d|%-7d|%08d|%.1f|%10.2f|%-9.3f|%09.4f|%.8f|%g|%12g|%-12.4g|%010g" } { print sprintf("<%d|%.2f>", $1, $1) sprintf(f, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1, $1) }', '-'], PRINTED),
+            ('numbers printed as OFMT and CONVFMT say',
+             ['{ x = $1 + 0; print x, x / 8, -x; y = x / 8 "|" x * 3; print y; $3 = x / 5; print } NR % 9 == 0 { OFMT = "%." NR / 9 "f"; CONVFMT = "%." 10 - NR / 9 "g" } NR % 9 == 4 { OFMT = "%.4e"; CONVFMT = "%.3f" }', '-'], PRINTED),
+            ('printf conversions of texts',
+             ['{ printf "%5s|%-5s|%.2s|%7.3s|%-7.3s|%s|%32s|%-32s|%33s|%-40.1s\\n", $1, $1, $1, $1, $1, $1, $0, $0, $0, $0; printf "%5s%-5s%d%.1f%s%5d|\\n", $2, m, $1, $1, $3, $2 }', '-'],
+             b'a b\nabcdef 12 x\n\n12 7x\nthis-is-a-text-of-more-than-32-bytes and more\n-7.9 y\n'),
+            ('printf conversions with short and long texts between them',
+             ['{ printf "%s 1234567%s 12345678%s, %s%%%s%% %s%%", $1, $1, $1, $1, $1, $1; printf "\\t%d.%d,%d\\n", $1, $1, $1; printf "%d%d%s%s\\n\\n", $1, $1, $1, $1 }', '-'], b'1\nab\n\n-30\n'),
+            ('formatted output of every length up to the end of a buffer',
+             ['BEGIN { s = "abcdefghijklmnopqrstuvwxyz0123456789"; for (i = 0; i < 9000; i++) { printf "%5d %s %-9s|%08.3f%s\\n", i, substr(s, 1, i % 37), "ab", i / 7, i % 3 ? "x" : ""; print i / 3, i; printf "%7.2f%-" i % 30 "d|%s\\n", i / 9, i, s }; '
+              'printf "%300s|%-400d|%0200.3f|\\n", s, 5, -1.5 }'], None),
+            ('keys that share a hash value', ['{ n[$1]++; n[$2] += 10; m[$2] = $1 } ($1 $2) in n { print } END { for (i = 1; i <= split(k, q); i++) print q[i], n[q[i]]; print length(n), length(m) } { k = k $1 " " $2 " " }', '-'],
+             # Pairs that are equal in the 32 bits that fawk compares before it looks at the text.
+             b'bqnc xlid\nsmfihmg foqebnv\nezgmzqjx dolkgcxi\ncwlneayqz karujpzru\nprefix-auuse prefix-ahgsc\nprefix-aegimwkgx prefix-axvjhqffi\n'
+             b'the-same-ptngujvx the-same-unavwmzi\nthe-same-start-awamo the-same-start-lnxpb\nthe-same-start-of-a-long-arnegwle the-same-start-of-a-long-ihrqpfmn\nxlid bqnc\n'),
             ('integral values print as integers', ['BEGIN { print 1e6, 100000 * 100000, 2 ^ 31, 0.1 + 0.2, (1e300 * 10 > 1), -0.5 }'], None),
             ('operator precedence', ['BEGIN { print 2 ^ 3 ^ 2, -2 ^ 2, 1 - 1 - 1, 7 % 4 * 2, 1 " " 2 + 3 }'], None),
             ('increment and compound assignment',
