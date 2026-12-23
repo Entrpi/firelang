@@ -14,6 +14,7 @@ import threading
 from test_fgrep import is_emulated
 
 
+LIMIT = 30  # seconds for one run; an emulator on a busy machine can need more
 LINE_RE = re.compile(rb'^\d+\t.+\n$')
 
 
@@ -69,7 +70,7 @@ def run_tool(binary, args, cwd, env, stdin=b'', user=None):
         env=env,
         input=stdin,
         capture_output=True,
-        timeout=30,
+        timeout=LIMIT,
         user=user,
         group=user,
         extra_groups=None if user is None else [],
@@ -726,6 +727,9 @@ def compare_outputs(cand_out, ref_out, sort_mode, label):
 
 
 def run_suite(candidate):
+    global LIMIT
+    if is_emulated(candidate):
+        LIMIT = 150
     ref_du = find_ref_du()
     gnu_du = find_gnu_du(ref_du)
     bsd_stock = is_bsd_stock_du(candidate)
