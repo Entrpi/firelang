@@ -8,6 +8,7 @@
   portable  the same programs and some of the random loops in the Python checker.
   closed    random programs without inputs over buffers, slices, loops and contracts. Each is
             run first. Then the compiler must refuse to prove any other result.
+  guarded   random calls that only a guard allows. Nothing about the inputs follows from them.
 
 Run it after bootstrap/build.sh. For a longer search use --count 5000 --seed N.
 """
@@ -118,6 +119,12 @@ WRONG = {
     'leaks out of or': (SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x >= 10 || h(x) = 0 then 1 else 2\n', POST),
     'leaks out of and': (SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x < 10 && h(x) = 0 then 1 else 2\n', POST),
     'leaks out of implies': (SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x > 3 then (if (x < 10 -> h(x) = 0) then 1 else 2) else 0\n', POST),
+    'arithmetic behind a guard': (LOW + 'def dec(x: u64) : u64\n  requires x >= 1\n:= let d := low(x); x - 1\n'
+                                  'def g(x: u64) : u64\n  ensures x >= 1\n:= if x >= 1 then dec(x) else 0\n', POST),
+    'two unknowns in a promise': (ID + 'def f(b: MutBytes, x: u64) : u64\n  ensures id(b, x) = x && id(b, 0) = 0\n:= x\n'
+                                  'def g(b: MutBytes) : u64\n  ensures false\n:= let a := f(b, 0); f(b, 1)\n', POST),
+    'bit operations in all': ('def odd(x: u64) : bool := Bit.xor(x, x) = 1\ndef g(b: View) : u64\n  requires len(b) > 0 && all(b, odd)\n  ensures false\n:= 0\n',
+                              'no input satisfies these requirements'),
     'computes something else': (ABOVE.replace('byteGet(b, i) > m then n + 1', 'byteGet(b, i) >= m then n + 1'), POST),
     'promise before the call is checked': (loop('ensures n < n\n  decreases n', 'f(n)'), MEASURE),
     'mentions itself, not smaller': (loop('ensures result <= f(n)\n  decreases n', 'if n = 0 then 5 else f(n - 1)'), MEASURE),
@@ -172,6 +179,8 @@ FAULTS = [
      SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x > 3 then (if x >= 10 || h(x) = 0 then 1 else 2) else 0\n'),
     ('else is read as then', 'smPath(b,cell(e+4),1,p)', 'smPath(b,cell(e+4),0,p)',
      SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x > 3 then (if x >= 10 then 0 else h(x)) else 0\n'),
+    ('a range for every definition', '(if cell(d)!=2||cell(d+3)!=1', '(if cell(d+3)!=1', WRONG['arithmetic behind a guard'][0]),
+    ('only one unknown is kept apart', 'put(a,n)+put(a+1,l);a)', 'put(a,n)+put(a+1,0);a)', WRONG['two unknowns in a promise'][0]),
     ('implies is read as and', 'smPath(b,c,if a=22 then', 'smPath(b,c,if a>=22 then', WRONG['leaks out of implies'][0]),
     ('a promise holds before its call is checked', 'let b:=tAq(cell(e+2))+smCallPre', 'let b:=tAq(cell(e+2))+smGives(e,0)+smCallPre', WRONG['promise before the call is checked'][0]),
     ('an unknown result ignores the result', 'a2(if r=0 then""else" v0")', 'a2(if r=0 then""else" (w 0)")', WRONG['unknown that depends on the result'][0]),
@@ -357,6 +366,40 @@ def closed(r):
     return text, ':= ' + '; '.join(lines) + f'; {total}\n'
 
 
+def guarded(r):
+    """g(x, y) calls definitions with requirements, mostly under the right guard."""
+    k = r.choice([1, 1, 3])
+    text = LOW + (f'def dec(x: u64) : u64\n  requires x >= {k}\n:= let d := low(x); x - {k}\n'
+                  f'def inc(x: u64) : u64\n  requires x <= {MAX - k}\n  ensures result > x\n:= let d := low(x); x + {k}\n'
+                  'def div(x: u64, y: u64) : u64\n  requires y > 0\n:= let d := low(y); x / y\n'
+                  'def small(x: u64) : u64\n  requires x < 10\n  ensures x < 10 && result <= x\n  decreases x\n:= if x = 0 then 0 else small(x - 1)\n')
+    names, lines = ['x', 'y'], []
+    for i in range(r.randrange(1, 5)):
+        v, w, other = r.choice(names), r.choice(names), r.choice([str(r.randrange(9)), *names])
+        guard, call = r.choice([(f'{v} >= {k}', f'dec({v})'), (f'{v} <= {MAX - k}', f'inc({v})'), (f'{v} > 0', f'div({w}, {v})'), (f'{v} < 10', f'small({v})'), (f'{v} = {w}', f'low({v})')])
+        guard = guard if r.random() < .95 else f'{v} != {r.randrange(4)}'
+        lines.append(f'let v{i} := ' + r.choice([
+            f'if {guard} then {call} else {other}', f'if {guard} then (let z := {call}; low(z)) else {other}', f'if {guard} && {call} > 3 then {other} else 7',
+            f'if !({guard}) || {call} > 3 then {other} else 7', f'if ({guard} -> {call} > 3) then {other} else 7', f'(let a := [if {guard} then {call} else 5, 6]; get(a, 0))']))
+        names.append(f'v{i}')
+    edges = [0, k - 1, k, 9, 10, MAX - k, MAX - k + 1, MAX]
+    claims = [f'x != {r.choice(edges)} || y != {r.choice(edges)}' for _ in range(4)] + [f'x != {e}' for e in r.sample(edges, 2)]
+    return text + 'def g(x: u64, y: u64) : u64\n', ':= ' + '; '.join(lines) + f'; {names[-1]}\n#eval 1\n', claims
+
+
+def reveals(job):
+    compiler, seed = job
+    head, body, claims = guarded(random.Random(f'guarded{seed}'))
+    code, _, error = compile_fire(compiler, head + body, '--check')
+    if code:
+        return ('inconclusive' if 'inconclusive' in error else 'rejected'), head + body, error
+    for claim in claims:
+        program = head + f'  ensures {claim}\n' + body
+        if compile_fire(compiler, program, '--check')[0] == 0:
+            return 'wrong', program, f'proved of every input: {claim}'
+    return 'accepted', head, ''
+
+
 def refute(job):
     compiler, seed = job
     r = random.Random(f'closed{seed}')
@@ -482,6 +525,14 @@ def main():
         print(f'{opts.count // 3} closed programs: {seen}', flush=True)
         if seen.get('accepted', 0) < opts.count // 20:
             failed.append(f'too few useful programs: {seen}')
+        seen = {}
+        for result, text, why in pool.map(reveals, [(opts.compiler, f'{opts.seed}.{i}') for i in range(opts.count // 3)]):
+            seen[result] = seen.get(result, 0) + 1
+            if result == 'wrong':
+                failed.append(f'{why}\n{text}')
+        print(f'{opts.count // 3} guarded programs: {seen}', flush=True)
+        if seen.get('accepted', 0) < opts.count // 20:
+            failed.append(f'too few guarded programs: {seen}')
     for f in failed[:6]:
         print('FAIL:', f)
     if failed:

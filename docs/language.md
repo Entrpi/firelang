@@ -140,7 +140,7 @@ def count(b: Bytes, i: u64, x: u64, n: u64) : u64
 ```
 
 - `decreases` comes last in the signature and takes one `u64` or `nat` expression over the parameters. At each call to itself, the loop must meet `requires` and have a smaller value than now. Inside the body, that call then keeps `ensures`. An `ensures` may mention the loop itself, again only at a smaller value.
-- Callers, theorems and contracts may use the loop. They know its `ensures` for the calls that they write themselves, and nothing else about it, so promise what they need. A definition that needs such a fact to prove its own `ensures` also hides its body from callers: repeat there what its callers need. For the same reason a caller cannot meet a `requires` that calls a loop.
+- Callers, theorems and contracts may use the loop. They know its `ensures` for the calls that they write themselves, and nothing else about it, so promise what they need. If your definition calls a loop, its callers don't learn what the loop promised: repeat in your own `ensures` what they need. For the same reason a caller cannot meet a `requires` that calls a loop.
 - If a proof fails, a missing `requires` about the loop's state is the usual cause.
 - A tail call reuses its frame, as in a `partial def`. Other calls use stack, and Fire does not prove that the stack is large enough.
 - Such a loop cannot be a map callback, use a `Buffer`, declare `throws`, or call a definition that does. It cannot call a `partial def`, and two definitions cannot call each other.

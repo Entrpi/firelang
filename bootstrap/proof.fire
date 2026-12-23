@@ -89,7 +89,7 @@ partial def smMut(e:u64):bool:=let a:=cell(e);if a=5 then cell(e+7)!=0&&cell(e+6
 partial def smMuts(e:u64):bool:=e!=0&&(smMut(e)||smMuts(cell(e+5)))
 partial def smClauses(d:u64,c:u64):u64:=if c=0 then put(d+20,cell(295))else let a:=if smMut(c)then 0 else smDefine(d,c,c,0,1);smClauses(d,cell(c+5))
 partial def smGive(e:u64,c:u64,p:u64):u64:=if c=0 then 0 else let a:=if smMut(c)then 0 else put(296,cell(296)+1)+aV("(assert (=> f",p)+aV(" (f",c)+smArg(e)+smArgs(cell(e+2))+a2(")) ");smGive(e,cell(c+5),p)
-partial def smGives(e:u64,p:u64):u64:=let d:=cell(e+7);if d=0||cell(d+16)!=0||cell(d+21)+cell(d+22)=0&&!serviceOpaque(e)then 0 else(if cell(d+20)=0 then 0 else put(295,1))+(if cell(d+3)!=1||serviceOpaque(e)then 0 else a2("(assert (rng ")+smApply(d,cell(e+2))+a2(")) "))+smGive(e,cell(d+5),p)
+partial def smGives(e:u64,p:u64):u64:=let d:=cell(e+7);if d=0||cell(d+16)!=0||cell(d+21)+cell(d+22)=0&&!serviceOpaque(e)then 0 else(if cell(d+20)=0 then 0 else put(295,1))+(if cell(d)!=2||cell(d+3)!=1||serviceOpaque(e)then 0 else a2("(assert (rng ")+smApply(d,cell(e+2))+a2(")) "))+smGive(e,cell(d+5),p)
 -- Leaving a branch or a let drops its text, and the facts (296 counts them) with it. State them
 -- again outside. f<b> says that the program takes branch b; f0 is true.
 partial def smPath(c:u64,b:u64,n:u64,p:u64):u64:=if b=0 then 0 else aV("(define-fun f",b)+aV(" () Bool (and f",p)+a2(if n=0 then" "else" (not ")+aD(c)+a2(if n=0 then")) "else"))) ")+smFacts(b,b)
