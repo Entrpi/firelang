@@ -4,9 +4,9 @@ Crucible asks one question: **when a model writes a program in this language, ho
 
 The 16 tasks were written for this benchmark. Each is a stdin to stdout program with an exact byte-for-byte answer and a specification of one page. Ordinary tests miss the likely mistakes on purpose: joins between read chunks, sums above 2^64, equal timestamps, wrapped intervals, empty groups, races.
 
-Languages: Fire, Rust, Zig and Go. Rattle compiles Rust, so it gets the contest's Rust programs and is compared with `rustc`.
+Languages: Fire, Rust, Zig and Go, and since round 2 [Blood](https://github.com/anomalyco/blood). Rattle compiles Rust, so it gets the contest's Rust programs and is compared with `rustc`.
 
-Results: [December 2026](results/2026-12/README.md). Fire came last in track A.
+Results: [round 1](results/2026-12/README.md), in which Fire came last in track A, and [round 2](results/2026-12-round-2/README.md), with Fire after changes that round 1 suggested and with Blood.
 
 ## Rules, fixed before the first measurement
 
@@ -16,7 +16,7 @@ This section was committed before any model was run or any language was scored. 
 2. **Tasks are validated without the author.** A second agent sees only `spec.md` and writes its own solution. It must agree with `ref.py` on all generated cases. Each of the 8 mutants in `mutants.json`, a plausible mistake, must fail at least one hidden case.
 3. **Hidden cases use a new random seed** drawn at grading time, after all submissions exist. The report records it.
 4. **No output normalization.** Exit status 0 and identical bytes, or the case fails.
-5. **Release builds** as each project documents them: `fire build --release`, `rustc -C opt-level=3` (edition 2024), `zig build-exe -O ReleaseFast`, `go build`. Rattle's compiler has to build itself first; without a checked build of all its proofs that is `--unproved`, so its theorems do not cover the programs measured here. The seeded-bug track also builds Rust with `overflow-checks=on` and Zig with `ReleaseSafe`, because those are the settings a careful user would pick there.
+5. **Release builds** as each project documents them: `fire build --release`, `rustc -C opt-level=3` (edition 2024), `zig build-exe -O ReleaseFast`, `go build`, `blood build --release`. Rattle's compiler has to build itself first; without a checked build of all its proofs that is `--unproved`, so its theorems do not cover the programs measured here. The seeded-bug track also builds Rust with `overflow-checks=on` and Zig with `ReleaseSafe`, because those are the settings a careful user would pick there.
 6. **Every result is published**, including the ones Fire loses. There is no combined score. A combined score needs weights, and whoever picks the weights picks the winner.
 
 ## Track A: models
@@ -65,6 +65,8 @@ A proof in Fire covers the contract that was written, not the specification in `
 python3 bench/crucible/validate.py                  # references against mutants
 python3 bench/crucible/grade.py SUBMISSIONS --json report.json
 python3 bench/crucible/mutate.py SUBMISSIONS --seed N --json mistakes.json   # track B
+python3 bench/crucible/checked.py SUBMISSIONS --seed N --json checked.json   # time with and without checks
+python3 bench/crucible/builds.py SUBMISSIONS --json builds.json              # build time and size
 ```
 
 `SUBMISSIONS/LANG/TASK.EXT` holds the programs. `attempt.py` is the contestant's tool; it needs a `run.json` with `lang` and `tasks` in the run folder. `report.py` prints the tables of a results folder.
@@ -72,3 +74,4 @@ python3 bench/crucible/mutate.py SUBMISSIONS --seed N --json mistakes.json   # t
 ## Changes after the first measurement
 
 - Track B was described as mistakes placed by hand, with a second set of Fire programs that have contracts for the property. That was replaced by random edits after track A and before the first measurement of track B. Placing by hand leaves the choice of the place to the makers of Fire. The tool had been tried on one task (`exact-total`, seed 1, two edits of each kind). After that trial one thing was changed: the `b` in front of Rust's byte strings is no longer taken for a name.
+- Round 2 has the tasks, the prompt, the generators and `attempt.py` of round 1. Blood was added to the list of languages, and `checked.py` and `builds.py` are new. The seed of the hidden cases is new; the seed of track B is that of round 1, so that the edits of Rust, Zig and Go need not be run again.
