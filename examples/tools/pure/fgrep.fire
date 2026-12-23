@@ -230,6 +230,8 @@ def W_NEXT() : u64 := 67296  -- node taken while finishing the last one
 def W_QUICK() : u64 := 67288  -- regular files need no other checks, and nothing more once readStart has settled them
 def W_SPLIT() : u64 := 67304  -- after so many bytes, look whether the current file can be divided; 0 = it cannot
 def W_LANES() : u64 := 67312  -- threads that the parts of a divided file can keep busy
+def W_LOW() : u64 := 67336  -- depth of the first directory that this thread has opened itself, or got with its node
+def W_AGAIN() : u64 := 67344  -- the current entry could not be opened once, for want of descriptors
 def W_PART() : u64 := 67328  -- searching a part of a file ahead of its turn: nothing found is certain yet
 def F_SEEK() : u64 := 67320  -- read the current file by position: other threads use its descriptor, too
 def F_WHOLE() : u64 := 67280  -- 1 a short read of the current file reaches its end, see lastRead; 2 one did
@@ -6565,9 +6567,51 @@ partial def onPath(a: MutBytes, k: u64, dev: u64, ino: u64) : bool :=
   let o := Bit.add(LOOP_LO(), Bit.mul(k - 1, 16));
   if g64(a, o) = dev && g64(a, Bit.add(o, 8)) = ino then true else onPath(a, k - 1, dev, ino)
 
+-- The directories that this thread is in, by depth: handle, or NONE() if it is not open, and length of the name.
+def HELD_LO() : u64 := 984064
+def HELD_MAX() : u64 := 256
+def keepDir(a: MutBytes, dir: u64, place: u64) : u64 :=
+  let o := Bit.add(HELD_LO(), Bit.mul(Bit.shr(place, 32), 16));
+  if Bit.shr(place, 32) >= HELD_MAX() then dir else
+  let u := p64(a, o, dir);
+  let v := p64(a, Bit.add(o, 8), Bit.and(place, 4294967295));
+  dir
+
+-- The handle to use now for a directory that was `dir` at first.
+def heldDir(a: MutBytes, dir: u64, depth: u64) : u64 :=
+  if dir = NONE() || depth >= HELD_MAX() then dir else g64(a, Bit.add(HELD_LO(), Bit.mul(depth, 16)))
+
+-- A path longer than this may be too long for the kernel.
+def PATH_ROOM() : u64 := if Io.target = 0 || Io.target = 3 then 760 else 3800
+
+-- Close one directory, from depth k upwards, whose entries can be opened by their whole path as well.
+partial def shutOne(a: MutBytes, c: Atomics, k: u64) : bool uses [Atomic, Io]
+  requires byteLen(a) >= AR() && len(c) >= 1024
+:=
+  let o := Bit.add(HELD_LO(), Bit.mul(k, 16));
+  if k >= HELD_MAX() || k < byteGet64(a, W_LOW()) then false else
+  let h := g64(a, o);
+  if h = NONE() || g64(a, Bit.add(o, 8)) > PATH_ROOM() then (if k = 0 then false else shutOne(a, c, k - 1)) else
+  let u := p64(a, o, NONE());
+  let x := leaveDir(c, h);
+  true
+
+-- An entry at this depth cannot be opened. If that is because there are no descriptors left, which can be true
+-- whatever the limits were at the start, give up a directory. Is it worth another try?
+partial def makeFree(a: MutBytes, c: Atomics, depth: u64) : bool uses [Atomic, Io]
+  requires byteLen(a) >= AR() && len(c) >= 1024
+:=
+  if byteGet64(a, F_ERR()) != 12 then false else
+  let fd := openAt(a, Io.cwd, lit("/"), Io.O_DIRECTORY + Io.O_CLOEXEC);
+  let none := byteGet64(a, F_ERR()) = 12;
+  let x := if byteGet64(a, F_ERR()) = 0 then closeFile(fd) else 0;
+  let e := byteSet64(a, F_ERR(), 12);
+  let last := byteGet64(a, W_AGAIN()) != 0;
+  let u := byteSet64(a, W_AGAIN(), if none then 0 else 1);
+  if none then shutOne(a, c, least(depth, HELD_MAX() - 1)) else !last
+
 -- Names are opened relative to their directory down to this depth, and by their whole path below it, so
 -- that open directories do not use up the descriptors. A path that is too long for the kernel leaves no choice.
-def PATH_ROOM() : u64 := if Io.target = 0 || Io.target = 3 then 760 else 3800
 def deepest(a: MutBytes, c: Atomics) : u64 uses [Atomic]
   requires byteLen(a) >= AR()
 := ld(c, if byteGet64(a, W_MODE()) = 2 then SH_DEEP() else SH_FIRSTDEEP())
@@ -6724,11 +6768,12 @@ def hasRead(a: MutBytes) : bool
 
 -- Walk the entries of `dir` from o on. place = length of its name with the slash, and depth << 32.
 -- o = NONE() starts a directory: it is read first and closed at the end.
-partial def walk(a: MutBytes, io: ByteBuf, c: Atomics, log: Bytes, dir: u64, ents: ByteBuf, o: u64, place: u64) : ByteBuf uses [Atomic, Io, Dir]
+partial def walk(a: MutBytes, io: ByteBuf, c: Atomics, log: Bytes, dir0: u64, ents: ByteBuf, o: u64, place: u64) : ByteBuf uses [Atomic, Io, Dir]
   requires byteLen(a) >= AR() && len(c) >= 1024
 :=
   let base := Bit.and(place, 4294967295);
   let depth := Bit.shr(place, 32);
+  let dir := if o = NONE() then dir0 else heldDir(a, dir0, depth);
   let mode := byteGet64(a, W_MODE());
   if o = NONE() then (
     let l := Bit.add(LOOP_LO(), Bit.mul(depth, 16));
@@ -6744,8 +6789,9 @@ partial def walk(a: MutBytes, io: ByteBuf, c: Atomics, log: Bytes, dir: u64, ent
     let e := if mode = 2 then runEnd(byteBufBytes(ents), 0, perNode(size), BIG(), cutsRuns(a, c, size)) else size;
     let h := if far then NONE() else if e < size then countUsers(c, dir) else dir;
     let e2 := shareRest(a, c, h, ents, e, place);
+    let k := keepDir(a, h, place);
     let i3 := walk(a, i2, c, log, h, e2, 0, place);
-    let x1 := leaveDir(c, h);
+    let x1 := leaveDir(c, heldDir(a, h, depth));
     i3
   ) else
   let i0 := if mode = 2 then between(a, io, c) else io;
@@ -6769,6 +6815,8 @@ partial def walk(a: MutBytes, io: ByteBuf, c: Atomics, log: Bytes, dir: u64, ent
   let named := quick || entryName(a, byteBufMutBytes(ents), lo, hi, base);
   let fd := if quick then openPlain(a, dirFd(dir), byteBufSlice(ents, lo, hi), false)
             else if named then enter(a, log, dir, byteBufSlice(ents, lo, hi), base, tagAt(byteBufBytes(ents), o)) else SKIP();
+  if fd = FAILED() && makeFree(a, c, depth) then walk(a, i0, c, log, dir, ents, o, place) else
+  let again := if byteGet64(a, W_AGAIN()) = 0 then 0 else byteSet64(a, W_AGAIN(), 0);
   let t := if mode = 1 then taken(a, Bit.shr(Bit.sub(next, o), 3)) else 0;
   let kind := if quick then 8 else byteGet64(a, W_KIND());
   let failure := quick && fd >= NONE() && entryName(a, byteBufMutBytes(ents), lo, hi, base);
@@ -6869,6 +6917,7 @@ partial def operand(a: MutBytes, io: ByteBuf, c: Atomics, log: Bytes, name: Byte
     let next := byteGet64(a, W_NEXTOP());
     let stop := if byteGet64(a, W_MODE()) = 2 then shareOperands(a, c, log, next, byteGet64(a, W_STOPOP())) else 0;
     let y := if byteGet64(a, W_MODE()) != 2 then 0 else (let z := byteSet64(a, W_STOPOP(), stop); byteSet64(a, W_SOLO(), if stop > next then 1 else 0));
+    let low := byteSet64(a, W_LOW(), 0);
     let i2 := walk(a, i1, c, log, newDir(a, c, fd), byteBuf(0), NONE(), Bit.and(base, 4294967295));
     let v := byteSet64(a, W_SOLO(), 0);
     i2
@@ -7139,8 +7188,10 @@ partial def runNode(a: MutBytes, io: ByteBuf, c: Atomics, log: Bytes, n: u64) : 
   let i1 := loadArena(a, c, i, NAME_LO(), Bit.add(NAME_LO(), nameBytes(base)));
   let i2 := loadArena(a, c, i1, LOOP_LO(), Bit.add(LOOP_LO(), loopBytes(a, Bit.shr(place, 32))));
   let v0 := byteSet64(a, F_NAME(), base);
+  let v1 := byteSet64(a, W_LOW(), Bit.shr(place, 32));
+  let k := keepDir(a, dir, place);
   let r := walk(a, io, c, log, dir, loadWords(c, i2, Bit.add(i2, words), byteBuf(0)), 0, place);
-  let x := leaveDir(c, dir);
+  let x := leaveDir(c, heldDir(a, dir, Bit.shr(place, 32)));
   r
 
 -- One of several workers: take nodes until everything is printed.
@@ -7265,6 +7316,31 @@ partial def putLimits(b: Buffer, files: u64, threads: u64) : Buffer :=
   let b1 := put(b, SH_FIRSTDEEP(), least(200, free - 2));
   put(put(b1, SH_DEEP(), if each < 2 then 0 else least(40, each - 2)), SH_SLOTS(), slots)
 
+-- How many more files can be open at once, up to n?
+partial def countFree(a: MutBytes, n: u64) : u64 uses [Io]
+  requires byteLen(a) >= AR()
+:=
+  if n = 0 then 0 else
+  let fd := openAt(a, Io.cwd, lit("/"), Io.O_DIRECTORY + Io.O_CLOEXEC);
+  if byteGet64(a, F_ERR()) != 0 then 0 else
+  let more := countFree(a, n - 1);
+  let x := closeFile(fd);
+  Bit.add(more, 1)
+
+-- A group shares the descriptors, and a thread that has none cannot wait for the others: they may wait for its
+-- output. So if the limit is low or not known, see how many there are, and use no more. A thread needs one at a time.
+partial def fitFree(b: Buffer, a: MutBytes) : Buffer uses [Io]
+  requires byteLen(a) >= AR()
+:=
+  let go := word(borrow(b), SH_GO());
+  let free := countFree(a, least(240, Bit.add(24, Bit.mul(least(go, 100), 14))));
+  let threads := if free < 4 then 1 else least(go, free / 2);
+  let spare := free - least(free, threads * 2);
+  let slots := least(spare / 3, word(borrow(b), SH_SLOTS()));
+  let each := if threads = 0 then 0 else (spare - slots) / threads;
+  let deep := least(each, word(borrow(b), SH_DEEP()));
+  put(put(put(b, SH_GO(), threads), SH_SLOTS(), slots), SH_DEEP(), deep)
+
 partial def runGroup(b: Buffer) : Buffer uses [Atomic, Io, Dir] :=
   let threads := word(borrow(b), SH_GO());
   let b2 := put(put(b, SH_PHASE(), 1), SH_RAN(), 0);
@@ -7355,7 +7431,8 @@ partial def launch(a0: ByteBuf, log: Bytes, pats: Bytes, skipFirst: bool, count:
   if len(b8) < 1024 then (let d := byteBufDrop(a0); let x := drop(b8); 2) else
   let r1 := if at0 then b8 else parFor(b8, 1, lane, 1);
   let more := word(borrow(r1), SH_GO()) != 0;
-  let r2 := if more then runGroup(r1) else r1;
+  let scarce := more && !at0 && byteBufLen(a0) >= AR() && files < 512;
+  let r2 := if !more then r1 else if scarce then runGroup(fitFree(r1, byteBufMutBytes(a0))) else runGroup(r1);
   let ran := word(borrow(r2), SH_RAN()) != 0 && !(more && word(borrow(r2), SH_FRONT()) != 0);
   let halt := word(borrow(r2), SH_HALT());
   let any := word(borrow(r2), SH_ANY()) != 0;

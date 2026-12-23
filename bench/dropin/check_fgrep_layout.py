@@ -66,6 +66,7 @@ HALVES                | HALVES                | 4 * 64 * 8           | plan
 state hash tables     | 655360                | 3 * 65536            | search
 current name          | NAME_LO               | 65536                | search
 open directories (-R) | LOOP_LO               | LOOP_MAX * 16        | search
+directories held open | HELD_LO               | HELD_MAX * 16        | search
 saved file scalars    | SAVE_LO               | G_HALT - F_KEEP      | search
 transition rows       | 1048576               | 8388608 - 1048576    | search
 marks                 | MARK_LO               | MARK_CAP             | search

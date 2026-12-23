@@ -916,14 +916,21 @@ def check_limits(candidate, ref_grep, root, env):
     if os.uname().sysname == 'Linux':  # which tells a process about the others in /proc/self/limits
         limits += [(resource.RLIMIT_AS, n << 20) for n in (400, 700, 1000, 2000, 4000)]
         limits += [(resource.RLIMIT_DATA, n << 20) for n in (400, 1000)]
+    # files that the caller has left open count as well, and no table tells about those
+    cases = [(kind, value, 0) for kind, value in limits]
+    cases += [(resource.RLIMIT_NOFILE, value, left) for value, left in ((40, 30), (64, 20), (256, 235))]
     passed = 0
-    for kind, value in limits:
+    for kind, value, left in cases:
+        def prepare():
+            for _ in range(left):
+                os.set_inheritable(os.open('/', os.O_RDONLY), True)
+            resource.setrlimit(kind, (value, value))
         for threads in (*THREADS, '40', '512'):
             argv = [str(candidate), *([] if threads is None else ['-j', threads]), *args]
-            got = subprocess.run(argv, cwd=root, env=env, capture_output=True, timeout=60,
-                                 preexec_fn=lambda: resource.setrlimit(kind, (value, value)))
+            got = subprocess.run(argv, cwd=root, env=env, capture_output=True, timeout=60, close_fds=left == 0,
+                                 preexec_fn=prepare)
             if (got.returncode, got.stdout, got.stderr) != (want.returncode, want.stdout, b''):
-                raise AssertionError(f'threads {threads}, limit {kind} of {value}: exit {got.returncode}, '
+                raise AssertionError(f'threads {threads}, limit {kind} of {value}, {left} open: exit {got.returncode}, '
                                      f'{len(got.stdout)} of {len(want.stdout)} bytes, {got.stderr[:200]!r}')
             passed += 1
     return passed
