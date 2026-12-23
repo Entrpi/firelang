@@ -316,6 +316,8 @@ REJECT = {
     'count past the end': (SPAN, 'def main(b: Bytes, i: u64, stop: u64) : u64 requires i <= stop := byteCount(b, i, stop, 1)'),
     'count one past the end': (SPAN, 'def main(b: MutBytes) : u64 requires byteLen(b) < 9 := byteCount(b, 0, byteLen(b) + 1, 1)'),
     'count from behind': (SPAN, 'def main(b: Bytes, i: u64, stop: u64) : u64 requires stop <= byteLen(b) := byteCount(b, i, stop, 1)'),
+    'count as an index at the end': ('cannot prove byte slice index < length', 'def main(b: Bytes) : u64 requires byteLen(b) >= 1 := byteGet(b, byteCount(b, 0, byteLen(b), 1))'),
+    'count to a stop that wraps': (SPAN, 'def main(b: Bytes, i: u64) : u64 := byteCount(b, Bit.sub(i, 1), i, 1)'),
     'count in a contract': ('byte masks and counts cannot be used in contracts or theorems',
                             'def main(b: Bytes) : u64 ensures result = byteCount(b, 0, byteLen(b), 1) := 0'),
     'count in words': ('byte masks and counts require Bytes or MutBytes', 'def main(w: Words) : u64 := byteCount(w, 0, 0, 1)'),
@@ -699,19 +701,37 @@ class WideError(AssertionError):
 
 
 def check_wide(obj):
-    """No SSE instruction, call or return from the first 32-byte one to VZEROUPPER, in layout order.
+    """On no path does an SSE instruction, a call or a return follow a 32-byte instruction without VZEROUPPER between.
     A CPU that saves and restores all upper halves there loses about 70 cycles each time."""
     objdump = shutil.which('objdump') or shutil.which('llvm-objdump')
     if not objdump:
         return
-    wide, text = False, subprocess.run([objdump, '-d', '--no-show-raw-insn', str(obj)], capture_output=True, text=True, check=True).stdout
-    for op, args in re.findall(r'^ *[0-9a-f]+:\s+(\S+)(.*)$', text, re.M):
-        if op == 'vzeroupper':
-            wide = False
-        elif 'ymm' in args:
-            wide = True
-        elif wide and ('xmm' in args and op[0] != 'v' or op.startswith(('ret', 'call'))):
-            raise WideError(f'{obj.name}: {op}{args} before vzeroupper')
+    text = subprocess.run([objdump, '-d', '--no-show-raw-insn', str(obj)], capture_output=True, text=True, check=True).stdout
+    code = [(int(a, 16), op, args) for a, op, args in re.findall(r'^ *([0-9a-f]+):\s+(\S+)(.*)$', text, re.M)]
+    at, seen = {a: k for k, (a, _, _) in enumerate(code)}, set()
+    target = [int(m[1], 16) if (m := re.match(r'\s*(?:0x)?([0-9a-f]+)\b', args)) and op[0] in 'jc' else None for _, op, args in code]
+    # Functions start at 0, at a symbol and where a call goes.
+    starts = {0, *(int(a, 16) for a in re.findall(r'^([0-9a-f]+) <', text, re.M)),
+              *(t for t, (_, op, _) in zip(target, code) if op.startswith('call') and t is not None)}
+    todo = [(at[a], False) for a in starts if a in at]
+    while todo:
+        k, wide = todo.pop()
+        while k < len(code) and (k, wide) not in seen:
+            seen.add((k, wide))
+            _, op, args = code[k]
+            if op == 'vzeroupper':
+                wide = False
+            elif 'ymm' in args:
+                wide = True
+            elif wide and ('xmm' in args and op[0] != 'v' or op.startswith(('ret', 'call'))):
+                raise WideError(f'{obj.name}: {op}{args} before vzeroupper')
+            if op.startswith('ret'):
+                break
+            if op[0] == 'j':
+                todo.append((at[target[k]], wide))
+            if op.startswith('jmp'):
+                break
+            k += 1
 
 
 def build(firec, work, variant, names):
@@ -797,6 +817,10 @@ MUTATIONS = [
     ('xbytes.fire', 'a3(72,131,200)+a7(31)', 'a3(72,131,200)+a7(63)', 'linux-x64-v3'),
     ('xbytes.fire', 'aX(10,11,64)+xbBi', 'aX(10,11,63)+xbBi', 'linux-x64-v3'),
     ('xbytes.fire', 'let a:=a3(197,248,119);put(10,0)', 'put(10,0)', 'linux-x64-v3'),
+    # Each VZEROUPPER by itself: behind a mask, a scan and a count.
+    ('xbytes.fire', 'if cell(10)=1 then xbVz()else 0', 'if cell(10)=1 then put(10,0)else 0', 'linux-x64-v3'),
+    ('xbytes.fire', 'cell(d+2))+xbVz();j)', 'cell(d+2))+put(10,0);j)', 'linux-x64-v3'),
+    ('xbytes.fire', 'aS(y)+xbVz()', 'aS(y)+put(10,0)', 'linux-x64-v3'),
     ('xbytes.fire', 'a7(243)+aN(188,r,q)else', 'aN(188,r,q)else', 'linux-x64-v3'),
     # rcx holds a parameter in a small function: the temporary of ctz, the distance of a shift.
     ('xscalar.fire', 'then xbTz(0,0,2)else', 'then 0 else', 'linux-x64-v3'),
@@ -939,6 +963,8 @@ def random_loops(firec, work, todo, first, count):
     runs = [v for v in todo if v[0].startswith('reference')] + [v for v in todo if v[2] == '--lib' and v[1] != 'windows-x64']
     for label, target, form, cc, launch, _ in runs:
         objs = [compile_obj(firec, work, f'random-{k}', src, [f'--{target}', form, f'k_{k}']) for k, src in programs.items()]
+        for obj in objs if target.endswith('-v3') else []:
+            check_wide(obj)
         subprocess.run([*cc, '-O1', str(work / 'random.c'), *map(str, objs), '-o', str(work / 'random')], check=True)
         got = subprocess.run([*launch, str(work / 'random')], capture_output=True, text=True, check=True).stdout.split()
         assert len(got) == count, label
