@@ -1240,9 +1240,31 @@ def storeAt(c: Atomics, i: u64, v: u64) : u64 uses [Atomic] := if i < len(c) the
 def wordOf(b: View, i: u64) : u64 := if i < len(b) then get(b, i) else 0
 def put(b: Buffer, i: u64, v: u64) : Buffer := if i < len(b) then set(b, i, v) else b
 
+-- Copy the words c[i..end) to d[to..), which has room for them.
+partial def loadInto(d: MutBytes, to: u64, c: Atomics, i: u64, end: u64) : u64 uses [Atomic] :=
+  if i >= end || i >= len(c) || to > 17592180000000 || to + 8 > byteLen(d) then 0
+  else if end - i >= 8 && len(c) - i >= 8 && to + 64 <= byteLen(d) then
+    let w0 := byteSet64(d, to, atomicLoad(c, i));
+    let w1 := byteSet64(d, to + 8, atomicLoad(c, i + 1));
+    let w2 := byteSet64(d, to + 16, atomicLoad(c, i + 2));
+    let w3 := byteSet64(d, to + 24, atomicLoad(c, i + 3));
+    let w4 := byteSet64(d, to + 32, atomicLoad(c, i + 4));
+    let w5 := byteSet64(d, to + 40, atomicLoad(c, i + 5));
+    let w6 := byteSet64(d, to + 48, atomicLoad(c, i + 6));
+    let w7 := byteSet64(d, to + 56, atomicLoad(c, i + 7));
+    loadInto(d, to + 64, c, i + 8, end)
+  else
+  let w := byteSet64(d, to, atomicLoad(c, i));
+  loadInto(d, to + 8, c, i + 1, end)
+
 partial def loadWords(b: ByteBuf, c: Atomics, i: u64, end: u64) : ByteBuf uses [Atomic] :=
-  if i >= end || i >= len(c) || byteBufLen(b) > 17592180000000 then b else
-  loadWords(byteBufPush64(b, atomicLoad(c, i)), c, i + 1, end)
+  let old := byteBufLen(b);
+  if i >= end || i >= len(c) || old > 17592180000000 then b
+  else if end - i >= 8 && end <= len(c) && end <= 1099511627775 && old <= 8796093022208 then
+    let all := byteBufGrow(b, old + (end - i) * 8);
+    let w := loadInto(byteBufMutBytes(all), old, c, i, end);
+    all
+  else loadWords(byteBufPush64(b, atomicLoad(c, i)), c, i + 1, end)
 
 partial def appendShared(b: ByteBuf, c: Atomics, at: u64, n: u64) : ByteBuf uses [Atomic] :=
   let end := Bit.add(byteBufLen(b), n);
@@ -1258,7 +1280,19 @@ partial def entryPath(path: ByteBuf, c: Atomics, top: Bytes, entry: u64) : ByteB
 
 partial def storeWords(c: Atomics, arena: Bytes, i: u64, end: u64, shift: u64) : u64 uses [Atomic] :=
   if i >= end || i > 2199023255551 || i * 8 + 8 > byteLen(arena) then 0 else
-  let w := storeAt(c, Bit.add(i, shift), byteGet64(arena, i * 8));
+  let to := Bit.add(i, shift);
+  if end - i >= 8 && i * 8 + 64 <= byteLen(arena) && to < len(c) && len(c) - to >= 8 then
+    let w0 := atomicStore(c, to, byteGet64(arena, i * 8));
+    let w1 := atomicStore(c, to + 1, byteGet64(arena, i * 8 + 8));
+    let w2 := atomicStore(c, to + 2, byteGet64(arena, i * 8 + 16));
+    let w3 := atomicStore(c, to + 3, byteGet64(arena, i * 8 + 24));
+    let w4 := atomicStore(c, to + 4, byteGet64(arena, i * 8 + 32));
+    let w5 := atomicStore(c, to + 5, byteGet64(arena, i * 8 + 40));
+    let w6 := atomicStore(c, to + 6, byteGet64(arena, i * 8 + 48));
+    let w7 := atomicStore(c, to + 7, byteGet64(arena, i * 8 + 56));
+    storeWords(c, arena, i + 8, end, shift)
+  else
+  let w := storeAt(c, to, byteGet64(arena, i * 8));
   storeWords(c, arena, i + 1, end, shift)
 
 -- Copy the records from word `i` of the arena on. Returns how many are directories, plus 2^32
@@ -1943,9 +1977,31 @@ def takeRecord(arena: ByteBuf, ahead: View, at: u64) : ByteBuf :=
   let a3 := byteBufPush64(byteBufPush64(a2, get(ahead, at + 4)), get(ahead, at + 5));
   byteBufPush64(byteBufPush64(a3, get(ahead, at + 6)), get(ahead, at + 7))
 
+-- The same as loadInto and loadWords once the threads are done.
+partial def takeInto(d: MutBytes, to: u64, ahead: View, i: u64, end: u64) : u64 :=
+  if i >= end || i >= len(ahead) || to > 17592180000000 || to + 8 > byteLen(d) then 0
+  else if end - i >= 8 && len(ahead) - i >= 8 && to + 64 <= byteLen(d) then
+    let w0 := byteSet64(d, to, get(ahead, i));
+    let w1 := byteSet64(d, to + 8, get(ahead, i + 1));
+    let w2 := byteSet64(d, to + 16, get(ahead, i + 2));
+    let w3 := byteSet64(d, to + 24, get(ahead, i + 3));
+    let w4 := byteSet64(d, to + 32, get(ahead, i + 4));
+    let w5 := byteSet64(d, to + 40, get(ahead, i + 5));
+    let w6 := byteSet64(d, to + 48, get(ahead, i + 6));
+    let w7 := byteSet64(d, to + 56, get(ahead, i + 7));
+    takeInto(d, to + 64, ahead, i + 8, end)
+  else
+  let w := byteSet64(d, to, get(ahead, i));
+  takeInto(d, to + 8, ahead, i + 1, end)
+
 partial def takeWords(b: ByteBuf, ahead: View, i: u64, end: u64) : ByteBuf :=
-  if i >= end || i >= len(ahead) || byteBufLen(b) > 17592180000000 then b else
-  takeWords(byteBufPush64(b, get(ahead, i)), ahead, i + 1, end)
+  let old := byteBufLen(b);
+  if i >= end || i >= len(ahead) || old > 17592180000000 then b
+  else if end - i >= 8 && end <= len(ahead) && end <= 1099511627775 && old <= 8796093022208 then
+    let all := byteBufGrow(b, old + (end - i) * 8);
+    let w := takeInto(byteBufMutBytes(all), old, ahead, i, end);
+    all
+  else takeWords(byteBufPush64(b, get(ahead, i)), ahead, i + 1, end)
 
 -- Append the name of that record to a path.
 partial def takeName(path: ByteBuf, ahead: View, at: u64) : ByteBuf :=
@@ -2056,6 +2112,16 @@ partial def takeAhead(arena: ByteBuf, ahead: View, f: u64, next: u64) : ByteBuf
   let a := byteBufSet64(arena, f + fNext(), Bit.add(Bit.add(next, 8), words));
   takeRecord(byteBufTrunc(a, (f + frameWords()) * 8), ahead, next)
 
+-- The block of the directory whose record is at word `at` of `ahead` if its total is known and nothing
+-- below it is to be printed or looked at: there are no records, or `flat` says that they are too deep.
+-- Otherwise 0. Not for bHashAll or bFollow, with which the directory itself has to be looked at.
+def lastBlock(ahead: View, at: u64, flat: bool) : u64 :=
+  let block := blockOf(ahead, wordOf(ahead, Bit.add(at, rScan())));
+  if block = 0 || block > 4294967295 || block + blockWords() > len(ahead) then 0
+  else if get(ahead, block + bNext()) != 0 then 0
+  else if get(ahead, block + bWords()) = 0 then block
+  else if flat && get(ahead, block + bUndone()) = 0 && get(ahead, block + bOdd()) = 0 then block else 0
+
 -- Whether the walk keeps the directory of frame `f` or of one below it open.
 partial def holdsOpen(arena: Bytes, f: u64) : bool :=
   if f = 0 then false
@@ -2135,6 +2201,22 @@ partial def walkLoop(cfg: Bytes, path: ByteBuf, arena: ByteBuf, ahead: Buffer, o
       let a := pastShared(arena, borrow(ahead), f, next, if text then 0 else word(byteBufBytes(s), 8));
       walkLoop(cfg, path, a, ahead, o, s, f, 0)
     else if shared then
+      let below := Bit.add(byteBufGet64(arena, f + fDepth()), 1);
+      let flat := Bit.and(bits, bTotals()) != 0 && below >= cfgGet(cfg, cMaxDepth());
+      let plain := kind = kindDir() && Bit.and(bits, bFollow() + bHashAll()) = 0 && !isUnfiltered(f, bits);
+      let block := if plain then lastBlock(borrow(ahead), next, flat) else 0;
+      if block != 0 then
+        -- Print it and add its size here, without a frame.
+        let own := Bit.add(wordOf(borrow(ahead), Bit.add(block, bOwn())), wordOf(borrow(ahead), Bit.add(block, bSum())));
+        let all := if wordOf(borrow(ahead), Bit.add(block, bWords())) = 0 then own else wordOf(borrow(ahead), Bit.add(block, bTotal()));
+        let shown := if Bit.and(bits, bSeparate()) != 0 then own else all;
+        let keep := byteBufGet64(arena, f + fPathLen());
+        let a := pastShared(credit(arena, f, fSub(), all), borrow(ahead), f, next, 0);
+        if !isShown(cfg, below, shown) then walkLoop(cfg, path, a, ahead, out, seen, f, 0) else
+        let p := takeName(path, borrow(ahead), next);
+        let o := emitLine(out, cfg, shown, byteBufBytes(p));
+        walkLoop(cfg, trunc(p, keep), a, ahead, o, seen, f, 0)
+      else
       let a := takeAhead(arena, borrow(ahead), f, next);
       let p := if kind = kindDir() || needsPath(byteBufBytes(a), f, f + frameWords(), bits) then takeName(path, borrow(ahead), next) else path;
       walkLoop(cfg, p, a, ahead, out, seen, f, f + frameWords())
