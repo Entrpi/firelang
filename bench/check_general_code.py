@@ -723,6 +723,64 @@ partial def full(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) : u64 :
     return source, want
 
 
+def addresses():
+    """Loads and stores at x * scale + k and x * scale - k around the limits of an 8-bit displacement, with the offset
+    written out or in a let; and offsets in a let whose own operand is dead, so that its register has another value.
+    The bytes do not repeat after 256: a displacement with the wrong sign is off by that much."""
+    source = """partial def fill(b: MutBytes, i: u64) : u64 :=
+  if i >= byteLen(b) then i else let w := byteSet(b, i, Bit.and(Bit.shr(Bit.mul(Bit.add(i, 3), 40503), 7), 255)); fill(b, i + 1)
+"""
+    want, n, zero = [], 0, bytes((i + 3) * 40503 >> 7 & 255 for i in range(1024))
+    for size, scale in ((1, 1), (4, 1), (4, 4), (4, 8), (8, 4), (8, 8)):
+        for k in (1, 4, 8, 127, 128, 129, 136, -1, -4, -8, -127, -128, -129, -136):
+            for named in (False, True):
+                x = 'i' if scale == 1 else f'Bit.mul(i, {scale})' if n % 2 else f'Bit.shl(i, {scale.bit_length() - 1})'
+                at, name = f'Bit.{"add" if k > 0 else "sub"}({x}, {abs(k)})', SUFFIX[size]
+                use = 'at' if named else at
+                source += (f'partial def a{n}(b: MutBytes, i: u64, stop: u64, acc: u64) : u64 :=\n  if i >= stop then acc else\n'
+                           + (f'  let at := {at};\n' if named else '')
+                           + f'  if byteLen(b) >= {size} && {use} <= byteLen(b) - {size} then\n'
+                           f'    let v := byteGet{name}(b, {use});\n    let w := byteSet{name}(b, {use}, Bit.and(Bit.add(v, i), {2**(8 * size) - 1}));\n'
+                           f'    a{n}(b, i + 1, stop, Bit.add(Bit.mul(acc, 31), v))\n  else a{n}(b, i + 1, stop, Bit.add(acc, 1))\n'
+                           f'partial def s{n}() : u64 := let b := byteBuf(1024); let f := fill(byteBufMutBytes(b), 0); '
+                           f'let r := a{n}(byteBufMutBytes(b), 0, 40, 1); a{n}(byteBufMutBytes(b), 0, 40, r)\n#eval s{n}()\n')
+                data, acc = bytearray(zero), 1
+                for i in [*range(40)] * 2:
+                    o = i * scale + k & MASK
+                    if o > 1024 - size:
+                        acc = acc + 1 & MASK
+                        continue
+                    v = int.from_bytes(data[o:o + size], 'little')
+                    data[o:o + size] = (v + i & 2**(8 * size) - 1).to_bytes(size, 'little')
+                    acc = acc * 31 + v & MASK
+                want.append(str(acc))
+                n += 1
+    for size, scale in ((4, 4), (8, 8), (1, 1)):
+        for lets in (2, 4, 6):
+            ys = [f'y{j}' for j in range(lets)]
+            total = 'v'
+            for y in ys:
+                total = f'Bit.xor(Bit.mul({total}, 3), {y})'
+            source += (f'partial def d{n}(b: Bytes, i: u64, stop: u64, acc: u64) : u64 :=\n  if i >= stop then acc else\n'
+                       f'  let x := Bit.and(Bit.mul(acc, 5), 31);\n  let at := Bit.add(Bit.mul(x, {scale}), 8);\n'
+                       + ''.join(f'  let {y} := Bit.add(Bit.mul({"acc" if j == 0 else ys[j - 1]}, 7), i);\n' for j, y in enumerate(ys))
+                       + f'  let v := if byteLen(b) >= {size} && at <= byteLen(b) - {size} then byteGet{SUFFIX[size]}(b, at) else 9;\n'
+                       f'  d{n}(b, i + 1, stop, {total})\n'
+                       f'partial def s{n}() : u64 := let b := byteBuf(1024); let f := fill(byteBufMutBytes(b), 0); d{n}(byteBufBytes(b), 0, 50, 1)\n#eval s{n}()\n')
+            acc = 1
+            for i in range(50):
+                o, y, values = (acc * 5 & 31) * scale + 8, acc, []
+                for _ in ys:
+                    y = y * 7 + i & MASK
+                    values.append(y)
+                acc = int.from_bytes(zero[o:o + size], 'little')
+                for y in values:
+                    acc = acc * 3 & MASK ^ y
+            want.append(str(acc))
+            n += 1
+    return source, want
+
+
 def masks():
     """Every word that ARM64 has as an immediate operand, and for each third one a neighbour, which mostly is none."""
     words = []
@@ -868,7 +926,7 @@ def spilled_values():
 
 FIXED = {'moved offsets': moved_offsets, 'connectives': connectives, 'captured lets': captured_lets,
          'parked products': parked_products, 'unused stores': unused_store, 'operand order': operand_order,
-         'spilled values': spilled_values, 'constants': constants, 'masks': masks, 'divisions': divisions}
+         'spilled values': spilled_values, 'constants': constants, 'masks': masks, 'divisions': divisions, 'addresses': addresses}
 
 
 def variants():

@@ -9,14 +9,12 @@ partial def bA(a:u64,b:u64):u64:=let c:=a7(a);a7(b)
 partial def a3(a:u64,b:u64,c:u64):u64:=let d:=bA(a,b);a7(c)
 partial def b4(v:u64):u64:=aK(cell(251)+xSpace(4),v%4294967296)
 partial def bF(d:u64,v:u64):u64:=let a:=v>=4294967296;let b:=if a then a7(72+d/8)else if d>=8 then a7(65)else 0;let c:=a7(184+d%8);let e:=b4(v);if a then b4(v/4294967296)else 0
--- Prefix+opcode. kind: 0=MOV64, 1=MOV32, 2=MOVSD, 3=MOVUPD, 4=CMP, 5=VMOVUPD ymm, >=80=SSE2.
+-- Prefix+opcode. kind: 0=MOV64, 1=MOV32, 2=MOVSD, 3=MOVUPD, 4=CMP, 5=VMOVUPD ymm, 6=byte store, 7=MOVZX byte load, >=80=SSE2.
 partial def xImm(v:u64):u64:=bF(0,v)
--- [base+idx*scale+disp]. sc≠0 → scale-8 and always disp8; else scale-1.
-partial def xMemOp(d:u64,e:bool,g:u64,h:u64,f:u64):u64:=if d=5 then(let v:=a3(196,(1-g/8)*128+(1-h/8)*64+(1-f/8)*32+1,125);a7(if e then 17 else 16))else let a:=d=2||d=3||d>=80;let b:=if a then a7(if d=3 then 102 else 242)else 0;let i:=g/8*4+h/8*2+f/8;let c:=if d=0||d=4 then a7(72+i)else if i!=0||(d=6&&g>=4)then a7(64+i)else 0;if d=4 then a7(59)else if a then bA(15,if d>=80 then d else if e then 17 else 16)else a7(if d=6 then 136 else if e then 137 else 139)
--- MOVZX dst32, byte [base+idx] (zero-extends to 64). rbp/r13 need disp8.
-partial def xSib(g:u64,c:bool,h:u64,a:u64,f:u64,b:u64,i:u64):u64:=let j:=xMemOp(g,c,h,f,a);let d:=i!=0||b!=0||a%8=5;let k:=a7((if d then 64 else 0)+h%8*8+4);let e:=a7((if i!=0 then 192 else 0)+f%8*8+a%8);if d then a7(b)else 0
+-- [base+idx*2^i+b] with a signed disp8 b.
+partial def xMemOp(d:u64,e:bool,g:u64,h:u64,f:u64):u64:=if d=5 then(let v:=a3(196,(1-g/8)*128+(1-h/8)*64+(1-f/8)*32+1,125);a7(if e then 17 else 16))else let a:=d=2||d=3||d>=80;let b:=if a then a7(if d=3 then 102 else 242)else 0;let i:=g/8*4+h/8*2+f/8;let c:=if d=0||d=4 then a7(72+i)else if i!=0||(d=6&&g>=4)then a7(64+i)else 0;if d=4 then a7(59)else if d=7 then bA(15,182)else if a then bA(15,if d>=80 then d else if e then 17 else 16)else a7(if d=6 then 136 else if e then 137 else 139)
+partial def xSib(g:u64,c:bool,h:u64,a:u64,f:u64,b:u64,i:u64):u64:=let j:=xMemOp(g,c,h,f,a);let d:=b!=0||a%8=5;let k:=a7((if d then 64 else 0)+h%8*8+4);let e:=a7(i*64+f%8*8+a%8);if d then a7(b)else 0
 -- BT/BTS [base], idx. Register bit offset addresses base+idx/8.
-partial def xLoadZxByte(f:u64,e:u64,g:u64):u64:=let b:=a7(64+f/8*4+g/8*2+e/8);let c:=bA(15,182);let a:=e%8=5;let h:=a7((if a then 64 else 0)+f%8*8+4);let d:=a7(g%8*8+e%8);if a then a7(0)else 0
 -- BT/BTS dst, idx (register form; bit number is idx mod operand width).
 partial def xCnt(c:u64,src:u64,d:u64):u64:=let a:=a7(243);let b:=a7(72+c/8*4+src/8);a3(15,d,192+c%8*8+src%8)
 -- OR [base+idx], r8. sil/dil/r8b+ and r12/r13 need a REX; rbp/r13 get disp8=0.
