@@ -195,7 +195,7 @@ FAULTS = [
     ('admit two maps at once', 'while (pthread_mutex_trylock(&pool.busy))', 'if (pthread_mutex_trylock(&pool.busy) && 0)'),
     ('start threads for every map', 'if (pool.threads >= want) return;', 'pool.threads = 0;'),
     ('wake the pool for every map', 'if (spent >= ALONE ||', 'if (spent + 1 ||'),
-    ('never wake the pool', 'if (count < 2) {', 'if (count) {'),
+    ('never wake the pool', 'if (count < 2) {', 'if (count < 17) {'),
     ('wait for a worker to join', 'add_threads(count - 1);',
      'add_threads(count - 1); pthread_mutex_lock(&pool.lock); '
      'while (pool.seats && !pool.active) pthread_cond_wait(&pool.idle, &pool.lock); pthread_mutex_unlock(&pool.lock);'),
