@@ -7008,7 +7008,7 @@ partial def shortNum(m: MutBytes, k: u64, p: u64, e: u64, acc: u64, s: u64) : u6
       let neg := minusIn(w);
       shortNum(m, k, digitBytes(w, e, neg), Bit.sub(e, neg), never(), Bit.add(257, neg))
     else if span(p, e) = byteGet64(m, sLastNum()) then shortNum(m, k, never(), 0, byteGet64(m, sLastVal()), 0)
-    else if e < 20 then
+    else if Bit.sub(e, 1) < 19 then -- not an empty field, whose bytes are those of the next one
       let q1 := byteSet64(m, sLastNum(), span(p, e));
       let q2 := byteSet64(m, sLastVal(), never());
       let w := Bit.xor(byteGet64(m, Bit.and(p, k)), zeros());

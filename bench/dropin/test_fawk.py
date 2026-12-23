@@ -514,6 +514,7 @@ def run_suite(candidate, ref_awk):
             ('numbers: value', ['{ x = $1 + 0; printf "%.17g %.17g\\n", x, $1 }', 'numbers.txt'], None),
             ('numbers: comparison', ['{ print ($1 > 90817263), ($1 < 90817263), ($1 == $1 + 0), $1 * 2 }', 'numbers.txt'], None),
             ('numbers: missing fields', ['{ s += $2; n += $3 * 2 + 1; print $2 + 0, ($4 > 1), ($5 == 0), 1 - $6 } END { print s, n }', 'numbers.txt'], None),
+            ('numbers: an empty field before digits', ['-F', '[.x-]', '{ print $1 / 7, $2 + 0, ($1 > 0), $3 * 2; $4 = $1 + 1; print $4 + $1 }', '-'], b'.9081726\n-9081726\n.90817263545\n..12345678\nx.5.7\n7..1234567.\n'),
             ('numbers: assigned', ['-F.', '{ $2 = $2 * 1.25; $4 = $1 / 7; print; print NF, $2, $3, $4 }', 'numbers.txt'], None),
         ]
         # sub() and gsub() with a short text for a pattern look at 64 bytes at a time.
