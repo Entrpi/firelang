@@ -9,7 +9,7 @@ import Lean.Util.CollectAxioms
 --
 -- Scope: a model. The table, its events and the rule `next` are written here by hand after the source; that
 -- each place in loop.fire that writes a register, stores, calls, joins or jumps back is one of these events is
--- not proved. bench/check_loop_registers.py tests the compiler itself.
+-- not proved. bench/check_loop_registers.py and bench/check_random_loops.py test the compiler itself.
 set_option autoImplicit false
 set_option warningAsError true
 
