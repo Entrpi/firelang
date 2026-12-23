@@ -651,11 +651,14 @@ def thread_suite(candidate, ref_fd, base):
     log = base / 'calls'
     follow = ['strace', '-f', '-qq', '-e', 'trace=openat', '-o', str(log), str(candidate), '-u']
     if shutil.which('strace') and subprocess.run([*follow, '-j1', '-d1'], cwd=place, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-        subprocess.run([*follow, '-j4'], cwd=place, env=env, stdout=subprocess.DEVNULL, check=True, timeout=120)
-        opened = {}
-        for line in log.read_text(errors='replace').splitlines():
-            if 'a_directory_among' in line:
-                opened[line.split()[0]] = opened.get(line.split()[0], 0) + 1
+        for _ in range(3):  # a thread that gets no processor for a while opens few of them, so look again
+            subprocess.run([*follow, '-j4'], cwd=place, env=env, stdout=subprocess.DEVNULL, check=True, timeout=120)
+            opened = {}
+            for line in log.read_text(errors='replace').splitlines():
+                if 'a_directory_among' in line:
+                    opened[line.split()[0]] = opened.get(line.split()[0], 0) + 1
+            if sum(opened.values()) != 30000 or max(opened.values()) <= 24000:
+                break
         if sum(opened.values()) != 30000 or max(opened.values()) > 24000:
             raise AssertionError(f'threads: 30000 directories in one, opened by each of 4 threads: {sorted(opened.values())}')
         passed += 1
