@@ -471,6 +471,7 @@ partial def tapeVal(m: MutBytes, o: u64) : u64
 --
 -- 1640 H_LOOSE: not 0 once a value may have been written in another way than jq
 -- would print it
+-- 1744 H_BLOCK, 1752 H_HITS: the block and its hits when it stopped at 16 H_TOKPOS, or 0
 partial def tok(m: MutBytes, p: u64, n: u64, cur: u64, at: u64, s: u64, hits: u64) : u64
   requires byteLen(m) >= 65536
 :=
@@ -594,6 +595,8 @@ partial def tok(m: MutBytes, p: u64, n: u64, cur: u64, at: u64, s: u64, hits: u6
     let b := byteSet64(m, 24, n);
     let c := byteSet64(m, 32, cur);
     let d := byteSet64(m, 40, s);
+    let e := byteSet64(m, 1744, block);
+    let f := byteSet64(m, 1752, hits);
     mode
   else
   let c := byteGet(m, p);
@@ -609,7 +612,7 @@ partial def tok(m: MutBytes, p: u64, n: u64, cur: u64, at: u64, s: u64, hits: u6
       let z := byteSet64(m, o + 8, n);
       let y := byteSet64(m, n, Bit.add(p, 8070450532247928832));
       if up != 64 && Bit.and(byteGet32(m, p + 1), 65535) = 8748 then tok(m, p + 3, n + 8, up, Bit.add(block, 32 + Bit.and(up, 1)), p + 3, Bit.and(hits, Bit.sub(hits, 1))) else
-      tok(m, p + 1, n + 8, up, if up = 64 then 16 else Bit.add(block, 4), s, hits)
+      tok(m, p + 1, n + 8, up, Bit.add(block, if up = 64 then 16 else 4), s, hits)
     else
     if c > 32 then tok(m, p, n, cur, 20, s, hits) else
     let z := byteSet64(m, 1640, 1);
@@ -625,7 +628,7 @@ partial def tok(m: MutBytes, p: u64, n: u64, cur: u64, at: u64, s: u64, hits: u6
       let up := byteGet64(m, o + 8);
       let z := byteSet64(m, o + 8, n);
       let y := byteSet64(m, n, Bit.add(p, 8070450532247928832));
-      tok(m, p + 1, n + 8, up, if up = 64 then 16 else Bit.add(block, 4), s, hits)
+      tok(m, p + 1, n + 8, up, Bit.add(block, if up = 64 then 16 else 4), s, hits)
     else tok(m, p, n, cur, 21, s, hits)
   else if c >= 48 && c <= 57 then tok(m, p, n, cur, Bit.add(block, 9), p, hits)
   else if c = 45 then tok(m, p + 1, n, cur, Bit.add(block, 9), p, hits)
@@ -856,13 +859,19 @@ partial def longString(m: MutBytes, p: u64, top: u64, stop: u64, s: u64) : bool
   if s = 0 then longString(m, p + 1, top, stop, p + 2) else
   if sub(p, s) >= 268435455 then true else longString(m, p + 1, top, stop, 0)
 
+def stopAt(m: MutBytes, p: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let a := byteSet64(m, 1744, 0);
+  byteSet64(m, 16, p)
+
 -- Tokenizes one value starting at p. The tape goes to n. Returns 0 when done
 -- (H_TOKPOS and H_TOKTAPE say where), 1 when the text ends inside the value, 2
--- when it holds only blanks, 3 when memory is short, or an error code.
+-- when it holds only blanks, 3 when memory is short, or an error code. With a block
+-- in `mode` it goes on where it stopped, after a newline there.
 partial def tokenize(m: MutBytes, p: u64, n: u64, cur: u64, mode: u64) : u64
   requires byteLen(m) >= 65536 :=
   if byteGet64(m, 512) >= 268435456 && Bit.sub(byteGet64(m, 512), p) >= 268435456 && longString(m, p, byteLen(m) - 64, byteGet64(m, 512), 0) then 33 else
-  let code := tok(m, p, n, cur, mode, 0, 0);
+  let code := tok(m, p, n, cur, mode, 0, if mode < 64 then 0 else Bit.and(byteGet64(m, 1752), Bit.sub(byteGet64(m, 1752), 1)));
   if code < 16 then (let z := byteSet64(m, 56, 1048576); 3) else
   if code = 16 then 0 else
   let q := byteGet64(m, 16);
@@ -881,7 +890,7 @@ partial def tokenize(m: MutBytes, p: u64, n: u64, cur: u64, mode: u64) : u64
     let w := cellOf(Bit.shr(r, 40), s, e);
     let z := wr(m, t, if code = 19 then Bit.or(w, 9223372036854775808) else w);
     let l := if Bit.shr(r, 40) = 2 then set(m, 1640, 1) else 0;
-    if top then (let y := byteSet64(m, 16, Bit.add(e, 1)); let x := byteSet64(m, 24, Bit.add(t, 8)); 0) else
+    if top then (let y := stopAt(m, Bit.add(e, 1)); let x := byteSet64(m, 24, Bit.add(t, 8)); 0) else
     tokenize(m, Bit.add(e, 1), Bit.add(t, 8), c2, if code = 18 then 4 else 7)
   else
   if code = 24 then 32 else
@@ -895,14 +904,14 @@ partial def tokenize(m: MutBytes, p: u64, n: u64, cur: u64, mode: u64) : u64
   let z := wr(m, t, cellOf(numKind(r), at, numPlace(r)));
   -- there may be a NUL after the number
   let l := if numKind(r) = 4 || next != numPlace(r) then set(m, 1640, 1) else 0;
-  if top then (let y := byteSet64(m, 16, next); let x := byteSet64(m, 24, Bit.add(t, 8)); 0) else
+  if top then (let y := stopAt(m, next); let x := byteSet64(m, 24, Bit.add(t, 8)); 0) else
   tokenize(m, next, Bit.add(t, 8), c2, 4)
 
 -- A finished scalar outside any container.
 partial def topScalar(m: MutBytes, n: u64, k: u64, at: u64, stop: u64, next: u64) : u64
   requires byteLen(m) >= 65536 :=
   let a := wr(m, n, cellOf(k, at, stop));
-  let b := set(m, 16, next);
+  let b := stopAt(m, next);
   let c := set(m, 24, add(n, 8));
   0
 
@@ -10165,8 +10174,11 @@ partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y:
     else
     let next := Bit.add(byteGet64(m, 128), 16);
     if y = 0 then quick(m, next, 18444773748872577024, byteGet64(m, 144), 0, 0, 0) else
-    if Bit.add(y, 8) > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), byteGet64(m, 144), 4, 0, y) else
-    quick(m, next, 0, byteGet64(m, 144), 3, Bit.add(y, 8), 0)
+    if y > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), byteGet64(m, 144), 4, 0, y) else
+    let k := Bit.and(Bit.shr(byteGet64(m, y + 8), 60), 7);
+    if k <= 2 then quick(m, next, Bit.or(18445055223849287680, y + 8), byteGet64(m, 144), 0, 0, 0) else
+    if k = 6 then quick(m, next, Bit.or(18446181123756130304, y + 8), byteGet64(m, 144), 0, 0, 0) else
+    quick(m, next, 0, byteGet64(m, 144), 3, y + 8, 0)
   else
   if mode = 9 then
     if x > byteLen(m) - 65536 || y > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), fp, 0, 0, 0) else
@@ -11396,6 +11408,7 @@ partial def begin(m: MutBytes, doc: u64) : u64
 -- returned r, 2 after `quick` did. Returns the state for `pump` to go on in: 2, 5, or 16 + r.
 -- 1616 H_FLOW: 0 not known yet, 1 this way, 2 not
 -- 1624 H_SIZED: value whose size is in the next cell already
+-- 1776 H_INFLOW: not 0 after the first record of a call
 partial def records(m: MutBytes, mode: u64, r: u64) : u64
   requires byteLen(m) >= 65536 :=
   if mode = 1 then
@@ -11421,14 +11434,20 @@ partial def records(m: MutBytes, mode: u64, r: u64) : u64
   if mode = 2 then records(m, 1, if r = Q_RESULT() then 1 else runOn(m, CODE_BASE(), r)) else
   let tape := byteGet64(m, 192);
   let direct := byteSet64(m, 1648, 0);
-  if tape > byteLen(m) - 65536 then 5 else
-  if byteGet64(m, 152) != byteGet64(m, 1064) || tape = 0 || byteGet64(m, 1240) != 1 || byteGet64(m, 1048) != 0 || byteGet64(m, 1504) != 0 then 5 else
+  if tape > byteLen(m) - 65536 || byteGet64(m, 1240) != 1 then 5 else
+  if byteGet64(m, 1776) = 0 then
+    if byteGet64(m, 152) != byteGet64(m, 1064) || tape = 0 || byteGet64(m, 1048) != 0 || byteGet64(m, 1504) != 0 then 5 else
+    let x := byteSet64(m, 1776, 1);
+    let z := byteSet64(m, 1744, 0);
+    records(m, 0, 0)
+  else
   let p := byteGet64(m, 168);
   let a := byteSet64(m, 512, byteGet64(m, 176));
   let b := byteSet64(m, 520, byteGet64(m, 184));
   let y := byteSet64(m, 1640, 0);
-  let q := if rb(m, p) = 10 then Bit.add(p, 1) else p;
-  if (if rb(m, q) = 123 then tokenize(m, q, tape, 64, 0) else tokenizeAt(m, q, tape)) != 0 then 5 else
+  -- after a newline the tokenizer goes on in the block that it was in
+  if (if Bit.and(byteGet32(m, if p < tape then p else tape), 65535) = 31498 then tokenize(m, Bit.add(p, 1), tape, 64, if byteGet64(m, 16) = p then byteGet64(m, 1744) else 0)
+    else tokenizeAt(m, p, tape)) != 0 then 5 else
   let heap := byteGet64(m, 24);
   let c := byteSet64(m, 168, byteGet64(m, 16));
   let base := STACK_BASE();
@@ -11504,7 +11523,7 @@ partial def pump(m: MutBytes, state: u64) : u64 :=
   if byteLen(m) < 65536 then 0 else
   let z := byteSet64(m, 208, if state >= 16 then 1 else state);
   let opts := byteGet64(m, 232);
-  if state < 2 && byteGet64(m, 1048) = 0 && plainRun(m) then pump(m, if state = 0 then records(m, 0, 0) else records(m, 1, resume(m))) else
+  if state < 2 && byteGet64(m, 1048) = 0 && plainRun(m) then pump(m, let y := byteSet64(m, 1776, 0); if state = 0 then records(m, 0, 0) else records(m, 1, resume(m))) else
   if state = 1 || state >= 16 then
     let r := if state >= 16 then state - 16 else resume(m);
     -- after a file that could not be opened there are no more inputs
@@ -11782,6 +11801,36 @@ partial def makeArgs(m: MutBytes) : u64 :=
   let d := set(m, 264, shared(c));
   set(m, 256, shared(get(m, 256)))
 
+-- The first instruction from pc on that is not a JUMP.
+partial def pastJumps(m: MutBytes, pc: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if Bit.and(rd(m, pc), 255) = OP_JUMP() then pastJumps(m, rd(m, add(pc, 8))) else pc
+-- Whether the instruction at pc makes no use of acc.
+partial def dropsAcc(m: MutBytes, pc: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  let w := Bit.and(rd(m, pc), 18446742974197989375);
+  w = OP_TAKE() || w = OP_LOAD() || w = OP_CONST() || w = OP_BACK()
+-- Where the program gets to from pc on, without values that nothing uses: a constant for
+-- a JF, or a value in front of BACK.
+partial def landing(m: MutBytes, pc: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let at := pastJumps(m, pc);
+  if !dropsAcc(m, at) || rd(m, at) = OP_BACK() then at else
+  let next := pastJumps(m, add(at, 16));
+  if rd(m, next) = OP_BACK() then next else
+  if rd(m, at) != OP_CONST() || rd(m, next) != OP_JF() then at else
+  let to := landing(m, if isFalsy(rd(m, add(at, 8))) then rd(m, add(next, 8)) else add(next, 16));
+  if dropsAcc(m, to) then to else at
+partial def shortCut(m: MutBytes, pc: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let w := rd(m, pc);
+  if w = OP_JF() then wr(m, add(pc, 8), landing(m, rd(m, add(pc, 8)))) else
+  if w != OP_CONST() then 0 else
+  let to := landing(m, pc);
+  if to = pc then 0 else
+  let a := wr(m, pc, OP_JUMP());
+  wr(m, add(pc, 8), to)
+
 -- An instruction of code that `prepare` adds, one after the other on the heap.
 partial def moreCode(m: MutBytes, w: u64, b: u64) : u64
   requires byteLen(m) >= 65536 :=
@@ -11791,7 +11840,7 @@ partial def moreCode(m: MutBytes, w: u64, b: u64) : u64
   at
 
 -- After the program has been compiled, `prepare` gives the fast path what it can
--- know beforehand. A FIELD with a short string as its key gets the length in y, and a
+-- know beforehand. Jumps lead to where something happens. A FIELD with a short string as its key gets the length in y, and a
 -- copy of the string with a mask for its first 8 bytes in the second word: only the
 -- instruction refers to it, so nothing takes that for its capacity. A DUP that is followed
 -- by reading fields of the value it stored gets f 1 and a table to read them all in
@@ -11918,7 +11967,7 @@ partial def wantKeys(m: MutBytes, pc: u64) : u64
 partial def prepare(m: MutBytes, pc: u64, stop: u64, step: u64) : u64
   requires byteLen(m) >= 65536 :=
   if pc >= stop then (if step = 0 then prepare(m, CODE_BASE(), stop, 1) else 0) else
-  let z := if step = 0 then shortField(m, pc) else wantKeys(m, pc);
+  let z := if step = 0 then (let a := shortCut(m, pc); shortField(m, pc)) else wantKeys(m, pc);
   prepare(m, add(pc, 16), stop, step)
 
 -- Compiles the program and lays out the rest of the arena. Returns 1 if the
