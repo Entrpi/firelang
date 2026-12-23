@@ -16,6 +16,7 @@
 #include "../runtime/os.h"
 #include "../runtime/float.h"
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <time.h>
@@ -115,6 +116,15 @@ static void test_cli(void) {
 }
 
 static void test_bytebuf(void) {
+    /* new and used buffers, up to and above the size that is kept for the next one */
+    static const uint64_t lengths[] = {0, 1, 24, 65535, 65536, 65537, 300000};
+    for (int i = 0; i < 28; ++i) {
+        uint64_t n = lengths[i % 7]; int v = i & 1 ? 0 : 0x107;
+        FireByteBuf *b = v ? fire_os_buf_fill(n, (uint64_t)v) : fire_os_buf_alloc(n);
+        CHECK(fire_os_buf_len(b) == n && fire_os_buf_cap(b) >= n);
+        for (uint64_t k = 0; k < n; ++k) CHECK(fire_os_buf_get(b, k) == (uint64_t)(v & 255));
+        CHECK(fire_os_buf_free(b) == 0);
+    }
     CHECK(fire_os_buf_free(NULL) == 0);
     FireByteBuf *b = fire_os_buf_alloc(0);
     CHECK(fire_os_buf_len(b) == 0 && b->error == 0 && (fire_os_buf_cap(b) == 0 ? b->data == NULL : b->data != NULL));
@@ -249,8 +259,12 @@ static void test_io_and_stat(const char *root) {
     CHECK(fire_os_close(afd) == 0);
     CHECK(unlink(p_app) == 0);
 
-    /* >= 4096-byte path triggers heap allocation path in path_to_cstr */
-    char huge[4200];
+    /* The longest path a system takes has PATH_MAX - 1 bytes. */
+    char huge[4200], slashes[PATH_MAX];
+    memset(slashes, '/', sizeof(slashes));
+    FireBytes fb_longest = {(const uint8_t *)slashes, PATH_MAX - 1}, fb_longer = {(const uint8_t *)slashes, PATH_MAX};
+    CHECK(fire_os_close(expect_ok(fire_os_open(&fb_longest, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0))) == 0);
+    expect_err(fire_os_open(&fb_longer, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0), FIRE_OS_ERR_INVALID);
     memset(huge, 'a', sizeof(huge) - 1);
     huge[sizeof(huge) - 1] = '\0';
     FireBytes fb_huge = {(const uint8_t *)huge, sizeof(huge) - 1};
