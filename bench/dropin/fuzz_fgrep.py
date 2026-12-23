@@ -556,9 +556,10 @@ def case_hits(grep, text):
 def border_moved(case, want, got, tools, work, env):
     """Known difference 1: GNU grep's block with the first NUL byte starts at another page."""
     data = case['files'].get('f', b'')
-    first = data.find(0)
-    if (case['names'] != ['f'] or case['how'] == 'pipe' or first < SAFE
-            or {'-a', '-c', '-l', '-L', '-q', '-z'} & set(case['options'])):
+    first, chosen = data.find(0), case['options']
+    # -I after -a takes it back
+    as_text = '-a' in chosen and '-I' not in chosen[chosen.index('-a'):]
+    if case['names'] != ['f'] or case['how'] == 'pipe' or first < SAFE or as_text or {'-c', '-l', '-L', '-q', '-z'} & set(chosen):
         return False
     results = {}
 
