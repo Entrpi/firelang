@@ -319,6 +319,7 @@ static void pack_rec(FireByteBuf *dst, const uint64_t *hdr, uint64_t bytes, cons
 static int is_dot(const char *n, uint64_t len) { return n[0] == '.' && (len == 1 || (len == 2 && n[1] == '.')); }
 static int pack_stat_rec(FireByteBuf *dst, uint64_t fd, const char *name, uint64_t n) {
     FireStat f; if (fire_os_fstatat(fd, &(FireBytes){(const uint8_t *)name, n}, &f, FIRE_AT_SYMLINK_NOFOLLOW)) return 0;
+    if (f.kind == FIRE_DT_DIR) f.nlink = f.size = 0;
     pack_rec(dst, (uint64_t[]){f.kind, f.mode, f.nlink, f.dev, f.ino, f.size, f.blocks, n}, 64, name, n); return 1;
 }
 #ifdef __APPLE__
@@ -328,8 +329,8 @@ static int bulk_take(const char **p, const char *eend, uint32_t on, void *dst, s
 }
 static uint64_t readbulk_apple(int fd, FireByteBuf *dst, uint64_t *err) {
     const uint32_t nc = ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS | ATTR_CMN_FILEID,
-                   nd = ATTR_DIR_MOUNTSTATUS | ATTR_DIR_ALLOCSIZE, nf = ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE;
-    struct attrlist al = {ATTR_BIT_MAP_COUNT, 0, ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | nc, 0, nd, nf, 0};
+                   nd = ATTR_DIR_MOUNTSTATUS | ATTR_DIR_ALLOCSIZE, ne = ATTR_DIR_ENTRYCOUNT, nf = ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE;
+    struct attrlist al = {ATTR_BIT_MAP_COUNT, 0, ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | nc, 0, nd | ne, nf, 0};
     /* Read into the second half. No record gets twice as long, so those made of it never reach what is left. The pool
        keeps a buffer of this size, so one lasts for a whole walk. */
     enum { HALF = BULK_CAP / 2 }; buf_ensure_cap(dst, BULK_CAP);
@@ -342,7 +343,7 @@ static uint64_t readbulk_apple(int fd, FireByteBuf *dst, uint64_t *err) {
             if (elen < 36 || elen > (size_t)(end - cur)) { *err = FIRE_OS_ERR_FAILURE; break; }
             const char *eend = cur + elen, *p = cur + 4, *name = NULL;
             attribute_set_t r; memcpy(&r, p, sizeof(r)); p += sizeof(r);
-            attrreference_t nr = {0}; dev_t dev = 0; uint32_t bad = 0, obj = 0, acc = 0, flags = 0, links = 0;
+            attrreference_t nr = {0}; dev_t dev = 0; uint32_t bad = 0, obj = 0, acc = 0, flags = 0, links = 0, inside = 0;
             uint64_t ino = 0, nlen = 0; off_t size = 0, alloc = 0;
             bulk_take(&p, eend, r.commonattr & ATTR_CMN_ERROR, &bad, 4);
             if (bulk_take(&p, eend, r.commonattr & ATTR_CMN_NAME, &nr, 8)) {
@@ -355,6 +356,7 @@ static uint64_t readbulk_apple(int fd, FireByteBuf *dst, uint64_t *err) {
             bulk_take(&p, eend, r.commonattr & ATTR_CMN_ACCESSMASK, &acc, 4);
             bulk_take(&p, eend, r.commonattr & ATTR_CMN_FLAGS, &flags, 4);
             bulk_take(&p, eend, r.commonattr & ATTR_CMN_FILEID, &ino, 8);
+            if (bulk_take(&p, eend, r.dirattr & ne, &inside, 4)) size = (off_t)inside + 1;
             bulk_take(&p, eend, r.dirattr & ATTR_DIR_MOUNTSTATUS, &bad, 4);
             bulk_take(&p, eend, r.dirattr & ATTR_DIR_ALLOCSIZE, &alloc, 8);
             bulk_take(&p, eend, r.fileattr & ATTR_FILE_LINKCOUNT, &links, 4);

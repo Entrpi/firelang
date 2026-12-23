@@ -764,9 +764,12 @@ static void test_wave3a_os(const char *root) {
                 FireBytes nb = {nm, nlen};
                 FireStat st;
                 CHECK(fire_os_fstatat(inner, &nb, &st, FIRE_AT_SYMLINK_NOFOLLOW) == 0);
-#ifdef __APPLE__
-                if (st.kind == FIRE_DT_DIR) st.nlink = st.size = 0; /* not in what the bulk call gives for one */
-#endif
+                if (st.kind == FIRE_DT_DIR) { /* the number of entries plus 1 as its size, if the system says it */
+                    uint64_t sfd = expect_ok(fire_os_openat(inner, &nb, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0));
+                    FireByteBuf *in = fire_os_buf_alloc(0); st.nlink = 0;
+                    st.size = hdr[5] ? 1 + expect_ok(fire_os_dir_readnames(sfd, in)) : 0;
+                    CHECK(fire_os_close(sfd) == 0 && fire_os_buf_free(in) == 0);
+                }
                 if (hdr[0] != st.kind || hdr[1] != st.mode || hdr[2] != st.nlink || hdr[3] != st.dev ||
                     hdr[4] != st.ino || hdr[5] != st.size || hdr[6] != st.blocks) {
                     fprintf(stderr, "MISMATCH %.*s: bulk={%llu,%#llx,%llu,%llu,%llu,%llu,%llu} stat={%llu,%#llx,%llu,%llu,%llu,%llu,%llu}\n",

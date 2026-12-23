@@ -403,6 +403,7 @@ static FireBuffer *dir_batch(uint64_t fd, FireByteBuf *dst, int names) {
         if (name.data[0] == '.' && (name.len == 1 || (name.len == 2 && name.data[1] == '.'))) continue;
         FireBytes path = {name.data, name.len}; FireStat st;
         if (!names && fire_os_fstatat(h ^ DIR_TAG, &path, &st, FIRE_AT_SYMLINK_NOFOLLOW)) continue;
+        if (!names && st.kind == FIRE_DT_DIR) st.nlink = st.size = 0;
         uint64_t brief = name.len << 8 | (tag - 1), pos = dst->len, bytes = names ? 8 : 64;
         uint64_t full[8] = {0};
         if (!names) memcpy(full, (uint64_t[]){st.kind, st.mode, st.nlink, st.dev, st.ino, st.size, st.blocks, name.len}, 64);

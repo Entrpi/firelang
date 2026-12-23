@@ -683,7 +683,9 @@ def addRecord(arena: ByteBuf, name: Bytes, st: Stat, err: u64) : ByteBuf :=
   let kind := if mode = 0 then kindDir() else statKind(st);
   let a1 := byteBufPush64(byteBufPush64(arena, kind), if mode = 0 then lateMode() else if err = 0 then mode else 0);
   let a2 := byteBufPush64(byteBufPush64(a1, statNlink(st)), statDev(st));
-  let a3 := byteBufPush64(byteBufPush64(a2, if err = 0 then statIno(st) else err), statSize(st));
+  -- The size of a directory matters to workIn alone, and on macOS stands for a count (see scanBulk).
+  let size := if isMac() && kind = kindDir() then 0 else statSize(st);
+  let a3 := byteBufPush64(byteBufPush64(a2, if err = 0 then statIno(st) else err), size);
   let a4 := byteBufPush64(byteBufPush64(a3, statBlocks(st)), n);
   let end := byteBufLen(a4);
   if end > 17592184000000 then a4 else
@@ -895,14 +897,20 @@ partial def scanList(arena: ByteBuf, names: ByteBuf, fd: u64, bits: u64, dev: u6
 -- one call. It does not follow links.
 def inBulk(bits: u64) : bool := isMac() && Bit.and(bits, bFollow()) = 0
 
+def withCount(bits: u64, count: u64) : u64 := Bit.add(Bit.and(bits, 4294967295), Bit.shl(count, 32))
+
 -- scanList with Dir.readbulk: the same choices, from records that come with their metadata. `bulk` has
 -- the last batch, and `off` is the word where its next record is. Only patterns that need the whole path
--- are left to the walk.
+-- are left to the walk. Above the option bits is how many entries are still to come, plus 1, or 0 if
+-- that is not known; Dir.readbulk gives it as the size of a directory. It saves the last call, which
+-- gives nothing, when it is reached exactly at the end of a batch that had room for more: a record is
+-- at most a third longer in the 32 KB that it is read to.
 partial def scanBulk(arena: ByteBuf, bulk: ByteBuf, d: u64, off: u64, sum: u64, bits: u64, dev: u64, cfg: Bytes) : ByteBuf uses [Dir] :=
   let len := byteBufLen(bulk);
   if off > 2199023255551 || off * 8 + 72 > len then
-    let n := readBatch(d, mutBuf(bulk));
-    if n != 0 && n != none() then scanBulk(arena, bulk, d, 0, sum, bits, dev, cfg) else
+    let left := Bit.shr(bits, 32);
+    let n := if left = 1 && off != 0 && len < 16384 then 0 else readBatch(d, mutBuf(bulk));
+    if n != 0 && n != none() then scanBulk(arena, bulk, d, 0, sum, withCount(bits, if n < left then left - n else 0), dev, cfg) else
     let b := byteBufDrop(bulk);
     scanned(arena, sum, if n = 0 then 0 else 12)
   else
@@ -1526,7 +1534,8 @@ partial def scanEntry(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, entry:
     parts
   else
   let listed := scanShared(c, names, d, top, cfg, entry, bits);
-  let a := if bulk then scanBulk(listed, byteBuf(0), d, 0, 0, bits, loadAt(c, Bit.add(rec, rDev())), cfg) else listed;
+  let known := if bulk then withCount(bits, loadAt(c, Bit.add(rec, rSize()))) else 0;
+  let a := if bulk then scanBulk(listed, byteBuf(0), d, 0, 0, known, loadAt(c, Bit.add(rec, rDev())), cfg) else listed;
   let ok := byteBufLen(a) >= 96 && byteBufGet64(a, aScanErr()) = 0;
   let block := if ok then publish(c, byteBufBytes(a), entry, own, bits, 0) else 0;
   let more := pushBlock(c, stack, byteBufBytes(a), block);
@@ -1790,7 +1799,8 @@ partial def openFrame(arena: ByteBuf, path: Bytes, prev: u64, rec: u64, bits: u6
   let stays := opened && (depth < 100 || (depth < 20000 && Bit.sub(n, byteBufGet64(a1, f + fFdPath())) > 1000));
   let from := if byteGet(path, n - 1) = 47 then n else n + 1;
   let a2 := if stays then byteBufSet64(byteBufSet64(byteBufSet64(a1, f + fDir(), d), f + fFd(), d), f + fFdPath(), from) else a1;
-  let a3 := if opened then scanDir(a2, f, d, bits, dev, cfg, path) else scanned(a2, 0, Bit.sub(d, noDir()));
+  let more := if inBulk(bits) then withCount(bits, byteBufGet64(a2, rec + rSize())) else bits;
+  let a3 := if opened then scanDir(a2, f, d, more, dev, cfg, path) else scanned(a2, 0, Bit.sub(d, noDir()));
   let c := if opened && !stays then closeFd(d) else 0;
   let end := byteBufLen(a3) / 8;
   if end < f + frameWords() then a3 else
