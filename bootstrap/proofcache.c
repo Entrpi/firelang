@@ -37,7 +37,8 @@
 #define STORE_LIMIT (128 * 1024 * 1024)
 
 typedef unsigned char Digest[32];
-enum { PROVED = 1, REFUTED = 2 };
+// GAVE_UP is kept only for a rewrite that the compiler can do without.
+enum { GAVE_UP = 1, PROVED = 2, REFUTED = 3 };
 typedef struct { Digest key; unsigned char answer; } Answer;
 static Answer *fresh; // solved in this run
 static size_t fresh_count, fresh_room, hits, misses;
@@ -255,7 +256,7 @@ static int command(const unsigned char *p, size_t n) {
     const unsigned char *at = context.at + from, *end = context.at + context.n;
     texts = more(texts, text_count + 1, &text_room, sizeof *texts);
     texts[text_count++] = (Text){ from, context.n, 0 };
-    uint32_t i;
+    uint32_t i = 0;
     for (size_t k = 0; k < 3; ++k) {
         size_t m = strlen(definitions[k]);
         if ((size_t)(end - at) < m + 5 || memcmp(at, definitions[k], m) || at[m] != 1) continue;
@@ -365,7 +366,7 @@ static int known(const Digest key) {
     if (rc == SQLITE_OK) rc = sqlite3_step(lookup);
     if (rc == SQLITE_ROW && sqlite3_column_type(lookup, 0) == SQLITE_BLOB && sqlite3_column_bytes(lookup, 0) == sizeof expected) {
         const unsigned char *found = sqlite3_column_blob(lookup, 0);
-        if (found && (*found == PROVED || *found == REFUTED) && seal(key, *found, expected) && !memcmp(expected, found, sizeof expected))
+        if (found && *found >= GAVE_UP && *found <= REFUTED && seal(key, *found, expected) && !memcmp(expected, found, sizeof expected))
             answer = *found;
     }
     sqlite3_reset(lookup);
@@ -393,7 +394,7 @@ static void publish(void) {
 
 // Each question: the length of the context added since the last one, the length
 // of the question, the logic (its preludes are the compiler's); then both texts.
-// The reply is an answer, or 0; then the compiler sends what Z3 found.
+// The reply is an answer, or 0; then the compiler sends one, or 0 for nothing to keep.
 static int exchange(int fd, const Digest compiler, const Digest helper) {
     struct { Digest compiler, helper; uint64_t solver[2]; } origin;
     Digest active, prefix, key;

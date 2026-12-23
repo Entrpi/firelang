@@ -219,7 +219,7 @@ def edits(folder):
     check(PROGRAM, True)
     with sqlite3.connect(database) as db:  # turn every answer around
         for key, receipt in db.execute('SELECT digest, receipt FROM answers').fetchall():
-            db.execute('UPDATE answers SET receipt = ? WHERE digest = ?', (bytes([3 - receipt[0]]) + receipt[1:], key))
+            db.execute('UPDATE answers SET receipt = ? WHERE digest = ?', (bytes([5 - receipt[0]]) + receipt[1:], key))
     check(PROGRAM, True)
     with db:
         db.execute('BEGIN EXCLUSIVE')
@@ -502,7 +502,7 @@ def protocol(folder, count, seed, replace=None):
             old.append((commands, cut, texts))
         items, want = [], []
         for part, before, text in ((commands[:cut], commands[:cut], texts[0]), (commands[cut:], commands, texts[1])):
-            logic, answer = r.choice([(154, 1), (293, 1), (293, 2)])
+            logic, answer = r.choice([(154, 2), (293, 2), (293, 3), (293, 1)])
             key = reference(before, text, logic)
             want.append(seen.get(key, 0))
             answer = seen.setdefault(key, answer)

@@ -34,8 +34,9 @@ out of bounds, does this contract hold? Checking `examples/tools/pure/fawk.fire`
 takes about 5,000 of them, and nearly all of the time. With `--incremental` the
 compiler still parses, type-checks and lowers the whole input and builds every
 question. Before it asks Z3, it asks the helper, which keeps two kinds of answer:
-proved, and refuted by a counterexample. When Z3 gave up or ran out of time,
-nothing is kept.
+proved, and refuted by a counterexample. When Z3 gave up or ran out of time on
+something that must hold, nothing is kept. It is kept for an optional rewrite,
+which the compiler then leaves out again.
 
 The SHA-256 key of a question covers
 

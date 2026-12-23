@@ -6,7 +6,9 @@
 partial def proofCacheStart():u64:=let c:=put(163,newBytes(24));let d:=sys_Z3_get_version(c,c+4,c+8,c+12);objWrite(c,16)
 partial def proofCacheEnd():u64:=objWrite(newBytes(24),24)
 -- Ask before Z3 does any work. The question is the n bytes at s, in the scope
--- that follows the context (160), for logic m. The reply is 1 for proved, 2 for
--- refuted, and 0 for a question that the helper cannot answer.
-partial def proofAsk(s:u64,n:u64,m:u64):u64:=let h:=cell(163);let a:=cell(150)+cell(164);let b:=s-a;let c:=rtStore(h,b)+rtStore(h+8,n)+rtStore(h+16,m)+objWrite(h,24)+objWrite(a,b+n)+put(164,cell(160));if sys_read(1,h,1)!=1||byte(h,0)>2 then aC(0,"invalid proof cache reply")else let d:=byte(h,0);let e:=put(165,if d=0 then cell(165)+1 else if cell(165)=0 then 0 else cell(165)-1);d
-partial def proofTell(d:u64):u64:=let h:=setByte(cell(163),0,d);objWrite(cell(163),1)
+-- that follows the context (160), for logic m. The reply is 0 for a question that
+-- the helper cannot answer, else the answer of solve plus 1.
+partial def proofAsk(s:u64,n:u64,m:u64):u64:=let h:=cell(163);let a:=cell(150)+cell(164);let b:=s-a;let c:=rtStore(h,b)+rtStore(h+8,n)+rtStore(h+16,m)+objWrite(h,24)+objWrite(a,b+n)+put(164,cell(160));if sys_read(1,h,1)!=1||byte(h,0)>3 then aC(0,"invalid proof cache reply")else let d:=byte(h,0);let e:=put(165,if d=0 then cell(165)+1 else if cell(165)=0 then 0 else cell(165)-1);d
+-- "Unknown" (0) is worth keeping only for an optional rewrite (its command a starts
+-- with an option): skipping it again changes no verdict. An obligation is asked again.
+partial def proofTell(a:u64,d:u64):u64:=let h:=setByte(cell(163),0,if d=0&&byte(a,1)!=115 then 0 else d+1);objWrite(cell(163),1)
