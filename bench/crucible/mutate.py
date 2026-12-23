@@ -24,7 +24,8 @@ Then the program is built and runs the hidden cases:
   no effect  it runs, and every case is right (the edit changes nothing, or the cases miss it)
 
 Rust and Zig are built twice: with the fast settings of the contest, and with the checks a careful
-user would keep (overflow-checks=on, ReleaseSafe).
+user would keep (overflow-checks=on, ReleaseSafe). Fire and Blood have no such choice: Fire's proofs
+and Blood's overflow and bounds checks are also there in a release build.
 """
 from __future__ import annotations
 
@@ -43,7 +44,8 @@ import toolchains as tc
 from grade import cases, task_ids
 
 KINDS = ('limit', 'condition', 'sign', 'number', 'name')
-BUILDS = {'fire': ('fire',), 'rust': ('rust', 'rust+checks'), 'zig': ('zig', 'zig+checks'), 'go': ('go',)}
+BUILDS = {'fire': ('fire',), 'rust': ('rust', 'rust+checks'), 'zig': ('zig', 'zig+checks'), 'go': ('go',),
+          'blood': ('blood',)}
 CASE_TIMEOUT = 10.0
 
 SKIP = {
@@ -51,26 +53,30 @@ SKIP = {
     'rust': r"//[^\n]*|/\*.*?\*/|b?\"(?:\\.|[^\"\\])*\"|b?'(?:\\[^']+|[^'\\\n])'|#!?\[[^\n]*\]",
     'zig': r"//[^\n]*|\\\\[^\n]*|\"(?:\\.|[^\"\\\n])*\"|'(?:\\[^']+|[^'\\\n])'",
     'go': r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|`[^`]*`|'(?:\\[^']+|[^'\\\n])'",
+    'blood': r"//[^\n]*|\"(?:\\.|[^\"\\\n])*\"|'(?:\\[^']+|[^'\\\n])'|@\w+(?:\([^)\n]*\))?",
 }
 FUNCTION = {
     'fire': r'^(?:partial )?def ',
     'rust': r'^[ \t]*(?:pub )?(?:const |unsafe )*fn ',
     'zig': r'^[ \t]*(?:pub |inline )*fn ',
     'go': r'^func ',
+    'blood': r'^[ \t]*(?:pub |priv )?fn ',
 }
 DECLARED = {
     'fire': r'\blet (\w+)|[(,] ?(\w+):',
     'rust': r'\b(?:let|for)(?: mut)? (\w+)|[(,] ?(?:mut )?(\w+): |\|(\w+)\|',
     'zig': r'\b(?:const|var) (\w+)|[(,] ?(\w+): |\|\*?(\w+)\|',
     'go': r'(\w+)(?:, \w+)* := |\bvar (\w+)|[(,] ?(\w+) [\[\]*\w]+(?=[,)])',
+    'blood': r'\b(?:let|for)(?: mut)? (\w+)|[(,] ?(?:mut )?(\w+): |\|(\w+)\|',
 }
 UNKNOWN = {
     'fire': 'unknown variable',
     'rust': 'cannot find value',
     'zig': 'use of undeclared identifier',
     'go': 'undefined: ',
+    'blood': 'unbound_name',
 }
-EQUAL = {'fire': '=', 'rust': '==', 'zig': '==', 'go': '=='}
+EQUAL = {'fire': '=', 'rust': '==', 'zig': '==', 'go': '==', 'blood': '=='}
 
 
 def masked(lang: str, text: str) -> str:
@@ -123,6 +129,8 @@ def command(build: str, src: Path, out: Path) -> list[str]:
 def compile_(build: str, text: str, work: Path) -> tuple[Path | None, str]:
     src, exe = work / f"main.{tc.EXT[build.split('+')[0]]}", work / 'main'
     src.write_text(text)
+    if build == 'blood':
+        (work / 'package.blood').write_text(tc.BLOOD_PACKAGE)
     exe.unlink(missing_ok=True)
     try:
         r = subprocess.run(command(build, src, exe), cwd=work, capture_output=True, text=True, errors='replace', timeout=300)
