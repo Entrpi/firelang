@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import random
 import re
+import resource
 import shutil
 import subprocess
 import tempfile
@@ -105,6 +106,7 @@ def build_fixtures(root):
     (root / 'miss.txt').write_bytes(b'nothing interesting here\nsecond quiet line\n')
     (root / 'multi_a.txt').write_bytes(b'foo 1\nbar 2\nfoo 3\n')
     (root / 'multi_b.txt').write_bytes(b'baz 4\nfoo 5\n')
+    (root / 'nine.txt').write_bytes(b'foo bar\n\n')  # offsets have one digit, line numbers may need two
     (root / 'empty.txt').write_bytes(b'')
 
     sub = root / 'tree' / 'nested'
@@ -254,6 +256,39 @@ def build_block_fixtures(root):
         out = bytearray(b'needle here\n' * 9000)
         out[at] = 0
         (root / f'nul{at}.bin').write_bytes(out[:90000] if at < 90000 else out)
+    # a NUL byte at the very end
+    for name, data in (('word', b'c\0'), ('two', b'a\nb c\0'), ('nuls', b'c\0\0'), ('only', b'\0'), ('line', b'c\0\n')):
+        (root / f'nul_end_{name}.bin').write_bytes(data)
+    # Files with different lines at the same offsets, for what a grep remembers about an offset and a line.
+    x = 7
+    for k in range(4):
+        out = bytearray()
+        for _ in range(300):
+            for _ in range(k + 1 + x % 9):
+                x = (x * 1103515245 + 12345) % 2 ** 31
+                out.append(b'abcxy5'[(x >> 16) % 6])
+            out += b'\n'
+        (root / f'refs{k}.txt').write_bytes(out)
+    # Text in which one pattern has every byte of a very long line to try, and another matches it at the end.
+    x, words = 7, []
+    for _ in range(9000):
+        x = (x * 1103515245 + 12345) % 2 ** 31
+        words.append(b'abcdeffgh01'[(x >> 16) % 11:][:1] * (1 + (x >> 20) % 3) + b'xyz'[(x >> 18) % 3:][:1])
+    (root / 'refs_long.txt').write_bytes(b' '.join(words) + b' 7d needle\nshort 7d_ needle\n')
+    # what patterns with an odd syntax can match
+    (root / 'syntax.txt').write_bytes(
+        b'a\nb\nab\naa\nabab\n1\n12\n a_b 1-2\nA\nZ_z\n{\n}\na{\n{a}\n{ab} {b} x{a}\n{{\na{1}\n{1}\n1}\na{1,2,3}\na{x\n[a]\n(a)\n(\n)\n*)\n|\n'
+        b'*\n*a\na*\n+\n?\n^a$\n\\\nx\\\n2x\n-\n:\n=\n\n]\n`~\naaaa\nabaab ba\nd1 t\n')
+    # a pattern with more kinds of bytes than any text has
+    every = bytes(c for c in range(1, 256) if c != 10)
+    (root / 'patterns_bytes').write_bytes(every + b'\nq\n')
+    (root / 'every_byte.txt').write_bytes(b'q ' + every + b' q\n' + every[:200] + b'\n')
+    # Text in which one method after the other is the best: a hit in every line, in none, in each word, on
+    # lines of a few bytes, and a line that does not end for a long time.
+    plain = filler(210000)
+    (root / 'phases.txt').write_bytes(b''.join((
+        plain, b'THE NAME_7 OF Every HEADER (IS) eleven\n' * 6000, plain, b'a\n\nQ\n(b\n' * 24000, plain.replace(b'\n', b' ') + b'HEADER\n',
+        b'x' * 90 + b'\n' + b'never ever\n' * 20000, b'A b C d EF gh IJK lm NOPQ rs\n' * 7000, plain, b'LAST(')))
 
 
 def block_cases():
@@ -314,6 +349,42 @@ def block_cases():
     for at in (0, 63, 64, 98303, 98304):
         for args in (['-c', 'needle'], ['needle'], ['-a', '-n', 'needle'], ['-c', '-v', 'needle'], ['-c', 'here$'], ['-q', 'needle']):
             add([*args, f'nul{at}.bin'])
+    for name in ('word', 'two', 'nuls', 'only', 'line'):
+        for args in (['-c', '-w', ''], ['-w', ''], ['-c', ''], ['-c', '-v', 'x'], ['-c', 'c$'], ['-c', '-x', ''], ['-a', '-c', '-w', ''], ['-l', '-w', 'c']):
+            add([*args, f'nul_end_{name}.bin'])
+    refs = [r'\([a-c]\)[a-c]*\1$', '^b', 'b$', r'\(a\|b\)*c', r'a\|0']
+    for patterns in (refs, [r'\(a*\)b\1', '^b', '5', 'cc*a'], [r'\(a\)\1', r'\(a\|b\)*c', '5']):
+        for args in (['-c'], ['-n'], ['-c', '-v'], ['-o', '-b'], ['-i', '-c', '-x']):
+            add([*args, *(x for pattern in patterns for x in ('-e', pattern)), *(f'refs{k}.txt' for k in (0, 1, 2, 3, 1, 0))])
+    # GNU grep looks for a shorter word as if the line ended there
+    for tail in (b'h+/GNAT', b'h+//GNAT', b'h+///GNAT', b'h+a//GNAT h', b' ha-a/GNAT', b'ha-aa+aGNAT'):
+        for head in (b'', b't: ', b'h t:   '):
+            for pattern in (r't:|h[^ T]+\B', r't:|h[^ T]+\b', r't:|h[^ T]+', r'[!-~][^ ]+\B', r't:|h.*(\>|\B)', r'h|t:|h[^ T]+$'):
+                add(['-o', '-w', '-E', pattern], head + tail + b'\n')
+    for args in (['-o', '-b'], ['-c'], ['-n', '-x'], ['-o', '-i'], ['-o', '-w']):
+        add(['-a', *args, '-F', '-f', 'patterns_bytes', 'every_byte.txt'])
+    # The automaton of GNU grep, which selects the lines, and regcomp, which finds the matches in them, read some patterns differently.
+    ways = (['-c'], ['-o'], ['-o', '-b', '-i'], ['--color=always'], ['-o', '-w'], ['-n', '-v'])
+    for pattern in (r'{[a-z]+}', r'{', r'{{', r'({a)', r'(({a))', r'a|{b', r'^{a', r'{1}', r'{1}a', r'{1,2}a', r'{,2}', r'{}a', r'{,,x}', r'{2,1}', r'{x}', r'a{}', r'a{1,2,3}',
+                    r'a{,2,}', r'a{2,1}', r'a{x', r'a{x}', r'a{1', r'*a', r'**a', r'*{1}a', r'{1}*', r'(*a)', r'(*)', r'(*))', r'(^*)', r'(|*b)', r'a|*b', r'+|?', r'^*a', r'$+', r'\<*a',
+                    r'a^*b', r'a\b{1}', r'a$*|b', r'(a)\1{1}|{b'):
+        for args in ways:
+            add([*args, '-E', pattern, 'syntax.txt'])
+    for pattern in (r'a\>*', r'\(*a\)', r'*a', r'\{1\}', r'^*a', r'\<\{1\}', r'\+a', r'a\{,2\}', r'a\{x', r'a\{1,2,3\}', r'a\{\}'):
+        for args in ways:
+            add([*args, pattern, 'syntax.txt'])
+    for pattern in (r'[A-z]*', r'[a-Z]', r'[Z-a]', r'[_-b]', r'[^2-b]', r'[[-~]', r'[!-~]*', r'[B-b]', r'[X-_]', r'[^A-z]', r'\d', r'\a', r'\A', r'a\b', r'[[=a=]-z]', r'[[.a.]-c]', r'[a-[.c.]]'):
+        for args in (['-i'], ['-i', '-o'], ['-i', '-o', '-b', '-w'], ['-o'], ['-i', '--color=always']):
+            add([*args, pattern, 'syntax.txt'])
+    # a backslash that ends the last of several plain strings stands for itself
+    for patterns in (['2x', 'x\\'], ['x\\', '2x'], ['\\', '\\'], ['2x', '2x\\'], ['a*', 'x\\'], ['2x', '\\']):
+        for args in (['-c'], ['-o'], ['-i', '-E'], ['-w']):
+            add([*args, *(x for pattern in patterns for x in ('-e', pattern)), 'syntax.txt'])
+    # one pattern would take hours for this line, but another selects it
+    add(['-c', '-E', '-e', r'((\<|xy|\S[^ ]+))+.*[0-9]x*d_\2', '-e', 'needle', 'refs_long.txt'])
+    for pattern in ('$', '^', '^$', '^.{80,}$', '[A-Z]{5}', '[a-z_]+\\(', 'e[a-z]*e[a-z]*e', 'NAME|HEADER|never', 'NAME.*ele', 'ver$', '[A-Z]+_[0-9]', 'x', 'LAST|EF|Q'):
+        for args in (['-c'], ['-n'], ['-c', '-i'], ['-c', '-v'], ['-c', '-w'], ['-o', '-n', '-m', '40000']):
+            add([*args, '-E', pattern, 'phases.txt'])
     return cases
 
 
@@ -379,6 +450,7 @@ def more_cases():
         # Offsets, tabs, limits
         ['-b', 'foo', 'multi_a.txt'], ['-b', '-o', 'foo', 'sample.txt'], ['-b', '-n', '-H', 'needle', 'large.txt'],
         ['-T', 'foo', 'multi_a.txt', 'multi_b.txt'], ['-T', '-n', '-b', 'foo', 'multi_a.txt'], ['--initial-tab', 'foo', 'sample.txt'],
+        ['-T', '-b', 'foo', 'nine.txt'], ['-T', '-n', 'foo', 'nine.txt'], ['-T', '-n', '-b', 'foo', 'nine.txt'], ['-T', '-b', '-o', 'o', 'nine.txt'],
         ['-m', '0', 'foo', 'multi_a.txt'], ['-m', '2', '-c', 'foo', 'multi_a.txt'], ['-m', '1', '-A', '1', 'foo', 'multi_a.txt'],
         ['-m', '1', '-v', 'foo', 'multi_a.txt'], ['--max-count=2', '-o', 'foo', 'sample.txt'], ['-m', 'x', 'foo', 'multi_a.txt'],
         # Context
@@ -467,10 +539,35 @@ def more_cases():
     stdin = [
         (['-c', 'x'], b'x\ny\nx'), (['-H', 'x'], b'x\n'), (['--label=in', '-H', 'x'], b'x\n'), (['--label=in', '-c', 'x', '-', 'multi_a.txt'], b'x\n'),
         (['x'], b'a\0x\n'), (['-l', 'x'], b'x\n'), (['-n', 'x', '-'], b'q\n' * 100000 + b'x\n'), (['-f', '-', 'multi_a.txt'], b'bar\n'),
-        (['-r', 'x', '-'], b'x\n'), (['x', '-', '-'], b'x\n'), ([], b''), (['-E'], b''), (['-A', '1', 'x'], b'x\ny'),
+        (['-r', 'x', '-'], b'x\n'), (['x', '-', '-'], b'x\n'),
+        # a NUL byte that ends the input ends its last line: there is no empty line after it
+        (['-c', '-w', ''], b'foo bar\0'), (['-n', '-w', ''], b'a\nfoo\0'), (['-l', '-w', ''], b'foo\0'), (['-I', '-c', '-w', ''], b'foo\0'), (['-c', '-w', ''], b'\0a\n\0b\0'), ([], b''), (['-E'], b''), (['-A', '1', 'x'], b'x\ny'),
     ]
     cases += [('stdin: ' + ' '.join(args), args, data, False, True) for args, data in stdin]
     return cases
+
+
+def check_messages(ref_grep, candidate, work, env):
+    """What is said about wrong options and patterns."""
+    names = ('after-context', 'binary', 'binary-files', 'color', 'count', 'directories', 'exclude-dir', 'extended-regexp', 'files-with-matches', 'fixed-strings',
+             'include', 'invert-match', 'line-regexp', 'no-ignore-case', 'null-data', 'recursive', 'silent', 'text', 'word-regexp', 'nonsense')
+    cases = [[f'--{name[:n]}{end}', 'foo', 'multi_a.txt'] for name in names for n in (1, 2, 3, 6, len(name)) for end in ('', '=x')]
+    cases = [args for args in cases if not args[0].startswith(('--c', '--t'))]  # the usage message, --threads
+    cases += [['foo', f'--{name}'] for name in ('context', 'regexp', 'max-count', 'include')]
+    cases += [['-d', value, 'foo', 'multi_a.txt', 'proj'] for value in ('s', 'sk', 'skip', 'skipx', 'r', 're', 'rea', 'rec', '', 'Read')]
+    cases += [[kind, '-e', pattern, 'multi_a.txt'] for kind in ('-G', '-E', '-iE') for pattern in (
+        '[', '[^', '[]', '[^]', '[a', 'a[', '[a-', '[--', '[a-z-', '[[:', '[[:a', '[[:alpha:]', '[[:foo:]]', '[:alpha:]', '[[=', '[[=a=]', '[[=a=]-', '[[=ab=]]', '[[.a.]', '[[.a.]-', '[[.ab.]]',
+        '[[.ab.]', '[z-a]', '[a-[=b=]]', '[a-[=', '[a-[.b', '[a-[:alpha:]]', '\\', '(', ')', '\\(', '\\)', 'a{', 'a{1', 'a{}', 'a{1,2,3}', 'a{2,1}', 'a{99999}', 'a\\{', 'a\\{1', 'a\\{x', 'a\\{1,x',
+        'a\\{x\\}', 'a\\{2,1\\}', 'a\\{99999\\}', '\\1', '\\(a\\)\\2', '*{1}a', '**a')]
+    # every wrong pattern is named, but each only once, and none is warned about
+    cases += [['-E', *(x for pattern in patterns for x in ('-e', pattern)), 'multi_a.txt'] for patterns in (
+        ['[', 'a', '(', '[a'], ['*a', '(', '(', '*b'], ['*a', '*a', '*b'], ['[:space:]', '['], ['*a', '[:space:]', '*b'], ['a\\', '\\1'])]
+    for args in cases:
+        ref, cand = run_tool(ref_grep, args, work, env), run_tool(candidate, args, work, env)
+        want, got = ((run.returncode, run.stdout, messages(run.stderr)) for run in (ref, cand))
+        if want != got:
+            raise AssertionError(f'{args}: expected {want}, got {got}')
+    return len(cases)
 
 
 def check_redirected(ref_grep, candidate, work, env):
@@ -663,6 +760,7 @@ def run_suite(candidate):
                 if ref != cand:
                     raise AssertionError(f'stdin in pieces of {step} bytes, {args!r}: expected {str(ref)[:300]}, got {str(cand)[:300]}')
                 passed += 1
+            passed += check_messages(ref_grep, candidate, work, env)
             passed += check_redirected(ref_grep, candidate, work, env)
             passed += check_denied(ref_grep, candidate, root, env)
 
@@ -729,6 +827,11 @@ def build_tree(root):
         put(f'mixed/f{i}.txt', b'needle in small file %d\n' % i * (i % 7 + 1))
         if i % 40 == 20:
             put(f'mixed/large{i}.txt', b'eeeeeeee needle\n' * 20000)
+    # small results, then more output from one read than a thread can hold back
+    for i in range(6):
+        for j in range(12):
+            put(f'burst{i}/a-long-name-that-makes-the-output-larger-than-the-input-{j:02}.txt', b'needle %d %d\n' % (i, j) * 9)
+        put(f'burst{i}/{"b" * 200}.txt', b'needle\n' * 14000)
     put('last/z.txt', b'needle\n')
     os.symlink('nowhere', tree / 'many/dangling')
     os.symlink('..', tree / 'd1/up')
@@ -766,6 +869,76 @@ def on_terminal(argv, cwd, env):
     return child.wait(timeout=60), shown
 
 
+def check_long_paths(candidate, ref_grep, root, env):
+    """Whole paths that are longer than the system takes: only names relative to an open directory work."""
+    (root / 'long').mkdir()
+    here = os.open(root / 'long', os.O_RDONLY)
+    for level in range(60):
+        name = f'long{level}' + 'x' * 100
+        os.mkdir(name, dir_fd=here)
+        below = os.open(name, os.O_RDONLY, dir_fd=here)
+        os.close(here)
+        here = below
+        with os.fdopen(os.open('f', os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=here), 'wb') as out:
+            out.write(b'needle in level %d\n' % level)
+    os.close(here)
+    args = ['-r', '-n', 'needle', 'long']
+    want = subprocess.run([str(ref_grep), *args], cwd=root, env=env, capture_output=True, timeout=60)
+    for threads in THREADS:
+        argv = [str(candidate), *([] if threads is None else ['-j', threads]), *args]
+        got = subprocess.run(argv, cwd=root, env=env, capture_output=True, timeout=60)
+        if (got.returncode, got.stdout, got.stderr) != (want.returncode, want.stdout, want.stderr):
+            raise AssertionError(f'threads {threads}, long paths: exit {got.returncode}, '
+                                 f'{len(got.stdout)} of {len(want.stdout)} bytes, {got.stderr[-200:]!r}')
+    return len(THREADS)
+
+
+def check_limits(candidate, ref_grep, root, env):
+    """Few descriptors and little address space change nothing for any thread count."""
+    chains = root / 'chains'
+    for i in range(12):
+        path = chains / f'c{i}'
+        for level in range(45):
+            path = path / f'n{level}'
+            path.mkdir(parents=True)
+            for j in range(3):
+                (path / f'f{j}').write_bytes(b'needle %d %d %d\nnothing\n' % (i, level, j))
+    args = ['-r', '-n', 'needle', 'chains']
+    want = subprocess.run([str(ref_grep), *args], cwd=root, env=env, capture_output=True, timeout=60)
+    limits = [(resource.RLIMIT_NOFILE, n) for n in (20, 40, 64, 100, 256)]
+    if os.uname().sysname == 'Linux':  # which tells a process about the others in /proc/self/limits
+        limits += [(resource.RLIMIT_AS, n << 20) for n in (400, 700, 1000, 2000, 4000)]
+        limits += [(resource.RLIMIT_DATA, n << 20) for n in (400, 1000)]
+    passed = 0
+    for kind, value in limits:
+        for threads in (*THREADS, '40', '512'):
+            argv = [str(candidate), *([] if threads is None else ['-j', threads]), *args]
+            got = subprocess.run(argv, cwd=root, env=env, capture_output=True, timeout=60,
+                                 preexec_fn=lambda: resource.setrlimit(kind, (value, value)))
+            if (got.returncode, got.stdout, got.stderr) != (want.returncode, want.stdout, b''):
+                raise AssertionError(f'threads {threads}, limit {kind} of {value}: exit {got.returncode}, '
+                                     f'{len(got.stdout)} of {len(want.stdout)} bytes, {got.stderr[:200]!r}')
+            passed += 1
+    return passed
+
+
+def check_read_error(candidate, ref_grep, root, env):
+    """A file ends where a read brings nothing, not where one brings less than it could: the next one may fail."""
+    broken = root / 'tree/many/f7.txt'
+    strace = ['strace', '-f', '-qq', '-o', os.devnull, '-P', str(broken), '-e', 'inject=read:error=EIO:when=2+']
+    args = ['-r', '-c', 'no such text', 'tree/many']
+    if not shutil.which('strace') or subprocess.run([*strace, 'true'], capture_output=True).returncode != 0:
+        return 0
+    want = subprocess.run([*strace, str(ref_grep), *args], cwd=root, env=env, capture_output=True, timeout=60)
+    for threads in THREADS:
+        argv = [*strace, str(candidate), *([] if threads is None else ['-j', threads]), *args]
+        got = subprocess.run(argv, cwd=root, env=env, capture_output=True, timeout=60)
+        if (got.returncode, got.stdout) != (want.returncode, want.stdout) or messages(got.stderr) != messages(want.stderr):
+            raise AssertionError(f'threads {threads}, read error: exit {got.returncode}, {got.stderr[:200]!r}; '
+                                 f'expected {want.returncode}, {want.stderr[:200]!r}')
+    return len(THREADS)
+
+
 def check_threads(candidate, ref_grep, root, env):
     """Every thread count prints the same bytes, in the same order, and exits alike."""
     build_tree(root)
@@ -781,6 +954,7 @@ def check_threads(candidate, ref_grep, root, env):
         ('-l', ['-r', '-l', 'needle', 'tree']),
         ('-L', ['-r', '-L', 'needle', 'tree']),
         ('-l -Z', ['-r', '-l', '-Z', 'needle', 'tree']),
+        ('more lines than can be held back', ['-r', '-n', 'needle', *(f'tree/burst{i}' for i in range(6)), 'tree/many']),
         ('-c', ['-r', '-c', 'needle', 'tree']),
         ('-c -v', ['-r', '-c', '-v', 'needle', 'tree']),
         ('-n -b -H', ['-r', '-n', '-b', '-H', 'needle', 'tree']),
@@ -917,6 +1091,10 @@ def check_threads(candidate, ref_grep, root, env):
             expect(f'{args[:3]} {redirect}', threads, (got.returncode, got.stdout, len(got.stderr.splitlines())),
                    (want.returncode, want.stdout, len(want.stderr.splitlines())))
             passed += 1
+
+    passed += check_read_error(candidate, ref_grep, root, env)
+    passed += check_limits(candidate, ref_grep, root, env)
+    passed += check_long_paths(candidate, ref_grep, root, env)
 
     # a terminal gets the same bytes, line by line
     for args in (['-r', '-n', 'needle', 'tree/many', 'tree/d1', 'missing'], ['-r', '-l', 'needle', 'tree/many']):
