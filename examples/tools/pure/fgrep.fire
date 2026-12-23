@@ -45,8 +45,10 @@ def NAME_LO() : u64 := 851968
 def NAME_CAP() : u64 := 65000
 def MARK_LO() : u64 := 8388608
 def MARK_CAP() : u64 := 1048576
--- The input buffer: output staging, then a pad holding a line terminator, then data.
-def IO_LO() : u64 := 98368
+-- The input buffer: output staging, then a pad holding a line terminator, then data. Reads start at the
+-- beginning of a cache line, because the kernel copies faster to there and the scans load aligned blocks:
+-- the buffer is a large block of memory, which starts 16 bytes into a page.
+def IO_LO() : u64 := 98416
 -- Not a position; larger than any buffer offset.
 def NONE() : u64 := 4611686018427387904
 -- Largest length the runtime can represent.
@@ -5475,16 +5477,15 @@ def BLOCK() : u64 := 98304
 -- Bytes past the data that a scan may load.
 def PAD() : u64 := 96
 
--- Make room for the next read: move the bytes still needed to the front and grow for long lines. The read
--- then starts at the beginning of a cache line, as large blocks of memory start 16 bytes into a page: the
--- kernel copies faster to there, and the scans load aligned blocks.
+-- Make room for the next read: move the bytes still needed to the front, so that the read starts at the
+-- beginning of a cache line, and grow for long lines.
 partial def makeRoom(a: MutBytes, io: ByteBuf) : ByteBuf
   requires byteLen(a) >= AR()
 :=
   let keep := byteGet64(a, F_KEEP());
   let fill := byteGet64(a, F_FILL());
   let len := byteBufLen(io);
-  let to := IO_LO() + Bit.and(Bit.sub(48, Bit.sub(fill, keep)), 63);
+  let to := IO_LO() + Bit.and(Bit.sub(keep, fill), 63);
   if keep > to && fill <= len && len <= BIG() then (
     let l := if byteGet64(a, O_NUM()) != 0 then linesBefore(a, byteBufBytes(io), keep) else 0;
     let m := moveDown(byteBufMutBytes(io), keep, fill, to);
@@ -5914,10 +5915,10 @@ partial def readStart(a: MutBytes, io: ByteBuf, fd: u64) : ByteBuf uses [Io]
   requires byteLen(a) >= AR()
 :=
   let f := nothingRead(a);
-  if byteBufLen(io) < 303264 then io else
-  let n := readInto(a, fd, byteBufMut(io, 98368, 294976));
+  if byteBufLen(io) < 303312 then io else
+  let n := readInto(a, fd, byteBufMut(io, 98416, 295024));
   if n > 196608 then io else
-  let stop := 98368 + n;
+  let stop := 98416 + n;
   let short := n < 196608;
   let e := lastRead(a, short, n);
   let m := if n = 0 || !short || byteGet64(a, F_WHOLE()) = 2 then 0 else readInto(a, fd, byteBufMut(io, stop, stop + 8192));
@@ -6834,8 +6835,7 @@ partial def launch(a0: ByteBuf, log: Bytes, pats: Bytes, skipFirst: bool, count:
   let b6 := putLimits(put(b5, SH_ARENA(), arena), files, threads);
   -- block 0 is not used: 0 stands for no block
   let b7 := put(put(b6, SH_TOP(), 1), SH_SPARE(), if threads > 1 then BLOCKS() - 1 else 0);
-  let d := byteBufDrop(a0);
-  if len(b7) < 1024 then (let x := drop(b7); 2) else
+  if len(b7) < 1024 then (let d := byteBufDrop(a0); let x := drop(b7); 2) else
   let r1 := parFor(b7, 1, lane, 1);
   let more := word(borrow(r1), SH_GO()) != 0;
   let r2 := if more then runGroup(r1) else r1;
@@ -6844,6 +6844,8 @@ partial def launch(a0: ByteBuf, log: Bytes, pats: Bytes, skipFirst: bool, count:
   let any := word(borrow(r2), SH_ANY()) != 0;
   let bad := word(borrow(r2), SH_ERR()) != 0;
   let x := drop(r2);
+  -- not before: glibc would then place blocks of up to this size where they do not start in a page as IO_LO says
+  let d := byteBufDrop(a0);
   if halt = 2 || !ran then (let s := say(lit("memory exhausted\n")); 2)
   else if bad && !(any && quiet) then 2 else if any then 0 else 1
 
