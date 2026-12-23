@@ -267,6 +267,11 @@ uint64_t fire_os_fstatat(uint64_t dirfd, const FireBytes *path, FireStat *out, u
     if (parse_dirfd(dirfd, &dfd) || (flags & ~(uint64_t)FIRE_AT_SYMLINK_NOFOLLOW) || path_to_cstr(path, name)) return finish_stat(FIRE_OS_ERR_INVALID, &st, out);
     return finish_stat(fstatat(dfd, name, &st, flags ? AT_SYMLINK_NOFOLLOW : 0) ? map_errno(errno) : 0, &st, out);
 }
+uint64_t fire_os_faccessat(uint64_t dirfd, const FireBytes *path, uint64_t access) {
+    char name[4096]; int dfd = 0, ask = (access & FIRE_ACCESS_READ ? R_OK : 0) | (access & FIRE_ACCESS_WRITE ? W_OK : 0) | (access & FIRE_ACCESS_EXECUTE ? X_OK : 0);
+    if (parse_dirfd(dirfd, &dfd) || access > 7 || path_to_cstr(path, name)) return FIRE_OS_ERR_INVALID;
+    return faccessat(dfd, name, ask, AT_EACCESS) ? map_errno(errno) : 0;
+}
 uint64_t fire_os_lstat(const FireBytes *p, FireStat *out) { return fire_os_fstatat(FIRE_OS_AT_FDCWD, p, out, FIRE_AT_SYMLINK_NOFOLLOW); }
 uint64_t fire_os_isatty(uint64_t fd) { return fd <= INT_MAX && isatty((int)fd) == 1; }
 

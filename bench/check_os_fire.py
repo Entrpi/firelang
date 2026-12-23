@@ -680,6 +680,9 @@ NEGATIVE_CASES = [
      'def main() : u64 := let b := byteBuf(0); try Io.getcwd(mutBuf(b)) catch Io.Invalid then 0 catch Io.Failure then 0',
      'requires uses [Io]'),
     ('Io.now missing cap', 'def main() : u64 := Io.now()', 'requires uses [Io]'),
+    ('Io.faccessat missing cap',
+     'def main() : u64 := try Io.faccessat(0, lit("x"), 1) catch Io.Missing then 1 catch Io.Denied then 1 catch Io.Invalid then 1 catch Io.Failure then 1',
+     'requires uses [Io]'),
     ('Cli.environ missing cap',
      'def main() : u64 := let b := byteBuf(0); Cli.environ(mutBuf(b))',
      'requires uses [Cli]'),
@@ -811,7 +814,14 @@ def test_linux_cross_builds(work):
     return True
 
 
-WAVE3A_PROGRAM = r'''def writeOut(s: Bytes) : u64 uses [Io] :=
+WAVE3A_PROGRAM = r'''def access(dir: u64, path: Bytes, what: u64) : u64 uses [Io] :=
+  try Io.faccessat(dir, path, what)
+  catch Io.Missing then 9
+  catch Io.Denied then 10
+  catch Io.Invalid then 11
+  catch Io.Failure then 12
+
+def writeOut(s: Bytes) : u64 uses [Io] :=
   let wr := try Io.write(Io.stdout, s)
             catch Io.Denied then 0
             catch Io.Invalid then 0
@@ -995,7 +1005,16 @@ partial def main() : u64 uses [Cli, Io, Dir] :=
   let me := try Io.lstat(lit("mapped.txt"), mutStat(made))
             catch Io.Missing then 21 catch Io.Denied then 21 catch Io.Invalid then 21 catch Io.Failure then 21;
   let now := Io.now();
-  if now < statMtime(made) || now - statMtime(made) > 86400 then 22 else 0
+  if now < statMtime(made) || now - statMtime(made) > 86400 then 22 else
+
+  -- Read and write, but not run; search a directory; a link leads to its target; nothing there; no such question.
+  let name := lit("mapped.txt");
+  if access(Io.cwd, name, 0) != 0 || access(Io.cwd, name, 6) != 0 || access(Io.cwd, name, 1) != 10 || access(Io.cwd, name, 7) != 10 then 23 else
+  if access(Io.cwd, lit("."), 1) != 0 || access(Io.cwd, lit("../w3a_link"), 4) != 0 || access(Io.cwd, lit("../w3a_link"), 1) != 10 then 24 else
+  if access(Io.cwd, lit("gone"), 4) != 9 || access(Io.cwd, name, 8) != 11 || access(99999999999, name, 4) != 11 then 25 else
+  let here := try Io.open(lit("."), Io.O_RDONLY, 0)
+              catch Io.Missing then 99999999999 catch Io.Denied then 99999999999 catch Io.Invalid then 99999999999 catch Io.Failure then 99999999999;
+  if access(here, name, 6) != 0 || access(here, name, 1) != 10 then 26 else 0
 '''
 
 
@@ -1003,6 +1022,8 @@ def test_wave3a(work):
     wdir = work / 'w3a_sandbox'
     wdir.mkdir()
     (wdir / 'mapped.txt').write_bytes(b'hello-world')
+    (wdir / 'mapped.txt').chmod(0o644)
+    (work / 'w3a_link').symlink_to('w3a_sandbox/mapped.txt')
 
     def check_w3a(exe, prefix):
         # `arch` on macOS adds a variable of its own, so set the environment after it.
@@ -1024,6 +1045,7 @@ def test_wave3a(work):
     assert 'fire_os_dir_readnames [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'fire_os_environ [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'fire_os_now [standard: runtime/os.c]' in ax.stdout, ax.stdout
+    assert 'fire_os_faccessat [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'non_standard_symbols: none\n' in ax.stdout, ax.stdout
     # Pure inline ByteBuf + Float.* should emit no fire_f64_* / inline fire_os_buf_* calls
     pure_inl = work / 'pure_inl.fire'

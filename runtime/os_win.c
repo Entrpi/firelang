@@ -336,6 +336,10 @@ uint64_t fire_os_fstatat(uint64_t d, const FireBytes *p, FireStat *out, uint64_t
     DWORD err = GetLastError(); free(w);
     return h == INVALID_HANDLE_VALUE ? winerr(err) : stat_handle(h, out);
 }
+uint64_t fire_os_faccessat(uint64_t d, const FireBytes *p, uint64_t access) { /* as far as the mode tells */
+    FireStat st; uint64_t err = access > 7 ? FIRE_OS_ERR_INVALID : fire_os_fstatat(d, p, &st, 0);
+    return err ? err : access & ~(st.mode >> 6) ? FIRE_OS_ERR_DENIED : 0;
+}
 uint64_t fire_os_lstat(const FireBytes *p, FireStat *out) { return fire_os_fstatat(FIRE_OS_AT_FDCWD, p, out, FIRE_AT_SYMLINK_NOFOLLOW); }
 uint64_t fire_os_cpus(void) { DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS); return n ? n : 1; }
 uint64_t fire_os_now(void) { return (uint64_t)time(NULL); }

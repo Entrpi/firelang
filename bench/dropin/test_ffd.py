@@ -736,6 +736,20 @@ def thread_suite(candidate, ref_fd, base):
             path.chmod(mode)
         for args in ROOT_CASES if recent else ():
             check(args, place, counts=(['-j1'], ['-j4']), wants=someone, **someone)
+        # Whether this user may run a file or search a directory: more bits than those of the mode decide.
+        place = base / 'access'
+        for number, mode in enumerate((0o100, 0o010, 0o001, 0o111, 0o500, 0o600, 0o644) * 2):
+            write(place / f'file{number}-{mode:o}', 'x' * (number % 3))
+            (place / f'dir{number}-{mode:o}').mkdir()
+            os.symlink(f'file{number}-{mode:o}', place / f'link{number}')
+            for path in (place / f'file{number}-{mode:o}', place / f'dir{number}-{mode:o}'):
+                if someone:
+                    os.chown(path, 65534 if number < 7 else 0, 65534)
+                path.chmod(mode)
+                shut.append(path)
+        os.symlink('missing', place / 'link')
+        for args in (['x'], ['x', 'd'], ['x', 'l'], ['x', 'e'], ['x', 'e', 'd', 'l'], ['x', '-S-1b'], ['x', '--changed-within=1d'], ['x', '-L'], ['x', 'd', 'l', '-L']):
+            check(['-u', *(f'-t{x}' if len(x) == 1 else x for x in args)], place, counts=(['-j1'], ['-j4']), wants=someone, **someone)
     finally:
         for path in shut:
             path.chmod(0o755)

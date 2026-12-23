@@ -329,6 +329,17 @@ static void test_io_and_stat(const char *root) {
     expect_err(fire_os_pread(0, &mslice, (uint64_t)INT64_MAX + 1), FIRE_OS_ERR_INVALID);
     CHECK(fire_os_fstatat(FIRE_OS_AT_FDCWD, &fb_file, &st_at, 99) == FIRE_OS_ERR_INVALID);
 
+    /* faccessat: a file of mode 0644, a link to it, a directory, and the bits that belong to others */
+    const uint64_t rw = FIRE_ACCESS_READ | FIRE_ACCESS_WRITE, x = FIRE_ACCESS_EXECUTE;
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, rw) == 0 && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, 0) == 0);
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, x) == FIRE_OS_ERR_DENIED);
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_sym, x) == FIRE_OS_ERR_DENIED && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_sym, rw) == 0);
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_sub, x) == 0);
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_huge, x) == FIRE_OS_ERR_INVALID && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, 8) == FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_faccessat(1ULL << 40, &fb_file, x) == FIRE_OS_ERR_INVALID);
+    CHECK(chmod(p_file, 0010) == 0 && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, x) == (geteuid() ? FIRE_OS_ERR_DENIED : 0));
+    CHECK(chmod(p_file, 0100) == 0 && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, x) == 0 && chmod(p_file, 0644) == 0);
+
     if (geteuid() != 0) {
         FireBytes fb_den = cbytes(p_denied);
         uint64_t df = expect_ok(fire_os_open(&fb_den, FIRE_O_WRONLY | FIRE_O_CREAT, 0000));
