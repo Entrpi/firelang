@@ -15,6 +15,7 @@ went wrong, with the same function written in C:
   everything that is still needed after a call in an arm of an `if` (both)
   a word of a slice that was loaded once, before the length test, and kept over calls (x64)
   the word a loop remembers for an offset, after a store to the same offset (ARM64)
+  a length test of `let o := i * 8` whose let stays in the register of i (ARM64)
 The general_* programs call a function on every round, so they are compiled by the
 general path: operands in their homes, their order, and the parameters of the next round.
 SHAPES are loops with seven words, three slices and masks in every position of a
@@ -661,6 +662,60 @@ partial def go(m: MutBytes, n: u64, x: u64, acc: u64, s: u64) : u64 :=
     if (s) { x ^= v; acc = acc * 7 + u; } else { x += u; acc = acc * 31 + v; }
   }
   return acc + x;'''),
+    # o may stay in the register of i for the accesses, but the length test is about i * 8.
+    'scaled_let_bound': (f'''
+partial def go(b: Bytes, n: u64, i: u64, acc: u64) : u64 :=
+  if n = 0 || byteLen(b) < 8 then Bit.add(acc, i) else
+  let o := Bit.mul(i, 8);
+  if o > byteLen(b) - 8 then go(b, n - 1, Bit.shr(i, 2), Bit.add(Bit.mul(acc, 31), 7))
+  else go(b, n - 1, Bit.add(i, 1), Bit.add(Bit.mul(acc, 31), byteGet64(b, o)))
+{MAIN}Bit.add(go(b, n, Bit.and(q, 63), 1), go(b, n, Bit.shl(p, 60), 2))''', '''
+  u64 r = 0;
+  for (u64 k = 0; k < 2; k++) {
+    u64 i = k ? p << 60 : q & 63, acc = k + 1;
+    for (u64 c = b->n < 8 ? 0 : n; c; c--) if (i * 8 > b->n - 8) { acc = acc * 31 + 7; i >>= 2; } else acc = acc * 31 + load(b, i++ * 8);
+    r += acc + i;
+  }
+  return r;'''),
+    # Neither the test of another slice nor its other arm says anything about o and b.
+    'scaled_let_other_bound': (f'''
+partial def go(a: Bytes, b: Bytes, n: u64, i: u64, acc: u64) : u64 :=
+  if n = 0 || byteLen(a) < 8 || byteLen(b) < 8 then Bit.add(acc, i) else
+  if i > (byteLen(a) - 8) / 8 then (let o := Bit.mul(i, 8);
+  if o > byteLen(b) - 8 || acc = 77 then go(a, b, n - 1, Bit.shr(i, 2), Bit.add(Bit.mul(acc, 31), 7))
+  else go(a, b, n - 1, Bit.add(i, 1), Bit.add(Bit.mul(acc, 31), byteGet64(b, o)))) else
+  let o := Bit.mul(i, 8);
+  if o > byteLen(b) - 8 || acc = 78 then go(a, b, n - 1, Bit.add(i, 3), Bit.add(Bit.mul(acc, 31), byteGet64(a, o)))
+  else go(a, b, n - 1, Bit.add(i, 1), Bit.add(Bit.mul(acc, 7), byteGet64(b, o)))
+{MAIN}go(a, b, n, Bit.and(q, 31), 1)''', '''
+  u64 i = q & 31, acc = 1;
+  for (u64 c = a->n < 8 || b->n < 8 ? 0 : n; c; c--)
+    if (i > (a->n - 8) / 8) {
+      if (i * 8 > b->n - 8 || acc == 77) { acc = acc * 31 + 7; i >>= 2; } else acc = acc * 31 + load(b, i++ * 8);
+    } else if (i * 8 > b->n - 8 || acc == 78) { acc = acc * 31 + load(a, i * 8); i += 3; } else acc = acc * 7 + load(b, i++ * 8);
+  return acc + i;'''),
+    # A reader that does not scale: o needs a register of its own.
+    'scaled_let_read': (f'''
+partial def go(b: Bytes, n: u64, i: u64, acc: u64) : u64 :=
+  if n = 0 || byteLen(b) < 8 then acc else
+  let o := Bit.mul(i, 8);
+  if o > byteLen(b) - 8 then go(b, n - 1, Bit.shr(i, 1), Bit.add(Bit.mul(acc, 31), o))
+  else go(b, n - 1, Bit.add(i, 1), Bit.add(Bit.mul(acc, 31), byteGet64(b, o)))
+{MAIN}go(b, n, Bit.and(q, 63), 1)''', '''
+  u64 i = q & 63, acc = 1;
+  for (; n && b->n >= 8; n--) if (i * 8 > b->n - 8) { acc = acc * 31 + i * 8; i >>= 1; } else acc = acc * 31 + load(b, i++ * 8);
+  return acc;'''),
+    # o does not change: it is computed once in front of the loop, in a register of its own.
+    'scaled_let_hoisted': (f'''
+partial def go(b: Bytes, i: u64, n: u64, acc: u64) : u64 :=
+  let o := Bit.shl(i, 3);
+  if n = 0 || byteLen(b) < 8 then acc else
+  if o > byteLen(b) - 8 then go(b, i, n - 1, Bit.add(Bit.mul(acc, 3), 1))
+  else go(b, i, n - 1, Bit.add(Bit.mul(acc, 3), byteGet64(b, o)))
+{MAIN}go(b, Bit.and(q, 31), n, 1)''', '''
+  u64 i = q & 31, acc = 1;
+  for (; n && b->n >= 8; n--) acc = acc * 3 + (i * 8 > b->n - 8 ? 1 : load(b, i * 8));
+  return acc;'''),
     # Every parameter of the next round is needed by one that is computed later.
     'general_rotate': (f'''{FAR}
 partial def go(n: u64, x: u64, y: u64, z: u64, w: u64) : u64 :=
@@ -1012,6 +1067,11 @@ MUTATIONS = [
     ('loop.fire', 'let v:=if cell(229)<16 then 16 else cell(229);', 'let v:=1;', 'linux-arm64', 'mask_parked'),
     ('loop.fire', 'let v:=if cell(229)<16 then 16 else cell(229);', 'let v:=0;', 'linux-arm64', 'mask_in_float_index'),
     ('loop.fire', 'if cell(185)=g+1 then put(185,0)else 0;let m', 'if(!c||w!=8)&&cell(185)=g+1 then put(185,0)else 0;let m', 'linux-arm64', 'store_after_load'),
+    ('loop.fire', 'else if q!=0&&cell(o+13)=qG(q)then', 'else if false then', 'linux-arm64', 'scaled_let_bound'),
+    ('loop.fire', 'else if q!=0&&cell(o+13)=qG(q)then', 'else if q!=0 then', 'linux-arm64', 'scaled_let_hoisted'),
+    # An earlier `i > (byteLen(s) - 8) / 8` taken as an answer to the test of o.
+    ('loop.fire', '(lCi(e)&&lCe(e,cell(168)))||', '(lCi(e)&&lCe(e,cell(168)))||(let a:=lOb(e);let q:=if a=0 then 0 else lRB(a);q!=0&&cell(166)=qG(q)+1)||', 'linux-arm64', 'scaled_let_other_bound'),
+    ('loop.fire', '||lRr(cell(e+3),e)then 0 else i', ' then 0 else i', 'linux-arm64', 'scaled_let_read'),
     ('loop.fire', 'if cell(215)=e then r else let mv', 'if cell(215)!=0 then r else let mv', 'linux-arm64', 'store_in_value'),
     ('loop.fire', 'if cell(215)=e then r else let mv', 'if cell(215)!=0 then r else let mv', 'linux-arm64', 'store_in_index'),
     ('bytebuf.fire', 'if b>3 then 0 else if e>=32 then b else if f>=32 then b-1 else b-2', '0', 'linux-arm64', 'multiply_sub'),
