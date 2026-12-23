@@ -624,6 +624,11 @@ def check_changes(agree):
         for text in [b'null', b'{}', b'[]', b'[1,[2]]', b'{"a":null,"b":[]}', b'{"a":[{"b":1},{"b":[2]},3]}', b'{"a":{"b":{"c":{}}}}', b'7', b'"s"']:
             agree('change', ['-c', program], text)
             passed += 1
+    values = ['-2', '-2.5', '-3', '-1e300', '-0', '0', '0.0', '2', '2.5', '3', '1e300', '-1e-320', '100000000000000000001', '-100000000000000000001', 'null', 'false', '"-2"', '[]', '{}']
+    for constant in values:
+        tests = ', '.join(f'. {test} {constant}, {constant} {test} .' for test in ['<', '<=', '>', '>=', '==', '!='])
+        agree('comparison', ['-c', f'[{tests}, . < nan, . > nan, nan < ., . == nan]'], '\n'.join(values).encode())
+        passed += 1
     return passed
 
 
@@ -633,6 +638,75 @@ def broken(rng, text):
     piece = rng.choice([b'', b'', b'"', b'\\', b',', b':', b'{', b'}', b'[', b']', b'\0', b'\x1f', b'\n', b'\x80', b'\xc3', b'\xe2\x82', b'\xf0\x9f', b'\xed\xa0\x80', b'\xc0\xaf',
                         b'\xf4\x90\x80\x80', b'\\u', b'\\ud800', b'\\udc00', b'\\x', b'0', b'-', b'.', b'e', b'nul', b'tru', b' 1', b'//'])
     return text[:at] + piece + text[at + rng.choice([0, 1, 1, 2]):]
+
+
+# Programs that use parts of the elements of an array. `element` is a filter for
+# one element, `whole` one for the array.
+ELEMENT = ['.a', '.b', '.c', '.a.b', '.a?', '.b.c?', '.a[0]?', '.', 'length?', 'type', '.a, .b', '.a // .b', '[.a, .b]', '{a, x: .b}', '.c | not', 'select(.a)', '.a == 1', '.d | length?', 'empty',
+           '(.a | objects | .b)', '.["k9"]', 'if .a then .b else .c end', '.a as $q | [$q, .b]', 'try error(.a) catch .', '.a | tostring', '(.a, .c)?', '.b | arrays | .[0]', '.a | .[1:]?', '[.a] | .[0] | .b?',
+           'first(.a, .b)', '.a[]?', '(.b | keys?)', '(.a | has("b"))?']
+WHOLE = ['map(E)', '[.[] | E]', 'length', '.[N] | E', '.[R] | W', 'sort_by(E) | W', 'group_by(E) | map(W)', 'group_by(E) | map(map(E))', 'group_by(E) | .[N] | W', 'unique_by(E) | W', 'min_by(E) | E', 'max_by(E) | E',
+         'map(select(E)) | W', 'map(E) | W', '.[] | E', 'first | E', 'last | E', '. as $x | $x[0] | E', '. as $x | [$x[1:][] | E], ($x | length)', 'reduce .[] as $x ([]; . + [$x | E])',
+         'reduce .[] as $x ([]; [., ($x | E)]) | W', 'reduce .[] as $x (0; . + 1)', '[foreach .[] as $x (0; . + 1; [., ($x | E)])] | W', '[limit(2; .[])] | W', '[., .] | .[1] | W', '[.] | .[0] | W',
+         'if length > 2 then map(E) else . end | W', '(map(E) // .) | W', 'any(.[]; E)', 'all(E)', 'keys', 'to_entries | length', 'map([., 1]) | map(.[0] | E)', '[.[] | [., E]] | sort_by(.[1]) | map(.[0] | E)',
+         '[.[0], .[1]] | W', '. as $x | [empty] | map(E), ($x | W)', 'label $o | .[] | E, break $o', '(.[0], .[1]) | E', '. as [$p, $q] | [$p, $q] | W', 'map(E) | add', 'map(E) | unique', '[.[] | E] | min, max',
+         'map(.a = N) | W', 'map(del(.a)) | W', '.[0].a |= N | W', 'def z: E; map(z) | W', 'def z(q): map(q); z(E) | W', '[range(length) as $i | .[$i] | E]', 'flatten | W', 'reverse | W', 'map([E]) | W', '.[R] | .[N] | E',
+         'sort_by(E) | .[N] | E', 'unique_by(E) | .[R] | .[N] | E', '.[N], .[N] | E']
+
+
+def part_program(rng, depth=0):
+    text = rng.choice(WHOLE)
+    if depth > 2:
+        text = text.replace('W', 'length')
+    pieces = {'E': lambda: rng.choice(ELEMENT), 'N': lambda: rng.choice(['0', '1', '-1', '-2', '7']), 'R': lambda: rng.choice(['1:', '0:2', '-2:', ':3', ':-1']), 'W': lambda: '(' + part_program(rng, depth + 1) + ')'}
+    return re.sub(r'(?<![\w$])[ENRW](?!\w)', lambda piece: pieces[piece.group()](), text)
+
+
+def check_parts(agree):
+    """Programs that use parts of long arrays, or of many documents read as one."""
+    rng, passed = random.Random(4104), 0
+    for _ in range(160):
+        programs = [part_program(rng) for _ in range(5)]
+        documents = ['{' + ','.join(f'"{key}":{update_text(rng, 1)}' for key in rng.sample(['a', 'b', 'c', 'd', 'k9'], rng.randrange(1, 6))) + '}' if rng.random() < 0.8 else update_text(rng)
+                     for _ in range(rng.choice([0, 1, 2, 3, 5, 8, 20]))]
+        for program in programs:
+            agree('parts of documents', ['-sc', program], '\n'.join(documents).encode())
+        agree('parts of documents', ['-sc', ', '.join(f'({program})' for program in programs[:2])], '\n'.join(documents).encode())
+        passed += 6
+
+    def gap():
+        return rng.choice(['', '', '', ' ', '\n', '\n  ', ' \t'])
+    for _ in range(40):
+        elements = [record_text(rng) if rng.random() < 0.8 else rng.choice(['1', 'null', '"x"', '[]', '[1,[2]]', '-1.50', '{}', '[' + record_text(rng, 0) + ']']) for _ in range(rng.choice([600, 1500, 4000]))]
+        if rng.random() < 0.15:
+            elements[rng.randrange(len(elements))] = '"' + 'y' * rng.choice([100000, 200000, 500000]) + '"'
+        text = (gap() + '[' + gap() + ''.join(element + gap() + (',' if i + 1 < len(elements) else '') + gap() for i, element in enumerate(elements)) + ']' + gap()).encode()
+        if rng.random() < 0.4:
+            at = rng.randrange(len(text))
+            text = text[:at] + rng.choice([b'', b'"', b'\\', b',', b':', b'{', b'}', b'[', b']', b'\0', b'\x80', b' 1', b'1', b',]', b'[[' * 200, b'{"a":' * 100, b'[1]']) + text[at + rng.choice([0, 1, 1, 2]):]
+        elif rng.random() < 0.2:
+            text = text[:rng.randrange(len(text))]
+        if rng.random() < 0.4:
+            text += rng.choice([b'\n{"a":1}', b'\n[1,{"a":2}]\n[3]', b' 7', text, b']', b',', b'x'])
+        for _ in range(4):
+            agree('long array', [rng.choice(['-c', '-c', '-r', '-ec']), part_program(rng)], text)
+            passed += 1
+        agree('long array', ['-c', rng.choice(['.[] | .a?', '[.[] | .a? | numbers] | add', 'map(type) | group_by(.) | map([.[0], length])', '.foo', '.[100:110] | length', 'input', '[., input] | length',
+                                               'input_line_number', '[paths(type == "number")] | length', '.a.b?'])], text)
+        passed += 1
+    # where jq is after the last value: a line end after it keeps the file open
+    for body in (b'[1,2]', b'7', b'[' + b','.join([b'{"a":1}'] * 9000) + b']', b'[\n' + b',\n'.join([b'{"a":1}'] * 20000) + b'\n]'):
+        for end in (b'', b'\n', b'\n\n', b' ', b'\n ', b' \n', b' \n \t', b'\n3', b' 3 ', b'\n[4]\n '):
+            for program in ('[., input] | length', '([inputs] | length), input_line_number, input_filename', 'input, error("x")', '[., input] | error("x")'):
+                agree('end of the input', ['-c', program], body + end)
+                passed += 1
+    for deep in (254, 255, 256, 257):
+        for nested in ('[' * deep + ']' * deep, '{"a":' * (deep // 2) + '[]' + '}' * (deep // 2)):
+            for before in (0, 3, 3000):
+                filler = '{"a":1,"bcd":[1,2,3,4,5,6]}'
+                agree('depth', ['-c', 'map(.a?) | length'], ('[' + ','.join([filler] * before + [nested] + [filler] * 5000) + ']').encode())
+                passed += 1
+    return passed
 
 
 def check_records(agree, work):
@@ -961,6 +1035,7 @@ def run_suite(candidate):
 
         passed += check_records(agree, work)
         passed += check_changes(agree)
+        passed += check_parts(agree)
 
         rng = random.Random(4099)
         for _ in range(400):
