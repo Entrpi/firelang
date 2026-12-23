@@ -234,6 +234,8 @@ On macOS, native `fire build` can skip an unchanged build. It checks SHA-256 fin
 
 To compare warm builds with Cargo and Zig 0.17, run `python3 bench/builds.py --functions 1 32 --rounds 6` on macOS. It times no-ops separately from changing one function's result and runs each output outside the timer. These are small, single-file programs; the timings do not measure per-function compilation or equivalent compiler guarantees.
 
+`Files.*`, `#eval tools.*`, `F32.f16Bits` and the `Store` checksum and base64 calls link checked Fire code that comes with the compiler. In a source checkout on macOS or Linux, its proofs run for the first program that needs it, and the finished archive stays in the same private cache. Its SHA-256 key covers the sources, the compiler and solver, the options and the C toolchain. `FIRE_CACHE=0` proves it each time.
+
 On Linux or macOS:
 
 ```sh
