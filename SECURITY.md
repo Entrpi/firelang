@@ -198,8 +198,9 @@ A miscompile is a program that `fire check` accepts, rightly, and that the compi
 | ARM64 | The jump back to an inner loop skipped `j * 56`, which only a step of 1 kept up to date | Wrong result, reads and writes at the wrong place |
 | x86-64 | After `let b := a` for a floating-point `a`, the register of both was free as soon as `a` was not used any more | Wrong result |
 | x86-64, ARM64 | `a + b * c` in floating point was rounded once, which the checker does not know | Wrong last digit; code that was proved dead could run |
+| ARM64 | A loop with five parameters, three of them buffers: the register with the address of the third was also given the constant 1 | Crash, reads outside the buffer |
 
-All are fixed on the development branch. `bench/check_miscompiled.py` runs 84 programs that were wrong. `bench/check_x64_miscompiles.py`, `bench/check_x64_peephole.py`, `bench/fuzz_regloop.py`, `bench/fuzz_loops.py` and `bench/fuzz_float.py` look for new ones with random programs. `.github/workflows/codegen.yml` runs them on x86-64 and ARM64 Linux.
+All are fixed on the development branch. `bench/check_miscompiled.py` runs 85 programs that were wrong. `bench/check_x64_miscompiles.py`, `bench/check_x64_peephole.py`, `bench/fuzz_regloop.py`, `bench/fuzz_loops.py` and `bench/fuzz_float.py` look for new ones with random programs. `.github/workflows/codegen.yml` runs them on x86-64 and ARM64 Linux.
 
 In December 2026, `fuzz_loops.py` ran 2,000 random loops through 0.0.3.12 on each processor, using only what that version accepts: 73 were wrong on x86-64 and 64 on ARM64. The development version then got none of 38,400 wrong on either. After that the fuzzer learned more kinds of loops (32-bit remainders, reads in the call that moves a buffer, more values than registers) and found two more faults on x86-64, both also in 0.0.3.12. Since they were fixed, none of 24,000 has been wrong on either.
 
