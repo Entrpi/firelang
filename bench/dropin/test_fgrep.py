@@ -1087,10 +1087,13 @@ def check_read_error(candidate, ref_grep, root, env):
         disk = os.major(place.stat().st_dev) != 0
         for i in range(40):
             (place / f'f{i}').write_bytes(b'0123456789abcde\n' * (32 * (i % 5)) + b'an end\n' * (i % 3))
-        for size in (512, 4096, 36864, 200704, 1 << 20):
+        for size in (512, 4096, 36864, 200704, 397312, 1 << 20):
             (place / f'blocks{size}').write_bytes(b'0123456789abcde\n' * (size // 16))
         # which read of which file fails first: the last one, which brings nothing, or one in the middle
-        trials = [('f3', 2), ('blocks512', 2), ('blocks4096', 2), ('blocks36864', 2), ('blocks200704', 3), ('blocks1048576', 2)]
+        trials = [('f3', 2), ('blocks512', 2), ('blocks4096', 2), ('blocks36864', 2), ('blocks200704', 2), ('blocks397312', 3),
+                  ('blocks1048576', 2)]
+        if b'\xb7\0' not in machines(candidate):  # on ARM64 two reads are enough for this one, so no third can fail
+            trials.append(('blocks200704', 3))
         for name, when in trials if disk else [*trials, ('f1', 2), ('f4', 2), ('f12', 2)]:
             broken = place / name
             strace = ['strace', '-f', '-qq', '-o', os.devnull, '-P', str(broken), '-e', f'inject=read:error=EIO:when={when}+']
