@@ -2963,14 +2963,15 @@ partial def nextMatch(a: MutBytes, b: Bytes, from: u64, stop: u64) : u64
   if m > byteLen(b) || btLine(a, b, lineStart(b, from, m, eol), le) || byteGet64(a, G_HALT()) != 0 then m else
   nextMatch(a, b, Bit.add(le, 1), stop)
 
--- Does the matched line around m hold a NUL byte? Until a few lines have matched, only they are checked;
--- then the rest of the chunk is, once. Leaves the start of a line with a NUL in F_DIRTY.
+-- Does the matched line around m hold a NUL byte? Checking one line costs as much as a search of about 1 KiB.
+-- So only the matched lines are checked, until they have cost as much as the rest of the chunk does; then
+-- that is searched, once. Leaves the start of a line with a NUL in F_DIRTY.
 partial def dirtyLine(a: MutBytes, b: Bytes, pos: u64, m: u64, le: u64, stop: u64, eol: u64, n: u64) : bool
   requires byteLen(a) >= AR()
 :=
   if m > byteLen(b) then false else
   let ls := lineStart(b, pos, m, eol);
-  let far := if n < 8 then le else stop;
+  let far := if Bit.mul(n, 1024) < Bit.sub(stop, le) then le else stop;
   if byteFind(b, ls, far, 0) < far then (let u := byteSet64(a, F_DIRTY(), ls); true)
   else (let u := byteSet64(a, F_CLEAN(), far); false)
 
