@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Check firetry, which looks for an input that breaks a function whose proof failed.
+
+  examples  one broken program for each kind of obligation, and what the report must say.
+  honest    correct programs that the prover cannot settle. They are "undecided", never "broken".
+  agreement programs that compute a value. firetry must compute the same as the compiled program.
+  loops     random loops, most with a slip. Python runs each reported input: it must meet every
+            requirement and really break the loop. Most of the wrong loops must get an input,
+            and a loop that is proved must never be called broken.
+  guarded   random calls behind guards, with a false claim about the inputs.
+  tracked   every proved program in the repository: no declaration may be called broken.
+
+Run it after bootstrap/build.sh. For a longer search use --count 5000 --seed N.
+"""
+import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import random
+import re
+import subprocess
+import sys
+import threading
+
+from check_integer_proofs import ROOT, MAX, compile_fire
+from check_loop_promises import Loop, closed, evaluate, guarded, truth
+
+TRY = ROOT / '.fire-build/firetry'
+F = 'def f({}) : {}\n  {}\n:= {}\n'
+
+
+def f(params, contract, body, result='u64'):
+    return F.format(params, result, contract, body).replace('\n  \n', '\n')
+
+
+NONE = 'ensures result = result'
+# (program, parts of the report)
+EXAMPLES = {
+    'addition': (f('x: u64', NONE, '(x + 4095) / 4096'), ['x = 18446744073709547521', 'x + 4095 does not fit in u64: 18446744073709547521 + 4095']),
+    'subtraction': (f('a: u64, b: u64', NONE, 'a - b'), ['a = 0', 'b = 1', 'a - b would be negative: 0 - 1']),
+    'multiplication': (f('a: u64', NONE, 'a * 3'), ['a = 6148914691236517206', 'does not fit in u64']),
+    'division': (f('a: u64, b: u64', 'requires a > 5', 'a / b'), ['a = 6', 'b = 0', 'a / b: the divisor is 0']),
+    'remainder': (f('a: u64, b: u64', NONE, 'a % (b / 2)'), ['the divisor is 0']),
+    'postcondition': (f('a: u64, b: u64', 'requires a <= b\n  ensures result >= a && result < b', 'a + (b - a) / 2'), ['a = 0', 'b = 0', 'promised: result >= a && result < b', 'but the result is 0']),
+    'bool result': (f('a: u64', 'ensures result', 'a != 77', 'bool'), ['a = 77', 'but the result is false']),
+    'theorem': ('theorem t(x: u64, y: u64) : x < 1000 && y < 1000 && x * y = 391 -> x < y := by decide\n', ['broken: t', 'x = 23', 'y = 17']),
+    'call requirement': ('def g(x: u64) : u64\n  requires x < 10\n:= x\n' + f('x: u64', NONE, 'if x < 11 then g(x) else 0'), ['x = 10', 'g(x) requires x < 10', 'called with x = 10']),
+    'measure': (f('n: u64', 'decreases n', 'if n = 3 then 1 else f(n / 1)'), ['n = 0', 'goes from 0 to 0']),
+    'loop step': (f('i: u64, n: u64, a: u64', 'requires i <= n && n < 1000 && a <= 1000000 && a * 2 = i * (i + 1)\n  ensures result * 2 = n * (n + 1)\n  decreases n - i',
+                    'if i = n then a else f(i + 1, n, a + i)'), ['i = 0', 'n = 1', 'a = 0', 'called with i = 1, n = 1, a = 0']),
+    'natural number': (f('n: nat', 'ensures result >= 1', 'n - 1', 'nat'), ['n = 0', 'but the result is 0']),
+    'local array': (f('i: u64', 'requires i <= 3', 'let a := [5, 6, 7]; get(a, i)'), ['i = 3', 'the index is 3, but the length is 3']),
+    'array range': (f('i: u64', NONE, 'let a := [5, 6, 7]; let b := slice(a, 1, i); len(b)'), ['is not a valid range: 1 to 0']),
+    'buffer index': (f('b: Buffer, i: u64', NONE, 'let v := get(b, i); let d := drop(b); v'), ['b = []', 'i = 0', 'the index is 0, but the length is 0']),
+    'buffer result': (f('b: Buffer, i: u64', 'requires i < len(b)\n  ensures len(result) = len(b) && get(result, i) = 7', 'let c := set(b, i, 7); set(c, i / 2, 0)', 'Buffer'), ['b = [0]', 'i = 0', '(this is false)']),
+    'map': ('def half(x: u64) : u64\n  requires x % 2 = 0\n:= x / 2\n' + f('b: Buffer', NONE, 'let c := parMapInPlace(b, half); let n := len(c); let d := drop(c); n'), ['b = [1]', 'called with x = 1']),
+    'word index': (f('w: Words, i: u64', 'requires i <= wordLen(w)', 'wordGet(w, i)'), ['w = []', 'i = 0']),
+    'byte index': (f('b: Bytes', 'ensures result < 256', 'byteGet(b, byteLen(b) - 1)'), ['b = []', 'byteLen(b) - 1 would be negative']),
+    'byte value': (f('b: Bytes', 'requires byteLen(b) > 2\n  ensures result != 65', 'byteGet(b, 2)'), ['65', 'but the result is 65']),
+    'word in bytes': (f('b: Bytes, i: u64', 'requires i < byteLen(b)', 'byteGet64(b, i)'), ['does not fit in length 1']),
+    'byte buffer index': (f('b: ByteBuf, i: u64', NONE, 'byteBufGet(b, i)'), ['the index is 0, but the length is 0']),
+    'byte buffer range': (f('b: ByteBuf, i: u64', NONE, 'let s := byteBufSlice(b, i, 2); byteLen(s)'), ['is not a valid range']),
+    'byte buffer cut': (f('b: ByteBuf, i: u64', 'ensures byteBufLen(result) = i', 'byteBufTrunc(b, i)', 'ByteBuf'), ['cannot cut to 1, the length is 0']),
+    'byte buffer copy': (f('b: ByteBuf, s: Bytes, n: u64', 'ensures byteBufLen(result) >= n', 'byteBufCopy(b, 0, s, 0, n)', 'ByteBuf'), ['the ranges do not fit']),
+    'shift': (f('x: u64, k: u64', 'requires k <= 64', 'Bit.shl(x, k)'), ['k = 64', 'shifts by 64']),
+    'bits': (f('x: u64', 'ensures result != 5', 'Bit.xor(Bit.and(x, 15), 10)'), ['x = 15', 'but the result is 5']),
+    'error': ('def g(x: u64) : u64 throws [Odd]\n:= if x % 2 = 1 then throw Odd else x\n' + f('x: u64', NONE, 'g(x)'), ['x = 1', 'fails with Odd']),
+    'refined type': ('type Digit := u64 where self < 10\n' + f('x: u64', '', 'x / 10', 'Digit'), ['x = 100', 'but the result is 10']),
+    'steers to rare inputs': (f('a: u64, b: u64, c: u64', 'requires a < 1000000 && b < 1000000 && c < 1000 && a * 3 = b + 8 && b = c * c && c > 100 && c % 3 = 1\n  ensures result != a', 'a'), ['but the result is']),
+    'long input': (f('b: Bytes', 'requires byteLen(b) = 100 && byteGet(b, 50) = 200\n  ensures result = 0', '1'), ['length 100', 'but the result is 1']),
+}
+HONEST = {
+    'too weak to prove itself': (f('n: u64', 'requires n <= 100\n  ensures result <= 2 * n && result != 7\n  decreases n', 'if n = 0 then 0 else f(n - 1) + 2'), 'No failing input'),
+    'uses the system': ('def f(x: u64) : u64 uses [Clock]\n  ensures result > x\n:= Clock.ns()\n', 'uses the system'),
+    'type that cannot be made': (f('s: Stat, x: u64', 'ensures result < x', 'x'), 'a parameter has a type'),
+}
+# Closed expressions call these. Their arguments are below 1000000007, so everything fits.
+OPS = ['x + y', 'x * (y % 7 + 1)', 'x / (y + 1)', 'x % (y + 1)', 'Bit.and(x, y)', 'Bit.or(x, y)', 'Bit.xor(x, y)', 'Bit.add(x, y)', 'Bit.sub(x, y)', 'Bit.mul(x, Bit.mul(x, y))',
+       'Bit.shl(x, y % 64)', 'Bit.shr(x, y % 64)', 'if x < y then y - x else x - y', 'if x <= y && y != 7 || !(x > 9) then x else y', 'if (x > y -> x = 3) then x + 1 else y / 2',
+       'let a := [x, y, 9]; let b := slice(a, 1, 3); get(b, x % 2) + len(b)',
+       'let b := buffer(x % 5 + 1); let c := set(b, y % (x % 5 + 1), y); let n := get(c, 0); let d := drop(c); n',
+       'let b := byteBuf(x % 9 + 8); let c := byteBufSet(b, y % 8, y); let d := byteBufPush(c, x); let n := byteBufGet(d, byteBufLen(d) - 1) + byteBufGet64(d, 0) % 65536; let e := byteBufDrop(d); n',
+       'let b := byteBufFill(16, x); let v := patch(byteBufMutBytes(b), y); let e := byteBufDrop(b); v',
+       'let b := byteBufAppend(byteBufPush64(byteBuf(0), x), lit("fire")); let c := byteBufTrunc(b, 11); let n := byteBufLen(c) * 256 + byteBufGet(c, 10); let e := byteBufDrop(c); n',
+       'let b := byteBufCopy(byteBufFill(9, x), 2, lit("abcdef"), 1, 4); let q := byteBufGet64(b, 0) / 3; let c := byteBufSet64(b, 0, q); let n := byteBufGet64(c, 0); let e := byteBufDrop(c); n',
+       'ctz(x) * 64 + ctz(y + 1)', 'rec(x % 50, y)']
+OPS = ('def rec(n: u64, a: u64) : u64\n  requires a < 1000000007 && n < 50\n  ensures result < 1000000007\n  decreases n\n:= if n = 0 then a else rec(n - 1, (a * 3 + n) % 1000000007)\n'
+       'def patch(m: MutBytes, y: u64) : u64\n  requires byteLen(m) = 16\n:= let w := byteSet32(m, 3, y); byteGet64(m, 2) % 1000003 + w % 5\n'
+       + ''.join(f'def op{i}(x: u64, y: u64) : u64\n  requires x < 1000000007 && y < 1000000007\n:= {op}\n' for i, op in enumerate(OPS))), len(OPS)
+
+
+def explain(text, at='all'):
+    run = subprocess.run([str(TRY), str(at)], input=text.encode(), capture_output=True, timeout=600)
+    return run.returncode, run.stderr.decode()
+
+
+def check(compiler, text):
+    """(proved, message, report of firetry on the failure)"""
+    code, _, error = compile_fire(compiler, text, '--check')
+    at = re.match(r'firec: byte (\d+): ', error)
+    if code == 0 or not at:
+        return code == 0, error, ''
+    return False, error, explain(text, at[1])[1]
+
+
+def expression(r, depth):
+    """A closed expression of checked Fire, below 1000000007."""
+    if depth == 0:
+        return str(r.choice([0, 1, 2, 3, 7, 10, 255, 256, 65535, 1000000006, r.randrange(100), r.randrange(1 << 28)]))
+    return f'op{r.randrange(OPS[1])}({expression(r, depth - 1)}, {expression(r, depth - 1)}) % 1000000007'
+
+
+def agrees(seed):
+    r = random.Random(f'agree{seed}')
+    if seed % 4 == 0:
+        text, body = closed(r)
+        text += 'def g() : u64\n' + body
+    else:
+        text = OPS[0] + f'def g() : u64 := {expression(r, 4)}\n'
+    got = evaluate(text + '#eval g()\n')
+    if len(got) != 1 or not got[0].isdigit():
+        return 'not proved', text, ' '.join(got)
+    for value, want in ((int(got[0]), 'No failing input'), (int(got[0]) + 1, 'broken: t')):
+        program = text + f'theorem t() : g() = {value} := by decide\n'
+        report = explain(program, len(text) + 1)[1]
+        if want not in report:
+            return 'DIFFERS', program, f'compiled: {got[0]}\n{report}'
+    return 'same', text, ''
+
+
+def loop(job):
+    compiler, seed = job
+    one = Loop(random.Random(f'find{seed}'))
+    text = one.text()
+    proved, error, report = check(compiler, text)
+    if proved:
+        report = explain(text)[1]
+        return ('PROVED BUT BROKEN' if 'broken' in report else 'proved'), text, report
+    states, wrong = list(one.states(60)), ''
+    try:
+        for env in states:
+            one.run(env, 3000)
+    except ValueError as e:
+        wrong = str(e)
+    if 'broken: f' not in report:
+        return ('missed' if wrong else 'undecided'), text, error + report + wrong
+    env = {k: int(v) for k, v in re.findall(r'^  ([ina]) = (\d+)$', report, re.M)}
+    if set(env) != set('ina') or not all(truth(c, env) for c in one.requires):
+        return 'INPUT NOT ALLOWED', text, error + report
+    try:
+        one.run(env, 3000)
+    except ValueError:
+        return 'found', text, report
+    return 'INPUT DOES NOT BREAK IT', text, error + report
+
+
+def claim(job):
+    compiler, seed = job
+    head, body, claims = guarded(random.Random(f'claim{seed}'))
+    if compile_fire(compiler, head + body, '--check')[0]:
+        return 'not proved', head + body, ''
+    program = head + f'  ensures {claims[0]}\n' + body
+    proved, error, report = check(compiler, program)
+    return ('PROVED A FALSE CLAIM' if proved else 'found' if 'broken: g' in report else 'missed'), program, error + report
+
+
+def tracked(job):
+    compiler, path = job
+    text = (ROOT / path).read_text()
+    if compile_fire(compiler, text, '--check')[0]:
+        return 'not proved', path, ''
+    code, report = explain(text)
+    return ('PROVED BUT BROKEN' if 'broken: ' in report else 'cannot read' if code else 'proved'), path, report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--compiler', type=Path, default=ROOT / '.fire-build/firec')
+    parser.add_argument('--count', type=int, default=300, help='random loops')
+    parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--jobs', type=int, default=min(4, os.cpu_count() or 1))
+    opts = parser.parse_args()
+    sys.setrecursionlimit(20000)
+    threading.stack_size(64 << 20)
+    failed = []
+    with ThreadPoolExecutor(opts.jobs) as pool:
+        for (name, (text, want)), (proved, error, report) in zip(EXAMPLES.items(), pool.map(lambda p: check(opts.compiler, p[0]), EXAMPLES.values())):
+            if proved or 'broken: ' not in report or any(w not in report for w in want):
+                failed.append(f'{name}: expected {want}, got {proved} {error}{report}\n{text}')
+        for (name, (text, want)), (proved, error, report) in zip(HONEST.items(), pool.map(lambda p: check(opts.compiler, p[0]), HONEST.values())):
+            if proved or 'undecided: ' not in report or want not in report:
+                failed.append(f'{name}: expected {want!r}, got {proved} {error}{report}\n{text}')
+        print(f'{len(EXAMPLES)} broken and {len(HONEST)} undecided programs explained', flush=True)
+
+        def group(name, work, jobs, bad, good, least):
+            seen = Counter()
+            for result, text, why in pool.map(work, jobs):
+                seen[result] += 1
+                if result.isupper():
+                    failed.append(f'{name}: {result}\n{text}\n{why}')
+            print(f'{name}: {dict(seen)}', flush=True)
+            if seen[good] < least * (seen[good] + seen[bad]) or seen[good] < 5:
+                failed.append(f'{name}: too few {good}: {dict(seen)}')
+
+        seeds = [(opts.compiler, f'{opts.seed}.{i}') for i in range(opts.count)]
+        group('agreement with compiled programs', agrees, range(opts.seed * 1000000, opts.seed * 1000000 + opts.count // 3), 'not proved', 'same', .5)
+        group('loops', loop, seeds, 'missed', 'found', .9)
+        group('false claims', claim, seeds[:opts.count // 3], 'missed', 'found', .5)
+        files = subprocess.check_output(['git', 'ls-files', '*.fire'], cwd=ROOT, text=True).split()
+        group('tracked programs', tracked, [(opts.compiler, p) for p in files if not p.startswith('bootstrap/')], 'not proved', 'proved', .5)
+    for problem in failed[:8]:
+        print('FAIL:', problem)
+    if failed:
+        raise SystemExit(f'FAIL: {len(failed)} problems')
+    print('PASS: every reported input breaks its function')
+
+
+if __name__ == '__main__':
+    main()

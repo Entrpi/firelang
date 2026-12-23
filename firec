@@ -104,6 +104,27 @@ new_work() {
     trap 'rm -rf "$work"; if [ -n "$pkgwork" ]; then rm -rf "$pkgwork"; fi' EXIT
     trap 'exit 1' INT TERM HUP
 }
+# A second program looks for an input that breaks the function whose proof failed.
+# It only explains the failure, so it cannot change the outcome of the check.
+explain_failure() { # SOURCE MESSAGE
+    printf '%s\n' "$2" >&2
+    [ -x "$root/.fire-build/firetry" ] && [ -f "$1" ] || return 0
+    case $2 in
+        'firec: byte '[0-9]*': cannot prove '*|'firec: byte '[0-9]*': proof solver inconclusive'*|'firec: byte '[0-9]*': unhandled error '*) ;;
+        *) return 0 ;;
+    esac
+    at=${2#firec: byte }
+    "$root/.fire-build/firetry" "${at%%:*}" < "$1" || :
+}
+# Run the compiler on a source, with its output on standard output.
+compile() { # SOURCE [OPTION ...]
+    code=$1
+    shift
+    status=0
+    { message=$("$compiler" "$@" < "$code" 2>&1 >&3); } 3>&1 || status=$?
+    [ "$status" = 0 ] || { explain_failure "$code" "$message"; return "$status"; }
+    [ -z "$message" ] || printf '%s\n' "$message" >&2
+}
 native_program() {
     if [ "$2" = evolve ]; then
         cat < "$1" > "$work/source.fire"
@@ -112,14 +133,14 @@ native_program() {
     elif [ "$use_driver_link" = cold ]; then
         # Without an existing executable there is nothing to look up. Prove
         # the source while discovering the compiler, SDK and cache settings.
-        "$compiler" < "$1" > "$work/main.o" &
+        compile "$1" > "$work/main.o" &
         proof_pid=$!
         trap 'kill "$proof_pid" 2>/dev/null || :; wait "$proof_pid" || :; exit 1' INT TERM HUP
         cache_setup "$1"
         wait "$proof_pid"
         trap 'exit 1' INT TERM HUP
     else
-        "$compiler" < "$1" > "$work/main.o"
+        compile "$1" > "$work/main.o"
     fi
     if [ "$use_driver_link" != no ]; then
         if [ -n "$cache" ] && cache_link_hit; then printf 'built %s\n' "$out"; exit; fi
@@ -336,7 +357,7 @@ case $action in
             fi
             "$helper" "$root/.fire-build" < "$input"
         else
-            "$compiler" "--$action" < "$input"
+            compile "$input" "--$action"
         fi
         printf 'checked %s\n' "$original_input"; exit ;;
     axioms)
@@ -349,12 +370,12 @@ case $action in
         elif [ -n "$lib_sym" ]; then
             mode_str="--lib $lib_sym"
             proof_str='verified'
-            "$compiler" --check < "$input"
+            compile "$input" --check
             "$compiler" --lib "$lib_sym" < "$input" > "$work/main.o"
         else
             mode_str='checked'
             proof_str='verified'
-            "$compiler" --check < "$input"
+            compile "$input" --check
             "$compiler" < "$input" > "$work/main.o"
         fi
         if [ "$sys_mode" = yes ]; then
@@ -484,16 +505,16 @@ fi
 if [ -n "$lib_sym" ]; then
     [ -n "$out" ] || fail '--lib requires -o OUT.o'
     if [ -n "$target" ]; then
-        "$compiler" "--$target" --lib "$lib_sym" < "$input" > "$work/main.o"
+        compile "$input" "--$target" --lib "$lib_sym" > "$work/main.o"
     else
-        "$compiler" --lib "$lib_sym" < "$input" > "$work/main.o"
+        compile "$input" --lib "$lib_sym" > "$work/main.o"
     fi
     mv -f "$work/main.o" "$out"
     printf 'built %s\n' "$out"
     exit
 fi
 if [ -n "$target" ]; then
-    "$compiler" "--$target" < "$input" > "$work/main.o"
+    compile "$input" "--$target" > "$work/main.o"
     command -v zig >/dev/null || { echo 'Install Zig for cross-linking.' >&2; exit 1; }
     opt_flag=-O1
     case $optimization in

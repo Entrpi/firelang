@@ -183,7 +183,7 @@ test_file() {
         native_program "$source" program
         "$work/program"
     else
-        "$compiler" --check < "$source"
+        compile "$source" --check
     fi
 }
 project_files() {
