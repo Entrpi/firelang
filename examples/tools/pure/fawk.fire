@@ -10,7 +10,7 @@ def bCp(d:ByteBuf,o:u64,s:Bytes,so:u64,n:u64) :ByteBuf := if o<=byteBufLen(d)&&n
 def bTr(b:ByteBuf,n:u64) :ByteBuf := if n<=byteBufLen(b) then byteBufTrunc(b,n) else b
 def p32() :u64:=4294967296
 def g64(b:Bytes,off:u64) :u64 :=
-if !fits(off,8,byteLen(b)) then 0 else byteGet64(b,off)
+if byteLen(b)<8||off>byteLen(b)-8 then 0 else byteGet64(b,off)
 def openRead(p:Bytes) :u64 uses [Io] :=
 try Io.open(p,Io.O_RDONLY,0)
 catch Io.Missing then uM()
@@ -89,35 +89,45 @@ byteEqual(a,aOff+1,b,bOff+1,n-1)
 partial def bEq(a:Bytes,b:Bytes) :bool :=
 let n:=byteLen(a);
 n=byteLen(b)&&byteEqual(a,0,b,0,n)
-partial def bSlEq(buf:Bytes,off1:u64,off2:u64,n:u64,i:u64) :bool :=
-if i>=n then true else
-if !fits(off1,i+1,byteLen(buf))||!fits(off2,i+1,byteLen(buf)) then false else
-if byteGet(buf,off1+i)!=byteGet(buf,off2+i) then false else
-bSlEq(buf,off1,off2,n,i+1)
-partial def bSlCmp(buf:Bytes,off1:u64,l1:u64,off2:u64,l2:u64,i:u64,mn:u64) :u64 :=
-if i>=mn||!fits(off1,i+1,byteLen(buf))||!fits(off2,i+1,byteLen(buf)) then
-(if l1<l2 then 0 else if l1>l2 then 2 else 1)
-else
-let c1:=byteGet(buf,off1+i);
-let c2:=byteGet(buf,off2+i);
-if c1<c2 then 0 else if c1>c2 then 2 else bSlCmp(buf,off1,l1,off2,l2,i+1,mn)
-partial def bCpWB(b:ByteBuf,dst:u64,s:u64,i:u64,n:u64) :ByteBuf :=
-if i>=n||!fits(dst,i+1,byteBufLen(b))||!fits(s,i+1,byteBufLen(b)) then b else
-let ch:=byteBufGet(b,s+i);
-let b2:=bS1(b,dst+i,ch);
-bCpWB(b2,dst,s,i+1,n)
-partial def bCpWW(b:ByteBuf,dst:u64,s:u64,wi:u64,nw:u64) :ByteBuf :=
-if wi>=nw||!fSt(dst,wi,8,8,byteBufLen(b))||!fSt(s,wi,8,8,byteBufLen(b)) then b else
-let v:=byteBufGet64(b,(s+wi*8)/8);
-let b2:=bS(b,(dst+wi*8)/8,v);
-bCpWW(b2,dst,s,wi+1,nw)
+-- Bulk operations inside one buffer, eight bytes at a time. The callers check
+-- the ranges once; a copy never overlaps its source.
+partial def mCopy(m:MutBytes,d:u64,s:u64,n:u64) :u64
+requires d<=byteLen(m)&&n<=byteLen(m)-d&&s<=byteLen(m)&&n<=byteLen(m)-s
+:=
+if n>=8 then (let w:=byteSet64(m,d,byteGet64(m,s));mCopy(m,d+8,s+8,n-8)) else
+if n=0 then 0 else
+let w:=byteSet(m,d,byteGet(m,s));
+mCopy(m,d+1,s+1,n-1)
+partial def mZero(m:MutBytes,off:u64,nw:u64) :u64
+requires nw<=134217728&&off<=byteLen(m)&&nw*8<=byteLen(m)-off
+:=
+if nw=0 then 0 else
+let w:=byteSet64(m,off,0);
+mZero(m,off+8,nw-1)
+partial def bMis(buf:Bytes,off1:u64,off2:u64,i:u64,mn:u64) :u64
+requires i<=mn&&off1<=byteLen(buf)&&mn<=byteLen(buf)-off1&&off2<=byteLen(buf)&&mn<=byteLen(buf)-off2
+:=
+if mn-i>=8&&byteGet64(buf,off1+i)=byteGet64(buf,off2+i) then bMis(buf,off1,off2,i+8,mn) else
+if i<mn&&byteGet(buf,off1+i)=byteGet(buf,off2+i) then bMis(buf,off1,off2,i+1,mn) else i
+partial def bSlEq(buf:Bytes,off1:u64,off2:u64,n:u64) :bool :=
+fits(off1,n,byteLen(buf))&&fits(off2,n,byteLen(buf))&&byteEqual(buf,off1,buf,off2,n)
+partial def bSlCmp(buf:Bytes,off1:u64,l1:u64,off2:u64,l2:u64,mn:u64) :u64 :=
+if off1>byteLen(buf)||mn>byteLen(buf)-off1||off2>byteLen(buf)||mn>byteLen(buf)-off2 then 1 else
+let i:=bMis(buf,off1,off2,0,mn);
+if i>=mn then (if l1<l2 then 0 else if l1>l2 then 2 else 1) else
+if byteGet(buf,off1+i)<byteGet(buf,off2+i) then 0 else 2
+def mGet(m:MutBytes,off:u64) :u64 :=
+if byteLen(m)>=8&&off<=byteLen(m)-8 then byteGet64(m,off) else 0
+def mSet(m:MutBytes,off:u64,x:u64) :u64 :=
+if byteLen(m)>=8&&off<=byteLen(m)-8 then (let w:=byteSet64(m,off,x);0) else 0
 partial def q14(b:ByteBuf,dst:u64,s:u64,n:u64) :ByteBuf :=
-if dst%8=0&&s%8=0&&n%8=0 then bCpWW(b,dst,s,0,n/8)
-else bCpWB(b,dst,s,0,n)
-partial def q1p(b:ByteBuf,off:u64,wi:u64,nw:u64) :ByteBuf :=
-if wi>=nw||!fSt(off,wi,8,8,byteBufLen(b)) then b else
-let b2:=bS(b,(off+wi*8)/8,0);
-q1p(b2,off,wi+1,nw)
+if dst>byteBufLen(b)||n>byteBufLen(b)-dst||s>byteBufLen(b)||n>byteBufLen(b)-s then b else
+let w:=mCopy(byteBufMutBytes(b),dst,s,n);
+b
+partial def q1p(b:ByteBuf,off:u64,nw:u64) :ByteBuf :=
+if nw>134217728||off>byteBufLen(b)||nw*8>byteBufLen(b)-off then b else
+let w:=mZero(byteBufMutBytes(b),off,nw);
+b
 def fU(x:u64) :u64:=Float.fromU64(x)
 def fI(x:u64) :u64:=Float.toI64(x)
 def fNormZero(bits:u64) :u64:=Float.add(bits,0)
@@ -171,15 +181,14 @@ def vB() :u64:=98304
 def vO() :u64:=512
 def vOC() :u64:=65536
 def vT() :u64:=66048
-def vRV() :u64:=70144
 def vRd() :u64:=86528
 def q0r(v:Bytes,slot:u64) :u64 :=
-if slot<64&&byteLen(v)>=vB() then g64(v,slot*8) else 0
+if slot<64&&byteLen(v)>=98304 then byteGet64(v,slot*8) else 0
 def vSt(v:ByteBuf,slot:u64,val:u64) :ByteBuf :=
-if slot<64&&byteBufLen(v)>=vB() then bS(v,slot,val) else v
+if slot<64&&byteBufLen(v)>=98304 then byteBufSet64(v,slot,val) else v
 def vW(v:Bytes,q0k:u64) :u64:=g64(v,q0k)
 def vSW(v:ByteBuf,q0k:u64,val:u64) :ByteBuf :=
-if q0k%8=0&&fits(q0k,8,byteBufLen(v)) then bS(v,q0k/8,val) else v
+if q0k%8=0&&q0k/8<byteBufLen(v)/8 then byteBufSet64(v,q0k/8,val) else v
 def vAl8(n:u64) :u64 :=
 if n>=vM() then vM() else ((n+7)/8)*8
 def vSzBk(sz:u64) :u64 :=
@@ -355,63 +364,62 @@ if byteBufLen(vm8)<vB() then vm8 else
 let live:=byteBufGet64(vm8,0);
 let dblLive:=if live<=vM() then live*2 else vM();
 let nextLim:=if dblLive>1048576 then dblLive else 1048576;
-let vm9:=vSt(vm8,4,vB()+nextLim);
+let newTop:=byteBufGet64(vm8,3);
+let atLeast:=if newTop<=vM() then newTop+1048576 else vM();
+let vm9:=vSt(vm8,4,if vB()+nextLim>atLeast then vB()+nextLim else atLeast);
 let vm10:=vSt(vm9,5,0);
 vSt(vm10,6,1)
-partial def vmFLPop(v:ByteBuf,bkt:u64,prev:u64,cur:u64,q1m:u64,stp:u64) :ByteBuf :=
-if bkt>=12||byteBufLen(v)<vB()||cur<vB()||!fits(cur,16,byteBufLen(v))||cur%8!=0||stp>64 then vSt(v,0,0) else
-let hdr:=byteBufGet64(v,cur/8);
-let sz:=hdr/16;
-let nxt:=byteBufGet64(v,cur/8+1);
-if sz>=q1m&&sz<=vM() then (
-let a:=if prev=0 then vSt(v,36+bkt,nxt) else if prev<vM() then vSW(v,prev+8,nxt) else v;
-let rem:=sz-q1m;
-if rem>=24&&bkt<12&&fits(cur,q1m,byteBufLen(a)) then (
-let remOff:=cur+q1m;
+partial def vClean(v:ByteBuf) :ByteBuf :=
+if byteBufLen(v)<vB() then v else
+if byteBufGet64(v,63)=0 then v else vGcR(vSt(v,63,0))
+-- Allocating never collects garbage: the caller may hold values that nothing on
+-- the heap refers to yet. Past the limit it asks for a collection (slot 63),
+-- which runs before the next instruction or record, when all values are in place.
+-- mAlloc takes a block of the right size from the free lists, or from the end of
+-- the heap while that needs no more memory. 0 when neither works.
+partial def mTake(m:MutBytes,bkt:u64,prev:u64,cur:u64,size:u64,steps:u64) :u64
+requires byteLen(m)>=98304&&size>=24&&size<=1073741824&&size%8=0&&bkt<=12&&prev<=1099511627776
+:=
+if bkt>=12 then 0 else
+if cur<98304||cur>byteLen(m)-16||cur>1073741824||cur%8!=0||steps>64 then mTake(m,bkt+1,0,if bkt<11 then byteGet64(m,296+bkt*8) else 0,size,0) else
+let have:=byteGet64(m,cur)/16;
+let next:=byteGet64(m,cur+8);
+if have<size||have>1073741824 then mTake(m,bkt,cur,next,size,steps+1) else
+let a:=mSet(m,if prev=0 then 288+bkt*8 else prev+8,next);
+let rem:=have-size;
+if rem<24||cur+size>byteLen(m)-16 then cur else
 let rb:=vSzBk(rem);
-let rh:=byteBufGet64(a,36+rb);
-let b:=vSW(a,remOff,rem*16);
-let d:=vSW(b,remOff+8,rh);
-let e:=vSt(d,36+rb,remOff);
-let f:=vSt(e,1,q1m);
-vSt(f,0,cur)
-) else (
-let b:=vSt(a,1,sz);
-vSt(b,0,cur)
-)
-) else vmFLPop(v,bkt,cur,nxt,q1m,stp+1)
-partial def vmFndFB(v:ByteBuf,bkt:u64,q1m:u64) :ByteBuf :=
-if bkt>=12||byteBufLen(v)<vB() then vSt(v,0,0) else
-let head:=byteBufGet64(v,36+bkt);
-let b:=if head>=vB() then vmFLPop(v,bkt,0,head,q1m,0) else vSt(v,0,0);
-if byteBufLen(b)<vB() then b else
-if byteBufGet64(b,0)>=vB() then b else vmFndFB(b,bkt+1,q1m)
-partial def vmAlFB(v:ByteBuf,q0q:u64,kind:u64) :ByteBuf :=
-let fvm:=vmFndFB(v,vSzBk(q0q),q0q);
-if byteBufLen(fvm)<vB() then fvm else
-let off:=byteBufGet64(fvm,0);
-if off<vB()||off>vM() then fvm else
-let actualSz:=byteBufGet64(fvm,1);
-if actualSz>vM()||kind>=8 then fvm else
-let b:=vSW(fvm,off,actualSz*16+kind);
-vSt(b,0,off)
+if rb>=12 then cur else
+let w0:=byteSet64(m,cur+size,rem*16);
+let w1:=byteSet64(m,cur+size+8,byteGet64(m,288+rb*8));
+let w2:=byteSet64(m,288+rb*8,cur+size);
+let w3:=byteSet64(m,cur,size*16);
+cur
+partial def mAlloc(m:MutBytes,size:u64,kind:u64) :u64 :=
+if byteLen(m)<98304||size<24||size>536870912||size%8!=0||kind>=8 then 0 else
+let bkt:=vSzBk(size);
+if bkt>=12||byteGet64(m,40)!=0 then 0 else
+let lists:=Bit.or(Bit.or(Bit.or(Bit.or(byteGet64(m,288),byteGet64(m,296)),Bit.or(byteGet64(m,304),byteGet64(m,312))),
+Bit.or(Bit.or(byteGet64(m,320),byteGet64(m,328)),Bit.or(byteGet64(m,336),byteGet64(m,344)))),
+Bit.or(Bit.or(byteGet64(m,352),byteGet64(m,360)),Bit.or(byteGet64(m,368),byteGet64(m,376))));
+let got:=if lists=0 then 0 else mTake(m,bkt,0,byteGet64(m,288+bkt*8),size,0);
+if got!=0 then (let w:=mSet(m,got,Bit.add(Bit.sub(mGet(m,got),mGet(m,got)%16),kind));got) else
+let top:=byteGet64(m,24);
+let ask:=if top>=byteGet64(m,32) then mSet(m,504,1) else 0;
+if top>1073741824||top%8!=0||top+size+8>byteLen(m) then 0 else
+let w0:=byteSet64(m,top,size*16+kind);
+let w1:=byteSet64(m,24,top+size);
+top
 partial def vBl(v:ByteBuf,payloadNeed:u64,kind:u64) :ByteBuf :=
 if byteBufLen(v)<vB()||payloadNeed>vM()/2||kind>=8 then v else
 let raw:=payloadNeed+8;
 let q0q:=vAl8(if raw<24 then 24 else raw);
 if q0q>vM()/2 then vSt(v,0,0) else
-let q2u:=byteBufGet64(v,5);
-let a:=if q2u=0 then vmAlFB(v,q0q,kind) else vSt(v,0,0);
-if byteBufLen(a)<vB() then a else
-if byteBufGet64(a,0)>=vB() then a else
-let top:=byteBufGet64(a,3);
-let gcLim:=byteBufGet64(a,4);
-let b:=if top>=gcLim&&q2u=0 then vmAlFB(vGcR(a),q0q,kind) else a;
-if byteBufLen(b)<vB() then b else
-if byteBufGet64(b,0)>=vB() then b else
-let curTop:=byteBufGet64(b,3);
-if curTop>vM()-q0q then vSt(b,0,0) else
-let d:=vEnsA(b,q0q);
+let quick:=mAlloc(byteBufMutBytes(v),q0q,kind);
+if quick!=0 then vSt(v,0,quick) else
+let curTop:=byteBufGet64(v,3);
+if curTop>vM()-q0q then vSt(vSt(v,2,1),0,0) else
+let d:=vEnsA(v,q0q);
 if byteBufLen(d)<vB()||byteBufGet64(d,2)!=0 then vSt(d,0,0) else
 let e:=vSW(d,curTop,q0q*16+kind);
 let f:=vSt(e,3,curTop+q0q);
@@ -431,7 +439,7 @@ if off<vB()||wi>2199023255551||wi*8+8>byteBufLen(a)||off%8!=0 then a else
 let hdr:=byteBufGet64(a,wi);
 let q08:=hdr/16;
 let payloadWords:=if q08>=8 then (q08-8)/8 else 0;
-let b:=q1p(a,off+8,0,payloadWords);
+let b:=q1p(a,off+8,payloadWords);
 vSt(b,0,off)
 def vLn(v:Bytes,sRf:u64) :u64 :=
 if sRf<vB()||!fits(sRf,16,byteLen(v))||sRf%8!=0 then 0 else
@@ -468,7 +476,7 @@ let lb:=vLn(v,bRef);
 if la!=lb then false else
 if la=0 then true else
 if !fits(aRef,16,byteLen(v))||!fits(bRef,16,byteLen(v)) then false else
-bSlEq(v,aRef+16,bRef+16,la,0)
+bSlEq(v,aRef+16,bRef+16,la)
 partial def vSCmp(v:Bytes,aRef:u64,bRef:u64) :u64 :=
 if aRef=bRef then 1 else
 let la:=vLn(v,aRef);
@@ -477,7 +485,7 @@ if la=0 then (if lb=0 then 1 else 0) else
 if lb=0 then 2 else
 if !fits(aRef,16,byteLen(v))||!fits(bRef,16,byteLen(v)) then 1 else
 let mn:=if la<lb then la else lb;
-bSlCmp(v,aRef+16,la,bRef+16,lb,0,mn)
+bSlCmp(v,aRef+16,la,bRef+16,lb,mn)
 partial def q2j(s:Bytes,i:u64,n:u64,h:u64) :u64 :=
 if i>=n||i>=byteLen(s) then h else
 let h1:=((h%1099511627776)*131+byteGet(s,i)+1)%1099511627776;
@@ -1023,13 +1031,6 @@ let dr:=bD(rc5);
 o9
 )
 )
-def nfaGet16(v:Bytes,off:u64,i:u64) :u64 :=
-if i>=2048||!fits(off,i*2+2,byteLen(v)) then 0 else
-byteGet(v,off+i*2)+byteGet(v,off+i*2+1)*256
-def q0u(v:ByteBuf,off:u64,i:u64,val:u64) :ByteBuf :=
-if i>=2048||!fits(off,i*2+2,byteBufLen(v)) then v else
-let a:=bS1(v,off+i*2,val%256);
-bS1(a,off+i*2+1,(val/256)%256)
 def nfaStF(src:Bytes,nOf:u64,s:u64,k:u64) :u64 :=
 let dflt:=if k>=2 then rNo() else 0;
 if nOf>vM()||!fits(nOf,64,byteLen(src)) then dflt else
@@ -1051,181 +1052,340 @@ if clOff>vM()||cIx>=rMC()||cIx>=nCls||ch>=256 then false else
 let pos:=nOf+clOff+cIx*256+ch;
 if pos>=byteLen(s) then false else
 byteGet(s,pos)!=0
-partial def q2s(p:Bytes,v:ByteBuf,wsp:u64,q0j:u64,lLen:u64,pos:u64,sLn:u64,q01:u64) :ByteBuf :=
-if wsp=0||byteBufLen(v)<vB() then vSt(v,0,lLen) else
-let nOf:=vW(byteBufBytes(v),vT()+48);
-let uPr:=vW(byteBufBytes(v),vT()+56)!=0;
-let q2r:=if uPr then fits(nOf,64,byteLen(p)) else fits(nOf,64,byteBufLen(v));
-if nOf>vM()||!q2r then vSt(v,0,lLen) else
-let st:=nfaGet16(byteBufBytes(v),vRV()+12288,wsp-1);
-let nWsp:=wsp-1;
-let nSt:=if uPr then g64(p,nOf+8) else g64(byteBufBytes(v),nOf+8);
-if st>=nSt||st>=2048 then q2s(p,v,nWsp,q0j,lLen,pos,sLn,q01) else
-let oldV:=nfaGet16(byteBufBytes(v),vRV(),st);
-if oldV=q01 then q2s(p,v,nWsp,q0j,lLen,pos,sLn,q01) else
-let a:=q0u(v,vRV(),st,q01);
-let op:=if uPr then q0p(p,nOf,st) else q0p(byteBufBytes(a),nOf,st);
-let o1:=if uPr then q0e(p,nOf,st) else q0e(byteBufBytes(a),nOf,st);
-let o2:=if uPr then nfaStOut2(p,nOf,st) else nfaStOut2(byteBufBytes(a),nOf,st);
-if op=0 then (
-let b:=vSt(a,1,1);
-q2s(p,b,nWsp,q0j,lLen,pos,sLn,q01)
-) else if op=7 then (
-let b:=if o1<nSt&&nWsp<2048 then q0u(a,vRV()+12288,nWsp,o1) else a;
-q2s(p,b,if o1<nSt&&nWsp<2048 then nWsp+1 else nWsp,q0j,lLen,pos,sLn,q01)
-) else if op=4 then (
-let w1:=if o2<nSt&&nWsp<2048 then nWsp+1 else nWsp;
-let b:=if o2<nSt&&nWsp<2048 then q0u(a,vRV()+12288,nWsp,o2) else a;
-let w2:=if o1<nSt&&w1<2048 then w1+1 else w1;
-let d:=if o1<nSt&&w1<2048 then q0u(b,vRV()+12288,w1,o1) else b;
-q2s(p,d,w2,q0j,lLen,pos,sLn,q01)
-) else if op=5 then (
-let ok:=pos=0&&o1<nSt&&nWsp<2048;
-let b:=if ok then q0u(a,vRV()+12288,nWsp,o1) else a;
-q2s(p,b,if ok then nWsp+1 else nWsp,q0j,lLen,pos,sLn,q01)
-) else if op=6 then (
-let ok:=pos=sLn&&o1<nSt&&nWsp<2048;
-let b:=if ok then q0u(a,vRV()+12288,nWsp,o1) else a;
-q2s(p,b,if ok then nWsp+1 else nWsp,q0j,lLen,pos,sLn,q01)
-) else (
-let b:=if lLen<2048 then q0u(a,q0j,lLen,st) else a;
-q2s(p,b,nWsp,q0j,if lLen<2048 then lLen+1 else lLen,pos,sLn,q01)
-)
-partial def q29(p:Bytes,v:ByteBuf,st:u64,q0j:u64,lLen:u64,pos:u64,sLn:u64,q01:u64) :ByteBuf :=
-let a:=q0u(v,vRV()+12288,0,st);
-q2s(p,a,1,q0j,lLen,pos,sLn,q01)
-partial def q1u(p:Bytes,v:ByteBuf,q24:u64,cLen:u64,i:u64,q2m:u64,nLen:u64,ch:u64) :ByteBuf :=
-if i>=cLen||byteBufLen(v)<vB() then vSt(v,0,nLen) else
-let nOf:=vW(byteBufBytes(v),vT()+48);
-let uPr:=vW(byteBufBytes(v),vT()+56)!=0;
-if nOf>vM() then vSt(v,0,nLen) else
-let st:=nfaGet16(byteBufBytes(v),q24,i);
-let op:=if uPr then q0p(p,nOf,st) else q0p(byteBufBytes(v),nOf,st);
-let arg:=if uPr then q32(p,nOf,st) else q32(byteBufBytes(v),nOf,st);
-let hit:=(op=1&&arg=ch)||op=2 ||
-(op=3&&(if uPr then q28(p,nOf,arg,ch) else q28(byteBufBytes(v),nOf,arg,ch)));
-if !hit then q1u(p,v,q24,cLen,i+1,q2m,nLen,ch) else
-let o1:=if uPr then q0e(p,nOf,st) else q0e(byteBufBytes(v),nOf,st);
-let pos:=vW(byteBufBytes(v),vT());
-let sLn:=vW(byteBufBytes(v),vT()+8);
-let q01:=vW(byteBufBytes(v),vT()+16);
-if pos>=vM() then vSt(v,0,nLen) else
-let a:=q29(p,v,o1,q2m,nLen,pos+1,sLn,q01);
-if byteBufLen(a)<vB() then a else
-let nextLen:=byteBufGet64(a,0);
-q1u(p,a,q24,cLen,i+1,q2m,nextLen,ch)
-partial def q33(p:Bytes,v:ByteBuf,sOf:u64,sLn:u64,pos:u64,cLen:u64,q1r:bool,q01:u64) :ByteBuf :=
-if cLen=0||pos>=sLn||byteBufLen(v)<vB()||!fits(sOf,pos+1,byteBufLen(v)) then v else
-let q24:=vRV()+(if q1r then 8192 else 4096);
-let q2m:=vRV()+(if q1r then 4096 else 8192);
-let q0v:=if q01>=65000 then 1 else q01+1;
-let vm0:=if q0v=1 then q1p(v,vRV(),0,512) else v;
-let a:=vSW(vm0,vT(),pos);
-let b:=vSW(a,vT()+8,sLn);
-let d:=vSW(b,vT()+16,q0v);
-let e:=vSt(d,1,0);
-if !fits(sOf,pos+1,byteBufLen(e)) then e else
-let ch:=byteBufGet(e,sOf+pos);
-let f:=q1u(p,e,q24,cLen,0,q2m,0,ch);
-if byteBufLen(f)<vB() then f else
-let nLen:=byteBufGet64(f,0);
-let hit:=byteBufGet64(f,1)!=0;
-let vm6:=if hit then (let vma:=vSW(f,vT()+24,pos+1);vSW(vma,vT()+32,1)) else f;
-q33(p,vm6,sOf,sLn,pos+1,nLen,!q1r,q0v)
-partial def nfaMaL(p:Bytes,v:ByteBuf,sOf:u64,sLn:u64,q16:u64) :ByteBuf :=
+-- Lazy automata for regular expressions. A pattern has up to two, each in its
+-- own block on the heap: one says whether a string holds a match, the other,
+-- "longest", finds the end of the longest match at a position.
+--
+-- A state is a set of NFA states that wait for the next byte; END waits to see
+-- whether the string goes on. Since a match may start at every byte, the first
+-- automaton keeps what the start state leads to once, in the root list, and
+-- leaves it out of its states. Each state has a row of 256 entries, computed
+-- when they are first needed. An entry is the offset of the next row from the
+-- start of the block, a multiple of 1024 from 4096 on; 0 is not computed yet,
+-- 1024 is a dead end and 2048 is a match. In the longest automaton an entry
+-- plus 1 says that a match may end after this byte. When the rows or the lists
+-- run out, all states but the current one are forgotten.
+--
+-- Words at the start of a block (32 bits each):
+--   0 states, 1 list words used, 2 only matches at the start, 3 longest,
+--   4 entry at the start of the string, 5 entry elsewhere, 6 row of the state
+--   without own members, 7 NFA states, 8 root list length, 9 root list matches
+--   at the end, 10 generation, 11..13 lengths of the current, next and work
+--   lists, 14 matched, 15 NFA offset
+-- followed by rows, per-state info (list, length, flags, matches at the end),
+-- a hash index, the state lists, and scratch lists.
+def aS() :u64:=256
+def aInf() :u64:=266240
+def aHsh() :u64:=270336
+def aLst() :u64:=274432
+def aCap(n:u64) :u64:=Bit.add(16384,Bit.mul(n,8))
+def aTmp(n:u64,k:u64) :u64:=Bit.add(aLst(),Bit.add(Bit.mul(aCap(n),4),Bit.mul(Bit.mul(n,4),k)))
+def aLen(n:u64) :u64:=aTmp(n,6)
+def w4(m:MutBytes,o:u64) :u64:=if byteLen(m)>=4&&o<=byteLen(m)-4 then byteGet32(m,o) else 0
+def s4(m:MutBytes,o:u64,x:u64) :u64:=if byteLen(m)>=4&&o<=byteLen(m)-4 then (let w:=byteSet32(m,o,x);0) else 0
+def aW(o:u64,k:u64) :u64:=Bit.add(o,Bit.mul(k,4))
+-- Scratch lists: 0 current, 1 next, 2 work, 3 generation marks, 4 root, 5 root members.
+def aT(m:MutBytes,B:u64,k:u64) :u64:=Bit.add(B,aTmp(w4(m,aW(B,7)),k))
+def aOp(m:MutBytes,B:u64,s:u64,hi:bool) :u64 :=
+if s>=w4(m,aW(B,7)) then (if hi then uM() else 7) else
+mGet(m,Bit.add(Bit.add(w4(m,aW(B,15)),64+(if hi then 8 else 0)),Bit.mul(s,16)))
+partial def aMZ(m:MutBytes,o:u64,k:u64) :u64 :=
+if k=0||byteLen(m)<8||o>byteLen(m)-8 then 0 else
+let w:=byteSet64(m,o,0);
+aMZ(m,o+8,k-1)
+partial def aZ4(m:MutBytes,o:u64,n:u64) :u64 :=
+let a:=aMZ(m,o,n/2);
+if n=0 then 0 else s4(m,aW(o,n-1),0)
+partial def aBeg(m:MutBytes,B:u64) :u64 :=
+let g:=w4(m,aW(B,10));
+let a:=s4(m,aW(B,11),0);let b:=s4(m,aW(B,13),0);let c:=s4(m,aW(B,14),0);
+if g<4000000000 then s4(m,aW(B,10),g+1) else
+let z:=aZ4(m,aT(m,B,3),w4(m,aW(B,7)));
+s4(m,aW(B,10),1)
+def aMark(m:MutBytes,B:u64,s:u64) :bool :=
+let at:=aW(aT(m,B,3),s);let g:=w4(m,aW(B,10));
+if s>=w4(m,aW(B,7))||w4(m,at)=g then false else
+let w:=s4(m,at,g);
+true
+def aApp(m:MutBytes,B:u64,k:u64,s:u64) :u64 :=
+let n:=w4(m,aW(B,11+(if k<3 then k else 0)));
+if n>=w4(m,aW(B,7)) then 0 else
+let w:=s4(m,aW(aT(m,B,k),n),s);
+s4(m,aW(B,11+(if k<3 then k else 0)),Bit.add(n,1))
+def aPush(m:MutBytes,B:u64,s:u64) :u64:=if aMark(m,B,s) then aApp(m,B,2,s) else 0
+-- Follows edges that take no byte. bol and eol: at the start or end of the string.
+partial def aCls(m:MutBytes,B:u64,bol:bool,eol:bool) :u64 :=
+let n:=w4(m,aW(B,13));
+if n=0 then 0 else
+let s:=w4(m,aW(aT(m,B,2),n-1));
+let u:=s4(m,aW(B,13),n-1);
+let op:=aOp(m,B,s,false)%256;
+let o:=aOp(m,B,s,true);
+let x:=if op=0 then s4(m,aW(B,14),1)
+else if op<=3 then aApp(m,B,0,s)
+else if op=4 then (let y:=aPush(m,B,o/4294967296);aPush(m,B,o%4294967296))
+else if op=5 then (if bol then aPush(m,B,o%4294967296) else 0)
+else if op=6 then (if eol then aPush(m,B,o%4294967296) else aApp(m,B,0,s))
+else aPush(m,B,o%4294967296);
+aCls(m,B,bol,eol)
+partial def aStp(m:MutBytes,B:u64,k:u64,cnt:u64,ch:u64) :u64 :=
+if k>=cnt then 0 else
+let s:=w4(m,aW(aT(m,B,0),k));
+let w:=aOp(m,B,s,false);
+let op:=w%256;
+let nfa:=w4(m,aW(B,15));
+let cls:=Bit.add(Bit.add(nfa,mGet(m,Bit.add(nfa,40))),Bit.add(Bit.mul(w/256,256),ch));
+let hit:=(op=1&&w/256=ch)||op=2||(op=3&&cls<byteLen(m)&&byteGet(m,cls)!=0);
+let a:=if hit then aApp(m,B,1,aOp(m,B,s,true)%4294967296) else 0;
+aStp(m,B,k+1,cnt,ch)
+partial def aNxt(m:MutBytes,B:u64,k:u64,cnt:u64) :u64 :=
+if k>=cnt then 0 else
+let p:=aPush(m,B,w4(m,aW(aT(m,B,1),k)));
+aNxt(m,B,k+1,cnt)
+-- Adds a list to the current one, without what is already in it.
+partial def aUni(m:MutBytes,B:u64,o:u64,k:u64,cnt:u64) :u64 :=
+if k>=cnt then 0 else
+let s:=w4(m,aW(o,k));
+let a:=if aMark(m,B,s) then aApp(m,B,0,s) else 0;
+aUni(m,B,o,k+1,cnt)
+partial def aWait(m:MutBytes,B:u64,o:u64,k:u64,cnt:u64) :u64 :=
+if k>=cnt then 0 else
+let s:=w4(m,aW(o,k));
+let p:=if aOp(m,B,s,false)%256=6 then aPush(m,B,aOp(m,B,s,true)%4294967296) else 0;
+aWait(m,B,o,k+1,cnt)
+partial def aEnds(m:MutBytes,B:u64,o:u64,cnt:u64,bol:bool) :u64 :=
+let g:=aBeg(m,B);
+let p:=aWait(m,B,o,0,cnt);
+let c:=aCls(m,B,bol,true);
+w4(m,aW(B,14))
+-- Copies the current list to dst without the root's members; count and hash.
+partial def aKeep(m:MutBytes,B:u64,skip:bool,dst:u64,k:u64,kept:u64,hash:u64) :u64 :=
+if k>=w4(m,aW(B,11)) then Bit.or(Bit.shl(Bit.shr(hash,32),32),kept%4294967296) else
+let s:=w4(m,aW(aT(m,B,0),k));
+if skip&&w4(m,aW(aT(m,B,5),s))!=0 then aKeep(m,B,skip,dst,k+1,kept,hash) else
+let w:=s4(m,aW(dst,kept),s);
+aKeep(m,B,skip,dst,k+1,Bit.add(kept,1),Bit.add(hash,smix64(Bit.add(s,1))))
+partial def aSub(m:MutBytes,B:u64,o:u64,k:u64,cnt:u64) :bool :=
+if k>=cnt then true else
+if w4(m,aW(aT(m,B,3),w4(m,aW(o,k))))!=w4(m,aW(B,10)) then false else
+aSub(m,B,o,k+1,cnt)
+def aInfo(B:u64,row:u64) :u64:=Bit.add(Bit.add(B,aInf()),Bit.mul(Bit.shr(Bit.sub(row,4096),10),16))
+partial def aFind(m:MutBytes,B:u64,slot:u64,cnt:u64,flags:u64,steps:u64) :u64 :=
+let at:=aW(Bit.add(B,aHsh()),Bit.and(slot,1023));
+let row:=w4(m,at);
+if row=0||steps>1024 then at else
+let i:=aInfo(B,row);
+if w4(m,aW(i,1))=cnt&&w4(m,aW(i,2))=flags&&aSub(m,B,Bit.add(B,w4(m,i)),0,cnt) then at else
+aFind(m,B,Bit.add(slot,1),cnt,flags,steps+1)
+-- The entry for the current list. Flags: 1 start of the string, 2 a match may end here.
+partial def aIntern(m:MutBytes,B:u64,flags:u64,skip:bool) :u64 :=
+let used:=w4(m,aW(B,1));
+let o:=Bit.add(aLst(),Bit.mul(used,4));
+let packed:=aKeep(m,B,skip,Bit.add(B,o),0,0,flags);
+let cnt:=packed%4294967296;
+let e:=if flags>=2 then 1 else 0;
+if cnt=0&&w4(m,aW(B,2))!=0 then 1024+e else
+let at:=aFind(m,B,Bit.shr(packed,32),cnt,flags,0);
+let old:=w4(m,at);
+if old!=0 then Bit.add(old,e) else
+let n:=w4(m,B);
+if n>=aS() then 0 else
+let row:=4096+n*1024;
+let i:=aInfo(B,row);
+let z:=aMZ(m,Bit.add(B,row),128);
+let a:=s4(m,at,row);let b:=s4(m,i,o);let c:=s4(m,aW(i,1),cnt);let d:=s4(m,aW(i,2),flags);
+let f:=s4(m,B,n+1);let g:=s4(m,aW(B,1),Bit.add(used,cnt));
+let re:=w4(m,aW(B,2))=0&&flags%2=0&&w4(m,aW(B,9))!=0;
+let h:=s4(m,aW(i,3),if re then 1 else aEnds(m,B,Bit.add(B,o),cnt,flags%2!=0));
+row+e
+def aRoom(m:MutBytes,B:u64) :bool:=Bit.add(w4(m,B),4)<=aS()&&Bit.add(w4(m,aW(B,1)),Bit.mul(w4(m,aW(B,7)),4))<=aCap(w4(m,aW(B,7)))
+partial def aClr(m:MutBytes,B:u64) :u64 :=
+let z:=aMZ(m,Bit.add(B,aHsh()),512);
+let a:=s4(m,B,0);let b:=s4(m,aW(B,1),0);let c:=s4(m,aW(B,4),0);let d:=s4(m,aW(B,5),0);
+s4(m,aW(B,6),0)
+partial def aStart(m:MutBytes,B:u64,bol:bool) :u64 :=
+let at:=aW(B,if bol then 4 else 5);
+let old:=w4(m,at);
+if old!=0 then old else
+let r:=if aRoom(m,B) then 0 else aClr(m,B);
+let g:=aBeg(m,B);
+let p:=aPush(m,B,mGet(m,Bit.add(w4(m,aW(B,15)),16)));
+let c:=aCls(m,B,bol,false);
+let hit:=w4(m,aW(B,14))!=0;
+let e:=if hit&&w4(m,aW(B,3))=0 then 2048 else aIntern(m,B,(if bol then 1 else 0)+(if hit then 2 else 0),false);
+let w:=s4(m,at,e);
+e
+partial def aForget(m:MutBytes,B:u64,row:u64) :u64 :=
+let i:=aInfo(B,row);
+let flags:=w4(m,aW(i,2));
+let g:=aBeg(m,B);
+let u:=aUni(m,B,Bit.add(B,w4(m,i)),0,w4(m,aW(i,1)));
+let z:=aClr(m,B);
+let e:=aIntern(m,B,flags,false);
+Bit.sub(e,e%4)
+partial def aRootR(m:MutBytes,B:u64) :u64 :=
+let old:=w4(m,aW(B,6));
+if old!=0 then old else
+let r:=if aRoom(m,B) then 0 else aClr(m,B);
+let g:=aBeg(m,B);
+let row:=aIntern(m,B,0,false);
+let w:=s4(m,aW(B,6),row);
+row
+partial def aFill(m:MutBytes,B:u64,row:u64,ch:u64) :u64 :=
+let i:=aInfo(B,row);
+let o:=Bit.add(B,w4(m,i));let cnt:=w4(m,aW(i,1));let flags:=w4(m,aW(i,2));
+let free:=w4(m,aW(B,2))=0;
+let isR:=free&&cnt=0&&flags%2=0;
+let rr:=if free&&!isR&&flags%2=0 then aRootR(m,B) else 0;
+let rk:=if rr!=0 then w4(m,aW(Bit.add(B,rr),ch)) else 0;
+let re:=if rr!=0&&rk=0 then aFill(m,B,rr,ch) else rk;
+if re=2048 then (let w:=s4(m,aW(Bit.add(B,row),ch),2048);2048) else
+let g0:=aBeg(m,B);
+let ld:=if isR then aUni(m,B,aT(m,B,4),0,w4(m,aW(B,8))) else aUni(m,B,o,0,cnt);
+let n0:=s4(m,aW(B,12),0);
+let st:=aStp(m,B,0,w4(m,aW(B,11)),ch);
+let g1:=aBeg(m,B);
+let nx:=aNxt(m,B,0,w4(m,aW(B,12)));
+let cl:=aCls(m,B,false,false);
+let hit:=w4(m,aW(B,14))!=0;
+let e:=if hit&&w4(m,aW(B,3))=0 then 2048 else (
+let ri:=aInfo(B,re);
+let u:=if re>=4096 then aUni(m,B,Bit.add(B,w4(m,ri)),0,w4(m,aW(ri,1))) else 0;
+aIntern(m,B,if hit then 2 else 0,free)
+);
+let w:=s4(m,aW(Bit.add(B,row),ch),e);
+e
+partial def aNextE(m:MutBytes,B:u64,row:u64,ch:u64) :u64 :=
+let e:=w4(m,aW(Bit.add(B,row),ch));
+if e!=0 then e else
+aFill(m,B,if aRoom(m,B) then row else aForget(m,B,row),ch)
+-- Follows known entries; the row or code it ends with, and the position.
+partial def aScan(m:MutBytes,B:u64,pos:u64,stop:u64,row:u64) :u64
+requires B<=1073741824&&byteLen(m)>=266240&&B<=byteLen(m)-266240&&row<=265216&&stop<=byteLen(m)&&stop<=1073741824&&pos<=stop
+:=
+if pos>=stop then row*4294967296+pos else
+let e:=byteGet32(m,B+row+byteGet(m,pos)*4);
+if e<4096||e>265216 then (if e=0||e>265216 then row*4294967296+pos else e*4294967296+pos) else
+aScan(m,B,pos+1,stop,e)
+partial def aRun(m:MutBytes,B:u64,pos:u64,stop:u64,entry:u64) :bool :=
+if entry<4096 then entry=2048 else
+if B>1073741824||byteLen(m)<266240||B>byteLen(m)-266240||entry>265216||stop>byteLen(m)||stop>1073741824||pos>stop then false else
+let r:=aScan(m,B,pos,stop,entry);
+let row:=r/4294967296;let at:=r%4294967296;
+if row<4096 then row=2048 else
+if at>=stop then w4(m,aW(aInfo(B,row),3))!=0 else
+if at<pos||at>=byteLen(m) then false else
+aRun(m,B,at+1,stop,aNextE(m,B,row,byteGet(m,at)))
+-- End of the longest match plus one, or best.
+partial def aLong(m:MutBytes,B:u64,pos:u64,stop:u64,row:u64,best:u64) :u64 :=
+if row<4096 then best else
+if pos>=stop||pos>=byteLen(m) then (if w4(m,aW(aInfo(B,row),3))!=0 then Bit.add(stop,1) else best) else
+let e:=aNextE(m,B,row,byteGet(m,pos));
+aLong(m,B,pos+1,stop,Bit.sub(e,e%4),if e%2!=0 then Bit.add(pos,2) else best)
+partial def aMem(m:MutBytes,B:u64,k:u64) :u64 :=
+if k>=w4(m,aW(B,8)) then 0 else
+let w:=s4(m,aW(aT(m,B,5),w4(m,aW(aT(m,B,4),k))),1);
+aMem(m,B,k+1)
+partial def aNew(m:MutBytes,B:u64,nfa:u64,longest:bool) :u64 :=
+let n:=mGet(m,Bit.add(nfa,8));
+let z0:=aMZ(m,B,16);let z1:=aMZ(m,Bit.add(B,aHsh()),512);
+let a:=s4(m,aW(B,7),n);
+let z2:=aZ4(m,aT(m,B,3),n);
+let z3:=aZ4(m,aT(m,B,5),n);
+let b:=s4(m,aW(B,15),nfa);let c:=s4(m,aW(B,3),if longest then 1 else 0);
+let d:=s4(m,aW(B,2),if longest||mGet(m,Bit.add(nfa,48))!=0 then 1 else 0);
+if w4(m,aW(B,2))!=0 then 0 else
+let g:=aBeg(m,B);
+let p:=aPush(m,B,mGet(m,Bit.add(nfa,16)));
+let cl:=aCls(m,B,false,false);
+let cnt:=aKeep(m,B,false,aT(m,B,4),0,0,0)%4294967296;
+let e:=s4(m,aW(B,8),cnt);
+let f:=aMem(m,B,0);
+s4(m,aW(B,9),aEnds(m,B,aT(m,B,4),cnt,false))
+-- The pattern as it is stored on the heap; slot 0 has its offset. Patterns of
+-- the program are copied there when they are first used, and found again
+-- through a table (slot 62) with a word per 64 bytes of pattern data.
+partial def aNfa(p:Bytes,v:ByteBuf,nOf:u64,uPr:bool) :ByteBuf :=
 if byteBufLen(v)<vB() then v else
-let nOf:=vW(byteBufBytes(v),vT()+48);
-let uPr:=vW(byteBufBytes(v),vT()+56)!=0;
-if nOf>vM() then vSt(v,0,0) else
-let vm0:=q1p(v,vRV(),0,512);
-let a:=vSW(vm0,vT()+24,0);
-let b:=vSW(a,vT()+32,0);
-let d:=vSt(b,1,0);
-let q2r:=if uPr then fits(nOf,64,byteLen(p)) else fits(nOf,64,byteBufLen(d));
-if !q2r then vSt(d,0,0) else
-let startSt:=if uPr then g64(p,nOf+16) else g64(byteBufBytes(d),nOf+16);
-let e:=q29(p,d,startSt,vRV()+4096,0,q16,sLn,1);
-if byteBufLen(e)<vB() then e else
-let cLen:=byteBufGet64(e,0);
-let initHit:=byteBufGet64(e,1)!=0;
-let f:=if initHit then (let vma:=vSW(e,vT()+24,q16);vSW(vma,vT()+32,1)) else e;
-let vm6:=q33(p,f,sOf,sLn,q16,cLen,false,1);
-if byteBufLen(vm6)<vB() then vm6 else
-let matched:=vW(byteBufBytes(vm6),vT()+32);
-let bestEnd:=vW(byteBufBytes(vm6),vT()+24);
-let vm7:=vSt(vm6,0,matched);
-vSt(vm7,1,bestEnd)
-partial def q2i(prog:Bytes,v:ByteBuf,sOf:u64,sLn:u64,p:u64,fb:u64) :ByteBuf :=
-if byteBufLen(v)<vB()||sLn>vM()||p>sLn||!fits(sOf,sLn,byteBufLen(v)) then vSt(v,0,0) else
-let cand:=if fb<256&&p<sLn
-then byteFind(byteBufSlice(v,sOf,sOf+sLn),p,sLn,fb) else p;
-if cand>sLn||(fb<256&&cand>=sLn) then vSt(v,0,0) else
-let a:=nfaMaL(prog,v,sOf,sLn,cand);
-if byteBufLen(a)<vB() then a else
-if byteBufGet64(a,0)!=0 then (
-let bend:=byteBufGet64(a,1);
-let b:=vSW(a,vT()+40,bend);
-let d:=vSt(b,1,cand);
-vSt(d,0,1)
-) else q2i(prog,a,sOf,sLn,cand+1,fb)
+if !uPr then vSt(v,0,nOf) else
+let base:=g64(p,128);
+if nOf<base||nOf>byteLen(p)||!fits(nOf,64,byteLen(p)) then vSt(v,0,0) else
+let v1:=if byteBufGet64(v,62)!=0 then v else (
+let words:=(byteLen(p)-base)/64+1;
+let a:=if words>16777216 then vSt(v,0,0) else vBl(v,words*8,2);
+if byteBufLen(a)<vB()||byteBufGet64(a,0)<vB() then a else
+let t:=byteBufGet64(a,0);
+vSt(q1p(a,Bit.add(t,8),words),62,t)
+);
+if byteBufLen(v1)<vB()||byteBufGet64(v1,62)<vB() then vSt(v1,0,0) else
+let at:=Bit.add(byteBufGet64(v1,62),8+(nOf-base)/64*8);
+let old:=vW(byteBufBytes(v1),at);
+if old!=0 then vSt(v1,0,old) else
+let size:=Bit.add(64,Bit.add(Bit.mul(g64(p,nOf+8),16),Bit.mul(g64(p,nOf+24),256)));
+if size>65536||!fits(nOf,size,byteLen(p)) then vSt(v1,0,0) else
+let v2:=vBl(v1,size,2);
+if byteBufLen(v2)<vB()||byteBufGet64(v2,0)<vB() then vSt(v2,0,0) else
+let to:=Bit.add(byteBufGet64(v2,0),8);
+let v3:=bCp(v2,to,p,nOf,size);
+vSt(vSW(vSW(v3,to,0),at,to),0,to)
+-- The automaton for a pattern: its offset goes to slot 0. The first word of a
+-- pattern on the heap refers to one, the fifth to the other. An odd reference is
+-- a block left by an earlier pattern.
+partial def aGet(v:ByteBuf,nfa:u64,longest:bool) :ByteBuf :=
+if byteBufLen(v)<vB()||nfa<vB()||nfa>vM()||nfa%8!=0 then vSt(v,0,0) else
+let ref:=nfa+(if longest then 32 else 0);
+let old:=vW(byteBufBytes(v),ref);
+if old>=vB()&&old%2=0 then vSt(v,0,old) else
+let n:=vW(byteBufBytes(v),nfa+8);
+if n=0||n>rMS() then vSt(v,0,0) else
+let left:=if old>vB()+8 then old-9 else 0;
+let fitsIn:=left!=0&&vW(byteBufBytes(v),left)/16>=Bit.add(aLen(n),8);
+let a:=if fitsIn then vSt(v,0,left) else vBl(if left!=0 then vDB(v,left) else v,aLen(n),2);
+if byteBufLen(a)<vB()||byteBufGet64(a,0)<vB() then vSt(a,0,0) else
+let B:=Bit.add(byteBufGet64(a,0),8);
+let w:=aNew(byteBufMutBytes(a),B,nfa,longest);
+vSt(vSW(a,ref,B),0,B)
+-- Hands the blocks of a pattern that leaves the cache to its successor.
+partial def aPass(v:ByteBuf,from:u64,to:u64) :ByteBuf :=
+if from<vB()||from>vM()||to<vB()||to>vM() then v else
+let a:=vW(byteBufBytes(v),from);let b:=vW(byteBufBytes(v),from+32);
+vSW(vSW(v,to,if a>=vB() then Bit.or(a,1) else 0),to+32,if b>=vB() then Bit.or(b,1) else 0)
+partial def aSeek(m:MutBytes,B:u64,sOf:u64,stop:u64,pos:u64) :u64 :=
+if pos>stop||stop>vM() then 0 else
+let e:=aStart(m,B,pos=sOf);
+let r:=aLong(m,B,pos,stop,Bit.sub(e,e%4),if e%2!=0 then Bit.add(pos,1) else 0);
+if r!=0 then (let w:=mSet(m,vT()+40,Bit.sub(Bit.sub(r,1),sOf));let x:=mSet(m,8,Bit.sub(pos,sOf));1) else
+aSeek(m,B,sOf,stop,pos+1)
+-- Whether a string holds a match at fromPos or later: slot 0.
+partial def aHas(p:Bytes,v:ByteBuf,nOf:u64,uPr:bool,sOf:u64,sLn:u64,fromPos:u64) :ByteBuf :=
+let v1:=aNfa(p,v,nOf,uPr);
+if byteBufLen(v1)<vB() then v1 else
+let nfa:=byteBufGet64(v1,0);
+let v2:=aGet(v1,nfa,false);
+if byteBufLen(v2)<vB() then v2 else
+let B:=byteBufGet64(v2,0);
+if B<vB()||sOf>vM()||sLn>vM()||fromPos>sLn||!fits(sOf,sLn,byteBufLen(v2)) then vSt(v2,0,0) else
+let fb:=vW(byteBufBytes(v2),Bit.add(nfa,56));
+let at:=if fb<256 then byteFind(byteBufBytes(v2),sOf+fromPos,sOf+sLn,fb) else sOf+fromPos;
+if fb<256&&at>=sOf+sLn then vSt(v2,0,0) else
+let e:=aStart(byteBufMutBytes(v2),B,at=sOf);
+let hit:=aRun(byteBufMutBytes(v2),B,at,sOf+sLn,e);
+vSt(vSt(v2,1,at),0,if hit then 1 else 0)
+partial def nfaMB(p:Bytes,v:ByteBuf,nOf:u64,uPr:bool,sOf:u64,sLn:u64) :ByteBuf:=aHas(p,v,nOf,uPr,sOf,sLn,0)
+-- The leftmost longest match from fromPos on: slot 0 found, slot 1 start, vT()+40 end.
 partial def q39(p:Bytes,v:ByteBuf,nOf:u64,uPr:bool,sOf:u64,sLn:u64,fromPos:u64) :ByteBuf :=
-if byteBufLen(v)<vB()||nOf>vM() then vSt(v,0,0) else
-let q2r:=if uPr then fits(nOf,64,byteLen(p)) else fits(nOf,64,byteBufLen(v));
-if !q2r then vSt(v,0,0) else
-let vm0a:=vSW(v,vT()+48,nOf);
-let vm0:=vSW(vm0a,vT()+56,if uPr then 1 else 0);
-let anch:=if uPr then g64(p,nOf+48) else vW(byteBufBytes(vm0),nOf+48);
-let fb:=if uPr then g64(p,nOf+56) else vW(byteBufBytes(vm0),nOf+56);
-if anch!=0 then (
-if fromPos>0 then vSt(vm0,0,0) else
-let a:=nfaMaL(p,vm0,sOf,sLn,0);
-if byteBufLen(a)<vB() then a else
-if byteBufGet64(a,0)=0 then vSt(a,0,0) else
-let bend:=byteBufGet64(a,1);
-let b:=vSW(a,vT()+40,bend);
-let d:=vSt(b,1,0);
-vSt(d,0,1)
-) else q2i(p,vm0,sOf,sLn,fromPos,fb)
-partial def nfaBP(p:Bytes,v:ByteBuf,sOf:u64,sLn:u64,pos:u64,cLen:u64,q1r:bool,q01:u64) :ByteBuf :=
-if byteBufLen(v)<vB()||sLn>vM()||pos>sLn then v else
-let nOf:=vW(byteBufBytes(v),vT()+48);
-let uPr:=vW(byteBufBytes(v),vT()+56)!=0;
-if nOf>vM() then vSt(v,0,0) else
-let q24:=vRV()+(if q1r then 8192 else 4096);
-let q2m:=vRV()+(if q1r then 4096 else 8192);
-let q0v:=if q01>=65000 then 1 else q01+1;
-let vm0:=if q0v=1 then q1p(v,vRV(),0,512) else v;
-let q2r:=if uPr then fits(nOf,64,byteLen(p)) else fits(nOf,64,byteBufLen(vm0));
-if !q2r then vSt(vm0,0,0) else
-let startSt:=if uPr then g64(p,nOf+16) else vW(byteBufBytes(vm0),nOf+16);
-let a:=vSt(vm0,1,0);
-let b:=q29(p,a,startSt,q24,cLen,pos,sLn,q0v);
-if byteBufLen(b)<vB() then b else
-if byteBufGet64(b,1)!=0 then vSt(b,0,1) else
-if pos>=sLn||!fits(sOf,pos+1,byteBufLen(b)) then vSt(b,0,0) else
-let cLen2:=byteBufGet64(b,0);
-let step2:=if q0v>=65000 then 1 else q0v+1;
-let d:=if step2=1 then q1p(b,vRV(),0,512) else b;
-let e:=vSW(d,vT(),pos);
-let f:=vSW(e,vT()+8,sLn);
-let vm6:=vSW(f,vT()+16,step2);
-if !fits(sOf,pos+1,byteBufLen(vm6)) then vm6 else
-let ch:=byteBufGet(vm6,sOf+pos);
-let vm7:=q1u(p,vm6,q24,cLen2,0,q2m,0,ch);
-if byteBufLen(vm7)<vB() then vm7 else
-if byteBufGet64(vm7,1)!=0 then vSt(vm7,0,1) else
-let nLen:=byteBufGet64(vm7,0);
-nfaBP(p,vm7,sOf,sLn,pos+1,nLen,!q1r,step2)
-partial def nfaMB(p:Bytes,v:ByteBuf,nOf:u64,uPr:bool,sOf:u64,sLn:u64) :ByteBuf :=
-if byteBufLen(v)<vB()||nOf>vM() then vSt(v,0,0) else
-let q2r:=if uPr then fits(nOf,64,byteLen(p)) else fits(nOf,64,byteBufLen(v));
-if !q2r then vSt(v,0,0) else
-let anch:=if uPr then g64(p,nOf+48) else vW(byteBufBytes(v),nOf+48);
-let fb:=if uPr then g64(p,nOf+56) else vW(byteBufBytes(v),nOf+56);
-if anch!=0||fb<256 then q39(p,v,nOf,uPr,sOf,sLn,0) else
-let vm0:=vSW(q1p(v,vRV(),0,512),vT()+48,nOf);
-let a:=vSW(vm0,vT()+56,if uPr then 1 else 0);
-nfaBP(p,a,sOf,sLn,0,0,false,0)
+let v1:=aHas(p,v,nOf,uPr,sOf,sLn,fromPos);
+if byteBufLen(v1)<vB()||byteBufGet64(v1,0)=0 then v1 else
+let at:=byteBufGet64(v1,1);
+let v2:=aNfa(p,v1,nOf,uPr);
+if byteBufLen(v2)<vB() then v2 else
+let nfa:=byteBufGet64(v2,0);
+let v3:=aGet(v2,nfa,true);
+if byteBufLen(v3)<vB() then v3 else
+let B:=byteBufGet64(v3,0);
+if B<vB()||sOf>vM()||sLn>vM()||fromPos>sLn then vSt(v3,0,0) else
+let r:=aSeek(byteBufMutBytes(v3),B,sOf,sOf+sLn,at);
+vSt(v3,0,r)
 partial def vmRCLk(v:Bytes,q0n:u64,q0b:u64,i:u64,bestSlot:u64,bestLru:u64) :u64 :=
 if bestSlot>=32||q0n>vM() then 0 else
 if i>=32||!fits(q0n,32*24,byteLen(v)) then bestSlot*256 else
@@ -1263,7 +1423,7 @@ vSt(vm0,0,0)
 ) else (
 let a:=if q0b>=vB()&&q0b<=vM()&&byteBufGet64(vm0,5)!=0&&q0b>=byteBufGet64(vm0,5)
 then vPm(vm0,q0b*16+2) else vm0;
-let b:=vBZ(a,nLen);
+let b:=vBl(a,nLen,2);
 if byteBufLen(b)<vB() then (let dr:=bD(q0h);b) else
 let q1o:=byteBufGet64(b,0);
 if q1o<vB()||q1o>vM()||!fits(q1o,8+nLen,byteBufLen(b)) then (
@@ -1275,7 +1435,7 @@ let d:=bCp(b,q21,byteBufBytes(q0h),0,nLen);
 let dr:=bD(q0h);
 if slot>=32||!fits(q2q,slot*24+24,byteBufLen(d)) then vSt(d,0,0) else
 let oldBlk:=vW(byteBufBytes(d),q2q+slot*24+8);
-let e:=if oldBlk>=vB() then vDB(d,oldBlk) else d;
+let e:=if oldBlk>=vB() then vDB(aPass(d,Bit.add(oldBlk,8),q21),oldBlk) else d;
 let f:=vSW(e,q2q+slot*24,q0b);
 let vm6:=vSW(f,q2q+slot*24+8,q1o);
 let vm7:=vSW(vm6,q2q+slot*24+16,lruTick);
@@ -1755,9 +1915,12 @@ if sRef>vM()||fOff3<vB()||fOff3>vM()||!fits(fOff3+8,16,byteBufLen(b)) then b els
 let d:=vSW(b,fOff3+8,sRef*16+2);
 vSW(d,fOff3+16,0)
 )
+partial def vFresh(v:ByteBuf) :ByteBuf :=
+if byteBufLen(v)<vB() then v else
+if byteBufGet64(v,61)=0 then v else vmRbRc(vSt(v,61,0))
 partial def vGF(v:ByteBuf,idx:u64) :ByteBuf :=
 if byteBufLen(v)<vB()||idx>1048576 then (let a:=vSt(v,1,0);vSt(a,0,2)) else
-let a:=if idx>0 then vESp(v) else v;
+let a:=if idx>0 then vESp(v) else vFresh(v);
 if byteBufLen(a)<vB() then a else
 let nf:=byteBufGet64(a,52);
 if idx>0&&idx>nf then (let b:=vSt(a,1,0);vSt(b,0,2)) else
@@ -1798,7 +1961,7 @@ let fsTag:=if q1w>=vB()&&q1w<=vM() then vW(byteBufBytes(d),q1w+8) else 2;
 let fsNum:=if q1w>=vB()&&q1w<=vM() then vW(byteBufBytes(d),q1w+16) else 0;
 let e:=vSt(d,12,fsTag);
 let f:=vSt(e,13,fsNum);
-let vm6:=vSt(f,11,0);
+let vm6:=vSt(vSt(f,11,0),61,0);
 vESp(vm6)
 ) else (
 let a:=vESp(v);
@@ -1817,11 +1980,12 @@ let fOff:=byteBufGet64(f,9);
 if fOff<vB()||fOff>vM()||!fSt(fOff+8,idx,16,16,byteBufLen(f)) then f else
 let vm6:=vSW(f,fOff+8+idx*16,tag);
 let vm7:=vSW(vm6,fOff+8+idx*16+8,num);
-vmRbRc(vm7)
+vSt(vm7,61,1)
 )
 partial def q0z(o:ByteBuf,v:Bytes,q13:u64,p:u64,stop:u64) :ByteBuf :=
-if q13>vM()||stop>vM()||p>=stop||!fits(q13,stop,byteLen(v))||byteBufLen(o)>=17592186044416 then o else
-q0z(bP(o,byteGet(v,q13+p)),v,q13,p+1,stop)
+if q13>vM()||stop>vM()||p>=stop||!fits(q13,stop,byteLen(v))||byteBufLen(o)>vM()/2||stop>vM()/2 then o else
+let used:=byteBufLen(o);
+bCp(bGr(o,used+(stop-p)),used,v,q13+p,stop-p)
 partial def q36(o:ByteBuf,v:Bytes,q13:u64,q00:u64,mEnd:u64,q18:u64,i:u64,rLen:u64) :ByteBuf :=
 if q13>vM()||q18>vM()||rLen>vM()||q00>vM()||mEnd>vM()||i>=rLen||!fits(q18,rLen,byteLen(v))||byteBufLen(o)>=17592186044000 then o else
 let c:=byteGet(v,q18+i);
@@ -1928,11 +2092,17 @@ let b:=vSW(a,vT()+72,1);
 let d:=vSW(b,vT()+80,0);
 subLoop(p,d,byteBuf(0),nOf,uPr,q06,tRf,q1n)
 )
-partial def vmTrLp(v:ByteBuf,off:u64,i:u64,n:u64,toUpper:bool) :ByteBuf :=
-if off>vM()||n>vM()||i>=n||!fits(off,i+1,byteBufLen(v)) then v else
-let c:=byteBufGet(v,off+i);
-let c2:=if toUpper then toUp(c) else toLo(c);
-vmTrLp(bS1(v,off+i,c2),off,i+1,n,toUpper)
+partial def mCase(m:MutBytes,off:u64,stop:u64,toUpper:bool) :u64
+requires off<=stop&&stop<=byteLen(m)
+:=
+if off>=stop then 0 else
+let c:=byteGet(m,off);
+let w:=byteSet(m,off,if toUpper then toUp(c) else toLo(c));
+mCase(m,off+1,stop,toUpper)
+partial def vmTrLp(v:ByteBuf,off:u64,n:u64,toUpper:bool) :ByteBuf :=
+if off>byteBufLen(v)||n>byteBufLen(v)-off then v else
+let w:=mCase(byteBufMutBytes(v),off,off+n,toUpper);
+v
 partial def vCase(v:ByteBuf,sRef:u64,toUpper:bool) :ByteBuf :=
 let n:=vLn(byteBufBytes(v),sRef);
 if n=0||sRef<vB()||sRef>vM()||n>vM()||!fits(sRef,16+n,byteBufLen(v)) then vSt(v,0,0) else
@@ -1941,12 +2111,18 @@ if byteBufLen(a)<vB() then a else
 let dstRef:=byteBufGet64(a,0);
 if dstRef<vB()||dstRef>vM()||!fits(dstRef,16+n,byteBufLen(a))||!fits(sRef,16+n,byteBufLen(a)) then vSt(a,0,0) else
 let b:=q14(a,dstRef+16,sRef+16,n);
-let d:=vmTrLp(b,dstRef+16,0,n,toUpper);
+let d:=vmTrLp(b,dstRef+16,n,toUpper);
 vSt(d,0,dstRef)
-partial def vIdxF(v:Bytes,hayOff:u64,hLen:u64,ndlOff:u64,nLen:u64,i:u64) :u64 :=
-if hayOff>vM()||hLen>vM()||ndlOff>vM()||nLen>vM()||hLen<nLen||i>hLen-nLen||!fits(hayOff,hLen,byteLen(v))||!fits(ndlOff,nLen,byteLen(v)) then 0 else
-if bSlEq(v,hayOff+i,ndlOff,nLen,0) then i+1 else
-vIdxF(v,hayOff,hLen,ndlOff,nLen,i+1)
+partial def vIdxL(v:Bytes,pos:u64,last:u64,ndl:u64,nLen:u64,ch:u64) :u64 :=
+if pos>last||last>=byteLen(v) then uM() else
+let hit:=byteFind(v,pos,last+1,ch);
+if hit>last then uM() else
+if bSlEq(v,hit,ndl,nLen) then hit else vIdxL(v,hit+1,last,ndl,nLen,ch)
+partial def vIdxF(v:Bytes,hayOff:u64,hLen:u64,ndlOff:u64,nLen:u64) :u64 :=
+if hayOff>vM()||hLen>vM()||ndlOff>vM()||nLen>vM()||hLen<nLen||!fits(hayOff,hLen,byteLen(v))||!fits(ndlOff,nLen,byteLen(v)) then 0 else
+if nLen=0||ndlOff>=byteLen(v) then 1 else
+let hit:=vIdxL(v,hayOff,hayOff+hLen-nLen,ndlOff,nLen,byteGet(v,ndlOff));
+if hit=uM()||hit<hayOff then 0 else hit-hayOff+1
 partial def vmCatR(v:ByteBuf,s1:u64,s2:u64) :ByteBuf :=
 let l1:=vLn(byteBufBytes(v),s1);
 let l2:=vLn(byteBufBytes(v),s2);
@@ -2166,7 +2342,7 @@ if !fits(154624,i*16+16,byteLen(c)) then uM() else
 let off:=g64(c,154624+i*16);
 let ln:=g64(c,154624+i*16+8);
 if ln=sLen&&off<=dLn&&ln<=dLn-off&&fits(cBs()+off,ln,byteLen(c))&&fits(sOff,sLen,byteLen(c)) then (
-if bSlEq(c,cBs()+off,sOff,ln,0) then i
+if bSlEq(c,cBs()+off,sOff,ln) then i
 else cFndSL(c,i+1,q1z,dLn,sOff,sLen)
 ) else cFndSL(c,i+1,q1z,dLn,sOff,sLen)
 partial def cIntC(c:ByteBuf,sOff:u64,sLen:u64) :ByteBuf :=
@@ -3509,6 +3685,17 @@ if gO<vB()||gO>vM()||g>=byteBufGet64(v,8)||g>4096||!fSt(gO+8,g,16,16,byteBufLen(
 let v1:=vPm(v,t);
 let v2:=vSW(vSW(v1,gO+8+g*16,t),gO+8+g*16+8,n);
 if g=9&&(t%16=1||t%16=3) then vSt(v2,52,fI(n)) else v2
+partial def vSGx(v:ByteBuf,g:u64,t:u64,n:u64) :ByteBuf :=
+if g=2||g=5 then vSG(vFresh(v),g,t,n) else
+if g!=9 then vSG(v,g,t,n) else
+let a:=v2N(vESp(v),t,n);
+if byteBufLen(a)<vB() then a else
+let raw:=fI(byteBufGet64(a,0));
+let nf:=byteBufGet64(a,52);
+if raw>1048576||nf>1048576 then vSG(a,g,t,n) else
+let b:=if raw>nf then vmPadF(vFldsCap(a,raw),nf+1,raw) else a;
+if byteBufLen(b)<vB() then b else
+vSt(vSt(vSG(b,g,t,n),52,raw),61,1)
 def vGL(v:Bytes,l:u64,q17:bool) :u64 :=
 let lO:=q0r(v,20);let bs:=q0r(v,57);
 if lO<vB()||lO>vM()||bs>65536||l>65536||bs+l>=q0r(v,21)||!fSt(lO+8,bs+l,16,16,byteLen(v)) then 0 else
@@ -3576,7 +3763,7 @@ vPsh(v0,gt,gn)
 ) else if op=7 then (
 let pt:=vPek(byteBufBytes(v),0,false);
 let pn:=vPek(byteBufBytes(v),0,true);
-vSG(v,arg1,pt,pn)
+vSGx(v,arg1,pt,pn)
 ) else if op=8 then (
 let lt:=vGL(byteBufBytes(v),arg1,false);
 let ln:=vGL(byteBufBytes(v),arg1,true);
@@ -3652,7 +3839,7 @@ let on:=if op=23 then vGL(byteBufBytes(v0),arg1,true) else vGG(byteBufBytes(v0),
 let v1:=v2N(v0,ot,on);
 if byteBufLen(v1)<vB() then v1 else
 let oldB:=byteBufGet64(v1,0);let newB:=Float.add(oldB,q0f);
-let v2:=if op=23 then vSL(v1,arg1,1,newB) else vSG(v1,arg1,1,newB);
+let v2:=if op=23 then vSL(v1,arg1,1,newB) else vSGx(v1,arg1,1,newB);
 vPsh(v2,1,if isPost then oldB else newB)
 ) else if op=24 then (
 let v1:=vPopFI(v);
@@ -3954,7 +4141,7 @@ if newR>vM() then v7 else
 let nT:=newR*16+2;
 let idxOrKey:=vW(byteBufBytes(v7),vT()+88);let arrIdSaved:=vW(byteBufBytes(v7),vT()+96);
 let v8:=if cnt=0 then v7 else if tk=0 then vSF(v7,0,nT,0)
-else if tk=1 then vSG(v7,slot,nT,0) else if tk=2 then vSL(v7,slot,nT,0)
+else if tk=1 then vSGx(v7,slot,nT,0) else if tk=2 then vSL(v7,slot,nT,0)
 else if tk=3 then vSF(v7,idxOrKey,nT,0)
 else vAS(v7,arrIdSaved,idxOrKey,nT,0);
 vPsh(vSt(v8,54,0),1,fU(cnt))
@@ -3997,7 +4184,7 @@ let nR:=byteBufGet64(v2,0);let hR:=byteBufGet64(v2,54);
 let hL:=vLn(byteBufBytes(v2),hR);let nL:=vLn(byteBufBytes(v2),nR);
 let idx:=if hL=0 then 0 else if nL=0 then 1
 else if hR>=vB()&&hR<=vM()&&nR>=vB()&&nR<=vM()
-then vIdxF(byteBufBytes(v2),hR+16,hL,nR+16,nL,0) else 0;
+then vIdxF(byteBufBytes(v2),hR+16,hL,nR+16,nL) else 0;
 vPsh(vSt(v2,54,0),1,if idx>0 then fU(idx) else 0)
 ) else if bId=4||bId=20 then (
 let pt:=if bId=4 then vPek(byteBufBytes(v),0,false) else 0;let pn:=if bId=4 then vPek(byteBufBytes(v),0,true) else 0;
@@ -4158,7 +4345,7 @@ let st:=byteBufGet64(v2,0);let recR:=byteBufGet64(v2,1);
 if st!=1 then vPsh(v2,1,if st=0 then 0 else Float.neg(fU(1))) else (
 if recR>vM() then v2 else
 let rTag:=recR*16+2;
-let v3:=if tk=0 then vSF(v2,0,rTag,0) else if tk=1 then vSG(v2,arg1,rTag,0)
+let v3:=if tk=0 then vSF(v2,0,rTag,0) else if tk=1 then vSGx(v2,arg1,rTag,0)
 else if tk=2 then vSL(v2,arg1,rTag,0)
 else if tk=3 then (
 let va:=v2N(v2,kT,kN);
@@ -4178,8 +4365,174 @@ vAS(vb,aid,kr,rTag,0)
 vPsh(v3,1,fU(1))
 )
 )
-partial def vRn(p:Bytes,v:ByteBuf,pc:u64) :ByteBuf uses [Io] :=
-if byteBufLen(v)<vB()||byteBufGet64(v,2)!=0||byteBufGet64(v,32)!=0||byteBufGet64(v,58)!=0 then v else
+-- The inner loop runs instructions that only move values, compute with numbers
+-- or jump, directly on the machine's memory. Anything else, such as a string
+-- operand, a field that is not split yet or an error, leaves the loop with
+-- nothing changed, and vRn executes that instruction.
+def mAt(base:u64,i:u64) :u64 := Bit.add(base,Bit.mul(i,16))
+def vIsN(t:u64) :bool:=t%16<2||t%16=3
+def vNum(t:u64,n:u64) :u64:=if t%16=0 then 0 else n
+def vLeave(p:Bytes,m:MutBytes,ip:u64,sp:u64) :u64 :=
+let cB:=g64(p,136);
+let a:=mSet(m,128,sp);
+mSet(m,0,if ip>=cB then (ip-cB)/8 else 0)
+partial def vArgs(m:MutBytes,src:u64,dst:u64,i:u64,argc:u64,cnt:u64) :u64 :=
+if i>=cnt then 0 else
+let a:=mSet(m,mAt(dst,i),if i<argc then mGet(m,mAt(src,i)) else 0);
+let b:=mSet(m,Bit.add(mAt(dst,i),8),if i<argc then mGet(m,Bit.add(mAt(src,i),8)) else 0);
+vArgs(m,src,dst,i+1,argc,cnt)
+-- A call saves four words: return address, base of the caller's locals, stack
+-- height and open loops. Both return the next pc plus one, or 0 for vRn.
+partial def vCallM(p:Bytes,m:MutBytes,pc:u64,fn:u64,argc:u64,sp:u64) :u64 :=
+let fO:=g64(p,120);
+if pc>=1048576||fn>=g64(p,32)||fn>=512||fO>vM()||!fSt(fO,fn,24,24,byteLen(p)) then 0 else
+let entry:=g64(p,fO+fn*24);let cnt:=g64(p,fO+fn*24+8);
+let csp:=mGet(m,152);let cO:=mGet(m,136);let lsp:=mGet(m,176);
+if csp>=mGet(m,144)||cO<vB()||cO>vM()||sp<argc||lsp>65536||cnt>128||lsp+cnt>mGet(m,168)||csp>65536||entry>=1048576 then 0 else
+let fb:=cO+8+csp*32;
+let ab:=sp-argc;
+let a:=mSet(m,fb,pc+1);let b:=mSet(m,fb+8,mGet(m,456));let c:=mSet(m,fb+16,ab);let d:=mSet(m,fb+24,mGet(m,232));
+let e:=mSet(m,152,csp+1);let f:=mSet(m,128,ab);let g:=mSet(m,456,lsp);let h:=mSet(m,176,lsp+cnt);
+let r:=vArgs(m,mAt(Bit.add(mGet(m,112),8),ab),mAt(Bit.add(mGet(m,160),8),lsp),0,argc,cnt);
+entry+1
+partial def vRetM(m:MutBytes,sp:u64) :u64 :=
+let csp:=mGet(m,152);let cO:=mGet(m,136);
+if csp=0||csp>65536||cO<vB()||cO>vM()||sp=0 then 0 else
+let fb:=cO+8+(csp-1)*32;
+let top:=mAt(Bit.add(mGet(m,112),8),sp-1);
+let t:=mGet(m,top);let n:=mGet(m,Bit.add(top,8));
+let pc:=mGet(m,fb);let ab:=mGet(m,fb+16);
+if mGet(m,fb+24)!=mGet(m,232)||pc>=1048576||ab>=4096 then 0 else
+let a:=mSet(m,152,csp-1);let b:=mSet(m,176,mGet(m,456));let c:=mSet(m,456,mGet(m,fb+8));
+let to:=mAt(Bit.add(mGet(m,112),8),ab);
+let d:=mSet(m,to,t);let e:=mSet(m,Bit.add(to,8),n);
+let f:=mSet(m,128,ab+1);
+pc+1
+def vPut(m:MutBytes,at:u64,t:u64,n:u64) :u64
+requires at<=byteLen(m)&&16<=byteLen(m)-at
+:=
+let a:=byteSet64(m,at,t);
+let b:=byteSet64(m,at+8,n);
+0
+def vOne(yes:bool) :u64:=if yes then 4607182418800017408 else 0
+-- One instruction of the less frequent kinds. Returns where to go on in the
+-- code, with the stack height in slot 16, or 0 when vRn has to run it.
+partial def vWarm(p:Bytes,m:MutBytes,ip:u64,sp:u64,eB:u64,gB:u64,lB:u64) :u64
+requires eB<=1073741832&&gB<=1073741832&&lB<=1074790408&&byteLen(m)>=98304&&eB+65536<=byteLen(m)&&gB+65536<=byteLen(m)&&lB+65536<=byteLen(m)&&sp<4096&&ip<=1073741824
+:=
+let inst:=g64(p,ip);
+let op:=inst%256;
+let a1:=(inst/256)%16777216;
+let top:=eB+sp*16;
+let cB:=g64(p,136);
+let s0:=mSet(m,128,sp+1);
+if op=3 then (let w:=vPut(m,top,0,0);ip+8) else
+if op=2 then (
+let sr:=if a1<byteGet64(m,448)&&a1<=65536 then mGet(m,Bit.add(byteGet64(m,440),8+a1*8)) else uM();
+if sr>1073741824 then 0 else
+let w:=vPut(m,top,sr*16+2,0);
+ip+8
+) else if op=55 then (
+let r:=if ip<cB then 0 else vCallM(p,m,(ip-cB)/8,a1,inst/4294967296,sp);
+if r=0||r>1048576||cB>1048576 then 0 else cB+(r-1)*8
+) else if sp=0 then 0
+else if op=56 then (
+let r:=vRetM(m,sp);
+if r=0||r>1048576||cB>1048576 then 0 else cB+(r-1)*8
+) else
+let t:=byteGet64(m,top-16);
+let n:=byteGet64(m,top-8);
+if op=5 then (let w:=vPut(m,top,t,n);ip+8) else
+let s1:=mSet(m,128,sp);
+if op=9 then (
+if a1>=4096||t%16>=4 then 0 else
+let w:=vPut(m,lB+a1*16,t,n);
+ip+8
+) else if !vIsN(t)||(op!=33&&op!=34&&op!=35&&(op<44||op>46)) then 0 else
+let b:=vNum(t,n);
+let yes:=t%16!=0&&Float.cmp(b,0)!=1;
+if (op=44&&yes)||(op=45&&!yes) then (let s2:=mSet(m,128,sp-1);ip+8) else
+let w:=vPut(m,top-16,1,if op=33 then Float.neg(b) else if op=34 then b else if op=35 then vOne(!yes) else vOne(yes));
+if op=44||op=45 then Bit.add(cB,a1*8) else ip+8
+partial def vFast(p:Bytes,m:MutBytes,ip:u64,sp:u64,eB:u64,gB:u64,lB:u64,cE:u64) :u64
+requires eB<=1073741832&&gB<=1073741832&&lB<=1074790408&&byteLen(m)>=98304&&eB+65536<=byteLen(m)&&gB+65536<=byteLen(m)&&lB+65536<=byteLen(m)&&sp<=4096&&cE<=byteLen(p)&&cE<=1073741824
+:=
+if ip>=cE||cE-ip<16||sp>=4096 then vLeave(p,m,ip,sp) else
+let inst:=byteGet64(p,ip);
+let op:=inst%256;
+let a1:=(inst/256)%16777216;
+let top:=eB+sp*16;
+if op=1 then (let w:=vPut(m,top,1,byteGet64(p,ip+8));vFast(p,m,ip+16,sp+1,eB,gB,lB,cE)) else
+if op=42 then vFast(p,m,Bit.add(g64(p,136),a1*8),sp,eB,gB,lB,cE) else
+if op=6||op=8 then (
+if a1>=4096||(op=6&&a1=9&&byteGet64(m,88)=0) then vLeave(p,m,ip,sp) else
+let at:=(if op=6 then gB else lB)+a1*16;
+let w:=vPut(m,top,byteGet64(m,at),byteGet64(m,at+8));
+vFast(p,m,ip+8,sp+1,eB,gB,lB,cE)
+) else if op=22||op=23 then (
+let at:=(if op=22 then gB else lB)+(if a1<4096 then a1*16 else 0);
+let t:=byteGet64(m,at);
+if a1>=4096||(op=22&&(a1=2||a1=5||a1=9))||!vIsN(t) then vLeave(p,m,ip,sp) else
+let old:=vNum(t,byteGet64(m,at+8));
+let new:=if (inst/4294967296)%2!=0 then Float.sub(old,4607182418800017408) else Float.add(old,4607182418800017408);
+let w:=vPut(m,at,1,new);
+let x:=vPut(m,top,1,if (inst/8589934592)%2!=0 then old else new);
+vFast(p,m,ip+8,sp+1,eB,gB,lB,cE)
+) else if op=2||op=3||op=5||op=9||op=55||op=56||(op>=33&&op<=35)||(op>=44&&op<=46) then (
+let r:=vWarm(p,m,ip,sp,eB,gB,lB);
+let nS:=byteGet64(m,128);
+let nL:=Bit.add(mAt(byteGet64(m,160),byteGet64(m,456)),8);
+if r=0 then vLeave(p,m,ip,sp) else
+if nS>4096||nL>1074790408||nL+65536>byteLen(m) then vLeave(p,m,r,nS) else
+vFast(p,m,r,nS,eB,gB,nL,cE)
+) else if sp=0||op=0 then vLeave(p,m,ip,sp)
+else if op=4 then vFast(p,m,ip+8,sp-1,eB,gB,lB,cE) else
+let t:=byteGet64(m,top-16);
+let n:=byteGet64(m,top-8);
+if op=7 then (
+if a1>=4096||a1=2||a1=5||a1=9||t%16>=4 then vLeave(p,m,ip,sp) else
+-- A string that was made for this record alone has to outlive it now.
+let q:=byteGet64(m,40);
+let e:=if q!=0&&t%16>=2&&t/16>=q then byteSet64(m,48,1) else 0;
+let w:=vPut(m,gB+a1*16,t,n);
+vFast(p,m,ip+8,sp,eB,gB,lB,cE)
+) else if op=10 then (
+let f:=if t%16=1||t%16=3 then Float.toI64(n) else uM();
+let fB:=byteGet64(m,72);
+if f>65536||fB>1073741824||fB+f*16+24>byteLen(m)||(if f=0 then byteGet64(m,488)!=0 else (byteGet64(m,88)=0||f>byteGet64(m,416))) then vLeave(p,m,ip,sp) else
+let w:=vPut(m,top-16,byteGet64(m,fB+8+f*16),byteGet64(m,fB+16+f*16));
+vFast(p,m,ip+8,sp,eB,gB,lB,cE)
+) else if !vIsN(t) then vLeave(p,m,ip,sp) else
+let b:=vNum(t,n);
+if op=43 then vFast(p,m,if t%16!=0&&Float.cmp(b,0)!=1 then ip+8 else Bit.add(g64(p,136),a1*8),sp-1,eB,gB,lB,cE)
+else if sp<2||op<27||(op>30&&op!=36) then vLeave(p,m,ip,sp)
+else
+let t1:=byteGet64(m,top-32);
+if !vIsN(t1)||(op=30&&Float.cmp(b,0)=1) then vLeave(p,m,ip,sp) else
+let a:=vNum(t1,byteGet64(m,top-24));
+let r:=if op=27 then Float.add(a,b) else if op=28 then Float.sub(a,b) else if op=29 then Float.mul(a,b) else if op=30 then Float.div(a,b) else (
+let c:=Float.cmp(a,b);
+vOne(if a1=0 then c=0 else if a1=1 then c<=1 else if a1=2 then c=1 else if a1=3 then c!=1 else if a1=4 then c=2 else (c=1||c=2))
+);
+let w:=vPut(m,top-32,1,r);
+vFast(p,m,ip+8,sp-1,eB,gB,lB,cE)
+-- Runs from pc for as long as the loop can and leaves the pc to continue from
+-- in slot 0.
+partial def vHot(p:Bytes,m:MutBytes,pc:u64) :u64 :=
+let cB:=g64(p,136);let cnt:=g64(p,56);
+let eB:=Bit.add(mGet(m,112),8);let gB:=Bit.add(mGet(m,56),8);
+let lB:=Bit.add(mAt(mGet(m,160),mGet(m,456)),8);
+let sp:=mGet(m,128);
+if byteLen(m)<vB()||pc>=cnt||cnt>1048576||cB>1048576||cB+cnt*8>byteLen(p)||sp>4096||mGet(m,120)!=4096||
+eB<vB()||gB<vB()||lB<vB()||eB>1073741832||gB>1073741832||lB>1074790408||
+eB+65536>byteLen(m)||gB+65536>byteLen(m)||lB+65536>byteLen(m) then mSet(m,0,pc) else
+vFast(p,m,cB+pc*8,sp,eB,gB,lB,cB+cnt*8)
+partial def vRn(p:Bytes,v0:ByteBuf,pc0:u64) :ByteBuf uses [Io] :=
+if byteBufLen(v0)<vB()||byteBufGet64(v0,2)!=0||byteBufGet64(v0,32)!=0||byteBufGet64(v0,58)!=0 then v0 else
+let v:=vClean(v0);
+if byteBufLen(v)<vB() then v else
+let hot:=vHot(p,byteBufMutBytes(v),pc0);
+let pc:=byteBufGet64(v,0);
 let codeCnt:=if byteLen(p)>=256 then g64(p,56) else 0;
 let cOff:=if byteLen(p)>=256 then g64(p,136) else 0;
 if pc>=codeCnt||!fSt(cOff,pc,8,8,byteLen(p)) then v else
@@ -4461,9 +4814,11 @@ let fO:=byteBufGet64(v,9);
 let v1:=if fO>=vB()&&fO<=vM()&&fits(fO+8,16,byteBufLen(v)) then vSW(vSW(v,fO+8,tag),fO+16,num) else v;
 if byteBufLen(v1)<vB() then v1 else
 let fsT:=vGG(byteBufBytes(v1),0,false);let fsN:=vGG(byteBufBytes(v1),0,true);
-vSt(vSt(vSt(vSt(v1,12,fsT),13,fsN),11,0),58,0)
-partial def clFL(p:Bytes,v:ByteBuf,fd:u64,blk:u64,eMn:u64) :ByteBuf uses [Io] :=
-if byteBufLen(v)<vB()||byteBufGet64(v,2)!=0||byteBufGet64(v,32)!=0 then v else
+vSt(vSt(vSt(vSt(vSt(v1,12,fsT),13,fsN),11,0),61,0),58,0)
+partial def clFL(p:Bytes,v0:ByteBuf,fd:u64,blk:u64,eMn:u64) :ByteBuf uses [Io] :=
+if byteBufLen(v0)<vB()||byteBufGet64(v0,2)!=0||byteBufGet64(v0,32)!=0 then v0 else
+let v:=vClean(v0);
+if byteBufLen(v)<vB() then v else
 let v1:=vNextRec(v,fd,blk);
 if byteBufLen(v1)<vB() then v1 else
 let st:=byteBufGet64(v1,0);
@@ -4646,7 +5001,7 @@ partial def faSInf(d:Bytes,p:Bytes,rb:u64,i:u64,nS:u64,hm:bool,ay:bool) :u64 :=
 if i>=nS||i>=64||byteLen(d)<82568 then (if hm then 2 else if ay then 1 else 0) else
 if byteGet(d,81920+i)=0 then faSInf(d,p,rb,i+1,nS,hm,ay) else faSInf(d,p,rb,i+1,nS,hm||q0p(p,rb,i)=0,true)
 partial def faFndD(d:Bytes,i:u64,nD:u64) :u64 :=
-if i>=nD||i>=254||byteLen(d)<82568 then 255 else if bSlEq(d,65536+i*64,81920,64,0) then i else faFndD(d,i+1,nD)
+if i>=nD||i>=254||byteLen(d)<82568 then 255 else if bSlEq(d,65536+i*64,81920,64) then i else faFndD(d,i+1,nD)
 partial def faStpD(p:Bytes,rb:u64,nS:u64,d:ByteBuf,cD:u64,i:u64,ch:u64,w:u64) :ByteBuf :=
 if byteBufLen(d)<82568 then d else if i>=nS||i>=64||cD>=254 then bS(d,10312,w) else
 if byteBufGet(d,65536+cD*64+i)=0 then faStpD(p,rb,nS,d,cD,i+1,ch,w) else
@@ -4657,7 +5012,7 @@ partial def faDCh(p:Bytes,cD:u64,ch:u64,d:ByteBuf) :ByteBuf :=
 if byteBufLen(d)<82568||cD>=254||ch>=256||byteBufGet64(d,10313)>=254 then d else
 let nS:=byteBufGet64(d,10314);let sd:=byteBufGet64(d,10315);let an:=byteBufGet64(d,10316)!=0;let rs:=byteBufGet64(d,10317);let rb:=byteBufGet64(d,10318);
 if ch=rs then faDCh(p,cD,ch+1,bS1(d,cD*256+ch,254)) else
-let d1:=faStpD(p,rb,nS,q1p(d,81920,0,8),cD,0,ch,0);if byteBufLen(d1)<82568 then d1 else
+let d1:=faStpD(p,rb,nS,q1p(d,81920,8),cD,0,ch,0);if byteBufLen(d1)<82568 then d1 else
 let w0:=byteBufGet64(d1,10312);let ad:=!an&&sd<nS&&sd<64&&w0<512;
 let d3:=faEps(p,rb,nS,if ad then bS1(d1,81984+w0,sd) else d1,if ad then w0+1 else w0);if byteBufLen(d3)<82568 then d3 else
 let inf:=faSInf(byteBufBytes(d3),p,rb,0,nS,false,false);let nD:=byteBufGet64(d3,10313);
@@ -4674,7 +5029,7 @@ partial def faBDfa(p:Bytes,rb:u64,sd:u64,an:bool,rs:u64) :ByteBuf :=
 if !fits(rb,64,byteLen(p)) then bS(byteBuf(82568),10313,256) else
 let nS:=g64(p,rb+8);let nC:=g64(p,rb+24);
 if nS=0||nS>64||nC>128||!fits(rb,64+nS*16+nC*256,byteLen(p))||faAnch(p,rb,0,nS)||sd>=nS then bS(byteBuf(82568),10313,256) else
-let d0:=q1p(byteBuf(82568),81920,0,8);if byteBufLen(d0)<82568 then d0 else
+let d0:=q1p(byteBuf(82568),81920,8);if byteBufLen(d0)<82568 then d0 else
 let d1:=faEps(p,rb,nS,bS1(d0,81984,sd),1);if byteBufLen(d1)<82568 then d1 else
 let inf:=faSInf(byteBufBytes(d1),p,rb,0,nS,false,false);
 if inf!=1 then bS(d1,10313,if inf=2 then 255 else 254) else
@@ -5206,14 +5561,20 @@ let s2:=faInG(byteBufBytes(v),s1,nG,15);if byteBufLen(s2)<70144||byteBufGet64(s2
 let s3:=faInA(byteBufBytes(v),s2,0,nA);if byteBufLen(s3)<70144||byteBufGet64(s3,0)!=0 then (let d:=bD(s3);vSt(vSt(v,1,0),0,1)) else
 let s4:=bS(bS(s3,4,fI(nb)),5,fI(fb));
 faTryR(p,v,inp,s4,eM,fs,rs,ef)
-partial def clMapFb(p:Bytes,v:ByteBuf,inp:Bytes,pos:u64,rs:u64,eM:u64) :ByteBuf uses [Io] :=
-if byteBufLen(v)<vB()||byteBufGet64(v,2)!=0||byteBufGet64(v,32)!=0||byteLen(inp)>vM()||pos>=byteLen(inp) then v else
-let re0:=byteFind(inp,pos,byteLen(inp),rs);let re:=if re0>=pos&&re0<byteLen(inp) then re0 else byteLen(inp);let sb:=faSub(inp,pos,re-pos);
-let v1:=if re=pos then vSt(v,0,0) else vSB(v,byteBufBytes(sb));let dr:=bD(sb);
+partial def clMapFb(p:Bytes,v0:ByteBuf,inp:Bytes,pos:u64,rs:u64,eM:u64) :ByteBuf uses [Io] :=
+if byteBufLen(v0)<vB()||byteBufGet64(v0,2)!=0||byteBufGet64(v0,32)!=0||byteLen(inp)>vM()||pos>=byteLen(inp) then v0 else
+let v:=vClean(v0);
+if byteBufLen(v)<vB() then v else
+let re0:=byteFind(inp,pos,byteLen(inp),rs);let re:=if re0>=pos&&re0<byteLen(inp) then re0 else byteLen(inp);
+let va:=vSE(v,re-pos);
+if byteBufLen(va)<vB() then va else
+let to:=byteBufGet64(va,0);
+let v1:=if to<vB() then va else bCp(va,Bit.add(to,16),inp,pos,re-pos);
 if byteBufLen(v1)<vB() then v1 else let sr:=byteBufGet64(v1,0);
 let n1:=Float.add(vGG(byteBufBytes(v1),7,true),fU(1));let f1:=Float.add(vGG(byteBufBytes(v1),8,true),fU(1));let v2:=vSG(vSG(v1,7,1,n1),8,1,f1);
 let v2a:=clSetR0(v2,sr);let v3:=if eM=uM() then v2a else vRn(p,v2a,eM);
 if byteBufLen(v3)<vB()||byteBufGet64(v3,2)!=0||byteBufGet64(v3,32)!=0 then v3 else
+if byteBufGet64(v3,58)=2 then vSt(v3,58,0) else
 clMapFb(p,vSt(v3,58,0),inp,if re<byteLen(inp) then re+1 else byteLen(inp),rs,eM)
 partial def clMapF(p:Bytes,v:ByteBuf,inp:ByteBuf,eM:u64) :ByteBuf uses [Io] :=
 if byteBufLen(inp)=0||byteBufLen(v)<vB() then (let dr:=bD(inp);v) else
