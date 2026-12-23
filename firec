@@ -145,6 +145,8 @@ outcome() { # SOURCE STATUS MESSAGE
 explain_checks() { # SOURCE MESSAGE
     [ "$action" != run ] || return 0
     printf '%s\n' "$2" >&2
+    # The build cache would keep quiet about it the next time.
+    [ -z "${work:-}" ] || : > "$work/external"
     case $action in check|test) ;; *) return 0 ;; esac
     printf '%s\n' "$2" | while IFS= read -r line; do
         case $line in 'firec: not proved, checked while it runs (byte '*)
