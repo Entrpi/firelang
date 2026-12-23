@@ -117,7 +117,7 @@ static void test_cli(void) {
 static void test_bytebuf(void) {
     CHECK(fire_os_buf_free(NULL) == 0);
     FireByteBuf *b = fire_os_buf_alloc(0);
-    CHECK(fire_os_buf_len(b) == 0 && b->error == 0 && (fire_os_buf_cap(b) == 0 ? b->data == NULL : b->data != NULL));
+    CHECK(fire_os_buf_len(b) == 0 && b->error == 0 && (b->room == 0 ? b->data == NULL : b->data != NULL));
 
     b = fire_os_buf_grow(b, 10);
     CHECK(fire_os_buf_len(b) == 10 && fire_os_buf_cap(b) >= 10);
