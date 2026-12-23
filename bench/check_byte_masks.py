@@ -568,7 +568,8 @@ def build(firec, work, variant, names):
             print('SKIP --system-scalar (needs objcopy)')
             names.pop(), objs.pop()
         else:
-            subprocess.run([objcopy, '--redefine-sym', 'main=sys_scalar', str(objs[1])], check=True)
+            u = '_' if target.startswith('macos') else ''  # Mach-O names start with an underscore
+            subprocess.run([objcopy, '--redefine-sym', f'{u}main={u}sys_scalar', str(objs[1])], check=True)
     else:
         sources = {n: KERNELS[n][1] for n in names} | {n: m[4] for n, m in MASKS.items() if (target, n) != ('windows-x64', 'push')}
         objs = [compile_obj(firec, work, f'{tag}-{n}', src, [f'--{target}', form, f'k_{n}']) for n, src in sources.items()]
