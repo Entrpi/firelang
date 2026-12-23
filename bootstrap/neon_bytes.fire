@@ -8,15 +8,15 @@ partial def nbCondBr(at:u64,target:u64,cond:u64):u64 :=
 
 partial def nbCmpLt(e:u64,xReg:u64,boundReg:u64):bool :=
  let op:=cell(e);
- (op=20&&neonIsParamReg(cell(e+2),xReg)&&(boundReg=32||neonIsParamReg(cell(e+3),boundReg))) ||
- (op=18&&neonIsParamReg(cell(e+3),xReg)&&(boundReg=32||neonIsParamReg(cell(e+2),boundReg)))
+ (op=20&&nIPR(cell(e+2),xReg)&&(boundReg=32||nIPR(cell(e+3),boundReg))) ||
+ (op=18&&nIPR(cell(e+3),xReg)&&(boundReg=32||nIPR(cell(e+2),boundReg)))
 
 partial def nbCmpLen(e:u64,xReg:u64,bufR:u64):bool :=
  let op:=cell(e);
  let l:=cell(e+2);
  let r:=cell(e+3);
- (op=20&&neonIsParamReg(l,xReg)&&cell(r)=81&&neonIsParamReg(cell(r+2),bufR)) ||
- (op=18&&neonIsParamReg(r,xReg)&&cell(l)=81&&neonIsParamReg(cell(l+2),bufR))
+ (op=20&&nIPR(l,xReg)&&cell(r)=81&&nIPR(cell(r+2),bufR)) ||
+ (op=18&&nIPR(r,xReg)&&cell(l)=81&&nIPR(cell(l+2),bufR))
 
 partial def nbGuardStop(g:u64,iR:u64,stopR:u64,bufR:u64):bool :=
  if stopR>=8 then nbCmpLen(g,iR,bufR) else
@@ -35,7 +35,7 @@ partial def nbFindStepReg(p:u64,arg:u64,op:u64,step:u64,skip:u64):u64 :=
  nbFindStepReg(cell(p+2),cell(arg+5),op,step,skip)
 
 partial def nbMatchGet(e:u64,bufR:u64,iR:u64):bool :=
- cell(e)=82&&neonIsParamReg(cell(e+2),bufR)&&neonIsParamReg(cell(cell(e+2)+5),iR)
+ cell(e)=82&&nIPR(cell(e+2),bufR)&&nIPR(cell(cell(e+2)+5),iR)
 
 partial def nbShrnFound(iR:u64):u64 :=
  let rb:=emit(3670016396);
@@ -130,19 +130,19 @@ partial def nbEmitByteFind(bufR:u64,iR:u64,stopR:u64,tR:u64):bool :=
  let p1:=nbCondBr(s,p,9);
  let p2:=nbCondBr(t,p,3);
  let p3:=nbCondBr(cell(w),p,3);
- let p4:=jumpHere(h);
- let p5:=jumpHere(l);
+ let p4:=tAg(h);
+ let p5:=tAg(l);
  true
 
 partial def nbByteFind(d:u64,e:u64):bool :=
  let a:=cell(d+8);
  if a!=3&&a!=4 then false else
  let b:=nbFindParamByTy(cell(d+2),9,32);
- if b>=8||loopHasSelf(cell(e+3),d) then false else
+ if b>=8||lHSf(cell(e+3),d) then false else
  let c:=cell(e+4);
  let f:=if cell(c)=7 then c else 0;
  let br:=if f!=0 then cell(f+3) else c;
- if cell(br)!=8||loopHasSelf(cell(br+3),d) then false else
+ if cell(br)!=8||lHSf(cell(br+3),d) then false else
  let g:=cell(br+2);
  let h:=cell(br+4);
  if cell(g)!=15||cell(h)!=6||cell(h+7)!=d then false else
@@ -150,8 +150,8 @@ partial def nbByteFind(d:u64,e:u64):bool :=
  if iR>=8||!neonArgsKeep(cell(d+2),cell(h+2),iR,true) then false else
  let cl:=cell(g+2);
  let cr:=cell(g+3);
- let j:=if neonIsParam(cl)&&loopRef(cl)!=iR&&loopRef(cl)!=b then cl
-       else if neonIsParam(cr)&&loopRef(cr)!=iR&&loopRef(cr)!=b then cr else 0;
+ let j:=if tAn(cl)&&loopRef(cl)!=iR&&loopRef(cl)!=b then cl
+       else if tAn(cr)&&loopRef(cr)!=iR&&loopRef(cr)!=b then cr else 0;
  if j=0 then false else
  let tR:=loopRef(j);
  let ld:=if j=cl then cr else cl;
@@ -217,7 +217,7 @@ partial def nbEmitByteFind2(bufR:u64,iR:u64,stopR:u64,dR:u64,b0R:u64,b1R:u64):bo
  let p2:=nbCondBr(o,i,9);
  let p3:=nbCondBr(q,i,9);
  let p4:=nbCondBr(r,i,3);
- let p5:=jumpHere(g);
+ let p5:=tAg(g);
  true
 
 partial def nbCmpRemDelta(e:u64,bufR:u64,iR:u64,dR:u64):bool :=
@@ -226,9 +226,9 @@ partial def nbCmpRemDelta(e:u64,bufR:u64,iR:u64,dR:u64):bool :=
  let r:=cell(e+3);
  let a:=if op=20 then r else if op=18 then l else 0;
  let dv:=if op=20 then l else if op=18 then r else 0;
- a!=0&&neonIsParamReg(dv,dR)&&cell(a)=11 &&
-  cell(cell(a+2))=81&&neonIsParamReg(cell(cell(a+2)+2),bufR) &&
-  neonIsParamReg(cell(a+3),iR)
+ a!=0&&nIPR(dv,dR)&&cell(a)=11 &&
+  cell(cell(a+2))=81&&nIPR(cell(cell(a+2)+2),bufR) &&
+  nIPR(cell(a+3),iR)
 
 partial def nbFind2FindStop(g:u64,iR:u64):u64 :=
  let op:=cell(g);
@@ -236,8 +236,8 @@ partial def nbFind2FindStop(g:u64,iR:u64):u64 :=
   let l:=nbFind2FindStop(cell(g+2),iR);
   if l<8 then l else nbFind2FindStop(cell(g+3),iR)
  ) else
- if op=20&&neonIsParamReg(cell(g+2),iR)&&neonIsParam(cell(g+3)) then loopRef(cell(g+3))
- else if op=18&&neonIsParamReg(cell(g+3),iR)&&neonIsParam(cell(g+2)) then loopRef(cell(g+2))
+ if op=20&&nIPR(cell(g+2),iR)&&tAn(cell(g+3)) then loopRef(cell(g+3))
+ else if op=18&&nIPR(cell(g+3),iR)&&tAn(cell(g+2)) then loopRef(cell(g+2))
  else 32
 
 partial def nbFind2HasDelta(g:u64,bufR:u64,iR:u64,dR:u64):bool :=
@@ -249,10 +249,10 @@ partial def nbFind2GuardOk(g:u64,iR:u64,stopR:u64,bufR:u64,dR:u64):bool :=
  else nbCmpLt(g,iR,stopR)||nbCmpLen(g,iR,bufR)||nbCmpRemDelta(g,bufR,iR,dR)
 
 partial def nbByteFind2(d:u64,e:u64):bool :=
- if cell(d+8)!=6||loopHasSelf(cell(e+3),d) then false else
+ if cell(d+8)!=6||lHSf(cell(e+3),d) then false else
  let a:=nbFindParamByTy(cell(d+2),9,32);
  let br:=cell(e+4);
- if a>=8||cell(br)!=8||loopHasSelf(cell(br+3),d) then false else
+ if a>=8||cell(br)!=8||lHSf(cell(br+3),d) then false else
  let b:=cell(br+4);
  if cell(b)!=6||cell(b+7)!=d then false else
  let iR:=nbFindStepReg(cell(d+2),cell(b+2),10,1,32);
@@ -262,20 +262,20 @@ partial def nbByteFind2(d:u64,e:u64):bool :=
  let c0:=cell(c+2);
  let c1:=cell(c+3);
  if cell(c0)!=15||cell(c1)!=15 then false else
- let h:=if neonIsParam(cell(c0+2)) then cell(c0+2) else cell(c0+3);
+ let h:=if tAn(cell(c0+2)) then cell(c0+2) else cell(c0+3);
  let i:=if h=cell(c0+2) then cell(c0+3) else cell(c0+2);
- let j:=if neonIsParam(cell(c1+2)) then cell(c1+2) else cell(c1+3);
+ let j:=if tAn(cell(c1+2)) then cell(c1+2) else cell(c1+3);
  let k:=if j=cell(c1+2) then cell(c1+3) else cell(c1+2);
- if !neonIsParam(h)||!neonIsParam(j) then false else
+ if !tAn(h)||!tAn(j) then false else
  let l:=loopRef(h);
  let m:=loopRef(j);
  if l=m||l=iR||m=iR||l=a||m=a then false else
  if !nbMatchGet(i,a,iR)||cell(k)!=82 then false else
  let n:=cell(cell(k+2)+5);
  if cell(n)!=10 then false else
- let dN:=if neonIsParamReg(cell(n+2),iR) then cell(n+3)
-      else if neonIsParamReg(cell(n+3),iR) then cell(n+2) else 0;
- if dN=0||!neonIsParam(dN) then false else
+ let dN:=if nIPR(cell(n+2),iR) then cell(n+3)
+      else if nIPR(cell(n+3),iR) then cell(n+2) else 0;
+ if dN=0||!tAn(dN) then false else
  let dR:=loopRef(dN);
  if dR>=8||dR=iR||dR=l||dR=m||dR=a then false else
  let g:=cell(e+2);
@@ -365,19 +365,19 @@ partial def nbEmitByteFindEither(bufR:u64,iR:u64,stopR:u64,b0R:u64,b1R:u64):bool
  let p2:=nbCondBr(w,r,9);
  let p3:=nbCondBr(x,r,3);
  let p4:=nbCondBr(cell(a0),r,3);
- let p5:=jumpHere(j);
- let p6:=jumpHere(n);
+ let p5:=tAg(j);
+ let p6:=tAg(n);
  true
 
 partial def nbByteFindEither(d:u64,e:u64):bool :=
  let a:=cell(d+8);
  if a!=4&&a!=5 then false else
  let b:=nbFindParamByTy(cell(d+2),9,32);
- if b>=8||loopHasSelf(cell(e+3),d) then false else
+ if b>=8||lHSf(cell(e+3),d) then false else
  let c:=cell(e+4);
  let f:=if cell(c)=7 then c else 0;
  let br:=if f!=0 then cell(f+3) else c;
- if cell(br)!=8||loopHasSelf(cell(br+3),d) then false else
+ if cell(br)!=8||lHSf(cell(br+3),d) then false else
  let g:=cell(br+2);
  let h:=cell(br+4);
  if cell(g)!=22||cell(h)!=6||cell(h+7)!=d then false else
@@ -386,11 +386,11 @@ partial def nbByteFindEither(d:u64,e:u64):bool :=
  let c0:=cell(g+2);
  let c1:=cell(g+3);
  if cell(c0)!=15||cell(c1)!=15 then false else
- let l:=if neonIsParam(cell(c0+2)) then cell(c0+2) else cell(c0+3);
+ let l:=if tAn(cell(c0+2)) then cell(c0+2) else cell(c0+3);
  let m:=if l=cell(c0+2) then cell(c0+3) else cell(c0+2);
- let n:=if neonIsParam(cell(c1+2)) then cell(c1+2) else cell(c1+3);
+ let n:=if tAn(cell(c1+2)) then cell(c1+2) else cell(c1+3);
  let o:=if n=cell(c1+2) then cell(c1+3) else cell(c1+2);
- if !neonIsParam(l)||!neonIsParam(n) then false else
+ if !tAn(l)||!tAn(n) then false else
  let p:=loopRef(l);
  let q:=loopRef(n);
  if p>=8||q>=8||p=q||p=iR||q=iR||p=b||q=b then false else
@@ -468,23 +468,23 @@ partial def nbCopyArgsOk(p:u64,arg:u64,sOffR:u64,dOffR:u64,nR:u64):bool :=
  let r:=cell(p+3);
  let ok:=if r=sOffR||r=dOffR then neonIsStep(arg,r,10,1)
       else if r=nR then neonIsStep(arg,r,11,1)
-      else neonIsParamReg(arg,r);
+      else nIPR(arg,r);
  ok&&nbCopyArgsOk(cell(p+2),cell(arg+5),sOffR,dOffR,nR)
 
 partial def nbLenGuard(e:u64,sR:u64,oR:u64):bool :=
  if cell(e)!=20 then false else
  let l:=cell(e+2);
  let r:=cell(e+3);
- neonIsParamReg(l,oR)&&(cell(r)=81||cell(r)=84)&&neonIsParamReg(cell(r+2),sR)
+ nIPR(l,oR)&&(cell(r)=81||cell(r)=84)&&nIPR(cell(r+2),sR)
 partial def nbCopyG(e:u64,sR:u64,sOff:u64,dR:u64,dOff:u64,nR:u64):bool :=
  if cell(e)=22 then nbCopyG(cell(e+2),sR,sOff,dR,dOff,nR)&&nbCopyG(cell(e+3),sR,sOff,dR,dOff,nR) else
- (cell(e)=15&&neonIsParamReg(cell(e+2),nR)&&neonConst(cell(e+3),0))||
+ (cell(e)=15&&nIPR(cell(e+2),nR)&&neonConst(cell(e+3),0))||
  nbLenGuard(e,sR,sOff)||nbLenGuard(e,dR,dOff)
 partial def nbByteCopy(d:u64,e:u64):bool :=
  if cell(d+8)!=5 then false else
  let c:=nbFindParamByTy(cell(d+2),9,32);
  let f:=nbFindParamByTy(cell(d+2),10,32);
- if c>=8||f>=8||loopHasSelf(cell(e+3),d) then false else
+ if c>=8||f>=8||lHSf(cell(e+3),d) then false else
  let h:=cell(e+4);
  if cell(h)!=7 then false else
  let a:=cell(h+2);
@@ -499,13 +499,13 @@ partial def nbByteCopy(d:u64,e:u64):bool :=
  let m:=cell(j+2);
  let o:=cell(m+5);
  let p:=cell(o+5);
- if !neonIsParamReg(m,f) then false else
- let q:=!neonIsParamReg(o,l);
+ if !nIPR(m,f) then false else
+ let q:=!nIPR(o,l);
  let r:=if q then k else l;
  let s:=if q then l else k;
  let g:=cell(e+2);
  let n:=nbCopyG(g,c,s,f,r,nR);
- if !neonIsParamReg(o,r)||!n then false else
+ if !nIPR(o,r)||!n then false else
  let t:=if cell(a)=83 then nbMatchGet(p,c,s)
        else (neonIsLetRef(p,h)&&nbMatchGet(a,c,s));
  if !t then false else
@@ -583,7 +583,7 @@ partial def nbByteEqual(d:u64,e:u64):bool :=
  let c:=nbFindStepReg(p,cell(a+2),10,1,b);
  let nR:=nbFindStepReg(p,cell(a+2),11,1,32);
  if b>=8||c>=8||nR>=8||!nbCopyArgsOk(p,cell(a+2),b,c,nR) then false else
- if cell(gn)!=15||!neonIsParamReg(cell(gn+2),nR)||!neonConst(cell(gn+3),0) then false else
+ if cell(gn)!=15||!nIPR(cell(gn+2),nR)||!neonConst(cell(gn+3),0) then false else
  let b1g:=cell(b1+2);
  if !((nbLenGuard(cell(b1g+2),aR,b)&&nbLenGuard(cell(b1g+3),bR,c))||(nbLenGuard(cell(b1g+2),aR,c)&&nbLenGuard(cell(b1g+3),bR,b))) then false else
  let cc:=cell(b2+2);
