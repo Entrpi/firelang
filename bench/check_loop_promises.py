@@ -29,6 +29,11 @@ LOW = 'def low(n: u64) : u64\n  ensures result <= 9\n  decreases n\n:= if n < 10
 SMALL = 'def h(x: u64) : u64\n  requires x < 10\n  ensures x < 10\n  decreases x\n:= if x = 0 then 0 else h(x - 1)\n'
 XOR = 'def f(b: MutBytes, x: u64) : u64\n  ensures result = Bit.xor(x, x)\n:= 0\n'
 TOUCH = 'def touch(s: MutBytes) : u64 := 0\n'
+# Changes a buffer of its own, so its result is unknown to callers: 1 for 5, and 4 for 1000.
+WIDTH = '''def width(x: u64) : u64
+  ensures result <= 100
+:= let b := byteBuf(0); let r := Float.format(Float.fromU64(x), lit("%.0f"), mutBuf(b)); let n := byteBufLen(b); if n > 100 then 100 else n
+'''
 SUM = ' + '.join(f'low(x + {i})' for i in range(40))
 BYTES = '  requires i <= byteLen(b)\n  ensures result <= byteLen(b)\n  ensures result = byteLen(b) || byteGet(b, result) = x\n  decreases byteLen(b) - i\n'
 ROOT_OF = ('def root(lo: u64, hi: u64, n: u64) : u64\n  requires lo < hi && hi <= 4294967296\n'
@@ -78,6 +83,13 @@ RIGHT = {
   r + low(byteBufLen(b))
 #eval g(9)
 ''', '17'),
+    'calls code that changes a buffer': (WIDTH + '''theorem t(x: u64) : width(x) <= 100 := by decide
+def g(x: u64) : u64
+  ensures result <= 200
+  decreases x
+:= if x > 5 then (let k := width(x); k + width(x + 0)) else if x = 0 || width(x) > 1 then 0 else g(x - 1)
+#eval g(1000)
+''', '8'),
     'search': ('def f(b: Bytes, i: u64, x: u64) : u64\n' + BYTES + ':= if i = byteLen(b) then i else if byteGet(b, i) = x then i else f(b, i + 1, x)\n#eval 1\n', '1'),
     'writes a slice': (loop('requires i <= byteLen(b) && x < 256\n  ensures result = byteLen(b)\n  decreases byteLen(b) - i',
                             'if i = byteLen(b) then i else let w := byteSet(b, i, x); f(b, i + 1, x)', 'b: MutBytes, i: u64, x: u64')
@@ -111,6 +123,9 @@ def g(b: MutBytes) : u64
   ensures result = 0
 := let a := f(b, 0); let w := byteSet(b, 0, 1); let c := f(b, 0); if a = c then 0 else 1
 ''', POST),
+    'two results of code that changes a buffer': (WIDTH + 'def g() : u64\n  ensures result = 0\n:= let a := width(5); let c := width(1000); if a = c then 0 else 1\n', POST),
+    'a buffer that was changed': (TOUCH.replace(':= 0', '\n  requires byteLen(s) > 0\n:= byteSet(s, 0, 1)') + 'def g() : u64\n  ensures result = 0\n:= let b := byteBuf(4); let x := byteBufGet(b, 0); '
+                                  'let w := touch(byteBufMutBytes(b)); if byteBufGet(b, 0) = x then 0 else 1\n', POST),
     'impossible requirement': (LOW + 'def g(x: u64) : u64\n  requires low(x) > 9\n  ensures false\n:= 1\n', 'no input satisfies these requirements'),
     'buffer that changed': (loop('requires n <= 9 && byteBufLen(b) <= 99 - n\n  ensures byteBufLen(b) = 5\n  decreases n',
                                  'if n = 0 then b else f(byteBufPush(b, 32), n - 1)', 'b: ByteBuf, n: u64', 'ByteBuf'), POST),
@@ -142,7 +157,7 @@ def g(b: MutBytes) : u64
 # (name, rule in the source, broken rule, a false program that only the broken rule accepts)
 FAULTS = [
     ('measure may stay equal', 'then"(bvult "else"(< ")+smApply(m', 'then"(bvule "else"(<= ")+smApply(m', WRONG['never ends'][0]),
-    ('measure is not checked', '+smMeasure(e,d);', ';', WRONG['counts away'][0]),
+    ('measure is not checked', '+smMeasure(e,d)+', '+', WRONG['counts away'][0]),
     ('requirement of the call is not checked', '+smCallPre(e,cell(d+4))+', '+', WRONG['wrong last step'][0]),
     ('facts leave an if', '" () Bool (and f",p)+a2(if n=0', '" () Bool (or f0 f",p)+a2(if n=0', WRONG['leaks out of if'][0]),
     ('or is read as and', 'smPath(b,c,if a=22 then 1 else 0,p)', 'smPath(b,c,0,p)',

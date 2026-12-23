@@ -38,7 +38,7 @@ partial def smByteBufBoundsNamed(a:bool,b:u64):u64:=let v:=if a then"io"else"v";
 partial def Zz(a:u64):u64:=if a=0 then 0 else let b:=if cell(a)=7 then cell(a+13)else cell(a+3);if b=0 then a else b
 partial def Zn(a:u64,b:u64):u64:=if a=0 then 0 else if cell(a)=7 then put(a+13,b)else put(a+3,b)
 partial def smVarType(a:u64):u64:=if cell(a)=7 then cell(cell(a+2)+6)else cell(a+1)
-partial def Zv(a:u64,b:bool):u64:=if a=0 then 0 else let c:=smVarType(a);let e:=Zz(a);let d:=put(309,cell(309)+1);let f:=aV("(declare-const v",d);let g:=a2(if c=14||c=15 then" Stat) "else" ByteBuf) ");let h:=if c=14||c=15 then 0 else if b then smByteBufBoundsNamed(false,d)else(let h:=aV("(assert (= (bblen v",d);let i:=aV(") (bblen v",e);let j:=aV("))) (assert (= (bbcap v",d);let k:=aV(") (bbcap v",e);a2("))) "));let i:=alloc(4);let j:=put(i,a);let k:=put(i+1,e);let l:=put(i+2,if b then 1 else 0);let m:=put(i+3,cell(117));let n:=put(117,i);let o:=put(119,1);Zn(a,d)
+partial def Zv(a:u64,b:bool):u64:=if a=0 then 0 else let c:=smVarType(a);let e:=Zz(a);let d:=put(309,cell(309)+1);let f:=smLate(d,c);let h:=if c=14||c=15 then 0 else if b then smByteBufBoundsNamed(false,d)else(let h:=aV("(assert (= (bblen v",d);let i:=aV(") (bblen v",e);let j:=aV("))) (assert (= (bbcap v",d);let k:=aV(") (bbcap v",e);a2("))) "));let i:=alloc(4);let j:=put(i,a);let k:=put(i+1,e);let l:=put(i+2,if b then 1 else 0);let m:=put(i+3,cell(117));let n:=put(117,i);let o:=put(119,1);Zn(a,d)
 partial def Zu(a:u64):u64:=if a=0 then 0 else let b:=Zn(cell(a),cell(a+1));Zu(cell(a+3))
 partial def smMutHas(a:u64,b:u64):bool:=a!=0&&(cell(a)=b||smMutHas(cell(a+3),b))
 partial def ZP(a:u64,b:u64):u64:=if a=0 then 0 else let c:=ZP(cell(a+3),b);if cell(a)=b then c else(let d:=put(a+3,c);a)
