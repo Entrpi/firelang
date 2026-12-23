@@ -119,7 +119,7 @@ WRONG = {
     'leaks out of or': (SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x >= 10 || h(x) = 0 then 1 else 2\n', POST),
     'leaks out of and': (SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x < 10 && h(x) = 0 then 1 else 2\n', POST),
     'leaks out of implies': (SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x > 3 then (if (x < 10 -> h(x) = 0) then 1 else 2) else 0\n', POST),
-    'arithmetic behind a guard': (LOW + 'def dec(x: u64) : u64\n  requires x >= 1\n:= let d := low(x); x - 1\n'
+    'arithmetic behind a guard': (LOW + 'def dec(x: u64) : u64\n  requires x >= 1\n  ensures result < x\n:= let d := low(x); x - 1\n'
                                   'def g(x: u64) : u64\n  ensures x >= 1\n:= if x >= 1 then dec(x) else 0\n', POST),
     'two unknowns in a promise': (ID + 'def f(b: MutBytes, x: u64) : u64\n  ensures id(b, x) = x && id(b, 0) = 0\n:= x\n'
                                   'def g(b: MutBytes) : u64\n  ensures false\n:= let a := f(b, 0); f(b, 1)\n', POST),
