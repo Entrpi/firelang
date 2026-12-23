@@ -677,6 +677,10 @@ def run_suite(candidate, ref_awk):
         for label, args, out in [
             ('printf %#.0x of 0', ['BEGIN { printf "[%#.0x][%#.0X][%#.0x][%#.0X]\\n", 0, 0, 1, 1 }'], '[][][0x1][0X1]\n'),
             ('printf %#o where the precision has put a 0', ['BEGIN { printf "[%#.2o][%#.2o][%#5.3o][%#.2o]\\n", 0, 1, 1, 9 }'], '[00][01][  001][011]\n'),
+            # POSIX, GNU awk and mawk; the BSD awk converts such a field as OFMT says.
+            ('a number assigned to a field, printed alone and in a concatenation',
+             ['BEGIN { CONVFMT = "%.2g"; OFMT = "%.3f"; $1 = 3.14159; print $1; print $1 "", $1; print "<" $1 ">" $1; printf "%s %d\\n", $1, $1 }'],
+             '3.142\n3.1 3.142\n<3.1>3.1\n3.1 3\n'),
             # The others stop at the largest integer that C has.
             ('printf %d of large numbers', ['BEGIN { printf "%d %d %s\\n", 1e19, -1e22, 2 ^ 70 }'], '10000000000000000000 -10000000000000000000000 1180591620717411303424\n'),
         ]:

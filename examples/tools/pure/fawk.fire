@@ -2294,7 +2294,7 @@ partial def tryHere(m: MutBytes, k: u64, re: u64, q: u64, e: u64) : u64
   let all := if r != 2 then r else if dfaSearch(m, k, re, dfaStart(m, k, re, ctx, 1), q, e) = 1 then 1 else 2;
   -- The states may have been made anew.
   let q1 := byteSet64(m, sTryStart(), if Bit.and(ld(m, k, re), 2) = 0 then ld(m, k, Bit.add(re, rxAnchor())) else 0);
-  let q2 := st(m, k, Bit.add(re, rxTried()), Bit.add(ld(m, k, Bit.add(re, rxTried())), 4));
+  let q2 := st(m, k, Bit.add(re, rxTried()), Bit.add(ld(m, k, Bit.add(re, rxTried())), if r = 2 then 36 else 4));
   if k = 1 then tryHere(m, k, 0, q, e) else all
 
 -- 1 if a match of re starts at one of the places in z, of the 64 at p, or in the text from there to e. Most places
@@ -5145,7 +5145,7 @@ partial def genOut(m: MutBytes, k: u64, x: u64, v: u64, alone: bool) : u64
 :=
   let p := Bit.add(codeBase(), Bit.shl(Bit.sub(byteGet64(m, sCode()), 1), 3));
   let w := ld(m, k, p);
-  if alone && Bit.and(w, 65535) = oField() && Bit.and(Bit.shr(w, 16), 65535) = v then st(m, k, p, Bit.add(w, Bit.shl(Bit.add(Bit.and(x, 3), 1), 8)))
+  if alone && Bit.and(w, 65535) = oField() && Bit.and(Bit.shr(w, 16), 65535) = v then st(m, k, p, Bit.add(w, Bit.shl(Bit.add(x, 1), 8)))
   else emit(m, k, oOut(), x, 0, v, 0)
 
 -- Prints the value of n and what x says after it. The operands of a concatenation are printed one by one.
