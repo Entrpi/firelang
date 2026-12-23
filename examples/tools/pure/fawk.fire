@@ -3909,6 +3909,10 @@ partial def closeCall(m: MutBytes, k: u64, what: u64, v: u64, args: u64) : u64
   let q2 := if what = openCall() then byteSet64(m, sCalls(), mk(m, k, nList(), node, byteGet64(m, sCalls()), 0)) else 0;
   -- sub, gsub, split and match write to variables or the record.
   let q3 := if what = openBuiltin() && (v = fnSub() || v = fnGsub()) then noteUse(m, k, 4) else 0;
+  -- The array of split must be known as one before any code is made: length(a) may come first.
+  let rest := if what = openBuiltin() && v = fnSplit() then partB(m, k, args) else 0;
+  let arr := if rest = 0 then 0 else partA(m, k, rest);
+  let q4 := if arr != 0 && kindOf(m, k, arr) = nVar() then useAs(m, k, partA(m, k, arr), tyArray()) else 0;
   node
 
 -- Finishes an operand that began with one of open* once its sub-expressions are parsed.

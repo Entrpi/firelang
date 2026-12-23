@@ -435,6 +435,15 @@ def run_suite(candidate, ref_awk):
             ('fields as keys', ['{ c[$1]++ } END { print c[7], c["07"], c[-7], c["-0"], c[0], c["a"] }', '-'],
              b'7\n07\n-7\n7\n-0\n0\na\n-7\n'),
             ('SUBSEP and (i, j) in a', ['BEGIN { a["x", 1] = 5; for (k in a) { split(k, p, SUBSEP); print p[1], p[2] } print (("x", 1) in a), (("x", 2) in a) }'], None),
+            # In the first three nothing else says that b is an array, no b[1] and no (1 in b).
+            ('length of an array in the text before the first split into it',
+             ['NR == 2 { print length(b) } { n = split($0, b) } NR > 2 { print length(b), n } END { print length(b) }', '-'], b'x y\nz\n\nq r s\n'),
+            ('length of an array in functions in the text before the first split into it',
+             ['function g(a) { return h(a) } function h(a) { return length(a) } NR == 2 { print g(b) } { split($0, b) } END { print g(b), length(b) }', '-'], b'x y\nz\n\nq r s\n'),
+            ('length of an array in the text before the function that splits into it',
+             ['function g(a) { return length(a) } function f(a) { return split($0, a) } NR == 2 { print g(b) } { print f(b), length(b) }', '-'], b'x y\nz\n\nq r s\n'),
+            ('other uses of an array in the text before the first split into it',
+             ['NR == 2 { print (1 in b), (9 in b); for (k in b) n++; print n; delete b[1]; print (1 in b); delete b; print length(b) } { split($0, b) } END { print length(b), b[3] }', '-'], b'x y\nz\n\nq r s\n'),
             ('delete a whole array', ['BEGIN { a[1]; a[2]; delete a; print length(a); a[3] = 1; print length(a) }'], None),
             ('string values appended in an array', ['{ s[$1] = s[$1] $2 "," } END { print s["a"]; print s["b"] }', '-'], b'a 1\nb 2\na 3\na 4\n'),
 
