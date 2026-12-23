@@ -6919,10 +6919,11 @@ partial def subReady(m: MutBytes, k: u64, w: u64, more: u64, s: u64) : u64
       let q1 := byteSet64(m, sSubEnd(), e);
       let q2 := byteSet64(m, sSwapStop(), if byteGet64(m, sSwapFirst()) = 1 && spanLen(s) != 0 then Bit.add(spanOff(s), 1) else e);
       let q3 := byteSet64(m, sSubCount(), 0);
-      if extra(w) < 2 || slotB(w) = 0 then subReady(m, k, w, 1, 0)
+      if extra(w) < 2 then subReady(m, k, w, 1, 0)
+      else if slotB(w) = 0 then subReady(m, k, w, 1, byteGet64(m, sRecOld()))
       else if byteGet64(m, Bit.and(Bit.add(byteGet64(m, sFields()), slotB(w)), k)) = assignedSpan() then subReady(m, k, w, 1, 0)
       else subReady(m, k, w, 1, byteGet64(m, Bit.and(Bit.add(byteGet64(m, sFieldVal()), slotB(w)), k)))
-  else if more = 1 then -- s is the last text a field had that is now as it was read; its block may do
+  else if more = 1 then -- the block of s may do: the last text of a field that is now as it was read, or the $0 before
     let n := Bit.add(Bit.mul(Bit.sub(byteGet64(m, sSubEnd()), byteGet64(m, sSubBase())), byteGet64(m, sSwapGrow())), 80);
     let q := byteSet64(m, sSwapTo(), Bit.add(if s >= tagOwned() && s < tagArray() && n <= Bit.shr(byteGet64(m, Bit.and(Bit.sub(s, 8), k)), 8) then Bit.and(s, k) else byteGet64(m, sTmp()), 8));
     0
@@ -6978,6 +6979,28 @@ partial def storeWide(m: MutBytes, k: u64, at: u64, s: u64) : u64
     else storeText(m, k, at, s, 0);
   if k = 1 then storeWide(m, k, never(), 0) else r
 
+-- Makes the result of a substitution in $0, len bytes at sSwapTo, its text. Like keepRecord this ends the life of the
+-- $0 before the last, whose block has the result already if it was large enough. Starts with p = 0.
+partial def recordDone(m: MutBytes, k: u64, len: u64, p: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if len = never() then 0
+  else if p != 0 then -- the block
+    let q1 := byteSet64(m, Bit.and(p, k), span(Bit.add(p, 8), len));
+    let q2 := byteSet64(m, sRecOld(), byteGet64(m, sRecBuf()));
+    let q3 := byteSet64(m, sRecBuf(), Bit.add(Bit.or(tagOwned(), Bit.shl(1, 48)), p));
+    let q4 := byteSet64(m, sLastNum(), never());
+    let q5 := loadRecord(m, k, byteGet64(m, Bit.and(p, k)));
+    let q6 := byteSet64(m, sStale(), 2);
+    let q7 := byteSet64(m, sAssigned(), 1);
+    recordDone(m, k, never(), 0)
+  else if byteGet64(m, sSwapTo()) != Bit.add(byteGet64(m, sTmp()), 8) then recordDone(m, k, len, Bit.sub(byteGet64(m, sSwapTo()), 8))
+  else
+    let d := dropValue(m, k, byteGet64(m, sRecOld()));
+    let b := alloc(m, k, Bit.add(Bit.mul(Bit.mul(Bit.sub(byteGet64(m, sSubEnd()), byteGet64(m, sSubBase())), byteGet64(m, sSwapGrow())), 2), 128));
+    let c := fillBlock(m, k, b, span(byteGet64(m, sSwapTo()), len));
+    recordDone(m, k, len, c)
+
 partial def subOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   requires okMem(byteLen(m), k)
 :=
@@ -6998,9 +7021,8 @@ partial def subOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
         let q6 := byteSet64(m, slotA(byteGet64(m, Bit.and(Bit.add(pc, 8), k))), v);
         subOp(m, k, never(), Bit.add(pc, 16))
       else if slotB(w) = 0 then
-        let v := tmpClose(m, k, byteGet64(m, sTmp()), q0);
-        let to := subDone(m, k, pc, w, byteGet64(m, sSubCount()), v);
-        subOp(m, k, never(), to)
+        let q1 := recordDone(m, k, q0, 0);
+        subOp(m, k, never(), Bit.add(pc, 16))
       else
         let at := Bit.add(byteGet64(m, sFieldVal()), slotB(w));
         let q2 := if byteGet64(m, sSwapTo()) != Bit.add(byteGet64(m, sTmp()), 8) then
