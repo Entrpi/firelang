@@ -96,6 +96,25 @@ partial def scan(b: Bytes, i: u64, delta: u64, c: u64, d: u64) : u64 :=
 partial def main(b: Bytes, i: u64, delta: u64, c: u64, d: u64) : u64 := scan(b, i, delta, c, d)
 '''),
 }
+# The pair scan with bits that are set in both bytes first, as (first, second); None is a side without them.
+# Different masks have no vector form. 255 turns every byte into 255.
+ORS = {'or': (32, 32), 'or_low': (8, 8), 'or_all': (255, 255), 'or_top': (128, 128), 'or_two': (32, 8), 'or_first': (32, None), 'or_second': (None, 32)}
+for name, masks in ORS.items():
+    left, right = (x if m is None else f'Bit.or({x}, {m})' for x, m in zip(('byteGet(b, i)', 'byteGet(b, i + delta)'), masks))
+    # the first one is asked for bytes with these bits, the others for any
+    c, d = (f'Bit.or({x}, 32)' if name == 'or' else x for x in 'cd')
+    KERNELS[f'find2_{name}'] = (f'S3{name}', f'''
+partial def scan(b: Bytes, i: u64, stop: u64, delta: u64, c: u64, d: u64) : u64 :=
+  if i >= stop || i >= byteLen(b) || delta >= byteLen(b) - i then stop else
+  if {left} = c && {right} = d then i else scan(b, i + 1, stop, delta, c, d)
+partial def main(b: Bytes, i: u64, stop: u64, delta: u64, c: u64, d: u64) : u64 := scan(b, i, stop, delta, {c}, {d})
+''')
+KERNELS['find2_or_len'] = ('S3or_len', '''
+partial def scan(b: Bytes, i: u64, delta: u64, c: u64, d: u64) : u64 :=
+  if i >= byteLen(b) || delta >= byteLen(b) - i then byteLen(b) else
+  if Bit.or(byteGet(b, i), 32) = c && Bit.or(byteGet(b, i + delta), 32) = d then i else scan(b, i + 1, delta, c, d)
+partial def main(b: Bytes, i: u64, delta: u64, c: u64, d: u64) : u64 := scan(b, i, delta, Bit.or(c, 32), Bit.or(d, 32))
+''')
 
 HAS_BLOCK = 'requires byteLen(b) >= 64 && i <= byteLen(b) - 64'
 DONE = 'byteLen(b) < 64 || i > byteLen(b) - 64'
@@ -420,6 +439,10 @@ static u64 ref_scan(const Slice *s, u64 i, u64 stop, int m, u64 c, u64 d, u64 de
   for (; i < stop && i < s->n && !(m == 3 && delta >= s->n - i); i++) if (hits(s, i, m, c, d, delta)) return i;
   return none;
 }
+static u64 ref_or(const Slice *s, u64 i, u64 stop, u64 c, u64 d, u64 delta, u64 m, u64 k, u64 none) {
+  for (; i < stop && i < s->n && delta < s->n - i; i++) if ((s->p[i] | m) == c && (s->p[i + delta] | k) == d) return i;
+  return none;
+}
 @EXTERN@
 static void scans(const Slice *s, u64 i, u64 stop, u64 c, u64 d, u64 delta) {
   cur = *s; now[0] = i; now[1] = stop; now[2] = c; now[3] = d; now[4] = delta;
@@ -454,6 +477,11 @@ static void scan_family(int step) {
       for (u64 k = 0; k < len; k++) p[k] = rnd() >> 13;
       for (int t = 0; t < 8; t++) for (int v = 0; v < 8; v++)
         if (t == v || step == 1 || !(rnd() % 4)) scans(&s, rnd() % (len / 4 + 1), len, odd[t], odd[v], rnd() % 9);
+      /* the wanted bytes, bytes that differ from them in one bit, and few others */
+      for (int t = 0; t < 24; t++) {
+        for (u64 k = 0; k < len; k++) { u64 x = rnd() >> 9; p[k] = x % 16 < (u64)t / 3 ? 'X' + (x >> 8 & 1) : ('X' + (x >> 8 & 1)) ^ 1 << (x >> 16) % 8; }
+        scans(&s, rnd() % (len / 4 + 1), t & 1 ? len : rnd() % (len + 80), 'X', t & 2 ? 'Y' : 'X', rnd() % 20);
+      }
     }
 }
 static int has(const Slice *s, u64 i) { return s->n >= 64 && i <= s->n - 64; }
@@ -615,7 +643,11 @@ SCAN_KINDS = {
     'S2L': ('u64,u64,u64', 'i, c, d', 'ref_scan(s, i, MAX, 2, c, d, 0, s->n)'),
     'S3': ('u64,u64,u64,u64,u64', 'i, stop, delta, c, d', 'ref_scan(s, i, stop, 3, c, d, delta, stop)'),
     'S3L': ('u64,u64,u64,u64', 'i, delta, c, d', 'ref_scan(s, i, MAX, 3, c, d, delta, s->n)'),
+    'S3or_len': ('u64,u64,u64,u64', 'i, delta, c, d', 'ref_or(s, i, MAX, c | 32, d | 32, delta, 32, 32, s->n)'),
 }
+for name, (m, k) in ORS.items():
+    c, d = ('c | 32', 'd | 32') if name == 'or' else ('c', 'd')
+    SCAN_KINDS[f'S3{name}'] = ('u64,u64,u64,u64,u64', 'i, stop, delta, c, d', f'ref_or(s, i, stop, {c}, {d}, delta, {m or 0}, {k or 0}, stop)')
 
 
 def driver_source(names, system, ms_abi):
@@ -756,6 +788,15 @@ MUTATIONS = [
     ('neon_bytes.fire', 'qA(4043570207+f*32,0)', 'qA(4044356639+f*32,0)', 'linux-arm64'),
     ('neon_bytes.fire', 'qA(3942645770+d*65536+10*32,0)', 'qA(3942645791+d*65536+10*32,0)', 'linux-arm64'),
     ('neon_bytes.fire', '2592079882+10*65536+3*4096+b*32', '2592079882+10*65536+2*4096+b*32', 'linux-arm64'),
+    # The pair scan with bits set first: each operand, the mask itself, equal masks, the tree for the last bytes.
+    ('xbytes.fire', 'aG(235,x,5)+aG(235,4,5)', 'aG(235,x,5)', 'native'),
+    ('xbytes.fire', 'aG(235,x,5)+aG(235,4,5)', 'aG(235,4,5)', 'linux-x64-v3'),
+    ('xbytes.fire', 'bF(0,cell(12))+xbBB(5,0)', 'bF(0,cell(12)/2)+xbBB(5,0)', 'native'),
+    ('xbytes.fire', '&&qC(cell(d+5),n)', '', 'native'),
+    ('xbytes.fire', 'let t:=put(p+2,x)+put(q+2,y)', 'let t:=put(p+2,x)', 'native'),
+    ('xbytes.fire', 'put(q+2,y)+put(12,0);v', 'put(q+2,y);v', 'native'),
+    ('neon_bytes.fire', '+neonQuad(1319115776,16,16,21,1,1,0,a)', '', 'linux-arm64'),
+    ('neon_bytes.fire', 'M/32*65536+M%32*32', 'M%32*32', 'linux-arm64'),
     # Byte masks: the lanes, the byte above 255, the literal byte, the registers.
     ('xbytes.fire', 'xbDq(false,y,p,q,f*16)', 'xbDq(false,y,p,q,f*16+1)', 'native'),
     ('xbytes.fire', 'xlSh(t,224,f*16)', 'xlSh(t,224,f*16-1)', 'native'),
