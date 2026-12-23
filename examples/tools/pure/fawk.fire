@@ -26,7 +26,7 @@ def slack() : u64 := 145 -- bytes the arena has beyond k
 -- Slots are 8-byte cells from address 0; the first 512 hold interpreter state, not awk values.
 def codeBase() : u64 := 524288
 def longText() : u64 := 1048576 -- two 8 KiB areas for number text too long for the short ones
-def heapBase() : u64 := 1064960
+def heapBase() : u64 := 1077248
 
 def sPc() : u64 := 8        -- where the interpreter resumes
 def sWhy() : u64 := 16      -- why it returned to drive (exit* below)
@@ -1428,11 +1428,23 @@ def shortHash(w: u64, n: u64) : u64 :=
 def sKeyHash() : u64 := 1520
 def sKeyEnd() : u64 := 1528  -- end of its text while findCell reads it
 
+-- Where findCell found keys lately, so that keys which come again need neither their number nor their hash word: a place
+-- for the entry's number in its array, picked by the text and the array. What it says is a guess only: the entry must be in
+-- the array and hold the key. In arrays of many entries the guess would often be wrong, in no order that a processor could
+-- foresee, so it is made for few of them only. Texts that start with a digit have places of 32 bytes: the text, up to
+-- 7 bytes, above its length; its number, or unknownKey(); the entry. The other texts, of 1 to 16 bytes, have just the entry.
+def sGuess() : u64 := 4304 -- the place for what is looked for now, or noGuess()
+def numGuesses() : u64 := 1064960
+def unknownKey() : u64 := 9223372036854775808 -- no number is stored as a key like this; never() is -1
+def textGuesses() : u64 := 1073152
+def fewEntries() : u64 := 128
+def noGuess() : u64 := 1075200
+
 -- Address of the value cell of a[v], or 0. Leaves the normalized key in sKey and its hash word in
 -- sKeyHash. Reads short whole numbers in place, and only the usual form of a number counts, so "05",
 -- "-0" and "-" are text. Starts with p = never(). While the key is read, p is the next byte of its text and
 -- acc the value of its digits so far. Then v is never(), acc the hash word and p the place in the
--- index to look at.
+-- index to look at. Before all that acc is 0; 1 or 2 once a guess has failed, 2 for one with a number.
 partial def findCell(m: MutBytes, k: u64, a: u64, v: u64, p: u64, acc: u64) : u64
   requires okMem(byteLen(m), k)
 :=
@@ -1444,6 +1456,8 @@ partial def findCell(m: MutBytes, k: u64, a: u64, v: u64, p: u64, acc: u64) : u6
     else if Bit.shr(w, 32) != Bit.and(acc, low32()) then findCell(m, k, a, v, Bit.add(p, 1), acc)
     else
       let entry := Bit.add(byteGet64(m, Bit.and(Bit.add(a, 16), k)), Bit.mul(Bit.sub(Bit.and(w, low32()), 1), 24));
+      let g := byteSet64(m, Bit.and(byteGet64(m, sGuess()), k), Bit.sub(Bit.and(w, low32()), 1));
+      let g2 := byteSet64(m, sGuess(), noGuess());
       if byteGet64(m, Bit.and(Bit.add(entry, 16), k)) != acc then findCell(m, k, a, v, Bit.add(p, 1), acc)
       else if byteGet64(m, Bit.and(entry, k)) = byteGet64(m, sKey()) then Bit.add(entry, 8)
       else if acc >= intKey() then findCell(m, k, a, v, Bit.add(p, 1), acc)
@@ -1498,6 +1512,46 @@ partial def findCell(m: MutBytes, k: u64, a: u64, v: u64, p: u64, acc: u64) : u6
       let h := byteGet64(m, sLastHash());
       let q1 := byteSet64(m, sKey(), last);
       findCell(m, k, a, never(), h, h)
+    else if acc = 0 && Bit.sub(spanLen(s), 1) < 16 && byteGet64(m, Bit.and(Bit.add(a, 24), k)) <= fewEntries() then
+      let w := Bit.xor(byteGet64(m, Bit.and(spanOff(s), k)), 0);
+      if Bit.sub(Bit.and(w, 255), 48) >= 10 then
+        if spanLen(s) < 8 then
+          let left := Bit.and(Bit.sub(64, Bit.shl(spanLen(s), 3)), 63);
+          let at := textGuesses() + Bit.shr(Bit.mul(Bit.xor(Bit.shl(w, left), a), hashMul()), 56) * 8;
+          let entry := Bit.add(byteGet64(m, Bit.and(Bit.add(a, 16), k)), Bit.mul(byteGet64(m, at), 24));
+          let have := byteGet64(m, Bit.and(entry, k));
+          let x := Bit.shl(Bit.xor(w, byteGet64(m, Bit.and(spanOff(have), k))), left);
+          let y := Bit.or(x, Bit.and(Bit.xor(have, s), 1073741823));
+          if Bit.or(y, Bit.shr(byteGet64(m, Bit.and(Bit.add(entry, 16), k)), 32)) = 0 && byteGet64(m, at) < byteGet64(m, Bit.and(Bit.add(a, 24), k)) then Bit.add(entry, 8)
+          else
+            let q1 := byteSet64(m, sGuess(), at);
+            findCell(m, k, a, v, never(), 1)
+        else
+          let last := Bit.add(spanOff(s), Bit.sub(spanLen(s), 8));
+          let mix := Bit.add(w, Bit.mul(byteGet64(m, Bit.and(last, k)), hashMul()));
+          let at := textGuesses() + Bit.shr(Bit.mul(Bit.xor(mix, a), hashMul()), 56) * 8;
+          let entry := Bit.add(byteGet64(m, Bit.and(Bit.add(a, 16), k)), Bit.mul(byteGet64(m, at), 24));
+          let have := byteGet64(m, Bit.and(entry, k));
+          let x := Bit.xor(w, byteGet64(m, Bit.and(spanOff(have), k)));
+          let y := Bit.xor(byteGet64(m, Bit.and(last, k)), byteGet64(m, Bit.and(Bit.add(spanOff(have), Bit.sub(spanLen(s), 8)), k)));
+          let z := Bit.or(Bit.or(x, y), Bit.and(Bit.xor(have, s), 1073741823));
+          if Bit.or(z, Bit.shr(byteGet64(m, Bit.and(Bit.add(entry, 16), k)), 32)) = 0 && byteGet64(m, at) < byteGet64(m, Bit.and(Bit.add(a, 24), k)) then Bit.add(entry, 8)
+          else
+            let q1 := byteSet64(m, sGuess(), at);
+            findCell(m, k, a, v, never(), 1)
+      else if spanLen(s) < 8 && byteGet64(m, Bit.and(Bit.add(a, 24), k)) <= 16 then
+        let text := Bit.or(Bit.shl(w, Bit.and(Bit.sub(64, Bit.shl(spanLen(s), 3)), 63)), spanLen(s));
+        let at := numGuesses() + Bit.shr(Bit.mul(Bit.xor(text, a), hashMul()), 56) * 32;
+        let i := byteGet64(m, at + 16);
+        let entry := Bit.add(byteGet64(m, Bit.and(Bit.add(a, 16), k)), Bit.mul(i, 24));
+        let x := Bit.or(Bit.xor(byteGet64(m, at), text), Bit.xor(byteGet64(m, at + 8), byteGet64(m, Bit.and(entry, k))));
+        if Bit.or(x, Bit.xor(Bit.shr(byteGet64(m, Bit.and(Bit.add(entry, 16), k)), 32), 1)) = 0 && i < byteGet64(m, Bit.and(Bit.add(a, 24), k)) then Bit.add(entry, 8)
+        else
+          let q1 := byteSet64(m, at, text);
+          let q2 := byteSet64(m, at + 8, unknownKey());
+          let q3 := byteSet64(m, sGuess(), at + 16);
+          findCell(m, k, a, v, never(), 2)
+      else findCell(m, k, a, v, never(), 1)
     else if Bit.sub(spanLen(s), 1) < 8 then
       let w := Bit.xor(byteGet64(m, Bit.and(spanOff(s), k)), 0);
       let neg := minusIn(w);
@@ -1514,6 +1568,7 @@ partial def findCell(m: MutBytes, k: u64, a: u64, v: u64, p: u64, acc: u64) : u6
         let q4 := byteSet64(m, sLastText(), kept);
         let q5 := byteSet64(m, sLastKey(), n);
         let q6 := byteSet64(m, sLastHash(), h);
+        let q7 := if acc = 2 then byteSet64(m, Bit.and(Bit.sub(byteGet64(m, sGuess()), 8), k), n) else 0;
         findCell(m, k, a, never(), h, h)
       else
         let h := shortHash(w, spanLen(s));
@@ -2050,7 +2105,7 @@ def rxKind() : u64 := 144     -- 1: one or more bytes of a set; 2: one byte of a
                               -- start of the text; 0: anything else
 def rxEdges() : u64 := 152    -- the first bytes as a set: how many bytes are in it when the byte before is
                               -- not or the other way round (256 counts as not in it), then the first 16 of them
-def rxTried() : u64 := 288    -- work of tryPlaces so far, and the bytes it had to look at
+def rxTried() : u64 := 288 -- work of dfaTest with tryPlaces so far, and without it: in bytes for the searching automaton
 def rxSeen() : u64 := 296
 def rxBase() : u64 := 304     -- start of the text tryPlaces looks at
 def rxSize() : u64 := 320
@@ -2593,12 +2648,13 @@ partial def tryHere(m: MutBytes, k: u64, re: u64, q: u64, e: u64) : u64
 :=
   if re = 0 then 0 else
   let ctx := contextAt(m, k, re, ld(m, k, Bit.add(re, rxBase())), q);
-  let q0 := byteSet64(m, sTryEnd(), Bit.add(q, 32));
+  -- If a match can only start here, there is nothing else to look for.
+  let q0 := byteSet64(m, sTryEnd(), if ld(m, k, Bit.add(re, rxKind())) = 3 then Bit.add(e, 1) else Bit.add(q, 32));
   let r := tryAt(m, k, re, dfaStart(m, k, re, ctx, 0), q, e);
   let all := if r != 2 then r else if dfaSearch(m, k, re, dfaStart(m, k, re, ctx, 1), q, e) = 1 then 1 else 2;
   -- The states may have been made anew.
   let q1 := byteSet64(m, sTryStart(), if Bit.and(ld(m, k, re), 2) = 0 then ld(m, k, Bit.add(re, rxAnchor())) else 0);
-  let q2 := st(m, k, Bit.add(re, rxTried()), Bit.add(ld(m, k, Bit.add(re, rxTried())), if r = 2 then 36 else 4));
+  let q2 := st(m, k, Bit.add(re, rxTried()), Bit.add(ld(m, k, Bit.add(re, rxTried())), if r = 2 then Bit.add(108, Bit.sub(e, q)) else 12));
   if k = 1 then tryHere(m, k, 0, q, e) else all
 
 -- 1 if a match of re starts at one of the places in z, of the 64 at p, or in the text from there to e. Most places
@@ -2613,7 +2669,7 @@ partial def tryPlaces(m: MutBytes, k: u64, re: u64, p: u64, z: u64, e: u64) : u6
     let t2 := byteGet64(m, Bit.and(Bit.add(t1, Bit.and(Bit.shr(w, 5), 2040)), k));
     if q >= e then 0
     else if t2 = dfaDead() && t1 > 3 && Bit.and(t1, 1) = 0 && byteGet64(m, sTryStart()) != 0 then
-      let n := byteSet64(m, Bit.and(Bit.add(re, rxTried()), k), Bit.add(byteGet64(m, Bit.and(Bit.add(re, rxTried()), k)), 1));
+      let n := byteSet64(m, Bit.and(Bit.add(re, rxTried()), k), Bit.add(byteGet64(m, Bit.and(Bit.add(re, rxTried()), k)), 3));
       tryPlaces(m, k, re, p, Bit.and(z, Bit.sub(z, 1)), e)
     else
       let r := tryHere(m, k, re, q, e);
@@ -2677,12 +2733,12 @@ partial def dfaTest(m: MutBytes, k: u64, re: u64, s: u64, at: u64) : u64
   let r := if byteGet64(m, Bit.and(Bit.add(re, rxKind()), k)) = 3 then
       (let q0 := st(m, k, Bit.add(re, rxBase()), spanOff(s));
        Bit.and(tryHere(m, k, re, spanOff(s), e), 1))
-    else if Bit.and(byteGet64(m, Bit.and(re, k)), 4) != 0 || byteGet64(m, Bit.and(Bit.add(re, rxEdges()), k)) > 16 || Bit.mul(tried, 3) > Bit.add(seen, 4096) then
-      -- A match can start almost anywhere, so look at every byte.
+    else if Bit.and(byteGet64(m, Bit.and(re, k)), 4) != 0 || byteGet64(m, Bit.and(Bit.add(re, rxEdges()), k)) > 16 || tried > Bit.add(seen, 4096) then
+      -- A match can start almost anywhere, or the places tried did not save the search: look at every byte.
       dfaSearch(m, k, re, dfaStart(m, k, re, 0, 1), from, e)
     else
       (let q1 := st(m, k, Bit.add(re, rxBase()), spanOff(s));
-       let q2 := st(m, k, Bit.add(re, rxSeen()), Bit.add(seen, spanLen(s)));
+       let q2 := st(m, k, Bit.add(re, rxSeen()), Bit.add(seen, Bit.sub(e, from)));
        let q3 := byteSet64(m, sTryStart(), if Bit.and(byteGet64(m, Bit.and(re, k)), 2) = 0 then ld(m, k, Bit.add(re, rxAnchor())) else 0);
        tryPlaces(m, k, re, Bit.sub(from, 64), 0, e));
   if k = 1 then dfaTest(m, k, 0, s, at) else r
@@ -9376,6 +9432,7 @@ partial def setup(m: MutBytes, k: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let q0 := byteSet64(m, sHeap(), heapBase());
+  let qg := byteSet64(m, sGuess(), noGuess());
   let q1 := byteSet64(m, sLimit(), Bit.sub(k, 4095));
   let q2 := fillPowers(m, k, 0, f1());
   let own := alloc(m, k, 4096); -- what alloc gives out when there is no room

@@ -659,6 +659,18 @@ def thread_suite(candidate, ref_fd, base):
             raise AssertionError(f'threads: 30000 directories in one, opened by each of 4 threads: {sorted(opened.values())}')
         passed += 1
 
+        # Few directories are open at a time, however deep the tree is and however many have nothing to print.
+        for depth in range(60):
+            (base / 'deep' / '/'.join(['d'] * depth) / 'e' / 'in').mkdir(parents=True)
+            (base / 'many' / f'd{depth}' / 'in').mkdir(parents=True)
+        for place in ('deep', 'many'):
+            for args in (['-j1', '-u'], ['-j1', '-u', '-t', 'l'], ['-j1', 'n'], ['-j4', '-u', '-t', 'f']):
+                subprocess.run([*follow[:-1], *args], cwd=base / place, env=env, stdout=subprocess.DEVNULL, check=True, timeout=120)
+                highest = max(int(line.rsplit('= ', 1)[1]) for line in log.read_text(errors='replace').splitlines() if line[-1:].isdigit())
+                if highest > 40:
+                    raise AssertionError(f'open directories: {args} in {place} came to descriptor {highest}')
+                passed += 1
+
         # A directory that can be opened but not read is not passed over in silence.
         broken = ['strace', '-f', '-qq', '-e', 'trace=getdents64', '-o', str(log), '-e', 'inject=getdents64:error=EIO:when=3+4']
         both = [subprocess.run([*broken, str(x), '-j1', '-u', '--show-errors'], cwd=base / 'threads' / 'one' / 'work', env=env, capture_output=True, timeout=120)

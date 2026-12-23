@@ -266,7 +266,7 @@ uint64_t fire_os_getcwd(FireByteBuf *dst) {
     }
 }
 
-static uint64_t finish_stat(uint64_t err, const struct stat *st, FireStat *out) {
+static uint64_t finish_stat(uint64_t err, struct stat *st, FireStat *out) { /* nothing reads *st after an error */
     if (err) { memset(out, 0, sizeof(*out)); return err; }
     out->dev = st->st_dev; out->ino = st->st_ino; out->mode = st->st_mode; out->nlink = st->st_nlink;
     out->size = st->st_size >= 0 ? (uint64_t)st->st_size : 0;
@@ -328,10 +328,13 @@ FireBuffer *fire_os_readdir(uint64_t h, FireByteBuf *out) {
     if (de) fire_os_buf_append(out, &(FireBytes){(const uint8_t *)de->d_name, strlen(de->d_name)});
     uint64_t tag = de ? 1ULL + de->d_type : 0; pthread_mutex_unlock(&s->lock); return make_pair(tag, err);
 }
+/* The name has at least one byte and is in a buffer that goes on for 7 more, which may be `dst` further on. */
 static void pack_rec(FireByteBuf *dst, const uint64_t hdr[8], const char *name) {
-    uint64_t n = hdr[7], size = 64 + ((n + 7ULL) & ~7ULL);
-    buf_ensure_cap(dst, dst->len + size); uint8_t *p = dst->data + dst->len; dst->len += size;
-    memmove(p + 64, name, n); memset(p + 64 + n, 0, size - 64 - n); memcpy(p, hdr, 64);
+    uint64_t n = hdr[7], size = 64 + ((n + 7ULL) & ~7ULL), w, k = 0;
+    if (dst->len + size > dst->cap) buf_ensure_cap(dst, dst->len + size);
+    uint8_t *p = dst->data + dst->len; dst->len += size;
+    for (; k + 8 < n; k += 8) { memcpy(&w, name + k, 8); memcpy(p + 64 + k, &w, 8); }
+    memcpy(&w, name + k, 8); w &= ~0ULL >> (64 - 8 * (n - k)); memcpy(p + 64 + k, &w, 8); memcpy(p, hdr, 64);
 }
 static int is_dot(const char *n, uint64_t len) { return n[0] == '.' && (len == 1 || (len == 2 && n[1] == '.')); }
 static int pack_stat_rec(FireByteBuf *dst, uint64_t fd, const char *name, uint64_t n) {
@@ -340,53 +343,44 @@ static int pack_stat_rec(FireByteBuf *dst, uint64_t fd, const char *name, uint64
     pack_rec(dst, (uint64_t[]){f.kind, f.mode, f.nlink, f.dev, f.ino, f.size, f.blocks, n}, name); return 1;
 }
 #ifdef __APPLE__
-static int bulk_take(const char **p, const char *eend, uint32_t on, void *dst, size_t sz) {
-    if (!on || (size_t)(eend - *p) < sz) return 0;
-    memcpy(dst, *p, sz); *p += sz; return 1;
-}
+/* What getattrlistbulk gives for an entry of which it gives all that is asked for, after its size and the bits. */
+typedef struct __attribute__((packed)) {
+    attrreference_t name; dev_t dev; uint32_t obj, access, flags; uint64_t ino;
+    union { struct __attribute__((packed)) { uint32_t inside, mount; int64_t alloc; } dir;
+            struct __attribute__((packed)) { uint32_t links; int64_t size, alloc; } file; } of;
+} BulkEntry;
 static uint64_t readbulk_apple(int fd, FireByteBuf *dst, uint64_t *err) {
     const uint32_t nc = ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS | ATTR_CMN_FILEID,
-                   nd = ATTR_DIR_MOUNTSTATUS | ATTR_DIR_ALLOCSIZE, ne = ATTR_DIR_ENTRYCOUNT, nf = ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE;
-    struct attrlist al = {ATTR_BIT_MAP_COUNT, 0, ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | nc, 0, nd | ne, nf, 0};
-    /* Read into the second half. No record gets twice as long, so those made of it never reach what is left. The pool
-       keeps a buffer of this size, so one lasts for a whole walk. */
+                   nd = ATTR_DIR_ENTRYCOUNT | ATTR_DIR_MOUNTSTATUS | ATTR_DIR_ALLOCSIZE, nf = ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE;
+    struct attrlist al = {ATTR_BIT_MAP_COUNT, 0, ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | nc, 0, nd, nf, 0};
+    /* Read into the second half, but for 8 bytes (see pack_rec). No record gets twice as long, so those made of it never
+       reach what is left. The pool keeps a buffer of this size, so one lasts for a whole walk. */
     enum { HALF = BULK_CAP / 2 }; buf_ensure_cap(dst, BULK_CAP);
-    const char *raw = (char *)dst->data + HALF, *end = raw + HALF; int nent; uint64_t count = 0;
-    while (!count && !*err && (nent = getattrlistbulk(fd, &al, dst->data + HALF, HALF, 0)) != 0) {
+    const char *raw = (char *)dst->data + HALF, *end = raw + HALF - 8; int nent; uint64_t count = 0;
+    while (!count && !*err && (nent = getattrlistbulk(fd, &al, dst->data + HALF, HALF - 8, 0)) != 0) {
         if (nent < 0) { *err = clamp_err(map_errno(errno), 0, 0); break; }
         const char *cur = raw;
         for (int i = 0; i < nent && end - cur >= 4; ++i) {
-            uint32_t elen = 0; memcpy(&elen, cur, 4);
+            uint32_t elen, bad = 0; memcpy(&elen, cur, 4);
             if (elen < 36 || elen > (size_t)(end - cur)) { *err = FIRE_OS_ERR_FAILURE; break; }
-            const char *eend = cur + elen, *p = cur + 4, *name = NULL;
-            attribute_set_t r; memcpy(&r, p, sizeof(r)); p += sizeof(r);
-            attrreference_t nr = {0}; dev_t dev = 0; uint32_t bad = 0, obj = 0, acc = 0, flags = 0, links = 0, inside = 0;
-            uint64_t ino = 0, nlen = 0; off_t size = 0, alloc = 0;
-            bulk_take(&p, eend, r.commonattr & ATTR_CMN_ERROR, &bad, 4);
-            if (bulk_take(&p, eend, r.commonattr & ATTR_CMN_NAME, &nr, 8)) {
-                int64_t at = p - 8 - cur + nr.attr_dataoffset, n = nr.attr_length;
-                if (at >= 0 && n > 0 && at + n <= elen && !cur[at + n - 1] && !memchr(cur + at, 0, (size_t)n - 1))
-                    { name = cur + at; nlen = (uint64_t)n - 1; }
-            }
-            bulk_take(&p, eend, r.commonattr & ATTR_CMN_DEVID, &dev, 4);
-            bulk_take(&p, eend, r.commonattr & ATTR_CMN_OBJTYPE, &obj, 4);
-            bulk_take(&p, eend, r.commonattr & ATTR_CMN_ACCESSMASK, &acc, 4);
-            bulk_take(&p, eend, r.commonattr & ATTR_CMN_FLAGS, &flags, 4);
-            bulk_take(&p, eend, r.commonattr & ATTR_CMN_FILEID, &ino, 8);
-            if (bulk_take(&p, eend, r.dirattr & ne, &inside, 4)) size = (off_t)inside + 1;
-            bulk_take(&p, eend, r.dirattr & ATTR_DIR_MOUNTSTATUS, &bad, 4);
-            bulk_take(&p, eend, r.dirattr & ATTR_DIR_ALLOCSIZE, &alloc, 8);
-            bulk_take(&p, eend, r.fileattr & ATTR_FILE_LINKCOUNT, &links, 4);
-            bulk_take(&p, eend, r.fileattr & ATTR_FILE_TOTALSIZE, &size, 8);
-            bulk_take(&p, eend, r.fileattr & ATTR_FILE_ALLOCSIZE, &alloc, 8);
-            cur = eend; if (!name) continue;
-            /* Leads to another directory than the one described here: a mount point (`bad` as well) or a firmlink. */
-            int dir = obj == FIRE_VDIR && (r.dirattr & nd) == nd && !(flags & SF_FIRMLINK);
-            if (!bad && (r.commonattr & nc) == nc && (dir || ((obj == FIRE_VREG || obj == FIRE_VLNK) && (r.fileattr & nf) == nf))) {
-                uint64_t kind = dir ? FIRE_DT_DIR : obj == FIRE_VREG ? FIRE_DT_REG : FIRE_DT_LNK;
-                pack_rec(dst, (uint64_t[]){kind, kind << 12 | (acc & 07777U), links, (uint64_t)dev, ino, size > 0 ? (uint64_t)size : 0,
-                    alloc > 0 ? ((uint64_t)alloc + 511) / 512 : 0, nlen}, name); ++count;
-            } else count += (uint64_t)pack_stat_rec(dst, (uint64_t)fd, name, nlen);
+            const char *entry = cur, *p = cur + 24; cur += elen;
+            attribute_set_t r; memcpy(&r, entry + 4, sizeof(r));
+            if (r.commonattr & ATTR_CMN_ERROR) { memcpy(&bad, p, 4); p += 4; }
+            BulkEntry e; memcpy(&e.name, p, sizeof(e.name));
+            int64_t at = p - entry + e.name.attr_dataoffset, n = (int64_t)e.name.attr_length - 1;
+            if (!(r.commonattr & ATTR_CMN_NAME) || at < 0 || n <= 0 || at + n >= elen || entry[at + n]) continue;
+            int dir = r.dirattr == nd && !r.fileattr;
+            if (!bad && (r.commonattr & nc) == nc && (dir || (r.fileattr == nf && !r.dirattr)) && (size_t)(cur - p) >= sizeof(e)) {
+                memcpy(&e, p, sizeof(e));
+                /* A mount point or a firmlink leads to another directory than the one described here. */
+                bad = dir ? e.obj != FIRE_VDIR || e.of.dir.mount || (e.flags & SF_FIRMLINK) : e.obj != FIRE_VREG && e.obj != FIRE_VLNK;
+            } else bad = 1;
+            if (!bad) {
+                uint64_t kind = dir ? FIRE_DT_DIR : e.obj == FIRE_VREG ? FIRE_DT_REG : FIRE_DT_LNK;
+                int64_t size = dir ? (int64_t)e.of.dir.inside + 1 : e.of.file.size, alloc = dir ? e.of.dir.alloc : e.of.file.alloc;
+                pack_rec(dst, (uint64_t[]){kind, kind << 12 | (e.access & 07777U), dir ? 0 : e.of.file.links, (uint64_t)e.dev, e.ino,
+                    size > 0 ? (uint64_t)size : 0, alloc > 0 ? ((uint64_t)alloc + 511) / 512 : 0, (uint64_t)n}, entry + at); ++count;
+            } else count += (uint64_t)pack_stat_rec(dst, (uint64_t)fd, entry + at, (uint64_t)n);
         }
     }
     return count;

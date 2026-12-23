@@ -800,6 +800,11 @@ partial def go(m: MutBytes, n: u64, w: u64, acc: u64) : u64 :=
     acc = (x << 1) + (load(m, 8) ^ y);
   }
   return acc;'''),
+    # The object begins with a branch on a bool, so there is no instruction before it.
+    'first_branch': (f'''
+def pick(t: bool, x: u64, y: u64) : u64 := if t then (if x < y then x else 9) else Bit.add(y, 1)
+{MAIN}pick(Bit.and(n, 1) = 1, p, q)''', '''
+  return n & 1 ? p < q ? p : 9 : q + 1;'''),
     # Every parameter of the next round is needed by one that is computed later.
     'general_rotate': (f'''{FAR}
 partial def go(n: u64, x: u64, y: u64, z: u64, w: u64) : u64 :=
@@ -1175,6 +1180,23 @@ partial def go(b: Bytes, i: u64, x: u64) : u64 :=
     p = p * 7 + z;
   }
   return p;'''),
+    # The arm behind || is only a jump to the other state: the branch of the left operand ends at that jump.
+    'state_or': (f'''
+partial def go(st: u64, n: u64, x: u64, y: u64) : u64 :=
+  if st = 0 then
+    if n = 0 then Bit.add(x, Bit.mul(y, 7)) else
+    if x = y || n < x then go(1, n, x, y) else go(0, n - 1, y, Bit.add(x, 3))
+  else if st = 1 then (if n = 0 then Bit.xor(x, y) else go(2, n - 1, Bit.and(Bit.mul(x, 5), 63), y))
+  else if n = 0 then Bit.sub(x, y) else go(0, n - 1, x, Bit.and(Bit.add(y, x), 31))
+{MAIN}go(Bit.and(f, 3), Bit.and(n, 63), Bit.and(p, 31), Bit.and(q, 31))''', '''
+  u64 t, s = f & 3, x = p & 31, y = q & 31;
+  for (n &= 63; n; n--) {
+    if (!s && (x == y || n < x)) s = 1;
+    if (s == 1) x = x * 5 & 63, s = 2;
+    else if (s) y = y + x & 31, s = 0;
+    else t = x, x = y, y = t + 3;
+  }
+  return s == 1 ? x ^ y : s ? x - y : x + y * 7;'''),
     # ByteBufs outside loops: values, indexes and nested stores in the registers of their operands.
     'buffer_words': (f'''
 partial def turn(b: ByteBuf, i: u64, j: u64, x: u64) : ByteBuf :=
@@ -1199,6 +1221,54 @@ partial def sum(b: Bytes, i: u64, x: u64) : u64 := if i >= byteLen(b) / 8 then x
     w[j] = v ^ u; w[j + x & 7] = x + u * 3;
     if (x & 1) w[0] = j;
     w[u & 7] = v * 9 ^ i; w[i + 1] = v - x; w[3] = u; w[i] = x * 7 + j;
+  }
+  for (int k = 0; k < 8; k++) r = r * 31 + w[k];
+  return r;'''),
+    # x[j] := x[j] + s * x[n + j] on the words of a ByteBuf, in pairs or fours and one by one.
+    'axpy_buffer_words': (f'''
+partial def axpy(m: ByteBuf, s: u64, j: u64, n: u64) : ByteBuf :=
+  if j >= n then m else
+  let k := Bit.add(n, j);
+  if j > 2199023255551 || k > 2199023255551 || Bit.add(Bit.mul(j, 8), 8) > byteBufLen(m) || Bit.add(Bit.mul(k, 8), 8) > byteBufLen(m) then m else
+  let old := byteBufGet64(m, j);
+  let v := byteBufGet64(m, k);
+  axpy(byteBufSet64(m, j, Float.add(old, Float.mul(s, v))), s, Bit.add(j, 1), n)
+partial def fill(b: ByteBuf, i: u64, x: u64) : ByteBuf :=
+  if i >= byteBufLen(b) / 8 then b else fill(byteBufSet64(b, i, Float.fromU64(Bit.and(Bit.mul(x, i + 1), 4095))), i + 1, Bit.add(x, 5))
+partial def sum(b: Bytes, i: u64, x: u64) : u64 := if i >= byteLen(b) / 8 then x else sum(b, i + 1, Bit.add(Bit.mul(x, 31), byteGet64(b, i * 8)))
+{MAIN}
+  let c := axpy(fill(byteBuf(640), 0, p), Float.fromU64(Bit.and(q, 63)), Bit.and(f, 7), Bit.and(n, 63));
+  let r := sum(byteBufBytes(c), 0, n);
+  let z := byteBufDrop(c);
+  r''', '''
+  double w[80], s = q & 63;
+  u64 r = n, x = p, v;
+  for (int i = 0; i < 80; i++, x += 5) w[i] = x * (i + 1) & 4095;
+  for (u64 j = f & 7, k = n & 63; j < k && k + j < 80; j++) w[j] += s * w[k + j];
+  for (int i = 0; i < 80; i++) memcpy(&v, w + i, 8), r = r * 31 + v;
+  return r;'''),
+    # In a loop: the ByteBuf of a store is itself a value-if, so its handle is in a temporary and is still needed.
+    'buffer_value_if': (f'''
+partial def go(n: u64, b: ByteBuf, i: u64, j: u64, x: u64) : ByteBuf :=
+  if n = 0 || byteBufLen(b) < 64 || i > 5 || j > 7 then b else
+  let k := if Bit.and(x, 2) = 0 then i else j;
+  let d := byteBufSet64(if Bit.and(x, 1) = 0 then b else byteBufSet64(b, j, x), Bit.and(x, 7), Bit.xor(x, k));
+  go(n - 1, byteBufSet(byteBufSet64(if Bit.and(x, 4) = 0 then d else byteBufSet(d, i, k), i, x), j, k), i, j, Bit.add(Bit.mul(x, 7), 3))
+partial def sum(b: Bytes, i: u64, x: u64) : u64 := if i >= byteLen(b) / 8 then x else sum(b, i + 1, Bit.add(Bit.mul(x, 31), byteGet64(b, i * 8)))
+{MAIN}
+  let c := go(Bit.and(n, 63), byteBuf(64), Bit.and(p, 3), Bit.and(q, 7), n);
+  let r := sum(byteBufBytes(c), 0, n);
+  let z := byteBufDrop(c);
+  r''', '''
+  u64 w[8] = {0}, i = p & 3, j = q & 7, x = n, r = n;
+  for (u64 t = n & 63; t; t--) {
+    u64 k = x & 2 ? j : i;
+    if (x & 1) w[j] = x;
+    w[x & 7] = x ^ k;
+    if (x & 4) ((unsigned char *)w)[i] = k;
+    w[i] = x;
+    ((unsigned char *)w)[j] = k;
+    x = x * 7 + 3;
   }
   for (int k = 0; k < 8; k++) r = r * 31 + w[k];
   return r;'''),
@@ -1476,6 +1546,9 @@ MUTATIONS = [
     ('xloop.fire', 'let b:=xlPN(249,a9(233))+xlRs(S);true', 'let b:=xlPN(249,a9(233));true', 'native', 'last'),
     ('xloop.fire', '+put(275,C)+xlRs(S);', '+put(275,C);', 'native', 'length'),
     ('xloop.fire', 'xlXm(v)&&!xlLR(cell(241),v)then', 'xlXm(v)then', 'native', 'alias_in_arm'),
+    ('xloop.fire', 'let Q:=xlHold(o);let B', 'let Q:=cell(259);let B', 'native', 'buffer_value_if'),
+    ('xloop.fire', 'e,f,a,b,d,if byte then 0 else 3)', 'e,f,a,b,d,if byte then 0 else 1)', 'native', 'axpy_buffer_words'),
+    ('xloop.fire', '||cell(269)=c+4 then 0', ' then 0', 'native', 'state_or'),
     ('xloop.fire', 'let a:=if xlXm(r)then xlSBt(240,r-16)else 0;xlLv(', 'let a:=0;xlLv(', 'native', 'used_alias'),
     ('xloop.fire', 'let z:=bF(h,0);let G', 'let z:=bF(0,0);let G', 'native', 'compare_as_argument'),
     ('xloop.fire', '&&xlWA(xl2(f),xl2(d),xl7(r),e)then', ' then', 'native', 'wrap_swap'),
@@ -1511,11 +1584,12 @@ MUTATIONS = [
     ('xloop.fire', 'if i>8 then 32 else if i<3 then i else', 'if i>8 then 32 else if i<3 then 0 else', 'native', 'call_many'),
     ('xloop.fire', 'if!xlToAbi(xl5(e),n+1)then false else let d:=bB(n);let c:=if d>=8 then a7(65)else 0;let f:=a7(88+d%8);true', 'let d:=bB(n);let c:=if d>=8 then a7(65)else 0;let f:=a7(88+d%8);xlToAbi(xl5(e),n+1)', 'native', 'call_swaps'),
     # The general path: where a branch lands, free registers, order, two roundings, old parameters.
-    ('scalar.fire', 'if pc()=e||pc()=cell(209)then 0 else rtHalf', 'if pc()=e then 0 else rtHalf', 'linux-arm64', 'general_merge'),
+    ('scalar.fire', 'if pc()=e||pc()=cell(209)then 0 else wordAt', 'if pc()=e then 0 else wordAt', 'linux-arm64', 'general_merge'),
     ('frame.fire', 'else if c then aW(e,r)else aB(e,r)', 'else if c then aW(e,8)else aB(e,8)', 'linux-arm64', 'general_many'),
     ('frame.fire', '(!a&&cgAll(e))', '(!a&&cgOK(e))', 'linux-arm64', 'general_order'),
     ('bytebuf.fire', 'let u:=if cell(264)=0 then b else 0;', 'let u:=b;', 'linux-arm64', 'general_float'),
     ('generate.fire', '(if w=(o!=15||!z)then', '(if w then', 'linux-arm64', 'general_tests'),
+    ('arm.fire', 'if a>=pc()then 0 else let f', 'let f', 'linux-arm64', 'first_branch'),
     ('frame.fire', 'let b:=cgReads(n,h);', 'let b:=false;', 'linux-arm64', 'general_rotate'),
     ('frame.fire', '(b6(e)=h||cgReads(loopScaleOf(e,8),h))', 'b6(e)=h', 'linux-arm64', 'general_scaled'),
     ('frame.fire', 'let d:=cgTail(cell(p+2),n,i+1);if b&&!k then aH(i,h)else 0',
@@ -1565,6 +1639,7 @@ def main() -> int:
     parser.add_argument('--first', type=int, default=0, help='number of the first mutation to run')
     args = parser.parse_args()
     firec = args.firec.resolve()
+    masks.check_mutations(MUTATIONS)
     (ROOT / '.fire-build').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / '.fire-build', prefix='fire-loop-registers-') as td:
         work = Path(td)
@@ -1604,7 +1679,10 @@ def main() -> int:
                 names, sources = list(sets[kind][0]), list(sets[kind][0].values())
                 lines = [' '.join([str(picked.index(int(x.split()[0]))), *x.split()[1:]]) for x in want[kind] if int(x.split()[0]) in picked]
                 for v in run:
-                    bad = difference(build(broken, work, v, [sources[k] for k in picked]), lines, [names[k] for k in picked])
+                    try:
+                        bad = difference(build(broken, work, v, [sources[k] for k in picked]), lines, [names[k] for k in picked])
+                    except masks.CompilerCrash as e:
+                        bad = str(e)
                     assert bad, f'NOT CAUGHT on {v[0]} in {file}: {old!r} -> {new!r}'
                     print(f'CAUGHT {v[0]} {file}: {new!r}: {bad}', flush=True)
     print('OK live values in register loops')

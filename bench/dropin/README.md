@@ -55,6 +55,26 @@ python3 -B bench/dropin/fuzz_fgrep.py .fire-build/tools/fgrep --cases 20000 --se
 python3 -B bench/dropin/fuzz_fgrep.py .fire-build/tools/fgrep --kind large --seed 3
 ```
 
+### Random Trees for `ffd` and `fdu` (`fuzz_walk.py`)
+
+`fuzz_walk.py` builds random trees (hidden and odd names, links, hard links, ignore files, closed directories) and compares `ffd` with `fd` and `fdu` with GNU `du` on random flags, with one and with several threads and sometimes with few open files allowed. With `-j 1` both sides must print the same bytes; the lines of `fd` with several threads are sorted, since it has no order then. A tree and its commands follow from the seed and the number of the tree. A failing case is made smaller and printed as shell commands.
+
+```sh
+python3 -B bench/dropin/fuzz_walk.py .fire-build/tools/ffd .fire-build/tools/fdu
+python3 -B bench/dropin/fuzz_walk.py .fire-build/tools/ffd --trees 2000 --seed 7 --threads 1,4,8
+```
+
+### Random Programs for `fawk` (`fuzz_fawk.py`)
+
+`fuzz_fawk.py` writes random awk programs with an input for each and compares `fawk` with an awk of the host: `gawk` decides, else `original-awk` (the BSD awk), else `/usr/bin/awk`; the first line of the output says which. Case `I` of seed `S` is always the same one. The docstring has the exact rule for differences that are known between the awks; more than 3 % of these fail the run too. A failing case is made smaller and printed as an entry for `cases` in `test_fawk.py`: when the fault is fixed, put it there.
+
+```sh
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk                         # 4,000 cases, about a minute
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk --cases 50000 --seed 7
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk --kind keys --cases 500 # one kind of programs only
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk --seed 7 --case 4711    # one case again
+```
+
 ## Normalized Benchmark Runner
 
 `bench/dropin/bench_normalized.py` generates **held-out, non-uniform** fixtures on each run (seeded via `--seed`):

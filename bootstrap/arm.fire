@@ -17,7 +17,8 @@ partial def jumpTo(a:u64):u64:=armBranch(emit(0),a,335544320)
 partial def jumpHere(a:u64):u64:=armBranch(a,pc(),335544320)
 -- A conditional branch whose target comes later. Its place holds 0, or the `cmp x,#0` that it
 -- replaces: then it becomes cbz or cbnz. c is a condition or an instruction without a target.
-partial def wordAt(a:u64):u64:=let f:=cell(251)+4*a;rtHalf(f)+rtHalf(f+2)*65536
+-- The instruction at a, or 0 if nothing is there yet: pc()-1 is no place before the first one.
+partial def wordAt(a:u64):u64:=if a>=pc()then 0 else let f:=cell(251)+4*a;rtHalf(f)+rtHalf(f+2)*65536
 partial def brSlot(c:u64):u64:=let a:=pc()-1;let w:=wordAt(a);if c<1409286160&&c%8<2&&w/1024=3948544&&w%32=31&&pc()!=cell(209)then a else emit(0)
 partial def brTo(a:u64,c:u64,t:u64):u64:=let w:=wordAt(a);patch(a,(t-a)%524288*32+(if w=0 then c else w/32%32+(if c%16=1||c%16=8 then 3036676096 else 3019898880)))
 partial def condHere(a:u64,b:u64):u64:=brTo(a,1409286144+b,pc())

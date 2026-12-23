@@ -8,6 +8,7 @@ and store at offsets that they compute or have loaded, and loops whose operands
 write memory or call functions that do."""
 from pathlib import Path
 import argparse
+import functools
 import itertools
 import platform
 import random
@@ -112,6 +113,8 @@ class Gen:
         a = self.expr('u64', scope, depth - 1)
         if pick < .6:
             return self.shift(a, self.leaf('u64', scope))
+        if pick < .64:
+            return self.divide(a, self.expr('u64', scope, depth - 2))
         if pick < .68:
             n, op = rng.choice([1, 3, 10, 256, 2**32]), rng.choice('/%*')
             if op == '*':
@@ -134,6 +137,13 @@ class Gen:
         left = rng.random() < .5
         return (f'Bit.{"shl" if left else "shr"}({a[0]}, {text})',
                 lambda env: (a[1](env) << (by(env) & 63)) & MASK if left else a[1](env) >> (by(env) & 63))
+
+    def divide(self, a, b):
+        """a divided by b with its lowest bit set, which is not 0. Small operands may use a shorter division."""
+        by, quotient = self.rng.choice([0, 0, 33, 60]), self.rng.random() < .5
+        text = f'Bit.shr({b[0]}, {by})' if by else b[0]
+        return (f'({a[0]} {"/" if quotient else "%"} Bit.or({text}, 1))',
+                lambda env: a[1](env) // (b[1](env) >> by | 1) if quotient else a[1](env) % (b[1](env) >> by | 1))
 
     def index(self, scope, lets=None):
         """An offset: a variable, moved, masked or scaled. With `lets`, some steps are bound there."""
@@ -204,6 +214,8 @@ class Gen:
             op, x, n = rng.choice(list(COMPARE)), self.leaf('u64', scope), rng.choice([0, 1, 7, 8, 31, 63, 300, 301])
             return f'(if {x[0]} {op} {n} then {a[0]} else {b[0]})', lambda env: a[1](env) if COMPARE[op](x[1](env), n) else b[1](env)
         a, b = self.small(scope, depth - 1), self.small(scope, depth - 1)
+        if rng.random() < .15:
+            return self.divide(a, b)
         op = rng.choice(list(ARITHMETIC))
         return f'{op}({a[0]}, {b[0]})', lambda env: ARITHMETIC[op](a[1](env), b[1](env)) & MASK
 
@@ -333,6 +345,8 @@ class Gen:
             return self.leaf('u64', scope if rng.random() < .85 else [])
         sub = [self.word(scope, depth - 1, helpers) for _ in range(4)]
         a, b = sub[0][1], sub[1][1]
+        if pick < .15:
+            return self.divide(sub[0], sub[1])
         if pick < .4:
             op = rng.choice(list(ARITHMETIC))
             return f'{op}({sub[0][0]}, {sub[1][0]})', lambda env: ARITHMETIC[op](a(env), b(env)) & MASK
@@ -415,6 +429,8 @@ class Gen:
                     return self.leaf('u64', scope)
                 a, b, c, d = (value(depth - 1) for _ in range(4))
                 op = rng.choice(list(ARITHMETIC if kind < .85 else COMPARE))
+                if kind < .4:
+                    return self.divide(a, b)
                 if kind < .85:
                     return f'{op}({a[0]}, {b[0]})', lambda env: ARITHMETIC[op](a[1](env), b[1](env)) & MASK
                 return (f'(if {a[0]} {op} {b[0]} then {c[0]} else {d[0]})',
@@ -473,6 +489,8 @@ class Gen:
                 return f'{op}({a[0]}, {b[0]})', lambda env: ARITHMETIC[op](a[1](env), b[1](env)) & MASK
             if pick < .75:
                 return self.shift(a, b)
+            if pick < .78:
+                return self.divide(a, b)
             if pick < .8:
                 n = rng.choice([1, 3, 10, 256, 2**32])
                 return f'({a[0]} % {n})', lambda env: a[1](env) % n
@@ -681,6 +699,89 @@ def constants():
     return source, want
 
 
+def divisions():
+    """Operands on both sides of 2**32 in every combination: x64 divides in 32 bits if both are below it. Once in a
+    function without a loop, once in a loop, and once in a loop whose other variables fill the registers of DIV."""
+    source = """def one(a: u64, b: u64) : u64 := if b = 0 then 0 else Bit.add(Bit.mul(a / b, 31), a % b)
+partial def loop(n: u64, a: u64, b: u64, r: u64) : u64 :=
+  if n = 0 || b = 0 then r else loop(n - 1, a, b, Bit.add(Bit.mul(Bit.add(Bit.mul(r, 3), a / b), 31), Bit.add(a, n) % b))
+partial def full(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) : u64 :=
+  if n = 0 || b = 0 then Bit.add(Bit.mul(Bit.add(Bit.mul(Bit.add(Bit.mul(c, 3), d), 3), e), 3), f) else
+  let q := a / b; let r := Bit.add(a, c) % b; full(n - 1, a, b, Bit.add(d, q), Bit.add(e, r), Bit.xor(f, q), Bit.add(c, r))
+"""
+    want = []
+    for a in (0, 7, 2**31, 2**32 - 1, 2**32, 2**32 + 7, 2**63 + 9, MASK):
+        for b in (1, 5, 2**32 - 1, 2**32, 2**32 + 1, 2**33 + 5, MASK):
+            r = 1
+            for n in range(5, 0, -1):
+                r = (r * 3 + a // b) * 31 + (a + n & MASK) % b & MASK
+            c, d, e, f = 1, 2, 3, 4
+            for _ in range(5):
+                q, m = a // b, (a + c & MASK) % b
+                c, d, e, f = d + q & MASK, e + m & MASK, f ^ q, c + m & MASK
+            source += f'#eval one({a}, {b})\n#eval loop(5, {a}, {b}, 1)\n#eval full(5, {a}, {b}, 1, 2, 3, 4)\n'
+            want += [str(a // b * 31 + a % b & MASK), str(r), str(((c * 3 + d) * 3 + e) * 3 + f & MASK)]
+    return source, want
+
+
+def addresses():
+    """Loads and stores at x * scale + k and x * scale - k around the limits of an 8-bit displacement, with the offset
+    written out or in a let; and offsets in a let whose own operand is dead, so that its register has another value.
+    The bytes do not repeat after 256: a displacement with the wrong sign is off by that much."""
+    source = """partial def fill(b: MutBytes, i: u64) : u64 :=
+  if i >= byteLen(b) then i else let w := byteSet(b, i, Bit.and(Bit.shr(Bit.mul(Bit.add(i, 3), 40503), 7), 255)); fill(b, i + 1)
+"""
+    want, n, zero = [], 0, bytes((i + 3) * 40503 >> 7 & 255 for i in range(1024))
+    for size, scale in ((1, 1), (4, 1), (4, 4), (4, 8), (8, 4), (8, 8)):
+        for k in (1, 4, 8, 127, 128, 129, 136, -1, -4, -8, -127, -128, -129, -136):
+            for named in (False, True):
+                x = 'i' if scale == 1 else f'Bit.mul(i, {scale})' if n % 2 else f'Bit.shl(i, {scale.bit_length() - 1})'
+                at, name = f'Bit.{"add" if k > 0 else "sub"}({x}, {abs(k)})', SUFFIX[size]
+                use = 'at' if named else at
+                source += (f'partial def a{n}(b: MutBytes, i: u64, stop: u64, acc: u64) : u64 :=\n  if i >= stop then acc else\n'
+                           + (f'  let at := {at};\n' if named else '')
+                           + f'  if byteLen(b) >= {size} && {use} <= byteLen(b) - {size} then\n'
+                           f'    let v := byteGet{name}(b, {use});\n    let w := byteSet{name}(b, {use}, Bit.and(Bit.add(v, i), {2**(8 * size) - 1}));\n'
+                           f'    a{n}(b, i + 1, stop, Bit.add(Bit.mul(acc, 31), v))\n  else a{n}(b, i + 1, stop, Bit.add(acc, 1))\n'
+                           f'partial def s{n}() : u64 := let b := byteBuf(1024); let f := fill(byteBufMutBytes(b), 0); '
+                           f'let r := a{n}(byteBufMutBytes(b), 0, 40, 1); a{n}(byteBufMutBytes(b), 0, 40, r)\n#eval s{n}()\n')
+                data, acc = bytearray(zero), 1
+                for i in [*range(40)] * 2:
+                    o = i * scale + k & MASK
+                    if o > 1024 - size:
+                        acc = acc + 1 & MASK
+                        continue
+                    v = int.from_bytes(data[o:o + size], 'little')
+                    data[o:o + size] = (v + i & 2**(8 * size) - 1).to_bytes(size, 'little')
+                    acc = acc * 31 + v & MASK
+                want.append(str(acc))
+                n += 1
+    for size, scale in ((4, 4), (8, 8), (1, 1)):
+        for lets in (2, 4, 6):
+            ys = [f'y{j}' for j in range(lets)]
+            total = 'v'
+            for y in ys:
+                total = f'Bit.xor(Bit.mul({total}, 3), {y})'
+            source += (f'partial def d{n}(b: Bytes, i: u64, stop: u64, acc: u64) : u64 :=\n  if i >= stop then acc else\n'
+                       f'  let x := Bit.and(Bit.mul(acc, 5), 31);\n  let at := Bit.add(Bit.mul(x, {scale}), 8);\n'
+                       + ''.join(f'  let {y} := Bit.add(Bit.mul({"acc" if j == 0 else ys[j - 1]}, 7), i);\n' for j, y in enumerate(ys))
+                       + f'  let v := if byteLen(b) >= {size} && at <= byteLen(b) - {size} then byteGet{SUFFIX[size]}(b, at) else 9;\n'
+                       f'  d{n}(b, i + 1, stop, {total})\n'
+                       f'partial def s{n}() : u64 := let b := byteBuf(1024); let f := fill(byteBufMutBytes(b), 0); d{n}(byteBufBytes(b), 0, 50, 1)\n#eval s{n}()\n')
+            acc = 1
+            for i in range(50):
+                o, y, values = (acc * 5 & 31) * scale + 8, acc, []
+                for _ in ys:
+                    y = y * 7 + i & MASK
+                    values.append(y)
+                acc = int.from_bytes(zero[o:o + size], 'little')
+                for y in values:
+                    acc = acc * 3 & MASK ^ y
+            want.append(str(acc))
+            n += 1
+    return source, want
+
+
 def masks():
     """Every word that ARM64 has as an immediate operand, and for each third one a neighbour, which mostly is none."""
     words = []
@@ -824,9 +925,23 @@ def spilled_values():
     return SPILLED, want
 
 
+# The compiler looked at the instruction before a branch, and there is none when the object begins with one.
+FIRST = {'p': lambda p, q, a: p, '!p': lambda p, q, a: not p, 'p && q': lambda p, q, a: p and q, '!p || a = 7': lambda p, q, a: not p or a == 7,
+         'p = q': lambda p, q, a: p == q, 'a != 0': lambda p, q, a: a != 0}
+
+
+def first_branch(test):
+    """The program whose object begins with this test, and its expected output."""
+    calls = [(p, q, a) for p in (True, False) for q in (True, False) for a in (0, 7, MASK)]
+    evals = '\n'.join(f'#eval first({str(p).lower()}, {str(q).lower()}, {a})' for p, q, a in calls)
+    return (f'def first(p: bool, q: bool, a: u64) : u64 := if {test} then (if q then 3 else a) else Bit.add(a, 5)\n{evals}\n',
+            [str((3 if q else a) if FIRST[test](p, q, a) else a + 5 & MASK) for p, q, a in calls])
+
+
 FIXED = {'moved offsets': moved_offsets, 'connectives': connectives, 'captured lets': captured_lets,
          'parked products': parked_products, 'unused stores': unused_store, 'operand order': operand_order,
-         'spilled values': spilled_values, 'constants': constants, 'masks': masks}
+         'spilled values': spilled_values, 'constants': constants, 'masks': masks, 'divisions': divisions, 'addresses': addresses,
+         **{f'first branch on {test}': functools.partial(first_branch, test) for test in FIRST}}
 
 
 def variants():
