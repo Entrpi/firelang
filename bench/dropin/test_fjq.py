@@ -825,6 +825,80 @@ def check_numbers(ref_jq, candidate, agree, work, env, unfit):
     return passed
 
 
+# jq reads lines, or blocks of 4095 bytes of a longer one, however the bytes come in. After an
+# error it goes on with the next block, and an input's line number is that of its block.
+BLOCK_PROGRAMS = ['.', '[., (try input catch .)]', '[., input_line_number]', 'reduce inputs as $r (0; . + 1)',
+                  '[(try input catch .), input_line_number]', 'error("e")', '[inputs]', '[., input_filename, (try input catch .), input_filename, input_line_number]']
+BLOCK_FLAGS = [['-c'], ['-c'], ['-c'], ['-c'], ['-nc'], ['-sc'], ['-c', '--seq'], ['-Rc'], ['-Rnc'], ['-Rsc']]
+BLOCK_SHORT = [
+    b'1 "x\\q" 2 3\n4', b'"x\\nabc" [1,2.5,true]\n null', b'"a\\ud83d\\ude00" 1\n"\\ud83dx" 2\n3', b'\xef\xbb\xbf{"a":1}\n[1,]\n[2]', b'\xef\xbb1',
+    b'[1 2] 3\n nulx 4\n5', b'"\xc3\xa9\xe2\x82\xac" "\xe2\x82" 1.\n', b'"ab\x01c" 1\n2 "u', b'\x1e1\n\x1e[2\n\x1e"a" 3\n', b'{"a":"\\u00zz"} 1\n\n2 ,\n\n3 ]',
+    b'1 ,\n22 ,\n333 }\n4444 ,', b'12', b'\n\n', b'[[],{}',
+]
+
+
+def block_text(rng, broken):
+    """Values in lines about as long as jq's blocks."""
+    def value():
+        return rng.choice(['2', 'true', '"a"', '[1]', '{"a":1}', 'null', '1.5', '[]', '""', '1.', '[2,"' + 'x' * rng.randrange(3000) + '"]', '{"a":[1,\n2]}'])
+    text = b''
+    for _ in range(rng.randrange(1, 4)):
+        front = ' '.join(value() for _ in range(rng.randrange(4)))
+        fill = max(1, rng.choice([1, 1, 4095, 4095, 8190, 12285]) - len(front) - rng.randrange(12))
+        text += (front + ' ' * fill + ' '.join(value() for _ in range(rng.randrange(1, 6))) + rng.choice(['\n', '\n', ' \n', '\n\n', ' ', ''])).encode()
+    if rng.random() < 0.1:
+        text = b'\xef\xbb\xbf' + text
+    for _ in range(rng.choice([1, 1, 2]) if broken else 0):
+        at = rng.randrange(4, len(text) + 1)
+        text = text[:at] + rng.choice([b'x', b'"\\q"', b']', b',', b'"', b'{']) + text[at:]
+    return text
+
+
+def check_blocks(ref_jq, candidate, agree, work, env):
+    """Input that comes in parts, or from several files, with and without errors."""
+    rng, passed = random.Random(4095), 0
+
+    def cut_at(args, document, places):
+        want = run_tool(ref_jq, args, work, env, document)
+        for place in places:
+            pieces = [document[at:at + 1] for at in range(len(document))] if place is None else [document[:place], document[place:]]
+            got = trickle(candidate, args, work, env, pieces)
+            if (got.returncode, got.stdout, got.stderr) != (want.returncode, want.stdout, want.stderr):
+                raise AssertionError(f'input in parts\nargs={args!r}\ncut={place!r}\nstdin={document!r}\njq  ={want!r}\nhere={got!r}')
+        return len(places)
+
+    for document in BLOCK_SHORT:
+        for flags in (['-c'], ['-nc'], ['-sc'], ['-c', '--seq'], ['-Rc']):
+            if flags == ['-c', '--seq'] and document.startswith(b'\xef\xbb1'):
+                continue
+            for program in rng.sample(BLOCK_PROGRAMS, 2):
+                passed += cut_at([*flags, program], document, [None, *rng.sample(range(1, len(document)), min(3, len(document) - 1))])
+    for size in (100, 4000, 4086, 4090, 8184, 9000, 65530, 70000):
+        # the string is not JSON, and the rest of its last block is passed over
+        for rest in (b'3\n5', b'2 ' * 2045 + b'3\n5', b'2 ' * 3000 + b'3\n5\n'):
+            document = b'1 "' + b'x' * size + b'\\q" ' + rest
+            end = size + 6
+            places = {1, 3, 4094, 4095, 4096, 8190, 8191, 65535, 65536, end - 3, end - 2, end - 1, end, end + 1, len(document) - 1}
+            for program in rng.sample(BLOCK_PROGRAMS, 3):
+                passed += cut_at(['-c', program], document, rng.sample([at for at in sorted(places) if at < len(document)], 5))
+    for count in (300, 3000, 40000):
+        document = b' '.join(b'%d' % rng.randrange(10 ** rng.randrange(1, 9)) for _ in range(count)) + rng.choice([b'', b'\n', b'\n7\n'])
+        for program in ('[., input_line_number]', '[., input, input_line_number]', 'error("e")'):
+            passed += cut_at(['-c', program], document, [rng.randrange(1, len(document)), min(len(document) - 1, 65536)])
+    for i in range(160):
+        flags, program = rng.choice(BLOCK_FLAGS), rng.choice(BLOCK_PROGRAMS)
+        if i % 2:
+            document = block_text(rng, i % 4 == 1)
+            passed += cut_at([*flags, program], document, [rng.randrange(1, len(document)), min(len(document) - 1, rng.choice([4094, 4095, 4096, 8190]))])
+        else:
+            names = [f'blocks{k}.json' for k in range(rng.randrange(1, 4))]
+            for name in names:
+                (work / name).write_bytes(block_text(rng, i % 4 == 0 and rng.random() < 0.5))
+            agree('several files', [*flags, program, *names], b'')
+            passed += 1
+    return passed
+
+
 def run_suite(candidate):
     ref_jq = find_ref_jq()
 
@@ -997,6 +1071,8 @@ def run_suite(candidate):
 
         unfit = takes_nan_digits(ref_jq, work, env)
         passed += check_numbers(ref_jq, candidate, agree, work, env, unfit)
+
+        passed += check_blocks(ref_jq, candidate, agree, work, env)
 
         # an error ends the work on one input, not on the ones after it
         for documents in ERROR_TEXT + BROKEN_TEXT:

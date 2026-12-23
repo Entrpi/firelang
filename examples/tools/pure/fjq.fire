@@ -7611,11 +7611,13 @@ partial def putParseError(m: MutBytes, o: u64, e: u64) : u64
 
 -- The message for the text at [from, stop), whose first character is the one
 -- after column `col` of line `line`. `items` is H_ITEMS for the elements of an array.
+-- 1768 H_WHY: what `explain` returned
 partial def putBadText(m: MutBytes, o: u64, from: u64, stop: u64, line: u64, col: u64, items: u64) : u64
   requires byteLen(m) >= 65536 :=
   let base := add(o, 256);
   let b := wb(m, base, if items = 3 then 2 else 1);
   let e := explain(m, from, stop, 0, if items = 2 then 2 else 0, base, if items = 0 then base else add(base, 1));
+  let c0 := set(m, 1768, e);
   let p := get(m, 16);
   let o1 := putLit(m, putParseError(m, o, e % 128), if e >= 128 then lit(" at EOF at line ") else lit(" at line "), 0);
   let o2 := putU(m, o1, countLines(m, from, p, line));
@@ -9398,23 +9400,48 @@ def H_FILES() : u64 := 1072       -- file names
 -- 1080 H_EVENTS: --stream: open containers of the event cursor, 0 if at the end
 -- 1088 H_LEVELS: their stack: container, next cell, last key or index
 -- 1096 H_STREAMTOP: end of the tape being streamed
--- 1232 H_COL: column of the window's first byte, from 0
+-- 1232 H_COL: bytes of the current file's line before the window's first byte
+-- Messages about a text that is not JSON count lines and columns over all files, and
+-- leave out what is passed over after an error.
+-- 1760 H_PLACE: a position in the window
+-- 1872 H_PLACECOL: the column there, from 0
+-- 1880 H_LINES: what to add to the lines of the current file before it
 def H_WANT() : u64 := 1112        -- bytes to read before looking at the window again
 
+-- How much of the line p is in comes before it.
+partial def linePart(m: MutBytes, p: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let base := get(m, 152);
+  let start := lineStart(m, p, base);
+  add(sub(p, start), if start = base then get(m, 1232) else 0)
+-- The column of p, from 0.
+partial def columnOf(m: MutBytes, p: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let place := get(m, 1760);
+  let start := lineStart(m, p, place);
+  add(sub(p, start), if start = place then get(m, 1872) else 0)
+-- Whether the lines the window moves past are counted at once.
+def counting(m: MutBytes) : bool
+  requires byteLen(m) >= 65536 :=
+  get(m, 720) != 0 || arrLen(m, get(m, 1072)) > 1 || hasOpt(m, OPT_SEQ())
 -- jq takes in whole lines, or 4095 bytes of a longer one. Whether the one it is at
--- goes on after the current position: 0 no, 1 yes, 2 its end is still to be read.
+-- goes on after the current position: 0 no, 1 yes, 2 its end is still to be read. The
+-- borders of these blocks count from the start of the line, wherever the window is and
+-- however little a read has given.
 partial def lineLeft(m: MutBytes) : u64
   requires byteLen(m) >= 65536 :=
   let at := get(m, 168);
   let base := get(m, 152);
-  let start := lineStart(m, at, base);
-  if start >= at then 0 else
-  let used := sub(sub(at, 1), start);
-  let chunk := add(start, add(sub(used, used % 4095), 4095));
+  let part := linePart(m, at);
+  if sub(part, 1) >= 9223372036854775808 then 0 else
+  let c := rb(m, sub(at, 1));
+  -- a number, true, false or null ends for jq when it sees the next character
+  let word := c = 46 || c >= 48 && c <= 122 && c != 93;
+  let seen := if word && get(m, 1240) != 3 then part else sub(part, 1);
+  let chunk := add(at, sub(add(sub(seen, seen % 4095), 4095), part));
   let stop := minu(chunk, get(m, 176));
   if findByte(m, at, stop, 10) < stop then 1 else
-  if stop = chunk || get(m, 1208) != 0 || get(m, 184) != 0 then 0 else
-  if stop < add(base, get(m, 160)) then 2 else 1
+  if stop = chunk || get(m, 1208) != 0 || get(m, 184) != 0 then 0 else 2
 
 -- Line jq is at.
 partial def lineNow(m: MutBytes) : u64
@@ -9558,7 +9585,7 @@ partial def nextEvent(m: MutBytes) : u64
 -- A byte order mark in front of the first input is not part of it. Returns 0, 1
 -- when more text has to be read to tell, or an error.
 -- 1240 H_BOM: 0 not looked at yet, 1 done, 2 malformed, 3 text with an error to
--- pass over: up to the end of the line, at most H_PASS bytes (1600)
+-- pass over: up to the end of the line or of the file, at most H_PASS bytes (1600)
 partial def skipBom(m: MutBytes) : u64
   requires byteLen(m) >= 65536 :=
   let p := get(m, 168);
@@ -9566,56 +9593,73 @@ partial def skipBom(m: MutBytes) : u64
     let left := get(m, 1600);
     let lim := minu(add(p, left), get(m, 176));
     let e := findByte(m, p, lim, 10);
-    let more := e >= lim && lim < add(p, left) && get(m, 184) = 0;
+    let more := e >= lim && lim < add(p, left) && get(m, 1208) = 0 && get(m, 184) = 0;
     let a := set(m, 168, if e < lim then add(e, 1) else lim);
     let b := set(m, 1600, sub(left, sub(lim, p)));
     let c := set(m, 1240, if more then 3 else 1);
+    let d := set(m, 1760, get(m, 168));
+    let f := if e < lim then set(m, 1880, sub(get(m, 1880), 1)) else 0;
     if more then 1 else 0
   else
   let n := sub(get(m, 176), p);
-  if n < 3 && get(m, 184) = 0 then 1 else
+  if (n = 0 || rb(m, p) = 239 && (n = 1 || n = 2 && rb(m, add(p, 1)) = 187)) && get(m, 184) = 0 then 1 else
   let whole := rb(m, p) = 239 && rb(m, add(p, 1)) = 187 && rb(m, add(p, 2)) = 191;
   let bad := !whole && n > 0 && rb(m, p) = 239;
   let a := set(m, 1240, if bad then 2 else 1);
   if bad then 32 else
   if !whole then 0 else
   let b := set(m, 168, add(p, 3));
-  let c := set(m, 1232, sub(get(m, 1232), 3));
+  let c := set(m, 1760, add(p, 3));
   0
 
 partial def parseMessage(m: MutBytes, o: u64) : u64
   requires byteLen(m) >= 65536 :=
   if get(m, 1240) = 2 then putLit(m, o, lit("Malformed BOM"), 0) else
-  let base := get(m, 152);
   let p := get(m, 168);
-  let start := lineStart(m, p, base);
-  let col := sub(p, start);
-  putBadText(m, o, p, get(m, 176), add(linesTo(m, p), 1), if start = base then add(col, get(m, 1232)) else col, get(m, 1680))
+  putBadText(m, o, p, get(m, 176), add(add(linesTo(m, p), get(m, 1880)), 1), columnOf(m, p), get(m, 1680))
+
+-- Whether the error of the next text cannot be told yet: jq reports one in a string
+-- at its end, so that has to be read first.
+partial def unclear(m: MutBytes, r: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  if r != 32 || get(m, 184) != 0 || get(m, 1240) = 2 then false else
+  let heap := get(m, 48);
+  let text := textStart(m, 200);
+  if full(m) then false else
+  let o := parseMessage(m, strBody(text));
+  let z := set(m, 48, heap);
+  get(m, 1768) >= 128
 
 -- --seq: texts follow RS characters. One that is broken or cut short is passed
--- over with a message.
+-- over with a message, or with an error for a program that asked for it.
 -- 1400 H_SEQ: 0 before the first RS, 1 in a text, 2 at the end
+-- 1888 H_ASKED: 1 if a program asked for the input
+partial def noteStart(m: MutBytes, o: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if get(m, 1888) = 1 then o else putLit(m, o, lit("jq: ignoring parse error: "), 0)
+partial def noteEnd(m: MutBytes, text: u64, o: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  set(m, 424, textEnd(m, text, if get(m, 1888) = 1 then o else putRep(m, o, 10, 1)))
 partial def seqMessage(m: MutBytes, from: u64, at: u64, what: Bytes) : u64
   requires byteLen(m) >= 65536 :=
   let text := textStart(m, 256);
-  let base := get(m, 152);
-  let start := lineStart(m, at, base);
-  let line := add(linesTo(m, at), 1);
-  let o1 := putLit(m, putLit(m, strBody(text), lit("jq: ignoring parse error: "), 0), what, 0);
+  let line := add(add(linesTo(m, at), get(m, 1880)), 1);
+  let o1 := putLit(m, noteStart(m, strBody(text)), what, 0);
   let o2 := putLit(m, putU(m, putLit(m, o1, lit(" at line "), 0), line), lit(", column "), 0);
-  let o3 := putU(m, o2, add(sub(at, start), if start = base then get(m, 1232) else 0));
-  let z := set(m, 424, textEnd(m, text, putRep(m, o3, 10, 1)));
+  let o3 := putU(m, o2, columnOf(m, at));
+  let z := noteEnd(m, text, o3);
   if full(m) then 3 else
   let y := set(m, 168, from);
   4
 
--- Moves H_WINPOS to the next text and H_STOP to its end.
+-- Moves H_WINPOS to the next text and H_STOP to its end, or that of what has been read.
 partial def nextText(m: MutBytes, start: u64, stop: u64, eof: bool) : u64
   requires byteLen(m) >= 65536 :=
   if get(m, 1400) = 2 then 2 else
   let p := skipBlanks(m, start, stop);
   let rs := findByte(m, p, stop, 30);
-  if rs >= stop && !eof then 1 else
+  let open := rs >= stop && !eof;
+  if open && (p >= stop || get(m, 1400) = 0) then 1 else
   if get(m, 1400) = 0 || rs = p && rs < stop then
     let z := set(m, 1400, if rs < stop then 1 else 2);
     let y := if rs < stop then set(m, 168, add(rs, 1)) else 0;
@@ -9624,7 +9668,7 @@ partial def nextText(m: MutBytes, start: u64, stop: u64, eof: bool) : u64
   if p >= stop then 2 else
   let a := set(m, 168, p);
   let b := set(m, 512, rs);
-  let c := set(m, 520, 1);
+  let c := set(m, 520, if open then 0 else 1);
   0
 -- Looks at the result r of tokenizing the text at p.
 partial def checkText(m: MutBytes, r: u64, p: u64, stop: u64, tape: u64) : u64
@@ -9636,6 +9680,7 @@ partial def checkText(m: MutBytes, r: u64, p: u64, stop: u64, tape: u64) : u64
   let base := align8(get(m, 48));
   let e := if r = 32 then explain(m, p, end, 0, 0, base, base) else 0;
   let ends := e >= 128;
+  if ends && get(m, 520) = 0 then 1 else
   let short := ends && cut;
   let last := rb(m, sub(end, 1));
   if short && (e = 137 && (last = 32 || last = 10 || last = 13 || last = 9) || e = 138 && p = sub(end, 1)) then
@@ -9651,8 +9696,8 @@ partial def checkText(m: MutBytes, r: u64, p: u64, stop: u64, tape: u64) : u64
   else
   if r != 32 && r != 33 then r else
   let text := textStart(m, 256);
-  let o := parseMessage(m, putLit(m, strBody(text), lit("jq: ignoring parse error: "), 0));
-  let z := set(m, 424, textEnd(m, text, putLit(m, o, if ends then lit("\n") else lit(" (need RS to resync)\n"), 0)));
+  let o := parseMessage(m, noteStart(m, strBody(text)));
+  let z := noteEnd(m, text, putLit(m, o, if ends then lit("") else lit(" (need RS to resync)"), 0));
   if full(m) then 3 else
   let y := set(m, 168, minu(get(m, 16), end));
   4
@@ -9909,9 +9954,10 @@ partial def moveWindow(m: MutBytes, to: u64, cap: u64) : u64
   let n := sub(get(m, 176), p);
   let off := add(get(m, 1024), sub(p, base));
   -- the lines passed in a regular file are only counted if a message needs them
-  let lines := if get(m, 1032) != 0 && get(m, 720) < 2 && off < 9223372036854775808 then 0 else linesTo(m, p);
-  let start := lineStart(m, p, base);
-  let col := set(m, 1232, add(sub(p, start), if start = base then get(m, 1232) else 0));
+  let lines := if get(m, 1032) != 0 && !counting(m) && off < 9223372036854775808 then 0 else linesTo(m, p);
+  let part := set(m, 1232, linePart(m, p));
+  let col := set(m, 1872, columnOf(m, p));
+  let place := set(m, 1760, to);
   let a := copyOver(m, p, to, n);
   let b := set(m, 152, to);
   let c := set(m, 160, cap);
@@ -11478,6 +11524,7 @@ partial def plainRun(m: MutBytes) : bool
 -- 3 S_INPUT: the program waits for an input
 -- 4 S_ERROR: an uncaught error; the line it is in has to be read first
 -- 5 S_INPUTS: as 0, without `records`
+-- 6 S_LINE: S_RUN, for a program with line numbers once the line has been read
 -- 16 + r: S_RUN when `run` has returned r
 -- 0 IO_END: exit status in H_EXIT
 -- 1 IO_READ, 2 IO_WRITE, 3 IO_GROW
@@ -11494,30 +11541,37 @@ partial def hasNul(m: MutBytes, s: u64) : bool
 -- 4095 bytes of a longer one.
 partial def passOver(m: MutBytes, p: u64) : u64
   requires byteLen(m) >= 65536 :=
-  let used := sub(p, lineStart(m, p, get(m, 152)));
+  let used := linePart(m, p);
+  let c := set(m, 1872, columnOf(m, p));
+  let d := set(m, 1760, p);
   let a := set(m, 168, p);
   let b := set(m, 1600, sub(4095, used % 4095) % 4095);
   if used = 0 then 0 else set(m, 1240, 3)
 
 -- At the end of the last file jq forgets where it was; if there is a line end after
--- the last value, only when it is asked for one more input.
+-- the last value or the last block is a full one, only when it is asked for one more
+-- input.
 -- 1608 H_ENDED
 partial def atEnd(m: MutBytes) : u64
   requires byteLen(m) >= 65536 :=
-  let base := get(m, 152);
   let stop := get(m, 176);
-  let whole := if stop > base then rb(m, sub(stop, 1)) = 10 || findByte(m, get(m, 168), stop, 10) < stop else get(m, 1232) = 0;
+  let whole := linePart(m, stop) % 4095 = 0 || findByte(m, get(m, 168), stop, 10) < stop;
   let a := set(m, 168, stop);
   if whole && get(m, 1608) = 0 && !hasOpt(m, OPT_SLURP()) then set(m, 1608, 1) else set(m, 400, 0)
 
--- Runs the program, for one with line numbers once the line has been read.
-partial def runNow(m: MutBytes) : u64
+-- Space for more of the line. Values may still be in the text before it, so that a full
+-- window goes on elsewhere. Returns 0, or 3 when memory is short.
+partial def lineRoom(m: MutBytes) : u64
   requires byteLen(m) >= 65536 :=
-  if byteGet64(m, 720) < 2 then 0 else
-  if lineLeft(m) != 2 then 0 else
-  let a := set(m, 208, 1);
-  let b := set(m, 1112, 0);
-  1
+  let a := set(m, 1112, 0);
+  let base := get(m, 152);
+  if get(m, 176) < add(base, get(m, 160)) then 0 else
+  if get(m, 720) % 2 = 1 && get(m, 168) > base then (let b := moveWindow(m, base, get(m, 160)); 0) else
+  let to := alloc(m, 131200);
+  if full(m) then 3 else
+  let b := moveWindow(m, to, 131072);
+  let c := keepHeap(m);
+  0
 
 partial def pump(m: MutBytes, state: u64) : u64 :=
   if byteLen(m) < 65536 then 0 else
@@ -11539,7 +11593,10 @@ partial def pump(m: MutBytes, state: u64) : u64 :=
     5
   else
   if state = 4 then
-    if lineLeft(m) != 2 then 5 else (let a := byteSet64(m, 1112, 0); 1)
+    if lineLeft(m) != 2 then 5 else if lineRoom(m) = 0 then 1 else 3
+  else
+  if state = 6 then
+    if byteGet64(m, 720) < 2 || lineLeft(m) != 2 then pump(m, 1) else if lineRoom(m) = 0 then 1 else 3
   else
   if state = 2 then
     let v := byteGet64(m, 136);
@@ -11562,10 +11619,11 @@ partial def pump(m: MutBytes, state: u64) : u64 :=
       let c := startRun(m, V_NULL(), byteGet64(m, 48));
       pump(m, 1)
     else
-    let r := nextInput(m, true);
+    let r0 := nextInput(m, true);
+    let r := if unclear(m, r0) then 1 else r0;
     if r = 0 then
       let c := startRun(m, byteGet64(m, 1056), byteGet64(m, 48));
-      if runNow(m) = 0 then pump(m, 1) else 1
+      pump(m, 6)
     else
     if r = 1 && byItems(m) then pump(m, 5) else
     if r = 1 then (if makeRoom(m, byteGet64(m, 1512) = 0) = 0 then 1 else 3) else
@@ -11573,10 +11631,19 @@ partial def pump(m: MutBytes, state: u64) : u64 :=
     if r = 3 || r = 4 then r else
     6
   else
-  let r := nextInput(m, false);
+  let asked := byteSet64(m, 1888, 1);
+  let r0 := nextInput(m, false);
+  let done := byteSet64(m, 1888, 0);
+  let r := if unclear(m, r0) then 1 else r0;
   if r = 1 then (if makeRoom(m, false) = 0 then 1 else 3) else
-  if r = 3 || r = 4 then r else
-  if r = 0 then (let a := byteSet64(m, 136, byteGet64(m, 1056)); if runNow(m) = 0 then pump(m, 1) else 1) else
+  if r = 3 || r = 4 && spanLen(strSpan(m, byteGet64(m, 424))) = 0 then r else
+  if r = 4 then
+    let e := fail(m, byteGet64(m, 424));
+    let a := byteSet64(m, 128, 2);
+    let b := byteSet64(m, 136, 0);
+    pump(m, 6)
+  else
+  if r = 0 then (let a := byteSet64(m, 136, byteGet64(m, 1056)); pump(m, 6)) else
   let forget := if r = 2 then atEnd(m) else 0;
   let at := textStart(m, 200);
   let e := fail(m, if r = 2 then strLit(m, lit("break")) else textEnd(m, at, parseMessage(m, strBody(at))));
@@ -11584,7 +11651,7 @@ partial def pump(m: MutBytes, state: u64) : u64 :=
   let c := if r = 2 || byteGet64(m, 1240) = 2 then 0 else passOver(m, byteGet64(m, 16));
   let a := byteSet64(m, 128, 2);
   let b := byteSet64(m, 136, 0);
-  pump(m, 1)
+  pump(m, 6)
 
 -- Command line. The arguments are strings in H_ARGV.
 -- 1128 H_ARGV, 1136 H_ARGI
@@ -11989,6 +12056,7 @@ partial def setup(m: MutBytes) : u64 :=
   let d := set(m, 1064, home);
   let e := set(m, 152, home);
   let i := set(m, 1584, home);
+  let j := set(m, 1760, home);
   let f := set(m, 160, 131072);
   let g := set(m, 168, home);
   let h := set(m, 176, home);
@@ -12132,6 +12200,7 @@ partial def startFile(m: MutBytes, fd: u64, size: u64, name: u64) : u64 :=
   let b := set(m, 1032, size);
   let c := set(m, 400, name);
   let d := set(m, 1024, sub(base, stop));
+  let old := set(m, 1880, add(get(m, 1880), linesTo(m, stop)));
   let e := set(m, 200, sub(0, countLines(m, base, stop, 0)));
   let h := set(m, 1584, base);
   let g := set(m, 1232, sub(base, stop));
@@ -12220,7 +12289,8 @@ partial def countBefore(m: ByteBuf, fd: u64, at: u64, stop: u64, n: u64) : ByteB
 partial def findLine(m: ByteBuf) : ByteBuf uses [Io] :=
   let off := cell(byteBufBytes(m), H_FOFF());
   let fd := cell(byteBufBytes(m), H_FD());
-  if fd = NONE() || cell(byteBufBytes(m), H_SIZE()) = 0 || cell(byteBufBytes(m), H_USES()) >= 2 || off > 9223372036854775807 then m else
+  if byteBufLen(m) < 65536 then m else
+  if fd = NONE() || cell(byteBufBytes(m), H_SIZE()) = 0 || counting(byteBufMutBytes(m)) || off > 9223372036854775807 then m else
   countBefore(m, fd, 0, off, 0)
 
 partial def setExit(m: ByteBuf, code: u64) : ByteBuf := (let z := setCell(byteBufMutBytes(m), 216, code); m)
