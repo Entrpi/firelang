@@ -14,8 +14,8 @@ condition. They have no C form: --lib-reference on x64, which has no register
 loops, gives the expected words.
 
 Each program runs on slices that end before a guard page or start after one; the
-bytes of the MutBytes are compared too. Targets: native, linux-arm64 under qemu
-and windows-x64 with ms_abi when the host can run them.
+bytes of the MutBytes are compared too. Targets: native, linux-x64-v3, linux-arm64 under
+qemu and windows-x64 with ms_abi when the host can run them.
 
 --mutations also builds a compiler without each fix and requires a wrong answer.
 """

@@ -17,8 +17,8 @@ permissions:
 jobs:
   package:
     runs-on: macos-15
-    # Serialize proof checks for all five utilities on each of six targets.
-    timeout-minutes: 120
+    # Serialize proof checks for all five utilities on each of six targets, and for x64 Linux at two CPU levels.
+    timeout-minutes: 140
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,7 +97,8 @@ jobs:
       - run: python -B bench/check_audit_policy.py --skip-gates
       - run: FIRE_Z3_DIR=.fire-build/solvers /bin/sh tools/package_native.sh dist/native
       - run: /bin/sh tools/package_executables.sh dist/agent
-      - name: Cross-build all six utility kits from checked Fire
+      # linux-x64 runs on every x64 CPU; linux-x64-v3 needs AVX2 and BMI2 (2013 and later) and scans faster.
+      - name: Cross-build all seven utility kits from checked Fire
         run: /bin/sh tools/package_tools.sh dist/utilities
       - name: Verify packaged macOS arm64 pure-Fire drop-in CLIs
         run: |
@@ -156,6 +157,11 @@ jobs:
           import os, pathlib, shutil, subprocess, sys
           host = os.environ['RUNNER_OS'].lower()
           arch = os.environ['RUNNER_ARCH'].lower()
+          if (host, arch) == ('linux', 'x64'):
+              v3, = pathlib.Path('downloads').glob('fire-tools-*-linux-x64-v3.*')
+              shutil.unpack_archive(v3, 'kit-v3')
+              v3, = pathlib.Path('kit-v3').iterdir()
+              subprocess.run([sys.executable, '-I', 'tools/portable/smoke.py', v3], check=True)
           archive, = pathlib.Path('downloads').glob(f'fire-tools-*-{host}-{arch}.*')
           shutil.unpack_archive(archive, 'kit')
           kit, = pathlib.Path('kit').iterdir()

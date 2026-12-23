@@ -230,6 +230,18 @@ To the prover a mask is an unknown word. Two masks of a `MutBytes` are two unkno
 
 `bench/check_byte_masks.py` compares both operations with byte-by-byte C, and [SimdBytes.lean](../proofs/SimdBytes.lean) proves what each bit means for the x64 and the ARM64 instructions.
 
+### Counting a byte
+
+`byteCount(s, i, stop, c)` is the number of bytes of `s[i .. stop)` that equal `c`. `s` is a named `Bytes` or `MutBytes`, and each call needs a proof of `i <= stop && stop <= byteLen(s)`. A `c` above 255 gives 0.
+
+```lean
+def lines(b: Bytes) : u64 := byteCount(b, 0, byteLen(b), 10)
+```
+
+The prover knows that the result is at most `stop - i`, so a count can be an index or a length without another test. Beyond that it is an unknown word, like a mask: the count of a `Bytes` depends on the slice, `i`, `stop` and `c` only, two counts of a `MutBytes` are two unknown words, and neither can stand in a contract or a theorem.
+
+The call compares 64 bytes at a time (128 on [x86-64-v3](#x86-64-v3)) and never reads outside the range. Its work is a loop of its own: use it once for a long range. In a self-tail loop that calls it directly, the loop keeps its state in the frame, so for a few bytes per step a plain loop is the better choice. `bench/check_byte_masks.py` compares it with byte-by-byte C, and [WideBytes.lean](../proofs/WideBytes.lean) proves why the vector lanes have to be added up every 63 rounds.
+
 ### Parallel agent worktrees
 
 In a trusted Git checkout with a committed project, start at the checkout root:
@@ -268,7 +280,7 @@ Run `./fire run examples/ring.fire` from a trusted checkout (`.\firec.cmd run ex
 - **Linux:** C11 compiler, binutils and Z3 development library (Debian: `build-essential libz3-dev`). `cc` compiles the initial seed and links native objects.
 - **Windows:** use PowerShell matching your CPU, Zig and the directory containing the matching `libz3.dll` on `PATH`. Install the matching Visual C++ Redistributable if required by that DLL. Zig compiles the initial C seed and links COFF objects. Use a trusted checkout allowed by local PowerShell policy.
 
-`nat` programs also need GMP for the target. `parMap`, `parMapInPlace` and `parFor` on owned buffers use native CPU threads on macOS, Linux and Windows. Numeric `#eval` list and range maps, Metal, tuning and evolution are Apple Silicon features; `#eval tools.*` runs on Apple Silicon and Linux (`linux-x64` and `linux-arm64`). `tune` and `evolve` also use Python at build time.
+`nat` programs also need GMP for the target. `parMap`, `parMapInPlace` and `parFor` on owned buffers use native CPU threads on macOS, Linux and Windows. Numeric `#eval` list and range maps, Metal, tuning and evolution are Apple Silicon features; `#eval tools.*` runs on Apple Silicon and Linux (`linux-x64`, `linux-x64-v3` and `linux-arm64`). `tune` and `evolve` also use Python at build time.
 
 On macOS, native `fire build` can skip an unchanged build. It checks SHA-256 fingerprints of the source, existing executable, compiler, driver and runtime files, plus the profile and toolchain metadata. Build records are scoped to the output path and profile. Editing the source runs the proofs again, even if its timestamp is unchanged. An identical checked object can skip relinking if the binary and all other fingerprints still match. Map builds compile independent runtime files in parallel and reuse matching objects from the compiler's private `.fire-build/cache`. Set `FIRE_CACHE=0` to bypass both caches. By default `fire check` always checks the source, and `fire run` never launches a previously built executable. For eligible declarations, including throwing functions, buffers and service wrappers, opt into [incremental checking](proof-cache.md) with `fire check --incremental --json`.
 
@@ -325,9 +337,13 @@ Fire emits machine code directly. `zig cc` supplies the target linker, startup f
 | `macos-arm64` | Mach-O | Native Apple Silicon; C seed and self-rebuild |
 | `macos-x64` | Mach-O | Rosetta on Apple Silicon, not a physical Intel Mac |
 | `linux-x64` | ELF | Daytona x86-64 guest, glibc |
+| `linux-x64-v3` | ELF | x86-64 Linux host with AVX2, glibc 2.33 or later |
 | `linux-arm64` | ELF | ARM64 Linux VM, glibc |
 | `windows-x64` | COFF | Daytona x86-64 guest with app-local VC runtime |
 | `windows-arm64` | COFF | Cross-linked PE executables only; Windows ARM64 execution unverified |
+
+<a id="x86-64-v3"></a>
+**`linux-x64-v3`** is `linux-x64` for CPUs of the [x86-64-v3 level](https://gitlab.com/x86-psABIs/x86-64-ABI): AVX, AVX2, BMI1, BMI2, LZCNT, POPCNT and MOVBE, in most x86 CPUs since 2013. The byte scans, the byte masks and `byteCount` then use 32-byte vectors, and `ctz` is one `TZCNT`. Everything else is the same code. Pick it when you know the CPU, and `linux-x64` when you do not: a program contains one level, with no test at run time. The file says what it needs (`readelf -n`: `x86 ISA needed: x86-64-v3`), so on an older CPU the loader of glibc 2.33 or later stops with `CPU ISA level is lower than required` before the first instruction of the program. That check needs a loader, so these files are dynamically linked to glibc, also when Zig links them. An older glibc or another C library does not look at the note. The start of glibc has a price: it asks the CPU for its caches with `CPUID`, which virtual machines trap. In one such machine these programs started 0.8 ms later than static `linux-x64` ones, which is more than the wider vectors save on a few megabytes.
 
 The table records backend checks, not certification of the current installers. The guest checks run the example, accept a valid proof, reject `broken.fire` and regenerate both objects byte-for-byte. They use prelinked compilers; they do not validate a fresh Windows installation or every library. The x64 Daytona checks exercise the compiler directly, not the 0.1.0 project commands.
 
@@ -496,7 +512,7 @@ Ordinary checked Fire now includes a capability-gated systems runtime for buildi
   - `F32.*`: IEEE-754 binary32 bit operations (`F32.{add,sub,mul,div,sqrt,rsqrtU32Bits,rsqrtProdBits,sin,cos,tan,atan2,acos,pow,exp,floor,abs,neg,min,max,lt,le,fromI64,fromU64,toI64,toU64,f16Bits}`) plus Store-backed `F32.parseStoreBits` and `F32.formatStore`.
   - `Metal.*` (`uses [Metal]`, macOS 26.0+ Apple Silicon): Metal 3.2 / Metal 4.0 compute, textures, and hardware raytracing (`Metal.{open,loadLib,pipeline,alloc,mmapBuf,zero,writeU32,writeU64,readU32,upload,download,setBuf,setParam,dispatch,barrier,sync,stat,info,close,errorStore,deviceNameStore,freeBuf,bufGpuAddr,texAllocRgba8,texUploadRgba8,setTex,texFree,accelBuildTriangles,accelBuildInstances,setAccel,accelFree}`). Z3 proves shader version (`3` or `4`), buffer/accel slot `< 11`, texture slot `< 8`, and param index `< 16`. `Metal.loadLib` compiles `.metal` sources or loads precompiled `.metallib` archives directly when the path ends with `.metallib`. Limits: 32 libraries, 512 PSOs, 8,192 buffers per context. `Metal.info(ctx, which)` queries GPU family (`0`), raytracing (`1`), Apple7+ (`2`), `recommendedMaxWorkingSetSize` (`3`), `hasUnifiedMemory` (`4`), live `currentAllocatedSize` (`5`), and `maxThreadsPerThreadgroup.width` (`6`). `Metal.stat(ctx, which)` queries M3/M4 dispatches (`0`/`1`), barriers (`2`), commits (`3`), tracked VRAM bytes (`4`), `maxBufferLength` (`5`), triggers an async non-blocking commit (`6`), or polls GPU completion without blocking (`7`).
 - **Metal 4 compute primitives (`uses [Metal]`, macOS 26+)**: `Metal.allocPrivate(ctx, bytes)` allocates GPU-private (`MTLResourceStorageModePrivate`) buffers (CPU `readU32`/`writeU32`/`writeU64`/`upload`/`download` safely return `0`), `Metal.copyBuf(ctx, dst, dstOff, src, srcOff, bytes)` encodes inline `MTL4ComputeCommandEncoder` buffer copies, `Metal.zero` encodes GPU `fillBuffer` on private buffers or open encoders, `Metal.setParams(ctx, store, off, len)` uploads up to 256 bytes (64 `u32` words; `Metal.setParam` accepts index `< 64`), `Metal.dispatchIndirect(ctx, pso, indBuf, indOff, tx, ty, tz)` encodes indirect threadgroup dispatches (`Metal.stat(ctx, 8)` counts them), and `Metal.barrier` synchronizes `MTLStageDispatch | MTLStageBlit` when a GPU copy or fill precedes the barrier and always orders before both stages.
-- **Pure word/byte/float primitives**: `byteGet64`/`byteSet64`/`byteGet32`/`byteSet32`, the [byte masks](#byte-masks) `byteEqMask`/`byteLtMask`, `Float.*` (IEEE-754 binary64 bits with hardware-inlined ARM64/SSE2 ops), and the [wrapping `Bit.*` / `bit*` / `ctz` ops](#wrapping-bit-operations) (`bitAnd`/`Bit.and` through `bitAdd`/`Bit.add`, `bitSub`/`Bit.sub`, `bitMul`/`Bit.mul`, with Z3 `b < 64` shift obligations and exact 6-step `fire_ctz`).
+- **Pure word/byte/float primitives**: `byteGet64`/`byteSet64`/`byteGet32`/`byteSet32`, the [byte masks](#byte-masks) `byteEqMask`/`byteLtMask`, the [byte count](#counting-a-byte) `byteCount`, `Float.*` (IEEE-754 binary64 bits with hardware-inlined ARM64/SSE2 ops), and the [wrapping `Bit.*` / `bit*` / `ctz` ops](#wrapping-bit-operations) (`bitAnd`/`Bit.and` through `bitAdd`/`Bit.add`, `bitSub`/`Bit.sub`, `bitMul`/`Bit.mul`, with Z3 `b < 64` shift obligations and exact 6-step `fire_ctz`).
 - **Standalone entry & trust manifest**: A checked program with a 0-argument `main() : u64` and no `#eval` compiles directly to a standalone executable whose exit status is `main()`'s return value. Run `./firec --axioms FILE.fire` (or `fire axioms`) to verify proofs and print every imported external runtime symbol (`runtime/os.c`, `runtime/float.c`, `runtime/heap.c`, etc.).
 
 These checked Fire programs are **proved by Z3** on top of thin, **unproved** generic C11 OS/float/heap shims (`runtime/os.c`, `runtime/float.c`, `runtime/heap.c`), distinct from trusted `--system` mode (used by the self-hosted compiler and `fnav`). See the [native CLI runtime specification](native-cli-runtime.md) and [standalone drop-in CLIs](../examples/tools/README.md).

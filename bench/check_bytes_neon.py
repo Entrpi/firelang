@@ -47,6 +47,8 @@ ALLOWED_NEON_BYTES_DEFS = {
     'nbFindCmp', 'nbFindAdv', 'nbTo', 'nbFindCore', 'nbEmitFind',
     # byteEqMask and byteLtMask for any slice, index and byte (ops 154 and 155).
     'nbMask',
+    # byteCount for any slice, range and byte (op 156).
+    'nbCount',
     'nbCmpRemDelta', 'nbFind2HasDelta', 'nbFind2GuardOk',
     'nbCopyLoops', 'nbEmitByteCopy', 'nbCopyArgsOk', 'nbLenGuard', 'nbCopyG', 'nbByteCopy',
     'nbEqualLoop', 'nbEmitByteEqual', 'nbByteEqual',

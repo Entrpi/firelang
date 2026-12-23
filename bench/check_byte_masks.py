@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
-"""Byte scans and byte masks against byte-by-byte C.
+"""Byte scans, byte masks and byte counts against byte-by-byte C.
 
 One C driver holds the reference and calls the same Fire kernels compiled as
   native       --lib            (x64 SSE2 or ARM64 NEON)
+  linux-x64-v3 --lib            (AVX2, when the CPU has it; also --system)
   reference    --lib-reference  (no vector loops)
   system       --system and --system-scalar (rtByte scans; that dialect has no slices)
   linux-arm64  --lib, run by qemu when the host has it
   windows-x64  --lib, called with ms_abi on an x64 Linux host (needs objcopy)
 Slices end right before a guard page or start right after one, take every
 length 0..300 and every alignment 0..63, and the bytes around them are hits, so
-a read outside the slice faults or changes the answer.
+a read outside the slice faults or changes the answer. After every call of a v3
+kernel the driver also reads XINUSE: the upper halves of the vector registers must be
+clean, or the SSE code that follows would run many times slower.
 
 The mask kernels cover byteEqMask and byteLtMask in functions without a loop, in
 register loops with a byte from a parameter, from a literal and from a load, with
 several slices, with live words and floats around them, and the usual loop that
-stores the position of every set bit. REJECT and ACCEPT are programs for the
-prover: every block needs a bounds proof, and a mask is no use in a contract.
+stores the position of every set bit. The count kernels run byteCount over every range
+of short slices and over slices of up to 40,000 hits, where a byte lane would wrap
+after 255. REJECT and ACCEPT are programs for the
+prover: every block and range needs a bounds proof, a count is at most the length of
+its range, and neither can stand in a contract.
 
 Random loops mix masks, ctz, Bit operations, loads and conditions with up to four
 state words and four lets, and must give the same words as --lib-reference.
@@ -27,6 +33,7 @@ from pathlib import Path
 import argparse
 import platform
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -243,20 +250,50 @@ partial def go(b: Bytes, i: u64, a: u64) : u64 :=
 partial def main(b: Bytes) : u64 := go(b, 0, 0)
 ''')
 
+RANGE = 'requires i <= stop && stop <= byteLen(b)'
+# name -> (C parameters after the slice, arguments, ok, reference, source), like MASKS
+COUNTS = {
+    'count_b': ('u64,u64,u64', 'i, stop, c', 'i <= stop && stop <= s->n', 'ref_bytes(s, i, stop, c)',
+                f'def main(b: Bytes, i: u64, stop: u64, c: u64) : u64 {RANGE} := byteCount(b, i, stop, c)\n'),
+    'count_mut': ('u64,u64,u64', 'i, stop, c', 'i <= stop && stop <= s->n', 'ref_bytes(s, i, stop, c)',
+                  f'def main(b: MutBytes, i: u64, stop: u64, c: u64) : u64 {RANGE} := byteCount(b, i, stop, c)\n'),
+    'count_lit': ('u64,u64', 'i, stop', 'i <= stop && stop <= s->n', '31 * ref_bytes(s, i, stop, 88)',
+                  f'def main(b: Bytes, i: u64, stop: u64) : u64 {RANGE} :=\n'
+                  '  Bit.add(Bit.mul(byteCount(b, i, stop, 88), 31), byteCount(b, i, stop, 344))\n'),
+    # Counts as operands of each other, with the parameters used again afterwards.
+    'count_live': ('u64,u64,u64', 'i, stop, c', 'i <= stop && stop <= s->n',
+                   '(31 * ref_bytes(s, i, stop, c) ^ ref_bytes(s, i, stop, c ^ 1)) + 3 * i + 5 * stop + ref_bytes(s, 0, ref_bytes(s, i, stop, c), 97)',
+                   f'''def main(b: Bytes, i: u64, stop: u64, c: u64) : u64 {RANGE} :=
+  let x := Bit.add(Bit.mul(i, 3), Bit.mul(stop, 5));
+  let y := Bit.xor(Bit.mul(byteCount(b, i, stop, c), 31), byteCount(b, i, stop, Bit.xor(c, 1)));
+  Bit.add(Bit.add(y, x), byteCount(b, 0, byteCount(b, i, stop, c), 97))
+'''),
+    # Pieces of 101 bytes, inside a self-tail loop.
+    'count_loop': ('u64', 'c', '1', 'ref_pieces(s, c)', '''
+partial def go(b: Bytes, i: u64, c: u64, a: u64) : u64 :=
+  if i >= byteLen(b) then a else
+  let stop := if byteLen(b) - i > 101 then i + 101 else byteLen(b);
+  go(b, stop, c, Bit.add(Bit.mul(a, 31), byteCount(b, i, stop, c)))
+partial def main(b: Bytes, c: u64) : u64 := go(b, 0, c, 0)
+'''),
+}
+
 # Programs the checker must refuse, with a part of the message, and must accept.
+COUNT = f'def count(b: Bytes, i: u64, stop: u64, c: u64) : u64 {RANGE} := byteCount(b, i, stop, c)\n'
+SPAN = 'cannot prove byteCount range i <= stop <= byteLen'
 CALL = f'def mask(b: Bytes, i: u64, c: u64) : u64 {HAS_BLOCK} := byteEqMask(b, i, c)\n'
 BOUNDS = 'cannot prove byte slice 64-byte block in bounds'
 REJECT = {
     'index only below the length': (BOUNDS, 'def main(b: Bytes, i: u64) : u64 requires i < byteLen(b) := byteEqMask(b, i, 1)'),
     'no minimum length': (BOUNDS, 'def main(b: Bytes, i: u64) : u64 requires i <= Bit.sub(byteLen(b), 64) := byteLtMask(b, i, 1)'),
     'one byte short': (BOUNDS, 'def main(b: MutBytes, i: u64) : u64 requires byteLen(b) >= 64 && i <= byteLen(b) - 63 := byteEqMask(b, i, 1)'),
-    'contract': ('byte masks cannot be used in contracts or theorems',
+    'contract': ('byte masks and counts cannot be used in contracts or theorems',
                  'def main(b: Bytes) : u64 requires byteLen(b) >= 64 && byteEqMask(b, 0, 1) = 0 := 0'),
-    'promise': ('byte masks cannot be used in contracts or theorems',
+    'promise': ('byte masks and counts cannot be used in contracts or theorems',
                 'def main(b: Bytes) : u64 requires byteLen(b) >= 64 ensures result = byteLtMask(b, 0, 1) := 0'),
-    'theorem': ('byte masks cannot be used in contracts or theorems',
+    'theorem': ('byte masks and counts cannot be used in contracts or theorems',
                 'theorem t(b: Bytes) : byteLen(b) >= 64 → byteEqMask(b, 0, 1) = byteEqMask(b, 0, 1) := by decide'),
-    'words': ('byte masks require Bytes or MutBytes', 'def main(w: Words) : u64 := byteEqMask(w, 0, 1)'),
+    'words': ('byte masks and counts require Bytes or MutBytes', 'def main(w: Words) : u64 := byteEqMask(w, 0, 1)'),
     # A total def is a function to the prover. Two indices, bytes or masks must
     # not be one unknown word there, or these false statements would be proved.
     'two indices': ('cannot prove', CALL + 'theorem t(b: Bytes, c: u64) : byteLen(b) >= 128 → mask(b, 0, c) = mask(b, 64, c) := by decide'),
@@ -268,6 +305,22 @@ REJECT = {
   let x := byteEqMask(b, 0, 1);
   let w := byteSet(b, 0, Bit.xor(byteGet(b, 0), 1));
   Bit.xor(x, byteEqMask(b, 0, 1))'''),
+    'count past the end': (SPAN, 'def main(b: Bytes, i: u64, stop: u64) : u64 requires i <= stop := byteCount(b, i, stop, 1)'),
+    'count one past the end': (SPAN, 'def main(b: MutBytes) : u64 requires byteLen(b) < 9 := byteCount(b, 0, byteLen(b) + 1, 1)'),
+    'count from behind': (SPAN, 'def main(b: Bytes, i: u64, stop: u64) : u64 requires stop <= byteLen(b) := byteCount(b, i, stop, 1)'),
+    'count in a contract': ('byte masks and counts cannot be used in contracts or theorems',
+                            'def main(b: Bytes) : u64 ensures result = byteCount(b, 0, byteLen(b), 1) := 0'),
+    'count in words': ('byte masks and counts require Bytes or MutBytes', 'def main(w: Words) : u64 := byteCount(w, 0, 0, 1)'),
+    'count below the length': ('cannot prove', f'def main(b: Bytes, i: u64, stop: u64) : u64 {RANGE} && i < stop ensures result < stop - i := byteCount(b, i, stop, 1)'),
+    'count is not 0': ('cannot prove', f'def main(b: Bytes, i: u64, stop: u64) : u64 {RANGE} ensures result = 0 := byteCount(b, i, stop, 1)'),
+    # The lengths of these ranges allow both counts to be 1, so only the ranges tell them apart.
+    'two ranges': ('cannot prove', COUNT + 'theorem t(b: Bytes, c: u64) : byteLen(b) >= 9 && count(b, 0, 8, c) = 1 → count(b, 0, 9, c) = 1 := by decide'),
+    'two starts': ('cannot prove', COUNT + 'theorem t(b: Bytes, c: u64) : byteLen(b) >= 9 && count(b, 1, 9, c) = 1 → count(b, 0, 9, c) = 1 := by decide'),
+    'two counted bytes': ('cannot prove', COUNT + 'theorem t(b: Bytes, c: u64) : byteLen(b) >= 9 → count(b, 0, 9, c) = count(b, 0, 9, 7) := by decide'),
+    'store between counts': ('cannot prove', '''def main(b: MutBytes) : u64 requires byteLen(b) >= 64 ensures result = 0 :=
+  let x := byteCount(b, 0, 9, 1);
+  let w := byteSet(b, 0, Bit.xor(byteGet(b, 0), 1));
+  Bit.xor(x, byteCount(b, 0, 9, 1))'''),
 }
 ACCEPT = {
     'the same call': CALL + 'theorem t(b: Bytes, c: u64) : byteLen(b) >= 64 → mask(b, 0, c) = mask(b, 0, c) := by decide',
@@ -276,6 +329,11 @@ ACCEPT = {
   let m := byteEqMask(b, i, 1);
   if m = 0 then go(b, i + 64) else byteGet(b, i + ctz(m))
 partial def main(b: Bytes) : u64 := go(b, 0)''',
+    'the same count': COUNT + 'theorem t(b: Bytes, c: u64) : byteLen(b) >= 9 → count(b, 0, 9, c) = count(b, 0, 9, c) := by decide',
+    'count at most the length': f'def main(b: Bytes, i: u64, stop: u64, c: u64) : u64 {RANGE} ensures result <= stop - i := byteCount(b, i, stop, c)',
+    'count of mutable bytes': f'def main(b: MutBytes, i: u64, stop: u64, c: u64) : u64 {RANGE} ensures result <= stop - i := byteCount(b, i, stop, c)',
+    'count as an index': 'def main(b: Bytes) : u64 requires byteLen(b) >= 1 := byteGet(b, byteCount(b, 0, byteLen(b) - 1, 1))',
+    'own count': 'def byteCount(a: u64, b: u64) : u64 := Bit.xor(a, b)\ntheorem t(a: u64) : byteCount(a, a) = 0 := by decide',
     'own function of that name': 'def byteEqMask(a: u64, b: u64) : u64 := Bit.xor(a, b)\ntheorem t(a: u64) : byteEqMask(a, a) = 0 := by decide',
 }
 
@@ -295,6 +353,10 @@ DRIVER = r'''
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#ifdef __x86_64__
+#include <cpuid.h>
+#include <immintrin.h>
+#endif
 typedef uint64_t u64;
 typedef struct { const uint8_t *p; u64 n; } Slice;
 typedef struct { u64 v, ok; } Res;
@@ -311,11 +373,28 @@ static void fault(int s) { fprintf(stderr, "signal %d in", s); dump(); _exit(3);
 static void bad(u64 got, u64 want) {
   fprintf(stderr, "got %llu want %llu in", (unsigned long long)got, (unsigned long long)want); dump(); _exit(2);
 }
-/* Two data areas: hi ends at a guard page, lo starts after one. */
-enum { ROOM = 8192 };
+/* Is the upper half of a vector register in use (bit 2 of XINUSE)? watch: the CPU can tell. */
+static int watch;
+#ifdef __x86_64__
+__attribute__((target("xsave"))) static int upper(void) { return watch && (_xgetbv(1) & 4); }
+__attribute__((target("avx,xsave"))) static void look(void) {
+  unsigned a = 0, b = 0, c = 0, d = 0;
+  if (!__get_cpuid(1, &a, &b, &c, &d) || !(c >> 27 & c >> 28 & 1)) return;
+  if (!__get_cpuid_count(13, 1, &a, &b, &c, &d) || !(a >> 2 & 1)) return;
+  watch = 1; _mm256_zeroupper(); watch = !upper();
+}
+#else
+static int upper(void) { return 0; }
+static void look(void) {}
+#endif
+static void clean(void) {
+  if (upper()) { fprintf(stderr, "upper halves in use after"); dump(); _exit(2); }
+}
+/* Two data areas: hi ends at a guard page, lo starts after one. Short slices use ROOM bytes. */
+enum { ROOM = 8192, LONG = 45056 };
 static uint8_t *lo, *hi_end;
 static void setup(void) {
-  long page = sysconf(_SC_PAGESIZE); size_t n = (ROOM + page - 1) / page * page;
+  long page = sysconf(_SC_PAGESIZE); size_t n = (LONG + page - 1) / page * page;
   uint8_t *a = mmap(0, 2 * n + 3 * page, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
   if (a == MAP_FAILED) _exit(9);
   lo = a + page; hi_end = a + page + n + page + n;
@@ -324,8 +403,9 @@ static void setup(void) {
 }
 /* place 0: ends at the guard; 1: starts after one; 2: any alignment, inside. */
 static uint8_t *place(int how, u64 len, u64 align) {
-  uint8_t *base = how == 0 ? hi_end - ROOM : lo;
-  memset(base, 'X', ROOM);
+  u64 room = len + 640 > ROOM ? LONG : ROOM;
+  uint8_t *base = how == 0 ? hi_end - room : lo;
+  memset(base, 'X', room);
   return how == 0 ? hi_end - len : how == 1 ? lo : lo + 512 + align;
 }
 static u64 seed = 88172645463325252ull;
@@ -481,12 +561,46 @@ static void mask_family(int step) {
         for (int a = 0; a < 6; a++) masks(&s, is[a], c, a & 1 ? d : rnd() % 256);
       }
 }
+static u64 ref_bytes(const Slice *s, u64 i, u64 stop, u64 c) {
+  u64 n = 0;
+  for (; i < stop && i < s->n; i++) n += s->p[i] == c;
+  return n;
+}
+static u64 ref_pieces(const Slice *s, u64 c) {
+  u64 a = 0;
+  for (u64 i = 0; i < s->n; i += 101) a = a * 31 + ref_bytes(s, i, i + 101 < s->n ? i + 101 : s->n, c);
+  return a;
+}
+static void counts(const Slice *s, u64 i, u64 stop, u64 c) {
+  cur = *s; now[0] = i; now[1] = stop; now[2] = c; now[3] = now[4] = 0;
+@COUNTS@
+}
+static void count_family(int step) {
+  static const u64 odd[] = {0, 1, 97, 88, 127, 128, 255, 256, 256 + 'X', 1ull << 63, MAX, MAX - 255 + 'X'};
+  for (int how = 0; how < 3; how++)
+    for (u64 k = 0; k < 420; k += step) {
+      /* around 63 and 64 rounds of 64 and of 128 bytes, and several of these blocks */
+      u64 len = k < 300 ? k : k < 400 ? (u64[]){4032, 4096, 8064, 8192}[k % 4] - 40 + rnd() % 80 : rnd() % 40000, align = rnd() % 64;
+      uint8_t *p = place(how, len, align); Slice s = {p, len};
+      for (int fill = 0; fill < 4; fill++) {
+        u64 c = fill ? 'X' : odd[rnd() % 12];
+        for (u64 j = 0; j < len; j++) p[j] = fill == 1 ? 'X' : fill == 2 ? 'a' : rnd() % 4 ? rnd() >> 20 : c;
+        counts(&s, 0, len, c); counts(&s, rnd() % (len + 1), len, c);
+        for (int t = 0; t < (k < 300 ? 12 : 3); t++) {
+          u64 i = rnd() % (len + 1), stop = i + rnd() % (len - i + 1);
+          counts(&s, i, stop, t & 1 ? c : odd[t]);
+        }
+        counts(&s, len, len, c); counts(&s, len + 1, len + 1, c); counts(&s, 0, len + 1, c); counts(&s, MAX, 0, c);
+      }
+    }
+}
 int main(int argc, char **argv) {
   int step = argc > 1 ? atoi(argv[1]) : 1;
-  setup();
+  setup(); look();
   scan_family(step);
   mask_family(step);
-  printf("%llu calls\n", (unsigned long long)calls);
+  count_family(step);
+  printf("%llu calls%s\n", (unsigned long long)calls, watch ? ", upper halves watched" : "");
   return 0;
 }
 '''
@@ -505,7 +619,7 @@ SCAN_KINDS = {
 
 
 def driver_source(names, system, ms_abi):
-    ext, body, masks = [], [], []
+    ext, body, tables = [], [], {'@MASKS@': [], '@COUNTS@': []}
     ext.append(f'#define ABI {"__attribute__((ms_abi))" if ms_abi else ""}')
     if system:
         for name in names:
@@ -513,20 +627,24 @@ def driver_source(names, system, ms_abi):
             # The dialect trusts stop, so keep it inside the slice.
             body.append(f'  kernel = "{name}"; u64 st_{name} = stop < s->n ? stop : s->n; now[1] = st_{name};\n'
                         f'  got = {name}((u64)s->p, i, st_{name}, c); want = ref_scan(s, i, st_{name}, 1, c, 0, 0, st_{name});\n'
-                        f'  calls++; if (got != want) bad(got, want);')
+                        f'  calls++; clean(); if (got != want) bad(got, want);')
     else:
         for name in names:
             params, args, want = SCAN_KINDS[KERNELS[name][0]]
             ext.append(f'extern Res ABI k_{name}(const Slice *, {params});')
             body.append(f'  kernel = "{name}"; {{ Res r = k_{name}(s, {args}); got = r.v; want = {want};\n'
-                        f'  calls++; if (!r.ok || got != want) bad(got, want); }}')
-        for name, (params, args, ok, want, _) in MASKS.items():
-            if ms_abi and name == 'push':
-                continue  # runtime/os.c would need that ABI as well
-            ext.append(f'extern Res ABI k_{name}({", ".join(filter(None, ["const Slice *", params]))});')
-            masks.append(f'  kernel = "{name}"; {{ Res r = k_{name}({", ".join(filter(None, ["s", args]))}); u64 ok = {ok}, want = ok ? {want} : 0;\n'
-                         f'  calls++; if (r.ok != ok || r.v != want) bad(r.v, want); }}')
-    return (DRIVER.replace('@EXTERN@', '\n'.join(ext)).replace('@SCANS@', '\n'.join(body)).replace('@MASKS@', '\n'.join(masks)))
+                        f'  calls++; clean(); if (!r.ok || got != want) bad(got, want); }}')
+        for mark, kernels in (('@MASKS@', MASKS), ('@COUNTS@', COUNTS)):
+            for name, (params, args, ok, want, _) in kernels.items():
+                if ms_abi and name == 'push':
+                    continue  # runtime/os.c would need that ABI as well
+                ext.append(f'extern Res ABI k_{name}({", ".join(filter(None, ["const Slice *", params]))});')
+                tables[mark].append(f'  kernel = "{name}"; {{ Res r = k_{name}({", ".join(filter(None, ["s", args]))}); u64 ok = {ok}, want = ok ? {want} : 0;\n'
+                                    f'  calls++; clean(); if (r.ok != ok || r.v != want) bad(r.v, want); }}')
+    source = DRIVER.replace('@EXTERN@', '\n'.join(ext)).replace('@SCANS@', '\n'.join(body))
+    for mark, lines in tables.items():
+        source = source.replace(mark, '\n'.join(lines))
+    return source
 
 
 def compile_obj(firec, work, name, src, args):
@@ -546,6 +664,13 @@ def variants():
     yield 'native ' + host, host, '--lib', ['cc'], [], 1
     yield 'reference ' + host, host, '--lib-reference', ['cc'], [], 3
     yield 'system ' + host, host, '--system', ['cc'], [], 1
+    if host == 'linux-x64':
+        flags = set(re.search(r'^flags\s*:(.*)', Path('/proc/cpuinfo').read_text(), re.M)[1].split())
+        if {'avx2', 'bmi1', 'bmi2', 'popcnt', 'abm'} <= flags:
+            yield 'linux-x64-v3', 'linux-x64-v3', '--lib', ['cc'], [], 1
+            yield 'linux-x64-v3 system', 'linux-x64-v3', '--system', ['cc'], [], 1
+        else:
+            print('SKIP linux-x64-v3 (this CPU lacks AVX2, BMI or POPCNT)')
     cross, qemu = shutil.which('aarch64-linux-gnu-gcc'), shutil.which('qemu-aarch64-static') or shutil.which('qemu-aarch64')
     if host == 'linux-x64' and cross and qemu:
         yield 'linux-arm64 (qemu)', 'linux-arm64', '--lib', [cross, '-static'], [qemu], 3
@@ -554,6 +679,26 @@ def variants():
         print('SKIP linux-arm64 (needs qemu-aarch64 and aarch64-linux-gnu-gcc)')
     if host == 'linux-x64' and shutil.which('objcopy'):
         yield 'windows-x64 (ms_abi)', 'windows-x64', '--lib', ['cc'], [], 5
+
+
+class WideError(AssertionError):
+    pass
+
+
+def check_wide(obj):
+    """No SSE instruction, call or return from the first 32-byte one to VZEROUPPER, in layout order.
+    A CPU that saves and restores all upper halves there loses about 70 cycles each time."""
+    objdump = shutil.which('objdump') or shutil.which('llvm-objdump')
+    if not objdump:
+        return
+    wide, text = False, subprocess.run([objdump, '-d', '--no-show-raw-insn', str(obj)], capture_output=True, text=True, check=True).stdout
+    for op, args in re.findall(r'^ *[0-9a-f]+:\s+(\S+)(.*)$', text, re.M):
+        if op == 'vzeroupper':
+            wide = False
+        elif 'ymm' in args:
+            wide = True
+        elif wide and ('xmm' in args and op[0] != 'v' or op.startswith(('ret', 'call'))):
+            raise WideError(f'{obj.name}: {op}{args} before vzeroupper')
 
 
 def build(firec, work, variant, names):
@@ -570,10 +715,13 @@ def build(firec, work, variant, names):
         else:
             subprocess.run([objcopy, '--redefine-sym', 'main=sys_scalar', str(objs[1])], check=True)
     else:
-        sources = {n: KERNELS[n][1] for n in names} | {n: m[4] for n, m in MASKS.items() if (target, n) != ('windows-x64', 'push')}
+        sources = {n: KERNELS[n][1] for n in names} | {n: m[4] for n, m in (MASKS | COUNTS).items() if (target, n) != ('windows-x64', 'push')}
         objs = [compile_obj(firec, work, f'{tag}-{n}', src, [f'--{target}', form, f'k_{n}']) for n, src in sources.items()]
         for obj in objs if target == 'windows-x64' else []:
             subprocess.run(['objcopy', '-I', 'pe-x86-64', '-O', 'elf64-x86-64', str(obj)], check=True)
+    if target.endswith('-v3'):
+        for obj in objs:
+            check_wide(obj)
     c, exe = work / f'{tag}.c', work / tag
     c.write_text(driver_source(names, form == '--system', target == 'windows-x64'))
     if target == 'windows-x64':
@@ -586,17 +734,17 @@ def build(firec, work, variant, names):
 
 # (file, guard, broken guard, variant that must fail)
 MUTATIONS = [
-    ('xbytes.fire', 'let j:=aX(15,10,16);let z4', 'let j:=aX(15,10,15);let z4', 'native'),
-    ('xbytes.fire', 'let w:=xbAd(16,16)', 'let w:=xbAd(16,15)', 'native'),
-    ('xbytes.fire', 'let y:=xbAd(16,64)', 'let y:=xbAd(16,63)', 'native'),
-    ('xbytes.fire', 'let F:=xbAd(64,64)', 'let F:=xbAd(64,63)', 'native'),
-    ('xbytes.fire', 'let e:=xlSh(10,224,o)', 'let e:=xlSh(10,224,o-1)', 'native'),
-    ('xbytes.fire', 'let H:=aS(n);let I:=aX(15,10,16)', 'let H:=aS(n);let I:=aX(15,10,15)', 'native'),
-    ('xbytes.fire', 'aX(15,0,255))else aX(15,k,255)', 'aX(15,0,255))else aX(15,k,511)', 'native'),
-    ('xbytes.fire', 'aX(15,0,255))else aX(15,k,255)', 'aX(15,0,511))else aX(15,k,255)', 'native'),
-    ('xbytes.fire', 'let x:=aN(59,e,10);aN(66,10,e)', 'let x:=aN(59,e,10);aN(67,10,e)', 'native'),
+    ('xbytes.fire', 'let a:=aX(15,10,w);let i', 'let a:=aX(15,10,w-1);let i', 'native'),
+    ('xbytes.fire', 'xbAd(w,w);let j', 'xbAd(w,w-1);let j', 'native'),
+    ('xbytes.fire', 'xbAd(w,4*w)', 'xbAd(w,4*w-1)', 'native'),
+    ('xbytes.fire', 'xbAd(4*w,4*w)', 'xbAd(4*w,4*w-1)', 'native'),
+    ('xbytes.fire', 'xlSh(10,224,o)', 'xlSh(10,224,o-1)', 'native'),
+    ('xbytes.fire', 'aS(n)+aX(15,10,w)', 'aS(n)+aX(15,10,w-1)', 'native'),
+    ('xbytes.fire', 'aX(15,0,255)else aX(15,k,255)', 'aX(15,0,255)else aX(15,k,511)', 'native'),
+    ('xbytes.fire', 'aX(15,0,255)else aX(15,k,255)', 'aX(15,0,511)else aX(15,k,255)', 'native'),
+    ('xbytes.fire', 'aN(59,e,10)+aN(66,10,e)', 'aN(59,e,10)+aN(67,10,e)', 'native'),
     ('xbytes.fire', 'let x:=aN(43,10,l);a9(130)', 'let x:=aN(59,10,l);a9(130)', 'native'),
-    ('xbytes.fire', 'let d:=aN(43,10,b);let z2:=a9(134)', 'let d:=aN(43,10,b);let z2:=a9(132)', 'native'),
+    ('xbytes.fire', 'aN(43,10,b);let y:=a9(134)', 'aN(43,10,b);let y:=a9(132)', 'native'),
     ('xbytes.fire', 'let d:=a9(130);let e:=xbCm(2,0,0', 'let d:=a9(128);let e:=xbCm(2,0,0', 'native'),
     ('xbytes.fire', 'a3(193,232,16)', 'a3(193,232,15)', 'native'),
     ('neon_bytes.fire', 'qB(4181721100+h*32,3943432511,0)', 'qB(4181721100+h*32,3942842687,0)', 'linux-arm64'),
@@ -621,19 +769,51 @@ MUTATIONS = [
     ('xloop.fire', 'let s4:=xlHold(h)', 'let s4:=0', 'native'),
     ('xloop.fire', 'let b:=xlSpL(cell(241),g,x)', 'let b:=put(e+13,x)', 'native'),
     ('xloop.fire', 'let l:=xlH(h,32,b,i+1,1)', 'let l:=xlAG(aT(b,i+1),i+1)', 'native'),
-    ('xloop.fire', 'let c:=aN(68,h,t);h', 'let c:=0;h', 'native'),
+    ('xbytes.fire', 'aN(188,r,q)+aN(68,r,t)', 'aN(188,r,q)', 'native'),
     ('neon_bytes.fire', '4043309087+261120+c*32', '4043309087+260096+c*32', 'linux-arm64'),
     ('neon_bytes.fire', '4043309087+261120+c*32', '4043309087+262144+c*32', 'linux-arm64'),
     ('neon_bytes.fire', '(if q then 2592079872 else 3665821696)', '2592079872', 'linux-arm64'),
     ('neon_bytes.fire', '1863271524+w,1863205956+w', '1863271524+w,1863271492+w', 'linux-arm64'),
     ('neon_bytes.fire', 'neonQuad(1847604224,v+1,v,v+1', 'neonQuad(1847606272,v+1,v,v+1', 'linux-arm64'),
     ('loop.fire', 'aB(c,aU(aU(r,s),i))', 'aB(c,aU(r,s))', 'linux-arm64'),
+    # Vectors of 32 bytes: the byte in both halves, the step to a multiple of 32, the
+    # second 64 of 128 positions, the clean upper halves, TZCNT.
+    ('xbytes.fire', 'if cell(9)=1 then xbWd(a)else aG(96', 'if cell(9)=9 then xbWd(a)else aG(96', 'linux-x64-v3'),
+    ('xbytes.fire', 'put(10,1)+xbWd(x)', 'put(10,1)', 'linux-x64-v3'),
+    ('xbytes.fire', 'let w:=if W then 32 else 16', 'let w:=if W then 31 else 16', 'linux-x64-v3'),
+    ('xbytes.fire', 'a3(72,131,200)+a7(31)', 'a3(72,131,200)+a7(63)', 'linux-x64-v3'),
+    ('xbytes.fire', 'aX(10,11,64)+xbBi', 'aX(10,11,63)+xbBi', 'linux-x64-v3'),
+    ('xbytes.fire', 'let a:=a3(197,248,119);put(10,0)', 'put(10,0)', 'linux-x64-v3'),
+    ('xbytes.fire', 'a7(243)+aN(188,r,q)else', 'aN(188,r,q)else', 'linux-x64-v3'),
+    # byteCount: rounds before a lane wraps, what is left, the first and last sums.
+    ('xbytes.fire', 'bF(0,63)', 'bF(0,64)', 'native'),
+    ('xbytes.fire', 'bF(0,63)', 'bF(0,64)', 'linux-x64-v3'),
+    ('xbytes.fire', 'let a:=aX(15,10,w);let z', 'let a:=aX(15,10,w-1);let z', 'native'),
+    ('xbytes.fire', 'xbAd(w,w);let h', 'xbAd(w,w-1);let h', 'native'),
+    ('xbytes.fire', 'xbCb()+aX(15,10,16)', 'xbCb()+aX(15,10,15)', 'native'),
+    ('xbytes.fire', 'xbAd(16,16)+xPatch', 'xbAd(16,15)+xPatch', 'native'),
+    ('xbytes.fire', 'aX(15,2,255)', 'aX(15,2,511)', 'native'),
+    ('xbytes.fire', 'xbFs()+aS(y)', 'aS(y)', 'native'),
+    ('xbytes.fire', 'xbAl()+xbCb()', 'xbCb()', 'linux-x64-v3'),
+    ('xbytes.fire', 'a3(57,225,1)', 'a3(57,225,0)', 'linux-x64-v3'),
+    ('neon_bytes.fire', '1409286851,3531605998', '1409286851,3531606030', 'linux-arm64'),
+    ('neon_bytes.fire', '4043374879,1409286851', '4043373855,1409286851', 'linux-arm64'),
+    ('neon_bytes.fire', '3506503944,4043374879)+qH', '3506503944,4043373855)+qH', 'linux-arm64'),
+    ('neon_bytes.fire', '4043325727,1409286371', '4043324703,1409286371', 'linux-arm64'),
+    ('neon_bytes.fire', '4043325727,1426063202', '4043324703,1426063202', 'linux-arm64'),
+    ('neon_bytes.fire', '4043570591,1409287528', '4043832735,1409287528', 'linux-arm64'),
     # What the prover is told.
     ('slice.fire', 'if a>153 then"64"else"4"', 'if a>153 then"63"else"4"', 'prover'),
     ('slice.fire', 'if(b>153||((b=82', 'if(b>255||((b=82', 'prover'),
     ('slice.fire', 'smArg(cell(b+5));let g:=smArg(cell(cell(b+5)+5));a2(")"))else if(a=132', 'smArg(cell(b+5));let g:=smArg(cell(b+5));a2(")"))else if(a=132', 'prover'),
     ('slice.fire', 'smArg(cell(b+5));let g:=smArg(cell(cell(b+5)+5));a2(")"))else if(a=132', 'smArg(cell(cell(b+5)+5));let g:=smArg(cell(cell(b+5)+5));a2(")"))else if(a=132', 'prover'),
     ('slice.fire', 'if a=154 then"(weqm "else"(wltm "', '"(weqm "', 'prover'),
+    ('slice.fire', 'a2("(and (bvule")+smArg(q)+smArg(r)', 'a2("(and (bvule")+smArg(q)+smArg(q)', 'prover'),
+    ('slice.fire', 'smArg(r)+a2(" (wlen ")', 'smArg(q)+a2(" (wlen ")', 'prover'),
+    ('slice.fire', '(ite (bvule n (bvsub', '(ite (bvult n (bvsub', 'prover'),
+    ('slice.fire', 'smArg(q)+smArg(r)+smArg(cell(r+5))', 'smArg(q)+smArg(q)+smArg(cell(r+5))', 'prover'),
+    ('slice.fire', 'smArg(q)+smArg(r)+smArg(cell(r+5))', 'smArg(r)+smArg(r)+smArg(cell(r+5))', 'prover'),
+    ('slice.fire', 'smArg(q)+smArg(r)+smArg(cell(r+5))', 'smArg(q)+smArg(r)+smArg(r)', 'prover'),
 ]
 
 
@@ -797,10 +977,15 @@ def main() -> int:
                         print(f'CAUGHT {file}: {new!r}: {e}', flush=True)
                         continue
                     raise AssertionError(f'NOT CAUGHT in {file}: {old!r} -> {new!r}')
-                res = subprocess.run(build(broken, work, run[0], list(KERNELS)), capture_output=True, text=True)
+                try:
+                    exe = build(broken, work, run[0], list(KERNELS))
+                except WideError as e:
+                    print(f'CAUGHT {file}: {new!r}: {e}', flush=True)
+                    continue
+                res = subprocess.run(exe, capture_output=True, text=True)
                 assert res.returncode in (2, 3), f'NOT CAUGHT in {file}: {old!r} -> {new!r} (exit {res.returncode})'
                 print(f'CAUGHT {file}: {new!r}: {res.stderr.strip()}', flush=True)
-    print('OK byte scans and masks')
+    print('OK byte scans, masks and counts')
     return 0
 
 

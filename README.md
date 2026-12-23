@@ -121,7 +121,7 @@ firecode                             # default: codegraff/mimo-v2.6-pro
 firecode acp                         # for an ACP v2 editor after sign-in
 ```
 
-**Build native Fire tools for all six targets.** From the checkout root on a POSIX host, use a bootstrapped `./firec`, Zig 0.15.2 and Python 3.9+. Run `sh tools/package_tools.sh dist/utilities` to compile each of the five `examples/tools/pure/*.fire` programs with `./firec build --release --target` for macOS, Linux and Windows on both x64 and arm64. No Go toolchain is needed. Windows uses the unproved generic OS shim `runtime/os_win.c`. See [how to verify and smoke-test the archives](examples/tools/README.md#build-or-test-the-archives).
+**Build native Fire tools for all six targets.** From the checkout root on a POSIX host, use a bootstrapped `./firec`, Zig 0.15.2 and Python 3.9+. Run `sh tools/package_tools.sh dist/utilities` to compile each of the five `examples/tools/pure/*.fire` programs with `./firec build --release --target` for macOS, Linux and Windows on both x64 and arm64, and once more for x64 Linux on CPUs with AVX2 (`linux-x64-v3`). No Go toolchain is needed. Windows uses the unproved generic OS shim `runtime/os_win.c`. See [how to verify and smoke-test the archives](examples/tools/README.md#build-or-test-the-archives).
 
 Maintainers: run **Fire downloads** on `main` for a dry run, or select **Publish** to create the `VERSION` tag and release after all six smoke jobs pass. A matching `vX.Y.Z` or `vX.Y.Z.W` tag push also triggers publication. Existing assets are never overwritten. To build all downloads locally on Apple Silicon, install Go (for the package manager), Zig 0.15.2, Python 3.9+, `cjson` and the compiler dependencies below:
 

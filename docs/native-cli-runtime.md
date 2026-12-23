@@ -64,7 +64,7 @@ Folded at type-checking time to literal `u64` (`op = 1`) nodes (usable in pure f
 - `Io.O_CREAT` = `4`, `Io.O_EXCL` = `8`, `Io.O_TRUNC` = `16`, `Io.O_APPEND` = `32`
 - `Io.O_DIRECTORY` = `64`, `Io.O_NOFOLLOW` = `128`, `Io.O_NONBLOCK` = `256`, `Io.O_CLOEXEC` = `512`
 - `Io.AT_SYMLINK_NOFOLLOW` = `1`
-- `Io.target` = the target this program is compiled for: `0` macos-arm64, `1` linux-x64, `2` windows-x64, `3` macos-x64, `4` linux-arm64, `5` windows-arm64. For defaults that differ per OS (`fdu`'s block size: 512 bytes on macOS, 1024 with GNU du), decided at build time instead of with a runtime `uname`.
+- `Io.target` = the target this program is compiled for: `0` macos-arm64, `1` linux-x64, `2` windows-x64, `3` macos-x64, `4` linux-arm64, `5` windows-arm64. `linux-x64-v3` is `1` too. For defaults that differ per OS (`fdu`'s block size: 512 bytes on macOS, 1024 with GNU du), decided at build time instead of with a runtime `uname`.
 
 ### 4.2 `Cli`, `Io`, and `Dir` Service Ops (`100..119`, `128..129`)
 
@@ -137,6 +137,7 @@ Exact `ByteBuf`, `Stat`, and `lit` operations:
 | `135` | `byteSet32(s: MutBytes, byteOff: u64, val: u64) : u64` | Req `byteLen(s) >= 4 && byteOff <= byteLen(s) - 4` | Inline unaligned 32-bit store (ARM64 `cgInto` + `loopExpr`, x64) |
 | `154` | `byteEqMask(s: Bytes/MutBytes, i: u64, c: u64) : u64` | Bit `j` set iff `s[i + j] = c`; `c > 255` gives 0; req `byteLen(s) >= 64 && i <= byteLen(s) - 64`; not in contracts or theorems | Inline: x64 four `movdqu`/`pcmpeqb`/`pmovmskb`, shifts and ORs; ARM64 `ld4`, four `cmeq`, four `sri`, `shrn`, `fmov` (`xbMl`, `nbMask`) |
 | `155` | `byteLtMask(s: Bytes/MutBytes, i: u64, c: u64) : u64` | Bit `j` set iff `s[i + j] < c`, unsigned; `c > 255` gives all ones; same requirement | The same with `pminub`+`pcmpeqb` and a final `not` on x64, `cmhi` on ARM64 |
+| `156` | `byteCount(s: Bytes/MutBytes, i: u64, stop: u64, c: u64) : u64` | How many bytes of `s[i .. stop)` equal `c`; `c > 255` gives 0; req `i <= stop && stop <= byteLen(s)`; the prover knows `result <= stop - i`; not in contracts or theorems | A loop of its own: compare, subtract the masks from byte lanes, `psadbw` / `uaddlv` at least every 63 rounds of four vectors (`xbCt`, `nbCount`) |
 
 ### 4.4 Pure IEEE-754 `Float.*` Operations (`runtime/float.h`, `runtime/float.c`)
 
@@ -185,7 +186,9 @@ These optimizations are completely general (zero benchmark-shape matchers):
 - **`loopStateBody` & `loopStateHoist`**: Multi-branch frame-free tail-recursive lowering on ARM64 where mutually exclusive `if` arms reuse scratch register `r`, dead-`let` reuse uses conservative `loopUsesRef`, leading non-nat literal `let`s hoist into `x8..x13` before `loopTop`, and loop-invariant read-only `Bytes` data pointers hoist into `r` using globals `213`/`214` (always cleared before returning).
 - **Loop instruction improvements**: Deferred non-nat literal self-call args (`loopStage`/`loopCommit`), immediate `bitAnd(x, 2^k - 1)` masks (`1 <= k <= 63`), and unsigned-offset folded `byteGet*`/`byteSet*(s, base + k)` loads/stores (`k % w = 0`, `k / w < 4096`).
 - **NEON byte kernels (`bootstrap/neon_bytes.fire`)**: Generic libc-equivalent vectorizers over checked `Bytes`/`MutBytes` tail loops: `nbEmitFind` for `byteFind` (`memchr`), `byteFind2` (two bytes `delta` apart) and `byteFindEither` (`memchr2`), with every wanted byte guarded by `<= 255`, `nbByteCopy` (`memcpy`), and `nbByteEqual` (`memcmp`). All leave callee-saved registers (`x18..x30`, `v8..v15`) intact and fall back to the Z3-proved scalar loop. On x64, `xbytes.fire` does the same with SSE2, also 64 bytes per step.
+- **`linux-x64-v3` (`cell(9)`)**: the same emitters write VEX instructions on 32-byte vectors while `cell(10)` is 1. A scan tests one vector at any address, moves on to a multiple of 32, tests 32 and then 128 bytes per step, and leaves at most 31 positions to the 16-byte code. Each stretch ends with `vzeroupper` (`xbVz`), which keeps the low halves, so values that register loops hold in `XMM0..XMM15` survive; no SSE instruction runs before it. `byteEqual`, `byteCopy` and the fills keep 16-byte vectors.
 - **Byte masks (`byteEqMask`, `byteLtMask`)**: `loopMask` (ARM64) and `xlMask` (x64) keep a mask in the register loop. On x64 the vector with 16 copies of a literal byte is set once before the loop (`xlPF`) while one of `XMM0..XMM4` is free; ARM64 sets it with one `movi`. A byte in a register can be above 255, so three more instructions on x64 and two on ARM64 correct the result. `ctz` stays in the x64 loop too (`xlCtz`: `mov 64; bsf; cmovz`). ARM64 uses `x11` and five vector registers from `v16` up, above the homes of live floats: `d0..d7` can hold float temporaries and a kept compare constant.
+- **Byte count (`byteCount`)**: emitted in place by `xbCt` and `nbCount`. It is a loop of its own with six vector registers, so a self-tail loop that contains one is compiled with a frame.
 
 `--reference` and `--lib-reference` use the same mask instructions outside a loop, so `bench/check_byte_masks.py` compares every mode with C.
 
