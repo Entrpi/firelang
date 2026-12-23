@@ -5,6 +5,7 @@
   faults    compilers with one broken rule each. A false program below must expose it.
   random    loops with random measures and postconditions. Whatever the compiler proves,
             Python then runs, exactly: the loop must end and keep every postcondition.
+  portable  the same programs and some of the random loops in the Python checker.
   closed    random programs without inputs over buffers, slices, loops and contracts. Each is
             run first. Then the compiler must refuse to prove any other result.
 
@@ -15,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,6 +27,9 @@ from check_integer_proofs import ROOT, MAX, build, compile_fire, sources
 LOW = 'def low(n: u64) : u64\n  ensures result <= 9\n  decreases n\n:= if n < 10 then n else low(n / 10)\n'
 # h may only be called below 10, and says so. That must not leak out of a branch.
 SMALL = 'def h(x: u64) : u64\n  requires x < 10\n  ensures x < 10\n  decreases x\n:= if x = 0 then 0 else h(x - 1)\n'
+XOR = 'def f(b: MutBytes, x: u64) : u64\n  ensures result = Bit.xor(x, x)\n:= 0\n'
+TOUCH = 'def touch(s: MutBytes) : u64 := 0\n'
+SUM = ' + '.join(f'low(x + {i})' for i in range(40))
 BYTES = '  requires i <= byteLen(b)\n  ensures result <= byteLen(b)\n  ensures result = byteLen(b) || byteGet(b, result) = x\n  decreases byteLen(b) - i\n'
 ROOT_OF = ('def root(lo: u64, hi: u64, n: u64) : u64\n  requires lo < hi && hi <= 4294967296\n'
            '  requires lo * lo <= n && (hi = 4294967296 || n < hi * hi)\n  ensures result * result <= n\n'
@@ -61,6 +66,18 @@ RIGHT = {
     'uses a service': (loop('ensures result = 0\n  decreases n', 'if n = 0 then 0 else let a := printWord(n); f(n - 1)').replace(': u64\n', ': u64 uses [Console.Write]\n', 1)
                        + '#eval f(2)\n', '0'),
     'the word is not reserved': ('def decreases(decreases: u64) : u64\n  ensures result = decreases\n:= decreases\n#eval decreases(4)\n', '4'),
+    'mentions itself': (loop('requires n <= 10\n  ensures result = n && (n = 0 || f(n - 1) = n - 1)\n  decreases n', 'if n = 0 then 0 else f(n - 1) + 1')
+                        + 'def g() : u64\n  ensures result = 1\n:= f(4) - f(3)\n#eval g()\n', '1'),
+    'many results': (LOW + f'def g(x: u64) : u64\n  requires x <= 1000\n  ensures result <= 360\n:= {SUM}\n#eval g(990)\n', '120'),
+    'buffer that changes in a branch': (LOW + TOUCH + '''def g(n: u64) : u64
+  ensures result <= 27
+:= let b := byteBuf(8);
+  let r := if n = 0 then 0 else (
+    let q := if n > 5 then (let u := touch(byteBufMutBytes(b)); low(byteBufLen(b))) else (let v := touch(byteBufMutBytes(b)); low(byteBufLen(b) + n));
+    q + low(byteBufLen(b) + q));
+  r + low(byteBufLen(b))
+#eval g(9)
+''', '17'),
     'search': ('def f(b: Bytes, i: u64, x: u64) : u64\n' + BYTES + ':= if i = byteLen(b) then i else if byteGet(b, i) = x then i else f(b, i + 1, x)\n#eval 1\n', '1'),
     'writes a slice': (loop('requires i <= byteLen(b) && x < 256\n  ensures result = byteLen(b)\n  decreases byteLen(b) - i',
                             'if i = byteLen(b) then i else let w := byteSet(b, i, x); f(b, i + 1, x)', 'b: MutBytes, i: u64, x: u64')
@@ -81,6 +98,19 @@ WRONG = {
     'leaks out of if': (SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x < 10 then h(x) else 0\n', POST),
     'leaks out of or': (SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x >= 10 || h(x) = 0 then 1 else 2\n', POST),
     'leaks out of and': (SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x < 10 && h(x) = 0 then 1 else 2\n', POST),
+    'leaks out of implies': (SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x > 3 then (if (x < 10 -> h(x) = 0) then 1 else 2) else 0\n', POST),
+    'promise before the call is checked': (loop('ensures n < n\n  decreases n', 'f(n)'), MEASURE),
+    'mentions itself, not smaller': (loop('ensures result <= f(n)\n  decreases n', 'if n = 0 then 5 else f(n - 1)'), MEASURE),
+    'bit operations in a promise': (XOR + 'def g(b: MutBytes, x: u64) : u64\n  requires x = 1 && f(b, x) = 1\n  ensures false\n:= 0\n', 'no input satisfies these requirements'),
+    'unknown that depends on the result': (ID + '''def f(b: MutBytes, x: u64) : u64
+  requires byteLen(b) > 0
+  ensures id(b, result) = result
+:= byteGet(b, 0)
+def g(b: MutBytes) : u64
+  requires byteLen(b) > 0
+  ensures result = 0
+:= let a := f(b, 0); let w := byteSet(b, 0, 1); let c := f(b, 0); if a = c then 0 else 1
+''', POST),
     'impossible requirement': (LOW + 'def g(x: u64) : u64\n  requires low(x) > 9\n  ensures false\n:= 1\n', 'no input satisfies these requirements'),
     'buffer that changed': (loop('requires n <= 9 && byteBufLen(b) <= 99 - n\n  ensures byteBufLen(b) = 5\n  decreases n',
                                  'if n = 0 then b else f(byteBufPush(b, 32), n - 1)', 'b: ByteBuf, n: u64', 'ByteBuf'), POST),
@@ -97,6 +127,9 @@ WRONG = {
     'calls partial code': ('partial def p(n: u64) : u64 := p(n)\n' + loop('decreases n', 'if n = 0 then p(1) else f(n - 1)'),
                            'partial function not allowed in proofs or total definitions'),
     'partial': ('partial ' + loop('ensures result = 7', 'f(n)'), 'partial definitions cannot promise postconditions; use def with decreases'),
+    'partial with a measure': ('partial ' + loop('decreases n', 'f(n)'), "'decreases' needs def, not partial def"),
+    'two measures': (loop('decreases n, n', 'f(n)'), "'decreases' takes one number"),
+    'requires last': (loop('decreases n\n  requires n > 0', 'f(n)'), "'requires' must come before 'ensures' and 'decreases'"),
     'truth value': (loop('decreases n = 0', 'if n = 0 then 7 else f(n - 1)'), 'decreases needs a u64 or a nat'),
     'solver option that crashed Z3': (loop('requires n <= 10 && i <= n && a <= n && a + i <= n\n  ensures result < n\n  ensures result <= 10\n  decreases i / 2',
                                            'if i < 2 then a + 1 else if i < 3 then f(i / 2, n, a + 1) else f(i / 2, n, a + 1) / 2', 'i: u64, n: u64, a: u64'), POST),
@@ -116,6 +149,10 @@ FAULTS = [
      SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x > 3 then (if x >= 10 || h(x) = 0 then 1 else 2) else 0\n'),
     ('else is read as then', 'smPath(b,cell(e+4),1,p)', 'smPath(b,cell(e+4),0,p)',
      SMALL + 'def g(x: u64) : u64\n  ensures x < 10\n:= if x > 3 then (if x >= 10 then 0 else h(x)) else 0\n'),
+    ('implies is read as and', 'smPath(b,c,if a=22 then', 'smPath(b,c,if a>=22 then', WRONG['leaks out of implies'][0]),
+    ('a promise holds before its call is checked', 'let b:=tAq(cell(e+2))+smCallPre', 'let b:=tAq(cell(e+2))+smGives(e,0)+smCallPre', WRONG['promise before the call is checked'][0]),
+    ('an unknown result ignores the result', 'a2(if r=0 then""else" v0")', 'a2(if r=0 then""else" (w 0)")', WRONG['unknown that depends on the result'][0]),
+    ('bit operations are not marked', '(if cell(d+20)=0 then 0 else put(295,1))+', '', WRONG['bit operations in a promise'][0]),
     ('unknown results are shared', 'then smUnknown(s,0)else 0;', 'then 0 else 0;', WRONG['unknown in a promise'][0]),
     ('a changed buffer is passed on', 'if a=5 then cell(e+7)!=0&&cell(e+6)>11 else', 'if a=5 then cell(e+7)!=0&&cell(e+6)>99 else', WRONG['buffer that changes later'][0]),
     ('postcondition is not checked', 'let b:=smGoal(c,"cannot prove postcondition");', 'let b:=0;', WRONG['wrong promise'][0]),
@@ -315,11 +352,28 @@ def refute(job):
     return 'accepted', text, ''
 
 
+def portable(text):
+    """What the Python checker says, in the form of compile_fire."""
+    run = subprocess.run([sys.executable, '-B', '-c', PORTABLE, str(ROOT)], input=text, capture_output=True, text=True, timeout=120)
+    return run.returncode, run.stdout, run.stderr
+
+
+PORTABLE = '''import sys
+sys.path.insert(0, sys.argv[1])
+from check import Checker
+from syntax import FireError, parse
+try:
+    Checker().check(parse(sys.stdin.read()))
+except FireError as error:
+    sys.exit(f'{error}')
+'''
+
+
 def judge(job):
     compiler, seed, run = job
     one = Loop(random.Random(f'loop{seed}'))
     text = one.text()
-    code, _, error = compile_fire(compiler, text, '--check')
+    code, _, error = compile_fire(compiler, text, '--check') if compiler else portable(text)
     if code:
         return ('inconclusive' if 'inconclusive' in error else 'rejected'), text, ''
     states = list(one.states(60))
@@ -369,6 +423,16 @@ def main():
                 failed.append(f'{name}: expected {want!r}, got {code} {error!r}:\n{text}')
         print(f'{len(WRONG)} wrong programs rejected for the right reason', flush=True)
 
+        if shutil.which('z3'):
+            simple = lambda programs: {n: p for n, p in programs.items() if not any(w in p[0] for w in ('Byte', 'byte', '@parallel', 'range(', 'get('))}
+            for (name, (text, _)), (code, _, error) in zip(simple(RIGHT).items(), pool.map(lambda p: portable(p[0]), simple(RIGHT).values())):
+                if code and 'inconclusive' not in error:
+                    failed.append(f'portable checker, {name}: {error}:\n{text}')
+            for (name, (text, _)), (code, _, error) in zip(simple(WRONG).items(), pool.map(lambda p: portable(p[0]), simple(WRONG).values())):
+                if code == 0 or 'Traceback' in error:
+                    failed.append(f'portable checker, {name}: {code} {error}:\n{text}')
+            print(f'{len(simple(RIGHT))} right and {len(simple(WRONG))} wrong programs in the portable checker', flush=True)
+
         broken = pool.map(build, [(opts.compiler, sources(), Path(tmp), *f[:3]) for f in FAULTS])
         for (name, *_, false), bad in zip(FAULTS, broken):
             if compile_fire(opts.compiler, false, '--check')[0] == 0:
@@ -377,14 +441,15 @@ def main():
                 failed.append(f'this check cannot see the fault "{name}":\n{false}')
         print(f'{len(FAULTS)} compilers with a broken rule each accept a false program', flush=True)
 
-        seen = {}
-        for result, text, why in pool.map(judge, [(opts.compiler, f'{opts.seed}.{i}', i % 10 == 0) for i in range(opts.count)]):
-            seen[result] = seen.get(result, 0) + 1
-            if result == 'wrong':
-                failed.append(f'proved a wrong loop: {why}\n{text}')
-        print(f'{opts.count} random loops: {seen}', flush=True)
-        if min(seen.get('accepted', 0), seen.get('rejected', 0)) < opts.count // 20:
-            failed.append(f'too few useful loops: {seen}')
+        for name, compiler, count in [('', opts.compiler, opts.count)] + [('portable checker, ', None, opts.count // 10)] * bool(shutil.which('z3')):
+            seen = {}
+            for result, text, why in pool.map(judge, [(compiler, f'{opts.seed}.{i}', compiler and i % 10 == 0) for i in range(count)]):
+                seen[result] = seen.get(result, 0) + 1
+                if result == 'wrong':
+                    failed.append(f'{name}proved a wrong loop: {why}\n{text}')
+            print(f'{name}{count} random loops: {seen}', flush=True)
+            if min(seen.get('accepted', 0), seen.get('rejected', 0)) < count // 20:
+                failed.append(f'{name}too few useful loops: {seen}')
         seen = {}
         for result, text, why in pool.map(refute, [(opts.compiler, f'{opts.seed}.{i}') for i in range(opts.count // 3)]):
             seen[result] = seen.get(result, 0) + 1

@@ -212,11 +212,15 @@ class _Parser:
             requires.append(self.expr())
         while self.accept("ensures"):
             ensures.append(self.expr())
-        decreases = self.expr() if not partial and self.accept("decreases") else None
+        if partial and self.current.text == "decreases":
+            raise FireError(self.current.pos, "'decreases' needs def, not partial def")
+        decreases = self.expr() if self.accept("decreases") else None
+        if decreases and self.current.text == ",":
+            raise FireError(self.current.pos, "'decreases' takes one number")
         if decreases and self.current.text == "ensures":
             raise FireError(self.current.pos, "'decreases' must come after 'ensures'")
         if self.current.text == "requires":
-            raise FireError(self.current.pos, "'requires' must come before 'ensures'")
+            raise FireError(self.current.pos, "'requires' must come before 'ensures' and 'decreases'")
         self.expect(":=")
         return Def(name, params, ty, requires, ensures, self.expr(), token.pos, partial,
                    tuple(positions), effects, decreases)

@@ -83,6 +83,8 @@ class Solver:
         p = subprocess.run(["z3", "-in", "-smt2", "-memory:512"], input=script,
                            capture_output=True, text=True, timeout=min(8, remaining))
         output = p.stdout.strip()
+        if not model and 'out of memory' in output:
+            return 'unknown'  # A limit, like the time limit. Never a proof.
         if p.returncode or p.stderr.strip():
             raise RuntimeError(f"Z3 error: {(p.stderr or output)[:1024]}")
         if model:

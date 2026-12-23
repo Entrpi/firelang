@@ -139,12 +139,14 @@ def count(b: Bytes, i: u64, x: u64, n: u64) : u64
 := if i = byteLen(b) then n else count(b, i + 1, x, if byteGet(b, i) = x then n + 1 else n)
 ```
 
-- `decreases` comes last in the signature and takes a `u64` or `nat` expression over the parameters. At each call to itself, the loop must meet `requires` and have a smaller value than now. Inside the body, that call then keeps `ensures`.
-- Callers, theorems and contracts may use the loop. They know its `ensures` and nothing else about it, so promise what they need. If a proof fails, a missing `requires` about the loop's state is the usual cause.
+- `decreases` comes last in the signature and takes one `u64` or `nat` expression over the parameters. At each call to itself, the loop must meet `requires` and have a smaller value than now. Inside the body, that call then keeps `ensures`. An `ensures` may mention the loop itself, again only at a smaller value.
+- Callers, theorems and contracts may use the loop. They know its `ensures` for the calls that they write themselves, and nothing else about it, so promise what they need. A definition that needs such a fact to prove its own `ensures` also hides its body from callers: repeat there what its callers need. For the same reason a caller cannot meet a `requires` that calls a loop.
+- If a proof fails, a missing `requires` about the loop's state is the usual cause.
 - A tail call reuses its frame, as in a `partial def`. Other calls use stack, and Fire does not prove that the stack is large enough.
-- Such a loop cannot be a map callback, take or return a `Buffer`, or use `throws`. It cannot call a `partial def`. An `ensures` that mentions a `ByteBuf` or `Stat` parameter is proved but not passed on to callers.
+- Such a loop cannot be a map callback, use a `Buffer`, declare `throws`, or call a definition that does. It cannot call a `partial def`, and two definitions cannot call each other.
+- An `ensures` that mentions a `ByteBuf` or `Stat` parameter is proved but not passed on, neither to callers nor to the loop's own calls, because the value may change during the call.
 
-Callers also rely on the `ensures` of a definition that writes to a slice or uses a service, because its result is unknown to them otherwise. [`square_root.fire`](../examples/square_root.fire) finds a square root and proves it right. Use `partial def` for a loop that need not end.
+Callers also rely on the `ensures` of a definition that writes to a slice or uses a service, because its result is unknown to them otherwise. A definition with `throws` does not pass its `ensures` on. [`square_root.fire`](../examples/square_root.fire) finds a square root and proves it right. The compiler proves it with whole numbers first; the portable checker behind `fire lint` has only 64-bit vectors and gives up on it. `fire verify` does not replay loops yet. Use `partial def` for a loop that need not end.
 
 ### Owned buffers and parallel updates
 

@@ -12,7 +12,10 @@ import Lean.Util.CollectAxioms
 -- check that is left out. `fact_outside` and `path_is_needed` are about smFacts, which
 -- repeats a fact after the branch that made the call.
 --
--- This is a model of the rule, not of proof.fire's text or of Z3.
+-- This is a model of the rule, not of proof.fire's text or of Z3. Here `ensures` is a fixed
+-- relation between an argument and a result, and a body changes no memory. The compiler also
+-- accepts loops that write slices or use services: smDefine makes each unknown result in a
+-- clause depend on that call. Tests cover this (bench/check_loop_promises.py), not this file.
 set_option autoImplicit false
 set_option warningAsError true
 

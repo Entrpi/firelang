@@ -11,7 +11,7 @@ partial def smArrLength(a:u64):u64:=if cell(a)=30 then smArrWord(cell(a+8))else 
 partial def smArrBindings(a:u64,b:bool):u64:=if a=0 then 0 else let c:=if b then let c:=qM("(v",a+1);let d:=smArg(a);qT(")")else smBind(a+1,a);smArrBindings(cell(a+5),b)
 partial def smArrLet(a:u64,b:u64):u64:=if cell(a+2)=0 then aD(b)else let c:=qT("(let (");let d:=smArrBindings(cell(a+2),true);let e:=qT(") ");let f:=aD(b);qT(")")
 partial def smArrBounds(a:u64):u64:=let b:=bE();let c:=qM("(and (bvule v",cell(a+2)+1);let d:=qM(" v",cell(a+3)+1);let e:=qM(") (bvule v",cell(a+3)+1);let f:=smChar(32);let g:=smArrLength(cell(a+7));let h:=qT("))");let i:=bD(b,a,"cannot prove slice bounds: start <= end <= length");tAa(a,"Slice bounds proved: start <= end <= length")
-partial def smArrCheckLet(a:u64,b:u64):u64:=let c:=cell(151);let d:=tAq(cell(a+2));let e:=smArrBindings(cell(a+2),false);let f:=if cell(a)=31 then smArrBounds(a)else 0;let g:=smCheck(b);put(151,c)
+partial def smArrCheckLet(a:u64,b:u64):u64:=let c:=cell(151);let d:=tAq(cell(a+2));let e:=smArrBindings(cell(a+2),false);let f:=if cell(a)=31 then smArrBounds(a)else 0;let g:=smCheck(b);smDrop(c)
 partial def smArrCheckGet(a:u64):u64:=let b:=cell(a+2);let d:=smCheck(b);let c:=bE();let e:=qT("(bvult ");let f:=aD(b);let g:=smChar(32);let h:=smArrLength(cell(a+7));let i:=qT(")");let j:=bD(c,a,"cannot prove array index < length");tAa(a,"Array index proved in bounds")
 partial def arrOwner(a:u64):u64:=if cell(a)=30 then a else arrOwner(cell(a+7))
 partial def smArrIndex(a:u64,b:u64):u64:=if cell(a)=30 then aD(b)else let c:=qM("(bvadd v",cell(a+2)+1);let d:=smChar(32);let e:=smArrIndex(cell(a+7),b);qT(")")

@@ -77,10 +77,10 @@ class Checker:
                 raise FireError(d.decreases.pos, 'decreases needs a u64 or a nat')
             self.solver.define(f'measure_{d.name}', measure.ty, measure.smt)
             self.measure = d.name, measure
-        self.state_postconditions(d)
         if d.recursive:
             self.functions[d.name] = d
             self.allow_partial = d.partial
+            self.state_postconditions(d)
         self.effects = d.effects
         body = self.expr(d.body, d.ty)
         self.effects = frozenset()
@@ -94,6 +94,8 @@ class Checker:
                 self.functions[d.name] = d
             if d.recursive or self.solver.promises:
                 self.promising.add(d.name)
+            if self.solver.promises and not d.recursive:
+                self.state_postconditions(d)
         self.measure = None, None
         self.report.append(('partial ' if d.partial else 'checked ') + d.name)
 
