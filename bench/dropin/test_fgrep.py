@@ -8,6 +8,7 @@ import resource
 import shutil
 import subprocess
 import tempfile
+import time
 
 
 def resolve_bin(arg):
@@ -928,6 +929,109 @@ def check_limits(candidate, ref_grep, root, env):
     return passed
 
 
+def large_text(seed, size):
+    """Lines of many lengths, most of them short, that differ from place to place."""
+    rng = random.Random(seed)
+    words = ['return', 'nil', 'needle', 'foo', 'bar', 'x', 'Foo', '12', '0x1f', 'a_b', '--', 'data.x', 'the']
+    pool = [' '.join(rng.choice(words) for _ in range(rng.randint(0, 14))).encode() for _ in range(3000)]
+    lines = []
+    left = size
+    while left > 0:
+        line = rng.choice(pool)
+        lines.append(line)
+        left -= len(line) + 1
+    return b'\n'.join(lines)
+
+
+def check_large_files(candidate, ref_grep, root, env):
+    """One file that several threads divide among themselves gives the same result as on one thread."""
+    work = root / 'large'
+    work.mkdir()
+    block = 98304  # GNU grep looks for NUL bytes in blocks of this size
+    text = large_text(1, 6_300_000)
+    files = {'text': text + b'\n', 'open_end': text, 'second': large_text(2, 5_000_000) + b'\n', 'small': b'needle\nx\n'}
+    line_at = text.index(b'\n', 24 * block) + 1
+    # no matter how far a line reaches, it belongs to one part
+    files['long_line'] = text[:line_at] + b'long ' * 150_000 + b'needle\n' + text[line_at:] + b'\n'
+    files['long_end'] = text + b' end' * 200_000
+    files['one_line'] = text.replace(b'\n', b' ')
+    files['zeros'] = text.replace(b'\n', b'\0')
+    for name, places in {'nul_start': [70], 'nul_late': [40 * block + 5000], 'nul_border': [36 * block],
+                         'nul_before': [36 * block - 1], 'nul_block': [37 * block - 1], 'nul_two': [30 * block + 9, 50 * block + 9],
+                         'nul_end': [len(text)]}.items():
+        data = bytearray(text + b'\n')
+        for place in places:
+            data[place] = 0
+        files[name] = bytes(data)
+    for name, data in files.items():
+        (work / name).write_bytes(data)
+
+    options = [
+        ['-n'], ['-b'], ['-nb'], ['-c'], ['-v'], ['-vn'], ['-vc'], ['-o'], ['-on'], ['-ob'], ['-l'], ['-L'], ['-q'], ['-H', '-n'], ['-h'],
+        ['-m', '3'], ['-m', '3', '-n'], ['-m', '40000', '-n'], ['-m', '40000', '-c'], ['-m', '1000000', '-c'], ['-m', '0'],
+        ['-A', '1', '-n'], ['-B', '2', '-n'], ['-C', '1', '-b'], ['-i', '-n'], ['-w', '-n'], ['-x', '-n'], ['-a', '-n'], ['-I', '-n'], ['-T', '-n'],
+        ['-z', '-c'], ['-z', '-l'], ['-s'], ['--line-buffered', '-n'], ['--color=always', '-n'], ['-Z', '-c', '-H'],
+    ]
+    cases = [([*option, pattern], [name]) for option in options for pattern, name in (('needle', 'text'), ('foo 12$', 'open_end'))]
+    cases += [([option, 'needle'], [name]) for name in files for option in ('-n', '-c', '-vb', '-oI', '-l')]
+    cases += [(['-n', pattern], ['text']) for pattern in ('^$', '', 'nothing like this', '^Foo', '\\(x\\) \\1', 'nil return nil return nil')]
+    cases += [([option, 'needle', '-e', 'return nil'], ['small', 'text', 'nul_late', 'missing', 'second', 'small'])
+              for option in ('-n', '-c', '-l', '-m2', '-A1', '-L')]
+    cases += [(['-r', option, 'needle'], ['.']) for option in ('-c', '-l')]
+    passed = 0
+    for number, (args, names) in enumerate(cases):
+        def shape(result):
+            code, out, err = result
+            return code, sorted(out.splitlines()) if '-r' in args else out, len(err.splitlines())
+        want = shape(run_threads(ref_grep, [*args, *names], None, work, env))
+        for threads in ('2', '4', '8') if number % 2 else ('1', '3', '4'):
+            got = shape(run_threads(candidate, [*args, *names], threads, work, env))
+            if got != want:
+                raise AssertionError(f'threads {threads}, {args} {names}: exit {got[0]} for {want[0]}, '
+                                     f'{len(got[1])} for {len(want[1])} bytes, messages {got[2]} for {want[2]}')
+            passed += 1
+    for args, redirect in ((['-n', 'needle', 'text'], '<&-'), (['-c', 'needle', '-', 'text'], '<&-'), (['-q', 'needle', 'text'], '>&-')):
+        want = run_redirected(ref_grep, args, work, env, redirect)
+        got = run_redirected(candidate, ['-j', '4', *args], work, env, redirect)
+        if (got.returncode, got.stdout) != (want.returncode, want.stdout):
+            raise AssertionError(f'threads 4, large {args} {redirect}: exit {got.returncode} for {want.returncode}, '
+                                 f'{len(got.stdout)} for {len(want.stdout)} bytes, {got.stderr[:200]!r}')
+        passed += 1
+    return passed + check_changing_file(candidate, ref_grep, work, env)
+
+
+def check_changing_file(candidate, ref_grep, work, env):
+    """A file that grows or shrinks while it is searched. The search stands still once the pipe is full."""
+    text = large_text(3, 9_000_000) + b'\n'
+    path = work / 'changing'
+    more = b'needle at the new end\n' * 3
+    keep = text.index(b'\n', 5_000_000) + 1
+    passed = 0
+    for grows in (True, False):
+        for threads in ('1', '2', '4', '8'):
+            path.write_bytes(text)
+            before = run_threads(ref_grep, ['-n', 'needle', 'changing'], None, work, env)[1]
+            child = subprocess.Popen([str(candidate), '-j', threads, '-n', 'needle', 'changing'], cwd=work, env=env, bufsize=0,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            first = child.stdout.read(1)
+            time.sleep(0.05)
+            if grows:
+                with open(path, 'ab') as out:
+                    out.write(more)
+            else:
+                os.truncate(path, keep)
+            out, err = child.communicate(timeout=60)
+            out = first + out
+            after = run_threads(ref_grep, ['-n', 'needle', 'changing'], None, work, env)[1]
+            # several threads may be through with the file while the output waits for the pipe
+            good = (out == after or (out == before and threads != '1')) if grows else out.startswith(after) and before.startswith(out)
+            if child.returncode != 0 or err or not good:
+                raise AssertionError(f'threads {threads}, file that {"grows" if grows else "shrinks"}: exit {child.returncode}, '
+                                     f'{len(out)} bytes, {len(before)} before and {len(after)} after, {err[:200]!r}')
+            passed += 1
+    return passed
+
+
 def other_places(root):
     """Directories to repeat a check in: one on the file system of root, and one on a file system without a disk."""
     yield root / 'place'
@@ -1210,6 +1314,7 @@ def check_threads(candidate, ref_grep, root, env):
     passed += check_scans(candidate, ref_grep, root, env)
     passed += check_read_error(candidate, ref_grep, root, env)
     passed += check_output_file(candidate, ref_grep, root, env)
+    passed += check_large_files(candidate, ref_grep, root, env)
     passed += check_limits(candidate, ref_grep, root, env)
     passed += check_long_paths(candidate, ref_grep, root, env)
 
