@@ -28,8 +28,9 @@ static id<MTLBuffer> new_tracked_buffer(FireMetalCtx *c, size_t len, MTLResource
 }
 
 // Scratch for one build, in the command buffer being recorded. Its builds never
-// share a range, and a ring slot starts over only after its command buffer has
-// finished. When there is no room left, submit and continue in the next slot.
+// share a range. When there is no room left, submit and continue in the next one.
+// Command buffers use a few scratch buffers in turn, whatever the ring size, and
+// one starts over only after the command buffer that used it last has finished.
 // Updates share one range instead. No two of them run at the same time, because
 // each waits for all earlier runtime work. The range stays allocated, since a
 // program that rebuilds a mesh in every frame needs it again right away.
@@ -59,15 +60,18 @@ MTL4BufferRange fire_metal_take_scratch(FireMetalCtx *c, size_t need, int update
         s->scratch_sum += need;
         return MTL4BufferRangeMake(c->update_scratch.gpuAddress, need);
     }
-    if (s->scratch_off + need > s->scratch.length) {
+    const uint64_t now = fire_metal_newest(c), last = now > FIRE_METAL_SCRATCHES ? now - FIRE_METAL_SCRATCHES : 0;
+    if (!fire_metal_wait(c, last)) return none;
+    id<MTLBuffer> scratch = c->scratch[now % FIRE_METAL_SCRATCHES];
+    if (s->scratch_off + need > scratch.length) {
         size_t len = FIRE_METAL_SCRATCH_MIN;
-        while (len < need || (len <= s->scratch.length && len < FIRE_METAL_SCRATCH_BYTES)) len *= 2;
+        while (len < need || (len <= scratch.length && len < FIRE_METAL_SCRATCH_BYTES)) len *= 2;
         id<MTLBuffer> bigger = new_tracked_buffer(c, len, MTLResourceStorageModePrivate);
         if (!bigger) return none;
-        if (s->scratch) fire_metal_retire(c, s->scratch);
-        s->scratch = bigger; s->scratch_off = 0;
+        if (scratch) fire_metal_retire(c, scratch);
+        c->scratch[now % FIRE_METAL_SCRATCHES] = scratch = bigger; s->scratch_off = 0;
     }
-    MTL4BufferRange range = MTL4BufferRangeMake(s->scratch.gpuAddress + s->scratch_off, need);
+    MTL4BufferRange range = MTL4BufferRangeMake(scratch.gpuAddress + s->scratch_off, need);
     s->scratch_off += need; s->scratch_sum += need;
     return range;
 }

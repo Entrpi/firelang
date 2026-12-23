@@ -158,7 +158,11 @@ uint64_t fire_sys_metal_sync(uint64_t ctx) {
 
 // One heap per context. Never reuse or resolve a slot while GPU writes are in
 // flight, including across automatic command-buffer commits from ring rollover.
-static uint64_t mark_timestamp(FireMetalCtx *c, unsigned index) API_AVAILABLE(macos(26.0)) {
+uint64_t fire_metal_mark_timestamp(FireMetalCtx *c, unsigned index) API_AVAILABLE(macos(26.0)) {
+    if (index >= FIRE_METAL_TIMESTAMPS) {
+        fire_metal_set_err("Timestamp slot out of range");
+        return 0;
+    }
     @autoreleasepool {
         uint64_t bit = UINT64_C(1) << index;
         if (c->pending_timestamps & bit) {
@@ -221,7 +225,7 @@ uint64_t fire_sys_metal_stat(uint64_t ctx, uint64_t which) {
         if (which == 6) return (uint64_t)fire_metal_commit(c);
         if (which == 7) return fire_metal_finished(c) >= c->seq ? 1u : 0u;
         if (which == 8) return c->indirect_dispatches;
-        if (which >= 64 && which < 128) return mark_timestamp(c, (unsigned)which - 64);
+        if (which >= 64 && which < 128) return fire_metal_mark_timestamp(c, (unsigned)which - 64);
         if (which >= 128 && which < 192) return timestamp_ns(c, (unsigned)which - 128);
     }
     return 0;
@@ -274,12 +278,14 @@ uint64_t fire_sys_metal_close(uint64_t ctx) {
             for (int i = 0; i < FIRE_METAL_MAX_ACCELS; ++i) { c->accels[i] = nil; c->updatable[i].own = nil; }
             for (int i = 0; i < FIRE_METAL_MAX_TEXS; ++i) c->texs[i] = nil;
             for (int i = 0; i < FIRE_METAL_MAX_BUFS; ++i) c->bufs[i] = nil;
+            if (c->ane_cleanup) { c->ane_cleanup(c->ane_state, 0); c->ane_state = NULL; c->ane_cleanup = NULL; }
             for (int i = 0; i < FIRE_METAL_MAX_PSOS; ++i) c->psos[i] = nil;
             for (int i = 0; i < FIRE_METAL_MAX_LIBS; ++i) c->libs[i] = nil;
             for (size_t i = 0; i < FIRE_METAL_RING_SLOTS; ++i) {
                 FireRingSlot *s = &c->slots[i];
-                s->allocator = nil; s->cb = nil; s->params_buf = nil; s->scratch = nil; s->retired = nil;
+                s->allocator = nil; s->cb = nil; s->params_buf = nil; s->retired = nil;
             }
+            for (size_t i = 0; i < FIRE_METAL_SCRATCHES; ++i) c->scratch[i] = nil;
             c->timestamps = nil; c->loose_sizes = nil; c->update_scratch = nil; c->gather = nil; c->gather_table = nil; c->on_report = nil; c->faults = nil; c->reports = nil;
             c->last_pso = nil; c->event = nil; c->residency = nil; c->arg_table = nil; c->queue = nil; c->device = nil;
             c->used = 0; g_ctxs[ctx] = NULL; free(c);
