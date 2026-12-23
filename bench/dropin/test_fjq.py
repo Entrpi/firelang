@@ -496,6 +496,30 @@ RECORD_USES = [
     ['-c', '[.[] | numbers]'], ['-c', 'map_values(type)'], ['-c', 'keys_unsorted, length'], ['-c', 'to_entries'], ['-c', '.a |= 1 | .b = .a'], ['-c', 'del(.a)'], ['-c', 'has("a")'],
     ['-S', '-c', '.'], ['-a', '-c', '.a, .'], ['-e', '.a'], ['-j', '.a'], ['-c', '.a as $x | [$x, $x]'], ['-c', '[.a, .a] | .[1]'], ['-c', '{(.abc? // "k" | tostring): .a}'],
     ['-sc', 'map(.a)'], ['-sc', 'map(select(.a == 1)) | length'], ['-c', '.a | tojson, tostring, length?'], ['-c', '.a, input.b'],
+    # objects that are printed without being made, several fields read in one pass
+    ['-c', '{a, b, abc}'], ['-c', '{b, a, "k 1": .["k 1"], x: 1, "é": .["é"]}'], ['-c', '{a: [.a], b: {b, c: .a}, n: (.a | length?)}'], ['-c', '{a, a: 1}'],
+    ['-c', '{abcdefghijklmnop, abcdefghijklmnoq, abcdefgh}, {abcdefghijklmnopq, a}'], ['-c', '{a, b, ab, abc, abcd, abcdefg, abcdefgh, abcdefghi, x: .a}'],
+    ['-c', '{a, b} | {b, a}, .a'], ['-c', '{x: .a, "a\\nb": .b, "": .ab}'], ['-r', '{a, b}'], ['-S', '-c', '{b, a}'], ['-e', '-c', '{a, b}'], ['-j', '-c', '{a, b}'],
+    ['-e', '-c', 'select(.a) | .b'], ['-j', '.a, .b'], ['-ej', '.a, .ab'], ['-c', '[.a, .b, .ab, .a] | length, .[3]'], ['-c', 'select(.a != null and .b != .a) | {ab, a}'],
+    # changes
+    ['-c', '.a = 1'], ['-c', '.abcdefghij = .a'], ['-c', '.a |= length?'], ['-c', '.a += 1'], ['-c', '.b //= .a'], ['-c', 'del(.a, .b)'], ['-c', '. + {a: 1, z: .b}'], ['-c', 'map_values(select(. != null))'],
+    ['-c', '.[] |= tostring'], ['-c', 'with_entries(.key |= ascii_upcase)'], ['-c', 'keys, keys_unsorted'],
+]
+# Arrays of values that are not easy to put in order.
+SORT_NUMBERS = [
+    '0', '-0', '0.0', '1', '1.0', '1e0', '2', '-1', '-1.5', '3', '10', '1e100', '1e1000', '-1e1000', '100000000000000000000', '100000000000000000001', '0.1', '0.10',
+    '0.30000000000000004', '0.3', '0.30000000000000001', '9007199254740993', '9007199254740992', '9007199254740994', '1e-320', 'nan', '123456789.123', '4503599627370497',
+]
+SORTS = [
+    'sort', 'unique', 'group_by(.)', 'min, max', 'to_entries | sort_by(.value) | map(.key)', 'to_entries | group_by(.value) | map(map(.key))', 'to_entries | unique_by(.value) | map(.key)',
+    'to_entries | sort_by(.value, -.key) | map(.key)', 'to_entries | sort_by([.value]) | map(.key)', 'to_entries | sort_by((.key % 5), .value) | map(.key)',
+    'to_entries | group_by(.value, (.key % 3)) | map(map(.key))', 'to_entries | min_by(.value), max_by(.value) | .key', 'map(if type == "number" then . + 0 else . end) | sort',
+]
+UPDATE_STEPS = ['.a', '.b', '.c', '[]', '[0]', '[1]', '[-1]', '["k9"]', '[$k]', '[$i]', '[]?', '.a?', '[1:]', '["longer key name"]', '.b', '.a', '[]']
+UPDATE_VALUES = [
+    '1', 'null', '$v', '$v.a?', '"s"', '.', 'type', '. + 1', '[.]', '{z: .}', 'empty', '(., 1)', 'select(. != null)', 'length', 'error("e")', 'if type == "number" then . + 1 else . end',
+    '.a', '.a?', '$k', '(1, 2)', 'try .a catch "no"', '(.a // 2)', '. as $q | [$q, $q]', 'map(.)?', 'first(.[]?)', 'not', '$root', '$root.b', '(.b |= 3)?',
+    'if . == null then empty else 7 end', '[limit(2; .[]?)]',
 ]
 
 
@@ -523,6 +547,84 @@ def record_text(rng, depth=1):
     gap = (lambda: '') if rng.random() < 0.6 else lambda: rng.choice(['', ' ', '  ', '\t', '\r'])
     members = [gap() + string(RECORD_KEYS[:6] if rng.random() < 0.6 else RECORD_KEYS) + gap() + ':' + gap() + value(depth) + gap() for _ in range(rng.choice([0, 1, 3, 5, 9]))]
     return '{' + (','.join(members) or gap()) + '}'
+
+
+def sort_text(rng, kinds, depth=0):
+    kind = rng.choice(kinds)
+    if kind == 's':
+        base = rng.choice(['', 'a', 'ab', 'abcdefg', 'abcdefgh', 'abcdefgabcdefg', 'universe/python', 'x' * rng.choice([111, 112, 119, 120, 127, 250]), 'été', '😀', 'a\0', '\0', 'a"b', '\x7f'])
+        return json.dumps(base + rng.choice(['', '', '', 'b', '\0', 'zz', 'ÿ', 'q"', str(rng.randrange(4))]), ensure_ascii=rng.random() < 0.3)
+    if kind == 'n':
+        return rng.choice(SORT_NUMBERS) if rng.random() < 0.7 else str(rng.randrange(-50, 50))
+    if kind == 'c':
+        return rng.choice(['null', 'true', 'false'])
+    if kind == 'a':
+        return '[' + ','.join(sort_text(rng, kinds if depth < 3 else 'n', depth + 1) for _ in range(rng.choice([0, 1, 1, 2, 3]))) + ']'
+    if kind == 'o':
+        return '{' + ','.join('"%s":%s' % (rng.choice('abcd'), sort_text(rng, 'snc', depth + 1)) for _ in range(rng.randrange(4))) + '}'
+    return str(rng.randrange(20))
+
+
+def update_text(rng, depth=0):
+    kind = rng.random()
+    if depth > 3 or kind < 0.45:
+        return rng.choice(['1', '0', '-2', '3.5', '1e3', 'null', 'true', 'false', '"x"', '"a\\nb"', '""', '"b"', '[]', '{}', '10000000000000000001', '1.0'])
+    if kind < 0.75:
+        count = rng.randrange(5) if rng.random() < 0.9 else rng.randrange(9, 14)
+        keys = [rng.choice(['a', 'b', 'c', 'k9', 'longer key name', 'é']) if count < 9 else f'k{i}' for i in range(count)]
+        return '{' + ','.join(f'"{key}":{update_text(rng, depth + 1)}' for key in keys) + '}'
+    return '[' + ','.join(update_text(rng, depth + 1) for _ in range(rng.randrange(4) if rng.random() < 0.9 else rng.randrange(15, 20))) + ']'
+
+
+def update_path(rng):
+    path = rng.choice(['.', '.', '.', '.a', '.b', '.c'])
+    for _ in range(rng.choice([0, 0, 1, 1, 2, 3])):
+        step = rng.choice(UPDATE_STEPS)
+        path += step[1:] if path == '.' and step[0] == '.' else step
+    return path
+
+
+def update(rng):
+    """One to three changes, and what else happens to the value around them."""
+    def value():
+        return rng.choice(UPDATE_VALUES)
+
+    def change():
+        kind = rng.random()
+        if kind < 0.3:
+            return f'{update_path(rng)} |= ' + (value() if rng.random() < 0.8 else f'({update_path(rng)} |= {value()})')
+        if kind < 0.45:
+            return f'{update_path(rng)} = {value()}'
+        if kind < 0.7:
+            return f'{update_path(rng)} {rng.choice(["+=", "-=", "*=", "/=", "%=", "//="])} {value()}'
+        if kind < 0.88:
+            return f'del({", ".join(update_path(rng) for _ in range(rng.choice([1, 1, 2, 3])))})'
+        return f'map_values({value()})' if kind < 0.94 else f'({update_path(rng)}, {update_path(rng)}) |= {value()}'
+
+    changes = ' | '.join(f'({change()})' for _ in range(rng.choice([1, 1, 1, 2, 3])))
+    return rng.choice([changes] * 5 + [f'[.[]? | try ({changes}) catch .]', f'. as $w | [({changes}), $w]', f'reduce (1, 2, 3) as $v (.; try ({changes}) catch {{a: .}})',
+                                       f'[({changes}), .] | (.[0] |= {value()}), .'])
+
+
+def check_changes(agree):
+    """Sorting and updating of random values."""
+    rng, passed = random.Random(8128), 0
+    for kinds in ['s', 'i', 'n', 'si', 'sn', 'snc', 'a', 'sinca', 'o', 'sincao', 'c'] * 12:
+        text = '[' + ','.join(sort_text(rng, kinds) for _ in range(rng.choice([0, 1, 2, 5, 11, 12, 13, 24, 40, 100, 300]))) + ']'
+        agree('sorting', ['-c', rng.choice(SORTS)], text.encode())
+        passed += 1
+    for _ in range(300):
+        # an error is a result here, so that one run can hold many of them
+        changes = ', '.join(f'("{i}", ([limit(30; try ({update(rng)}) catch ["E", .])] | .[]))' for i in range(6))
+        args = ['--arg', 'k', rng.choice(['a', 'b', 'k9', 'zz']), '--argjson', 'i', rng.choice(['0', '1', '2', '-1']), '--argjson', 'v', update_text(rng, 2)]
+        agree('changes', ['-c', *args, '. as $root | ' + changes], '\n'.join(update_text(rng) for _ in range(8)).encode())
+        passed += 1
+    for program in ['.a |= empty', '.a[] |= empty', '.[0] |= empty', '.a.b |= select(. != null)', '.b[-1][1:] = "x"', '.a.b.c.d = 1 | del(.a.b.c.d)', 'reduce range(3000) as $i (.; .["k\\($i % 20)"] += $i)',
+                    '.[nan] = 1', '.[5000000000] = 1', '.a[1.7] |= [.]', '.a["b"] += {c: 1}', '.a[$ENV.x]? = 1', 'del(.a.b?)', 'del(.[-1])', 'del(.a[0].b, .c)']:
+        for text in [b'null', b'{}', b'[]', b'[1,[2]]', b'{"a":null,"b":[]}', b'{"a":[{"b":1},{"b":[2]},3]}', b'{"a":{"b":{"c":{}}}}', b'7', b'"s"']:
+            agree('change', ['-c', program], text)
+            passed += 1
+    return passed
 
 
 def broken(rng, text):
@@ -845,6 +947,7 @@ def run_suite(candidate):
             passed += 1
 
         passed += check_records(agree, work)
+        passed += check_changes(agree)
 
         rng = random.Random(4099)
         for _ in range(400):
