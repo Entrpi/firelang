@@ -75,18 +75,30 @@ partial def added(list: Bytes, i: u64, sum: u64) : u64
   if byteLen(list) < 8 || i > byteLen(list) / 8 - 1 then sum else
   added(list, i + 1, Bit.add(sum, byteGet64(list, i * 8)))
 
+-- One timed call: puts the sum of its distances in word 0 and its time after the others. The list is
+-- freed at the end, so this has to be a function of its own: in `measure` each list, and a frame of the
+-- stack with it, would stay until the last call.
+partial def once(out: ByteBuf, text: Bytes, words: Bytes, n: u64) : ByteBuf uses [Clock]
+  requires n > 0 && n <= 1048576 && byteLen(words) >= n * 16
+  requires byteBufLen(out) >= 8 && byteBufLen(out) <= 1099511627776
+:=
+  let start := Clock.ns();
+  let list := distances(text, words, n);
+  let stop := Clock.ns();
+  let sum := if byteBufLen(list) <= 17592186044416 then added(byteBufBytes(list), 0, 0) else 0;
+  let a := byteBufSet64(out, 0, sum);
+  byteBufPush64(a, Bit.sub(stop, start))
+
 -- Calls distances until its times add up to `limit` nanoseconds. Adds up outside the timed part.
 partial def measure(out: ByteBuf, text: Bytes, words: Bytes, n: u64, limit: u64, spent: u64) : ByteBuf uses [Clock]
   requires n > 0 && n <= 1048576 && byteLen(words) >= n * 16
 :=
   if spent >= limit || byteBufLen(out) < 8 || byteBufLen(out) > 1099511627776 then out else
-  let start := Clock.ns();
-  let list := distances(text, words, n);
-  let stop := Clock.ns();
-  let took := Bit.sub(stop, start);
-  let sum := if byteBufLen(list) <= 17592186044416 then added(byteBufBytes(list), 0, 0) else 0;
-  let a := byteBufSet64(out, 0, sum);
-  measure(byteBufPush64(a, took), text, words, n, limit, Bit.add(spent, took))
+  let next := once(out, text, words, n);
+  let end := byteBufLen(next);
+  if end < 8 || end > 1099511627784 then next else
+  let took := byteBufGet64(next, end / 8 - 1);
+  measure(next, text, words, n, limit, Bit.add(spent, took))
 
 -- From here to `main` all three timed programs are the same: arguments, statistics, output.
 

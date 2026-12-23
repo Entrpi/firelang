@@ -43,9 +43,10 @@ def firec(*args):
     return r.stdout
 
 
-def row(exe, run_ms, warmup_ms, value):
+def row(exe, run_ms, warmup_ms, value, before=None):
     """Runs a program and returns its result. The five numbers before it have to agree."""
-    r = subprocess.run([str(exe), str(run_ms), str(warmup_ms), str(value)], capture_output=True, text=True, timeout=120)
+    r = subprocess.run([str(exe), str(run_ms), str(warmup_ms), str(value)], capture_output=True, text=True, timeout=120,
+                       preexec_fn=before)
     assert r.returncode == 0 and r.stderr == '', (exe.name, value, r.returncode, r.stderr)
     m = re.fullmatch(r'(\d+\.\d{6}),(\d+\.\d{6}),(\d+\.\d{6}),(\d+\.\d{6}),([1-9]\d*),(\d+)\n', r.stdout)
     assert m, (exe.name, value, r.stdout)
@@ -103,6 +104,13 @@ def main():
             path.write_bytes(data)
             assert row(exe['levenshtein'], 1, 0, path) == want, (i, want)
         assert row(exe['levenshtein'], 15, 5, tmp / 'words6') > 0
+
+        # Many calls of a short function: the loop around it must not take more stack for each.
+        import resource  # not on Windows
+        def small_stack():
+            resource.setrlimit(resource.RLIMIT_STACK, (1 << 18, resource.getrlimit(resource.RLIMIT_STACK)[1]))
+        assert row(exe['levenshtein'], 60, 10, tmp / 'words0', small_stack) == 3
+        assert row(exe['fibonacci'], 60, 10, 1, small_stack) == 1
 
         r = subprocess.run([str(exe['hello-world'])], capture_output=True)
         assert (r.returncode, r.stdout, r.stderr) == (0, b'Hello, World!\n', b''), r
