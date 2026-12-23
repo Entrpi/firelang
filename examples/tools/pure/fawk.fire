@@ -8003,18 +8003,9 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
         run(m, k, p)
     else if op = 11 then
       let i := Bit.and(Bit.shr(w, 32), 65535);
-      let more := if i > byteGet64(m, sSplit()) && byteGet64(m, sSplitAll()) = 0 && i < byteGet64(m, sFieldCap()) then
-          let r := splitOn(m, k, i);
-          r
-        else 0;
       let at := Bit.add(byteGet64(m, sFields()), Bit.shl(i, 3));
-      let own := if byteGet64(m, sAssigned()) = 0 then never()
-        else if Bit.sub(i, 1) < byteGet64(m, sSplit()) && byteGet64(m, Bit.and(at, k)) = never() then
-          byteGet64(m, Bit.and(Bit.add(byteGet64(m, sFieldVal()), Bit.shl(i, 3)), k))
-        else if i = 0 && byteGet64(m, sStale()) != 1 then Bit.or(at, 18445055223849287680)
-        else never();
-      if i <= byteGet64(m, sSplit()) && (byteGet64(m, sAssigned()) = 0 || (i != 0 && own = never())) then
-        if Bit.and(w, 65535) = 11 then
+      if byteGet64(m, sAssigned()) = 0 && i <= byteGet64(m, sSplit()) then
+        if extra(w) = 0 then
           let q := byteSet64(m, slotA(w), Bit.or(at, 18445336698825998336));
           run(m, k, Bit.add(pc, 8))
         else
@@ -8026,18 +8017,30 @@ partial def run(m: MutBytes, k: u64, pc: u64) : u64
           else
             let p := fieldOp(m, k, pc, w);
             run(m, k, p)
-      else if own != never() && own >= 18445055223849287680 && extra(w) != 0 then -- print the text assigned to a field or the record
-        let s := byteGet64(m, Bit.and(own, k));
-        let e := Bit.add(byteGet64(m, sOutPos()), spanLen(s));
-        if Bit.add(e, byteGet64(m, sOutSep() - 8 + Bit.and(extra(w), 3) * 16)) <= byteGet64(m, sOutEnd()) then
-          let q := putText(m, k, byteGet64(m, sOutPos()), spanOff(s), Bit.add(spanOff(s), spanLen(s)), Bit.sub(extra(w), 1));
+      else if i > byteGet64(m, sSplit()) && byteGet64(m, sSplitAll()) = 0 && i < byteGet64(m, sFieldCap()) && byteGet64(m, sFsMode()) < 2 then
+        let r := splitOn(m, k, i);
+        run(m, k, pc)
+      else
+        -- The text assigned to a field or the record, or a field as it was read among others assigned.
+        let v := if i > byteGet64(m, sSplit()) then 0
+          else if i = 0 then (if byteGet64(m, sStale()) = 1 then 0 else Bit.or(at, 18445055223849287680))
+          else if byteGet64(m, Bit.and(at, k)) != never() then Bit.or(at, 18445336698825998336)
+          else byteGet64(m, Bit.and(Bit.add(byteGet64(m, sFieldVal()), Bit.shl(i, 3)), k));
+        if v >= 18445055223849287680 && extra(w) != 0 then
+          let s := byteGet64(m, Bit.and(v, k));
+          let e := Bit.add(byteGet64(m, sOutPos()), spanLen(s));
+          if Bit.add(e, byteGet64(m, sOutSep() - 8 + Bit.and(extra(w), 3) * 16)) <= byteGet64(m, sOutEnd()) then
+            let q := putText(m, k, byteGet64(m, sOutPos()), spanOff(s), Bit.add(spanOff(s), spanLen(s)), Bit.sub(extra(w), 1));
+            run(m, k, Bit.add(pc, 8))
+          else
+            let p := fieldOp(m, k, pc, w);
+            run(m, k, p)
+        else if i != 0 && v = Bit.or(at, 18445336698825998336) then
+          let q := byteSet64(m, slotA(w), v);
           run(m, k, Bit.add(pc, 8))
         else
           let p := fieldOp(m, k, pc, w);
           run(m, k, p)
-      else
-        let p := fieldOp(m, k, pc, w);
-        run(m, k, p)
     else
       let v := borrow(byteGet64(m, slotB(w)));
       let q := byteSet64(m, slotA(w), v);
