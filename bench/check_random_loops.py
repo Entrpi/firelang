@@ -102,6 +102,8 @@ FAULTS = [
 SCALES = [
     ('get of a Buffer', 'word_loop', False, 'heapcode.fire', 'xSib(0,false,0,0,1,16,3)', 'xSib(0,false,0,0,1,16,2)'),
     ('set of a Buffer', 'word_loop', False, 'heapcode.fire', 'xSib(0,true,2,0,1,16,3)', 'xSib(0,true,2,0,1,16,2)'),
+    ('get of a Buffer in a loop', 'word_loop', True, 'xloop.fire', 'xSib(0,false,b,c,d,16,3)', 'xSib(0,false,b,c,d,16,2)'),
+    ('set of a Buffer in a loop', 'word_loop', True, 'xloop.fire', 'xSib(0,true,f,c,d,16,3)', 'xSib(0,true,f,c,d,16,2)'),
     ('byteEqual, first slice', 'word_loop', True, 'xbytes.fire', 'xSib(7,false,0,12,f,0,0)', 'xSib(7,false,0,12,f,0,1)'),
     ('byteEqual, second slice', 'word_loop', True, 'xbytes.fire', 'xSib(7,false,10,14,g,0,0)', 'xSib(7,false,10,14,g,0,1)'),
     ('rtByte', 'system_loop', True, 'xloop.fire', 'xSib(7,false,o,br,ir,0,0)', 'xSib(7,false,o,br,ir,0,1)'),
@@ -122,7 +124,7 @@ SCALES = [
     ('packed Floats at a byte offset', 'word_loop', True, 'xloop.fire', 'if byte then 0 else 3', 'if byte then 1 else 3'),
 ]
 # The search in xbytes.fire and lqOp have their mutation in check_byte_masks.py, the two of xlBitEmit theirs in
-# check_loop_registers.py. No program reaches xlHeap: aT refuses the Buffer or View that is its first operand.
+# check_loop_registers.py.
 
 
 def random_loop(seed, loops=True):
@@ -484,8 +486,8 @@ partial def take(m: Buffer, b: Bytes, j: u64) : Buffer :=
   let o := Bit.and(Bit.mul(j, 8), 248);
   let x := if byteLen(b) < 8 || o > byteLen(b) - 8 then 4607182418800017408 else byteGet64(b, o);
   @take(set(m, j, x), b, j + 1)@
-partial def sum(m: Buffer, j: u64, x: u64) : u64 :=
-  if j >= len(m) then (let d := drop(m); x) else
+partial def sum(m: View, j: u64, x: u64) : u64 :=
+  if j >= len(m) then x else
   let y := get(m, j);
   sum(m, j + 1, Bit.xor(Bit.mul(x, 31), y))"""),
 }
@@ -741,7 +743,7 @@ def word_loop(seed, loops=True):
         make, _, _, more = OWNERS[owner]
         size = f'Bit.add({"Bit.mul(Bit.and(n, 63), 2)" if far > 1 else "Bit.and(n, 63)"}, {max(0, most + some([0, 0, 0, 1, -1]))})'
         lead = ''.join(jump(t) if k % 2 else t for k, t in enumerate(more.split('@')))
-        main = f'let m1 := take({make.format(size)}, b, 0);\n  let m2 := go({start});\n  sum(m2, 0, 7)'
+        main = f'let m1 := take({make.format(size)}, b, 0);\n  let m2 := go({start});\n  sum({"borrow(m2)" if owner == "Buffer" else "m2"}, 0, 7)'
     else:
         lead, main = '', f'go({start})'
         if limit:

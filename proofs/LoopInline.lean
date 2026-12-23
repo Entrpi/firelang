@@ -46,6 +46,30 @@ theorem sib_scale8_trunc32_unsound :
     bad ≠ spec := by
   decide
 
+/-! ## 1a. A word of a `Buffer` in a register loop (`xlHeap` in `xloop.fire`)
+
+The handle is the address of the allocation: the length, a second word, then the words themselves. The proof of `get` and
+`set` gives `i < len`. The address is `[handle + i * 8 + 16]`, and the length is read at `[handle]`. -/
+
+/-- The address of word `i` as the instruction computes it, with a SIB scale of `2 ^ k`. -/
+def bufferWord (k : Nat) (handle i : BitVec 64) : BitVec 64 := handle + i <<< k + 16#64
+
+/-- The word lies in the allocation of `16 + 8 * len` bytes and behind the two header words. -/
+theorem bufferWord_sound (handle i : BitVec 64) (len : Nat) (fits : handle.toNat + (16 + 8 * len) ≤ 2 ^ 64)
+    (inBounds : i.toNat < len) :
+    (bufferWord 3 handle i).toNat = handle.toNat + 16 + 8 * i.toNat ∧
+    handle.toNat + 16 ≤ (bufferWord 3 handle i).toNat ∧
+    (bufferWord 3 handle i).toNat + 8 ≤ handle.toNat + (16 + 8 * len) := by
+  have e : (bufferWord 3 handle i).toNat = handle.toNat + 16 + 8 * i.toNat := by
+    simp only [bufferWord, BitVec.toNat_add, BitVec.toNat_shiftLeft, BitVec.toNat_ofNat, Nat.shiftLeft_eq]
+    omega
+  omega
+
+/-- With a scale of 4, word 1 begins in the middle of word 0. -/
+theorem bufferWord_scale4_unsound :
+    (bufferWord 2 0x1000#64 1#64).toNat < (bufferWord 2 0x1000#64 0#64).toNat + 8 := by
+  decide
+
 /-! ## 1b. A constant offset is applied once (`xlDO`/`xlDB` in `xloop.fire`)
 
 An index `i = x + k` may reach an access in two ways: as the parts `x` and `k`, when `k` becomes the
@@ -795,6 +819,8 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``sib_scale8_shl_eq_mul,
     ``sib_scale8_trunc32_unsound,
+    ``bufferWord_sound,
+    ``bufferWord_scale4_unsound,
     ``offset_once_sound,
     ``offset_twice_iff,
     ``offset_twice_unsound,
