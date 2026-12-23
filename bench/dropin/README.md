@@ -45,6 +45,17 @@ Results on `.fire-build/tools` (0 failures across every run; `2,037` cases/seed 
 - `ffd`: `64 real + 180 fuzz = 244` cases/seed (exact match vs `fd -j 1`).
 - `fdu`: `56 real + 210 fuzz = 266` cases/seed (exact match vs `/usr/bin/du` and GNU `du -b` oracle; on cross-directory hardlink trees, non-summary modes assert exact `<size>\t<path>\n` format, directory set, non-hardlink file sizes, single-count hardlink inode dedup, and root `.`/`total` because `readdir` and `fts_read` order differ on which sibling link is credited first).
 
+### Random Programs for `fawk` (`fuzz_fawk.py`)
+
+`fuzz_fawk.py` writes random awk programs with an input for each and compares `fawk` with an awk of the host: `gawk` decides, else `original-awk` (the BSD awk), else `/usr/bin/awk`; the first line of the output says which. Case `I` of seed `S` is always the same one. The docstring has the exact rule for differences that are known between the awks; more than 3 % of these fail the run too. A failing case is made smaller and printed as an entry for `cases` in `test_fawk.py`: when the fault is fixed, put it there.
+
+```sh
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk                         # 4,000 cases, about a minute
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk --cases 50000 --seed 7
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk --kind keys --cases 500 # one kind of programs only
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk --seed 7 --case 4711    # one case again
+```
+
 ## Normalized Benchmark Runner
 
 `bench/dropin/bench_normalized.py` generates **held-out, non-uniform** fixtures on each run (seeded via `--seed`):
