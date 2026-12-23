@@ -429,10 +429,11 @@ def counting(r):
 
 def commands(r):
     """Pipes to and from commands, and system(). What is written to goes to commands that say nothing before the end
-    of their input, since it is chance which of two that run at once is first."""
+    of their input, since it is chance which of two that run at once is first. The output is short, because it goes
+    out in parts when it does not fit the buffer, and these differ in size."""
     status = lambda: r.choice(['0', '1', '3', '42', '127', '255'])
     sinks = r.sample(['sort', 'sort -r', 'sort -n', 'tail -n 2', "sed -n '$p'", 'cat > /dev/null; exit ' + status(), 'cat > /dev/null; echo end; exit ' + status(), 'sort | uniq -c | sort -rn | tail -n 3'], r.randint(1, 3))
-    sources = r.sample(['echo one', "printf 'a b\\\\nc d e\\\\n'", 'echo 5; echo 6; exit ' + status(), 'exit ' + status(), "echo ' x  y '", 'printf last', "printf '\\\\n\\\\nq r\\\\n'", 'yes | head -n 9000'], 2)
+    sources = r.sample(['echo one', "printf 'a b\\\\nc d e\\\\n'", "printf '5\\\\n6\\\\n'; exit " + status(), 'exit ' + status(), "echo ' x  y '", 'printf last', "printf '\\\\n\\\\nq r\\\\n'", 'yes | head -n 40'], 2)
     sink, source = lambda: '"%s"' % r.choice(sinks), lambda: r.choice(['"%s"' % r.choice(sources), '"%s"' % r.choice(sources), '("echo " NR " " %s)' % r.choice(['NF', 'n', '"x"'])])
     value = lambda: r.choice(['$1', '$2', '$0', 'NR', 'n', 'v', '"text"', 'length($0)', '$1 " " NR', 'k'])
     result = (lambda c: 'print "r", %s' % c) if GNU else (lambda c: c)  # the BSD awk of 2020 says 0 for any status

@@ -339,6 +339,54 @@ def commands(candidate, ref_awk, gnu, work, env):
                 yield f'{awk} {flag} {program}: {r!r:.500}', (r.returncode, r.stdout, bool(r.stderr)) == (code, out, code != 0) and not (work / 'o1.txt').exists()
 
 
+# What other awks do differently or not at all: (label, arguments, standard input, exit status, standard output), all of
+# which GNU awk has to do too. A status that is not 0 needs a message on standard error.
+AS_GNU = [
+    ('next in BEGIN', ['BEGIN { next }'], None, 1, ''),
+    ('next in END', ['END { if (NR) while (1) next }'], b'a\n', 1, ''),
+    ('nextfile in BEGIN', ['BEGIN { nextfile } { print }'], b'a\n', 1, ''),
+    ('next in a function called from BEGIN', ['function f() { next } BEGIN { print "a"; f(); print "b" } { print }'], b'a\n', 2, 'a\n'),
+    ('next in a function called from END', ['function f() { next } { if (NR == 1) f(); print } END { print "e"; f() }'], b'a\nb\n', 2, 'b\ne\n'),
+    ('nextfile in a function', ['function f() { nextfile } BEGIN { print "b" } FNR == 2 { f() } { print FILENAME, $1 } END { print NR; f() }', 'file1.txt', 'file2.txt'], None, 2,
+     'b\nfile1.txt alpha\nfile2.txt epsilon\n4\n'),
+    ('exit in BEGIN, and next afterwards', ['function f() { next } BEGIN { exit 3 } { f() } END { print "e" }'], b'a\n', 3, 'e\n'),
+    ('letters for the size', ['BEGIN { printf "%hd|%ld|%Ld|%lhd|%hld|%zd|%jd|%td|%5ld|%lld|%hhd|%lf\\n", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }'], None, 0, '1|2|3|4|5|6|7|8|    9|%lld|%hhd|10.000000\n'),
+    ('a negative precision', ['BEGIN { printf "%.-1d|%.-12f|%5.-s|%.*d\\n", 65, 2.5, "abc", -3, 7 }'], None, 0, '65|2.500000|  abc|7\n'),
+    ('a parenthesis that closes nothing', ['{ print match($0, /b)/), match($0, ")|x"), sub(/(a)b)+/, "[&]"), $0 }', '-'], b'ab))c\nab\n', 0, '2 3 1 [ab))]c\n0 0 0 ab\n'),
+    ('a range that runs backwards', ['/[z-a]/'], b'a\n', 1, ''),
+    ('a range that runs backwards, made while running', ['{ print 1; print $0 ~ "[b-a]" }'], b'a\n', 2, '1\n'),
+    ('delete(a)', ['BEGIN { split("a b c", a); delete(a); print length(a); a[1]; delete (a); print length(a) }'], None, 0, '0\n0\n'),
+    ('-v with a line that goes on', ['-v', 'x=a\\\nb\\\\\\n', 'BEGIN { print x "." }'], None, 0, 'ab\\\n.\n'),
+    ('-v with a word of the language', ['-v', 'if=1', 'BEGIN { print 1 }'], None, 2, ''),
+    ('-v with a function of awk', ['-v', 'length=1', 'BEGIN { print 1 }'], None, 2, ''),
+    ('-v with an array', ['-v', 'a=1', 'BEGIN { a[1] = 1; print 1 }'], None, 2, ''),
+    ('an operand that assigns to a word of the language', ['{ print }', 'file1.txt', 'while=1'], None, 2, 'alpha 10 2.5\nbeta -3.5 4\ngamma nonnum -1.25\ndelta 0 100\n'),
+    ('an operand that assigns to a function', ['function f() { } { print }', 'f=1'], b'a\n', 2, ''),
+    ('an operand that assigns to an array', ['{ a[NR] = $1 } END { print a[1] }', 'a=1'], b'a\n', 2, ''),
+    ('OFMT and CONVFMT with other text', ['BEGIN { OFMT = "<%.2f%%>"; CONVFMT = "%%%d%%"; x = 3.14159; print x, x "", 7, 7 "" }'], None, 0, '<3.14%> %3% 7 7\n'),
+    ('OFMT without a number', ['BEGIN { x = 2.5; OFMT = "%s"; print x; OFMT = "[%6s]"; print x; OFMT = "[%.2s]"; print x; OFMT = "%c"; print x + 63; OFMT = "no"; print x; OFMT = "100%"; print x; OFMT = "%z"; print x; OFMT = ""; print x; OFMT = "%d"; print x }'],
+     None, 0, '2.5\n[   2.5]\n[2.]\nA\nno\n100%\n%z\n\n2\n'),
+    ('NF below 0', ['{ print; NF = -1; print "no" }'], b'a b\n', 2, 'a b\n'),
+    ('RLENGTH before a match', ['BEGIN { print RSTART, RLENGTH; match("abc", /x/); print RSTART, RLENGTH }'], None, 0, '0 0\n0 -1\n'),
+    ('a parameter with the name of the function', ['function f(f) { return f } BEGIN { print f(1) }'], None, 1, ''),
+    ('a parameter with the name of a special variable', ['function f(NR) { return NR } BEGIN { print f(1) }'], None, 1, ''),
+    ('index with a regular expression', ['BEGIN { print index("foo", /o/) }'], None, 2, ''),
+    *((f'an assignment inside {what}', [f'BEGIN {{ x = 3; print ({text}) }}'], None, 1, '') for what, text in [
+        ('a concatenation', '1 x = 5'), ('a concatenation with a field', '1 $1 = 5'), ('a sum', '1 + x = 5'), ('a sum, with an operator', '2 * x += 5'),
+        ('a sign', '-x = 5'), ('a negation', '!x = 5'), ('a power', '2 ^ x = 5')]),
+    ('assignments to the right of what binds less', ['BEGIN { print (1 && x = 5), x; print (0 || x = 0), x; print ("a" ~ x = "a"), x; print (4 < x = 5), x; print (1 ? x = 6 : y = 7), x; print -(x = 2), 1 (x = 3), !(x = 0) }'], None, 0,
+     '1 5\n0 0\n1 a\n1 5\n6 6\n-2 13 1\n'),
+    ('an array used as a scalar', ['BEGIN { x["a"] = 1; x = 2 }'], None, 2, ''),
+    ('a scalar used as an array', ['BEGIN { f = 1; f[1] = 2 }'], None, 2, ''),
+    ('long options', ['--field-separator=:', '--assign', 'x=1', '--assign=y=2', '--source', '{ print $2, x, y }', '--re-interval', '--', 'colon.txt'], None, 0, 'b 1 2\ne 1 2\n'),
+    ('long options, shortened', ['--fie', ':', '--as=x=1', '--fil=second.awk', '--sou={ print x }', 'colon.txt'], None, 0, 'c\n1\nf\n1\n'),
+    ('a long option that could be two', ['--no', '{ print }'], b'a\n', 1, ''),
+    ('a long option without its operand', ['--file'], None, 1, ''),
+    ('options without an operand in one word', ['-bOrSF:', '{ print $2 }', 'colon.txt'], None, 0, 'b\ne\n'),
+    ('-e and -f together', ['-e', 'BEGIN { x = 7 }', '-f', 'second.awk', '-e', '{ print x }', '-F:', 'colon.txt'], None, 0, 'c\n7\nf\n7\n'),
+]
+
+
 def run_suite(candidate, ref_awk):
     global LIMIT
     failures, extra = [], 0
@@ -874,6 +922,15 @@ def run_suite(candidate, ref_awk):
         ]:
             extra += 1
             check(label, args, None, 0, out.encode())
+
+        (work / 'colon.txt').write_text('a:b:c\nd:e:f\n')
+        (work / 'second.awk').write_text('BEGIN { FS = ":" }\n{ print $3 }')
+        for label, args, stdin_data, code, out in AS_GNU:
+            extra += 1
+            for awk in [ref_awk] * gnu + [candidate]:
+                r = run_tool(awk, args, work, env, stdin_data)
+                if (r.returncode, r.stdout, bool(r.stderr)) != (code, out.encode(), code != 0 and code != 3):
+                    failures.append(f'as GNU awk: {label}: {args!r}\n  expected {code}, {out!r}\n  {awk} gives {r.returncode}, {r.stdout!r:.300}, {r.stderr!r:.200}')
 
         for label, ok in streams(candidate, work, env):
             extra += 1
