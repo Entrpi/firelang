@@ -13,7 +13,7 @@ import Lean.Util.CollectAxioms
 --     its target when the target is the next instruction;
 --   * a back edge: `cgStart` records the head of a function that calls itself last;
 --   * a call, which writes many registers. One that waits for its address must not look like a
---     branch, so `cgLink` emits the call instruction at once;
+--     branch, so `cgLink` and `callSlot` emit the call instruction at once;
 --   * a store through a pointer, also a pair, unless its base is the stack pointer: it could
 --     reach the frame, and the offset in it says nothing about the slot;
 --   * anything else that writes more than one register or that `insKind` does not know.

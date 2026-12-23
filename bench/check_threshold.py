@@ -1,10 +1,14 @@
-"""Exercise optimized and fallback Fire threshold trees through native #eval."""
+"""Exercise optimized and fallback Fire threshold trees through native #eval.
+
+On Linux the macOS ARM64 object runs in qemu, with its one system call, write, replaced by that of Linux.
+"""
 import argparse
 from bisect import bisect_right
 import json
 from pathlib import Path
 import platform
 import random
+import shutil
 import struct
 import subprocess as sp
 import tempfile
@@ -74,12 +78,59 @@ def programs():
 
 
 def compile_source(compiler, source):
-    return sp.check_output([compiler], input=source.encode(), timeout=30)
+    return sp.check_output([compiler, '--macos-arm64'], input=source.encode(), timeout=30)
+
+
+def linker():
+    """How to make a program of an object: a function of the object and the program's path."""
+    if platform.system() == 'Darwin' and platform.machine() == 'arm64':
+        def link(obj, exe):
+            path = exe.with_suffix('.o')
+            path.write_bytes(obj)
+            sp.run(['xcrun', 'clang', path, '-o', exe], check=True, timeout=20)
+            return [exe]
+        return link
+    gcc = next(filter(None, map(shutil.which, ('aarch64-linux-gnu-gcc', 'gcc' if platform.machine() == 'aarch64' else ''))), None)
+    qemu = [] if platform.machine() == 'aarch64' else [shutil.which('qemu-aarch64-static') or shutil.which('qemu-aarch64')]
+    if platform.system() != 'Linux' or not gcc or None in qemu:
+        return None
+
+    def link(obj, exe):
+        size, base = struct.unpack_from('<QI', obj, 144)
+        text = obj[base:base+size]
+        # mov x16,#4; svc #0x80; b.cs error  ->  mov x8,#64; svc #0; and a branch on a negative result
+        old = struct.pack('<II', 0xd2800090, 0xd4001001)
+        at = text.find(old)
+        if at < 0 or text.count(old) != 1 or text[at+11] != 0x54 or text[at+8] & 31 != 2:
+            raise AssertionError('Expected one write, followed by b.cs')
+        far = struct.unpack_from('<I', text, at+8)[0] >> 5 & 0x3fff
+        new = struct.pack('<III', 0xd2800808, 0xd4000001, 0xb7f80000 | far << 5)
+        code, asm = exe.with_suffix('.bin'), exe.with_suffix('.s')
+        code.write_bytes(text[:at] + new + text[at+12:])
+        # The object defines _main last.
+        symbols, count, strings = struct.unpack_from('<III', obj, next(
+            p for p in commands(obj) if struct.unpack_from('<I', obj, p)[0] == 2) + 8)
+        main = next(value for name, value in (struct.unpack_from('<I4xQ', obj, symbols + 16 * i) for i in range(count))
+                    if obj[strings + name:].startswith(b'_main\0'))
+        asm.write_text(f'.text\n.globl main\n.set main, code + {main}\n.type main, %function\n.p2align 4\n'
+                       f'code: .incbin "{code}"\n.section .note.GNU-stack,"",%progbits\n')
+        sp.run([gcc, '-static', asm, '-o', exe], check=True, timeout=60)
+        return [*qemu, exe]
+    return link
+
+
+def commands(obj):
+    """Where the load commands of a Mach-O object are."""
+    at = 32
+    for _ in range(struct.unpack_from('<I', obj, 16)[0]):
+        yield at
+        at += struct.unpack_from('<I', obj, at + 4)[0]
 
 
 def check(compiler=ROOT/'.fire-build/firec', baseline=None):
-    if platform.system() != 'Darwin' or platform.machine() != 'arm64':
-        raise RuntimeError('Native threshold tests require Apple silicon macOS')
+    link = linker()
+    if not link:
+        raise RuntimeError('Threshold tests need Apple silicon macOS, or Linux with an ARM64 compiler and qemu')
     rng = random.Random(312)
     optimized, fallback, offsets = [], [], set()
     total = 0
@@ -104,10 +155,7 @@ def check(compiler=ROOT/'.fire-build/firec', baseline=None):
                 fallback.append(name)
                 if baseline is not None and obj != compile_source(baseline, source):
                     raise AssertionError(f'{name}: nonmatching compiler output changed')
-            path, exe = directory/'case.o', directory/'case'
-            path.write_bytes(obj)
-            sp.run(['xcrun', 'clang', path, '-o', exe], check=True, timeout=20)
-            rows = sp.check_output([exe], text=True, timeout=5).splitlines()
+            rows = sp.check_output(link(obj, directory/'case'), text=True, timeout=60).splitlines()
             if len(rows) != len(inputs):
                 raise AssertionError(f'{name}: unexpected line count')
             for x, row in zip(inputs, rows):

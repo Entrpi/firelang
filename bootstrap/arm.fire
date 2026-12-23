@@ -22,7 +22,9 @@ partial def wordAt(a:u64):u64:=if a>=pc()then 0 else let f:=cell(251)+4*a;rtHalf
 partial def brSlot(c:u64):u64:=let a:=pc()-1;let w:=wordAt(a);if c<1409286160&&c%8<2&&w/1024=3948544&&w%32=31&&pc()!=cell(209)then a else emit(0)
 partial def brTo(a:u64,c:u64,t:u64):u64:=let w:=wordAt(a);patch(a,(t-a)%524288*32+(if w=0 then c else w/32%32+(if c%16=1||c%16=8 then 3036676096 else 3019898880)))
 partial def condHere(a:u64,b:u64):u64:=brTo(a,1409286144+b,pc())
-partial def armCall(a:u64,b:u64):u64:=armBranch(a,b,2483027968)
+-- The place of a call whose target comes later holds a call, as slotReg reads 0 as a branch.
+partial def callSlot():u64:=emit(2483027968)
+partial def armCall(a:u64,b:u64):u64:=if wordAt(a)!=2483027968 then aC(0,"not a call")else armBranch(a,b,2483027968)
 partial def zeroHere(a:u64,b:bool):u64:=if pc()-a>=262144 then aC(0,"conditional branch out of range")else patch(a,(if b then 3036676105 else 3019898889)+(pc()-a)*32)
 -- What an instruction can change: 0 nothing (a branch forward, or a place for one), 1 one general
 -- register, 2 the vector register or the general one that it names, 3 more or something else.
