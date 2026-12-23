@@ -6494,9 +6494,10 @@ partial def exitOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
 -- ---------------------------------------------------------------------------------------------
 
 -- Input streams are [next][name][fd][buffer][capacity][position][end][at end of file][scan
--- position]; output streams [next][name][fd][buffer][position][end][1 if never buffered]. The
--- selected ones are kept in sIn* and sOut*. fd is never() while a stream is not open.
-def sOpenErr() : u64 := 1184 -- set by drive when the stream in sArg could not be opened
+-- position]; output streams [next][name][fd][buffer][position][end][1 if never buffered][1 if
+-- parked]. The selected ones are kept in sIn* and sOut*. fd is never() while a stream is not open, or
+-- parked: closed for now to free its descriptor, and to be opened again to append.
+def sOpenErr() : u64 := 1184 -- set by drive when the stream in sArg could not be opened or read
 def sFinished() : u64 := 1192 -- set by drive when the rerun instruction's outside work is done
 def sNow() : u64 := 1200     -- clock for srand()
 
@@ -6560,13 +6561,13 @@ partial def redirectOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
   if !spare(m, k, Bit.shl(spanLen(name), 1)) then stop(m, k, pc, exitGrow())
   else if extra(w) = 2 then fail(m, k, pc, lit("output pipes are not available"))
   else if spanLen(name) = 0 then fail(m, k, pc, lit("expression for output redirection has null string value"))
-  else if spanIs(m, k, name, lit("/dev/stdout"), 0) then Bit.add(pc, 8)
+  else if spanIs(m, k, name, lit("/dev/stdout"), 0) || spanIs(m, k, name, lit("-"), 0) then Bit.add(pc, 8)
   else
     let s := streamFor(m, k, sOutputs(), name);
     let q0 := byteSet64(m, sArg(), s);
     if byteGet64(m, sOpenErr()) = 1 then fail(m, k, pc, lit("cannot open file for output"))
     else if ld(m, k, Bit.add(s, 16)) = never() then
-      let q1 := byteSet64(m, sErrArg(), extra(w));
+      let q1 := byteSet64(m, sErrArg(), Bit.or(extra(w), ld(m, k, Bit.add(s, 56))));
       stop(m, k, pc, exitOpenOut())
     else
       let q2 := selectOut(m, k, s);
@@ -6640,9 +6641,9 @@ partial def closeOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
 :=
   let name := textOf(m, k, byteGet64(m, slotB(w)), sNumBuf());
   let out := findStream(m, k, byteGet64(m, sOutputs()), name);
-  let isOut := out != 0 && ld(m, k, Bit.add(out, 16)) != never();
+  let isOut := out != 0 && (ld(m, k, Bit.add(out, 16)) != never() || ld(m, k, Bit.add(out, 56)) = 1);
   let s := if isOut then out else findStream(m, k, byteGet64(m, sInputs()), name);
-  let isOpen := s != 0 && ld(m, k, Bit.add(s, 16)) != never();
+  let isOpen := isOut || (s != 0 && ld(m, k, Bit.add(s, 16)) != never());
   if isOpen then
     if !isOut && detachFrom(m, k, s) = 0 then stop(m, k, pc, exitGrow()) else
     let q0 := byteSet64(m, sArg(), s);
@@ -7522,8 +7523,10 @@ def sFsOpt() : u64 := 1232   -- operand of -F, or 0
 def sArgFirst() : u64 := 1240 -- first command line operand
 def sArgNext() : u64 := 1248 -- next element of ARGV to look at
 def sSawFile() : u64 := 1256 -- 1 once an input file was named
-def sSoftErr() : u64 := 1264 -- 1 after an unreadable input file: the exit status becomes 2
+def sIoErr() : u64 := 1264  -- 1 after a failed write, 2 after a failed read: the program ends
 def sTty() : u64 := 1272     -- 1 when stdout is a terminal
+def sOpened() : u64 := 1288  -- what openFile opened
+def sParked() : u64 := 1296  -- 1 once an output stream has been parked
 def sBadOpt() : u64 := 1280  -- message about the command line, a span
 
 def inputSize() : u64 := 131072
@@ -7841,7 +7844,7 @@ partial def readSome(fd: u64, b: MutBytes) : u64 uses [Io] :=
 partial def writeSpan(mem: ByteBuf, lo: u64, hi: u64, fd: u64) : ByteBuf uses [Io] :=
   if lo >= hi || hi > byteBufLen(mem) then mem else
   let n := writeSome(fd, byteBufSlice(mem, lo, hi));
-  if n = 0 || n > hi - lo then setWord(mem, sSoftErr(), 1) else writeSpan(mem, lo + n, hi, fd)
+  if n = 0 || n > hi - lo then setWord(mem, sIoErr(), 1) else writeSpan(mem, lo + n, hi, fd)
 
 partial def say(b: Bytes) : u64 uses [Io] := writeSome(2, b)
 
@@ -7850,26 +7853,49 @@ partial def complain(mem: ByteBuf, text: Bytes, name: u64) : ByteBuf uses [Io] :
   let q0 := say(lit("fawk: "));
   let q1 := say(text);
   let q2 := if name = 0 then 0 else say(lit(": "));
-  let shown := writeSpan(mem, spanOff(name), Bit.add(spanOff(name), spanLen(name)), 2);
-  let q3 := say(lit("\n"));
-  shown
+  let lo := spanOff(name);
+  let hi := Bit.add(lo, spanLen(name));
+  let q3 := if name != 0 && lo <= hi && hi <= byteBufLen(mem) then say(byteBufSlice(mem, lo, hi)) else 0;
+  let q4 := say(lit("\n"));
+  mem
 
+def noFd() : u64 := 18446744073709551614 -- what openPath returns when there may be no descriptor left
+
+-- Descriptor of a file, or never() or noFd(). Files never get the numbers of the standard streams, not
+-- even if those are closed; the runtime does not close such a descriptor, so it stays open.
 partial def openPath(path: Bytes, flags: u64) : u64 uses [Io] :=
-  try Io.open(path, flags, 438)
-  catch Io.Missing then never()
-  catch Io.Denied then never()
-  catch Io.Invalid then never()
-  catch Io.Failure then never()
+  let fd := try Io.open(path, flags, 438)
+    catch Io.Missing then never()
+    catch Io.Denied then never()
+    catch Io.Invalid then never()
+    catch Io.Failure then noFd();
+  if fd > 2 then fd else openPath(path, flags)
 
 partial def closeFd(fd: u64) : u64 uses [Io] :=
   if fd <= 2 || fd > 2147483647 then 0 else
   try Io.close(fd) catch Io.Invalid then 0 catch Io.Failure then 0
 
+-- File type of a descriptor, 4 for a directory; 0 if it has none.
+partial def fileType(fd: u64) : u64 uses [Io] :=
+  let st := statNew();
+  let rc := try Io.fstat(fd, mutStat(st)) catch Io.Invalid then 1 catch Io.Failure then 1;
+  if rc != 0 then 0 else statKind(st)
+
+-- The selected input cannot be read. For getline that is a result, each time; a directory among the
+-- operands is skipped, and anything else ends the program.
+partial def unreadable(mem: ByteBuf, fd: u64) : ByteBuf uses [Io] :=
+  if word(byteBufBytes(mem), sInCur()) != word(byteBufBytes(mem), sMainIn()) then setWord(mem, sOpenErr(), 1) else
+  let ended := setWord(mem, sInEof(), 1);
+  if fileType(fd) = 4 then
+    let name := word(byteBufBytes(ended), Bit.and(word(byteBufBytes(ended), slotFilename() * 8), 281474976710655));
+    complain(ended, lit("warning: skipping a directory"), name)
+  else setWord(complain(ended, lit("fatal: error reading input"), 0), sIoErr(), 2)
+
 -- Appends up to hi - lo bytes from fd to the selected input buffer, or marks its end.
 partial def fill(mem: ByteBuf, lo: u64, hi: u64, fd: u64) : ByteBuf uses [Io] :=
   if lo >= hi || hi > byteBufLen(mem) then setWord(mem, sInEof(), 1) else
   let n := readSome(fd, byteBufMut(mem, lo, hi));
-  if n = never() then setWord(complain(setWord(mem, sSoftErr(), 1), lit("error reading input"), 0), sInEof(), 1)
+  if n = never() then unreadable(mem, fd)
   else if n = 0 then setWord(mem, sInEof(), 1)
   else setWord(mem, sInEnd(), Bit.add(lo, n))
 
@@ -8090,25 +8116,72 @@ partial def detach(m: MutBytes, k: u64, s: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let q0 := release(m, k, ld(m, k, Bit.add(s, 24)));
+  let q1 := st(m, k, Bit.add(s, 24), 0);
+  let q2 := st(m, k, Bit.add(s, 56), 0);
   st(m, k, Bit.add(s, 16), never())
+
+-- Writes out and closes the files among the output streams from s on until they are used again. Sets
+-- sParked if there were any.
+partial def park(mem: ByteBuf, k: u64, s: u64) : ByteBuf uses [Io] :=
+  if s = 0 || !okMem(byteBufLen(mem), k) then mem else
+  let fd := word(byteBufBytes(mem), Bit.add(s, 16));
+  let after := word(byteBufBytes(mem), s);
+  if fd <= 2 || fd = never() then park(mem, k, after) else
+  let t := takeOutput(byteBufMutBytes(mem), k, s);
+  let done := writeSpan(mem, spanOff(t), Bit.add(spanOff(t), spanLen(t)), fd);
+  let c := closeFd(fd);
+  if !okMem(byteBufLen(done), k) then done else
+  let q0 := detach(byteBufMutBytes(done), k, s);
+  let q1 := st(byteBufMutBytes(done), k, Bit.add(s, 56), 1);
+  park(setWord(done, sParked(), 1), k, after)
 
 partial def sameBytes(a: Bytes, b: Bytes, i: u64) : bool :=
   if byteLen(a) != byteLen(b) then false else
   if i >= byteLen(a) || i >= byteLen(b) then true else
   if byteGet(a, i) != byteGet(b, i) then false else sameBytes(a, b, i + 1)
 
--- 1, 2 and 3 for the names of the standard streams, else 0.
-partial def standard(b: Bytes) : u64 :=
-  if sameBytes(b, lit("-"), 0) || sameBytes(b, lit("/dev/stdin"), 0) then 1
-  else if sameBytes(b, lit("/dev/stdout"), 0) then 2 else if sameBytes(b, lit("/dev/stderr"), 0) then 3 else 0
+-- The number in b from place i on, never() if there is none.
+partial def numberIn(b: Bytes, i: u64, n: u64) : u64 :=
+  if i >= byteLen(b) || i > 16 then n else
+  let c := byteGet(b, i);
+  if !isDigit(c) then never() else numberIn(b, i + 1, Bit.add(Bit.mul(if n = never() then 0 else n, 10), Bit.sub(c, 48)))
 
-partial def openInput(path: Bytes) : u64 uses [Io] := if standard(path) = 1 then 0 else openPath(path, Io.O_RDONLY)
+partial def startsWith(b: Bytes, text: Bytes, i: u64) : bool :=
+  if i >= byteLen(text) then true else
+  if i >= byteLen(b) then false else
+  if byteGet(b, i) != byteGet(text, i) then false else startsWith(b, text, i + 1)
+
+-- Descriptor that a file name stands for, never() if it names a file. Opening the file /dev/fd/1 instead
+-- would truncate what stdout goes to.
+partial def standard(b: Bytes) : u64 :=
+  if sameBytes(b, lit("-"), 0) || sameBytes(b, lit("/dev/stdin"), 0) then 0
+  else if sameBytes(b, lit("/dev/stdout"), 0) then 1 else if sameBytes(b, lit("/dev/stderr"), 0) then 2
+  else if startsWith(b, lit("/dev/fd/"), 0) then numberIn(b, 8, never()) else never()
+
+-- Leaves the descriptor of the file `name` in sOpened, or never(). For want of descriptors it parks the
+-- output streams and tries again.
+partial def openFile(mem: ByteBuf, k: u64, name: u64, flags: u64) : ByteBuf uses [Io] :=
+  let lo := spanOff(name);
+  let hi := Bit.add(lo, spanLen(name));
+  if lo > hi || hi > byteBufLen(mem) then setWord(mem, sOpened(), never()) else
+  let known := standard(byteBufSlice(mem, lo, hi));
+  let fd := if known != never() then known else openPath(byteBufSlice(mem, lo, hi), flags);
+  if fd != noFd() then setWord(mem, sOpened(), fd) else
+  let list := word(byteBufBytes(mem), sOutputs());
+  let fewer := park(setWord(mem, sParked(), 0), k, list);
+  if word(byteBufBytes(fewer), sParked()) = 0 then setWord(fewer, sOpened(), never()) else openFile(fewer, k, name, flags)
+
+partial def openInput(path: Bytes) : u64 uses [Io] :=
+  let known := standard(path);
+  if known != never() then known else openPath(path, Io.O_RDONLY)
+
+partial def exists(path: Bytes) : u64 uses [Io] :=
+  let st := statNew();
+  let rc := try Io.lstat(path, mutStat(st)) catch Io.Missing then 1 catch Io.Denied then 1 catch Io.Invalid then 1 catch Io.Failure then 1;
+  if rc = 0 then 1 else 0
 
 -- Whether the kernel has /proc, which tells Linux from the BSDs and macOS.
-partial def hasProc() : bool uses [Io] :=
-  let fd := openPath(lit("/proc/self/stat"), Io.O_RDONLY);
-  let q := closeFd(fd);
-  fd != never()
+partial def hasProc() : bool uses [Io] := exists(lit("/proc/self/stat")) = 1
 
 -- The awks of Linux call standard input "-", those of the BSDs leave FILENAME empty.
 partial def nameStdin(m: MutBytes, k: u64) : u64
@@ -8119,9 +8192,28 @@ partial def nameStdin(m: MutBytes, k: u64) : u64
 
 partial def discard(mem: ByteBuf) : u64 := 0
 
+-- Writes out all there is at the end of the program and returns its exit status. A failure on stdout
+-- that nothing depends on any more is 1 to gawk and 2 to the awk of the BSDs and macOS.
+partial def finishRun(mem: ByteBuf, k: u64) : u64 uses [Io] :=
+  let code := word(byteBufBytes(mem), sExitCode());
+  let out := word(byteBufBytes(mem), sStdout());
+  let list := word(byteBufBytes(mem), sOutputs());
+  let first := flushFrom(mem, k, out);
+  let early := word(byteBufBytes(first), sIoErr());
+  let last := flushFrom(first, k, list);
+  let failed := word(byteBufBytes(last), sIoErr());
+  let shown := if failed = 0 then last else complain(last, lit("error writing output"), 0);
+  let gone := discard(shown);
+  if failed = 0 then code else if early = 0 then 2 else if code != 0 then code else if hasProc() then 1 else 2
+
 -- Runs the program: the interpreter until it needs something, then that, until it is done.
 partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
   if !okMem(byteBufLen(mem), k) then (let gone := discard(mem); 2) else
+  let failed := word(byteBufBytes(mem), sIoErr());
+  if failed != 0 then
+    let gone := flushAll(if failed = 1 then complain(mem, lit("fatal: error writing output"), 0) else mem, k);
+    2
+  else
   let start := word(byteBufBytes(mem), sPc());
   let q := run(byteBufMutBytes(mem), k, start);
   let why := word(byteBufBytes(mem), sWhy());
@@ -8157,28 +8249,24 @@ partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
   else if why = exitNextFile() then
     let old := closeFd(word(byteBufBytes(mem), sInFd()));
     let name := nextInput(byteBufMutBytes(mem), k);
-    let lo := spanOff(name);
-    let hi := Bit.add(lo, spanLen(name));
-    let fd := if name = 0 then never() else if name = 1 then 0
-      else if lo <= hi && hi <= byteBufLen(mem) then openInput(byteBufSlice(mem, lo, hi)) else never();
-    if name > 1 && fd = never() then
-      let gone := complain(flushAll(mem, k), lit("fatal: cannot open file for reading"), name);
+    let next := if name <= 1 then setWord(mem, sOpened(), if name = 0 then never() else 0) else openFile(mem, k, name, Io.O_RDONLY);
+    let fd := word(byteBufBytes(next), sOpened());
+    if (name > 1 && fd = never()) || !okMem(byteBufLen(next), k) then
+      let gone := complain(flushAll(next, k), lit("fatal: cannot open file for reading"), name);
       2
     else
-      let named := if name = 1 && hasProc() then nameStdin(byteBufMutBytes(mem), k) else 0;
-      let w := startFile(byteBufMutBytes(mem), k, fd);
-      drive(mem, k)
+      let named := if name = 1 && hasProc() then nameStdin(byteBufMutBytes(next), k) else 0;
+      let w := startFile(byteBufMutBytes(next), k, fd);
+      drive(next, k)
   else if why = exitOpenIn() || why = exitOpenOut() then
     let name := word(byteBufBytes(mem), Bit.add(s, 8));
-    let lo := spanOff(name);
-    let hi := Bit.add(lo, spanLen(name));
-    let flags := Io.O_WRONLY + Io.O_CREAT + (if word(byteBufBytes(mem), sErrArg()) = 0 then Io.O_TRUNC else Io.O_APPEND);
-    let known := if lo <= hi && hi <= byteBufLen(mem) then standard(byteBufSlice(mem, lo, hi)) else 0;
-    let fd := if !(lo <= hi && hi <= byteBufLen(mem)) then never()
-      else if why = exitOpenIn() then openInput(byteBufSlice(mem, lo, hi))
-      else if known = 3 then 2 else openPath(byteBufSlice(mem, lo, hi), flags);
-    let w := attach(byteBufMutBytes(mem), k, s, fd, why = exitOpenOut(), if known = 3 then 1 else 0);
-    drive(mem, k)
+    let flags := if why = exitOpenIn() then Io.O_RDONLY
+      else Io.O_WRONLY + Io.O_CREAT + (if word(byteBufBytes(mem), sErrArg()) = 0 then Io.O_TRUNC else Io.O_APPEND);
+    let next := openFile(mem, k, name, flags);
+    if !okMem(byteBufLen(next), k) then (let gone := discard(next); 2) else
+    let fd := word(byteBufBytes(next), sOpened());
+    let w := attach(byteBufMutBytes(next), k, s, fd, why = exitOpenOut(), if fd = 2 then 1 else 0);
+    drive(next, k)
   else if why = exitClose() then
     let isOut := word(byteBufBytes(mem), sErrArg()) = 1;
     let t := if isOut then takeOutput(byteBufMutBytes(mem), k, s) else 0;
@@ -8195,10 +8283,7 @@ partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
     let text := word(byteBufBytes(out), sErrText());
     let shown := complain(out, lit("fatal"), text);
     2
-  else
-    let out := flushAll(mem, k);
-    let code := word(byteBufBytes(out), sExitCode());
-    if code = 0 && word(byteBufBytes(out), sSoftErr()) = 1 then 2 else code
+  else finishRun(mem, k)
 
 -- ---------------------------------------------------------------------------------------------
 -- Command line
@@ -8211,7 +8296,7 @@ partial def readProgram(mem: ByteBuf, fd: u64) : ByteBuf uses [Io] :=
   let prog := word(byteBufBytes(mem), sProg());
   let lo := Bit.add(spanOff(prog), spanLen(prog));
   let hi := Bit.add(spanOff(prog), maxProgram());
-  if lo >= hi || hi > byteBufLen(mem) then setWord(mem, sSoftErr(), 1) else
+  if lo >= hi || hi > byteBufLen(mem) then setWord(mem, sBadOpt(), 1) else
   let n := readSome(fd, byteBufMut(mem, lo, hi));
   if n = 0 || n = never() then mem else readProgram(setWord(mem, sProg(), Bit.add(prog, n)), fd)
 
@@ -8257,7 +8342,7 @@ partial def classify(a: Bytes) : u64 :=
 
 partial def loadProgramFile(mem: ByteBuf, path: Bytes) : ByteBuf uses [Io] :=
   let fd := openInput(path);
-  if fd = never() then setWord(mem, sBadOpt(), 1) else
+  if fd >= noFd() then setWord(mem, sBadOpt(), 1) else
   let full := readProgram(mem, fd);
   let c := closeFd(fd);
   full
@@ -8353,8 +8438,8 @@ partial def launch(k: u64) : u64 uses [Cli, Io] :=
   let opened := options(mem, k, 1, 0);
   let bad := word(byteBufBytes(opened), sBadOpt());
   if bad = 2 then (let q2 := writeSome(1, lit("fawk (Fire) 1.0\n")); discard(opened))
-  else if bad = 1 then (let q3 := complain(opened, lit("cannot open program file"), 0); 2)
-  else if bad != 0 then (let q4 := complain(opened, lit("error"), bad); 2)
+  else if bad = 1 then (let q3 := complain(opened, lit("cannot read program file"), 0); 2)
+  else if bad != 0 then (let q4 := complain(opened, lit("error"), bad); 1)
   else if !okMem(byteBufLen(opened), k) then (let gone := discard(opened); 2) else
   let ok := compile(byteBufMutBytes(opened), k);
   let first := word(byteBufBytes(opened), sArgFirst());
