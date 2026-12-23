@@ -7769,6 +7769,32 @@ partial def digestNuls(a: MutBytes, io: ByteBuf, c: Atomics, from: u64, lo: u64,
   let i3 := foundNul(a, i2, z, stop);
   if byteGet64(a, F_STOP()) != 0 then i3 else searchBinary(a, i3, c, if start > z || start < lo then lo else start, stop)
 
+-- Does only the first selected line matter, and does it not matter whether the file is binary? Lines with NUL bytes
+-- are then the only ones to look at twice, and nothing after a match is needed.
+def firstOnly(a: MutBytes) : bool
+  requires byteLen(a) >= AR()
+:= byteGet64(a, O_FIRST()) != 0 && byteGet64(a, O_BINARY()) = 0 && byteGet64(a, F_LEFT()) != 0
+
+-- `seek` has found a match in the line at F_POS. If the line has NUL bytes they end lines, too, and the match may
+-- be gone: then go on behind it.
+partial def lineCounts(a: MutBytes, io: ByteBuf, lo: u64, hi: u64) : ByteBuf
+  requires byteLen(a) >= AR()
+:=
+  let eol := byteGet64(a, O_EOL());
+  let pos := byteGet64(a, F_POS());
+  if hi > byteBufLen(io) || pos >= hi then io else
+  let le := Bit.add(byteFind(byteBufBytes(io), pos, hi, eol), 1);
+  let z := byteFind(byteBufBytes(io), pos, least(le, hi), 0);
+  let u := zapNuls(byteBufMutBytes(io), z, least(le, hi), eol);
+  if z >= least(le, hi) || findMatch(a, byteBufBytes(io), pos, least(le, hi)) < le then (
+    let v := took(a, 1);
+    let w := byteSet64(a, G_USED(), 1);
+    let x := byteSet64(a, F_STOP(), 1);
+    io
+  ) else
+  let v := moveTo(a, le, le);
+  if seek(a, byteBufBytes(io), lo, hi) then lineCounts(a, io, lo, hi) else io
+
 -- Take in the new bytes b[lo .. stop).
 partial def digest(a: MutBytes, io: ByteBuf, c: Atomics, lo: u64, stop: u64) : ByteBuf uses [Atomic, Io]
   requires byteLen(a) >= AR() && len(c) >= 1024
@@ -7776,6 +7802,15 @@ partial def digest(a: MutBytes, io: ByteBuf, c: Atomics, lo: u64, stop: u64) : B
   let kind := digestKind(a);
   if kind = 0 then searchTo(a, io, c, lo, stop) else
   if kind = 1 then (let u := zapNuls(byteBufMutBytes(io), lo, stop, byteGet64(a, O_EOL())); searchBinary(a, io, c, lo, stop)) else
+  if kind = 2 && firstOnly(a) then (
+    let i2 := if seek(a, byteBufBytes(io), lo, stop) then lineCounts(a, io, lo, stop) else io;
+    if byteGet64(a, F_STOP()) != 0 then i2 else
+    -- a line that goes on is known to have NUL bytes as soon as they are there, or it could be as long as the file
+    let pos := byteGet64(a, F_POS());
+    let z := byteFind(byteBufBytes(i2), if pos > lo then pos else lo, stop, 0);
+    let u := zapNuls(byteBufMutBytes(i2), z, stop, byteGet64(a, O_EOL()));
+    if z < stop && seek(a, byteBufBytes(i2), z, stop) then lineCounts(a, i2, z, stop) else i2
+  ) else
   let old := byteGet64(a, F_UNSEEN());
   let from := if old != 0 then old else lo;
   if kind = 2 && !seek(a, byteBufBytes(io), lo, stop) then (

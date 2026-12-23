@@ -200,6 +200,49 @@ def check_nul_bytes(candidate, ref_grep, root, env):
     return passed
 
 
+def check_first_match(candidate, ref_grep, root, env):
+    """Which files have a match, where the first one can be before, behind or across NUL bytes, in lines of any length."""
+    place = root / 'first_match'
+    place.mkdir()
+    rng = random.Random(23)
+    pieces = [b'ab', b'a\0b', b'xab', b'abx', b'a', b'b', b'\0', b'\0\0\0', b'\n', b'\n', b' ', b'the quick brown fox', b'\n\nab\n', b'\0ab\0', b'\0ab', b'ab\0',
+              b'\na\0b\n', b'\na\0b\n', b'\nxa\0b\0-a\0bx\n', b'a\nb', b'\xe9', b'-' * 70]
+    names = []
+    for number in range(120):
+        few = rng.sample(pieces, rng.randint(1, 5))
+        size = rng.choice([0, 1, 5, 60, 700, 9000, 9000, 100000, 400000, 450000])
+        fill = rng.choice([b'x', b'x\n', b'lorem ipsum\n', b'x\0', b'\0', b'lorem \0 ipsum \n', b'lorem ipsum '])
+        data = bytearray((fill * (size // len(fill) + 1))[:size])
+        for _ in range(rng.choice([0, 1, 1, 2, 6])):
+            at = rng.choice([0, size, 98304, 196608, 393216, rng.randint(0, size)]) + rng.randint(-3, 3)
+            at = max(0, min(size, at))
+            data[at:at] = b''.join(rng.choice(few) for _ in range(rng.randint(1, 4)))
+        names.append(f'f{number:03}')
+        (place / names[-1]).write_bytes(data)
+    passed = 0
+    patterns = [['ab'], ['a.b'], ['a[^x]b'], ['-w', 'ab'], ['-x', 'ab'], ['^ab'], ['ab$'], ['-i', 'AB'], ['-v', 'x'], ['-v', '-e', 'x', '-e', '^$'], ['-e', 'ab', '-e', 'fox'],
+                ['-E', '(a|b)\\1|bab'], ['-E', 'a+b*'], ['x$'], ['']]
+    for pattern in patterns:
+        for flags in (['-l'], ['-L', '-c'], ['-l', '-a'], ['-l', '-z'], ['-l', '-n', '-A', '2']):
+            args = [*flags, *pattern, *names]
+            want = run_threads(ref_grep, args, None, place, env)
+            for threads in ('1', '4'):
+                got = run_threads(candidate, args, threads, place, env)
+                if got != want:
+                    raise AssertionError(f'first match {flags} {pattern}, threads {threads}: exit {got[0]} for {want[0]}, files that differ: '
+                                         f'{sorted(set(got[1].split()) ^ set(want[1].split()))[:5]}')
+                passed += len(names)
+        # what GNU grep says with -I about a NUL byte behind the first block depends on the files before
+        for flags in (['-q'], ['-l', '-I']):
+            for name in names[::9]:
+                args = [*flags, *pattern, name]
+                want, got = (run_threads(tool, args, None, place, env) for tool in (ref_grep, candidate))
+                if got != want:
+                    raise AssertionError(f'first match {args}: {got} for {want}')
+                passed += 1
+    return passed
+
+
 def check_vain_starts(candidate, root, env):
     """A line where -o could begin at every byte takes no longer for that. GNU grep would need more than ten minutes."""
     (root / 'starts.txt').write_bytes(b'a' * 400000 + b' ab\n')
@@ -1479,9 +1522,10 @@ def character_files():
     mixed = [rng.choice(plain) if rng.random() < .995 else rng.choice(other) for _ in range(24000)]
     for i in range(9000, 9400):  # all in one place, too
         mixed[i] = rng.choice(other)
+    turns = [rng.choice(plain) for _ in range(5000)] + [rng.choice(other) for _ in range(150000)] + [rng.choice(plain) for _ in range(5000)]
     return {**{f'wide{n}': 'a' * n + '\n' + '\n'.join(''.join(rng.choice(wide) for _ in range(rng.choice([1, 2, 5, 40, 40, 3000])))
                                                     for _ in range(1500)) for n in range(4)},
-            'mixed': '\n'.join(mixed) + '\n', 'last': '\n'.join(plain * 60 + ['a \u017fTRing']), 'first': '\n'.join(['reéurn'] + plain * 60) + '\n'}
+            'mixed': '\n'.join(mixed) + '\n', 'turns': '\n'.join(turns) + '\n', 'last': '\n'.join(plain * 60 + ['a \u017fTRing']), 'first': '\n'.join(['reéurn'] + plain * 60) + '\n'}
 
 
 def check_characters(candidate, ref_grep, root, env):
@@ -1491,8 +1535,11 @@ def check_characters(candidate, ref_grep, root, env):
     (work / 'f').write_bytes(CHARACTERS)
     utf8 = {**env, 'LC_ALL': 'C.UTF-8'}
 
-    def same(argv, place, stdin_data=None, threads=None, ref_argv=None):
-        want = subprocess.run([str(ref_grep), *(ref_argv or argv)], cwd=work, env=place, input=stdin_data, capture_output=True, timeout=120)
+    def same(argv, place, stdin_data=None, threads=None, ref_argv=None, known=None):
+        want = (known or {}).get(tuple(argv)) or subprocess.run([str(ref_grep), *(ref_argv or argv)], cwd=work, env=place, input=stdin_data,
+                                                                capture_output=True, timeout=120)
+        if known is not None:
+            known[tuple(argv)] = want
         got = subprocess.run([str(candidate), *(['-j', threads] if threads else []), *argv], cwd=work, env=place, input=stdin_data,
                              capture_output=True, timeout=120)
         if (got.returncode, got.stdout, messages(got.stderr)) != (want.returncode, want.stdout, messages(want.stderr)):
@@ -1518,7 +1565,7 @@ def check_characters(candidate, ref_grep, root, env):
     passed += sum(same(args, {**bare, **names}) for names in LOCALES for args in (['-o', '.', 'f'], ['-c', '-i', 'é', 'f']))
     (work / 'patterns').write_bytes('é\nПРИВЕТ\n\u212a\n'.encode())
     passed += sum(same([*args, '-f', 'patterns', 'f'], utf8) for args in ([], ['-i'], ['-F', '-i'], ['-o', '-i']))
-    large = character_files()
+    large, known = character_files(), {}
     for name, text in large.items():
         (work / name).write_bytes(text.encode())
         for args in ([['-c', '.'], ['-o', '-b', '日.'], ['-c', '-E', '^.{40}$'], ['-n', '-i', 'éж'], ['-E', '-o', '[^é ]{5}'], ['-c', '\\w\\W'], ['-v', '-c', '😀.*😀']]
@@ -1526,9 +1573,10 @@ def check_characters(candidate, ref_grep, root, env):
                      [['-c', '-i', 'string'], ['-n', '-i', 'this'], ['-i', '-o', 'kick'], ['-n', 're.urn'], ['-E', '-n', '\\w+\\(\\w+\\)'], ['-E', '-o', '\\w+\\(\\w+\\)'],
                       ['-n', '-E', '[[:upper:]]{4,}'], ['-c', '-E', '^.{10}$'], ['-v', '-n', '-i', 'string'], ['-m', '3', 're.urn'], ['-i', '-A', '1', 'ſtring'],
                       ['-n', '\\sreturn\\s'], ['-l', '-i', 'string'], ['-c', '[^a-zA-Z0-9 ().]'], ['-c', '[[:punct:]]'],
-                      ['-c', '-E', '[[:digit:][:cntrl:]]'], ['-b', '-i', '-e', 'string', '-e', 'kick']]):
+                      ['-c', '-E', '[[:digit:][:cntrl:]]'], ['-b', '-i', '-e', 'string', '-e', 'kick'],
+                      ['-c', '-i', 'k'], ['-n', '-i', 'K'], ['-c', '-v', '-i', 's'], ['-c', '[é(]']]):
             for threads in ('1', '2', '4', '8'):
-                passed += same([*args, name], utf8, None, threads)
+                passed += same([*args, name], utf8, None, threads, None, known)
     return passed
 
 
@@ -1688,6 +1736,7 @@ def check_threads(candidate, ref_grep, root, env):
     passed += check_scans(candidate, ref_grep, root, env)
     passed += check_dense(candidate, ref_grep, root, env)
     passed += check_found(candidate, ref_grep, root, env)
+    passed += check_first_match(candidate, ref_grep, root, env)
     passed += check_characters(candidate, ref_grep, root, env)
     passed += check_nul_bytes(candidate, ref_grep, root, env)
     passed += check_vain_starts(candidate, root, env)
