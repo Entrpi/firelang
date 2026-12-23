@@ -24,7 +24,8 @@ prover: every block and range needs a bounds proof, a count is at most the lengt
 its range, and neither can stand in a contract.
 
 Random loops mix masks, ctz, Bit operations, loads and conditions with up to four
-state words and four lets, and must give the same words as --lib-reference.
+state words and four lets. Half of them also count, call functions that scan or count,
+and use Float values. They must give the same words as --lib-reference.
 
 --mutations also builds compilers with one guard broken each and requires that
 the driver fails on them.
@@ -169,6 +170,13 @@ partial def go(b: Bytes, i: u64, c: u64, a: u64) : u64 :=
 partial def shifts(w: u64, n: u64, a: u64) : u64 :=
   if n = 0 then a else shifts(Bit.add(w, w), n - 1, Bit.add(Bit.mul(a, 65), ctz(w)))
 partial def main(b: Bytes, c: u64, d: u64) : u64 := Bit.xor(go(b, 0, c, 0), shifts(d, 66, 0))
+'''),
+    # ctz and a shift by a variable, which needs rcx, in a function that stays in registers without a
+    # loop and is too large to be copied. rcx holds x for the System V ABI and p for the Windows one.
+    'ctz_call': ('u64,u64', 'c, d', '1', 'ref_ctz_call(c, d)', '''
+def low(p: u64, q: u64, r: u64, x: u64) : u64 := ''' + 'Bit.add(' * 9 + 'Bit.shr(x, Bit.and(q, 63))' + ''.join(
+    f', {t})' for t in ['ctz(x)', 'Bit.shl(p, Bit.and(r, 63))', 'ctz(p)', *(f'ctz(Bit.shl(x, {k}))' for k in range(1, 5)), 'p', 'x']) + '''
+partial def main(b: Bytes, c: u64, d: u64) : u64 := low(c, d, c, Bit.shl(d, 61))
 '''),
     # A mask that needs the register of t, which an earlier argument already names.
     'spill': ('u64,u64', 'c, d', '1', 'ref_spill(s, c, d)', f'''
@@ -498,6 +506,11 @@ static u64 ref_ctz(const Slice *s, u64 c, u64 d) {
   for (int k = 0; k < 66; k++, d += d) b = b * 65 + ref_ct(d);
   return a ^ b;
 }
+static u64 ref_ctz_call(u64 p, u64 q) {
+  u64 x = q << 61, n = (x >> (q & 63)) + ref_ct(x) + (p << (p & 63)) + ref_ct(p) + p + x;
+  for (int k = 1; k < 5; k++) n += ref_ct(x << k);
+  return n;
+}
 static u64 ref_spill(const Slice *s, u64 c, u64 d) {
   u64 x = d, z = 7, w = c;
   for (u64 i = 0, n = 99; n && has(s, i); i += 64, n--) {
@@ -785,6 +798,11 @@ MUTATIONS = [
     ('xbytes.fire', 'aX(10,11,64)+xbBi', 'aX(10,11,63)+xbBi', 'linux-x64-v3'),
     ('xbytes.fire', 'let a:=a3(197,248,119);put(10,0)', 'put(10,0)', 'linux-x64-v3'),
     ('xbytes.fire', 'a7(243)+aN(188,r,q)else', 'aN(188,r,q)else', 'linux-x64-v3'),
+    # rcx holds a parameter in a small function: the temporary of ctz, the distance of a shift.
+    ('xscalar.fire', 'then xbTz(0,0,2)else', 'then 0 else', 'linux-x64-v3'),
+    ('xscalar.fire', 'then xbTz(0,0,2)else', 'then xbTz(0,0,1)else', 'native'),
+    ('xscalar.fire', 'if d then a3(72,137,209)else 0 else', '0 else', 'native'),
+    ('xscalar.fire', 'if d then a3(72,137,209)else 0 else', '0 else', 'linux-x64-v3'),
     # byteCount: rounds before a lane wraps, what is left, the first and last sums.
     ('xbytes.fire', 'bF(0,63)', 'bF(0,64)', 'native'),
     ('xbytes.fire', 'bF(0,63)', 'bF(0,64)', 'linux-x64-v3'),
@@ -822,13 +840,26 @@ CONSTANTS = [0, 1, 2, 3, 5, 7, 8, 9, 10, 32, 63, 64, 127, 128, 129, 255, 256, 40
              2**32 - 1, 2**32, 2**63, 2**64 - 2, 2**64 - 1, 0x5555555555555555]
 
 
-def random_expr(r, names, depth):
+# Calls that random loops make: each uses vector registers, and scan returns early.
+HELPERS = f'''partial def scan(b: Bytes, i: u64, stop: u64, c: u64) : u64 :=
+  if i >= stop || i >= byteLen(b) then stop else
+  if byteGet(b, i) = c then i else scan(b, i + 1, stop, c)
+def block(b: Bytes, i: u64, c: u64) : u64 {HAS_BLOCK} := byteCount(b, i, i + 61, c)
+'''
+
+
+def random_expr(r, names, depth, calls):
     if depth == 0 or r.random() < .15:
         return r.choice(names) if r.random() < .75 else str(r.choice(CONSTANTS))
 
     def sub():
-        return random_expr(r, names, depth - 1)
+        return random_expr(r, names, depth - 1, calls)
     kind = r.randrange(17)
+    if calls and r.random() < .25:
+        x = r.choice(names)
+        return r.choice([f'scan(b, {r.choice(["i", "0", x])}, {r.choice(["byteLen(b)", x])}, {sub()})', f'block(b, i, {sub()})',
+                         f'byteCount(b, {r.choice(["i, byteLen(b)", "0, i", f"i, i + {r.randrange(65)}"])}, {sub()})',
+                         f'Float.add(Float.fromI64(Bit.and({sub()}, 65535)), Float.mul(Float.fromI64(Bit.and({x}, 255)), 4602678819172646912))'])
     if kind < 6:
         op = ['and', 'or', 'xor', 'add', 'sub', 'mul'][kind]
         return f'Bit.{op}({sub()}, {r.choice(CONSTANTS) if r.random() < .4 else sub()})'
@@ -850,25 +881,26 @@ def random_expr(r, names, depth):
 
 def random_loop(seed):
     r = random.Random(seed)
+    calls = r.random() < .5
     state = [f'x{k}' for k in range(r.randrange(1, 5))]
     params = [('b', 'Bytes'), ('i', 'u64'), ('n', 'u64')] + [(x, 'u64') for x in state]
     r.shuffle(params)
     names, lets, step = state + ['i', 'n'], '', r.choice([1, 8, 13, 64])
     for k in range(r.randrange(5)):
-        lets += f'  let t{k} := {random_expr(r, names, r.randrange(1, 4))};\n'
+        lets += f'  let t{k} := {random_expr(r, names, r.randrange(1, 4), calls)};\n'
         names = names + [f't{k}'] * 2
 
     def call():
-        new = {'b': 'b', 'i': f'i + {step}', 'n': 'n - 1'} | {x: random_expr(r, names, r.randrange(1, 4)) for x in state}
+        new = {'b': 'b', 'i': f'i + {step}', 'n': 'n - 1'} | {x: random_expr(r, names, r.randrange(1, 4), calls) for x in state}
         return f'go({", ".join(new[p] for p, _ in params)})'
     body = call()
     if r.random() < .4:
-        body = f'if {random_expr(r, names, 2)} {r.choice(["<", "=", "!="])} {random_expr(r, names, 1)} then {body} else {call()}'
+        body = f'if {random_expr(r, names, 2, calls)} {r.choice(["<", "=", "!="])} {random_expr(r, names, 1, calls)} then {body} else {call()}'
     result = state[0]
     for k, x in enumerate(state[1:]):
         result = f'Bit.xor({result}, Bit.mul({x}, {2 * k + 3}))'
     first = {'b': 'b', 'i': '0', 'n': 'n'} | dict(zip(state, ['c', 'd', 'Bit.xor(c, d)', '7']))
-    return (f'partial def go({", ".join(f"{p}: {t}" for p, t in params)}) : u64 :=\n'
+    return (HELPERS * calls + f'partial def go({", ".join(f"{p}: {t}" for p, t in params)}) : u64 :=\n'
             f'  if n = 0 || {DONE} then {result} else\n{lets}  {body}\n'
             f'partial def main(b: Bytes, n: u64, c: u64, d: u64) : u64 := go({", ".join(first[p] for p, _ in params)})\n')
 
