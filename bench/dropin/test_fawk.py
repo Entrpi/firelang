@@ -280,6 +280,13 @@ def run_suite(candidate, ref_awk):
         burst = [f'{"mark" if i < 6000 or i % 997 == 0 else "word"} {i} {"y" * (i % 50)}\n' for i in range(40000)]
         (work / 'burst.txt').write_text(''.join(burst))
 
+        # Records with a rare text at every distance from their start, next to each other and far apart, and texts
+        # that agree with it up to every place. A program that asks for NR would not skip the others.
+        rare, word = [], 'needle-in-a-haystack'
+        for i in range(420):
+            rare += [] if i % 4 == 0 else [('x' * 63 + ' ') * 6 if i % 3 else 'short']
+            rare.append(('y' * i)[:i % 200] + (word if i % 5 else word[:i % 19] + '#' + word[i % 19 + 1:]) + 'z' * (i % 7))
+        (work / 'rare.txt').write_text('\n'.join(rare) + '\n')
         cases = [
             # -F single char + regex FS
             ('-F single char', ['-F', ',', '{print $1, $2}', 'mixed.csv'], None),
@@ -475,6 +482,8 @@ def run_suite(candidate, ref_awk):
             ('short literal', ['/so.x/ { n++ } END { print n, NR }', 'texts.txt']),
             ('long literal', ['/longname\\.so/ { print NR }', 'texts.txt']),
             ('literal before a pattern', ['/lib\\/.*\\.so(\\.[0-9]+)+/ { print NR, length($0) }', 'texts.txt']),
+            *((f'a rare text: {t}', [f'/{t}/ {{ print length($0), $0; n++ }} END {{ print n }}', 'rare.txt']) for t in
+              ('needle', 'needle-in', 'needle-in-a-haystack', 'q', 'a-haystack')),
             ('literal in a field', ['$1 ~ /name\\.so\\.1/ { print index($0, "lib"), match($0, /so\\.[0-9]/) }', 'texts.txt']),
             ('substitution', ['{ print gsub(/b+/, "<&>"), $0 }', 'blanks.txt']),
             ('substitution in a field', ['{ gsub(/[0-9]+/, "#", $2); print; print $2 }', 'same.txt']),
