@@ -769,7 +769,7 @@ MUTATIONS = [
     # A call in an arm: argument order, saved registers, parked products, Float registers, facts.
     ('loop.fire', 'if v<i then aE(i,v*8+16)else', 'if v>99 then aE(i,v*8+16)else', 'linux-arm64', 'call_swaps'),
     ('loop.fire', '||(i>7&&i<r)||', '||(i>7&&i+2<r)||', 'linux-arm64', 'call_between'),
-    ('loop.fire', 'if i<cell(262)||', 'if i+2<cell(262)||', 'linux-arm64', 'call_'),
+    ('loop.fire', 'if i<cell(262)||', 'if i+2<cell(262)||', 'linux-arm64', 'call_swaps'),
     ('loop.fire', '||(j=8&&cell(226)+cell(190)!=0)then', ' then', 'linux-arm64', 'call_keeps_product'),
     ('loop.fire', 'if r%2=1&&r<18 then aH(0,r*8+16)else', 'if r=99 then aH(0,r*8+16)else', 'linux-arm64', 'call_between'),
     ('loop.fire', '+(if cell(194)=1 then fmovImm(4,cell(193))else 0);r', ';r', 'linux-arm64', 'call_keeps_constant'),
@@ -822,6 +822,7 @@ def main() -> int:
                     run = run[:1] + [v for v in todo if v[1] == 'linux-x64-v3' and v[2] == '--lib']
                 broken = masks.mutant(firec, work, files, file, old, new)
                 picked = [k for k, n in enumerate(sets[kind][0]) if n.startswith(name)]
+                assert picked, f'no program is called {name}'
                 names, sources = list(sets[kind][0]), list(sets[kind][0].values())
                 lines = [' '.join([str(picked.index(int(x.split()[0]))), *x.split()[1:]]) for x in want[kind] if int(x.split()[0]) in picked]
                 for v in run:
