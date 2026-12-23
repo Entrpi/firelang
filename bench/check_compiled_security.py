@@ -58,6 +58,28 @@ def g() : u64
   ensures result = 2
 := one()
 ''',
+        'a filled buffer is not zero': '''def g() : u64
+  ensures result = 1
+:= let a := byteBufFill(4, 7); let b := byteBuf(4); if byteBufGet(a, 0) = byteBufGet(b, 0) then 1 else 0
+''',
+        'two calls write the same byte': '''def mk(v: u64) : ByteBuf
+  requires v < 256
+:= let b := byteBuf(1); byteBufSet(b, 0, v)
+def g() : u64
+  ensures result = 1
+:= let x := mk(1); let y := mk(2); if byteBufGet(x, 0) = byteBufGet(y, 0) then 1 else 0
+''',
+        'two calls push the same byte': '''def mk(v: u64) : ByteBuf
+  requires v < 256
+:= byteBufPush(byteBuf(0), v)
+def g() : u64
+  ensures result = 1
+:= let x := mk(1); let y := mk(2); if byteBufGet(x, 0) = byteBufGet(y, 0) then 1 else 0
+''',
+        'a new buffer has no spare room': '''def g() : u64
+  ensures result = 0
+:= let b := byteBuf(0); byteBufCap(b)
+''',
     }
     for name, text in rejected.items():
         src = work / 'unknown.fire'
@@ -69,11 +91,16 @@ def g() : u64
     src.write_text(size + '''def g() : u64
   ensures result <= 7
 := size(byteBuf(9), 8)
+def room(n: u64) : u64
+  requires n < 1000
+  ensures result >= n
+:= let b := byteBuf(n); byteBufCap(b)
 #eval g()
+#eval room(9) >= 9
 ''')
     r = run_firec(['run', str(src)])
     assert r.returncode == 0 and 'g() = 7' in r.stdout, f'{r.stdout}\n{r.stderr}'
-    print(f'[PASS] {len(rejected)} false claims about unknown results rejected, a true one proved')
+    print(f'[PASS] {len(rejected)} false claims about unknown results rejected, true ones proved')
 
 
 def test_mapfile_grow_soundness(work: Path):
