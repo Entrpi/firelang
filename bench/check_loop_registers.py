@@ -1693,21 +1693,39 @@ static u64 turn(u64 k, u64 x, u64 acc) {
   for (; k; k--, x++) { double y = D(x & 255 | U(1)) * 3; acc = acc * 3 + ((y + y < 3 ? 7 : y > 3 ? 5 : 6) ^ U(y - y * 0.5)); }
   return acc;
 }
-// What byteBuf and byteBufDrop call, with the header that the compiled code reads and writes.
+// n bytes of zeros that end where a page without access begins. fence(n, p) gives those at p back.
+static uint8_t *fence(u64 n, uint8_t *p) {
+  size_t page = sysconf(_SC_PAGESIZE), size = (n + page - 1) / page * page;
+  if (p) return munmap(p + n - size, size + page) ? abort(), p : 0;
+  p = mmap(0, size + page, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (p == MAP_FAILED || (size && mprotect(p, size, PROT_READ | PROT_WRITE))) abort();
+  return p + size - n;
+}
+// What byteBuf, buffer and their drops call, with the headers that the compiled code reads and writes.
 typedef struct { uint8_t *data; u64 len, cap; } Buf;
-@ABI@Buf *fire_os_buf_alloc(u64 n) { Buf *b = malloc(sizeof *b); *b = (Buf){calloc(1, n + 1), n, n}; return b; }
-@ABI@u64 fire_os_buf_free(Buf *b) { free(b->data); free(b); return 0; }
+@ABI@Buf *fire_os_buf_alloc(u64 n) { Buf *b = malloc(sizeof *b); *b = (Buf){fence(n, 0), n, n}; return b; }
+@ABI@u64 fire_os_buf_free(Buf *b) { fence(b->cap, b->data); free(b); return 0; }
+@ABI@u64 *fire_heap_new(u64 n) { u64 *b = (u64 *)fence(16 + n * 8, 0); *b = n; return b; }
+@ABI@u64 fire_heap_drop(u64 *b) { fence(16 + *b * 8, (uint8_t *)b); return 0; }
 #define ARGS const Slice *a, const Slice *b, const Slice *m, u64 n, u64 p, u64 q, u64 f, u64 g
 @FUNCTIONS@
 typedef Res (@ABI@*Run)(ARGS);
 static const Run run[] = {@TABLE@};
 static u64 seed = 88172645463325252ull;
 static u64 rnd(void) { seed ^= seed << 13; seed ^= seed >> 7; return seed ^= seed << 17; }
+// A Float between 1/8 and 2 with 26 bits, so that the product of two of them is exact: whether x + y * z is rounded
+// once or twice, the result is the same. Some are 0, -0 or equal to others.
+static u64 word(void) {
+  u64 x = rnd(), few = rnd() % 8;
+  return few == 0 ? x & 1ull << 63 : few == 1 ? 0x3FE0000000000000 | (x & 0x8010000000000000) : 0x3FC0000000000000 | (x & 0x803FFFFFF8000000);
+}
+enum { WORDS = @WORDS@, MOST = WORDS ? 640 : 300 };  // WORDS: slices of such Floats, for loops of n rounds
 int main(void) {
   static const u64 lens[] = {0, 1, 63, 64, 65, 72, 80, 100, 127, 128, 129, 160, 255, 256, 300}, words[] = {0, 1, 2, 7, 97, 98, 255, 256, 1ull << 63, ~0ull, ~0ull - 6};
+  static const u64 rounds[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 31, 32, 33}, whole[] = {136, 256, 264, 384, 632, 640};
   static const double floats[] = {0, 1, -1, 2, 0.5, 3, 10, -2};
   size_t page = sysconf(_SC_PAGESIZE);
-  uint8_t *area[3], data[3][300];
+  uint8_t *area[3], data[3][MOST];
   for (int k = 0; k < 3; k++) {
     area[k] = mmap(0, 3 * page, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (area[k] == MAP_FAILED || mprotect(area[k] + page, page, PROT_READ | PROT_WRITE)) return 9;
@@ -1716,13 +1734,15 @@ int main(void) {
   for (int t = 0; t < 48; t++) {
     Slice s[3];
     for (int k = 0; k < 3; k++) {
-      s[k].n = lens[t < 15 ? t : rnd() % 9 + 6];
+      s[k].n = !WORDS ? lens[t < 15 ? t : rnd() % 9 + 6] : t < 16 ? whole[rnd() % 6] : t < 32 ? 8 * ((1 + rnd() % 2) * rounds[t % 16] + rnd() % 4) : rnd() % 600;
       s[k].p = area[k] + page + (rnd() % 3 ? page - s[k].n : 0);
-      for (int j = 0; j < 300; j++) data[k][j] = t % 4 == 3 ? 96 + rnd() % 3 : rnd() % 3 ? 94 + rnd() % 8 : rnd() % 100;
+      for (int j = 0; WORDS && j < MOST / 8; j++) memcpy(data[k] + j * 8, &(u64){word()}, 8);
+      for (int j = 0; !WORDS && j < MOST; j++) data[k][j] = t % 4 == 3 ? 96 + rnd() % 3 : rnd() % 3 ? 94 + rnd() % 8 : rnd() % 100;
     }
     u64 n = t % 5 ? rnd() % 40 : 0, p = rnd() % 3 ? words[rnd() % 11] : rnd() >> rnd() % 64, q = rnd() % 3 ? words[rnd() % 11] : rnd() >> rnd() % 64;
     u64 f = U(floats[rnd() % 8]), g = U(floats[rnd() % 8]);
     if (t % 5 == 0) n = 1;
+    if (WORDS) { n = rounds[t % 16]; f = word(); g = word(); }
     for (unsigned k = 0; k < sizeof run / sizeof *run; k++) {
       for (int j = 0; j < 3; j++) { memset(area[j] + page, 0xAA, page); memcpy(s[j].p, data[j], s[j].n); }
       printf("%u %d ", k, t); fflush(stdout);
@@ -1736,8 +1756,8 @@ int main(void) {
 '''
 
 
-def build(firec, work, variant, sources, each=map):
-    """Link the driver with the programs, or with their C form when variant is None."""
+def build(firec, work, variant, sources, each=map, words=False):
+    """Link the driver with the programs, or with their C form when variant is None. words: see WORDS in the driver."""
     label, target, form, cc, launch, _ = variant or ('c', '', '', ['cc'], [], 0)
     tag, windows = label.split()[0] + target, target == 'windows-x64'
     abi = '__attribute__((ms_abi)) ' if windows else ''
@@ -1749,7 +1769,9 @@ def build(firec, work, variant, sources, each=map):
     else:
         objs, text = [], '\n'.join(f'static u64 r_{k}(ARGS) {{{src}\n}}\nstatic Res k_{k}(ARGS) {{ return (Res){{r_{k}(a, b, m, n, p, q, f, g), 1}}; }}'
                                    for k, src in enumerate(sources))
-    code = DRIVER.replace('@FUNCTIONS@', text).replace('@ABI@', abi).replace('@TABLE@', ', '.join(f'k_{k}' for k in range(len(sources))))
+    code = DRIVER.replace('@FUNCTIONS@', text).replace('@ABI@', abi).replace('@WORDS@', str(int(words))).replace('@TABLE@', ', '.join(f'k_{k}' for k in range(len(sources))))
+    if form == '--system':  # there a program returns one word
+        code = code.replace('u64 v, ok;', 'u64 v;').replace('(int)r.ok', '1')
     c, exe = work / f'{tag}.c', work / tag
     c.write_text(code)
     # Fire rounds every operation on its own, so C must not fuse them.
@@ -1941,6 +1963,8 @@ MUTATIONS = [
     ('xloop.fire', 'xlUP(xl4(e),p)))||xlUP(xl5(e),p))', 'xlUP(xl4(e),p)||xlUP(xl5(e),p))))', 'native', 'literal_first'),
     ('xloop.fire', '(W0=e||xlFL(W0,e,J)!=32)&&xlEp(e,J)', 'xlEp(e,J)', 'native', 'bit_scan'),
     ('xloop.fire', 'let cg:=aN(59,g,i);let jh:=xPatch(a9(134),P0)', 'let jh:=xPatch(a9(233),j)', 'native', 'bit_scan_end'),
+    ('xloop.fire', 'xSib(7,false,w,12,e,0,0)', 'xSib(7,false,w,12,e,0,1)', 'native', 'bit_scan'),
+    ('xloop.fire', 'xSib(0,false,w,12,e,0,0)', 'xSib(0,false,w,12,e,0,1)', 'windows-x64', 'bit_scan'),
     ('loop.fire', 'if e!=cell(d+6)||cell(c)!=19', 'if r>=16||cell(c)!=19', 'linux-arm64', 'bit_scan_guard'),
     ('loop.fire', '||!loopSameP(cell(b+2),j)||', '||', 'native', 'bit_scan_shift'),
     ('loop.fire', '||cell(lUf(cell(cell(g+2)+5))+2)!=j||', '||', 'native', 'bit_scan_index'),

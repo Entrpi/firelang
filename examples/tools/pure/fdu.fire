@@ -1169,9 +1169,9 @@ def addWaiting(arena: ByteBuf, n: u64) : ByteBuf :=
 -- An entry stands for a directory to scan: 2^32 times the block its record is in, plus the place
 -- of the record. A worker keeps the entries it finds on a stack of its own, so it goes down first
 -- and only few directories are open at a time. When a worker has nothing left it takes the next
--- slot of the queue with one atomicAdd and waits there. The others see that, and one of them
--- queues all the entries it can spare. The worker that finishes the last entry writes over() to
--- the slots that the others wait for.
+-- slot of the queue with one atomicAdd. The others see to it that there is an entry in it already;
+-- otherwise it waits there. The worker that finishes the last entry writes over() to the slots that
+-- the others wait for.
 --
 -- A directory with very many names is scanned in parts. Its names go into the Buffer too, and an
 -- entry with partBit() stands for one part of them: 2^32 times where the list is, plus the number
@@ -1281,20 +1281,31 @@ partial def fillSlots(c: Atomics, slot: u64, end: u64, entries: Bytes, i: u64) :
   let f := fillSlot(c, slot, byteGet64(entries, i * 8));
   fillSlots(c, slot + 1, end, entries, i + 1)
 
--- Queue the entries of a stack if another worker is waiting for one. Returns what is left:
--- nothing, unless the queue is used up.
+-- The words of `b` without those from `to` up to `from`, of the `end` there are.
+partial def dropRange(b: ByteBuf, to: u64, from: u64, end: u64) : ByteBuf :=
+  if to >= from then b else
+  if from >= end || end > 2199023255551 || end * 8 > byteBufLen(b) then trunc(b, Bit.mul(to, 8)) else
+  let w := byteBufGet64(b, from);
+  dropRange(byteBufSet64(b, to, w), to + 1, from + 1, end)
+
+-- Queue the lower half of a stack, which tends to have the most below it, if there is less than one
+-- entry for each worker in the queue, or all of it if one waits already. Returns what is left.
 partial def shareStack(c: Atomics, stack: ByteBuf) : ByteBuf uses [Atomic] requires len(c) > 64 :=
-  let n := byteBufLen(stack) / 8;
-  if n = 0 || atomicLoad(c, hTaken()) <= atomicLoad(c, hQueued()) then stack else
+  let have := byteBufLen(stack) / 8;
+  let taken := atomicLoad(c, hTaken());
+  let queued := atomicLoad(c, hQueued());
+  let n := if taken > queued then have else if Bit.add(taken, atomicLoad(c, hWorkers())) > queued then have / 2 else 0;
+  if n = 0 then stack else
   let o := atomicAdd(c, hOpen(), n);
   let slot := atomicAdd(c, hQueued(), n);
   let fit := if slot >= queueEnd() then 0 else if n > queueEnd() - slot then queueEnd() - slot else n;
   let u := if fit < n then atomicSub(c, hOpen(), n - fit) else 0;
   let w := fillSlots(c, slot, Bit.add(slot, fit), byteBufBytes(stack), n - fit);
-  byteBufTrunc(stack, (n - fit) * 8)
+  dropRange(stack, n - fit, n, have)
 
--- The entry in a slot, once there is one. Looking again for some microseconds first is cheaper
--- than sleeping: that is how long a directory takes.
+-- The entry in a slot, once there is one. Most waits are for the first entries and for the end, and take
+-- longer than any number of tries worth its time: this many take about a microsecond.
+def spinTries() : u64 := 1000
 partial def readSlot(c: Atomics, slot: u64, tries: u64) : u64 uses [Atomic] requires slot < len(c) :=
   let entry := atomicLoad(c, slot);
   if entry != 0 then entry
@@ -1592,7 +1603,7 @@ partial def serve(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, bits: u64,
   let n := byteBufLen(stack) / 8;
   if n = 0 then
     let slot := atomicAdd(c, hTaken(), 1);
-    let entry := if slot >= queueEnd() || slot >= len(c) then over() else readSlot(c, slot, 20000);
+    let entry := if slot >= queueEnd() || slot >= len(c) then over() else readSlot(c, slot, spinTries());
     if entry = over() then byteBufDrop(stack) else
     serve(c, byteBufPush64(byteBufTrunc(stack, 0), entry), top, cfg, bits, me)
   else

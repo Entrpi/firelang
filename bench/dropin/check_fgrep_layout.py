@@ -32,6 +32,7 @@ K_ONE                 | K_ONE                 | 256                  | build
 BYTES                 | BYTES                 | 256 * 4              | search
 scans                 | SCANS                 | 4 * 256              | search
 RUN_SET               | RUN_SET               | 256                  | search
+MASK_AT               | MASK_AT               | 4 * 256              | search
 PICKS                 | PICKS                 | SRC_MAX * 4          | search
 group separator       | SEP_LO                | SEP_CAP              | search
 REFS                  | REFS                  | 2048 * 4             | search

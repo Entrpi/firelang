@@ -39,7 +39,7 @@ python3 -B bench/dropin/test_realworld_fuzz.py --tools-dir .fire-build/tools --q
 ```
 
 Results on `.fire-build/tools` (0 failures across every run; `2,037` cases/seed in `~17s`, `739` quick in `~7s`):
-- `fjq`: `298 real + 735 fuzz = 1033` cases/seed (exact match vs `/usr/bin/jq` on all tracked repo JSON and valid fuzz docs; numbers beyond RFC 8259 such as `01`, `1.`, `.5`, `NaN` and `Infinity` match as well; explicitly checks fail-fast exit `5` on mid-stream NDJSON/single-doc runtime filter errors, where `/usr/bin/jq` continues past mid-stream NDJSON errors).
+- `fjq`: `298 real + 736 fuzz = 1034` cases/seed (exact match vs `/usr/bin/jq` on all tracked repo JSON and valid fuzz docs; numbers beyond RFC 8259 such as `01`, `1.`, `.5`, `NaN` and `Infinity` match as well, and after a runtime error both go on with the next input).
 - `fawk`: `31 real + 481 fuzz = 512` cases/seed (exact match vs `/usr/bin/awk`).
 - `fgrep`: `50 real + 100 fuzz = 150` cases/seed (exact match vs `/usr/bin/grep`).
 - `ffd`: `64 real + 180 fuzz = 244` cases/seed (exact match vs `fd -j 1`).
@@ -47,7 +47,7 @@ Results on `.fire-build/tools` (0 failures across every run; `2,037` cases/seed 
 
 ### Random Searches Against GNU grep (`fuzz_fgrep.py`)
 
-`fuzz_fgrep.py` compares `fgrep` with `/usr/bin/grep` on random expressions and options in short lines, on what `-o` prints, on hits and line ends around the borders of 64-byte blocks and of reads, on directory trees, and on files of several megabytes that 1, 2, 4 or 8 threads divide among themselves. Standard output, the exit code and whether there is a message must agree. Case `i` of a seed is always the same. The three differences from GNU grep 3.11 that are known are proved for each case by the rules in the file's docstring, never passed over by the look of a case. A case that fails is made smaller and printed as an entry for `FOUND` in `test_fgrep.py`, which the conformance suite then repeats.
+`fuzz_fgrep.py` compares `fgrep` with `/usr/bin/grep` on random expressions and options in short lines, on what `-o` prints, on hits and line ends around the borders of 64-byte blocks and of reads, on words that stand in most lines among others that are almost the same, on directory trees, and on files of several megabytes that 1, 2, 4 or 8 threads divide among themselves. Standard output, the exit code and whether there is a message must agree. Case `i` of a seed is always the same. The three differences from GNU grep 3.11 that are known are proved for each case by the rules in the file's docstring, never passed over by the look of a case. A case that fails is made smaller and printed as an entry for `FOUND` in `test_fgrep.py`, which the conformance suite then repeats.
 
 ```sh
 python3 -B bench/dropin/fuzz_fgrep.py .fire-build/tools/fgrep                        # 1200 cases of seed 1, about a minute

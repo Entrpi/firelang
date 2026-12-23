@@ -85,4 +85,8 @@ Before the two changes to the x86-64 compiler of `c1170cb` (32-bit division) and
 - `fibonacci`: gcc nests several levels of the recursion in one function of 321 instructions with loops and a single call. Fire makes both calls, with a stack frame for each.
 - `levenshtein`: each cell loads the number that the cell before it has just stored. gcc keeps it, and the one diagonally above, in registers: 14 instructions per cell, Fire 22. A Fire program that passes the number on as an argument takes 1.4 ns per cell instead of 2.1; the one here stays close to upstream's.
 
+**Known to be missing: the second call of `fibonacci` as a loop.** A tail `E op f(args)` with an associative `op` can become a jump: f gets an accumulator in front of its parameters, starts with the neutral value, and returns `a op` what it returned before.
+A trial in `bootstrap/fold.fire`, after the proofs, took 1.14 ns per call instead of 1.97 (short runs on the shared machine), and every back end and the compiler itself would have it.
+It is left out for its size: 2,104 bytes of a compiler that may have 524,288, for a gain that hardly any program here but `fibonacci` would see.
+
 These are microbenchmarks of generated code, not results of the command line tools (`bench/dropin/`).

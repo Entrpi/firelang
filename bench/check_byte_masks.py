@@ -904,6 +904,8 @@ MUTATIONS = [
     ('xbytes.fire', 'aN(43,10,b);let y:=a9(134)', 'aN(43,10,b);let y:=a9(132)', 'native'),
     ('xbytes.fire', 'let d:=a9(130);let e:=xbCm(2,0,0', 'let d:=a9(128);let e:=xbCm(2,0,0', 'native'),
     ('xbytes.fire', 'a3(193,232,16)', 'a3(193,232,15)', 'native'),
+    ('xbytes.fire', 'xSib(7,false,0,11,l,0,0)', 'xSib(7,false,0,11,l,0,1)', 'native'),
+    ('xloop.fire', 'true,v,12,13,0,0)', 'true,v,12,13,0,1)', 'native'),
     ('neon_bytes.fire', 'qB(4181721100+h*32,3943432511,0)', 'qB(4181721100+h*32,3942842687,0)', 'linux-arm64'),
     ('neon_bytes.fire', '3406302187,2597004684', '3406301163,2597004684', 'linux-arm64'),
     ('neon_bytes.fire', 'let x:=qA(4043374879,0);let L', 'let x:=qA(4043373855,0);let L', 'linux-arm64'),
