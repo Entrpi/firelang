@@ -1999,17 +1999,19 @@ partial def cmpVal(m: MutBytes, a: u64, b: u64) : u64
   requires byteLen(m) >= 65536 :=
   cmpGo(m, 0, a, b, 0, 0)
 
-partial def valBefore(m: MutBytes, a: u64, b: u64) : bool
+-- Whether the record a has to come after b, which it is in front of now. That is
+-- not the same as b being less than a: a NaN is less than another one.
+partial def valAfter(m: MutBytes, a: u64, b: u64) : bool
   requires byteLen(m) >= 65536 :=
   let x := rd(m, a);
   let y := rd(m, b);
-  if x != y then x < y else cmpVal(m, rd(m, add(a, 8)), rd(m, add(b, 8))) = 0
+  if x != y then x > y else cmpVal(m, rd(m, add(a, 8)), rd(m, add(b, 8))) = 2
 
 partial def mergeVal(m: MutBytes, a: u64, ae: u64, b: u64, be: u64, to: u64) : u64
   requires byteLen(m) >= 65536 :=
   if a >= ae then moveRecs(m, b, to, sub(be, b) / 24) else
   if b >= be then moveRecs(m, a, to, sub(ae, a) / 24) else
-  let right := valBefore(m, b, a);
+  let right := valAfter(m, a, b);
   let z := moveRecs(m, if right then b else a, to, 1);
   mergeVal(m, if right then a else add(a, 24), ae, if right then add(b, 24) else b, be, add(to, 24))
 
@@ -2020,7 +2022,7 @@ partial def sortVal(m: MutBytes, a: u64, n: u64, tmp: u64) : u64
   let mid := add(a, Bit.mul(h, 24));
   let x := sortVal(m, a, h, tmp);
   let y := sortVal(m, mid, n - h, tmp);
-  if !valBefore(m, mid, sub(mid, 24)) then 0 else
+  if !valAfter(m, sub(mid, 24), mid) then 0 else
   let z := moveRecs(m, a, tmp, h);
   mergeVal(m, tmp, add(tmp, Bit.mul(h, 24)), mid, add(a, Bit.mul(n, 24)), a)
 
@@ -2033,14 +2035,271 @@ partial def elemRecs(m: MutBytes, keys: u64, vals: u64, i: u64, n: u64, to: u64)
   let c := wr(m, add(to, 16), arrAt(m, vals, i));
   elemRecs(m, keys, vals, add(i, 1), n, add(to, 24))
 
--- Records (key, value) of two heap arrays of one length, sorted by key.
+-- The first word of each record in [r, stop) becomes 1 if its value is equal to that
+-- of the record before it, or 0.
+partial def markEqual(m: MutBytes, r: u64, stop: u64, before: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if r >= stop then 0 else
+  let x := rd(m, r);
+  let same := before != V_NONE() && x = rd(m, sub(r, 24)) && cmpVal(m, rd(m, add(r, 8)), before) = 1;
+  let z := markEqual(m, add(r, 24), stop, rd(m, add(r, 8)));
+  wr(m, r, if same then 1 else 0)
+
+-- Sorting by words. Numbers, strings and arrays of those have an order that a row of
+-- words tells: two values compare like the first words in which they differ. So all
+-- records are sorted by the first word, those that agree in it by the second, and so on.
+--
+-- A word of a number has bit 62 set, the upper 61 bits of the double below that, and
+-- bit 0 for the rest of it, which is the second word. A word of a string has bit 63 set,
+-- then 7 bytes, and how many of them there are from bit 1 on. Bit 0 says of all words
+-- that there is one more. A NaN is less than all numbers and equal to none.
+def W_NAN() : u64 := 4611686018427387904
+
+def bytesUp(x: u64) : u64 :=
+  let y := Bit.or(Bit.and(Bit.shr(x, 8), 71777214294589695), Bit.shl(Bit.and(x, 71777214294589695), 8));
+  let z := Bit.or(Bit.and(Bit.shr(y, 16), 281470681808895), Bit.shl(Bit.and(y, 281470681808895), 16));
+  Bit.or(Bit.shr(z, 32), Bit.shl(z, 32))
+
+def numberWord(x: u64, first: bool) : u64 :=
+  let up := if x >= 9223372036854775808 then Bit.xor(x, 18446744073709551615) else Bit.or(x, 9223372036854775808);
+  if !first then Bit.and(up, 7) else
+  Bit.or(4611686018427387904, Bit.or(Bit.and(Bit.shr(up, 2), 4611686018427387902), if Bit.and(up, 7) != 0 then 1 else 0))
+
+-- The word of any value, `skip` = 7 times its place in the row; 0 if it has none.
+partial def wordOf(m: MutBytes, v: u64, skip: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if isNum(v) then
+    if !isShort(m, v) then 0 else
+    let x := numOf(m, v);
+    if isNan(x) then W_NAN() else numberWord(if fabs(x) = 0 then 0 else x, skip = 0)
+  else
+  if tagOf(v) = 65529 then add(1, Bit.and(v, 3)) else
+  if !isStr(v) then 0 else
+  let heap := get(m, 48);
+  let s := strSpan(m, v);
+  let n := sub(spanLen(s), skip);
+  let w := Bit.or(Bit.shl(Bit.shr(prefixWord(m, add(spanAt(s), skip), minu(n, 7), 0, 0), 8), 6), Bit.or(Bit.shl(minu(n, 7), 1), if n > 7 then 1 else 0));
+  let z := release(m, heap);
+  Bit.or(9223372036854775808, w)
+
+-- Puts the words of the records [r, stop) into them, as far as it can be done here:
+-- returns where it stopped. `last` is the word before r. Sets H_UNSORTED if one is less
+-- than that before it.
+-- 1672 H_UNSORTED
+partial def fillWords(m: MutBytes, r: u64, stop: u64, skip: u64, last: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if r >= stop || r > byteLen(m) - 65536 then r else
+  let v := byteGet64(m, r + 8);
+  if Bit.shr(v, 48) != 65530 then
+    if v >= 9218868437227405312 || v = 0 || skip != 0 then r else
+    let w := Bit.or(6917529027641081856, Bit.or(Bit.shl(Bit.shr(v, 3), 1), if Bit.and(v, 7) != 0 then 1 else 0));
+    let a := byteSet64(m, r, w);
+    let b := if w < last then byteSet64(m, 1672, 1) else 0;
+    fillWords(m, r + 24, stop, skip, w)
+  else
+  let o := Bit.and(v, 140737488355327);
+  if o > byteLen(m) - 65536 then r else
+  let c := byteGet64(m, o);
+  let k := Bit.shr(c, 60);
+  if k != 7 && Bit.and(k, 7) != 0 then r else
+  let n := Bit.sub(if k = 7 then Bit.and(c, 1152921504606846975) else Bit.and(Bit.shr(c, 32), 268435455), skip);
+  let p := Bit.add(if k = 7 then o + 16 else Bit.and(c, 4294967295), skip);
+  if p > byteLen(m) - 65536 then r else
+  let x := Bit.and(byteGet64(m, p), if n >= 7 then 72057594037927935 else Bit.sub(Bit.shl(1, n * 8), 1));
+  let y := Bit.or(Bit.and(Bit.shr(x, 8), 71777214294589695), Bit.shl(Bit.and(x, 71777214294589695), 8));
+  let z := Bit.or(Bit.and(Bit.shr(y, 16), 281470681808895), Bit.shl(Bit.and(y, 281470681808895), 16));
+  let w := Bit.or(9223372036854775808, Bit.or(Bit.shl(Bit.shr(Bit.or(Bit.shr(z, 32), Bit.shl(z, 32)), 8), 6), if n > 7 then 15 else Bit.shl(n, 1)));
+  let a := byteSet64(m, r, w);
+  let b := if w < last then byteSet64(m, 1672, 1) else 0;
+  fillWords(m, r + 24, stop, skip, w)
+-- Returns false if a value has no words.
+partial def allWords(m: MutBytes, r: u64, stop: u64, skip: u64, last: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  let at := fillWords(m, r, stop, skip, last);
+  if at >= stop then true else
+  let w := wordOf(m, rd(m, add(at, 8)), skip);
+  if w = 0 || full(m) then false else
+  let a := wr(m, at, w);
+  let b := if at > r && w < rd(m, sub(at, 24)) || at = r && w < last then set(m, 1672, 1) else 0;
+  allWords(m, add(at, 24), stop, skip, w)
+
+-- Insertion sort of the records [base, stop). The one at i is held in (x, k, v) while
+-- those before j move up; j = 0 when it is to be loaded.
+partial def insertRecs(m: MutBytes, base: u64, i: u64, stop: u64, j: u64, x: u64, k: u64, v: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if i >= stop then 0 else
+  if i > byteLen(m) - 65536 || j > byteLen(m) - 65536 then 0 else
+  if j = 0 then insertRecs(m, base, i, stop, i, byteGet64(m, i), byteGet64(m, i + 8), byteGet64(m, i + 16)) else
+  if j > base && j >= 24 && byteGet64(m, Bit.sub(j, 24)) > x then
+    let a := byteSet64(m, j, byteGet64(m, j - 24));
+    let b := byteSet64(m, j + 8, byteGet64(m, j - 16));
+    let c := byteSet64(m, j + 16, byteGet64(m, j - 8));
+    insertRecs(m, base, i, stop, j - 24, x, k, v)
+  else
+  let a := byteSet64(m, j, x);
+  let b := byteSet64(m, j + 8, k);
+  let c := byteSet64(m, j + 16, v);
+  insertRecs(m, base, i + 24, stop, 0, 0, 0, 0)
+
+-- Merges the records [a, ae) and [b, be) to `to`; the free space there ends where b
+-- starts.
+partial def mergeRecs(m: MutBytes, a: u64, ae: u64, b: u64, be: u64, to: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if a >= ae then 0 else
+  if a > byteLen(m) - 65536 || b > byteLen(m) - 65536 || to > byteLen(m) - 65536 then 0 else
+  if b < be && byteGet64(m, b) < byteGet64(m, a) then
+    let x := byteSet64(m, to, byteGet64(m, b));
+    let y := byteSet64(m, to + 8, byteGet64(m, b + 8));
+    let z := byteSet64(m, to + 16, byteGet64(m, b + 16));
+    mergeRecs(m, a, ae, b + 24, be, to + 24)
+  else
+  let x := byteSet64(m, to, byteGet64(m, a));
+  let y := byteSet64(m, to + 8, byteGet64(m, a + 8));
+  let z := byteSet64(m, to + 16, byteGet64(m, a + 16));
+  mergeRecs(m, a + 24, ae, b, be, to + 24)
+-- Two at a time, so one more than there are may be copied.
+partial def copyRecs(m: MutBytes, a: u64, stop: u64, to: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if a >= stop || a > byteLen(m) - 65536 || to > byteLen(m) - 65536 then 0 else
+  let u := byteSet64(m, to, byteGet64(m, a));
+  let v := byteSet64(m, to + 8, byteGet64(m, a + 8));
+  let w := byteSet64(m, to + 16, byteGet64(m, a + 16));
+  let x := byteSet64(m, to + 24, byteGet64(m, a + 24));
+  let y := byteSet64(m, to + 32, byteGet64(m, a + 32));
+  let z := byteSet64(m, to + 40, byteGet64(m, a + 40));
+  copyRecs(m, a + 48, stop, to + 48)
+partial def sortRecs(m: MutBytes, a: u64, n: u64, tmp: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if n < 12 then insertRecs(m, a, add(a, 24), add(a, Bit.mul(n, 24)), 0, 0, 0, 0) else
+  let h := n / 2;
+  let mid := add(a, Bit.mul(h, 24));
+  let x := sortRecs(m, a, h, tmp);
+  let y := sortRecs(m, mid, n - h, tmp);
+  if rd(m, mid) >= rd(m, sub(mid, 24)) then 0 else
+  let z := copyRecs(m, a, mid, tmp);
+  mergeRecs(m, tmp, add(tmp, Bit.mul(h, 24)), mid, add(a, Bit.mul(n, 24)), a)
+
+-- Next record in [r, stop) that has the same word as the one after it. Those passed
+-- are marked as different from the one before.
+partial def nextTie(m: MutBytes, r: u64, stop: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if r >= stop || r > byteLen(m) - 65536 then stop else
+  let w := byteGet64(m, r);
+  if r + 24 < stop && byteGet64(m, r + 24) = w && w != 4611686018427387904 then r else
+  let z := byteSet64(m, r, 0);
+  nextTie(m, r + 24, stop)
+-- End of the records with the word w, which become `mark`.
+partial def tieEnd(m: MutBytes, r: u64, stop: u64, w: u64, mark: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if r >= stop || r > byteLen(m) - 65536 then stop else
+  if byteGet64(m, r) != w then r else
+  let z := byteSet64(m, r, mark);
+  tieEnd(m, r + 24, stop, w, mark)
+
+-- The records have pairs (array, value) as their values instead: element i of the array
+-- becomes the key.
+partial def pickColumn(m: MutBytes, r: u64, stop: u64, i: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if r >= stop then 0 else
+  let z := wr(m, add(r, 8), arrAt(m, rd(m, rd(m, add(r, 16))), i));
+  pickColumn(m, add(r, 24), stop, i)
+
+-- Numbers the values of the sorted records [r, stop), equal ones alike.
+partial def rankRecs(m: MutBytes, r: u64, stop: u64, before: u64, i: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if r >= stop then 0 else
+  let v := rd(m, add(r, 8));
+  let j := if before = V_NONE() || cmpVal(m, v, before) = 1 then i else add(i, 2);
+  let z := wr(m, r, j);
+  rankRecs(m, add(r, 24), stop, v, j)
+
+-- Sorts the records [r, stop) by their keys from word skip / 7 on, and then by the
+-- columns from i to n. mode 1 goes on after that, with the records that agree in that
+-- word. In the end the first word of each tells whether it is equal to the one before
+-- it, as with `markEqual`. Returns 0, or 1 if there is a value without words.
+partial def sortWordwise(m: MutBytes, mode: u64, r: u64, stop: u64, skip: u64, i: u64, n: u64, tmp: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if mode = 0 then
+    if skip > 112 then
+      -- long strings that start with the same bytes
+      let z := wr(m, r, 1);
+      let a := sortVal(m, r, sub(stop, r) / 24, tmp);
+      let b := rankRecs(m, r, stop, V_NONE(), 2);
+      sortWordwise(m, 1, r, stop, skip, i, n, tmp)
+    else
+    let a := if n > 1 && skip = 0 then pickColumn(m, r, stop, i) else 0;
+    let b := set(m, 1672, 0);
+    if !allWords(m, r, stop, skip, 0) then 1 else
+    let c := if get(m, 1672) = 0 then 0 else sortRecs(m, r, sub(stop, r) / 24, tmp);
+    sortWordwise(m, 1, r, stop, skip, i, n, tmp)
+  else
+  let at := nextTie(m, r, stop);
+  if at >= stop then 0 else
+  let w := rd(m, at);
+  let more := Bit.and(w, 1) != 0 && skip <= 112;
+  let a := wr(m, at, 0);
+  let end := tieEnd(m, add(at, 24), stop, w, 1);
+  let b := if !more && add(i, 1) >= n then 0 else
+    sortWordwise(m, 0, at, end, if more then add(skip, 7) else 0, if more then i else add(i, 1), n, tmp);
+  if b != 0 || full(m) then 1 else sortWordwise(m, 1, end, stop, skip, i, n, tmp)
+
+-- Length of the arrays that all keys are, or NONE.
+partial def keyLength(m: MutBytes, r: u64, stop: u64, n: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if r >= stop then n else
+  let v := rd(m, add(r, 8));
+  if tagOf(v) != 65532 && (tagOf(v) != 65534 || isObjCell(rd(m, offOf(v)))) then NONE() else
+  let k := lenOf(m, v);
+  if n != NONE() && n != k then NONE() else keyLength(m, add(r, 24), stop, k)
+partial def firstKeys(m: MutBytes, r: u64, stop: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if r >= stop || full(m) then 0 else
+  let z := wr(m, add(r, 8), arrAt(m, force(m, rd(m, add(r, 8))), 0));
+  firstKeys(m, add(r, 24), stop)
+partial def pairKeys(m: MutBytes, r: u64, stop: u64, to: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if r >= stop || full(m) then 0 else
+  let a := wr(m, to, force(m, rd(m, add(r, 8))));
+  let b := wr(m, add(to, 8), rd(m, add(r, 16)));
+  let c := wr(m, add(r, 16), to);
+  pairKeys(m, add(r, 24), stop, add(to, 16))
+partial def unpair(m: MutBytes, r: u64, stop: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if r >= stop then 0 else
+  let z := wr(m, add(r, 16), rd(m, add(rd(m, add(r, 16)), 8)));
+  unpair(m, add(r, 24), stop)
+-- Returns 1 if that could not be done; the records are useless then.
+partial def tryWords(m: MutBytes, r: u64, stop: u64, tmp: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let n := if tagOf(rd(m, add(r, 8))) < 65532 then NONE() else keyLength(m, r, stop, NONE());
+  if full(m) || n = 0 || n > 16 && n != NONE() then 1 else
+  if n = 1 then (let a := firstKeys(m, r, stop); tryWords(m, r, stop, tmp)) else
+  if n = NONE() then sortWordwise(m, 0, r, stop, 0, 0, 1, tmp) else
+  let pairs := alloc(m, Bit.mul(sub(stop, r) / 24, 16));
+  if full(m) then 1 else
+  let a := pairKeys(m, r, stop, pairs);
+  if full(m) || sortWordwise(m, 0, r, stop, 0, 0, n, tmp) != 0 then 1 else unpair(m, r, stop)
+
+partial def plainRecs(m: MutBytes, keys: u64, vals: u64, i: u64, n: u64, to: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if i >= n then 0 else
+  let a := wr(m, add(to, 8), arrAt(m, keys, i));
+  let b := wr(m, add(to, 16), arrAt(m, vals, i));
+  plainRecs(m, keys, vals, add(i, 1), n, add(to, 24))
+
+-- Records (mark, key, value) of two heap arrays of one length, sorted by key. The mark
+-- is 1 if the key is equal to that before it, or 0; the key may be useless.
 partial def sortedRecs(m: MutBytes, keys: u64, vals: u64) : u64
   requires byteLen(m) >= 65536 :=
   let n := arrLen(m, keys);
   let a := alloc(m, Bit.mul(n, 48));
-  if full(m) then a else
-  let x := elemRecs(m, keys, vals, 0, n, a);
-  let y := sortVal(m, a, n, add(a, Bit.mul(n, 24)));
+  if full(m) || n = 0 then a else
+  let stop := add(a, Bit.mul(n, 24));
+  let x := plainRecs(m, keys, vals, 0, n, a);
+  if tryWords(m, a, stop, stop) = 0 || full(m) then a else
+  let y := elemRecs(m, keys, vals, 0, n, a);
+  let z := sortVal(m, a, n, stop);
+  let u := markEqual(m, a, stop, V_NONE());
   a
 
 -- Sorted keys. A container is printed with its keys in order from a second
@@ -6740,7 +6999,7 @@ partial def groupInto(m: MutBytes, recs: u64, i: u64, n: u64, mode: u64, group: 
   if i >= n then (if mode = 1 && n > 0 then arrPush(m, r, group) else r) else
   let e := add(recs, Bit.mul(i, 24));
   let x := shared(rd(m, add(e, 16)));
-  let same := i > 0 && rd(m, e) = rd(m, sub(e, 24)) && cmpVal(m, rd(m, add(e, 8)), rd(m, sub(e, 16))) = 1;
+  let same := rd(m, e) = 1;
   if mode = 2 then groupInto(m, recs, add(i, 1), n, mode, 0, if same then r else arrPush(m, r, x)) else
   if same then groupInto(m, recs, add(i, 1), n, mode, arrPush(m, group, x), r) else
   groupInto(m, recs, add(i, 1), n, mode, arrPush(m, arrVal(arrNew(m, 4)), x), if i > 0 then arrPush(m, r, group) else r)
@@ -6819,6 +7078,7 @@ partial def linesTo(m: MutBytes, p: u64) : u64
 partial def lineStart(m: MutBytes, p: u64, from: u64) : u64
   requires byteLen(m) >= 65536 :=
   if p <= from || p > byteLen(m) then p else
+  if p >= 64 && p - 64 >= from && byteEqMask(m, p - 64, 10) = 0 then lineStart(m, p - 64, from) else
   if p >= 8 && p - 8 >= from then
     let x := Bit.xor(byteGet64(m, p - 8), 723401728380766730);
     if Bit.and(Bit.and(sub(x, 72340172838076673), Bit.xor(x, 18446744073709551615)), 9259542123273814144) = 0 then lineStart(m, p - 8, from) else
@@ -10563,7 +10823,7 @@ partial def atEnd(m: MutBytes) : u64
   requires byteLen(m) >= 65536 :=
   let base := get(m, 152);
   let stop := get(m, 176);
-  let whole := lineStart(m, stop, base) = stop && (stop != base || get(m, 1232) = 0);
+  let whole := if stop > base then rb(m, sub(stop, 1)) = 10 else get(m, 1232) = 0;
   let a := set(m, 168, stop);
   if whole && get(m, 1608) = 0 && !hasOpt(m, OPT_SLURP()) then set(m, 1608, 1) else set(m, 400, 0)
 
