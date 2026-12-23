@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 FIREC = ROOT / '.fire-build/firec'
@@ -84,9 +85,20 @@ REJECTED = [
     ('worker that uses Io without declaring it',
      'partial def w(i: u64, c: Atomics) : u64 uses [Atomic] := if Io.isatty(i) = 1 then 1 else w(i, c)',
      'operation requires uses [Io]'),
-    ('worker that reads the command line',
-     'partial def w(i: u64, c: Atomics) : u64 uses [Atomic, Cli] := if Cli.argc() = i then 1 else w(i, c)\n'
-     'partial def h(n: u64) : Buffer uses [Atomic, Cli] := parFor(buffer(2), n, w, 4)',
+    ('worker that ends the program without declaring it',
+     'partial def w(i: u64, c: Atomics) : u64 uses [Atomic] := if i = 9 then Cli.exit(1) else w(i, c)',
+     'operation requires uses [Cli]'),
+    ('caller that does not say that its worker may end the program',
+     'partial def w(i: u64, c: Atomics) : u64 uses [Atomic, Cli] := if i = 9 then Cli.exit(1) else w(i, c)\n'
+     'partial def h(n: u64) : Buffer uses [Atomic] := parFor(buffer(2), n, w, 4)',
+     'operation requires uses [Cli]'),
+    ('total worker that ends the program, and a caller that does not say so',
+     'def w(i: u64, c: Atomics) : u64 uses [Atomic, Cli] := Cli.exit(i)\n'
+     'def h(n: u64) : Buffer uses [Atomic] := parFor(buffer(2), n, w)',
+     'operation requires uses [Cli]'),
+    ('worker that reads the clock',
+     'def w(i: u64, c: Atomics) : u64 uses [Atomic, Clock] := i\n'
+     'def h(n: u64) : Buffer uses [Atomic, Clock] := parFor(buffer(1), n, w)',
      'parFor requires a total (u64, Atomics) to u64 worker'),
     ('worker that ignores an Io error',
      'partial def w(i: u64, c: Atomics) : u64 uses [Atomic, Io] := let r := Io.close(i); w(i, c)',
@@ -318,6 +330,59 @@ partial def share(threads: u64) : u64 uses [Atomic] :=
 #eval share(0)
 #eval share(18446744073709551615)
 '''
+# One worker ends the program while the others sleep for ever, all of them end it
+# at once, and a total worker does it. What was written before must arrive.
+ENDINGS = '''partial def sleep(c: Atomics) : u64 uses [Atomic]
+  requires len(c) = 4
+:= let changed := atomicWait(c, 0, 0);
+   sleep(c)
+
+def hello(b: Bytes) : u64 uses [Io] :=
+  try Io.write(1, b) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def lone(i: u64, c: Atomics) : u64 uses [Atomic, Cli, Io]
+  requires len(c) = 4
+:= if i != 5 then sleep(c) else
+   let w := hello(lit("before the end\\n"));
+   Cli.exit(if Cli.argc() = 2 then 298 else 0)
+
+partial def rush(i: u64, c: Atomics) : u64 uses [Atomic, Cli]
+  requires len(c) = 4
+:= let here := atomicAdd(c, 1, 1);
+   let last := if here = 15 then (let s := atomicStore(c, 2, 1); atomicWake(c, 2)) else 0;
+   let go := atomicWait(c, 2, 0);
+   Cli.exit(7)
+
+-- One worker is in the middle of a write that a full pipe holds up, and another ends the program.
+partial def until(t: u64) : u64 uses [Io] := if Io.now() >= t then 0 else until(t)
+
+partial def writing(i: u64, c: Atomics) : u64 uses [Atomic, Cli, Io]
+  requires len(c) = 4
+:= if i = 0 then (
+     let b := byteBuf(8388608);
+     let s := atomicStore(c, 0, 1);
+     let k := atomicWake(c, 0);
+     let w := hello(byteBufBytes(b));
+     let v := hello(lit("too late"));
+     let d := byteBufDrop(b);
+     Bit.add(w, v)
+   ) else if i = 1 then (
+     let s := atomicWait(c, 0, 0);
+     let u := until(Bit.add(Io.now(), 2));
+     Cli.exit(3)
+   ) else until(Bit.add(Io.now(), 60))
+
+def total(i: u64, c: Atomics) : u64 uses [Atomic, Cli]
+  requires len(c) = 4
+:= if i = 3 then Cli.exit(9) else i
+
+partial def main() : u64 uses [Atomic, Cli, Io] :=
+  let k := Cli.argc();
+  let b := buffer(4);
+  let r := if k = 2 then parFor(b, 16, lone, 16) else if k = 3 then parFor(b, 16, rush, 16)
+           else if k = 4 then parFor(b, 4, writing, 4) else parFor(b, 64, total);
+  if 3 < len(r) then get(r, 3) else 0
+'''
 PARTIES = 'def count(i: u64, c: Atomics) : u64 uses [Atomic] requires len(c) = 1 := atomicAdd(c, 0, 1)\n' + PARTIES
 
 
@@ -432,6 +497,28 @@ def check_threads(work):
         assert got == want, (name, got, want, done.stderr)
 
 
+def check_endings(work):
+    runs = [('native', [str(build(work, 'endings', ENDINGS))])]
+    cross, qemu = shutil.which('aarch64-linux-gnu-gcc'), shutil.which('qemu-aarch64-static')
+    if platform.machine() == 'x86_64' and cross and qemu:
+        obj, exe = work / 'endings-arm64.o', work / 'endings-arm64'
+        obj.write_bytes(compile_program(ENDINGS, '--linux-arm64').stdout)
+        subprocess.run([cross, '-static', '-O2', str(obj), str(ROOT / 'runtime/heap.c'), str(ROOT / 'runtime/os.c'),
+                        '-pthread', '-o', str(exe)], check=True)
+        runs.append(('linux-arm64', [qemu, str(exe)]))
+    for name, command in runs:
+        for args, want in ((['a'], (42, b'before the end\n')), (['a', 'b'], (7, b'')), ([], (9, b''))):
+            for _ in range(40 if name == 'native' else 5):
+                done = subprocess.run(command + args, capture_output=True, timeout=60)
+                assert (done.returncode, done.stdout, done.stderr) == (*want, b''), (name, args, done)
+        # nobody reads the pipe until the other worker has called Cli.exit
+        run = subprocess.Popen(command + ['a', 'b', 'c'], stdout=subprocess.PIPE)
+        time.sleep(4)
+        assert run.poll() is None, (name, 'ended while another worker was writing')
+        got = run.stdout.read()
+        assert (run.wait(), len(got), got.count(0)) == (3, 1 << 23, 1 << 23), (name, 'cut or mixed output', run.returncode, len(got))
+
+
 def check_cross(work):
     """Every target compiles; ARM64 outside macOS uses exclusive pairs."""
     host_linux_target = ('linux-x64' if platform.machine() in ('x86_64', 'amd64')
@@ -477,9 +564,10 @@ def main():
         work = Path(td)
         check_native(work)
         check_threads(work)
+        check_endings(work)
         check_cross(work)
         rosetta = check_rosetta(work)
-    print('PASS: atomics rejections, exact results under contention, requested threads, wait and wake, per-target instructions'
+    print('PASS: atomics rejections, exact results under contention, requested threads, wait and wake, workers that end the program, per-target instructions'
           + (', x86-64 under Rosetta' if rosetta else ''))
 
 

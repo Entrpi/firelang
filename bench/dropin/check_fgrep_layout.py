@@ -81,7 +81,7 @@ WORDS = {'SH_': ({'SH_OPTIONS': 256, 'SH_DIRS': 512}, 1024, ('SH_MIN',)),
          'B_': ({'B_DATA': 488}, 512, ())}
 
 # Constants in the range of offsets that are something else: sizes, limits and a position in the input buffer.
-NUMBERS = {'MANY', 'WIDE', 'READ', 'BLOCK', 'IO_LO', 'PART', 'OVER', 'EXACT', 'SOON', 'LARGE', 'HUGE'}
+NUMBERS = {'MANY', 'WIDE', 'READ', 'FIRST', 'BLOCK', 'IO_LO', 'PART', 'OVER', 'EXACT', 'SOON', 'LARGE', 'HUGE'}
 
 
 def overlaps(items):

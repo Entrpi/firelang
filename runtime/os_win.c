@@ -66,7 +66,12 @@ FireByteBuf *fire_os_arg_copy(uint64_t i, FireByteBuf *dst) {
     if (n > 0) memcpy(out->data, s, (size_t)n);
     out->len = n; out->error = 0; return out;
 }
-_Noreturn void fire_os_exit(uint64_t code) { fflush(NULL); exit((int)(code & 0xffU)); }
+static volatile LONG64 g_writes; /* low half: writes under way in any thread; high half: calls of fire_os_exit */
+_Noreturn void fire_os_exit(uint64_t code) { /* the first call ends the process, once the writes of other threads are complete */
+    if (InterlockedExchangeAdd64(&g_writes, 1LL << 32) >> 32) Sleep(INFINITE);
+    while ((uint32_t)InterlockedExchangeAdd64(&g_writes, 0)) Sleep(1);
+    fflush(NULL); exit((int)(code & 0xffU));
+}
 
 typedef struct { FireByteBuf *b[8]; uint32_t n; } BufPool;
 static FIRE_TLS BufPool g_pool;
@@ -254,8 +259,10 @@ static FireBuffer *transfer(uint64_t fd, void *buf, uint64_t len, int write, uin
         if (!SetFilePointerEx(h, pos, NULL, FILE_BEGIN)) { CloseHandle(h); return invalid(); }
     }
     DWORD n = len > INT_MAX ? INT_MAX : (DWORD)len, done = 0;
+    if (write && InterlockedExchangeAdd64(&g_writes, 1) >> 32) { InterlockedDecrement64(&g_writes); Sleep(INFINITE); }
     BOOL ok = write ? WriteFile(h, buf, n, &done, NULL) : ReadFile(h, buf, n, &done, NULL);
     DWORD err = GetLastError(); CloseHandle(h);
+    if (write) InterlockedDecrement64(&g_writes);
     if (!ok && !write && (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF)) return make_pair(0, 0);
     return ok ? make_pair(done, 0) : failure();
 }
