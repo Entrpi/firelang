@@ -529,6 +529,21 @@ def protocol(folder, count, seed, replace=None):
     return None, known
 
 
+def bounded(folder, compiler):
+    """A store that has grown past its limit starts over, and stays right."""
+    store = helper(folder, compiler, ('#define STORE_LIMIT (128 * 1024 * 1024)', '#define STORE_LIMIT 40000'))
+    command = [str(store / 'fireproof'), str(store)]
+    sizes = []
+    for i in range(12):
+        text = ''.join(f'def f{j}(a: u64) : u64\n  requires a < {i * 100 + j + 1}\n  ensures result < {i * 100 + j + 2}\n:= a\n' for j in range(40))
+        (code, error), first = verdict(command, text, 1)
+        sizes.append((store / 'proof-cache/checks.sqlite3').stat().st_size)
+        (again, _), second = verdict(command, text, 1)
+        if code or again or error or not first[1] or (second[1] and sizes[-1] <= 40000):
+            return f'{code} {again} {error} {first} {second} {sizes}'
+    return None if max(sizes) < 120000 and min(sizes) < max(sizes) else f'the store grows without limit: {sizes}'
+
+
 HELPER_FAULTS = [
     ('forgets the definitions', ('if (name->def) number(', 'if (0) number('), 'both'),
     ('forgets the facts', ('for (size_t f = name->facts; f; f = texts[f - 1].next) {\n            put(', 'for (size_t f = 0; f; f = texts[f - 1].next) {\n            put('), 'both'),
@@ -564,6 +579,7 @@ def main():
         print(f'{checks} random checks, {accepted} accepted: same verdicts; {hits} of {asked} answers were known', flush=True)
         if not failed and (not checks // 5 < accepted < checks * 4 // 5 or hits < asked // 2):
             failed.append('too few useful random programs')
+        failed += filter(None, [bounded(tmp / 'bounded', compiler)])
         wrong, known = protocol(tmp / 'protocol', 400, opts.seed)
         failed += [wrong] * bool(wrong)
         print(f'800 made-up questions: same keys as the reference; {known} were known', flush=True)

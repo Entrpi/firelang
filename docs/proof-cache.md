@@ -20,53 +20,46 @@ JSON keeps the ordinary result and adds a `cache` object once the helper runs:
 {"command":"check","ok":true,"output":"checked example.fire","cache":{"hits":2,"misses":1}}
 ```
 
-A hit skips proof work for one declaration. A miss runs the ordinary checker.
-Bypassed declarations count as neither. On a failed proof, `ok` is false,
-`diagnostic` replaces `output`, the process exits nonzero and counts include
-only declarations reached before failure. No new entries from that run are
-published. Use plain `./fire check` to force checking from scratch. Builds,
-runs, package admission, tests, the editor and `explain` never use this cache.
+A hit is a question to the solver whose answer was known. A miss was asked and
+answered in this run. On a failed proof, `ok` is false, `diagnostic` replaces
+`output` and the process exits nonzero; the counts cover the questions before
+the failure. The verdict and the message are those of plain `./fire check`,
+which never uses this cache. Builds, runs, package admission, tests, the editor
+and `explain` never use it either.
 
-## What changes trigger rechecking?
+## What is remembered
 
-Every invocation still parses and type-checks the complete input, lowers error
-handling and scoped cleanup, and checks ownership and service permissions.
-Total definitions, refinements and theorems can reuse proofs. This includes
-`Buffer` and `View`, local arrays and slices, `Words` and `MutWords`, and
-definitions with `uses` or `throws`. For example, run this twice to see hits
-for a throwing definition, its wrappers and theorems:
+To check a program, the compiler asks Z3 many small questions: can this index be
+out of bounds, does this contract hold? Checking `examples/tools/pure/fawk.fire`
+takes about 5,000 of them, and nearly all of the time. With `--incremental` the
+compiler still parses, type-checks and lowers the whole input and builds every
+question. Before it asks Z3, it asks the helper, which keeps two kinds of answer:
+proved, and refuted by a counterexample. When Z3 gave up or ran out of time,
+nothing is kept.
 
-```sh
-./fire check --incremental examples/errors.fire
-```
+The SHA-256 key of a question covers
 
-The compiler sends the exact parsed bytes from the start of the declaration
-through the body or theorem claim, plus the resolved types, operations,
-generated literals and callees. There is no second source-file read or Python
-parser. Dependencies include `requires`, `ensures`, implicit refinements,
-arguments, array elements and slice bounds, error handlers, cleanup and the
-callbacks of `all`, `parMap` and `parMapInPlace`. Definitions that use
-atomics, `parFor` or `Files.*` are always checked again.
+- its exact text, including solver options, and the logic it is asked in;
+- every definition that it uses, directly or not, and what is known about the
+  constants among them, such as the length of a string literal;
+- every other command in the solver context;
+- the compiler and helper binaries and the version of the loaded Z3.
 
-The SHA-256 key covers this length-framed input, the ordered digests of the
-callees, compiler and helper binaries, loaded Z3 version and which heap,
-word-slice and service preludes are active. If `a` calls `b` and a theorem
-calls `a`, changing `b` invalidates all three. Comments between declarations
-normally have no effect. Formatting *inside* a declaration can cause a miss.
-Moving even an unrelated declaration can renumber an internal error tag;
-proofs using that tag and their callers then miss conservatively.
+Generated names such as `v2051` end in a source position. The key numbers them in
+order of first use instead, so an edit does not change the keys of other
+functions. If `a` calls `b`, a change to the contract of `b` changes the questions
+about `a`; so does a change to its body if `b` is total. Some code depends on its
+position in other ways (error tags, buffer sizes), and is then checked again.
 
-On a hit the compiler still emits the preconditions and original defining
-equation for later callers. It recreates fresh symbols for opaque I/O results,
-including calls through wrappers. No service is executed and no results,
-assumptions or optimized code are imported from SQLite.
+A question is asked in a context with more definitions than the key covers. They
+do not matter: a definition of another name cannot change an answer, and neither
+can a range or a length of a constant that the question does not use, because some
+value always has it. The helper treats only those exact forms this way. Any other
+command, and every name in it, is part of all later keys as it is written.
 
-`#eval`, partial or attributed declarations, unsupported lowered operations
-and declarations exceeding the 256 KiB combined source and lowering-data
-budget bypass the cache. So do their transitive callers. Independent proofs
-in the same file can still hit. Implicit-grid mode disables reuse for the
-input. Small checks may be faster without the helper: it has a startup cost
-and a hit does not avoid the frontend.
+This works for every kind of declaration, because it does not look at declarations.
+A first check starts the usual workers once it has met 64 more new questions than
+known ones. It takes about as long as a plain check.
 
 ## Storage and trust
 
@@ -77,9 +70,12 @@ checksums detect damage, not a malicious writer with access to your account.
 Do not import a cache from another user or a project. An unsafe directory or
 symlink, a locked database or an SQLite error produces a warning and disables
 further reuse. A broken compiler/helper exchange fails the check. Concurrent
-checks take a write lock only to publish successful misses in one transaction.
+checks take a write lock only at their end, to add their new answers in one
+transaction. Each answer stands on its own, so those of a check that fails are
+added too.
 
 To clear the cache, stop active checks and remove `.fire-build/proof-cache`
-from the compiler checkout. There is no automatic eviction. To exercise the
+from the compiler checkout. A store of more than 128 MiB starts over at the next
+check; the bundled tools together take about 1 MiB. To exercise the
 protocol and invalidation tests after building the compiler, run
 `python3 -B bench/check_proof_cache.py`; it uses an isolated temporary store.

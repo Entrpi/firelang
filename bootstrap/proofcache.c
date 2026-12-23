@@ -34,6 +34,7 @@
 #define STORE "proof-cache"
 #define DB STORE "/checks.sqlite3"
 #define TEXT_LIMIT 8388608
+#define STORE_LIMIT (128 * 1024 * 1024)
 
 typedef unsigned char Digest[32];
 enum { PROVED = 1, REFUTED = 2 };
@@ -335,10 +336,13 @@ static int make_key(const Digest prefix, uint64_t mode, const unsigned char *p, 
 }
 
 static void open_store(int trusted) {
+    struct stat st;
     umask(077);
     if (!trusted || (mkdir(STORE, 0700) && errno != EEXIST) || !safe(STORE, 1, 077) || !safe(DB, 0, 077) ||
         sqlite3_open(DB, &db) != SQLITE_OK || sqlite3_busy_timeout(db, 100) != SQLITE_OK ||
-        !sql("PRAGMA trusted_schema=OFF; CREATE TABLE IF NOT EXISTS answers "
+        // Nothing marks an answer as out of date. Start over when there are too many.
+        (!stat(DB, &st) && st.st_size > STORE_LIMIT && !sql("DROP TABLE IF EXISTS answers; VACUUM")) ||
+        !sql("PRAGMA trusted_schema=OFF; DROP TABLE IF EXISTS proofs; CREATE TABLE IF NOT EXISTS answers "
              "(digest BLOB PRIMARY KEY, receipt BLOB NOT NULL) WITHOUT ROWID") ||
         sqlite3_prepare_v2(db, "SELECT receipt FROM answers WHERE digest=?", -1, &lookup, NULL) != SQLITE_OK)
         disable();
