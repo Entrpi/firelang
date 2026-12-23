@@ -438,6 +438,7 @@ def run_suite(candidate, ref_awk):
             ('sub on a field rebuilds $0', ['{ n = gsub(/o/, "0", $2); print n, $0; sub(/^a/, "A"); print $1 }', '-'], b'a  foo   b\na bar c\n'),
             ('gsub with a longer and a shorter text',
              ['{ gsub(/[0-9]+/, "<number>"); print; gsub(/<number>/, ""); print }', '-'], b'a1b22c333\n12345\nnone\n'),
+            ('gsub on the record without input', ['BEGIN { print gsub(/x/, "y"), NF; print gsub(/^/, "x"), $0; $0 = "a a"; print gsub(/a/, "b"), $1, $0 } END { print gsub(/a/, "c"), $0 }', '-'], b'a b a\n'),
             ('gsub with anchors and classes', ['{ gsub(/^[ \\t]+|[ \\t]+$/, ""); print "[" $0 "]" }', '-'], b'  a b \t\n\t\nx\n'),
 
             # Regular expressions
@@ -448,6 +449,10 @@ def run_suite(candidate, ref_awk):
             # printf
             ('printf conversions',
              ['BEGIN { printf "%5s|%-5s|%.2s|%c|%c|%d|%i|%o|%x|%X|%u|%e|%G|%%\\n", "ab", "ab", "abc", 65, "hello", -7.9, 3, 8, 255, 255, 7, 12345.678, 0.0001 }'], None),
+            ('printf of 0 with precision 0',
+             ['BEGIN { printf "[%.d][%5.0d][%.0u][%.0x][%#.0o][%#6.o][%#.3o][%#o]\\n", 0, 0, 0, 0, 0, 0, 0, 0 }'], None),
+            ('printf of 0 and 1 with # and a precision',
+             ['BEGIN { n = split("%#.0o %#o %#.1o %#x %#.3x %#5.0o %-#5.0o| %#05o %#6o %.0o %.0x %#.0d", f, " "); for (i = 1; i <= n; i++) for (j = 0; j < 9; j += 1 + 6 * (j == 1)) printf "[" f[i] "]\\n", j; printf "%#.0o,%#o,%#.0o,%#.0x,%#o\\n", 0, 0, 1, 1, 1 }'], None),
             ('printf * width and precision', ['BEGIN { printf "%*d|%-*d|%.*f\\n", 6, 42, 6, 42, 2, 3.14159 }'], None),
             ('print with a parenthesised list and >', ['BEGIN { print("a", "b"); print (1 > 2) ? "y" : "n"; print "x" (3 > 2) }'], None),
 
@@ -466,6 +471,9 @@ def run_suite(candidate, ref_awk):
             # Records of 16 bytes fill the input buffer the same way each time it is used again.
             'same.txt': ''.join('k%07d %06d\n' % (i * 7919 % 1000003, i * 104729 % 1000003) for i in range(40000)),
         }
+        # What a regex can match at every distance from the start, with beginnings that lead nowhere before it.
+        blocks['places.txt'] = ''.join('x' * i + w + 'y' * (130 - i) + '\n' + 'cod' * (i // 3) + 'x' * (i % 3) + w + '\n'
+                                       for i in range(131) for w in ('og', 'cat', 'dog', 'cow'))
         for i in (1, 2, 3):
             blocks[f'key{i}.txt'] = f'k{i} {i + 10}\nx y\n'
         for name, text in blocks.items():
@@ -484,6 +492,14 @@ def run_suite(candidate, ref_awk):
             ('literal before a pattern', ['/lib\\/.*\\.so(\\.[0-9]+)+/ { print NR, length($0) }', 'texts.txt']),
             *((f'a rare text: {t}', [f'/{t}/ {{ print length($0), $0; n++ }} END {{ print n }}', 'rare.txt']) for t in
               ('needle', 'needle-in', 'needle-in-a-haystack', 'q', 'a-haystack')),
+            *((f'a regex at every place: {r}', [f'/{r}/ {{ print NR }}', 'places.txt']) for r in
+              ('cat|dog', 'dog|ow', 'co[wd]|o.x|at$', '[cd][ao][tg]', '(cat|dow)y*$', '^x*(cat|dog)', '^(cod)*cat', '^c', '[^x]o[^dw]|xt$', 't$|^d', 'c.*g|w$',
+               '[a-cf-hk-mz]ow', '[ad-fh-jl-nq-su-wz]o[^dg]', '[acegikmoqsuwz02468!%+]t', '(x|c)(x|o|a)*(gy|t$)', 'x*w', '.at')),
+            ('a regex tried often, then a field', ['/x[^x]|y[^y]/ { n++; if ($1 ~ /g|w$/) m++; if (!($0 ~ /^(x|d)/)) k++ } END { print n, m, k }', 'places.txt']),
+            *((f'one byte for another: {r}', [f'{{ n = gsub(/{r}/, "."); print n, $0, NF, $1 }}', 'places.txt']) for r in
+              ('o', '[ao]', '[^y]', '[a-ct]', '[acegikmoqsuwz02468!%+]', '.')),
+            ('one byte for another in a field', ['-Fo', 'NF > 1 { n = gsub(/[xy]/, "-", $2); m = sub(/[xy]/, "+"); print n, m, $0; print $2, NF }', 'places.txt']),
+            ('one byte for a separator', ['{ n = gsub(/[ao]/, " "); print n, NF, $2; gsub(/ /, "x"); print NF, $1 }', 'places.txt']),
             ('literal in a field', ['$1 ~ /name\\.so\\.1/ { print index($0, "lib"), match($0, /so\\.[0-9]/) }', 'texts.txt']),
             ('substitution', ['{ print gsub(/b+/, "<&>"), $0 }', 'blanks.txt']),
             ('substitution in a field', ['{ gsub(/[0-9]+/, "#", $2); print; print $2 }', 'same.txt']),
@@ -547,7 +563,7 @@ def run_suite(candidate, ref_awk):
         ]
         cases += [
             ('edits: fields', ['NF { n = gsub(/[0-9]+/, "#", $1); m = sub(/[a-c]/, "<&&&&&&&&&&&&>", $1); print n, m, $1; print; gsub(/#/, "a b", $1); print $1, NF; $0 = $0; print $1, NF; print $2 }', 'runs.txt'], None),
-            ('edits: fields that are numbers', ['{ $1 = NR; $2 = "x" NR; gsub(/1/, "", $1); print $1, $2, ($1 < 5); sub(/x/, 0, $2); print $2 + 1, ($2 < 5); $1 = 0; print $1; $1 += 0; print $1 $2 }', 'runs.txt'], None),
+            ('edits: fields that are numbers', ['{ $1 = NR; $2 = "x" NR; gsub(/1/, "", $1); print $1, $2, ($1 < 5); sub(/x/, 0, $2); print ($2 < 5), $2 + 1; $1 = 0; print $1; $1 += 0; print $1 $2 }', 'runs.txt'], None),
             ('edits: a field of the next record', ['{ gsub(/a/, "A", $1); if (NR % 3) getline; print $1; n += gsub(/b/, "BB", $1); print; if (NR % 7 == 0) $1 = "long enough for more than one word" } END { print n, $0 }', 'runs.txt'], None),
             ('edits: two texts of one length', ['{ gsub(/[a-c]/, NR % 2 ? "x" : "y"); r = substr("pqrstuvw", NR % 7 + 1, 2); gsub(/4+/, r); print; gsub(r, "[&]"); print }', 'runs.txt'], None),
             ('edits: a file opened in between', ['{ sub(/4/, "#"); print; if (NR % 9 == 0) { while ((getline l < "key1.txt") > 0) k++; close("key1.txt") } n += gsub(/a/, "e", $1) } END { print n, k, $0 }', 'runs.txt', 'key1.txt', 'runs.txt'], None),
@@ -593,6 +609,9 @@ def run_suite(candidate, ref_awk):
         # down here. GNU awk has none of these faults, so where it is the host's awk it has to agree.
         last = blocks['same.txt'].split('\n')[-2].split()[0]
         known = [
+            # The awk of the BSDs and macOS takes a text for a number once it was used as one.
+            ('a text used as a number is still a text', ['{ $1 = "x" $1; sub(/x/, 0, $1); print $1 + 1, ($1 < 5), ($1 == 7) }', '-'], b'4\n7\n12\n',
+             '5 1 0\n8 1 0\n13 1 0\n'),
             # The awk of macOS (20200816) goes back to the record as it was read when END starts.
             ('blocks: gsub on a field and the record at the end',
              ['{ gsub(/[0-9]+/, "#", $2) } END { print; print NF, $1, $2 }', 'same.txt'], None, f'{last} #\n2 {last} #\n'),
@@ -633,6 +652,14 @@ def run_suite(candidate, ref_awk):
             if gnu and (ref := run_tool(ref_awk, args, work, env, stdin_data)).stdout != out.encode():
                 failures.append(f'{label}: GNU awk prints {ref.stdout[:200]!r}, not {out[:200]!r}')
             check(label, args, stdin_data, 0, out.encode())
+
+        # C, the BSD awk and mawk agree on these; GNU awk 5.2.1 prints "0" and "001".
+        for label, args, out in [
+            ('printf %#.0x of 0', ['BEGIN { printf "[%#.0x][%#.0X][%#.0x][%#.0X]\\n", 0, 0, 1, 1 }'], '[][][0x1][0X1]\n'),
+            ('printf %#o where the precision has put a 0', ['BEGIN { printf "[%#.2o][%#.2o][%#5.3o][%#.2o]\\n", 0, 1, 1, 9 }'], '[00][01][  001][011]\n'),
+        ]:
+            extra += 1
+            check(label, args, None, 0, out.encode())
 
         for label, ok in streams(candidate, work, env):
             extra += 1
