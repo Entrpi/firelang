@@ -2,11 +2,13 @@
 """Check owned storage in partial definitions: a self-tail call may reuse the
 frame only when no argument borrows from that frame or from an owner it frees,
 and Buffers may be moved, returned and dropped there, and returned by functions
-that throw."""
+that throw. No program may use more than 400 MB, which one that forgets to free does."""
 from pathlib import Path
+import os
 import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +91,13 @@ partial def go(n: u64) : u64 :=
 #eval go(10)
 #eval go(11)
 ''', ['285001001', '385001050']),
+    ('a ByteBuf that a loop moves into a let, which frees it', '''
+partial def last(b: ByteBuf, n: u64) : u64 := if n < 2 then (let c := b; byteBufLen(c)) else last(b, n - 1)
+partial def once(b: ByteBuf, n: u64) : u64 := let c := b; if n < 2 then n else byteBufLen(c)
+partial def many(k: u64, acc: u64) : u64 :=
+  if k = 0 then acc else many(k - 1, Bit.add(acc, Bit.add(last(byteBufFill(200000, 7), 3), once(byteBufFill(200000, 7), 5))))
+#eval many(3000, 0)
+''', ['1200000000']),
     ('a Buffer or an error from a function that throws', '''
 def make(n: u64) : Buffer throws [Empty] := if n = 0 then throw Empty else buffer(n)
 def size(n: u64) : u64 := let b := try make(n) catch Empty then 77; len(b)
@@ -115,9 +124,16 @@ def run_program(work, src):
         obj, exe = work / 'program.o', work / 'program'
         obj.write_bytes(compiled.stdout)
         subprocess.run([*cc, '-O1', str(obj), *RUNTIME, '-pthread', '-lm', '-o', str(exe)], check=True)
-        done = subprocess.run([*prefix, str(exe)], capture_output=True, text=True, cwd=work, timeout=60)
-        assert done.returncode == 0, f'{name}: exit {done.returncode}\n{done.stderr}\n{src}'
-        yield name, [line.split(' = ')[-1] for line in done.stdout.splitlines()]
+        with (work / 'out').open('w+') as out:
+            run = subprocess.Popen([*prefix, str(exe)], stdout=out, stderr=subprocess.STDOUT, cwd=work)
+            _, status, used = os.wait4(run.pid, 0)
+            run.returncode = status
+            out.seek(0)
+            text = out.read()
+        assert status == 0, f'{name}: status {status}\n{text}\n{src}'
+        peak = used.ru_maxrss // (1 << 20 if sys.platform == 'darwin' else 1 << 10)
+        assert peak < 400, f'{name}: {peak} MB in use, so something was not freed\n{src}'
+        yield name, [line.split(' = ')[-1] for line in text.splitlines()]
 
 
 def main():
