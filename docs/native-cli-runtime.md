@@ -178,7 +178,7 @@ What a worker shares with the others:
 
 - **Words** only through atomic instructions. File descriptors and directory handles are plain `u64` values, so one worker may pass them to another through an atomic word. The runtime checks both at every use: a directory handle is `generation << 32 | fd`, and a closed or invented one is `Io.Invalid`. An `Io.close` on a descriptor that a directory stream owns is `Io.Invalid` too. Using a descriptor after another worker closed it is a logic error, not a memory error: the kernel answers for whatever file has that number now.
 - **No `ByteBuf`.** Workers cannot capture or share one. Each thread keeps up to eight freed buffers for reuse and releases them when it ends.
-- **No runtime lock** on the common path. `runtime/os.c` keeps one slot per descriptor, so opening, reading and closing different directories never contend.
+- **No runtime lock** on the common path. `runtime/os.c` keeps one slot per descriptor, so opening, reading and closing different directories never contend. Closing a descriptor that no directory stream owns takes no lock and writes nothing that threads share.
 - **Standard output.** A single `Io.write` may be split or interleaved by the kernel. Take a lock word around it, as `examples/parallel_walk.fire` does.
 
 ### 4.7 Generic Frame-Free Loop & NEON Byte Idioms (`bootstrap/loop.fire`, `bootstrap/neon_bytes.fire`)
