@@ -40,6 +40,8 @@ jobs:
           echo "$RUNNER_TEMP/z3/bin" >> "$GITHUB_PATH"
       - name: Build from the seed (stages 2 and 3 must be identical)
         run: sh bootstrap/build.sh --seed
+      - name: The compiler compiles itself for every target
+        run: python3 -B bench/check_self_targets.py
       - name: Programs that were compiled wrongly before
         run: python3 -B bench/check_miscompiled.py
       - name: Loop shapes and inlined helpers, with each rule broken in turn

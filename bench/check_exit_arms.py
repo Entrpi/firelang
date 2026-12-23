@@ -23,8 +23,8 @@ BROKEN = [
     ('the names keep the registers of a failed attempt', '+put(248,m)+xlRs(S);0)', '+put(248,m);0)'),
     ('a test that may be skipped moves a name', 'if v=32||(S!=0&&!xlKp(ce(S+2)))then 99', 'if v=32 then 99'),
     ('a way out does not return', 'let a:=aF(0,l);let b:=xlRet();true', 'let a:=aF(0,l);true'),
-    ('a stored byte answers with all 64 bits', 'else if n=133 then u else let t:=xlT(i)', 'else if n!=135 then u else let t:=xlT(i)'),
-    ('a stored 32-bit word answers with all 64 bits', 'else if n=133 then u else let t:=xlT(i)', 'else if n!=83 then u else let t:=xlT(i)'),
+    ('a stored byte answers with all 64 bits', 'else if n=133 then u else xlSz(', 'else if n!=135 then u else xlSz('),
+    ('a stored 32-bit word answers with all 64 bits', 'else if n=133 then u else xlSz(', 'else if n!=83 then u else xlSz('),
 ]
 
 

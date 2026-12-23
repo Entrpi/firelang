@@ -34,7 +34,7 @@ partial def xLiteral(e:u64,p:u64,n:u64):u64:=let d:=a3(72+e/8*4,141,5+e%8*8);let
 -- Keep a fixed rsp throughout each activation, including outgoing stack
 -- arguments and Windows shadow space. Incoming stack arguments use rbp.
 partial def xString(a:u64,p:u64):u64:=xLiteral(a,p,length(p))
-partial def xEnter(n:u64):u64:=if n>4080 then aC(0,"function frame exceeds 4080 bytes")else let a:=a7(85);let d:=a3(72,137,229);let b:=(n+15)/16*16;let c:=a3(72,if b<128 then 131 else 129,236);if b<128 then a7(b)else b4(b)
+partial def xEnter(n:u64):u64:=if n>4080 then frameTooLarge()else let a:=a7(85);let d:=a3(72,137,229);let b:=(n+15)/16*16;let c:=a3(72,if b<128 then 131 else 129,236);if b<128 then a7(b)else b4(b)
 partial def xLeave():u64:=bA(201,195)
 -- 16384+r is a GPR home (rbx/r12-r14 on x64, x19+ on ARM).
 partial def xStack(e:u64,d:u64,c:u64):u64:=let a:=a3(72+d/8*4,e,(if c<128 then 68 else 132)+d%8*8);let b:=a7(36);if c<128 then a7(c)else b4(c)
