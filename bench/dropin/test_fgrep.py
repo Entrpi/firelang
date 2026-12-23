@@ -77,6 +77,9 @@ def run_tool(binary, args, cwd, env, stdin_data=None):
     )
 
 
+# A few words among many empty lines.
+EMPTY = b'a a\nxyz\nab\nb b\n' + b'\n' * 7 + b'_x9k\n' + b'\n' * 3
+
 # Cases of the kind that fuzz_fgrep.py prints for a difference: 'how' is file, stdin or pipe, and `files` is what to
 # search. Each of these has told a broken fgrep from a right one. The searches for places that stand out are only
 # planned for more than 8 KiB, and only what is well before the end of the file is searched with them.
@@ -105,6 +108,19 @@ FOUND = [
     {'args': ['-F', '-i', '-e', 'abcabcabd', '-e', 'Zq'], 'names': ['f'], 'how': 'file', 'threads': '1',
      'files': {'f': b'a' * 1149 + b'Zq' + b'a' * 2115 + b'\n' + b'a' * 863 + b'\n' + b'a' * 629 + b'\n' + b'a' * 163 + b'\n'
                     + b'a' * 303 + b'\n' + b'a' * 698}},
+    # a back-reference repeats the text of its group in any case, and not the assertions in it
+    {'args': ['-E', '-i', '-e', '(a|b)\\1'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'aA\nab\nxBb\n'}},
+    {'args': ['-E', '-e', '(\\<a|b)\\1'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'aa\nab\nxaa\nbb\n'}},
+    # a loop in front of or behind a back-reference: it may end at each place that lets the rest go on, it ends where
+    # a byte does not belong to it, and it may take the line to its end
+    {'args': ['-E', '-e', '(a\\w*).\\1'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'axa\nabxab\nax\n'}},
+    {'args': ['-E', '-e', '^([ab])c*\\1'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'abxa\naccca\nacb\n'}},
+    {'args': ['-E', '-e', '(a)\\1b*$'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'aabb\naab x\naa\n'}},
+    {'args': ['-E', '-o', '-e', '(a)\\1b*'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'aabb\n'}},
+    # two bytes may be all of a word, but not where its line begins or ends
+    *({'args': args, 'names': ['f'], 'how': 'file', 'threads': '1',
+       'files': {'f': EMPTY * 600 + b'xab\nabx\n' + EMPTY * 600}}
+      for args in (['-c', '-x', '-e', 'ab', '-e', '_x9k'], ['-c', '-e', '^ab', '-e', '_x9k'], ['-c', '-e', 'ab$', '-e', '_x9k'])),
 ]
 
 
@@ -141,6 +157,43 @@ def check_found(candidate, ref_grep, root, env):
                 raise AssertionError(f'FOUND[{number}], threads {threads}, {case["args"]}: exit {got[0]} for {want[0]}, '
                                      f'{got[1][:200]!r} for {want[1][:200]!r}, messages {got[2][:80]!r} for {want[2][:80]!r}')
     return len(FOUND)
+
+
+def check_nul_bytes(candidate, ref_grep, root, env):
+    """NUL bytes that end lines, next to every other byte, at every place in a word and with every length of the rest.
+    `-c ''` counts them, so one byte too many or too few changes the number; `-c -x` counts the lines whose other bytes
+    are all as they were."""
+    place = root / 'nul_bytes'
+    place.mkdir()
+    files = {}
+    for value in range(256):  # each byte value at each place of a word, alone and after a NUL byte
+        byte = bytes([value])
+        files[f'v{value:03}'] = b'\0' + b''.join(before + byte + b'a' * (23 - at) for before in (b'', b'\0') for at in range(8)
+                                               for before in [b'b' * at + before])
+    for length in range(40):  # the rest behind the last whole word
+        files[f'n{length:02}'] = b'\0' * length
+        files[f'r{length:02}'] = b'\0' + bytes(0 if at * 7 % 5 < 2 else 0x80 | at for at in range(length))
+    for name, data in files.items():
+        (place / name).write_bytes(data)
+    passed = 0
+    for args in (['-c', ''], ['-c', '^$'], ['-c', 'a$'], ['-a', '-c', ''], ['-a', '-n', '-o', 'a$'], ['-z', '-c', '']):
+        names = sorted(files)
+        want = run_threads(ref_grep, [*args, *names], None, place, env)[:2]
+        got = run_threads(candidate, [*args, *names], None, place, env)[:2]
+        if got != want:
+            bad = [line for line, right in zip(got[1].splitlines(), want[1].splitlines()) if line != right]
+            raise AssertionError(f'NUL bytes {args}: exit {got[0]} for {want[0]}, first wrong {bad[:3]}')
+        passed += len(names)
+    for value in range(1, 256):
+        if value != 10:
+            byte = b'\\^' if value == 94 else b'[' + bytes([value]) + b']'
+            args = ['-c', '-x', '-E', b'b*(' + byte + b'a*)?', f'v{value:03}']
+            want = run_threads(ref_grep, args, None, place, env)[:2]
+            got = run_threads(candidate, args, None, place, env)[:2]
+            if got != want or want[0] != 0:
+                raise AssertionError(f'NUL bytes next to byte {value}: {got} for {want}')
+            passed += 1
+    return passed
 
 
 def check_vain_starts(candidate, root, env):
@@ -1302,6 +1355,61 @@ def check_scans(candidate, ref_grep, root, env):
     return passed
 
 
+def near(word):
+    """The word, and what is almost it."""
+    return [word, word, word, word.swapcase(), word[:-1], word[1:], word + b'x', b'_' + word, word + b'9', b'/' + word,
+            word[:1] + b'~' + word[1:]]
+
+
+def dense_text(rng, words, size, mean, share):
+    """Lines of `mean` tokens on average, of which about `share` are one of the words or almost."""
+    close = [token for word in words for token in near(word)]
+    junk = [b'lorem', b'ipsum', b'12', b'.', b'-', b'zz', b'', b'aa', b'oo oo', *(b'e' * n for n in (60, 63, 64, 65, 130))]
+    pool = []
+    for _ in range(400):
+        tokens = [rng.choice(close) if rng.random() < share else rng.choice(junk[:9] if rng.random() < .97 else junk)
+                  for _ in range(int(rng.expovariate(1 / mean)))]
+        pool.append(rng.choice([b' ', b' ', b'']).join(tokens) + b'\n')
+    data = bytearray()
+    while len(data) < size:
+        data += rng.choice(pool)
+    return data
+
+
+def check_dense(candidate, ref_grep, root, env):
+    """Matches in so many lines that they are looked for in blocks of 64 bytes, and all that is printed from there."""
+    rng = random.Random(20)
+    words = [b'INFO', b'the', b'status=200', b'ab', b'x@y', b'request-id-12345']
+    short = dense_text(rng, words, 90000, 5, .7)
+    files = {'dense_short': short + b'the last line has no end: INFO',
+             'dense_long': dense_text(rng, words, 200000, 60, .5),
+             'dense_even': b''.join((rng.choice(near(rng.choice(words))) + b' ').ljust(rng.choice([62, 63, 64, 127]), b'.') + b'\n' for _ in range(1500)),
+             'dense_wide': b''.join(bytes(line) for _ in range(12) for line in (
+                 short[:9000], b'\n' * 70, b'INFO ' + b'-' * rng.choice([3990, 3995, 4090, 4096, 70000]) + b' the\n', b'-' * 4500 + b'\n')),
+             'dense_words': dense_text(rng, words, 60000, 1, .9),
+             'dense_nul': short[:70001] + b'\0' + short[70001:]}
+    for name, data in files.items():
+        (root / name).write_bytes(data)
+    patterns = [['INFO'], ['-i', 'info'], ['-w', 'the'], ['-i', '-w', 'THE'], ['status=200'], ['ab'], ['-i', 'x@y'], ['request-id-12345'], ['e'],
+                ['[eo]'], ['-i', 'n'], ['-e', 'INFO', '-e', 'status=200'], ['-E', 'INFO|the|ab'], ['-E', '-w', 'the|ab'],
+                ['-E', '(a|b|e|t|o)\\1'], ['-E', '(the|INFO)[^.]* \\1'], ['\\([a-z]\\)\\1\\1'], ['-E', '\\b(INFO|ab)\\b.*\\1$'], ['-x', 'the'], ['-i', '-x', 'info'], ['^x@y$'],
+                ['-x', '-e', 'the', '-e', 'INFO'],
+                ['^ab'], ['-i', 'the$']]
+    modes = [[], ['-c'], ['-n'], ['-v'], ['-n', '-v'], ['-c', '-v'], ['-H', '-n'], ['-m', '7'], ['-n', '-m', '500'], ['-v', '-m', '300'], ['-o', '-b']]
+    passed = 0
+    for pattern in patterns:
+        for mode in modes:
+            for name in files:
+                argv = [*mode, *pattern, name]
+                want = subprocess.run([str(ref_grep), *argv], cwd=root, env=env, capture_output=True, timeout=60)
+                got = subprocess.run([str(candidate), *argv], cwd=root, env=env, capture_output=True, timeout=60)
+                if (got.returncode, got.stdout, messages(got.stderr)) != (want.returncode, want.stdout, messages(want.stderr)):
+                    raise AssertionError(f'dense {argv}: exit {got.returncode}, {len(got.stdout)} of {len(want.stdout)} bytes, '
+                                         f'{got.stdout[:60]!r} for {want.stdout[:60]!r}')
+                passed += 1
+    return passed
+
+
 def check_threads(candidate, ref_grep, root, env):
     """Every thread count prints the same bytes, in the same order, and exits alike."""
     build_tree(root)
@@ -1456,7 +1564,9 @@ def check_threads(candidate, ref_grep, root, env):
             passed += 1
 
     passed += check_scans(candidate, ref_grep, root, env)
+    passed += check_dense(candidate, ref_grep, root, env)
     passed += check_found(candidate, ref_grep, root, env)
+    passed += check_nul_bytes(candidate, ref_grep, root, env)
     passed += check_vain_starts(candidate, root, env)
     passed += check_read_error(candidate, ref_grep, root, env)
     passed += check_output_file(candidate, ref_grep, root, env)

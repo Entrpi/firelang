@@ -9,16 +9,21 @@ random_states(seed) makes a function whose value depends on bools and on nested 
 states, or a function without a loop. An arm may only go to another state, or only return a parameter, so a jump of its
 condition ends at another jump. Some loops change a ByteBuf that a value-if chooses.
 
+word_loop(seed) makes the loops that compilers turn into vectors: Floats or u64 element by element, x + s * a, min and max,
+`if` and sums, for 0 to 9, 15 to 17 and 31 to 33 rounds, over slices, a ByteBuf or a Buffer. system_loop(seed) loads and
+stores through pointers, as only --system programs can.
+
 Each program is compiled twice: with register loops, and by a compiler whose loops are switched off, so that the
 ordinary path compiles it. On an x64 host --lib-reference gives the expected words: it has no register loops. On an
 ARM64 host it has the same ones as --lib, so there the expected words come from a form of the program that calls
 itself without a jump back.
 
 Each program gets 48 inputs. Slices end before a guard page or start after one, and the bytes around them are compared too.
+A ByteBuf and a Buffer end before one.
 Targets: native, linux-x64-v3, linux-arm64 under qemu and windows-x64 with ms_abi when the host can run them.
 
   --programs N --seed S   the programs S .. S+N-1 of each kind, for a long run
-  --faults                puts each fault of FAULTS back into the compiler; the same programs must then fail
+  --faults                puts each fault of FAULTS back into the compiler; one of the same programs must then fail
 The first three programs that fail on a target are printed whole, all others with their seed.
 
 One more fault cannot be put back by one text: until 3e196f4 x64 loops with eight parameters kept a word of a slice
@@ -70,6 +75,34 @@ FAULTS = [
     ('a ByteBuf store loses the handle', 'linux-x64', True, 'xloop.fire', 'let Q:=xlHold(o);let B', 'let Q:=cell(259);let B'),
     ('an argument overwrites a parameter that a later one reads scaled', 'arm64', False, 'frame.fire', '(b6(e)=h||cgReads(loopScaleOf(e,8),h))', 'b6(e)=h'),
 ]
+
+# A wrong scale, in the generated code of linux-x64, for every address of the form [base + index * scale + offset]:
+# (what, kind of program that shows it, with loops, file, text, text with the fault)
+SCALES = [
+    ('get of a Buffer', 'word_loop', False, 'heapcode.fire', 'xSib(0,false,0,0,1,16,3)', 'xSib(0,false,0,0,1,16,2)'),
+    ('set of a Buffer', 'word_loop', False, 'heapcode.fire', 'xSib(0,true,2,0,1,16,3)', 'xSib(0,true,2,0,1,16,2)'),
+    ('byteEqual, first slice', 'word_loop', True, 'xbytes.fire', 'xSib(7,false,0,12,f,0,0)', 'xSib(7,false,0,12,f,0,1)'),
+    ('byteEqual, second slice', 'word_loop', True, 'xbytes.fire', 'xSib(7,false,10,14,g,0,0)', 'xSib(7,false,10,14,g,0,1)'),
+    ('rtByte', 'system_loop', True, 'xloop.fire', 'xSib(7,false,o,br,ir,0,0)', 'xSib(7,false,o,br,ir,0,1)'),
+    ('rtLoad', 'system_loop', True, 'xloop.fire', 'xSib(0,false,o,br,ir,dp,3)', 'xSib(0,false,o,br,ir,dp,2)'),
+    ('rtStore', 'system_loop', True, 'xloop.fire', 'xSib(0,true,vr,br,ir,dp,3)', 'xSib(0,true,vr,br,ir,dp,2)'),
+    ('load of 8 bytes at j * 8', 'word_loop', True, 'xloop.fire', 'if h!=0 then S else if n=121', 'if h!=0 then 2 else if n=121'),
+    ('load of 4 bytes at j * 4', 'word_loop', True, 'xloop.fire', 'if h!=0 then S else if n=121', 'if h!=0 then 3 else if n=121'),
+    ('load of word j', 'word_loop', True, 'xloop.fire', 'if n=121 then 3 else 0', 'if n=121 then 2 else 0'),
+    ('load at a byte offset', 'word_loop', True, 'xloop.fire', 'if n=121 then 3 else 0', 'if n=121 then 3 else 1'),
+    ('store of 8 bytes at j * 8', 'word_loop', True, 'xloop.fire', 'if h!=0 then S else if n=122', 'if h!=0 then 2 else if n=122'),
+    ('store of 4 bytes at j * 4', 'word_loop', True, 'xloop.fire', 'if h!=0 then S else if n=122', 'if h!=0 then 3 else if n=122'),
+    ('store of word j', 'word_loop', True, 'xloop.fire', 'if n=122 then 3 else 0', 'if n=122 then 2 else 0'),
+    ('store at a byte offset', 'word_loop', True, 'xloop.fire', 'if n=122 then 3 else 0', 'if n=122 then 3 else 1'),
+    ('Float operand, word j', 'word_loop', True, 'xloop.fire', 'if d=121||k!=0 then 3 else 0', 'if d=121 then 2 else if k!=0 then 3 else 0'),
+    ('Float operand at j * 8', 'word_loop', True, 'xloop.fire', 'if d=121||k!=0 then 3 else 0', 'if d=121 then 3 else if k!=0 then 2 else 0'),
+    ('Float operand at a byte offset', 'word_loop', True, 'xloop.fire', 'if d=121||k!=0 then 3 else 0', 'if d=121||k!=0 then 3 else 1'),
+    ('packed Floats at word j', 'word_loop', True, 'xloop.fire', 'if byte then 0 else 3', 'if byte then 0 else 1'),  # so it was in 04f04d6
+    ('packed Floats at a byte offset', 'word_loop', True, 'xloop.fire', 'if byte then 0 else 3', 'if byte then 1 else 3'),
+]
+# The search in xbytes.fire and lqOp have their mutation in check_byte_masks.py, the two of xlBitEmit theirs in
+# check_loop_registers.py. No program reaches xlBtLoad and xlHeap: xlBtJ takes the index of the load from xl5(g), where
+# xl5(xl2(g)) has it, and aT refuses the Buffer or View that is the first operand of xlHeap.
 
 
 def random_loop(seed, loops=True):
@@ -340,6 +373,337 @@ def random_states(seed, loops=True):
             + shapes.MAIN + (f'if {call} then 1 else 0' if shape == 'bool' else call))
 
 
+THREE, FACTOR = 4613937818241073152, 4610785298501913805 >> 27 << 27  # 3, and 1.8 cut to 26 bits
+COPIES = """
+partial def same(m: {T}, k: u64) : {T} := if k = 0 then m else same(m, k - 1)"""
+OWNERS = {  # type: its functions, and a loop that fills one with the words of b
+    'ByteBuf': ('byteBuf(Bit.mul({}, 8))', 'byteBufGet64', 'byteBufSet64', """
+partial def take(m: ByteBuf, b: Bytes, j: u64) : ByteBuf :=
+  if j > 4096 || Bit.add(Bit.mul(j, 8), 8) > byteBufLen(m) then m else
+  let o := Bit.and(Bit.mul(j, 8), 248);
+  let x := if byteLen(b) < 8 || o > byteLen(b) - 8 then 4607182418800017408 else byteGet64(b, o);
+  @take(byteBufSet64(m, j, x), b, j + 1)@
+partial def sum(m: ByteBuf, j: u64, x: u64) : u64 :=
+  if j > 4096 || Bit.add(Bit.mul(j, 8), 8) > byteBufLen(m) then (let d := byteBufDrop(m); x) else
+  let y := byteBufGet64(m, j);
+  sum(m, j + 1, Bit.xor(Bit.mul(x, 31), y))"""),
+    'Buffer': ('buffer({})', 'get', 'set', """
+partial def take(m: Buffer, b: Bytes, j: u64) : Buffer :=
+  if j >= len(m) then m else
+  let o := Bit.and(Bit.mul(j, 8), 248);
+  let x := if byteLen(b) < 8 || o > byteLen(b) - 8 then 4607182418800017408 else byteGet64(b, o);
+  @take(set(m, j, x), b, j + 1)@
+partial def sum(m: Buffer, j: u64, x: u64) : u64 :=
+  if j >= len(m) then (let d := drop(m); x) else
+  let y := get(m, j);
+  sum(m, j + 1, Bit.xor(Bit.mul(x, 31), y))"""),
+}
+
+
+BYTES = """
+partial def put(m: ByteBuf, i: u64, b: Bytes, j: u64, n: u64) : ByteBuf :=
+  if n = 0 then m else
+  if i >= byteBufLen(m) || j >= byteLen(b) then m else
+  @same|put(byteBufSet(m, i, byteGet(b, j)), i + 1, b, j + 1, n - 1)@
+partial def equal(a: Bytes, i: u64, b: Bytes, j: u64, n: u64) : bool :=
+  if n = 0 then true else
+  if i >= byteLen(a) || j >= byteLen(b) then false else
+  if byteGet(a, i) != byteGet(b, j) then false else
+  @also|equal(a, i + 1, b, j + 1, n - 1)@
+partial def find(a: Bytes, i: u64, stop: u64, x: u64) : u64 :=
+  if i >= stop || i >= byteLen(a) then stop else
+  if byteGet(a, i) = x then i else
+  @so|find(a, i + 1, stop, x)@
+"""
+
+
+def byte_loop(some, loops):
+    """Copies bytes of `a` to another offset of a ByteBuf, looks for one, and compares the two, with a changed byte too."""
+    i, j, k = (some(['0', '1', '5', '16', 'Bit.and(p, 31)', 'Bit.and(q, 31)', 'n']) for _ in 'ijk')
+    size = some(['n', 'n', 'Bit.mul(n, 2)', 'Bit.mul(n, 7)', 'Bit.add(Bit.mul(n, 8), 3)'])
+    text = ''
+    for at, part in enumerate(BYTES.split('@')):
+        wait, _, call = part.rpartition('|') if at % 2 else ('', '', part)
+        text += call if loops or not wait else f'{wait}({call}, 1)'
+    waits = ''.join(f'\npartial def {name}(x: {t}, k: u64) : {t} := if k = 0 then x else {name}(x, k - 1)' for name, t in [('same', 'ByteBuf'), ('also', 'bool'), ('so', 'u64')])
+    return (waits * (not loops) + text + shapes.MAIN + f"""if byteLen(a) > 4096 then 0 else
+  let i := {i}; let j := {j}; let size := {size}; let at := {k};
+  let found := find(a, j, Bit.add(j, size), Bit.and(g, 255));
+  let v := put(byteBuf(byteLen(a)), i, a, j, size);
+  let x := if equal(byteBufBytes(v), i, a, j, size) then 1 else 0;
+  let w := if at < byteBufLen(v) then byteBufSet(v, at, 77) else v;
+  let y := if equal(a, j, byteBufBytes(w), i, size) then 1 else 0;
+  let d := byteBufDrop(w);
+  Bit.add(Bit.mul(Bit.add(Bit.mul(x, 2), y), 65536), found)""")
+
+
+def word_loop(seed, loops=True):
+    """What vectors are used for, on Floats or on u64: a loop of n rounds over the words of slices, of a ByteBuf or of a
+    Buffer. It loads one to three of them, at the index, a literal before or after it, at `n + j` or `k + j`, or at offsets
+    that step by 8, and computes element by element, x + s * a, min and max, `if` and sums. u64 loops read bytes and
+    4-byte words too. Buffers end at a guard page, often right after the last word that the loop reads. A few programs copy,
+    compare and find bytes instead.
+
+    `x + y * z` may be rounded once or twice, so in a product both factors come from memory that the loop does not write
+    and have 26 bits (WORDS in the driver), or one is a power of two. There are no NaNs, whose bits depend on the CPU."""
+    odds = random.Random(seed).random
+
+    def some(seq):
+        return seq[int(odds() * len(seq))]
+
+    def jump(call):
+        return call if loops else f'same({call}, 1)'
+
+    if odds() < .06:
+        return byte_loop(some, loops)
+    axpy = odds() < .3  # nothing but x + s * a, which both CPUs compute in vectors
+    real, owner = axpy or odds() < .55, some(['ByteBuf', 'ByteBuf', 'ByteBuf', 'ByteBuf' if axpy else 'Buffer', '', '', '' if axpy else 'Buffer', ''])  # '': only slices
+    steps, down = not owner and odds() < (.9 if axpy else .5), odds() < (.05 if axpy else .15)  # offsets that step by 8; n counts down
+    limit = some([128, 248, 256, 376]) if steps and odds() < (.9 if axpy else .5) else 0  # a length that `requires` promises
+    slices = ['m'] * (not owner) + ['a', 'b'][:some([1, 1, 2] if not owner or odds() < .4 else [0])]
+    slices = ([] if owner else ['m', 'a']) if axpy else slices
+    room = 6 - max(1, len(slices)) - bool(owner) * len(slices) - 2 * steps  # of eight parameters
+    scale = room > 0 and (axpy or odds() < .6)
+    power = odds() < .6  # s is a power of two
+    sums = 0 if axpy else min(room - scale, some([0, 0, 1, 1, 2]))
+    shift = some([0, 0, 0, 0, 0, 0 if steps else 1] if axpy else [0, 0, 0, 1, 2, 3, 15, 16, 17])  # of the stores
+    far, most = 1, shift  # words that the farthest load needs: far * n + most
+    tests, lets, words = [], [], ['x', 'y'][:sums] + ['s'] * scale
+    last, bound = bool(owner) and odds() < (.1 if axpy else .3), odds() < (.1 if axpy else .5)  # the owner is the last argument; what the loop computes is in lets
+    inline = bound or not owner  # a load of the owner's words needs no let
+    serial = itertools.count()
+
+    def near():
+        return some([0, 0, 0, 1, 1, 2, 3, 15, 16, 17])
+
+    def place(store=False):
+        """(index of a word, whether a load there never sees what the loop wrote)"""
+        nonlocal far, most
+        if store:
+            return (f'Bit.add(j, {shift})' if shift else 'j'), False
+        x, k = odds(), near()
+        if x < .3 and not down:
+            far = 2
+            return some(['Bit.add(n, j)', 'Bit.add(j, n)']), shift == 0
+        if x < .4 and room > scale + sums:
+            most = max(most, 7)
+            return 'Bit.add(k, j)', False
+        most = max(most, k)
+        if x < .5:
+            return str(k), False
+        return some([f'Bit.add(j, {k})', f'Bit.add({k}, j)', 'Bit.sub(j, 1)' if odds() < .3 else f'Bit.add(j, {k})']) if k else 'j', False
+
+    def offset(s, store, width):
+        """The same for the bytes of a slice."""
+        nonlocal far, most
+        if steps and width == 8:
+            o, k = ('o' if store or odds() < .3 else 'p'), shift if store else 0 if limit or odds() < .7 else near()
+            most = max(most, k)
+            return f'Bit.add({o}, {k * 8})' if k else o
+        index, _ = place(store)
+        if width == 1:
+            return some([index, f'Bit.add({index}, {some([1, 7, 127, 128, 129])})', 'Bit.add(n, j)'])
+        times, shl = f'Bit.mul({{}}, {width})', f'Bit.shl({{}}, {3 if width == 8 else 2})'
+        form = some([times, times, shl])
+        if index.startswith('Bit.add(j, ') and index[11:-1].isdigit() and odds() < .7:
+            return f'Bit.add({form.format("j")}, {int(index[11:-1]) * width})'
+        if index == 'Bit.sub(j, 1)' and odds() < .7:
+            return f'Bit.sub({form.format("j")}, {width})'
+        return form.format(index)
+
+    def access(store, new=''):
+        """A load or a store, with its test: (text, whether a product may have it as a factor)"""
+        width = 8 if real or odds() < .5 else some([1, 4, 4])
+        if owner and (store or not slices or odds() < .7):
+            index, clean = place(store)
+            if owner == 'ByteBuf' and width == 1:
+                index = offset('m', store, 1)
+                tests.append(f'{index} >= byteBufLen(m)')
+                return (f'byteBufSet(m, {index}, Bit.and({new}, 255))' if store else f'byteBufGet(m, {index})'), False
+            most_words = [] if index.isdigit() else [f'{index} > {some([4096, 2199023255551])}']
+            tests.extend([f'{index} >= len(m)'] if owner == 'Buffer' else most_words + [f'Bit.add(Bit.mul({index}, 8), 8) > byteBufLen(m)'])
+            _, get, put, _ = OWNERS[owner]
+            return (f'{put}(m, {index}, {new})' if store else f'{get}(m, {index})'), clean
+        s = 'm' if store else some(slices[axpy:] + slices)
+        off, bits = offset(s, store, width), '' if width == 1 else width * 8
+        if limit and width == 8:
+            tests.append(f'{off} > {limit}')
+        else:
+            tests.extend([f'{off} >= byteLen({s})'] if width == 1 else [f'byteLen({s}) < {width}', f'{off} > byteLen({s}) - {width}'])
+        new = new if width == 8 else f'Bit.and({new}, {256 ** width - 1})'
+        return (f'byteSet{bits}(m, {off}, {new})' if store else f'byteGet{bits}({s}, {off})'), s != 'm'
+
+    def load():
+        if not real and odds() < .15:  # a bit
+            s = some(slices) if slices else 'm'
+            size = f'byteLen({s})' if slices else 'len(m)' if owner == 'Buffer' else 'byteBufLen(m)'
+            if owner != 'Buffer' or slices:
+                tests.append(f'Bit.shr(j, 3) >= {size}')
+                byte = f'byteGet({s}, Bit.shr(j, 3))' if slices else 'byteBufGet(m, Bit.shr(j, 3))'
+                name = f't{next(serial)}'
+                lets.append((name, f'Bit.and(Bit.shr({byte}, Bit.and(j, 7)), 1)'))
+                return name if odds() < .5 else f'(if {name} = 0 then j else 7)', False
+        text, clean = access(False)
+        if odds() < .5 and (inline or '(m, ' not in text):  # a store and a call take the owner before the arguments after it
+            return text, clean
+        name = f't{next(serial)}'
+        lets.append((name, text))
+        return name, clean
+
+    def value(depth):
+        """(text, whether a product may have it as a factor)"""
+        x = odds()
+        if depth == 0 or x < .25:
+            return load() if odds() < .75 or not words else (lambda w: (w, w == 's'))(some(words))
+        a, b = value(depth - 1), value(depth - 1)
+        if x < .4:
+            return (f'(if {compare(a[0], b[0])} then {a[0]} else {b[0]})', a[1] and b[1])
+        if not real:
+            if x > .95:
+                return f'({a[0]} {some("/%")} Bit.or({b[0]}, 1))', False
+            return f'Bit.{some(["add", "sub", "mul", "mul", "xor", "and", "or"])}({a[0]}, {b[0]})', False
+        if x < .6 and (a[1] and b[1]):
+            return f'Float.mul({a[0]}, {b[0]})', False
+        if x < .7:
+            return some([f'Float.mul({a[0]}, {some([shapes.HALF, shapes.TWO, shapes.MINUS])})', f'Float.neg({a[0]})',
+                         f'Float.div({a[0]}, {THREE})', f'Float.floor({a[0]})', 'Float.fromU64(j)']), False
+        return f'Float.{some(["add", "add", "sub"])}({a[0]}, {b[0]})', False
+
+    def compare(a, b):
+        return f'Float.cmp({a}, {b}) {some(["= 0", "= 2", "= 1", "< 1", "!= 2"])}' if real else f'{a} {some(["<", ">", "<=", "="])} {b}'
+
+    def scaled():  # x + s * a, where the store goes to x
+        x = load()[0] if odds() < (.05 if axpy else .2) else OLD
+        a, clean = load()
+        by, exact = ('s', True) if scale and odds() < (.95 if axpy else .8) else load() if odds() < .3 else (str(some([shapes.ONE, FACTOR])), True)
+        by = by if exact and (clean or power and by == 's') else str(shapes.HALF)
+        times = f'Float.mul({by}, {a})' if odds() < .7 else f'Float.mul({a}, {by})'
+        return f'Float.{some(["add", "add", "add", "add" if axpy else "sub"])}({", ".join([x, times] if odds() < .7 else [times, x])})'
+
+    OLD = '@old@'
+    stores = 1 if axpy or odds() < (.9 if owner else .75) or not sums else 0
+    text = ''
+    if stores:
+        new = scaled() if real and (axpy or odds() < .4) else value(some([1, 1, 2]))[0]
+        if bound and OLD not in new:
+            lets.append(('new', new))
+            new = 'new'
+        text, _ = access(True, new)
+        if OLD in new:
+            old = text[:text.index(f', {new})')].replace('Set64', 'Get64').replace('set(', 'get(') + ')'
+            if bound:
+                lets.append(('new', new.replace(OLD, old)))
+                text = text.replace(new, 'new')
+            elif owner or odds() < .5:
+                lets.append(('old', old))
+                old = 'old'
+            text = text.replace(OLD, old)
+    follow, inline = {}, inline or last
+    for w in ['x', 'y'][:sums]:
+        v = value(1)[0]
+        follow[w] = (some([f'Float.add({w}, {v})', f'Float.add({v}, {w})', f'Float.sub({w}, {v})', f'if {compare(w, v)} then {w} else {v}',
+                           f'Float.add(Float.mul({w}, {shapes.HALF}), {v})']) if real else
+                     some([f'Bit.add({w}, {v})', f'Bit.xor(Bit.mul({w}, 31), {v})', f'if {compare(w, v)} then {w} else {v}']))
+        if bound:
+            lets.append((f'{w}1', follow[w]))
+            follow[w] = f'{w}1'
+    slices = [s for s in slices if s == 'm' or any(f'byteLen({s})' in t for t in tests) or limit]
+    params = [f'{s}: Bytes' for s in slices if s != 'm']
+    names = ['j', 'n'] + ['k'] * any('k, j' in t for t in tests) + ['o', 'p'] * steps + ['s'] * scale + ['x', 'y'][:sums]
+    if odds() < .5:
+        names = sorted(names, key=lambda _: odds())
+    params += [f'{x}: u64' for x in names]
+    params.insert(len(params) if last else 0, f'm: {owner or "MutBytes"}')
+    follow |= {'j': 'Bit.add(j, 1)', 'n': 'Bit.sub(n, 1)' if down else 'n', 'o': 'Bit.add(o, 8)', 'p': 'Bit.add(p, 8)'}
+    left = 'n = 0' if down else 'j >= n'
+    out = 'Bit.xor(x, Bit.mul(y, 3))' if sums == 2 else 'x' if sums else 'j' if down else '0'
+    if owner:
+        _, _, put, _ = OWNERS[owner]
+        short = 'len(m) < 2' if owner == 'Buffer' else 'byteBufLen(m) < 16'
+        out = f'if {short} then m else {put}({put}(m, 0, x), 1, {"y" if sums > 1 else "x"})' if sums else 'm'
+    tests = sorted(set(tests), key=tests.index)
+    parts, tests = tests, []
+    for t in parts:  # a test and the one that it protects stay together
+        if tests and tests[-1].count(' || ') == 0 and (' > 4096' in tests[-1] or '> 2199023255551' in tests[-1] or tests[-1].startswith('byteLen(')) and not limit:
+            tests[-1] += f' || {t}'
+        else:
+            tests.append(t)
+    known = [f'let {name} := {t};\n  ' for name, t in lets]
+    args = [s for s in slices if s != 'm'] + [follow.get(x, x) for x in names]
+    args.insert(len(args) if last else 0, text if owner and stores else 'm')
+    call = f'go({", ".join(args)})'
+    after = f'let w := {text};\n  ' if stores and not owner else ''
+    if limit:
+        head = f'if {left} then {out} else\n  ' + (f'if {" || ".join(tests)} then {out} else\n  ' if tests else '')
+    elif odds() < .5:
+        head = f'if {left} then {out} else\n  ' + ''.join(f'if {t} then {out} else\n  ' for t in tests)
+    else:
+        head = f'if {" || ".join([left] + tests)} then {out} else\n  '
+    needs = '\n  requires ' + ' && '.join(f'byteLen({s}) >= {limit + 8}' for s in slices) + '\n' if limit else ' '
+    first = {'n': 'n', 'k': 'Bit.and(p, 7)', 's': str(some([shapes.HALF, shapes.TWO, shapes.MINUS])) if power else 'f', 'x': some([str(shapes.ONE), 'g', '0']), 'y': some(['g', '0']), 'j': some(['0', '0', '0', '1'])}
+    first |= {'o': '0', 'p': 'Bit.mul(n, 8)' if odds() < .3 else some(['0', '8'])}
+    start = [s for s in slices if s != 'm'] + [first[x] for x in names]
+    start = ', '.join(start + ['m1'] if last else ['m1' if owner else 'm'] + start)
+    fix = lambda t: jump(t) if '(' in t else t
+    if owner:
+        make, _, _, more = OWNERS[owner]
+        size = f'Bit.add({"Bit.mul(Bit.and(n, 63), 2)" if far > 1 else "Bit.and(n, 63)"}, {max(0, most + some([0, 0, 0, 1, -1]))})'
+        lead = ''.join(jump(t) if k % 2 else t for k, t in enumerate(more.split('@')))
+        main = f'let m1 := take({make.format(size)}, b, 0);\n  let m2 := go({start});\n  sum(m2, 0, 7)'
+    else:
+        lead, main = '', f'go({start})'
+        if limit:
+            main = f'if {" || ".join(f"byteLen({s}) < {limit + 8}" for s in slices)} then 0 else\n  ' + main
+    return ((COPIES.format(T=owner) if owner else SAME) * (not loops) + lead
+            + f'\npartial def go({", ".join(params)}) : {owner or "u64"}{needs}:=\n  {head}{"".join(known)}{after}{fix(call)}\n'
+            + shapes.MAIN + main)
+
+
+def system_loop(seed, loops=None):
+    """A loop in the dialect that the compiler is written in (--system), which has pointers: rtLoad(a + j * 8). The expected
+    words, for which `loops` is given, come from the same loop over slices."""
+    odds = random.Random(f'system {seed}').random
+    system = loops is None
+
+    def some(seq):
+        return seq[int(odds() * len(seq))]
+
+    def index(width):
+        k = some([1, 1, 2, 15, 16, 17])
+        text, checked = some([(f'j * {width}', f'Bit.mul(j, {width})'), (f'{width} * j', f'Bit.mul(j, {width})'), (f'(j - 1) * {width}', f'Bit.mul(Bit.sub(j, 1), {width})'),
+                              (f'j * {width} - {width}', f'Bit.sub(Bit.mul(j, {width}), {width})'), (f'(j + {k}) * {width}', f'Bit.mul(Bit.add(j, {k}), {width})'),
+                              (f'j * {width} + {k * width}', f'Bit.add(Bit.mul(j, {width}), {k * width})')] if width > 1 else
+                             [('j', 'j'), ('j', 'j'), ('(j - 1)', 'Bit.sub(j, 1)'), (f'(j + {k})', f'Bit.add(j, {k})')])
+        return text if system else checked
+
+    def access(s, new=''):
+        width = some([8, 8, 8, 1, 1, 4])
+        at = index(width)
+        tests.append(f'l{s} < {width} || {at} > l{s} - {width}' if system else f'byteLen({s}) < {width} || {at} > byteLen({s}) - {width}')
+        if not new:
+            return f'{ {8: "rtLoad", 4: "rtWord", 1: "rtByte"}[width] }({s} + {at})' if system else f'byteGet{ {8: "64", 4: "32", 1: ""}[width] }({s}, {at})'
+        new = new if width == 8 else f'{new} % {256 ** width}' if system else f'Bit.and({new}, {256 ** width - 1})'
+        return f'{ {8: "rtStore", 4: "rtSetWord", 1: "rtSetByte"}[width] }({s} + {at}, {new})' if system else f'byteSet{ {8: "64", 4: "32", 1: ""}[width] }({s}, {at}, {new})'
+
+    def both(a, b, k):
+        return f'{a} * {k} + {b}' if system else f'Bit.add(Bit.mul({a}, {k}), {b})'
+
+    tests = []
+    loads = [f'let t{k} := {access(some("ma"))};\n  ' for k in range(some([1, 2, 3]))]
+    store = f'let w := {access("m", some(["x", "t0", "j"]))};\n  ' if odds() < .7 else ''
+    acc = 'x'
+    for k in range(len(loads)):
+        acc = both(acc if k == 0 else f'({acc})' if system else acc, f't{k}', some([1, 31]))
+    more = access(some('ma')) if odds() < .5 else 't0'
+    text = f'{both("x", more, 3) if len(loads) == 1 else acc}'
+    kinds, step = ('m: u64, a: u64' if system else 'm: MutBytes, a: Bytes'), 'j + 1' if system else 'Bit.add(j, 1)'
+    call = f'go(m, a, {step}, n, {text}{", lm, la" * system})'
+    main = ('partial def main(a: u64, b: u64, m: u64, n: u64, p: u64, q: u64, f: u64, g: u64) : u64 := go(rtLoad(m), rtLoad(a), 1, n, p, rtLoad(m + 8), rtLoad(a + 8))'
+            if system else shapes.MAIN + 'go(m, a, 1, n, p)')
+    return (SAME * (loops is False) + f'\npartial def go({kinds}, j: u64, n: u64, x: u64{", lm: u64, la: u64" * system}) : u64 :=\n  if j > n then x else\n  '
+            + ''.join(f'if {t} then x else\n  ' for t in tests) + ''.join(loads) + store + (f'same({call}, 1)' if loops is False else call) + '\n' + main)
+
+
 def differences(cmd, want):
     """The first call that differs, for each program: {number: text}."""
     res = subprocess.run(cmd, capture_output=True, text=True)
@@ -367,7 +731,7 @@ def main() -> int:
     todo = [v for v in todo if v[2] == '--lib' and (not args.targets or v[1] in args.targets.split(','))]
     assert todo, 'none of these targets can run here'
     loops = reference[1].endswith('x64')
-    seeds = [(make, k) for make in (random_loop, random_states) for k in range(args.seed, args.seed + args.programs)]
+    seeds = [(make, k) for make in (random_loop, word_loop, system_loop, random_states) for k in range(args.seed, args.seed + args.programs)]
     files = {p.name: p.read_text() for p in sorted((ROOT / 'bootstrap').glob('*.fire'))}
     plain = dict(files)
     for file, old, new in NO_LOOPS:
@@ -382,27 +746,32 @@ def main() -> int:
             return masks.mutant(firec, work / name, sources, file, old, new)
 
         if args.faults:
-            runs = [(what, compiler(f'fault{k}', files if with_loops else plain, *change), v)
-                    for k, (what, target, with_loops, *change) in enumerate(FAULTS) for v in todo if v[1].endswith(target)]
+            faults = [(what, target, None, *rest) for what, target, *rest in FAULTS] + [('a wrong scale: ' + what, 'linux-x64', *rest) for what, *rest in SCALES]
+            runs = [(what, compiler(f'fault{k}', files if with_loops else plain, *change), v, kind)
+                    for k, (what, target, kind, with_loops, *change) in enumerate(faults) for v in todo if v[1].endswith(target)]
             assert runs, 'no fault is for these targets'
         else:
             ordinary = compiler('plain', plain)
-            runs = [(v[0], firec, v) for v in todo] + [(f'{v[0]}, no register loops', ordinary, v) for v in todo]
-        bad = {name: {} for name, _, _ in runs}
-        for start in range(0, len(seeds), STEP):
-            part = seeds[start:start + STEP]
-            cmd = shapes.build(firec, work, reference, [make(k, loops) for make, k in part], pool.map)
+            runs = [(v[0], firec, v, None) for v in todo] + [(f'{v[0]}, no register loops', ordinary, v, None) for v in todo]
+        bad = {name: {} for name, *_ in runs}
+        for part in [seeds[k:min(k + STEP, end)] for end in range(args.programs, len(seeds) + 1, args.programs) for k in range(end - args.programs, end, STEP)]:
+            words, system = part[0][0] in (word_loop, system_loop), part[0][0] is system_loop  # a part has programs of one kind
+            now = [run for run in runs if not args.faults or (not bad[run[0]] and run[3] in (None, part[0][0].__name__))]
+            if not now:
+                continue
+            cmd = shapes.build(firec, work, reference, [make(k, loops) for make, k in part], pool.map, words)
             want = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.splitlines()
             assert len(want) == 48 * len(part)
             sources = [make(k) for make, k in part]
-            for name, binary, v in runs:
-                for k, text in differences(shapes.build(binary, work, v, sources, pool.map), want).items():
+            for name, binary, v, _ in now:
+                form = v[:2] + ('--system',) + v[3:] if system else v
+                for k, text in differences(shapes.build(binary, work, form, sources, pool.map, words), want).items():
                     bad[name][part[k]] = text
                     if not args.faults:
                         print(f'FAIL {name} {part[k][0].__name__}({part[k][1]}) {text}' + (f'\n{sources[k]}\n' if len(bad[name]) <= 3 else ''), flush=True)
         for name, found in bad.items():
             if args.faults:
-                print(f'{"CAUGHT" if found else "NOT CAUGHT"} {name}: {len(found)} of {len(seeds)} programs fail' + (', the first is {0.__name__}({1})'.format(*min(found, key=seeds.index)) if found else ''))
+                print(f'CAUGHT {name}: ' + '{0.__name__}({1})'.format(*min(found, key=seeds.index)) if found else f'NOT CAUGHT {name}')
             else:
                 print(f'{"FAIL" if found else "PASS"} {name}: {len(seeds) - len(found)} of {len(seeds)} programs, {48 * len(seeds)} calls')
     if args.faults:

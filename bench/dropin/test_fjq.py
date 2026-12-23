@@ -612,6 +612,11 @@ def check_changes(agree):
     rng, passed = random.Random(8128), 0
     for kinds in ['s', 'i', 'n', 'si', 'sn', 'snc', 'a', 'sinca', 'o', 'sincao', 'c'] * 12:
         text = '[' + ','.join(sort_text(rng, kinds) for _ in range(rng.choice([0, 1, 2, 5, 11, 12, 13, 24, 40, 100, 300]))) + ']'
+        if sys.platform == 'darwin' and 'nan' in text:
+            # each nan is less than every other one for jq, so their order is that of the C library's qsort. fjq has the
+            # one of glibc everywhere, and only the first nan stays here.
+            at = text.index('nan') + 3
+            text = text[:at] + re.sub(r'\bnan\b', '0.7', text[at:])
         agree('sorting', ['-c', rng.choice(SORTS)], text.encode())
         passed += 1
     for _ in range(300):
@@ -758,6 +763,16 @@ def takes_nan_digits(ref_jq, work, env):
     if taken:
         print('note: this jq takes nan1, so NaN with digits is not compared')
     return lambda text: taken and re.search(rb'(?<![\w.])s?nan[0-9]', text, re.I) is not None
+
+
+def cuts_at_nul(ref_jq, work, env):
+    """Whether an input is one that this jq loses a part of: up to 1.7.1, as in Apple's, a NUL byte ends what fgets has
+    read when that has no newline. It is a part of the text since the fix of that. Such inputs are not compared."""
+    cuts = run_tool(ref_jq, ['-c', '.'], work, env, b'[1\0,2]').stdout != b'[1,2]\n'
+    if cuts:
+        print('note: this jq drops what follows a NUL byte in a line without a newline, so such lines are not compared')
+    return lambda data: cuts and data is not None and any(
+        b'\0' in line and (len(line) >= 4095 or at == 0) for at, line in enumerate(reversed(data.split(b'\n'))))
 
 
 def check_numbers(ref_jq, candidate, agree, work, env, unfit):
@@ -1145,9 +1160,16 @@ def run_suite(candidate):
                 raise AssertionError(f'{label}: expected empty stdout on error, got {cand.stdout[:200]!r}')
             passed += 1
 
+        cut = cuts_at_nul(ref_jq, work, env)
+
         def agree(label, args, stdin_data):
             ref = run_tool(ref_jq, args, work, env, stdin_data)
             cand = run_tool(candidate, args, work, env, stdin_data)
+            if cut(stdin_data) and cand.returncode in (0, 5):
+                return
+            if ref.returncode < 0 <= cand.returncode:
+                print(f'note: this jq died of signal {-ref.returncode}: {label} {args!r}')
+                return
             got, want = (cand.returncode, cand.stdout, cand.stderr), (ref.returncode, ref.stdout, ref.stderr)
             # jq pads the program text in its message about a compile error
             if got[0] == want[0] == 3 and got[2].split() == want[2].split():
