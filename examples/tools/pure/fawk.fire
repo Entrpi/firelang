@@ -1169,6 +1169,12 @@ partial def arrFind(m: MutBytes, k: u64, a: u64, h: u64, at: u64) : u64
     else arrFind(m, k, a, h, Bit.add(at, 1))
   else arrFind(m, k, a, h, Bit.add(at, 1))
 
+-- hashBytes for a text of n bytes, 1 to 8, with w the word at its start.
+def shortHash(w: u64, n: u64) : u64 :=
+  let x := Bit.mul(Bit.xor(n, Bit.shl(w, Bit.and(Bit.sub(64, Bit.shl(n, 3)), 63))), hashMul());
+  let y := Bit.xor(x, Bit.shr(x, 29));
+  Bit.shr(Bit.mul(Bit.xor(y, Bit.shr(y, 32)), hashMul()), 32)
+
 -- Hash word of the key findCell looked for last.
 def sKeyHash() : u64 := 1520
 def sKeyEnd() : u64 := 1528  -- end of its text while findCell reads it
@@ -1193,17 +1199,23 @@ partial def findCell(m: MutBytes, k: u64, a: u64, v: u64, p: u64, acc: u64) : u6
       else if byteGet64(m, Bit.and(entry, k)) = byteGet64(m, sKey()) then Bit.add(entry, 8)
       else if acc >= intKey() then findCell(m, k, a, v, Bit.add(p, 1), acc)
       else
-        let d := keyDiff(m, k, byteGet64(m, Bit.and(entry, k)), byteGet64(m, sKey()));
-        if d = 0 then Bit.add(entry, 8) else findCell(m, k, a, v, Bit.add(p, 1), acc)
+        let have := Bit.xor(byteGet64(m, Bit.and(entry, k)), 0);
+        if Bit.and(Bit.xor(have, byteGet64(m, sKey())), 1073741823) != 0 then findCell(m, k, a, v, Bit.add(p, 1), acc) -- not as long
+        else
+          let d := diffWords(m, k, spanOff(have), spanOff(byteGet64(m, sKey())), spanLen(have));
+          if d = 0 then Bit.add(entry, 8) else findCell(m, k, a, v, Bit.add(p, 1), acc)
   else if p < byteGet64(m, sKeyEnd()) then
     let d := Bit.sub(byteGet(m, Bit.and(p, k)), 48);
     let n := Bit.add(Bit.mul(acc, 10), d);
-    if d < 10 && (n != 0 || Bit.add(p, 1) = byteGet64(m, sKeyEnd())) then findCell(m, k, a, v, Bit.add(p, 1), n)
+    if d < 10 && (n != 0 || Bit.add(p, 1) = byteGet64(m, sKeyEnd())) && spanLen(byteGet64(m, sKey())) <= 16 then findCell(m, k, a, v, Bit.add(p, 1), n)
     else
       let s := byteGet64(m, sKey());
       if Bit.and(d, 255) = 253 && p = spanOff(s) then findCell(m, k, a, v, Bit.add(p, 1), 0) -- a minus
       else
         let h := hashBytes(m, k, spanOff(s), spanLen(s), spanLen(s));
+        let q4 := byteSet64(m, sLastText(), if Bit.sub(spanOff(s), byteGet64(m, sInBuf())) < byteGet64(m, sInCap()) then s else never());
+        let q5 := byteSet64(m, sLastKey(), s);
+        let q6 := byteSet64(m, sLastHash(), h);
         findCell(m, k, a, never(), h, h)
   else if p != never() then
     let s := byteGet64(m, sKey());
@@ -1246,14 +1258,18 @@ partial def findCell(m: MutBytes, k: u64, a: u64, v: u64, p: u64, acc: u64) : u6
         let q6 := byteSet64(m, sLastHash(), h);
         findCell(m, k, a, never(), h, h)
       else
-        let h := textKey(m, k, s);
+        let h := shortHash(w, spanLen(s));
+        let kept := if Bit.sub(spanOff(s), byteGet64(m, sInBuf())) < byteGet64(m, sInCap()) then s else never();
+        let q4 := byteSet64(m, sLastText(), kept);
+        let q5 := byteSet64(m, sLastKey(), s);
+        let q6 := byteSet64(m, sLastHash(), h);
         findCell(m, k, a, never(), h, h)
-    else if Bit.sub(spanLen(s), 1) < 16 then
-      let q4 := byteSet64(m, sKeyEnd(), Bit.add(spanOff(s), spanLen(s)));
-      findCell(m, k, a, v, spanOff(s), 0)
-    else
+    else if spanLen(s) = 0 || spanLen(s) = 17 then -- a minus and 16 digits
       let h := textKey(m, k, s);
       findCell(m, k, a, never(), h, h)
+    else
+      let q4 := byteSet64(m, sKeyEnd(), Bit.add(spanOff(s), spanLen(s)));
+      findCell(m, k, a, v, spanOff(s), 0)
 
 partial def indexPut(m: MutBytes, k: u64, index: u64, mask: u64, at: u64, w: u64) : u64
   requires okMem(byteLen(m), k)

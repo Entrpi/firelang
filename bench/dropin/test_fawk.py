@@ -412,6 +412,10 @@ def run_suite(candidate, ref_awk):
              b'12 b c 3.75\n-7.9x 0x1f +3 1e12\n\n5\n'),
             ('printf %d of special values',
              ['BEGIN { printf "%d %d %d %d %d\\n", -0.5, "-0", 1e15, "abc", ""; printf "%i %d %d %d\\n", "12abc", 2 ^ 53, -2 ^ 53 - 1, 2147483648 * 4; printf "%d %s %s\\n", -7.9, 123456789012, 0.1 + 0.2; CONVFMT = "%.2g"; printf "%s %d\\n", 3.14159, 3.14159 }'], None),
+            ('keys that share a hash value', ['{ n[$1]++; n[$2] += 10; m[$2] = $1 } ($1 $2) in n { print } END { for (i = 1; i <= split(k, q); i++) print q[i], n[q[i]]; print length(n), length(m) } { k = k $1 " " $2 " " }', '-'],
+             # Pairs that are equal in the 32 bits that fawk compares before it looks at the text.
+             b'bqnc xlid\nsmfihmg foqebnv\nezgmzqjx dolkgcxi\ncwlneayqz karujpzru\nprefix-auuse prefix-ahgsc\nprefix-aegimwkgx prefix-axvjhqffi\n'
+             b'the-same-ptngujvx the-same-unavwmzi\nthe-same-start-awamo the-same-start-lnxpb\nthe-same-start-of-a-long-arnegwle the-same-start-of-a-long-ihrqpfmn\nxlid bqnc\n'),
             ('integral values print as integers', ['BEGIN { print 1e6, 100000 * 100000, 2 ^ 31, 0.1 + 0.2, (1e300 * 10 > 1), -0.5 }'], None),
             ('operator precedence', ['BEGIN { print 2 ^ 3 ^ 2, -2 ^ 2, 1 - 1 - 1, 7 % 4 * 2, 1 " " 2 + 3 }'], None),
             ('increment and compound assignment',
