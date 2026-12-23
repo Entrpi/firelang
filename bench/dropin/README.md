@@ -47,7 +47,7 @@ Results on `.fire-build/tools` (0 failures across every run; `2,037` cases/seed 
 
 ### Random Searches Against GNU grep (`fuzz_fgrep.py`)
 
-`fuzz_fgrep.py` compares `fgrep` with `/usr/bin/grep` on random expressions and options in short lines, on what `-o` prints, on hits and line ends around the borders of 64-byte blocks and of reads, on directory trees, and on files of several megabytes that 1, 2, 4 or 8 threads divide among themselves. Standard output, the exit code and whether there is a message must agree. Case `i` of a seed is always the same. The three differences from GNU grep 3.11 that are known are proved for each case by the rules in the file's docstring, never passed over by the look of a case. A case that fails is made smaller and printed as an entry for `FOUND` in `test_fgrep.py`, which the conformance suite then repeats.
+`fuzz_fgrep.py` compares `fgrep` with `/usr/bin/grep` on random expressions and options in short lines, on what `-o` prints, on hits and line ends around the borders of 64-byte blocks and of reads, on words that stand in most lines among others that are almost the same, on directory trees, and on files of several megabytes that 1, 2, 4 or 8 threads divide among themselves. Standard output, the exit code and whether there is a message must agree. Case `i` of a seed is always the same. The three differences from GNU grep 3.11 that are known are proved for each case by the rules in the file's docstring, never passed over by the look of a case. A case that fails is made smaller and printed as an entry for `FOUND` in `test_fgrep.py`, which the conformance suite then repeats.
 
 ```sh
 python3 -B bench/dropin/fuzz_fgrep.py .fire-build/tools/fgrep                        # 1200 cases of seed 1, about a minute

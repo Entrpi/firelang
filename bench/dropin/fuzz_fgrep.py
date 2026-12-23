@@ -3,11 +3,12 @@
 
 usage: fuzz_fgrep.py CANDIDATE [--cases N] [--seed S] [--kind KIND] [--only NUMBER]
 
-Case number i of a seed is always the same, whatever the other options are. Five kinds take turns:
+Case number i of a seed is always the same, whatever the other options are. Six kinds take turns:
 
   patterns  nested random expressions over a few letters, in short lines, with every option
   matches   what -o prints, for expressions that begin and end with repeated classes, in lines with runs of these
   blocks    hits and line ends on and around the borders of 64-byte blocks and of reads, also through a pipe
+  lines     words that stand in most of the lines, among others that are almost the same
   trees     directories of files with -r
   large     files of several megabytes, which several threads divide among themselves
 
@@ -47,14 +48,14 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_fgrep import find_ref_grep, resolve_bin, run_found, write_found  # noqa: E402
+from test_fgrep import dense_text, find_ref_grep, resolve_bin, run_found, write_found  # noqa: E402
 
 BLOCK = 98304  # GNU grep looks for NUL bytes in blocks of this size
 PAGE = 4096
 SAFE = 90000   # a NUL byte before this is in the first block, wherever the buffer is
-KINDS = ('patterns', 'matches', 'blocks', 'trees', 'large')
-TURNS = ('patterns', 'blocks', 'matches', 'patterns', 'blocks', 'large', 'patterns', 'matches', 'blocks', 'patterns', 'blocks',
-         'large', 'patterns', 'blocks', 'matches', 'patterns', 'blocks', 'trees')
+KINDS = ('patterns', 'matches', 'blocks', 'lines', 'trees', 'large')
+TURNS = ('patterns', 'blocks', 'matches', 'patterns', 'lines', 'large', 'patterns', 'matches', 'blocks', 'lines', 'blocks',
+         'large', 'patterns', 'lines', 'matches', 'patterns', 'blocks', 'trees')
 
 
 # ---- Patterns ----------------------------------------------------------------------------------------------------
@@ -347,6 +348,19 @@ def generate(seed, number, kind=None):
             case['patterns'] = [rng.choice(WORDS[:8]).replace('.', '') + str(rng.randint(0, 999)) for _ in range(rng.choice([5, 17, 40, 300]))]
         else:
             case['patterns'] = [w if syntax == '-F' else quoted(w, syntax == '-E') for w in words]
+    elif kind == 'lines':
+        syntax = rng.choice(['-F', '-F', '-E', '-G'])
+        words = rng.sample([*WORDS, 'INFO', 'status=200', 'x@y', 'request-id-12345', 'e', 'ed'], rng.choice([1, 1, 2, 3]))
+        data = dense_text(rng, [w.encode() for w in words], rng.choice([500, 9000, 40000, 150000, 400000]), rng.choice([1, 3, 10, 40]),
+                          rng.choice([.05, .2, .5, .9]))
+        if rng.random() < .3:
+            del data[-rng.randint(1, 20):]
+        if data and rng.random() < .07:
+            data[rng.randrange(min(len(data), SAFE))] = 0
+        case['how'] = 'file' if rng.random() < .8 else 'stdin' if rng.random() < .5 or 0 in data else 'pipe'
+        case['files'] = {'f': bytes(data)}
+        case['patterns'] = [word_expression(rng, words)] if syntax == '-E' and rng.random() < .3 else [
+            w if syntax == '-F' else quoted(w, syntax == '-E') for w in words]
     elif kind == 'trees':
         syntax = '-E'
         words = rng.sample(WORDS, rng.choice([1, 1, 2, 3]))
