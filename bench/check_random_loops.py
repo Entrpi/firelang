@@ -8,6 +8,12 @@ loaded, `pointer + index`, a hoisted field, a length test) has to end at the rig
 random_calls(seed) makes three functions that call each other and themselves. What is live behind a call has to be saved,
 and the arguments have to reach their registers in any order.
 
+random_inlined(seed) makes a loop with loops inside that the compiler can write in place of their calls, and calls in their
+first values, guards, steps and results. Most words of the outer loop are read only behind the inner ones.
+
+random_buffers(seed) makes functions that take a ByteBuf and return it, with up to eight arguments. Any call may move the
+bytes to another address.
+
 random_states(seed) makes a function whose value depends on bools and on nested conditions: a loop with one to four
 states, or a function without a loop. An arm may only go to another state, or only return a parameter, so a jump of its
 condition ends at another jump. Some loops change a ByteBuf that a value-if chooses.
@@ -93,6 +99,7 @@ FAULTS = [
     ('a ByteBuf store loses the handle', 'linux-x64', True, 'xloop.fire', 'let Q:=xlHold(o);let B', 'let Q:=cell(259);let B'),
     ('a call does not save r8', 'linux-x64', True, 'xloop.fire', '(if(r>2&&r<6)||!xlNd(r)then 0', '(if(r>2&&r<6)||r=8||!xlNd(r)then 0'),
     ('a call moves an argument over the source of another', 'linux-x64', True, 'xloop.fire', 'if x<2&&xlAs(h,d)then', 'if false then'),
+    ('the search for a call ends at the first name', 'linux-x64', True, 'xloop.fire', '(c<6||(c!=6||xl7(e)=0&&a4())&&xlNE(xl2(e))&&xlNE(xl3(e))&&xlNE(xl4(e)))&&xlNE(xl5(e))', 'c<6||(c!=6||xl7(e)=0&&a4())&&xlNE(xl2(e))&&xlNE(xl3(e))&&xlNE(xl4(e))&&xlNE(xl5(e))'),
     ('a loop over vectors rounds x + s * a once', 'linux-x64-v3', True, 'xloop.fire', 'xlVex(89,1,1,0,5)+xlVex(88,2,2,1,5)', 'a3(196,226,245)+bA(184,208)'),
     ('an argument overwrites a parameter that a later one reads scaled', 'arm64', False, 'frame.fire', '(b6(e)=h||cgReads(loopScaleOf(e,8),h))', 'b6(e)=h'),
 ]
@@ -339,7 +346,7 @@ def random_calls(seed, loops=True):
         return term, test
 
     for name in ['one', 'two', 'three']:
-        count, serial = some([0, 1, 1, 2, 3, 4, 5]), itertools.count()
+        count, serial = some([0, 1, 2, 3, 4, 5, 6]), itertools.count()
         params = ['k', 'm', *['w'] * count]
         params = sorted(params, key=lambda _: odds())
         named = [p if p != 'w' else f'w{next(serial)}' for p in params]
@@ -361,6 +368,158 @@ def random_calls(seed, loops=True):
     name, params = made[-1]
     first = iter(['p', 'q', 'n', '7', 'Bit.xor(p, q)', 'Bit.and(q, 15)'])
     return text + '\n' + shapes.MAIN + f'{name}({", ".join({"m": "m", "k": "Bit.add(Bit.and(n, 1), 1)"}.get(p) or next(first) for p in params)})'
+
+
+FAR = '''
+partial def far(k: u64, x: u64, y: u64, z: u64, u: u64, v: u64) : u64 :=
+  if k = 0 || k > 3 then Bit.add(Bit.mul(x, 3), Bit.xor(y, z)) else Bit.xor(far(k - 1, v, Bit.add(u, 1), x, Bit.mul(y, 7), z), Bit.add(u, v))
+partial def near(k: u64, x: u64) : u64 := if k = 0 || k > 3 then x else Bit.add(near(k - 1, Bit.mul(x, 5)), k)'''
+
+
+def random_inlined(seed, loops=True):
+    """A loop with one to eight parameters that contains loops the compiler can write in its place: one or two after each
+    other, one in an argument of the other. Their start values, guards, steps and results can call a function that uses
+    every register it may. Most parameters and lets of the outer loop are read only behind the inner ones."""
+    odds = random.Random(f'inlined {seed}').random
+    late, text = odds() < .7, SAME * (not loops) + SWAP + AT + ATM + FAR
+
+    def some(seq):
+        return seq[int(odds() * len(seq))]
+
+    def value(words, depth, calls=0.):  # calls: how likely one is; it is in any place, also behind a name
+        x = odds()
+        if calls and odds() < calls:
+            return some([f'near({value(["1", "2"], 0)}, {value(words, depth - 1)})', f'far({some(["1", "Bit.and(" + some(words) + ", 1)"])}, {", ".join(value(words, 0) for _ in range(5))})'])
+        if depth <= 0 or x < .35:
+            return some(words) if odds() < .9 else str(some([0, 1, 7, 255, 4294967296]))
+        if x < .85:
+            return f'Bit.{some(["add", "sub", "mul", "xor", "and"])}({value(words, depth - 1, calls)}, {value(words, depth - 1, calls)})'
+        return f'(if {value(words, 0)} {some(["<", "=", ">="])} {value(words, 0)} then {value(words, depth - 1, calls)} else {value(words, depth - 1)})'
+
+    inner = []
+    for name in ['scan', 'step']:
+        words = [f'x{k}' for k in range(some([1, 2, 2, 3, 4]))]
+        slice_, params = some(['', 'b', 'm']), ['i', *words]
+        params = sorted(params + [slice_] * bool(slice_), key=lambda _: odds())
+        place = some(['', 'guard', 'let', 'step', 'step', 'end'])  # where this loop calls, so that one call does not hide another
+        load = {'b': ['at(b, i)'] * 2, 'm': ['atm(m, i)'] * 2}.get(slice_, [])
+        guard = f'i >= {some([3, 5, 9])}' + (f' || {value(words, 1)} = {value(words, 1, .4 * (place == "guard"))}' if odds() < .4 or place == 'guard' else '')
+        head = 'let y := ' + value(words + ['i'], 2, .3 * (place == 'let')) + ';\n  ' if odds() < .3 or place == 'let' else ''
+        seen = words + ['i'] + load + ['y'] * bool(head)
+        steps = [p if p == slice_ else 'i + 1' if p == 'i' else value(seen, 2, .3 * (place == 'step')) for p in params]
+        last = f'{name}({", ".join(steps)})'
+        end = value(words + ['i'], 1, .4 * (place == 'end'))
+        middle = f'if {value(seen, 1)} = {value(seen, 1)} then {value(seen, 1)} else ' if odds() < .3 else ''
+        types = {'b': 'Bytes', 'm': 'MutBytes'}
+        text += (f'\npartial def {name}({", ".join(f"{p}: {types.get(p, 'u64')}" for p in params)}) : u64 :=\n  if {guard} then {end} else\n  '
+                 f'{head}{middle}{last if loops else f"same({last}, 1)"}')
+        inner.append((name, params))
+
+    words = [f'w{k}' for k in range(some([0, 1, 2, 3, 4, 5]))]
+    params = sorted(['k', *words] + ['b'] * (any('b' in p for _, p in inner)) + ['m'] * (any('m' in p for _, p in inner) or odds() < .4), key=lambda _: odds())
+    early = words[:len(words) // 2] or ['k']  # the others wait until the loops are done
+
+    def loop(which, names, nested=0.):
+        name, wants = inner[which]
+        args = [p if p in ('b', 'm') else f'Bit.and({value(names, 1, .2)}, 7)' if p == 'i' else
+                loop(1 - which, names) if nested and odds() < nested else value(names, 1, .2) for p in wants]
+        return f'{name}({", ".join(args)})'
+
+    body, names = '', (early if late else ['k', *words])[:]
+    for n in range(some([0, 1, 2])):
+        body += f'let t{n} := {value(names, 2, .1)};\n  '
+        words.append(f't{n}')
+        if not late or odds() < .3:
+            names.append(f't{n}')
+    for n in range(some([1, 1, 2, 2, 3])):
+        body += f'let r{n} := {loop(some([0, 1]), names, some([0, 0, .5]))};\n  '
+        names.append(f'r{n}')
+        words.append(f'r{n}')
+        if odds() < .3:
+            body += f'let s{n} := {value(words, 1, .3)};\n  '
+            words.append(f's{n}')
+    if 'm' in params and odds() < .7:
+        body += f'let q := swap(m, {value(words, 1)}, {value(words, 1)});\n  '
+        words.append('q')
+    steps = [{'k': 'k - 1'}.get(p, p) if p in ('b', 'm', 'k') else some([p, f'Bit.xor({p}, {value(words, 1)})', value(words, 2, .1)]) for p in params]
+    last = f'outer({", ".join(steps)})'
+    last = last if loops else f'same({last}, 1)'
+    end = value(words, 2, .1)
+    body += last if odds() < .6 else f'if {value(words, 1)} < {value(words, 1, .1)} then {end} else {last}'
+    types = {'b': 'Bytes', 'm': 'MutBytes'}
+    first = value([w for w in params if w not in ('b', 'm')], 2)
+    text += f'\npartial def outer({", ".join(f"{p}: {types.get(p, 'u64')}" for p in params)}) : u64 :=\n  if k = 0 || k > 3 then {first} else\n  {body}'
+    given = iter(['p', 'q', 'n', '7', 'Bit.xor(p, q)'])
+    start = ', '.join({'b': 'a', 'm': 'm', 'k': 'Bit.add(Bit.and(n, 1), 2)'}.get(p) or next(given) for p in params)
+    return text + '\n' + shapes.MAIN + f'outer({start})'
+
+
+AT = '''
+def at(b: Bytes, i: u64) : u64 := if i >= Bit.shr(byteLen(b), 3) then i else byteGet64(b, Bit.shl(i, 3))'''
+ATM = '''
+def atm(m: MutBytes, i: u64) : u64 := if i >= Bit.shr(byteLen(m), 3) then i else byteGet64(m, Bit.shl(i, 3))'''
+APPEND = AT + '''
+partial def append(b: ByteBuf, k: u64, x: u64) : ByteBuf := if k = 0 || byteBufLen(b) > 1024 then b else append(byteBufPush64(b, x), k - 1, Bit.add(x, k))'''
+
+
+def random_buffers(seed, loops=True):
+    """Two functions with three to eight arguments that take a ByteBuf and return it. They store words, call themselves,
+    each other and one that makes the buffer longer, and pass its bytes on as Bytes and as MutBytes. The bytes of a buffer
+    that a call returns may be at another address. Some programs use an effect."""
+    odds = random.Random(f'buffers {seed}').random
+
+    def some(seq):
+        return seq[int(odds() * len(seq))]
+
+    effect, made, text = ' uses [Atomic]' * (odds() < .4), [], ''
+    for name in ['one', 'two']:
+        words = [f'w{k}' for k in range(some([1, 2, 3, 4, 5, 6]))]
+        params, serial, buf = ['b', 'k', *words], itertools.count(), 'b'
+        if odds() < .5:
+            params.sort(key=lambda _: odds())
+
+        def value(depth, read=True):  # read: the buffer has not moved yet
+            x = odds()
+            if depth == 0 or x < .4:
+                return some(words) if odds() < .85 else str(some([0, 1, 7, 255, 4294967296]))
+            if x < .7 or not read:
+                return f'Bit.{some(["add", "sub", "mul", "xor", "and"])}({value(depth - 1, read)}, {value(depth - 1, read)})'
+            return some([f'at(byteBufBytes({buf}), {value(0)})', f'sum(byteBufBytes({buf}), 0, {value(depth - 1)})', f'Bit.shr(byteBufLen({buf}), 3)'])
+
+        def call(callee, own):
+            return f'{callee[0]}({", ".join({"b": buf, "k": own}.get(p) or value(1, False) for p in callee[1])})'
+
+        def test():
+            return f'{value(1)} {some(["=", "!=", "<", ">="])} {value(1)}' if odds() < .5 else f'Bit.and({value(1)}, {some([1, 3])}) {some(["=", "!="])} 0'
+
+        body = f'if k = 0 || k > 3 || byteBufLen(b) < 64{" || " + test() if odds() < .3 else ""} then b else\n  '
+        for _ in range(some([0, 1, 2, 3, 4])):
+            n, x = next(serial), odds()
+            if x < .4:
+                new = value(2) if x < .3 else f'swap(byteBufMutBytes({buf}), {value(1, False)}, {value(1, False)})'
+                body += f'let t{n} := {new};\n  '
+                words.append(f't{n}')
+                continue
+            itself = x < .85 or not made
+            fuel = 'k - 1' if itself else f'Bit.and({some(words)}, 1)'
+            new = (f'byteBufSet64({buf}, Bit.and({some(words)}, 7), {value(1, False)})' if x < .6 else f'append({buf}, Bit.and({some(words)}, 3), {value(1, False)})' if x < .75 else
+                   call((name, params) if itself else made[0], fuel))
+            body += f'let b{n} := {new};\n  '
+            buf = f'b{n}'
+            if x >= .6:
+                body += f'if byteBufLen({buf}) < 64 then {buf} else\n  '
+        last = call((name, params), 'k - 1')
+        last = last if loops else f'same({last}, 1)'
+        other = call(made[0], 'Bit.and(k, 1)') if made and odds() < .5 else buf
+        shape = odds()
+        body += last if shape < .3 else f'if {test()} then {last} else {other}' if shape < .6 else f'if {test()} then {other} else {last}' if shape < .9 else other
+        types = {'b': 'ByteBuf'}
+        text += f'\npartial def {name}({", ".join(f"{p}: {types.get(p, 'u64')}" for p in params)}) : ByteBuf{effect} :=\n  {body}'
+        made.append((name, params))
+    first = iter(['p', 'q', 'n', '7', 'Bit.xor(p, q)', 'Bit.and(q, 15)'])
+    given = {'b': 'byteBuf(64)', 'k': 'Bit.add(Bit.and(n, 1), 1)'}
+    return (SAME.replace('x: u64', 'x: ByteBuf').replace(') : u64', ') : ByteBuf') * (not loops) + SWAP + SUM + APPEND + text + '\n' + shapes.MAIN.replace(' :=', f'{effect} :=')
+            + f'let c := two({", ".join(given.get(p) or next(first) for p in made[1][1])});\n  let r := sum(byteBufBytes(c), 0, n);\n  let z := byteBufDrop(c);\n  r')
 
 
 def random_states(seed, loops=True):
@@ -812,7 +971,7 @@ def differences(cmd, want):
 
 def emitted_twice(once, twice, work, pool):
     """The programs and tools whose x64 objects are not the same when every function is emitted a second time."""
-    sources = [(f'{make.__name__}({k})', ['--lib', 'k'], make(k)) for make in (random_loop, random_calls, word_loop, random_states) for k in range(1, 61)]
+    sources = [(f'{make.__name__}({k})', ['--lib', 'k'], make(k)) for make in (random_loop, random_calls, random_inlined, random_buffers, word_loop, random_states) for k in range(1, 61)]
     sources += [(name, ['--lib', 'k'], program[0]) for name, program in shapes.PROGRAMS.items()]
     sources += [(path.stem, [], path.read_text()) for path in sorted((ROOT / 'examples/tools/pure').glob('*.fire'))]
     todo = [(target, *source) for target in ('linux-x64', 'linux-x64-v3', 'macos-x64', 'windows-x64') for source in sources]
@@ -840,7 +999,7 @@ def main() -> int:
     todo = [v for v in todo if v[2] == '--lib' and (not args.targets or v[1] in args.targets.split(','))]
     assert todo, 'none of these targets can run here'
     loops = reference[1].endswith('x64')
-    seeds = [(make, k) for make in (random_loop, random_calls, word_loop, system_loop, random_states) for k in range(args.seed, args.seed + args.programs)]
+    seeds = [(make, k) for make in (random_loop, random_calls, random_inlined, random_buffers, word_loop, system_loop, random_states) for k in range(args.seed, args.seed + args.programs)]
     files = {p.name: p.read_text() for p in sorted((ROOT / 'bootstrap').glob('*.fire'))}
     plain = dict(files)
     for file, old, new in NO_LOOPS:

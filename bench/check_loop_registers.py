@@ -24,7 +24,8 @@ The buffer_* programs use ByteBufs and a Stat outside loops.
 SHAPES are loops with seven words, three slices and masks in every position of a
 condition. They have no C form: --lib-reference on x64, which has no register
 loops, gives the expected words. check_random_loops.py makes more loops.
-CALLS, on the same terms, are loops of one to seven words with calls of one to six arguments in every order.
+CALLS, on the same terms, are loops of one to seven words with calls of one to six arguments in every order,
+and with loops inside that call from their guard, their step, their result or their first value.
 On x64 Linux the code is read as well: RSP at each call, what each POP restores, the registers a callee
 must preserve, and in call_saves_live that a call saves only what is read after it.
 The bool_* programs keep bools in registers, as the word 0 or 1; the entry has to refuse any other word.
@@ -1667,6 +1668,18 @@ def calls():
   let w := if v < {lets[0]} then mix{count}({', '.join(nested)}) else Bit.xor(v, {words[-1]});
   go(n - 1, {', '.join(turn)})
 {MAIN}go(Bit.and(n, 15), {', '.join(['p', 'q', '3', 'Bit.xor(p, q)', '1', 'Bit.and(q, 255)', '0'][:k])})"""
+        # Loops inside the loop: two after each other, the second with one in its argument. They call behind a name, and
+        # all words are read only when they are done. A loop that calls must not be written in place of its call.
+        for place in ['guard', 'step', 'end', 'start']:
+            put = {place: 'Bit.xor(c, mix6(x, c, i, 1, 2, 3))'}
+            res[f'calls_in_{place}_{k}'] = f"""{MIX}partial def turn(c: u64, i: u64, x: u64) : u64 :=
+  if i >= 4 || c = {put.get('guard', '7')} then {put.get('end', 'x')} else turn(c, i + 1, {put.get('step', 'Bit.add(Bit.mul(x, 31), i)')})
+partial def go(n: u64, {', '.join(f'{x}: u64' for x in words)}) : u64 :=
+  if n = 0 || n > 15 then {out} else
+  let v := turn({'Bit.xor(n, mix6(n, 1, n, 2, n, 3))' if place == 'start' else 'n'}, 0, n);
+  let w := turn(v, 1, turn(n, 2, v));
+  go(n - 1, {', '.join(f'Bit.add({words[(i + 1) % k]}, Bit.xor(w, {words[i]}))' for i in range(k))})
+{MAIN}go(Bit.and(n, 15), {', '.join(['p', 'q', '3', 'Bit.xor(p, q)', '1', 'Bit.and(q, 255)', '0'][:k])})"""
     return res
 
 
@@ -1724,10 +1737,16 @@ static uint8_t *fence(u64 n, uint8_t *p) {
   if (p == MAP_FAILED || (size && mprotect(p, size, PROT_READ | PROT_WRITE))) abort();
   return p + size - n;
 }
-// What byteBuf, buffer and their drops call, with the headers that the compiled code reads and writes.
+// What byteBuf, byteBufPush64, buffer and the drops call, with the headers that the compiled code reads and writes.
 typedef struct { uint8_t *data; u64 len, cap; } Buf;
 @ABI@Buf *fire_os_buf_alloc(u64 n) { Buf *b = malloc(sizeof *b); *b = (Buf){fence(n, 0), n, n}; return b; }
 @ABI@u64 fire_os_buf_free(Buf *b) { fence(b->cap, b->data); free(b); return 0; }
+// This one moves the bytes on every call, so an address from before it is no longer valid.
+@ABI@Buf *fire_os_buf_push64(Buf *b, u64 x) {
+  uint8_t *p = fence(b->len + 8, 0);
+  memcpy(p, b->data, b->len); memcpy(p + b->len, &x, 8); fence(b->cap, b->data);
+  *b = (Buf){p, b->len + 8, b->len + 8}; return b;
+}
 @ABI@u64 *fire_heap_new(u64 n) { u64 *b = (u64 *)fence(16 + n * 8, 0); *b = n; return b; }
 @ABI@u64 fire_heap_drop(u64 *b) { fence(16 + *b * 8, (uint8_t *)b); return 0; }
 #define ARGS const Slice *a, const Slice *b, const Slice *m, u64 n, u64 p, u64 q, u64 f, u64 g
@@ -2016,6 +2035,8 @@ MUTATIONS = [
     ('loop.fire', '+(if cell(194)=1 then fmovImm(4,cell(193))else 0);r', ';r', 'linux-arm64', 'call_keeps_constant'),
     ('loop.fire', '||cell(229)!=16||!lCx', '||!lCx', 'linux-arm64', 'call_keeps_float'),
     ('bytebuf.fire', '(cell(e)=6&&cell(e+7)!=0)||', '', 'linux-arm64', 'call_in_float_index'),
+    # x64: the search for a call in a loop ends at the first name, so a loop with a call is written in its place.
+    ('xloop.fire', '(c<6||(c!=6||xl7(e)=0&&a4())&&xlNE(xl2(e))&&xlNE(xl3(e))&&xlNE(xl4(e)))&&xlNE(xl5(e))', 'c<6||(c!=6||xl7(e)=0&&a4())&&xlNE(xl2(e))&&xlNE(xl3(e))&&xlNE(xl4(e))&&xlNE(xl5(e))', 'native', 'calls_in'),
     # x64: one register less is saved (rax, rcx, rdi, r8, r10, r11), then each kind of value that needs one.
     *[('xloop.fire', '(if(r>2&&r<6)||!xlNd(r)then 0', f'(if(r>2&&r<6)||r={r}||!xlNd(r)then 0', 'native', 'calls_') for r in (0, 1, 7, 8, 10, 11)],
     ('xloop.fire', 'bool:=xlM(r)||r=cell(265)', 'bool:=r=cell(265)', 'native', 'call_deep'),

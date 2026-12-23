@@ -310,7 +310,7 @@ def check_levels(quick, work, targets=LEVELS, pool=None):
     sources = [(path.stem, [], path.read_text()) for path in files]
     sources += [(name, ['--lib', 'k'], program[0]) for name, program in shapes.PROGRAMS.items()] + [('floor', ['--lib', 'k'], FLOOR[0])]
     sources += [(f'{make.__name__}({k})', ['--system', 'k'] if make is loops.system_loop else ['--lib', 'k'], make(k))
-                for make in (loops.random_loop, loops.random_calls, loops.word_loop, loops.system_loop, loops.random_states) for k in range(1, 41)]
+                for make in (loops.random_loop, loops.random_calls, loops.random_inlined, loops.random_buffers, loops.word_loop, loops.system_loop, loops.random_states) for k in range(1, 41)]
     for target in targets:
         arm = 'arm64' in target
         objdump = shutil.which('aarch64-linux-gnu-objdump') if arm else 'objdump'

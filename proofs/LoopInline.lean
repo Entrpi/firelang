@@ -815,6 +815,61 @@ theorem eagerOr_reads_oob_unsound :
     evalOrEager b1 b2 ≠ evalOrSC b1 b2 := by
   decide
 
+/-! ## A loop that is written in place of its call calls nothing (`xlNE`, `xlAS`)
+
+An expression is a node with an operation, up to three operands and the next expression of an
+argument list. Operations below 6 are names and literals: they have no operands. 6 is a call. -/
+
+inductive Expr
+  | none
+  | node (op : Nat) (a b c next : Expr)
+
+/-- There is a call in the expression or in one behind it. -/
+def Calls : Expr → Prop
+  | .none => False
+  | .node op a b c next => op = 6 ∨ (6 < op ∧ (Calls a ∨ Calls b ∨ Calls c)) ∨ Calls next
+
+/-- `xlNE`. -/
+def noCall : Expr → Bool
+  | .none => true
+  | .node op a b c next => (decide (op < 6) || (decide (op ≠ 6) && noCall a && noCall b && noCall c)) && noCall next
+
+theorem noCall_iff (e : Expr) : noCall e = true ↔ ¬Calls e := by
+  induction e with
+  | none => simp [noCall, Calls]
+  | node op a b c next ha hb hc hn =>
+    simp only [noCall, Calls, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, ha, hb, hc, hn, not_or, not_and]
+    constructor
+    · rintro ⟨h | ⟨⟨⟨h, x⟩, y⟩, z⟩, n⟩
+      · exact ⟨by omega, fun g => by omega, n⟩
+      · exact ⟨h, fun _ => ⟨x, y, z⟩, n⟩
+    · rintro ⟨h, k, n⟩
+      refine ⟨?_, n⟩
+      by_cases g : op < 6
+      · exact Or.inl g
+      · obtain ⟨x, y, z⟩ := k (by omega)
+        exact Or.inr ⟨⟨⟨h, x⟩, y⟩, z⟩
+
+/-- The walk that ended at a name or a literal. -/
+def noCallUntilName : Expr → Bool
+  | .none => true
+  | .node op a b c next => decide (op < 6) ||
+      (decide (op ≠ 6) && noCallUntilName a && noCallUntilName b && noCallUntilName c && noCallUntilName next)
+
+/-- Negative Counterexample: the arguments `x, g()`. -/
+theorem noCallUntilName_unsound : ∃ e, noCallUntilName e = true ∧ Calls e :=
+  ⟨.node 5 .none .none .none (.node 6 .none .none .none .none), by decide, by simp [Calls]⟩
+
+/-- What a call in the loop leaves: it keeps the registers that it saves, here those that the
+    statement of the loop reads, and any other one may change. -/
+def afterCall (saved : Nat → Bool) (callee before : Nat → BitVec 64) : Nat → BitVec 64 :=
+  fun r => if saved r then before r else callee r
+
+/-- Negative Counterexample: register 1 holds a parameter that is read only behind the loop. -/
+theorem call_in_inlined_loop_unsound : ∃ (inLoop behind : Nat → Bool) (callee before : Nat → BitVec 64),
+    ∃ r, behind r = true ∧ afterCall inLoop callee before r ≠ before r :=
+  ⟨fun r => r = 0, fun r => r = 1, fun _ => 9, fun _ => 0, 1, by decide, by decide⟩
+
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``sib_scale8_shl_eq_mul,
@@ -836,6 +891,9 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``inlineLeafLoop_sound,
     ``inlineLeafLoop_alias_mut_clobbers_outer_unsound,
     ``inlineLeafLoop_early_ret_exits_outer_unsound,
+    ``noCall_iff,
+    ``noCallUntilName_unsound,
+    ``call_in_inlined_loop_unsound,
     ``fill64_unrolled32_sound,
     ``fill64_unroll32_guard24_overwrites_unsound,
     ``shortCircuit_or_rotated_sound,
