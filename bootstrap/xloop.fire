@@ -49,7 +49,7 @@ def xlIdx(r:u64,o:u64):u64:=if r=32||xlXm(r)then 32 else if r%8!=4 then r else l
 -- Spill the oldest live GPR let into unused volatile XMM0-5 on Win64 or XMM8-15 on SysV.
 -- Every live name of register `g` moves with it, also a queued argument of the next iteration.
 partial def xlMv(c:u64,g:u64,x:u64):u64:=if c=0 then 0 else let e:=ce(c);let a:=if ce(e+13)=g then put(e+13,x)else 0;xlMv(xl1(c),g,x)
-partial def xlSpill1(c:u64):u64:=if c=0 then 32 else let r:=xlSpill1(xl1(c));if r!=32 then r else let e:=ce(c);let g:=ce(e+13);if g>=16||xlM(g)||xlPR(0,g)||ce(283)/xlP2(g)%2=1 then 32 else let n:=xlFT(ce(240),if aP()then 0 else 8);if n=32 then 32 else let a:=put(240,ce(240)+xlP2(n));let x:=n+16;let d:=aF(x,g);let b:=xlMv(ce(241),g,x);g
+partial def xlSpill1(c:u64):u64:=if c=0 then 32 else let r:=xlSpill1(xl1(c));if r!=32 then r else let e:=ce(c);let g:=ce(e+13);if g>=16||xlM(g)||xlPR(0,g)||ce(283)/xlP2(g)%2=1 then 32 else let m:=xlFT(ce(240),if aP()then 0 else 8);let n:=if m<32||aP()then m else xlFT(ce(240)+7-ce(240)%8,3);if n=32 then 32 else let a:=put(240,ce(240)+xlP2(n));let x:=n+16;let d:=aF(x,g);let b:=xlMv(ce(241),g,x);g
 partial def xlHasX02(l:u64):bool:=l!=0&&((ce(ce(l)+13)>=16&&ce(ce(l)+13)<19)||xlHasX02(xl1(l)))
 -- Overflow reuses a dead GPR, else spills one live GPR let into XMM8-15.
 -- High-arity loops skip live dests; smaller loops still dest-coalesce.

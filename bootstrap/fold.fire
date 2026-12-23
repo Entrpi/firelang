@@ -38,7 +38,7 @@ partial def Z8(p:u64,a:u64):u64:=if p=0 then 0 else let v:=put(p+3,ce(a));Z8(ce(
 -- Fold arguments first so slotI() becomes a literal before wordOob inlines.
 -- Cell 299 bounds the size of the caller with its copies: stack slots are not used twice, and a frame has 510.
 partial def foldSize(e:u64):u64:=if e=0 then 0 else(let o:=ce(e);if o<6 then 0 else 1)+foldSize(ce(e+2))+foldSize(ce(e+3))+foldSize(ce(e+4))+foldSize(ce(e+5))
-partial def foldInline(e:u64,d:u64):bool:=let b:=ce(d+6);let c:=ce(d+2);let r:=ce(e+2);if c=0||ce(b)<7||!foldTypes(c,r)||foldRoom(b,48,true)=0||ce(299)+foldSize(b)>250 then false else let z:=put(299,ce(299)+foldSize(b)+4)+put(298,0);let f:=Zq(c);let h:=foldBind(c,r,b,e,foldPure(r));let l:=ce(298);let g:=foldCopy(b,if l=0 then e else 0,false,c);let i:=if l=0 then 0 else put(l+3,g);let a:=Z8(c,f);true
+partial def foldInline(e:u64,d:u64):bool:=let b:=ce(d+6);let c:=ce(d+2);let r:=ce(e+2);if c=0||ce(b)<7||!foldTypes(c,r)||foldRoom(b,48,true)=0||ce(299)+foldSize(b)>400 then false else let z:=put(299,ce(299)+foldSize(b)+4)+put(298,0);let f:=Zq(c);let h:=foldBind(c,r,b,e,foldPure(r));let l:=ce(298);let g:=foldCopy(b,if l=0 then e else 0,false,c);let i:=if l=0 then 0 else put(l+3,g);let a:=Z8(c,f);true
 -- Walk every checked word function so tiny helpers inline into large
 -- ByteBuf/float loops too. Skip maps, grids and captured environments.
 partial def Zb(e:u64):u64:=if e=0 then 0 else let a:=Zb(ce(e+2));let b:=Zb(ce(e+3));let d:=Zb(ce(e+4));let f:=Zb(ce(e+5));let c:=if ce(e)=6 then ce(e+7)else 0;let g:=c!=0&&ce(c)<=2&&ce(c+13)=0&&(ce(c+15)=0||ce(c+15)=32)&&(foldCall(e,c)||foldInline(e,c));0
