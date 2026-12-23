@@ -1,4 +1,4 @@
-// Thin Metal 3.2 / 4.0 device context, library/pipeline compilation, barriers & sync.
+// Thin Metal 3.2 / 4.0 / 4.1 device context, library/pipeline compilation, barriers & sync.
 #include "sys_metal_internal.h"
 
 #include <stdarg.h>
@@ -79,6 +79,20 @@ uint64_t fire_sys_metal_open(void) {
     return 0;
 }
 
+static int metal_msl41_enabled(void) {
+    const char *env = getenv("FIRE_METAL_MSL40");
+    if (env && strcmp(env, "1") == 0) return 0;
+#if defined(__MAC_27_0)
+    if (@available(macOS 27.0, *)) return 1;
+#endif
+    return 0;
+}
+
+static int metal_fast_math_enabled(void) {
+    const char *env = getenv("FIRE_METAL_FAST_MATH");
+    return (env && strcmp(env, "1") == 0) ? 1 : 0;
+}
+
 uint64_t fire_sys_metal_load_lib(uint64_t ctx, uint64_t path_h, uint64_t path_off, uint64_t path_len, uint64_t ver) {
     if (ver != 3 && ver != 4) fire_sys_fatal("Metal.loadLib version must be 3 or 4");
     if (@available(macOS 26.0, *)) {
@@ -101,8 +115,17 @@ uint64_t fire_sys_metal_load_lib(uint64_t ctx, uint64_t path_h, uint64_t path_of
                 src = fire_metal_expand_includes(nsPath, src);
                 if (!src) return 0;
                 MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
-                opts.languageVersion = (ver == 4) ? MTLLanguageVersion4_0 : MTLLanguageVersion3_2;
-                opts.mathMode = MTLMathModeSafe;
+                if (ver == 4) {
+                    opts.languageVersion = MTLLanguageVersion4_0;
+#if defined(__MAC_27_0)
+                    if (@available(macOS 27.0, *)) {
+                        if (metal_msl41_enabled()) opts.languageVersion = MTLLanguageVersion4_1;
+                    }
+#endif
+                } else {
+                    opts.languageVersion = MTLLanguageVersion3_2;
+                }
+                opts.mathMode = metal_fast_math_enabled() ? MTLMathModeRelaxed : MTLMathModeSafe;
                 lib = [c->device newLibraryWithSource:src options:opts error:&err];
                 if (!lib) { fire_metal_set_errf("Metal compile failed (%s): %s", path, err.localizedDescription.UTF8String ?: "compile error"); return 0; }
             }
@@ -158,7 +181,11 @@ uint64_t fire_sys_metal_sync(uint64_t ctx) {
 
 // One heap per context. Never reuse or resolve a slot while GPU writes are in
 // flight, including across automatic command-buffer commits from ring rollover.
-static uint64_t mark_timestamp(FireMetalCtx *c, unsigned index) API_AVAILABLE(macos(26.0)) {
+uint64_t fire_metal_mark_timestamp(FireMetalCtx *c, unsigned index) API_AVAILABLE(macos(26.0)) {
+    if (index >= FIRE_METAL_TIMESTAMPS) {
+        fire_metal_set_err("Timestamp slot out of range");
+        return 0;
+    }
     @autoreleasepool {
         uint64_t bit = UINT64_C(1) << index;
         if (c->pending_timestamps & bit) {
@@ -221,7 +248,7 @@ uint64_t fire_sys_metal_stat(uint64_t ctx, uint64_t which) {
         if (which == 6) return (uint64_t)fire_metal_commit(c);
         if (which == 7) return fire_metal_finished(c) >= c->seq ? 1u : 0u;
         if (which == 8) return c->indirect_dispatches;
-        if (which >= 64 && which < 128) return mark_timestamp(c, (unsigned)which - 64);
+        if (which >= 64 && which < 128) return fire_metal_mark_timestamp(c, (unsigned)which - 64);
         if (which >= 128 && which < 192) return timestamp_ns(c, (unsigned)which - 128);
     }
     return 0;
@@ -232,9 +259,12 @@ uint64_t fire_sys_metal_info(uint64_t ctx, uint64_t which) {
         FireMetalCtx *c = fire_metal_get_ctx(ctx);
         if (!c) return 0;
         if (which == 0) {
-            static const MTLGPUFamily fams[] = { MTLGPUFamilyApple11, MTLGPUFamilyApple10, MTLGPUFamilyApple9, MTLGPUFamilyApple8, MTLGPUFamilyApple7, MTLGPUFamilyApple6 };
-            static const uint64_t ids[] = { 11, 10, 9, 8, 7, 6 };
-            for (size_t i = 0; i < 6; ++i) if ([c->device supportsFamily:fams[i]]) return ids[i];
+#if defined(__MAC_27_0)
+            if ([c->device supportsFamily:MTLGPUFamilyApple11]) return 11;
+#endif
+            static const MTLGPUFamily fams[] = { MTLGPUFamilyApple10, MTLGPUFamilyApple9, MTLGPUFamilyApple8, MTLGPUFamilyApple7, MTLGPUFamilyApple6 };
+            static const uint64_t ids[] = { 10, 9, 8, 7, 6 };
+            for (size_t i = 0; i < 5; ++i) if ([c->device supportsFamily:fams[i]]) return ids[i];
             return 0;
         }
         if (which == 1) return c->device.supportsRaytracing ? 1u : 0u;
@@ -243,6 +273,7 @@ uint64_t fire_sys_metal_info(uint64_t ctx, uint64_t which) {
         if (which == 4) return c->device.hasUnifiedMemory ? 1u : 0u;
         if (which == 5) return (uint64_t)c->device.currentAllocatedSize;
         if (which == 6) return (uint64_t)c->device.maxThreadsPerThreadgroup.width;
+        if (which == 7) return (metal_msl41_enabled() && [c->device supportsFamily:MTLGPUFamilyApple10]) ? 1u : 0u;
     } return 0;
 }
 
@@ -274,12 +305,14 @@ uint64_t fire_sys_metal_close(uint64_t ctx) {
             for (int i = 0; i < FIRE_METAL_MAX_ACCELS; ++i) { c->accels[i] = nil; c->updatable[i].own = nil; }
             for (int i = 0; i < FIRE_METAL_MAX_TEXS; ++i) c->texs[i] = nil;
             for (int i = 0; i < FIRE_METAL_MAX_BUFS; ++i) c->bufs[i] = nil;
+            if (c->ane_cleanup) { c->ane_cleanup(c->ane_state, 0); c->ane_state = NULL; c->ane_cleanup = NULL; }
             for (int i = 0; i < FIRE_METAL_MAX_PSOS; ++i) c->psos[i] = nil;
             for (int i = 0; i < FIRE_METAL_MAX_LIBS; ++i) c->libs[i] = nil;
             for (size_t i = 0; i < FIRE_METAL_RING_SLOTS; ++i) {
                 FireRingSlot *s = &c->slots[i];
-                s->allocator = nil; s->cb = nil; s->params_buf = nil; s->scratch = nil; s->retired = nil;
+                s->allocator = nil; s->cb = nil; s->params_buf = nil; s->retired = nil;
             }
+            for (size_t i = 0; i < FIRE_METAL_SCRATCHES; ++i) c->scratch[i] = nil;
             c->timestamps = nil; c->loose_sizes = nil; c->update_scratch = nil; c->gather = nil; c->gather_table = nil; c->on_report = nil; c->faults = nil; c->reports = nil;
             c->last_pso = nil; c->event = nil; c->residency = nil; c->arg_table = nil; c->queue = nil; c->device = nil;
             c->used = 0; g_ctxs[ctx] = NULL; free(c);

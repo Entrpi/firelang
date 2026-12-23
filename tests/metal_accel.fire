@@ -21,6 +21,7 @@ def expectedAt() : u64 := 11
 def foundAt() : u64 := 12
 def hiddenVerticesAt() : u64 := 13
 def hiddenIndicesAt() : u64 := 14
+def tapeAt() : u64 := 15
 
 def meshLimit() : u64 := 96
 def edgeLimit() : u64 := 224
@@ -63,6 +64,31 @@ partial def writeMesh(s: u64, vb: u64, ib: u64, m: u64, n: u64) : u64 uses [Meta
    let p1 := Metal.setParam(ctx, 1, m);
    if launch(ctx, Store.word(s, verticesAt()), vb, square(n + 1)) = 0 then 0 else
    launch(ctx, Store.word(s, indicesAt()), ib, square(n) * 6)
+
+-- Command i of a batch: threadgroups of 64 threads, one buffer and two
+-- parameters. metal_batch.fire explains the words.
+partial def command(tape: u64, i: u64, pso: u64, buf: u64, across: u64, down: u64, p0: u64, p1: u64) : u64 uses [Store]
+  requires i < 2
+:= let at := i * 256;
+   let w0 := Store.setU32(tape, at, pso);
+   let w1 := Store.setU32(tape, at + 4, 65544);
+   let w2 := Store.setU32(tape, at + 8, across);
+   let w3 := Store.setU32(tape, at + 12, down);
+   let w4 := Store.setU32(tape, at + 16, 1);
+   let w5 := Store.setU32(tape, at + 20, 64);
+   let w6 := Store.setU32(tape, at + 24, 1);
+   let w7 := Store.setU32(tape, at + 28, 1);
+   let w8 := Store.setU32(tape, at + 32, buf);
+   let w48 := Store.setU32(tape, at + 192, p0);
+   Store.setU32(tape, at + 196, p1)
+
+-- Like writeMesh, but with one batch.
+partial def batchMesh(s: u64, vb: u64, ib: u64, m: u64, n: u64) : u64 uses [Metal, Store]
+  requires n <= 224
+:= let tape := Store.word(s, tapeAt());
+   let c0 := command(tape, 0, Store.word(s, verticesAt()), vb, (square(n + 1) + 63) / 64, 1, n, m);
+   let c1 := command(tape, 1, Store.word(s, indicesAt()), ib, (square(n) * 6 + 63) / 64, 1, n, m);
+   Metal.execBatch(Store.word(s, ctxAt()), tape, 0, 2)
 
 -- Every mesh keeps its own buffers and a copy in CPU memory.
 partial def makeMeshes(s: u64, m: u64, count: u64) : u64 uses [Metal, Store]
@@ -141,6 +167,7 @@ partial def buildMapped(ctx: u64, list: u64, m: u64, n: u64) : u64 uses [Metal, 
 -- 6: like 1, with instances the GPU writes just before they are used and the
 --    CPU erases right after
 -- 7: two file mappings for every mesh, closed at once
+-- 8: like 3, but batches write the meshes and trace the scene
 partial def buildOne(s: u64, mode: u64, m: u64, n: u64) : u64 uses [Metal, Store, Files.Read, Disk.Write]
   requires m < 96 && n <= 224
 := let ctx := Store.word(s, ctxAt());
@@ -152,10 +179,11 @@ partial def buildOne(s: u64, mode: u64, m: u64, n: u64) : u64 uses [Metal, Store
    if mode = 2 then
      let a := buildUploaded(ctx, list, m, n, vs, is);
      if overwrite(ctx, vs, is, m % 4) = 0 then 0 else a
-   else if mode = 3 then
+   else if mode = 3 || mode = 8 then
      let v := if m % 2 = 1 then Store.word(s, hiddenVerticesAt()) else vs;
      let i := if m % 2 = 1 then Store.word(s, hiddenIndicesAt()) else is;
-     if writeMesh(s, v, i, m, n) = 0 then 0 else Metal.accelBuildTriangles(ctx, v, 12, i, 2 * square(n))
+     let w := if mode = 8 then batchMesh(s, v, i, m, n) else writeMesh(s, v, i, m, n);
+     if w = 0 then 0 else Metal.accelBuildTriangles(ctx, v, 12, i, 2 * square(n))
    else if mode = 4 then
      let v := Metal.alloc(ctx, vertexBytes(n));
      let i := Metal.alloc(ctx, indexBytes(n));
@@ -196,14 +224,19 @@ partial def buildScene(s: u64, mode: u64, count: u64) : u64 uses [Metal, Store, 
    if mode = 6 && Metal.zero(ctx, placed, 0, 6144) = 0 then 0 else scene
 
 -- 32 x 12 groups of 8 x 8 are 256 x 96 threads, one for each hit of 16 bytes.
-partial def traceScene(s: u64, scene: u64, count: u64, into: u64) : u64 uses [Metal, Store]
+-- So are the 4 x 96 groups of 64 x 1 in a batch.
+partial def traceScene(s: u64, mode: u64, scene: u64, count: u64, into: u64) : u64 uses [Metal, Store]
 := let ctx := Store.word(s, ctxAt());
    let hits := Store.word(s, hitsAt());
    let z := Metal.zero(ctx, hits, 0, rays() * 16);
    let b := Metal.barrier(ctx);
    let p := Metal.setParam(ctx, 0, count);
+   let pso := Store.word(s, traceAt());
+   let tape := Store.word(s, tapeAt());
+   let c := command(tape, 0, pso, hits, 4, 96, count, 0);
    if z = 0 || Metal.setBuf(ctx, 0, hits, 0) = 0 || Metal.setAccel(ctx, 9, scene) = 0 then 0 else
-   if Metal.dispatch(ctx, Store.word(s, traceAt()), 32, 12, 1, 8, 8, 1) = 0 || Metal.sync(ctx) = 0 then 0 else
+   if (if mode = 8 then Metal.execBatch(ctx, tape, 0, 1) else Metal.dispatch(ctx, pso, 32, 12, 1, 8, 8, 1)) = 0 then 0 else
+   if Metal.sync(ctx) = 0 then 0 else
    Metal.download(ctx, into, 0, hits, 0, rays() * 16)
 
 -- Height of corner (x, z) of mesh m above m/100, in units of 1/256.
@@ -263,7 +296,7 @@ partial def tryModes(s: u64, mode: u64, last: u64, count: u64) : u64 uses [Metal
    let found := Store.word(s, foundAt());
    let scene := buildScene(s, mode, count);
    if scene = 0 then 100 + mode else
-   if traceScene(s, scene, count, if mode = 0 then expected else found) = 0 then 200 + mode else
+   if traceScene(s, mode, scene, count, if mode = 0 then expected else found) = 0 then 200 + mode else
    if mode = 0 && allExpected(expected, 0, count) = 0 then 300 else
    if mode != 0 && Store.cmp(expected, 0, found, 0, rays() * 16) != 0 then 300 + mode else
    if Metal.accelFree(ctx, scene) = 0 || freeAccels(ctx, Store.word(s, accelsAt()), 0, count) = 0 then 400 + mode else
@@ -327,7 +360,7 @@ partial def runAll(s: u64) : u64 uses [Metal, Store, Files.Read, Disk.Write]
    let list := Store.word(s, meshesAt());
    if placeInstances(s, meshLimit()) = 0 then 2 else
    if makeMeshes(s, 0, 96) = 0 || copyMeshes(ctx, list, 0, 96) = 0 then 3 else
-   let small := tryModes(s, 0, 7, 96);
+   let small := tryModes(s, 0, 8, 96);
    if small != 1 then small else
    let good := buildFirst(s);
    let refused := if good = 0 then 600 else refuses(s, good);
@@ -365,6 +398,7 @@ partial def accel() : u64 uses [Metal, Files.Read, Disk.Write, Store] :=
   let s12 := Store.setWord(s, foundAt(), Store.alloc(rays() * 16));
   let s13 := Store.setWord(s, hiddenVerticesAt(), Metal.allocPrivate(ctx, vertexBytes(edgeLimit())));
   let s14 := Store.setWord(s, hiddenIndicesAt(), Metal.allocPrivate(ctx, indexBytes(edgeLimit())));
+  let s15 := Store.setWord(s, tapeAt(), Store.alloc(512));
   let r := runAll(s);
   let c := Metal.close(ctx);
   r
