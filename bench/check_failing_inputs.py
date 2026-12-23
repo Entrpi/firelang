@@ -78,14 +78,29 @@ EXAMPLES = {
     'steers to rare inputs': (f('a: u64, b: u64, c: u64', 'requires a < 1000000 && b < 1000000 && c < 1000 && a * 3 = b + 8 && b = c * c && c > 100 && c % 3 = 1\n  ensures result != a', 'a'), ['but the result is']),
     'through a call with bindings': ('def at(b: Bytes, i: u64) : u64\n:= let n := byteLen(b); let j := i + 0; let k := (if j < n then byteGet(b, j) else 0); let l := (if k > 3 then k else 0); l * 2\n'
                                      + f('b: Bytes, i: u64', 'requires i < 1000', 'if at(b, i) = 14 && at(b, i + 1) = 200 then at(b, i + 2) - 9 else 1'), ['would be negative: 0 - 9']),
+    'a bool that is not true': (f('a: bool, n: u64', 'requires a != true && n <= 10\n  ensures result != 6 || a', 'n * 2'), ['a = false', 'n = 3']),
+    'a byte out of reach': (f('b: Bytes, y: u64', 'requires byteLen(b) = 1 && y = 300 && (byteGet(b, 0) = y || byteGet(b, 0) * 3 = 132)\n  ensures result != 44', 'byteGet(b, 0)'), ['b = [44]']),
+    'parentheses in text': (f('x: u64', 'ensures result > 0 && -- (((\n    (let s := lit("(("); byteLen(s)) = 2', 'x'), ['promised: result > 0 && (let s := lit("(("); byteLen(s)) = 2']),
+    'number with throws': ('def f(x: nat) : nat throws [E]\n  ensures result > 10\n:= if x = 0 then throw E else x\n', ['x = 1', 'but the result is 1']),
     'long input': (f('b: Bytes', 'requires byteLen(b) = 100 && byteGet(b, 50) = 200\n  ensures result = 0', '1'), ['length 100', 'but the result is 1']),
 }
 HONEST = {
     'too weak to prove itself': (f('n: u64', 'requires n <= 100\n  ensures result <= 2 * n && result != 7\n  decreases n', 'if n = 0 then 0 else f(n - 1) + 2'), 'No failing input'),
+    'a bool that must be false': (f('a: bool, n: u64', 'requires a != true && n <= 10\n  ensures result <= 2 * n && result != 7 && !a\n  decreases n', 'if n = 0 then 0 else f(a, n - 1) + 2'), 'No failing input'),
+    'nine parameters': ('theorem t(' + ', '.join(f'x{i}: u64' for i in range(9)) + ') : x8 != 1 := by decide\n', 'more than 8 parameters'),
+    'a hundred slices': ('theorem t(' + ', '.join(f'b{i}: Bytes' for i in range(100)) + ') : byteLen(b99) != 0 := by decide\n', 'more than 8 parameters'),
+    'deep recursion': ('def rec(n: u64) : u64\n  decreases n\n:= if n = 0 then 0 else let a := rec(n - 1); a\n' + f('n: u64', 'requires n = 5000\n  ensures result = 999', 'rec(n)'), 'too long to finish'),
+    'large buffer': (f('n: u64', 'requires n < 9\n  ensures result = 1', 'let b := buffer(100000 + n); let v := get(b, n); let d := drop(b); v'), 'more memory'),
+    'number above 64 bits': (f('x: nat', 'ensures result = 0', 'x + 99999999999999999999999', 'nat'), 'numbers above 64 bits'),
     'uses the system': ('def f(x: u64) : u64 uses [Clock]\n  ensures result > x\n:= Clock.ns()\n', 'uses the system'),
     'type that cannot be made': (f('s: Stat, x: u64', 'ensures result < x', 'x'), 'a parameter has a type'),
 }
 # Closed expressions call these. Their arguments are below 1000000007, so everything fits.
+# The search runs on the stack of an ordinary program. No kind of nesting may fill it.
+for _name, _body in {'a sum': '{} + 1', 'a test': 'if {} > 5 then 1 else 0', 'a call': 'one({})', 'an array': 'let a := [{}, 2]; get(a, 0)', 'bits': 'Bit.xor({}, 1)',
+                     'an index': 'let a := [1, 2]; get(a, {} % 2)', 'both': '({} + 1) % 100 + one({} % 7)', 'a literal': 'let s := lit("ab"); byteGet(s, {} % 2)'}.items():
+    HONEST[f'deep recursion in {_name}'] = ('def one(x: u64) : u64 := x % 1000\npartial def rec(n: u64) : u64\n  requires n <= 5000\n:= '
+                                             + 'if n = 0 then 0 else (' + _body.replace('{}', 'rec(n - 1)') + ') % 1000\n' + 'partial def f(n: u64) : u64\n  requires n = 5000\n:= 5 / (if rec(n) = 1999 then 1 else 0)\n', 'undecided')
 OPS = ['x + y', 'x * (y % 7 + 1)', 'x / (y + 1)', 'x % (y + 1)', 'Bit.and(x, y)', 'Bit.or(x, y)', 'Bit.xor(x, y)', 'Bit.add(x, y)', 'Bit.sub(x, y)', 'Bit.mul(x, Bit.mul(x, y))',
        'Bit.shl(x, y % 64)', 'Bit.shr(x, y % 64)', 'if x < y then y - x else x - y', 'if x <= y && y != 7 || !(x > 9) then x else y', 'if (x > y -> x = 3) then x + 1 else y / 2',
        'let a := [x, y, 9]; let b := slice(a, 1, 3); get(b, x % 2) + len(b)',
@@ -213,7 +228,8 @@ def claim(job):
 
 def definitions(path):
     """The definitions of a program by name, in order."""
-    text = re.sub(r'--[^\n]*', '', (ROOT / path).read_text())
+    # Comments start with --, but not inside a string.
+    text = re.sub(r'("(?:[^"\\\n]|\\.)*")|--[^\n]*', lambda m: m[1] or '', (ROOT / path).read_text())
     parts = re.split(r'(?m)^(?=(?:@parallel\s+)?(?:partial )?(?:def|type|theorem) |#eval)', text)
     named = [(re.match(r'(?:@parallel\s+)?(?:partial )?(?:def|type)\s+([\w.]+)', p), p) for p in parts]
     return {m[1]: p for m, p in named if m}

@@ -61,7 +61,7 @@ partial def trFill(o:u64,i:u64,len:u64):u64:=if i>=len then o else let a:=rtStor
 partial def trAimSize(e:u64,want:u64,x:u64,g:u64):u64:=let i:=trRoot(e,g);if i>=8||want>trLongest()then 0 else rtStore(x+i*8,trGrow(trInput(x,i),want))
 partial def trSetBytes(l:u64,k:u64,n:u64,v:u64):u64:=if n=0 then 0 else let a:=rtStore(l+8+k*8,v%256);trSetBytes(l,k+1,n-1,v/256)
 -- Element k, or the n bytes from k on.
-partial def trAimItem(e:u64,k:u64,n:u64,want:u64,x:u64,g:u64):u64:=let i:=trRoot(e,g);if i>=8||k>=trLongest()then 0 else let old:=trInput(x,i);let o:=trGrow(old,if k+n>rtLoad(old)then k+n else rtLoad(old));let a:=if n=1 then rtStore(o+8+k*8,want)else trSetBytes(o,k,n,want);rtStore(x+i*8,o)
+partial def trAimItem(e:u64,k:u64,n:u64,want:u64,x:u64,g:u64):u64:=let i:=trRoot(e,g);if i>=8||k>=trLongest()then 0 else let old:=trInput(x,i);let o:=trGrow(old,if k+n>rtLoad(old)then k+n else rtLoad(old));let a:=if n=1 then rtStore(o+8+k*8,trMask(cell(trNth(cell(cell(709)+2),i)+1),want))else trSetBytes(o,k,n,want);rtStore(x+i*8,o)
 -- The search walks into the body of a called function that has not run in this frame. Give
 -- its let bindings their values first.
 partial def trLet(e:u64,g:u64):bool:=if trGet(g,3)=0 then true else let s:=put(700,0)+put(701,2000);let b:=cell(e+2);let v:=if arrLocal(b)then trArray(b,g,0)else trExpr(b,g,0);let a:=trSet(g,cell(e+9),v);trRunning()
@@ -72,7 +72,7 @@ partial def trAim(e:u64,want:u64,x:u64,g:u64):u64:=
     if b=0 then trAim(cell(rtLoad(g+8)+6),want,x,g)
     else if cell(b)=7 then trAim(cell(b+2),want,x,g)
     else if trGet(g,3)!=0 then trAim(trArgument(b,g),want,x,trCaller(g))
-    else let i:=trIndex(cell(cell(709)+2),b,0);if i>=8||!trScalar(cell(e+6))then 0 else rtStore(x+i*8,want))
+    else let i:=trIndex(cell(cell(709)+2),b,0);if i>=8||!trScalar(cell(e+6))then 0 else rtStore(x+i*8,if cell(e+6)=2 then want%2 else want))
   else if a=8 then(let c:=trPeek(l,g);trAim(if c=0 then cell(e+4)else r,want,x,g))
   else if a=7 then(if trLet(e,g)then trAim(r,want,x,g)else 0)
   else if a=6 then(let d:=cell(e+7);if d=0 then 0 else let s:=put(700,0)+put(701,2000);let h:=trEnter(e,d,g,0);trAim(cell(d+6),want,x,h))
@@ -180,7 +180,10 @@ partial def trTry(x:u64,repairs:u64):u64:=
 -- Then steer it to the place that the prover named, one condition at a time.
 partial def trHunt(x:u64,steps:u64):u64:=let r:=trTry(x,12);let k:=cell(728);let a:=if r=0 then trCopy(cell(729)+k%64*64,x)+put(728,k+1)else 0;if r!=0||steps=0||cell(732)=0||cell(718)=0 then r else let y:=cell(724);let b:=trClean()+trCopy(y,x)+trSteer(x);if sys_memcmp(x,y,64)=0 then r else trHunt(x,steps-1)
 -- The first failure counts, but one at the place that the prover named is better.
-partial def trBroken(x:u64):u64:=let e:=pos(cell(cell(702)+1))=cell(725);let a:=if cell(726)=0||e&&cell(726)=1 then trCopy(cell(723),x)+put(726,if e then 2 else 1)+put(727,cell(702))else 0;1
+-- An input counts only if it is a value of its types: a bool is 0 or 1, and a byte below 256.
+partial def trProperItems(l:u64,i:u64,t:u64):bool:=i>=rtLoad(l)||(let v:=rtLoad(l+8+i*8);v=trMask(t,v)&&trProperItems(l,i+1,t))
+partial def trProper(p:u64,x:u64):bool:=p=0||(let t:=cell(p+1);let v:=rtLoad(x);(if t=2 then v<2 else trScalar(t)||trProperItems(v,0,t))&&trProper(cell(p+2),x+8))
+partial def trBroken(x:u64):u64:=if!trProper(cell(cell(709)+2),x)then 3 else let e:=pos(cell(cell(702)+1))=cell(725);let a:=if cell(726)=0||e&&cell(726)=1 then trCopy(cell(723),x)+put(726,if e then 2 else 1)+put(727,cell(702))else 0;1
 partial def trSmallRuns(k:u64,max:u64,m:u64):u64:=if k>=max||cell(726)=2||cell(718)=0 then 0 else let x:=cell(722);let a:=trSmall(cell(cell(709)+2),x,k,m);let b:=trTry(x,0);trSmallRuns(k+1,max,m)
 partial def trRandomRuns(k:u64,n:u64):u64:=
   if k=0||cell(726)=2||cell(718)=0 then 0 else

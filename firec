@@ -110,6 +110,8 @@ explain_failure() { # SOURCE MESSAGE
     printf '%s\n' "$2" >&2
     [ -x "$root/.fire-build/firetry" ] && [ -f "$1" ] || return 0
     case $2 in
+        # This one is about the inputs of a map, not of the function at that place.
+        *': cannot prove map requirement '*) return 0 ;;
         'firec: byte '[0-9]*': cannot prove '*|'firec: byte '[0-9]*': proof solver inconclusive'*|'firec: byte '[0-9]*': unhandled error '*) ;;
         *) return 0 ;;
     esac
@@ -120,8 +122,13 @@ explain_failure() { # SOURCE MESSAGE
 compile() { # SOURCE [OPTION ...]
     code=$1
     shift
+    explained "$code" "$compiler" "$@"
+}
+explained() { # SOURCE COMMAND [OPTION ...]
+    code=$1
+    shift
     status=0
-    { message=$("$compiler" "$@" < "$code" 2>&1 >&3); } 3>&1 || status=$?
+    { message=$("$@" < "$code" 2>&1 >&3); } 3>&1 || status=$?
     [ "$status" = 0 ] || { explain_failure "$code" "$message"; return "$status"; }
     [ -z "$message" ] || printf '%s\n' "$message" >&2
 }
@@ -355,7 +362,7 @@ case $action in
                     mv -f "$temp/fireproof" "$helper"
                 )
             fi
-            "$helper" "$root/.fire-build" < "$input"
+            explained "$input" "$helper" "$root/.fire-build"
         else
             compile "$input" "--$action"
         fi
