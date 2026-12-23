@@ -574,6 +574,20 @@ static void test_float_parse_parity(void) {
     }
 }
 
+/* Names of 1 to 205 bytes, some that begin with dots, and with bytes next to 0 and to the top bit. */
+static void many_name(char *out, size_t size, const char *dir, int i) {
+    static const char *const start[] = {"", ".", "..", "..."};
+#ifdef __APPLE__
+    static const char fill[] = "\x01n.\x7f"; /* APFS takes only UTF-8 */
+#else
+    static const char fill[] = "\x01\x80\xff\x7f";
+#endif
+    char tail[200]; int n = i % 200;
+    for (int k = 0; k < n; ++k) tail[k] = fill[(k + i / 200) % 4];
+    if (i < 26) snprintf(out, size, "%s/%c%s", dir, 'a' + i, i % 2 ? "x" : "");
+    else snprintf(out, size, "%s/%s%03d%.*s", dir, start[i % 4], i, n, tail);
+}
+
 static void test_wave3a_os(const char *root) {
     /* now: seconds since the epoch */
     uint64_t before = (uint64_t)time(NULL), now = fire_os_now();
@@ -757,12 +771,11 @@ static void test_wave3a_os(const char *root) {
     expect_err(fire_os_dir_readbulk(inner, bulk), FIRE_OS_ERR_INVALID);
 
     /* dir_readnames: the same entries with their d_type, all in one call, after what the buffer already holds */
-    char p_many[512], p_one[800], long_name[201]; FireBytes fb_dot = cbytes(".");
+    char p_many[512], p_one[800]; FireBytes fb_dot = cbytes(".");
     join_path(p_many, sizeof(p_many), root, "many");
     CHECK(mkdir(p_many, 0755) == 0);
-    memset(long_name, 'n', 200); long_name[200] = 0;
     for (int i = 0; i < 700; ++i) {
-        snprintf(p_one, sizeof(p_one), "%s/%03d%.*s", p_many, i, i % 200, long_name);
+        many_name(p_one, sizeof(p_one), p_many, i);
         FireBytes fb_one = cbytes(p_one);
         CHECK(fire_os_close(expect_ok(fire_os_open(&fb_one, FIRE_O_WRONLY | FIRE_O_CREAT, 0644))) == 0);
     }
@@ -794,7 +807,7 @@ static void test_wave3a_os(const char *root) {
         expect_err(fire_os_dir_readnames(nfd, bulk), FIRE_OS_ERR_INVALID);
     }
     for (int i = 0; i < 700; ++i) {
-        snprintf(p_one, sizeof(p_one), "%s/%03d%.*s", p_many, i, i % 200, long_name);
+        many_name(p_one, sizeof(p_one), p_many, i);
         CHECK(unlink(p_one) == 0);
     }
     CHECK(rmdir(p_many) == 0);
