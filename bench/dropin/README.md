@@ -85,6 +85,8 @@ python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk --seed 7 --case 4711
 
 Concurrency defaults to `--threads 1` (single-threaded parity: `rg -j 1`, `fd -j 1`, 1v1 `awk`/`jq`/`du`), and `rg` is always passed `--no-config`.
 
+With several threads, name the size of the tree: an explicit `-j 4` costs `ffd` more time than `-j 1` between about 35 and 200 directories (x64 container under load, `ffd .`, median of 41 rounds, `-j 1` and `-j 4` in ms: 30 directories 1.01 and 1.12, 60: 1.19 and 2.06, 120: 1.49 and 1.90, 240: 2.28 and 2.20, 480: 2.77 and 2.60; `bfd` 0.1.5 for the same trees: 2.04 and 2.46, 2.23 and 2.57, 2.94 and 2.87, 4.19 and 3.22, 4.70 and 3.30); without `-j`, a tree of up to about 200 directories starts no threads.
+
 ```sh
 # Reference baseline smoke check (no candidate binaries required)
 python3 -B bench/dropin/bench_normalized.py --reference-only --quick
