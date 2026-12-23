@@ -3,14 +3,15 @@
 
 usage: fuzz_fgrep.py CANDIDATE [--cases N] [--seed S] [--kind KIND] [--only NUMBER]
 
-Case number i of a seed is always the same, whatever the other options are. Six kinds take turns:
+Case number i of a seed is always the same, whatever the other options are. Seven kinds take turns:
 
-  patterns  nested random expressions over a few letters, in short lines, with every option
-  matches   what -o prints, for expressions that begin and end with repeated classes, in lines with runs of these
-  blocks    hits and line ends on and around the borders of 64-byte blocks and of reads, also through a pipe
-  lines     words that stand in most of the lines, among others that are almost the same
-  trees     directories of files with -r
-  large     files of several megabytes, which several threads divide among themselves
+  patterns    nested random expressions over a few letters, in short lines, with every option
+  matches     what -o prints, for expressions that begin and end with repeated classes, in lines with runs of these
+  references  back-references with loops before, in and behind their groups, in short lines
+  blocks      hits and line ends on and around the borders of 64-byte blocks and of reads, also through a pipe
+  lines       words that stand in most of the lines, among others that are almost the same
+  trees       directories of files with -r
+  large       files of several megabytes, which several threads divide among themselves
 
 fgrep runs with -j 1, 2, 4 or 8. Only the reference decides what is right. Three differences from GNU grep 3.11
 are known. They are not passed over because of how a case looks, each has to be proved:
@@ -30,8 +31,10 @@ are known. They are not passed over because of how a case looks, each has to be 
 
 These are not generated, because GNU grep itself has more than one answer, or one that nobody should copy:
 NUL bytes in a pipe or behind the first block of one of several files (the answer depends on timing, or on the
-files before), -w with -o and several patterns of which one has a back-reference (see test_fgrep.py), and -v with
--x, -o and -m (it forgets -x for the context after the last line).
+files before), -w with -o and several patterns of which one has a back-reference (see test_fgrep.py), -v with -x,
+-o and -m (it forgets -x for the context after the last line), and -z with -o or --color and a ^ or $ inside a
+pattern: `printf 'a\\nbbx-' | grep -z -c 'a.^b'` says that ^ is not the beginning of the second line, but with
+-E -o 'a.^b|x-' it is, once a match has read the newline.
 
 A case that fails is made smaller and printed as an entry for FOUND in test_fgrep.py.
 """
@@ -53,9 +56,9 @@ from test_fgrep import dense_text, find_ref_grep, resolve_bin, run_found, write_
 BLOCK = 98304  # GNU grep looks for NUL bytes in blocks of this size
 PAGE = 4096
 SAFE = 90000   # a NUL byte before this is in the first block, wherever the buffer is
-KINDS = ('patterns', 'matches', 'blocks', 'lines', 'trees', 'large')
+KINDS = ('patterns', 'matches', 'references', 'blocks', 'lines', 'trees', 'large')
 TURNS = ('patterns', 'blocks', 'matches', 'patterns', 'lines', 'large', 'patterns', 'matches', 'blocks', 'lines', 'blocks',
-         'large', 'patterns', 'lines', 'matches', 'patterns', 'blocks', 'trees')
+         'large', 'references', 'lines', 'matches', 'patterns', 'references', 'blocks', 'trees')
 
 
 # ---- Patterns ----------------------------------------------------------------------------------------------------
@@ -162,6 +165,19 @@ def small_expression(rng):
     parts = ['a', 'b', '[ab]', '.', ' ', '\\w', '\\W', '(ab|a)', '(a|ab)', '[^a]', '\\.']
     return '|'.join(''.join(rng.choice(parts) + rng.choice(['', '*', '?', '+', '{2}', '{1,2}', '{0,2}']) for _ in range(rng.randint(1, 3)))
                     for _ in range(rng.choice([1, 1, 1, 2])))
+
+
+def reference_expression(rng):
+    """An extended expression with one or two groups and a back-reference to one of them, mostly with loops around it."""
+    def branch():
+        return ''.join(rng.choice(['a', 'b', '[ab]', '.', '[a-z]', '\\w', '[^a]', 'x']) + rng.choice(['', '', '', '*', '+', '?', '{2}', '{1,3}'])
+                       for _ in range(rng.randint(1, 3)))
+    count, text = rng.randint(1, 2), ''
+    for _ in range(count):
+        text += rng.choice(['', '', 'a', 'x', '\\b', '^']) + '(' + '|'.join(branch() for _ in range(rng.choice([1, 1, 1, 2]))) + ')'
+        text += rng.choice(['', '', '', '+', '?'])
+    text += rng.choice(['', '', ' ', 'b', '[ab]*', '.*', '.', 'x?', 'b*', '[a-z]+']) + f'\\{rng.randint(1, count)}'
+    return text + rng.choice(['', '', '', '+', '{2}', '?']) + rng.choice(['', '', 'b', '\\b', '$', '.', '[ab]*', '[a-z]*x'])
 
 
 # ---- Text --------------------------------------------------------------------------------------------------------
@@ -290,6 +306,12 @@ def without(chosen, *names):
     return kept
 
 
+def anchored_inside(pattern):
+    """Is there a ^ behind the first byte or a $ before the last one, not in brackets and not escaped?"""
+    plain = re.sub(r'\\.|\[\^?\]?(?:\[[:.=][^]]*\]|[^]])*\]', lambda m: 'x' * len(m[0]), pattern)
+    return '^' in plain[1:] or '$' in plain[:-1]
+
+
 def settle(rng, case, far):
     """Leave out what GNU grep has no single answer for (see the top of the file)."""
     chosen, patterns = case['options'], case['patterns']
@@ -301,6 +323,8 @@ def settle(rng, case, far):
             chosen = without(chosen, '-w')
     if '-v' in chosen and '-o' in chosen:
         chosen = without(chosen, '-x')
+    if '-z' in chosen and {'-o', '--color=always'} & set(chosen) and syntax != '-F' and any(map(anchored_inside, patterns)):
+        chosen = without(chosen, '-z')
     if far:
         chosen = without(chosen, '-A', '-B', '-C', '-T')
     case['options'] = chosen
@@ -332,6 +356,14 @@ def generate(seed, number, kind=None):
             case['files'] = {'f': run_text(rng, [match for _, matches in made for match in matches])}
         if rng.random() < .15:
             case['how'] = rng.choice(['stdin', 'pipe'])
+    elif kind == 'references':
+        syntax = '-E'
+        case['patterns'] = [reference_expression(rng) for _ in range(rng.choice([1, 1, 1, 1, 2]))]
+        letters = rng.choice([b'ab', b'abc x', b'aAbB ', b'abx1 _'])
+        # a repeated group with loops in it takes Python's `re` a time that is exponential in the length of a line
+        lengths = [0, 2, 5, 9, 14] if repeated(case['patterns'], True) else [0, 2, 5, 9, 20, 90, 200]
+        case['files'] = {'f': b''.join(bytes(rng.choices(letters, k=rng.choice(lengths))) + b'\n'
+                                       for _ in range(rng.randint(1, 60)))}
     elif kind == 'blocks':
         syntax = rng.choice(['-F', '-F', '-F', '-E', '-E', '-E', '-G'])
         words = rng.sample(WORDS, rng.choice([1, 1, 2, 3]))

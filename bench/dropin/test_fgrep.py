@@ -111,6 +111,12 @@ FOUND = [
     # a back-reference repeats the text of its group in any case, and not the assertions in it
     {'args': ['-E', '-i', '-e', '(a|b)\\1'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'aA\nab\nxBb\n'}},
     {'args': ['-E', '-e', '(\\<a|b)\\1'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'aa\nab\nxaa\nbb\n'}},
+    # a loop in front of or behind a back-reference: it may end at each place that lets the rest go on, it ends where
+    # a byte does not belong to it, and it may take the line to its end
+    {'args': ['-E', '-e', '(a\\w*).\\1'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'axa\nabxab\nax\n'}},
+    {'args': ['-E', '-e', '^([ab])c*\\1'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'abxa\naccca\nacb\n'}},
+    {'args': ['-E', '-e', '(a)\\1b*$'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'aabb\naab x\naa\n'}},
+    {'args': ['-E', '-o', '-e', '(a)\\1b*'], 'names': ['f'], 'how': 'file', 'threads': '1', 'files': {'f': b'aabb\n'}},
     # two bytes may be all of a word, but not where its line begins or ends
     *({'args': args, 'names': ['f'], 'how': 'file', 'threads': '1',
        'files': {'f': EMPTY * 600 + b'xab\nabx\n' + EMPTY * 600}}
