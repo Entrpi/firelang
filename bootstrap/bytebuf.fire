@@ -63,7 +63,7 @@ partial def ZW(a:u64):u64:=if a=4 then 509618176 else if a=5 then 509622272 else
 -- to fd..fd+2. opc is 0x1F400000 / 0x1F408000 / 0x1F608000.
 partial def ZG(a:u64,c:u64,b:u64,r:u64,d:u64):u64:=let e:=bC(a);let f:=bC(cell(a+5));let g:=bC(c);if e<32&&f<32&&g<32 then(let h:=emit(d+f*65536+g*1024+e*32+b);r)else if b>1&&((e>=32&&(f>=32||g>=32))||(f>=32&&g>=32))then 32 else let h:=if b<=1 then b else if b>3 then 0 else if e>=32 then b else if f>=32 then b-1 else b-2;let i:=if e<32 then r else loopFloatD(a,h,r);if e>=32&&i=32 then 32 else let n:=if e<32 then e else h;let j:=if e<32 then r else aU(r,i);let k:=if f<32 then i else loopFloatD(cell(a+5),h+1,j);if f>=32&&k=32 then 32 else let m:=if f<32 then f else h+1;let l:=if f<32 then j else aU(j,k);let o:=if g<32 then k else loopFloatD(c,h+2,l);if g>=32&&o=32 then 32 else let p:=if g<32 then g else h+2;let q:=emit(d+m*65536+p*1024+n*32+b);if g>=32 then o else if f>=32 then k else i
 -- Is there a Float.* in e or in the arguments after it?
-partial def lFt(e:u64):bool:=e!=0&&(cell(e)=127||lFt(cell(e+5))||(cell(e)>5&&(lFt(cell(e+2))||lFt(cell(e+3))||lFt(cell(e+4)))))
+partial def lFt(e:u64):bool:=e!=0&&(cell(e)=127||(cell(e)=6&&cell(e+7)!=0)||lFt(cell(e+5))||(cell(e)>5&&(lFt(cell(e+2))||lFt(cell(e+3))||lFt(cell(e+4)))))
 -- LDR Dd from a u64 slice. Literal #imm, `x+k` via x11 (ir stays live), else
 -- [base, idx] (scaled lsl #3). The index is evaluated first: it can use
 -- x11, and a Float.* in it uses d0..d3, so with a > 0 that is refused.
