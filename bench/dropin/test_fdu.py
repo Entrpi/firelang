@@ -516,7 +516,8 @@ def run_thread_cases(candidate, gnu_du, work, env):
         path.chmod(0o755)
     # Not the first ones: most of the tree would be out of reach.
     closed = [d for i, d in enumerate(dirs[120:]) if i % 9 == 4]
-    for i, d in enumerate(closed):
+    # A user other than root has to close a directory after those in it, and open it before them.
+    for i, d in reversed(list(enumerate(closed))):
         d.chmod((0o000, 0o311, 0o644)[i % 3])
     try:
         user = 65534 if os.geteuid() == 0 else None
@@ -524,7 +525,7 @@ def run_thread_cases(candidate, gnu_du, work, env):
                      ['-k', '-L', 'many'], ['-k', 'many/d8', 'many'], ['--inodes', 'many'], ['-k', '--exclude=d*3', 'many']):
             passed += check(args, user=user, exe=exe)
     finally:
-        for d in reversed(closed):
+        for d in closed:
             d.chmod(0o755)
 
     # More levels than open files, and paths longer than PATH_MAX.

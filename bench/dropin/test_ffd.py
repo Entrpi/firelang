@@ -782,8 +782,7 @@ def sorted_lines(data, label):
     return sorted(data.splitlines(keepends=True))
 
 
-def run_suite(candidate):
-    ref_fd = find_ref_fd()
+def run_suite(candidate, ref_fd):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         work = root / 'work'
@@ -873,8 +872,9 @@ def run_suite(candidate):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate', help='Path or name of candidate fd/ffd binary')
+    parser.add_argument('--reference', help="fd to compare with instead of the host's")
     args = parser.parse_args()
-    run_suite(resolve_bin(args.candidate))
+    run_suite(resolve_bin(args.candidate), resolve_bin(args.reference) if args.reference else find_ref_fd())
 
 
 if __name__ == '__main__':
