@@ -8,7 +8,8 @@
 -- that this program cannot compute exactly ends the run ("gave up"); it is never
 -- replaced by a guess. So a reported input really breaks the function.
 --
--- State. 700: 0 running, 1 broken, 2 gave up, 3 input not allowed by requires.
+-- State. 700: 0 running, 1 broken, 2 gave up, 3 input not allowed by requires, 4 stopped
+-- at a promise that is checked while the program runs.
 -- 701: nodes left in this run. 702: node, 703: obligation, 704 and 705: its
 -- values, 706: frame of the failure. 707 and 708: free memory of a run and its
 -- end. 709: the declaration under test. 710: reason of the first run given up.
@@ -103,7 +104,10 @@ partial def trEnter(e:u64,d:u64,f:u64,n:u64):u64:=
   let m:=if cell(d+21)=0||cell(700)!=0 then 0 else trExpr(cell(d+21),g,n);
   let s:=trSet(g,0,m);
   let i:=if cell(d+21)!=0&&d=caller&&d=cell(709)&&m>=trGet(f,0)then trFail(e,7,trGet(f,0),m,f)else 0;g
-partial def trService(e:u64,f:u64,n:u64):u64:=if a6(cell(e+1),"printWord")then trExpr(cell(e+2),f,n)else trGiveUp(2)
+-- Operation 148 stops the program because a promise with "checks" is false. That is a failure
+-- if the compiler named this promise. Otherwise it is an ordinary end of the run.
+partial def trStop(e:u64,f:u64):u64:=if cell(700)!=0 then 0 else if trGet(f,1)=cell(709)&&pos(cell(e+1))=cell(725)then trFail(e,17,0,0,f)else put(700,4)*0
+partial def trService(e:u64,f:u64,n:u64):u64:=if a6(cell(e+1),"printWord")then trExpr(cell(e+2),f,n)else if b7(e)=148 then trStop(e,f)else trGiveUp(2)
 
 -- Local arrays: the length, then the elements.
 partial def trItems(e:u64,o:u64,i:u64,f:u64,n:u64):u64:=if e=0 then o else let v:=trExpr(e,f,n);let a:=rtStore(o+8+i*8,v);trItems(cell(e+5),o,i+1,f,n)

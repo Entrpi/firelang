@@ -34,12 +34,13 @@ partial def trRun(x:u64):u64:=
   let b:=trPlace(cell(d+2),x,g)+put(730,g);
   let c:=trRequires(cell(d+4),g,0);
   let h:=put(712,cell(712)+1);
-  let r:=if cell(700)!=0 then cell(700)else if c!=0 then(let i:=put(717,c)+put(706,g);put(700,3)*0+3)else
+  let end:=if cell(700)!=0 then cell(700)else if c!=0 then(let i:=put(717,c)+put(706,g);put(700,3)*0+3)else
     let i:=put(713,cell(713)+1);
     let m:=if cell(d+21)=0 then 0 else trSet(g,0,trExpr(cell(d+21),g,0));
     let v:=trExpr(cell(d+6),g,0);
     let j:=trSet(g,2,v);
     let k:=if cell(d)=3&&v=0 then trFail(cell(d+6),3,0,0,g)else trPromises(cell(d+5),g);cell(700);
+  let r:=if end=4 then 0 else end;
   let l:=trSpend(budget-cell(701));
   let o:=if r=2 then put(714,cell(714)+1)else 0;r
 
@@ -121,7 +122,7 @@ partial def trDuty(a:u64):bool:=a=6||a>=10&&a<=14||a=16||a=31||a=33||a>=36&&a<=4
 partial def trAt(e:u64,at:u64):u64:=if e=0 then 0 else if pos(cell(e+1))=at&&trDuty(cell(e))then e else let a:=trAtAll(cell(e+2),at);if a!=0 then a else let b:=trAt(cell(e+3),at);if b!=0 then b else trAt(cell(e+4),at)
 partial def trAtAll(e:u64,at:u64):u64:=if e=0 then 0 else let a:=trAt(e,at);if a!=0 then a else trAtAll(cell(e+5),at)
 partial def trClauseAt(c:u64,at:u64):u64:=if c=0||pos(cell(c+1))=at then c else trClauseAt(cell(c+5),at)
-partial def trTarget(d:u64,at:u64):u64:=let c:=trClauseAt(cell(d+5),at);let t:=if c!=0 then c else if cell(d)=3&&pos(cell(cell(d+6)+1))=at then cell(d+6)else trAt(cell(d+6),at);let p:=if t=0||c!=0 then 1 else trPath(cell(d+6),t,1);put(732,t)+put(733,p)
+partial def trTarget(d:u64,at:u64):u64:=let s:=trAt(cell(d+6),at);let c:=if s!=0&&b7(s)=148 then 0 else trClauseAt(cell(d+5),at);let t:=if c!=0 then c else if cell(d)=3&&pos(cell(cell(d+6)+1))=at then cell(d+6)else trAt(cell(d+6),at);let p:=if t=0||c!=0 then 1 else trPath(cell(d+6),t,1);put(732,t)+put(733,p)
 -- The first condition that has the wrong value.
 partial def trTurn(p:u64,g:u64):u64:=if p<=1 then 0 else let q:=trTurn(cell(p+2),g);if q!=0 then q else if trPeek(cell(p),g)=cell(p+1)then 0 else p
 partial def trClauseAny(c:u64):u64:=if cell(c+5)=0||trBelow(2)=0 then c else trClauseAny(cell(c+5))
@@ -129,6 +130,7 @@ partial def trClauseAny(c:u64):u64:=if cell(c+5)=0||trBelow(2)=0 then c else trC
 partial def trBreak(e:u64,x:u64,g:u64):u64:=
   let a:=cell(e);let l:=cell(e+2);let max:=18446744073709551615;let first:=trBelow(2)=0;
   if a>=15&&a<=23||a=5||a=9||a=2||a=3 then trMeet(e,false,x,g)
+  else if a=6&&cell(e+7)=0 then 0
   else if a=6 then(let d:=cell(e+7);if d=0||cell(d+4)=0 then(if d!=0&&cell(d+3)=2 then trMeet(e,false,x,g)else 0)else let s:=put(700,0)+put(701,2000);let h:=trEnter(e,d,g,0);trMeet(trClauseAny(cell(d+4)),false,x,h))
   else if a>=10&&a<=14 then(let r:=cell(e+3);let p:=trPeek(l,g);let q:=trPeek(r,g);
     if a>=13 then trAim(r,0,x,g)

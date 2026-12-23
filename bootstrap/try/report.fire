@@ -23,9 +23,13 @@ partial def trShowInput(p:u64,x:u64):u64:=if p=0 then 0 else let a:=say("  ")+tr
 partial def trPair(a:u64,x:u64,b:u64,y:u64,c:u64):u64:=let i:=say(a)+sayNumber(x)+say(b);let j:=sayNumber(y);say(c)
 -- The parameters of a frame that hold plain values.
 partial def trShowFrame(p:u64,g:u64,first:bool):u64:=if p=0 then 0 else if!trScalar(cell(p+1))then trShowFrame(cell(p+2),g,first)else let a:=say(if first then""else", ")+trToken(cell(p))+say(" = ")+trShowValue(cell(p+1),trGet(g,cell(p+4)));trShowFrame(cell(p+2),g,false)
+-- In the test of a promise with "checks" the result has no name in the source. Show the
+-- same expression from the promise.
+partial def trShown(e:u64):u64:=let a:=trAtAll(cell(cell(709)+5),pos(cell(e+1)));if a!=0&&cell(a)=cell(e)then a else e
 partial def trWhy():u64:=
-  let k:=cell(703);let e:=cell(702);let x:=cell(704);let y:=cell(705);let d:=cell(709);
+  let k:=cell(703);let e:=trShown(cell(702));let x:=cell(704);let y:=cell(705);let d:=cell(709);
   let a:=say("  ");
+  if k=17 then(let r:=cell(d+6);let b:=say("promised: ")+trShow(trClauseAt(cell(d+5),pos(cell(e+1))));if trScalar(cell(d+3))then(let c:=trLine()+say("  but the result is ");trShowValue(cell(d+3),trGet(cell(706),cell(r+9))))else say("  (this is false)"))else
   if k=5||k=3 then(let b:=say(if k=5 then"promised: "else"claimed: ")+trShow(e);if k=5&&trScalar(cell(d+3))then(let c:=trLine()+say("  but the result is ");trShowValue(cell(d+3),trGet(cell(706),2)))else say("  (this is false)"))
   else let b:=trShow(e);
   if k=10 then trPair(" does not fit in u64: ",x," + ",y,"")
