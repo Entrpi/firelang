@@ -13,7 +13,8 @@ case ${OSTYPE-}:${HOSTTYPE-} in
     *) host=$(uname -sm) ;;
 esac
 profile=${FIRE_PROFILE:-dev}
-root=$(CDPATH='' cd "${0%/*}/.." && pwd)
+# The driver sources this file, so $0 is the driver, and it has set root.
+[ "$prepared" = --prepared ] || root=$(CDPATH='' cd "${0%/*}/.." && pwd)
 if [ "${host%% *}" = Linux ]; then
     tool_work=
     codec_work=
