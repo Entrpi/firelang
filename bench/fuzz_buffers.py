@@ -34,6 +34,7 @@ partial def words(b: Buffer, i: u64) : Buffer
   if i >= len(b) then b else words(set(b, i, Bit.mul(Bit.add(i, 77), 6364136223846793005)), i + 1)
 '''
 WIDE = (0x0101010101010101, 0x8080808080808080, M, 1 << 31)    # constants that do not fit into an instruction
+LEN = {'B': [('byteLen({})', 64), ('(byteLen({}) - 8)', 56), ('((byteLen({}) - 8) / 8)', 7), ('(byteLen({}) / 8)', 8)], 'V': [('len({})', 8)]}
 CMP = {'<': lambda a, b: a < b, '>': lambda a, b: a > b, '=': lambda a, b: a == b, '!=': lambda a, b: a != b}
 
 
@@ -45,6 +46,8 @@ def text(e):
         return f'({text(a[0])} {k} {text(a[1])})'
     if k == 'get':
         return f'get({a[1]}, {text(a[2])})' if a[0] == 'V' else f'byteGet{a[0]}({a[1]}, {text(a[2])})'
+    if k == 'len':
+        return a[0]
     if k == 'if':
         return f'(if {text(a[1])} {a[0]} {text(a[2])} then {text(a[3])} else {text(a[4])})'
     return f'Bit.{k}({text(a[0])}, {text(a[1])})'
@@ -59,6 +62,8 @@ def value(e, env):
         i *= 8 if a[0] == 'V' else 1
         assert i + w <= SIZE, text(e)
         return int.from_bytes(env[a[1]][i:i + w], 'little')
+    if k == 'len':
+        return a[1]
     if k == 'if':
         return value(a[3] if CMP[a[0]](value(a[1], env), value(a[2], env)) else a[4], env)
     x, y = value(a[0], env), value(a[1], env)
@@ -100,12 +105,16 @@ class Loop:
                 s.body.append(('set', w, b, at, new))
                 continue
             elif x < .82:
-                s.body.append(('leave', r.choice(list(CMP)), ('and', r.choice(env), 7), r.randrange(8), s.expr(r, env)))
+                s.body.append(s.leave(r, env))
                 continue
             else:
                 s.body.append(('let', v, s.expr(r, env)))
             env = env + [v, v]
+        if r.random() < .3:
+            s.body.append(s.leave(r, env))
         s.end = s.expr(r, s.words + ['i'] + [n for n, _ in s.bases]) if r.random() < .7 else 0
+        long = [n for n, k in s.bufs if k != 'V']
+        s.guard = (r.choice(long), r.choice(s.words + ['i'])) if long and r.random() < .3 else None    # never taken, but a length is read first
         s.next = {'i': ('sub', 'i', 1) if s.down else ('+', 'i', 1)}
         for n, top in s.bases:
             s.next[n] = n if r.random() < .8 else s.base(r, top, s, env)
@@ -141,12 +150,21 @@ class Loop:
         w = r.choice(['64', '64', '32', ''])
         return ('get', w, b, s.index(r, w))
 
+    def leave(s, r, env):
+        """A way out: a small number or the length of a buffer against some value."""
+        b, kind = r.choice(s.bufs)
+        t, n = r.choice(LEN.get(kind, LEN['B']))
+        x, y = (('and', r.choice(env), 7), r.randrange(8)) if r.random() < .6 else (r.choice([r.choice(env), ('and', r.choice(env), 63)]), ('len', t.format(b), n))
+        return 'leave', r.choice(list(CMP)), x, y, s.expr(r, env)
+
     def expr(s, r, env, deep=2):
         x = r.random()
         if x < .3:
             return s.load(r, env)
         if x < .4:
             return ('if', r.choice(list(CMP)), r.choice(env), r.choice(env + [3]), r.choice(env), s.expr(r, env, 0))
+        if x < .47:
+            return (r.choice('%/'), r.choice(env), r.choice([3, 5, 7, 8, 10, 100, 641, 1 << 32]))
         o = r.choice(['add', 'add', 'xor', 'mul', 'sub', 'sub', 'and', 'or', 'shr', 'shl'])
         a = s.expr(r, env, deep - 1) if deep and r.random() < .4 else r.choice(env)
         if o in ('shr', 'shl'):
@@ -175,7 +193,8 @@ class Loop:
         needs = [f'len({n}) = {SIZE // 8}' if k == 'V' else f'byteLen({n}) = {SIZE}' for n, k in s.bufs]
         out += f'  requires {" && ".join(needs + [f"i <= {s.top}"] + [f"{n} <= {t}" for n, t in s.bases])}\n'
         end = text(s.end)
-        out += f':= if i = {0 if s.down else s.top} then {end} else\n'
+        out += f':= if byteLen({s.guard[0]}) < 8 then {s.guard[1]} else\n   ' if s.guard else ':= '
+        out += f'if i = {0 if s.down else s.top} then {end} else\n'
         for q, b in enumerate(s.body):
             if b[0] == 'let':
                 out += f'  let {b[1]} := {text(b[2])};\n'
@@ -184,7 +203,7 @@ class Loop:
             elif b[0] == 'set':
                 out += f'  let u{q} := byteSet{b[1]}({b[2]}, {text(b[3])}, {text(b[4])});\n'
             else:
-                out += f'  if {text(b[2])} {b[1]} {b[3]} then {text(b[4])} else\n'
+                out += f'  if {text(b[2])} {b[1]} {text(b[3])} then {text(b[4])} else\n'
         return out + f'  {s.name}({", ".join(("i - 1" if s.down else "i + 1") if n == "i" else text(s.next[n]) for n in s.order)})\n'
 
     def run(s, env):
@@ -199,7 +218,7 @@ class Loop:
                     w, i, v = int(b[1] or 8) // 8, value(b[3], env), value(b[4], env)
                     assert i + w <= SIZE
                     env[b[2]][i:i + w] = (v & (1 << 8 * w) - 1).to_bytes(w, 'little')
-                elif CMP[b[1]](value(b[2], env), b[3]):
+                elif CMP[b[1]](value(b[2], env), value(b[3], env)):
                     return value(b[4], env)
             env = {n: value(x, env) for n, x in s.next.items()}
         return value(s.end, env)
