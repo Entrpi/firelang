@@ -600,6 +600,27 @@ def thread_suite(candidate, ref_fd, base):
                     raise AssertionError(f'threads: {count + [*args]!r} --max-results {most}: rc={status}, {len(lines) - 1} lines of {len(found) - 1}, err={messages!r}')
                 passed += 1
 
+    # Names that end in what a pattern asks for, or in almost that, with and without ignore rules.
+    signs = ('a', 'b', 'B', '.', '_', '1', ' ', '\u00e9', '\u017f', 'k')
+    names = {x + y for x in ('', *signs) for y in signs} | {x + y for x in ('a.b', '.b1', 'ab_a', 'ba.a.b', 'k\u00e9.a', 'aaaaaaaa') for y in signs}
+    for place in (base / 'ends', base / 'ends-rules'):
+        for name in names - {'.', '..'}:
+            write(place / name)
+        for name in (b'a\xff', b'\xffb', b'a\xc3', b'ab\xa9'):
+            try:
+                open(os.path.join(os.fsencode(place), name), 'wb').close()
+            except OSError:
+                pass
+    (base / 'ends-rules' / '.git').mkdir()
+    (base / 'ends-rules' / '.gitignore').write_text('*_\n')
+    for args in (['a$'], ['^a$'], ['a.b$'], ['a\\.b$'], ['\\.(a|b1?)$'], ['(a|b)$'], ['a*$'], ['a+$'], ['^a+$'], ['a?b?$'], ['.$'], ['..$'], ['^.$'], ['^..$'], ['[^a]$'],
+                 ['[ab]$'], ['[^a-z]$'], ['\\w$'], ['\\W$'], ['\\d$'], ['\\ba$'], ['a\\b$'], ['\\Ba$'], ['a\\b'], ['\u00e9$'], ['(?i)\u00c9$'], ['(?i)s$'], ['(?i)K$'], ['a$|b'],
+                 ['a$|b$'], ['(a$)|(^b$)'], ['a(?m:$)'], ['(?m)a$'], ['a\\z'], ['(^|a)b$'], ['$'], ['^$'], ['a$b'], ['a$b*'], ['(a|b$)'], ['a{2}$'], ['(ab){0,2}$'], ['b.{3}$'], ['a[.]b.$'],
+                 ['-s', 'B$'], ['-i', 'b$'], ['a$', '--and', '^a'], ['-g', '*a'], ['-g', 'a'], ['-g', '?a'], ['-g', '*.b'], ['-g', '*.b?'], ['-g', '*[ab]'], ['-g', '*[!ab]'],
+                 ['-g', '*.{a,b}'], ['-g', '{a,*b}'], ['-g', '*'], ['-g', '**'], ['-g', 'a*'], ['-g', '*\u00e9'], ['--exact', 'ab'], ['-F', 'b'], ['.'], ['..'], ['b'], ['^b'], ['b.']):
+        for name in ('ends', 'ends-rules'):
+            check([*args, *(['-H'] if name == 'ends-rules' else ['-u'])], base / name, counts=(['-j1'], ['-j4']))
+
     # More directories in one than are given away at a time, below rules that are read after threads
     # were started, and some with rules of their own.
     place = base / 'wide'
