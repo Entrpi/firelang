@@ -473,7 +473,7 @@ static void *stream_worker(void *arg) {
         expect_err(fire_os_readdir(handle + (UINT64_C(1) << 40), name), FIRE_OS_ERR_INVALID);
         stale = handle;
     }
-    CHECK(fire_os_buf_free(name) == 0); /* the thread's pool frees it at exit */
+    CHECK(fire_os_buf_free(name) == 0); /* the thread's pool keeps it for the next thread */
     return NULL;
 }
 

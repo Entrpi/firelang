@@ -16,6 +16,7 @@ went wrong, with the same function written in C:
   a word of a slice that was loaded once, before the length test, and kept over calls (x64)
   the word a loop remembers for an offset, after a store to the same offset (ARM64)
   a length test of `let o := i * 8` whose let stays in the register of i (ARM64)
+  the two registers that hold `pointer + index`: taken for a temporary or a loaded word (ARM64)
 The general_* programs call a function on every round, so they are compiled by the
 general path: operands in their homes, their order, and the parameters of the next round.
 The buffer_* programs use ByteBufs and a Stat outside loops.
@@ -717,6 +718,53 @@ partial def go(b: Bytes, i: u64, n: u64, acc: u64) : u64 :=
   u64 i = q & 31, acc = 1;
   for (; n && b->n >= 8; n--) acc = acc * 3 + (i * 8 > b->n - 8 ? 1 : load(b, i * 8));
   return acc;'''),
+    # x21 holds m + i * 24 for the second access and then a part of the sums: it must not move on with i.
+    # x20 holds m + i * 24 for the first access and then c, the next x.
+    **{f'row_pointer_{name}': (f'''
+partial def go(m: MutBytes, n: u64, i: u64, x: u64, acc: u64) : u64 :=
+  if n = 0 || byteLen(m) < 160 || i >= 4 then Bit.add(acc, x) else
+  let a := byteGet64(m, Bit.add(Bit.mul(i, 24), 8));
+  let c := byteGet64(m, 24);
+  let d := byteGet64(m, 32);
+  let e := byteGet64(m, 40);
+  let f := byteGet64(m, 48);
+  let g := byteGet64(m, 56);
+  let h := byteGet64(m, Bit.add(Bit.mul(i, 24), 16));
+  let b := byteGet64(m, 16);
+  if Bit.and(x, 1) = 0 then go(m, n - 1, i + 1, {word}, Bit.add(Bit.mul(acc, 31), Bit.xor(Bit.xor(a, c), Bit.add(d, Bit.xor(e, Bit.add(f, Bit.xor(g, h)))))))
+  else go(m, n - 1, i + 1, {word}, Bit.add(Bit.mul(acc, 7), Bit.xor(Bit.add(a, c), Bit.xor(d, Bit.add(e, Bit.xor(f, Bit.add(g, Bit.xor(b, h))))))))
+{MAIN}go(m, n, 0, p, 1)''', f'''
+  u64 i = 0, x = p, acc = 1;
+  if (m->n >= 160) for (; n && i < 4; n--, i++) {{
+    u64 a = load(m, i * 24 + 8), b = load(m, 16), c = load(m, 24), d = load(m, 32), e = load(m, 40), v = load(m, 48), w = load(m, 56), h = load(m, i * 24 + 16);
+    acc = x & 1 ? acc * 7 + ((a + c) ^ d ^ (e + (v ^ (w + (b ^ h))))) : acc * 31 + (a ^ c ^ (d + (e ^ (v + (w ^ h)))));
+    x = {word};
+  }}
+  return acc + x;''') for name, word in (('temporary', 'b'), ('word', 'c'))},
+    # Without a product x16 and x17 are plain temporaries: the next index in one of them is another one.
+    'index_in_temporary': (f'''
+partial def go(m: MutBytes, n: u64, acc: u64) : u64 :=
+  if n = 0 || byteLen(m) < 64 then acc else
+  let a := byteGet64(m, Bit.and(acc, 56));
+  let b := byteGet64(m, Bit.and(Bit.add(acc, 8), 56));
+  let c := byteGet64(m, Bit.and(Bit.add(acc, 16), 56));
+  let d := byteGet64(m, Bit.and(Bit.add(acc, 24), 56));
+  let e := byteGet64(m, Bit.and(Bit.add(acc, 32), 56));
+  let f := byteGet64(m, Bit.and(Bit.add(acc, 40), 56));
+  let g := byteGet64(m, Bit.and(Bit.add(acc, 48), 56));
+  let h := Bit.xor(Bit.xor(Bit.xor(a, b), Bit.xor(c, d)), Bit.xor(e, Bit.xor(f, g)));
+  if byteGet64(m, Bit.add(Bit.and(Bit.shl(acc, 4), 48), 8)) < a then go(m, n - 1, Bit.add(h, b))
+  else if byteGet64(m, Bit.add(Bit.and(Bit.shl(Bit.xor(acc, 24), 5), 48), 8)) < b then go(m, n - 1, Bit.add(h, Bit.shl(c, 1)))
+  else if byteGet64(m, Bit.add(Bit.and(Bit.add(acc, 40), 48), 8)) < c then go(m, n - 1, Bit.add(h, Bit.shl(d, 2)))
+  else go(m, n - 1, Bit.add(h, Bit.xor(Bit.xor(e, f), g)))
+{MAIN}go(m, n, p)''', '''
+  if (m->n >= 64) for (; n; n--) {
+    u64 w[7], h = 0;
+    for (int k = 0; k < 7; k++) h ^= w[k] = load(m, p + k * 8 & 56);
+    p = h + (load(m, (p << 4 & 48) + 8) < w[0] ? w[1] : load(m, ((p ^ 24) << 5 & 48) + 8) < w[1] ? w[2] << 1
+             : load(m, (p + 40 & 48) + 8) < w[2] ? w[3] << 2 : w[4] ^ w[5] ^ w[6]);
+  }
+  return p;'''),
     # Every parameter of the next round is needed by one that is computed later.
     'general_rotate': (f'''{FAR}
 partial def go(n: u64, x: u64, y: u64, z: u64, w: u64) : u64 :=
@@ -1373,6 +1421,9 @@ MUTATIONS = [
     # An earlier `i > (byteLen(s) - 8) / 8` taken as an answer to the test of o.
     ('loop.fire', '(lCi(e)&&lCe(e,cell(168)))||', '(lCi(e)&&lCe(e,cell(168)))||(let a:=lOb(e);let q:=if a=0 then 0 else lRB(a);q!=0&&cell(166)=qG(q)+1)||', 'linux-arm64', 'scaled_let_other_bound'),
     ('loop.fire', '||lRr(cell(e+3),e)then 0 else i', ' then 0 else i', 'linux-arm64', 'scaled_let_read'),
+    ('loop.fire', 'if r>=19&&r=cell(184)+1 then put(216,0)+put(268,1)else 0', '0', 'linux-arm64', 'row_pointer_temporary'),
+    ('loop.fire', 'if cell(188)!=0&&cell(189)=b+1', 'if cell(189)=b+1', 'linux-arm64', 'row_pointer_word'),
+    ('loop.fire', 'let pk:=(h=16||h=17)&&cell(277)=1;', 'let pk:=h=16||h=17;', 'linux-arm64', 'index_in_temporary'),
     ('loop.fire', 'if cell(215)=e then r else let mv', 'if cell(215)!=0 then r else let mv', 'linux-arm64', 'store_in_value'),
     ('loop.fire', 'if cell(215)=e then r else let mv', 'if cell(215)!=0 then r else let mv', 'linux-arm64', 'store_in_index'),
     ('bytebuf.fire', 'if b>3 then 0 else if e>=32 then b else if f>=32 then b-1 else b-2', '0', 'linux-arm64', 'multiply_sub'),

@@ -1166,20 +1166,22 @@ def addWaiting(arena: ByteBuf, n: u64) : ByteBuf :=
 -- hold for another, because --exclude looks at the path and other things can be mounted below it. The
 -- table holds the number of the run above the place of the record, so it is never cleared.
 
+-- What is written for every directory is not in the same line of a cache as what is only read then.
 def hTaken() : u64 := 8        -- the next slot to read
-def hQueued() : u64 := 16      -- the next slot to write
+def hQueued() : u64 := 9       -- the next slot to write
 def hUsed() : u64 := 24        -- where the next block goes
 def hOpen() : u64 := 32        -- entries that went through the queue and are not finished
 def hHeld() : u64 := 33        -- directories that are open for their subdirectories
-def hFull() : u64 := 40        -- where the first block that did not fit would have been, or none()
 def hFirst() : u64 := 48       -- the first block of this run
 def hWorkers() : u64 := 49
 def hPath() : u64 := 50        -- the path of the directory the walk is in, and its length
 def hCfg() : u64 := 52         -- the settings and patterns, and their length
 def hRun() : u64 := 54         -- the number of this run
+def hFull() : u64 := 55        -- where the first block that did not fit would have been, or none()
 def queueAt() : u64 := 64
 def queueEnd() : u64 := 524352  -- where the table starts, which has 524,288 words as well
-def blocksAt() : u64 := 1048640
+def workersAt() : u64 := 1048640  -- 16 words for each worker: where its next block goes, and how many words are left there
+def blocksAt() : u64 := 1065024
 def roomWords() : u64 := 8388608
 def copyBit() : u64 := 4294967296
 def over() : u64 := 1
@@ -1334,18 +1336,30 @@ partial def openEntry(c: Atomics, top: Bytes, cfg: Bytes, entry: u64, bits: u64)
   d
 
 -- Reserve `n` words for the workers' results. Returns where they are, or 0 if there is no room.
-def reserve(c: Atomics, n: u64) : u64 uses [Atomic] requires len(c) > 64 :=
+def reserveShared(c: Atomics, n: u64) : u64 uses [Atomic] requires len(c) > 64 :=
   let at := atomicAdd(c, hUsed(), n);
   if at <= len(c) && n <= len(c) - at && at < 2147483648 then at else
   let f := atomicMin(c, hFull(), at);
   0
 
+-- The same for worker `me`, which takes 16 KB at a time, so that it does not write to the same words
+-- and pages as the others for every directory.
+def reserve(c: Atomics, n: u64, me: u64) : u64 uses [Atomic] requires len(c) > 1065024 && me < 1024 :=
+  let own := 1048640 + me * 16;
+  let left := atomicLoad(c, own + 1);
+  if n > 1024 then reserveShared(c, n) else
+  let at := if n <= left then atomicLoad(c, own) else reserveShared(c, 2048);
+  if at = 0 then 0 else
+  let a := atomicStore(c, own, Bit.add(at, n));
+  let l := atomicStore(c, own + 1, Bit.sub(if n <= left then left else 2048, n));
+  at
+
 -- Turn the scan in the arena into a block. `parts` is 1 if it is one of several for a directory.
 -- Returns where it is, or 0 if there was no room.
-partial def publish(c: Atomics, arena: Bytes, entry: u64, own: u64, bits: u64, parts: u64) : u64 uses [Atomic] requires len(c) > 64 :=
+partial def publish(c: Atomics, arena: Bytes, entry: u64, own: u64, bits: u64, parts: u64, me: u64) : u64 uses [Atomic] requires len(c) > 1065024 && me < 1024 :=
   if byteLen(arena) < 96 then 0 else
   let words := byteLen(arena) / 8 - 12;
-  let at := reserve(c, Bit.add(words, blockWords()));
+  let at := reserve(c, Bit.add(words, blockWords()), me);
   if at = 0 || at > 4294967295 then 0 else
   let sum := byteGet64(arena, aSum() * 8);
   let depth := Bit.add(loadAt(c, Bit.add(Bit.shr(entry, 32), bDepth())), 1);
@@ -1420,7 +1434,7 @@ partial def splitNames(c: Atomics, stack: ByteBuf, names: Bytes, n: u64, entry: 
   let words := byteLen(names) / 8;
   let table := Bit.add(Bit.mul(ceilDiv(n, partNames()), 2), 1);
   let sorts := sortsHere(d, n, bits);
-  let list := if sorts = 2 then 0 else reserve(c, Bit.add(Bit.add(lTable(), table), words));
+  let list := if sorts = 2 then 0 else reserveShared(c, Bit.add(Bit.add(lTable(), table), words));
   if list = 0 then (let e := closeFd(d); stack) else
   let base := Bit.add(Bit.add(list, lTable()), table);
   let parts := storeNames(c, names, 0, list, base, 0);
@@ -1466,16 +1480,17 @@ partial def sortParts(arena: ByteBuf, c: Atomics, blocks: u64, part: u64, parts:
   if left <= sortedAtOnce() then b else sortParts(b, c, blocks, end, parts, left - sortedAtOnce())
 
 -- scanList for a worker.
-partial def scanShared(c: Atomics, names: ByteBuf, fd: u64, top: Bytes, cfg: Bytes, entry: u64, bits: u64) : ByteBuf uses [Atomic, Io] :=
-  let some := Bit.and(bits, bText() + bWhole()) != 0 && byteBufLen(names) != 0;
-  let path := if some then entryPath(byteBuf(0), c, top, entry) else byteBuf(0);
-  let a := scanList(byteBuf(96), names, fd, bits, loadAt(c, Bit.add(Bit.and(entry, 4294967295), rDev())), cfg, byteBufBytes(path));
+partial def scanShared(c: Atomics, arena: ByteBuf, names: ByteBuf, fd: u64, top: Bytes, cfg: Bytes, entry: u64, bits: u64) : ByteBuf uses [Atomic, Io] :=
+  let dev := loadAt(c, Bit.add(Bit.and(entry, 4294967295), rDev()));
+  if Bit.and(bits, bText() + bWhole()) = 0 || byteBufLen(names) = 0 then scanList(arena, names, fd, bits, dev, cfg, lit("")) else
+  let path := entryPath(byteBuf(0), c, top, entry);
+  let a := scanList(arena, names, fd, bits, dev, cfg, byteBufBytes(path));
   let d := byteBufDrop(path);
   a
 
 -- Scan one part. The last one to finish puts them together.
-partial def scanPart(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, task: u64, bits: u64) : ByteBuf uses [Atomic, Io, Dir]
-  requires len(c) > 64
+partial def scanPart(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, task: u64, bits: u64, me: u64) : ByteBuf uses [Atomic, Io, Dir]
+  requires len(c) > 1065024 && me < 1024
 :=
   let list := Bit.and(Bit.shr(task, 32), 2147483647);
   let at := Bit.add(Bit.add(list, lTable()), Bit.and(task, 4294967295));
@@ -1485,8 +1500,8 @@ partial def scanPart(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, task: u
   let parts := loadAt(c, Bit.add(list, lParts()));
   let sorted := loadAt(c, Bit.add(list, lSorted()));
   let names := loadWords(byteBuf(0), c, loadAt(c, at), loadAt(c, Bit.add(at, 1)));
-  let a := scanShared(c, names, dir, top, cfg, entry, if sorted != 0 then sortedBits(bits) else bits);
-  let block := publish(c, byteBufBytes(a), entry, 0, bits, 1);
+  let a := scanShared(c, byteBuf(96), names, dir, top, cfg, entry, if sorted != 0 then sortedBits(bits) else bits);
+  let block := publish(c, byteBufBytes(a), entry, 0, bits, 1, me);
   let blocks := Bit.add(Bit.add(list, lTable()), Bit.add(parts, 1));
   let w := storeAt(c, Bit.add(blocks, Bit.and(task, 4294967295)), block);
   let b := if block = 0 then storeAt(c, Bit.add(list, lBad()), 1) else 0;
@@ -1496,7 +1511,7 @@ partial def scanPart(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, task: u
   let e := closeFd(dir);
   let good := loadAt(c, Bit.add(list, lBad())) = 0;
   let all := if good && sorted != 0 then sortParts(byteBuf(96), c, blocks, 0, parts, sorted) else byteBuf(0);
-  let first := if !good then 0 else if sorted != 0 then publish(c, byteBufBytes(all), entry, 0, bits, 1) else linkParts(c, blocks, 1, parts);
+  let first := if !good then 0 else if sorted != 0 then publish(c, byteBufBytes(all), entry, 0, bits, 1, me) else linkParts(c, blocks, 1, parts);
   let o := if first != 0 then storeAt(c, Bit.add(first, bOwn()), loadAt(c, Bit.add(list, lOwn()))) else 0;
   let r := if first != 0 then storeAt(c, Bit.add(rec, rScan()), first) else 0;
   let s := if Bit.and(bits, bTotals()) != 0 then settle(c, entry, 0, 1) else 0;
@@ -1512,32 +1527,36 @@ partial def keepOpen(c: Atomics, block: u64, d: u64) : u64 uses [Atomic, Io, Dir
   closeFd(d)
 
 -- Scan the directory of an entry. Returns the stack with the entries that this gave.
-partial def scanEntry(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, entry: u64, bits: u64) : ByteBuf uses [Atomic, Io, Dir]
-  requires len(c) > 1048640
+partial def scanEntry(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, entry: u64, bits: u64, me: u64) : ByteBuf uses [Atomic, Io, Dir]
+  requires len(c) > 1065024 && me < 1024
 :=
   let d := openEntry(c, top, cfg, entry, bits);
   let rec := Bit.and(entry, 4294967295);
   let opened := d < noDir();
   let own := if opened then ownSize(c, rec, d, Bit.and(bits, 3)) else none();
   let totals := Bit.and(bits, bTotals()) != 0;
+  -- In this order, and dropped the other way round, each gets the same buffer again and again.
+  let arena := byteBuf(96);
   let names := byteBuf(0);
   let bulk := inBulk(bits);
   let got := if own = none() then none() else if bulk then 0 else readNames(d, mutBuf(names));
   if got = none() then
     let e := if opened then closeFd(d) else 0;
     let s := if totals then settle(c, entry, 0, 1) else 0;
-    let n := byteBufDrop(names);
+    let n1 := byteBufDrop(names);
+    let n2 := byteBufDrop(arena);
     stack
   else if got > 1250 then
     let parts := splitNames(c, stack, byteBufBytes(names), got, entry, d, own, bits);
-    let n := byteBufDrop(names);
+    let n1 := byteBufDrop(names);
+    let n2 := byteBufDrop(arena);
     parts
   else
-  let listed := scanShared(c, names, d, top, cfg, entry, bits);
+  let listed := scanShared(c, arena, names, d, top, cfg, entry, bits);
   let known := if bulk then withCount(bits, loadAt(c, Bit.add(rec, rSize()))) else 0;
   let a := if bulk then scanBulk(listed, byteBuf(0), d, 0, 0, known, loadAt(c, Bit.add(rec, rDev())), cfg) else listed;
   let ok := byteBufLen(a) >= 96 && byteBufGet64(a, aScanErr()) = 0;
-  let block := if ok then publish(c, byteBufBytes(a), entry, own, bits, 0) else 0;
+  let block := if ok then publish(c, byteBufBytes(a), entry, own, bits, 0, me) else 0;
   let more := pushBlock(c, stack, byteBufBytes(a), block);
   let k := keepOpen(c, block, d);
   let done := if block != 0 then storeAt(c, Bit.add(rec, rScan()), block) else 0;
@@ -1547,27 +1566,29 @@ partial def scanEntry(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, entry:
   more
 
 -- The life of a worker. `stack` has the entries it found and did not scan yet.
-partial def serve(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, bits: u64) : u64 uses [Atomic, Io, Dir]
-  requires len(c) > 1048640
+partial def serve(c: Atomics, stack: ByteBuf, top: Bytes, cfg: Bytes, bits: u64, me: u64) : u64 uses [Atomic, Io, Dir]
+  requires len(c) > 1065024 && me < 1024
 :=
   let n := byteBufLen(stack) / 8;
   if n = 0 then
     let slot := atomicAdd(c, hTaken(), 1);
     let entry := if slot >= queueEnd() || slot >= len(c) then over() else readSlot(c, slot, 20000);
     if entry = over() then byteBufDrop(stack) else
-    serve(c, byteBufPush64(byteBufTrunc(stack, 0), entry), top, cfg, bits)
+    serve(c, byteBufPush64(byteBufTrunc(stack, 0), entry), top, cfg, bits, me)
   else
   let entry := byteBufGet64(stack, n - 1);
   let rest := shareStack(c, byteBufTrunc(stack, (n - 1) * 8));
-  let more := if entry >= partBit() then scanPart(c, rest, top, cfg, entry, bits) else scanEntry(c, rest, top, cfg, entry, bits);
+  let more := if entry >= partBit() then scanPart(c, rest, top, cfg, entry, bits, me) else scanEntry(c, rest, top, cfg, entry, bits, me);
   let last := byteBufLen(more) < 8 && atomicSub(c, hOpen(), 1) = 1;
   let e := if last then endWorkers(c, atomicLoad(c, hQueued()), atomicLoad(c, hWorkers())) else 0;
-  serve(c, more, top, cfg, bits)
+  serve(c, more, top, cfg, bits, me)
 
 partial def worker(i: u64, c: Atomics) : u64 uses [Atomic, Io, Dir] requires len(c) >= 8388608 :=
+  if i >= 1024 then 0 else
+  let left := atomicStore(c, workersAt() + i * 16 + 1, 0);
   let top := appendShared(byteBuf(0), c, atomicLoad(c, hPath()), atomicLoad(c, hPath() + 1));
   let cfg := appendShared(byteBuf(0), c, atomicLoad(c, hCfg()), atomicLoad(c, hCfg() + 1));
-  serve(c, byteBuf(0), byteBufBytes(top), byteBufBytes(cfg), setting(byteBufBytes(cfg), cBits()))
+  serve(c, byteBuf(0), byteBufBytes(top), byteBufBytes(cfg), setting(byteBufBytes(cfg), cBits()), i)
 
 -- Starting a run. The frames whose records no worker has seen are `f` and those below it, down
 -- to one that was itself scanned ahead.

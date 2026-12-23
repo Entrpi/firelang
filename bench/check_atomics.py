@@ -317,6 +317,25 @@ partial def ring(n: u64) : u64 uses [Atomic] :=
   let b := parFor(buffer(4), n, relay, n);
   if 3 < len(b) then get(b, 3) else 0
 
+-- Two rings at a time on words that may share what their sleepers wait for, and whose lower halves
+-- never change.
+partial def relayHigh(i: u64, c: Atomics) : u64 uses [Atomic]
+  requires len(c) = 130
+:= let word := 1 + i % 2 * 128;
+   let now := atomicLoad(c, word);
+   if now >= 42949672960000 then now else
+   if Bit.shr(now, 32) % 5 = i / 2 then
+     let s := atomicAdd(c, word, 4294967296);
+     let w := atomicWake(c, word);
+     relayHigh(i, c)
+   else
+   let changed := atomicWait(c, word, now);
+   relayHigh(i, c)
+
+partial def rings(k: u64) : u64 uses [Atomic] :=
+  let b := parFor(buffer(130), 10, relayHigh, 10);
+  if k < len(b) then get(b, k) else 0
+
 -- Fewer threads than indices, and none at all: every index still runs once.
 partial def share(threads: u64) : u64 uses [Atomic] :=
   let b := parFor(buffer(1), 100_000, count, threads);
@@ -326,6 +345,8 @@ partial def share(threads: u64) : u64 uses [Atomic] :=
 #eval party(1_000_000, 1)
 #eval party(24, 2)
 #eval ring(5)
+#eval rings(1)
+#eval rings(129)
 #eval share(3)
 #eval share(0)
 #eval share(18446744073709551615)
@@ -483,7 +504,7 @@ def check_native(work):
 
 
 def check_threads(work):
-    want = ['24', '276', '24', '20000', '100000', '100000', '100000']
+    want = ['24', '276', '24', '20000', '42949672960000', '42949672960000', '100000', '100000', '100000']
     runs = [('native', [str(build(work, 'parties', PARTIES))])]
     cross, qemu = shutil.which('aarch64-linux-gnu-gcc'), shutil.which('qemu-aarch64-static')
     if platform.machine() == 'x86_64' and cross and qemu:
