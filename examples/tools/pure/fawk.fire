@@ -419,14 +419,15 @@ partial def skipBlanks(m: MutBytes, k: u64, p: u64, e: u64) : u64
   if c = 32 || (c >= 9 && c <= 13) then skipBlanks(m, k, Bit.add(p, 1), e) else p
 
 -- Accumulates digits with at most one point. `sc` holds the digit count in bits 0-7, the count
--- after the point in bits 8-15 and the per-digit increment of both in its high half.
+-- after the point in bits 8-15 and the per-digit increment of both in its high half. Counting stops
+-- at 128, far beyond what the quick conversions take, so that neither count runs into the next.
 partial def scanDigits(m: MutBytes, k: u64, p: u64, e: u64, acc: u64, sc: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if p = never() then sc else
   let c := if p < e then byteGet(m, Bit.and(p, k)) else 0;
   if c >= 48 && c <= 57 then
-    scanDigits(m, k, Bit.add(p, 1), e, Bit.add(Bit.mul(acc, 10), Bit.sub(c, 48)), Bit.add(sc, Bit.shr(sc, 32)))
+    scanDigits(m, k, Bit.add(p, 1), e, Bit.add(Bit.mul(acc, 10), Bit.sub(c, 48)), Bit.add(sc, if Bit.and(sc, 128) = 0 then Bit.shr(sc, 32) else 0))
   else if c = 46 && Bit.shr(sc, 32) = 1 then
     scanDigits(m, k, Bit.add(p, 1), e, acc, Bit.add(sc, 1099511627776))
   else
@@ -768,7 +769,8 @@ partial def numByFormat(m: MutBytes, k: u64, v: u64, at: u64, f: u64) : u64
   let width := byteGet64(m, Bit.and(Bit.add(f, 8), k));
   let conv := byteGet64(m, Bit.and(Bit.add(f, 24), k));
   let isInt := conv = 100 || conv = 105;
-  let whole := if isInt then Bit.or(Float.fromU64(truncMag(v)), Bit.and(v, signBit())) else v;
+  let mag := truncMag(v);
+  let whole := if !isInt then v else if mag = 0 then 0 else Bit.or(Float.fromU64(mag), Bit.and(v, signBit()));
   -- The number is formatted behind the area's first half, then moved down to its place.
   let text := Bit.add(at, 4600);
   let n := formatC(m, k, text, whole, flags, if isInt then 0 else byteGet64(m, Bit.and(Bit.add(f, 16), k)), if isInt then 102 else conv);
@@ -1097,9 +1099,9 @@ partial def textKey(m: MutBytes, k: u64, s: u64) : u64
       let n := spanLen(s);
       let c := byteGet(m, Bit.and(spanOff(s), k));
       let q := byteSet64(m, sKey(), s);
-      if c > 57 || n = 0 || n > 16 || c < 45 then Bit.add(hashBytes(m, k, spanOff(s), n, n), 0)
+      let neg := if c = 45 then 1 else 0;
+      if c > 57 || n = 0 || Bit.sub(n, neg) > 16 || c < 45 then Bit.add(hashBytes(m, k, spanOff(s), n, n), 0)
       else
-        let neg := if c = 45 then 1 else 0;
         let d := byteGet(m, Bit.and(Bit.add(spanOff(s), neg), k));
         let i := if n > neg && d >= 48 && (d > 48 || n = 1) then plainInt(m, k, Bit.add(spanOff(s), neg), Bit.sub(n, neg), 0) else never();
         if i = never() then Bit.add(hashBytes(m, k, spanOff(s), n, n), 0)
@@ -4478,7 +4480,10 @@ partial def finish1(m: MutBytes, k: u64, n: u64, x: u64, r: u64, s: u64, t: u64)
   else if kind = nPlus() then emitTo(m, k, oNum(), x, r, 0)
   else if kind = nNot() then newest(m, k, oBool(), 0, r, 0)
   else if kind = nIn() then newest(m, k, oIn(), 0, arraySlot(m, k, partB(m, k, n)), r)
-  else if kind = nAssign() && c = 0 then writePlace(m, k, a, s, r)
+  else if kind = nAssign() && c = 0 then
+    -- The value may lie in the field or record that is about to change.
+    let v := if x != never() && kindOf(m, k, a) = nField() then (let q := makesTmp(m, k); newest(m, k, oSnap(), 0, r, 0)) else r;
+    writePlace(m, k, a, s, v)
   else if kind = nAssign() then updatePlace(m, k, n, s, r, x != never())
   else if kind = nPre() || kind = nPost() then updatePlace(m, k, n, s, slotOne(), x != never())
   else if kind = nGetline() then getline(m, k, n, r, s)
