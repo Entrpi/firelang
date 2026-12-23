@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Random self-calling loops against a Python model, on x86-64 and (under qemu) ARM64.
+"""Random self-calling loops against a Python model, on x86-64, ARM64 (under qemu) and Windows x64 (under wine).
 
 fuzz_regloop.py writes loops with fixed limits and one name per value. This one writes what it
 leaves out: limits and strides that change, several cursors in one guard, names bound in front of
 it, a second self-call behind a compound test, `let w := p`, values picked by `if`, parameters that
 are only passed on or swapped, resets, more live values than registers, 8, 32 and 64-bit accesses,
 a base added to the counter, a ByteBuf that the loop hands on, words shared through Atomics in a parallel
-worker or read through a View, and unused functions in front, which move the syntax tree. The model evaluates the same tree, so it does not depend on --reference.
+worker or read through a View, ways out that bind names, branch, store and call, names bound inside a
+test, functions without a loop, and unused functions in front, which move the syntax tree. The model evaluates the same tree, so it does not depend on --reference.
 
-usage: fuzz_loops.py [--seed N] [--batches N] [--loops N] [--arm64] [--firec PATH] [--only BATCH] [--keep DIR]
+usage: fuzz_loops.py [--seed N] [--batches N] [--loops N] [--arm64] [--windows] [--firec PATH] [--only BATCH] [--keep DIR]
 """
 import argparse
 import copy
@@ -43,7 +44,8 @@ def look(m: MutBytes, i: u64) : u64 := if i < byteLen(m) then byteGet(m, i) else
 def look64(m: MutBytes, i: u64) : u64 := if i < byteLen(m) / 8 then byteGet64(m, i * 8) else 0
 def lookw(m: Atomics, i: u64) : u64 uses [Atomic] := if i < len(m) then atomicLoad(m, i) else 0
 def lookv(m: View, i: u64) : u64 := if i < len(m) then get(m, i) else 0
-def poke(m: MutBytes, i: u64, x: u64) : u64 := if i < byteLen(m) then (let z := byteSet(m, i, x); 1) else x
+def poke(m: MutBytes, i: u64, x: u64) : u64 := if i < byteLen(m) then byteSet(m, i, x) else x
+def poke32(m: MutBytes, i: u64, x: u64) : u64 := if i < byteLen(m) / 4 then (let z := byteSet32(m, i * 4, x); Bit.xor(z, Bit.shl(x, 1))) else x
 def poke64(m: MutBytes, i: u64, x: u64) : u64 :=
   if i < byteLen(m) / 8 then (let z := byteSet64(m, i * 8, x); Bit.add(byteGet64(m, i * 8), x)) else 0
 def pokew(m: Atomics, i: u64, x: u64) : u64 uses [Atomic] := if i < len(m) then atomicAdd(m, i, x) else x
@@ -97,6 +99,8 @@ def text(e):
         return f'({text(e[1])})'
     if k == 'if':
         return f'if {text(e[2])} {e[1]} {text(e[3])} then {text(e[4])} else {text(e[5])}'
+    if k == 'when':
+        return f'(if {text(e[1])} then {text(e[2])} else {text(e[3])})'
     if k == 'bind':
         return f'(let {e[1]} := {text(e[2])}; {text(e[3])})'
     if k == 'get':
@@ -136,6 +140,8 @@ def value(e, env, m):
         return value(e[1], env, m)
     if k == 'if':
         return value(e[4] if CMP[e[1]](value(e[2], env, m), value(e[3], env, m)) else e[5], env, m)
+    if k == 'when':
+        return value(e[2] if value(e[1], env, m) else e[3], env, m)
     if k == 'bind':
         return value(e[3], env | {e[1]: value(e[2], env, m)}, m)
     if k == 'get' or k == 'word':
@@ -154,7 +160,7 @@ def value(e, env, m):
         if old is None:
             return 0 if e[1] == '64' else v
         m[i:i + w] = (old + v & M if e[1] == 'w' else v & (1 << 8 * w) - 1).to_bytes(w, 'little')
-        return {'': 1, '64': 2 * v & M, 'w': old}[e[1]]
+        return {'': v & 255, '32': v & 0xffffffff ^ v << 1 & M, '64': 2 * v & M, 'w': old}[e[1]]
     if k == 'rmw':
         i, v = value(e[2], env, m) * 8, value(e[3], env, m)
         if i + 8 > len(m):
@@ -185,8 +191,13 @@ class Loop:
         s.heap = not s.buf and r.random() < .3      # words that workers share, or a View if it only reads
         s.down = r.random() < .4                    # counts i to 0, else i up to a limit
         s.vs = ['i', 'n'] + ['j', 'q', 'p', 't'][:r.choice([1, 2, 2, 3, 4])]
+        plain = not s.buf and not s.bool
+        if plain and r.random() < .2:
+            return s.crowd()
+        s.last = s.way([('v', v) for v in s.vs + ['s']]) if plain and r.random() < .4 else None     # after the last round
+        s.leaf = s.way([('v', v) for v in s.vs + ['s']], 4) if plain and r.random() < .6 else None  # a function without a loop
         s.tests = []                                # each: ('>=', a, b) that leaves the loop
-        s.body = []                                 # ('let', name, e), ('set', width, at, e), ('leave', test)
+        s.body = []                                 # ('let', name, e), ('set', width, at, e), ('leave', test, answer)
                                                     # or ('fork', test, body, arguments): a second self-call
         env = [('v', v) for v in s.vs]
         s.head = []                                 # ('let', name, e) in front of the tests, which may use the name
@@ -210,7 +221,7 @@ class Loop:
             if r.random() < .15:                    # `let w := a + b; if w < a then ...`, as after an overflow
                 a, b = r.choice(env[:-1]), r.choice(env[:-1])
                 s.body[-1] = ('let', f'w{q}', ('add', a, b))
-                s.body.append(('leave', ('cmp', '<', ('v', f'w{q}'), r.choice([a, b]))))
+                s.body.append(('leave', ('cmp', '<', ('v', f'w{q}'), r.choice([a, b])), s.way(env) if plain and r.random() < .3 else None))
         if s.calls:                                 # names from before a call in an arm that are used after it
             s.body.append(('fork', s.test(env, reads), [], s.arguments(env, r.choice(env))))
             s.calls = 2
@@ -220,7 +231,7 @@ class Loop:
                 env.append(('v', f'p{q}'))
                 acc = ('xor', ('mul', acc, ('c', 5)), env[-1]) if r.random() < .8 else acc
         if r.random() < .15:
-            s.body.append(('leave', s.test(env, reads)))
+            s.body.append(('leave', s.test(env, reads), s.way(env) if plain and r.random() < .6 else None))
         if not s.buf and r.random() < .15:
             s.body.append(('let', 'k0', s.look(env, r.choice(env))))
             env.append(('v', 'k0'))
@@ -277,6 +288,8 @@ class Loop:
                 s.body.append(('let', f'h{q}', e))
                 env.append(('v', f'h{q}'))
                 acc = ('xor', ('mul', acc, ('c', 3)), env[-1])
+            while r.random() < .5:                       # a test and a way out that work while they are all alive
+                s.body.append(('leave', s.test(env, reads), s.way(env) if plain and r.random() < .8 else None))
             s.body += [('set', 'w', step(), ('v', f'g{q}')) if s.heap else
                        ('set', r.choice([w, w, w, '', '32', '64']), ('c', 8 * r.randrange(SIZE // 8)), ('v', f'g{q}')) for q in range(k)]
         s.tail = s.arguments(env, acc)
@@ -305,11 +318,68 @@ class Loop:
         tail.append(acc)
         return tail
 
+    def way(s, env, deep=3):
+        """An answer that takes some work: names, stores, branches and calls."""
+        r, x = s.r, s.r.random()
+        if deep and x < .45:
+            z = f'z{s.names}'
+            s.names += 1
+            e = r.choice([lambda: s.look(env, r.choice(env)), lambda: s.look(env, s.expr(env)), lambda: s.look(env), lambda: s.expr(env),
+                          lambda: ('call', r.choice(['spin', 'deep', 'gap', 'mix']), s.expr(env), r.choice(env))])()
+            return ('bind', z, e, s.way(env if r.random() < .3 else env + 2 * [('v', z)], deep - 1))
+        if deep and x < .75:
+            return ('when', s.test(env, []), s.way(env, deep - 1), s.way(env, deep - 1))
+        return r.choice([lambda: r.choice(env), lambda: ('c', r.choice([0, 1, 9])), lambda: s.expr(env), lambda: s.look(env, r.choice(env)),
+                         lambda: ('call', r.choice(['spin', 'deep', 'gap', 'mix']), s.expr(env), r.choice(env))])()
+
+    def crowd(s):
+        """About as many names as there are registers: some stay alive, a test and a way out need more."""
+        r = s.r
+        s.vs = s.vs[:r.choice([2, 2, 3, 4])]
+        s.tests, s.head, s.writes, s.body, s.last, s.extra, s.copies, s.late = [], [], [], [], None, None, False, False
+        s.split = True
+        env = [('v', v) for v in s.vs + ['s']]
+        op = lambda a, b: (r.choice(['add', 'xor', 'sub', 'mul', 'or']), a, b)
+        def all_of(names):
+            e = r.choice(env)
+            for v in names:
+                e = (r.choice(['add', 'xor', 'sub']), ('mul', e, ('c', r.choice([3, 5, 24]))) if r.random() < .3 else e, v)
+            return e
+        def chain(count, last):
+            """Names that are all alive when `last` is computed from their sum."""
+            zs = [('v', f'z{s.names + q}') for q in range(count)]
+            s.names += count
+            es = [op(r.choice(env + zs[:q]), r.choice(env + [('c', r.choice([1, 7, 56]))])) for q in range(count)]
+            e = last(all_of(r.sample(zs, count)))
+            for z, x in reversed(list(zip(zs, es))):
+                e = ('bind', z[1], x, e)
+            return e
+        some = lambda: ('cmp', r.choice(CMP_SOME), r.choice(env), r.choice(env + [('c', 5)]))
+        rare = lambda e: ('cmp', r.choice(['=', '=', '<', '>']), ('and', e, ('c', 15)), ('c', r.choice([1, 3, 14])))
+        end = lambda e: r.choice([e, ('when', some(), e, chain(r.randrange(5), lambda x: x)), ('call', r.choice(['spin', 'gap']), e, r.choice(env))])
+        s.leaf = chain(r.randrange(12), end) if r.random() < .5 else None
+        for q in range(r.randrange(10)):
+            s.body.append(('let', f'k{q}', op(r.choice(env), r.choice(env + [('c', r.choice([3, 31, 1000]))]))))
+            env.append(('v', f'k{q}'))
+        for _ in range(r.choice([1, 1, 2])):
+            t = chain(r.randrange(6), rare)
+            t = t if r.random() < .3 else (r.choice(['&&', '||']), *r.sample([some(), t], 2)) if r.random() < .8 else ('&&', some(), ('||', t, rare(all_of([]))))
+            s.body.append(('leave', t, chain(r.randrange(9), end)))
+        s.tail = s.arguments(env, all_of(r.sample(env, len(env))))
+
+    def writing(s):
+        return any(w in str((s.body, s.last)) for w in ("'set'", "'rmw'", "'poke'"))
+
     def test(s, env, reads):
         r = s.r
         side = lambda: ('get' if not s.buf else 'word', *reversed(r.choice(reads))) if reads and r.random() < .3 else r.choice(env) if r.random() < .8 else s.expr(env)
         one = lambda: ('call', 'wild', side(), side()) if r.random() < .1 else ('cmp', r.choice(CMP_SOME), side(), ('c', r.choice([0, 1, 7, 50])) if r.random() < .5 else side())
-        t = one()
+        if r.random() < .12:                        # a name that only the test knows
+            z = ('v', f'z{s.names}')
+            s.names += 1
+            t = ('bind', z[1], side(), (r.choice(['&&', '||']), ('cmp', r.choice(CMP_SOME), z, side()), ('cmp', r.choice(CMP_SOME), side(), z)))
+        else:
+            t = one()
         for _ in range(r.choice([0, 1, 1, 2])):
             t = (r.choice(['&&', '||']), *r.sample([t, one()], 2))
         return t
@@ -346,7 +416,7 @@ class Loop:
 
     def look(s, env, *more):
         r = s.r
-        w = 'w' if s.heap else r.choice(['', '64'])
+        w = 'w' if s.heap else r.choice(['', '64', '32'] if more else ['', '64'])
         at = r.choice(env) if r.random() < .4 else ('and', r.choice(env), ('c', r.choice([3, 7, 63])))
         return ('poke' if more else 'look', w, at, *more)
 
@@ -357,9 +427,11 @@ class Loop:
 
     def source(s):
         n = s.n
-        writes = s.heap and any(w in str(s.body) for w in ("'set'", "'rmw'", "'poke'"))
+        writes = s.heap and s.writing()
         ways, ends = iter(s.styles * 9), []
-        def gives(q):
+        def gives(q, way):
+            if way:
+                return text(way)
             v = s.outs[q % 12]
             return '' if v is None else ('true' if v else 'false') if s.bool else str(v)
         def out_if(t, const, line='  '):
@@ -388,11 +460,11 @@ class Loop:
         head = ''.join(f'  let {q} := {text(e)};\n' for _, q, e in s.head)
         for k, c in enumerate(t if s.split else [' || '.join(t)]):
             out += head if k == (s.late and len(t) > 1 and s.split) else ''
-            out += out_if(c, '')
+            out += out_if(c, text(s.last) if s.last else '')
         def lines(body, tag='_'):
             for q, b in enumerate(body):
                 if b[0] == 'leave':
-                    yield out_if(text(b[1]), gives(q))
+                    yield out_if(text(b[1]), gives(q, b[2]))
                 elif b[0] == 'fork':
                     yield f'  if {text(b[1])} then\n'
                     outer = ends[:]
@@ -414,6 +486,9 @@ class Loop:
         out += f'  L{n}({m}, {", ".join(map(text, s.tail))})' + ''.join(reversed(ends)) + '\n'
         call = lambda *a: f'if L{n}({", ".join(a)}) then 1 else 0' if s.bool else f'L{n}({", ".join(a)})'
         ps = ', '.join(v + ': u64' for v in s.vs)
+        then = lambda *a: f'F{n}({", ".join(a)}, r0)' if s.leaf else 'r0'
+        if s.leaf and (writes or not s.heap):
+            out += f'partial def F{n}(m: {kind}, {ps}, s: u64) : u64{" uses [Atomic]" if writes else ""} :=\n  {text(s.leaf)}\n'
         if s.buf:
             return out + f'''partial def W{n}({ps}) : u64 :=
   let b := byteBuf({SIZE});
@@ -435,7 +510,8 @@ class Loop:
 '''
             return out + f'''partial def K{n}(k: u64, m: Atomics) : u64 uses [Atomic]
   requires len(m) = {WORDS}
-:= let r := {call("m", *(f"atomicLoad(m, {SIZE + q})" for q in range(len(s.vs))), "1")};
+:= let r0 := {call("m", *(f"atomicLoad(m, {SIZE + q})" for q in range(len(s.vs))), "1")};
+  let r := {then("m", *(f"atomicLoad(m, {SIZE + q})" for q in range(len(s.vs))))};
   let o := atomicStore(m, {WORDS - 1}, Bit.xor(atomicLoad(m, {WORDS - 1}), r));
   0
 partial def W{n}({ps}) : u64 uses [Atomic] :=
@@ -445,7 +521,8 @@ partial def W{n}({ps}) : u64 uses [Atomic] :=
         return out + f'''partial def W{n}({ps}) : u64 :=
   let b := byteBuf({SIZE});
   let f := fill(byteBufMutBytes(b), 0, 77);
-  let r := {call("byteBufMutBytes(b)", *s.vs, "1")};
+  let r0 := {call("byteBufMutBytes(b)", *s.vs, "1")};
+  let r := {then("byteBufMutBytes(b)", *s.vs)};
   let h := hash(byteBufBytes(b), 0, r);
   let d := byteBufDrop(b);
   h
@@ -462,6 +539,7 @@ partial def W{n}({ps}) : u64 uses [Atomic] :=
             m[8 * i:8 * i + 8] = x.to_bytes(8, 'little')
         env, answer = dict(zip(s.vs, args)) | {'s': 1}, None
         for _ in range(STEPS):
+            left = False
             if env['i'] == 0 if s.down else env['i'] >= env['n']:
                 break
             for _, q, e in s.head:
@@ -472,11 +550,11 @@ partial def W{n}({ps}) : u64 uses [Atomic] :=
             if s.extra and CMP[s.extra[0]](value(s.extra[1], env, m), s.extra[2][1]):
                 break
             body, tail, writes = list(enumerate(s.body)), s.tail, s.writes
-            left = False
             while body and not left:
                 q, b = body.pop(0)
                 if b[0] == 'leave':
-                    left, answer = value(b[1], env, m), s.outs[q % 12]
+                    left = value(b[1], env, m)
+                    answer = value(b[2], env, m) if left and b[2] else s.outs[q % 12]
                 elif b[0] == 'fork':
                     if value(b[1], env, m):
                         body, tail, writes = list(enumerate(b[2])), b[3], []
@@ -495,12 +573,18 @@ partial def W{n}({ps}) : u64 uses [Atomic] :=
             env = dict(zip(s.vs + ['s'], new))
         else:
             return None                             # too long: use other arguments
+        if s.last and not left:
+            answer = value(s.last, env, m)
         if s.bool:
             env['s'] = int(env['s'] > 1000 if answer is None else answer > 0)
         elif answer is not None:
             env['s'] = answer
+        shared = s.heap and s.writing()
+        if s.leaf and (shared or not s.heap):       # called with the answer and the first arguments, or what is in their words now
+            now = [int.from_bytes(m[8 * k:8 * k + 8], 'little') for k in range(SIZE, SIZE + len(args))] if s.heap else args
+            env['s'] = value(s.leaf, dict(zip(s.vs, now)) | {'s': env['s']}, m)
         h = 1 if s.buf else env['s']
-        if s.heap and any(w in str(s.body) for w in ("'set'", "'rmw'", "'poke'")):
+        if shared:
             h = 1
             m[-8:] = (int.from_bytes(m[-8:], 'little') ^ env['s']).to_bytes(8, 'little')
         for b in [int.from_bytes(m[i:i + 8], 'little') for i in range(0, len(m), 8)] if s.heap else m:
@@ -517,7 +601,7 @@ def swap(x, old, new):
 
 def trees(x):
     if isinstance(x, (tuple, list)):
-        if x and x[0] in ('v', 'c', 'plus', 'div', 'if', 'bind', 'call', 'get', 'look', 'poke', 'rmw', 'word', 'cmp', '&&', '||', *OPS):
+        if x and x[0] in ('v', 'c', 'plus', 'div', 'if', 'when', 'bind', 'call', 'get', 'look', 'poke', 'rmw', 'word', 'cmp', '&&', '||', *OPS):
             yield x
         for y in x:
             yield from trees(y)
@@ -529,8 +613,9 @@ def smaller(l):
         n = copy.copy(l)
         n.__dict__.update(parts)
         return n
-    if l.extra:
-        yield variant(extra=None)
+    for part in ('extra', 'last', 'leaf'):
+        if getattr(l, part):
+            yield variant(**{part: None})
     if not l.split:
         yield variant(split=True)
     for k, (at, wide) in enumerate(l.tests):
@@ -556,7 +641,7 @@ def smaller(l):
         for new in [b[2], ('v', 'i')]:
             rest = {q: swap(getattr(l, q), ('v', b[1]), new) for q in ('tests', 'body', 'writes', 'tail', 'extra')}
             yield variant(head=l.head[:k] + swap(l.head[k + 1:], ('v', b[1]), new), **rest)
-    parts = {'head': l.head, 'tests': l.tests, 'body': l.body, 'writes': l.writes, 'tail': l.tail}
+    parts = {'last': l.last, 'leaf': l.leaf, 'head': l.head, 'tests': l.tests, 'body': l.body, 'writes': l.writes, 'tail': l.tail}
     for old in sorted(set(trees(list(parts.values()))), key=lambda x: -len(str(x))):
         parts_of = [x for x in old if isinstance(x, tuple)]
         new = parts_of if old[0] in ('&&', '||') else [] if old[0] == 'cmp' else parts_of + [('c', 1), ('v', 'i')] if old[0] not in 'vc' else [('v', 'i')] if old[0] == 'v' else []
@@ -597,17 +682,31 @@ def program(loops, unused):
     return src, want
 
 
-def build_and_run(firec, src, arm64, tmp):
+# target: (compiler flag, C compiler and flags, libraries, how to run the program, C files)
+SHIMS = ('os', 'heap', 'float')
+WINE = ['env', '-i', 'HOME=/tmp', 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8', 'WINEDEBUG=-all']
+TARGETS = {platform.machine(): ([], ['cc'], ['-lm', '-pthread'], [], SHIMS),
+           'arm64': (['--linux-arm64'], ['aarch64-linux-gnu-gcc', '-static'], ['-lm', '-pthread'], ['qemu-aarch64'], SHIMS),
+           'windows': (['--windows-x64'], ['x86_64-w64-mingw32-gcc'], [], WINE, ('os_win', 'heap', 'float'))}
+
+
+def prepare(target, tmp):
+    for n in TARGETS[target][4]:
+        subprocess.run([TARGETS[target][1][0], '-O1', '-c', ROOT / 'runtime' / f'{n}.c', '-o', tmp / f'{n}-{target}.o'], check=True)
+
+
+def build_and_run(firec, src, target, tmp, limit=20):
     """The printed values, or a string that says what went wrong."""
-    p = subprocess.run([firec, *(['--linux-arm64'] if arm64 else [])], input=src.encode(), capture_output=True)
-    if p.returncode or not p.stdout.startswith(b'\x7fELF'):
+    flags, cc, libs, runner, shims = TARGETS[target]
+    if runner is WINE:
+        runner = [*WINE, f'WINEPREFIX={tmp}/wine', 'wine']
+    p = subprocess.run([firec, *flags], input=src.encode(), capture_output=True)
+    if p.returncode or not p.stdout:
         return 'rejected: ' + (p.stderr or p.stdout).decode(errors='replace')[:160]
     (tmp / 'a.o').write_bytes(p.stdout)
-    cc = ['aarch64-linux-gnu-gcc', '-static'] if arm64 else ['cc']
-    subprocess.run([*cc, tmp / 'a.o', *(tmp / f'{n}{int(arm64)}.o' for n in ('os', 'heap', 'float')), '-lm', '-pthread', '-o', tmp / 'a'],
-                   check=True, capture_output=True)
+    subprocess.run([*cc, tmp / 'a.o', *(tmp / f'{n}-{target}.o' for n in shims), *libs, '-o', tmp / 'a.exe'], check=True, capture_output=True)
     try:
-        q = subprocess.run([*(['qemu-aarch64'] if arm64 else []), tmp / 'a'], capture_output=True, text=True, errors='replace', timeout=20)
+        q = subprocess.run([*runner, tmp / 'a.exe'], capture_output=True, text=True, errors='replace', timeout=limit)
     except subprocess.TimeoutExpired:
         return 'does not end'
     if q.returncode:
@@ -621,18 +720,19 @@ def main():
     ap.add_argument('--batches', type=int, default=8)
     ap.add_argument('--loops', type=int, default=12)
     ap.add_argument('--arm64', action='store_true', help='also run the Linux ARM64 code under qemu-aarch64')
+    ap.add_argument('--windows', action='store_true', help='also run the Windows x64 code under wine (needs mingw-w64)')
     ap.add_argument('--firec', type=Path, default=FIREC, help='compiler to test')
     ap.add_argument('--only', type=int, help='run this batch alone')
+    ap.add_argument('--first', action='store_true', help='stop at the first batch that is wrong, for a compiler broken on purpose')
     ap.add_argument('--keep', type=Path, help='write each failing program here, cut down')
     a = ap.parse_args()
-    cpus = [False] + ([True] if a.arm64 else [])
+    targets = [platform.machine()] + ['arm64'] * a.arm64 + ['windows'] * a.windows
     r = random.Random(a.seed)
     done, bad, rejected = 0, [], 0
     with tempfile.TemporaryDirectory(prefix='fire-loops-') as d:
         tmp = Path(d)
-        for arm64 in cpus:
-            for n in ('os', 'heap', 'float'):
-                subprocess.run(['aarch64-linux-gnu-gcc' if arm64 else 'cc', '-O1', '-c', ROOT / 'runtime' / f'{n}.c', '-o', tmp / f'{n}{int(arm64)}.o'], check=True)
+        for target in targets:
+            prepare(target, tmp)
         for b in range(a.batches):
             loops = []
             for k in range(a.loops):
@@ -644,27 +744,30 @@ def main():
                         calls.append((args, h))
                 loops.append((l, calls))
             unused = r.randrange(4)
-            for arm64 in cpus if a.only in (None, b) else []:
+            for target in targets if a.only in (None, b) else []:
                 src, want = program(loops, unused)
-                if build_and_run(a.firec, src, arm64, tmp) == want:
+                if (got := build_and_run(a.firec, src, target, tmp, 5 if a.first else 20)) == want:
                     done += len(loops)
                     continue
+                if a.first and not (isinstance(got, str) and got.startswith('rejected')):
+                    print(f'seed {a.seed}: batch {b + 1} is wrong')
+                    sys.exit(1)
                 for one in loops:                   # something in the batch differs: find out which
                     src, want = program([one], unused)
-                    got = build_and_run(a.firec, src, arm64, tmp)
+                    got = build_and_run(a.firec, src, target, tmp)
                     done += 1
                     if isinstance(got, str) and got.startswith('rejected'):
                         rejected += 1
                         if 'prove' not in got and 'inconclusive' not in got:
                             print(got, src, sep='\n')
                     elif got != want:
-                        name = f'{"arm64" if arm64 else platform.machine()}_{a.seed}_{b}_{one[0].n}'
+                        name = f'{target}_{a.seed}_{b}_{one[0].n}'
                         bad.append(name)
                         print(f'{name}: got {got}, want {want}')
                         if a.keep:
                             def wrong(l, h, args=None):
                                 src, want = program([(l, [(args or first, h)])], unused)
-                                got = build_and_run(a.firec, src, arm64, tmp)
+                                got = build_and_run(a.firec, src, target, tmp)
                                 return got != want and not (isinstance(got, str) and got.startswith('rejected'))
                             first = next((x for x, h in one[1] if wrong(one[0], h, x)), None)
                             if first:

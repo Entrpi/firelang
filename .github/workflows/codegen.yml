@@ -45,6 +45,9 @@ jobs:
       - name: Loop shapes and inlined helpers, with each rule broken in turn
         if: ${{ !cancelled() }}
         run: python3 -B bench/check_loop_shape.py
+      - name: Ways out of a loop in x86-64 registers, with each rule broken in turn
+        if: ${{ !cancelled() }}
+        run: python3 -B bench/check_exit_arms.py
       - name: Owned buffers in branches and arguments, with each rule broken in turn
         if: ${{ !cancelled() }}
         run: python3 -B bench/check_moves.py

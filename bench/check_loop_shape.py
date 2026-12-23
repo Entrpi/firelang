@@ -57,12 +57,15 @@ partial def nest(i: u64, d: u64, s: u64) : u64 := if i < 20 then nest(i + 1, twi
 
 
 # A copy of a helper needs stack slots of its own, and a function has 510 of them.
+# The call to deep keeps `large` in a stack frame, which the copies would make too large.
 LARGE = '''def mix(z: u64) : u64 :=
   let a := Bit.mul(Bit.xor(z, Bit.shr(z, 30)), 13787848793156543929);
   let b := Bit.mul(Bit.xor(a, Bit.shr(a, 27)), 10723151780598845931);
   Bit.xor(b, Bit.shr(b, 31))
-def large(x0: u64) : u64 :=
-''' + ''.join(f'  let x{i + 1} := Bit.add(mix(x{i}), {i});\n' for i in range(150)) + '''  x150
+partial def deep(x: u64, k: u64) : u64 := if k = 0 then x else Bit.add(deep(x, k - 1), k)
+partial def large(x0: u64) : u64 :=
+''' + ''.join(f'  let x{i + 1} := Bit.add(mix(x{i}), {i});\n' for i in range(150)) + '''  let y := deep(x150, 3);
+  Bit.xor(x150, y)
 '''
 
 
@@ -112,7 +115,7 @@ def large():
         a = (x ^ x >> 30) * 13787848793156543929 & M
         b = (a ^ a >> 27) * 10723151780598845931 & M
         x = (b ^ b >> 31) + i & M
-    return x
+    return x ^ (x + 6 & M)
 
 
 def run(firec, arm64, work, program, want):
