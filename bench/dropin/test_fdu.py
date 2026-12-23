@@ -508,6 +508,33 @@ def run_thread_cases(candidate, gnu_du, work, env):
             for args in (['-k', 'deep'], ['-k', '-a', 'deep', 'threads/pairs'], ['-k', '-d', '1', 'deep']):
                 passed += check(args, prefix=prefix, cwd=work.parent)
 
+    # Many files with two names, so that all places in the set of what was seen get used.
+    for i in range(24):
+        links = top / f'links{i}'
+        links.mkdir()
+        for k in range(24):
+            (links / f'a{k}').write_bytes(b'l' * 100)
+            os.link(links / f'a{k}', links / f'b{k}')
+        args = ['-b', '-a', links.name]
+        got = run_tool(candidate, ['-j', '1', *args], top, env)
+        if got.returncode or got.stdout.count(b'\n') != 25:
+            raise AssertionError(f'{args}: expected 24 files and a directory, got {got.stdout!r}')
+        if exact and got.stdout != run_tool(gnu_du, args, top, env).stdout:
+            raise AssertionError(f'{args}: not like GNU du, got {got.stdout!r}')
+        passed += 1
+
+    # GNU du sorts a large directory in memory only with -L.
+    if exact and os.path.ismount('/dev/shm') and os.access('/dev/shm', os.W_OK):
+        with tempfile.TemporaryDirectory(dir='/dev/shm') as memory:
+            for i in range(10100):
+                name = Path(memory, f'{i * 7919 % 10007:05d}{"" if i < 10007 else i}')
+                if i % 50 == 9:
+                    name.symlink_to('00000')
+                else:
+                    name.touch()
+            for args in (['-k', '-a', memory], ['-k', '-a', '-L', memory], ['-k', '-a', '-x', '--exclude=*3', memory]):
+                passed += check(args)
+
     # The ways to give the number, and what is not one.
     want = run_tool(candidate, ['-k', 'many'], top, env)
     for args in (['-j2'], ['-j', '2'], ['--threads=2'], ['--threads', '2'], ['-kj3'], ['-j0'], ['-j', '999'], ['-j2', '-j', '1']):
