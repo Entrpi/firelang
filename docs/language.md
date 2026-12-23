@@ -448,6 +448,67 @@ Run the [timestamp](../tests/metal_timestamps.fire) and [rollover](../tests/meta
 
 Fire checks the caller's contracts. The Objective-C service, Metal shader, driver and GPU results remain trusted. These probes use the existing `fire_sys_metal_stat` service symbol.
 
+### Reaching Metal resources by id
+
+A kernel can bind eight textures and eleven buffers or acceleration structures. To reach more, or to choose one while the kernel runs, keep ids in a buffer. An id takes eight bytes and matches a texture or acceleration structure member of a shader struct.
+
+| Call | Behavior |
+|---|---|
+| `Metal.texId(ctx, tex)` | The id of a texture for a `texture2d<float>` member. Returns 0 if the handle is not live. |
+| `Metal.accelId(ctx, accel)` | The id of an acceleration structure. The member has the type that a kernel argument for the structure would have: `instance_acceleration_structure` for instances, `primitive_acceleration_structure` for triangles and curves, and `acceleration_structure` with the motion tags if there are keyframes. Returns 0 if the handle is not live. |
+
+```metal
+struct Scene {
+    instance_acceleration_structure world;
+    texture2d<float> images[2000];
+};
+
+kernel void shade(device const Scene &scene [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    texture2d<float> image = scene.images[i];
+    if (is_null_texture(image)) return;
+    // ...
+}
+```
+
+Fill the struct with `Metal.writeU64(ctx, buf, off, id)` and bind only the buffer. The context keeps every live texture and acceleration structure resident, including one created after earlier work was encoded, so nothing else has to be bound. A context holds up to 4,095 textures and 511 acceleration structures.
+
+An id is valid until `Metal.texFree` or `Metal.accelFree`. Both wait for the dispatches recorded before, since any of them may use the id. `Metal.accelUpdate` keeps the id. `Metal.accelId` counts as a use of the structure, like `Metal.setAccel`: the first one may wait for recorded builds, because compacting the structure later would change its id. After a resource is freed, a new one can get the same id, so overwrite the entry before the next dispatch. Zero is the null resource. Check for it with `is_null_texture`, `is_null_instance_acceleration_structure` or `is_null_primitive_acceleration_structure`, because using it is an error. Fire does not check which ids a buffer holds or that they match the types in the shader.
+
+`python3 -B bench/check_metal_residency.py` runs the [test](../tests/metal_bindless.fire). It also checks the residency set itself, because with unified memory a shader can read a resource that is missing from it.
+
+### Metal texture formats
+
+`Metal.texAlloc(ctx, w, h, format)` creates a two-dimensional texture and `Metal.texUpload(ctx, tex, store, off, bytes)` fills it from a store. The format is the value of the `MTLPixelFormat` constant with this name:
+
+| Format | Name | Bytes per texel | What a shader reads |
+|---:|---|---:|---|
+| 10 | `R8Unorm` | 1 | Red from 0 to 1 |
+| 25 | `R16Float` | 2 | Red as stored |
+| 70 | `RGBA8Unorm` | 4 | 0 to 1 without decoding, for normals, roughness and other data |
+| 71 | `RGBA8Unorm_sRGB` | 4 | 0 to 1 with red, green and blue decoded from sRGB, for colors |
+| 115 | `RGBA16Float` | 8 | As stored, so values can be negative or above 1 |
+| 125 | `RGBA32Float` | 16 | As stored |
+
+A shader sees `texture2d<float>` for all of them. Where a format has only red, green and blue read as 0 and alpha as 1. `F32.f16Bits` converts a value for the two half precision formats.
+
+An upload takes the rows from top to bottom without padding, so `bytes` must be `w * h` times the bytes per texel. It also records the work that makes the mipmaps, and later dispatches see every level without a `Metal.barrier`. `RGBA32Float` only has mipmaps if the GPU can filter 32-bit floats. If it can't, `get_num_mip_levels()` is 1 and a sampler must use `filter::nearest`.
+
+Each side can have up to 16,384 texels, or 32,768 when `Metal.info(ctx, 0)` is at least 10. Both calls return 0 for a format, size or byte count that they don't accept, and `Metal.errorStore()` holds the reason. Call `Metal.sync` before you upload to a texture that queued work still reads.
+
+`Metal.texAllocRgba8` and `Metal.texUploadRgba8` are the older names for format 71. That upload ignores extra bytes. `python3 -B bench/check_metal_residency.py` also runs the [test](../tests/metal_textures.fire) for all formats.
+
+### Metal shaders in several files
+
+`Metal.loadLib` expands every `#include "name"` in a `.metal` source before it compiles it. The name is relative to the file that has the include, and included files can include others.
+
+- An include means the same as to the offline `metal` compiler. `#if` can skip it, and a file goes in once if it has `#pragma once` or an include guard, and every time if it has neither.
+- Includes can't leave the directory of the file that you load, be it with `..`, an absolute path or a symbolic link. So load a file at the top of your shader directory.
+- A file can't include itself, not even through other files. Includes can be 32 deep and the whole source can have 16 MiB.
+- Compiler errors name the file and line of the mistake. An include that breaks a rule is an error at its own line, such as `shaders/light.metal:3:2: error: Cannot include "scene.metal": include cycle`.
+- `#include <name>` and names that don't exist go to the compiler as they are, and it reports the missing file. So do `#import` and `__has_include`, which can't see your files.
+
+The [include probe](../tests/metal_includes.fire) prints 42 on success. `python3 -B bench/check_metal_includes.py` compares the expansion of random files with the C preprocessor, without a GPU.
+
 ### Tuning a checked map program
 
 ```sh
@@ -486,7 +547,7 @@ Ordinary checked Fire now includes a capability-gated systems runtime for buildi
   - `Store.*` (`uses [Store]`): bounds-checked byte/word store handles (`Store.{alloc,free,len,lit,u8,setU8,u16,setU16,u32,setU32,u64,setU64,word,setWord,word32,setWord32,copy,cmp,fromView,cmpView,copyView,crc32,adler32,base64,fnv1a64}`), plus `Files.{mmapOpen,mmapLen,mmapCopy,mmapU64,mmapClose,readStore,exists,decodeImageStore}` (up to 256 concurrent mmaps) and `Disk.{openWrite,writeStore,closeWrite,mkdirs}`.
   - `Clock.ns()` (`uses [Clock]`): monotonic nanosecond timestamp.
   - `F32.*`: IEEE-754 binary32 bit operations (`F32.{add,sub,mul,div,sqrt,rsqrtU32Bits,rsqrtProdBits,sin,cos,tan,atan2,acos,pow,exp,floor,abs,neg,min,max,lt,le,fromI64,fromU64,toI64,toU64,f16Bits}`) plus Store-backed `F32.parseStoreBits` and `F32.formatStore`.
-  - `Metal.*` (`uses [Metal]`, macOS 26.0+ Apple Silicon): Metal 3.2 / Metal 4.0 compute, textures, and hardware raytracing (`Metal.{open,loadLib,pipeline,alloc,mmapBuf,zero,writeU32,writeU64,readU32,upload,download,setBuf,setParam,dispatch,barrier,sync,stat,info,close,errorStore,deviceNameStore,freeBuf,bufGpuAddr,texAllocRgba8,texUploadRgba8,setTex,texFree,accelBuildTriangles,accelBuildInstances,accelBuild,accelUpdate,setAccel,accelFree}`). Z3 proves shader version (`3` or `4`), buffer/accel slot `< 11`, texture slot `< 8`, and param index `< 16`. `Metal.loadLib` compiles `.metal` sources or loads precompiled `.metallib` archives directly when the path ends with `.metallib`. Limits: 32 libraries, 512 PSOs, 8,192 buffers per context. `Metal.info(ctx, which)` queries GPU family (`0`), raytracing (`1`), Apple7+ (`2`), `recommendedMaxWorkingSetSize` (`3`), `hasUnifiedMemory` (`4`), live `currentAllocatedSize` (`5`), and `maxThreadsPerThreadgroup.width` (`6`). `Metal.stat(ctx, which)` queries M3/M4 dispatches (`0`/`1`), barriers (`2`), commits (`3`), tracked VRAM bytes (`4`), `maxBufferLength` (`5`), triggers an async non-blocking commit (`6`), or polls GPU completion without blocking (`7`).
+  - `Metal.*` (`uses [Metal]`, macOS 26.0+ Apple Silicon): Metal 3.2 / Metal 4.0 compute, textures, and hardware raytracing (`Metal.{open,loadLib,pipeline,alloc,mmapBuf,zero,writeU32,writeU64,readU32,upload,download,setBuf,setParam,dispatch,barrier,sync,stat,info,close,errorStore,deviceNameStore,freeBuf,bufGpuAddr,texAlloc,texUpload,texAllocRgba8,texUploadRgba8,setTex,texId,texFree,accelBuildTriangles,accelBuildInstances,accelBuild,accelUpdate,setAccel,accelId,accelFree}`). `Metal.dispatch(ctx, pso, gx, gy, gz, tx, ty, tz)` takes threadgroup counts, not thread counts: it runs `gx * tx` by `gy * ty` by `gz * tz` threads, and nothing stops them from writing past the end of a buffer. Z3 proves shader version (`3` or `4`), buffer/accel slot `< 11`, texture slot `< 8`, and param index `< 16`. `Metal.loadLib` compiles `.metal` sources or loads precompiled `.metallib` archives directly when the path ends with `.metallib`. Limits: 32 libraries, 512 PSOs, 8,192 buffers per context. `Metal.info(ctx, which)` queries GPU family (`0`), raytracing (`1`), Apple7+ (`2`), `recommendedMaxWorkingSetSize` (`3`), `hasUnifiedMemory` (`4`), live `currentAllocatedSize` (`5`), and `maxThreadsPerThreadgroup.width` (`6`). `Metal.stat(ctx, which)` queries M3/M4 dispatches (`0`/`1`), barriers (`2`), commits (`3`), tracked VRAM bytes (`4`), `maxBufferLength` (`5`), triggers an async non-blocking commit (`6`), or polls GPU completion without blocking (`7`).
 - **Metal 4 compute primitives (`uses [Metal]`, macOS 26+)**: `Metal.allocPrivate(ctx, bytes)` allocates GPU-private (`MTLResourceStorageModePrivate`) buffers (CPU `readU32`/`writeU32`/`writeU64`/`upload`/`download` safely return `0`), `Metal.copyBuf(ctx, dst, dstOff, src, srcOff, bytes)` encodes inline `MTL4ComputeCommandEncoder` buffer copies, `Metal.zero` encodes GPU `fillBuffer` on private buffers or open encoders, `Metal.setParams(ctx, store, off, len)` uploads up to 256 bytes (64 `u32` words; `Metal.setParam` accepts index `< 64`), `Metal.dispatchIndirect(ctx, pso, indBuf, indOff, tx, ty, tz)` encodes indirect threadgroup dispatches (`Metal.stat(ctx, 8)` counts them), and `Metal.barrier` synchronizes `MTLStageDispatch | MTLStageBlit` when a GPU copy or fill precedes the barrier and always orders before both stages.
 - **Hardware ray tracing (`uses [Metal]`, macOS 26+)**: `Metal.accelBuildTriangles(ctx, vertices, stride, indices, count)` and `Metal.accelBuildInstances(ctx, instances, count, handles, handleCount)` record a build and return, so many builds run together on the GPU. Each acts as if it had finished before the call returned: it reads what the CPU and earlier dispatches wrote to its inputs, and never what is written later. The inputs can be overwritten or freed right away, and no `Metal.barrier` is needed around a build. A context keeps up to 64 MB of triangle structures as they were built. Beyond that, the first use of new ones waits for the recorded builds and compacts them. A build returns 0 if the stride is below 12 or not a multiple of 4, if a buffer is too short, or if an index lies outside the vertices. Indices that the GPU may still be writing cannot be checked. Keep every structure until the last trace of the instance structures that contain it. `python3 -B bench/check_metal_accel.py` runs the [ordering test](../tests/metal_accel.fire), and `python3 bench/raytracing.py` times builds and traced rays on generated scenes.
 - **Metal errors**: `Metal.sync` returns 0 if a command buffer failed, also one with recorded builds, and `Metal.errorStore()` holds the reason. The driver reports a failure a little after the batch has ended. If that is too late for the `Metal.sync` of a short batch, the next one returns 0. If the GPU finishes nothing for two minutes, the context is lost: every wait and every new command returns 0 from then on.

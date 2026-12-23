@@ -14,7 +14,7 @@ enum {
     FIRE_METAL_MAX_LIBS = 32,
     FIRE_METAL_MAX_PSOS = 512,
     FIRE_METAL_MAX_BUFS = 8192,
-    FIRE_METAL_MAX_TEXS = 256,
+    FIRE_METAL_MAX_TEXS = 4096,
     FIRE_METAL_MAX_ACCELS = 512,
     FIRE_METAL_RING_SLOTS = 4,
     FIRE_METAL_TIMESTAMPS = 64,
@@ -116,8 +116,6 @@ typedef struct API_AVAILABLE(macos(26.0)) {
     uint64_t buf_reads[FIRE_METAL_MAX_BUFS];  // newest command buffer with a build that reads it
 
     id<MTLTexture> texs[FIRE_METAL_MAX_TEXS];
-    size_t tex_w[FIRE_METAL_MAX_TEXS];
-    size_t tex_h[FIRE_METAL_MAX_TEXS];
     uint64_t tex_mips[FIRE_METAL_MAX_TEXS];   // command buffer that generates its mipmaps
 
     id<MTLAccelerationStructure> accels[FIRE_METAL_MAX_ACCELS];
@@ -170,6 +168,9 @@ int fire_metal_failed(FireMetalCtx *c, int clear) API_AVAILABLE(macos(26.0));
 void fire_metal_track(FireMetalCtx *c, id<MTLAllocation> object) API_AVAILABLE(macos(26.0));
 void fire_metal_retire(FireMetalCtx *c, id<MTLAllocation> object) API_AVAILABLE(macos(26.0));
 void fire_metal_flush_residency(FireMetalCtx *c) API_AVAILABLE(macos(26.0));
+
+// sys_metal_src.m: the text with its quoted includes in place, or nil after setting the error.
+NSString *fire_metal_expand_includes(NSString *path, NSString *text);
 
 // sys_metal_rt.m
 int fire_metal_free_accel_slot(FireMetalCtx *c) API_AVAILABLE(macos(26.0));

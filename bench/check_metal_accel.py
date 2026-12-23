@@ -67,7 +67,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix='fire-metal-accel-') as tmp:
         driver, exe = Path(tmp) / 'driver.m', Path(tmp) / 'driver'
         driver.write_text(DRIVER)
-        sources = [RUNTIME / name for name in ('sys_metal_core.m', 'sys_metal_queue.m', 'sys_metal_buf.m', 'sys_store.c', 'sys_io.c', 'os.c')]
+        sources = [RUNTIME / name for name in ('sys_metal_core.m', 'sys_metal_queue.m', 'sys_metal_buf.m', 'sys_metal_src.m', 'sys_store.c', 'sys_io.c', 'os.c')]
         subprocess.run(['xcrun', 'clang', '-arch', 'arm64', '-O2', '-fobjc-arc', '-Wall', '-DFIRE_METAL_STALL_MS=300',
                         f'-I{RUNTIME}', str(driver), *map(str, sources), '-framework', 'Foundation', '-framework', 'Metal',
                         '-o', str(exe)], check=True)
