@@ -3002,13 +3002,12 @@ partial def teach(d: ByteBuf, cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64
   learn(d, cfg, state, if j < byteBufLen(p) then byteAt(byteBufBytes(p), j) else 256)
 
 -- What the rarer options add for the entry at names[i..], of type `t`, which so far is to be shown
--- or not: leaf() or noLine() or both. starved() if there were no descriptors to find out.
-partial def rarely(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, t: u64, shown: bool, bits: u64) : u64 uses [Io, Dir] :=
+-- or not, as `fits` says like statFits: leaf() or noLine() or both. starved() if there were no
+-- descriptors to find out.
+partial def rarely(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64, t: u64, fits: u64, bits: u64) : u64 uses [Io, Dir] :=
   let inside := has(bits, bContains()) && t = 4 && (let p := push(entryPath(cfg, a, q, names, i), 47); contains(cfg, byteBufBytes(p), cStrings()));
-  let long := longEntry(a, q, names, i, bits);
-  let fits := if !shown || inside then 0 else if !has(bits, bStats()) then 1 else (let name := nameOf(names, i); statFits(cfg, openFd(a, q), byteBufBytes(name), t, long));
   if fits = 2 && !has(bits, bFinal()) then starved() else
-  let show := fits = 1;
+  let show := fits = 1 && !inside;
   let early := at(a, Bit.add(q, qDepth())) < at(cfg, cMinDepth());
   let here := t = 4 && (!has(bits, bOneSystem()) || sameDevice(a, q, names, i, bits));
   let enter := here && !inside && !(show && !early && has(bits, bPrune()));
@@ -3097,7 +3096,10 @@ partial def decideAll(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i:
   else
   let r := if plain then early else fitsName(d, cfg, a, q, byteBufBytes(names), i, t, bits);
   if r > toFailure() then byteBufSet64(byteBufSet64(names, nAnswer(), i), nBack(), back) else
-  let f := if Bit.and(bits, bRare()) != 0 then rarely(cfg, a, q, byteBufBytes(names), i, t, r = toMatch(), bits) else if r = toMatch() then 0 else noLine();
+  let end := Bit.add(nameAt(i), n);
+  let fits := if r != toMatch() || end > byteBufLen(names) || end < nameAt(i) then 0 else if Bit.and(bits, bStats()) = 0 then 1
+              else statFits(cfg, openFd(a, q), byteBufSlice(names, nameAt(i), end), t, longEntry(a, q, byteBufBytes(names), i, bits));
+  let f := if Bit.and(bits, bRare()) != 0 then rarely(cfg, a, q, byteBufBytes(names), i, t, fits, bits) else if r = toMatch() then 0 else noLine();
   if f = starved() then byteBufSet64(names, nAnswer(), lacking()) else
   let flags := Bit.or(f, Bit.and(bits, leaf() + noLine()));
   let next := if t = 4 && Bit.and(flags, leaf()) = 0 then Bit.add(on, 4294967296) else on;
