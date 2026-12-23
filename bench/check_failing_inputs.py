@@ -8,7 +8,12 @@
             requirement and really break the loop. Most of the wrong loops must get an input,
             and a loop that is proved must never be called broken.
   guarded   random calls behind guards, with a false claim about the inputs.
+  slips     functions of the five command-line tools with one small slip each: a comparison, a
+            number or a requirement. It counts how many of the refused ones get an input.
   tracked   every proved program in the repository: no declaration may be called broken.
+
+It also checks the memory of every run. A search that copies its inputs can take all of the
+machine, so firetry allocates one fixed block at the start and nothing later.
 
 Run it after bootstrap/build.sh. For a longer search use --count 5000 --seed N.
 """
@@ -19,8 +24,10 @@ import os
 from pathlib import Path
 import random
 import re
+import resource
 import subprocess
 import sys
+import tempfile
 import threading
 
 from check_integer_proofs import ROOT, MAX, compile_fire
@@ -90,9 +97,25 @@ OPS = ('def rec(n: u64, a: u64) : u64\n  requires a < 1000000007 && n < 50\n  en
        + ''.join(f'def op{i}(x: u64, y: u64) : u64\n  requires x < 1000000007 && y < 1000000007\n:= {op}\n' for i, op in enumerate(OPS))), len(OPS)
 
 
+PEAK = 400  # MB that one run may use
+peak = [0]
+
+
+def limit():
+    # A second line of defence. macOS does not enforce it.
+    resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
+
+
 def explain(text, at='all'):
-    run = subprocess.run([str(TRY), str(at)], input=text.encode(), capture_output=True, timeout=600)
-    return run.returncode, run.stderr.decode()
+    with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as report:
+        source.write(text.encode())
+        source.seek(0)
+        run = subprocess.Popen([str(TRY), str(at)], stdin=source, stdout=report, stderr=report, preexec_fn=limit if sys.platform == 'linux' else None)
+        _, status, usage = os.wait4(run.pid, 0)  # firetry stops itself after 30 seconds.
+        run.returncode = code = os.waitstatus_to_exitcode(status)
+        peak[0] = max(peak[0], usage.ru_maxrss >> (10 if sys.platform == 'linux' else 20))
+        report.seek(0)
+        return code, report.read().decode()
 
 
 def check(compiler, text):
@@ -181,6 +204,50 @@ def claim(job):
     return ('PROVED A FALSE CLAIM' if proved else 'found' if 'broken: g' in report else 'missed'), program, error + report
 
 
+def definitions(path):
+    """The definitions of a program by name, in order."""
+    text = re.sub(r'--[^\n]*', '', (ROOT / path).read_text())
+    parts = re.split(r'(?m)^(?=(?:@parallel\s+)?(?:partial )?(?:def|type|theorem) |#eval)', text)
+    named = [(re.match(r'(?:@parallel\s+)?(?:partial )?(?:def|type)\s+([\w.]+)', p), p) for p in parts]
+    return {m[1]: p for m, p in named if m}
+
+
+TOOLS = [definitions(f'examples/tools/pure/{name}.fire') for name in ('fawk', 'ffd', 'fgrep', 'fjq', 'fdu')]
+
+
+def slip(r, text):
+    changes = [(m.start(1), m.end(1), {'<': '<=', '<=': '<', '>': '>=', '>=': '>'}[m[1]]) for m in re.finditer(r'(?<![:<>!=-])(<=|>=|<|>)(?!=)', text)]
+    for m in re.finditer(r'\b\d+\b', text):
+        changes += [(m.start(), m.end(), str(v)) for v in (int(m[0]) - 1, int(m[0]) + 1) if 0 <= v <= MAX]
+    changes += [(m.start(), m.end(), '||') for m in re.finditer('&&', text)]
+    changes += [(m.start(), m.end(), '\n') for m in re.finditer(r'\n\s*requires [^\n]*', text)]
+    changes += [(m.start(), m.end(), '') for m in re.finditer(r' \+ 1\b', text)]
+    if not changes:
+        return text
+    a, b, new = r.choice(changes)
+    return text[:a] + new + text[b:]
+
+
+def slips(job):
+    compiler, seed = job
+    r = random.Random(f'slip{seed}')
+    tool = r.choice(TOOLS)
+    name = r.choice(list(tool))
+    need, todo = set(), [name]
+    while todo:
+        n = todo.pop()
+        if n not in need:
+            need.add(n)
+            todo += [w for w in set(re.findall(r'[A-Za-z_]\w*', tool[n])) if w in tool]
+    text = ''.join(slip(r, tool[n]) if n == name else tool[n] for n in tool if n in need)
+    proved, error, report = check(compiler, text)
+    if proved or not re.search(r'cannot prove|inconclusive|unhandled error', error):
+        return 'still proved' if proved else 'other error', text, ''
+    if 'uses the system' in report or 'cannot be tried' in report:
+        return 'cannot be tried', text, error + report
+    return ('found' if 'broken: ' in report else 'missed' if 'undecided: ' in report else 'NO REPORT'), text, error + report
+
+
 def tracked(job):
     compiler, path = job
     text = (ROOT / path).read_text()
@@ -195,6 +262,7 @@ def main():
     parser.add_argument('--compiler', type=Path, default=ROOT / '.fire-build/firec')
     parser.add_argument('--count', type=int, default=300, help='random loops')
     parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--show', type=int, default=0, help='print this many of the wrong programs without an input')
     parser.add_argument('--jobs', type=int, default=min(4, os.cpu_count() or 1))
     opts = parser.parse_args()
     sys.setrecursionlimit(20000)
@@ -213,6 +281,8 @@ def main():
             seen = Counter()
             for result, text, why in pool.map(work, jobs):
                 seen[result] += 1
+                if opts.show and result == bad and seen[bad] <= opts.show:
+                    print(f'-- {name}, {bad}:\n{text[-1500:]}\n{why}', flush=True)
                 if result.isupper():
                     failed.append(f'{name}: {result}\n{text}\n{why}')
             print(f'{name}: {dict(seen)}', flush=True)
@@ -223,8 +293,12 @@ def main():
         group('agreement with compiled programs', agrees, range(opts.seed * 1000000, opts.seed * 1000000 + opts.count // 3), 'not proved', 'same', .5)
         group('loops', loop, seeds, 'missed', 'found', .9)
         group('false claims', claim, seeds[:opts.count // 3], 'missed', 'found', .5)
+        group('slips in the tools', slips, [(opts.compiler, f'{opts.seed}.{i}') for i in range(opts.count * 2)], 'missed', 'found', .5)
         files = subprocess.check_output(['git', 'ls-files', '*.fire'], cwd=ROOT, text=True).split()
         group('tracked programs', tracked, [(opts.compiler, p) for p in files if not p.startswith('bootstrap/')], 'not proved', 'proved', .5)
+    print(f'the largest run of firetry used {peak[0]} MB', flush=True)
+    if peak[0] > PEAK:
+        failed.append(f'firetry used {peak[0]} MB, more than {PEAK}')
     for problem in failed[:8]:
         print('FAIL:', problem)
     if failed:

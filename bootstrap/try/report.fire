@@ -1,7 +1,7 @@
 -- The report, on standard error like the message of the compiler.
 partial def trLine():u64:=let a:=setByte(rtRoot()+8*40,0,10);sys_write(2,rtRoot()+8*40,1)
 partial def trToken(t:u64):u64:=sys_write(2,source()+pos(t),cell(t+1))
-partial def trRow(i:u64,n:u64):u64:=if i>=n then 1 else(if src(i)=10 then 1 else 0)+trRow(i+1,n)
+partial def trRow(i:u64,n:u64,row:u64):u64:=if i>=n then row else trRow(i+1,n,if src(i)=10 then row+1 else row)
 -- The source of an expression, from its first to its last token. Parentheses
 -- are not tokens of the tree: extend the text until they match.
 partial def trFirst(e:u64,a:u64):u64:=if e=0 then a else let t:=cell(e+1);let b:=if cell(t+1)!=0&&pos(t)<a then pos(t)else a;if cell(e)=5 then b else trFirst(cell(e+4),trFirst(cell(e+3),trFirstAll(cell(e+2),b)))
@@ -44,7 +44,7 @@ partial def trWhy():u64:=
   else if k=85 then(let c:=say(": ")+sayNumber(x);say(" bytes is more than the largest buffer"))
   else say(": the ranges do not fit")
 partial def trName(d:u64):u64:=let t:=cell(d+1);if cell(d)=4 then say("#eval")else trToken(t)
-partial def trHead(word:u64,d:u64):u64:=let a:=say(word)+trName(d)+say(", line ");sayNumber(trRow(0,pos(cell(d+1))))
+partial def trHead(word:u64,d:u64):u64:=let a:=say(word)+trName(d)+say(", line ");sayNumber(trRow(0,pos(cell(d+1)),1))
 partial def trReport(d:u64):u64:=
   if cell(726)!=0 then(
     let x:=cell(723);
@@ -71,9 +71,10 @@ partial def trCount(p:u64):u64:=if p=0 then 0 else 1+trCount(cell(p+2))
 partial def trSearch(d:u64,at:u64):u64:=
   let a:=trReset(d,at);
   let n:=trCount(cell(d+2));
+  let z:=sys_memset(cell(722),0,64)+sys_memset(cell(723),0,64)+sys_memset(cell(724),0,64)+trStartHalf(cell(734));
   if cell(d+13)>1||!trKnown(cell(d+2))then trReport(d)else
   let edges:=trNote(0)+trNote(1)+trNote(18446744073709551615)+trNote(18446744073709551614)+trNote(9223372036854775808)+trNote(9223372036854775807)+trNote(4294967296)+trNote(4294967295);
-  let b:=put(707,cell(715))+put(700,0)+trPrepare(d);
+  let b:=put(707,cell(715))+put(700,0)+trPrepare(d)+trTarget(d,at);
   let m:=if n<2 then 300 else if n=2 then 40 else if n=3 then 14 else if n=4 then 7 else if n=5 then 5 else if n=6 then 4 else 3;
   let c:=if n=0 then trTry(cell(722),0)else trSmallRuns(0,3000,m)+trRandomRuns(20000,n);
   trReport(d)
@@ -88,8 +89,8 @@ partial def main(argc:u64,argv:u64):u64:=
   let d:=parseAll();
   let e:=typeAll(d);
   let memory:=(newBytes(67108864)+15)/16*16;
-  let g:=put(715,memory)+put(708,memory+67100000)+put(720,newBytes(4096))+put(722,newBytes(64))+put(723,newBytes(64))+put(724,newBytes(64))+put(729,newBytes(4096));
+  let g:=put(715,memory)+put(708,memory+67100000)+put(720,newBytes(4096))+put(722,newBytes(64))+put(723,newBytes(64))+put(724,newBytes(64))+put(729,newBytes(4096))+put(734,(newBytes(trHalf()*2+16)+15)/16*16);
   if qK(arg,"all")=0 then trEach(d)else
   let at:=sys_atoi(arg);
   let f:=trFind(d,at,0);
-  if f=0 then 2 else sys_exit(trSearch(f,at))
+  if f=0 then 2 else let limit:=sys_alarm(30);sys_exit(trSearch(f,at))

@@ -16,9 +16,15 @@
 -- 715: where the memory of a run starts. 716: next slot in trPrepare. 717: clause
 -- that rejected the input. 718: nodes left in all. 719: a table for trAnd.
 -- 720 and 721: interesting numbers and how many. 722: input, 723: broken input.
+-- 724: scratch input. 725: position that the compiler named. 726: 0, or 1 when a broken
+-- input was found, 2 when it fails at that position. 727: node that fails. 728 and 729:
+-- how many allowed inputs were kept, and where. 730: frame of the last run. 731: steps
+-- left for trAim. 732: node at the position. 733: conditions on the way to it.
+-- 734 to 736: memory for the lists of inputs, see trList.
 --
 -- A frame is an array of words: 0 the measure at entry, 1 the declaration, 2 the
--- result, then the parameters and let bindings. D[19] is its size. P[4] of a
+-- result, 3 the call and 4 the frame of the caller (0 for the function under test),
+-- then the parameters and let bindings. D[19] is its size. P[4] of a
 -- parameter and E[9] of a let or a local array is the slot; E[9] of a literal is
 -- its value. E[12] marks nodes that trPrepare has seen.
 partial def failNamed(b:u64,c:u64,a:u64,d:u64):u64:=sys_exit(2)
@@ -27,7 +33,7 @@ partial def trFail(e:u64,kind:u64,x:u64,y:u64,f:u64):u64:=if cell(700)!=0 then 0
 -- 1: too long or too deep, 2: needs the system, 3: number above 64 bits,
 -- 4: operation not supported here, 5: too much memory
 partial def trGiveUp(reason:u64):u64:=if cell(700)!=0 then 0 else let a:=put(700,2);if cell(710)=0 then put(710,reason)*0 else 0
-partial def trMemory(bytes:u64):u64:=let a:=cell(707);let n:=(bytes+15)/16*16;if bytes>1048576||a+n>cell(708)then(let g:=trGiveUp(5);cell(715))else let b:=put(707,a+n);a
+partial def trMemory(bytes:u64):u64:=let left:=cell(701);let s:=put(701,if left<bytes/32 then 0 else left-bytes/32);let a:=cell(707);let n:=(bytes+15)/16*16;if bytes>1048576||a+n>cell(708)then(let g:=trGiveUp(5);cell(715))else let b:=put(707,a+n);a
 partial def trSlot(b:u64):u64:=if cell(b)=7 then cell(b+9)else cell(b+4)
 partial def trGet(f:u64,slot:u64):u64:=rtLoad(f+slot*8)
 partial def trSet(f:u64,slot:u64,v:u64):u64:=rtStore(f+slot*8,v)
@@ -41,8 +47,8 @@ partial def trLiteral(e:u64):u64:=let t:=cell(e+1);if cell(e+6)=3&&cell(t+1)>19 
 partial def trBinding():u64:=let s:=cell(716);let a:=put(716,s+1);s
 partial def trVisit(e:u64,d:u64):u64:=if e=0||cell(e+12)=d then 0 else let a:=cell(e);let b:=cell(e+2);let m:=put(e+12,d);let c:=if a=1 then trLiteral(e)else if a=7 then(let s:=put(e+9,trBinding());if arrLocal(b)then put(b+9,cell(e+9))else 0)else 0;let g:=trVisit(b,d);let h:=trVisit(cell(e+3),d);let i:=trVisit(cell(e+4),d);trVisit(cell(e+5),d)
 partial def trSlots(p:u64):u64:=if p=0 then 0 else let a:=put(p+4,trBinding());trSlots(cell(p+2))
-partial def trPrepare(d:u64):u64:=if cell(d+19)!=0 then 0 else let s:=cell(716);let a:=put(716,3);let b:=trSlots(cell(d+2));let c:=trVisit(cell(d+4),d);let e:=trVisit(cell(d+5),d);let g:=trVisit(cell(d+21),d);let h:=trVisit(cell(d+6),d);let i:=put(d+19,cell(716));put(716,s)
-partial def trFrame(d:u64):u64:=let a:=trPrepare(d);let f:=trMemory(cell(d+19)*8);let b:=rtStore(f,0)+rtStore(f+8,d);f
+partial def trPrepare(d:u64):u64:=if cell(d+19)!=0 then 0 else let s:=cell(716);let a:=put(716,5);let b:=trSlots(cell(d+2));let c:=trVisit(cell(d+4),d);let e:=trVisit(cell(d+5),d);let g:=trVisit(cell(d+21),d);let h:=trVisit(cell(d+6),d);let i:=put(d+19,cell(716));put(716,s)
+partial def trFrame(d:u64):u64:=let a:=trPrepare(d);let f:=trMemory(cell(d+19)*8);let b:=rtStore(f,0)+rtStore(f+8,d)+rtStore(f+24,0);f
 
 -- Expressions. n is the depth of nested evaluations; calls in tail position add none.
 partial def trExpr(e:u64,f:u64,n:u64):u64:=
@@ -90,7 +96,7 @@ partial def trArgs(e:u64,p:u64,f:u64,g:u64,n:u64):u64:=if e=0||p=0 then 0 else l
 partial def trRequires(c:u64,g:u64,n:u64):u64:=if c=0 then 0 else let v:=trExpr(c,g,n);if v=0||cell(700)!=0 then c else trRequires(cell(c+5),g,n)
 partial def trEnter(e:u64,d:u64,f:u64,n:u64):u64:=
   let g:=trFrame(d);
-  let a:=trArgs(cell(e+2),cell(d+2),f,g,n);
+  let a:=trArgs(cell(e+2),cell(d+2),f,g,n)+trSet(g,3,e)+trSet(g,4,f);
   let caller:=trGet(f,1);
   let c:=if caller=cell(709)&&trRunning()then trRequires(cell(d+4),g,n)else 0;
   let h:=if c=0 then 0 else trFail(e,6,c,g,f);
