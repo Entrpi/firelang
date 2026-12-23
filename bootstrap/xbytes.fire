@@ -34,7 +34,7 @@ partial def xbSt2(d:u64,b:u64,c:u64,a:u64,e:u64):u64:=let f:=aX(10,d,16)+(if b<3
 -- Byte scans. Every load starts at r11 and lies inside the r10 >= w (or 4 w)
 -- bytes that are left, so it never leaves [i, min(stop, len)). w is 16, or 32 for
 -- the first part of a scan on x86-64-v3.
--- Kinds m: 0 system rtByte scan, 1 byteFind, 2 byteFindEither, 3 byteFind2.
+-- Kinds m: 0 system rtByte scan, 1 byteFind, 2 byteFindEither, 3 byteFind2, 4 byteCount.
 -- xmm x := 0xff where one of the w positions at b+o hits. xmm0 and xmm1
 -- hold the wanted bytes, xmm4 is scratch, l is the delta register.
 -- Bit j of h = byte j of the 64 bytes at p+q equals the byte in x (o=154), or is
@@ -45,7 +45,7 @@ partial def xbMl(o:u64,p:u64,q:u64,h:u64,t:u64,x:u64,y:u64,f:u64):u64:=if f>3 th
 -- are below it. xbMl has "at least" for o=155, so the last step inverts it.
 partial def xbMg(o:u64,h:u64,t:u64,c:u64):u64:=let a:=if c=32 then 0 else(let a:=aX(15,c,256)+aN(27,t,t);aN(35,h,t));if o=154 then 0 else a3(72+h/8,247,208+h%8)
 partial def xbCm(x:u64,b:u64,o:u64,m:u64,l:u64):u64:=let a:=xbDq(false,x,b,32,o)+(if m<2 then 0 else if m=2 then aG(111,4,x)else xbDq(false,4,b,l,o))+aG(116,x,0);if m<2 then 0 else let d:=aG(116,4,1);aG(if m=2 then 235 else 219,x,4)
--- Four vectors at r11 into xmm2, joined with q (POR).
+-- Four vectors at r11 into xmm2, joined with q: POR, or PADDB for a count.
 partial def xbBk(q:u64,m:u64,l:u64,o:u64):u64:=if o>3 then 0 else let a:=xbCm(if o=0 then 2 else 3,11,o*16*(1+cell(10)),m,l)+(if o=0 then 0 else aG(q,2,3));xbBk(q,m,l,o+1)
 -- rax = hits of the 64 positions at r11, one bit each
 partial def xbBi(o:u64,m:u64,l:u64):u64:=if o>63 then 0 else let a:=xbCm(2,11,o,m,l)+aG(215,if o=0 then 0 else 10,2)+(if o=0 then 0 else xlSh(10,224,o)+aN(11,0,10));xbBi(o+16+cell(10)*16,m,l)
@@ -106,6 +106,21 @@ let a:=xbPr(f,b,e,k,p,l,m);
 let j:=if cell(10)=0 then 0 else(let d:=xbCr(m,l);let j:=a9(233);let v:=xbP3(cell(d),cell(d+1),cell(d+2))+xbVz();j);
 let d:=xbCr(m,l);let Q:=xPc()-4;let i:=if j=0 then 0 else aS(j);
 if N!=0 then(let T:=aN(3,0,11)+xbIx(0,f,l)+a7(195)+xbP3(cell(d),cell(d+1),cell(d+2));let X:=xbTl(f,k,p,l,m,Q,N,cell(a+2));let Y:=(if cell(a)=0 then 0 else xPatch(cell(a),X))+xPatch(cell(a+1),X);true)else let T:=aN(3,11,0)+xbP3(cell(a+2),cell(d),cell(d+1))+aS(cell(d+2))+aF(b,11)+xbIx(b,f,l)+xbP3(cell(a),cell(a+1),0);true
+-- byteCount: rcx := number of bytes equal to rdx in the r10 bytes at r11. xmm1 counts
+-- in bytes, for at most 63 rounds of four vectors (252 fits in a byte). Then PSADBW
+-- adds its bytes to the 64-bit lanes of xmm4. xmm5 is zero. On x86-64-v3 a part with
+-- 32-byte vectors comes first. It starts by counting up to a multiple of 32: SHLX by
+-- r11 % 32 drops the hits behind that. VEXTRACTI128 adds the upper lanes to the lower.
+partial def xbFs():u64:=aG(246,1,5)+aG(212,4,1)+aG(239,1,1)
+partial def xbCb():u64:=let w:=64+cell(10)*64;let a:=aX(15,10,w);let z:=a9(130);let P:=xPc();let b:=bF(0,63);let I:=xPc();let c:=xbBk(252,1,0,0)+aG(248,1,2)+xbAd(w,w);let h:=a9(130);let d:=aX(11,0,1)+xPatch(a9(133),I)+aS(h)+xbFs()+aX(15,10,w)+xPatch(a9(131),P);aS(z)
+partial def xbCt(e:u64,p:u64):u64:=
+let a:=cell(e+2);let i:=cell(a+5);let j:=cell(i+5);let s:=xExpr(a,false);let u:=xExpr(i,false);let v:=xExpr(j,false);let k:=xExpr(cell(j+5),false);
+let b:=aJ(11,s)+aJ(1,u)+aJ(10,v)+aJ(2,k)+xOff(0,false,11,11,0)+aN(43,10,1)+aN(3,11,1)+aN(51,1,1)+aX(15,2,255);let z:=a9(135);
+let c:=put(10,cell(9))+xbBB(0,2)+aG(239,1,1)+aG(239,4,4)+aG(239,5,5);
+let W:=if cell(10)=0 then 0 else(let x:=aX(15,10,32);let y:=a9(130);let d:=xbCm(2,11,0,1,0)+aG(215,0,2)+a3(196,226,33)+bA(247,192)+jF(243,15,184,192)+aN(3,1,0)+xbAl()+xbCb()+a3(196,227,125)+a3(57,225,1)+aS(y)+xbVz();aG(212,4,1)+aG(239,1,1));
+let g:=xbCb()+aX(15,10,16);let y:=a9(130);let V:=xPc();
+let h:=xbCm(2,11,0,1,0)+aG(248,1,2)+xbAd(16,16)+xPatch(a9(131),V)+xbFs()+aS(y)+aG(112,1,4)+a7(238)+aG(212,4,1)+xlMQ(false,4,0)+aN(3,1,0);
+let T:=xPc();let l:=aX(11,10,1);let r:=a9(130);let m:=jF(65,15,182,3)+aX(10,11,1)+aN(59,0,2)+xPatch(a9(133),T)+aX(10,1,1)+xPatch(a9(233),T)+aS(r)+aS(z);aM(1,p)
 partial def xbEFl(a:u64,d:u64,c:u64,h:u64,l:u64,m:u64,b:bool,e:bool):bool:=let i:=m=8;let n:=if i then 2 else 16;let f:=if b then n else 16;let u:=if b||a=32||e then aF(10,c)else xOff(0,false,10,a,8);let o:=if!b&&!e&&c<31 then let j:=aN(59,c,10);let g:=a9(135);let k:=aF(10,c);g else 0;let v:=if b then 0 else aN(43,10,d);let p:=if b then 0 else a9(130);let w:=aX(15,10,f);let q:=a9(130);let x:=(if a=32||e then 0 else xOff(0,false,11,a,0))+(if h<32 then if i then xbBQ(0,h)else xbBB(0,h)else let g:=if l=0 then bA(49,192)else bF(0,l);if i then xbBQ(0,0)else xbBB(0,0));let j:=if a=32 then d else if e then a else 11;let k:=if a=32 then 32 else d;let g:=f*2;let z:=aX(15,10,g);let r:=a9(130);let s:=xPc();let A:=xbDq(true,0,j,k,0)+xbDq(true,0,j,k,16)+aX(10,d,32)+(if b then aX(11,c,g)else 0)+aX(11,10,g)+aX(15,10,g)+xPatch(a9(131),s)+aS(r)+aX(15,10,f);let t:=a9(130);let J:=xbDq(true,0,j,k,0)+aX(10,d,16)+(if b then aX(11,c,f)else 0)+aS(t)+xbP3(o,p,q);true
 partial def xbR2(e:u64,f:u64,g:u64,h:u64,a:u64,b:u64,c:u64):u64:=let l:=(if b<32 then aF(10,b)else xOff(0,false,10,e,8))+aN(43,10,f);let i:=a9(130);let n:=aN(59,a,10)+aN(66,10,a)+(if c<32 then aF(0,c)else xOff(0,false,0,g,8))+aN(43,0,h);let j:=a9(130);let r:=aN(59,0,10)+aN(66,10,0)+aX(15,10,16);let k:=a9(130);let d:=alloc(3);let u:=jC(d,i,j,k);d
 partial def xbFdS(a:u64,b:u64):u64:=if cell(a)=22 then let c:=xbFdS(cell(a+2),b);if c<32 then c else xbFdS(cell(a+3),b)else if xbRl(a,b,if qP(cell(a+3))then qG(cell(a+3))else 32,20,false)then qG(cell(a+3))else if xbRl(a,b,if qP(cell(a+2))then qG(cell(a+2))else 32,20,false)then qG(cell(a+2))else 32

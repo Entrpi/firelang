@@ -36,6 +36,7 @@ for (const [name, help] of Object.entries({
   atomicCas: 'atomicCas(counters, i, expected, desired) stores desired only if the word equals expected; returns the previous value. Requires Atomic.',
   byteEqMask: 'byteEqMask(bytes, i, c) compares 64 bytes at once: bit j is set when bytes[i + j] = c. Requires i <= byteLen(bytes) - 64.',
   byteLtMask: 'byteLtMask(bytes, i, c) compares 64 bytes at once: bit j is set when bytes[i + j] < c. Requires i <= byteLen(bytes) - 64.',
+  byteCount: 'byteCount(bytes, i, stop, c) is the number of bytes of bytes[i .. stop) that equal c. Requires i <= stop and stop <= byteLen(bytes).',
   'Files.countLines': 'Files.countLines(path, literal) counts lines containing the literal. Requires Files.Read and try.',
   'Files.sumColumn': 'Files.sumColumn(path, column) sums a whitespace-separated decimal column (column >= 1). Requires Files.Read and try.',
   'Files.sumCsv': 'Files.sumCsv(path, column) sums a comma-separated decimal column (column >= 1). Requires Files.Read and try.',
