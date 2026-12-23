@@ -1547,6 +1547,13 @@ partial def rxFail(m: MutBytes, k: u64, text: Bytes) : u64
   let n := copyBuf(m, k, p, text, 0);
   byteSet64(m, sRxBad(), span(p, n))
 
+-- 1 after an error in a program that awk may accept, at a limit of this one: the status is 2, not 1.
+def sTooMuch() : u64 := 720
+
+partial def rxLimit(m: MutBytes, k: u64, text: Bytes) : u64
+  requires okMem(byteLen(m), k)
+:= let q := if byteGet64(m, sRxBad()) = 0 then byteSet64(m, sTooMuch(), 1) else 0; rxFail(m, k, text)
+
 -- One bracket member at sRxPos: its byte, or 256 after adding a whole class.
 partial def bracketItem(m: MutBytes, k: u64, s: u64) : u64
   requires okMem(byteLen(m), k)
@@ -1658,7 +1665,7 @@ partial def rxInterval(m: MutBytes, k: u64) : u64
 partial def rxParse(m: MutBytes, k: u64, level: u64, left: u64, depth: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  if depth > 1200 then (let q0 := rxFail(m, k, lit("regular expression nests too deeply")); rxNode(m, k, rEmpty(), 0, 0, 0)) else
+  if depth > 1200 then (let q0 := rxLimit(m, k, lit("regular expression nests too deeply")); rxNode(m, k, rEmpty(), 0, 0, 0)) else
   let c := rxPeek(m, k);
   if level = 0 then
     let a := rxParse(m, k, 1, 0, depth + 1);
@@ -1687,15 +1694,22 @@ partial def rxParse(m: MutBytes, k: u64, level: u64, left: u64, depth: u64) : u6
       else rxNode(m, k, rByte(), c, 0, 0)
   else if c = 42 || c = 43 || c = 63 then
     let q7 := rxSkip(m, k, 1);
-    rxParse(m, k, 3, rxNode(m, k, if c = 42 then rStar() else if c = 43 then rPlus() else rOpt(), left, 0, 0), depth)
+    let kind := if c = 42 then rStar() else if c = 43 then rPlus() else rOpt();
+    let have := ld(m, k, left);
+    -- Two of them on one item are one: the same, or else "*".
+    if have = rStar() || have = rPlus() || have = rOpt() then
+      let q8 := if have = kind then 0 else st(m, k, left, rStar());
+      rxParse(m, k, 3, left, depth)
+    else rxParse(m, k, 3, rxNode(m, k, kind, left, 0, 0), depth + 1)
   else if c = 123 then
     let iv := rxInterval(m, k);
     if iv = 0 then left else
     let q8 := rxSkip(m, k, Bit.shr(iv, 40));
     let lo := Bit.and(iv, 1048575);
     let hi := Bit.and(Bit.shr(iv, 20), 1048575);
+    if lo = 1 && hi = 1 then rxParse(m, k, 3, left, depth) else
     let q9 := if (hi != 1048575 && lo > hi) || lo > 32767 || (hi > 32767 && hi != 1048575) then rxFail(m, k, lit("Invalid content of \\{\\}")) else 0;
-    rxParse(m, k, 3, rxNode(m, k, rRep(), left, lo, if hi = 1048575 then never() else hi), depth)
+    rxParse(m, k, 3, rxNode(m, k, rRep(), left, lo, if hi = 1048575 then never() else hi), depth + 1)
   else left
 
 -- ---------------------------------------------------------------------------------------------
@@ -1716,7 +1730,7 @@ def rxSearch() : u64 := 64    -- start states of the prefix-skipping automaton b
 def rxAnchor() : u64 := 88    -- start states of the anchored automaton by context
 def rxFirst() : u64 := 112    -- 256 bytes: 1 for bytes a match can start with
 def rxWords() : u64 := 120    -- words per node set
-def rxWork() : u64 := 128     -- scratch: visited set, next set, node stack
+def rxWork() : u64 := 128     -- scratch: visited set, next set, nodes still to visit
 def rxRare() : u64 := 136     -- offsets of the literal's two rarest bytes, the second in the upper half
 def rxSize() : u64 := 144
 
@@ -1738,7 +1752,9 @@ partial def rxMeasure(m: MutBytes, k: u64, t: u64, sum: u64) : u64
   if sum > 1000000 then 1000000
   else if kind = rCat() || kind = rAlt() then rxMeasure(m, k, a, rxMeasure(m, k, b, Bit.add(sum, 1)))
   else if kind = rStar() || kind = rPlus() || kind = rOpt() then rxMeasure(m, k, a, Bit.add(sum, 1))
-  else if kind = rRep() then Bit.add(sum, Bit.mul(rxMeasure(m, k, a, 1), Bit.add(if c = never() then b else c, 1)))
+  else if kind = rRep() then
+    let all := Bit.mul(rxMeasure(m, k, a, 1), Bit.add(if c = never() then b else c, 1));
+    if all > 1000000 then 1000000 else Bit.add(sum, all)
   else Bit.add(sum, 1)
 
 partial def nfaNode(m: MutBytes, k: u64, re: u64, kind: u64, arg: u64, next: u64, other: u64) : u64
@@ -1854,23 +1870,32 @@ partial def firstSet(m: MutBytes, k: u64, s: u64, table: u64, c: u64) : u64
   let q := if setHas(m, k, s, c) = 1 then byteSet(m, Bit.and(Bit.add(table, c), k), 1) else 0;
   firstSet(m, k, s, table, c + 1)
 
--- Marks in `table` the bytes that can start a match; sets bit 2 of the flags if none is needed.
-partial def firstWalk(m: MutBytes, k: u64, re: u64, i: u64, table: u64) : u64
+-- Where the nodes wait that a walk over the automaton has yet to visit; there is room for all.
+partial def nfaWaiting(m: MutBytes, k: u64, re: u64, i: u64) : u64
+  requires okMem(byteLen(m), k)
+:= Bit.add(Bit.add(ld(m, k, Bit.add(re, rxWork())), Bit.shl(ld(m, k, Bit.add(re, rxWords())), 4)), Bit.shl(Bit.add(i, 4), 3))
+
+-- Marks in `table` the bytes that can start a match; sets bit 2 of the flags if none is needed. Goes on
+-- with the nodes that wait, `left` of them, after node i, or at once if that is never().
+partial def firstWalk(m: MutBytes, k: u64, re: u64, i: u64, table: u64, left: u64) : u64
   requires okMem(byteLen(m), k)
 :=
+  if i = never() then (if left = 0 then 0 else firstWalk(m, k, re, ld(m, k, nfaWaiting(m, k, re, left - 1)), table, left - 1)) else
   let mark := Bit.add(ld(m, k, Bit.add(re, rxWork())), Bit.shl(Bit.shr(i, 6), 3));
   let bit := Bit.shl(1, Bit.and(i, 63));
-  if Bit.and(ld(m, k, mark), bit) != 0 then 0 else
+  if Bit.and(ld(m, k, mark), bit) != 0 then firstWalk(m, k, re, never(), table, left) else
   let q0 := st(m, k, mark, Bit.or(ld(m, k, mark), bit));
   let n := Bit.add(ld(m, k, Bit.add(re, rxNodes())), Bit.shl(i, 5));
   let kind := ld(m, k, n);
   let arg := ld(m, k, Bit.add(n, 8));
-  if kind = nByte() then byteSet(m, Bit.and(Bit.add(table, arg), k), 1)
-  else if kind = nSet() then firstSet(m, k, arg, table, 0)
-  else if kind = nAccept() then st(m, k, re, Bit.or(ld(m, k, re), 4))
+  if kind = nSplit() then
+    let q1 := st(m, k, nfaWaiting(m, k, re, left), ld(m, k, Bit.add(n, 24)));
+    firstWalk(m, k, re, ld(m, k, Bit.add(n, 16)), table, Bit.add(left, 1))
+  else if kind = nAssert() then firstWalk(m, k, re, ld(m, k, Bit.add(n, 16)), table, left)
   else
-    let q1 := firstWalk(m, k, re, ld(m, k, Bit.add(n, 16)), table);
-    if kind = nSplit() then firstWalk(m, k, re, ld(m, k, Bit.add(n, 24)), table) else 0
+    let q2 := if kind = nByte() then byteSet(m, Bit.and(Bit.add(table, arg), k), 1)
+      else if kind = nSet() then firstSet(m, k, arg, table, 0) else st(m, k, re, Bit.or(ld(m, k, re), 4));
+    firstWalk(m, k, re, never(), table, left)
 
 -- A DFA state is [257 transitions][context][search flag][node set]. A transition is 0 while
 -- unknown, else the next state's address, or dfaDead(), plus 1 if the pattern matches just before
@@ -1895,29 +1920,29 @@ def holds(kind: u64, before: u64, c: u64) : bool :=
   else (before = 1) = isWord(c)
 
 -- Follows node i on byte c: records the successors in the set at `next` and returns 1 if the
--- pattern accepts here, or if `known` is 1.
-partial def nfaFollow(m: MutBytes, k: u64, re: u64, i: u64, before: u64, c: u64, known: u64) : u64
+-- pattern accepts here, or if `known` is 1. i and `left` are as for firstWalk.
+partial def nfaFollow(m: MutBytes, k: u64, re: u64, i: u64, before: u64, c: u64, known: u64, left: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let seen := Bit.add(ld(m, k, Bit.add(re, rxWork())), Bit.shl(Bit.shr(i, 6), 3));
+  if i = never() then (if left = 0 then known else nfaFollow(m, k, re, ld(m, k, nfaWaiting(m, k, re, left - 1)), before, c, known, left - 1)) else
+  let work := ld(m, k, Bit.add(re, rxWork()));
+  let seen := Bit.add(work, Bit.shl(Bit.shr(i, 6), 3));
   let bit := Bit.shl(1, Bit.and(i, 63));
-  if Bit.and(ld(m, k, seen), bit) != 0 then known else
+  if Bit.and(ld(m, k, seen), bit) != 0 then nfaFollow(m, k, re, never(), before, c, known, left) else
   let q0 := st(m, k, seen, Bit.or(ld(m, k, seen), bit));
   let n := Bit.add(ld(m, k, Bit.add(re, rxNodes())), Bit.shl(i, 5));
   let kind := ld(m, k, n);
   let arg := ld(m, k, Bit.add(n, 8));
   let out := ld(m, k, Bit.add(n, 16));
-  if kind = nAccept() then 1
-  else if kind = nSplit() then
-    let x := nfaFollow(m, k, re, out, before, c, known);
-    nfaFollow(m, k, re, ld(m, k, Bit.add(n, 24)), before, c, x)
-  else if kind = nAssert() then (if holds(arg, before, c) then nfaFollow(m, k, re, out, before, c, known) else known)
+  if kind = nSplit() then
+    let q1 := st(m, k, nfaWaiting(m, k, re, left), ld(m, k, Bit.add(n, 24)));
+    nfaFollow(m, k, re, out, before, c, known, Bit.add(left, 1))
+  else if kind = nAssert() then nfaFollow(m, k, re, if holds(arg, before, c) then out else never(), before, c, known, left)
   else
-    let hit := if c > 255 then false else if kind = nByte() then arg = c else setHas(m, k, arg, c) = 1;
-    if !hit then known else
-    let next := Bit.add(Bit.add(ld(m, k, Bit.add(re, rxWork())), Bit.shl(ld(m, k, Bit.add(re, rxWords())), 3)), Bit.shl(Bit.shr(out, 6), 3));
-    let q1 := st(m, k, next, Bit.or(ld(m, k, next), Bit.shl(1, Bit.and(out, 63))));
-    known
+    let hit := kind != nAccept() && c <= 255 && (if kind = nByte() then arg = c else setHas(m, k, arg, c) = 1);
+    let next := Bit.add(Bit.add(work, Bit.shl(ld(m, k, Bit.add(re, rxWords())), 3)), Bit.shl(Bit.shr(out, 6), 3));
+    let q2 := if hit then st(m, k, next, Bit.or(ld(m, k, next), Bit.shl(1, Bit.and(out, 63)))) else 0;
+    nfaFollow(m, k, re, never(), before, c, if kind = nAccept() then 1 else known, left)
 
 partial def nfaFollowAll(m: MutBytes, k: u64, re: u64, set: u64, i: u64, ctx: u64) : u64
   requires okMem(byteLen(m), k)
@@ -1927,7 +1952,7 @@ partial def nfaFollowAll(m: MutBytes, k: u64, re: u64, set: u64, i: u64, ctx: u6
   let w := Bit.shr(ld(m, k, Bit.add(set, Bit.shl(Bit.shr(i, 6), 3))), Bit.and(i, 63));
   if w = 0 then nfaFollowAll(m, k, re, set, Bit.shl(Bit.add(Bit.shr(i, 6), 1), 6), ctx) else
   if Bit.and(w, 1) = 0 then nfaFollowAll(m, k, re, set, Bit.add(i, 1), ctx) else
-  let a := nfaFollow(m, k, re, i, Bit.and(Bit.shr(ctx, 9), 3), Bit.and(ctx, 511), 0);
+  let a := nfaFollow(m, k, re, i, Bit.and(Bit.shr(ctx, 9), 3), Bit.and(ctx, 511), 0, 0);
   nfaFollowAll(m, k, re, set, Bit.add(i, 1), Bit.or(ctx, Bit.shl(a, 11)))
 
 partial def anySet(m: MutBytes, k: u64, p: u64, e: u64) : u64
@@ -2244,7 +2269,7 @@ partial def rxCompile(m: MutBytes, k: u64, s: u64) : u64
   let q2 := byteSet64(m, sRxEnd(), Bit.add(spanOff(s), spanLen(s)));
   let tree := rxParse(m, k, 0, 0, 0);
   let count := rxMeasure(m, k, tree, 8);
-  let q3 := if count > Bit.add(40000, Bit.shl(spanLen(s), 1)) then rxFail(m, k, lit("regular expression is too big")) else 0;
+  let q3 := if count > Bit.add(40000, Bit.shl(spanLen(s), 1)) then rxLimit(m, k, lit("regular expression is too big")) else 0;
   if byteGet64(m, sRxBad()) != 0 then 0 else
   let re := alloc(m, k, rxSize());
   let q4 := zeroWords(m, k, re, Bit.add(re, rxSize()), 0);
@@ -2266,7 +2291,7 @@ partial def rxCompile(m: MutBytes, k: u64, s: u64) : u64
   let words := Bit.shr(Bit.add(count, 63), 6);
   let r4 := st(m, k, Bit.add(re, rxNodes()), alloc(m, k, Bit.shl(count, 5)));
   let r5 := st(m, k, Bit.add(re, rxWords()), words);
-  let work := alloc(m, k, Bit.add(Bit.shl(words, 4), 32));
+  let work := alloc(m, k, Bit.add(Bit.shl(words, 4), Bit.shl(Bit.add(count, 4), 3)));
   let r6 := st(m, k, Bit.add(re, rxWork()), work);
   let accept := nfaNode(m, k, re, nAccept(), 0, 0, 0);
   let start := nfaBuild(m, k, re, tree, accept, never(), never());
@@ -2281,7 +2306,7 @@ partial def rxCompile(m: MutBytes, k: u64, s: u64) : u64
   let s2 := zeroWords(m, k, table, Bit.add(table, 256), 0);
   let s3 := zeroWords(m, k, work, Bit.add(work, Bit.shl(words, 4)), 0);
   let s4 := st(m, k, Bit.add(re, rxFirst()), table);
-  let s5 := firstWalk(m, k, re, start, table);
+  let s5 := firstWalk(m, k, re, start, table, 0);
   let s6 := st(m, k, re, Bit.or(Bit.or(ld(m, k, re), if plain then 1 else 0), if hasAssert(m, k, re, 0) then 2 else byteGet64(m, sLitLead())));
   re
 
@@ -2939,7 +2964,6 @@ def sTokVal() : u64 := 688
 def sTokPos() : u64 := 696
 def sSrcBase() : u64 := 704
 def sSynErr() : u64 := 712  -- message of the first syntax error, a span
-def sSynPos() : u64 := 720
 
 partial def textBlock(m: MutBytes, k: u64, text: Bytes) : u64
   requires okMem(byteLen(m), k)
@@ -2953,11 +2977,14 @@ partial def syntaxError(m: MutBytes, k: u64, text: Bytes) : u64
 :=
   -- Later tokens read as the end of the source, so the parser unwinds by itself.
   let q0 := if byteGet64(m, sSynErr()) != 0 then 0 else
-    (let q1 := byteSet64(m, sSynErr(), textBlock(m, k, text));
-     byteSet64(m, sSynPos(), byteGet64(m, sTokPos())));
+    byteSet64(m, sSynErr(), textBlock(m, k, text));
   let q2 := byteSet64(m, sTok(), tEof());
   let q3 := byteSet64(m, sSrcPos(), byteGet64(m, sSrcEnd()));
   0
+
+partial def tooMuch(m: MutBytes, k: u64, text: Bytes) : u64
+  requires okMem(byteLen(m), k)
+:= let q := if byteGet64(m, sSynErr()) = 0 then byteSet64(m, sTooMuch(), 1) else 0; syntaxError(m, k, text)
 
 partial def srcAt(m: MutBytes, k: u64, ahead: u64) : u64
   requires okMem(byteLen(m), k)
@@ -3177,7 +3204,7 @@ partial def next(m: MutBytes, k: u64) : u64
   let w0 := byteSet64(m, sTokPos(), p);
   let c := srcAt(m, k, 0);
   let d := srcAt(m, k, 1);
-  if c = 256 then byteSet64(m, sTok(), tEof())
+  if c = 256 || byteGet64(m, sOom()) != 0 then byteSet64(m, sTok(), tEof())
   else if isDigit(c) || (c = 46 && isDigit(d)) then
     let v := lexNumber(m, k, p, e);
     let w1 := byteSet64(m, sTokVal(), v);
@@ -3215,7 +3242,7 @@ partial def srcAfterSpace(m: MutBytes, k: u64) : u64
 -- Parser
 -- ---------------------------------------------------------------------------------------------
 
--- Tree nodes are [kind][a][b][c][d][source position].
+-- Tree nodes are [kind][a][b][c][d]. For expressions d holds the marks below.
 def nNum() : u64 := 1      -- a: IEEE bits
 def nStr() : u64 := 2      -- a: span
 def nRe() : u64 := 3       -- a: span of the pattern
@@ -3261,18 +3288,6 @@ def nSwitch() : u64 := 45  -- a: value, b: list of nCase
 def nCase() : u64 := 46    -- a: constant or 0 for default, b: statements, c: rest
 def nRule() : u64 := 47    -- a: pattern or 0, b: body or 0, c: rest, d: end of a range pattern
 
-partial def mk(m: MutBytes, k: u64, kind: u64, a: u64, b: u64, c: u64) : u64
-  requires okMem(byteLen(m), k)
-:=
-  let n := alloc(m, k, 48);
-  let q0 := st(m, k, n, kind);
-  let q1 := st(m, k, Bit.add(n, 8), a);
-  let q2 := st(m, k, Bit.add(n, 16), b);
-  let q3 := st(m, k, Bit.add(n, 24), c);
-  let q4 := st(m, k, Bit.add(n, 32), 0);
-  let q5 := st(m, k, Bit.add(n, 40), byteGet64(m, sTokPos()));
-  n
-
 partial def kindOf(m: MutBytes, k: u64, n: u64) : u64
   requires okMem(byteLen(m), k)
 := if n = 0 then 0 else byteGet64(m, Bit.and(n, k))
@@ -3288,6 +3303,85 @@ partial def partC(m: MutBytes, k: u64, n: u64) : u64
 partial def partD(m: MutBytes, k: u64, n: u64) : u64
   requires okMem(byteLen(m), k)
 := if n = 0 then 0 else byteGet64(m, Bit.and(Bit.add(n, 32), k))
+
+-- Marks of an expression.
+def mActs() : u64 := 1  -- can change a variable, field or stream that another operand refers to; in a list
+                        -- also when only a later element can
+def mWhole() : u64 := 2 -- printing its parts one at a time is not the same as evaluating all of them first
+def mFails() : u64 := 4 -- can change something or fail
+
+-- Marks of all elements of a list, or of an expression that is none.
+partial def marksOf(m: MutBytes, k: u64, n: u64, seen: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if n = 0 || seen = 7 then seen else
+  marksOf(m, k, if kindOf(m, k, n) = nList() then partB(m, k, n) else 0, Bit.or(seen, partD(m, k, n)))
+
+partial def isPlain(m: MutBytes, k: u64, n: u64) : bool
+  requires okMem(byteLen(m), k)
+:= kindOf(m, k, n) = nNum() && partA(m, k, n) < signBit() && intOf(partA(m, k, n)) < 65536
+
+partial def callMarks(f: u64) : u64 :=
+  if f = fnLength() || f = fnSubstr() || f = fnIndex() || f = fnLower() || f = fnUpper() || f = fnInt() then 0
+  else if f = fnSub() || f = fnGsub() || f = fnSplit() || f = fnMatch() || f = fnClose() then 7 else 6
+
+-- Marks of a node of kind t with these parts.
+partial def marks(m: MutBytes, k: u64, t: u64, a: u64, b: u64, c: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if t = nNum() || t = nStr() || t = nVar() || t > nList() then 0
+  else if t = nRe() then 2
+  else if t = nField() then (if isPlain(m, k, a) then 0 else Bit.or(6, marksOf(m, k, a, 0)))
+  else if t = nElem() then marksOf(m, k, b, 4)
+  else if t = nGroup() || t = nNeg() || t = nList() then marksOf(m, k, a, 0)
+  else if t = nPlus() || t = nNot() then marksOf(m, k, a, 2)
+  else if t = nIn() then marksOf(m, k, a, 6)
+  else if t = nBuiltin() then marksOf(m, k, b, callMarks(a))
+  else if t = nCmp() || t = nConcat() || t = nAnd() || t = nOr() || t = nArith() || t = nMatch() then
+    let own := if t = nCmp() || t = nConcat() then 0 else if t = nAnd() || t = nOr() then 2
+      else if t = nMatch() then (if kindOf(m, k, b) = nRe() || kindOf(m, k, b) = nStr() then 2 else 6)
+      else if c < 4 then 0 else if kindOf(m, k, b) = nNum() && partA(m, k, b) != 0 && partA(m, k, b) != signBit() then 4 else 6;
+    marksOf(m, k, b, marksOf(m, k, a, own))
+  else if t = nCond() then marksOf(m, k, c, marksOf(m, k, b, marksOf(m, k, a, 6)))
+  else 7
+
+partial def mk(m: MutBytes, k: u64, kind: u64, a: u64, b: u64, c: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let d := if byteGet64(m, sOom()) != 0 then 0 else marks(m, k, kind, a, b, c);
+  let n := alloc(m, k, 40);
+  let q0 := st(m, k, n, kind);
+  let q1 := st(m, k, Bit.add(n, 8), a);
+  let q2 := st(m, k, Bit.add(n, 16), b);
+  let q3 := st(m, k, Bit.add(n, 24), c);
+  let q4 := st(m, k, Bit.add(n, 32), d);
+  n
+
+partial def setPart(m: MutBytes, k: u64, n: u64, i: u64, v: u64) : u64
+  requires okMem(byteLen(m), k)
+:= let q := st(m, k, Bit.add(n, Bit.shl(Bit.and(i, 7), 3)), v); n
+
+-- The parser of expressions and the generator of their code are loops, so an expression may nest as
+-- deeply as it likes. When a part has to be done first, what follows it waits in a list:
+-- [step][a][b][c][d][next].
+def sLater() : u64 := 840
+
+partial def later(m: MutBytes, k: u64, step: u64, a: u64, b: u64, c: u64, d: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  let f := alloc(m, k, 48);
+  if byteGet64(m, sOom()) != 0 then byteSet64(m, sLater(), 0) else
+  let q0 := st(m, k, f, step);
+  let q1 := st(m, k, Bit.add(f, 8), a);
+  let q2 := st(m, k, Bit.add(f, 16), b);
+  let q3 := st(m, k, Bit.add(f, 24), c);
+  let q4 := st(m, k, Bit.add(f, 32), d);
+  let q5 := st(m, k, Bit.add(f, 40), byteGet64(m, sLater()));
+  byteSet64(m, sLater(), f)
+
+partial def dropLater(m: MutBytes, k: u64, f: u64) : u64
+  requires okMem(byteLen(m), k)
+:= let q := byteSet64(m, sLater(), ld(m, k, Bit.add(f, 40))); release(m, k, f)
 
 -- Symbols are [name][class][type][slot][next parameter][body][parameter count][entry]
 -- [first frame slot][frame end][defined][first parameter][activations].
@@ -3347,13 +3441,12 @@ def slotUser() : u64 := 540
 def slotNone() : u64 := 0
 def sSlotDown() : u64 := 800 -- last global slot handed out
 def sSlotUp() : u64 := 808   -- next free frame slot
-def sDepth() : u64 := 840    -- nesting of the expression or statement being parsed
 
 partial def newGlobal(m: MutBytes, k: u64, v: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let s := Bit.sub(byteGet64(m, sSlotDown()), 1);
-  let q0 := if s <= Bit.add(byteGet64(m, sSlotUp()), 64) then syntaxError(m, k, lit("program too large")) else 0;
+  let q0 := if s <= Bit.add(byteGet64(m, sSlotUp()), 64) then tooMuch(m, k, lit("program too large")) else 0;
   let q1 := byteSet64(m, sSlotDown(), s);
   let q2 := byteSet64(m, Bit.and(s, 65535) * 8, v);
   s
@@ -3422,6 +3515,7 @@ def rulePostfix() : u64 := 3 -- ++ -- and assignments to an operand
 def ruleOperand() : u64 := 4
 def ruleList() : u64 := 5    -- comma-separated expressions
 def ruleGetline() : u64 := 6 -- what follows "getline"; x: the command of "cmd | getline", or 0
+def ruleDone() : u64 := 7
 
 -- True when "getline" follows the current token "|".
 partial def pipesToGetline(m: MutBytes, k: u64) : bool
@@ -3582,108 +3676,161 @@ partial def closeCall(m: MutBytes, k: u64, what: u64, v: u64, args: u64) : u64
   let q3 := if what = openBuiltin() && (v = fnSub() || v = fnGsub()) then noteUse(m, k, 4) else 0;
   node
 
--- Sets the depth of the syntax tree being built to d. Parsing it and generating code for it are
--- recursive, and the stack is 8 MB. Each part of a chain like "a + b + c" counts 1, a level of nesting 5.
-partial def setDepth(m: MutBytes, k: u64, d: u64) : u64
+-- Finishes an operand that began with one of open* once its sub-expressions are parsed.
+partial def closeOperand(m: MutBytes, k: u64, what: u64, v: u64, list: u64, flags: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let q := if d > 2000 then syntaxError(m, k, lit("program nests too deeply")) else 0;
-  byteSet64(m, sDepth(), d)
+  if what = openParen() then closeParen(m, k, list, flags)
+  else if what = openIndex() then (let q := expect(m, k, 93); mk(m, k, nElem(), v, single(m, k, list), 0))
+  else closeCall(m, k, what, v, list)
 
--- All expression rules in one function, since only a function may recurse into itself.
+-- The last element of list n that acts, `best` if none does.
+partial def lastActing(m: MutBytes, k: u64, n: u64, best: u64) : u64
+  requires okMem(byteLen(m), k)
+:= if n = 0 then best else lastActing(m, k, partB(m, k, n), if Bit.and(partD(m, k, n), mActs()) != 0 then n else best)
+
+partial def markActing(m: MutBytes, k: u64, n: u64, last: u64) : u64
+  requires okMem(byteLen(m), k)
+:=
+  if last = 0 then 0 else
+  let q := setPart(m, k, n, 4, Bit.or(partD(m, k, n), mActs()));
+  markActing(m, k, partB(m, k, n), if n = last then 0 else last)
+
+-- What follows a part of an expression, see `later`; the comments tell a, b and c.
+def afterTest() : u64 := 1     -- maybe "?"; c: flags
+def afterYes() : u64 := 2      -- ":"; a: condition, c: flags
+def afterNo() : u64 := 3       -- a: condition, b: value if it is true
+def afterLeft() : u64 := 4     -- maybe an operator; a: lowest level to take, c: flags
+def afterRight() : u64 := 5    -- a: 16 * left operand + lowest level to take, b: operator, c: flags
+def afterSign() : u64 := 6     -- a: "!", "+" or "-"
+def afterBase() : u64 := 7     -- maybe "^"; c: flags
+def afterPower() : u64 := 8    -- a: base
+def afterStep() : u64 := 9     -- a: 1 for "++", 2 for "--"
+def afterOperand() : u64 := 10 -- maybe "++", "--" or an assignment; c: flags
+def afterValue() : u64 := 11   -- a: variable assigned to, b: operator
+def afterDollar() : u64 := 12
+def afterItems() : u64 := 13   -- the closing token; a: one of open*, b: what it opened, c: flags
+def afterItem() : u64 := 14    -- maybe ","; a: first element of the list, b: last one, c: flags
+def afterTarget() : u64 := 15  -- of getline; a: command or 0
+def afterFile() : u64 := 16    -- a: target of getline
+
+-- All expression rules in one function, since only a function may call itself. x is what the rule says,
+-- the parsed part for ruleDone.
 partial def expr(m: MutBytes, k: u64, rule: u64, x: u64, flags: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  if rule = ruleTernary() then
-    let depth := byteGet64(m, sDepth());
-    let d0 := setDepth(m, k, Bit.add(depth, 5));
-    let a := expr(m, k, ruleBinary(), 1, flags);
-    let isCond := byteGet64(m, sTok()) = 63;
-    let d1 := byteSet64(m, sDepth(), if isCond then Bit.sub(byteGet64(m, sDepth()), 3) else depth);
-    if !isCond then a else
-    let q0 := nextNl(m, k);
-    let b := expr(m, k, ruleTernary(), 0, Bit.and(flags, 3));
-    let q1 := expectNl(m, k, 58);
-    let c := expr(m, k, ruleTernary(), 0, Bit.and(flags, 3));
-    let d2 := byteSet64(m, sDepth(), depth);
-    mk(m, k, nCond(), a, b, c)
+  let t := byteGet64(m, sTok());
+  if rule = ruleDone() then
+    let f := byteGet64(m, sLater());
+    if f = 0 then x else
+    let step := ld(m, k, f);
+    let a := ld(m, k, Bit.add(f, 8));
+    let b := ld(m, k, Bit.add(f, 16));
+    let c := ld(m, k, Bit.add(f, 24));
+    let q0 := dropLater(m, k, f);
+    if step = afterTest() then
+      if t != 63 then expr(m, k, ruleDone(), x, 0) else
+      let q1 := nextNl(m, k);
+      let q2 := later(m, k, afterYes(), x, 0, Bit.and(c, 3), 0);
+      expr(m, k, ruleTernary(), 0, Bit.and(c, 3))
+    else if step = afterYes() then
+      let q3 := expectNl(m, k, 58);
+      let q4 := later(m, k, afterNo(), a, x, 0, 0);
+      expr(m, k, ruleTernary(), 0, c)
+    else if step = afterNo() then expr(m, k, ruleDone(), mk(m, k, nCond(), a, b, x), 0)
+    else if step = afterLeft() then
+      if x = 0 then expr(m, k, ruleDone(), 0, 0) else expr(m, k, ruleBinary(), Bit.add(Bit.shl(x, 4), a), c)
+    else if step = afterRight() then
+      expr(m, k, ruleBinary(), Bit.add(Bit.shl(mkBinary(m, k, b, Bit.shr(a, 4), x), 4), Bit.and(a, 15)), c)
+    else if step = afterSign() then
+      expr(m, k, ruleDone(), mk(m, k, if a = 33 then nNot() else if a = 45 then nNeg() else nPlus(), x, 0, 0), 0)
+    else if step = afterBase() then
+      if t != 94 then expr(m, k, ruleDone(), x, 0) else
+      let q5 := next(m, k);
+      let q6 := later(m, k, afterPower(), x, 0, 0, 0);
+      expr(m, k, ruleUnary(), 0, c)
+    else if step = afterPower() then expr(m, k, ruleDone(), mk(m, k, nArith(), a, x, 6), 0)
+    else if step = afterStep() then
+      let q7 := noteStore(m, k, x);
+      expr(m, k, ruleDone(), mk(m, k, nPre(), x, 0, a), 0)
+    else if step = afterOperand() then
+      let w := postfix(m, k, x, c);
+      if w != 0 || byteGet64(m, sSynErr()) != 0 then expr(m, k, ruleDone(), w, 0) else
+      let q8 := later(m, k, afterValue(), x, byteGet64(m, sAssign()), 0, 0);
+      expr(m, k, ruleTernary(), 0, Bit.and(c, 3))
+    else if step = afterValue() then expr(m, k, ruleDone(), mk(m, k, nAssign(), a, x, b), 0)
+    else if step = afterDollar() then expr(m, k, ruleDone(), mk(m, k, nField(), x, 0, 0), 0)
+    else if step = afterItems() then expr(m, k, ruleDone(), closeOperand(m, k, a, b, x, c), 0)
+    else if step = afterItem() then
+      let node := mk(m, k, nList(), x, 0, 0);
+      let q9 := if b = 0 then 0 else setPart(m, k, b, 2, node);
+      let first := if b = 0 then node else a;
+      if t = 44 then
+        let r0 := nextNl(m, k);
+        let r1 := later(m, k, afterItem(), first, node, c, 0);
+        expr(m, k, ruleTernary(), 0, c)
+      else
+        let r2 := if byteGet64(m, sOom()) != 0 then 0 else markActing(m, k, first, lastActing(m, k, first, 0));
+        expr(m, k, ruleDone(), first, 0)
+    else if step = afterTarget() then
+      let r3 := noteUse(m, k, if x = 0 || kindOf(m, k, x) = nField() then 5 else 1);
+      if a != 0 then expr(m, k, ruleDone(), mk(m, k, nGetline(), 2, x, a), 0)
+      else if t != 60 then expr(m, k, ruleDone(), mk(m, k, nGetline(), 0, x, 0), 0)
+      else
+        let r4 := next(m, k);
+        let r5 := later(m, k, afterFile(), x, 0, 0, 0);
+        expr(m, k, rulePostfix(), 0, 4)
+    else expr(m, k, ruleDone(), mk(m, k, nGetline(), 1, a, x), 0)
+  else if rule = ruleTernary() then
+    let s0 := later(m, k, afterTest(), 0, 0, flags, 0);
+    expr(m, k, ruleBinary(), 1, flags)
   else if rule = ruleBinary() then
-    if x < 16 then
-      (let first := expr(m, k, ruleUnary(), 0, flags);
-       if first = 0 then 0 else expr(m, k, ruleBinary(), Bit.add(Bit.shl(first, 4), x), flags))
-    else
-    let left := Bit.shr(x, 4);
-    let min := Bit.and(x, 15);
+    if x < 16 then (let s1 := later(m, k, afterLeft(), x, 0, flags, 0); expr(m, k, ruleUnary(), 0, flags)) else
     let op := infix(m, k, flags);
     let level := Bit.shr(op, 10);
-    if op = 0 || level < min then left else
-    let d3 := setDepth(m, k, Bit.add(byteGet64(m, sDepth()), 1));
-    let node := if level = 3 then inTail(m, k, left)
-      else if op = 5136 then (let q2 := next(m, k); let q3 := next(m, k); expr(m, k, ruleGetline(), left, flags))
-      else
-        let q4 := if level = 6 then 0 else if level < 3 then nextNl(m, k) else next(m, k);
-        mkBinary(m, k, op, left, expr(m, k, ruleBinary(), Bit.add(level, 1), flags));
-    expr(m, k, ruleBinary(), Bit.add(Bit.shl(node, 4), min), flags)
+    if op = 0 || level < Bit.and(x, 15) then expr(m, k, ruleDone(), Bit.shr(x, 4), 0)
+    else if level = 3 then expr(m, k, ruleBinary(), Bit.add(Bit.shl(inTail(m, k, Bit.shr(x, 4)), 4), Bit.and(x, 15)), flags)
+    else if op = 5136 then
+      let s2 := next(m, k);
+      let s3 := next(m, k);
+      let s4 := later(m, k, afterLeft(), Bit.and(x, 15), 0, flags, 0);
+      expr(m, k, ruleGetline(), Bit.shr(x, 4), flags)
+    else
+      let s5 := if level = 6 then 0 else if level < 3 then nextNl(m, k) else next(m, k);
+      let s6 := later(m, k, afterRight(), x, op, flags, 0);
+      expr(m, k, ruleBinary(), Bit.add(level, 1), flags)
   else if rule = ruleUnary() then
-    let t := byteGet64(m, sTok());
     if t = 33 || t = 45 || t = 43 then
-      let q5 := next(m, k);
-      let d4 := setDepth(m, k, Bit.add(byteGet64(m, sDepth()), 1));
-      mk(m, k, if t = 33 then nNot() else if t = 45 then nNeg() else nPlus(), expr(m, k, ruleUnary(), 0, flags), 0, 0)
-    else
-      let base := expr(m, k, rulePostfix(), 0, flags);
-      if byteGet64(m, sTok()) != 94 then base else
-      let q6 := next(m, k);
-      let d5 := setDepth(m, k, Bit.add(byteGet64(m, sDepth()), 1));
-      mk(m, k, nArith(), base, expr(m, k, ruleUnary(), 0, flags), 6)
+      let s7 := next(m, k);
+      let s8 := later(m, k, afterSign(), t, 0, 0, 0);
+      expr(m, k, ruleUnary(), 0, flags)
+    else (let s9 := later(m, k, afterBase(), 0, 0, flags, 0); expr(m, k, rulePostfix(), 0, flags))
   else if rule = rulePostfix() then
-    let t := byteGet64(m, sTok());
     if t = tIncr() || t = tDecr() then
-      let q7 := next(m, k);
-      let v := expr(m, k, ruleOperand(), 0, flags);
-      let q8 := noteStore(m, k, v);
-      mk(m, k, nPre(), v, 0, if t = tIncr() then 1 else 2)
-    else
-      let v := expr(m, k, ruleOperand(), 0, flags);
-      let w := postfix(m, k, v, flags);
-      if w != 0 || byteGet64(m, sSynErr()) != 0 then w else
-      let op := byteGet64(m, sAssign());
-      mk(m, k, nAssign(), v, expr(m, k, ruleTernary(), 0, Bit.and(flags, 3)), op)
+      let u0 := next(m, k);
+      let u1 := later(m, k, afterStep(), if t = tIncr() then 1 else 2, 0, 0, 0);
+      expr(m, k, ruleOperand(), 0, flags)
+    else (let u2 := later(m, k, afterOperand(), 0, 0, flags, 0); expr(m, k, ruleOperand(), 0, flags))
   else if rule = ruleOperand() then
     let leaf := operand(m, k);
     let what := byteGet64(m, sOpen());
     let v := byteGet64(m, sOpenVal());
-    let t := byteGet64(m, sTok());
-    if leaf != 0 then leaf
+    let u := byteGet64(m, sTok());
+    if leaf != 0 then expr(m, k, ruleDone(), leaf, 0)
     else if what = openField() then
-      let r := if t = 45 || t = 43 || t = 33 then ruleUnary() else if t = tIncr() || t = tDecr() then rulePostfix() else ruleOperand();
-      mk(m, k, nField(), expr(m, k, r, 0, 4), 0, 0)
+      let u3 := later(m, k, afterDollar(), 0, 0, 0, 0);
+      expr(m, k, if u = 45 || u = 43 || u = 33 then ruleUnary() else if u = tIncr() || u = tDecr() then rulePostfix() else ruleOperand(), 0, 4)
     else if what = openGetline() then expr(m, k, ruleGetline(), 0, flags)
     else if what = openUnary() then expr(m, k, ruleUnary(), 0, flags)
-    else if what = openNothing() then 0
-    else
-      let list := if t = 41 && (what = openCall() || what = openBuiltin()) then 0 else expr(m, k, ruleList(), 0, 0);
-      if what = openParen() then closeParen(m, k, list, flags)
-      else if what = openIndex() then (let q9 := expect(m, k, 93); mk(m, k, nElem(), v, single(m, k, list), 0))
-      else closeCall(m, k, what, v, list)
+    else if what = openNothing() then expr(m, k, ruleDone(), 0, 0)
+    else if u = 41 && (what = openCall() || what = openBuiltin()) then expr(m, k, ruleDone(), closeOperand(m, k, what, v, 0, flags), 0)
+    else (let u4 := later(m, k, afterItems(), what, v, flags, 0); expr(m, k, ruleList(), 0, 0))
   else if rule = ruleList() then
-    let first := expr(m, k, ruleTernary(), 0, flags);
-    if byteGet64(m, sTok()) != 44 then mk(m, k, nList(), first, 0, 0) else
-    let r0 := nextNl(m, k);
-    let depth := byteGet64(m, sDepth());
-    let d6 := setDepth(m, k, Bit.add(depth, 1));
-    let rest := expr(m, k, ruleList(), 0, flags);
-    let d7 := byteSet64(m, sDepth(), depth);
-    mk(m, k, nList(), first, rest, 0)
+    let u5 := later(m, k, afterItem(), 0, 0, flags, 0);
+    expr(m, k, ruleTernary(), 0, flags)
   else
-    let t := byteGet64(m, sTok());
-    let target := if t = 36 || t = tName() then expr(m, k, ruleOperand(), 0, 4) else 0;
-    let r1 := noteUse(m, k, if target = 0 || kindOf(m, k, target) = nField() then 5 else 1);
-    if x != 0 then mk(m, k, nGetline(), 2, target, x)
-    else if byteGet64(m, sTok()) != 60 then mk(m, k, nGetline(), 0, target, 0)
-    else
-      let r2 := next(m, k);
-      mk(m, k, nGetline(), 1, target, expr(m, k, rulePostfix(), 0, 4))
+    let u6 := later(m, k, afterTarget(), x, 0, 0, 0);
+    if t = 36 || t = tName() then expr(m, k, ruleOperand(), 0, 4) else expr(m, k, ruleDone(), 0, 0)
 
 -- ---------------------------------------------------------------------------------------------
 -- Statements and rules
@@ -3786,10 +3933,6 @@ partial def forInHead(m: MutBytes, k: u64) : u64
     let q6 := next(m, k);
     0
 
-partial def setPart(m: MutBytes, k: u64, n: u64, i: u64, v: u64) : u64
-  requires okMem(byteLen(m), k)
-:= let q := st(m, k, Bit.add(n, Bit.shl(Bit.and(i, 7), 3)), v); n
-
 partial def forHead(m: MutBytes, k: u64) : u64
   requires okMem(byteLen(m), k)
 :=
@@ -3824,76 +3967,73 @@ partial def caseHead(m: MutBytes, k: u64) : u64
   mk(m, k, nCase(), value, 0, 0)
 
 def stmtOne() : u64 := 0
-def stmtList() : u64 := 1  -- statements up to "}" or, in a switch, the next label
-def stmtCases() : u64 := 2
-def stmtMore() : u64 := 3  -- the same as stmtList, added to the nSeq whose address * 4 is added to this
+def stmtMore() : u64 := 1  -- statements up to "}" or the next label, to follow nSeq or nCase x
+def stmtCases() : u64 := 2 -- labels with their statements up to "}", to follow nCase x
 
-partial def stmt(m: MutBytes, k: u64, rule: u64) : u64
+-- Unlike expressions, statements nest on the stack, of which there may be 8 MB with up to 2 MB of them
+-- taken by the arguments and the environment. Neither this function nor genStmt, which is never deeper,
+-- needs more than 800 bytes a level.
+def maxDepth() : u64 := 6000
+
+partial def stmt(m: MutBytes, k: u64, rule: u64, x: u64, depth: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let t := byteGet64(m, sTok());
-  if Bit.and(rule, 3) = stmtMore() then
+  if depth > maxDepth() then tooMuch(m, k, lit("program nests too deeply"))
+  else if rule = stmtMore() then
     if t = 125 || t = tEof() || t = tCase() || t = tDefault() then 0 else
-    let one := stmt(m, k, stmtOne());
-    if one = 0 then stmt(m, k, rule) else
+    let one := stmt(m, k, stmtOne(), 0, depth + 1);
+    if one = 0 then stmt(m, k, stmtMore(), x, depth) else
     let node := mk(m, k, nSeq(), one, 0, 0);
-    let q0 := setPart(m, k, Bit.shr(rule, 2), 2, node);
-    stmt(m, k, Bit.add(Bit.shl(node, 2), stmtMore()))
-  else if rule = stmtList() then
-    let head := mk(m, k, nSeq(), 0, 0, 0);
-    let q0 := stmt(m, k, Bit.add(Bit.shl(head, 2), stmtMore()));
-    partB(m, k, head)
+    let q0 := setPart(m, k, x, 2, node);
+    stmt(m, k, stmtMore(), node, depth)
   else if rule = stmtCases() then
     let head := caseHead(m, k);
     if head = 0 then 0 else
-    let q0 := setPart(m, k, head, 2, stmt(m, k, stmtList()));
-    setPart(m, k, head, 3, stmt(m, k, stmtCases()))
-  else if t = 59 || t = 10 then (let q1 := skipSeparators(m, k); 0)
+    let q1 := setPart(m, k, x, 3, head);
+    let q2 := stmt(m, k, stmtMore(), head, depth + 1);
+    stmt(m, k, stmtCases(), head, depth)
+  else if t = 59 || t = 10 then (let q3 := skipSeparators(m, k); 0)
   else if t = 123 then
-    let depth := byteGet64(m, sDepth());
-    let d0 := setDepth(m, k, Bit.add(depth, 5));
-    let q2 := next(m, k);
-    let q3 := skipSeparators(m, k);
-    let body := stmt(m, k, stmtList());
-    let q4 := expect(m, k, 125);
+    let head := mk(m, k, nSeq(), 0, 0, 0);
+    let q4 := next(m, k);
     let q5 := skipSeparators(m, k);
-    let d1 := byteSet64(m, sDepth(), depth);
-    body
+    let q6 := stmt(m, k, stmtMore(), head, depth + 1);
+    let q7 := expect(m, k, 125);
+    let q8 := skipSeparators(m, k);
+    partB(m, k, head)
   else if t = tIf() then
     let c := condition(m, k);
-    let q6 := skipNl(m, k);
-    let yes := stmt(m, k, stmtOne());
+    let q9 := skipNl(m, k);
+    let yes := stmt(m, k, stmtOne(), 0, depth + 1);
     if byteGet64(m, sTok()) != tElse() then mk(m, k, nIf(), c, yes, 0) else
-    let q7 := nextNl(m, k);
-    let depth := byteGet64(m, sDepth());
-    let d2 := setDepth(m, k, Bit.add(depth, 1));
-    let no := stmt(m, k, stmtOne());
-    let d3 := byteSet64(m, sDepth(), depth);
-    mk(m, k, nIf(), c, yes, no)
+    let r0 := nextNl(m, k);
+    mk(m, k, nIf(), c, yes, stmt(m, k, stmtOne(), 0, depth + 1))
   else if t = tWhile() then
     let c := condition(m, k);
-    let q8 := if byteGet64(m, sTok()) = 10 then skipNl(m, k) else 0;
-    mk(m, k, nWhile(), c, stmt(m, k, stmtOne()), 0)
+    let r1 := if byteGet64(m, sTok()) = 10 then skipNl(m, k) else 0;
+    mk(m, k, nWhile(), c, stmt(m, k, stmtOne(), 0, depth + 1), 0)
   else if t = tDo() then
-    let q9 := nextNl(m, k);
-    let body := stmt(m, k, stmtOne());
+    let r2 := nextNl(m, k);
+    let body := stmt(m, k, stmtOne(), 0, depth + 1);
     if byteGet64(m, sTok()) != tWhile() then syntaxError(m, k, lit("syntax error: do without while")) else
     finish(m, k, mk(m, k, nDo(), body, condition(m, k), 0))
   else if t = tFor() then
-    let r0 := next(m, k);
-    let r1 := expect(m, k, 40);
+    let r3 := next(m, k);
+    let r4 := expect(m, k, 40);
     let each := forInHead(m, k);
     let head := if each != 0 then each else forHead(m, k);
-    let r2 := skipNl(m, k);
-    setPart(m, k, head, if each != 0 then 3 else 4, stmt(m, k, stmtOne()))
+    let r5 := skipNl(m, k);
+    setPart(m, k, head, if each != 0 then 3 else 4, stmt(m, k, stmtOne(), 0, depth + 1))
   else if t = tSwitch() then
     let v := condition(m, k);
-    let r3 := skipNl(m, k);
-    let r4 := expect(m, k, 123);
-    let cases := stmt(m, k, stmtCases());
-    let r5 := expect(m, k, 125);
-    let r6 := skipSeparators(m, k);
-    mk(m, k, nSwitch(), v, cases, 0)
+    let r6 := skipNl(m, k);
+    let r7 := expect(m, k, 123);
+    let head := mk(m, k, nCase(), 0, 0, 0);
+    let r8 := stmt(m, k, stmtCases(), head, depth + 1);
+    let r9 := expect(m, k, 125);
+    let s0 := skipSeparators(m, k);
+    mk(m, k, nSwitch(), v, partC(m, k, head), 0)
   else finish(m, k, simpleStmt(m, k))
 
 -- "{ ... }" of a rule or function: its statements wrapped so that an empty body is not 0.
@@ -3901,7 +4041,7 @@ partial def block(m: MutBytes, k: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let q0 := if byteGet64(m, sTok()) != 123 then syntaxError(m, k, lit("syntax error")) else 0;
-  mk(m, k, nSeq(), stmt(m, k, stmtOne()), 0, 0)
+  mk(m, k, nSeq(), stmt(m, k, stmtOne(), 0, 0), 0, 0)
 
 -- Appends node to a list linked through part i whose first element is in the word at `first`
 -- and last in the word after it.
@@ -4069,7 +4209,9 @@ partial def emit(m: MutBytes, k: u64, op: u64, x: u64, a: u64, b: u64, c: u64) :
 :=
   let i := byteGet64(m, sCode());
   let w := Bit.or(Bit.or(op, Bit.shl(Bit.and(x, 255), 8)), Bit.or(Bit.shl(Bit.and(a, 65535), 16), Bit.or(Bit.shl(Bit.and(b, 65535), 32), Bit.shl(c, 48))));
-  let q0 := if i >= 65530 then syntaxError(m, k, lit("program too large")) else byteSet64(m, sCode(), i + 1);
+  -- 0 ends a chain of jumps.
+  if i >= 65530 then tooMuch(m, k, lit("program too large")) else
+  let q0 := byteSet64(m, sCode(), i + 1);
   let q1 := st(m, k, Bit.add(codeBase(), Bit.shl(i, 3)), w);
   i
 
@@ -4087,17 +4229,6 @@ partial def here(m: MutBytes, k: u64) : u64
   requires okMem(byteLen(m), k)
 := byteGet64(m, sCode())
 
--- Joins two chains by appending b to the end of a.
-partial def join(m: MutBytes, k: u64, a: u64, b: u64) : u64
-  requires okMem(byteLen(m), k)
-:=
-  if a = 0 then b else if b = 0 then a else
-  let p := Bit.add(codeBase(), Bit.shl(a, 3));
-  let w := ld(m, k, p);
-  let link := Bit.and(Bit.shr(w, 16), 65535);
-  let q := if link = 0 then st(m, k, p, Bit.or(w, Bit.shl(b, 16))) else join(m, k, link, b);
-  a
-
 partial def temps(m: MutBytes, k: u64, n: u64) : u64
   requires okMem(byteLen(m), k)
 :=
@@ -4105,7 +4236,7 @@ partial def temps(m: MutBytes, k: u64, n: u64) : u64
   let e := Bit.add(t, n);
   let q0 := byteSet64(m, sTemp(), e);
   let q1 := if e > byteGet64(m, sTempTop()) then byteSet64(m, sTempTop(), e) else 0;
-  let q2 := if Bit.add(e, 64) >= byteGet64(m, sSlotDown()) then syntaxError(m, k, lit("program too large")) else 0;
+  let q2 := if Bit.add(e, 64) >= byteGet64(m, sSlotDown()) then tooMuch(m, k, lit("program too large")) else 0;
   t
 
 partial def temp(m: MutBytes, k: u64) : u64
@@ -4172,37 +4303,33 @@ partial def arraySlot(m: MutBytes, k: u64, y: u64) : u64
   let q := useAs(m, k, y, tyArray());
   slotOf(m, k, y)
 
--- True if evaluating n can change a variable, field or stream another operand may refer to.
-partial def hasEffects(m: MutBytes, k: u64, n: u64) : bool
+partial def acts(m: MutBytes, k: u64, n: u64) : bool
   requires okMem(byteLen(m), k)
-:=
-  let t := kindOf(m, k, n);
-  if n = 0 || (t >= nNum() && t <= nVar()) then false
-  else if t = nAssign() || t = nPre() || t = nPost() || t = nCall() || t = nGetline() then true
-  else if t = nBuiltin() then
-    let f := partA(m, k, n);
-    f = fnSub() || f = fnGsub() || f = fnSplit() || f = fnMatch() || f = fnClose() || hasEffects(m, k, partB(m, k, n))
-  else if t = nField() || t = nGroup() || t = nNeg() || t = nPlus() || t = nNot() || t = nIn() then hasEffects(m, k, partA(m, k, n))
-  else if t = nElem() then hasEffects(m, k, partB(m, k, n))
-  else hasEffects(m, k, partA(m, k, n)) || hasEffects(m, k, partB(m, k, n)) || (t = nCond() && hasEffects(m, k, partC(m, k, n)))
+:= Bit.and(partD(m, k, n), mActs()) != 0
 
--- True if n mentions symbol y, or could change it indirectly.
-partial def mentions(m: MutBytes, k: u64, n: u64, y: u64) : bool
+-- True if n mentions symbol y, or could change it indirectly, or nests more than 100 deep on its right.
+partial def mentions(m: MutBytes, k: u64, n: u64, y: u64, depth: u64) : bool
   requires okMem(byteLen(m), k)
 :=
   let t := kindOf(m, k, n);
+  let a := partA(m, k, n);
+  let b := partB(m, k, n);
+  let below := Bit.add(depth, 1);
   if n = 0 || t = nNum() || t = nStr() || t = nRe() then false
-  else if t = nVar() then partA(m, k, n) = y
-  else if t = nCall() || t = nGetline() || t = nBuiltin() then true
-  else if t = nElem() then partA(m, k, n) = y || mentions(m, k, partB(m, k, n), y)
-  else if t = nIn() || t = nField() || t = nGroup() || t = nNeg() || t = nPlus() || t = nNot() || t = nPre() || t = nPost() then mentions(m, k, partA(m, k, n), y)
-  else mentions(m, k, partA(m, k, n), y) || mentions(m, k, partB(m, k, n), y) || (t = nCond() && mentions(m, k, partC(m, k, n), y))
+  else if t = nVar() then a = y
+  else if t = nCall() || t = nGetline() || t = nBuiltin() || depth > 100 then true
+  else if t = nElem() then a = y || mentions(m, k, b, y, below)
+  else if t = nIn() || t = nField() || t = nGroup() || t = nNeg() || t = nPlus() || t = nNot() || t = nPre() || t = nPost() then mentions(m, k, a, y, depth)
+  else if t = nList() then (if mentions(m, k, a, y, below) then true else mentions(m, k, b, y, depth))
+  else if t = nCond() && mentions(m, k, partC(m, k, n), y, below) then true
+  else if mentions(m, k, b, y, below) then true
+  else mentions(m, k, a, y, depth)
 
 -- For y = y e1 e2 ...: true if the tree is a concatenation chain starting with y alone.
 partial def appendsTo(m: MutBytes, k: u64, n: u64, y: u64) : bool
   requires okMem(byteLen(m), k)
 :=
-  if kindOf(m, k, n) != nConcat() || mentions(m, k, partB(m, k, n), y) then false else
+  if kindOf(m, k, n) != nConcat() || mentions(m, k, partB(m, k, n), y, 0) then false else
   let l := partA(m, k, n);
   if kindOf(m, k, l) = nVar() then partA(m, k, l) = y else appendsTo(m, k, l, y)
 
@@ -4219,7 +4346,7 @@ partial def snapIf(m: MutBytes, k: u64, slot: u64, n: u64, later: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let t := kindOf(m, k, n);
-  if t = nNum() || t = nStr() || !hasEffects(m, k, later) then slot else
+  if t = nNum() || t = nStr() || !acts(m, k, later) then slot else
   let c := temp(m, k);
   let q0 := makesTmp(m, k);
   let q1 := emit(m, k, oSnap(), 0, c, slot, 0);
@@ -4229,9 +4356,10 @@ partial def newest(m: MutBytes, k: u64, op: u64, x: u64, b: u64, c: u64) : u64
   requires okMem(byteLen(m), k)
 := let t := temp(m, k); let q := emit(m, k, op, x, t, b, c); t
 
-partial def listLen(m: MutBytes, k: u64, n: u64) : u64
+-- `count` plus the length of list n.
+partial def listLen(m: MutBytes, k: u64, n: u64, count: u64) : u64
   requires okMem(byteLen(m), k)
-:= if n = 0 then 0 else Bit.add(1, listLen(m, k, partB(m, k, n)))
+:= if n = 0 then count else listLen(m, k, partB(m, k, n), Bit.add(count, 1))
 
 partial def nth(m: MutBytes, k: u64, list: u64, i: u64) : u64
   requires okMem(byteLen(m), k)
@@ -4245,10 +4373,6 @@ partial def stripGroup(m: MutBytes, k: u64, n: u64) : u64
   requires okMem(byteLen(m), k)
 := if kindOf(m, k, n) = nGroup() then stripGroup(m, k, partA(m, k, n)) else n
 
-partial def isPlain(m: MutBytes, k: u64, n: u64) : bool
-  requires okMem(byteLen(m), k)
-:= kindOf(m, k, n) = nNum() && partA(m, k, n) < signBit() && intOf(partA(m, k, n)) < 65536
-
 -- What `gen` is asked for.
 def gValue() : u64 := 0  -- the slot holding n's value; x: slot to prefer for a computed number or 0,
                          -- never() when n is ++, -- or an assignment whose value is not used
@@ -4258,6 +4382,7 @@ def gFalse() : u64 := 3  -- jumps taken when n is false
 def gRegex() : u64 := 4  -- the slot holding n as a regex
 def gArgs() : u64 := 5   -- list n in consecutive temporaries from x; bits 16 up of x: the parameters
 def gAppend() : u64 := 6 -- appends the operands after the first of concatenation chain n to slot x
+def gDone() : u64 := 7   -- nothing: x is the result, for what waits for it, see `later`
 
 -- minimum + 16 * maximum number of arguments
 partial def arity(f: u64) : u64 :=
@@ -4265,7 +4390,7 @@ partial def arity(f: u64) : u64 :=
   else if f = fnRand() then 0
   else if f = fnSubstr() || f = fnSplit() || f = fnSub() || f = fnGsub() then 50
   else if f = fnIndex() || f = fnMatch() || f = fnAtan2() || f = fnLshift() || f = fnRshift() then 34
-  else if f = fnSprintf() then 4001
+  else if f = fnSprintf() then 1048561 -- 1 to 65535
   else if f = fnClose() then 33
   else if f = fnAnd() || f = fnOr() || f = fnXor() then 34
  
@@ -4302,9 +4427,10 @@ partial def builtinOp(m: MutBytes, k: u64, f: u64, count: u64, a: u64, b: u64, c
 partial def argCount(m: MutBytes, k: u64, f: u64, list: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let n := listLen(m, k, list);
+  let n := listLen(m, k, list, 0);
   let lim := arity(f);
   let q := if n < Bit.and(lim, 15) then syntaxError(m, k, lit("syntax error: too few arguments")) else
+    if n > 65535 then tooMuch(m, k, lit("program too large")) else
     if n > Bit.shr(lim, 4) then syntaxError(m, k, lit("syntax error: too many arguments")) else 0;
   n
 
@@ -4411,7 +4537,7 @@ partial def updatePlace(m: MutBytes, k: u64, n: u64, key: u64, rhs: u64, used: b
 partial def substitute(m: MutBytes, k: u64, n: u64, re: u64, repl: u64, key: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let given := if listLen(m, k, partB(m, k, n)) = 3 then stripGroup(m, k, nth(m, k, partB(m, k, n), 2)) else 0;
+  let given := if listLen(m, k, partB(m, k, n), 0) = 3 then stripGroup(m, k, nth(m, k, partB(m, k, n), 2)) else 0;
   let place := if given = 0 then mk(m, k, nField(), mk(m, k, nNum(), 0, 0, 0), 0, 0) else given;
   let known := given = 0 || isLvalue(m, k, given);
   let text := if known then readPlace(m, k, place, key) else key;
@@ -4448,8 +4574,8 @@ partial def child(m: MutBytes, k: u64, n: u64, i: u64) : u64
   else if t = nGetline() then (if i = 0 then partC(m, k, n) else if i = 1 then inner(m, k, b) else 0)
   else if t = nElem() then (if i = 0 then b else 0)
   else if t = nBuiltin() then
-    let x := if i >= listLen(m, k, b) then 0 else nth(m, k, b, i);
-    if a = fnSplit() then (if i = 1 && listLen(m, k, b) = 3 then nth(m, k, b, 2) else if i = 0 then x else 0)
+    let x := if i >= listLen(m, k, b, 0) then 0 else nth(m, k, b, i);
+    if a = fnSplit() then (if i = 1 && listLen(m, k, b, 0) = 3 then nth(m, k, b, 2) else if i = 0 then x else 0)
     else if (a = fnSub() || a = fnGsub()) && i = 2 then (if x = 0 || isLvalue(m, k, x) then inner(m, k, x) else x)
     else if a = fnLength() && kindOf(m, k, x) = nVar() && ld(m, k, Bit.add(partA(m, k, x), yType())) = tyArray() then 0
     else x
@@ -4561,7 +4687,7 @@ partial def preferred(m: MutBytes, k: u64, n: u64, i: u64) : u64
 partial def openArgs(m: MutBytes, k: u64, n: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let count := listLen(m, k, partB(m, k, n));
+  let count := listLen(m, k, partB(m, k, n), 0);
   if kindOf(m, k, n) = nCall() then
     (if !callable(m, k, partA(m, k, n), count) then 0
      else Bit.or(Bit.shl(ld(m, k, Bit.add(partA(m, k, n), yParams())), 16), temps(m, k, count)))
@@ -4570,16 +4696,17 @@ partial def openArgs(m: MutBytes, k: u64, n: u64) : u64
 partial def closeArgs(m: MutBytes, k: u64, n: u64, at: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let count := listLen(m, k, partB(m, k, n));
+  let count := listLen(m, k, partB(m, k, n), 0);
   let first := Bit.and(at, 65535);
   let q := makesTmp(m, k);
-  if kindOf(m, k, n) = nCall() then newest(m, k, oCall(), count, first, constNum(m, k, partA(m, k, n)))
+  if kindOf(m, k, n) = nCall() && count > 255 then tooMuch(m, k, lit("function called with more than 255 arguments"))
+  else if kindOf(m, k, n) = nCall() then newest(m, k, oCall(), count, first, constNum(m, k, partA(m, k, n)))
   else newest(m, k, oFormat(), 0, first, count)
 
 -- Evaluates one argument's leftovers: a private copy when later arguments have side effects.
 partial def closeArg(m: MutBytes, k: u64, slot: u64, later: u64) : u64
   requires okMem(byteLen(m), k)
-:= if hasEffects(m, k, later) then (let q := makesTmp(m, k); emit(m, k, oSnap(), 0, slot, slot, 0)) else 0
+:= if acts(m, k, later) then (let q := makesTmp(m, k); emit(m, k, oSnap(), 0, slot, slot, 0)) else 0
 
 partial def isArrayParam(m: MutBytes, k: u64, param: u64) : bool
   requires okMem(byteLen(m), k)
@@ -4608,77 +4735,132 @@ partial def leaf(m: MutBytes, k: u64, n: u64) : u64
   else if t = nNeg() && kindOf(m, k, a) = nNum() then constNum(m, k, Bit.xor(partA(m, k, a), signBit()))
   else 0
 
--- Code generation for expressions; one function because only a function may recurse into itself.
+-- What follows the code for a part of node a; b is the x of `gen`, c and d as below.
+def genArg() : u64 := 1
+def genFront() : u64 := 2  -- the operands to append before the last one are done
+def genPiece() : u64 := 3
+def genInto() : u64 := 4
+def genRegex() : u64 := 5
+def genBoth() : u64 := 6   -- the first condition of two that take the same jump; c: mode
+def genOther() : u64 := 7  -- the first of two that do not; c: mode
+def genAfter() : u64 := 8  -- c: chain of jumps to here
+def genLeft() : u64 := 9   -- left side of a test; c: mode
+def genRight() : u64 := 10 -- d: slot of the left side
+def genTruth() : u64 := 11 -- c: mode
+def genNo() : u64 := 12    -- the condition of a ? b : c
+def genYes() : u64 := 13   -- the value if it is true; c: chain of jumps to the other
+def genElse() : u64 := 14  -- c: jump to here
+def genChain() : u64 := 15
+def genSlot() : u64 := 16
+def genCall() : u64 := 17
+def genFirst() : u64 := 18 -- operand 0
+def genSecond() : u64 := 19 -- c: slot of operand 0
+def genThird() : u64 := 20 -- d: slot of operand 1
+
+-- Code generation for expressions; one function because only a function may call itself.
 partial def gen(m: MutBytes, k: u64, mode: u64, n: u64, x: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  let t := kindOf(m, k, n);
-  let a := partA(m, k, n);
-  let b := partB(m, k, n);
-  if n = 0 then (if mode = gTrue() || mode = gFalse() then x else 0)
+  let f := if mode = gDone() then byteGet64(m, sLater()) else 0;
+  let node := if mode = gDone() then ld(m, k, Bit.add(f, 8)) else n;
+  let t := kindOf(m, k, node);
+  let a := partA(m, k, node);
+  let b := partB(m, k, node);
+  if mode = gDone() then
+    if f = 0 then x else
+    let step := ld(m, k, f);
+    let to := ld(m, k, Bit.add(f, 16));
+    let c := ld(m, k, Bit.add(f, 24));
+    let d := ld(m, k, Bit.add(f, 32));
+    let want := if c = gTrue() then 1 else 0;
+    let q0 := dropLater(m, k, f);
+    if step = genFirst() then
+      let c0 := child(m, k, node, 0);
+      let c1 := child(m, k, node, 1);
+      let v := snapIf(m, k, snapIf(m, k, typedOperand(m, k, node, 0, x), c0, c1), c0, child(m, k, node, 2));
+      let q1 := later(m, k, genSecond(), node, to, v, 0);
+      gen(m, k, if isRegexChild(m, k, node, 1) then gRegex() else gValue(), c1, 0)
+    else if step = genSecond() then
+      let c2 := child(m, k, node, 2);
+      let v := snapIf(m, k, typedOperand(m, k, node, 1, x), child(m, k, node, 1), c2);
+      let q2 := later(m, k, genThird(), node, to, c, v);
+      gen(m, k, gValue(), c2, 0)
+    else if step = genThird() then gen(m, k, gDone(), 0, finish1(m, k, node, to, c, d, x))
+    else if step = genInto() then
+      let q3 := if x = to then 0 else emit(m, k, oRef(), 0, to, x, 0);
+      gen(m, k, gDone(), 0, to)
+    else if step = genArg() then
+      let q4 := closeArg(m, k, Bit.and(to, 65535), b);
+      gen(m, k, gArgs(), b, nextArg(m, k, to))
+    else if step = genLeft() then
+      let v := snapIf(m, k, typedOperand(m, k, node, 0, x), a, b);
+      let q5 := later(m, k, genRight(), node, to, c, v);
+      gen(m, k, if t = nCmp() then gValue() else gRegex(), b, 0)
+    else if step = genRight() then
+      let v := typedOperand(m, k, node, 1, x);
+      let o := partC(m, k, node);
+      gen(m, k, gDone(), 0, if t = nCmp() then emit(m, k, oJcmp(), if want = 1 then o else Bit.xor(o, 15), to, d, v)
+        else emit(m, k, oJmatch(), Bit.xor(o, want), to, d, v))
+    else if step = genBoth() then gen(m, k, c, b, x)
+    else if step = genOther() then (let q6 := later(m, k, genAfter(), 0, 0, x, 0); gen(m, k, c, b, to))
+    else if step = genAfter() then (let q7 := patchHere(m, k, c); gen(m, k, gDone(), 0, x))
+    else if step = genTruth() then gen(m, k, gDone(), 0, emit(m, k, oJbool(), want, to, x, 0))
+    else if step = genNo() then (let q8 := later(m, k, genYes(), node, to, x, 0); gen(m, k, gInto(), b, to))
+    else if step = genYes() then
+      let q9 := later(m, k, genElse(), 0, to, emit(m, k, oJump(), 0, 0, 0, 0), 0);
+      let r0 := patchHere(m, k, c);
+      gen(m, k, gInto(), partC(m, k, node), to)
+    else if step = genElse() then (let r1 := patchHere(m, k, c); gen(m, k, gDone(), 0, to))
+    else if step = genChain() then gen(m, k, gDone(), 0, chainValue(m, k, x))
+    else if step = genSlot() then gen(m, k, gDone(), 0, to)
+    else if step = genCall() then gen(m, k, gDone(), 0, closeArgs(m, k, node, to))
+    else if step = genRegex() then gen(m, k, gDone(), 0, newest(m, k, oRegex(), 0, x, 0))
+    else if step = genFront() then (let r2 := later(m, k, genPiece(), 0, to, 0, 0); gen(m, k, gValue(), b, 0))
+    else (let r3 := emit(m, k, oAppend(), 0, to, x, 0); gen(m, k, gDone(), 0, 0))
+  else if n = 0 then gen(m, k, gDone(), 0, if mode = gTrue() || mode = gFalse() then x else 0)
   else if mode = gArgs() then
     let slot := Bit.and(x, 65535);
-    let q0 := if isArrayParam(m, k, Bit.shr(x, 16)) then emit(m, k, oArray(), 0, slot, arrayArg(m, k, a), 0)
-      else (let q1 := gen(m, k, gInto(), a, slot); closeArg(m, k, slot, b));
-    gen(m, k, gArgs(), b, nextArg(m, k, x))
+    if isArrayParam(m, k, Bit.shr(x, 16)) then
+      let r4 := emit(m, k, oArray(), 0, slot, arrayArg(m, k, a), 0);
+      gen(m, k, gArgs(), b, nextArg(m, k, x))
+    else (let r5 := later(m, k, genArg(), n, x, 0, 0); gen(m, k, gInto(), a, slot))
   else if mode = gAppend() then
-    let q := if kindOf(m, k, a) = nConcat() then gen(m, k, gAppend(), a, x) else 0;
-    emit(m, k, oAppend(), 0, x, gen(m, k, gValue(), b, 0), 0)
+    if kindOf(m, k, a) = nConcat() then (let r6 := later(m, k, genFront(), n, x, 0, 0); gen(m, k, gAppend(), a, x))
+    else (let r7 := later(m, k, genPiece(), 0, x, 0, 0); gen(m, k, gValue(), b, 0))
   else if t = nGroup() then gen(m, k, mode, a, x)
-  else if mode = gInto() then
-    let s := gen(m, k, gValue(), n, x);
-    if s = x then x else (let q := emit(m, k, oRef(), 0, x, s, 0); x)
+  else if t = nCond() && (mode = gInto() || mode = gValue()) then
+    let r8 := later(m, k, genNo(), n, if mode = gInto() then x else temp(m, k), 0, 0);
+    gen(m, k, gFalse(), a, 0)
+  else if mode = gInto() then (let r9 := later(m, k, genInto(), 0, x, 0, 0); gen(m, k, gValue(), n, x))
   else if mode = gRegex() then
-    if t = nRe() || t = nStr() then constRegex(m, k, a) else newest(m, k, oRegex(), 0, gen(m, k, gValue(), n, 0), 0)
-  else if (mode = gTrue() || mode = gFalse()) && (t = nNot() || t = nOr() || t = nAnd()) then
-    let yes := if mode = gTrue() then gFalse() else gTrue();
-    if t = nNot() then gen(m, k, yes, a, x)
-    else if (t = nOr()) = (mode = gTrue()) then gen(m, k, mode, b, gen(m, k, mode, a, x))
-    else
-      let skip := gen(m, k, yes, a, 0);
-      let out := gen(m, k, mode, b, x);
-      let q := patchHere(m, k, skip);
-      out
+    if t = nRe() || t = nStr() then gen(m, k, gDone(), 0, constRegex(m, k, a))
+    else (let s0 := later(m, k, genRegex(), 0, 0, 0, 0); gen(m, k, gValue(), n, 0))
   else if mode = gTrue() || mode = gFalse() then
-    let want := if mode = gTrue() then 1 else 0;
-    if t = nCmp() || t = nMatch() then
-      let l := snapIf(m, k, typedOperand(m, k, n, 0, gen(m, k, gValue(), a, 0)), a, b);
-      let r := typedOperand(m, k, n, 1, gen(m, k, if t = nCmp() then gValue() else gRegex(), b, 0));
-      if t = nCmp() then emit(m, k, oJcmp(), if want = 1 then partC(m, k, n) else Bit.xor(partC(m, k, n), 15), x, l, r)
-      else emit(m, k, oJmatch(), Bit.xor(partC(m, k, n), want), x, l, r)
-    else if t = nRe() then emit(m, k, oJmatch(), want, x, newest(m, k, oField(), 0, 0, 0), constRegex(m, k, a))
-    else emit(m, k, oJbool(), want, x, gen(m, k, gValue(), n, 0), 0)
-  else if t = nCond() then
-    let no := gen(m, k, gFalse(), a, 0);
-    let to := temp(m, k);
-    let q0 := gen(m, k, gInto(), b, to);
-    let j := emit(m, k, oJump(), 0, 0, 0, 0);
-    let q1 := patchHere(m, k, no);
-    let q2 := gen(m, k, gInto(), partC(m, k, n), to);
-    let q3 := patchHere(m, k, j);
-    to
-  else if t = nOr() || t = nAnd() then chainValue(m, k, gen(m, k, gFalse(), n, 0))
+    let not := if mode = gTrue() then gFalse() else gTrue();
+    if t = nNot() then gen(m, k, not, a, x)
+    else if (t = nOr() && mode = gTrue()) || (t = nAnd() && mode = gFalse()) then
+      let s1 := later(m, k, genBoth(), n, 0, mode, 0);
+      gen(m, k, mode, a, x)
+    else if t = nOr() || t = nAnd() then (let s2 := later(m, k, genOther(), n, x, mode, 0); gen(m, k, not, a, 0))
+    else if t = nCmp() || t = nMatch() then (let s3 := later(m, k, genLeft(), n, x, mode, 0); gen(m, k, gValue(), a, 0))
+    else if t = nRe() then
+      gen(m, k, gDone(), 0, emit(m, k, oJmatch(), if mode = gTrue() then 1 else 0, x, newest(m, k, oField(), 0, 0, 0), constRegex(m, k, a)))
+    else (let s4 := later(m, k, genTruth(), 0, x, mode, 0); gen(m, k, gValue(), n, 0))
+  else if t = nOr() || t = nAnd() then (let s5 := later(m, k, genChain(), 0, 0, 0, 0); gen(m, k, gFalse(), n, 0))
   else if isAppend(m, k, n) then
     let s := scalarSlot(m, k, partA(m, k, a));
-    let q := gen(m, k, gAppend(), b, s);
-    s
+    let s6 := later(m, k, genSlot(), 0, s, 0, 0);
+    gen(m, k, gAppend(), b, s)
   else if t = nCall() || (t = nBuiltin() && a = fnSprintf()) then
     let at := openArgs(m, k, n);
-    if byteGet64(m, sSynErr()) != 0 then 0 else
-    let q0 := gen(m, k, gArgs(), b, at);
-    closeArgs(m, k, n, at)
+    if byteGet64(m, sSynErr()) != 0 then gen(m, k, gDone(), 0, 0) else
+    let s7 := later(m, k, genCall(), n, at, 0, 0);
+    gen(m, k, gArgs(), b, at)
   else
     let done := leaf(m, k, n);
-    if done != 0 then done else
-    let c0 := child(m, k, n, 0);
-    let c1 := child(m, k, n, 1);
-    let c2 := child(m, k, n, 2);
-    let r := typedOperand(m, k, n, 0, gen(m, k, if isRegexChild(m, k, n, 0) then gRegex() else gValue(), c0, preferred(m, k, n, 0)));
-    let r1 := snapIf(m, k, snapIf(m, k, r, c0, c1), c0, c2);
-    let s := typedOperand(m, k, n, 1, gen(m, k, if isRegexChild(m, k, n, 1) then gRegex() else gValue(), c1, preferred(m, k, n, 1)));
-    let s1 := snapIf(m, k, s, c1, c2);
-    let z := gen(m, k, gValue(), c2, preferred(m, k, n, 2));
-    finish1(m, k, n, x, r1, s1, z)
+    if done != 0 then gen(m, k, gDone(), 0, done) else
+    let s8 := later(m, k, genFirst(), n, x, 0, 0);
+    gen(m, k, if isRegexChild(m, k, n, 0) then gRegex() else gValue(), child(m, k, n, 0), preferred(m, k, n, 0))
 
 -- ---------------------------------------------------------------------------------------------
 -- Code for statements and rules
@@ -4692,25 +4874,6 @@ partial def settle(m: MutBytes, k: u64, base: u64) : u64
   if byteGet64(m, sMakesTmp()) = 0 then 0 else
   let q1 := byteSet64(m, sMakesTmp(), 0);
   emit(m, k, oReset(), 0, 0, 0, 0)
-
--- True when printing the operands one at a time cannot be told from evaluating all of them first:
--- none has side effects or can fail.
-partial def isSimple(m: MutBytes, k: u64, n: u64) : bool
-  requires okMem(byteLen(m), k)
-:=
-  let t := kindOf(m, k, n);
-  let a := partA(m, k, n);
-  let b := partB(m, k, n);
-  if n = 0 || t = nNum() || t = nStr() || t = nVar() then true
-  else if t = nField() then isPlain(m, k, a)
-  else if t = nElem() then isSimple(m, k, b)
-  else if t = nArith() then
-    isSimple(m, k, a) && isSimple(m, k, b) && (partC(m, k, n) < 4 || (kindOf(m, k, b) = nNum() && truth(m, k, partA(m, k, b)) = 1))
-  else if t = nConcat() || t = nList() || t = nCmp() then isSimple(m, k, a) && isSimple(m, k, b)
-  else if t = nGroup() || t = nNeg() then isSimple(m, k, a)
-  else if t = nBuiltin() then
-    (a = fnLength() || a = fnSubstr() || a = fnIndex() || a = fnLower() || a = fnUpper() || a = fnInt()) && isSimple(m, k, b)
-  else false
 
 -- Prints the value in slot v and what x says after it. If v was just fetched from a field and nothing
 -- else can jump here, the instruction that fetches it prints it as well.
@@ -4738,8 +4901,8 @@ partial def genOutput(m: MutBytes, k: u64, n: u64) : u64
   let list := partA(m, k, n);
   let kind := partB(m, k, n);
   let isF := partD(m, k, n) = 1;
-  let early := isF || kind != 0 || !isSimple(m, k, list);
-  let count := listLen(m, k, list);
+  let early := isF || kind != 0 || Bit.and(marksOf(m, k, list, 0), mWhole()) != 0;
+  let count := listLen(m, k, list, 0);
   let at := if early && list != 0 then temps(m, k, count) else 0;
   let q0 := if at = 0 then 0 else gen(m, k, gArgs(), list, at);
   let text := if isF then (let q1 := makesTmp(m, k); newest(m, k, oFormat(), 0, at, count)) else 0;
@@ -4971,77 +5134,58 @@ partial def genFuncs(m: MutBytes, k: u64, f: u64) : u64
   genFuncs(m, k, ld(m, k, Bit.add(f, yNext())))
 
 -- An untyped parameter given an array is an array, and so is an untyped variable given to an array
--- parameter. Returns 1 if the arguments `n` taught something new.
-partial def typeArgs(m: MutBytes, k: u64, param: u64, n: u64) : u64
+-- parameter. Returns 1 if the arguments `n` taught something new, else `news`.
+partial def typeArgs(m: MutBytes, k: u64, param: u64, n: u64, news: u64) : u64
   requires okMem(byteLen(m), k)
 :=
-  if n = 0 || param = 0 then 0 else
+  if n = 0 || param = 0 then news else
   let a := partA(m, k, n);
   let y := if kindOf(m, k, a) = nVar() then partA(m, k, a) else 0;
   let tp := ld(m, k, Bit.add(param, yType()));
   let ty := if y = 0 then 0 else ld(m, k, Bit.add(y, yType()));
-  let news := y != 0 && ((tp = tyArray() && ty = 0) || (ty = tyArray() && tp = 0));
-  let q := if news then Bit.add(useAs(m, k, param, tyArray()), useAs(m, k, y, tyArray())) else 0;
-  let rest := typeArgs(m, k, ld(m, k, Bit.add(param, yNext())), partB(m, k, n));
-  if news then 1 else rest
+  let new := y != 0 && ((tp = tyArray() && ty = 0) || (ty = tyArray() && tp = 0));
+  let q := if new then Bit.add(useAs(m, k, param, tyArray()), useAs(m, k, y, tyArray())) else 0;
+  typeArgs(m, k, ld(m, k, Bit.add(param, yNext())), partB(m, k, n), if new then 1 else news)
 
 partial def typeCalls(m: MutBytes, k: u64, list: u64, news: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if list = 0 then (if news = 0 then 0 else typeCalls(m, k, byteGet64(m, sCalls()), 0)) else
   let call := partA(m, k, list);
-  let one := typeArgs(m, k, ld(m, k, Bit.add(partA(m, k, call), yParams())), partB(m, k, call));
+  let one := typeArgs(m, k, ld(m, k, Bit.add(partA(m, k, call), yParams())), partB(m, k, call), 0);
   typeCalls(m, k, partB(m, k, list), Bit.or(news, one))
-
--- True if evaluating n changes nothing and cannot fail.
-partial def isHarmless(m: MutBytes, k: u64, n: u64) : bool
-  requires okMem(byteLen(m), k)
-:=
-  let t := kindOf(m, k, n);
-  let a := partA(m, k, n);
-  let b := partB(m, k, n);
-  if n = 0 || t = nNum() || t = nStr() || t = nVar() || t = nRe() then true
-  else if t = nField() then isPlain(m, k, a)
-  else if t = nMatch() then isHarmless(m, k, a) && (kindOf(m, k, b) = nRe() || kindOf(m, k, b) = nStr())
-  else if t = nCmp() || t = nConcat() || t = nAnd() || t = nOr() || t = nList() || (t = nArith() && partC(m, k, n) < 4) then
-    isHarmless(m, k, a) && isHarmless(m, k, b)
-  else if t = nGroup() || t = nNeg() || t = nPlus() || t = nNot() then isHarmless(m, k, a)
-  else if t = nBuiltin() then
-    (a = fnLength() || a = fnSubstr() || a = fnIndex() || a = fnLower() || a = fnUpper() || a = fnInt()) && isHarmless(m, k, b)
-  else false
 
 partial def regexLiteral(m: MutBytes, k: u64, slot: u64) : u64
   requires okMem(byteLen(m), k)
 := let re := byteGet64(m, Bit.and(slot, 65535) * 8); if re = 0 || re = tagUninit() then 0 else ld(m, k, Bit.add(re, rxLit()))
 
--- Text a record must contain for condition n to be true, or 0 if none is known. Evaluating n on a
--- record without it must do nothing else: whatever runs before the test for it has to be harmless.
-partial def neededText(m: MutBytes, k: u64, n: u64) : u64
+-- Text a record must contain for condition n and what follows it to be true, or 0 if none is known; `rest`
+-- is the answer for what follows. Evaluating n on a record without the text must do nothing else, so
+-- whatever runs before the test for it may not act or fail.
+partial def neededText(m: MutBytes, k: u64, n: u64, rest: u64, depth: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   let t := kindOf(m, k, n);
   let a := partA(m, k, n);
   let b := partB(m, k, n);
   let tb := kindOf(m, k, b);
-  if n = 0 then 0
-  else if t = nGroup() then neededText(m, k, a)
-  else if t = nRe() then regexLiteral(m, k, constRegex(m, k, a))
-  else if t = nMatch() then
-    (if partC(m, k, n) = 0 && kindOf(m, k, a) = nField() && isPlain(m, k, partA(m, k, a)) && (tb = nRe() || tb = nStr()) then
-       regexLiteral(m, k, constRegex(m, k, partA(m, k, b))) else 0)
-  else if t = nCmp() then
-    (if partC(m, k, n) = 2 && kindOf(m, k, a) = nField() && isPlain(m, k, partA(m, k, a)) && tb = nStr() then partA(m, k, b) else 0)
-  else if t = nAnd() then
-    let x := neededText(m, k, a);
-    if x != 0 then x else if isHarmless(m, k, a) then neededText(m, k, b) else 0
-  else 0
+  if n = 0 || depth > 100 then 0
+  else if t = nGroup() then neededText(m, k, a, rest, depth)
+  else if t = nAnd() then neededText(m, k, a, neededText(m, k, b, rest, depth + 1), depth)
+  else
+  let ofField := (t = nMatch() || t = nCmp()) && kindOf(m, k, a) = nField() && isPlain(m, k, partA(m, k, a)) && (tb = nRe() || tb = nStr());
+  let here := if t = nRe() then regexLiteral(m, k, constRegex(m, k, a))
+    else if !ofField then 0
+    else if t = nCmp() then (if tb = nStr() && partC(m, k, n) = 2 then partA(m, k, b) else 0)
+    else if partC(m, k, n) = 0 then regexLiteral(m, k, constRegex(m, k, partA(m, k, b))) else 0;
+  if here != 0 then here else if Bit.and(marksOf(m, k, n, 0), mFails()) = 0 then rest else 0
 
 -- The text needed by every rule from n on; `have` is what the rules before need.
 partial def commonText(m: MutBytes, k: u64, n: u64, have: u64) : u64
   requires okMem(byteLen(m), k)
 :=
   if n = 0 then have else
-  let s := if partD(m, k, n) != 0 then 0 else neededText(m, k, partA(m, k, n));
+  let s := if partD(m, k, n) != 0 then 0 else neededText(m, k, partA(m, k, n), 0, 0);
   if spanLen(s) = 0 || (have != 0 && !sameName(m, k, s, have)) then 0 else commonText(m, k, partC(m, k, n), s)
 
 -- True if the instructions from p to e look at the current record.
@@ -6784,7 +6928,6 @@ partial def slowOp(m: MutBytes, k: u64, pc: u64, w: u64) : u64
     let q := plainOp(m, k, w);
     Bit.add(pc, 8)
 
-
 -- ---------------------------------------------------------------------------------------------
 -- The operations most programs spend their time in
 -- ---------------------------------------------------------------------------------------------
@@ -7527,7 +7670,7 @@ def sIoErr() : u64 := 1264  -- 1 after a failed write, 2 after a failed read: th
 def sTty() : u64 := 1272     -- 1 when stdout is a terminal
 def sOpened() : u64 := 1288  -- what openFile opened
 def sParked() : u64 := 1296  -- 1 once an output stream has been parked
-def sBadOpt() : u64 := 1280  -- message about the command line, a span
+def sBadOpt() : u64 := 1280  -- message about the command line, a span; 1 to 3: see `launch`
 
 def inputSize() : u64 := 131072
 def outputSize() : u64 := 65536
@@ -7653,7 +7796,7 @@ partial def compile(m: MutBytes, k: u64) : u64
   let q2 := byteSet64(m, sSrcEnd(), Bit.add(spanOff(s), spanLen(s)));
   let q3 := next(m, k);
   let q4 := program(m, k);
-  let q5 := if byteGet64(m, sSynErr()) = 0 then genProgram(m, k) else 0;
+  let q5 := if byteGet64(m, sSynErr()) = 0 && byteGet64(m, sOom()) = 0 then genProgram(m, k) else 0;
   let q6 := byteSet64(m, sPc(), codeBase() + 8);
   if byteGet64(m, sSynErr()) = 0 then 1 else 0
 
@@ -8289,14 +8432,14 @@ partial def drive(mem: ByteBuf, k: u64) : u64 uses [Io] :=
 -- Command line
 -- ---------------------------------------------------------------------------------------------
 
-def maxProgram() : u64 := 1048576
+def maxProgram() : u64 := 4194304
 
 -- Reads a program file to the end of the program text.
 partial def readProgram(mem: ByteBuf, fd: u64) : ByteBuf uses [Io] :=
   let prog := word(byteBufBytes(mem), sProg());
   let lo := Bit.add(spanOff(prog), spanLen(prog));
   let hi := Bit.add(spanOff(prog), maxProgram());
-  if lo >= hi || hi > byteBufLen(mem) then setWord(mem, sBadOpt(), 1) else
+  if lo >= hi || hi > byteBufLen(mem) then setWord(mem, sBadOpt(), 3) else
   let n := readSome(fd, byteBufMut(mem, lo, hi));
   if n = 0 || n = never() then mem else readProgram(setWord(mem, sProg(), Bit.add(prog, n)), fd)
 
@@ -8438,7 +8581,9 @@ partial def launch(k: u64) : u64 uses [Cli, Io] :=
   let opened := options(mem, k, 1, 0);
   let bad := word(byteBufBytes(opened), sBadOpt());
   if bad = 2 then (let q2 := writeSome(1, lit("fawk (Fire) 1.0\n")); discard(opened))
-  else if bad = 1 then (let q3 := complain(opened, lit("cannot read program file"), 0); 2)
+  else if bad = 1 || bad = 3 then
+    let q3 := complain(opened, if bad = 1 then lit("cannot read program file") else lit("error: program too large"), 0);
+    2
   else if bad != 0 then (let q4 := complain(opened, lit("error"), bad); 1)
   else if !okMem(byteBufLen(opened), k) then (let gone := discard(opened); 2) else
   let ok := compile(byteBufMutBytes(opened), k);
@@ -8446,8 +8591,9 @@ partial def launch(k: u64) : u64 uses [Cli, Io] :=
   if word(byteBufBytes(opened), sOom()) = 1 then (let gone := discard(opened); launch(k * 2 + 1))
   else if ok = 0 then
     let what := word(byteBufBytes(opened), sSynErr());
-    let q5 := complain(opened, lit("syntax error"), what);
-    1
+    let tooMuch := word(byteBufBytes(opened), sTooMuch());
+    let q5 := complain(opened, if tooMuch = 1 then lit("error") else lit("syntax error"), what);
+    if tooMuch = 1 then 2 else 1
   else
   -- ARGV, ENVIRON and the values of -v are at most 2 MB each on the systems there are.
   let ready := withRoom(environ(withRoom(operands(opened, first, first), 4194304)), 8388608);

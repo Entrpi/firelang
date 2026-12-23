@@ -63,6 +63,95 @@ def few_files():
     resource.setrlimit(resource.RLIMIT_NOFILE, (40, 40))
 
 
+# Everything that a program can nest or chain: its text at depth n, a depth that has to work, and what it
+# prints then. GNU awk takes about 5000 to 10000 levels, chains of any length, and fewer statements.
+NESTING = {
+    '$': (lambda n: 'BEGIN { print ' + '$' * n + '1 }', 20000, ''),
+    'unary minus': (lambda n: 'BEGIN { print ' + '- ' * n + '1 }', 20000, '1'),
+    'unary plus': (lambda n: 'BEGIN { print ' + '+ ' * n + '1 }', 20000, '1'),
+    '!': (lambda n: 'BEGIN { print ' + '!' * n + '1 }', 20000, '1'),
+    '$ and -': (lambda n: 'BEGIN { print ' + '$-' * n + '0 }', 9000, ''),
+    '$ and ++': (lambda n: 'BEGIN { print ' + '$++' * n + 'x }', 9000, '4500'),
+    'parentheses': (lambda n: 'BEGIN { print ' + '(' * n + '1' + ')' * n + ' }', 20000, '1'),
+    'parentheses and +': (lambda n: 'BEGIN { print ' + '(1 + ' * n + '1' + ')' * n + ' }', 20000, '20001'),
+    'parentheses and !': (lambda n: 'BEGIN { print ' + '!(' * n + '1' + ')' * n + ' }', 20000, '1'),
+    'parentheses after print >': (lambda n: 'BEGIN { print 1 > ' + '(' * n + '"/dev/stdout"' + ')' * n + ' }', 20000, '1'),
+    '?: in the third part': (lambda n: 'BEGIN { print ' + '0 ? 0 : ' * n + '1 }', 9000, '1'),
+    '?: in the second part': (lambda n: 'BEGIN { print (' + '1 ? ' * n + '1' + ' : 0' * n + ') }', 9000, '1'),
+    '?: in the first part': (lambda n: 'BEGIN { print ' + '(' * n + '1' + ' ? 1 : 0)' * n + ' }', 9000, '1'),
+    'concatenation': (lambda n: 'BEGIN { x = 7; y = x ' + 'x ' * n + '; print length(y) }', 20000, '20001'),
+    'a chain of +': (lambda n: 'BEGIN { x = 1; print 0 ' + '+ x ' * n + '}', 20000, '20000'),
+    'a chain of -': (lambda n: 'BEGIN { x = 1; print 0 ' + '- x ' * n + '}', 20000, '-20000'),
+    'a chain of *': (lambda n: 'BEGIN { x = 1; print 3 ' + '* x ' * n + '}', 20000, '3'),
+    'a chain of ^': (lambda n: 'BEGIN { x = 1; print ' + 'x ^ ' * n + '2 }', 9000, '1'),
+    '^ and -': (lambda n: 'BEGIN { print ' + '1 ^ -' * n + '1 }', 9000, '1'),
+    'a chain of &&': (lambda n: 'BEGIN { x = 1; print ' + 'x && ' * n + '3 }', 20000, '1'),
+    'a chain of ||': (lambda n: 'BEGIN { print ' + 'x || ' * n + '3 }', 20000, '1'),
+    '&& and ||': (lambda n: 'BEGIN { x = 1; print ' + 'x && 0 || ' * n + '3 }', 9000, '1'),
+    '&& in parentheses': (lambda n: 'BEGIN { x = 1; print ' + 'x && (' * n + '3' + ')' * n + ' }', 9000, '1'),
+    '&& in a pattern': (lambda n: '/a/ && ' * n + '/b/ { m++ } END { print NR, m + 0 }', 9000, '0 0'),
+    'a chain of ~': (lambda n: 'BEGIN { x = 1; print 1 ' + '~ x ' * n + '}', 9000, '1'),
+    'a chain of in': (lambda n: 'BEGIN { a[1]; print 1 ' + 'in a ' * n + '}', 9000, '1'),
+    'assignment': (lambda n: 'BEGIN { print ' + 'x = ' * n + '1 }', 9000, '1'),
+    'assignment with +=': (lambda n: 'BEGIN { print ' + 'x += ' * n + '0 }', 9000, '0'),
+    'assignment to fields': (lambda n: 'BEGIN { ' + '$1 = ' * n + '1; print $1 }', 9000, '1'),
+    'subscripts in subscripts': (lambda n: 'BEGIN { a[""] = 5; print ' + 'a[' * n + '1' + ']' * n + ' }', 9000, '5'),
+    'fields and subscripts': (lambda n: 'BEGIN { print ' + '$a[' * n + '1' + ']' * n + ' }', 9000, ''),
+    'calls in arguments': (lambda n: 'function f(x) { return x + 1 } BEGIN { print ' + 'f(' * n + '1' + ')' * n + ' }', 9000, '9001'),
+    'length, int, substr': (lambda n: 'BEGIN { print ' + 'length(int(substr(' * n + '1234' + ', 2)))' * n + ' }', 9000, '1'),
+    'sprintf': (lambda n: 'BEGIN { print ' + 'sprintf("%d",' * n + '1' + ')' * n + ' }', 9000, '1'),
+    'getline': (lambda n: 'BEGIN { print ' + '(getline x < ' * n + '"/no such file"' + ')' * n + ' }', 9000, '-1'),
+    'operands of print': (lambda n: 'BEGIN { ORS = ""; print 1' + ', x' * n + ' }', 20000, '1' + ' ' * 20000),
+    'arguments of printf': (lambda n: 'BEGIN { printf "%s"' + ', 1' * n + ' }', 20000, '1'),
+    'arguments of sprintf': (lambda n: 'BEGIN { print sprintf("%s"' + ', 1' * n + ') }', 20000, '1'),
+    'parts of a subscript': (lambda n: 'BEGIN { a[1' + ', 1' * n + ']; for (k in a) print length(k) }', 9000, '18001'),
+    'blocks': (lambda n: 'BEGIN ' + '{' * n + ' print 1 ' + '}' * n, 2900, '1'),
+    'if': (lambda n: 'BEGIN { ' + 'if (1) ' * n + 'print 1 }', 5900, '1'),
+    'if with blocks': (lambda n: 'BEGIN { ' + 'if (1) { ' * n + 'print 1 ' + '} ' * n + '}', 1900, '1'),
+    'if and else': (lambda n: 'BEGIN { ' + 'if (1) ' * n + 'print 1; ' + 'else x = 1; ' * n + '}', 5900, '1'),
+    'else if': (lambda n: 'BEGIN { ' + 'if (0) x = 1; else ' * n + 'print 1 }', 5900, '1'),
+    'while': (lambda n: 'BEGIN { ' + 'while (0) ' * n + 'x = 1; print 1 }', 5900, '1'),
+    'do': (lambda n: 'BEGIN { ' + 'do ' * n + 'x++; ' + 'while (0); ' * n + 'print x }', 5900, '1'),
+    'for': (lambda n: 'BEGIN { ' + 'for (; !x; ) ' * n + 'x++; print x }', 5900, '1'),
+    'for in': (lambda n: 'BEGIN { a[1]; ' + 'for (k in a) ' * n + 'x++; print x }', 5900, '1'),
+    'switch': (lambda n: 'BEGIN { ' + 'switch (1) { case 1: ' * n + 'print 1 ' + '} ' * n + '}', 1900, '1'),
+    'cases of a switch': (lambda n: 'BEGIN { switch (3) { ' + ''.join(f'case "{i}x": y = 1; ' for i in range(n)) + 'default: print 1 } }', 20000, '1'),
+    'statements': (lambda n: 'BEGIN { ' + 'x++; ' * n + 'print x }', 20000, '20000'),
+    'rules': (lambda n: 'BEGIN { x++ }\n' * n + 'BEGIN { print x }', 20000, '20000'),
+    'parentheses in a regular expression': (lambda n: 'BEGIN { print "a" ~ /' + '(' * n + 'a' + ')' * n + '/ }', 390, '1'),
+    'groups with *': (lambda n: 'BEGIN { print "a" ~ /^' + '(' * n + 'a' + ')*' * n + '$/ }', 390, '1'),
+    'groups with |': (lambda n: 'BEGIN { print "a" ~ /^' + '(b|' * n + 'a' + ')' * n + '$/ }', 390, '1'),
+    'groups in a text used as one': (lambda n: 'BEGIN { for (; i < %d; i++) { r = r "("; s = s ")" } print "a" ~ r "a" s }' % n, 390, '1'),
+    '* after *': (lambda n: 'BEGIN { print "b" ~ /^a' + '*' * n + '$/ }', 20000, '0'),
+    '{1} after {1}': (lambda n: 'BEGIN { print "b" ~ /^b' + '{1}' * n + '$/ }', 20000, '1'),
+    '{2} after {1,}': (lambda n: 'BEGIN { print "bbbb" ~ /^b' + '{1,}{2}' * n + '$/ }', 2, '1'),
+    'alternatives': (lambda n: 'BEGIN { print "a" ~ /^(' + 'b|' * n + 'a)$/ }', 20000, '1'),
+    'items of a regular expression': (lambda n: 'BEGIN { print "ba" ~ /^' + 'b?' * n + 'a$/ }', 9000, '1'),
+    'anchors': (lambda n: 'BEGIN { print "a" ~ /' + '^' * n + 'a/ }', 20000, '1'),
+    'copies that can be empty': (lambda n: 'BEGIN { print "ba" ~ /^(b*){0,%d}a$/ }' % min(n, 32767), 9000, '1'),
+}
+
+
+def small_stack():
+    """The stack a program usually gets."""
+    resource.setrlimit(resource.RLIMIT_STACK, (8 << 20, resource.getrlimit(resource.RLIMIT_STACK)[1]))
+
+
+def nesting(candidate, work, env):
+    """Programs that nest: (label, passed) at a depth that has to work, and at one where the program may
+    end with status 2 and say why, but not with a signal."""
+    path = work / 'nested.awk'
+    for label, (text, depth, output) in NESTING.items():
+        for n in (depth, 100000):
+            path.write_text(text(n))
+            r = subprocess.run([str(candidate), '-f', str(path)], cwd=work, env=env, input=b'', capture_output=True, timeout=120, preexec_fn=small_stack)
+            if n == depth or r.returncode == 0:
+                ok = r.returncode == 0 and not r.stderr and (n != depth or r.stdout.rstrip(b'\n') == output.encode())
+            else:
+                ok = r.returncode == 2 and not r.stdout and (b'too' in r.stderr)
+            yield f'{label}, {n} deep: status {r.returncode}, {r.stdout[:60]!r}, {r.stderr[:100]!r}', ok
+
+
 def streams(candidate, work, env):
     """Files, descriptors and failures of the system: (label, passed) for each check. The awks differ in
     messages and in how many files they can keep open, so these follow GNU awk and POSIX."""
@@ -473,6 +562,11 @@ def run_suite(candidate, ref_awk):
             extra += 1
             if not ok:
                 failures.append(f'streams: {label}')
+
+        for label, ok in nesting(candidate, work, env):
+            extra += 1
+            if not ok:
+                failures.append(f'nesting: {label}')
 
         error_cases = [
             ('syntax error', ['{ print $'], None),
