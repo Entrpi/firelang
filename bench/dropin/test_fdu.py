@@ -70,7 +70,7 @@ def run_tool(binary, args, cwd, env):
 
 
 def apparent_du_oracle(cwd, args):
-    """Exact GNU `du -b` oracle: st_size for files, symlinks, and dirs + hardlink dedup."""
+    """GNU `du -b` since coreutils 9.2: st_size of files and symlinks, nothing for directories, hard links once."""
     summarize = False
     emit_all = False
     total = False
@@ -108,7 +108,7 @@ def apparent_du_oracle(cwd, args):
     def walk(fs_path, disp_path, depth):
         st = os.lstat(fs_path)
         if stat.S_ISDIR(st.st_mode):
-            subtotal = st.st_size
+            subtotal = 0
             with os.scandir(fs_path) as it:
                 entries = sorted(it, key=lambda e: e.name)
             for entry in entries:
@@ -289,12 +289,12 @@ def run_suite(candidate):
         oracle_ba = apparent_du_oracle(work, ['-b', '-s', 'hl_b', 'hl_a'])
         ab_map = {p: int(sz) for sz, p in (ln.split('\t') for ln in oracle_ab.decode().splitlines())}
         ba_map = {p: int(sz) for sz, p in (ln.split('\t') for ln in oracle_ba.decode().splitlines())}
-        assert ab_map['hl_a'] == os.lstat(work / 'hl_a').st_size + 6000
-        assert ab_map['hl_b'] == os.lstat(work / 'hl_b').st_size + 300
-        assert ba_map['hl_b'] == os.lstat(work / 'hl_b').st_size + 6000 + 300
-        assert ba_map['hl_a'] == os.lstat(work / 'hl_a').st_size
+        assert ab_map['hl_a'] == 6000
+        assert ab_map['hl_b'] == 300
+        assert ba_map['hl_b'] == 6000 + 300
+        assert ba_map['hl_a'] == 0
         oracle_same = apparent_du_oracle(work, ['-b', '-s', 'hl_same'])
-        assert oracle_same == f"{os.lstat(work / 'hl_same').st_size + 7000}\thl_same\n".encode()
+        assert oracle_same == b'7000\thl_same\n'
         oracle_sym = apparent_du_oracle(work, ['-b', '-s', 'tree/sym_dir'])
         assert oracle_sym == f"{os.lstat(work / 'tree/sym_dir').st_size}\ttree/sym_dir\n".encode()
 

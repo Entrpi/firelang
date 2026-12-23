@@ -4,7 +4,7 @@
 --   0: out_len      1: had_err      2: grand_total   3: seen_count
 --   4: seen_cap     5: ret_val      6: flag_s        7: flag_k
 --   8: flag_a       9: flag_c      10: flag_b       11: has_max_depth
---  12: max_depth   13: cur_sub_rel
+--  12: max_depth   13: cur_sub_rel  14: count nothing twice, not even without hard links
 -- Bytes [128 .. 65664) = 65536-byte stdout buffer.
 -- Bytes [65664 .. 65664 + seen_cap * 24) = (dev, ino) open-addressed hash table.
 -- Bytes [65664 + seen_cap * 24 .. len) = explicit post-order DFS directory stack.
@@ -412,18 +412,19 @@ partial def scanBulkBatch(
   let nextOff := nameOff + cLen;
   let kind := byteGet64(bulk, off);
   let apparent := (flags % 2) != 0;
-  let entryRaw := if apparent then byteGet64(bulk, off + 40) else byteGet64(bulk, off + 48);
+  let entryRaw := if !apparent then byteGet64(bulk, off + 48) else if kind = 4 then 0 else byteGet64(bulk, off + 40);
   if kind != 4 then
     let nlink := byteGet64(bulk, off + 16);
-    if nlink <= 1 && flags < 2 then
+    let track := nlink > 1 || flags >= 4;
+    if !track && flags < 2 then
       scanBulkBatch(ctx, bulk, nextOff, rem - 1, dispPrefix, depth, safeAdd(nonDirSum, entryRaw), flags)
     else
-      let c1 := if nlink > 1 then seenCheckInsert(ctx, byteGet64(bulk, off + 24), byteGet64(bulk, off + 32)) else ctx;
-      let isNew := if nlink > 1 then (byteBufLen(c1) >= ctxSeenBase() && byteBufGet64(c1, 5) != 0) else true;
+      let c1 := if track then seenCheckInsert(ctx, byteGet64(bulk, off + 24), byteGet64(bulk, off + 32)) else ctx;
+      let isNew := if track then (byteBufLen(c1) >= ctxSeenBase() && byteBufGet64(c1, 5) != 0) else true;
       if !isNew then
         scanBulkBatch(c1, bulk, nextOff, rem - 1, dispPrefix, depth, nonDirSum, flags)
       else
-        let c2 := if flags >= 2 && depth < 1000000000 && byteBufLen(c1) >= ctxSeenBase() then (
+        let c2 := if flags % 4 >= 2 && depth < 1000000000 && byteBufLen(c1) >= ctxSeenBase() then (
           let hasMax := byteBufGet64(c1, 11) != 0;
           let maxD := byteBufGet64(c1, 12);
           if !hasMax || depth + 1 <= maxD then
@@ -435,7 +436,9 @@ partial def scanBulkBatch(
     if isDotOrDotDotAt(bulk, nameOff, nameLen) || depth >= 1000000000 then
       scanBulkBatch(ctx, bulk, nextOff, rem - 1, dispPrefix, depth, nonDirSum, flags)
     else
-      let c1 := stackPushChildAt(ctx, dispPrefix, bulk, nameOff, nameLen, depth + 1, entryRaw);
+      let c0 := if flags >= 4 then seenCheckInsert(ctx, byteGet64(bulk, off + 24), byteGet64(bulk, off + 32)) else ctx;
+      let isNew := flags < 4 || (byteBufLen(c0) >= ctxSeenBase() && byteBufGet64(c0, 5) != 0);
+      let c1 := if isNew then stackPushChildAt(c0, dispPrefix, bulk, nameOff, nameLen, depth + 1, entryRaw) else c0;
       scanBulkBatch(c1, bulk, nextOff, rem - 1, dispPrefix, depth, nonDirSum, flags)
 
 partial def copyBytesInto(dst: ByteBuf, src: Bytes) : ByteBuf :=
@@ -557,22 +560,22 @@ partial def processRoot(ctx: ByteBuf, path: Bytes) : ByteBuf uses [Io, Dir] :=
   let kind := statKind(st);
   let apparent := if byteBufGet64(ctx, 10) != 0 then 1 else 0;
   let emitAll := if byteBufGet64(ctx, 8) != 0 then 2 else 0;
-  let flags := apparent + emitAll;
-  let ownSize := if apparent != 0 then statSize(st) else statBlocks(st);
+  let once := if byteBufGet64(ctx, 14) != 0 then 4 else 0;
+  let flags := apparent + emitAll + once;
+  let ownSize := if apparent = 0 then statBlocks(st) else if kind = 4 then 0 else statSize(st);   -- as GNU du 9.2 and later
+  let c1 := if once != 0 || kind != 4 && statNlink(st) > 1 then seenCheckInsert(ctx, statDev(st), statIno(st)) else (
+    byteBufSet64(ctx, 5, 1)
+  );
+  if byteBufLen(c1) < ctxSeenBase() then c1 else
+  let isNew := byteBufGet64(c1, 5) != 0;
+  if !isNew then c1 else
   if kind != 4 then
-    let c1 := if statNlink(st) > 1 then seenCheckInsert(ctx, statDev(st), statIno(st)) else (
-      byteBufSet64(ctx, 5, 1)
-    );
-    if byteBufLen(c1) < ctxSeenBase() then c1 else
-    let isNew := byteBufGet64(c1, 5) != 0;
-    if !isNew then c1 else
     let c2 := emitDirectLine(c1, ownSize, path);
     if byteBufLen(c2) < ctxSeenBase() then c2 else
     let gt := byteBufGet64(c2, 2);
     byteBufSet64(c2, 2, safeAdd(gt, ownSize))
   else
-    let c1 := stackPushRoot(ctx, path, ownSize);
-    let c2 := walkLoop(c1, byteBuf(256), byteBuf(8192), 0, 0, 0, flags);
+    let c2 := walkLoop(stackPushRoot(c1, path, ownSize), byteBuf(256), byteBuf(8192), 0, 0, 0, flags);
     if byteBufLen(c2) < ctxSeenBase() then c2 else
     let rootSub := byteBufGet64(c2, 5);
     let gt := byteBufGet64(c2, 2);
@@ -745,6 +748,16 @@ partial def runPathsLoop(ctx: ByteBuf, paths: ByteBuf, off: u64) : ByteBuf uses 
   else ctx;
   runPathsLoop(c1, paths, off + 8)
 
+-- What du does differently on Linux, where /proc/self exists. Without -k and -b it counts blocks of 1024
+-- bytes, not the 512 of POSIX and macOS. With several paths it counts no file or directory twice.
+partial def asOnLinux(ctx: ByteBuf, several: bool) : ByteBuf uses [Io, Dir]
+  ensures byteBufLen(result) = byteBufLen(ctx)
+:=
+  if byteBufLen(ctx) < ctxSeenBase() then ctx else
+  let st := statNew();
+  if lstatSafe(lit("/proc/self"), mutStat(st)) != 0 then ctx else
+  byteBufSet64(byteBufSet64(ctx, 14, if several then 1 else 0), 7, 1)
+
 partial def main() : u64 uses [Cli, Io, Dir] :=
   let ctx0 := ctxNew();
   let pathBase := byteBufLen(ctx0);
@@ -759,11 +772,11 @@ partial def main() : u64 uses [Cli, Io, Dir] :=
     1
   else
   let pathEnd := byteBufLen(ctx1);
-  let c2 := if byteBufGet64(ctx1, 6) != 0 then (
+  let c2 := asOnLinux(if byteBufGet64(ctx1, 6) != 0 then (
     let tmp := byteBufSet64(ctx1, 8, 0);
     let tmp2 := byteBufSet64(tmp, 11, 1);
     byteBufSet64(tmp2, 12, 0)
-  ) else ctx1;
+  ) else ctx1, pathEnd > pathBase && pathEnd - pathBase > 8);
   let c3 := if pathEnd <= pathBase then processRoot(c2, lit(".")) else (
     let pCountBytes := pathEnd - pathBase;
     let pBuf := copyBytesInto(byteBuf(pCountBytes), byteBufSlice(c2, pathBase, pathEnd));

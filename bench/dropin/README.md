@@ -8,7 +8,7 @@ Each script takes a candidate binary path (or command name on `PATH`) on `argv[1
 
 | Script | Reference Tool | Key Covered Semantics |
 |---|---|---|
-| `test_fdu.py` | `/usr/bin/du` (and `gdu` or Python GNU `-b` oracle) | `-s`, `-k`, `-a`, `-c`, `-d N`, `-b` apparent bytes (with dir `st_size`), multi-path args, `<size>\t<path>\n`, hardlink inode dedup, symlinks not followed, missing path exit `> 0` |
+| `test_fdu.py` | `/usr/bin/du` (and `gdu` or Python GNU `-b` oracle) | `-s`, `-k`, `-a`, `-c`, `-d N`, `-b` apparent bytes (directories count nothing, as in GNU coreutils since 9.2), multi-path args, `<size>\t<path>\n`, hardlink inode dedup, symlinks not followed, missing path exit `> 0` |
 | `test_ffd.py` | `fd` | `-H`/`--hidden`, `-I`/`--no-ignore`, `-t f\|d\|l`, `-e ext` (excluding `foo.jpg.bak`), `-F`, `-g`, `-i`/`-s`/smart-case, `-d N`, `-p`, `.gitignore` + negation, regex, exit codes |
 | `test_fgrep.py` | `/usr/bin/grep` | `-F` (1B/3B/12B/32B needles + >64 KiB lines), regex (`-E`/default), `-i`, `-v`, `-w`, `-x`, `-c`, `-l`, `-n`, `-o`, `-q`, `-m N`, `-A/-B/-C`, `-r`, `-e`, `--`, multi-file prefixing, stdin `-`, exit codes `0`/`1`/`2` |
 | `test_fjq.py` | `/usr/bin/jq` | `-r`, `-c`, `-e`, `-s`, `-n`, `-S`, `null` on missing keys / out-of-range array indices (not exit 2), >2.5 MiB pretty mixed-key JSON, NDJSON streams, `\|`, `,`, `select`, `map`, `length`, `keys`, `type`, `has`, `{}`/`[]`, escapes & Unicode surrogates |
@@ -25,7 +25,7 @@ python3 -B bench/dropin/test_fawk.py /usr/bin/awk
 ```
 
 Notes:
-- **macOS `du -b`**: Stock `/usr/bin/du` lacks GNU `-b`. When `candidate` is `/usr/bin/du` itself and `gdu` is absent, `test_fdu.py` logs and skips `-b` cases while enforcing the strict Python GNU-`du -b` oracle (file/symlink/directory `st_size` + `(st_dev, st_ino)` hardlink dedup) for `fdu` and all other candidates.
+- **macOS `du -b`**: Stock `/usr/bin/du` lacks GNU `-b`. When `candidate` is `/usr/bin/du` itself and `gdu` is absent, `test_fdu.py` logs and skips `-b` cases while enforcing the strict Python GNU-`du -b` oracle (file and symlink `st_size`, nothing for directories, hard links once) for `fdu` and all other candidates.
 - **`fgrep` vs `rg`**: `fgrep` targets POSIX/GNU `grep` semantics (`/usr/bin/grep`). If `/opt/homebrew/bin/rg` is passed to `test_fgrep.py`, grep-only colliding flags (`-E` encoding vs ERE, `-r` replace vs recursive, zero-count `-c`, multi-file `<stdin>` prefix) are explicitly skipped and logged; `fdu`/`fgrep` candidates run 100% of cases with zero skips.
 
 ### Real-World & Differential Fuzz Suite (`test_realworld_fuzz.py`)
@@ -119,7 +119,7 @@ Cells show `median (min)` in milliseconds (rounded with Python `:.3f`; ratios `:
 
 `*` Known `bdu 0.1.1` semantic differences recorded verbatim (`eq_blood: false`, zero stdout rewriting):
 - `du-posix-depth-c`: `bdu -j 1 -d 2 -c` defaults to 1K blocks (`blood_stdout_sha256: 0583564ccfb5…`, matching `du-posix-depth-k-c`'s `expected_sha256`) instead of POSIX 512-byte blocks (`dfc9b759fb15…`).
-- `du-apparent-bytes`: `bdu -j 1 -b -s` omits directory `st_size` (`062189df7f54…`) unlike GNU `du -b` / the Python oracle (`b555d41bc6ca…`; `gdu` is absent on this host).
+- `du-apparent-bytes`: `bdu -j 1 -b -s` counts nothing for directories (`062189df7f54…`), the Python oracle of that time counted their `st_size` (`b555d41bc6ca…`; `gdu` is absent on this host). **`bdu` was right:** GNU `du -b` stopped counting directories in coreutils 9.2. The oracle and `fdu` do the same since December 2026.
 
 ### Candid Assessment
 

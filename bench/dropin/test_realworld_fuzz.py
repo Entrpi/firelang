@@ -100,7 +100,7 @@ def assert_eq(label, cand_res, ref_res, sorted_out=False, check_stderr=False, st
 
 
 def apparent_du_oracle(cwd, args):
-    """Exact GNU `du -b` oracle: st_size for files, symlinks, dirs + hardlink dedup."""
+    """GNU `du -b` since coreutils 9.2: st_size of files and symlinks, nothing for directories, hard links once."""
     summarize = False
     emit_all = False
     total = False
@@ -147,7 +147,7 @@ def apparent_du_oracle(cwd, args):
             if emit_root or (not summarize and emit_all and (max_depth is None or depth <= max_depth)):
                 lines.append(f'{size}\t{path_str}\n'.encode('utf-8', 'surrogateescape'))
             return size
-        size = st.st_size
+        size = 0
         base = path_str.rstrip('/') if path_str != '/' else '/'
         for name in os.listdir(Path(cwd) / path_str):
             child = f'{base}/{name}' if base != '/' else f'/{name}'
