@@ -4,7 +4,7 @@
 -- x10 is the highest possible entry register (the RHS of a pair).
 partial def cgInline(e:u64):bool:=cell(e)>=10&&cell(e)<=20&&operandFits(e,10)
 partial def cPr(e:u64):u64:=if(cell(e)<=5&&cell(e+6)!=3)||cgInline(e)then 0 else cgExpr(e,false)
-partial def cOp(e:u64,a:u64):u64:=let b:=cell(e);if cgInline(e)then opE(e,a)else if cell(e+6)=3||b>=5 then aE(a,b6(e))else if b=4 then(let t:=cell(e+1);literal(a,source()+pos(t)+1,cell(t+1)-2))else leafValue(e,a)
+partial def cOp(e:u64,a:u64):u64:=let b:=cell(e);if cgInline(e)then opE(e,a)else if cell(e+6)=3||b>=5 then aE(a,b6(e))else if b=4 then(let t:=cell(e+1);literal(a,source()+pos(t)+1,cell(t+1)-2))else lfV(e,a)
 -- A literal RHS needs neither a temporary nor a second evaluation. CBZ
 -- and CBNZ also avoid materializing flags for the common d guard.
 partial def cgPair(e:u64):u64:=let a:=cell(e+2);let b:=cell(e+3);let c:=cPr(a);let d:=cPr(b);let x:=cOp(a,9);cOp(b,10)

@@ -143,33 +143,43 @@ broken: sum, line 1
 
 - **broken** means that the function was run with this input: it meets every `requires`, and the line below says what goes wrong.
 - **undecided** means that the search found no such input. The function may be right and the proof too hard, or a `requires` or `ensures` may be too weak to prove the next step. It is not a proof, however many inputs were tried.
-- The search only explains a failure. It never makes a check pass. It takes well under a second, uses a fixed amount of memory (below 400 MB), and gives the same answer every time.
-- It cannot run code that uses the system, floating point, `Stat` or atomics. It then says so.
+- The search only explains a failure. It never makes a check pass. It mostly takes a few milliseconds, and about a second when it finds nothing. It uses a fixed amount of memory (below 400 MB), and gives the same answer every time.
+- It cannot run code that uses the system, floating point, `Stat` or atomics, nor try a theorem with more than 8 parameters. It then says so.
 
 The search is a second program, `.fire-build/firetry`, built from [`bootstrap/try`](../bootstrap/try/run.fire) and the parser and type checker of the compiler. `fire build`, `run` and `test` show the same explanation. The native Windows driver does not have it yet.
 
 ### Promises that are checked while the program runs
 
-If a promise is right but Fire cannot prove it, write `checks` instead of `ensures`. The function then tests it each time it returns, and stops the program if it is false:
+Some promises are true, but Fire cannot prove them. Write `checks` instead of `ensures`, and the function tests the promise each time it returns. If it is false, the program stops:
 
 ```fire
-def average(a: u64, b: u64) : u64
-  requires a <= 1000000000 && b <= 1000000000
-  ensures result <= 1000000000
-  checks result * 2 = a + b || result * 2 + 1 = a + b
-:= (a + b) / 2
+def collatz(n: u64, steps: u64) : u64
+  requires steps <= 1000
+  ensures result <= 1000
+  decreases 1000 - steps
+:= if n <= 1 || steps = 1000 || n > 1000000000000 then steps
+   else collatz(if n % 2 = 0 then n / 2 else 3 * n + 1, steps + 1)
+
+def steps(n: u64) : u64
+  requires n <= 10000
+  checks result < 200
+:= collatz(n, 0)
+
+#eval steps(6171)
 ```
 
 ```
-Fire: check failed in average: result * 2 = a + b || result * 2 + 1 = a + b
+Fire: check failed in steps: result < 200
 ```
+
+`fire check` says `undecided` about this one, because few numbers need so many steps and the search does not find one. With `result < 300` the promise is true, and it is still not proved.
 
 - Callers may rely on the promise, because they only go on if it was true. They see the promises of such a function, not its body.
-- `fire check` lists every promise that is not proved, and tries inputs against it. If it finds one that breaks the promise, it shows it, but the check still passes: the program will stop there. `fire axioms` lists `fire_os_stop` for a program that has such a test.
-- A contract or theorem cannot mention the function, nor anything that calls it. Nothing would run the test there.
-- `checks` comes after `ensures`. It needs a `def` or `partial def` that does not call itself, without `throws`. For a loop, put it on a function that calls the loop. This is also the only way for a `partial def` to promise something.
+- `fire check`, `fire build` and `fire test` list every promise that is not proved. `fire check` and `fire test` also try inputs against it. If one breaks the promise, they show it, but still succeed: the program will stop there. `fire axioms` lists `fire_os_stop` for a program with such a test. `fire run` prints none of this.
+- A contract or theorem cannot mention the function, nor anything that calls it. Nothing would run the test there. Packages and `--lib` entries cannot have such promises.
+- `checks` comes after `ensures`. It needs a `def` or `partial def` that does not call itself, without `throws`, `@parallel` or `@grid`. For a loop, put it on a function that calls the loop. This is also the only way for a `partial def` to promise something, and then its result type cannot be a refinement.
 - The test costs time at every return. It may call other functions, for example a slow but proved version of the same calculation.
-- The arithmetic and the calls inside the promise must be proved like any other code, and it cannot use a buffer that the body gave away.
+- The arithmetic and the calls inside the promise must be proved like any other code, and it cannot use a buffer that the body gave away. To look into a `ByteBuf`, use `byteBufGet`, not `byteBufBytes`.
 
 The portable checker behind `fire lint` does not know `checks`.
 

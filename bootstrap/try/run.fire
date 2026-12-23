@@ -28,6 +28,8 @@
 -- then the parameters and let bindings. D[19] is its size. P[4] of a
 -- parameter and E[9] of a let or a local array is the slot; E[9] of a literal is
 -- its value. E[12] marks nodes that trPrepare has seen.
+-- The compiler has printed the notes about promises that are only checked.
+partial def pNote(p:u64,s:u64):u64:=0
 partial def failNamed(b:u64,c:u64,a:u64,d:u64):u64:=sys_exit(2)
 partial def trRunning():bool:=cell(700)=0
 partial def trFail(e:u64,kind:u64,x:u64,y:u64,f:u64):u64:=if cell(700)!=0 then 0 else let a:=put(700,1)+put(702,e)+put(703,kind)+put(704,x)+put(705,y)+put(706,f);0
@@ -54,11 +56,12 @@ partial def trVariable(e:u64,v:u64):u64:=if cell(e+6)>3 then trObject(v)else v
 partial def trPrepare(d:u64):u64:=if cell(d+19)!=0 then 0 else let s:=cell(716);let a:=put(716,5);let b:=trSlots(cell(d+2));let c:=trVisit(cell(d+4),d);let e:=trVisit(cell(d+5),d);let g:=trVisit(cell(d+21),d);let h:=trVisit(cell(d+6),d);let i:=put(d+19,cell(716));put(716,s)
 partial def trFrame(d:u64):u64:=let a:=trPrepare(d);let n:=cell(d+19)*8;let f:=trMemory(n);let b:=sys_memset(f,0,n)+rtStore(f+8,d);f
 
--- Expressions. n is the depth of nested evaluations; calls in tail position add none.
+-- Expressions. n is the depth of nested evaluations; calls in tail position add none. This
+-- program runs on an ordinary 8 MiB stack, so it gives up well before that is full.
 partial def trExpr(e:u64,f:u64,n:u64):u64:=
   let a:=cell(e);
   let left:=cell(701);
-  if cell(700)!=0 then 0 else if left=0||n>8000 then trGiveUp(1)else
+  if cell(700)!=0 then 0 else if left=0||n>1200 then trGiveUp(1)else
   let s:=put(701,left-1);
   if a=1 then(if cell(e+10)=1 then trGiveUp(3)else cell(e+9))
   else if a=5 then(let b:=cell(e+7);if cell(e+8)=1||b=0 then trVariable(e,trGet(f,2))else trVariable(e,trGet(f,trSlot(b))))

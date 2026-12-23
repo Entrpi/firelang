@@ -3,7 +3,7 @@
 -- dup.4s vr,w9
 -- bsl.16b
 -- Runtime only calls this with a nonzero multiple of four, separate buffers.
-partial def zl(e:u64,r:u64):bool:=if r>=8 then false else let a:=cell(e);if a=5 then(let c:=neonOp(1319115776,r,0,0);true)else if a=1 then(let n:=imm(9,aA(cell(e+1))%4294967296);let d:=emit(1308888352+r);true)else if!zl(cell(e+2),r)||!zl(cell(e+3),r+1)then false else if a=8 then(if!zl(cell(e+4),r+2)then false else let f:=neonOp(1851792384,r,r+1,r+2);true)else let g:=if a=10 then 1319142400 else if a=11 then 1856013312 else if a=12 then 1319148544 else if a<=16 then 1856015360 else if a=17||a=19 then 1855992832 else 1855994880;let h:=if a=17||a=18 then neonOp(g,r,r+1,r)else neonOp(g,r,r,r+1);let i:=if a=16 then emit(1847613440+r*33)else 0;true
+partial def zl(e:u64,r:u64):bool:=if r>=8 then false else let a:=cell(e);if a=5 then(let c:=nOp(1319115776,r,0,0);true)else if a=1 then(let n:=imm(9,aA(cell(e+1))%4294967296);let d:=emit(1308888352+r);true)else if!zl(cell(e+2),r)||!zl(cell(e+3),r+1)then false else if a=8 then(if!zl(cell(e+4),r+2)then false else let f:=nOp(1851792384,r,r+1,r+2);true)else let g:=if a=10 then 1319142400 else if a=11 then 1856013312 else if a=12 then 1319148544 else if a<=16 then 1856015360 else if a=17||a=19 then 1855992832 else 1855994880;let h:=if a=17||a=18 then nOp(g,r,r+1,r)else nOp(g,r,r,r+1);let i:=if a=16 then emit(1847613440+r*33)else 0;true
 -- ldr q0,[x0],#16
 -- str q1,[x1],#16
 -- subs x2,x2,#4

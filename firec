@@ -112,6 +112,8 @@ explain_failure() { # SOURCE MESSAGE
     set -- "$1" "${2##*
 }"
     case $2 in
+        # This one is about the inputs of a map, not of the function at that place.
+        *': cannot prove map requirement '*) return 0 ;;
         'firec: byte '[0-9]*': cannot prove '*|'firec: byte '[0-9]*': proof solver inconclusive'*|'firec: byte '[0-9]*': unhandled error '*) ;;
         *) return 0 ;;
     esac
@@ -122,15 +124,23 @@ explain_failure() { # SOURCE MESSAGE
 compile() { # SOURCE [OPTION ...]
     code=$1
     shift
+    explained "$code" "$compiler" "$@"
+}
+explained() { # SOURCE COMMAND [OPTION ...]
+    code=$1
+    shift
     status=0
-    { message=$("$compiler" "$@" < "$code" 2>&1 >&3); } 3>&1 || status=$?
+    { message=$("$@" < "$code" 2>&1 >&3); } 3>&1 || status=$?
     [ "$status" = 0 ] || { explain_failure "$code" "$message"; return "$status"; }
     [ -z "$message" ] || explain_checks "$code" "$message"
 }
-# A promise with "checks" is not proved. Try inputs, so that a wrong one is seen before it runs.
+# A promise with "checks" is not proved. Say so in every build, but not each time a program runs.
+# A check also tries inputs, so that a wrong promise is seen before it runs.
 explain_checks() { # SOURCE MESSAGE
+    [ "$action" != run ] || return 0
+    printf '%s\n' "$2" >&2
+    case $action in check|test) ;; *) return 0 ;; esac
     printf '%s\n' "$2" | while IFS= read -r line; do
-        printf '%s\n' "$line" >&2
         case $line in 'firec: not proved, checked while it runs (byte '*)
             at=${line#*\(byte }
             [ ! -x "$root/.fire-build/firetry" ] || [ ! -f "$1" ] || "$root/.fire-build/firetry" "${at%%)*}" < "$1" || : ;;
@@ -367,7 +377,7 @@ case $action in
                     mv -f "$temp/fireproof" "$helper"
                 )
             fi
-            "$helper" "$root/.fire-build" < "$input"
+            explained "$input" "$helper" "$root/.fire-build"
         else
             compile "$input" "--$action"
         fi

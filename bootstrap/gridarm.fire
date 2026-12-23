@@ -13,7 +13,7 @@ partial def gridPairable(d:u64):bool:=if cell(d)!=10||neonInput(cell(d+2))!=0 th
 -- cmhs.8h
 -- bic.16b
 -- sub.8h
-partial def ze(i:u64):u64:=let a:=neonOp(1851812864,i+2,i+2,i+4);let c:=emit(if i=0 then 252224708 else 1325966533);let d:=neonOp(1851800576,i+2,i+2,i);let e:=neonOp(1314921472,i+2,i+2,i+4);neonOp(1851819008,i,i,i+2)
+partial def ze(i:u64):u64:=let a:=nOp(1851812864,i+2,i+2,i+4);let c:=emit(if i=0 then 252224708 else 1325966533);let d:=nOp(1851800576,i+2,i+2,i);let e:=nOp(1314921472,i+2,i+2,i+4);nOp(1851819008,i,i,i+2)
 -- ldr q6 or d6,[x4],#16 or #8
 -- ldr q7 or d7,[x5],#16 or #8
 -- ldp q2,q3 or ldr q2

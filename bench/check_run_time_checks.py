@@ -55,6 +55,10 @@ RIGHT = {
     'times zero': (F3 + 'def g(x: u64) : u64 := f(x) * 0\n#eval g(4)\n#eval g(3)\n', 1, ['g(4) = 0', 'Fire: check failed in f: result != 3']),
     'both branches equal': (F3 + 'def g(x: u64) : u64 := if f(x) = 9 then 1 else 1\n#eval g(3)\n', 1, ['Fire: check failed in f: result != 3']),
     'not used in a loop': (F3 + 'def g(n: u64, a: u64) : u64\n  decreases n\n:= if n = 0 then a else let k := f(n); g(n - 1, a)\n#eval g(2, 7)\n#eval g(5, 7)\n', 1, ['g(2, 7) = 7', 'Fire: check failed in f: result != 3']),
+    'after try and catch': ('def g(x: u64) : u64 throws [E]\n:= if x = 0 then throw E else x\ndef f(x: u64) : u64\n  checks result > 10\n:= try g(x) catch E then 20\n#eval f(0)\n#eval f(1)\n', 1, ['f(0) = 20', 'Fire: check failed in f: result > 10']),
+    'the catch breaks it': ('def g(x: u64) : u64 throws [E]\n:= if x = 0 then throw E else x\ndef f(x: u64) : u64\n  checks result > 10\n:= try g(x) catch E then 0\n#eval f(12)\n#eval f(0)\n', 1, ['f(12) = 12', 'Fire: check failed in f: result > 10']),
+    'partial code that calls itself': ('def f(x: u64) : u64\n  checks result > 10\n:= x\npartial def p(n: u64) : u64\n:= if n = 0 then f(11) else let r := p(n - 1); if r < 10 then r + 1 else 0\n#eval p(3)\n', 0, ['p(3) = 2']),
+    'literals': ('def f(x: u64) : u64\n  checks (let s := lit("ab"); let t := lit("b"); byteGet(s, 0) = x || byteGet(t, 0) = x)\n:= x\n#eval f(98)\n#eval f(99)\n', 1, ['f(98) = 98', 'Fire: check failed in f: (let s']),
     'the word is not reserved': ('def checks(checks: u64) : u64\n  checks result = checks\n:= checks\n#eval checks(4)\n', 0, ['checks(4) = 4']),
 }
 WRONG = {
@@ -78,6 +82,7 @@ WRONG = {
     'parallel': ('@parallel def f(x: u64) : u64\n  checks result > 1\n:= x\n', "'checks' cannot be combined"),
     'partial with ensures': ('partial def f(x: u64) : u64\n  ensures result > 1\n  checks result > 1\n:= x + 2\n', 'partial definitions cannot promise postconditions'),
     'moved buffer': ('def f(b: Buffer) : Buffer\n  checks len(result) = len(b)\n:= b\n', 'use of moved Buffer'),
+    'another literal': ('def f(x: u64) : u64\n  ensures (let s := lit("b"); byteGet(s, 0) = x)\n  checks (let s := lit("a"); byteGet(s, 0) = x)\n:= x\n', POST),
     'before ensures': ('def f(x: u64) : u64\n  checks result > 1\n  ensures result > 0\n:= x\n', "expected ':=' after signature"),
 }
 # (name, rule in the source, broken rule, a false program that only the broken rule accepts)
@@ -87,6 +92,7 @@ FAULTS = [
     ('loops are not marked', 'cell(d+15)/16384*16384+cell(288)/32768*32768', 'cell(d+15)/16384*16384', WRONG['through a loop'][0].replace('g(x) = 1 :=', 'g(x) = 7 -> x = 0 :=').replace('ensures result = 7', 'ensures n = 0')),
     ('theorems may use it', '(if b=3 then 16384 else 49152)', '49152', WRONG['theorem about it'][0]),
     ('stopping is a fact everywhere', 'aV("(assert (not f",p)+a2(")) ")else', 'a2("(assert false) ")else', 'def f(x: u64) : u64\n  ensures result > 5\n  checks result > 1\n:= x\n'),
+    ('all literals of one length are the same', '&&sys_memcmp(cell(e+11),cell(f+11),n)=0 then', ' then', WRONG['another literal'][0]),
     ('the wrong thing is tested', 'let f:=qAu(cell(a),intern("result",6,0),r);aI(7,errToken(t),aI(8,t,f,', 'let f:=qAu(cell(a),intern("result",6,0),r);aI(7,errToken(t),aI(8,t,aI(3,t,0,0,0),',
      'def f(x: u64) : u64\n  ensures result > 5\n  checks result > 1\n:= x\n'),
 ]
@@ -95,6 +101,34 @@ FAULTS = [
 def note(text):
     """The names and promises that the compiler must mention."""
     return re.findall(r'def (\w+)[^\n]*\n(?:  (?:requires|ensures)[^\n]*\n)*((?:  checks [^\n]*\n)+)', text)
+
+
+def launcher():
+    """What the commands say. A promise that is not proved is never silent, except when a program runs."""
+    text = 'def f(x: u64) : u64\n  checks result > 10\n    && result < 20\n:= x\n#eval f(12)\n'
+    with tempfile.TemporaryDirectory(prefix='fire checks ') as tmp:  # a name with a space
+        path = Path(tmp) / 'p.fire'
+        path.write_text(text)
+
+        def fire(*args):
+            r = subprocess.run([str(ROOT / 'firec'), *map(str, args)], capture_output=True, text=True, timeout=120)
+            return r.returncode, r.stdout, re.sub(r'(?m)^ld: warning.*\n', '', r.stderr)
+        note = 'firec: not proved, checked while it runs (byte 45): f: result > 10\n    && result < 20\n'
+        found = 'broken: f, line 1\n  x = 0\n  promised: result > 10 && result < 20\n  but the result is 0\n'
+        for args, code, out, err in ((['check', path], 0, f'checked {path}\n', note + found), (['test', path], 0, 'f(12) = 12', note + found),
+                                     (['build', path, '-o', path.with_suffix('')], 0, 'built ', note), (['run', path], 0, 'f(12) = 12\n', '')):
+            got = fire(*args)
+            if got[0] != code or out not in got[1] or got[2] != err:
+                return f'{args[0]}: {got}'
+        got = fire('axioms', path)
+        if 'proof: verified, except promises that are checked while it runs' not in got[1] or 'fire_os_stop [standard: runtime/os.c]' not in got[1]:
+            return f'axioms: {got}'
+        got = fire('check', path, '--json')
+        if got[0] or '"ok":true' not in got[1] or 'broken: f' not in got[1]:
+            return f'json: {got}'
+    pack = subprocess.run([str(ROOT / '.fire-build/firec'), '--package', 'p'], input='def p.f(x: u64) : u64\n  checks result > 0\n:= x\ntheorem p.t(x: u64) : x = x := by decide\n',
+                          capture_output=True, text=True)
+    return None if pack.returncode and 'packages allow only pure total definitions' in pack.stderr else f'package: {pack}'
 
 
 def run(text):
@@ -231,6 +265,10 @@ def main():
             if code == 0 or want not in error:
                 failed.append(f'{name}: expected {want!r}, got {code} {error!r}\n{text}')
         print(f'{len(WRONG)} wrong programs rejected for the right reason', flush=True)
+        problem = launcher()
+        if problem:
+            failed.append(problem)
+        print('the commands say which promises are not proved', flush=True)
         broken = pool.map(build, [(opts.compiler, sources(), Path(tmp), *f[:3]) for f in FAULTS])
         for (name, _, _, false), bad in zip(FAULTS, broken):
             if compile_fire(opts.compiler, false, '--check')[0] == 0:

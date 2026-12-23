@@ -9,12 +9,19 @@ partial def trFirstAll(e:u64,a:u64):u64:=if e=0 then a else trFirstAll(cell(e+5)
 partial def trLast(e:u64,a:u64):u64:=if e=0 then a else let t:=cell(e+1);let c:=pos(t)+cell(t+1);let b:=if cell(t+1)!=0&&c>a&&c<=size()then c else a;if cell(e)=5 then b else trLast(cell(e+4),trLast(cell(e+3),trLastAll(cell(e+2),b)))
 partial def trLastAll(e:u64,a:u64):u64:=if e=0 then a else trLastAll(cell(e+5),trLast(e,a))
 partial def trBlank(c:u64):bool:=c=32||c>=9&&c<=13
-partial def trOpen(i:u64,n:u64,open:u64):u64:=if i>=n then open else trOpen(i+1,n,if src(i)=40 then open+1 else if src(i)=41&&open>0 then open-1 else open)
-partial def trMissing(i:u64,n:u64,open:u64,miss:u64):u64:=if i>=n then miss else let c:=src(i);if c=40 then trMissing(i+1,n,open+1,miss)else if c!=41 then trMissing(i+1,n,open,miss)else if open=0 then trMissing(i+1,n,0,miss+1)else trMissing(i+1,n,open-1,miss)
-partial def trRight(i:u64,open:u64):u64:=if open=0||i>=size()then i else trRight(i+1,if src(i)=40 then open+1 else if src(i)=41 then open-1 else open)
-partial def trLeft(i:u64,miss:u64):u64:=if miss=0||i=0 then i else trLeft(i-1,if src(i-1)=40 then miss-1 else if src(i-1)=41 then miss+1 else miss)
-partial def trText(i:u64,n:u64,k:u64):u64:=if i>=n then 0 else if k>=160 then say(" ...")else if trBlank(src(i))then(if trBlank(src(i+1))then trText(i+1,n,k)else let a:=say(" ");trText(i+1,n,k+1))else let a:=sys_write(2,source()+i,1);trText(i+1,n,k+1)
-partial def trShow(e:u64):u64:=let i:=trFirst(e,size());let n:=trLast(e,0);let m:=if src(n)=40 then n+1 else n;if i>=m then say("this expression")else let j:=trLeft(i,trMissing(i,m,0,0));trText(j,trRight(m,trOpen(j,m,0)),0)
+-- The next position. A string or a comment counts as one step: its parentheses are only text.
+partial def trEndString(i:u64):u64:=let c:=src(i);if c=34||i>=size()then i+1 else trEndString(if c=92 then i+2 else i+1)
+partial def trNext(i:u64):u64:=if src(i)=34 then trEndString(i+1)else if src(i)=45&&src(i+1)=45 then lexLineEnd(i)else i+1
+partial def trOpen(i:u64,n:u64,open:u64):u64:=if i>=n then open else trOpen(trNext(i),n,if src(i)=40 then open+1 else if src(i)=41&&open>0 then open-1 else open)
+partial def trMissing(i:u64,n:u64,open:u64,miss:u64):u64:=if i>=n then miss else let c:=src(i);let k:=trNext(i);if c=40 then trMissing(k,n,open+1,miss)else if c!=41 then trMissing(k,n,open,miss)else if open=0 then trMissing(k,n,0,miss+1)else trMissing(k,n,open-1,miss)
+partial def trRight(i:u64,open:u64):u64:=if open=0||i>=size()then i else trRight(trNext(i),if src(i)=40 then open+1 else if src(i)=41 then open-1 else open)
+-- Not past the start of the declaration.
+partial def trLeft(i:u64,miss:u64):u64:=if miss=0||i<=cell(cell(709)+17)then i else trLeft(i-1,if src(i-1)=40 then miss-1 else if src(i-1)=41 then miss+1 else miss)
+partial def trText(i:u64,n:u64,k:u64):u64:=if i>=n then 0 else if k>=160 then say(" ...")else if src(i)=45&&src(i+1)=45 then trText(lexLineEnd(i),n,k)else if trBlank(src(i))then(if trBlank(src(i+1))||src(i+1)=45&&src(i+2)=45 then trText(i+1,n,k)else let a:=say(" ");trText(i+1,n,k+1))else let e:=if src(i)=34 then trNext(i)else i+1;let a:=sys_write(2,source()+i,e-i);trText(e,n,k+e-i)
+-- The token of a let is the name after it.
+partial def trLetBefore(i:u64):u64:=let j:=trSpaceBefore(i);if j!=i&&j>3&&matchText(j-3,3,"let")then j-3 else i
+partial def trSpaceBefore(i:u64):u64:=if i>0&&trBlank(src(i-1))then trSpaceBefore(i-1)else i
+partial def trShow(e:u64):u64:=let i:=trLetBefore(trFirst(e,size()));let n:=trLast(e,0);let m:=if src(n)=40 then n+1 else n;if i>=m then say("this expression")else let j:=trLeft(i,trMissing(i,m,0,0));trText(j,trRight(m,trOpen(j,m,0)),0)
 partial def trItemsText(l:u64,i:u64,n:u64):u64:=if i>=n then 0 else let a:=if i=0 then 0 else say(", ");let b:=sayNumber(rtLoad(l+8+i*8));trItemsText(l,i+1,n)
 partial def trPrintable(l:u64,i:u64,n:u64):bool:=i>=n||(let c:=rtLoad(l+8+i*8);c>=32&&c<127&&c!=34&&trPrintable(l,i+1,n))
 partial def trChars(l:u64,i:u64,n:u64):u64:=if i>=n then 0 else let a:=setByte(rtRoot()+8*40,0,rtLoad(l+8+i*8));let b:=sys_write(2,rtRoot()+8*40,1);trChars(l,i+1,n)
@@ -26,11 +33,17 @@ partial def trShowFrame(p:u64,g:u64,first:bool):u64:=if p=0 then 0 else if!trSca
 -- In the test of a promise with "checks" the result has no name in the source. Show the
 -- same expression from the promise.
 partial def trShown(e:u64):u64:=let a:=trAtAll(cell(cell(709)+5),pos(cell(e+1)));if a!=0&&cell(a)=cell(e)then a else e
+-- The result of the function under test. A nat function with throws adds 2^23 to its results.
+partial def trResult(d:u64,v:u64):u64:=trShowValue(cell(d+3),if cell(d+16)!=0&&cell(d+3)=3 then v-8388608 else v)
+-- May "checks" stand in place of the "ensures" of this clause?
+partial def trBefore(i:u64):u64:=if trBlank(src(i-1))||src(i-1)=40 then trBefore(i-1)else i
+partial def trHas(e:u64,op:u64):bool:=e!=0&&(cell(e)=op||trHas(cell(e+2),op)||trHas(cell(e+3),op)||trHas(cell(e+4),op)||trHas(cell(e+5),op))
+partial def trMayCheck(d:u64,c:u64):bool:=c!=0&&cell(d+13)+cell(d+16)+cell(d+21)=0&&trStopAt(cell(d+6),cell(725))=0&&(let next:=cell(c+5);let u:=put(c+5,0);let all:=trHas(c,42);let v:=put(c+5,next);!all)&&(let i:=trBefore(trFirst(c,size()));matchText(i-7,7,"ensures"))
 partial def trWhy():u64:=
   let k:=cell(703);let e:=trShown(cell(702));let x:=cell(704);let y:=cell(705);let d:=cell(709);
   let a:=say("  ");
-  if k=17 then(let r:=cell(d+6);let b:=say("promised: ")+trShow(trClauseAt(cell(d+5),pos(cell(e+1))));if trScalar(cell(d+3))then(let c:=trLine()+say("  but the result is ");trShowValue(cell(d+3),trGet(cell(706),cell(r+9))))else say("  (this is false)"))else
-  if k=5||k=3 then(let b:=say(if k=5 then"promised: "else"claimed: ")+trShow(e);if k=5&&trScalar(cell(d+3))then(let c:=trLine()+say("  but the result is ");trShowValue(cell(d+3),trGet(cell(706),2)))else say("  (this is false)"))
+  if k=17 then(let r:=cell(d+6);let b:=say("promised: ")+trShow(trClauseAt(cell(d+5),pos(cell(e+1))));if trScalar(cell(d+3))then(let c:=trLine()+say("  but the result is ");trResult(d,trGet(cell(706),cell(r+9))))else say("  (this is false)"))else
+  if k=5||k=3 then(let b:=say(if k=5 then"promised: "else"claimed: ")+trShow(e);if k=5&&trScalar(cell(d+3))then(let c:=trLine()+say("  but the result is ");trResult(d,trGet(cell(706),2)))else say("  (this is false)"))
   else let b:=trShow(e);
   if k=10 then trPair(" does not fit in u64: ",x," + ",y,"")
   else if k=11 then trPair(" would be negative: ",x," - ",y,"")
@@ -60,25 +73,28 @@ partial def trReport(d:u64):u64:=
     let ran:=cell(713)-cell(714);
     let a:=trHead("undecided: ",d)+trLine();
     let b:=if ran>0 then(let b:=say("  No failing input found. ")+sayNumber(ran);say(" inputs kept every promise."))
+      else if trCount(cell(d+2))>8 then say("  It cannot be tried: it has more than 8 parameters.")
       else if cell(710)=2 then say("  It cannot be tried: it uses the system.")
+      else if cell(710)=3 then say("  It cannot be tried: it needs numbers above 64 bits.")
+      else if cell(710)=5 then say("  It cannot be tried: it needs more memory than this search may use.")
       else if cell(710)=4 then say("  It cannot be tried: it uses an operation that this search cannot run.")
       else if cell(712)=0 then say("  It cannot be tried: a parameter has a type that this search cannot make.")
       else if cell(713)=0 then say("  Found no input that meets its requirements.")
       else say("  Every run was too long to finish.");
     let clause:=trClauseAt(cell(d+5),cell(725));
-    let h:=if ran=0||clause=0||cell(d+21)+cell(d+16)!=0||trStopAt(cell(d+6),cell(725))!=0 then 0 else trLine()+say("  To test it while the program runs instead, write 'checks' for this 'ensures'.");
+    let h:=if ran=0||!trMayCheck(d,clause)then 0 else trLine()+say("  To test it while the program runs instead, write 'checks' for this 'ensures'.");
     let c:=trLine();3
 
 -- Usage: firetry BYTE < FILE.fire. BYTE is the position that the compiler named.
 -- "all" tries every declaration instead, also those that are proved.
 partial def trFind(d:u64,at:u64,best:u64):u64:=if d=0 then best else trFind(cell(d+7),at,if cell(d+17)<=at then d else best)
-partial def trReset(d:u64,at:u64):u64:=put(709,d)+put(710,0)+put(711,88172645463325252)+put(712,0)+put(713,0)+put(714,0)+put(718,if at=0 then 3000000 else 30000000)+put(721,0)+put(725,at)+put(726,0)+put(728,0)
+partial def trReset(d:u64,at:u64):u64:=put(709,d)+put(710,0)+put(711,88172645463325252)+put(712,0)+put(713,0)+put(714,0)+put(718,if at=0 then 3000000 else 8000000)+put(721,0)+put(725,at)+put(726,0)+put(728,0)
 partial def trCount(p:u64):u64:=if p=0 then 0 else 1+trCount(cell(p+2))
 partial def trSearch(d:u64,at:u64):u64:=
   let a:=trReset(d,at);
   let n:=trCount(cell(d+2));
   let z:=sys_memset(cell(722),0,64)+sys_memset(cell(723),0,64)+sys_memset(cell(724),0,64)+trStartHalf(cell(734));
-  if cell(d+13)>1||!trKnown(cell(d+2))then trReport(d)else
+  if cell(d+13)>1||n>8||!trKnown(cell(d+2))then(let u:=if cell(d+13)>1 then put(710,4)else 0;trReport(d))else
   let edges:=trNote(0)+trNote(1)+trNote(18446744073709551615)+trNote(18446744073709551614)+trNote(9223372036854775808)+trNote(9223372036854775807)+trNote(4294967296)+trNote(4294967295);
   let b:=put(707,cell(715))+put(700,0)+trPrepare(d)+trTarget(d,at);
   let m:=if n<2 then 300 else if n=2 then 40 else if n=3 then 14 else if n=4 then 7 else if n=5 then 5 else if n=6 then 4 else 3;

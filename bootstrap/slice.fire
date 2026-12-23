@@ -27,7 +27,7 @@ partial def Z6(p:u64,i:u64):u64:=if p=0 then 0 else let a:=cgSlot(1);let b:=put(
 partial def ZE(c:u64):u64:=if c=0 then 0 else let a:=cgPlan(c);ZE(cell(c+5))
 partial def ZF(p:u64,i:u64):u64:=if p=0 then 0 else let a:=aE(i,cell(p+3));ZF(cell(p+2),i+1)
 partial def Z5(a:u64,b:u64,c:u64):u64:=let d:=alloc(3);let e:=put(d,b);let f:=put(d+1,c);let g:=put(d+2,a);d
-partial def Zh(a:u64,b:u64):u64:=if a=0 then 0 else let c:=cell(a);let d:=cell(a+1);let e:=if d=335544320 then armBranch(c,b,d)else(if b-c>=262144 then aC(0,"checked entry branch out of range")else patch(c,d+(b-c)*32));Zh(cell(a+2),b)
+partial def Zh(a:u64,b:u64):u64:=if a=0 then 0 else let c:=cell(a);let d:=cell(a+1);let e:=if d=335544320 then aBr(c,b,d)else(if b-c>=262144 then aC(0,"checked entry branch out of range")else patch(c,d+(b-c)*32));Zh(cell(a+2),b)
 partial def cgSliceGuards(p:u64,i:u64,a:u64):u64:=if p=0 then a else let b:=cell(p+1);let c:=if b=2&&i<8 then(let c:=emit(4043309087+1024+i*32);let d:=emit(0);Z5(a,d,1409286144+8))else if!tAk(b)then a else(let c:=emit(0);let d:=Z5(a,c,3019898880+i);let e:=emit(2839554057+i*32);let f:=imm(11,17592186044416);let g:=emit(3942645791+11*65536+10*32);let h:=emit(0);let j:=Z5(d,h,1409286144+8);let k:=emit(0);let l:=emit(0);let m:=Z5(j,l,3019898880+9);let n:=if b!=11 then m else(let n:=emit(4064282943);let o:=emit(0);Z5(m,o,1409286144+1));let o:=emit(2869559615+Za(b)*1024);let q:=emit(0);let r:=Z5(n,q,1409286144+2);let s:=patch(k,3019898880+(pc()-k)*32+10);r);cgSliceGuards(cell(p+2),i+1,c)
 -- ldp x9,x10,[xi]
 -- cmp x10,x11
