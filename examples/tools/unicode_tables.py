@@ -31,7 +31,7 @@ SHA256 = {
         'DerivedCoreProperties.txt': 'f55d0db69123431a7317868725b1fcbf1eab6b265d756d1bd7f0f6d9f9ee108b',
     },
 }
-MARK = re.compile(r'-- Unicode (\d+\.\d+\.\d+): (\w+)$')
+MARK = re.compile(r'\s*-- Unicode (\d+\.\d+\.\d+): (\w+)$')
 
 
 def read(folder, version):
