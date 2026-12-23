@@ -101,6 +101,8 @@ Passing `--blood-dir DIR` adds `bdu -j N`, `bfd -j N`, `bgrep --no-config -j N` 
 
 `bench/dropin/bench_corpora.py` covers public corpora at real sizes, in two splits that share no file: tune on `--split dev`, publish from `--split held` (`AGENTS.md` Rule 6). The held-out queries are packed in `bench/dropin/held_out.py`, which nobody who tunes the tools may open; one that was seen must be replaced by someone who does no tuning.
 
+Every tool runs with `LC_ALL=C` unless `--locale C.UTF-8` is given, and so do the suites and the random searches above. With a UTF-8 locale `fgrep` and `fawk` still work on bytes, where GNU grep, gawk, `bgrep` and `bawk` work on characters: `length("é")` is 2 instead of 1, and `.` in a regular expression is one byte of it. On text that is all ASCII the results are the same. `awk-substr-length` is the one workload of the development split whose output differs for that reason. `ffd` and `fjq` work on characters in every locale.
+
 ### Blood's own benchmark
 
 `--split blood` asks what Blood's `blood-dev bench-cli-suite` asks of the five tools that Fire has a counterpart for: 12 workloads on the files of its corpus `cli-suite-corpus-v3`, generated here and checked against the SHA-256s that Blood's tests pin (`bench/dropin/blood_suite.py`).
