@@ -73,8 +73,9 @@ typedef struct FireMutBytes {
 typedef struct FireByteBuf {
     uint8_t *data;
     uint64_t len;
-    uint64_t cap;
+    uint64_t cap;   /* What the program sees: it depends on the calls that made the buffer, not on reuse. */
     uint64_t error;
+    uint64_t room;  /* What data really has: at least cap, and more in a reused buffer. */
 } FireByteBuf;
 
 /* Portable 8-word stat record normalized across macOS and Linux. */
