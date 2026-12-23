@@ -61,6 +61,8 @@ The library, without an import (`fire std` lists it, `fire std WORD` searches it
 | Build text | `byteBuf(0)`, `push(b, c)`, `append(b, s)`, `pushMany(b, c, n)`, `setAt(b, i, c)` |
 | Lists of numbers | `byteBuf(0)`, `push64(xs, x)`, `count(xs)`, `item(xs, i)`, `setItem(xs, i, x)`, `last(xs)`, `pop(xs)` |
 | Sort | `sort(xs)`, `sortRows(xs, w)` for rows of w numbers, `sortTexts(s, xs, w)` for texts `s[a..b]` |
+| Search a sorted list | `lowerBound(xs, x)`: how many are less than x, `upperBound(xs, x)`: how many are at most x |
+| Above 64 bits | `mulHigh(a, b)`, `divWide(h, l, d)`, `modWide(h, l, d)`, `mulMod(a, b, m)`, `powMod(a, e, m)`, `pushWide(b, h, l)` |
 | Maps, text to number | `byteBuf(0)`, `mapAdd(m, key, x)`, `mapSet(m, key, x)`, `mapGet(m, key)`, `mapFind(m, key)`, `mapCount(m)` |
 | Go through a map | `mapNext(m, 0)`, `mapByKey(m)`, `mapByValue(m)`, `pushKey(b, m, e)`, `mapValue(m, e)` for an entry e |
 | Others | `isDigit(c)`, `isLetter(c)`, `isSpace(c)`, `toLower(c)`, `toUpper(c)`, `min(a, b)`, `max(a, b)` |

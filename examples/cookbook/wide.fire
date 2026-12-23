@@ -1,3 +1,4 @@
+-- The library has the common ones: mulHigh, divWide, modWide, mulMod, powMod and pushWide (fire std 128).
 -- Exact results above 64 bits. A 128-bit number is two u64, the high and the low half:
 -- (h, l) = h * 2^64 + l. Any u64 is allowed; sums and differences wrap at 2^128.
 --   number                 high half                      low half

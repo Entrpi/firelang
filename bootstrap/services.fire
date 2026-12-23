@@ -36,8 +36,8 @@ partial def seOpa(b:u64):bool:=let a:=ce(b+7);if a=0 then b7(b)!=0 else ce(a+15)
 partial def tyOpa(a:u64):u64:=if a>ce(175)then put(175,a)else 0
 partial def seRec(b:u64):u64:=let a:=alloc(2);let c:=put(a,b);let d:=put(a+1,ce(112));put(112,a)
 partial def sePai(a:u64):bool:=let b:=ce(a+7);ce(a)=6&&(b!=0&&ce(b+16)!=0&&ce(b+18)<=2||b=0&&(filesOp(b7(a))||osPOp(b7(a))))
-partial def sePre(b:u64):u64:=if b=0 then 0 else let a:=ce(b);let c:=ce(a)=6&&ce(a+7)=0&&b7(a)=100;let d:=if c then 0 else let d:=qM("(declare-const io",a);let e:=smChar(32);let f:=if sePai(a)then qT("(Array (_ BitVec 64) (_ BitVec 64))")else smSort(ce(a+6));let g:=qT(") ");if ce(a+6)=12 then smBBB(true,a)else if slAny(ce(a+6))then let h:=qM("(assert (bvule (wlen io",a);qT(") (_ bv17592186044416 64))) ")else 0;sePre(ce(b+1))
+partial def sePre(b:u64):u64:=if b=0 then 0 else let a:=ce(b);let c:=ce(a)=6&&ce(a+7)=0&&b7(a)=100;let d:=if c then 0 else let d:=qM("(declare-const io",a);let e:=smChar(32);let f:=if sePai(a)then qT("(Array ~ ~)")else smSort(ce(a+6));let g:=qT(") ");if ce(a+6)=12 then smBBB(true,a)else if slAny(ce(a+6))then let h:=qM("(assert (bvule (wlen io",a);qT(") (_ bv17592186044416 64))) ")else 0;sePre(ce(b+1))
 -- F32 operations on words are functions of their arguments and nothing more is known.
 partial def sePur(a:u64):bool:=a>=200&&a<=227&&a!=202&&a!=226
-partial def sePDe(a:u64):u64:=if a>227 then 0 else let b:=if!sePur(a)then 0 else(let b:=aV("(declare-fun f32_",a);let c:=a2(" ((_ BitVec 64)");let d:=if seAri(a)=2 then a2(" (_ BitVec 64)")else 0;a2(") (_ BitVec 64)) "));sePDe(a+1)
+partial def sePDe(a:u64):u64:=if a>227 then 0 else let b:=if!sePur(a)then 0 else(let b:=aV("(declare-fun f32_",a);let c:=a2(" (~");let d:=if seAri(a)=2 then a2(" ~")else 0;a2(") ~) "));sePDe(a+1)
 partial def serviceTerm(a:u64):u64:=if ce(a+7)=0&&b7(a)=100 then qT("fire_argc")else if ce(a+7)=0&&sePur(b7(a))then(let b:=aV("(f32_",b7(a));smArgs(ce(a+2)))else if ce(a+6)=3 then let b:=qM("(nsub io",a);qT(" 0)")else if sePai(a)then let b:=qM("(heap (_ bv2 64) io",a);qT(")")else qM("io",a)

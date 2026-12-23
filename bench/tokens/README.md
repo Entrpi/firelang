@@ -64,6 +64,6 @@ One run per model and language, so chance matters: do not read anything into dif
 ```sh
 python3 bench/tokens/snippets.py --check          # the references on their own tests
 python3 bench/tokens/snippets.py                  # the text for the model
-python3 bench/tokens/attempt.py NAME SOURCE       # in a run folder with run.json, {"lang": "fire"}; "set": "held_out" for the second set; "set": "held_out" for the second set; "set": "held_out" for the second set; "set": "held_out" for the second set; "set": "held_out" for the second set
+python3 bench/tokens/attempt.py NAME SOURCE       # in a run folder with run.json, {"lang": "fire"}; "set": "held_out" for the second set
 python3 bench/tokens/count.py RUNS LOGS --json report.json
 ```

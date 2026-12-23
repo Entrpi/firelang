@@ -1,3 +1,4 @@
+-- The library has sort(xs) and sortRows(xs, w) (fire std sort).
 -- Sort an array of u64, or an array of (key, value) pairs of u64 by key, ascending.
 --   sortWords(v)    v is a ByteBuf with 8 bytes per u64, as in words.fire
 --   sortPairs(v)    v holds key, value, key, value, ... Stable: pairs with equal keys
