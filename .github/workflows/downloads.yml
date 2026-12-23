@@ -77,6 +77,7 @@ jobs:
       - run: python -B bench/check_indexed_mem.py
       - run: python -B bench/check_call_loop.py
       - run: python -B bench/check_system_while.py
+      - run: python -B bench/check_system_export.py
       - run: python -B bench/check_loop_lowering.py
       - run: python -B bench/check_neon_word.py
       - run: python -B bench/check_frame_fold.py

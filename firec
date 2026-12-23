@@ -39,6 +39,7 @@ help() {
        fire climb board | verify PR | verify-file FILE  (Apple Silicon source checkout)' ;;
         doctor) echo 'usage: fire doctor [--json]' ;;
         build) echo "usage: fire build [FILE] [-o PATH] [--lib SYMBOL] [--target TARGET] [PROFILE]
+       fire build FILE --system --lib SYMBOL -o OUT.o [--target TARGET]  (unproved)
 $profiles
 $targets" ;;
         run) echo "usage: fire run [FILE] [PROFILE]
@@ -298,7 +299,10 @@ while [ $# -gt 0 ]; do
         -h|--help) help "$action"; exit ;;
         --check) [ "$action" = fmt ] || usage; fmt_check=yes ;;
         --axioms) case $action in check|axioms) action=axioms ;; *) usage ;; esac ;;
-        --system) [ "$action" = axioms ] || usage; sys_mode=yes ;;
+        --system)
+            case $action in build|axioms) ;; *) usage ;; esac
+            [ "$sys_mode" = no ] || usage
+            sys_mode=yes ;;
         --incremental)
             [ "$action:$incremental" = check:no ] || usage
             [ -f "$root/bootstrap/proofcache.c" ] || fail '--incremental requires a Fire source checkout'
@@ -344,6 +348,17 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+# Never compile an implicit project or link an executable as a system library.
+if [ "$sys_mode" = yes ]; then
+    [ "$action" != build ] || [ -n "$lib_sym" ] || usage
+    [ -z "$lib_sym" ] || [ -n "$input" ] || usage
+fi
+compile_library() {
+    if [ "$sys_mode" = yes ]; then set -- --system "$lib_sym"
+    else set -- --lib "$lib_sym"; fi
+    if [ -n "$target" ]; then set -- "--$target" "$@"; fi
+    compile "$input" "$compiler" "$@" > "$work/main.o"
+}
 profile=${profile:-dev}
 optimization=$profile
 # Keep explicit-file builds independent of the manifest and project tools.
@@ -384,17 +399,21 @@ case $action in
         fi
         printf 'checked %s\n' "$original_input"; exit ;;
     axioms)
-        [ -z "$lib_sym" ] || [ "$sys_mode" = no ] || fail 'choose either --lib or --system'
         new_work "${TMPDIR:-/tmp}"
         if [ "$sys_mode" = yes ]; then
             mode_str='system (unproved)'
             proof_str='skipped (--system)'
-            "$compiler" --system < "$input" > "$work/main.o"
+            if [ -n "$lib_sym" ]; then
+                mode_str="$mode_str --lib $lib_sym"
+                compile_library
+            else
+                "$compiler" --system < "$input" > "$work/main.o"
+            fi
         elif [ -n "$lib_sym" ]; then
             mode_str="--lib $lib_sym"
             proof_str='verified'
             "$compiler" --check < "$input"
-            "$compiler" --lib "$lib_sym" < "$input" > "$work/main.o"
+            compile_library
         else
             mode_str='checked'
             proof_str='verified'
@@ -523,11 +542,8 @@ if [ "$use_driver_link" != no ]; then
 fi
 if [ -n "$lib_sym" ]; then
     [ -n "$out" ] || fail '--lib requires -o OUT.o'
-    if [ -n "$target" ]; then
-        compile "$input" "$compiler" "--$target" --lib "$lib_sym" > "$work/main.o"
-    else
-        compile "$input" "$compiler" --lib "$lib_sym" > "$work/main.o"
-    fi
+    if [ "$sys_mode" = yes ]; then echo 'warning: --system skips verification' >&2; fi
+    compile_library
     mv -f "$work/main.o" "$out"
     printf 'built %s\n' "$out"
     exit
