@@ -1005,7 +1005,9 @@ def test_wave3a(work):
     (wdir / 'mapped.txt').write_bytes(b'hello-world')
 
     def check_w3a(exe, prefix):
-        res = subprocess.run([*prefix, str(exe)], cwd=str(wdir), env={'NAME': 'v'}, capture_output=True, text=True)
+        # `arch` on macOS adds a variable of its own, so set the environment after it.
+        env = ['/usr/bin/env', '-i', 'NAME=v'] if prefix else []
+        res = subprocess.run([*prefix, *env, str(exe)], cwd=str(wdir), env={'NAME': 'v'}, capture_output=True, text=True)
         assert res.returncode == 0, f'{prefix} wave3a failed ({res.returncode}):\n{res.stdout}\n{res.stderr}'
         assert res.stdout == 'hello!', repr(res.stdout)
 
