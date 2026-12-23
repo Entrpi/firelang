@@ -311,16 +311,16 @@ FireBuffer *fire_os_readdir(uint64_t h, FireByteBuf *out) {
     if (de) fire_os_buf_append(out, &(FireBytes){(const uint8_t *)de->d_name, strlen(de->d_name)});
     uint64_t tag = de ? 1ULL + de->d_type : 0; pthread_mutex_unlock(&s->lock); return make_pair(tag, err);
 }
-static void pack_rec(FireByteBuf *dst, const uint64_t *hdr, uint64_t bytes, const char *name, uint64_t n) {
-    uint64_t rec = bytes + ((n + 7ULL) & ~7ULL);
-    buf_ensure_cap(dst, dst->len + rec); uint8_t *p = dst->data + dst->len;
-    memmove(p + bytes, name, n); memset(p + bytes + n, 0, rec - bytes - n); memcpy(p, hdr, bytes); dst->len += rec;
+static void pack_rec(FireByteBuf *dst, const uint64_t hdr[8], const char *name) {
+    uint64_t n = hdr[7], size = 64 + ((n + 7ULL) & ~7ULL);
+    buf_ensure_cap(dst, dst->len + size); uint8_t *p = dst->data + dst->len; dst->len += size;
+    memmove(p + 64, name, n); memset(p + 64 + n, 0, size - 64 - n); memcpy(p, hdr, 64);
 }
 static int is_dot(const char *n, uint64_t len) { return n[0] == '.' && (len == 1 || (len == 2 && n[1] == '.')); }
 static int pack_stat_rec(FireByteBuf *dst, uint64_t fd, const char *name, uint64_t n) {
     FireStat f; if (fire_os_fstatat(fd, &(FireBytes){(const uint8_t *)name, n}, &f, FIRE_AT_SYMLINK_NOFOLLOW)) return 0;
     if (f.kind == FIRE_DT_DIR) f.nlink = f.size = 0;
-    pack_rec(dst, (uint64_t[]){f.kind, f.mode, f.nlink, f.dev, f.ino, f.size, f.blocks, n}, 64, name, n); return 1;
+    pack_rec(dst, (uint64_t[]){f.kind, f.mode, f.nlink, f.dev, f.ino, f.size, f.blocks, n}, name); return 1;
 }
 #ifdef __APPLE__
 static int bulk_take(const char **p, const char *eend, uint32_t on, void *dst, size_t sz) {
@@ -368,7 +368,7 @@ static uint64_t readbulk_apple(int fd, FireByteBuf *dst, uint64_t *err) {
             if (!bad && (r.commonattr & nc) == nc && (dir || ((obj == FIRE_VREG || obj == FIRE_VLNK) && (r.fileattr & nf) == nf))) {
                 uint64_t kind = dir ? FIRE_DT_DIR : obj == FIRE_VREG ? FIRE_DT_REG : FIRE_DT_LNK;
                 pack_rec(dst, (uint64_t[]){kind, kind << 12 | (acc & 07777U), links, (uint64_t)dev, ino, size > 0 ? (uint64_t)size : 0,
-                    alloc > 0 ? ((uint64_t)alloc + 511) / 512 : 0, nlen}, 64, name, nlen); ++count;
+                    alloc > 0 ? ((uint64_t)alloc + 511) / 512 : 0, nlen}, name); ++count;
             } else count += (uint64_t)pack_stat_rec(dst, (uint64_t)fd, name, nlen);
         }
     }
@@ -416,8 +416,10 @@ FireBuffer *fire_os_dir_readnames(uint64_t fd, FireByteBuf *dst) {
     pthread_mutex_lock(&s->lock); if (!s->dp && !s->own) s->own = fdopendir((int)fd);
     DIR *dp = s->dp ? s->dp : s->own;
     while (dp && (errno = 0, de = readdir(dp))) {
-        uint64_t n = strlen(de->d_name), tag = n << 8 | de->d_type;
-        if (!is_dot(de->d_name, n)) { pack_rec(dst, &tag, 8, de->d_name, n); ++count; }
+        uint64_t n = de->d_namlen, tag = n << 8 | de->d_type, zero = 0, size = 8 + ((n + 7) & ~7ULL);
+        if (n == 0 || is_dot(de->d_name, n)) continue;
+        buf_ensure_cap(dst, dst->len + size); uint8_t *out = dst->data + dst->len; dst->len += size; ++count;
+        memcpy(out, &tag, 8); memcpy(out + size - 8, &zero, 8); memcpy(out + 8, de->d_name, n);
     }
     err = errno; pthread_mutex_unlock(&s->lock);
 #endif
