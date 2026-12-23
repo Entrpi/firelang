@@ -264,10 +264,11 @@ FireBuffer *fire_heap_for_threads(FireBuffer *shared, uint64_t n, uint64_t threa
 // Let an idle worker sleep until a shared word changes. A sleeper registers before it
 // reads the word, so a waker that sees no sleeper changed the word early enough for
 // every later one to notice, and each sleeper reads its own word again after a wake.
-// Words that differ in the last bits of their index have nothing to do with each other.
 #ifdef __linux__
-typedef struct { _Alignas(128) uint32_t count; uint32_t turn; } Idle;
-#define IDLE {0, 0}
+// Words that differ in the last bits of their index have a futex and a count of their own.
+typedef struct { uint32_t turn, count; uint64_t apart[15]; } Idle;
+static Idle idle_words[64];
+static Idle *idle_at(uint64_t i) { return &idle_words[i % 64]; }
 static uint64_t idle_until(Idle *idle, const uint64_t *word, uint64_t old) {
     for (;;) {
         const uint32_t turn = __atomic_load_n(&idle->turn, __ATOMIC_SEQ_CST);
@@ -281,6 +282,7 @@ static void idle_notify(Idle *idle) {
     syscall(SYS_futex, &idle->turn, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
 }
 #else
+// The same with a lock and a condition instead of the futex.
 #ifdef _WIN32
 typedef struct { _Alignas(128) uint32_t count; SRWLOCK lock; CONDITION_VARIABLE wake; } Idle;
 #define IDLE {0, SRWLOCK_INIT, CONDITION_VARIABLE_INIT}
@@ -296,6 +298,10 @@ static void idle_leave(Idle *idle) { pthread_mutex_unlock(&idle->lock); }
 static void idle_sleep(Idle *idle) { pthread_cond_wait(&idle->wake, &idle->lock); }
 static void idle_wake_all(Idle *idle) { pthread_cond_broadcast(&idle->wake); }
 #endif
+#define IDLE4 IDLE, IDLE, IDLE, IDLE
+#define IDLE16 IDLE4, IDLE4, IDLE4, IDLE4
+static Idle idle_words[64] = {IDLE16, IDLE16, IDLE16, IDLE16};
+static Idle *idle_at(uint64_t i) { return &idle_words[i % 64]; }
 static uint64_t idle_until(Idle *idle, const uint64_t *word, uint64_t old) {
     uint64_t now;
     idle_enter(idle);
@@ -310,13 +316,10 @@ static void idle_notify(Idle *idle) {
     idle_wake_all(idle);
 }
 #endif
-#define IDLE4 IDLE, IDLE, IDLE, IDLE
-#define IDLE16 IDLE4, IDLE4, IDLE4, IDLE4
-static Idle idle_words[64] = {IDLE16, IDLE16, IDLE16, IDLE16};
 
 uint64_t fire_heap_wait(FireBuffer *shared, uint64_t i, uint64_t old) {
     if (i >= fire_heap_len(shared)) fatal("index out of bounds");
-    Idle *idle = &idle_words[i % 64];
+    Idle *idle = idle_at(i);
     __atomic_add_fetch(&idle->count, 1, __ATOMIC_SEQ_CST);
     const uint64_t now = idle_until(idle, &shared->words[i], old);
     __atomic_sub_fetch(&idle->count, 1, __ATOMIC_SEQ_CST);
@@ -326,7 +329,7 @@ uint64_t fire_heap_wait(FireBuffer *shared, uint64_t i, uint64_t old) {
 // The caller changed the word first.
 uint64_t fire_heap_wake(FireBuffer *shared, uint64_t i) {
     if (i >= fire_heap_len(shared)) fatal("index out of bounds");
-    Idle *idle = &idle_words[i % 64];
+    Idle *idle = idle_at(i);
     if (__atomic_load_n(&idle->count, __ATOMIC_SEQ_CST)) idle_notify(idle);
     return 0;
 }
