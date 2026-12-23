@@ -15,7 +15,12 @@ import Lean.Util.CollectAxioms
 --      records of what a register holds are empty here (`lRe` in `cgStart`).
 --   3. `cgSpill` leaves an operand for later only if no operand after it has a call.
 --   4. `cgTail` writes an argument to its home at once only if no later argument reads that
---      home. The others wait in x0..x7, which `aB` does not use.
+--      home. The others wait in x0..x7, which `aB` does not use. What an argument reads is what
+--      its code reads, which can be more than the variables in it: with `t := w * 8`, a load at
+--      `t` becomes [x11, w, lsl #3] (`loopScaleOf`). `tail_sound` needs a list of the read homes
+--      that leaves none out; that is its assumption `Complete`. `cgReads` makes the list, and it
+--      follows the same let as `loopScaleOf`. Nothing else here asks what a later expression
+--      reads, because no home changes between the start of a round and its arguments.
 -- The x86-64 back end computes every argument into a place of its own first. It then writes
 -- the homes one by one if no argument is the old value of another parameter (`xClash`).
 --
@@ -252,13 +257,19 @@ theorem spill_sound (l : List (Operand Mem)) (m : Mem) :
       · obtain ⟨a, b⟩ := ih (f m).2
         exact ⟨by simp only [spill, h, inOrder, a, Bool.false_eq_true, ite_false], by simp [spill, h, Operand.quiet, b]⟩
 
--- 4. `cgTail`: homes and arguments. The variables of an argument are the homes it reads.
-def tail : List (Nat × Expr) → File → File
+-- 4. `cgTail`: homes and arguments. `code e` is what the compiler makes of the argument e, and
+-- `seen e` the homes that `cgReads` finds in it.
+def tail (seen : Expr → List Nat) (code : Expr → Expr) : List (Nat × Expr) → File → File
   | [], m => m
   | (h, e) :: l, m =>
-    if l.any (fun a => a.2.vars.contains h) then set (tail l m) h (e.value m) else tail l (set m h (e.value m))
+    if l.any (fun a => (seen a.2).contains h) then set (tail seen code l m) h ((code e).value m)
+    else tail seen code l (set m h ((code e).value m))
 
-theorem tail_other (l : List (Nat × Expr)) (m : File) (x : Nat) (h : x ∉ l.map Prod.fst) : tail l m x = m x := by
+-- The assumption about the source: `cgReads` leaves out no home that the code of an argument reads.
+def Complete (seen : Expr → List Nat) (code : Expr → Expr) : Prop := ∀ e, ∀ x ∈ (code e).vars, x ∈ seen e
+
+theorem tail_other (seen : Expr → List Nat) (code : Expr → Expr) (l : List (Nat × Expr)) (m : File) (x : Nat)
+    (h : x ∉ l.map Prod.fst) : tail seen code l m x = m x := by
   induction l generalizing m with
   | nil => rfl
   | cons a l ih =>
@@ -268,8 +279,9 @@ theorem tail_other (l : List (Nat × Expr)) (m : File) (x : Nat) (h : x ∉ l.ma
     · simp only [set]; rw [ite_eq_right h.1]; exact ih m h.2
     · rw [ih _ h.2]; simp only [set]; rw [ite_eq_right h.1]
 
-theorem tail_sound (l : List (Nat × Expr)) (m : File) (distinct : (l.map Prod.fst).Nodup) :
-    ∀ a ∈ l, tail l m a.1 = a.2.value m := by
+theorem tail_sound (seen : Expr → List Nat) (code : Expr → Expr) (complete : Complete seen code)
+    (l : List (Nat × Expr)) (m : File) (distinct : (l.map Prod.fst).Nodup) :
+    ∀ a ∈ l, tail seen code l m a.1 = (code a.2).value m := by
   induction l generalizing m with
   | nil => intro a h; simp at h
   | cons b l ih =>
@@ -283,13 +295,66 @@ theorem tail_sound (l : List (Nat × Expr)) (m : File) (distinct : (l.map Prod.f
         simp only [set]; rw [ite_eq_right this]; exact ih m distinct.2 a ha
     · rename_i free
       rcases List.mem_cons.1 ha with rfl | ha
-      · rw [tail_other _ _ _ distinct.1]; simp [set]
+      · rw [tail_other _ _ _ _ _ distinct.1]; simp [set]
       · rw [ih _ distinct.2 a ha]
         refine value_congr _ _ _ (fun x hx => ?_)
         have : x ≠ b.1 := by
           intro e; subst e
-          exact free (List.any_eq_true.2 ⟨a, ha, by simpa using hx⟩)
+          exact free (List.any_eq_true.2 ⟨a, ha, by simpa using complete a.2 _ hx⟩)
         simp only [set]; rw [ite_eq_right this]
+
+-- The code may compute a variable t again from the let that made it, where `pick` says so, and
+-- then reads the variables of the let. Those have not changed since: `Fresh`.
+def fold (lets : Nat → Option Expr) (pick : Nat → Bool) : Expr → Expr
+  | .const v => .const v
+  | .var x => if pick x then (lets x).getD (.var x) else .var x
+  | .op f a b => .op f (fold lets pick a) (fold lets pick b)
+
+-- `cgReads`: a variable, and the variables of the let behind it.
+def reads (lets : Nat → Option Expr) : Expr → List Nat
+  | .const _ => []
+  | .var x => x :: ((lets x).map Expr.vars).getD []
+  | .op _ a b => reads lets a ++ reads lets b
+
+def Fresh (lets : Nat → Option Expr) (m : File) : Prop := ∀ x e, lets x = some e → m x = e.value m
+
+theorem reads_complete (lets : Nat → Option Expr) (pick : Nat → Bool) : Complete (reads lets) (fold lets pick) := by
+  intro e
+  induction e with
+  | const v => intro x h; simp [fold, Expr.vars] at h
+  | var y =>
+    intro x h
+    simp only [fold] at h
+    split at h
+    · cases found : lets y with
+      | none => simpa [reads, found, Expr.vars] using h
+      | some d => simp only [found, Option.getD_some] at h; simp [reads, found, h]
+    · simp only [Expr.vars, List.mem_singleton] at h; simp [reads, h]
+  | op f a b ha hb =>
+    intro x h
+    simp only [fold, Expr.vars, List.mem_append] at h
+    simp only [reads, List.mem_append]
+    exact h.imp (ha x) (hb x)
+
+theorem fold_value (lets : Nat → Option Expr) (pick : Nat → Bool) (m : File) (fresh : Fresh lets m) (e : Expr) :
+    (fold lets pick e).value m = e.value m := by
+  induction e with
+  | const v => rfl
+  | var x =>
+    simp only [fold]
+    split
+    · cases found : lets x with
+      | none => rfl
+      | some d => simpa [Expr.value] using (fresh x d found).symm
+    · rfl
+  | op f a b ha hb => simp only [fold, Expr.value, ha, hb]
+
+-- Each parameter of the next round gets the value its argument has in this round.
+theorem tail_fold_sound (lets : Nat → Option Expr) (pick : Nat → Bool) (l : List (Nat × Expr)) (m : File)
+    (fresh : Fresh lets m) (distinct : (l.map Prod.fst).Nodup) :
+    ∀ a ∈ l, tail (reads lets) (fold lets pick) l m a.1 = a.2.value m := by
+  intro a ha
+  rw [tail_sound _ _ (reads_complete lets pick) l m distinct a ha, fold_value lets pick m fresh]
 
 -- x86-64, `xRebind`: homes and the places of the new values, from the last to the first.
 def rebind : List (Nat × Nat) → File → File
@@ -354,14 +419,32 @@ theorem tail_swap_counterexample :
       set one 20 (one 19) 20 ≠ m 19 :=
   ⟨fun x => x, by decide⟩
 
+-- let t := w * 8; go(w + 1, t): w is x21, t is in x26 and the second parameter is x24. The code
+-- of the second argument reads x21, but a list of the variables in it has only x26.
+theorem tail_unseen_counterexample :
+    let lets : Nat → Option Expr := fun x => if x = 26 then some (.op (· * ·) (.var 21) (.const 8)) else none
+    let code := fold lets (fun _ => true)
+    ∃ (m : File), Fresh lets m ∧ ¬Complete Expr.vars code ∧
+      tail Expr.vars code [(21, .op (· + ·) (.var 21) (.const 1)), (24, .var 26)] m 24 ≠ m 26 := by
+  refine ⟨fun x => if x = 26 then 40 else 5, ?_, ?_, by decide⟩
+  · intro x e h
+    by_cases hx : x = 26
+    · subst hx; simp only [ite_true, Option.some.injEq] at h; subst h; decide
+    · simp [hx] at h
+  · intro h
+    have := h (.var 26) 21 (by decide)
+    simp [Expr.vars] at this
+
 theorem rebind_clash_counterexample :
     ∃ (m : File), rebind [(1, 2), (2, 1)] m 1 ≠ m 2 :=
   ⟨fun x => x, by decide⟩
 
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [``value_congr, ``eval_sound, ``lift_sound, ``tree_sound, ``finish_sound, ``spill_quiet, ``spill_sound,
-    ``tail_other, ``tail_sound, ``rebind_other, ``rebind_sound, ``lift_overlap_counterexample, ``finish_branch_counterexample,
-    ``finish_record_counterexample, ``spill_order_counterexample, ``tail_swap_counterexample, ``rebind_clash_counterexample]
+    ``tail_other, ``tail_sound, ``reads_complete, ``fold_value, ``tail_fold_sound, ``rebind_other, ``rebind_sound, ``lift_overlap_counterexample,
+    ``finish_branch_counterexample,
+    ``finish_record_counterexample, ``spill_order_counterexample, ``tail_swap_counterexample,
+    ``tail_unseen_counterexample, ``rebind_clash_counterexample]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"
     for ax in ← Lean.collectAxioms name do
