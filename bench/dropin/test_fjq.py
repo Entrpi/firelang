@@ -382,6 +382,38 @@ def random_text(rng):
     return text.encode()
 
 
+# Programs that fail for some of their inputs, before or after a result.
+ERRORS = [
+    '.a | floor',
+    '.a, (.a | floor), 7',
+    'if .a == 1 then empty elif .a == "x" then 1, error("e") else null end',
+    'error({a: 1})',
+    'if .a == "x" then true, input, error(null) else .a end',
+    'if .a == "x" then "m" | halt_error(1) else error("e"), 1 end',
+    'if .a == 1 then halt else .a.b end',
+    '[limit(2; .[]?)] | .[0] | keys',
+    'input_line_number, (.[0] | floor)',
+    'try error("x") catch ., .a.b, .[0]',
+    'reduce inputs as $r (0; . + $r.a)',
+    '[., (try input catch .)]',
+    '., input, input',
+]
+ERROR_TEXT = [
+    b'{"a":1}\n{"a":"x"}\n{"a":2}\n',
+    b'{"a":1}\n\n\n{"a":"x"}',
+    b'{"a":"x"}\n{"a":null}\n\n{"a":[1]} [3]',
+]
+# After a parse error that the program has seen jq goes on with the next line.
+BROKEN_TEXT = [
+    b'{"a":"x"} {"a":"x"} {"a":false}\n[1,\n',
+    b'"x" 1 {"a":"x"}\n{"a":1}}\n{"a":3}\n',
+    b'1 [1,}\n2\n3\n',
+    b'0 [1,\n2,} 7\n3\n4 5\n',
+    b'1 tru 3\n4',
+    b'1 ]' + b' ' * 4090 + b'2 3 4\n5',
+    b'1 "' + b'x' * 9000 + b'\\q" ' + b'2 ' * 3000 + b'3\n5',
+]
+
 # Filters combined at random with | and applied to random documents.
 PIECES = [
     '.a', '.b?', '.[0]', '.[]?', '.[1:]', '..', '.a.b?', '."k 1"', '(.a, .b)?', 'length', 'keys', 'type', 'tostring',
@@ -707,10 +739,44 @@ def run_suite(candidate):
 
         passed += check_numbers(ref_jq, candidate, agree, work, env)
 
+        # an error ends the work on one input, not on the ones after it
+        for documents in ERROR_TEXT + BROKEN_TEXT:
+            (work / 'errors.json').write_bytes(documents)
+            for program in ERRORS:
+                for flags in ([], ['-e'], ['-s'], ['-n'], ['--seq']):
+                    agree('errors', ['-c', *flags, program], documents)
+                    passed += 1
+                if documents in BROKEN_TEXT:
+                    # known differences: with --stream jq gives the events before the
+                    # error, and it counts the lines of a parse error over all files
+                    continue
+                # without the last newline jq has forgotten the file at the last event
+                agree('errors', ['-c', '--stream', '-e', program], documents + b'\n')
+                passed += 1
+                agree('errors', ['-c', program, 'errors.json', 'b.json', 'errors.json'], None)
+                agree('errors', ['-c', program, 'errors.json', 'missing.json', 'b.json'], None)
+                passed += 2
+        lines = b''.join(b'{"a":%d}\n' % i if i % 7 else b'{"a":"x%d"}\n\n' % i for i in range(30000))
+        (work / 'errors.json').write_bytes(lines)
+        agree('many errors', ['.a | floor', 'errors.json'], None)
+        agree('many errors', ['.a | floor'], lines)
+        agree('many errors', ['.a | floor, input_line_number', 'errors.json', 'errors.json'], None)
+        passed += 3
+
+        # --seq goes on behind the byte that was wrong
+        rng = random.Random(577)
+        for _ in range(150):
+            pieces = [rng.choice([b'1', b'"a"', b'[1,2]', b'{"a":1}', b'[1,,2]', b'{"a"}', b']', b'}', b',', b':', b'"', b'"\\u12', b'[', b'tru', b'01', b'nan', b' ', b'\n', b'\x1e', b'\x1e', b'\x1e'])
+                      for _ in range(rng.randint(1, 12))]
+            # at the end of the text without a last newline jq loses what follows two RS
+            agree('--seq', ['--seq', '-c', '.'], rng.choice([b'\x1e', b'\x1e', b'']) + b''.join(pieces) + b'\n')
+            passed += 1
+
         rng = random.Random(4099)
         for _ in range(400):
             program = ' | '.join(rng.choice(PIECES) for _ in range(rng.choice([1, 2, 3])))
-            agree('random', ['-c', program], random_text(rng))
+            flags = rng.choice([[], [], [], ['-e'], ['-s'], ['-S'], ['-n']])
+            agree('random', ['-c', *flags, program], b'\n'.join(random_text(rng) for _ in range(rng.choice([1, 1, 2, 5]))))
             passed += 1
 
     print(f'test_fjq: {passed}/{passed} checks passed for {candidate}')
