@@ -96,3 +96,55 @@ def f(n: u64): u64 := { let b := byteBuf(9); for i in 0..n { g(b); push(b, 1); }
 
 ### 1:45 cannot prove postcondition
 def f(s: Bytes, x: u64): u64 ensures result < len(s) := { let lo := 0; let hi := len(s); while lo < hi { let mid := (lo + hi) / 2; if s[mid] < x { lo = mid + 1; } else { hi = mid; } } lo }
+
+### 4:80 cannot prove ByteBuf index < length
+def f(r: u64): u64 := {
+  let b := byteBuf(8);
+  let n := 0;
+  for p in 0..r { for q in 0..9 { n := n +% q; if q = 7 { b := byteBuf(2); } } byteBufSet(b, 5, 1); }
+  n
+}
+
+### 5:35 cannot prove call requirement
+def need(a: MutBytes): u64 requires len(a) = 9 := byteSet(a, 1, 7)
+def f(r: u64, c: u64): u64 := {
+  let b := byteBuf(8);
+  let n := 0;
+  for p in 0..r { for q in 0..c { need(byteBufMutBytes(b)); n := n +% q; } }
+  n
+}
+
+### 10:5 cannot prove ByteBuf index < length
+def f(r: u64, c: u64): u64 := {
+  let b := byteBuf(8);
+  let n := 0;
+  for p in 0..r {
+    for q in 0..c {
+      set(b, 5, 1);
+      n := n +% q;
+      if q = 1 { b := byteBuf(2); break; }
+    }
+    set(b, 5, 1);
+    b := byteBuf(8);
+  }
+  n
+}
+
+### 13:7 cannot prove ByteBuf index < length
+def f(r: u64, c: u64, first: u64): u64 := {
+  let n := 0;
+  for p in 0..r {
+    let k := first;
+    let b := byteBuf(9);
+    if k < len(b) {
+      for q in 0..c {
+        set(b, k, 1);
+        k := 0;
+        b := byteBuf(1);
+        n := n +% q;
+      }
+      set(b, first, 1);
+    }
+  }
+  n
+}

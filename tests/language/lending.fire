@@ -178,3 +178,49 @@ def reused(k: u64) : u64 := {
 }
 #eval reused(9) -- = 921350092135
 #eval reused(11) -- = 221350022135
+-- An inner loop hands a buffer back beside other values. The loop around it still knows how long the buffer is.
+def putTen(a: MutBytes, i: u64, x: u64): u64 requires len(a) = 10 := byteSet(a, i % 10, x)
+def table(r: u64, c: u64): u64 := {
+  let b := byteBuf(10);
+  let out := byteBuf(0);
+  let n := 0;
+  for i in 0..r {
+    for j in 0..c {
+      putTen(byteBufMutBytes(b), i *% j, n +% j);
+      push(out, b[j % 10]);
+      n += 1;
+    }
+    putTen(byteBufMutBytes(b), i, 200);
+    set(b, 9, i);
+  }
+  let h := n;
+  for x in bytes(byteBufBytes(out)) { h = h *% 31 +% x; }
+  for x in bytes(byteBufBytes(b)) { h = h *% 31 +% x; }
+  h
+}
+#eval table(0, 5) -- = 0
+#eval table(5, 0) -- = 5464188389011004
+#eval table(4, 7) -- = 6118640636335247337
+-- Three buffers and a number out of the inner loop, and an index that is only right because of it.
+def spread(s: Bytes, r: u64): u64 := {
+  let seen := byteBuf(256);
+  let last := byteBuf(4);
+  let all := byteBuf(0);
+  let i := 0;
+  let t := 0;
+  for k in 0..r {
+    i = 0;
+    while i < len(s) && s[i] != ' ' {
+      set(seen, s[i], seen[s[i]] + 1 & 255);
+      set(last, k & 3, s[i]);
+      push(all, last[i & 3]);
+      i += 1;
+    }
+    if i < len(s) { t = t *% 7 +% s[i]; }
+    t = t *% 7 +% seen['a'] +% last[k & 3] +% (len(s) - i);
+  }
+  t *% 1000 +% len(all)
+}
+#eval spread("", 3) -- = 0
+#eval spread("banana", 3) -- = 5727018
+#eval spread("an apple", 6) -- = 98336818653012

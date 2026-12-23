@@ -40,7 +40,7 @@ def digits(s: Bytes) : u64 := {
 | `for line in lines(s) { }` | every line without its `\n`, as a part of `s`; also `words(s)`, and `split(s, c)` for the parts between the bytes `c` |
 | `for x in items(xs) { }` | every number of a list; `bytes(s)`: every byte of a text |
 | `let a, b := words(s);` | names the first words; also `split(s, c)`, `lines(s)`, `items(xs)` and `bytes(s)`. What is not there is `""` or 0, what is left over is ignored |
-| `for i in a..b { }` | `i` from `a` to `b - 1`; `b` is read once; `i += 1;` in the body skips one |
+| `for i in a..b { }` | `i` from `a` to `b - 1`; `b` is read once; `i += 1;` in the body skips one (if the body sets `i` to 2^64 - 1, the next round has 0) |
 | `break;` `continue;` `return e;` `throw E;` | `return` and `throw` leave the function |
 | `s += try f(x);` | a `try` may stand inside of a value; without `catch`, its error leaves the function |
 
@@ -130,7 +130,7 @@ There are no variables underneath. The compiler turns each loop into a `partial 
   - a counter that goes down, `while i > 0 { i -= 1; ... }`, stays below its start;
   - a name that only gets values with a ceiling, like `a = (a + x) % 65521;` or `c & 255`, stays below it;
   - two ends that move towards each other, `while i < j`, and binary search with `(lo + hi) / 2`, stay between their starts;
-  - a buffer made with `let b := byteBuf(n);` has `n` bytes, also in and behind loops that `set(b, i, x)`, one in another too. So a sieve, `for i in 0..n { ... b[i] ... }`, needs no contract;
+  - a buffer made with `let b := byteBuf(n);` has `n` bytes, also in and behind loops that `set(b, i, x)`, one in another too, and beside other names that the loops change (not behind an inner loop with `break` that changes other names as well: test `len(b)` there). So a sieve, `for i in 0..n { ... b[i] ... }`, needs no contract;
   - what a test or `requires` said about the name before the loop, if each round keeps it: `if i <= len(s) { while i > 0 { i -= 1; ... s[i] ... } }`.
 - Behind the loop these facts hold for the name that the loop returns. That is one name, best a number; if a loop changes several that are used behind it, nothing is known about the others there.
 - The limit of a `for` is known in its body, `for j in i..i + w` behind a test `i + w <= n`, and so are the length of a text such as `let d := "0123456789abcdef";` and that `max(w, 1)` is not 0. For other facts about a changed name, test it, or write the loop as a definition with `requires` and `ensures`. The programs in [`tests/language/bounds.fire`](../tests/language/bounds.fire) show what is proved, and [`rejected/bounds.txt`](../tests/language/rejected/bounds.txt) what is not.

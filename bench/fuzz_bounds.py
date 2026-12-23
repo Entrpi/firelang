@@ -59,7 +59,26 @@ def f(s: Bytes, p: u64, q: u64): u64 := { let n := q % 20 + 1; let b := byteBuf(
 def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(256); for x in bytes(s) { set(b, x, b[x] + 1); } let t := 0; for i in 97..100 { t = t *% 10 +% b[i]; } t }
 def f(s: Bytes, p: u64, q: u64): u64 := { let n := p % 7 + 2; let b := byteBuf(n * 2); for i in 0..n { set(b, i, i); set(b, i + n, i + 1); } let t := 0; let j := len(b); while j > n { j -= 1; t = t *% 5 +% b[j]; } t }
 def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(p); if q < p { set(b, q, 9); return b[q] + b[p - 1]; } len(b) }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(8); let n := 0; for i in 0..3 { for x in bytes(s) { set(b, x % 8, i); n += 1; } } n % 100 +% b[p % 8] }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(4); let d := byteBuf(0); for i in 0..p % 5 { for j in 0..q % 5 { set(b, j % 4, i); push(d, b[i % 4]); } } let t := 0; for k in 0..len(d) { t = t *% 3 +% d[k]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(16); let n := 0; for i in 0..3 { for j in 0..q % 7 { want(byteBufMutBytes(b), 16); n = n +% j; } } n }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(16); let d := byteBuf(0); for i in 0..3 { for j in 0..q % 7 { want(byteBufMutBytes(b), 16); push(d, 1); } want(byteBufMutBytes(b), 9); } len(d) }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(9); let i := 0; let n := len(s); while i < n { let k := 0; while i < n && s[i] != 98 { k = k *% 31 +% s[i]; set(b, k % 9, 1); i += 1; } set(b, k % 9, 2); i += 1; } b[0] *% 9 +% b[p % 9] }
+def f(s: Bytes, p: u64, q: u64): u64 := { let n := 0; for i in 0..4 { let b := byteBuf(5); for x in bytes(s) { set(b, x % 5, i); n += 1; if x = p { break; } } n = n *% 2 +% len(b) % 1; } n }
+def f(s: Bytes, p: u64, q: u64): u64 := { let n := len(s); let b := byteBuf(n + 1); let t := 0; for i in 0..n { let k := i; let m := i; for j in 0..n { let x := b[j]; k = min(k, x) +% 1; if s[j] = s[i] { k = m; } set(b, j, k); m = x; } t = t *% 7 +% b[n]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let n := p % 6 + 1; let b := byteBuf(n); let i := 0; let k := 0; let t := 0; while i < 4 { let j := 0; while j < n { t = t +% b[j]; set(b, j, i); k += 1; j += 1; } i += 1; } t *% 10 +% k }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(6); let d := byteBuf(3); let t := 0; for i in 0..3 { for j in 0..q % 9 { if j % 3 = 1 { continue; } set(b, j % 6, i); set(d, j % 3, b[i]); t += 1; } t = t *% 5 +% d[i]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(2); let n := 0; for i in 0..3 { for x in bytes(s) { push(b, x); n += 1; } if n < len(b) { set(b, n, 7); } } if len(b) > n { n = b[n]; } len(b) *% 10 +% n }
+def f(s: Bytes, p: u64, q: u64): u64 := { let d := byteBuf(0); let t := 0; let i := 0; while i < len(s) { let j := i; while j < len(s) && s[j] = s[i] { push(d, j); j += 1; t += 1; } i = j; } if len(d) > p { t = t +% d[p]; } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(7); let n := 0; for i in 0..3 { for j in 0..q % 5 { set(b, j, n % 9); n += 1; } for k in 0..p % 5 { set(b, k + 2, i); n = n *% 3 +% b[k]; } } n }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(7); let d := byteBuf(7); let t := 0; for i in 0..3 { for j in 0..7 { set(b, j, i + j); t = t +% d[j]; } for x in bytes(s) { set(d, x % 7, b[x % 7]); t = t *% 3 +% x; } for k in 0..7 { set(b, k, d[6 - k]); t = t *% 5 +% b[k]; } } t }
+def f(s: Bytes, p: u64, q: u64): u64 := { let n := 0; for i in 0..3 { let k := p; let b := byteBuf(9); if k < len(b) { for j in 0..q % 5 { set(b, k, 1); k = k / 2; n += j; } set(b, p, 1); n = n *% 3 +% b[4]; } } n }
+def f(s: Bytes, p: u64, q: u64): u64 := { let b := byteBuf(8); let n := 0; for i in 0..3 { for j in 0..q % 5 { set(b, 5, 1); n = n *% 3 +% j; if j = 1 { continue; } n += b[j]; } if len(b) > 5 { set(b, 5, 1); } b = byteBuf(8); } n }
 '''.strip().split('\n')
+
+
+# A function that needs something of a buffer that it changes in place.
+WANT = 'def want(a: MutBytes, n: u64): u64 requires n <= len(a) := len(a)\n'
 
 
 class Bad(Exception):
@@ -76,6 +95,14 @@ class Stop(Exception):
 
 class Return(Exception):
     """`return` with its value."""
+
+
+class Break(Exception):
+    """`break` out of a loop."""
+
+
+class Continue(Exception):
+    """`continue` with the next round."""
 
 
 TOKEN = re.compile(r'\s*("[^"]*"|\d+|\w+|:=|\+=|-=|\+%|-%|\*%|\.\.|&&|\|\||!=|<=|>=|.)')
@@ -104,6 +131,10 @@ class Parser:
 
     def statement(self):
         a, b = self.t[self.i], self.t[self.i + 1]
+        if a in ('break', 'continue'):
+            self.eat()
+            self.eat(';')
+            return (a,)
         if a in ('while', 'if'):
             self.eat()
             c, body, other = self.value(), self.block(), []
@@ -204,6 +235,20 @@ class Machine:
         self.scopes.pop()
         return v
 
+    def round(self, body, names):
+        """One round of a loop with its own names. Returns them, or None after `break`."""
+        depth = len(self.scopes)
+        self.scopes.append(names)
+        try:
+            self.block(body)
+        except Continue:
+            pass
+        except Break:
+            names = None
+        del self.scopes[depth:]
+        self.do(('value', ('number', 0)))
+        return names
+
     def do(self, s):
         self.steps += 1
         if self.steps > 4000:
@@ -219,23 +264,24 @@ class Machine:
             raise Return(self.value(s[1]))
         elif k == 'if':
             self.block(s[2] if self.value(s[1]) else s[3])
+        elif k == 'break':
+            raise Break
+        elif k == 'continue':
+            raise Continue
         elif k == 'while':
-            while self.value(s[1]):
-                self.block(s[2])
-                self.do(('value', ('number', 0)))
+            while self.value(s[1]) and self.round(s[2], {}) is not None:
+                pass
         elif k == 'for':
             i, high = self.value(s[2]), self.value(s[3])
             while i < high:
-                self.scopes.append({s[1]: i})
-                self.block(s[4])
-                i = self.scopes.pop()[s[1]] + 1
-                self.do(('value', ('number', 0)))
+                names = self.round(s[4], {s[1]: i})
+                if names is None:
+                    break
+                i = names[s[1]] + 1 & M              # a body may set the name to 2^64 - 1
         elif k == 'each':
             for x in self.value(s[2][2][0]):
-                self.scopes.append({s[1]: x})
-                self.block(s[3])
-                self.scopes.pop()
-                self.do(('value', ('number', 0)))
+                if self.round(s[3], {s[1]: x}) is None:
+                    break
         else:
             return self.value(s[1])
         return 0
@@ -260,6 +306,15 @@ class Machine:
                 if args[0] > 100000:
                     raise Stop
                 return bytearray([*args, 0][1:2] * args[0])
+            if e[1] == 'byteBufMutBytes':
+                return args[0]
+            if e[1] == 'want':
+                if args[1] > len(args[0]):
+                    raise Bad
+                return len(args[0])
+            if e[1] == 'push':
+                args[0].append(args[1] & 255)
+                return args[0]
             if e[1] == 'set':
                 b, i, v = args
                 if i >= len(b):
@@ -283,6 +338,10 @@ class Machine:
         return v
 
 
+# Statements that may spoil what is known about a buffer or an index.
+EXTRA = ['b = byteBuf(2);', 'b = byteBuf(n);', 'push(b, 1);', 'break;', 'if t > 2 { break; }', 'if n > 2 { break; }', 'if i = 1 { continue; }',
+         'n = 0;', 'n += 1;', 'i += 1;', 'j += 1;', 'k = p;', 'let x := b; b = d; d = x;', 'b = d; d = byteBuf(1);', 'set(b, 1, 1);', 'set(b, i, 1);',
+         'want(byteBufMutBytes(b), 5);', 'if len(b) > 3 { set(b, 3, 1); }', 'if j = 1 { b = byteBuf(3); break; }', 'if i = 1 { b = byteBuf(3); break; }', 'k = 0; b = byteBuf(1);', 'if q = 3 { b = byteBuf(3); }', 'return n;']
 SWAPS = [('<', '<=', '!=', '>', '>=', '='), ('+', '-'), ('+=', '-='), ('*', '/', '%'), ('min', 'max'), ('&&', '||')]
 
 
@@ -292,6 +351,11 @@ def change(rng, tokens):
     start = t.index('{')
     for _ in range(rng.choice((1, 1, 1, 2, 3))):
         i = rng.randrange(start, len(t))
+        if rng.random() < .35:
+            places = [k + 1 for k in range(start, len(t)) if t[k] in (';', '}', '{')][:-1]
+            k = rng.choice(places)
+            t[k:k] = TOKEN.findall(rng.choice(EXTRA))
+            continue
         names = sorted({x for x in t[start:] if re.match(r'[a-z]\w*$', x)} & {'i', 'j', 'k', 'n', 'p', 'q', 'lo', 'hi', 'mid', 'm', 't'})
         x = t[i]
         for group in SWAPS:
@@ -332,7 +396,7 @@ def judge(rng, program):
         return results
     except Bad:
         return 'bad'
-    except (SyntaxError, IndexError, TypeError, ValueError, KeyError):
+    except (SyntaxError, IndexError, TypeError, ValueError, KeyError, AttributeError, Break, Continue):
         return None
 
 
@@ -353,7 +417,7 @@ def main():
         if want is None:
             return None
         text = ' '.join(tokens).replace('def f ', f'def f{k} ').replace('. .', '..')
-        r = subprocess.run([a.firec, '--check'], input=(text + std).encode(), capture_output=True)
+        r = subprocess.run([a.firec, '--check'], input=(WANT + text + std).encode(), capture_output=True)
         return k, text, want, r.returncode, r.stderr.decode(errors='replace')
 
     failures = refused = 0
@@ -385,7 +449,7 @@ def main():
         for n in range(0, len(accepted), 25):
             part = accepted[n:n + 25]
             calls = [(f'f{k}("{s.decode()}", {p}, {q})', v) for k, _, w in part for (s, p, q), v in w.items()]
-            source = '\n'.join(x for _, x, _ in part) + '\n' + '\n'.join('#eval ' + c for c, _ in calls) + std
+            source = WANT + '\n'.join(x for _, x, _ in part) + '\n' + '\n'.join('#eval ' + c for c, _ in calls) + std
             for target in ['', '--reference'] + (['--linux-arm64'] if a.arm64 else []):
                 code, out = run(a.firec, source, target, Path(t))
                 got = [int(x) for x in re.findall(r'= (\d+)$', out, re.M)]
