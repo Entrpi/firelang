@@ -440,14 +440,20 @@ def searches(r):
                          '!' + plain(t) + ' && ' + plain(u)])
         acts = ['print', 'print $1, $NF', 'n++', 'gsub(/[a-e]/, "", $2); print $2', 'gsub(/%s/, "<&>"); print' % t, 's += $2', 'c[$1]++', 'print length($0)']
         acts += ['print NR', 'if ((getline) > 0) print "after:", $0'] * rest
+        swap = '%s(%s, %s%s)' % (r.choice(['gsub', 'gsub', 'sub']), r.choice([plain(t), plain(t), '"%s"' % t.replace('"', '\\"'), '/%s[ a-z]*/' % t]), r.choice(['""', '"&"', '"-"', '"%s&"' % u.replace('"', '\\"'), '$1', 'NF']), r.choice(['', '', '', ', $0', ', $2']))
+        adds = ['n += ' + swap, 'n += ' + swap, 'n -= ' + swap, swap, 'if (%s) k++' % swap, 'if (%s) print' % plain(t), 'if (%s) n++' % when, 'if (%s) print; else k++' % plain(t), 'm += ' + swap]
+        if adding:
+            return r.choice(['', '', '', when + ' ', 'NF ']) + '{ ' + '; '.join(r.sample(adds, r.choice([1, 1, 1, 2]))) + r.choice([''] * 6 + ['; n = n ""', '; if (n > 9) n = "x"', '; print n']) + ' }'
         return when + ' { ' + '; '.join(r.sample(acts, r.randint(1, 3))) + ' }'
+    adding = r.random() < .4
     rules = [rule(*r.choice([(t, u), (u, t)])) for _ in range(r.choice([1, 1, 1, 2, 3]))]
     filler = [' '.join(r.choice(['a', 'bc', 'def', 'nee', 'dle', 'i', 'f', '12', '7', 'some words', '=', '"name"', 'ret urn']) for _ in range(r.randrange(12))) for _ in range(20)]
     hits = [' '.join(r.sample([t, u, t + ' ' + u, 'a' + t + 'b', '9', 'word', t.upper()], r.randint(1, 4))) for _ in range(8)]
     out, rare = [], r.choice([.5, .05, .005, .0005])
-    for _ in range(r.choice([5, 60, 600, 6000])):
+    for _ in range(r.choice([5, 60, 600, 6000] + [20000] * adding)):
         out += [r.choice(hits)] if r.random() < rare else [r.choice(filler)] * r.choice([1, 1, 3, 20])
-    return Case([], '', rules, '\n', '\nEND { print n, s, length(c)%s }' % r.choice(['', ', NR', ', $0'] if rest else ['']), '\n'.join(out) + r.choice(['\n', '\n', '']))
+    first = r.choice(['', 'BEGIN { n = 0 }\n', 'BEGIN { n = m = 0 }\n', 'BEGIN { n = "007" }\n', 'BEGIN { n = -0 }\n', 'BEGIN { n = 1.5 }\n', 'function f() { n = "f" }\nBEGIN { n = 1 }\n']) if adding else ''
+    return Case(r.choice([[], [], ['-v', 'n=007']]) if adding else [], first, rules, '\n', '\nEND { print n, s, length(c)%s }' % r.choice(['', ', NR', ', $0'] if rest else ['']), '\n'.join(out) + r.choice(['\n', '\n', '']))
 
 
 def counting(r):
@@ -463,6 +469,24 @@ def counting(r):
         size += len(line) * times
     data = ''.join(out)
     return Case(r.choice([[], [], ['-F,'], ['-v', 'RS=;']]), '', [], '', after, data if r.random() < .7 else data.rstrip('\n'))
+
+
+def separators(r):
+    """Fields between texts, bytes of a set and runs of such bytes, that lie across the borders of blocks of 64 bytes."""
+    fs = r.choice([', ', ', ', '::', '=>', '-->', 'abab', 'a||a', '\\t\\t', '\\|', '\\.', '12345678', '123456789', '[,;]', '[a-c]', '[^x,;]', '[,\\n]', '[ \\n]+', '[,;]+', ' +', '[ \\t]+', '[0-9]+', '[^x,;]+', ',+', '[][ ":]+',
+                   '[aceg-ik-mo-qsu-wy0246 ]+', '(,|;)', ',|;;', ', *', '^,', ',$'])
+    end = r.choice(['\\n'] * 5 + [';', ',', 'a', ' ', ''] + [c for c in fs if c not in '\\[]^$()*+']) or ''
+    parts = {'\\t\\t': '\t', '\\|': '|', '\\.': '.'}.get(fs, fs.strip('[]+^$()*\\') if fs[0] in '[(^' else fs) or ','
+    noise = r.choice([.02, .1, .1, .4])
+    def cell(r):
+        n = r.choice([0, 1, 1, 2, 3, 5, 8, r.choice(EDGES), r.randrange(70)])
+        return ''.join(r.choice(parts) if r.random() < noise else r.choice('xyz') for _ in range(n))
+    between = r.choice([parts, parts, parts * 2, parts[0], parts[-1], ', ', ' '])
+    use = lambda: r.choice(['print $%d' % r.choice([1, 2, 3, 5, 9]), 'print NF', 'print $NF', 'print $1 "<" $2 ">"', 'print $%d, $%d' % (r.randint(1, 4), r.randint(1, 12)), 'n += NF', 'for (i = 1; i <= NF; i++) printf "%s|", $i; print ""',
+                            'if ($2 != "") print $4', '$2 = "new"; print', 'if (NR % 5 == 0) print $7', 'if ((getline t) > 0) print t, $2', 'if ((getline) > 0) print $3', 'k = split($0, p, FS); print k, p[2]', '$0 = $2 $1; print $1, NF',
+                            'if (NR == 7) FS = "%s"' % r.choice([',', ' ', ', ', '[,;]+']), 'if (NR == 9) RS = "%s"' % r.choice([';', ',', '\\n', 'xy']), 'print length($3), length', 'if (/yy/) next', 'print ($1 ~ /x/), $3'])
+    data = ''.join(between.join(cell(r) for _ in range(r.choice([0, 1, 2, 3, 5, 12, 40]))) + r.choice(['\n'] * 9 + ['\n\n', ';', ',']) for _ in range(r.choice([3, 20, 60])))
+    return Case(['-F', fs] if r.random() < .7 else ['-v', 'FS=' + fs], r.choice(['', 'BEGIN { RS = "%s" }\n' % end]) + '{ ', [use() for _ in range(r.randint(1, 4))], '; ', ' }\nEND { print NR, n, $2 }', data)
 
 
 def commands(r):
@@ -538,7 +562,7 @@ def characters(r):
     return Case([], before + '{ ', [one() for _ in range(r.randint(1, 6))], '; ', ' }', lines(r, line, 1, 2, 5, 20), False, 'C' if r.random() < .15 else 'C.UTF-8')
 
 
-KINDS = [fields, record, numbers, comparisons, printing, formats, keys, regexes, substitutions, splitting, appending, searches, counting, commands, characters]
+KINDS = [fields, record, numbers, comparisons, printing, formats, keys, regexes, substitutions, splitting, appending, searches, counting, separators, commands, characters]
 
 
 WITH_OTHERS = [record, regexes, substitutions, splitting, appending, searches, keys]
