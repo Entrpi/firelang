@@ -808,6 +808,46 @@ partial def hold(n: u64, x: u64, y: u64) : u64 :=
     r[k] = acc;
   }
   return (p ^ r[0]) * 3 + (q ^ r[1]) * 5 + n;'''),
+    # A test against zero is one branch: on words that were just computed, either way round, unsigned and signed.
+    'fuse_branches': ('''
+partial def go(n: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if n = 0 then Bit.xor(acc, Bit.xor(x, y)) else
+  if Bit.and(x, 6) = 0 then go(n - 1, Bit.add(x, y), Bit.mul(y, 3), Bit.add(acc, 1)) else
+  if 0 < Bit.and(y, 12) && Bit.and(x, 48) != 0 then go(n - 1, Bit.xor(x, Bit.shr(y, 3)), Bit.add(y, 5), Bit.mul(acc, 3)) else
+  let s := if Bit.xor(Bit.add(x, y), 9223372036854775808) < 9223372036854775808 then 7 else 9;
+  let t := if Bit.shr(x, 62) <= 0 || !(Bit.and(y, 3) > 0) then Bit.add(s, x) else Bit.sub(y, s);
+  let u := if !(Bit.and(t, 5) = 0) then t else 1;
+  if Bit.xor(Bit.mul(t, y), 9223372036854775808) >= 9223372036854775808 then go(n - 1, Bit.add(y, u), t, Bit.add(acc, 3)) else
+  if Bit.and(Bit.xor(t, y), 7) > 0 then go(n - 1, Bit.mul(y, 5), Bit.add(t, x), Bit.xor(Bit.mul(acc, 31), u))
+  else go(n - 1, y, Bit.add(x, 77), Bit.add(acc, t))
+''' + MAIN + 'go(n, p, q, 1)', '''
+  u64 x = p, y = q, acc = 1;
+  for (; n; n--) {
+    if (!(x & 6)) { x += y; y *= 3; acc++; continue; }
+    if (y & 12 && x & 48) { x ^= y >> 3; y += 5; acc *= 3; continue; }
+    u64 s = (long long)(x + y) < 0 ? 7 : 9, t = !(x >> 62) || !(y & 3) ? s + x : y - s, u = t & 5 ? t : 1, z = x;
+    if ((long long)(t * y) >= 0) { x = y + u; y = t; acc += 3; }
+    else if ((t ^ y) & 7) { x = y * 5; y = t + z; acc = acc * 31 ^ u; }
+    else { x = y; y = z + 77; acc += t; }
+  }
+  return acc ^ x ^ y;'''),
+    # A field of a word, also one that ends above bit 63, and shifts by six and by five bits of a word.
+    'fuse_fields': ('''
+partial def go(n: u64, x: u64, y: u64, acc: u64) : u64 :=
+  if n = 0 then acc else
+  let a := Bit.add(Bit.and(Bit.shr(x, 13), 1023), Bit.mul(Bit.and(Bit.shr(y, 60), 255), 1000));
+  let b := Bit.add(Bit.and(Bit.shr(x, 63), 1), Bit.mul(Bit.and(4294967295, Bit.shr(y, 32)), 4));
+  let c := Bit.xor(Bit.shl(x, Bit.and(y, 63)), Bit.shr(x, Bit.and(63, y)));
+  let d := Bit.xor(Bit.shl(y, Bit.and(x, 31)), Bit.shr(y, Bit.and(31, x)));
+  go(n - 1, Bit.add(Bit.mul(x, 31), a), Bit.xor(Bit.mul(y, 7), b), Bit.add(Bit.mul(acc, 5), Bit.add(Bit.xor(a, b), Bit.xor(c, d))))
+''' + MAIN + 'go(n, p, q, 1)', '''
+  u64 x = p, y = q, acc = 1;
+  for (; n; n--) {
+    u64 a = (x >> 13 & 1023) + (y >> 60 & 255) * 1000, b = (x >> 63 & 1) + (y >> 32) * 4;
+    u64 c = x << (y & 63) ^ x >> (y & 63), d = y << (x & 31) ^ y >> (x & 31);
+    acc = acc * 5 + (a ^ b) + (c ^ d); x = x * 31 + a; y = y * 7 ^ b;
+  }
+  return acc;'''),
 }
 
 # Three slices, two counters and two words, with a let that can lose its register.
@@ -1033,6 +1073,11 @@ MUTATIONS = [
     ('loop.fire', '+lKz(cell(286)))', ')', 'linux-arm64', 'const_registers'),
     ('loop.fire', 'let a:=put(b+3,r+1);lKy(r+1)', 'let a:=put(b+3,r);lKy(r+1)', 'linux-arm64', 'const_pressure'),
     ('loop.fire', '10+(t-17)/2)&&', '10+(h-17)/2)&&', 'linux-arm64', 'const_call'),
+    # Two instructions as one: conditions after a compare with zero, fields, and amounts modulo 64.
+    ('arm.fire', '(if c%16=1||c%16=8 then', '(if c%16=1 then', 'linux-arm64', 'fuse_branches'),
+    ('arm.fire', 'c<1409286160&&c%8<2&&', 'c<1409286160&&', 'linux-arm64', 'fuse_branches'),
+    ('loop.fire', '(if s+g>63 then 63 else s+g-1)', '(s+g-1)%64', 'linux-arm64', 'fuse_fields'),
+    ('loop.fire', '!=63 then b else cell(b+2)', '!=31 then b else cell(b+2)', 'linux-arm64', 'fuse_fields'),
 ]
 
 
