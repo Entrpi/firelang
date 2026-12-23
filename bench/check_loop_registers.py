@@ -1828,7 +1828,7 @@ def check_frames(objs, windows):
     depth than the entry had, and a write to a register that a callee must preserve and that was not saved."""
     out = subprocess.run(['objdump', '-d', '--no-show-raw-insn', '-M', 'intel', *map(str, objs)], capture_output=True, text=True, check=True).stdout
     keep = {n: r for r in ['rbx', 'rbp', 'r12', 'r13', 'r14'] + ['rsi', 'rdi'] * windows
-            for n in ([r, f'{r}d', f'{r}w', f'{r}b'] if r[1].isdigit() else [r, 'e' + r[1:], r[1:], r[1:] + 'l', r[1] + 'l'])}
+            for n in ([r, f'{r}d', f'{r}w', f'{r}b'] if r[1].isdigit() else [r, 'e' + r[1:], r[1:], 'bl' if r == 'rbx' else r[1:] + 'l'])}
     reads = {'cmp', 'test', 'push', 'call', 'bt', 'mul', 'div', 'idiv', 'cmpxchg'}
     bad, calls = [], {}
     for number, text in enumerate(out.split('file format')[1:]):
