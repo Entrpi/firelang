@@ -591,7 +591,7 @@ if [ -n "$target" ]; then
     esac
     case $imports in *fire_f64_*) set -- "$@" -std=c11 "$root/runtime/float.c" ;; esac
     case $target:$imports in linux-*:*fire_f64_*) set -- "$@" -lm ;; esac
-    case $target:$imports in linux-*:*fire_heap_*|linux-*:*fire_tools_*|linux-*:*fire_os_*) set -- "$@" -pthread ;; esac
+    case $target:$imports in linux-*:*fire_heap_*|linux-*:*fire_tools_*|linux-*:*fire_os_*|linux-*:*fire_distances*) set -- "$@" -pthread ;; esac
     case $target in
         linux-*) set -- "$@" -fPIE -pie -fstack-protector-strong -Wl,-z,relro,-z,now,-z,noexecstack ;;
         windows-*) set -- "$@" -Wl,--dynamicbase,--high-entropy-va,--nxcompat ;;

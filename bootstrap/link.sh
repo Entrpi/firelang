@@ -136,7 +136,7 @@ EOF
             if [ "$os" = yes ]; then
                 set -- "$@" -pthread
             else
-                case $imports in *fire_heap_*|*fire_disk_*|*fire_tools_*) set -- "$@" -pthread ;; esac
+                case $imports in *fire_heap_*|*fire_disk_*|*fire_tools_*|*fire_distances*) set -- "$@" -pthread ;; esac
             fi
             set -- "$@" -fPIE -pie -fstack-protector-strong -Wl,-z,relro,-z,now,-z,noexecstack
             case $profile in

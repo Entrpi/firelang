@@ -87,6 +87,7 @@ jobs:
       - run: python -B bench/check_map_pool.py
       - run: python -B bench/check_files.py
       - run: python -B bench/check_bytes_neon.py
+      - run: python -B bench/check_pair_cores.py
       - run: python -B bench/check_checked_bytes_atomics.py
       - run: python -B bench/check_os_fire.py
       - run: python -B bench/check_cross_os_simd.py
