@@ -4883,13 +4883,19 @@ partial def realPath(path: Bytes) : ByteBuf uses [Io, Dir] :=
 
 partial def endsInSlash(s: Bytes) : bool := byteAt(s, Bit.sub(byteLen(s), 1)) = 47
 
+-- Whether every name in s[i..] is `.`.
+partial def onlyDots(s: Bytes, i: u64) : bool :=
+  if i >= byteLen(s) then true
+  else if byteAt(s, i) = 46 && (Bit.add(i, 1) >= byteLen(s) || byteAt(s, Bit.add(i, 1)) = 47) then onlyDots(s, Bit.add(i, 1))
+  else byteAt(s, i) = 47 && onlyDots(s, Bit.add(i, 1))
+
 -- How the paths under root `r` begin.
 partial def rootPrefix(cfg: Bytes, r: Bytes) : ByteBuf uses [Io, Dir] :=
   if has(at(cfg, cBits()), bAbsolute()) then
     let p := pathTo(cfg, r, lit(""));
     realPath(byteBufBytes(p))
   else if byteLen(r) = 0 then (if has(at(cfg, cBits()), bStrip()) then byteBuf(0) else append(byteBuf(0), lit("./")))
-  else if same(r, lit(".")) then append(byteBuf(0), lit("./"))
+  else if byteAt(r, 0) = 46 && onlyDots(r, 0) then append(byteBuf(0), lit("./"))
   else if same(r, lit("-")) then append(byteBuf(0), lit("./-/"))
   else
     let b := append(byteBuf(0), r);

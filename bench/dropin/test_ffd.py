@@ -275,6 +275,7 @@ OTHERS = [
     ['-u', '.', 'many'], ['-u', '.', 'most'], ['-u', '--max-results=1001', '.', 'most'], ['-0', '.', 'most'], ['.', 'many', 'sub'], ['.', 'sub', 'sub/x'], ['--unrestricted'], ['.', 'links/loop', '-d1'], ['-L', '.', 'links/loop', '-d', '2'],
     ['-q'], ['-q', 'nothing_here'], ['-q', 's1', '-t', 'd'], ['--has-results', 's1'], ['--regex', '-g', '^s1$'], ['-g', '--regex', '^s1$'],
     ['-u', '.', 'deep'], ['-1', '^s1$'], ['--max-results=1', '^s1$'], ['--max-results', '1', '-1', '^s1$'],
+    ['.', './.'], ['.', './/.//', 'sub'], ['.', './sub/.'], ['-a', '.', 'links/ld/..', '-d1'], ['-a', '.', 'links/loop/links/ld'], ['.', 'links/loop/./links/ld/../order/a/'], ['-a', '.', 'links/loop/sub'],
     ['-d', '+2'], ['--min-depth=+3'], ['--max-results', '+3', '^s[0-2]$'], ['-j+2', 's1'], ['--changed-within', '+1d'], ['--changed-before', '+20y', '-u'],
 ]
 BAD_COMMAND_LINES = [
