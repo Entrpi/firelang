@@ -449,8 +449,6 @@ def run_suite(candidate, ref_awk):
               's[1] = 5; s[1] = s[1] 1.5; s[1] = s[1] (s[1] > 7); s[1] = s[1] (1 in s) (9 in s); s[$1] = s[$1] substr(s[$1], 1, 2) toupper($1); print s[1], (l[$1] < 5), (l["12"] == 122) } '
               '{ x = x substr($0, 1, 1); $1 = $1 + 1; $2 = "[" $2 "]"; print; $5 = "five"; print NF, $0; $0 = "new " $2; $1 = $3 = ""; print NF ":" $0; if (NR % 4 == 0) $300 = "far"; $255 = $255 1; print NF, length($0) } '
               'END { for (i = 1; i < 5; i++) print length(l[i]), l[i]; print l["a"]; print l["12"]; print n["b", "x"], length(a[1]) % 1000, a[2], a[0], length(x), x }', '-'], HEADS),
-            ('length of an array in the text before the first split into it',
-             ['NR == 2 { print length(b) } { n = split($0, b) } NR > 2 { print length(b), n, b[1] } END { if (NR < 2) print length(c); print split("p q", c), c[2] }', '-'], b'x y\nz\n\nq r s\n'),
             ('an element that the subscript of an append creates is there for the rest',
              ['{ b[a[1]] = b[a[1]] "x" (1 in a) length(a); c[a[$1]] = c[a[$1]] $2 ($1 in a) } END { print b[""], c[""], length(a); d[e[2], 1] = d[e[2], 1] (2 in e); print d["", 1] }', '-'], b'k v\nl w\n'),
             ('split into arrays again and again, with other uses of them between',
@@ -506,6 +504,15 @@ def run_suite(candidate, ref_awk):
             ('fields as keys', ['{ c[$1]++ } END { print c[7], c["07"], c[-7], c["-0"], c[0], c["a"] }', '-'],
              b'7\n07\n-7\n7\n-0\n0\na\n-7\n'),
             ('SUBSEP and (i, j) in a', ['BEGIN { a["x", 1] = 5; for (k in a) { split(k, p, SUBSEP); print p[1], p[2] } print (("x", 1) in a), (("x", 2) in a) }'], None),
+            # In the first three nothing else says that b is an array, no b[1] and no (1 in b).
+            ('length of an array in the text before the first split into it',
+             ['NR == 2 { print length(b) } { n = split($0, b) } NR > 2 { print length(b), n } END { print length(b) }', '-'], b'x y\nz\n\nq r s\n'),
+            ('length of an array in functions in the text before the first split into it',
+             ['function g(a) { return h(a) } function h(a) { return length(a) } NR == 2 { print g(b) } { split($0, b) } END { print g(b), length(b) }', '-'], b'x y\nz\n\nq r s\n'),
+            ('length of an array in the text before the function that splits into it',
+             ['function g(a) { return length(a) } function f(a) { return split($0, a) } NR == 2 { print g(b) } { print f(b), length(b) }', '-'], b'x y\nz\n\nq r s\n'),
+            ('other uses of an array in the text before the first split into it',
+             ['NR == 2 { print (1 in b), (9 in b); for (k in b) n++; print n; delete b[1]; print (1 in b); delete b; print length(b) } { split($0, b) } END { print length(b), b[3] }', '-'], b'x y\nz\n\nq r s\n'),
             ('delete a whole array', ['BEGIN { a[1]; a[2]; delete a; print length(a); a[3] = 1; print length(a) }'], None),
             ('string values appended in an array', ['{ s[$1] = s[$1] $2 "," } END { print s["a"]; print s["b"] }', '-'], b'a 1\nb 2\na 3\na 4\n'),
 
