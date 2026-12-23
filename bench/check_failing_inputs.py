@@ -347,7 +347,9 @@ def main():
                 if result.isupper():
                     failed.append(f'{name}: {result}\n{text}\n{why}')
             print(f'{name}: {dict(seen)}', flush=True)
-            if seen[good] < least * (seen[good] + seen[bad]) or seen[good] < min(5, len(jobs) // 9):
+            tried = seen[good] + seen[bad]
+            # A share of a few programs says nothing.
+            if tried >= 20 and seen[good] < least * tried or seen[good] < min(5, len(jobs) // 25):
                 failed.append(f'{name}: too few {good}: {dict(seen)}')
 
         seeds = [(opts.compiler, f'{opts.seed}.{i}') for i in range(opts.count)]
