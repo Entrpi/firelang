@@ -1005,6 +1005,55 @@ def check_output_file(candidate, ref_grep, root, env):
     return passed
 
 
+def check_scans(candidate, ref_grep, root, env):
+    """Input long enough for a search plan, and patterns whose plans use every kind of scan, alone and together."""
+    state = 99
+    def rnd(n):
+        nonlocal state
+        state = (state * 1103515245 + 12345) & 0x7fffffff
+        return (state >> 8) % n
+
+    letters = b'aaabcdeeeefghiiijklmnnnoooprrrsssttttuvwxyz      '
+    words = [b'license', b'License', b'LICENSE', b'liCense', b'end_of_file', b'x@y', b'job[1]', b'42', b'K-9', b'zebra {']
+    def flipped(word):  # one byte with the bit 32 changed: another case, or no letter at all
+        at = rnd(len(word))
+        return word[:at] + bytes([word[at] ^ 32]) + word[at + 1:]
+
+    def text(lines, rare):
+        out = []
+        for _ in range(lines):
+            line = bytes(letters[rnd(len(letters))] for _ in range(rnd(50)))
+            if rnd(rare) == 0:
+                word = words[rnd(len(words))]
+                line += (word if rnd(3) else flipped(word)) + bytes(letters[rnd(len(letters))] for _ in range(rnd(9)))
+            if rnd(rare * 3) == 0:
+                line += str(rnd(1000)).encode()
+            if rnd(rare * 3) == 0:
+                line += bytes([1 + rnd(6)]) + b'.'
+            out.append(line.replace(b'\n', b' ').replace(b'\0', b' '))
+        return b'\n'.join(out) + b'\n'
+
+    (root / 'scan_few').write_bytes(text(9000, 90))
+    (root / 'scan_many').write_bytes(text(9000, 4))
+    # the second half looks different, so that the plan changes
+    (root / 'scan_turn').write_bytes(text(5000, 200) + text(9000, 2).upper() + text(3000, 9))
+    cases = [['-i', x] for x in ('license', 'LICENSE', 'end_of', 'x@y', 'job\\[1', 'k-9', 'zebra {', '42', 'zq', 'e', 'li.ense', 'lic[a-f]nse')]
+    cases += [['-i', '-w', 'license'], ['-i', '-x', 'zebra {'], ['-i', '-E', 'license|zebra'], ['-i', '-E', 'license|x@|k-9|42'], ['-i', '-F', '-e', 'licen', '-e', 'EBRA']]
+    cases += [['-E', x] for x in ('[Ll]icen', '[Ll][Ii][Cc]', '[Zz]e[Bb]ra', '[@`]y', 'x[@`]', '[_\x7f]o[fF]', '[Kk][-\r]9', '[Jj]ob[[{]', '([Ll]icen|42)', '[lL]i[cC]e|[kK]-')]
+    # scans for two ranges beside one for a single byte, which may be the number of masks they take
+    cases += [['-E', f'{x}|{chr(c)}'] for x in ('[0-9][0-9]', '[0-9][0-9][0-9]', '[0-9][a-f]', 'q[0-9]') for c in range(1, 7)]
+    passed = 0
+    for args in cases:
+        for option in ('-c', '-n', '-ob'):
+            argv = ['-a', option, *args, 'scan_few', 'scan_many', 'scan_turn']
+            want = subprocess.run([str(ref_grep), *argv], cwd=root, env=env, capture_output=True, timeout=60)
+            got = subprocess.run([str(candidate), *argv], cwd=root, env=env, capture_output=True, timeout=60)
+            if (got.returncode, got.stdout, messages(got.stderr)) != (want.returncode, want.stdout, messages(want.stderr)):
+                raise AssertionError(f'scans {argv}: exit {got.returncode}, {len(got.stdout)} of {len(want.stdout)} bytes, {got.stdout[:60]!r} for {want.stdout[:60]!r}')
+            passed += 1
+    return passed
+
+
 def check_threads(candidate, ref_grep, root, env):
     """Every thread count prints the same bytes, in the same order, and exits alike."""
     build_tree(root)
@@ -1158,6 +1207,7 @@ def check_threads(candidate, ref_grep, root, env):
                    (want.returncode, want.stdout, len(want.stderr.splitlines())))
             passed += 1
 
+    passed += check_scans(candidate, ref_grep, root, env)
     passed += check_read_error(candidate, ref_grep, root, env)
     passed += check_output_file(candidate, ref_grep, root, env)
     passed += check_limits(candidate, ref_grep, root, env)

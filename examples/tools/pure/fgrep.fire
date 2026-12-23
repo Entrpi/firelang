@@ -3863,7 +3863,7 @@ partial def singleScan(a: MutBytes, c: u64, k: u64, open: u64) : u64
   ) else
   let s := SCANS() + k * 256;
   let kind := sg(a, s, S_KIND());
-  if kind != 3 && (sg(a, s, S_C()) = c || sg(a, s, S_D()) = c) then s else
+  if kind < 3 && (sg(a, s, S_C()) = c || sg(a, s, S_D()) = c) then s else
   singleScan(a, c, k + 1, if kind = 1 then s else open)
 
 -- A hit of scan s stands for position j of source k.
