@@ -40,6 +40,11 @@ static inline void emit_barrier(FireMetalCtx *c, int force_blit_after) API_AVAIL
     c->barriers++;
 }
 
+// As for Metal.barrier, a barrier on its own needs a command of the program before it.
+static inline int has_program_work(const FireMetalCtx *c) API_AVAILABLE(macos(26.0)) {
+    return c->encoder && c->program_seq > c->seq;
+}
+
 static int exec_compute_cmd(FireMetalCtx *c, uint64_t ctx, const uint32_t w[20], const uint8_t *desc) API_AVAILABLE(macos(26.0)) {
     uint32_t pso_h = w[0], flags = w[1];
     uint32_t gx = w[2], gy = w[3], gz = w[4];
@@ -47,7 +52,7 @@ static int exec_compute_cmd(FireMetalCtx *c, uint64_t ctx, const uint32_t w[20],
     int is_ind = (flags & FIRE_BATCH_FLAG_INDIRECT) != 0;
 
     if (!is_ind && gx == 0) {
-        if (c->encoder && (flags & (FIRE_BATCH_FLAG_BARRIER_PRE | FIRE_BATCH_FLAG_BARRIER_POST)))
+        if (has_program_work(c) && (flags & (FIRE_BATCH_FLAG_BARRIER_PRE | FIRE_BATCH_FLAG_BARRIER_POST)))
             emit_barrier(c, 0);
         return 1;
     }
@@ -62,7 +67,7 @@ static int exec_compute_cmd(FireMetalCtx *c, uint64_t ctx, const uint32_t w[20],
             return 0;
         }
     } else if (gy == 0 || gz == 0 || tx == 0 || ty == 0 || tz == 0) {
-        if (c->encoder && (flags & (FIRE_BATCH_FLAG_BARRIER_PRE | FIRE_BATCH_FLAG_BARRIER_POST)))
+        if (has_program_work(c) && (flags & (FIRE_BATCH_FLAG_BARRIER_PRE | FIRE_BATCH_FLAG_BARRIER_POST)))
             emit_barrier(c, 0);
         return 1;
     }
@@ -81,12 +86,14 @@ static int exec_compute_cmd(FireMetalCtx *c, uint64_t ctx, const uint32_t w[20],
     }
 
     int has_params = (flags & FIRE_BATCH_FLAG_PARAMS) != 0;
-    if (!fire_metal_rollover_encoder(c, ctx, has_params)) return 0;
+    if (has_params && !fire_metal_param_room(c, FIRE_METAL_PARAM_STRIDE)) return 0;
+    if (!fire_metal_begin(c, FIRE_WORK_PROGRAM)) return 0;
 
     if (buf_mask) {
         for (uint32_t slot = 0; slot < FIRE_METAL_BUF_SLOTS; ++slot) {
             if (!(buf_mask & (1u << slot))) continue;
             uint64_t addr = c->buf_addrs[w[8 + slot]] + offs[slot];
+            c->buf_shaded[w[8 + slot]] = 1;
             if (c->bound_is_accel[slot] || c->bound_addrs[slot] != addr) {
                 c->bound_addrs[slot] = addr;
                 c->bound_is_accel[slot] = 0;
@@ -133,11 +140,11 @@ static int exec_blit_cmd(FireMetalCtx *c, uint64_t ctx, uint32_t op, const uint3
         return 0;
     }
     if (bytes == 0) {
-        if (c->encoder && (flags & (FIRE_BATCH_FLAG_BARRIER_PRE | FIRE_BATCH_FLAG_BARRIER_POST)))
+        if (has_program_work(c) && (flags & (FIRE_BATCH_FLAG_BARRIER_PRE | FIRE_BATCH_FLAG_BARRIER_POST)))
             emit_barrier(c, 1);
         return 1;
     }
-    if (!fire_metal_ensure_encoder(c)) return 0;
+    if (!fire_metal_begin(c, FIRE_WORK_PROGRAM)) return 0;
     if (flags & FIRE_BATCH_FLAG_BARRIER_PRE) emit_barrier(c, 1);
     if (op == 1) {
         [c->encoder copyFromBuffer:c->bufs[w[9]] sourceOffset:(NSUInteger)offs[1]
@@ -146,7 +153,7 @@ static int exec_blit_cmd(FireMetalCtx *c, uint64_t ctx, uint32_t op, const uint3
         [c->encoder fillBuffer:c->bufs[dst_h] range:NSMakeRange((NSUInteger)dst_off, (NSUInteger)bytes)
                          value:(uint8_t)(w[2] & 0xFFu)];
     }
-    c->has_blit = 1;
+    c->has_blit = 1; c->buf_shaded[dst_h] = 1;
     if (flags & FIRE_BATCH_FLAG_BARRIER_POST) emit_barrier(c, 1);
     return 1;
 }
@@ -179,15 +186,14 @@ uint64_t fire_sys_metal_exec_batch(uint64_t ctx, uint64_t store_h, uint64_t byte
             } else if (op == 1 || op == 2) {
                 if (!exec_blit_cmd(c, ctx, op, w, desc)) return 0;
             } else if (op == 3) {
-                if (!fire_metal_commit(ctx)) return 0;
-                if ((flags & FIRE_BATCH_FLAG_BARRIER_POST) && c->seq > 0)
-                    [c->queue waitForEvent:c->event value:c->seq];
+                if (!fire_metal_commit(c)) return 0;
+                if (flags & FIRE_BATCH_FLAG_BARRIER_POST) c->ordered = 1;
             } else if (op == 4) {
                 if (w[2] >= FIRE_METAL_TIMESTAMPS) {
                     fire_metal_set_err("execBatch writeTimestamp slot out of range");
                     return 0;
                 }
-                if ((flags & FIRE_BATCH_FLAG_BARRIER_PRE) && c->encoder) emit_barrier(c, 0);
+                if ((flags & FIRE_BATCH_FLAG_BARRIER_PRE) && has_program_work(c)) emit_barrier(c, 0);
                 if (!fire_metal_mark_timestamp(c, (unsigned)w[2])) return 0;
                 if (flags & FIRE_BATCH_FLAG_BARRIER_POST) emit_barrier(c, 0);
             } else {
