@@ -1,4 +1,14 @@
-"""Strict differential conformance suite for fgrep (drop-in replacement for grep)."""
+"""Strict differential conformance suite for fgrep (drop-in replacement for grep).
+
+Known differences from GNU grep 3.11, found by fuzzing. No check here covers them, so a pass does not mean
+that these cases agree:
+
+- -w with -o and several patterns, one of them with a back-reference: when a match is not a whole word, GNU
+  measures the next try from where the search began and can skip a later match. `grep -w -o -E -e '(c) \\1b'
+  -e 'a.' -e .` prints C and _ for the line "C.a._"; fgrep prints a, too.
+- A back-reference to a group that may repeat zero times: `grep -E '(ab){0,2}\\1'` finds nothing in "abab",
+  where fgrep, as POSIX describes it, finds "abab".
+"""
 import argparse
 import os
 from pathlib import Path
@@ -971,7 +981,7 @@ def check_large_files(candidate, ref_grep, root, env):
     files['long_end'] = text + b' end' * 200_000
     files['one_line'] = text.replace(b'\n', b' ')
     files['zeros'] = text.replace(b'\n', b'\0')
-    for name, places in {'nul_start': [70], 'nul_late': [40 * block + 5000], 'nul_border': [36 * block],
+    for name, places in {'nul_start': [70], 'nul_late': [40 * block + 5000], 'nul_inside': [29 * block + 90000], 'nul_border': [36 * block],
                          'nul_before': [36 * block - 1], 'nul_block': [37 * block - 1], 'nul_two': [30 * block + 9, 50 * block + 9],
                          'nul_end': [len(text)]}.items():
         data = bytearray(text + b'\n')
@@ -1012,7 +1022,26 @@ def check_large_files(candidate, ref_grep, root, env):
             raise AssertionError(f'threads 4, large {args} {redirect}: exit {got.returncode} for {want.returncode}, '
                                  f'{len(got.stdout)} for {len(want.stdout)} bytes, {got.stderr[:200]!r}')
         passed += 1
-    return passed + check_changing_file(candidate, ref_grep, work, env)
+    return passed + check_changing_file(candidate, ref_grep, work, env) + check_exhausted(candidate, root, env)
+
+
+def check_exhausted(candidate, root, env):
+    """A back-reference that needs more memory than there is ends the run with a message and exit code 2.
+
+    GNU grep takes minutes for such a line, so this looks for what it documents for an error, not at its output.
+    The line comes last: a thread that finds the end of the list must not take that for the end of a good run.
+    """
+    work = root / 'exhausted'
+    work.mkdir()
+    names = [f'small{i:03}' for i in range(300)]
+    for name in names:
+        (work / name).write_bytes(b'one line\nab ab\n')
+    (work / 'long').write_bytes(b'a' * 4_000_000 + b'bz\n')
+    for threads in ('1', '2', '4', '4', '8'):
+        code, out, err = run_threads(candidate, ['-c', '-E', '^(.)*\\1z$', *names, 'long'], threads, work, env)
+        if code != 2 or not err.endswith(b': memory exhausted\n') or not out.startswith(b'small000:0\n'):
+            raise AssertionError(f'threads {threads}, a line that needs too much memory: exit {code}, {len(out)} bytes, {err[:200]!r}')
+    return 5
 
 
 def check_changing_file(candidate, ref_grep, work, env):

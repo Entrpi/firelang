@@ -8,6 +8,7 @@ import re
 import shutil
 import stat as pystat
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -2406,6 +2407,20 @@ def test_bytebuf_pool(work, require_r5=False, require_r7=False):
         assert res.returncode == 0, f'pool C test compile failed:\n{res.stderr}'
         run = subprocess.run([str(c_exe), str(map_path)], capture_output=True, text=True)
         assert run.returncode == 0, f'pool C test failed ({run.returncode}):\n{run.stderr}'
+        # The C test of the whole shim, with the C library of this host and, on Linux, the static one of Zig.
+        compilers = [[cc]]
+        if sys.platform == 'linux' and shutil.which('zig') and platform.machine() in ('x86_64', 'aarch64'):
+            compilers.append(['zig', 'cc', '-target', f'{platform.machine()}-linux-musl'])
+        for compiler in compilers:
+            exe = work / 'check_os_runtime'
+            res = subprocess.run(
+                [*compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread', str(ROOT / 'runtime' / 'os.c'),
+                 str(ROOT / 'runtime' / 'float.c'), str(ROOT / 'bench' / 'check_os_runtime.c'), '-lm', '-o', str(exe)],
+                capture_output=True, text=True,
+            )
+            assert res.returncode == 0, f'{compiler[0]}: check_os_runtime.c does not compile:\n{res.stderr}'
+            run = subprocess.run([str(exe)], cwd=str(work), capture_output=True, text=True)
+            assert run.returncode == 0, f'{compiler[0]}: check_os_runtime.c failed ({run.returncode}):\n{run.stdout}{run.stderr}'
 
 
 def main():

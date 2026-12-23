@@ -54,8 +54,8 @@ partial def cgAll(e:u64):bool:=e=0||(cgOK(e)&&cgAll(cell(e+5)))
 partial def cgSpill(e:u64,a:bool):u64:=if e=0 then 0 else let b:=if cell(e)=5||(cell(e)<4&&cell(e+6)!=3)||(!a&&cgAll(e))then 0 else(let c:=cgExpr(e,false);let t:=alloc(14);let d:=put(t,7)+put(t+13,c);cgBind(e+7,t)+cgBind(e,5));cgSpill(cell(e+5),a)
 partial def cgArgs(e:u64,a:bool):u64:=let b:=cgBind(265,0);cgSpill(e,a)
 partial def cgPass(e:u64,i:u64):u64:=if e=0 then cgUndo()else let a:=cgInto(e,false,if i<8 then 16384+i else i*8-64);cgPass(cell(e+5),i+1)
--- Does e or an operand after it read the home h?
-partial def cgReads(e:u64,h:u64):bool:=e!=0&&((cell(e)=5&&b6(e)=h)||cgReads(cell(e+2),h)||cgReads(cell(e+3),h)||cgReads(cell(e+4),h)||cgReads(cell(e+5),h))
+-- Does e or an operand after it read the home h? An index i:=w*8 is read as w (loopScaleOf).
+partial def cgReads(e:u64,h:u64):bool:=e!=0&&((cell(e)=5&&(b6(e)=h||cgReads(loopScaleOf(e,8),h)))||cgReads(cell(e+2),h)||cgReads(cell(e+3),h)||cgReads(cell(e+4),h)||cgReads(cell(e+5),h))
 -- The next round's parameters. One that a later argument still reads waits in x0..x7.
 partial def cgTail(p:u64,a:u64,i:u64):u64:=if p=0 then 0 else let h:=cell(p+5);let n:=cell(a+5);let k:=cell(a)=5&&cell(a+7)=p;let b:=cgReads(n,h);let c:=if k then 0 else cgInto(a,false,if b then 16384+i else h);let d:=cgTail(cell(p+2),n,i+1);if b&&!k then aH(i,h)else 0
 partial def cgSwap(p:u64,a:u64,b:bool):u64:=if p=0 then 0 else let c:=if b then cgMove(cell(p+3),cell(p+4))else cgInto(a,false,cell(p+4));cgSwap(cell(p+2),cell(a+5),b)

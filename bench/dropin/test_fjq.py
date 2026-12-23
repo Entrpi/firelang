@@ -1,5 +1,7 @@
 """Strict differential conformance suite for fjq (drop-in replacement for jq)."""
 import argparse
+import array
+import fcntl
 import json
 import os
 import random
@@ -7,6 +9,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import termios
+import time
 
 
 def resolve_bin(arg):
@@ -391,6 +395,146 @@ PIECES = [
 ]
 
 
+# Number texts beyond RFC 8259, most of which jq reads: what it says decides. The
+# first ones are tried one process each.
+PLAIN_NUMBERS = """
+01 -01 00 -00 007 1. .5 -.5 +1 01e2 01.50 00000000000000000000000000001 1e1000 100000000000000000000 -0 1.50 1E-2
+NaN nan -nan Infinity infinity -Infinity 1e 1e+ 0x1 1.2.3 --1 - + . 1_0 01a nan1 nanx nul nulls True tru 1- .e5 snan0 inf
+""".split()
+NUMBERS = """
+0 -0 +0 00 -00 01 -01 +01 007 -007 00000000000000000000000000001 000 0000.000 10 100 1 -1 +1
+1. -1. +1. 01. 0. -0. .5 -.5 +.5 .0 -.0 .00000001 0.000001 0.0000001 0.000000 0.0000000 0.00000010 00.5 01.50 -01.50
+1.0 1.10 -1.50 12.340 0.10 0.05 123456789.123456789 0.1234567890123456789 1234567890123456789012345678901234567890
+1e2 1E2 1e+2 1E-2 01e2 1.e2 .5e1 0.e1 0e0 -0e5 0e-5 1.5e3 1.50e-3 1e02 1e0002 1e-07 100e-2 123e5 1e1000 -1e1000 1e-1000
+1e308 1.7976931348623157e308 1.7976931348623159e308 5e-324 2e-324 1e999999999 1e1000000000 -1e1000000000 1e-999999999
+1e-1000000000 1e-1147483646 1e-1147483647 1e2000000000 1e-2000000000 1e99999999999999999999 1e-99999999999999999999
+9007199254740991 9007199254740992 9007199254740993 100000000000000000000 100000000000000000001 -100000000000000000000
+123456789012345678.5 1234567890123456789.25 0.30000000000000004 0.1e1 3.141592653589793238462643383279502884
+nan NaN NAN nAn -nan +nan -NaN nan0 NaN00 snan sNaN -snan nan1 -nan1 nanx nan. snan1 snanx
+inf Inf INF infinity Infinity INFINITY -Infinity +Infinity -inf infin infinit infinityx infinity1 -infinite Infinite
+1e 1e+ 1e- 1E 1.2.3 1..2 ..5 . - + -. +. --1 ++1 +-1 -+1 1- 1+ 1+1 1-1 1e1.5 1e1e1 e5 .e5 -e5 e .5. 0x1 0x 1_0 01a 1a
+1f 1,5 1n 0-1 00x 0b1 1e5- 1ee5 1e+-5 nul nulls True False TRUE Null trues tru falsee t f x 1/2 1% 1#2 $1 1; (1) *1
+""".split() + ['1' * 40 + '.' + '0' * 40, '0' * 5000 + '7', '0.' + '0' * 5000 + '7', '1' * 5000, '9' * 400 + 'e-390', '1\0', '1\x002', '1\x7f', 'é']
+
+# Where a number can stand.
+PLACES = ['%s', '%s\n', ' %s ', '[%s]', '[ %s ]', '[%s,%s]', '{"a":%s}', '{"a":%s,"b":[[%s],{"c":%s}]}', '[[1,-2.5],%s\n]\n', '%s 1', '1 %s', '%s[]',
+          '%s"x"', '"x"%s', '[%s:1]', '{%s:1}', '[1%s]', '[-%s]', '["a",%s', '{"a":%s']
+
+# What a program can do with a number.
+NUMBER_USES = [
+    ['-c', '.'], ['-r', '.'], ['-S', '.'], ['-c', '.a'], ['-c', '[.a, .b]'], ['-c', '..'], ['-c', '.a + 1, .a - 1, -.a, .a * 2, .a / 3'],
+    ['-c', '.a | tostring, tojson, @text, @json, "\\(.)", type, isnan, isinfinite, floor'], ['-c', '.a == .b[0][0], .a < 1, .a > 0, [.a, 1] == [1, .a]'],
+    ['-c', '[.a, 1, 0, -1, "x", null] | sort, unique, min, max, index(1)'], ['-c', '.a as $x | {k: $x, ($x | tostring): [$x]}'],
+    ['-c', 'map_values(tojson), to_entries, tostream, (.a |= .), (.b[0][0] |= . + 0), del(.a)'], ['-sc', 'map(.a)'], ['-sc', 'map(.a) | sort, unique, add'],
+    ['--stream', '-c', '.'], ['-e', '.a'], ['--tab', '-a', '.'], ['-c', '.a | [limit(3; range(0; .; 1))], [limit(3; range(.; 3))]'],
+]
+
+
+def number_text(rng):
+    """Something like a number."""
+    style = rng.random()
+    if style < 0.1:
+        word = rng.choice(['nan', 'infinity', 'NaN', 'Infinity', 'inf', 'snan', 'null', 'true'])
+        return rng.choice(['', '', '-', '+', 's', '0']) + word + rng.choice(['', '', '', '0', '1', '00', '.', 'e', 'y'])
+    if style < 0.35:
+        return ''.join(rng.choice('0123456789+-.eE') for _ in range(rng.randint(1, 7)))
+    digits = lambda n: ''.join(rng.choice('00123456789') for _ in range(rng.randint(0, n)))
+    text = rng.choice(['', '', '', '-', '-', '+']) + rng.choice(['', '', '0', '00']) + digits(rng.choice([1, 3, 20]))
+    if rng.random() < 0.6:
+        text += '.' + rng.choice(['', '', '0', '00000', '000000']) + digits(rng.choice([1, 3, 20]))
+    if rng.random() < 0.3:
+        text += rng.choice('eE') + rng.choice(['', '+', '-']) + digits(rng.choice([1, 2, 3, 9, 10]))
+    return text or '0'
+
+
+def trickle(binary, args, cwd, env, pieces):
+    """Run a tool that gets its input one piece after the other: a piece is only
+    written after the tool has taken the one before it out of the pipe."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        tool = subprocess.Popen([str(binary), *args], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=out, stderr=err)
+        waiting = array.array('i', [0])
+        deadline = time.monotonic() + 60
+        try:
+            for piece in pieces:
+                os.write(tool.stdin.fileno(), piece)
+                while tool.poll() is None and time.monotonic() < deadline:
+                    fcntl.ioctl(tool.stdin.fileno(), termios.FIONREAD, waiting)
+                    if waiting[0] == 0:
+                        break
+            tool.stdin.close()
+        except BrokenPipeError:
+            pass
+        code = tool.wait(timeout=60)
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(args, code, out.read(), err.read())
+
+
+def check_numbers(ref_jq, candidate, agree, work, env):
+    """Which texts are numbers, and how they are printed, in every place and use."""
+    passed = 0
+    rng = random.Random(30011)
+    texts = [text.encode() for text in PLAIN_NUMBERS + NUMBERS]
+    for text in PLAIN_NUMBERS:
+        for place in PLACES[:8]:
+            agree('number', ['-c', '.'], place.replace('%s', text).encode())
+            passed += 1
+        agree('number argument', ['-nc', '--argjson', 'x', text, '$x, [$x], $x + 1, ($x | tojson)'], None)
+        passed += 1
+
+    made = sorted({number_text(rng).encode() for _ in range(6000)})
+    rng.shuffle(made)
+    lines = [text for text in texts + made if b'\0' not in text]
+    for program in ('[(try fromjson catch .), (try tonumber catch .)]', 'try (fromjson | ., . + 1, tostring, -., [., 1] < [1, .]) catch "no"',
+                    '"[\\(.)]", "{\\"a\\":\\(.)}", "[1,\\(.),-2]", " \\(.) " | try fromjson catch .'):
+        agree('number strings', ['-Rc', program], b'\n'.join(lines))
+        passed += 1
+    placed = [json.dumps(place.replace('%s', text.decode())).encode() for text in texts if len(text) < 100 for place in PLACES]
+    agree('numbers in place', ['-c', 'try fromjson catch .'], b'\n'.join(placed))
+    passed += 1
+    # the forms that jq takes, as records
+    verdict = run_tool(ref_jq, ['-Rc', 'try (fromjson | if type == "number" then 1 else 0 end) catch 0'], work, env, b'\n'.join(lines))
+    good = [text for text, ok in zip(lines, verdict.stdout.split(), strict=True) if ok == b'1']
+    if not 1500 < len(good) < len(lines) - 1000:
+        raise AssertionError(f'{len(good)} of {len(lines)} made texts are numbers')
+    records = []
+    for i, text in enumerate(good):
+        other = text if i % 3 == 0 else good[rng.randrange(len(good))]
+        records.append(b'{"a":' + text + b',"b":[[' + other + b'],{"c":' + good[rng.randrange(len(good))] + b'}]}')
+    for args in NUMBER_USES:
+        for end in (b'\n', b''):
+            agree('number use', args, end.join(records))
+            passed += 1
+    bare = [b'\n'.join(good), b' '.join(good), b'[' + b','.join(good) + b']', b'[\n  ' + b',\n  '.join(good) + b'\n]\n']
+    for document in bare:
+        for args in (['-c', '.'], ['-r', '.'], ['-sc', '.'], ['--seq', '-c', '.'], ['-c', '..'], ['-c', 'if type == "array" then sort, unique, (map(-.) | sort), min, max else . + 1 end']):
+            agree('numbers', args, document)
+            passed += 1
+    pairs = b'\n'.join(b'[' + good[rng.randrange(len(good))] + b',' + good[rng.randrange(len(good))] + b']' for _ in range(3000))
+    agree('number order', ['-c', '[.[0] == .[1], .[0] < .[1], .[0] <= .[1], (sort | .[0]), (group_by(.) | length)]'], pairs)
+    passed += 1
+
+    # numbers cut by the end of what has been read so far: anywhere in a pipe,
+    # and where the first pieces of a file are likely to end
+    short = [text for text in texts if len(text) < 40]
+    for text in [text.encode() for text in PLAIN_NUMBERS] + [b'\n'.join(text for text in short if text in good)]:
+        for document in (text, b'[' + text.replace(b'\n', b',') + b',2]'):
+            want = run_tool(ref_jq, ['-c', '.'], work, env, document)
+            got = trickle(candidate, ['-c', '.'], work, env, [document[i:i + 1] for i in range(len(document))])
+            if (got.returncode, got.stdout, got.stderr) != (want.returncode, want.stdout, want.stderr):
+                raise AssertionError(f'trickled {document!r}\njq  ={want!r}\nhere={got!r}')
+            passed += 1
+    cuts = [(text, i) for text in short if text in good for i in range(len(text) + 1)]
+    for text, i in rng.sample(cuts, 120):
+        document = b''
+        for border in (65536, 131072, 262144):
+            document += b'[' + b' ' * (border - len(document) - 1 - i) + text + b']\n'
+        (work / 'cuts.json').write_bytes(document)
+        agree('number at a border', ['-c', '.', 'cuts.json'], None)
+        passed += 1
+    return passed
+
+
 def run_suite(candidate):
     ref_jq = find_ref_jq()
 
@@ -560,6 +704,8 @@ def run_suite(candidate):
             for flags in (['-c'], ['-S'], ['-a', '-c']):
                 agree('nested', flags + [program], NESTED_TEXT)
                 passed += 1
+
+        passed += check_numbers(ref_jq, candidate, agree, work, env)
 
         rng = random.Random(4099)
         for _ in range(400):
