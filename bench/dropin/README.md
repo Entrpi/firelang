@@ -68,7 +68,11 @@ python3 -B bench/dropin/bench_normalized.py --candidate-dir .fire-build/tools --
 
 Passing `--blood-dir DIR` adds `bdu -j N`, `bfd -j N`, `bgrep --no-config -j N` (without `-E`, since ERE is default in `bgrep`/`rg`), `bjq`, and `bawk` with rotated 3-way round ordering; omitting `--blood-dir` preserves the original 2-way Fire vs reference mode. In addition to `du-posix-summary-k`, `du-posix-depth-c`, and `du-apparent-bytes`, the suite includes `du-posix-depth-k-c` (`-k -d 2 -c`) for exact 3-way 1K-block parity across `fdu`, `bdu -j 1`, and `/usr/bin/du`.
 
+`bench/dropin/bench_corpora.py` covers public corpora at real sizes, in two splits that share no file: tune on `--split dev`, publish from `--split held` (`AGENTS.md` Rule 6). The held-out queries are packed in `bench/dropin/held_out.py`, which nobody who tunes the tools may open; one that was seen must be replaced by someone who does no tuning.
+
 ## Held-Out 3-Way Results (Apple Silicon, `--threads 1`, `--seed 20261231`)
+
+> **Historical.** These rows compare the 2026-12-19 tools with Blood releases that have been replaced since (`bgrep 0.1.9`, `bfd 0.1.5`, `bdu 0.1.3`, `bjq 0.1.2` and `bawk 0.1.3` are newer and faster), on generated files so small that much of each time is process start. Do not quote them for the current tools. Results against the current releases come from `bench_corpora.py`, and get published here from one run of its held-out split.
 
 Generated **once** from `.fire-build/tools` (built from frozen `d05db42`, `v0.0.3.7` + Wave 3, after `sh bootstrap/build.sh --seed` produced byte-identical stage 2/3 compiler objects) with **zero tuning or re-runs on `--seed 20261231`** (`AGENTS.md` Rule 6). Raw samples, unrounded medians/mins/maxes, Blood binary metadata, and SHA-256 digests live verbatim in [`results_macos_arm64.json`](results_macos_arm64.json).
 

@@ -280,6 +280,13 @@ def run_suite(candidate, ref_awk):
         burst = [f'{"mark" if i < 6000 or i % 997 == 0 else "word"} {i} {"y" * (i % 50)}\n' for i in range(40000)]
         (work / 'burst.txt').write_text(''.join(burst))
 
+        # Records with a rare text at every distance from their start, next to each other and far apart, and texts
+        # that agree with it up to every place. A program that asks for NR would not skip the others.
+        rare, word = [], 'needle-in-a-haystack'
+        for i in range(420):
+            rare += [] if i % 4 == 0 else [('x' * 63 + ' ') * 6 if i % 3 else 'short']
+            rare.append(('y' * i)[:i % 200] + (word if i % 5 else word[:i % 19] + '#' + word[i % 19 + 1:]) + 'z' * (i % 7))
+        (work / 'rare.txt').write_text('\n'.join(rare) + '\n')
         cases = [
             # -F single char + regex FS
             ('-F single char', ['-F', ',', '{print $1, $2}', 'mixed.csv'], None),
@@ -475,6 +482,8 @@ def run_suite(candidate, ref_awk):
             ('short literal', ['/so.x/ { n++ } END { print n, NR }', 'texts.txt']),
             ('long literal', ['/longname\\.so/ { print NR }', 'texts.txt']),
             ('literal before a pattern', ['/lib\\/.*\\.so(\\.[0-9]+)+/ { print NR, length($0) }', 'texts.txt']),
+            *((f'a rare text: {t}', [f'/{t}/ {{ print length($0), $0; n++ }} END {{ print n }}', 'rare.txt']) for t in
+              ('needle', 'needle-in', 'needle-in-a-haystack', 'q', 'a-haystack')),
             ('literal in a field', ['$1 ~ /name\\.so\\.1/ { print index($0, "lib"), match($0, /so\\.[0-9]/) }', 'texts.txt']),
             ('substitution', ['{ print gsub(/b+/, "<&>"), $0 }', 'blanks.txt']),
             ('substitution in a field', ['{ gsub(/[0-9]+/, "#", $2); print; print $2 }', 'same.txt']),
@@ -538,7 +547,7 @@ def run_suite(candidate, ref_awk):
         ]
         cases += [
             ('edits: fields', ['NF { n = gsub(/[0-9]+/, "#", $1); m = sub(/[a-c]/, "<&&&&&&&&&&&&>", $1); print n, m, $1; print; gsub(/#/, "a b", $1); print $1, NF; $0 = $0; print $1, NF; print $2 }', 'runs.txt'], None),
-            ('edits: fields that are numbers', ['{ $1 = NR; $2 = "x" NR; gsub(/1/, "", $1); print $1, $2, ($1 < 5); sub(/x/, 0, $2); print $2 + 1, ($2 < 5); $1 = 0; print $1; $1 += 0; print $1 $2 }', 'runs.txt'], None),
+            ('edits: fields that are numbers', ['{ $1 = NR; $2 = "x" NR; gsub(/1/, "", $1); print $1, $2, ($1 < 5); sub(/x/, 0, $2); print ($2 < 5), $2 + 1; $1 = 0; print $1; $1 += 0; print $1 $2 }', 'runs.txt'], None),
             ('edits: a field of the next record', ['{ gsub(/a/, "A", $1); if (NR % 3) getline; print $1; n += gsub(/b/, "BB", $1); print; if (NR % 7 == 0) $1 = "long enough for more than one word" } END { print n, $0 }', 'runs.txt'], None),
             ('edits: two texts of one length', ['{ gsub(/[a-c]/, NR % 2 ? "x" : "y"); r = substr("pqrstuvw", NR % 7 + 1, 2); gsub(/4+/, r); print; gsub(r, "[&]"); print }', 'runs.txt'], None),
             ('edits: a file opened in between', ['{ sub(/4/, "#"); print; if (NR % 9 == 0) { while ((getline l < "key1.txt") > 0) k++; close("key1.txt") } n += gsub(/a/, "e", $1) } END { print n, k, $0 }', 'runs.txt', 'key1.txt', 'runs.txt'], None),
@@ -587,6 +596,9 @@ def run_suite(candidate, ref_awk):
             # The awk of macOS (20200816) goes back to the record as it was read when END starts.
             ('blocks: gsub on a field and the record at the end',
              ['{ gsub(/[0-9]+/, "#", $2) } END { print; print NF, $1, $2 }', 'same.txt'], None, f'{last} #\n2 {last} #\n'),
+            # There a text that a program has once used as a number compares as one from then on.
+            ('edits: a text used as a number stays a text', ['{ sub(/x/, 0, $2); print $2 + 1, ($2 < 5); s = "05"; print s + 1, (s < 5) }', '-'], b'4 x4\n5 x5\n9 x9\n',
+             '5 1\n6 1\n6 1\n6 1\n10 1\n6 1\n'),
             # It also copies the whole text for each piece appended, and recurses on the C stack.
             ('large: text', ['BEGIN { for (i = 0; i < 500000; i++) s = s "xy"; t = s s s; print length(t), index(t, "yy"), toupper(substr(t, 1500000, 4)) }'], None,
              '3000000 0 YXYX\n'),
