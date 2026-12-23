@@ -1054,20 +1054,20 @@ partial def allZero(m: MutBytes, p: u64, stop: u64) : bool
   if p >= stop then true else if rb(m, p) != 48 then false else allZero(m, add(p, 1), stop)
 
 -- The digits of a plain decimal below 2^53 and, from bit 56 on, one more than how
--- many of them follow the point; NONE for anything else.
-partial def plainDecimal(m: MutBytes, p: u64, stop: u64, acc: u64, after: u64) : u64
+-- many of them follow the point; NONE for anything else. step: 1 after the point.
+partial def plainDecimal(m: MutBytes, p: u64, stop: u64, acc: u64, after: u64, step: u64) : u64
   requires byteLen(m) >= 65536 :=
   if p >= stop then Bit.or(acc, Bit.shl(after, 56)) else
   if p >= byteLen(m) || acc > 900719925474098 || after > 22 then 18446744073709551615 else
   let c := byteGet(m, p);
-  if isDigit(c) then plainDecimal(m, p + 1, stop, withDigit(acc, c), if after = 0 then 0 else Bit.add(after, 1)) else
-  if c = 46 && after = 0 then plainDecimal(m, p + 1, stop, acc, 1) else 18446744073709551615
+  if c >= 48 && c <= 57 then plainDecimal(m, p + 1, stop, Bit.add(Bit.mul(acc, 10), c - 48), Bit.add(after, step), step) else
+  if c = 46 && step = 0 then plainDecimal(m, p + 1, stop, acc, 1, 1) else 18446744073709551615
 
 -- Double of a literal: at most 17 digits count, as in jq.
 partial def literalDouble(m: MutBytes, p: u64, n: u64) : u64
   requires byteLen(m) >= 65536 :=
   let minus := rb(m, p) = 45;
-  let plain := plainDecimal(m, if minus then add(p, 1) else p, add(p, n), 0, 0);
+  let plain := plainDecimal(m, if minus then add(p, 1) else p, add(p, n), 0, 0, 0);
   if plain != NONE() then
     -- both numbers are exact, so the quotient is the double next to the decimal
     let whole := Float.fromU64(Bit.and(plain, 72057594037927935));
@@ -2138,17 +2138,32 @@ def bytesUp(x: u64) : u64 :=
   let z := Bit.or(Bit.and(Bit.shr(y, 16), 281470681808895), Bit.shl(Bit.and(y, 281470681808895), 16));
   Bit.or(Bit.shr(z, 32), Bit.shl(z, 32))
 
+-- Doubles other than NaN and -0 compare as these numbers do.
+def doubleRank(x: u64) : u64 := if x >= 9223372036854775808 then Bit.xor(x, 18446744073709551615) else Bit.or(x, 9223372036854775808)
+
 def numberWord(x: u64, first: bool) : u64 :=
-  let up := if x >= 9223372036854775808 then Bit.xor(x, 18446744073709551615) else Bit.or(x, 9223372036854775808);
-  if !first then Bit.and(up, 7) else
+  let up := doubleRank(x);
+  if !first then Bit.or(16, Bit.shl(Bit.and(up, 7), 1)) else
   Bit.or(4611686018427387904, Bit.or(Bit.and(Bit.shr(up, 2), 4611686018427387902), if Bit.and(up, 7) != 0 then 1 else 0))
+theorem numberWordsTellOrder(x: u64, y: u64) :
+  doubleRank(x) < doubleRank(y) → numberWord(x, true) < numberWord(y, true) || numberWord(x, true) = numberWord(y, true) && numberWord(x, false) < numberWord(y, false) := by decide
+theorem numberWordsTellAll(x: u64, y: u64) :
+  numberWord(x, true) = numberWord(y, true) → numberWord(x, false) = numberWord(y, false) → x = y := by decide
+theorem oneNumberWordIsEnough(x: u64, y: u64) :
+  numberWord(x, true) = numberWord(y, true) → Bit.and(numberWord(x, true), 1) = 0 → x = y := by decide
+theorem numbersHaveTwoWords(x: u64) : Bit.and(numberWord(x, false), 1) = 0 && numberWord(x, false) != 0 && numberWord(x, true) != 0 := by decide
+-- what `fillWords` does with a number above 0
+theorem positiveNumberWord(x: u64) : x < 9218868437227405312 →
+  numberWord(x, true) = Bit.or(6917529027641081856, Bit.or(Bit.shl(Bit.shr(x, 3), 1), if Bit.and(x, 7) != 0 then 1 else 0)) := by decide
 
 -- The word of any value, `skip` = 7 times its place in the row; 0 if it has none.
 partial def wordOf(m: MutBytes, v: u64, skip: u64) : u64
   requires byteLen(m) >= 65536 :=
-  if isNum(v) then
-    if !isShort(m, v) then 0 else
-    let x := numOf(m, v);
+  if v < 18444773748872577024 || tagOf(v) = 65531 then
+    let c := if tagOf(v) = 65531 then rd(m, offOf(v)) else 0;
+    -- as `isShort`
+    if c != 0 && (cellKind(c) != 3 || cellLen(c) >= 16) then 0 else
+    let x := if c = 0 then v else literalDouble(m, cellAt(c), cellLen(c));
     if isNan(x) then W_NAN() else numberWord(if fabs(x) = 0 then 0 else x, skip = 0)
   else
   if tagOf(v) = 65529 then add(1, Bit.and(v, 3)) else
@@ -4633,7 +4648,10 @@ partial def single(m: MutBytes, n: u64, env: u64) : bool
   if k = N_STR() then single(m, nB(m, n), env) else
   if k = N_IF() then single(m, nA(m, n), env) && single(m, nB(m, n), env) && single(m, nC(m, n), env) else
   if k = N_REDUCE() then single(m, nC(m, n), env) else
-  k = N_CALL() && single(m, nB(m, n), env) && findFunc(m, env, nA(m, n), nC(m, n)) = 0 && nativeCode(m, nA(m, n), nC(m, n)) != 0
+  if k != N_CALL() || !single(m, nB(m, n), env) then false else
+  let e := findFunc(m, env, nA(m, n), nC(m, n));
+  if e = 0 then nativeCode(m, nA(m, n), nC(m, n)) != 0 else
+  eKind(m, e) = E_CLOSURE() && single(m, eX(m, e), eY(m, e))
 
 -- A unit's entry in a call record: unit, frames out to its static link, number
 -- of arguments, then per argument a closure record and 0, or 0 and the slot of a
@@ -5406,6 +5424,16 @@ partial def genCore(m: MutBytes, n: u64, env: u64, p: u64) : bool
     true
   else false
 
+-- The argument map([f]) of what `sort_by` and its like call; map(f) does when f has
+-- one output, as arrays of one element compare like that.
+partial def plainKeys(m: MutBytes, l: u64, env: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let call := nA(m, l);
+  let arr := nA(m, nB(m, call));
+  if nKind(m, call) != N_CALL() || nC(m, call) != 1 || findFunc(m, env, nA(m, call), 1) != 0 || nKind(m, arr) != N_ARR() || nA(m, arr) = 0 || !single(m, nA(m, arr), env) then l else
+  let item := node(m, L_ITEM(), nA(m, arr), 0, 0, nPos(m, l));
+  node(m, L_ITEM(), node(m, N_CALL(), nA(m, call), item, 1, nPos(m, call)), 0, 0, nPos(m, l))
+
 partial def genNative(m: MutBytes, n: u64, env: u64, p: u64, code: u64) : u64
   requires byteLen(m) >= 65536 :=
   let nargs := nC(m, n);
@@ -5413,7 +5441,7 @@ partial def genNative(m: MutBytes, n: u64, env: u64, p: u64, code: u64) : u64
   if nargs = 0 then insB(m, OP_NATIVE(), code) else
   let s := slots(m, add(nargs, 1));
   let a := ins(m, OP_DUP(), s);
-  let b := args(m, nB(m, n), env, s, add(s, 8));
+  let b := args(m, if code >= 53 && code <= 57 then plainKeys(m, nB(m, n), env) else nB(m, n), env, s, add(s, 8));
   let c := again(m, s);
   if p = 1 && code = 46 then insAll(m, OP_PATHAT(), 0, add(s, 8), 0, 0) else
   insAll(m, OP_NATIVE(), nargs, add(s, 8), 0, code)
@@ -9959,8 +9987,6 @@ def smear(v: u64) : u64 :=
   let c := Bit.or(b, Bit.shr(b, 4));
   let d := Bit.or(c, Bit.shr(c, 8));
   Bit.or(d, Bit.shr(d, 16))
--- Orders doubles other than nan and -0 as they are.
-def doubleRank(x: u64) : u64 := if x >= 9223372036854775808 then Bit.xor(x, 18446744073709551615) else Bit.or(x, 9223372036854775808)
 
 partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y: u64) : u64
   requires byteLen(m) >= 65536 :=
