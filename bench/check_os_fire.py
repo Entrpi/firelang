@@ -1813,9 +1813,9 @@ static void *thread_worker(void *arg) {
     CHECK(fire_os_buf_free(big2) == 0);
     FireByteBuf *z = fire_os_buf_alloc(0);
 #if FIRE_TEST_REQUIRE_R5
-    CHECK(z->len == 0 && z->cap >= 128 && z->data != NULL && z->error == 0);
+    CHECK(z->len == 0 && z->cap == 0 && z->room >= 128 && z->data != NULL && z->error == 0);
 #else
-    CHECK(z->len == 0 && z->error == 0 && (z->cap == 0 ? z->data == NULL : z->data != NULL));
+    CHECK(z->len == 0 && z->cap == 0 && z->error == 0 && (z->room == 0 ? z->data == NULL : z->data != NULL));
 #endif
     CHECK(fire_os_buf_free(z) == 0);
 
@@ -1851,9 +1851,9 @@ static void *thread_worker(void *arg) {
             live[k] = fire_os_buf_alloc(n);
             CHECK(live[k]->len == n && live[k]->error == 0);
             if (n == 0) {
-                CHECK(live[k]->len == 0 && (live[k]->cap == 0 ? live[k]->data == NULL : live[k]->data != NULL));
+                CHECK(live[k]->len == 0 && live[k]->cap == 0 && (live[k]->room == 0 ? live[k]->data == NULL : live[k]->data != NULL));
             } else {
-                CHECK(live[k]->cap >= n && live[k]->data != NULL);
+                CHECK(live[k]->cap == n && live[k]->room >= n && live[k]->data != NULL);
                 for (uint64_t j = 0; j < n; ++j) {
                     if (live[k]->data[j] != 0) { fprintf(stderr, "dirty byte tid=%d n=%llu j=%llu\n", ta->tid, (unsigned long long)n, (unsigned long long)j); exit(2); }
                 }
@@ -1889,19 +1889,19 @@ int main(int argc, char **argv) {
     for (size_t j = 0; j < 128; ++j) CHECK(b_pop->data[j] == 0);
     CHECK(fire_os_buf_free(b_pop) == 0);
 
-    /* Verify 65536 boundary pooling and shrink/grow reuse (cap stays 65536). */
+    /* Verify 65536 boundary pooling and shrink/grow reuse (room stays 65536; cap is what was asked for, as in a new buffer). */
     FireByteBuf *b64k = fire_os_buf_alloc(65536);
     CHECK(b64k == b_pop && b64k->cap == 65536);
     memset(b64k->data, 0xA5, 65536);
     CHECK(fire_os_buf_free(b64k) == 0);
     FireByteBuf *b_small = fire_os_buf_alloc(7);
-    CHECK(b_small == b64k && b_small->len == 7 && b_small->cap == 65536 && b_small->error == 0);
+    CHECK(b_small == b64k && b_small->len == 7 && b_small->cap == 7 && b_small->room == 65536 && b_small->error == 0);
     for (size_t j = 0; j < 7; ++j) CHECK(b_small->data[j] == 0);
     b_small = fire_os_buf_grow(b_small, 792);
     for (size_t j = 0; j < 792; ++j) CHECK(b_small->data[j] == 0);
     CHECK(fire_os_buf_free(b_small) == 0);
     FireByteBuf *b_tiny = fire_os_buf_alloc(792);
-    CHECK(b_tiny == b64k && b_tiny->cap == 65536);
+    CHECK(b_tiny == b64k && b_tiny->cap == 792 && b_tiny->room == 65536);
     for (size_t j = 0; j < 792; ++j) CHECK(b_tiny->data[j] == 0);
     CHECK(fire_os_buf_free(b_tiny) == 0);
 
