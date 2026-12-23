@@ -5838,6 +5838,14 @@ partial def highEnd(b: Bytes, h: u64, stop: u64, eol: u64) : u64
 
 def WATCH() : u64 := 30
 
+-- Does the line around p, or its part near p, have a byte above 127? It lies in b[lo .. hi).
+partial def highLine(b: Bytes, lo: u64, p: u64, hi: u64, eol: u64) : bool
+  requires lo <= p && p < hi && hi <= 17592186044416 && hi + 80 <= byteLen(b)
+:=
+  let from := lineStart(b, if p - lo > 1024 then p - 1024 else lo, p, eol);
+  let to := least(byteFind(b, p, hi, eol), p + 1024);
+  if from > to || to > hi then false else highFrom(b, from, to) < to
+
 -- Of 64 places in b[lo .. hi), how many are in lines with bytes above 127?
 partial def highLines(b: Bytes, lo: u64, hi: u64, eol: u64, k: u64, n: u64) : u64
   requires lo <= hi && hi <= 17592186044416 && hi + 80 <= byteLen(b)
@@ -5845,10 +5853,8 @@ partial def highLines(b: Bytes, lo: u64, hi: u64, eol: u64, k: u64, n: u64) : u6
   if k >= 64 then n else
   let p := Bit.add(lo, Bit.mul(Bit.shr(hi - lo, 6), k));
   if p >= hi || p < lo then n else
-  let from := lineStart(b, if p - lo > 1024 then p - 1024 else lo, p, eol);
-  let to := least(byteFind(b, p, hi, eol), p + 1024);
-  if from > to || to > hi then highLines(b, lo, hi, eol, k + 1, n) else
-  highLines(b, lo, hi, eol, k + 1, if highFrom(b, from, to) < to then Bit.add(n, 1) else n)
+  let one := if highLine(b, lo, p, hi, eol) then 1 else 0;
+  highLines(b, lo, hi, eol, k + 1, Bit.add(n, one))
 
 -- Look at the pattern as a whole (0), or at its matches in ASCII only (1).
 def readAs(a: MutBytes, ascii: u64) : u64
