@@ -9128,7 +9128,8 @@ partial def settle(m: MutBytes) : u64
 -- anything. Modes: 0 the instruction at pc; 1 looks for a key; 2 takes the newest
 -- fork record; 3 loads the value of cell x; 4 saves the registers and leaves with
 -- code x; 5 the next element of the EACH record at x, 6 that of one for an array
--- on the heap; 7 the next value of a WALK record.
+-- on the heap; 7 the next value of a WALK record; 8 a short whole number; 9 the
+-- wanted keys of an object, 10 those it does not have.
 -- 0 Q_SLOW: the instruction at pc has no arm here
 def Q_NUMBER() : u64 := 1        -- acc is a cell with a number still to be read
 def Q_RESULT() : u64 := 2
@@ -9142,6 +9143,9 @@ def Q_OBJECT() : u64 := 6        -- at an OBJ whose object `putRecord` can print
 -- the first bytes of the key, x the cell to look at and y the last one that fits.
 -- 1456 H_QMASK mask of the first bytes, 1464 H_QTAIL the last 8 bytes, 1480 H_QTOFF
 -- their offset
+--
+-- With mode 9 pc is the end of the object, acc has a bit for each key that was found, x
+-- is the key cell to look at and y a table made by `wantKeys`.
 
 -- The number in a word with the digits' values, the first digit in the lowest byte.
 def digitsWord(d: u64) : u64 :=
@@ -9163,60 +9167,39 @@ def doubleRank(x: u64) : u64 := if x >= 9223372036854775808 then Bit.xor(x, 1844
 
 partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y: u64) : u64
   requires byteLen(m) >= 65536 :=
-  if mode = 1 then
-    if x < acc then
-      if x > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), byteGet64(m, 144), 4, 0, y) else
-      let w := byteGet64(m, x);
-      let next := if Bit.shr(byteGet64(m, x + 8), 60) = 6 then Bit.add(byteGet64(m, x + 16), 8) else x + 16;
-      let d := Bit.xor(Bit.shr(w, 32), pc);
-      if d != 0 then
-        if d < 268435456 then quick(m, pc, acc, fp, 1, next, y) else quick(m, byteGet64(m, 128), byteGet64(m, 136), byteGet64(m, 144), 4, 0, y)
-      else
-      let s := Bit.and(w, 4294967295);
-      let t := Bit.add(s, byteGet64(m, 1480));
-      if s > byteLen(m) - 65536 || t > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), byteGet64(m, 144), 4, 0, y) else
-      quick(m, pc, acc, fp, 1, next, if Bit.and(Bit.or(Bit.xor(byteGet64(m, s), fp), Bit.xor(byteGet64(m, t), byteGet64(m, 1464))), byteGet64(m, 1456)) = 0 then x else y)
-    else
-    let next := Bit.add(byteGet64(m, 128), 16);
-    if y = 0 then quick(m, next, 18444773748872577024, byteGet64(m, 144), 0, 0, 0) else
-    if Bit.add(y, 8) > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), byteGet64(m, 144), 4, 0, y) else
-    quick(m, next, 0, byteGet64(m, 144), 3, Bit.add(y, 8), 0)
-  else
-  if mode = 4 then
-    let a := byteSet64(m, 128, pc);
-    let b := byteSet64(m, 136, acc);
-    let c := byteSet64(m, 144, fp);
-    x
-  else
-  if pc > byteLen(m) - 65536 || fp > byteLen(m) - 65536 || x > byteLen(m) - 65536 then quick(m, pc, acc, fp, 4, 0, y) else
   if mode = 0 then
+    if pc > byteLen(m) - 65536 then quick(m, pc, acc, fp, 4, 0, y) else
     let w := byteGet64(m, pc);
     let op := Bit.and(w, 255);
     if op = 64 then
-      let k := Bit.and(byteGet64(m, pc + 8), 140737488355327);
-      let o := Bit.and(acc, 140737488355327);
-      let tag := Bit.shr(acc, 48);
+      let n := Bit.shr(w, 40);
+      if n != 0 && Bit.shr(acc, 48) = 65534 && Bit.and(w, 65024) = 0 then
+        let k := Bit.and(byteGet64(m, pc + 8), 140737488355327);
+        let o := Bit.and(acc, 140737488355327);
+        if k > byteLen(m) - 65536 || o > byteLen(m) - 65536 then quick(m, pc, acc, fp, 4, 0, y) else
+        if Bit.and(byteGet64(m, o), 4294967296) = 0 then (if Bit.and(w, 256) = 0 then quick(m, pc, acc, fp, 4, 0, y) else quick(m, 1, acc, fp, 2, x, y)) else
+        let a := byteSet64(m, 128, pc);
+        let b := byteSet64(m, 136, acc);
+        let c := byteSet64(m, 144, fp);
+        let d := byteSet64(m, 1456, byteGet64(m, k + 8));
+        let far := if n <= 8 then 0 else Bit.and(Bit.sub(n, 8), 15);
+        let e := byteSet64(m, 1464, byteGet64(m, k + 16 + far));
+        let f := byteSet64(m, 1480, far);
+        quick(m, Bit.or(n, 2147483648), byteGet64(m, o + 8), byteGet64(m, k + 16), 1, o + 16, 0)
+      else
       if Bit.shr(byteGet64(m, pc + 8), 48) != 65530 then quick(m, pc, acc, fp, 4, 0, y) else
       if acc = 18444773748872577024 && Bit.and(w, 65280) < 512 then quick(m, pc + 16, acc, fp, 0, x, y) else
-      if tag < 65533 && Bit.and(w, 65280) = 256 then quick(m, 1, acc, fp, 2, x, y) else
-      if tag != 65534 || Bit.and(w, 65280) > 256 || k > byteLen(m) - 65536 || o > byteLen(m) - 65536 then quick(m, pc, acc, fp, 4, 0, y) else
-      let head := byteGet64(m, k);
-      let n := Bit.and(head, 1152921504606846975);
-      if Bit.and(byteGet64(m, o), 4294967296) = 0 then (if Bit.and(w, 256) = 0 then quick(m, pc, acc, fp, 4, 0, y) else quick(m, 1, acc, fp, 2, x, y)) else
-      if Bit.and(Bit.shr(head, 60), 7) != 7 || n > 16 then quick(m, pc, acc, fp, 4, 0, y) else
-      let far := if n < 8 then 0 else n - 8;
-      let mask := if n < 8 then Bit.sub(Bit.shl(1, Bit.and(Bit.shl(n, 3), 63)), 1) else 18446744073709551615;
-      let a := byteSet64(m, 128, pc);
-      let b := byteSet64(m, 136, acc);
-      let c := byteSet64(m, 144, fp);
-      let d := byteSet64(m, 1456, mask);
-      let e := byteSet64(m, 1464, byteGet64(m, k + 16 + far));
-      let f := byteSet64(m, 1480, far);
-      quick(m, Bit.or(n, 2147483648), byteGet64(m, o + 8), byteGet64(m, k + 16), 1, o + 16, 0)
+      if Bit.shr(acc, 48) < 65533 && Bit.and(w, 65280) = 256 then quick(m, 1, acc, fp, 2, x, y) else quick(m, pc, acc, fp, 4, 0, y)
     else
-    if op = 0 then
-      let back := byteGet64(m, fp);
-      if back = 0 then quick(m, 1, acc, fp, 4, 2, y) else quick(m, back, acc, byteGet64(m, fp + 8), 0, x, y)
+    if op < 4 then
+      if op = 0 then
+        if fp > byteLen(m) - 65536 then quick(m, pc, acc, fp, 4, 0, y) else
+        let back := byteGet64(m, fp);
+        if back = 0 then quick(m, 1, acc, fp, 4, 2, y) else quick(m, back, acc, byteGet64(m, fp + 8), 0, x, y)
+      else
+      if op = 1 then quick(m, byteGet64(m, pc + 8), acc, fp, 0, x, y) else
+      if op = 2 then quick(m, if acc = 18444773748872577024 || acc = 18444773748872577025 then byteGet64(m, pc + 8) else pc + 16, acc, fp, 0, x, y) else
+      quick(m, pc + 16, byteGet64(m, pc + 8), fp, 0, x, y)
     else
     if op = 68 then
       let f := Bit.and(Bit.shr(w, 8), 255);
@@ -9251,33 +9234,40 @@ partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y:
       let differ := Bit.or(Bit.xor(byteGet64(m, s), byteGet64(m, k + 16)), Bit.xor(byteGet64(m, s + far), byteGet64(m, k + 16 + far)));
       quick(m, pc + 16, if Bit.and(differ, mask) = 0 then yes else no, fp, 0, x, y)
     else
-    if op = 1 then quick(m, byteGet64(m, pc + 8), acc, fp, 0, x, y) else
-    if op = 2 then quick(m, if acc = 18444773748872577024 || acc = 18444773748872577025 then byteGet64(m, pc + 8) else pc + 16, acc, fp, 0, x, y) else
-    if op = 3 then quick(m, pc + 16, byteGet64(m, pc + 8), fp, 0, x, y) else
-    if op = 9 then quick(m, 1, acc, fp, 2, x, y) else
-    if Bit.and(w, 1097364144128) != 0 || op > 24 then
+    if op > 24 then
       -- an object that is a result right away
       if Bit.and(w, 65535) = 839 && byteGet64(m, 1648) != 0 && byteGet64(m, pc + 16) = 0 && fp = 98376 then quick(m, pc, acc, fp, 4, 6, y) else
       quick(m, pc, acc, fp, 4, 0, y)
     else
+    if op = 9 then quick(m, 1, acc, fp, 2, x, y) else
+    if Bit.and(w, 1097364144128) != 0 || fp > byteLen(m) - 65536 then quick(m, pc, acc, fp, 4, 0, y) else
     let slot := fp + Bit.and(Bit.shr(w, 16), 32767);
-    if op = 5 then
-      let v := byteGet64(m, slot);
-      let a := byteSet64(m, slot, 18444773748872577024);
-      quick(m, pc + 16, v, fp, 0, x, y)
-    else
-    if op = 8 then (let a := byteSet64(m, slot, byteGet64(m, pc + 8)); quick(m, pc + 16, acc, fp, 0, x, y)) else
-    if op = 4 then
-      let v := byteGet64(m, slot);
-      quick(m, pc + 16, if v < 18444773748872577024 then v else Bit.and(v, 18446603336221196287), fp, 0, x, y)
+    if op < 9 then
+      if op = 4 then
+        let v := byteGet64(m, slot);
+        quick(m, pc + 16, if v < 18444773748872577024 then v else Bit.and(v, 18446603336221196287), fp, 0, x, y)
+      else
+      if op = 6 then (let a := byteSet64(m, slot, acc); quick(m, pc + 16, acc, fp, 0, x, y)) else
+      if op = 7 then
+        let v := if acc < 18444773748872577024 then acc else Bit.and(acc, 18446603336221196287);
+        let a := byteSet64(m, slot, v);
+        if Bit.and(w, 256) = 0 || Bit.shr(acc, 48) != 65534 then quick(m, pc + 16, v, fp, 0, x, y) else
+        let o := Bit.and(acc, 140737488355327);
+        if o > byteLen(m) - 65536 then quick(m, pc + 16, v, fp, 0, x, y) else
+        if Bit.and(byteGet64(m, o), 4294967296) = 0 then quick(m, pc + 16, v, fp, 0, x, y) else
+        let b := byteSet64(m, 128, pc + 16);
+        let c := byteSet64(m, 136, v);
+        quick(m, byteGet64(m, o + 8), 0, fp, 9, o + 16, byteGet64(m, pc + 8))
+      else
+      if op = 5 then
+        let v := byteGet64(m, slot);
+        let a := byteSet64(m, slot, 18444773748872577024);
+        quick(m, pc + 16, v, fp, 0, x, y)
+      else
+      let a := byteSet64(m, slot, byteGet64(m, pc + 8));
+      quick(m, pc + 16, acc, fp, 0, x, y)
     else
     if op = 24 then quick(m, pc + 16, byteGet64(m, slot), fp, 0, x, y) else
-    if op = 6 then (let a := byteSet64(m, slot, acc); quick(m, pc + 16, acc, fp, 0, x, y)) else
-    if op = 7 then
-      let v := if acc < 18444773748872577024 then acc else Bit.and(acc, 18446603336221196287);
-      let a := byteSet64(m, slot, v);
-      quick(m, pc + 16, v, fp, 0, x, y)
-    else
     if op = 23 then
       let list := byteGet64(m, slot);
       let l := Bit.and(list, 140737488355327);
@@ -9318,6 +9308,87 @@ partial def quick(m: MutBytes, pc: u64, acc: u64, fp: u64, mode: u64, x: u64, y:
     let a9 := byteSet64(m, 96, at);
     quick(m, pc + 16, v, fp, 2, x, y)
   else
+  if mode = 1 then
+    if x < acc then
+      if x > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), byteGet64(m, 144), 4, 0, y) else
+      let w := byteGet64(m, x);
+      let next := if Bit.shr(byteGet64(m, x + 8), 60) = 6 then Bit.add(byteGet64(m, x + 16), 8) else x + 16;
+      let d := Bit.xor(Bit.shr(w, 32), pc);
+      if d != 0 then
+        if d < 268435456 then quick(m, pc, acc, fp, 1, next, y) else quick(m, byteGet64(m, 128), byteGet64(m, 136), byteGet64(m, 144), 4, 0, y)
+      else
+      let s := Bit.and(w, 4294967295);
+      let t := Bit.add(s, byteGet64(m, 1480));
+      if s > byteLen(m) - 65536 || t > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), byteGet64(m, 144), 4, 0, y) else
+      quick(m, pc, acc, fp, 1, next, if Bit.and(Bit.or(Bit.xor(byteGet64(m, s), fp), Bit.xor(byteGet64(m, t), byteGet64(m, 1464))), byteGet64(m, 1456)) = 0 then x else y)
+    else
+    let next := Bit.add(byteGet64(m, 128), 16);
+    if y = 0 then quick(m, next, 18444773748872577024, byteGet64(m, 144), 0, 0, 0) else
+    if Bit.add(y, 8) > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), byteGet64(m, 144), 4, 0, y) else
+    quick(m, next, 0, byteGet64(m, 144), 3, Bit.add(y, 8), 0)
+  else
+  if mode = 9 then
+    if x > byteLen(m) - 65536 || y > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), fp, 0, 0, 0) else
+    if x >= pc then
+      let missing := Bit.xor(acc, byteGet64(m, y + 24));
+      if missing != 0 then quick(m, pc, missing, fp, 10, 0, y) else
+      let last := Bit.add(fp, byteGet64(m, y + 32));
+      if last > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), fp, 0, 0, 0) else
+      quick(m, byteGet64(m, y + 8), byteGet64(m, last), fp, 0, 0, 0)
+    else
+    let w := byteGet64(m, x);
+    let s := Bit.and(w, 4294967295);
+    if s > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), fp, 0, 0, 0) else
+    let next := if Bit.shr(byteGet64(m, x + 8), 60) = 6 then Bit.add(byteGet64(m, x + 16), 8) else x + 16;
+    let e := y + 64 + Bit.shr(Bit.mul(Bit.add(Bit.shl(byteGet64(m, s), 48), Bit.shr(w, 32)), byteGet64(m, y)), 60) * 48;
+    if byteGet64(m, e) != Bit.shr(w, 32) then
+      -- an escaped key has to be looked at
+      if Bit.shr(w, 60) = 8 then quick(m, pc, acc, fp, 9, next, y) else quick(m, byteGet64(m, 128), byteGet64(m, 136), fp, 0, 0, 0)
+    else
+    if Bit.and(Bit.or(Bit.xor(byteGet64(m, s), byteGet64(m, e + 8)), Bit.xor(byteGet64(m, s + Bit.and(byteGet64(m, e + 32), 15)), byteGet64(m, e + 24))), byteGet64(m, e + 16)) != 0 then quick(m, pc, acc, fp, 9, next, y) else
+    let a := byteSet64(m, 1456, e);
+    quick(m, pc, acc, fp, 11, x, y)
+  else
+  if mode = 11 then
+    let e := byteGet64(m, 1456);
+    if x > byteLen(m) - 65536 || e > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), fp, 0, 0, 0) else
+    let slot := Bit.add(fp, Bit.shr(byteGet64(m, e + 32), 32));
+    if slot > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), fp, 0, 0, 0) else
+    let found := Bit.or(acc, byteGet64(m, e + 40));
+    let v := byteGet64(m, x + 8);
+    let k := Bit.and(Bit.shr(v, 60), 7);
+    if k = 6 then
+      let z := byteSet64(m, slot, Bit.or(x + 8, 18446181123756130304));
+      quick(m, pc, found, fp, 9, Bit.add(byteGet64(m, x + 16), 8), y)
+    else
+    if k = 5 then
+      let p := Bit.and(v, 4294967295);
+      let c := byteGet(m, if p < byteLen(m) then p else 0);
+      let z := byteSet64(m, slot, if c = 116 then 18444773748872577026 else if c = 102 then 18444773748872577025 else 18444773748872577024);
+      quick(m, pc, found, fp, 9, x + 16, y)
+    else
+    if k <= 2 then
+      let z := byteSet64(m, slot, Bit.or(x + 8, 18445055223849287680));
+      quick(m, pc, found, fp, 9, x + 16, y)
+    else
+    let z := byteSet64(m, slot, Bit.or(x + 8, 18445336698825998336));
+    quick(m, pc, found, fp, 9, x + 16, y)
+  else
+  if mode = 10 then
+    if y > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), fp, 0, 0, 0) else
+    let slot := Bit.add(fp, Bit.add(byteGet64(m, y + 16), Bit.shl(ctz(acc), 3)));
+    if slot > byteLen(m) - 65536 then quick(m, byteGet64(m, 128), byteGet64(m, 136), fp, 0, 0, 0) else
+    let a := byteSet64(m, slot, 18444773748872577024);
+    let rest := Bit.and(acc, Bit.sub(acc, 1));
+    if rest != 0 then quick(m, pc, rest, fp, 10, 0, y) else quick(m, 0, byteGet64(m, y + 24), fp, 9, 0, y)
+  else
+  if mode = 4 then
+    let a := byteSet64(m, 128, pc);
+    let b := byteSet64(m, 136, acc);
+    let c := byteSet64(m, 144, fp);
+    x
+  else
+  if x > byteLen(m) - 65536 || pc > byteLen(m) - 65536 then quick(m, pc, acc, fp, 4, 0, y) else
   if mode = 3 then
     let w := byteGet64(m, x);
     let k := Bit.and(Bit.shr(w, 60), 7);
@@ -10786,12 +10857,99 @@ partial def makeArgs(m: MutBytes) : u64 :=
   let d := set(m, 264, shared(c));
   set(m, 256, shared(get(m, 256)))
 
+-- After the program has been compiled, `prepare` gives the fast path what it can
+-- know beforehand. A FIELD with a short string as its key gets the length in y, and a
+-- copy of the string with a mask for its first 8 bytes in the second word: only the
+-- instruction refers to it, so nothing takes that for its capacity. A DUP that is followed
+-- by reading fields of the value it stored gets f 1 and a table to read them all in
+-- one pass over the object. The instructions that do it one by one stay behind it for
+-- everything else.
+partial def shortField(m: MutBytes, pc: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let w := rd(m, pc);
+  let b := rd(m, add(pc, 8));
+  if Bit.and(w, 255) != OP_FIELD() || !isStr(b) then 0 else
+  let head := rd(m, offOf(b));
+  let n := Bit.and(head, 1152921504606846975);
+  if cellKind(head) != 7 || n = 0 || n > 16 then 0 else
+  let own := strNew(m, n);
+  let text := copyOver(m, strBody(offOf(b)), strBody(own), n);
+  if full(m) then 0 else
+  let mask := wr(m, add(own, 8), if n >= 8 then 18446744073709551615 else sub(Bit.shl(1, n * 8), 1));
+  let to := wr(m, add(pc, 8), strVal(own));
+  wr(m, pc, Bit.or(Bit.and(w, 1099511627775), Bit.shl(n, 40)))
+
+-- How many of the instructions from pc on read a field of slot x into one of the
+-- slots from `to` on, in order.
+partial def fieldRun(m: MutBytes, pc: u64, x: u64, to: u64, n: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let w := rd(m, add(pc, 16));
+  if n = 8 || rd(m, pc) != word(OP_LOAD(), 0, x, 0) || Bit.and(w, 1099511627775) != OP_FIELD() || Bit.shr(w, 40) = 0 ||
+    rd(m, add(pc, 32)) != word(OP_STORE(), 0, add8(to, n), 0) then n else
+  fieldRun(m, add(pc, 48), x, to, add(n, 1))
+
+-- The table for the n fields read from pc on: a multiplier, the address after them,
+-- the first slot, a bit for each field, the last slot; and from offset 64 on 16
+-- entries of 48 bytes: the upper half of the cell of the key, its first 8 bytes, a mask
+-- for them, its last 8 bytes, their offset with the slot from bit 32 on, and its bit.
+-- The place of a key comes from its length and first two bytes; the multiplier is one
+-- that gives each its own. False if there is none.
+partial def seatKeys(m: MutBytes, t: u64, pc: u64, i: u64, n: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  if i >= n then true else
+  let k := offOf(rd(m, add(pc, 24)));
+  let len := Bit.and(rd(m, k), 31);
+  let upper := Bit.or(len, 2147483648);
+  let text := rd(m, add(k, 16));
+  -- the quote is the second byte after a key of one
+  let two := if len = 1 then Bit.or(Bit.and(text, 255), 8704) else text;
+  let e := add(t, add(64, Bit.mul(Bit.shr(Bit.mul(Bit.add(Bit.shl(two, 48), upper), rd(m, t)), 60), 48)));
+  if rd(m, e) != 0 then false else
+  let far := if len <= 8 then 0 else len - 8;
+  let a := wr(m, e, upper);
+  let b := wr(m, add(e, 8), text);
+  let c := wr(m, add(e, 16), rd(m, add(k, 8)));
+  let d := wr(m, add(e, 24), rd(m, add(add(k, 16), far)));
+  let f := wr(m, add(e, 32), Bit.or(far, Bit.shl(add8(rd(m, add(t, 16)), i), 32)));
+  let g := wr(m, add(e, 40), Bit.shl(1, Bit.and(i, 7)));
+  seatKeys(m, t, add(pc, 48), add(i, 1), n)
+partial def seatAll(m: MutBytes, t: u64, pc: u64, n: u64, tries: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  if tries = 0 then false else
+  let a := wr(m, t, Bit.add(rd(m, t), 13787848793156543930));
+  let b := fill64(m, add(t, 64), 96, 0);
+  if seatKeys(m, t, pc, 0, n) then true else seatAll(m, t, pc, n, tries - 1)
+partial def wantKeys(m: MutBytes, pc: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  let w := rd(m, pc);
+  if Bit.and(w, 65535) != OP_DUP() then 0 else
+  let first := add(pc, 16);
+  let to := Bit.and(Bit.shr(rd(m, add(pc, 48)), 16), 16777215);
+  let n := fieldRun(m, first, Bit.shr(w, 16), to, 0);
+  if n < 2 || add8(to, n) > 32767 then 0 else
+  let t := alloc(m, 832);
+  if full(m) then 0 else
+  let a := wr(m, t, 11400714819323198485);
+  let b := wr(m, add(t, 8), add(first, Bit.mul(n, 48)));
+  let c := wr(m, add(t, 16), to);
+  let d := wr(m, add(t, 24), sub(Bit.shl(1, Bit.and(n, 15)), 1));
+  let e := wr(m, add(t, 32), add8(to, sub(n, 1)));
+  if !seatAll(m, t, first, n, 64) then 0 else
+  let f := wr(m, add(pc, 8), t);
+  wr(m, pc, Bit.or(w, 256))
+partial def prepare(m: MutBytes, pc: u64, stop: u64, step: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if pc >= stop then (if step = 0 then prepare(m, CODE_BASE(), stop, 1) else 0) else
+  let z := if step = 0 then shortField(m, pc) else wantKeys(m, pc);
+  prepare(m, add(pc, 16), stop, step)
+
 -- Compiles the program and lays out the rest of the arena. Returns 1 if the
 -- program has an error.
 partial def setup(m: MutBytes) : u64 :=
   if byteLen(m) < 65536 then 0 else
   let s := strSpan(m, get(m, 1144));
   if compileProgram(m, spanAt(s), spanEnd(s)) = 1 then 1 else
+  let ready := prepare(m, CODE_BASE(), get(m, 664), 0);
   let levels := if hasOpt(m, OPT_STREAM()) then alloc(m, 6240) else 0;
   let look := if Bit.and(get(m, 232), 206) = OPT_SLURP() && get(m, 720) = 0 then demand(m) else 0;
   let name := set(m, 1224, strLit(m, lit("<stdin>")));
