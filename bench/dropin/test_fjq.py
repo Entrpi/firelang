@@ -317,6 +317,46 @@ LARGE = [
     '.c, [.c]',
 ]
 
+# Every value inside another, sorted keys, objects with constant keys, and values
+# that are printed or converted more than once.
+NESTED = [
+    '..',
+    '[..] | length',
+    '.. | .a?',
+    '[..?] | first',
+    '[limit(4; ..)]',
+    '[.. | numbers]',
+    '(.. | numbers) |= . + 1',
+    '[path(..)] | length',
+    '[.. | .. | .a?] | length',
+    'label $f | .. | if type == "number" then ., break $f else empty end',
+    '[.. , 1] | .[-1]',
+    'def recurse: 7; [..]',
+    'def recurse: 7; recurse',
+    '.. | tojson',
+    '(., .) | tojson',
+    '(., .) | [.] | tojson | fromjson',
+    '.. // 1 | tostring',
+    '[.. | keys?]',
+    'keys? | .[0]',
+    'keys? | join("-")',
+    'keys? | .[0] = "z"',
+    '[.. | .a?, .b?]',
+    '[.[]? | .a?]',
+    '{a: ., "b c": 1, "\\u007f": null, "é": "q\\"t"}',
+    '{a: (1, 2), b: (.a?, "\\u007f"), c: {d: [.]}}',
+    '{a: 1, a: 2, b: .}',
+    '{a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9}',
+    '{a: 1, b: .} | .a = 2 | .c = 3 | keys',
+    '{a: 1, b: .} | (.b, .a, .c)',
+]
+NESTED_TEXT = (
+    b'{"a":{"b":[1,{"a":2.50}],"":{}},"b":"\x7f"} [[],[{}],1e2] "x\x7f" null -0\n'
+    b'{"a":1,"b":{"a":1,"a":{"b":2}},"a":[3]}\n'
+    b'{"features2":1,"features":2,"\\u0061":3,"feature":{"a":"\\/"}}\n'
+    + b'{' + b','.join(b'"k%d":%s' % (i, v) for i, v in enumerate([b'1E-2', b'"\x7f"', b'{"a":[]}', b'"\\u0041"'] * 10)) + b'}'
+)
+
 
 def random_value(rng, depth):
     """A JSON value that jq prints back, with keys and strings that need care."""
@@ -515,6 +555,11 @@ def run_suite(candidate):
                 for flags in (['-c'], ['--tab', '-S']):
                     agree('large value', flags + [program], document)
                     passed += 1
+
+        for program in NESTED:
+            for flags in (['-c'], ['-S'], ['-a', '-c']):
+                agree('nested', flags + [program], NESTED_TEXT)
+                passed += 1
 
         rng = random.Random(4099)
         for _ in range(400):
