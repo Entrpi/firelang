@@ -239,7 +239,7 @@ def streams(candidate, work, env):
     yield 'an output file that cannot be made', (done.returncode, done.stdout, bool(done.stderr)) == (2, b'', True)
     if Path('/dev/full').exists():
         with open('/dev/full', 'wb') as full:
-            for program, code in (('BEGIN { print "x" }', 1), ('BEGIN { for (;;) print "xyzzy" }', 2), ('BEGIN { print "x"; fflush(); print "y" > "/dev/stderr" }', 2)):
+            for program, code in (('BEGIN { print "x" }', 1 if Path('/proc/self/stat').exists() else 2), ('BEGIN { for (;;) print "xyzzy" }', 2), ('BEGIN { print "x"; fflush(); print "y" > "/dev/stderr" }', 2)):
                 done = subprocess.run([str(candidate), program], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=full, stderr=subprocess.PIPE, timeout=LIMIT)
                 yield f'no space for the output of {program}', done.returncode == code and done.stderr and b'y\n' != done.stderr
 
@@ -339,6 +339,45 @@ def commands(candidate, ref_awk, gnu, work, env):
             for awk in (candidate, ref_awk) if gnu else (candidate,):
                 r = subprocess.run([str(awk), flag, program, 'key1.txt'], cwd=work, env=env, input=b'', capture_output=True, timeout=LIMIT)
                 yield f'{awk} {flag} {program}: {r!r:.500}', (r.returncode, r.stdout, bool(r.stderr)) == (code, out, code != 0) and not (work / 'o1.txt').exists()
+
+
+# Where there is no /proc, on macOS and the BSDs, fawk does as their awk, on Linux as gawk: (label, arguments, standard
+# input, exit status, output without /proc, output with it).
+PROC = [
+    ('a command ends after the rest of the output', ['BEGIN { print "x" | "cat; exit 4"; print "y"; exit 3 }'], b'', 3, b'y\nx\n', b'x\ny\n'),
+    ('several commands end in the order they began', ['BEGIN { print "1" | "cat > /dev/null; sleep 0.2; echo one"; print "2" | "cat > /dev/null; echo two"; print "last" }'], b'', 0,
+     b'last\none\ntwo\n', b'two\none\nlast\n'),
+    ('a command and a file at the end', ['BEGIN { print "to the file" > "o6.txt"; print "x" | "cat - o6.txt"; print "y" }'], b'', 0, b'y\nx\nto the file\n', b'x\nto the file\ny\n'),
+    ('the name of standard input', ['BEGIN { printf "<%s>", FILENAME } { printf "[%s]", FILENAME } END { print "(" FILENAME ")" }'], b'a\nb\n', 0, b'<>[][]()\n', b'<>[-][-](-)\n'),
+    ('the name of standard input after an assignment', ['{ print "[" FILENAME "]" x }', 'x=1'], b'a\n', 0, b'[]1\n', b'[-]1\n'),
+    ('-Ft', ['-Ft', '{ print $2; print NF }'], b'atb\tc\n', 0, b'c\n2\n', b'b\tc\n2\n'),
+]
+
+
+def without_proc(candidate, ref_awk, gnu, work, env):
+    """PROC: (label, passed) for each check. On Linux an empty /proc is put over the real one, if the system lets us."""
+    hidden = ['unshare', '-rm', 'sh', '-c', 'mount -t tmpfs none /proc && exec "$@"', 'sh']
+    if not Path('/proc/self/stat').exists():
+        ways = [([], 4, 2, [] if gnu else [ref_awk])]
+    else:
+        ways = [([], 5, 1, [ref_awk] if gnu else [])]
+        if shutil.which('unshare') and subprocess.run([*hidden, 'test', '!', '-e', '/proc/self'], capture_output=True).returncode == 0:
+            # What Debian calls original-awk is the awk of the BSDs.
+            ways.append((hidden, 4, 2, [awk for awk in [shutil.which('original-awk')] if awk]))
+        else:
+            print('test_fawk: what fawk does without /proc, as on macOS, is NOT checked, which needs unshare -rm')
+    for start, column, full, others in ways:
+        where = 'without /proc' if column == 4 else 'with /proc'
+        for awk in (candidate, *others):
+            for entry in PROC:
+                label, args, stdin, code = entry[:4]
+                (work / 'o6.txt').unlink(missing_ok=True)
+                r = subprocess.run([*start, str(awk), *args], cwd=work, env=env, input=stdin, capture_output=True, timeout=LIMIT)
+                yield (f'{label}, {where}: {args!r}\n  expected {code}, {entry[column]!r}\n  {awk} gives {r.returncode}, {r.stdout!r:.300}, {r.stderr!r:.300}',
+                       (r.returncode, r.stdout, r.stderr) == (code, entry[column], b''))
+            if Path('/dev/full').exists():
+                r = subprocess.run([*start, 'sh', '-c', '"$0" "$@" > /dev/full', str(awk), 'BEGIN { print "x" }'], cwd=work, env=env, input=b'', capture_output=True, timeout=LIMIT)
+                yield f'no space for the output, {where}: {awk} gives {r.returncode}, {r.stderr!r:.300}', r.returncode == full and r.stderr
 
 
 # The parts of Fire Code around kitRun: the fields of a request come from the environment instead of JSON, and a tool is
@@ -748,7 +787,7 @@ def run_suite(candidate, ref_awk):
                 ('[,;]', ',', ';'), ('[a-c]', 'a', 'bc'), ('[^xyz]', ',', '--'), ('[02468acegikmoqsuw]', 'a', '8'), ('[,;]+', ',', ';,'), (' +', ' ', '   '), ('[^xyz]+', '-', '=>'),
                 ('[02468acegikmoqsuw]+', 'a', '82'), ('(,|;)', ',', ';'), (',|;;', ',', ';')] for name, program in (('all', both), ('some', few))],
             *[(f'fields between {fs!r} and records that end at {end!r}', ['-F', fs, 'BEGIN { RS = "%s" }\n%s' % (end, both), '-'], cut(one, end=end)) for fs, one, end in [
-                ('[, \n]', ',', ','), ('[,;\n]+', ',;', ';'), (', ', ', ', ' '), (', ', ', ', ','), ('=>', '=>', '>'), (';;', ';', ';'), ('::', '::', ' '), ('[,;]+', ';,', 'x')]],
+                ('[, \\n]', ',', ','), ('[,;\\n]+', ',;', ';'), (', ', ', ', ' '), (', ', ', ', ','), ('=>', '=>', '>'), (';;', ';', ';'), ('::', '::', ' '), ('[,;]+', ';,', 'x')]],
             ('separators that change', ['{ print NF, $2 } NR % 40 == 0 { FS = NR % 80 ? "[,;]+" : ", " }', '-'], cut(', ', ';,')),
             ('fields after those of every record', ['-F', '[,;]+', '{ print $2 } $2 == "" { print $3, $5 }', '-'], cut(',', ';;')),
 
@@ -1238,6 +1277,10 @@ def run_suite(candidate, ref_awk):
             extra += 1
             if not ok:
                 failures.append(f'commands: {label}')
+        for label, ok in without_proc(candidate, ref_awk, gnu, work, env):
+            extra += 1
+            if not ok:
+                failures.append(label)
         for label, ok in fire_code(candidate, work, env):
             extra += 1
             if not ok:
