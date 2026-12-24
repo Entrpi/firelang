@@ -32,6 +32,7 @@ BROKEN = [
     ('a comparison as a value keeps the upper bits of its register', 'let b:=a7(192+l%8);let m:=a3(64+l/8*5,15,182);let n:=a7(192+l%8*9);l', 'let b:=a7(192+l%8);l'),
     ('the copy of the first truth value overwrites the second', 'let c:=if b=l then 0 else aF(l,a);let d:=aN(if q=21 then 35 else 11,l,if b=l then a else b);l', 'let c:=aF(l,a);let d:=aN(if q=21 then 35 else 11,l,b);l'),
     ('one arm of a choice without a jump is computed over the other', 'let D:=aF(l,z);let t:=xlHold(l);let j:=xlN(i,l);', 'let D:=aF(l,z);let t:=0;let j:=i;'),
+    ('a test asked once in front of the loop jumps to an exit that a small function does not have', 'let m0:=xlRet();', 'let m0:=xlPN(249,a9(233));'),
     ('a stored byte answers with all 64 bits', 'else if n=133 then u else xlSz(', 'else if n!=135 then u else xlSz('),
     ('a stored 32-bit word answers with all 64 bits', 'else if n=133 then u else xlSz(', 'else if n!=83 then u else xlSz('),
 ]
@@ -60,6 +61,9 @@ FAST = [
      let space := c = 32 || c = 10;
      f(s, i + 1, if !space && !inside then Bit.add(w, 1) else w, if space then 0 else Bit.add(n, 1), if n > longest then n else longest, !space))
   else Bit.add(w, longest)
+#eval 1''', 1),
+    ('a loop in a function with a service that the loop does not use', '''partial def f(s: Bytes, i: u64, h: u64) : u64 uses [Io] :=
+  if i < byteLen(s) then f(s, i + 1, Bit.add(Bit.mul(h, 31), byteGet(s, i))) else h
 #eval 1''', 1),
 ]
 
@@ -111,7 +115,7 @@ def main():
             with open(work / 'c.fire') as i, open(work / 'c.o', 'wb') as o:
                 subprocess.run([FIREC, '--system'], stdin=i, stdout=o, check=True)
             subprocess.run(['/bin/sh', ROOT / 'bootstrap/link.sh', 'compiler', work / 'c.o', work / 'firec'], check=True, cwd=ROOT)
-            bad, got = fuzz(work / 'firec', '--first', seeds=6)
+            bad, got = fuzz(work / 'firec', '--first', seeds=12)
             assert bad and 'wrong' in got, f'{name}: not noticed ({got})'
             print(f'  noticed: {name} ({got})', flush=True)
 

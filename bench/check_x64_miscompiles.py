@@ -125,6 +125,14 @@ partial def t(k: u64) : u64
 #eval t(5)
 #eval t(9)
 ''', [0, 1, 2, 1]),
+    # The test `1 < n` was asked once in front of the loop. Its way out jumped behind the end of the function.
+    'a loop that never starts': ('''partial def L(t: u64, i: u64, n: u64) : u64 :=
+  if 1 < n then (let u := Bit.xor(t, i); if u > 2 then u else L(u, Bit.add(i, 2), n)) else t
+def t(n: u64) : u64 := L(7, 1, n)
+#eval t(0)
+#eval t(1)
+#eval t(2)
+''', [7, 7, 6]),
 }
 
 

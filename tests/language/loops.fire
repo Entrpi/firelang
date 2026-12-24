@@ -569,3 +569,17 @@ def shiftedSums(n: u64) : u64 := {
 }
 #eval shiftedSums(0) -- = 0
 #eval shiftedSums(6) -- = 29714920
+-- A condition that never changes: asked before the first round, the loop may not run at all.
+def gated(p: u64, n: u64) : u64 := {
+  let t := 7;
+  let i := p;
+  while 1 < n {
+    t = t ^ i;
+    if t > 9 { break; }
+    i = i +% 2;
+  }
+  t
+}
+#eval gated(1, 0) -- = 7
+#eval gated(1, 1) -- = 7
+#eval gated(1, 2) -- = 14

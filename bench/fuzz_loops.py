@@ -4,7 +4,7 @@
 fuzz_regloop.py writes loops with fixed limits and one name per value. This one writes what it
 leaves out: limits and strides that change, several cursors in one guard, names bound in front of
 it, a second self-call behind a compound test, `let w := p`, values picked by `if`, also from what it compares, parameters that
-are only passed on or swapped, resets, more live values than registers, 8, 32 and 64-bit accesses,
+are only passed on or swapped, tests of those in front of the others, resets, more live values than registers, 8, 32 and 64-bit accesses,
 a base added to the counter, a ByteBuf that the loop hands on, words shared through Atomics in a parallel
 worker or read through a View, `bool` parameters and names, ways out that bind names, branch, store and call, names bound inside a
 test, functions without a loop, and unused functions in front, which move the syntax tree. The model evaluates the same tree, so it does not depend on --reference.
@@ -189,7 +189,7 @@ def value(e, env, m):
 
 class Loop:
     def __init__(s, r, n):
-        s.r, s.n, s.names = r, n, 0
+        s.r, s.n, s.names, s.gate = r, n, 0, None
         s.products = r.random() < .25               # many products by constants, which compilers cache
         s.calls = r.random() < .2                   # real calls between names that stay in use
         s.buf = r.random() < .3                     # takes and returns a ByteBuf, else writes a MutBytes
@@ -312,6 +312,12 @@ class Loop:
         s.split = r.random() < .4
         s.at = r.choice([0, 0, len(s.vs) + 1, r.randrange(len(s.vs) + 2)])  # the place of the buffer among the parameters
         s.extra = (r.choice(CMP_SOME), r.choice(first), ('c', r.choice([7, 40, 999]))) if r.random() < .2 else None
+        r = random.Random(str(s.tail))              # of its own, so that the seeds of the other loops keep their meaning
+        if r.random() < .2:                         # a test in front whose answer stays the same: compilers ask it once
+            v = r.choice(s.vs[1:])
+            for tail in [s.tail] + [b[3] for b in s.body if b[0] == 'fork']:
+                tail[s.vs.index(v)] = ('v', v)
+            s.gate = (('cmp', r.choice(CMP_SOME), ('v', v), ('c', r.choice([1, 5, 30]))), r.choice([None, 0, 1, 7]) if plain else None)
 
     def arguments(s, env, acc):
         r, tail = s.r, []
@@ -498,6 +504,8 @@ class Loop:
         if s.extra:
             t.append(f'{text(s.extra[1])} {s.extra[0]} {text(s.extra[2])}')
         head = ''.join(f'  let {q} := {text(e)};\n' for _, q, e in s.head)
+        if s.gate:
+            out += out_if(text(s.gate[0]), '' if s.gate[1] is None else str(s.gate[1]))
         for k, c in enumerate(t if s.split else [' || '.join(t)]):
             out += head if k == (s.late and len(t) > 1 and s.split) else ''
             out += out_if(c, text(s.last) if s.last else '')
@@ -581,6 +589,9 @@ partial def W{n}({ps}) : u64 uses [Atomic] :=
         env, answer = dict(zip(s.vs, args)) | {'s': 1} | dict(zip(s.flags, s.start)), None
         for _ in range(STEPS):
             left = False
+            if s.gate and value(s.gate[0], env, m):
+                left, answer = True, s.gate[1]
+                break
             if env['i'] == 0 if s.down else env['i'] >= env['n']:
                 break
             for _, q, e in s.head:
