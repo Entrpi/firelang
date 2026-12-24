@@ -1169,7 +1169,7 @@ def check_large_files(candidate, ref_grep, root, env):
     files['long_end'] = text + b' end' * 200_000
     files['one_line'] = text.replace(b'\n', b' ')
     files['zeros'] = text.replace(b'\n', b'\0')
-    for name, places in {'nul_start': [70], 'nul_late': [40 * block + 5000], 'nul_inside': [29 * block + 90000], 'nul_border': [36 * block],
+    for name, places in {'nul_start': [70], 'nul_soon': [7 * block + 7], 'nul_early': [13 * block + 300], 'nul_late': [40 * block + 5000], 'nul_inside': [29 * block + 90000], 'nul_border': [36 * block],
                          'nul_before': [36 * block - 1], 'nul_block': [37 * block - 1], 'nul_two': [30 * block + 9, 50 * block + 9],
                          'nul_end': [len(text)]}.items():
         data = bytearray(text + b'\n')
@@ -1187,6 +1187,8 @@ def check_large_files(candidate, ref_grep, root, env):
     ]
     cases = [([*option, pattern], [name]) for option in options for pattern, name in (('needle', 'text'), ('foo 12$', 'open_end'))]
     cases += [([option, 'needle'], [name]) for name in files for option in ('-n', '-c', '-vb', '-oI', '-l')]
+    # little output, and so a thread takes several parts in a row
+    cases += [([option, 'Foo nil x nil', '-e', ' end'], [name]) for name in files for option in ('-b', '-oH', '-A1')]
     cases += [(['-n', pattern], ['text']) for pattern in ('^$', '', 'nothing like this', '^Foo', '\\(x\\) \\1', 'nil return nil return nil')]
     cases += [([option, 'needle', '-e', 'return nil'], ['small', 'text', 'nul_late', 'missing', 'second', 'small'])
               for option in ('-n', '-c', '-l', '-m2', '-A1', '-L')]
@@ -1210,7 +1212,28 @@ def check_large_files(candidate, ref_grep, root, env):
             raise AssertionError(f'threads 4, large {args} {redirect}: exit {got.returncode} for {want.returncode}, '
                                  f'{len(got.stdout)} for {len(want.stdout)} bytes, {got.stderr[:200]!r}')
         passed += 1
-    return passed + check_changing_file(candidate, ref_grep, work, env) + check_exhausted(candidate, root, env)
+    return passed + check_early_end(candidate, work, env) + check_changing_file(candidate, ref_grep, work, env) + check_exhausted(candidate, root, env)
+
+
+def check_early_end(candidate, work, env):
+    """Once the first match is found, no thread goes on with the rest of a large file."""
+    if is_emulated(candidate) or not shutil.which('strace') or subprocess.run(['strace', '-qq', '-o', os.devnull, 'true'], capture_output=True).returncode != 0:
+        return 0
+    path = work / 'early'
+    path.write_bytes(b'nothing to be found here\n' * 80_000 + b'needle\n' + b'nothing to be found here\n' * 2_400_000)
+    size = path.stat().st_size
+    log = work / 'calls'
+    passed = 0
+    for args in (['-l'], ['-q'], ['-L']):
+        for threads in ('1', '2', '4', '8'):
+            done = subprocess.run(['strace', '-f', '-qq', '-e', 'trace=read,pread64', '-o', str(log), str(candidate), '-j', threads, *args, 'needle', 'early'],
+                                  cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+            read = sum(int(line.rsplit('= ', 1)[1]) for line in log.read_text(errors='replace').splitlines() if line.rsplit('= ', 1)[-1].isdigit())
+            if done.stderr or not 2_000_000 < read < size / 3:
+                raise AssertionError(f'threads {threads}, {args}: read {read} of {size} bytes, and the first match is behind 2000000: {done.stderr[:200]!r}')
+            passed += 1
+    path.unlink()
+    return passed
 
 
 def check_exhausted(candidate, root, env):
