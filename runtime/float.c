@@ -125,7 +125,7 @@ static int append_chars(FireByteBuf *dst, const char *s, size_t len) {
     if (need > dst->cap || dst->error > 0) {
         uint64_t cap = dst->cap ? dst->cap : 64;
         while (cap < need) cap = (cap <= FIRE_OS_MAX_BYTES / 2) ? cap * 2 : FIRE_OS_MAX_BYTES;
-        uint8_t *p = (dst->error > 0) ? malloc((size_t)cap) : realloc(dst->data, (size_t)cap);
+        uint8_t *p = (dst->error > 0) ? malloc((size_t)cap) : cap <= dst->room ? dst->data : realloc(dst->data, (size_t)cap);
         if (!p) return 1;
         if (dst->error > 0) {
             if (dst->len > 0) memcpy(p, dst->data, (size_t)dst->len);
@@ -136,7 +136,7 @@ static int append_chars(FireByteBuf *dst, const char *s, size_t len) {
 #endif
             dst->error = 0;
         }
-        dst->data = p; dst->cap = cap;
+        dst->data = p; dst->cap = cap; if (dst->room < cap) dst->room = cap;
     }
     memcpy(dst->data + dst->len, s, len);
     dst->len += (uint64_t)len;
