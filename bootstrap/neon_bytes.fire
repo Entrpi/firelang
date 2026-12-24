@@ -518,13 +518,13 @@ def nbEmitByteEqual(aR,aOffR,bR,bOffR,nR):bool :=
  let p2:=nbCb(s8,d,3);
  true
 
-def nbByteEqual(d,e):bool :=e8(d)=5&&e3(d)=2&&
+def nbByteEqual(d,e):bool :=e8(d)=5&&e3(d)<3&&
  let p:=e2(d);
  let aR:=nbFt(p,9,32);
- let bR:=nbFt(p,9,aR);aR<8&&bR<8&&ce(e3(e))=2&&
+ let bR:=nbFt(p,9,aR);aR<8&&bR<8&&shIs(e3(e),1)&&
  let gn:=e2(e);
- let b1:=e4(e);ce(b1)=8&&ce(e3(b1))=3&&ce(e2(b1))=22&&
- let b2:=e4(b1);ce(b2)=8&&ce(e3(b2))=3&&
+ let b1:=e4(e);ce(b1)=8&&shIs(e3(b1),0)&&ce(e2(b1))=22&&
+ let b2:=e4(b1);ce(b2)=8&&shIs(e3(b2),0)&&
  let a:=e4(b2);ce(a)=6&&e7(a)=d&&
  let b:=nbFs(p,e2(a),10,1,32);
  let c:=nbFs(p,e2(a),10,1,b);

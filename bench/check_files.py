@@ -27,7 +27,7 @@ REJECTED = [
      'def f() : u64 uses [Files.Read] := let p := bytes("a");\n'
      '  try Files.fileBytes(borrow(p)) catch Files.Missing then 0 catch Files.Denied then 0\n'
      '  catch Files.Invalid then 0 catch Files.Failure then 0',
-     'this call does not throw `Files.Missing`'),
+     'this call does not throw `Files.Invalid`'),
     ('declare an impossible error',
      'def f() : u64 uses [Files.Read] throws [Files.Missing, Files.Denied, Files.Invalid, Files.Failure] :=\n'
      '  let p := bytes("a"); try Files.fileBytes(borrow(p))',

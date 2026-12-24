@@ -100,7 +100,7 @@ def inverse(x: u64): u64 requires x > 0 := 100 / x
 def big(x: u64): u64 := x *% 1_000_000_007
 #eval range(10).map(big).sum()
 
-### 2:1 [--reference] map evaluations require the Apple backend
+### 2:1 [--windows-x64] map evaluations require the Apple backend
 def add3(x: u64): u64 := x +% 3
 #eval [1, 2].map(add3)
 

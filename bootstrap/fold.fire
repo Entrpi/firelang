@@ -56,6 +56,8 @@ def Zb(e):=if e=0 then 0 else let n:=e2(e);let l:=if ce(e)=123&&ce(n)=5 then put
 -- The compiler itself (--system) needs this too: without it a && next(d) is a call for each declaration.
 def shNot(e):=let a:=ce(e);if a=9 then e2(e)else if a<15||a>22 then(let n:=nA(9,e1(e),e);let t:=put(n+6,2);n)else let b:=put(e,if a<17 then 31-a else if a<21 then 37-a else 43-a);let c:=if a<21 then 0 else put(e+2,shNot(e2(e)))+put(e+3,shNot(e3(e)));e
 def shSe(e,d):bool:=let a:=ce(e);e!=0&&((a=6&&e7(e)=d)||(a=8&&shSe(e4(e),d))||((a=7||a=8||a=21||a=22)&&shSe(e3(e),d)))
+-- Is e the answer V, 1 or 0, also as true or false? The comparisons in vector instructions ask this of a loop.
+def shIs(e,v):bool:=ce(e)=3-v||ce(e)=1&&e6(e)!=3&&eN(e)=v
 def shWord(t,v):=let s:=erT(t);let u:=put(s+2,v);let n:=stL(1,s);let w:=On(n+6);n
 def shTail(e,d,b:bool):=let a:=ce(e);let t:=e1(e);let y:=e3(e);if(a=21||a=22)&&shSe(y,d)then(let k:=stL(24-a,t);let c:=put(k+6,2);let n:=aI(8,t,e2(e),if a=21 then y else k,if a=21 then k else y);let f:=put(n+6,2);shTail(n,d,b))else if a=7||a=8||(a=6&&e7(e)=d)then(let f:=if b then On(e+6)else 0;let s:=a=8&&shSe(y,d)&&!shSe(e4(e),d);let g:=if s then put(e+3,e4(e))+put(e+4,y)+put(e+2,shNot(e2(e)))else 0;let h:=if a=6 then 0 else put(e+3,shTail(e3(e),d,b));let i:=if a=8 then put(e+4,shTail(e4(e),d,b))else 0;e)else if!b then e else if a=2||a=3 then shWord(t,3-a)else let n:=aI(8,t,e,shWord(t,1),shWord(t,0));let f:=On(n+6);n
 def shLo(d):=if ce(d)>2||eD(d)!=0||!shSe(e6(d),d)then 0 else let b:=e3(d)=2;let a:=put(d+6,shTail(e6(d),d,b));if b then On(d+3)else 0

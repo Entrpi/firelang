@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import platform
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -52,6 +53,26 @@ BROKEN = [
 ]
 
 
+# The same comparison as a function that answers with a number. Another answer than 1 or 0 needs the plain loop.
+NUMBERS = {f'equal_{name}': KERNELS_FIRE['equal'].replace(': bool :=', ': u64 :=').replace('then true', f'then {yes}').replace('then false', f'then {no}')
+           for name, yes, no in (('numbers', 1, 0), ('two', 2, 0))}
+
+
+def vectors(work: Path, key: str, arm: bool) -> int:
+    """How many instructions with a vector register the main function of a kernel has."""
+    text = subprocess.check_output(['objdump' if arm == ARM else 'aarch64-linux-gnu-objdump', '-d', '--no-show-raw-insn', work / f'neon-{key}.o'], text=True)
+    return len(re.findall(r'\b[vq]\d+\b|%[xyz]mm', text))
+
+
+def shapes(work: Path, arm: bool) -> None:
+    """A change elsewhere in the compiler can hide a loop from the vectorizer. The results stay the same then."""
+    for key, src in NUMBERS.items():
+        compile_obj(work, f'neon-{key}', src, f'neon_{key}', target='linux-arm64' if arm else 'linux-x64')
+    slow = [key for key in [*KERNELS_FIRE, 'equal_numbers'] if not vectors(work, key, arm)]
+    assert not slow, f'not in vector instructions on {"ARM64" if arm else "x86-64"}: {", ".join(slow)}'
+    assert not vectors(work, 'equal_two', arm), 'a loop that answers with 2 cannot be this comparison'
+
+
 def run(firec: Path, work: Path, arm: bool) -> subprocess.CompletedProcess:
     objs = []
     for key, src in KERNELS_FIRE.items():
@@ -72,6 +93,7 @@ def main() -> None:
         for arm in sorted({ARM, ARM or a.arm64}):
             r = run(FIREC, work, arm)
             assert r.stdout == 'OK\n', f'{r.returncode} {r.stdout}{r.stderr}'
+            shapes(work, arm)
             if not arm:     # movdqu, pand and pmovmskb of the two-byte search
                 code = (work / 'neon-find2.o').read_bytes()
                 assert b'\x66\x0f\xdb\xd3' in code and b'\x66\x0f\xd7\xc2' in code, 'the two-byte search is not in vector instructions'

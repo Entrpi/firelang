@@ -12,10 +12,11 @@ def gvLp(l,s):=if l=0 then s else let d:=ce(l);let n:=if ce(d)>2 then 0 else gvP
 def gvIn(p,i,d):=if p=0 then 0 else(if e1(p)=12&&!gvTa(p,i,d,e6(d))then On(p+7)else 0)+gvIn(e2(p),i+1,d)
 -- Does D call itself at its end with another buffer than its parameter X in the place I? Then it takes X, or the call were no jump.
 def gvTa(x,i,d,e):bool:=let k:=ce(e);if k=7 then gvTa(x,i,d,e3(e))else if k=8||k=21||k=22||k=24 then gvTa(x,i,d,e3(e))||gvTa(x,i,d,e4(e))else if k=28 then gvTa(x,i,d,e2(e))else k=6&&gvDe(e)=d&&(let a:=gvAg(e2(e),i);a!=0&&(ce(a)!=5||!stN(ce(x),e1(a))))
+-- An example that maps a list has no expressions: its fields are numbers.
 def gvBo(d):=if ce(d)=4&&eD(d)!=0 then 0 else e6(d)
 -- Callers first: what a contract uses is found through all the functions between them.
 def gvRe(l,r):=if l=0 then r else let c:=alloc(2);let a:=put(c,ce(l))+put(c+1,r);gvRe(e1(l),c)
-def gvKs(l):=if l=0 then 0 else let d:=ce(l);let a:=gvKe(e4(d),1)+gvKe(e5(d),1)+gvKe(gvBo(d),if ce(d)=3||ce(d+21)!=0 then 1 else 0);gvKs(e1(l))
+def gvKs(l):=if l=0 then 0 else let d:=ce(l);let b:=gvBo(d);let a:=if b=0 then 0 else gvKe(e4(d),1)+gvKe(e5(d),1)+gvKe(b,if ce(d)=3||ce(d+21)!=0 then 1 else 0);gvKs(e1(l))
 -- f is odd in a contract, and above 1 for the arguments of a parallel call: there a name can be a function.
 def gvKe(e,f):=let k:=ce(e);if e=0||k=126 then 0 else let g:=f%2;let d:=if k=5&&f>1||k=6&&g=1 then gvDe(e)else 0;let a:=if d=0 then 0 else put(d+21,64);(if k<6 then 0 else gvKe(e2(e),if k=6&&maT(pos(e1(e)),3,"par")then g+2 else g)+(if k=47 then gvKC(e3(e),g)else gvKe(e3(e),g))+gvKe(e4(e),g)+(if k=24 then gvKe(ce(e+9),g)else 0))+gvKe(e5(e),f)
 def gvKC(h,f):=if h=0 then 0 else gvKe(e2(h),f)+gvKC(e1(h),f)
