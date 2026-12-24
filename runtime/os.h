@@ -43,6 +43,13 @@ enum {
     FIRE_AT_SYMLINK_NOFOLLOW = 1u
 };
 
+/* What fire_os_faccessat asks for, as in one digit of a mode. */
+enum {
+    FIRE_ACCESS_EXECUTE = 1u,
+    FIRE_ACCESS_WRITE   = 2u,
+    FIRE_ACCESS_READ    = 4u
+};
+
 /* Portable dirent / stat kind values matching POSIX DT_* across macOS & Linux. */
 enum {
     FIRE_DT_UNKNOWN = 0,
@@ -95,6 +102,7 @@ void fire_os_init_args(int argc, char **argv);
 uint64_t fire_os_argc(void);
 const char *fire_os_argv_raw(uint64_t index);
 FireByteBuf *fire_os_arg_copy(uint64_t index, FireByteBuf *dst);
+uint64_t fire_os_environ(FireByteBuf *dst);
 _Noreturn void fire_os_exit(uint64_t code);
 
 /* ByteBuf */
@@ -128,14 +136,26 @@ uint64_t fire_os_getcwd(FireByteBuf *dst);
 uint64_t fire_os_fstat(uint64_t fd, FireStat *out);
 uint64_t fire_os_lstat(const FireBytes *path, FireStat *out);
 uint64_t fire_os_fstatat(uint64_t dirfd, const FireBytes *path, FireStat *out, uint64_t flags);
+/* 0 if the effective user may do all that `access` asks for with what path leads to, links followed. */
+uint64_t fire_os_faccessat(uint64_t dirfd, const FireBytes *path, uint64_t access);
 uint64_t fire_os_isatty(uint64_t fd);
+uint64_t fire_os_cpus(void);
+uint64_t fire_os_now(void);
 
 /* Dir */
 FireBuffer *fire_os_opendir(const FireBytes *path);
 FireBuffer *fire_os_fdopendir(uint64_t fd);
 FireBuffer *fire_os_dirfd(uint64_t dir_handle);
 FireBuffer *fire_os_readdir(uint64_t dir_handle, FireByteBuf *name_out);
-FireBuffer *fire_os_dir_readbulk(uint64_t dir_handle, FireByteBuf *dst);
+FireBuffer *fire_os_dir_readbulk(uint64_t fd, FireByteBuf *dst);
+FireBuffer *fire_os_dir_readnames(uint64_t fd, FireByteBuf *dst);
 uint64_t fire_os_closedir(uint64_t dir_handle);
+
+/* Proc. A command is the text up to the first NUL, which cmd has to hold, and /bin/sh runs it. A status is
+   that of waitpid. The low half of a handle is the descriptor of the pipe, for fire_os_read. */
+FireBuffer *fire_os_popen(const FireBytes *cmd, uint64_t write);
+FireBuffer *fire_os_pclose(uint64_t pipe_handle);
+FireBuffer *fire_os_pipe_write(uint64_t pipe_handle, const FireBytes *src);
+FireBuffer *fire_os_system(const FireBytes *cmd);
 
 #endif

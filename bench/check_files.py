@@ -47,10 +47,10 @@ REJECTED = [
     ('reserved name',
      'def Files.countLines(x: u64) : u64 := x',
      'reserved service operation'),
-    ('partial definition',
+    ('partial definition that leaves an error',
      'partial def f() : u64 uses [Files.Read] := let p := bytes("a");\n'
-     '  try Files.fileBytes(borrow(p)) catch Files.Missing then 0 catch Files.Denied then 0 catch Files.Failure then 0',
-     'heap operations require a total definition'),
+     '  try Files.fileBytes(borrow(p)) catch Files.Missing then 0 catch Files.Denied then 0',
+     'unhandled error Files.Failure'),
     ('parFor worker uses Files.Read without caller effect',
      'def w(i: u64, c: Atomics) : u64 uses [Atomic, Files.Read] requires len(c) = 1 :=\n'
      '  let p := bytes("a");\n'
@@ -417,6 +417,17 @@ def runConcurrent(n: u64, slot: u64) : u64 uses [Atomic, Files.Read] :=
   let totals := parFor(buffer(5), n, scanWorker);
   if slot < len(totals) then get(totals, slot) else 0
 
+def okBytes() : u64 uses [Files.Read] :=
+  let p := bytes("lanes/ok1");
+  try Files.fileBytes(borrow(p)) catch Files.Missing then 0 catch Files.Denied then 0 catch Files.Failure then 0
+
+-- A partial loop may own buffers and call Files.* too.
+partial def again(n: u64, acc: Buffer) : u64 uses [Files.Read] :=
+  if n = 0 || len(acc) != 1 then (let r := if len(acc) = 1 then get(acc, 0) else 0; let d := drop(acc); r) else
+  let total := Bit.add(get(acc, 0), okBytes());
+  again(n - 1, set(acc, 0, total))
+
+#eval again(100, buffer(1))
 #eval runConcurrent(4096, 0)
 #eval runConcurrent(4096, 1)
 #eval runConcurrent(4096, 2)
@@ -427,6 +438,7 @@ def runConcurrent(n: u64, slot: u64) : u64 uses [Atomic, Files.Read] :=
     got = subprocess.run(['/bin/sh', '-c', 'ulimit -n 32 && exec "$0"', str(exe)], cwd=top,
                          capture_output=True, text=True)
     want = [
+        'again(100, buffer(1)) = 1000',
         'runConcurrent(4096, 0) = 3072',
         'runConcurrent(4096, 1) = 12288',
         'runConcurrent(4096, 2) = 10240',

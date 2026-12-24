@@ -156,7 +156,7 @@ def invertBytes(b: Buffer) : Buffer
 
 `all(buf, predicate)` is a compile-time-only `bool` in `requires`, `ensures` and theorems. Use a named `Buffer` or `View`, or a buffer `result`, and an earlier pure, total `u64 → bool` predicate without preconditions. Fire proves the predicate for every valid index without a runtime scan. Empty buffers satisfy `all`.
 
-Both maps are available in checked native total definitions and `#eval`. They do not expose raw pointers, arbitrary heap object graphs or unrestricted threads. See [buffer contracts](../examples/buffer_contracts.fire) and the [safety model](../SECURITY.md).
+Both maps are available in checked native definitions and `#eval`. A `partial def` may take, own, update and return a `Buffer` in the same way; only its termination is unproved. They do not expose raw pointers, arbitrary heap object graphs or unrestricted threads. See [buffer contracts](../examples/buffer_contracts.fire) and the [safety model](../SECURITY.md).
 
 ### Atomic counters
 
@@ -172,13 +172,18 @@ def histogram(n: u64) : Buffer uses [Atomic]
 := parFor(buffer(16), n, tally)
 ```
 
-- `parFor(owner, n, worker)` consumes a unique, unborrowed owner, calls `worker(i, counters)` for every `i < n` on up to eight native threads (dispatched via `dispatch_apply_f` on macOS, with pure ARM64 workers compiled inline to frame-free `RangeFn` loops via `fire_heap_for_range`), joins them and returns the owner. The worker is an earlier total `(u64, Atomics) → u64` definition that uses at most `Atomic` and `Files.Read`, handles all `Files.*` errors locally, and requires the caller to declare every service the worker uses. Fire proves its requirements for every index below `n`.
+- `parFor(owner, n, worker)` consumes a unique, unborrowed owner, calls `worker(i, counters)` for every `i < n` on up to eight native threads (dispatched via `dispatch_apply_f` on macOS, with pure ARM64 workers compiled inline to frame-free `RangeFn` loops via `fire_heap_for_range`), joins them and returns the owner. The worker is an earlier total `(u64, Atomics) → u64` definition that uses at most `Atomic`, `Files.Read`, `Cli`, `Io` and `Dir`, handles every error itself, and requires the caller to declare every service the worker uses. Fire proves its requirements for every index below `n`.
+- `parFor(owner, n, worker, threads)` runs on exactly `min(threads, n)` threads, up to 1,024. The calling thread is one of them and each has an 8 MiB stack. Every thread takes one contiguous range of indices, so `parFor(b, n, worker, n)` gives each index its own thread. If the system refuses a thread, the caller runs the remaining indices itself, one after another: an index must not wait for a later index to start. Inside a `partial def`, this form also accepts a **`partial def` worker**: it may loop, recurse, walk directories and read files. A total caller still needs a total worker. See [a parallel `find`](../examples/parallel_walk.fire) for a shared work queue.
+- A worker may end the program with `Cli.exit(code)`, and every caller up to `main` then declares `Cli`. An `Io.write` that another thread has begun is completed first, and none begins after that. Otherwise nothing waits for the other threads: they stop wherever they are, and what they have not passed to `Io.write` is lost. If several workers call it, the exit code is that of the first. A program whose work is done saves the time in which the threads give back their memory.
+- `atomicWait(c, i, seen)` sleeps until word `i` differs from `seen` and returns the word it saw. It may never return, so only a `partial def` can use it. `atomicWake(c, i)` wakes the sleepers after a change; without it they may sleep through the change. Load the word first and pass that value as `seen`: a change between the two is then never missed.
 - `atomicAdd(c, i, x)`, `atomicSub(c, i, x)`, `atomicAnd(c, i, x)`, `atomicOr(c, i, x)`, `atomicXor(c, i, x)`, `atomicMax(c, i, x)`, `atomicMin(c, i, x)` and `atomicSwap(c, i, x)` update word `i` and return its previous value. Addition and subtraction wrap modulo 2^64. `atomicStore(c, i, x)` atomically stores `x` at word `i` and returns `x`. `atomicCas(c, i, expected, desired)` stores `desired` only if the word equals `expected` and returns the previous value, so it succeeded exactly when that equals `expected`. `atomicLoad(c, i)` reads the word. Every index needs a proof that `i < len(c)`.
 - `len(c)` and passing `c` to another `(…, Atomics)` function are allowed. `get`, `set`, `borrow`, storing or returning `Atomics`, and atomics in contracts or theorems are rejected. Every caller up to `#eval` declares `uses [Atomic]`.
 - Each operation compiles inline (and frame-free in registers on ARM64 when scalar) to sequentially consistent hardware instructions with no lock or runtime call: `LDADDAL`, `LDCLRAL`, `LDSETAL`, `LDEORAL`, `LDUMAXAL`, `LDUMINAL`, `SWPAL`, `CASAL`, `LDAR` and `STLR` on Apple Silicon (using zero-register writeback `xzr` on single pure discarded constant-index RMW workers), an `LDAXR`/`STLXR` loop (`STLR` for stores) on other ARM64 targets, and `XCHG`, `LOCK XADD` or `LOCK CMPXCHG` on x86-64.
 - The prover treats every atomic result as unknown, because other workers can change the word at any time. Two loads of the same word are different values. The owner returned by `parFor` keeps its length, but its words are unknown until you read them.
 
-`bench/check_atomics.py` checks the rejected programs, exact totals under contention and the instructions emitted for each target.
+A worker that never returns proves nothing: `parFor` does not return either, so no statement about its result is ever reached. The result of a partial call is an unknown value to the prover, a theorem cannot mention one, and what a worker did to the shared words is unknown after the join.
+
+`bench/check_atomics.py` checks the rejected programs, exact totals under contention, thread counts and the instructions emitted for each target. `bench/check_parallel_walk.py` compares the parallel walk with `find`.
 
 ### Wrapping `Bit.*` operations
 
@@ -189,6 +194,54 @@ Checked `+`, `-` and `*` on `u64` must prove they stay in range. `Bit.add`, `Bit
 - `ctz` (count trailing zeros; 64 when the word is 0)
 
 On x64 the scalar backend keeps the left operand in `RAX` and the right operand in `R8+r` with REX.B, so `Bit.mul` is `IMUL RAX, r8` — never `IMUL RAX, RAX`. `bench/check_bit_wrap.py` checks wraparound identities for `Bit.add` / `Bit.sub` / `Bit.mul` and that a frame-free `Float.sqrt` loop emits a legal `fsqrt` (not the unallocated 1-source encoding `0x1E62C000`).
+
+### Byte masks
+
+A byte mask compares 64 bytes of a slice at once and returns one bit for each:
+
+- `byteEqMask(s, i, c)`: bit `j` is set exactly when `s[i + j] = c`. No byte equals a `c` above 255, so the mask is then 0.
+- `byteLtMask(s, i, c)`: bit `j` is set exactly when `s[i + j] < c`, unsigned. Every byte is below a `c` above 255, so all 64 bits are then set.
+
+`s` is a named `Bytes` or `MutBytes`. Each call needs a proof of `byteLen(s) >= 64 && i <= byteLen(s) - 64`. Masks of several bytes combine with `Bit.or`, and a range is `Bit.xor(byteLtMask(s, i, hi + 1), byteLtMask(s, i, lo))`.
+
+This loop stores the position of every line end. `m` holds the hits of the block before `i` that are still to be stored: `ctz(m)` is the first one, and `Bit.and(m, Bit.sub(m, 1))` removes it.
+
+```lean
+partial def lineEnds(b: Bytes, i: u64, m: u64, out: MutBytes, n: u64) : u64 :=
+  if m = 0 then
+    if byteLen(b) < 64 || i > byteLen(b) - 64 then n else
+    lineEnds(b, i + 64, byteEqMask(b, i, 10), out, n)
+  else if byteLen(out) < 8 || n > byteLen(out) - 8 then n else
+  let w := byteSet64(out, n, Bit.add(Bit.sub(i, 64), ctz(m)));
+  lineEnds(b, i, Bit.and(m, Bit.sub(m, 1)), out, Bit.add(n, 8))
+```
+
+It covers whole blocks. Test the last `byteLen(b) % 64` bytes one at a time, or with the block at `byteLen(b) - 64`, whose mask shifted right by `64 - byteLen(b) % 64` holds only the bytes that are left. Keep the loop over blocks and the loop over bits in one function, as here: it then runs in registers. Call the masks in that loop itself, because a helper that takes a slice is a real call. A literal `c` below 256 is the cheapest, because its vector is set once before the loop.
+
+The number of set bits needs no operation of its own. This runs in registers in the same loop:
+
+```lean
+let p := Bit.sub(m, Bit.and(Bit.shr(m, 1), 6148914691236517205));
+let q := Bit.add(Bit.and(p, 3689348814741910323), Bit.and(Bit.shr(p, 2), 3689348814741910323));
+let r := Bit.and(Bit.add(q, Bit.shr(q, 4)), 1085102592571150095);
+let count := Bit.shr(Bit.mul(r, 72340172838076673), 56);
+```
+
+To the prover a mask is an unknown word. Two masks of a `MutBytes` are two unknown words, because the bytes can change between them, even when nothing changes. The mask of a `Bytes` depends on the slice, `i` and `c` only, and nothing relates it to `byteGet`. So neither operation can be used in a contract or a theorem, and a value that needs a bound has to be tested: from `m != 0` alone Fire proves `ctz(m) < 64`, which is enough for `byteGet(b, i + ctz(m))`.
+
+`bench/check_byte_masks.py` compares both operations with byte-by-byte C, and [SimdBytes.lean](../proofs/SimdBytes.lean) proves what each bit means for the x64 and the ARM64 instructions.
+
+### Counting a byte
+
+`byteCount(s, i, stop, c)` is the number of bytes of `s[i .. stop)` that equal `c`. `s` is a named `Bytes` or `MutBytes`, and each call needs a proof of `i <= stop && stop <= byteLen(s)`. A `c` above 255 gives 0.
+
+```lean
+def lines(b: Bytes) : u64 := byteCount(b, 0, byteLen(b), 10)
+```
+
+The prover knows that the result is at most `stop - i`, so a count can be an index or a length without another test. Beyond that it is an unknown word, like a mask: the count of a `Bytes` depends on the slice, `i`, `stop` and `c` only, two counts of a `MutBytes` are two unknown words, and neither can stand in a contract or a theorem.
+
+The call compares 64 bytes at a time (128 on [x86-64-v3](#x86-64-v3)) and never reads outside the range. Its work is a loop of its own: use it once for a long range. In a self-tail loop that calls it directly, the loop keeps its state in the frame, so for a few bytes per step a plain loop is the better choice. `bench/check_byte_masks.py` compares it with byte-by-byte C, and [WideBytes.lean](../proofs/WideBytes.lean) proves why the vector lanes have to be added up every 63 rounds.
 
 ### Parallel agent worktrees
 
@@ -228,7 +281,7 @@ Run `./fire run examples/ring.fire` from a trusted checkout (`.\firec.cmd run ex
 - **Linux:** C11 compiler, binutils and Z3 development library (Debian: `build-essential libz3-dev`). `cc` compiles the initial seed and links native objects.
 - **Windows:** use PowerShell matching your CPU, Zig and the directory containing the matching `libz3.dll` on `PATH`. Install the matching Visual C++ Redistributable if required by that DLL. Zig compiles the initial C seed and links COFF objects. Use a trusted checkout allowed by local PowerShell policy.
 
-`nat` programs also need GMP for the target. `parMap`, `parMapInPlace` and `parFor` on owned buffers use native CPU threads on macOS, Linux and Windows. Numeric `#eval` list and range maps, Metal, tuning and evolution are Apple Silicon features; `#eval tools.*` runs on Apple Silicon and Linux (`linux-x64` and `linux-arm64`). `tune` and `evolve` also use Python at build time.
+`nat` programs also need GMP for the target. `parMap`, `parMapInPlace` and `parFor` on owned buffers use native CPU threads on macOS, Linux and Windows. Numeric `#eval` list and range maps, Metal, tuning and evolution are Apple Silicon features; `#eval tools.*` runs on Apple Silicon and Linux (`linux-x64`, `linux-x64-v3` and `linux-arm64`). `tune` and `evolve` also use Python at build time.
 
 On macOS, native `fire build` can skip an unchanged build. It checks SHA-256 fingerprints of the source, existing executable, compiler, driver and runtime files, plus the profile and toolchain metadata. Build records are scoped to the output path and profile. Editing the source runs the proofs again, even if its timestamp is unchanged. An identical checked object can skip relinking if the binary and all other fingerprints still match. Map builds compile independent runtime files in parallel and reuse matching objects from the compiler's private `.fire-build/cache`. Set `FIRE_CACHE=0` to bypass both caches. By default `fire check` always checks the source, and `fire run` never launches a previously built executable. For eligible declarations, including throwing functions, buffers and service wrappers, opt into [incremental checking](proof-cache.md) with `fire check --incremental --json`.
 
@@ -258,7 +311,7 @@ On Windows:
 
 Both bootstrap paths first produce the current compiler from source, using either the installed compiler or the C11 seed. The driver then compares the stage 2 and 3 objects byte for byte before installing `.fire-build/firec` (`firec.exe` on Windows). This checks reproducibility before linking and signing, not correctness. `./bootstrap/build.sh` automatically selects an installed compiler or the seed.
 
-The compiler itself uses a trusted systems dialect with memory primitives, foreign calls and wrapping words. **Only use `--system` and `--system-scalar` on trusted sources.** In that dialect, `while cond { stmts }; rest` desugars to a tail-recursive helper. Inside the body, `x := e` introduces or rebinds a local, `x += e` (and `-=`, `*=`, `/=`, `%=`) updates in place, `e[i]` / `e[[i]]` are byte / word indexing, `return e` exits, and parameter and result `: u64` annotations may be omitted. Use assignment, not `let`. Ordinary `./firec` programs go through proof checking. See [SECURITY.md](../SECURITY.md) for this distinction and runtime limits. This first implementation accepts up to eight function arguments, 512 KiB of source (in both checked and trusted system modes) and 4,080 bytes per generated frame. Errors identify source byte offsets. `./firec port` uses the [Zig and Rust translator](tools.md#port-rust-and-zig-functions-to-checked-fire) with the self-hosted checker on Unix; on Windows, pass `--native-check`. Linting, Wasm, Zig library export, C output and counterexample models still use the optional Python tooling.
+The compiler itself uses a trusted systems dialect with memory primitives, foreign calls and wrapping words. **Only use `--system` and `--system-scalar` on trusted sources.** In that dialect, `while cond { stmts }; rest` desugars to a tail-recursive helper. Inside the body, `x := e` introduces or rebinds a local, `x += e` (and `-=`, `*=`, `/=`, `%=`) updates in place, `e[i]` / `e[[i]]` are byte / word indexing, `return e` exits, and parameter and result `: u64` annotations may be omitted. Use assignment, not `let`. Ordinary `./firec` programs go through proof checking. See [SECURITY.md](../SECURITY.md) for this distinction and runtime limits. This first implementation accepts up to eight function arguments, 1 MiB of source (in both checked and trusted system modes) and 4,080 bytes per generated frame. Errors identify source byte offsets. `./firec port` uses the [Zig and Rust translator](tools.md#port-rust-and-zig-functions-to-checked-fire) with the self-hosted checker on Unix; on Windows, pass `--native-check`. Linting, Wasm, Zig library export, C output and counterexample models still use the optional Python tooling.
 
 ### Native build flags and verification
 
@@ -285,9 +338,15 @@ Fire emits machine code directly. `zig cc` supplies the target linker, startup f
 | `macos-arm64` | Mach-O | Native Apple Silicon; C seed and self-rebuild |
 | `macos-x64` | Mach-O | Rosetta on Apple Silicon, not a physical Intel Mac |
 | `linux-x64` | ELF | Daytona x86-64 guest, glibc |
+| `linux-x64-v3` | ELF | x86-64 Linux host with AVX2; older CPUs in QEMU |
 | `linux-arm64` | ELF | ARM64 Linux VM, glibc |
 | `windows-x64` | COFF | Daytona x86-64 guest with app-local VC runtime |
 | `windows-arm64` | COFF | Cross-linked PE executables only; Windows ARM64 execution unverified |
+
+<a id="x86-64-v3"></a>
+**`linux-x64-v3`** is `linux-x64` for CPUs of the [x86-64-v3 level](https://gitlab.com/x86-psABIs/x86-64-ABI): AVX, AVX2, BMI1, BMI2, LZCNT, POPCNT and MOVBE, in most x86 CPUs since 2013. The byte scans, the byte masks, `byteCount` and loops that add a multiple of one row of Floats to another then use 32-byte vectors, `ctz` is one `TZCNT` and `Float.floor` one `ROUNDSD`. A scan of single bits skips words without a hit. Everything else is the same code, and Float results have the same bits: FMA, which the level also has, is not used. The code for `linux-x64`, `windows-x64` and `macos-x64` needs nothing newer than SSE2, so any x86-64 CPU runs it. Pick it when you know the CPU, and `linux-x64` when you do not: a program contains one level. On a CPU that lacks one of these, or under a system that does not save the AVX registers, `main` writes one line to stderr and ends with status 127 before it runs any such instruction (`xCpu` in `bootstrap/xfunction.fire`, tested by `bench/check_cpu_level.py`). An object made with `--lib` has no `main` and so no test: the program that links it has to know the CPU. Zig links these programs like the `linux-x64` ones, static with musl. Without Zig, an x86-64 Linux host links them with its own C compiler and C library.
+
+The test costs two `CPUID` instructions. Virtual machines trap that instruction, for 9 µs each in one of them, where the test made a program start 0.01 to 0.02 ms later. A program linked to glibc started 0.7 to 0.9 ms later there, because the start of glibc runs many more of them: use Zig where start-up time matters.
 
 The table records backend checks, not certification of the current installers. The guest checks run the example, accept a valid proof, reject `broken.fire` and regenerate both objects byte-for-byte. They use prelinked compilers; they do not validate a fresh Windows installation or every library. The x64 Daytona checks exercise the compiler directly, not the 0.1.0 project commands.
 
@@ -437,13 +496,15 @@ For example, mark indices 0, 1 and 2 around two phases. Sync once at the end and
 
 Keep `Metal.barrier` between dependent dispatches. Precise timestamps can perturb scheduling. Use them for diagnosis and time uninstrumented runs separately for throughput. Dispatches that fill the parameter arena automatically commit and continue in a new command buffer. The queue waits for the previous GPU work at that boundary without requiring an extra CPU sync.
 
-Run the [timestamp](../tests/metal_timestamps.fire) and [rollover](../tests/metal_rollover.fire) probes from the checkout root. Each prints a result of 42 on success.
+Run the [timestamp](../tests/metal_timestamps.fire), [rollover](../tests/metal_rollover.fire), and [MSL 4.1 FP4](../tests/metal_msl41_fp4.fire) probes from the checkout root. Timestamp and rollover print 42 on success; the MSL 4.1 FP4 probe prints 42 when Apple10 + MSL 4.1 FP4 passes and 142 on a clean fallback/skip when `Metal.info(ctx, 7) == 0` (for example pre-Apple10 GPUs, macOS < 27, or `FIRE_METAL_MSL40=1`).
 
 ```sh
 ./fire run tests/metal_timestamps.fire
 ./fire run tests/metal_rollover.fire
+./fire run tests/metal_msl41_fp4.fire
 ./fire axioms tests/metal_timestamps.fire
 ./fire axioms tests/metal_rollover.fire
+./fire axioms tests/metal_msl41_fp4.fire
 ```
 
 Fire checks the caller's contracts. The Objective-C service, Metal shader, driver and GPU results remain trusted. These probes use the existing `fire_sys_metal_stat` service symbol.
@@ -542,17 +603,17 @@ Prefer `tune` for small programs. On one M4 Pro run of this example, `tune` took
 Ordinary checked Fire now includes a capability-gated systems runtime for building standalone native CLIs and systems programs directly via `./firec build` (no `--system` or `--lib` driver required):
 
 - **Owned & stack buffers**: `ByteBuf` (affine owned byte buffer, allowed in `def` and `partial def`, auto-dropped on scope exit), `MutByteBuf` (`mutBuf(b)` exclusive borrow), `Stat` (8-word stack-local stat record), `MutStat` (`mutStat(st)`), and `lit("...")` (zero-alloc static ASCII byte slices with exact `byteLen`).
-- **OS services (`uses [Cli, Io, Dir]`)**: `Cli.{argc,arg,argCopy,exit}`, `Io.{open,openat,close,read,pread,write,mapFile,getcwd,fstat,lstat,fstatat,isatty}`, and `Dir.{opendir,fdopendir,dirfd,readdir,readbulk,closedir}` with typed `try ... catch` error handling (`Io.Missing`, `Io.Denied`, `Io.Invalid`, `Io.Failure`).
+- **OS services (`uses [Cli, Io, Dir, Proc]`)**: `Cli.{argc,arg,argCopy,environ,exit}`, `Io.{open,openat,close,read,pread,write,mapFile,getcwd,fstat,lstat,fstatat,faccessat,isatty,cpus,now}`, `Dir.{opendir,fdopendir,dirfd,readdir,readbulk,readnames,closedir}`, and `Proc.{popen,pclose,write,system}` with typed `try ... catch` error handling (`Io.Missing`, `Io.Denied`, `Io.Invalid`, `Io.Failure`). Only a program that declares `Proc` can start commands.
 - **Handle-based Store, Clock, F32, and Metal 3/4 services**:
   - `Store.*` (`uses [Store]`): bounds-checked byte/word store handles (`Store.{alloc,free,len,lit,u8,setU8,u16,setU16,u32,setU32,u64,setU64,word,setWord,word32,setWord32,copy,cmp,fromView,cmpView,copyView,crc32,adler32,base64,fnv1a64}`), plus `Files.{mmapOpen,mmapLen,mmapCopy,mmapU64,mmapClose,readStore,exists,decodeImageStore}` (up to 256 concurrent mmaps) and `Disk.{openWrite,writeStore,closeWrite,mkdirs}`.
   - `Clock.ns()` (`uses [Clock]`): monotonic nanosecond timestamp.
   - `F32.*`: IEEE-754 binary32 bit operations (`F32.{add,sub,mul,div,sqrt,rsqrtU32Bits,rsqrtProdBits,sin,cos,tan,atan2,acos,pow,exp,floor,abs,neg,min,max,lt,le,fromI64,fromU64,toI64,toU64,f16Bits}`) plus Store-backed `F32.parseStoreBits` and `F32.formatStore`.
-  - `Metal.*` (`uses [Metal]`, macOS 26.0+ Apple Silicon): Metal 3.2 / Metal 4.0 compute, textures, and hardware raytracing (`Metal.{open,loadLib,pipeline,alloc,mmapBuf,zero,writeU32,writeU64,readU32,upload,download,setBuf,setParam,dispatch,barrier,sync,stat,info,close,errorStore,deviceNameStore,freeBuf,bufGpuAddr,texAlloc,texUpload,texAllocRgba8,texUploadRgba8,setTex,texId,texFree,accelBuildTriangles,accelBuildInstances,accelBuild,accelUpdate,setAccel,accelId,accelFree}`). `Metal.dispatch(ctx, pso, gx, gy, gz, tx, ty, tz)` takes threadgroup counts, not thread counts: it runs `gx * tx` by `gy * ty` by `gz * tz` threads, and nothing stops them from writing past the end of a buffer. Z3 proves shader version (`3` or `4`), buffer/accel slot `< 11`, texture slot `< 8`, and param index `< 16`. `Metal.loadLib` compiles `.metal` sources or loads precompiled `.metallib` archives directly when the path ends with `.metallib`. Limits: 32 libraries, 512 PSOs, 8,192 buffers per context. `Metal.info(ctx, which)` queries GPU family (`0`), raytracing (`1`), Apple7+ (`2`), `recommendedMaxWorkingSetSize` (`3`), `hasUnifiedMemory` (`4`), live `currentAllocatedSize` (`5`), and `maxThreadsPerThreadgroup.width` (`6`). `Metal.stat(ctx, which)` queries M3/M4 dispatches (`0`/`1`), barriers (`2`), commits (`3`), tracked VRAM bytes (`4`), `maxBufferLength` (`5`), triggers an async non-blocking commit (`6`), or polls GPU completion without blocking (`7`).
+  - `Metal.*` (`uses [Metal]`, macOS 26.0+ Apple Silicon): Metal 3.2 / Metal 4.0 / Metal 4.1 compute, textures, and hardware raytracing (`Metal.{open,loadLib,pipeline,alloc,mmapBuf,zero,writeU32,writeU64,readU32,upload,download,setBuf,setParam,dispatch,barrier,sync,stat,info,close,errorStore,deviceNameStore,freeBuf,bufGpuAddr,texAlloc,texUpload,texAllocRgba8,texUploadRgba8,setTex,texId,texFree,accelBuildTriangles,accelBuildInstances,accelBuild,accelUpdate,setAccel,accelId,accelFree}`). `Metal.dispatch(ctx, pso, gx, gy, gz, tx, ty, tz)` takes threadgroup counts, not thread counts: it runs `gx * tx` by `gy * ty` by `gz * tz` threads, and nothing stops them from writing past the end of a buffer. Z3 proves shader version (`3` or `4`), buffer/accel slot `< 11`, texture slot `< 8`, and param index `< 16`. `Metal.loadLib` compiles `.metal` sources or loads precompiled `.metallib` archives directly when the path ends with `.metallib`. On macOS 27.0+, version `4` compiles as MSL 4.1 unless `FIRE_METAL_MSL40=1` opts back into MSL 4.0; `MTLMathModeSafe` stays the default unless `FIRE_METAL_FAST_MATH=1` enables `MTLMathModeRelaxed`. Limits: 32 libraries, 512 PSOs, 8,192 buffers per context. `Metal.info(ctx, which)` queries GPU family (`0`), raytracing (`1`), Apple7+ (`2`), `recommendedMaxWorkingSetSize` (`3`), `hasUnifiedMemory` (`4`), live `currentAllocatedSize` (`5`), `maxThreadsPerThreadgroup.width` (`6`), and Apple10+ GPU with MSL 4.1 enabled for version-4 `.metal` source compilation (`7`). `Metal.stat(ctx, which)` queries M3/M4 dispatches (`0`/`1`), barriers (`2`), commits (`3`), tracked VRAM bytes (`4`), `maxBufferLength` (`5`), triggers an async non-blocking commit (`6`), or polls GPU completion without blocking (`7`).
 - **Metal 4 compute primitives (`uses [Metal]`, macOS 26+)**: `Metal.allocPrivate(ctx, bytes)` allocates GPU-private (`MTLResourceStorageModePrivate`) buffers (CPU `readU32`/`writeU32`/`writeU64`/`upload`/`download` safely return `0`), `Metal.allocFast(ctx, bytes)` allocates unzeroed shared buffers, `Metal.copyBuf(ctx, dst, dstOff, src, srcOff, bytes)` encodes inline `MTL4ComputeCommandEncoder` buffer copies, `Metal.zero` encodes GPU `fillBuffer` on private buffers or open encoders, `Metal.setParams(ctx, store, off, len)` uploads up to 256 bytes (64 `u32` words; `Metal.setParam` accepts index `< 64`), `Metal.dispatchIndirect(ctx, pso, indBuf, indOff, tx, ty, tz)` encodes indirect threadgroup dispatches (`Metal.stat(ctx, 8)` counts them), `Metal.execBatch(ctx, store, byteOff, cmdCount)` (`uses [Metal, Store]`) replays packed 256-byte multi-op command tapes (`op=0` direct/indirect compute & barrier-only, `op=1` `copyBuf`, `op=2` `fillBuffer`, `op=3` GPU-ordered multi-CB `commit`, `op=4` `MTL4CounterHeap` `writeTimestamp`), and `Metal.barrier` synchronizes `MTLStageDispatch | MTLStageBlit` when a GPU copy or fill precedes the barrier and always orders before both stages.
 - **Hardware ray tracing (`uses [Metal]`, macOS 26+)**: `Metal.accelBuildTriangles(ctx, vertices, stride, indices, count)` and `Metal.accelBuildInstances(ctx, instances, count, handles, handleCount)` record a build and return, so many builds run together on the GPU. Each acts as if it had finished before the call returned: it reads what the CPU and earlier dispatches wrote to its inputs, and never what is written later. The inputs can be overwritten or freed right away, and no `Metal.barrier` is needed around a build. A context keeps up to 64 MB of triangle structures as they were built. Beyond that, the first use of new ones waits for the recorded builds and compacts them. A build returns 0 if the stride is below 12 or not a multiple of 4, if a buffer is too short, or if an index lies outside the vertices. Indices that the GPU may still be writing cannot be checked. Keep every structure until the last trace of the instance structures that contain it. `python3 -B bench/check_metal_accel.py` runs the [ordering test](../tests/metal_accel.fire), and `python3 bench/raytracing.py` times builds and traced rays on generated scenes.
 - **Metal errors**: `Metal.sync` returns 0 if a command buffer failed, also one with recorded builds, and `Metal.errorStore()` holds the reason. The driver reports a failure a little after the batch has ended. If that is too late for the `Metal.sync` of a short batch, the next one returns 0. If the GPU finishes nothing for two minutes, the context is lost: every wait and every new command returns 0 from then on.
 - **Public CoreML + IOSurface ANE offload (`uses [Metal]`, macOS 26+)**: Built exclusively on public Apple frameworks (`Foundation`, `CoreML`, `CoreVideo`, `IOSurface`, `Metal`; linked only when imported). `Metal.aneLoad(ctx, specH, specOff, specLen)` (`uses [Metal, Store]`) loads a `.mlmodelc`/`.mlpackage` path or compiles/caches a `"FANE"` v1 128-byte binary descriptor (Static W8 `BLOBFILE` `1x1 conv` SwiGLU FFN with `CACHE_ONLY`/`BLOCKWISE`/`UNSCALED`/`FORCE_RECOMPILE`/`PRELOAD_BATCH` flags; see [sys_metal_ane_mil.h](../runtime/sys_metal_ane_mil.h)) using `MLComputeUnitsCPUAndNeuralEngine`. `PRELOAD_BATCH` loads up to 256 cached `.mlmodelc` models in parallel (`dispatch_apply`) on worker threads without touching `Store` or `_Thread_local` error state, staging them for O(1) claim by subsequent `CACHE_ONLY` calls. `Metal.aneAllocBuf(ctx, width, height, dtype)` allocates a 64B-aligned `IOSurface`-backed `CVPixelBuffer` (`0`=FP16, `1`=INT8) aliased zero-copy as an `MTLBuffer`. `Metal.aneSubmit(ctx, aneH, bindStore, bindOff, bindCount, waitGpu)` (`uses [Metal, Store]`) binds 16-byte `{u32 buf_h, u32 is_output, u64 slot_idx}` entries with `outputBackings` and dispatches asynchronously (optionally waiting on `c->event` via `MTLSharedEvent`). `Metal.aneWait(ctx, jobH, mode)` waits on CPU (`mode=0`, propagating errors into `Metal.errorStore()`) or queues a zero-stall GPU-side `MTL4CommandQueue waitForEvent:` (`mode=1`). `Metal.aneFree(ctx, aneH)` drains dependent jobs and releases the model.
-- **Pure word/byte/float primitives**: `byteGet64`/`byteSet64`/`byteGet32`/`byteSet32`, `Float.*` (IEEE-754 binary64 bits with hardware-inlined ARM64/SSE2 ops), and the [wrapping `Bit.*` / `bit*` / `ctz` ops](#wrapping-bit-operations) (`bitAnd`/`Bit.and` through `bitAdd`/`Bit.add`, `bitSub`/`Bit.sub`, `bitMul`/`Bit.mul`, with Z3 `b < 64` shift obligations and exact 6-step `fire_ctz`).
+- **Pure word/byte/float primitives**: `byteGet64`/`byteSet64`/`byteGet32`/`byteSet32`, the [byte masks](#byte-masks) `byteEqMask`/`byteLtMask`, the [byte count](#counting-a-byte) `byteCount`, `Float.*` (IEEE-754 binary64 bits with hardware-inlined ARM64/SSE2 ops), and the [wrapping `Bit.*` / `bit*` / `ctz` ops](#wrapping-bit-operations) (`bitAnd`/`Bit.and` through `bitAdd`/`Bit.add`, `bitSub`/`Bit.sub`, `bitMul`/`Bit.mul`, with Z3 `b < 64` shift obligations and exact 6-step `fire_ctz`).
 - **Standalone entry & trust manifest**: A checked program with a 0-argument `main() : u64` and no `#eval` compiles directly to a standalone executable whose exit status is `main()`'s return value. Run `./firec --axioms FILE.fire` (or `fire axioms`) to verify proofs and print every imported external runtime symbol (`runtime/os.c`, `runtime/float.c`, `runtime/heap.c`, etc.).
 
 These checked Fire programs are **proved by Z3** on top of thin, **unproved** generic C11 OS/float/heap shims (`runtime/os.c`, `runtime/float.c`, `runtime/heap.c`), distinct from trusted `--system` mode (used by the self-hosted compiler and `fnav`). See the [native CLI runtime specification](native-cli-runtime.md) and [standalone drop-in CLIs](../examples/tools/README.md).

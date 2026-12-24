@@ -14,7 +14,8 @@ previous=
 
 help() {
     profiles='profiles: --release (-r), --fast, --small, or --profile dev|release|fast|small'
-    targets='targets: linux-x64 linux-arm64 windows-x64 windows-arm64 macos-x64 macos-arm64'
+    targets='targets: linux-x64 linux-x64-v3 linux-arm64 windows-x64 windows-arm64 macos-x64 macos-arm64
+  linux-x64-v3 needs AVX2, BMI and POPCNT (x86-64-v3, about 2013 and later) and scans faster'
     case ${1:-} in
         init|ainit) echo "usage: fire $1 [DIR]  (default: .; ainit adds AGENTS.md)" ;;
         pkg|pack|publish|search|add) echo 'usage: fire pkg init NAME | pkg verify | pack | publish (--dry-run | --yes)
@@ -284,7 +285,7 @@ while [ $# -gt 0 ]; do
             else target=${1#--target=}; fi
             # Only literal targets may become flags to the trusted compiler.
             case $target in
-                linux-x64) triple=x86_64-linux-musl ;;
+                linux-x64|linux-x64-v3) triple=x86_64-linux-musl ;;
                 linux-arm64) triple=aarch64-linux-musl ;;
                 windows-x64) triple=x86_64-windows-gnu; suffix=.exe ;;
                 windows-arm64) triple=aarch64-windows-gnu; suffix=.exe ;;
@@ -478,7 +479,7 @@ new_work "$dir"
 if [ "$use_driver_link" != no ]; then
     # Hash exactly what was proved, even if the source changes mid-build.
     # One byte past the source limit lets the compiler reject oversized files.
-    /usr/bin/head -c 524289 < "$input" > "$work/source.fire"
+    /usr/bin/head -c 1048577 < "$input" > "$work/source.fire"
     input=$work/source.fire
 fi
 if [ -n "$lib_sym" ]; then
@@ -492,7 +493,11 @@ if [ -n "$lib_sym" ]; then
     printf 'built %s\n' "$out"
     exit
 fi
-if [ -n "$target" ]; then
+if [ "$target" = linux-x64-v3 ] && [ "$(uname -sm)" = 'Linux x86_64' ] && ! command -v zig >/dev/null; then
+    # Without Zig, link like a native build: dynamic, with the C compiler and the C library of this host.
+    "$compiler" "--$target" < "$input" > "$work/main.o"
+    FIRE_PROFILE=$optimization /bin/sh "$root/bootstrap/link.sh" program "$work/main.o" "$work/program"
+elif [ -n "$target" ]; then
     "$compiler" "--$target" < "$input" > "$work/main.o"
     command -v zig >/dev/null || { echo 'Install Zig for cross-linking.' >&2; exit 1; }
     opt_flag=-O1
@@ -510,7 +515,7 @@ if [ -n "$target" ]; then
     fi
     case $imports in *fire_tools_*)
         case $target in
-            linux-x64|linux-arm64) ;;
+            linux-x64|linux-x64-v3|linux-arm64) ;;
             *) echo 'tool and Files operations require macOS arm64 or Linux (x64/arm64)' >&2; exit 1 ;;
         esac
         if [ -f "$root/THIRD_PARTY_NOTICES.txt" ]; then
@@ -518,7 +523,7 @@ if [ -n "$target" ]; then
             [ -f "$tool_lib" ] && [ ! -L "$tool_lib" ] || fail 'Fire tool runtime missing'
         else
             tool_work=$(mktemp -d "$work/fire-tools.XXXXXXXX")
-            FIRE_TOOLS_ZIG_TRIPLE=$triple /bin/sh "$root/bootstrap/tools-runtime.sh" "$root" "$tool_work" "$imports" "$target"
+            FIRE_TOOLS_ZIG_TRIPLE=$triple /bin/sh "$root/bootstrap/tools-runtime.sh" "$root" "$tool_work" "$imports" "${target%-v3}"
             tool_lib=$tool_work/tools.a
         fi
         set -- "$@" "$tool_lib" ;;

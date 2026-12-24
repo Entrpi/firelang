@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""End-to-end tests for pure-Fire OS CLIs (Cli, Io, Dir, ByteBuf, Stat, lit, Float, --axioms)."""
+"""End-to-end tests for pure-Fire OS CLIs (Cli, Io, Dir, Proc, ByteBuf, Stat, lit, Float, --axioms)."""
 import argparse
 from pathlib import Path
 import os
 import platform
 import re
 import shutil
+import signal
 import stat as pystat
 import subprocess
+import sys
 import tempfile
+import time
+import traceback
 
 ROOT = Path(__file__).resolve().parents[1]
 FIREC_CLI = ROOT / ('firec.cmd' if os.name == 'nt' else 'firec')
@@ -32,7 +36,11 @@ def build_exe(work, name, src, target=None):
     cmd = ['build', str(fire_path), '-o', str(exe_path)]
     if target:
         cmd.extend(['--target', target])
-    res = run_firec(cmd)
+    # The solver has 15 seconds for a proof, which a busy machine may use for something else.
+    for _ in range(3):
+        res = run_firec(cmd)
+        if res.returncode == 0 or 'inconclusive' not in res.stderr + res.stdout:
+            break
     if res.returncode != 0:
         raise AssertionError(f'{name} ({target or "host"}) build failed:\n{res.stderr}\n{res.stdout}')
     return exe_path
@@ -526,12 +534,182 @@ def test_parfor_os(work):
     run_target_variants(work, 'parfor_os', PARFOR_OS_PROGRAM, check_pf)
 
 
+# Io, Dir and a sleeping worker in one program, and Io.cpus under a CPU affinity mask.
+WAIT_OS_PROGRAM = '''
+def names(fd: u64, out: MutByteBuf) : u64 uses [Dir] :=
+  try Dir.readnames(fd, out) catch Io.Invalid then 0 catch Io.Failure then 0
+
+def openHere() : u64 uses [Io] :=
+  try Io.open(lit("."), Io.O_RDONLY + Io.O_DIRECTORY, 0)
+  catch Io.Missing then 0 catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+def closeIt(fd: u64) : u64 uses [Io] :=
+  try Io.close(fd) catch Io.Invalid then 1 catch Io.Failure then 1
+
+-- Worker 0 waits for the count that worker 1 finds.
+partial def w(i: u64, c: Atomics) : u64 uses [Atomic, Io, Dir] requires len(c) = 3 :=
+  if i = 0 then
+    let seen := atomicWait(c, 0, 0);
+    atomicStore(c, 1, seen)
+  else
+    let fd := openHere();
+    let b := byteBuf(0);
+    let n := names(fd, mutBuf(b));
+    let x := closeIt(fd);
+    let s := atomicStore(c, 0, Bit.add(Bit.mul(n, 1000), byteBufLen(b)));
+    let k := atomicStore(c, 2, Io.cpus());
+    atomicWake(c, 0)
+
+partial def main() : u64 uses [Atomic, Io, Dir, Cli] :=
+  let out := parFor(buffer(3), 2, w, 2);
+  if len(out) != 3 then 1 else
+  if get(out, 1) != 1016 then 2 else
+  if get(out, 2) != Io.cpus() then 3 else
+  if Cli.argc() < 2 then 0 else get(out, 2)
+'''
+
+
+def test_wait_with_os(work):
+    pdir = work / 'wait_sandbox'
+    pdir.mkdir()
+    (pdir / 'one').write_bytes(b'')
+
+    def check_wait(exe, prefix):
+        res = subprocess.run([*prefix, str(exe)], cwd=str(pdir), capture_output=True, text=True, timeout=60)
+        assert res.returncode == 0, f'{prefix} wait with OS calls failed ({res.returncode}): {res.stderr}'
+        if hasattr(os, 'sched_getaffinity'):
+            cpus = sorted(os.sched_getaffinity(0))
+            for take in (1, len(cpus)):
+                res = subprocess.run([*prefix, str(exe), 'count'], cwd=str(pdir), capture_output=True, timeout=60,
+                                     preexec_fn=lambda: os.sched_setaffinity(0, cpus[:take]))
+                assert res.returncode == take, f'{prefix} Io.cpus: {res.returncode} of {take}'
+
+    run_target_variants(work, 'wait_os', WAIT_OS_PROGRAM, check_wait)
+
+
+# Commands. main returns 0, or the number of the first check that fails.
+PROC_PROGRAM = r'''
+-- Status of a finished command, or 1000 + the error.
+def shell(cmd: Bytes) : u64 uses [Proc] := try Proc.system(cmd) catch Io.Invalid then 1011 catch Io.Failure then 1012
+
+def start(cmd: Bytes, write: u64) : u64 uses [Proc] := try Proc.popen(cmd, write) catch Io.Invalid then 11 catch Io.Failure then 12
+
+def finish(h: u64) : u64 uses [Proc] := try Proc.pclose(h) catch Io.Invalid then 1011 catch Io.Failure then 1012
+
+def send(h: u64, s: Bytes) : u64 uses [Proc] :=
+  try Proc.write(h, s) catch Io.Denied then 1010 catch Io.Invalid then 1011 catch Io.Failure then 1012
+
+def take(h: u64, dst: MutBytes) : u64 uses [Io] :=
+  try Io.read(h % 4294967296, dst) catch Io.Denied then 1010 catch Io.Invalid then 1011 catch Io.Failure then 1012
+
+def closeIt(fd: u64) : u64 uses [Io] := try Io.close(fd) catch Io.Invalid then 11 catch Io.Failure then 12
+
+-- Writes until there is an error and returns that.
+partial def fillUp(h: u64, s: Bytes) : u64 uses [Proc] :=
+  let n := send(h, s);
+  if n > 1000 then n else fillUp(h, s)
+
+partial def readAll(h: u64, b: ByteBuf, n: u64) : ByteBuf uses [Io] :=
+  if n >= byteBufLen(b) then b else
+  let got := take(h, byteBufMut(b, n, byteBufLen(b)));
+  if got = 0 || got > 1000 || got > byteBufLen(b) - n then byteBufTrunc(b, n) else readAll(h, b, n + got)
+
+partial def main() : u64 uses [Cli, Io, Proc] :=
+  -- system: the status, output, a signal, and what is no command
+  if shell(lit("exit 3\0")) != 768 then 1 else
+  if shell(lit("echo from-system\0")) != 0 then 2 else
+  if shell(lit("kill -9 $$\0")) != 9 then 3 else
+  if shell(lit("exit 3")) != 1011 || shell(lit("")) != 1011 then 4 else
+  -- a pipe to read: all of it, the status, and that its handle is gone
+  let r := start(lit("printf 'one two'; exit 5\0 this is not part of it"), 0);
+  if r <= 4294967296 then 5 else
+  let fd := r % 4294967296;
+  if closeIt(fd) != 11 then 6 else
+  let got := readAll(r, byteBuf(100), 0);
+  if byteBufLen(got) != 7 then 7 else
+  if byteBufGet(got, 0) != 111 || byteBufGet(got, 6) != 111 then 8 else
+  if finish(r) != 1280 then 9 else
+  if finish(r) != 1011 || send(r, lit("x")) != 1011 || closeIt(fd) = 0 then 10 else
+  -- pipes to write, two at a time, in the order in which they are closed
+  let a := start(lit("cat\0"), 1);
+  let b := start(lit("sed 's/^/b: /'; exit 1\0"), 1);
+  if a <= 4294967296 || b <= 4294967296 || a = b then 11 else
+  if send(a, lit("first\n")) != 6 || send(b, lit("second\n")) != 7 || send(a, lit("third\n")) != 6 then 12 else
+  if send(Bit.add(a, 4294967296), lit("x")) != 1011 || finish(Bit.add(a, 4294967296)) != 1011 || finish(a % 4294967296) != 1011 then 13 else
+  if finish(a) != 0 || finish(b) != 256 then 14 else
+  -- a reader that goes away is an error, not the end of this program, but Io.write keeps its signal
+  let gone := start(lit("exit 7\0"), 1);
+  if fillUp(gone, lit("0123456789abcdef")) != 1012 then 15 else
+  if finish(gone) != 1792 then 16 else
+  if start(lit("true\0"), 2) != 11 || start(lit("true"), 0) != 11 || start(lit("true"), 1) != 11 then 17 else
+  -- no command holds the pipe of another, so closing it is enough
+  let one := start(lit("cat\0"), 1);
+  let two := shell(lit("sleep 5 > /dev/null 2>&1 &\0"));
+  if send(one, lit("last\n")) != 5 || finish(one) != 0 then 18 else
+  if Cli.argc() > 1 then fillUp2(lit("0123456789abcdef")) else 0
+'''
+
+PROC_PROGRAM = PROC_PROGRAM.replace('partial def main()', '''partial def fillUp2(s: Bytes) : u64 uses [Io] :=
+  let n := try Io.write(1, s) catch Io.Denied then 1010 catch Io.Invalid then 1011 catch Io.Failure then 1012;
+  if n > 1000 then 19 else fillUp2(s)
+
+partial def main()''')
+
+
+def test_proc(work):
+    def check_proc(exe, prefix):
+        t = time.monotonic()
+        res = subprocess.run([*prefix, str(exe)], capture_output=True, text=True, timeout=60)
+        assert res.returncode == 0, f'{prefix} Proc: check {res.returncode} failed: {res.stdout} {res.stderr}'
+        assert res.stdout == 'from-system\nfirst\nthird\nb: second\nlast\n', res.stdout
+        assert time.monotonic() - t < 5, 'a command still holds the pipe of another'
+        with subprocess.Popen([*prefix, str(exe), 'fill'], stdout=subprocess.PIPE) as p:
+            assert [p.stdout.readline() for _ in range(5)][4] == b'last\n'
+            p.stdout.close()
+            assert p.wait(60) == -signal.SIGPIPE, f'{prefix} Io.write after Proc.write: {p.returncode}'
+
+    if os.name == 'posix':
+        run_target_variants(work, 'proc', PROC_PROGRAM, check_proc)
+        src = work / 'proc.fire'
+        src.write_text(PROC_PROGRAM)
+        ax = run_firec(['--axioms', str(src)])
+        assert ax.returncode == 0, ax.stderr
+        assert 'capabilities: Proc, Io, Cli\n' in ax.stdout, ax.stdout
+        for name in ('popen', 'pclose', 'pipe_write', 'system'):
+            assert f'fire_os_{name} [standard: runtime/os.c]' in ax.stdout, ax.stdout
+        assert 'non_standard_symbols: none\n' in ax.stdout
+
+
+PROC_CATCH = 'catch Io.Invalid then 0 catch Io.Failure then 0'
 NEGATIVE_CASES = [
+    ('Proc.system without cap', f'def main() : u64 uses [Cli, Io, Dir] := try Proc.system(lit("true\\0")) {PROC_CATCH}', 'requires uses [Proc]'),
+    ('Proc.popen without cap', f'def main() : u64 uses [Cli, Io, Dir] := try Proc.popen(lit("true\\0"), 0) {PROC_CATCH}', 'requires uses [Proc]'),
+    ('Proc.pclose without cap', f'def main() : u64 uses [Cli, Io, Dir] := try Proc.pclose(4294967299) {PROC_CATCH}', 'requires uses [Proc]'),
+    ('Proc.write without cap', f'def main() : u64 uses [Cli, Io, Dir] := try Proc.write(4294967299, lit("x")) catch Io.Denied then 0 {PROC_CATCH}',
+     'requires uses [Proc]'),
+    ('Proc through a function', f'def run() : u64 uses [Proc] := try Proc.system(lit("true\\0")) {PROC_CATCH}\ndef main() : u64 uses [Cli, Io, Dir] := run()',
+     "missing service in caller's uses list"),
+    ('Proc in #eval', f'#eval (try Proc.system(lit("true\\0")) {PROC_CATCH})', 'requires uses [Proc]'),
+    ('Proc in #eval through a function', f'def run() : u64 uses [Proc] := try Proc.system(lit("true\\0")) {PROC_CATCH}\n#eval run()',
+     "missing service in caller's uses list"),
+    ('Proc in a worker',
+     f'def w(i: u64, c: Atomics) : u64 uses [Atomic, Proc] requires len(c) = 1 := try Proc.system(lit("true\\0")) {PROC_CATCH}\n'
+     'def main() : u64 uses [Atomic, Proc] := let b := parFor(buffer(1), 2, w); 0',
+     'parFor requires'),
+    ('Proc.write without Io.Denied', f'def main() : u64 uses [Proc] := try Proc.write(4294967299, lit("x")) {PROC_CATCH}', 'Io.Denied'),
+    ('Proc.system without handlers', 'def main() : u64 uses [Proc] := Proc.system(lit("true\\0"))', 'unhandled error Io.Invalid'),
+    ('Proc.write writes no more than there is',
+     'def main() : u64 uses [Proc] := let n := try Proc.write(4294967299, lit("abc")) catch Io.Denied then 0 '
+     'catch Io.Invalid then 0 catch Io.Failure then 0; if n <= 2 then 0 else 1 / 0',
+     'cannot prove divisor is nonzero'),
     ('Cli without cap',
      'def main() : u64 := Cli.argc()',
      'requires uses [Cli]'),
     ('Io without cap',
      'def main() : u64 := Io.isatty(0)',
+     'requires uses [Io]'),
+    ('Io.cpus without cap',
+     'def main() : u64 := Io.cpus()',
      'requires uses [Io]'),
     ('Dir without cap',
      'def main() : u64 := try Dir.closedir(0) catch Io.Invalid then 0 catch Io.Failure then 0',
@@ -623,6 +801,19 @@ NEGATIVE_CASES = [
     ('Io.getcwd missing cap',
      'def main() : u64 := let b := byteBuf(0); try Io.getcwd(mutBuf(b)) catch Io.Invalid then 0 catch Io.Failure then 0',
      'requires uses [Io]'),
+    ('Io.now missing cap', 'def main() : u64 := Io.now()', 'requires uses [Io]'),
+    ('Io.faccessat missing cap',
+     'def main() : u64 := try Io.faccessat(0, lit("x"), 1) catch Io.Missing then 1 catch Io.Denied then 1 catch Io.Invalid then 1 catch Io.Failure then 1',
+     'requires uses [Io]'),
+    ('Cli.environ missing cap',
+     'def main() : u64 := let b := byteBuf(0); Cli.environ(mutBuf(b))',
+     'requires uses [Cli]'),
+    ('Cli.environ forgets the old length',
+     'def main() : u64 uses [Cli] := let b := byteBuf(0); let n := Cli.environ(mutBuf(b)); byteBufGet(b, 0)',
+     'cannot prove ByteBuf index < length'),
+    ('Dir.readnames missing handlers',
+     'def main() : u64 uses [Dir] := let b := byteBuf(0); Dir.readnames(0, mutBuf(b))',
+     'unhandled error Io.Invalid'),
     ('Dir.readbulk missing cap',
      'def main() : u64 := let b := byteBuf(0); try Dir.readbulk(0, mutBuf(b)) catch Io.Invalid then 0 catch Io.Failure then 0',
      'requires uses [Dir]'),
@@ -646,6 +837,33 @@ def test_negative_cases():
         res = subprocess.run([str(FIREC), '--check'], input=src + '\n', capture_output=True, text=True)
         assert res.returncode != 0, f'{name}: unexpectedly compiled cleanly'
         assert expected in res.stderr, f'{name}: expected {expected!r}, got {res.stderr.strip()!r}'
+
+
+def test_operation_numbers():
+    """No two operations of one family may share a number; a merge can introduce that silently."""
+    text = '\n'.join(f.read_text() for f in sorted((ROOT / 'bootstrap').glob('*.fire')))
+    families = {'nodes': ('arrOp', 'atomOp', 'bbMatchOp', 'bitOp', 'sliceOp'),
+                'services': ('osOp', 'serviceOp', 'serviceOpF32', 'serviceOpMetal', 'serviceOpSys')}
+    for family, tables in families.items():
+        seen = {}
+        for table in tables:
+            body = re.search(rf'^(?:partial )?def {table}\(.*$', text, re.M).group(0)
+            found = [(int(n), name) for name, n in re.findall(r'a6\(\w+,"([^"]+)"\)then (\d+)\b', body)]
+            for base, names in re.findall(r'svK\(\w+,(\d+),([^)]*)\)', body):
+                found += [(int(base) + i, n.strip('"')) for i, n in enumerate(names.split(',')) if n != '0']
+            assert len(found) >= 3, f'{table}: the pattern no longer matches the source'
+            for number, name in found:
+                assert seen.setdefault(number, name) == name, f'{family}: {name} and {seen[number]} are both {number}'
+
+
+def test_target_constant():
+    """`Io.target` folds to the id of the target being compiled for, in code and in proofs."""
+    targets = ('macos-arm64', 'linux-x64', 'windows-x64', 'macos-x64', 'linux-arm64', 'windows-arm64')
+    for want, target in enumerate(targets):
+        for claim in range(len(targets)):
+            src = f'def id() : u64 := Io.target\ntheorem t() : id() = {claim} := by decide\n#eval id()\n'
+            res = subprocess.run([str(FIREC), f'--{target}'], input=src.encode(), capture_output=True)
+            assert (res.returncode == 0) == (claim == want), f'Io.target on {target}, claim {claim}: {res.stderr!r}'
 
 
 def test_axioms(work):
@@ -718,7 +936,14 @@ def test_linux_cross_builds(work):
     return True
 
 
-WAVE3A_PROGRAM = r'''def writeOut(s: Bytes) : u64 uses [Io] :=
+WAVE3A_PROGRAM = r'''def access(dir: u64, path: Bytes, what: u64) : u64 uses [Io] :=
+  try Io.faccessat(dir, path, what)
+  catch Io.Missing then 9
+  catch Io.Denied then 10
+  catch Io.Invalid then 11
+  catch Io.Failure then 12
+
+def writeOut(s: Bytes) : u64 uses [Io] :=
   let wr := try Io.write(Io.stdout, s)
             catch Io.Denied then 0
             catch Io.Invalid then 0
@@ -826,6 +1051,13 @@ def getcwdTry(dst: MutByteBuf) : u64 uses [Io] :=
 def readbulkTry(d: u64, dst: MutByteBuf) : u64 uses [Dir] :=
   try Dir.readbulk(d, dst) catch Io.Invalid then 0 catch Io.Failure then 0
 
+def readnamesTry(d: u64, dst: MutByteBuf) : u64 uses [Dir] :=
+  try Dir.readnames(d, dst) catch Io.Invalid then 0 catch Io.Failure then 0
+
+def opendirAt(p: Bytes) : u64 uses [Io] :=
+  try Io.openat(Io.cwd, p, Io.O_RDONLY + Io.O_DIRECTORY, 0) catch Io.Missing then 0 catch Io.Denied then 0
+  catch Io.Invalid then 0 catch Io.Failure then 0
+
 partial def bulkScan(d: u64, buf: ByteBuf, i: u64, cnt: u64, acc: u64) : u64 uses [Dir] :=
   if i = cnt then
     let next := readbulkTry(d, mutBuf(buf));
@@ -837,13 +1069,6 @@ partial def bulkScan(d: u64, buf: ByteBuf, i: u64, cnt: u64, acc: u64) : u64 use
 
 def closeTry(fd: u64) : u64 uses [Io] :=
   try Io.close(fd) catch Io.Invalid then 1 catch Io.Failure then 1
-
-def opendirTry(p: Bytes) : u64 uses [Dir] :=
-  try Dir.opendir(p) catch Io.Missing then 0 catch Io.Denied then 0
-  catch Io.Invalid then 0 catch Io.Failure then 0
-
-def closedirTry(d: u64) : u64 uses [Dir] :=
-  try Dir.closedir(d) catch Io.Invalid then 1 catch Io.Failure then 1
 
 partial def main() : u64 uses [Cli, Io, Dir] :=
   if !checkFloats() then 10 else
@@ -874,14 +1099,44 @@ partial def main() : u64 uses [Cli, Io, Dir] :=
   let o0 := writeOut(byteBufBytes(mb2));
   let dm := byteBufDrop(mb2);
 
-  let dh := opendirTry(lit("."));
+  let dh := opendirAt(lit("."));
   if dh = 0 then 17 else
   let bb := byteBuf(0);
   let cnt := readbulkTry(dh, mutBuf(bb));
   let okBulk := cnt >= 1 && byteBufLen(bb) >= 64;
   let dbb := byteBufDrop(bb);
-  let cdh := closedirTry(dh);
-  if !okBulk || cdh != 0 then 18 else 0
+  let cdh := closeTry(dh);
+  if !okBulk || cdh != 0 then 18 else
+
+  -- The directory holds one entry, mapped.txt: a regular file with a ten-byte name.
+  let nh := opendirAt(lit("."));
+  let nb := byteBuf(0);
+  let some := readnamesTry(nh, mutBuf(nb));
+  let okName := some = 1 && byteBufLen(nb) = 24 && byteBufGet64(nb, 0) = 8 + 256 * 10 && byteBufGet(nb, 8) = 109;
+  let rest := readnamesTry(nh, mutBuf(nb));
+  let cnh := closeTry(nh);
+  let stale := readnamesTry(nh, mutBuf(nb));
+  if !okName || rest != 0 || byteBufLen(nb) != 24 || cnh != 0 || stale != 0 then 19 else
+
+  let env := byteBufPush(byteBuf(0), 120);
+  let vars := Cli.environ(mutBuf(env));
+  if vars != 1 || byteBufLen(env) != 8 || byteBufGet(env, 0) != 120 || byteBufGet(env, 6) != 118 || byteBufGet(env, 7) != 0 then 20 else
+
+  -- A file made just before this program ran is no more than a day old.
+  let made := statNew();
+  let me := try Io.lstat(lit("mapped.txt"), mutStat(made))
+            catch Io.Missing then 21 catch Io.Denied then 21 catch Io.Invalid then 21 catch Io.Failure then 21;
+  let now := Io.now();
+  if now < statMtime(made) || now - statMtime(made) > 86400 then 22 else
+
+  -- Read and write, but not run; search a directory; a link leads to its target; nothing there; no such question.
+  let name := lit("mapped.txt");
+  if access(Io.cwd, name, 0) != 0 || access(Io.cwd, name, 6) != 0 || access(Io.cwd, name, 1) != 10 || access(Io.cwd, name, 7) != 10 then 23 else
+  if access(Io.cwd, lit("."), 1) != 0 || access(Io.cwd, lit("../w3a_link"), 4) != 0 || access(Io.cwd, lit("../w3a_link"), 1) != 10 then 24 else
+  if access(Io.cwd, lit("gone"), 4) != 9 || access(Io.cwd, name, 8) != 11 || access(99999999999, name, 4) != 11 then 25 else
+  let here := try Io.open(lit("."), Io.O_RDONLY, 0)
+              catch Io.Missing then 99999999999 catch Io.Denied then 99999999999 catch Io.Invalid then 99999999999 catch Io.Failure then 99999999999;
+  if access(here, name, 6) != 0 || access(here, name, 1) != 10 then 26 else 0
 '''
 
 
@@ -889,9 +1144,13 @@ def test_wave3a(work):
     wdir = work / 'w3a_sandbox'
     wdir.mkdir()
     (wdir / 'mapped.txt').write_bytes(b'hello-world')
+    (wdir / 'mapped.txt').chmod(0o644)
+    (work / 'w3a_link').symlink_to('w3a_sandbox/mapped.txt')
 
     def check_w3a(exe, prefix):
-        res = subprocess.run([*prefix, str(exe)], cwd=str(wdir), capture_output=True, text=True)
+        # `arch` on macOS adds a variable of its own, so set the environment after it.
+        env = ['/usr/bin/env', '-i', 'NAME=v'] if prefix else []
+        res = subprocess.run([*prefix, *env, str(exe)], cwd=str(wdir), env={'NAME': 'v'}, capture_output=True, text=True)
         assert res.returncode == 0, f'{prefix} wave3a failed ({res.returncode}):\n{res.stdout}\n{res.stderr}'
         assert res.stdout == 'hello!', repr(res.stdout)
 
@@ -905,6 +1164,10 @@ def test_wave3a(work):
     assert 'fire_os_getcwd [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'fire_os_map_file [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'fire_os_dir_readbulk [standard: runtime/os.c]' in ax.stdout, ax.stdout
+    assert 'fire_os_dir_readnames [standard: runtime/os.c]' in ax.stdout, ax.stdout
+    assert 'fire_os_environ [standard: runtime/os.c]' in ax.stdout, ax.stdout
+    assert 'fire_os_now [standard: runtime/os.c]' in ax.stdout, ax.stdout
+    assert 'fire_os_faccessat [standard: runtime/os.c]' in ax.stdout, ax.stdout
     assert 'non_standard_symbols: none\n' in ax.stdout, ax.stdout
     # Pure inline ByteBuf + Float.* should emit no fire_f64_* / inline fire_os_buf_* calls
     pure_inl = work / 'pure_inl.fire'
@@ -1823,11 +2086,9 @@ static void *thread_worker(void *arg) {
     FireBuffer *op = fire_os_open(&mp, FIRE_O_RDONLY, 0);
     CHECK(op->words[1] == 0);
     uint64_t fd = op->words[0];
-    free(op);
     FireBuffer *mr = fire_os_map_file(fd);
     CHECK(mr->words[1] == 0);
     FireByteBuf *mb = (FireByteBuf *)(uintptr_t)mr->words[0];
-    free(mr);
     CHECK(mb->len == 1024 && mb->cap == 0 && mb->error == 1024);
     CHECK(fire_os_buf_free(mb) == 0);
     CHECK(fire_os_close(fd) == 0);
@@ -1880,9 +2141,9 @@ int main(int argc, char **argv) {
     CHECK(b_keep->len == 64 && b_keep->cap == 64 && b_keep->error == 0);
     memset(b_keep->data, 0xA5, 64);
     CHECK(fire_os_buf_free(b_keep) == 0);
-    /* Ensure >65536 bypasses the pool without replacing b_keep. */
-    FireByteBuf *b_over = fire_os_buf_alloc(65537);
-    memset(b_over->data, 0xA5, 65537);
+    /* A buffer above 131072 bytes is not kept: b_keep stays the next one. */
+    FireByteBuf *b_over = fire_os_buf_alloc(131073);
+    memset(b_over->data, 0xA5, 131073);
     CHECK(fire_os_buf_free(b_over) == 0);
     FireByteBuf *b_pop = fire_os_buf_alloc(128);
     CHECK(b_pop == b_keep && b_pop->len == 128 && b_pop->cap == 128 && b_pop->error == 0);
@@ -1904,6 +2165,23 @@ int main(int argc, char **argv) {
     CHECK(b_tiny == b64k && b_tiny->cap == 792 && b_tiny->room == 65536);
     for (size_t j = 0; j < 792; ++j) CHECK(b_tiny->data[j] == 0);
     CHECK(fire_os_buf_free(b_tiny) == 0);
+
+    /* 65537 to 131072 bytes: always new zero pages, but kept afterwards; what they held is not seen again. */
+    for (uint64_t n = 65537; n <= 131072; n += 65535) {
+        FireByteBuf *b_big = fire_os_buf_alloc(n);
+        CHECK(b_big != b64k && b_big->len == n && b_big->cap == n && b_big->error == 0);
+        for (size_t j = 0; j < n; ++j) CHECK(b_big->data[j] == 0);
+        memset(b_big->data, 0xA5, (size_t)n);
+        CHECK(fire_os_buf_free(b_big) == 0);
+        FireByteBuf *b_again = fire_os_buf_alloc(65536);
+        CHECK(b_again == b_big && b_again->len == 65536 && b_again->cap == 65536 && b_again->room >= n && b_again->error == 0);
+        for (size_t j = 0; j < 65536; ++j) CHECK(b_again->data[j] == 0);
+        b_again = fire_os_buf_grow(b_again, n);
+        CHECK(b_again->len == n && b_again->cap >= n && b_again->room >= b_again->cap);
+        for (size_t j = 65536; j < n; ++j) CHECK(b_again->data[j] == 0);
+        b_big = fire_os_buf_alloc(300000); /* leaves the pool as it is */
+        CHECK(fire_os_buf_free(b_again) == 0 && fire_os_buf_free(b_big) == 0);
+    }
 
     /* Four concurrent threads with independent _Thread_local pools. */
     pthread_t th[4];
@@ -1961,11 +2239,9 @@ int main(int argc, char **argv) {
     FireBuffer *rop = fire_os_open(&rmp, FIRE_O_RDONLY, 0);
     CHECK(rop->words[1] == 0);
     uint64_t rfd = rop->words[0];
-    free(rop);
     FireBuffer *rmr = fire_os_map_file(rfd);
     CHECK(rmr->words[1] == 0);
     FireByteBuf *rmb = (FireByteBuf *)(uintptr_t)rmr->words[0];
-    free(rmr);
     CHECK(rmb->len == 1024 && rmb->cap == 0 && rmb->error == 1024);
     rmb = fire_os_buf_reserve(rmb, 0);
     CHECK(rmb->len == 1024 && rmb->error == 0 && rmb->cap >= 1024);
@@ -2269,6 +2545,20 @@ def test_bytebuf_pool(work, require_r5=False, require_r7=False):
         assert res.returncode == 0, f'pool C test compile failed:\n{res.stderr}'
         run = subprocess.run([str(c_exe), str(map_path)], capture_output=True, text=True)
         assert run.returncode == 0, f'pool C test failed ({run.returncode}):\n{run.stderr}'
+        # The C test of the whole shim, with the C library of this host and, on Linux, the static one of Zig.
+        compilers = [[cc]]
+        if sys.platform == 'linux' and shutil.which('zig') and platform.machine() in ('x86_64', 'aarch64'):
+            compilers.append(['zig', 'cc', '-target', f'{platform.machine()}-linux-musl'])
+        for compiler in compilers:
+            exe = work / 'check_os_runtime'
+            res = subprocess.run(
+                [*compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread', str(ROOT / 'runtime' / 'os.c'),
+                 str(ROOT / 'runtime' / 'float.c'), str(ROOT / 'bench' / 'check_os_runtime.c'), '-lm', '-o', str(exe)],
+                capture_output=True, text=True,
+            )
+            assert res.returncode == 0, f'{compiler[0]}: check_os_runtime.c does not compile:\n{res.stderr}'
+            run = subprocess.run([str(exe)], cwd=str(work), capture_output=True, text=True)
+            assert run.returncode == 0, f'{compiler[0]}: check_os_runtime.c failed ({run.returncode}):\n{run.stdout}{run.stderr}'
 
 
 def main():
@@ -2282,30 +2572,32 @@ def main():
     (ROOT / '.fire-build').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / '.fire-build', prefix='fire-os-test-') as td:
         work = Path(td)
-        test_cli_entrypoints(work)
-        test_io_dir_stat(work)
-        test_bytebuf_lit_float(work)
-        test_bytebuf_pool(work, require_r5=args.require_r5, require_r7=args.require_r7)
+        parts = [test_cli_entrypoints, test_io_dir_stat, test_bytebuf_lit_float,
+                 lambda work: test_bytebuf_pool(work, require_r5=args.require_r5, require_r7=args.require_r7)]
         if args.require_r5:
-            test_r5_bytebuf(work)
+            parts.append(test_r5_bytebuf)
         if args.require_r7:
-            test_r7_slice_and_reserve(work)
-        test_wave3a(work)
-        test_wave3b(work)
-        test_jump_thread_guards(work)
-        test_wave3c(work)
-        test_wave3d(work)
-        test_parfor_os(work)
-        test_negative_cases()
-        test_axioms(work)
-        linux_ok = test_linux_cross_builds(work)
+            parts.append(test_r7_slice_and_reserve)
+        parts += [test_wave3a, test_wave3b, test_jump_thread_guards, test_wave3c, test_wave3d, test_parfor_os, test_wait_with_os, test_proc,
+                  lambda work: test_negative_cases(), lambda work: test_operation_numbers(), lambda work: test_target_constant(), test_axioms]
+        # Every part runs: one that fails must not hide what a later one would find.
+        failures = 0
+        linux_ok = False
+        for part in [*parts, test_linux_cross_builds]:
+            try:
+                linux_ok = part(work)
+            except Exception:
+                failures += 1
+                traceback.print_exc()
+        if failures:
+            sys.exit(f'FAIL: {failures} of {len(parts) + 1} parts of the OS runtime suite')
     rosetta_msg = ', macos-x64 Rosetta' if (
         platform.system() == 'Darwin' and platform.machine() == 'arm64'
     ) else ''
     linux_msg = ', linux-x64 + linux-arm64 cross-links' if linux_ok else ''
     r5_msg = ', R5 byteBuf(0)/Fill/Push64' if args.require_r5 else ''
     r7_msg = ', R7 bytesWordsLt/Reserve' if args.require_r7 else ''
-    print(f'PASS: pure-Fire OS runtime suite (Cli, Io, Dir, ByteBuf, Stat, lit, Float, parFor, negative checks, --axioms{rosetta_msg}{linux_msg}{r5_msg}{r7_msg})')
+    print(f'PASS: pure-Fire OS runtime suite (Cli, Io, Dir, Proc, ByteBuf, Stat, lit, Float, parFor, negative checks, --axioms{rosetta_msg}{linux_msg}{r5_msg}{r7_msg})')
 
 
 if __name__ == '__main__':

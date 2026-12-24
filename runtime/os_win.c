@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <windows.h>
 #include <shellapi.h>
 
@@ -16,10 +17,15 @@ static uint64_t g_argc;
 static const char *const *g_argv;
 static _Noreturn void os_fatal(const char *s) { fprintf(stderr, "Fire os: %s\n", s); fflush(stderr); _Exit(EXIT_FAILURE); }
 
+#ifdef _MSC_VER
+#define FIRE_TLS __declspec(thread)
+#else
+#define FIRE_TLS _Thread_local
+#endif
+/* Generated code reads both words right after the call and never frees the pair. */
 static FireBuffer *make_pair(uint64_t v, uint64_t err) {
-    FireBuffer *p = calloc(1, sizeof(FireBuffer) + 2 * sizeof(uint64_t));
-    if (!p) os_fatal("cannot allocate result pair");
-    p->length = 2; p->words[0] = v; p->words[1] = err; return p;
+    static FIRE_TLS uint64_t pair[4] = {2, 0, 0, 0};
+    pair[2] = v; pair[3] = err; return (FireBuffer *)pair;
 }
 
 static void buf_ensure_cap(FireByteBuf *b, uint64_t need) {
@@ -61,13 +67,13 @@ FireByteBuf *fire_os_arg_copy(uint64_t i, FireByteBuf *dst) {
     if (n > 0) memcpy(out->data, s, (size_t)n);
     out->len = n; out->error = 0; return out;
 }
-_Noreturn void fire_os_exit(uint64_t code) { fflush(NULL); exit((int)(code & 0xffU)); }
+static volatile LONG64 g_writes; /* low half: writes under way in any thread; high half: calls of fire_os_exit */
+_Noreturn void fire_os_exit(uint64_t code) { /* the first call ends the process, once the writes of other threads are complete */
+    if (InterlockedExchangeAdd64(&g_writes, 1LL << 32) >> 32) Sleep(INFINITE);
+    while ((uint32_t)InterlockedExchangeAdd64(&g_writes, 0)) Sleep(1);
+    fflush(NULL); exit((int)(code & 0xffU));
+}
 
-#ifdef _MSC_VER
-#define FIRE_TLS __declspec(thread)
-#else
-#define FIRE_TLS _Thread_local
-#endif
 typedef struct { FireByteBuf *b[8]; uint32_t n; } BufPool;
 static FIRE_TLS BufPool g_pool;
 
@@ -146,20 +152,17 @@ static uint8_t *buf_word_ptr(const FireByteBuf *b, uint64_t wi) {
     return b->data + wi * 8;
 }
 uint64_t fire_os_buf_get64(const FireByteBuf *b, uint64_t wi) {
-    const uint8_t *p = buf_word_ptr(b, wi); uint64_t v = 0;
-    for (int i = 0; i < 8; ++i) v |= (uint64_t)p[i] << (i * 8);
-    return v;
+    uint64_t v; memcpy(&v, buf_word_ptr(b, wi), 8); return v;
 }
 FireByteBuf *fire_os_buf_set64(FireByteBuf *b, uint64_t wi, uint64_t val) {
-    uint8_t *p = buf_word_ptr(b, wi);
-    for (int i = 0; i < 8; ++i) p[i] = (uint8_t)(val >> (i * 8));
-    return b;
+    memcpy(buf_word_ptr(b, wi), &val, 8); return b;
 }
 
 /* Never expose raw process handles as Fire integers. Directory streams own
-   their fd until closedir; generation tags reject stale stream handles. */
+   their fd until closedir, the pipes of commands until pclose; generation tags
+   reject stale stream handles. */
 enum { SLOTS = 16384, DIR_BYTES = 16384, DIR_TAG = 1 << 30, SHARE = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE };
-typedef struct { HANDLE h; DWORD gen; BYTE *buf; FILE_ID_BOTH_DIR_INFO *next; } Slot;
+typedef struct { HANDLE h; DWORD gen; BYTE *buf; FILE_ID_BOTH_DIR_INFO *next; FILE *pipe; } Slot;
 static Slot slots[SLOTS];
 static SRWLOCK lock = SRWLOCK_INIT;
 static Slot *lookup(uint64_t fd) {
@@ -189,13 +192,19 @@ static FireBuffer *failure(void) { return make_pair(0, FIRE_OS_ERR_FAILURE); }
 static uint64_t finish(uint64_t fd, int stream) {
     AcquireSRWLockExclusive(&lock);
     Slot *s = lookup(fd);
-    if (!s || !!s->buf != stream) { ReleaseSRWLockExclusive(&lock); return FIRE_OS_ERR_INVALID; }
+    if (!s || s->pipe || !!s->buf != stream) { ReleaseSRWLockExclusive(&lock); return FIRE_OS_ERR_INVALID; }
     HANDLE h = s->h; free(s->buf); s->buf = NULL; s->next = NULL; s->h = NULL;
     s->gen = (s->gen + 1) & 65535;
     ReleaseSRWLockExclusive(&lock);
     return CloseHandle(h) ? 0 : FIRE_OS_ERR_FAILURE;
 }
 uint64_t fire_os_close(uint64_t fd) { return finish(fd, 0); }
+static uint64_t take_slot(HANDLE h, FILE *pipe) { /* the new descriptor, 0 if there is none left */
+    uint64_t fd = 0;
+    AcquireSRWLockExclusive(&lock);
+    for (int i = 3; !fd && i < SLOTS; ++i) if (!slots[i].h) { slots[i].h = h; slots[i].pipe = pipe; fd = slots[i].gen * SLOTS + i; }
+    ReleaseSRWLockExclusive(&lock); return fd;
+}
 
 static wchar_t *path_at(uint64_t fd, const FireBytes *p) {
     if (!p || !p->ptr || !p->len || p->len > 4 * 32767 || memchr(p->ptr, 0, p->len)) return NULL;
@@ -239,12 +248,9 @@ FireBuffer *fire_os_openat(uint64_t d, const FireBytes *p, uint64_t f, uint64_t 
         ((f & FIRE_O_NOFOLLOW) && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)))) {
         CloseHandle(h); return invalid();
     }
-    AcquireSRWLockExclusive(&lock);
-    for (int i = 3; i < SLOTS; ++i) if (!slots[i].h) {
-        slots[i].h = h; uint64_t fd = slots[i].gen * SLOTS + i;
-        ReleaseSRWLockExclusive(&lock); return make_pair(fd, 0);
-    }
-    ReleaseSRWLockExclusive(&lock); CloseHandle(h); return failure();
+    uint64_t fd = take_slot(h, NULL);
+    if (!fd) CloseHandle(h);
+    return fd ? make_pair(fd, 0) : failure();
 }
 FireBuffer *fire_os_open(const FireBytes *p, uint64_t f, uint64_t m) { return fire_os_openat(FIRE_OS_AT_FDCWD, p, f, m); }
 static FireBuffer *transfer(uint64_t fd, void *buf, uint64_t len, int write, uint64_t off) {
@@ -258,8 +264,10 @@ static FireBuffer *transfer(uint64_t fd, void *buf, uint64_t len, int write, uin
         if (!SetFilePointerEx(h, pos, NULL, FILE_BEGIN)) { CloseHandle(h); return invalid(); }
     }
     DWORD n = len > INT_MAX ? INT_MAX : (DWORD)len, done = 0;
+    if (write && InterlockedExchangeAdd64(&g_writes, 1) >> 32) { InterlockedDecrement64(&g_writes); Sleep(INFINITE); }
     BOOL ok = write ? WriteFile(h, buf, n, &done, NULL) : ReadFile(h, buf, n, &done, NULL);
     DWORD err = GetLastError(); CloseHandle(h);
+    if (write) InterlockedDecrement64(&g_writes);
     if (!ok && !write && (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF)) return make_pair(0, 0);
     return ok ? make_pair(done, 0) : failure();
 }
@@ -290,6 +298,18 @@ static int utf8(FireByteBuf *b, const wchar_t *w, int len) {
     buf_ensure_cap(b, n);
     b->len = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w, len, (char *)b->data, n, NULL, NULL);
     return b->len != 0;
+}
+uint64_t fire_os_environ(FireByteBuf *dst) {
+    wchar_t *all = GetEnvironmentStringsW(); uint64_t count = 0;
+    for (wchar_t *e = all; e && *e; e += wcslen(e) + 1) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, e, -1, NULL, 0, NULL, NULL);
+        if (*e == L'=' || n <= 0) continue; /* the per-drive directories are not variables */
+        uint64_t at = dst->len;
+        fire_os_buf_grow(dst, at + (uint64_t)n);
+        WideCharToMultiByte(CP_UTF8, 0, e, -1, (char *)dst->data + at, n, NULL, NULL); ++count;
+    }
+    if (all) FreeEnvironmentStringsW(all);
+    return count;
 }
 uint64_t fire_os_getcwd(FireByteBuf *dst) {
     if (!dst) return FIRE_OS_ERR_INVALID;
@@ -328,7 +348,13 @@ uint64_t fire_os_fstatat(uint64_t d, const FireBytes *p, FireStat *out, uint64_t
     DWORD err = GetLastError(); free(w);
     return h == INVALID_HANDLE_VALUE ? winerr(err) : stat_handle(h, out);
 }
+uint64_t fire_os_faccessat(uint64_t d, const FireBytes *p, uint64_t access) { /* as far as the mode tells */
+    FireStat st; uint64_t err = access > 7 ? FIRE_OS_ERR_INVALID : fire_os_fstatat(d, p, &st, 0);
+    return err ? err : access & ~(st.mode >> 6) ? FIRE_OS_ERR_DENIED : 0;
+}
 uint64_t fire_os_lstat(const FireBytes *p, FireStat *out) { return fire_os_fstatat(FIRE_OS_AT_FDCWD, p, out, FIRE_AT_SYMLINK_NOFOLLOW); }
+uint64_t fire_os_cpus(void) { DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS); return n ? n : 1; }
+uint64_t fire_os_now(void) { return (uint64_t)time(NULL); }
 uint64_t fire_os_isatty(uint64_t fd) {
     HANDLE h = borrow(fd); DWORD mode;
     if (h == INVALID_HANDLE_VALUE) return 0;
@@ -348,7 +374,7 @@ FireBuffer *fire_os_fdopendir(uint64_t fd) {
 FireBuffer *fire_os_opendir(const FireBytes *p) {
     FireBuffer *r = fire_os_open(p, FIRE_O_DIRECTORY, 0);
     if (r->words[1]) return r;
-    uint64_t fd = r->words[0]; free(r);
+    uint64_t fd = r->words[0];
     r = fire_os_fdopendir(fd);
     if (r->words[1]) fire_os_close(fd);
     return r;
@@ -377,23 +403,72 @@ FireBuffer *fire_os_readdir(uint64_t h, FireByteBuf *out) {
     int ok = utf8(out, e->FileName, e->FileNameLength / sizeof(wchar_t));
     ReleaseSRWLockExclusive(&lock); return ok ? make_pair(tag, 0) : failure();
 }
-FireBuffer *fire_os_dir_readbulk(uint64_t h, FireByteBuf *dst) {
-    if (!dst) return invalid();
-    dst->len = 0;
-    FireByteBuf name = {0}; uint64_t count = 0, err = 0;
-    while (dst->len < 65536) {
+/* Appends all that is left of the open directory fd, which is a stream only for as long as that takes. */
+static FireBuffer *dir_batch(uint64_t fd, FireByteBuf *dst, int names) {
+    FireBuffer *o = fire_os_fdopendir(fd);
+    if (o->words[1]) return o;
+    FireByteBuf name = {0}; uint64_t h = DIR_TAG | fd, count = 0, err = 0;
+    for (;;) {
         FireBuffer *r = fire_os_readdir(h, &name);
-        uint64_t tag = r->words[0]; err = r->words[1]; free(r);
+        uint64_t tag = r->words[0]; err = r->words[1];
         if (!tag || err) break;
+        if (name.data[0] == '.' && (name.len == 1 || (name.len == 2 && name.data[1] == '.'))) continue;
         FireBytes path = {name.data, name.len}; FireStat st;
-        if (fire_os_fstatat(h ^ DIR_TAG, &path, &st, FIRE_AT_SYMLINK_NOFOLLOW)) continue;
-        uint64_t header[] = {st.kind, st.mode, st.nlink, st.dev, st.ino, st.size, st.blocks, name.len};
-        uint64_t pos = dst->len;
-        fire_os_buf_grow(dst, pos + sizeof(header) + ((name.len + 7) & ~7ULL));
-        memcpy(dst->data + pos, header, sizeof(header));
-        memcpy(dst->data + pos + sizeof(header), name.data, name.len); ++count;
+        if (!names && fire_os_fstatat(h ^ DIR_TAG, &path, &st, FIRE_AT_SYMLINK_NOFOLLOW)) continue;
+        if (!names && st.kind == FIRE_DT_DIR) st.nlink = st.size = 0;
+        uint64_t brief = name.len << 8 | (tag - 1), pos = dst->len, bytes = names ? 8 : 64;
+        uint64_t full[8] = {0};
+        if (!names) memcpy(full, (uint64_t[]){st.kind, st.mode, st.nlink, st.dev, st.ino, st.size, st.blocks, name.len}, 64);
+        fire_os_buf_grow(dst, pos + bytes + ((name.len + 7) & ~7ULL));
+        memcpy(dst->data + pos, names ? &brief : full, bytes);
+        memcpy(dst->data + pos + bytes, name.data, name.len); ++count;
     }
-    free(name.data); return make_pair(err ? 0 : count, err);
+    free(name.data);
+    AcquireSRWLockExclusive(&lock);
+    Slot *s = lookup(fd);
+    if (s) { free(s->buf); s->buf = NULL; s->next = NULL; }
+    ReleaseSRWLockExclusive(&lock); return make_pair(err ? 0 : count, err);
 }
+FireBuffer *fire_os_dir_readbulk(uint64_t fd, FireByteBuf *dst) {
+    if (!dst) return invalid();
+    dst->len = 0; return dir_batch(fd, dst, 0);
+}
+FireBuffer *fire_os_dir_readnames(uint64_t fd, FireByteBuf *dst) { return !dst || dst->len % 8 ? invalid() : dir_batch(fd, dst, 1); }
 uint64_t fire_os_closedir(uint64_t h) { return finish(h ^ DIR_TAG, 1); }
+
+/* Proc: a handle is PIPE_TAG + fd, and a status 256 times the exit code, as elsewhere. */
+#define PIPE_TAG (1ULL << 32)
+static wchar_t *command(const FireBytes *c) { /* up to the NUL that has to be there */
+    int n = c && c->len && memchr(c->ptr, 0, c->len) ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)c->ptr, -1, NULL, 0) : 0;
+    wchar_t *w = n > 0 ? malloc(n * sizeof(*w)) : NULL;
+    if (w) MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)c->ptr, -1, w, n);
+    return w;
+}
+FireBuffer *fire_os_popen(const FireBytes *cmd, uint64_t out) {
+    wchar_t *w = out > 1 ? NULL : command(cmd);
+    if (!w) return invalid();
+    FILE *f = _wpopen(w, out ? L"wb" : L"rb"); free(w);
+    uint64_t fd = f ? take_slot((HANDLE)_get_osfhandle(_fileno(f)), f) : 0;
+    if (f && !fd) _pclose(f);
+    return fd ? make_pair(PIPE_TAG | fd, 0) : failure();
+}
+FireBuffer *fire_os_pclose(uint64_t h) {
+    AcquireSRWLockExclusive(&lock);
+    Slot *s = lookup(h ^ PIPE_TAG); FILE *f = s ? s->pipe : NULL;
+    if (f) { s->pipe = NULL; s->h = NULL; s->gen = (s->gen + 1) & 65535; }
+    ReleaseSRWLockExclusive(&lock);
+    int rc = f ? _pclose(f) : 0;
+    return !f ? invalid() : rc == -1 ? failure() : make_pair((uint64_t)(rc & 255) << 8, 0);
+}
+FireBuffer *fire_os_pipe_write(uint64_t h, const FireBytes *src) {
+    AcquireSRWLockShared(&lock);
+    Slot *s = lookup(h ^ PIPE_TAG); int valid = s && s->pipe;
+    ReleaseSRWLockShared(&lock); return valid ? fire_os_write(h ^ PIPE_TAG, src) : invalid();
+}
+FireBuffer *fire_os_system(const FireBytes *cmd) {
+    wchar_t *w = command(cmd);
+    if (!w) return invalid();
+    int rc = _wsystem(w); free(w);
+    return rc == -1 ? failure() : make_pair((uint64_t)(rc & 255) << 8, 0);
+}
 #endif

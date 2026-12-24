@@ -131,7 +131,7 @@
     },
     {
       "name": "support.function.builtin.fire",
-      "match": "\\b(?:buffer|len|get|set|drop|borrow|slice|parMap|parMapInPlace|parFor|atomicLoad|atomicStore|atomicSwap|atomicAdd|atomicSub|atomicAnd|atomicOr|atomicXor|atomicMax|atomicMin|atomicCas|all|printWord|range|matrix)(?=\\s*\\()"
+      "match": "\\b(?:buffer|len|get|set|drop|borrow|slice|parMap|parMapInPlace|parFor|atomicWait|atomicWake|atomicLoad|atomicStore|atomicSwap|atomicAdd|atomicSub|atomicAnd|atomicOr|atomicXor|atomicMax|atomicMin|atomicCas|byteEqMask|byteLtMask|byteCount|all|printWord|range|matrix)(?=\\s*\\()"
     },
     {
       "name": "support.function.parallel.fire",

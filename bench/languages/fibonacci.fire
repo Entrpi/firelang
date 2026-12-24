@@ -1,0 +1,107 @@
+-- fibonacci of github.com/bddicken/languages: two recursive calls, an early return for n < 2.
+-- Usage: fibonacci RUN_MS WARMUP_MS N
+-- Prints mean_ms,std-dev-ms,min_ms,max_ms,times,result.
+
+partial def fibonacci(n: u64) : u64 :=
+  if n < 2 then n else Bit.add(fibonacci(n - 1), fibonacci(n - 2))
+
+-- Calls fibonacci(n) until its times add up to `limit` nanoseconds.
+partial def measure(out: ByteBuf, n: u64, limit: u64, spent: u64) : ByteBuf uses [Clock] :=
+  if spent >= limit || byteBufLen(out) < 8 || byteBufLen(out) > 1099511627776 then out else
+  let start := Clock.ns();
+  let r := fibonacci(n);
+  let stop := Clock.ns();
+  let took := Bit.sub(stop, start);
+  let a := byteBufSet64(out, 0, r);
+  measure(byteBufPush64(a, took), n, limit, Bit.add(spent, took))
+
+-- From here to `main` all three timed programs are the same: arguments, statistics, output.
+
+-- The number in s, or 2^64 - 1 if s is no decimal number below 10^13.
+partial def decimal(s: Bytes, i: u64, n: u64) : u64 :=
+  if i >= byteLen(s) then (if i = 0 then 18446744073709551615 else n) else
+  let c := byteGet(s, i);
+  if c < 48 || c > 57 || n >= 1000000000000 then 18446744073709551615 else
+  decimal(s, i + 1, n * 10 + (c - 48))
+
+partial def argument(i: u64) : u64 uses [Cli] :=
+  if i >= Cli.argc() then 18446744073709551615 else
+  let a := Cli.arg(i);
+  decimal(byteBufBytes(a), 0, 0)
+
+-- Words 1 .. n - 1 of `out` are the times in nanoseconds, word 0 is the result.
+partial def total(out: Bytes, i: u64, sum: u64) : u64
+  requires byteLen(out) <= 17592186044416
+:=
+  if byteLen(out) < 8 || i > byteLen(out) / 8 - 1 then sum else
+  total(out, i + 1, Bit.add(sum, byteGet64(out, i * 8)))
+
+partial def shortest(out: Bytes, i: u64, best: u64) : u64
+  requires byteLen(out) <= 17592186044416
+:=
+  if byteLen(out) < 8 || i > byteLen(out) / 8 - 1 then best else
+  let t := byteGet64(out, i * 8);
+  shortest(out, i + 1, if t < best then t else best)
+
+partial def longest(out: Bytes, i: u64, best: u64) : u64
+  requires byteLen(out) <= 17592186044416
+:=
+  if byteLen(out) < 8 || i > byteLen(out) / 8 - 1 then best else
+  let t := byteGet64(out, i * 8);
+  longest(out, i + 1, if t > best then t else best)
+
+-- The sum of the squared distances from the mean, as a float.
+partial def spread(out: Bytes, i: u64, mean: u64, sum: u64) : u64
+  requires byteLen(out) <= 17592186044416
+:=
+  if byteLen(out) < 8 || i > byteLen(out) / 8 - 1 then sum else
+  let d := Float.sub(Float.fromU64(byteGet64(out, i * 8)), mean);
+  spread(out, i + 1, mean, Float.add(sum, Float.mul(d, d)))
+
+partial def push(b: ByteBuf, c: u64) : ByteBuf :=
+  if byteBufLen(b) < 1048576 then byteBufPush(b, c) else b
+
+partial def number(b: ByteBuf, n: u64) : ByteBuf :=
+  let head := if n >= 10 then number(b, n / 10) else b;
+  push(head, 48 + n % 10)
+
+partial def fraction(b: ByteBuf, n: u64, unit: u64) : ByteBuf :=
+  if unit = 0 then b else
+  fraction(push(b, 48 + n / unit % 10), n, unit / 10)
+
+-- Nanoseconds as milliseconds with six decimals, and a comma.
+partial def millis(b: ByteBuf, ns: u64) : ByteBuf :=
+  let whole := push(number(b, ns / 1000000), 46);
+  push(fraction(whole, ns % 1000000, 100000), 44)
+
+partial def print(s: Bytes) : u64 uses [Io] :=
+  try Io.write(Io.stdout, s) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def report(out: Bytes) : u64 uses [Io]
+  requires byteLen(out) >= 16 && byteLen(out) <= 17592186044416
+:=
+  let runs := byteLen(out) / 8 - 1;
+  let sum := total(out, 1, 0);
+  let mean := Float.div(Float.fromU64(sum), Float.fromU64(runs));
+  let deviation := Float.sqrt(Float.div(spread(out, 1, mean, 0), Float.fromU64(runs)));
+  let a := millis(byteBuf(0), sum / runs);
+  let b := millis(a, Float.toI64(deviation));
+  let c := millis(b, shortest(out, 1, 18446744073709551615));
+  let d := millis(c, longest(out, 1, 0));
+  let e := push(number(d, runs), 44);
+  let line := push(number(e, byteGet64(out, 0)), 10);
+  let n := print(byteBufBytes(line));
+  if n = byteBufLen(line) then 0 else 1
+
+partial def main() : u64 uses [Cli, Clock, Io] :=
+  let runMs := argument(1);
+  let warmupMs := argument(2);
+  let n := argument(3);
+  if runMs = 0 || runMs > 1000000000 || warmupMs > 1000000000 || n > 90 then
+    let usage := print(lit("usage: fibonacci RUN_MS WARMUP_MS N\n"));
+    2
+  else
+  let warm := measure(byteBuf(8), n, warmupMs * 1000000, 0);
+  let out := measure(byteBuf(8), n, runMs * 1000000, 0);
+  if byteBufLen(out) < 16 || byteBufLen(out) > 17592186044416 then 1 else
+  report(byteBufBytes(out))

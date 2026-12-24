@@ -4,7 +4,9 @@
 partial def zh(i:u64,r:u64,f:u64,e:bool):u64:=let a:=if aP()&&i>=4 then i+2 else bB(i);let c:=64+r/8*4+a/8;let b:=if c=64 then 0 else a7(c);let d:=if e then a7(15)else 0;a3(f,r%8*8+4,(if i<4 then 88 else 24)+a%8)
 -- MOVZX for one lane, MOVDQU or MOVQ for eight. Only byte equality can
 -- compare before widening. XMM5 is zero throughout the vector loop.
-partial def aG(d:u64,c:u64,b:u64):u64:=let a:=a7(102);a3(15,d,192+c*8+b)
+-- <op d> xmm c, xmm b (66 0F). While cell(10) is 1 it is the VEX form on 32-byte
+-- vectors with c as the first operand too; MOVDQA and PMOVMSKB have only two.
+partial def aG(d:u64,c:u64,b:u64):u64:=let a:=if cell(10)=1 then a3(197,(if c<8 then 133 else 5)+8*(if d=111||d=215 then 15 else 15-c),d)else a7(102)+(if c<8 then 0 else a7(68))+bA(15,d);a7(192+c%8*8+b)
 -- punpcklbw
 partial def zb(i:u64,r:u64,c:bool,d:bool):u64:=if!c then zh(i,r,if i<4 then 183 else 182,true)else let a:=a7(243);let b:=zh(i,r,if i<4 then 111 else 126,true);if i<4||d then 0 else aG(96,r,5)
 -- Compare a = b or a > b, optionally negated. A lone input in the sum
@@ -37,7 +39,7 @@ partial def zE(e:u64,f:bool,g:u64):u64:=let h:=cell(e);if h=10 then(let a:=zE(ce
 -- cmp ebx, [rsp + off]
 partial def zC(b:u64):u64:=let a:=a3(59,92,36);a7(b)
 -- cmp ebx, r10d
-partial def zN(h:u64,g:bool,i:u64):u64:=let e:=xPc();let a:=zE(h,g,0);let b:=a7(if g then 243 else 102);let c:=zh(0,0,if g then 127 else 137,g);let d:=a3(131,195,if g then 8 else 1);let f:=if g then a3(68,57,211)else zC(i);xPatch(a9(130),e)
+partial def zN(h:u64,g:bool,i:u64):u64:=let e:=pc();let a:=zE(h,g,0);let b:=a7(if g then 243 else 102);let c:=zh(0,0,if g then 127 else 137,g);let d:=a3(131,195,if g then 8 else 1);let f:=if g then a3(68,57,211)else zC(i);xPatch(a9(130),e)
 -- push rbx
 -- push rsi; push rdi
 -- return address, saves and ABI stack arguments
@@ -45,4 +47,4 @@ partial def zN(h:u64,g:bool,i:u64):u64:=let e:=xPc();let a:=zE(h,g,0);let b:=a7(
 -- and r10d, -8
 -- no lanes left, including j = 0
 -- pop rbx; ret
-partial def xGridSweep(y:u64,x:bool):u64:=let a:=xPc();let b:=a7(83);let t:=aP();let c:=if!t then 0 else(let d:=bA(86,87);let e:=a3(72,139,116);let f:=bA(36,64);let u:=a3(72,139,124);bA(36,72));let u:=if t then 80 else 16;let g:=bA(49,219);let h:=if!x then 0 else(let i:=a3(68,139,84);let j:=bA(36,u);let k:=a3(65,131,226);let l:=a7(248);let m:=a9(132);let n:=aG(239,5,5);let o:=zN(y,true,u);aS(m));let v:=zC(u);let p:=a9(131);let q:=zN(y,false,u);let r:=aS(p);let s:=if t then bA(95,94)else 0;let w:=bA(91,195);a
+partial def xGridSweep(y:u64,x:bool):u64:=let a:=pc();let b:=a7(83);let t:=aP();let c:=if!t then 0 else(let d:=bA(86,87);let e:=a3(72,139,116);let f:=bA(36,64);let u:=a3(72,139,124);bA(36,72));let u:=if t then 80 else 16;let g:=bA(49,219);let h:=if!x then 0 else(let i:=a3(68,139,84);let j:=bA(36,u);let k:=a3(65,131,226);let l:=a7(248);let m:=a9(132);let n:=aG(239,5,5);let o:=zN(y,true,u);aS(m));let v:=zC(u);let p:=a9(131);let q:=zN(y,false,u);let r:=aS(p);let s:=if t then bA(95,94)else 0;let w:=bA(91,195);a
