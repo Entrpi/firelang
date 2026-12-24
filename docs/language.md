@@ -207,7 +207,7 @@ let white := parSum(307200, isWhite, b);
 - `parRows(owner, count, width, worker, shared...)` consumes a `ByteBuf` that nobody reads, calls `worker(i, row, shared...)` for every `i < count`, and returns the owner. `row` is a `MutBytes` over the bytes from `i * width` up to `i * width + width`. Fire proves that `count * width` does not overflow and fits the buffer, and the worker's `requires` for every index and every row of that width. In the caller's proofs the buffer keeps its length; its bytes are unknown until you read them.
 - `parSum(count, worker, shared...)` calls `worker(i, shared...)` for every `i < count` and returns the sum of the results modulo 2^64. The sum is the same for any number of threads. Its value is unknown to the prover.
 - Up to four shared values follow the worker's name, here and in `parFor`. They are `u64`, `Bytes` or `View`. All workers read the same ones. Fire rejects a shared value that reads the owner itself.
-- Workers are ordinary definitions, with the rules of `parFor` below: they use at most `Atomic`, `Files.Read`, `Io` and `Dir`, and the caller declares what they use. Threads start only if work remains after 50 microseconds.
+- Workers are ordinary definitions, with the rules of `parFor` below: they use at most `Atomic`, `Files.Read`, `Cli`, `Io` and `Dir`, and the caller declares what they use. Threads start only if work remains after 50 microseconds.
 
 `bench/check_parallel.py` checks the rejected programs, breaks accepted ones on purpose, and compares results with a Python model on x86-64, ARM64 and Windows.
 
@@ -225,13 +225,18 @@ def histogram(n: u64) : Buffer uses [Atomic]
 := parFor(buffer(16), n, tally)
 ```
 
-- `parFor(owner, n, worker, shared...)` consumes a unique, unborrowed owner, calls `worker(i, counters, shared...)` for every `i < n`, and returns the owner when all have finished. The calling thread starts alone and hands out blocks to as many threads as there are processors (at most 16) only if work remains after 50 microseconds, or on Linux if the pace so far predicts 40 more, so a small loop costs no threads and items may take very different times. On Linux these threads are reused by later loops. A loop inside a worker runs on that worker. A worker must not wait for another one: they may run one after the other. Pure ARM64 workers without shared values compile inline to frame-free `RangeFn` loops via `fire_heap_for_range`. The worker is a `(u64, Atomics, shared...) → u64` definition: a `def`, or a `partial def` with loops of its own. It uses at most `Atomic` and `Files.Read`, handles all `Files.*` errors locally, and requires the caller to declare every service the worker uses. Fire proves its requirements for every index below `n`.
+- `parFor(owner, n, worker, shared...)` consumes a unique, unborrowed owner, calls `worker(i, counters, shared...)` for every `i < n`, and returns the owner when all have finished. The calling thread starts alone and hands out blocks to as many threads as there are processors (at most 16) only if work remains after 50 microseconds, or on Linux if the pace so far predicts 40 more, so a small loop costs no threads and items may take very different times. On Linux these threads are reused by later loops. A loop inside a worker runs on that worker. A worker must not wait for another one: they may run one after the other. Pure ARM64 workers without shared values compile inline to frame-free `RangeFn` loops via `fire_heap_for_range`. The worker is a `(u64, Atomics, shared...) → u64` definition: a `def`, or a `partial def` with loops of its own. It uses at most `Atomic`, `Files.Read`, `Cli`, `Io` and `Dir`, handles every error itself, and requires the caller to declare every service the worker uses. Fire proves its requirements for every index below `n`.
+- `parFor(owner, n, worker, threads)` runs on exactly `min(threads, n)` threads, up to 1,024. The calling thread is one of them and each has an 8 MiB stack. Every thread takes one contiguous range of indices, so `parFor(b, n, worker, n)` gives each index its own thread. If the system refuses a thread, the caller runs the remaining indices itself, one after another: an index must not wait for a later index to start. These threads are new ones that only this call uses, so here a worker may wait for another one. See [a parallel `find`](../examples/parallel_walk.fire) for a shared work queue.
+- A worker may end the program with `Cli.exit(code)`, and every caller up to `main` then declares `Cli`. An `Io.write` that another thread has begun is completed first, and none begins after that. Otherwise nothing waits for the other threads: they stop wherever they are, and what they have not passed to `Io.write` is lost. If several workers call it, the exit code is that of the first. A program whose work is done saves the time in which the threads give back their memory.
+- `atomicWait(c, i, seen)` sleeps until word `i` differs from `seen` and returns the word it saw. It may never return, so only a `partial def` can use it. `atomicWake(c, i)` wakes the sleepers after a change; without it they may sleep through the change. Load the word first and pass that value as `seen`: a change between the two is then never missed.
 - `atomicAdd(c, i, x)`, `atomicSub(c, i, x)`, `atomicAnd(c, i, x)`, `atomicOr(c, i, x)`, `atomicXor(c, i, x)`, `atomicMax(c, i, x)`, `atomicMin(c, i, x)` and `atomicSwap(c, i, x)` update word `i` and return its previous value. Addition and subtraction wrap modulo 2^64. `atomicStore(c, i, x)` atomically stores `x` at word `i` and returns `x`. `atomicCas(c, i, expected, desired)` stores `desired` only if the word equals `expected` and returns the previous value, so it succeeded exactly when that equals `expected`. `atomicLoad(c, i)` reads the word. Every index needs a proof that `i < len(c)`.
 - `len(c)` and passing `c` to another `(…, Atomics)` function are allowed. `get`, `set`, `borrow`, storing or returning `Atomics`, and atomics in contracts or theorems are rejected. Every caller up to `#eval` declares `uses [Atomic]`.
 - Each operation compiles inline (and frame-free in registers on ARM64 when scalar) to sequentially consistent hardware instructions with no lock or runtime call: `LDADDAL`, `LDCLRAL`, `LDSETAL`, `LDEORAL`, `LDUMAXAL`, `LDUMINAL`, `SWPAL`, `CASAL`, `LDAR` and `STLR` on Apple Silicon (using zero-register writeback `xzr` on single pure discarded constant-index RMW workers), an `LDAXR`/`STLXR` loop (`STLR` for stores) on other ARM64 targets, and `XCHG`, `LOCK XADD` or `LOCK CMPXCHG` on x86-64.
 - The prover treats every atomic result as unknown, because other workers can change the word at any time. Two loads of the same word are different values. The owner returned by `parFor` keeps its length, but its words are unknown until you read them.
 
-`bench/check_atomics.py` checks the rejected programs, exact totals under contention and the instructions emitted for each target.
+A worker that never returns proves nothing: `parFor` does not return either, so no statement about its result is ever reached. The result of a partial call is an unknown value to the prover, a theorem cannot mention one, and what a worker did to the shared words is unknown after the join.
+
+`bench/check_atomics.py` checks the rejected programs, exact totals under contention, thread counts and the instructions emitted for each target. `bench/check_parallel_walk.py` compares the parallel walk with `find`.
 
 ## Arrays of words
 
@@ -289,6 +294,54 @@ Checked `+`, `-` and `*` on `u64` must prove they stay in range. `Bit.add`, `Bit
 - `ctz` (count trailing zeros; 64 when the word is 0)
 
 On x64 the scalar backend keeps the left operand in `RAX` and the right operand in `R8+r` with REX.B, so `Bit.mul` is `IMUL RAX, r8` — never `IMUL RAX, RAX`. `bench/check_bit_wrap.py` checks wraparound identities for `Bit.add` / `Bit.sub` / `Bit.mul` and that a frame-free `Float.sqrt` loop emits a legal `fsqrt` (not the unallocated 1-source encoding `0x1E62C000`).
+
+## Byte masks
+
+A byte mask compares 64 bytes of a slice at once and returns one bit for each:
+
+- `byteEqMask(s, i, c)`: bit `j` is set exactly when `s[i + j] = c`. No byte equals a `c` above 255, so the mask is then 0.
+- `byteLtMask(s, i, c)`: bit `j` is set exactly when `s[i + j] < c`, unsigned. Every byte is below a `c` above 255, so all 64 bits are then set.
+
+`s` is a named `Bytes` or `MutBytes`. Each call needs a proof of `byteLen(s) >= 64 && i <= byteLen(s) - 64`. Masks of several bytes combine with `Bit.or`, and a range is `Bit.xor(byteLtMask(s, i, hi + 1), byteLtMask(s, i, lo))`.
+
+This loop stores the position of every line end. `m` holds the hits of the block before `i` that are still to be stored: `ctz(m)` is the first one, and `Bit.and(m, Bit.sub(m, 1))` removes it.
+
+```fire
+partial def lineEnds(b: Bytes, i: u64, m: u64, out: MutBytes, n: u64) : u64 :=
+  if m = 0 then
+    if byteLen(b) < 64 || i > byteLen(b) - 64 then n else
+    lineEnds(b, i + 64, byteEqMask(b, i, 10), out, n)
+  else if byteLen(out) < 8 || n > byteLen(out) - 8 then n else
+  let w := byteSet64(out, n, Bit.add(Bit.sub(i, 64), ctz(m)));
+  lineEnds(b, i, Bit.and(m, Bit.sub(m, 1)), out, Bit.add(n, 8))
+```
+
+It covers whole blocks. Test the last `byteLen(b) % 64` bytes one at a time, or with the block at `byteLen(b) - 64`, whose mask shifted right by `64 - byteLen(b) % 64` holds only the bytes that are left. Keep the loop over blocks and the loop over bits in one function, as here: it then runs in registers. Call the masks in that loop itself, because a helper that takes a slice can be a real call. A literal `c` below 256 is the cheapest, because its vector is set once before the loop.
+
+The number of set bits needs no operation of its own. This runs in registers in the same loop:
+
+```fire
+let p := Bit.sub(m, Bit.and(Bit.shr(m, 1), 6148914691236517205));
+let q := Bit.add(Bit.and(p, 3689348814741910323), Bit.and(Bit.shr(p, 2), 3689348814741910323));
+let r := Bit.and(Bit.add(q, Bit.shr(q, 4)), 1085102592571150095);
+let count := Bit.shr(Bit.mul(r, 72340172838076673), 56);
+```
+
+To the prover a mask is an unknown word. Two masks of a `MutBytes` are two unknown words, because the bytes can change between them, even when nothing changes. The mask of a `Bytes` depends on the slice, `i` and `c` only, and nothing relates it to `byteGet`. So neither operation can be used in a contract or a theorem, and a value that needs a bound has to be tested: from `m != 0` alone Fire proves `ctz(m) < 64`, which is enough for `byteGet(b, i + ctz(m))`.
+
+`bench/check_byte_masks.py` compares both operations with byte-by-byte C, and [SimdBytes.lean](../proofs/SimdBytes.lean) proves what each bit means for the x64 and the ARM64 instructions.
+
+## Counting a byte
+
+`byteCount(s, i, stop, c)` is the number of bytes of `s[i .. stop)` that equal `c`. `s` is a named `Bytes` or `MutBytes`, and each call needs a proof of `i <= stop && stop <= byteLen(s)`. A `c` above 255 gives 0.
+
+```fire
+def lines(b: Bytes) : u64 := byteCount(b, 0, byteLen(b), 10)
+```
+
+The prover knows that the result is at most `stop - i`, so a count can be an index or a length without another test. Beyond that it is an unknown word, like a mask: the count of a `Bytes` depends on the slice, `i`, `stop` and `c` only, two counts of a `MutBytes` are two unknown words, and neither can stand in a contract or a theorem.
+
+The call compares 64 bytes at a time (128 on [x86-64-v3](native.md#x86-64-v3)) and never reads outside the range. Its work is a loop of its own: use it once for a long range. In a self-tail loop that calls it directly, the loop keeps its state in the frame, so for a few bytes per step a plain loop is the better choice. `bench/check_byte_masks.py` compares it with byte-by-byte C, and [WideBytes.lean](../proofs/WideBytes.lean) proves why the vector lanes have to be added up every 63 rounds.
 
 ## Changes that can affect old programs
 

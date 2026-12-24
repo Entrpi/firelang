@@ -11,6 +11,7 @@
 """
 from pathlib import Path
 import platform
+import re
 import runpy
 import shutil
 import struct
@@ -471,10 +472,12 @@ def check_disasm(tmp):
     assert len(a_leaf) >= 1, f'expected frame-free ARM64 inner while loop:\n{a_nw}'
     assert len(x_leaf) >= 1, f'expected frame-free x64 inner while loop:\n{x_nw}'
 
-    # 5. Runtime variable / and % stays frame-free on x86-64 (div instruction).
+    # 5. Runtime variable / and % stays frame-free on x86-64, in 32 bits if both operands fit.
     _, x_vd = disasm(UNIT_VAR_DIV, ['--linux-x64'], tmp, 'vd_x64')
     x_vd_loop = x_vd.split('\tret')[0]
-    assert 'sub\trsp,' not in x_vd_loop and '\tdiv\t' in x_vd_loop, f'expected frame-free x64 varDiv:\n{x_vd_loop}'
+    divisors = re.findall(r'\tdiv\t(\w+)', x_vd_loop)
+    short = [r for r in divisors if r[0] == 'e' or r[-1] == 'd']
+    assert 'sub\trsp,' not in x_vd_loop and 0 < len(short) < len(divisors), f'expected frame-free x64 varDiv:\n{x_vd_loop}'
 
     # 6. `a - (b - 48)` with RHS in destination stays frame-free via NEG + ADD on x86-64.
     _, x_sr = disasm(UNIT_SUB_RHS, ['--linux-x64'], tmp, 'sr_x64')

@@ -16,11 +16,15 @@
 #include "../runtime/os.h"
 #include "../runtime/float.h"
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
+#include <signal.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -40,7 +44,6 @@ static uint64_t unwrap_pair(FireBuffer *pair, uint64_t *err_out) {
     CHECK(pair != NULL && pair->length == 2 && pair->error == 0);
     uint64_t v = pair->words[0];
     if (err_out) *err_out = pair->words[1];
-    free(pair);
     return v;
 }
 
@@ -114,7 +117,44 @@ static void test_cli(void) {
     CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 42);
 }
 
+/* a large buffer of zeros takes memory only where it is written, also with a C library whose calloc clears fresh pages */
+static long page_faults(void) { struct rusage u; CHECK(getrusage(RUSAGE_SELF, &u) == 0); return u.ru_minflt; }
+static void test_bytebuf_large(void) {
+    enum { MIB = 1 << 20 };
+    static const uint64_t sizes[] = {MIB, 9 * MIB, 31 * MIB + 1, 120 * MIB, 298 * MIB + 5};
+    for (int i = 0; i < 5; ++i) {
+        const uint64_t n = sizes[i];
+        long before = page_faults(); FireByteBuf *b = fire_os_buf_alloc(n);
+        CHECK(fire_os_buf_len(b) == n && fire_os_buf_cap(b) >= n);
+        for (uint64_t k = 0; k < n; k += 13ULL * MIB + 7) CHECK(fire_os_buf_get(b, k) == 0);
+#ifdef __linux__ /* calloc of macOS clears a block that it kept from an earlier free */
+        CHECK((uint64_t)(page_faults() - before) < 64 + n / 65536); /* pages have 4 KiB */
+#else
+        CHECK(page_faults() >= before);
+#endif
+        b = fire_os_buf_set(fire_os_buf_set(b, 0, 1), n - 1, 2);
+        CHECK(fire_os_buf_reserve(b, n) == b && fire_os_buf_get(b, 0) == 1); /* nothing to do */
+        b = fire_os_buf_push(b, 3); /* grows: the content moves, what is behind it is still zero */
+        CHECK(fire_os_buf_len(b) == n + 1 && fire_os_buf_cap(b) > n);
+        CHECK(fire_os_buf_get(b, 0) == 1 && fire_os_buf_get(b, n - 1) == 2 && fire_os_buf_get(b, n) == 3);
+        b = fire_os_buf_grow(fire_os_buf_trunc(b, n - 1), n + 9);
+        for (uint64_t k = n - 1; k < n + 9; ++k) CHECK(fire_os_buf_get(b, k) == 0);
+        b = fire_os_buf_reserve(b, 2 * n + 4097);
+        CHECK(fire_os_buf_cap(b) >= 2 * n + 4097 && fire_os_buf_len(b) == n + 9 && fire_os_buf_get(b, 0) == 1 && fire_os_buf_get(b, n / 2) == 0);
+        CHECK(fire_os_buf_free(b) == 0);
+    }
+}
+
 static void test_bytebuf(void) {
+    /* new and used buffers, up to and above the size that is kept for the next one */
+    static const uint64_t lengths[] = {0, 1, 24, 65535, 65536, 65537, 300000};
+    for (int i = 0; i < 28; ++i) {
+        uint64_t n = lengths[i % 7]; int v = i & 1 ? 0 : 0x107;
+        FireByteBuf *b = v ? fire_os_buf_fill(n, (uint64_t)v) : fire_os_buf_alloc(n);
+        CHECK(fire_os_buf_len(b) == n && fire_os_buf_cap(b) >= n);
+        for (uint64_t k = 0; k < n; ++k) CHECK(fire_os_buf_get(b, k) == (uint64_t)(v & 255));
+        CHECK(fire_os_buf_free(b) == 0);
+    }
     CHECK(fire_os_buf_free(NULL) == 0);
     FireByteBuf *b = fire_os_buf_alloc(0);
     CHECK(fire_os_buf_len(b) == 0 && b->error == 0 && (fire_os_buf_cap(b) == 0 ? b->data == NULL : b->data != NULL));
@@ -249,8 +289,12 @@ static void test_io_and_stat(const char *root) {
     CHECK(fire_os_close(afd) == 0);
     CHECK(unlink(p_app) == 0);
 
-    /* >= 4096-byte path triggers heap allocation path in path_to_cstr */
-    char huge[4200];
+    /* The longest path a system takes has PATH_MAX - 1 bytes. */
+    char huge[4200], slashes[PATH_MAX];
+    memset(slashes, '/', sizeof(slashes));
+    FireBytes fb_longest = {(const uint8_t *)slashes, PATH_MAX - 1}, fb_longer = {(const uint8_t *)slashes, PATH_MAX};
+    CHECK(fire_os_close(expect_ok(fire_os_open(&fb_longest, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0))) == 0);
+    expect_err(fire_os_open(&fb_longer, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0), FIRE_OS_ERR_INVALID);
     memset(huge, 'a', sizeof(huge) - 1);
     huge[sizeof(huge) - 1] = '\0';
     FireBytes fb_huge = {(const uint8_t *)huge, sizeof(huge) - 1};
@@ -314,6 +358,17 @@ static void test_io_and_stat(const char *root) {
     expect_err(fire_os_read(999999, &mslice), FIRE_OS_ERR_INVALID);
     expect_err(fire_os_pread(0, &mslice, (uint64_t)INT64_MAX + 1), FIRE_OS_ERR_INVALID);
     CHECK(fire_os_fstatat(FIRE_OS_AT_FDCWD, &fb_file, &st_at, 99) == FIRE_OS_ERR_INVALID);
+
+    /* faccessat: a file of mode 0644, a link to it, a directory, and the bits that belong to others */
+    const uint64_t rw = FIRE_ACCESS_READ | FIRE_ACCESS_WRITE, x = FIRE_ACCESS_EXECUTE;
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, rw) == 0 && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, 0) == 0);
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, x) == FIRE_OS_ERR_DENIED);
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_sym, x) == FIRE_OS_ERR_DENIED && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_sym, rw) == 0);
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_sub, x) == 0);
+    CHECK(fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_huge, x) == FIRE_OS_ERR_INVALID && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, 8) == FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_faccessat(1ULL << 40, &fb_file, x) == FIRE_OS_ERR_INVALID);
+    CHECK(chmod(p_file, 0010) == 0 && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, x) == (geteuid() ? FIRE_OS_ERR_DENIED : 0));
+    CHECK(chmod(p_file, 0100) == 0 && fire_os_faccessat(FIRE_OS_AT_FDCWD, &fb_file, x) == 0 && chmod(p_file, 0644) == 0);
 
     if (geteuid() != 0) {
         FireBytes fb_den = cbytes(p_denied);
@@ -389,10 +444,11 @@ static void *thread_worker(void *p) {
     FireByteBuf *scratch = fire_os_buf_alloc(64);
     for (int iter = 0; iter < 50; ++iter) {
         uint64_t dh = expect_ok(fire_os_opendir(&fb_root));
-        uint64_t dfd = expect_ok(fire_os_dirfd(dh));
+        uint64_t dfd = expect_ok(fire_os_dirfd(dh)), seen = 0;
         for (;;) {
             uint64_t tag = expect_ok(fire_os_readdir(dh, name));
             if (tag == 0) break;
+            if (name->data[0] != '.' || (name->len > 1 && (name->data[1] != '.' || name->len > 2))) ++seen;
             FireStat st;
             FireBytes nb = {name->data, name->len};
             CHECK(fire_os_fstatat(dfd, &nb, &st, FIRE_AT_SYMLINK_NOFOLLOW) == 0);
@@ -406,6 +462,12 @@ static void *thread_worker(void *p) {
             }
         }
         CHECK(fire_os_closedir(dh) == 0);
+        /* The same without a handle. On macOS a stream belongs to the descriptor then, whose number another thread
+           may have used for a file a moment ago and will use again. */
+        uint64_t raw = expect_ok(fire_os_open(&fb_root, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0));
+        FireByteBuf *names = fire_os_buf_alloc(0);
+        CHECK(expect_ok(fire_os_dir_readnames(raw, names)) == seen && seen > 0);
+        CHECK(fire_os_buf_free(names) == 0 && fire_os_close(raw) == 0);
     }
     CHECK(fire_os_buf_free(name) == 0);
     CHECK(fire_os_buf_free(scratch) == 0);
@@ -421,6 +483,48 @@ static void test_threads(const char *root) {
         CHECK(pthread_create(&th[i], NULL, thread_worker, &args[i]) == 0);
     }
     for (int i = 0; i < N; ++i) CHECK(pthread_join(th[i], NULL) == 0);
+}
+
+/* Streams on many threads at once: each handle works only until its closedir, and
+   only closedir may release the descriptor, whichever thread reuses the number. */
+static void *stream_worker(void *arg) {
+    FireBytes path = cbytes(arg);
+    FireByteBuf *name = fire_os_buf_alloc(0);
+    uint64_t stale = 0;
+    for (int round = 0; round < 2000; ++round) {
+        uint64_t handle;
+        if (round % 2) {
+            handle = expect_ok(fire_os_opendir(&path));
+        } else {
+            uint64_t fd = expect_ok(fire_os_open(&path, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0));
+            handle = expect_ok(fire_os_fdopendir(fd));
+            expect_err(fire_os_fdopendir(fd), FIRE_OS_ERR_INVALID);
+            CHECK(expect_ok(fire_os_dirfd(handle)) == fd);
+        }
+        CHECK(handle != 0 && handle != stale);
+        CHECK(fire_os_close(expect_ok(fire_os_dirfd(handle))) == FIRE_OS_ERR_INVALID);
+        CHECK(expect_ok(fire_os_readdir(handle, name)) != 0);
+        CHECK(fire_os_closedir(handle) == 0);
+        CHECK(fire_os_closedir(handle) == FIRE_OS_ERR_INVALID);
+        expect_err(fire_os_readdir(handle, name), FIRE_OS_ERR_INVALID);
+        expect_err(fire_os_readdir(handle + (UINT64_C(1) << 40), name), FIRE_OS_ERR_INVALID);
+        stale = handle;
+    }
+    CHECK(fire_os_buf_free(name) == 0); /* the thread's pool keeps it for the next thread */
+    return NULL;
+}
+
+static void test_streams(char *root) {
+    enum { N = 8 };
+    pthread_t th[N];
+    for (int i = 0; i < N; ++i) CHECK(pthread_create(&th[i], NULL, stream_worker, root) == 0);
+    for (int i = 0; i < N; ++i) CHECK(pthread_join(th[i], NULL) == 0);
+    FireByteBuf *name = fire_os_buf_alloc(0);
+    expect_err(fire_os_readdir(0, name), FIRE_OS_ERR_INVALID);
+    expect_err(fire_os_readdir(UINT64_MAX, name), FIRE_OS_ERR_INVALID);
+    expect_err(fire_os_readdir((UINT64_C(1) << 32) | 2147483647, name), FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_closedir(1) == FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_buf_free(name) == 0);
 }
 
 static void cleanup_dir(const char *root) {
@@ -532,7 +636,34 @@ static void test_float_parse_parity(void) {
     }
 }
 
+/* Names of 1 to 205 bytes, some that begin with dots, and with bytes next to 0 and to the top bit. */
+static void many_name(char *out, size_t size, const char *dir, int i) {
+    static const char *const start[] = {"", ".", "..", "..."};
+#ifdef __APPLE__
+    static const char fill[] = "\x01n.\x7f"; /* APFS takes only UTF-8 */
+#else
+    static const char fill[] = "\x01\x80\xff\x7f";
+#endif
+    char tail[200]; int n = i % 200;
+    for (int k = 0; k < n; ++k) tail[k] = fill[(k + i / 200) % 4];
+    if (i < 26) snprintf(out, size, "%s/%c%s", dir, 'a' + i, i % 2 ? "x" : "");
+    else snprintf(out, size, "%s/%s%03d%.*s", dir, start[i % 4], i, n, tail);
+}
+
 static void test_wave3a_os(const char *root) {
+    /* now: seconds since the epoch */
+    uint64_t before = (uint64_t)time(NULL), now = fire_os_now();
+    CHECK(now >= before && now <= (uint64_t)time(NULL));
+
+    /* environ: every NAME=value with its NUL, after what the buffer already holds */
+    CHECK(setenv("FIRE_OS_TEST", "one two", 1) == 0);
+    FireByteBuf *env = fire_os_buf_push(fire_os_buf_alloc(0), 'x');
+    uint64_t vars = fire_os_environ(env), nuls = 0;
+    for (uint64_t k = 0; k < env->len; ++k) nuls += env->data[k] == 0;
+    CHECK(vars > 0 && nuls == vars && env->data[0] == 'x' && env->data[env->len - 1] == 0);
+    CHECK(memmem(env->data, env->len, "\0FIRE_OS_TEST=one two", 22) != NULL || strcmp((char *)env->data + 1, "FIRE_OS_TEST=one two") == 0);
+    fire_os_buf_free(env);
+
     /* getcwd */
     FireByteBuf *cwd = fire_os_buf_alloc(4);
     CHECK(fire_os_getcwd(cwd) == 0 && cwd->len > 0 && cwd->data[0] == '/');
@@ -648,13 +779,12 @@ static void test_wave3a_os(const char *root) {
     uint64_t kfd = expect_ok(fire_os_open(&fb_st, FIRE_O_WRONLY | FIRE_O_CREAT | FIRE_O_TRUNC, 0644));
     CHECK(fchmod((int)kfd, 01755) == 0 && fire_os_close(kfd) == 0);
 
-    uint64_t dh = expect_ok(fire_os_opendir(&fb_root));
-    uint64_t inner = expect_ok(fire_os_dirfd(dh));
+    uint64_t inner = expect_ok(fire_os_open(&fb_root, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0));
     FireByteBuf *bulk = fire_os_buf_alloc(0);
     uint64_t total = 0;
     int seen_map = 0, seen_empty = 0, seen_sparse = 0, seen_fifo = 0, seen_sub = 0, seen_sym = 0, seen_sticky = 0;
     for (;;) {
-        uint64_t cnt = expect_ok(fire_os_dir_readbulk(dh, bulk));
+        uint64_t cnt = expect_ok(fire_os_dir_readbulk(inner, bulk));
         if (cnt == 0) break;
         CHECK(cnt <= bulk->len / 64);
         uint64_t off = 0;
@@ -666,10 +796,17 @@ static void test_wave3a_os(const char *root) {
             CHECK(off + 64 + pad <= bulk->len);
             const uint8_t *nm = bulk->data + off + 64;
             for (uint64_t z = nlen; z < pad; ++z) CHECK(nm[z] == 0);
-            if (!(nlen == 1 && nm[0] == '.') && !(nlen == 2 && nm[0] == '.' && nm[1] == '.')) {
+            CHECK(!(nlen == 1 && nm[0] == '.') && !(nlen == 2 && nm[0] == '.' && nm[1] == '.'));
+            {
                 FireBytes nb = {nm, nlen};
                 FireStat st;
                 CHECK(fire_os_fstatat(inner, &nb, &st, FIRE_AT_SYMLINK_NOFOLLOW) == 0);
+                if (st.kind == FIRE_DT_DIR) { /* the number of entries plus 1 as its size, if the system says it */
+                    uint64_t sfd = expect_ok(fire_os_openat(inner, &nb, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0));
+                    FireByteBuf *in = fire_os_buf_alloc(0); st.nlink = 0;
+                    st.size = hdr[5] ? 1 + expect_ok(fire_os_dir_readnames(sfd, in)) : 0;
+                    CHECK(fire_os_close(sfd) == 0 && fire_os_buf_free(in) == 0);
+                }
                 if (hdr[0] != st.kind || hdr[1] != st.mode || hdr[2] != st.nlink || hdr[3] != st.dev ||
                     hdr[4] != st.ino || hdr[5] != st.size || hdr[6] != st.blocks) {
                     fprintf(stderr, "MISMATCH %.*s: bulk={%llu,%#llx,%llu,%llu,%llu,%llu,%llu} stat={%llu,%#llx,%llu,%llu,%llu,%llu,%llu}\n",
@@ -694,11 +831,95 @@ static void test_wave3a_os(const char *root) {
         CHECK(off == bulk->len);
     }
     CHECK(total >= 7 && seen_map && seen_empty && seen_sparse && seen_fifo && seen_sub && seen_sym && seen_sticky);
-    expect_err(fire_os_dir_readbulk(dh, NULL), FIRE_OS_ERR_INVALID);
-    CHECK(fire_os_closedir(dh) == 0);
-    expect_err(fire_os_dir_readbulk(dh, bulk), FIRE_OS_ERR_INVALID);
+    expect_err(fire_os_dir_readbulk(inner, NULL), FIRE_OS_ERR_INVALID);
+    CHECK(fire_os_close(inner) == 0);
+    expect_err(fire_os_dir_readbulk(inner, bulk), FIRE_OS_ERR_INVALID);
+
+    /* dir_readnames: the same entries with their d_type, all in one call, after what the buffer already holds */
+    char p_many[512], p_one[800]; FireBytes fb_dot = cbytes(".");
+    join_path(p_many, sizeof(p_many), root, "many");
+    CHECK(mkdir(p_many, 0755) == 0);
+    for (int i = 0; i < 700; ++i) {
+        many_name(p_one, sizeof(p_one), p_many, i);
+        FireBytes fb_one = cbytes(p_one);
+        CHECK(fire_os_close(expect_ok(fire_os_open(&fb_one, FIRE_O_WRONLY | FIRE_O_CREAT, 0644))) == 0);
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        FireBytes fb_dir = cbytes(pass ? p_many : root);
+        uint64_t nfd = expect_ok(fire_os_open(&fb_dir, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0)), off = 8;
+        CHECK(fire_os_buf_trunc(bulk, 0) == bulk && fire_os_buf_push64(bulk, 42) == bulk);
+        uint64_t cnt = expect_ok(fire_os_dir_readnames(nfd, bulk)), first;
+        CHECK(cnt == (pass ? 700 : total + 1) && fire_os_buf_get64(bulk, 0) == 42 && bulk->len > (pass ? 65536 : 8));
+        for (uint64_t i = 0; i < cnt; ++i) {
+            uint64_t head; CHECK(off + 16 <= bulk->len); memcpy(&head, bulk->data + off, 8);
+            uint64_t nlen = head >> 8, pad = (nlen + 7ULL) & ~7ULL;
+            CHECK(nlen > 0 && off + 8 + pad <= bulk->len);
+            for (uint64_t z = nlen; z < pad; ++z) CHECK(bulk->data[off + 8 + z] == 0);
+            FireBytes nb = {bulk->data + off + 8, nlen}; FireStat st;
+            CHECK(!(nlen == 1 && nb.ptr[0] == '.') && !(nlen == 2 && nb.ptr[0] == '.' && nb.ptr[1] == '.'));
+            CHECK(fire_os_fstatat(nfd, &nb, &st, FIRE_AT_SYMLINK_NOFOLLOW) == 0);
+            CHECK((head & 255) == st.kind || (head & 255) == FIRE_DT_UNKNOWN);
+            off += 8 + pad;
+        }
+        CHECK(off == bulk->len);
+        /* the descriptor is at its end and still open */
+        CHECK(expect_ok(fire_os_dir_readnames(nfd, bulk)) == 0 && bulk->len == off);
+        first = expect_ok(fire_os_openat(nfd, &fb_dot, FIRE_O_RDONLY | FIRE_O_DIRECTORY, 0));
+        CHECK(fire_os_close(first) == 0 && fire_os_close(nfd) == 0);
+        expect_err(fire_os_dir_readnames(nfd, bulk), FIRE_OS_ERR_INVALID);
+        expect_err(fire_os_dir_readnames(nfd, NULL), FIRE_OS_ERR_INVALID);
+        CHECK(fire_os_buf_push(bulk, 1) == bulk);
+        expect_err(fire_os_dir_readnames(nfd, bulk), FIRE_OS_ERR_INVALID);
+    }
+    for (int i = 0; i < 700; ++i) {
+        many_name(p_one, sizeof(p_one), p_many, i);
+        CHECK(unlink(p_one) == 0);
+    }
+    CHECK(rmdir(p_many) == 0);
     CHECK(fire_os_buf_free(bulk) == 0);
     CHECK(unlink(p_map) == 0 && unlink(p_empty) == 0 && unlink(p_sparse) == 0 && unlink(p_fifo) == 0 && unlink(p_sticky) == 0);
+}
+
+/* A command with its NUL. */
+#define CMD(s) (&(FireBytes){(const uint8_t *)(s), sizeof(s)})
+static void test_proc(const char *root) {
+    enum { INVALID = FIRE_OS_ERR_INVALID };
+    CHECK(expect_ok(fire_os_system(CMD("exit 7"))) == 7 * 256 && expect_ok(fire_os_system(CMD(""))) == 0);
+    CHECK(expect_ok(fire_os_system(CMD("kill -TERM $$"))) == SIGTERM);
+    FireBytes cut = cbytes("exit 7"), none = {NULL, 0};
+    expect_err(fire_os_system(&cut), INVALID); expect_err(fire_os_system(&none), INVALID); expect_err(fire_os_system(NULL), INVALID);
+    expect_err(fire_os_popen(&cut, 0), INVALID); expect_err(fire_os_popen(NULL, 1), INVALID); expect_err(fire_os_popen(CMD("true"), 2), INVALID);
+
+    /* The low half of a handle is a descriptor that nothing but pclose closes. */
+    uint64_t in = expect_ok(fire_os_popen(CMD("printf abc; exit 2"), 0)), fd = in & 0xffffffffU, dir_fd;
+    CHECK(in >> 32 != 0 && fd > 2 && fire_os_close(fd) == INVALID && fire_os_closedir(in) == INVALID);
+    uint8_t got[8]; FireMutBytes dst = {got, sizeof got}; uint64_t n = 0;
+    while ((n = expect_ok(fire_os_read(fd, &dst))) != 0) CHECK(n == 3 && !memcmp(got, "abc", 3));
+    expect_err(fire_os_pclose(in + (1ULL << 32)), INVALID); expect_err(fire_os_pclose(fd), INVALID); expect_err(fire_os_pclose(UINT64_MAX), INVALID);
+    CHECK(expect_ok(fire_os_pclose(in)) == 2 * 256);
+    expect_err(fire_os_pclose(in), INVALID);
+
+    /* A directory in the same slot has another generation, and neither kind of handle works for the other. */
+    FireBytes where = cbytes(root), text = cbytes("some text\n");
+    uint64_t dir = expect_ok(fire_os_opendir(&where));
+    CHECK((dir_fd = expect_ok(fire_os_dirfd(dir))) == fd && dir != in);
+    expect_err(fire_os_pclose(dir), INVALID); expect_err(fire_os_pipe_write(dir, &text), INVALID); expect_err(fire_os_dirfd(in), INVALID);
+    CHECK(fire_os_closedir(dir) == 0);
+
+    /* No command gets the pipe of another one, or this one would wait for as long as sleep does. */
+    char cmd[200]; snprintf(cmd, sizeof cmd, "cat > %s/piped", root);
+    uint64_t out = expect_ok(fire_os_popen(&(FireBytes){(uint8_t *)cmd, sizeof cmd}, 1));
+    struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
+    CHECK(expect_ok(fire_os_system(CMD("sleep 20 > /dev/null 2>&1 &"))) == 0);
+    CHECK(expect_ok(fire_os_pipe_write(out, &text)) == text.len && expect_ok(fire_os_pclose(out)) == 0);
+    clock_gettime(CLOCK_MONOTONIC, &t1); CHECK(t1.tv_sec - t0.tv_sec < 15);
+    struct stat st; snprintf(cmd, sizeof cmd, "%s/piped", root); CHECK(stat(cmd, &st) == 0 && (uint64_t)st.st_size == text.len && unlink(cmd) == 0);
+
+    /* Without a reader there is an error, and the signal is as before. */
+    uint64_t gone = expect_ok(fire_os_popen(CMD("exit 1"), 1)), err = 0;
+    while (!err) unwrap_pair(fire_os_pipe_write(gone, &text), &err);
+    CHECK(err == FIRE_OS_ERR_FAILURE && expect_ok(fire_os_pclose(gone)) == 256);
+    CHECK(signal(SIGPIPE, SIG_DFL) == SIG_DFL);
 }
 
 int main(void) {
@@ -707,6 +928,7 @@ int main(void) {
     CHECK(root != NULL);
 
     test_cli();
+    test_bytebuf_large();
     test_bytebuf();
     test_float();
     test_float_parse_parity();
@@ -714,6 +936,8 @@ int main(void) {
     test_dir(root);
     test_wave3a_os(root);
     test_threads(root);
+    test_streams(root);
+    test_proc(root);
     cleanup_dir(root);
 
     printf("check_os_runtime: all tests passed\n");

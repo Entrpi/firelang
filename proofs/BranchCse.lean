@@ -6,6 +6,7 @@ import Lean.Util.CollectAxioms
 --   Part A: Remembered words, addresses and products in branches and on the way back, width checks, x11 scratch ordering (bootstrap/loop.fire)
 --   Part B: Slice handle pinning under in-place mutation vs swap/realloc (bootstrap/xloop.fire)
 --   Part C: Pure single-use helper inlining without binder capture (bootstrap/fold.fire)
+--   Part D: Cached facts across conditional code, reserved registers, field-load hoisting (bootstrap/loop.fire)
 set_option autoImplicit false
 set_option warningAsError true
 
@@ -330,6 +331,91 @@ theorem floatD_clobber_d0_unsound :
     rsBad 0 + rsBad 1 ≠ rs 0 + (-14) := by
   decide
 
+/-! ## Part D: What a cached fact may outlive (bootstrap/loop.fire `lMt`, `lTx`/285, `lIl`, `lQf`) -/
+
+abbrev Regs := Nat → Nat
+-- A cache maps a slot to the value its register is claimed to hold.
+abbrev Facts := Nat → Option Nat
+
+def Holds (rf : Regs) (c : Facts) : Prop := ∀ r v, c r = some v → rf r = v
+
+-- `lMt`: keep a fact only if it is the same before and after code that may have been skipped.
+def meetFacts (before after : Facts) : Facts := fun r => if before r = after r then after r else none
+
+theorem meet_sound_on_both_paths (skipped ran : Regs) (before after : Facts)
+    (h1 : Holds skipped before) (h2 : Holds ran after) :
+    Holds skipped (meetFacts before after) ∧ Holds ran (meetFacts before after) := by
+  constructor <;> intro r v hv <;> unfold meetFacts at hv <;> split at hv
+  · next he => exact h1 r v (he ▸ hv)
+  · cases hv
+  · exact h2 r v hv
+  · cases hv
+
+-- Restoring the facts from before is wrong on the path that ran the code: it took register 19.
+theorem restore_after_conditional_unsound :
+    ∃ (skipped ran : Regs) (before after : Facts),
+      Holds skipped before ∧ Holds ran after ∧ ¬ Holds ran before := by
+  refine ⟨fun _ => 1, fun _ => 2, fun r => if r = 19 then some 1 else none,
+    fun r => if r = 19 then some 2 else none, ?_, ?_, ?_⟩
+  · intro r v h; dsimp only at h; split at h <;> simp_all
+  · intro r v h; dsimp only at h; split at h <;> simp_all
+  · intro h; exact absurd (h 19 1 rfl) (by decide)
+
+def setReg (rf : Regs) (r v : Nat) : Regs := fun k => if k = r then v else rf k
+
+-- A register handed out as a value is taken again only if it is not reserved.
+theorem reserved_value_survives (rf : Regs) (reserved : List Nat) (live r v : Nat)
+    (hl : live ∈ reserved) (hr : r ∉ reserved) : setReg rf r v live = rf live := by
+  have hne : live ≠ r := fun h => hr (h ▸ hl)
+  simp [setReg, hne]
+
+-- "No cache entry names it" does not mean "free": the entry was dropped, the value is still read.
+theorem dropped_entry_is_not_free_unsound :
+    ∃ (rf : Regs) (c : Facts) (live v : Nat), c live = none ∧ setReg rf live v live ≠ rf live :=
+  ⟨fun _ => 7, fun _ => none, 19, 10, rfl, by decide⟩
+
+-- `lQf`, in 8-byte words: field k of record p never overlaps field k' of record q.
+theorem distinct_fields_disjoint (p q m k k' : Nat) (hk : k < m) (hk' : k' < m) (hne : k ≠ k') :
+    p * m + k ≠ q * m + k' := by
+  intro h
+  have h2 := congrArg (· % m) h
+  simp only [Nat.mul_add_mod_self_right, Nat.mod_eq_of_lt hk, Nat.mod_eq_of_lt hk'] at h2
+  exact hne h2
+
+-- With wrapping arithmetic the stride must divide the address space.
+theorem distinct_fields_disjoint_wrapping (p q m k k' N : Nat) (hd : m ∣ N)
+    (hk : k < m) (hk' : k' < m) (hne : k ≠ k') :
+    (p * m + k) % N ≠ (q * m + k') % N := by
+  intro h
+  have h2 := congrArg (· % m) h
+  simp only [Nat.mod_mod_of_dvd _ hd, Nat.mul_add_mod_self_right, Nat.mod_eq_of_lt hk,
+    Nat.mod_eq_of_lt hk'] at h2
+  exact hne h2
+
+theorem wrapping_stride_aliases_unsound :
+    ∃ p q k k' : Nat, k < 7 ∧ k' < 7 ∧ k ≠ k' ∧ (p * 7 + k) % 16 = (q * 7 + k') % 16 :=
+  ⟨7, 0, 0, 1, by decide⟩
+
+theorem different_strides_alias_unsound :
+    ∃ p q k k' : Nat, k < 2 ∧ k' < 3 ∧ k ≠ k' ∧ p * 2 + k = q * 3 + k' :=
+  ⟨1, 0, 0, 2, by decide⟩
+
+-- `lIl`: a load moved in front of a loop runs only if the loop's own guard passes.
+def runLoop (load : Option Nat) (guard : Bool) : Option Nat := if guard then load else some 0
+def hoistGuarded (load : Option Nat) (guard : Bool) : Option Nat :=
+  let early := if guard then load else some 0
+  early.bind fun v => if guard then some v else some 0
+def hoistUnguarded (load : Option Nat) (guard : Bool) : Option Nat :=
+  load.bind fun v => if guard then some v else some 0
+
+theorem hoist_after_guard_sound (load : Option Nat) (guard : Bool) :
+    hoistGuarded load guard = runLoop load guard := by
+  cases guard <;> cases load <;> rfl
+
+theorem hoist_before_guard_unsound :
+    ∃ (load : Option Nat) (guard : Bool), hoistUnguarded load guard ≠ runLoop load guard :=
+  ⟨none, false, by decide⟩
+
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``branch_meet_valid,
@@ -343,7 +429,17 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``inline_pure_no_capture_sound,
     ``inline_resubst_capture_unsound,
     ``floatD_preserves_live_sound,
-    ``floatD_clobber_d0_unsound
+    ``floatD_clobber_d0_unsound,
+    ``meet_sound_on_both_paths,
+    ``restore_after_conditional_unsound,
+    ``reserved_value_survives,
+    ``dropped_entry_is_not_free_unsound,
+    ``distinct_fields_disjoint,
+    ``distinct_fields_disjoint_wrapping,
+    ``wrapping_stride_aliases_unsound,
+    ``different_strides_alias_unsound,
+    ``hoist_after_guard_sound,
+    ``hoist_before_guard_unsound
   ]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"

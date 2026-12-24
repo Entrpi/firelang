@@ -5,6 +5,8 @@ s[i] : u64 -- byte i, which must be proved to be inside; at(s, i) needs no proof
 s[i..j] : Bytes -- the part from i up to j; s[i..] goes to the end. Bind it with let or pass it on
 lit("text") : Bytes -- the same as "text"
 byteGet64(s, i) : u64 -- the 8 bytes from byte i on, lowest first; also byteGet32
+byteCount(s, i, j, x) : u64 -- how many of the bytes from i up to j are x
+byteEqMask(s, i, x) : u64 -- bit k is set if byte i + k is x, for 64 bytes from i on; byteLtMask: if it is less than x
 # ByteBuf: a buffer that grows. It has one owner: a function that takes it returns the changed one
 byteBuf(n) : ByteBuf -- a new buffer of n zero bytes; byteBuf(0) is empty
 push(b, x) : ByteBuf -- with the byte x added

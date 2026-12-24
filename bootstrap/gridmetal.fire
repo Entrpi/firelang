@@ -1,6 +1,6 @@
 -- Lower the checked recurrence, not the input source text. Metal uses
 -- unsigned arithmetic and the same parameter order and per-cell bounds.
-def grME(e):=let a:=ce(e);if a=1 then(let n:=smN(a5(e));a2("u"))else if a=5 then(let i:=lRf(e);a2(if i=0 then"d"else if i=1 then"u"else if i=2 then"l"else if i=3 then"x"else"y"))else let c:=smC(40);let b:=grME(e2(e));let d:=a2(if a=8 then"?"else if a=21 then"&&"else paSy(a));let f:=grME(e3(e));let g:=if a!=8 then 0 else(let g:=smC(58);grME(e4(e)));smC(41)
+def grME(e):=let a:=ce(e);if a=1 then(let n:=smN(a5(e));a2("u"))else if a=5 then(let i:=qG(e);a2(if i=0 then"d"else if i=1 then"u"else if i=2 then"l"else if i=3 then"x"else"y"))else let c:=smC(40);let b:=grME(e2(e));let d:=a2(if a=8 then"?"else if a=21 then"&&"else paSy(a));let f:=grME(e3(e));let g:=if a!=8 then 0 else(let g:=smC(58);grME(e4(e)));smC(41)
 -- One SIMD group per pair. Lane t computes W columns of row tick-t;
 -- every lane participates in the shuffle, including pipeline fill/drain.
 -- Guard padded columns so the proof domain also holds for partial strips.

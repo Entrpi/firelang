@@ -2,44 +2,21 @@
 -- Always leave callee-saved registers (x18..x30, v8..v15) untouched, guard
 -- every remaining count and parameter range before entering vector loops,
 -- never read past byteLen(buf), and fall into the Z3-proved scalar tail.
-
-def nbCb(at,target,cond):u64 :=
- patch(at,1409286144+(target-at)*32+cond)
-
-def nbCmpLt(e,xReg,boundReg):bool :=
- let op:=ce(e);
- (op=20&&nPr(e2(e),xReg)&&(boundReg=32||nPr(e3(e),boundReg))) ||
- (op=18&&nPr(e3(e),xReg)&&(boundReg=32||nPr(e2(e),boundReg)))
-
-def nbCmpLen(e,xReg,bufR):bool :=
- let op:=ce(e);
- let l:=e2(e);
- let r:=e3(e);
- (op=20&&nPr(l,xReg)&&ce(r)=81&&nPr(e2(r),bufR)) ||
- (op=18&&nPr(r,xReg)&&ce(l)=81&&nPr(e2(l),bufR))
-
-def nbGuardStop(g,iR,stopR,bufR):bool :=
- if stopR>=8 then nbCmpLen(g,iR,bufR)else nbCmpLt(g,iR,stopR) ||
- (ce(g)=22&&((nbCmpLt(e2(g),iR,stopR)&&nbCmpLen(e3(g),iR,bufR)) ||
-          (nbCmpLen(e2(g),iR,bufR)&&nbCmpLt(e3(g),iR,stopR))))
-
+def nbCb(a,b,c):=patch(a,1409286144+(b-a)%524288*32+c)
+def nbCmpLt(a,c,b):bool:=let d:=ce(a);(d=20&&qQ(e2(a),c)&&(b=32||qQ(e3(a),b)))||(d=18&&qQ(e3(a),c)&&(b=32||qQ(e2(a),b)))
+def nbCmpLen(a,d,e):bool:=let f:=ce(a);let b:=e2(a);let c:=e3(a);(f=20&&qQ(b,d)&&ce(c)=81&&qQ(e2(c),e))||(f=18&&qQ(c,d)&&ce(b)=81&&qQ(e2(b),e))
 def nbFt(p,ty,skip):u64 :=
  if p=0 then 32 else
  if e1(p)=ty&&e3(p)!=skip then e3(p)else nbFt(e2(p),ty,skip)
-
 def nbFs(p,arg,op,step,skip):u64 :=
  if p=0||arg=0 then 32 else
  let a:=e3(p);
  if a!=skip&&e1(p)=1&&neIS(arg,a,op,step)then a else nbFs(e2(p),e5(arg),op,step,skip)
-
-def nbMg(e,bufR,iR):bool :=
- ce(e)=82&&nPr(e2(e),bufR)&&nPr(ce(e2(e)+5),iR)
-
+def nbMg(a,b,c):bool:=ce(a)=82&&qQ(e2(a),b)&&qQ(e5(e2(a)),c)
 def nbShrnFound(iR):u64 :=
  let rb:=emit(3670016396);
  let cl:=emit(3670020492);
  emit(2337015808+iR*33)
-
 def nbEmitHit64(iR):u64 :=
  let b:=emit(252478497);
  let c:=emit(2657484844);
@@ -60,318 +37,24 @@ def nbEmitHit64(iR):u64 :=
  let p2:=patch(g,3036676108+(a-g)*32);
  let p3:=patch(j,3036676108+(a-j)*32);
  nbShrnFound(iR)
-
--- 1. Single-byte scan (buf: Bytes, i:u64, [stop:u64], target:u64).
-def nbFindLoop64(iR):u64 :=
- let a:=pc();
- let l0:=emit(2906655009);
- let l1:=emit(2906722595);
- let c0:=neQ(1847626752,1,1,0,1,1,0,0);
- let o0:=neO(1319115776,5,1,2);
- let o1:=neO(1319115776,6,3,4);
- let o2:=neO(1319115776,5,5,6);
- let um:=emit(1848682663);
- let mv:=emit(505807084);
- let b:=emit(0);
- let a0:=emit(2432762153);
- let a1:=emit(2432761856+iR*33);
- let s0:=emit(3506503944);
- let c:=emit(4043374879);
- let bk:=emCs(a);
- b
-
-def nbFindLoop16(iR):u64 :=
- let a:=pc();
- let f:=emit(4043325727);
- let b:=emit(0);
- let lq:=emit(1035993377);
- let cq:=emit(1847626785);
- let sq:=emit(252478497);
- let mq:=emit(2657484844);
- let c:=emit(0);
- let g:=emit(2432713001);
- let d:=emit(2432712704+iR*33);
- let h:=emit(3506454792);
- let e:=juT(a);
- let n:=alloc(2);
- let x:=put(n,b);
- let y:=put(n+1,c);
- n
-
-def nbEmitByteFind(bufR,iR,stopR,tR):bool :=
- let a:=emit(4043570207+tR*32);
- let sT:=emit(0);
- let q:=emit(2839554057+bufR*32);
- let b:=if stopR<8 then emit(3942645791+10*65536+stopR*32)else 0;
- let cs:=if stopR<8 then emit(2592079882+10*65536+3*4096+stopR*32)else 0;
- let r:=emit(3942645768+iR*65536+10*32);
- let s:=emit(0);
- let c:=emit(4043325727);
- let t:=emit(0);
- let d:=emit(1308691456+tR*32);
- let u:=emit(2332033024+iR*65536+9*32+9);
- let e:=emit(4043374879);
- let f:=emit(0);
- let g:=nbFindLoop64(iR);
- let v:=nbCb(f,pc(),3);
- let w:=nbFindLoop16(iR);
- let h:=emit(0);
- let i:=pc();
- let j:=patch(g,3036676108+(i-g)*32);
- let k:=nbEmitHit64(iR);
- let l:=emit(0);
- let m:=pc();
- let n:=patch(e1(w),3036676108+(m-e1(w))*32);
- let o:=nbShrnFound(iR);
- let p:=pc();
- let p0:=nbCb(sT,p,8);
- let p1:=nbCb(s,p,9);
- let p2:=nbCb(t,p,3);
- let p3:=nbCb(ce(w),p,3);
- let p4:=jHr(h);
- let p5:=jHr(l);true
-
-def nbByteFind(d,e):bool :=
- let a:=e8(d);!(a!=3&&a!=4)&&
- let b:=nbFt(e2(d),9,32);b<8&&!lHs(e3(e),d)&&
- let c:=e4(e);
- let f:=if ce(c)=7 then c else 0;
- let br:=if f!=0 then e3(f)else c;ce(br)=8&&!lHs(e3(br),d)&&
- let g:=e2(br);
- let h:=e4(br);ce(g)=15&&ce(h)=6&&e7(h)=d&&
- let iR:=nbFs(e2(d),e2(h),10,1,32);iR<8&&neAK(e2(d),e2(h),iR,true)&&
- let cl:=e2(g);
- let cr:=e3(g);
- let j:=if nIs(cl)&&lRf(cl)!=iR&&lRf(cl)!=b then cl else if nIs(cr)&&lRf(cr)!=iR&&lRf(cr)!=b then cr else 0;j!=0&&
- let tR:=lRf(j);
- let ld:=if j=cl then cr else cl;
- let k:=if f=0 then nbMg(ld,b,iR)else(neIL(ld,f)&&nbMg(e2(f),b,iR));k&&tR<8&&
- let s0:=if a=3 then 31 else nbFt(e2(d),1,iR);
- let s1:=if s0=tR then nbFt(e2(d),1,if s0>iR then s0 else iR)else s0;
- let l:=if a=3 then 31 else if s1=tR||s1=iR then 32 else s1;!(a=4&&l>=8)&&nbGuardStop(e2(e),iR,l,b)&&nbEmitByteFind(b,iR,l,tR)
-
--- 2. Two-byte anchor scan (buf: Bytes, i:u64, stop:u64, delta:u64, b0:u64, b1:u64).
-def nbFind2Loop(iR):u64 :=
- let a:=pc();
- let d:=emit(2906655009);
- let e:=emit(2906722595);
- let f:=emit(2906670512);
- let g:=emit(2906738098);
- let ca:=neQ(1847626752,1,1,0,1,1,0,0);
- let cb:=neQ(1847626752,16,16,20,1,1,0,0);
- let ab:=neQ(1310727168,1,1,16,1,1,1,0);
- let o0:=neO(1319115776,5,1,2);
- let o1:=neO(1319115776,6,3,4);
- let o2:=neO(1319115776,5,5,6);
- let um:=emit(1848682663);
- let mv:=emit(505807084);
- let b:=emit(0);
- let ia:=emit(2432762153);
- let ib:=emit(2432762285);
- let ii:=emit(2432761856+iR*33);
- let sr:=emit(3506503944);
- let c:=emit(4043374879);
- let bk:=emCs(a);
- b
-
-def nbEmitByteFind2(bufR,iR,stopR,dR,b0R,b1R):bool :=
- let j:=emit(4043570207+b0R*32);
- let k:=emit(0);
- let l:=emit(4043570207+b1R*32);
- let m:=emit(0);
- let n:=emit(2839554057+bufR*32);
- let a:=emit(3942645771+dR*65536+10*32);
- let o:=emit(0);
- let b:=emit(3942645791+11*65536+stopR*32);
- let cs:=emit(2592079883+11*65536+3*4096+stopR*32);
- let p:=emit(3942645768+iR*65536+11*32);
- let q:=emit(0);
- let c:=emit(4043374879);
- let r:=emit(0);
- let d:=emit(1308691456+b0R*32);
- let e:=emit(1308691456+b1R*32+20);
- let pA:=emit(2332033024+iR*65536+9*32+9);
- let pB:=emit(2332033024+dR*65536+9*32+13);
- let f:=nbFind2Loop(iR);
- let g:=emit(0);
- let h:=pc();
- let ph:=patch(f,3036676108+(h-f)*32);
- let ex:=nbEmitHit64(iR);
- let i:=pc();
- let p0:=nbCb(k,i,8);
- let p1:=nbCb(m,i,8);
- let p2:=nbCb(o,i,9);
- let p3:=nbCb(q,i,9);
- let p4:=nbCb(r,i,3);
- let p5:=jHr(g);
- true
-
-def nbCmpRemDelta(e,bufR,iR,dR):bool :=
- let op:=ce(e);
- let l:=e2(e);
- let r:=e3(e);
- let a:=if op=20 then r else if op=18 then l else 0;
- let dv:=if op=20 then l else if op=18 then r else 0;a!=0&&nPr(dv,dR)&&ce(a)=11 &&
-  ce(e2(a))=81&&nPr(ce(e2(a)+2),bufR) &&
-  nPr(e3(a),iR)
-
-def nbFS(g,iR):u64 :=
- let op:=ce(g);
- if op=22 then(
-  let l:=nbFS(e2(g),iR);
-  if l!=32 then l else nbFS(e3(g),iR))else
- if op=20&&nPr(e2(g),iR)&&nIs(e3(g))then lRf(e3(g))else if op=18&&nPr(e3(g),iR)&&nIs(e2(g))then lRf(e2(g))else 32
-
+-- 1. Byte scans matched by xbFd: byteFind (m=1), byteFindEither (2) and
+-- byteFind2 (3). v0 and v20 hold the wanted bytes, x9 the address, x13 = x9 +
+-- delta, x8 the number of positions left. v21 holds the mask of a masked byteFind2.
+-- Hit bytes of four vectors in v1..v4 (a=0) or of one in v4 (a=3).
+def nbFindCmp(m,a):=let b:=if a=0 then qA(2906655009,2906722595)else emit(1035993380);let c:=if m!=3 then 0 else if a=0 then qA(2906670512,2906738098)else emit(1035993523);let f:=if ce(12)=0 then 0 else neQ(1319115776,1,1,21,1,1,0,a)+neQ(1319115776,16,16,21,1,1,0,a);let d:=if m=1 then 0 else neQ(1847626752,16,if m=2 then 1 else 16,20,1,1,0,a);let e:=neQ(1847626752,1,1,0,1,1,0,a);if m=1 then 0 else neQ(if m=2 then 1319115776 else 1310727168,1,1,16,1,1,1,a)
+def nbFindAdv(m,i,n):=let a:=2432696320+n*1024;let b:=qA(a+9*33,a+i*33);let c:=if m=3 then emit(a+13*33)else 0;emit(3506438408+n*1024)
+def nbTo(a,b,c):=if a=0 then 0 else nbCb(a,b,c)
+-- Scan the x8 positions at x9 and move index a to the hit or to the unread
+-- tail (fewer than 16). With R the function returns the index of a hit, so
+-- return here. If slice h (32 in system code) has 16 bytes that end where the
+-- tail ends, test those, shift out the ones before index a and leave no tail.
+def nbFindCore(h,m,a,R:bool):=let x:=qA(4043374879,0);let L:=pc();let y:=nbFindCmp(m,0);let A:=neO(1319115776,5,1,2);let B:=neO(1319115776,6,3,4);let C:=neO(1319115776,5,5,6);let g:=qB(1848682663,505807084,0);let E:=nbFindAdv(m,a,64);let G:=nbCb(qA(4043374879,0),L,2);let H:=pc();let I:=nbCb(x,H,3);let z:=qA(4043325727,0);let K:=nbFindCmp(m,3);let i:=qB(252478596,2657484940,0);let N:=nbFindAdv(m,a,16);let O:=juT(H);let P:=patch(g,3036676108+(pc()-g)*32);let S:=nbEmitHit64(a);let j:=emit(0);let T:=pc();let Q:=patch(i,3036676108+(T-i)*32);let V:=nbShrnFound(a);let W:=jHr(j);let X:=if R then qA(2852127712+a*65536,3596551104)else emit(0);let Y:=nbCb(z,pc(),3);let Z:=if h>7 then 0 else(let k:=qB(0,2332557609,3506454825)-2;let l:=if m=3 then qA(2332557741,3506454957)else 0;let n:=qB(4181721100+h*32,3943432511,0);let o:=nbFindCmp(m,3);let p:=qE(252478596,2657484940,3406302187,2597004684,0);let q:=patch(p,3036676108+(T-p)%524288*32);let r:=emit(2332557312+a*33);let s:=patch(k,3019898888+(pc()-k)*32);nbCb(n,pc(),3));if R then 0 else jHr(X)
+def nbEmitFind(m,h,a,b,e,f,d,R:bool):bool:=let v:=qA(4043570207+e*32,0);let w:=if f<8 then qA(4043570207+f*32,0)else 0;let p:=emit(2839554057+h*32);let x:=if m=3 then qA(3942645770+d*65536+10*32,0)else 0;let q:=if b<8 then qA(3942645791+10*65536+b*32,2592079882+10*65536+3*4096+b*32)else 0;let y:=qA(3942645768+a*65536+10*32,0);let t:=emit(1308691456+e*32);let u:=if f<8 then emit(1308691476+f*32)else 0;let M:=ce(12);let z:=if M=0 then 0 else emit(1325458453+M/32*65536+M%32*32);let A:=emit(2332033024+a*65536+9*32+9);let B:=if m=3 then emit(2332033024+d*65536+9*32+13)else 0;let C:=nbFindCore(h,m,a,R);let c:=pc();let D:=nbTo(v,c,8)+nbTo(w,c,8)+nbTo(x,c,9)+nbTo(y,c,9);true
+def nbCmpRemDelta(c,f,g,h):bool:=let b:=ce(c);let d:=e2(c);let e:=e3(c);let a:=if b=20 then e else if b=18 then d else 0;let i:=if b=20 then d else if b=18 then e else 0;a!=0&&qQ(i,h)&&ce(a)=11&&ce(e2(a))=81&&qQ(e2(e2(a)),f)&&qQ(e3(a),g)
 def nbHD(g,bufR,iR,dR):bool :=
  if ce(g)=22 then nbHD(e2(g),bufR,iR,dR)||nbHD(e3(g),bufR,iR,dR)else nbCmpRemDelta(g,bufR,iR,dR)
-
 def nbGO(g,iR,stopR,bufR,dR):bool :=
  if ce(g)=22 then nbGO(e2(g),iR,stopR,bufR,dR)&&nbGO(e3(g),iR,stopR,bufR,dR)else nbCmpLt(g,iR,stopR)||nbCmpLen(g,iR,bufR)||nbCmpRemDelta(g,bufR,iR,dR)
-
-def xbOk(a):bool:=a<10&&a!=0&&a!=3&&a!=4&&a!=5
-def nbR(a,x:bool):bool:=if x then xbOk(a)else a<8
--- The six registers of a two-byte scan, or 0. x: for x86-64, whose vector loop is xbEF2.
-def nbFind2(d,e,x:bool):u64 :=
- if e8(d)!=6||lHs(e3(e),d)then 0 else
- let a:=nbFt(e2(d),9,32);
- let br:=e4(e);
- if!nbR(a,x)||ce(br)!=8||lHs(e3(br),d)then 0 else
- let b:=e4(br);
- if ce(b)!=6||e7(b)!=d then 0 else
- let iR:=nbFs(e2(d),e2(b),10,1,32);
- if!nbR(iR,x)||!neAK(e2(d),e2(b),iR,true)then 0 else
- let c:=e2(br);
- if ce(c)!=21 then 0 else
- let c0:=e2(c);
- let c1:=e3(c);
- if ce(c0)!=15||ce(c1)!=15 then 0 else
- let h:=if nIs(e2(c0))then e2(c0)else e3(c0);
- let i:=if h=e2(c0)then e3(c0)else e2(c0);
- let j:=if nIs(e2(c1))then e2(c1)else e3(c1);
- let k:=if j=e2(c1)then e3(c1)else e2(c1);
- if!nIs(h)||!nIs(j)then 0 else
- let l:=lRf(h);
- let m:=lRf(j);
- if!nbR(l,x)||!nbR(m,x)||l=m||l=iR||m=iR||l=a||m=a then 0 else
- if!nbMg(i,a,iR)||ce(k)!=82 then 0 else
- let n:=ce(e2(k)+5);
- if ce(n)!=10 then 0 else
- let dN:=if nPr(e2(n),iR)then e3(n)else if nPr(e3(n),iR)then e2(n)else 0;
- if dN=0||!nIs(dN)then 0 else
- let dR:=lRf(dN);
- if!nbR(dR,x)||dR=iR||dR=l||dR=m||dR=a then 0 else
- let g:=e2(e);
- let f:=nbFS(g,iR);
- if!nbR(f,x)||f=iR||f=dR||f=l||f=m||f=a then 0 else
- if!nbHD(g,a,iR,dR)||!nbGO(g,iR,f,a,dR)then 0 else
- let o:=alloc(6);
- let p:=jC(o,a,iR,f);
- let q:=jC(o+3,dR,l,m);o
-
--- 3. Two-byte either-of scan (buf: Bytes, i:u64, [stop:u64], b0:u64, b1:u64).
-def nbFindStopOther(p,iR,b0R,b1R):u64 :=
- if p=0 then 32 else
- let r:=e3(p);
- if e1(p)=1&&r!=iR&&r!=b0R&&r!=b1R then r else nbFindStopOther(e2(p),iR,b0R,b1R)
-
-def nbFindEitherLoop64(iR):u64 :=
- let a:=pc();
- let l0:=emit(2906655009);
- let l1:=emit(2906722595);
- let cb:=neQ(1847626752,16,1,20,1,1,0,0);
- let ca:=neQ(1847626752,1,1,0,1,1,0,0);
- let ob:=neQ(1319115776,1,1,16,1,1,1,0);
- let o0:=neO(1319115776,5,1,2);
- let o1:=neO(1319115776,6,3,4);
- let o2:=neO(1319115776,5,5,6);
- let um:=emit(1848682663);
- let mv:=emit(505807084);
- let b:=emit(0);
- let a0:=emit(2432762153);
- let a1:=emit(2432761856+iR*33);
- let s0:=emit(3506503944);
- let c:=emit(4043374879);
- let bk:=emCs(a);
- b
-
-def nbFindEitherLoop16(iR):u64 :=
- let a:=pc();
- let f:=emit(4043325727);
- let b:=emit(0);
- let lq:=emit(1035993377);
- let g:=emit(1847626752+20*65536+1*32+2);
- let h:=emit(1847626785);
- let oq:=emit(1319115776+2*65536+1*32+1);
- let sq:=emit(252478497);
- let mq:=emit(2657484844);
- let c:=emit(0);
- let i:=emit(2432713001);
- let d:=emit(2432712704+iR*33);
- let j:=emit(3506454792);
- let e:=juT(a);
- let n:=alloc(2);
- let x:=put(n,b);
- let y:=put(n+1,c);
- n
-
-def nbEmitByteFindEither(bufR,iR,stopR,b0R,b1R):bool :=
- let a:=emit(4043570207+b0R*32);
- let s:=emit(0);
- let b:=emit(4043570207+b1R*32);
- let t:=emit(0);
- let u:=emit(2839554057+bufR*32);
- let c:=if stopR<8 then emit(3942645791+10*65536+stopR*32)else 0;
- let cs:=if stopR<8 then emit(2592079882+10*65536+3*4096+stopR*32)else 0;
- let v:=emit(3942645768+iR*65536+10*32);
- let w:=emit(0);
- let d:=emit(4043325727);
- let x:=emit(0);
- let e:=emit(1308691456+b0R*32);
- let f:=emit(1308691456+b1R*32+20);
- let y:=emit(2332033024+iR*65536+9*32+9);
- let g:=emit(4043374879);
- let h:=emit(0);
- let i:=nbFindEitherLoop64(iR);
- let z:=nbCb(h,pc(),3);
- let a0:=nbFindEitherLoop16(iR);
- let j:=emit(0);
- let k:=pc();
- let l:=patch(i,3036676108+(k-i)*32);
- let m:=nbEmitHit64(iR);
- let n:=emit(0);
- let o:=pc();
- let p:=patch(e1(a0),3036676108+(o-e1(a0))*32);
- let q:=nbShrnFound(iR);
- let r:=pc();
- let p0:=nbCb(s,r,8);
- let p1:=nbCb(t,r,8);
- let p2:=nbCb(w,r,9);
- let p3:=nbCb(x,r,3);
- let p4:=nbCb(ce(a0),r,3);
- let p5:=jHr(j);
- let p6:=jHr(n);true
-
-def nbByteFindEither(d,e):bool :=
- let a:=e8(d);!(a!=4&&a!=5)&&
- let b:=nbFt(e2(d),9,32);b<8&&!lHs(e3(e),d)&&
- let c:=e4(e);
- let f:=if ce(c)=7 then c else 0;
- let br:=if f!=0 then e3(f)else c;ce(br)=8&&!lHs(e3(br),d)&&
- let g:=e2(br);
- let h:=e4(br);ce(g)=22&&ce(h)=6&&e7(h)=d&&
- let iR:=nbFs(e2(d),e2(h),10,1,32);iR<8&&neAK(e2(d),e2(h),iR,true)&&
- let c0:=e2(g);
- let c1:=e3(g);ce(c0)=15&&ce(c1)=15&&
- let l:=if nIs(e2(c0))then e2(c0)else e3(c0);
- let m:=if l=e2(c0)then e3(c0)else e2(c0);
- let n:=if nIs(e2(c1))then e2(c1)else e3(c1);
- let o:=if n=e2(c1)then e3(c1)else e2(c1);nIs(l)&&nIs(n)&&
- let p:=lRf(l);
- let q:=lRf(n);p<8&&q<8&&p!=q&&p!=iR&&q!=iR&&p!=b&&q!=b&&
- let i:=if f=0 then nbMg(m,b,iR)else(neIL(m,f)&&nbMg(e2(f),b,iR));
- let j:=if f=0 then nbMg(o,b,iR)else neIL(o,f);i&&j&&
- let k:=if a=4 then 31 else nbFindStopOther(e2(d),iR,p,q);!(a=5&&k>=8)&&nbGuardStop(e2(e),iR,k,b)&&nbEmitByteFindEither(b,iR,k,p,q)
-
 -- 4. Checked Bytes -> MutBytes bulk copy (src: Bytes, sOff, dst: MutBytes, dOff, n).
 def nbCopyLoops():u64 :=
  let j:=emit(4043374879);
@@ -403,7 +86,6 @@ def nbCopyLoops():u64 :=
  let sx:=emit(4177527148);
  let rx:=emit(3506446600);
  nbCb(p,pc(),3)
-
 def nbEmitByteCopy(srcR,sOffR,dstR,dOffR,nR):bool :=
  let h:=emit(2839554057+srcR*32);
  let a:=emit(3942645770+sOffR*65536+10*32);
@@ -430,39 +112,10 @@ def nbEmitByteCopy(srcR,sOffR,dstR,dOffR,nR):bool :=
  let p1:=nbCb(sD,g,9);
  let p2:=nbCb(s8,g,3);
  true
-
-def nbCA(p,arg,sOffR,dOffR,nR):bool :=
- if p=0 then arg=0 else arg!=0&&
- let r:=e3(p);
- let ok:=if r=sOffR||r=dOffR then neIS(arg,r,10,1)else if r=nR then neIS(arg,r,11,1)else nPr(arg,r);ok&&nbCA(e2(p),e5(arg),sOffR,dOffR,nR)
-
-def nbLG(e,sR,oR):bool :=ce(e)=20&&
- let l:=e2(e);
- let r:=e3(e);nPr(l,oR)&&(ce(r)=81||ce(r)=84)&&nPr(e2(r),sR)
-def nbCopyG(e,sR,sOff,dR,dOff,nR):bool :=
- if ce(e)=22 then nbCopyG(e2(e),sR,sOff,dR,dOff,nR)&&nbCopyG(e3(e),sR,sOff,dR,dOff,nR)else(ce(e)=15&&nPr(e2(e),nR)&&neCo(e3(e),0))||
- nbLG(e,sR,sOff)||nbLG(e,dR,dOff)
-def nbByteCopy(d,e):bool :=e8(d)=5&&
- let c:=nbFt(e2(d),9,32);
- let f:=nbFt(e2(d),10,32);c<8&&f<8&&!lHs(e3(e),d)&&
- let h:=e4(e);ce(h)=7&&
- let a:=e2(h);
- let b:=e3(h);
- let i:=if ce(b)=7 then e3(b)else b;
- let j:=if ce(a)=83 then a else if ce(b)=7 then e2(b)else 0;j!=0&&ce(j)=83&&ce(i)=6&&e7(i)=d&&
- let k:=nbFs(e2(d),e2(i),10,1,32);
- let l:=nbFs(e2(d),e2(i),10,1,k);
- let nR:=nbFs(e2(d),e2(i),11,1,32);k<8&&l<8&&nR<8&&nbCA(e2(d),e2(i),k,l,nR)&&
- let m:=e2(j);
- let o:=e5(m);
- let p:=e5(o);nPr(m,f)&&
- let q:=!nPr(o,l);
- let r:=if q then k else l;
- let s:=if q then l else k;
- let g:=e2(e);
- let n:=nbCopyG(g,c,s,f,r,nR);nPr(o,r)&&n&&
- let t:=if ce(a)=83 then nbMg(p,c,s)else(neIL(p,h)&&nbMg(a,c,s));t&&nbEmitByteCopy(c,s,f,r,nR)
-
+def nbCA(c,a,d,e,f):bool:=if c=0 then a=0 else if a=0 then false else let b:=e3(c);let g:=if b=d||b=e then neIS(a,b,10,1)else if b=f then neIS(a,b,11,1)else qQ(a,b);g&&nbCA(e2(c),e5(a),d,e,f)
+def nbLG(a,c,d):bool:=if ce(a)!=20 then false else let e:=e2(a);let b:=e3(a);qQ(e,d)&&(ce(b)=81||ce(b)=84)&&qQ(e2(b),c)
+def nbCopyG(a,b,c,d,e,f):bool:=if ce(a)=22 then nbCopyG(e2(a),b,c,d,e,f)&&nbCopyG(e3(a),b,c,d,e,f)else(ce(a)=15&&qQ(e2(a),f)&&qC(e3(a),0))||nbLG(a,b,c)||nbLG(a,d,e)
+def nbByteCopy(a,l):bool:=if e8(a)!=5 then false else let c:=nbFt(e2(a),9,32);let g:=nbFt(e2(a),10,32);if c>=8||g>=8||qS(e3(l),a)then false else let h:=e4(l);if ce(h)!=7 then false else let i:=e2(h);let d:=e3(h);let b:=if ce(d)=7 then e3(d)else d;let m:=if ce(i)=83 then i else if ce(d)=7 then e2(d)else 0;if m=0||ce(m)!=83||ce(b)!=6||e7(b)!=a then false else let e:=nbFs(e2(a),e2(b),10,1,32);let f:=nbFs(e2(a),e2(b),10,1,e);let j:=nbFs(e2(a),e2(b),11,1,32);if e>=8||f>=8||j>=8||!nbCA(e2(a),e2(b),e,f,j)then false else let p:=e2(m);let n:=e5(p);let q:=e5(n);if!qQ(p,g)then false else let r:=!qQ(n,f);let o:=if r then e else f;let k:=if r then f else e;let s:=e2(l);let t:=nbCopyG(s,c,k,g,o,j);if!qQ(n,o)||!t then false else let u:=if ce(i)=83 then nbMg(q,c,k)else(qL(q,h)&&nbMg(i,c,k));if!u then false else nbEmitByteCopy(c,k,g,o,j)
 -- 5. Bytes equality (a: Bytes, aOff, b: Bytes, bOff, n) -> bool.
 def nbEqualLoop(aOffR,bOffR,nR):u64 :=
  let a:=emit(2332033024+aOffR*65536+9*32+9);
@@ -497,7 +150,6 @@ def nbEqualLoop(aOffR,bOffR,nR):u64 :=
  let uA:=emit(2332033024+14*65536+aOffR*33);
  let uB:=emit(2332033024+14*65536+bOffR*33);
  emit(3405774848+14*65536+nR*33)
-
 def nbEmitByteEqual(aR,aOffR,bR,bOffR,nR):bool :=
  let e:=emit(2839554057+aR*32);
  let a:=emit(3942645770+aOffR*65536+10*32);
@@ -517,30 +169,15 @@ def nbEmitByteEqual(aR,aOffR,bR,bOffR,nR):bool :=
  let p1:=nbCb(sB,d,9);
  let p2:=nbCb(s8,d,3);
  true
-
-def nbByteEqual(d,e):bool :=e8(d)=5&&e3(d)<3&&
- let p:=e2(d);
- let aR:=nbFt(p,9,32);
- let bR:=nbFt(p,9,aR);aR<8&&bR<8&&shIs(e3(e),1)&&
- let gn:=e2(e);
- let b1:=e4(e);ce(b1)=8&&shIs(e3(b1),0)&&ce(e2(b1))=22&&
- let b2:=e4(b1);ce(b2)=8&&shIs(e3(b2),0)&&
- let a:=e4(b2);ce(a)=6&&e7(a)=d&&
- let b:=nbFs(p,e2(a),10,1,32);
- let c:=nbFs(p,e2(a),10,1,b);
- let nR:=nbFs(p,e2(a),11,1,32);b<8&&c<8&&nR<8&&nbCA(p,e2(a),b,c,nR)&&ce(gn)=15&&nPr(e2(gn),nR)&&neCo(e3(gn),0)&&
- let b1g:=e2(b1);((nbLG(e2(b1g),aR,b)&&nbLG(e3(b1g),bR,c))||(nbLG(e2(b1g),aR,c)&&nbLG(e3(b1g),bR,b)))&&
- let cc:=e2(b2);ce(cc)=16&&
- let ga:=e2(cc);
- let gb:=e3(cc);
- let f:=!nbMg(ga,aR,b);
- let g:=if f then c else b;
- let h:=if f then b else c;nbMg(ga,aR,g)&&nbMg(gb,bR,h)&&nbEmitByteEqual(aR,g,bR,h,nR)
-
-def neonBytesTry(d,e,start):bool :=nbByteFind(d,e)||
- let r0:=put(250,start);
- let q:=nbFind2(d,e,false);q!=0&&nbEmitByteFind2(ce(q),e1(q),e2(q),e3(q),e4(q),e5(q))||
- let r1:=put(250,start);nbByteFindEither(d,e)||
- let r2:=put(250,start);nbByteCopy(d,e)||
- let r3:=put(250,start);nbByteEqual(d,e)||
- let r4:=put(250,start);false
+def nbByteEqual(h,l):bool:=if e8(h)!=5||e3(h)!=2 then false else let c:=e2(h);let b:=nbFt(c,9,32);let f:=nbFt(c,9,b);if b>=8||f>=8||!shIs(e3(l),1)then false else let m:=e2(l);let g:=e4(l);if ce(g)!=8||!shIs(e3(g),0)||ce(e2(g))!=22 then false else let i:=e4(g);if ce(i)!=8||!shIs(e3(i),0)then false else let d:=e4(i);if ce(d)!=6||e7(d)!=h then false else let a:=nbFs(c,e2(d),10,1,32);let e:=nbFs(c,e2(d),10,1,a);let j:=nbFs(c,e2(d),11,1,32);if a>=8||e>=8||j>=8||!nbCA(c,e2(d),a,e,j)then false else if ce(m)!=15||!qQ(e2(m),j)||!qC(e3(m),0)then false else let k:=e2(g);if!((nbLG(e2(k),b,a)&&nbLG(e3(k),f,e))||(nbLG(e2(k),b,e)&&nbLG(e3(k),f,a)))then false else let n:=e2(i);if ce(n)!=16 then false else let o:=e2(n);let s:=e3(n);let p:=!nbMg(o,b,a);let q:=if p then e else a;let r:=if p then a else e;if!nbMg(o,b,q)||!nbMg(s,f,r)then false else nbEmitByteEqual(b,q,f,r,j)
+-- Bit j of r = byte j of the 64 bytes at xp equals xc (o=154) or is below it,
+-- unsigned (o=155). ld4 puts bytes j%4=0,1,2,3 in v+1..v+4 (vector registers v to
+-- v+8 must be free, v holds the wanted byte); p=32 if they are there. Three SRI and a SHRN
+-- join the four compare results in byte order. k < 256 is the byte as a literal;
+-- else xc can be above 255: the mask is then 0 (154) or all ones (155).
+def nbMask(o,p,c,k,r,v):=let q:=o=154;let d:=if k<256 then emit(1325458432+k/32*65536+k%32*32+v)else qA(4043309087+261120+c*32,1308691456+c*32+v);let l:=if p<32 then emit(1279262721+p*32+v)else 0;let m:=if q then neQ(1847626752,v+5,v+1,v,1,1,0,0)else neQ(1847604224,v+5,v,v+1,1,0,1,0);let w:=v*33+132;let s:=qH(1863271458+w,1863271524+w,1863205956+w,1863074948+w,252478596+w,2657485056+v*32+r);if k<256 then 0 else emit((if q then 2592079872 else 3665821696)+2031616+9*4096+r*33)
+-- byteCount: x13 := number of bytes equal to x12 in the x8 bytes at x9. v21 counts in
+-- bytes, for at most 63 rounds of four vectors (252 fits in a byte) and then in at
+-- most 3 rounds of one. UADDLV adds its bytes up. The last bytes go one by one.
+def nbCount(e,n):=let a:=e2(e);let b:=e5(a);let c:=e5(b);let s:=cgE(a,false);let i:=cgE(b,false);let j:=cgE(c,false);let k:=cgE(e5(c),false);let f:=aE(9,s)+aE(10,i)+aE(8,j)+aE(12,k)+qH(4181721385,2332688681,3406430472,3531603981,4043570591,1409287528)+qH(1308691856,4043374879,1409286851,3531605998,1325458453,1289691441)+neQ(1847626752,17,17,16,1,1,0,0)+qH(1311934001,1312065139,1311999537,1848739509,3506503944,4043374879)+qH(1409286243,4043310542,1426062945,1848654517,505807534,2332950957)+qH(4043374879,1426062722,1325458453,4043325727,1409286371,1289711921)+qH(1848675889,1848739509,3506454792,4043325727,1426063202,1848654517)+qE(505807534,2332950957,3019899080,943723819,3943432575)+qB(2592937389,4043310344,1426063233);aH(13,n)
+def neonBytesTry(a,b,c):bool:=xbFd(a,b,1,false)||qR(c)||xbFd(a,b,2,false)||qR(c)||xbF3(a,b,false)||qR(c)||nbByteCopy(a,b)||qR(c)||nbByteEqual(a,b)||qR(c)

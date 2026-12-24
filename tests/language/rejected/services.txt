@@ -1,4 +1,4 @@
-### 1:20 unknown service; expected Console.Write, Disk.Read, Disk.Write, Disk.Test, Lock, Atomic, Files.Read, Cli, Io, Dir, Clock, Metal, Store or Console.Read
+### 1:20 unknown service; expected Console.Write, Disk.Read, Disk.Write, Disk.Test, Lock, Atomic, Files.Read, Cli, Io, Dir, Clock, Metal, Store, Console.Read or Proc
 def f(): u64 uses [Stdout] := 0
 
 ### 1:29 duplicate service

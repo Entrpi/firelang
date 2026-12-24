@@ -83,7 +83,10 @@ def find_ref_tools():
 
 
 def apparent_du_b_oracle(cwd, paths):
-    """GNU `du -b -s` since coreutils 9.2 (directories count nothing), for macOS when gdu is absent."""
+    """GNU `du -b -s` model (coreutils >= 9.2) for hosts without gdu.
+
+    Counts st_size of regular files and symlinks only; directories count 0.
+    """
     seen = set()
     lines = []
 
@@ -99,7 +102,7 @@ def apparent_du_b_oracle(cwd, paths):
         if inode in seen:
             return 0
         seen.add(inode)
-        return st.st_size
+        return st.st_size if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode) else 0
 
     for raw in paths:
         total = walk(cwd / raw)
@@ -387,7 +390,7 @@ def build_workloads(refs, cand_dir, blood_dir, threads, corpus_files):
             [refs['gdu'], '-b', '-s', 'repo_a', 'repo_b'],
             ['fdu', '-b', '-s', 'repo_a', 'repo_b'],
             ['bdu', '-j', str(threads), '-b', '-s', 'repo_a', 'repo_b'],
-            '.', note=f'GNU du -b -s apparent bytes{bdu_suffix}')
+            '.', note=f'gdu -b -s apparent bytes{bdu_suffix}')
     else:
         add('du', 'du-apparent-bytes',
             None,

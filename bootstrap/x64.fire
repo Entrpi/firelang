@@ -3,7 +3,7 @@
 -- r15 holds the arena across trusted calls; the compiler exits rather than returning.
 def aP():bool:=b5()
 def xPc():=ce(250)
-def xSp(n):=let b:=xPc();if n>8388608-b then aC(0,"object text exceeds 8 MiB")else let a:=put(250,b+n);b
+def xSp(n):=let b:=pc();if n>8388608-b then aC(0,"object text exceeds 8 MiB")else let a:=put(250,b+n);b
 def a7(v):=sBt(ce(251),xSp(1),v)
 def bA(a,b):=let c:=a7(a);a7(b)
 def a3(a,b,c):=let d:=bA(a,b);a7(c)
@@ -12,7 +12,7 @@ def bF(d,v):=let a:=v>=4294967296;let b:=if a then a7(72+d/8)else if d>=8 then a
 -- Prefix+opcode. kind: 0=MOV64, 1=MOV32, 2=MOVSD, 3=MOVUPD, 4=CMP, 5=VMOVUPD ymm, >=80=SSE2.
 def xIm(v):=bF(0,v)
 -- [base+idx*scale+disp]. sc≠0 → scale-8 and always disp8; else scale-1.
-def xMe(d,e:bool,g,h,f):=let z:=if g>15||h>15||f>15 then On(300)else 0;if d=5 then(let v:=a3(196,(1-g/8)*128+(1-h/8)*64+(1-f/8)*32+1,125);a7(if e then 17 else 16))else let a:=d=2||d=3||d>=80;let b:=if a then a7(if d=3 then 102 else 242)else 0;let i:=g/8*4+h/8*2+f/8;let c:=if d=8 then a3(240,72+i,15)else if d=0||d=4||d=7 then a7(72+i)else if i!=0||(d=6&&g>=4)then a7(64+i)else 0;if d=4 then a7(59)else if a then bA(15,if d>=80 then d else if e then 17 else 16)else a7(if d=7 then 135 else if d=8 then 193 else if d=6 then 136 else if e then 137 else 139)
+def xMe(d,e:bool,g,h,f):=let z:=if g>15||h>15||f>15 then On(300)else 0;if d=5 then(let v:=a3(196,(1-g/8)*128+(1-h/8)*64+(1-f/8)*32+1,125);a7(if e then 17 else 16))else let a:=d=2||d=3||d>=80;let b:=if a then a7(if d=3 then 102 else 242)else 0;let i:=g/8*4+h/8*2+f/8;let c:=if d=8 then a3(240,72+i,15)else if d=0||d=4||d=7||d=9 then a7(72+i)else if i!=0||(d=6&&g>=4)then a7(64+i)else 0;if d=4 then a7(59)else if d=9 then bA(15,182)else if a then bA(15,if d>=80 then d else if e then 17 else 16)else a7(if d=7 then 135 else if d=8 then 193 else if d=6 then 136 else if e then 137 else 139)
 -- MOVZX dst32, byte [base+idx] (zero-extends to 64). rbp/r13 need disp8.
 def xSi(g,c:bool,h,a,f,b,i):=let j:=xMe(g,c,h,f,a);let d:=i!=0||b!=0||a%8=5;let k:=a7((if d then 64 else 0)+h%8*8+4);let e:=a7((if i!=0 then 192 else 0)+f%8*8+a%8);if d then a7(b)else 0
 -- BT/BTS [base], idx. Register bit offset addresses base+idx/8.
@@ -25,8 +25,8 @@ def xBtReg(d:bool,b,c):=let a:=a7(72+c/8*4+b/8);let e:=bA(15,if d then 171 else 
 def xOrSib8(src,b,c):=let e:=64+src/8*4+c/8*2+b/8;let a:=if e!=64||src%8>=4 then a7(e)else 0;let f:=a7(8);let d:=b%8=5;let g:=a7((if d then 64 else 0)+src%8*8+4);let s:=a7(c%8*8+b%8);if d then a7(0)else 0
 def xOf(g,c:bool,h,a,b):=let i:=xMe(g,c,h,0,a);let d:=a%8=4;let e:=b=0&&a%8!=5&&!d;let f:=b>=128;let j:=a7((if e then 0 else if f then 128 else 64)+h%8*8+(if d then 4 else a%8));let s:=if d then a7(36)else 0;if e then 0 else if f then b4(b)else a7(b)
 def xCm(b,x,o,sc,v,m:bool):=let s:=x<32;let d:=if s then o!=0||b%8=5 else b%8=4;let e:=!s&&o=0&&b%8!=5;let f:=!s&&o>=128;let a:=a3(72+(if s then x/8*2 else 0)+b/8,if m then 131 else 129,(if s then(if d then 64 else 0)+60 else(if e then 0 else if f then 128 else 64)+56+(if d then 4 else b%8)));let q:=if s then a7((if sc!=0 then 192 else 0)+x%8*8+b%8)else if d then a7(36)else 0;let p:=if e then 0 else if f then b4(o)else if s&&!d then 0 else a7(o);if m then a7(v%256)else b4(v)
-def a9(c):=let a:=if c<160 then a7(15)else 0;let b:=a7(c);let p:=xPc();let z:=b4(0);p
-def xPatch(a,b):=if a+4>xPc()||b>xPc()then aC(0,"invalid x64 branch")else aK(ce(251)+a,(b-a-4)%4294967296)+put(289,b)+Cl(284)
+def a9(c):=let a:=if c<160 then a7(15)else 0;let b:=a7(c);let p:=pc();let z:=b4(0);p
+def xPatch(a,b):=if a+4>pc()||b>pc()then aC(0,"invalid x64 branch")else aK(ce(251)+a,(b-a-4)%4294967296)+put(289,b)+Cl(284)
 def aS(a):=xPatch(a,xPc())
 -- Load the address of inline, NUL-terminated data and branch around it.
 def xEt(a):=xReloc(a9(232),a)
@@ -56,5 +56,7 @@ def xIn(t,f):=if!a4()then aC(pos(t),"intrinsic outside compiler")else if a6(t,"r
 def xCo(b,a:bool):=if b=15 then 4 else if b=16 then 5 else if b=17 then(if a then 12 else 2)else if b=18 then(if a then 14 else 6)else if b=19 then(if a then 15 else 7)else(if a then 13 else 3)
 -- RAX is the accumulator. RDX is scratch, never an input register.
 def xSet(d,b:bool):=let c:=xCo(d,b);let a:=a3(15,144+c,192);a3(15,182,192)
-def xWReg(g,i,j):=let a:=72+j/8;let h:=192+j%8;if g=10 then a3(a,3,h)else if g=11 then a3(a,43,h)else if g=12 then(let c:=a7(a);a3(15,175,h))else if g>=15 then(let b:=a3(a,59,h);xSet(g,false))else if g=14&&i!=0 then(let d:=a3(72,137,194);let b:=a3(a,43,h+16);let c:=a7(72);a3(15,67,194))else let e:=bA(49,210);let f:=a3(a,247,h+48);if g=14 then a3(72,137,208)else 0
+def xWReg(g,i,j):=let a:=72+j/8;let h:=192+j%8;if g=10 then a3(a,3,h)else if g=11 then a3(a,43,h)else if g=12 then(let c:=a7(a);a3(15,175,h))else if g>=15 then(let b:=a3(a,59,h);xSet(g,false))else if g=14&&i!=0 then(let d:=a3(72,137,194);let b:=a3(a,43,h+16);let c:=a7(72);a3(15,67,194))else let e:=xDiv(j);if g=14 then a3(72,137,208)else 0
 def xWo(b,a):=xWReg(b,a,1)
+-- Save or load the callee-saved registers that this function uses as homes.
+def xDiv(r):=let R:=72+r/8;let R3:=r%8;let a:=a3(72,137,194);let b:=a3(R,11,208+R3);let c:=a3(72,193,234);let d:=a3(32,116,7);let e:=bA(49,210);let f:=a3(R,247,240+R3);let g:=bA(235,3);a3(R-8,247,240+R3)

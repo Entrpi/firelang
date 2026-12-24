@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Check Fire's atomics: rejected programs, exact results under contention,
-and the instructions each target emits (LSE, LL/SC or LOCK)."""
+partial workers with an explicit thread count, sleeping and waking, and the
+instructions each target emits (LSE, LL/SC or LOCK)."""
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 FIREC = ROOT / '.fire-build/firec'
@@ -14,6 +17,12 @@ FIREC = ROOT / '.fire-build/firec'
 WORKER = '''def bump(i: u64, c: Atomics) : u64 uses [Atomic]
   requires len(c) = 1
 := atomicAdd(c, 0, 1)
+'''
+
+# A worker that need not terminate, and a caller that may lend to it.
+PARTIAL = '''partial def drain(i: u64, c: Atomics) : u64 uses [Atomic]
+  requires len(c) = 2
+:= if atomicSub(c, 0, 1) = 1 then 0 else drain(i, c)
 '''
 
 REJECTED = [
@@ -43,6 +52,82 @@ REJECTED = [
      'partial def w(i: u64) : u64 := i\n'
      'def f(n: u64) : u64 := parSum(n, w)\ntheorem t(n: u64) : f(n) < 9 := by decide',
      'a theorem, a contract or a package cannot call `f`'),
+    ('theorem over a partial worker',
+     PARTIAL + 'theorem t(i: u64) : drain(i, i) = 0 := by decide',
+     'a contract or theorem cannot use a service'),
+    ('partial worker requirement on the length',
+     PARTIAL + 'partial def h(n: u64) : Buffer uses [Atomic] := parFor(buffer(3), n, drain, 4)',
+     'cannot prove the worker\'s requirement for every index'),
+    ('partial worker requirement on an index',
+     'partial def w(i: u64, c: Atomics) : u64 uses [Atomic] requires i < 4 := if i = 9 then w(i, c) else i\n'
+     'partial def h() : Buffer uses [Atomic] := parFor(buffer(2), 5, w, 4)',
+     'cannot prove the worker\'s requirement for every index'),
+    ('unproved index in a partial worker',
+     'partial def w(i: u64, c: Atomics) : u64 uses [Atomic] := let a := atomicAdd(c, i, 1); w(i, c)',
+     'cannot prove atomic index < len(counters)'),
+    ('partial worker returning a bool',
+     'partial def w(i: u64, c: Atomics) : bool := w(i, c)\n'
+     'partial def h(n: u64) : Buffer uses [Atomic] := parFor(buffer(2), n, w, 4)',
+     'a parallel worker takes (u64, Atomics) for parFor'),
+    ('partial caller without the Io of its worker',
+     'partial def w(i: u64, c: Atomics) : u64 uses [Atomic, Io] := if Io.isatty(i) = 1 then 1 else w(i, c)\n'
+     'partial def h(n: u64) : Buffer uses [Atomic] := parFor(buffer(2), n, w, 4)',
+     'operation requires uses [Io]'),
+    ('partial caller without the Dir of its worker',
+     'partial def w(i: u64, c: Atomics) : u64 uses [Dir] := w(i, c)\n'
+     'partial def h(n: u64) : Buffer uses [Atomic, Io] := parFor(buffer(2), n, w, 4)',
+     'operation requires uses [Dir]'),
+    ('partial caller without Atomic',
+     PARTIAL + 'partial def h(n: u64) : Buffer uses [Io] := parFor(buffer(2), n, drain, 4)',
+     'atomic operations require uses [Atomic]'),
+    ('worker that uses Io without declaring it',
+     'partial def w(i: u64, c: Atomics) : u64 uses [Atomic] := if Io.isatty(i) = 1 then 1 else w(i, c)',
+     'operation requires uses [Io]'),
+    ('worker that ends the program without declaring it',
+     'partial def w(i: u64, c: Atomics) : u64 uses [Atomic] := if i = 9 then Cli.exit(1) else w(i, c)',
+     'operation requires uses [Cli]'),
+    ('caller that does not say that its worker may end the program',
+     'partial def w(i: u64, c: Atomics) : u64 uses [Atomic, Cli] := if i = 9 then Cli.exit(1) else w(i, c)\n'
+     'partial def h(n: u64) : Buffer uses [Atomic] := parFor(buffer(2), n, w, 4)',
+     'operation requires uses [Cli]'),
+    ('total worker that ends the program, and a caller that does not say so',
+     'def w(i: u64, c: Atomics) : u64 uses [Atomic, Cli] := Cli.exit(i)\n'
+     'def h(n: u64) : Buffer uses [Atomic] := parFor(buffer(2), n, w)',
+     'operation requires uses [Cli]'),
+    ('worker that reads the clock',
+     'def w(i: u64, c: Atomics) : u64 uses [Atomic, Clock] := i\n'
+     'def h(n: u64) : Buffer uses [Atomic, Clock] := parFor(buffer(1), n, w)',
+     'a parallel worker takes (u64, Atomics) for parFor'),
+    ('worker that ignores an Io error',
+     'partial def w(i: u64, c: Atomics) : u64 uses [Atomic, Io] := let r := Io.close(i); w(i, c)',
+     'unhandled error Io.Invalid'),
+    ('worker that leaves one Io error to its caller',
+     'partial def w(i: u64, c: Atomics) : u64 uses [Atomic, Io] :=\n'
+     '  let r := try Io.close(i) catch Io.Invalid then return 0; w(i, c)',
+     'Io.Failure'),
+    ('worker that declares an error',
+     'partial def w(i: u64, c: Atomics) : u64 uses [Atomic, Io] throws [Io.Invalid, Io.Failure] := try Io.close(i)\n'
+     'partial def h(n: u64) : Buffer uses [Atomic, Io] := parFor(buffer(2), n, w, 4)',
+     'a parallel worker takes (u64, Atomics) for parFor'),
+    ('lending a borrowed owner',
+     PARTIAL + 'partial def h(n: u64) : u64 uses [Atomic] :=\n'
+     '  let b := buffer(2); let v := borrow(b); let c := parFor(b, n, drain, 4); len(v)',
+     'cannot move'),
+    ('thread count that is no number',
+     PARTIAL + 'partial def h(n: u64) : Buffer uses [Atomic] := parFor(buffer(2), n, drain, true)',
+     'expected u64'),
+    ('fifth argument',
+     PARTIAL + 'partial def h(n: u64) : Buffer uses [Atomic] := parFor(buffer(2), n, drain, 4, 4)',
+     'too many arguments'),
+    ('wait on an unproved index',
+     'partial def w(i: u64, c: Atomics) : u64 uses [Atomic] := atomicWait(c, 1, 0)',
+     'cannot prove atomic index < len(counters)'),
+    ('wake on an unproved index',
+     'def w(i: u64, c: Atomics) : u64 uses [Atomic] := atomicWake(c, i)',
+     'cannot prove atomic index < len(counters)'),
+    ('wait does not reveal the word',
+     'partial def w(i: u64, c: Atomics) : u64 uses [Atomic] requires len(c) = 1 := atomicWait(c, 0, 5) - 5',
+     'cannot prove subtraction stays nonnegative'),
     ('pure worker',
      'def w(i: u64) : u64 := i\ndef h(n: u64) : Buffer uses [Atomic] := parFor(buffer(1), n, w)',
      'a parallel worker takes (u64, Atomics) for parFor'),
@@ -226,6 +311,128 @@ partial def run(which: u64) : u64 uses [Atomic] :=
 def expected_loops():
     return ['run(0) = 200000', f'run(1) = {sum(j * j for i in range(2000) for j in range(1000 + i % 7))}',
             f'run(2) = {sum(i * 3 % 100 for i in range(50))}']
+# Each index needs all the others to run at the same time, so this only ends if
+# the runtime starts exactly as many threads as the program asked for.
+PARTIES = '''partial def meet(c: Atomics, n: u64) : u64 uses [Atomic]
+  requires len(c) = 4
+:= let here := atomicLoad(c, 0);
+   if here >= n then here else
+   let changed := atomicWait(c, 0, here);
+   meet(c, n)
+
+partial def join(i: u64, c: Atomics) : u64 uses [Atomic]
+  requires len(c) = 4
+:= let before := atomicAdd(c, 0, 1);
+   let woke := atomicWake(c, 0);
+   let all := meet(c, 24);
+   let sum := atomicAdd(c, 1, i);
+   atomicMax(c, 2, all)
+
+partial def party(threads: u64, k: u64) : u64 uses [Atomic] :=
+  let b := parFor(buffer(4), 24, join, threads);
+  if k < len(b) then get(b, k) else 0
+
+-- Pass one word around a ring of sleeping threads.
+partial def relay(i: u64, c: Atomics) : u64 uses [Atomic]
+  requires len(c) = 4
+:= let now := atomicLoad(c, 3);
+   if now >= 20_000 then now else
+   if now % 5 = i then (let s := atomicAdd(c, 3, 1); let w := atomicWake(c, 3); relay(i, c)) else
+   let changed := atomicWait(c, 3, now);
+   relay(i, c)
+
+partial def ring(n: u64) : u64 uses [Atomic] :=
+  let b := parFor(buffer(4), n, relay, n);
+  if 3 < len(b) then get(b, 3) else 0
+
+-- Two rings at a time on words that may share what their sleepers wait for, and whose lower halves
+-- never change.
+partial def relayHigh(i: u64, c: Atomics) : u64 uses [Atomic]
+  requires len(c) = 130
+:= let word := 1 + i % 2 * 128;
+   let now := atomicLoad(c, word);
+   if now >= 42949672960000 then now else
+   if Bit.shr(now, 32) % 5 = i / 2 then
+     let s := atomicAdd(c, word, 4294967296);
+     let w := atomicWake(c, word);
+     relayHigh(i, c)
+   else
+   let changed := atomicWait(c, word, now);
+   relayHigh(i, c)
+
+partial def rings(k: u64) : u64 uses [Atomic] :=
+  let b := parFor(buffer(130), 10, relayHigh, 10);
+  if k < len(b) then get(b, k) else 0
+
+-- Fewer threads than indices, and none at all: every index still runs once.
+partial def share(threads: u64) : u64 uses [Atomic] :=
+  let b := parFor(buffer(1), 100_000, count, threads);
+  if 0 < len(b) then get(b, 0) else 0
+
+#eval party(24, 0)
+#eval party(1_000_000, 1)
+#eval party(24, 2)
+#eval ring(5)
+#eval rings(1)
+#eval rings(129)
+#eval share(3)
+#eval share(0)
+#eval share(18446744073709551615)
+'''
+# One worker ends the program while the others sleep for ever, all of them end it
+# at once, and a total worker does it. What was written before must arrive.
+ENDINGS = '''partial def sleep(c: Atomics) : u64 uses [Atomic]
+  requires len(c) = 4
+:= let changed := atomicWait(c, 0, 0);
+   sleep(c)
+
+def hello(b: Bytes) : u64 uses [Io] :=
+  try Io.write(1, b) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def lone(i: u64, c: Atomics) : u64 uses [Atomic, Cli, Io]
+  requires len(c) = 4
+:= if i != 5 then sleep(c) else
+   let w := hello(lit("before the end\\n"));
+   Cli.exit(if Cli.argc() = 2 then 298 else 0)
+
+partial def rush(i: u64, c: Atomics) : u64 uses [Atomic, Cli]
+  requires len(c) = 4
+:= let here := atomicAdd(c, 1, 1);
+   let last := if here = 15 then (let s := atomicStore(c, 2, 1); atomicWake(c, 2)) else 0;
+   let go := atomicWait(c, 2, 0);
+   Cli.exit(7)
+
+-- One worker is in the middle of a write that a full pipe holds up, and another ends the program.
+partial def until(t: u64) : u64 uses [Io] := if Io.now() >= t then 0 else until(t)
+
+partial def writing(i: u64, c: Atomics) : u64 uses [Atomic, Cli, Io]
+  requires len(c) = 4
+:= if i = 0 then (
+     let b := byteBuf(8388608);
+     let s := atomicStore(c, 0, 1);
+     let k := atomicWake(c, 0);
+     let w := hello(byteBufBytes(b));
+     let v := hello(lit("too late"));
+     let d := byteBufDrop(b);
+     Bit.add(w, v)
+   ) else if i = 1 then (
+     let s := atomicWait(c, 0, 0);
+     let u := until(Bit.add(Io.now(), 2));
+     Cli.exit(3)
+   ) else until(Bit.add(Io.now(), 60))
+
+def total(i: u64, c: Atomics) : u64 uses [Atomic, Cli]
+  requires len(c) = 4
+:= if i = 3 then Cli.exit(9) else i
+
+partial def main() : u64 uses [Atomic, Cli, Io] :=
+  let k := Cli.argc();
+  let b := buffer(4);
+  let r := if k = 2 then parFor(b, 16, lone, 16) else if k = 3 then parFor(b, 16, rush, 16)
+           else if k = 4 then parFor(b, 4, writing, 4) else parFor(b, 64, total);
+  if 3 < len(r) then get(r, 3) else 0
+'''
+PARTIES = 'def count(i: u64, c: Atomics) : u64 uses [Atomic] requires len(c) = 1 := atomicAdd(c, 0, 1)\n' + PARTIES
 
 
 def expected_stress():
@@ -305,7 +512,10 @@ def check_native(work):
             'expected real return register when value is read'
         assert 'ldaxr' not in text and 'stlxr' not in text
         # Verify atomic workers compile frame-free (no stack prologue before ret).
-        for chunk in re.split(r'\n[^\n]*\bret\b[^\n]*', text):
+        # Only the Fire object: a runtime function may use the same instructions.
+        obj = work / 'stress.o'
+        obj.write_bytes(compile_program(STRESS).stdout)
+        for chunk in re.split(r'\n[^\n]*\bret\b[^\n]*', disassembly(obj)):
             if re.search(r'\b(ldaddal|ldumaxal|lduminal|casal|swpal|ldclral|ldsetal|ldeoral)\b', chunk):
                 assert not re.search(r'\bstp\s+x29,\s*x30\b', chunk), f'atomic worker spilled frame:\n{chunk}'
     elif platform.system() == 'Linux':
@@ -321,6 +531,61 @@ def check_native(work):
             assert re.search(r'\bfire_heap_for_range\b', text), 'linux-arm64: missing fire_heap_for_range'
             assert not re.search(r'\b(ldaddal|ldumaxal|lduminal|casal|swpal|ldclral|ldsetal|ldeoral)\b', text), \
                 'linux-arm64: unexpected LSE'
+
+
+def check_threads(work):
+    want = ['24', '276', '24', '20000', '42949672960000', '42949672960000', '100000', '100000', '100000']
+    runs = [('native', [str(build(work, 'parties', PARTIES))])]
+    cross, qemu = shutil.which('aarch64-linux-gnu-gcc'), shutil.which('qemu-aarch64-static') or shutil.which('qemu-aarch64')
+    if platform.machine() == 'x86_64' and cross and qemu:
+        obj, exe = work / 'parties-arm64.o', work / 'parties-arm64'
+        obj.write_bytes(compile_program(PARTIES, '--linux-arm64').stdout)
+        subprocess.run([cross, '-static', '-O2', str(obj), str(ROOT / 'runtime/heap.c'), '-pthread', '-o', str(exe)], check=True)
+        runs.append(('linux-arm64', [qemu, str(exe)]))
+    for name, command in runs:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=120)
+        got = [line.split(' = ')[-1] for line in done.stdout.splitlines()]
+        assert got == want, (name, got, want, done.stderr)
+
+
+def check_wakes(work):
+    """No sleeper misses a change: check_idle_wake.c puts random delays into every step of heap.c's wait and wake."""
+    source, flags = str(ROOT / 'bench/check_idle_wake.c'), ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread']
+    cc = shutil.which('cc') or 'clang'
+    runs = [('native', [cc], [], 20_000)]
+    if sys.platform == 'linux':
+        runs.append(('as on macOS', [cc, '-U__linux__'], [], 10_000))
+    cross, qemu = shutil.which('aarch64-linux-gnu-gcc'), shutil.which('qemu-aarch64-static') or shutil.which('qemu-aarch64')
+    if platform.machine() == 'x86_64' and cross and qemu:
+        runs.append(('linux-arm64', [cross, '-static'], [qemu], 3_000))
+    for name, compiler, before, rounds in runs:
+        exe = work / f'idle-{name}'
+        subprocess.run([*compiler, *flags, source, '-o', str(exe)], check=True)
+        for threads in (2, 8, 32):
+            done = subprocess.run([*before, str(exe), str(threads), str(rounds), str(threads)], capture_output=True, text=True, timeout=600)
+            assert done.returncode == 0, (name, threads, done.returncode, done.stdout, done.stderr)
+
+
+def check_endings(work):
+    runs = [('native', [str(build(work, 'endings', ENDINGS))])]
+    cross, qemu = shutil.which('aarch64-linux-gnu-gcc'), shutil.which('qemu-aarch64-static') or shutil.which('qemu-aarch64')
+    if platform.machine() == 'x86_64' and cross and qemu:
+        obj, exe = work / 'endings-arm64.o', work / 'endings-arm64'
+        obj.write_bytes(compile_program(ENDINGS, '--linux-arm64').stdout)
+        subprocess.run([cross, '-static', '-O2', str(obj), str(ROOT / 'runtime/heap.c'), str(ROOT / 'runtime/os.c'),
+                        '-pthread', '-o', str(exe)], check=True)
+        runs.append(('linux-arm64', [qemu, str(exe)]))
+    for name, command in runs:
+        for args, want in ((['a'], (42, b'before the end\n')), (['a', 'b'], (7, b'')), ([], (9, b''))):
+            for _ in range(40 if name == 'native' else 5):
+                done = subprocess.run(command + args, capture_output=True, timeout=60)
+                assert (done.returncode, done.stdout, done.stderr) == (*want, b''), (name, args, done)
+        # nobody reads the pipe until the other worker has called Cli.exit
+        run = subprocess.Popen(command + ['a', 'b', 'c'], stdout=subprocess.PIPE)
+        time.sleep(4)
+        assert run.poll() is None, (name, 'ended while another worker was writing')
+        got = run.stdout.read()
+        assert (run.wait(), len(got), got.count(0)) == (3, 1 << 23, 1 << 23), (name, 'cut or mixed output', run.returncode, len(got))
 
 
 def check_cross(work):
@@ -367,9 +632,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix='fire-atomics-') as td:
         work = Path(td)
         check_native(work)
+        check_threads(work)
+        check_wakes(work)
+        check_endings(work)
         check_cross(work)
         rosetta = check_rosetta(work)
-    print('PASS: atomics rejections, exact results under contention, per-target instructions'
+    print('PASS: atomics rejections, exact results under contention, requested threads, wait and wake, no lost wake, workers that end the program, per-target instructions'
           + (', x86-64 under Rosetta' if rosetta else ''))
 
 

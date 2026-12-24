@@ -149,7 +149,7 @@ BROKEN = [
     ('arms swapped, test not negated', '+put(e+4,y)+put(e+2,shNot(e2(e)))', '+put(e+4,y)'),
     ('&& treated as ||', 'if a=21 then y else k,if a=21 then k else y', 'if a=21 then k else y,if a=21 then y else k'),
     ('true answers 0', 'shWord(t,3-a)', 'shWord(t,a-2)'),
-    ('a read moves behind a write', '(g&&(y3(c)||y0(b,p)<2))', '(y3(c)||y0(b,p)<2)'),
+    ('a read moves behind a write', '(g&&(y3(c)||y0(b,p)<2)&&(foQu(b,true)||foQu(c,false)))', '(y3(c)||y0(b,p)<2)'),
     ('no limit for the copies', '+foldSize(b)<=430', '+foldSize(b)<=25000'),
     ('the copy keeps the old names', 'if b!=0&&ce(b)=7&&ce(b+9)!=0 then ce(b+9)else e7(j)', 'e7(j)'),
 ]

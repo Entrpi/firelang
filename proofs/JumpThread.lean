@@ -187,13 +187,171 @@ theorem duplicate_arm_overwrite_unsound :
   refine ⟨1, ⟨0, 0, 0⟩, ?_⟩
   decide
 
+-- Theorem 6 (xloop.fire xlThRec keep-store / xlTG): a hop to arm `body` may leave
+-- the old value in `param` when `body` never reads it.
+def IgnoresParam (body : State → Outcome) : Prop :=
+  ∀ s p, body { s with param := p } = body s
+
+theorem skipStore_unread_sound (body : State → Outcome) (h : IgnoresParam body)
+    (stale next : Nat) (s : State) :
+    body { s with param := stale } = body { s with param := next } :=
+  (h s stale).trans (h s next).symm
+
+-- Negative Counterexample 7 (arm_reads_state): an arm that returns `param`
+-- observes the skipped store.
+theorem skipStore_read_unsound :
+    ∃ (body : State → Outcome) (stale next : Nat) (s : State),
+      body { s with param := stale } ≠ body { s with param := next } :=
+  ⟨fun s => .exit s.param, 2, 1, ⟨0, 0, 0⟩, by decide⟩
+
+-- An arm `if g then exit x else rest`, and what remains when its label sits
+-- behind the guard (loop.fire `172+k`, xloop.fire xlThBind after a length peel).
+def guardedArm (g : State → Bool) (x : Nat) (rest : State → Outcome) : State → Outcome :=
+  fun s => if g s then .exit x else rest s
+
+-- Theorem 8: hopping behind the guard is sound only for states that pass it.
+theorem hopBehindGuard_sound_iff (g : State → Bool) (x : Nat) (rest : State → Outcome)
+    (s : State) (hrest : rest s ≠ .exit x) :
+    rest s = guardedArm g x rest s ↔ g s = false := by
+  unfold guardedArm
+  cases h : g s with
+  | true => simp [hrest]
+  | false => simp
+
+-- Negative Counterexample 9 (arm_length_guard, arm_back_edge_guard): arm 0 hops
+-- into arm 1 behind `len < 8`; the guard never ran, and `acc` stands for the read.
+def lenLoop (len : Nat) : Loop where
+  preamble := []
+  dispatch :=
+    [ ⟨.eqParam 0, fun s => .tail ⟨1, s.idx, s.acc⟩⟩
+    , ⟨.eqParam 1, guardedArm (fun _ => decide (len < 8)) 5 (fun s => .exit (s.acc + 100))⟩ ]
+  fallback := fun s => .exit s.idx
+
+def lenBadTbl : JumpTable
+  | 1 => some (fun s => .exit (s.acc + 100))
+  | _ => none
+
+theorem hopBehindGuard_unsound :
+    ∃ n s, evalThreaded (lenLoop 0) lenBadTbl n s ≠ evalLoop (lenLoop 0) n s := by
+  refine ⟨2, ⟨0, 7, 0⟩, ?_⟩
+  decide
+
+-- Theorem 10 (loop.fire lSk/lCe): skipping a guard needs that same guard decided
+-- false on this path. Counterexample: another slice's length guard decides nothing.
+theorem skipKnownGuard_sound (g : State → Bool) (x : Nat) (rest : State → Outcome)
+    (s : State) (hknown : g s = false) : guardedArm g x rest s = rest s := by
+  simp [guardedArm, hknown]
+
+theorem skipOtherGuard_unsound :
+    ∃ (g₁ g₂ : State → Bool) (rest : State → Outcome) (s : State),
+      g₁ s = false ∧ guardedArm g₂ 7 rest s ≠ rest s :=
+  ⟨fun _ => false, fun _ => true, fun s => .exit s.acc, ⟨0, 0, 0⟩, by decide, by decide⟩
+
+/-! ## Folding a branch over a jump (`xlInvTr` in `xloop.fire`) -/
+inductive Op (S : Type) where
+  | jcc (cond : S → Bool) (to : Nat)
+  | jmp (to : Nat)
+  | act (f : S → S)
+  | ret
+
+/-- `Ends code pc s r`: from `pc` with state `s` the code returns `r`. -/
+inductive Ends {S : Type} (code : Nat → Op S) : Nat → S → S → Prop
+  | ret {pc : Nat} {s : S} : code pc = .ret → Ends code pc s s
+  | act {pc : Nat} {s r : S} {f : S → S} : code pc = .act f → Ends code (pc + 1) (f s) r → Ends code pc s r
+  | jmp {pc to : Nat} {s r : S} : code pc = .jmp to → Ends code to s r → Ends code pc s r
+  | jccT {pc to : Nat} {s r : S} {c : S → Bool} : code pc = .jcc c to → c s = true → Ends code to s r → Ends code pc s r
+  | jccF {pc to : Nat} {s r : S} {c : S → Bool} : code pc = .jcc c to → c s = false → Ends code (pc + 1) s r → Ends code pc s r
+
+/-- `jcc L; jmp D; L:` at `c` becomes the inverted `jcc D`. The place of the jump stays as an
+    empty instruction, so that no address moves. -/
+def foldJump {S : Type} (code : Nat → Op S) (c D : Nat) (cond : S → Bool) : Nat → Op S :=
+  fun pc => if pc = c then .jcc (fun s => !cond s) D else if pc = c + 1 then .act id else code pc
+
+/-- No label is bound at `at_`: no jump goes there, and only `c` runs into it. -/
+def Unlabelled {S : Type} (code : Nat → Op S) (c : Nat) : Prop :=
+  ∀ pc, (∀ to, code pc = .jmp to → to ≠ c + 1) ∧ ∀ cond to, code pc = .jcc cond to → to ≠ c + 1
+
+theorem foldJump_sound {S : Type} (code : Nat → Op S) (c D : Nat) (cond : S → Bool)
+    (h1 : code c = .jcc cond (c + 2)) (h2 : code (c + 1) = .jmp D) (hu : Unlabelled code c)
+    {pc : Nat} {s r : S} (h : Ends code pc s r) (hp : pc ≠ c + 1) : Ends (foldJump code c D cond) pc s r := by
+  have key : ∀ {pc : Nat} {s r : S}, Ends code pc s r →
+      Ends (foldJump code c D cond) (if pc = c + 1 then D else pc) s r := by
+    intro pc s r h
+    have hD : D ≠ c + 1 := (hu (c + 1)).1 D h2
+    induction h with
+    | @ret pc s e =>
+      have : pc ≠ c + 1 := by intro x; subst x; rw [h2] at e; cases e
+      have h3 : pc ≠ c := by intro x; subst x; rw [h1] at e; cases e
+      simp only [this, ite_false]; exact .ret (by simp [foldJump, this, h3, e])
+    | @act pc s r f e _ ih =>
+      have : pc ≠ c + 1 := by intro x; subst x; rw [h2] at e; cases e
+      have h3 : pc ≠ c := by intro x; subst x; rw [h1] at e; cases e
+      have h4 : pc + 1 ≠ c + 1 := by omega
+      simp only [this, ite_false]; simp only [h4, ite_false] at ih
+      exact .act (by simp [foldJump, this, h3, e]) ih
+    | @jmp pc to s r e _ ih =>
+      have h4 := (hu pc).1 to e
+      simp only [h4, ite_false] at ih
+      by_cases h5 : pc = c + 1
+      · subst h5; rw [h2] at e; cases e; simpa using ih
+      · have h3 : pc ≠ c := by intro x; subst x; rw [h1] at e; cases e
+        simp only [h5, ite_false]; exact .jmp (by simp [foldJump, h5, h3, e]) ih
+    | @jccT pc to s r k e hc _ ih =>
+      have h4 := (hu pc).2 k to e
+      simp only [h4, ite_false] at ih
+      have h5 : pc ≠ c + 1 := by intro x; subst x; rw [h2] at e; cases e
+      simp only [h5, ite_false]
+      by_cases h3 : pc = c
+      · subst h3; rw [h1] at e; cases e
+        exact .jccF (c := fun s => !cond s) (to := D) (by simp [foldJump]) (by simp [hc])
+          (.act (f := id) (by simp [foldJump]) ih)
+      · exact .jccT (by simp [foldJump, h5, h3, e]) hc ih
+    | @jccF pc to s r k e hc _ ih =>
+      have h5 : pc ≠ c + 1 := by intro x; subst x; rw [h2] at e; cases e
+      simp only [h5, ite_false]
+      by_cases h3 : pc = c
+      · subst h3; rw [h1] at e; cases e
+        simp only [ite_true] at ih
+        exact .jccT (c := fun s => !cond s) (to := D) (by simp [foldJump]) (by simp [hc]) ih
+      · have h4 : pc + 1 ≠ c + 1 := by omega
+        simp only [h4, ite_false] at ih
+        exact .jccF (c := k) (to := to) (by simp [foldJump, h5, h3, e]) hc ih
+  have := key h
+  simpa [hp] using this
+
+/-- `jcc₀ T; jcc L; T: jmp D; L: f; ret` with `D` a bare `ret`: `if p || q then s else s + 1`. -/
+def orCode : Nat → Op (Bool × Nat)
+  | 0 => .jcc (fun s => s.1) 2
+  | 1 => .jcc (fun s => s.2 = 0) 3
+  | 2 => .jmp 5
+  | 3 => .act fun s => (s.1, s.2 + 100)
+  | _ => .ret
+
+/-- The label `T` of the true left operand of `||` is bound at the jump. After the fold that
+    operand goes to the other arm, without any other sign of the fault. -/
+theorem foldJump_labelled_unsound :
+    orCode 1 = .jcc (fun s => s.2 = 0) (1 + 2) ∧ orCode (1 + 1) = .jmp 5 ∧ ¬Unlabelled orCode 1 ∧
+      Ends orCode 0 (true, 7) (true, 7) ∧
+      Ends (foldJump orCode 1 5 fun s => s.2 = 0) 0 (true, 7) (true, 107) := by
+  refine ⟨rfl, rfl, fun h => (h 0).2 _ 2 rfl rfl, ?_, ?_⟩
+  · exact .jccT rfl rfl (.jmp rfl (.ret rfl))
+  · exact .jccT rfl rfl (.act (f := id) rfl (.act (f := fun s => (s.1, s.2 + 100)) rfl (.ret rfl)))
+
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``jumpThread_topLevel_sound,
     ``jumpThread_catchall_sound,
     ``mutGuard_bypass_unsound,
     ``neq_as_eq_unsound,
-    ``duplicate_arm_overwrite_unsound
+    ``duplicate_arm_overwrite_unsound,
+    ``skipStore_unread_sound,
+    ``skipStore_read_unsound,
+    ``hopBehindGuard_sound_iff,
+    ``hopBehindGuard_unsound,
+    ``skipKnownGuard_sound,
+    ``skipOtherGuard_unsound,
+    ``foldJump_sound,
+    ``foldJump_labelled_unsound
   ]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"

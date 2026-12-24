@@ -54,7 +54,7 @@ def solve(b):=let c:=if ce(154)=0 then neSo(154)else ce(154);let a:=sys_Z3_eval_
 -- the parser makes up: at most 10,000 of 6 bytes for loops, and a few words.
 def inLi():=1048576
 def reSo(d,a,b):=if a>b then aC(a,"source exceeds 1 MiB")else let c:=sys_read(0,d+a,b+1-a);if c=0 then a else if c>b+1-a then aC(a,"cannot read input")else reSo(d,a+c,b)
-def taId(a):=if a=0 then 6 else if qK(a,"--macos-arm64")=0 then 0 else if qK(a,"--linux-x64")=0 then 1 else if qK(a,"--windows-x64")=0 then 2 else if qK(a,"--macos-x64")=0 then 3 else if qK(a,"--linux-arm64")=0 then 4 else if qK(a,"--windows-arm64")=0 then 5 else 6
+def taId(a):=if a=0 then 6 else if qK(a,"--macos-arm64")=0 then 0 else if qK(a,"--linux-x64")=0 then 1 else if qK(a,"--linux-x64-v3")=0 then(let b:=On(9);1) else if qK(a,"--windows-x64")=0 then 2 else if qK(a,"--macos-x64")=0 then 3 else if qK(a,"--linux-arm64")=0 then 4 else if qK(a,"--windows-arm64")=0 then 5 else 6
 def aO():bool:=ce(5)>=1&&ce(5)<=3
 def b5():bool:=ce(5)=2||ce(5)=5
 def taM():bool:=ce(5)=0||ce(5)=3

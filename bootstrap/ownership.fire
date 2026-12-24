@@ -22,7 +22,7 @@ def owRe(e):bool:=let a:=ce(e);if a=5 then ce(e7(e))=7&&owRe(ce(e7(e)+2))else if
 def owNR(a):=if a=0 then 0 else if e6(a)=9&&owRe(a)then aC(eP(a),"a loop cannot pass a part of a text to itself; pass the place where it begins")else owNR(e5(a))
 -- True if the slice or view e is cut from an owner of this function. A self-call that lends one is no jump: the
 -- frame stays, and its owners are freed after the call has returned.
-def owLe(e):bool:=let k:=ce(e);let a:=e2(e);if k=5 then(let t:=e6(e);let v:=e7(e);t=4||t=12||(v!=0&&ce(v)=7&&owLe(e2(v))))else if k=7 then owLe(e3(e))else if k=8 then owLe(e3(e))||owLe(e4(e))else k>5&&k!=32&&k!=98&&k!=126&&a!=0&&owLe(a)
+def owLe(e):bool:=let k:=ce(e);let a:=e2(e);if k=5 then(let t:=e6(e);let v:=e7(e);t=4||t=12||(v!=0&&ce(v)=7&&owLe(e2(v))))else if k=7 then owLe(e3(e))else if k=8 then owLe(e3(e))||owLe(e4(e))else k=98||k>5&&k!=32&&k!=126&&a!=0&&owLe(a)
 def ownLends(a):bool:=a!=0&&(((e6(a)>4&&e6(a)!=12)&&owLe(a))||ownLends(e5(a)))
 -- A bare owner among the arguments moves at the call, after every argument has been read: f(b, byteBufLen(b)).
 -- The slices of the other arguments are still borrowed then, so f(b, byteBufBytes(b)) stays an error.

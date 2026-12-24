@@ -19,5 +19,15 @@ def xFu(d):=let b:=put(d+10,xPc());if ce(d)<3&&eD(d)>6 then xStdOp(eD(d))else le
 -- The Windows CRT otherwise translates CRLF and stops reading at ^Z.
 def xFun(d):=if d=0 then 0 else let a:=if ce(d)=3 then 0 else if ce(d)=4&&eD(d)=9 then xToolEmit(d)else if ce(d)=4&&eD(d)=4 then xri(d)else if ce(d)=4&&eD(d)!=0 then aC(eP(d),"map evaluations require the Apple backend")else xFu(d);xFun(e7(d))
 def xEv(d,b):=if d=0 then b else if ce(d)!=4 then xEv(e7(d),b)else let a:=xCa(d);xEv(e7(d),b+1)
-def xMain(h):=let a:=entry(xPc());let b:=xEn(32);let c:=if ce(114)!=0 then xEt("fire_os_init_args")else 0;let e:=xEv(h,0);if e>0 then(let f:=bA(49,192);xLe())else let d:=cgME(cgCM(h));let g:=xCa(d);xLe()
-def xGenerate(d):=let a:=obTe();let b:=xFun(d);let c:=if a4()then scEx(d)else if ce(258)!=0 then xCh(d)else xMain(d);xFix(ce(204))
+def xMain(h):=let a:=entry(pc());let b:=xEn(32)+(if ce(9)=0 then 0 else xCpu());let c:=if ce(114)!=0 then xEt("fire_os_init_args")else 0;let e:=xEv(h,0);if e>0 then(let f:=bA(49,192);xLe())else let d:=cgME(cgCM(h));let g:=xCa(d);xLe()
+def xGenerate(d):=let a:=obTe()+xSp(32);let b:=xFun(d);let c:=if a4()then scEx(d)else if ce(258)!=0 then xCh(d)else xMain(d);xFix(ce(204))
+-- linux-x64-v3: main asks the CPU before any AVX or BMI instruction can run, and ends
+-- with a message and status 127 if one is missing. The C start code is plain x86-64.
+-- A virtual machine traps CPUID (9 us here, more elsewhere), so there are two and no
+-- more. Leaf 1: MOVBE, POPCNT, OSXSAVE, AVX. XGETBV, which exists with OSXSAVE: the
+-- system saves XMM and YMM registers. Leaf 7: BMI1, AVX2, BMI2. Every CPU with AVX and
+-- MOVBE has leaf 7. LZCNT has a leaf of its own, but a CPU without it runs it as BSR:
+-- of 296 that is 8 instead of 23. r8 keeps rbx, edi and rsi still hold argc and argv.
+-- xNeed: and r, m; cmp r, m; jne
+def xNeed(r,m):=let a:=bA(129,224+r)+b4(m)+bA(129,248+r)+b4(m);a9(133)
+def xCpu():=let e:=a3(73,137,216)+bF(0,1)+bA(15,162);let a:=xNeed(1,415236096);let f:=bF(1,0)+a3(15,1,208);let b:=xNeed(0,6);let g:=bF(0,7)+bF(1,0)+bA(15,162);let c:=xNeed(3,296);let h:=jF(243,15,189,219);let d:=xNeed(3,23);let i:=a3(76,137,195);let j:=a9(233);let s:="this program needs an x86-64-v3 CPU (AVX2, BMI, LZCNT, MOVBE) and a system that saves AVX registers; use its linux-x64 build";let k:=xbP3(a,b,c)+aS(d)+xSt(6,s)+sBt(ce(251),pc()-1,10)+bF(7,2)+bF(2,length(s)+1)+bF(0,1)+bA(15,5)+bF(7,127)+bF(0,231)+bA(15,5);aS(j)

@@ -2,14 +2,19 @@
 import argparse
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
+
+from test_fgrep import is_emulated
 
 
+LIMIT = 30  # seconds for one run; an emulator on a busy machine can need more
 LINE_RE = re.compile(rb'^\d+\t.+\n$')
 
 
@@ -58,19 +63,23 @@ def make_env(empty_home):
     }
 
 
-def run_tool(binary, args, cwd, env):
+def run_tool(binary, args, cwd, env, stdin=b'', user=None):
     return subprocess.run(
         [str(binary), *args],
         cwd=cwd,
         env=env,
-        stdin=subprocess.DEVNULL,
+        input=stdin,
         capture_output=True,
-        timeout=30,
+        timeout=LIMIT,
+        user=user,
+        group=user,
+        extra_groups=None if user is None else [],
     )
 
 
 def apparent_du_oracle(cwd, args):
-    """GNU `du -b` since coreutils 9.2: st_size of files and symlinks, nothing for directories, hard links once."""
+    """GNU `du -b` where it is not installed: st_size of regular files and symlinks only (a
+    directory adds nothing of its own, as in coreutils 9.4), each hard-linked file once."""
     summarize = False
     emit_all = False
     total = False
@@ -172,6 +181,539 @@ def build_fixtures(root):
     (hl_same / 'one.bin').write_bytes(b'X' * 7000)
     os.link(hl_same / 'one.bin', hl_same / 'two.bin')
 
+    # Names linked at several levels: which one gets the size depends on the traversal order.
+    hl_deep = root / 'hl_deep'
+    (hl_deep / 'x' / 'y').mkdir(parents=True)
+    (hl_deep / 'z').mkdir()
+    for i in range(12):
+        (hl_deep / f'f{i}').write_bytes(b'L' * (4096 * (i + 1)))
+        os.link(hl_deep / f'f{i}', hl_deep / 'x' / f'g{i}')
+        os.link(hl_deep / f'f{i}', hl_deep / 'x' / 'y' / f'h{i}')
+        os.link(hl_deep / f'f{i}', hl_deep / 'z' / f'k{i}')
+
+    links = root / 'links'
+    (links / 'a' / 'b').mkdir(parents=True)
+    (links / 'a' / 'b' / 'data').write_bytes(b'D' * 10000)
+    os.symlink('../..', links / 'a' / 'b' / 'up')
+    os.symlink('.', links / 'a' / 'self')
+    os.symlink('a/b/data', links / 'to_file')
+    os.symlink('../tree', links / 'to_tree')
+    os.symlink('../empty_dir', links / 'to_empty')
+
+    odd = root / 'odd names'
+    odd.mkdir()
+    for name in ('sp ace', 'new\nline', '-dash', '[b]', 'back\\slash', 'caf\xe9', '...', '.x'):
+        (odd / name).write_bytes(b'o' * 77)
+
+    (root / 'patterns').write_bytes(b'*.bin  \n\nsub1\n')
+    (root / 'list0').write_bytes(b'tree/sub1\0hl_a\0tree\0')
+
+
+# Every GNU option fdu has, run on each of GNU_ROOTS. Units are explicit because the macOS
+# default differs from GNU's; the plain default is compared with the host's own du above.
+GNU_FLAGS = [
+    ['-k'], ['-k', '-a'], ['-k', '-c'], ['-k', '-s'], ['-k', '-S'], ['-k', '-S', '-a'], ['-k', '-l'],
+    ['-k', '-l', '-a'], ['-k', '-x'], ['-k', '-P'], ['-k', '-D'], ['-k', '-H'], ['-k', '-0'], ['-k', '-0', '-a'],
+    ['-k', '--total'], ['-k', '--all'], ['-k', '--summarize'], ['-k', '--separate-dirs'],
+    ['-k', '--count-links'], ['-k', '--one-file-system'], ['-k', '--null'], ['-k', '--no-dereference'],
+    ['-k', '-L'], ['-k', '-L', '-a'], ['-k', '-L', '-l'], ['-k', '--dereference', '-c'],
+    ['-m'], ['-m', '-a'], ['-h'], ['-h', '-a'], ['-h', '-a', '-l'], ['--si', '-a'], ['--human-readable'],
+    ['-b'], ['-b', '-a'], ['--bytes', '-c'], ['--apparent-size', '-k', '-a'], ['--apparent-size', '-h', '-a'],
+    ['--inodes'], ['--inodes', '-a'], ['--inodes', '-S'], ['--inodes', '-c', '-h'], ['--inodes', '-b'],
+    ['--inodes', '-BkB'], ['--inodes', '-a', '-BMiB'], ['--inodes', '-BM'],
+    ['-B', '1'], ['-B1000'], ['-B', '1K', '-a'], ['-BK'], ['-BM', '-a'], ['-BMB'], ['-BkB'], ['-BKiB'], ['-Bk'],
+    ['-B', '3KB'], ['-B', '0x400'], ['-B', '02000'], ['-B', 'human-readable', '-a'], ['-B', 'si', '-a'],
+    ['--block-size=G'], ['--block-size=512', '-a'], ['--block-size', '100'],
+    ['-hk', '-a'], ['-kh', '-a'], ['-hb'], ['-kb'],
+    ['-k', '-d0'], ['-k', '-d', '1'], ['-k', '-d1', '-a'], ['-k', '--max-depth=1'], ['-k', '--max-depth', '2'],
+    ['-k', '-t', '10K'], ['-k', '-t', '-10K'], ['-k', '-a', '-t4097'], ['-k', '-a', '--threshold=12KB'],
+    ['-k', '-a', '--threshold=-4096'], ['-k', '-a', '-t', '0'], ['-k', '-a', '--th=12KB'], ['-k', '-a', '--thr', '12KB'],
+    ['-k', '-a', '--exclude=*.bin'], ['-k', '-a', '--exclude', 'sub1'], ['-k', '-a', '--exclude=tree/sub1'],
+    ['-k', '-a', '--exclude=sub1/deep'], ['-k', '-a', '--exclude=*/deep/*'], ['-k', '-a', '--exclude=[a-m]*'],
+    ['-k', '-a', '--exclude=[!a-z]*'], ['-k', '-a', '--exclude=[[:digit:][:upper:]]*'], ['-k', '-a', '--exclude=?ub[12]'],
+    ['-k', '-a', '--exclude=\\[b\\]'], ['-k', '-a', '--exclude=['], ['-k', '-a', '--exclude=[]b]*'],
+    ['-k', '-a', '--exclude=**a**'], ['-k', '-a', '--exclude=*'], ['-k', '-a', '--exclude=.*', '--exclude=f1*'],
+    ['-k', '-a', '-X', 'patterns'], ['-k', '-a', '--exclude-from=patterns'], ['-k', '-a', '--exclude=tree'],
+    # Text before, between and after wildcards, no text at all, and a last backslash that escapes nothing.
+    ['-k', '-a', '--exclude=sub1*'], ['-k', '-a', '--exclude=s*b*1'], ['-k', '-a', '--exclude=*b1/d*p'], ['-k', '-a', '--exclude=t*/*.bin'],
+    ['-k', '-a', '--exclude='], ['-k', '-a', '--exclude=*/'], ['-k', '-a', '--exclude=sub1\\'], ['-k', '-a', '--exclude=*1\\'],
+    ['-k', '-a', '--exclude=\\sub1'],
+    # Names in brackets as glibc reads them: one that does not exist makes the whole pattern match nothing.
+    ['-k', '-a', '--exclude=[[.s.]]*'], ['-k', '-a', '--exclude=[[=s=]x]*'], ['-k', '-a', '--exclude=[[.su.]]*'], ['-k', '-a', '--exclude=[s[.su.]]*'],
+    ['-k', '-a', '--exclude=[[:none:]s]*'], ['-k', '-a', '--exclude=[s[:none:]]*'], ['-k', '-a', '--exclude=[[.a.]-[.m.]]*'], ['-k', '-a', '--exclude=[a-[.m.]]*'],
+    ['-k', '-a', '--exclude=[[.s.]-]*'], ['-k', '-a', '--exclude=[![.x.]]*'], ['-k', '-a', '--exclude=[[.s'], ['-k', '-a', '--exclude=[[=s]*'], ['-k', '-a', '--exclude=[s[=]*'],
+    # Patterns that the name alone decides, together with some that need the path.
+    ['-k', '-a', '--exclude=*.bin', '--exclude=sub1/deep'], ['-k', '-a', '--exclude=tree/s*1', '--exclude=f*', '--exclude=[a-c]*'],
+    ['-k', '-a', '--exclude=sub1\\/deep'], ['-k', '-a', '--exclude=sub1[/]deep'], ['-k', '-a', '--exclude=tree[!a]sub1', '--exclude=deep'],
+    ['-k', '--exclude=sub1?deep', '--exclude=sub2'], ['-s', '-k', '--exclude=*b1', '--exclude=t*/*.bin'], ['-k', '-a', '-x', '--exclude=*/deep', '--exclude=*1'],
+    ['-kac'], ['-ksc'], ['-kS', '-c'], ['--app', '-k'], ['--sum', '-k'], ['--sep', '-k'],
+]
+GNU_ROOTS = [
+    ['tree'], ['hl_deep'], ['hl_a', 'hl_b'], ['tree/sub1', 'tree', 'tree/sub1/deep'], ['hl_deep/x', 'hl_deep'],
+    ['hl_deep/f3', 'hl_deep', 'hl_deep/z/k3'], ['tree/', 'tree//'], ['links'], ['links/to_tree', 'tree'],
+    ['./odd names'], ['empty_dir'], ['empty_dir//', 'hl_a/'], ['links/to_empty/'], ['tree/small.txt', 'tree/small.txt'],
+]
+# Exit status and stdout only: the messages differ in the program name and some details.
+GNU_ERRORS = [
+    ['-s', '-a', 'tree'], ['-s', '-d', '1', 'tree'], ['-dx', 'tree'], ['-d', '1K', 'tree'], ['-d'], ['--max-depth'],
+    ['-t', '-0', 'tree'], ['-t', 'x', 'tree'], ['-t', '1Y', 'tree'], ['-B', 'foo', 'tree'], ['-B0', 'tree'],
+    ['-B', '99999999Y', 'tree'], ['--s', 'tree'], ['--total=3', 'tree'], ['-q', 'tree'], ['--exclude'],
+    ['-X', 'no_such_file', 'tree'], ['--files0-from=list0', 'tree'], ['--files0-from=no_such_file'],
+    ['-kD', 'tree/broken_sym'], ['-kL', 'tree/broken_sym', 'hl_a'], ['-kaL', 'tree'], ['-k', '', 'hl_a'],
+    ['-k', 'nope', 'hl_a', 'nope2'],
+]
+# How GNU du picks a unit when no option does. Linux only: fdu reads /proc/self/environ.
+UNIT_ENVIRONMENTS = [
+    {}, {'POSIXLY_CORRECT': '1'}, {'POSIXLY_CORRECT': ''}, {'DU_BLOCK_SIZE': '1'}, {'BLOCK_SIZE': 'human-readable'},
+    {'BLOCKSIZE': '512'}, {'BLOCKSIZE': 'junk'}, {'BLOCKSIZE': 'junk', 'POSIXLY_CORRECT': '1'},
+    {'DU_BLOCK_SIZE': 'junk', 'BLOCK_SIZE': '1'}, {'DU_BLOCK_SIZE': 'M', 'BLOCK_SIZE': '1'},
+    {'BLOCK_SIZE': '1K', 'POSIXLY_CORRECT': '1'}, {'NOT_BLOCK_SIZE': '1'},
+]
+
+
+def run_gnu_cases(candidate, gnu_du, work, env):
+    """Every option on every root, against GNU du. On Linux both list a directory in readdir
+    order, so the output has to match line for line, including which name of a hard-linked file
+    gets its size. On other systems GNU du may order entries differently, so lines are sorted."""
+    exact = sys.platform.startswith('linux')
+
+    def check(args, cwd=work, more_env=None, stdin=b'', out_only=False, user=None, exe=candidate):
+        e = {**env, **(more_env or {})}
+        ref = run_tool(gnu_du, args, cwd, e, stdin, user)
+        cand = run_tool(exe, args, cwd, e, stdin, user)
+        label = f'GNU {args} {more_env or ""}'
+        if cand.returncode != ref.returncode:
+            raise AssertionError(f'{label}: exit {cand.returncode}, expected {ref.returncode}; {cand.stderr!r} {ref.stderr!r}')
+        if bool(cand.stderr) != bool(ref.stderr):
+            raise AssertionError(f'{label}: stderr {cand.stderr!r}, expected like {ref.stderr!r}')
+        a, b = cand.stdout, ref.stdout
+        if not exact:
+            a, b = sorted(a.split(b'\n')), sorted(b.split(b'\n'))
+        if a != b:
+            raise AssertionError(f'{label}: stdout mismatch\nexpected={ref.stdout!r}\ngot     ={cand.stdout!r}')
+        return 1
+
+    passed = 0
+    for flags in GNU_FLAGS:
+        for roots in GNU_ROOTS if exact else GNU_ROOTS[:1]:
+            passed += check([*flags, *roots])
+    for args in GNU_ERRORS:
+        passed += check(args)
+    passed += check(['-k', '--files0-from=list0'])
+    passed += check(['-k', '-s', '--files0-from=-'], stdin=b'hl_a\0tree\0hl_a')
+    passed += check(['-k', '-a', '-X', '-', 'tree'], stdin=b'*.dat\nsmall*')
+    passed += check(['-k', '--', 'tree'])
+    passed += check(['tree', '-k', '-a'])
+    if not exact:
+        return passed
+
+    for extra in UNIT_ENVIRONMENTS:
+        for args in (['tree'], ['-a', 'tree'], ['-k', 'tree'], ['--apparent-size', '-a', 'tree'], ['--inodes', 'tree']):
+            passed += check(args, more_env=extra)
+    for args in (['tree', '-a'], ['-a', '--', 'tree', '-k'], ['-a', '--exclude=[^s]*', 'tree/sub1'], ['-a', '--exclude=[!s]*', 'tree/sub1']):
+        passed += check(args, more_env={'POSIXLY_CORRECT': '1'})
+
+    # Above 10,000 entries GNU du goes by inode, unless the filesystem is tmpfs or a network one.
+    large = work.parent / 'large'
+    large.mkdir()
+    for i in range(10100):
+        name = large / f'{i * 7919 % 10007:05d}{i}'
+        if i % 101 == 5:
+            name.mkdir()
+        elif i % 10 == 7:
+            os.link(last, name)
+        else:
+            name.write_bytes(b'l' * (i % 3))
+            last = name
+    for args in (['-k', '-a', 'large'], ['-k', 'large'], ['-k', '-a', '-L', '--exclude=*3', 'large']):
+        passed += check(args, cwd=work.parent)
+
+    # Output that cannot be written.
+    for args in (['tree'], ['-a', 'large'], ['--version'], ['nope']):
+        for redirect in ('> /dev/full', '>&-'):
+            codes = [subprocess.run(['sh', '-c', f'exec "$0" "$@" {redirect}', str(tool), *args], cwd=work.parent, env=env, stderr=subprocess.DEVNULL).returncode
+                     for tool in (gnu_du, candidate)]
+            if codes[0] != codes[1]:
+                raise AssertionError(f'{args!r} {redirect}: exit {codes[1]}, expected {codes[0]}')
+            passed += 1
+
+    # Paths longer than PATH_MAX: both open directories relative to their parents.
+    deep = work.parent / 'deep'
+    here = os.open('.', os.O_RDONLY)
+    try:
+        deep.mkdir()
+        os.chdir(deep)
+        for level in range(130):
+            name = f'{level:03d}' + 'x' * 97
+            os.mkdir(name)
+            os.chdir(name)
+            Path('f').write_bytes(b'z' * (level * 50))
+    finally:
+        os.fchdir(here)
+        os.close(here)
+    passed += check(['-k', 'deep'], cwd=work.parent)
+    passed += check(['-k', '-a', '-c', 'deep/'], cwd=work.parent)
+
+    # A directory without search permission, one without read permission. Root ignores both.
+    denied = work.parent / 'denied'
+    for name in ('no_read', 'no_search', 'fine'):
+        (denied / name / 'sub').mkdir(parents=True)
+        (denied / name / 'file').write_bytes(b'p' * 5000)
+    exe = work.parent / 'candidate'
+    shutil.copy(candidate, exe)
+    for path in (work.parent, exe):
+        path.chmod(0o755)
+    (denied / 'no_read').chmod(0o311)
+    (denied / 'no_search').chmod(0o644)
+    try:
+        user = 65534 if os.geteuid() == 0 else None
+        for args in (['-k', 'denied'], ['-k', '-a', 'denied'], ['-s', '-k', 'denied/no_read', 'denied/no_search']):
+            passed += check(args, cwd=work.parent, user=user, exe=exe)
+    finally:
+        for name in ('no_read', 'no_search'):
+            (denied / name).chmod(0o755)
+    return passed
+
+
+# Thread counts must not show. None stands for the default, which depends on the machine.
+THREADS = ['1', '2', '3', '4', '8', '0', None]
+THREAD_CASES = [
+    ['-k', 'many'], ['-s', '-k', 'many'], ['-k', '-a', 'many'], ['-k', '-d', '2', 'many'], ['-k', '-d', '3', '-a', 'many'],
+    ['-k', '-S', 'many'], ['-k', '-S', '-d', '1', 'many'], ['-k', '-l', 'many'], ['-k', '-x', 'many'], ['-b', '-a', 'many'],
+    ['--inodes', 'many'], ['--inodes', '-s', 'many'], ['-k', '-t', '20K', 'many'], ['-k', '-0', 'many/'],
+    ['-k', '--exclude=d*7', 'many'], ['-s', '-k', '--exclude=many/d?', 'many'], ['-k', '-a', '--exclude=f*', 'many'],
+    ['-k', '-L', 'many'], ['-k', '-L', '-a', 'many'], ['-s', '-k', '-L', 'many'], ['-k', '-L', '-x', 'many'],
+    ['-k', '-L', '-d', '2', 'many'], ['-k', '-D', 'many/loop0', 'many'], ['-k', '-c', 'many', 'many/d1', 'many'],
+    ['-k', '-l', 'many', 'many'], ['-k', 'nope', 'many/d2', 'pairs', 'many/d2/nope', 'many'],
+    ['-k', 'pairs'], ['-s', '-k', 'pairs'], ['-k', 'pairs/a', 'pairs', 'pairs/b'],
+    ['-k', 'flat'], ['-s', '-k', 'flat'], ['-k', '-a', 'flat'], ['-k', '-d', '1', 'flat'], ['-k', '-a', '-L', 'flat'],
+    ['-k', '-a', '-x', 'many'], ['-k', '-a', '-t', '9K', 'many'], ['-k', '-a', '-t', '-9K', 'flat'], ['-h', '-a', '-0', 'many'],
+    ['-k', '-a', '-l', 'many'], ['-k', '-a', 'many/d1', 'many', 'pairs'], ['-k', '-a', '--exclude=f?', 'flat', 'many'],
+    ['-k', '-x', '--exclude=many/*/*/*/d*', 'many'], ['-k', '-a', '-d', '1', 'flat', 'flat'],
+    ['-k', '--exclude=*9', 'flat'], ['-k', 'flat', 'pairs', 'many'], ['-k', '-a', 'flat/sub7', 'flat'],
+    ['-k', '--files0-from=roots0'], ['-s', '-k', '--files0-from=roots0'],
+    ['-k', 'crowd'], ['-s', '-k', 'crowd'], ['-k', '-a', 'crowd'], ['-k', '-S', '-d', '1', 'crowd', 'many'],
+    ['-k', '-a', '-x', '--exclude=*3', 'crowd'], ['-k', 'crowd/09574', 'crowd'], ['-k', '-a', '-l', 'pairs', 'crowd', 'crowd'],
+    ['-k', '-L', 'crowd'], ['-k', '-a', '-L', 'crowd', 'pairs'], ['-k', '-a', '-L', '--exclude=f', 'crowd/', 'many'],
+    ['-k', '-L', 'none//', 'none/', 'pairs/a/', 'none'], ['-k', '-a', '-L', '--exclude=f', 'flat/sub7/below//', 'none//'],
+    ['-c', *['pairs/a/f', 'none'] * 12000],
+    ['-s', '-k', 'rooms'], ['-k', '-d', '1', 'rooms'], ['-k', '-d', '2', 'rooms', 'pairs'], ['-k', '-d', '4', 'rooms'], ['-b', '-d', '3', '-S', 'rooms'], ['-k', 'rooms'],
+    # What is left out depends on the name by which the walk comes to a directory first.
+    ['-k', '-L', '--exclude=l*/x1', 'twice'], ['-k', '-L', '-a', '--exclude=d*/x1', 'twice'], ['-s', '-k', '-L', '--exclude=l?/x*/f', 'twice'],
+    ['-k', '-L', '-a', '--exclude=l*/d*', 'many'], ['-k', '--exclude=./twice/k*/in/d1', './twice', 'twice/k3/in', 'twice/k11'],
+    ['-k', '-L', '--exclude=in/d*', 'twice/k2/in', 'twice'], ['-k', '--exclude=d*7', '--files0-from=roots0'],
+]
+
+
+def build_thread_fixtures(root):
+    """Trees that keep several threads busy: `many` has hard links between its directories, links
+    to directories above and beside them and directories that a user cannot open or search, `pairs`
+    never has many directories waiting, `flat` has thousands of names in one directory, `crowd` so many
+    that GNU du goes by inode, and `twice` has directories with a second name beside the first."""
+    rng = random.Random(20261222)
+    many = root / 'many'
+    many.mkdir()
+    dirs, files = [many], []
+    for i in range(500):
+        d = rng.choice(dirs[-80:]) / f'd{i}'
+        d.mkdir()
+        dirs.append(d)
+        for k in range(rng.randrange(4)):
+            f = d / f'f{k}'
+            f.write_bytes(b'm' * rng.randrange(20000))
+            files.append(f)
+    for i in range(80):
+        os.link(rng.choice(files), rng.choice(dirs) / f'hard{i}')
+    for i in range(60):
+        d = rng.choice(dirs)
+        os.symlink(os.path.relpath(rng.choice(dirs), d), d / f'loop{i}' if i else many / 'loop0')
+    os.symlink('nowhere', dirs[40] / 'dangling')
+
+    def split(path, levels):
+        path.mkdir()
+        (path / 'f').write_bytes(b'p' * (levels * 1000))
+        if levels:
+            split(path / 'a', levels - 1)
+            split(path / 'b', levels - 1)
+
+    split(root / 'pairs', 8)
+
+    flat = root / 'flat'
+    flat.mkdir()
+    for i in range(3000):
+        (flat / f'a-rather-long-name-{i}').write_bytes(b'f' * (i % 9000))
+        if i % 10 == 0:
+            (flat / f'sub{i // 10}' / 'below').mkdir(parents=True)
+            (flat / f'sub{i // 10}' / 'below' / 'f').write_bytes(b'f' * i)
+    os.link(flat / 'a-rather-long-name-2999', flat / 'sub3' / 'hard')
+    os.symlink('../many', flat / 'to_many')
+
+    crowd = root / 'crowd'
+    crowd.mkdir()
+    for i in range(10400):
+        name = crowd / f'{i * 7919 % 10007:05d}{"" if i < 10007 else i}'
+        if i % 40 == 5:
+            name.mkdir()
+            (name / 'f').write_bytes(b'c' * i)
+            os.link(last, name / 'hard')
+        elif i % 40 in (6, 26):
+            os.symlink(('../pairs/a', '../pairs/b/a', name.name, 'nowhere')[rng.randrange(4)], name)
+        elif i % 10 == 7:
+            os.link(last, name)
+        else:
+            name.write_bytes(b'c' * rng.randrange(9000))
+            last = name
+    (root / 'none').mkdir()
+
+    # Directories that are shared in parts, some levels down, where the threads add up the totals, and one
+    # of so many names that they are sorted, all of them links to one file.
+    for i in range(6):
+        for x in ('a', 'b'):
+            d = root / 'rooms' / 'east' / f'r{i}' / 'in' / x
+            d.mkdir(parents=True)
+            for k in range(280 + 90 * i):
+                (d / f'{k * 37 % 1009:04d}').write_bytes(b'r' * (k % 7000))
+            for k in range(i):
+                (d / f'0{k}s' / 'in').mkdir(parents=True)
+                (d / f'0{k}s' / 'in' / 'f').write_bytes(b'r' * 9000)
+            (d.parent / f'{x}2').write_bytes(b'r' * 3000)
+    hall = root / 'rooms' / 'east' / 'r7' / 'in' / 'hall'
+    hall.mkdir(parents=True)
+    for k in range(10100):
+        os.link(root / 'rooms' / 'east' / 'r0' / 'in' / 'a2', hall / f'{k}')
+
+    for k in range(20):
+        for i in range(6):
+            for x in (0, 1):
+                d = root / 'twice' / f'k{k}' / 'in' / f'd{i}' / f'x{x}'
+                (d / 'deep').mkdir(parents=True)
+                (d / 'f').write_bytes(b't' * (5000 * i + 1))
+                (d / 'deep' / 'g').write_bytes(b't' * 9000)
+            os.symlink(f'd{i * 5 % 6}', root / 'twice' / f'k{k}' / 'in' / f'l{i}')
+
+    roots = [os.path.relpath(d, root) for d in dirs] + ['nope', 'pairs/a', 'flat'] + ['many/d3', 'many/d4']
+    (root / 'roots0').write_bytes(b''.join(os.fsencode(r) + b'\0' for r in roots))
+    return dirs
+
+
+def run_thread_cases(candidate, gnu_du, work, env):
+    """The same stdout, stderr and exit status for every thread count. On Linux stdout and the
+    status are those of GNU du as well."""
+    passed = 0
+    top = work.parent / 'threads'
+    top.mkdir()
+    dirs = build_thread_fixtures(top)
+    exact = gnu_du is not None and sys.platform.startswith('linux')
+
+    def check(args, user=None, exe=candidate, prefix=(), cwd=top):
+        first = None
+        if exact:
+            ref = run_tool('/usr/bin/env', [*prefix, gnu_du, *args], cwd, env, user=user)
+        for n in THREADS:
+            got = run_tool('/usr/bin/env', [*prefix, exe, *([] if n is None else ['-j', n]), *args], cwd, env, user=user)
+            label = f'{args} with {n or "the default number of"} threads'
+            if first is None:
+                first = got
+            for what in ('returncode', 'stdout', 'stderr'):
+                a, b = getattr(got, what), getattr(first, what)
+                if a != b:
+                    raise AssertionError(f'{label}: {what} differs from -j 1\nexpected={b!r}\ngot     ={a!r}')
+            if exact and (got.returncode, got.stdout, bool(got.stderr)) != (ref.returncode, ref.stdout, bool(ref.stderr)):
+                raise AssertionError(f'{label}: not like GNU du\nexpected={ref!r}\ngot     ={got!r}')
+        return len(THREADS)
+
+    for args in THREAD_CASES:
+        passed += check(args)
+
+    # Starting threads costs more than they save on a small tree. The memory they share does not
+    # fit in 40 MB of address space, so this fails if they are started. An emulator would not fit either.
+    if sys.platform.startswith('linux') and not is_emulated(candidate):
+        for i in range(20):
+            (top / 'small' / f'd{i}').mkdir(parents=True)
+            (top / 'small' / f'd{i}' / 'f').write_bytes(b'x')
+        limit = ('sh', '-c', 'ulimit -v 40000; exec "$@"', 'sh')
+        passed += check(['-k', 'small'], prefix=limit)
+
+    # Where to look and what to say when directories cannot be opened, searched or read.
+    exe = work.parent / 'candidate'
+    shutil.copy(candidate, exe)
+    for path in (work.parent, exe):
+        path.chmod(0o755)
+    # Not the first ones: most of the tree would be out of reach.
+    closed = [d for i, d in enumerate(dirs[120:]) if i % 9 == 4]
+    # A user other than root has to close a directory after those in it, and open it before them.
+    for i, d in reversed(list(enumerate(closed))):
+        d.chmod((0o000, 0o311, 0o644)[i % 3])
+    try:
+        user = 65534 if os.geteuid() == 0 else None
+        for args in (['-k', 'many'], ['-k', '-a', 'many'], ['-s', '-k', 'many'], ['-k', '-d', '2', 'many'], ['-k', '-x', 'many'],
+                     ['-k', '-L', 'many'], ['-k', 'many/d8', 'many'], ['--inodes', 'many'], ['-k', '--exclude=d*3', 'many']):
+            passed += check(args, user=user, exe=exe)
+    finally:
+        for d in closed:
+            d.chmod(0o755)
+
+    # More levels than open files, and paths longer than PATH_MAX.
+    if (work.parent / 'deep').is_dir():
+        few = ['sh', '-c', 'ulimit -n 30; exec "$@"', 'sh']
+        for prefix in ([], few):
+            for args in (['-k', 'deep'], ['-k', '-a', 'deep', 'threads/pairs'], ['-k', '-d', '1', 'deep']):
+                passed += check(args, prefix=prefix, cwd=work.parent)
+
+    # Many files with two names, so that all places in the set of what was seen get used.
+    for i in range(24):
+        links = top / f'links{i}'
+        links.mkdir()
+        for k in range(24):
+            (links / f'a{k}').write_bytes(b'l' * 100)
+            os.link(links / f'a{k}', links / f'b{k}')
+        args = ['-b', '-a', links.name]
+        got = run_tool(candidate, ['-j', '1', *args], top, env)
+        if got.returncode or got.stdout.count(b'\n') != 25:
+            raise AssertionError(f'{args}: expected 24 files and a directory, got {got.stdout!r}')
+        if exact and got.stdout != run_tool(gnu_du, args, top, env).stdout:
+            raise AssertionError(f'{args}: not like GNU du, got {got.stdout!r}')
+        passed += 1
+
+    # GNU du sorts a large directory in memory only with -L.
+    if exact and os.path.ismount('/dev/shm') and os.access('/dev/shm', os.W_OK):
+        with tempfile.TemporaryDirectory(dir='/dev/shm') as memory:
+            for i in range(10100):
+                name = Path(memory, f'{i * 7919 % 10007:05d}{"" if i < 10007 else i}')
+                if i % 50 == 9:
+                    name.symlink_to('00000')
+                else:
+                    name.touch()
+            for args in (['-k', '-a', memory], ['-k', '-a', '-L', memory], ['-k', '-a', '-x', '--exclude=*3', memory]):
+                passed += check(args)
+            # Finding out where it is takes one more open file. At some of these limits there is none left
+            # once the directory itself is open. GNU du gives up long before.
+            nested = Path(memory, 'a/b/c/d')
+            nested.mkdir(parents=True)
+            for i in range(10100):
+                (nested / f'{i * 7919 % 10007:05d}{"" if i < 10007 else i}').touch()
+            want = run_tool(gnu_du, ['-k', '-a', 'a'], memory, env)
+            for limit in range(7, 14):
+                for n in ('1', '4'):
+                    got = run_tool('/bin/sh', ['-c', f'ulimit -n {limit}; exec "$0" "$@"', str(candidate), '-j', n, '-k', '-a', 'a'], memory, env)
+                    if (got.returncode, got.stdout, got.stderr) != (0, want.stdout, b''):
+                        raise AssertionError(f'large directory in memory, {limit} open files, {n} threads: exit {got.returncode}, {got.stderr!r}, '
+                                             f'{len(got.stdout)} bytes, expected {len(want.stdout)}; the order may differ')
+                    passed += 1
+
+    if exact:
+        # A long list of roots. What the threads are given must not grow with it, or the time is quadratic.
+        (top / 'roots1').write_bytes(b''.join(f'{"./" * (i // 6000 % 5)}pairs/{"ab"[i % 2]}/{"ab"[i // 2 % 2]}\0'.encode() for i in range(400000)))
+        for extra in ([], ['--exclude=nothing']):
+            runs = []
+            for n in ('1', '4'):
+                before = os.times()
+                got = run_tool(candidate, ['-j', n, '-k', *extra, '--files0-from=roots1'], top, env)
+                after = os.times()
+                runs.append((got, after.children_user - before.children_user))
+            if runs[0][0].returncode or (runs[0][0].stdout, runs[0][0].stderr) != (runs[1][0].stdout, runs[1][0].stderr):
+                raise AssertionError(f'400,000 roots {extra}: -j 4 differs from -j 1')
+            if runs[1][1] > 5 * runs[0][1] + 0.5:
+                raise AssertionError(f'400,000 roots {extra}: {runs[1][1]:.2f} s of processor time with -j 4, {runs[0][1]:.2f} s with -j 1')
+            passed += 1
+
+        # A list of roots that is longer than the room the threads have for their results.
+        names = [os.fsencode(os.path.relpath(d, top)) for d in dirs]
+        (top / 'roots2').write_bytes(b''.join(b'./' * 1950 + names[i % len(names)] + b'\0' for i in range(20000)))
+        want = run_tool(gnu_du, ['-k', '--files0-from=roots2'], top, env)
+        got = run_tool(candidate, ['-j', '4', '-k', '--files0-from=roots2'], top, env)
+        (top / 'roots2').unlink()
+        if (got.returncode, got.stdout, got.stderr) != (0, want.stdout, b''):
+            raise AssertionError(f'long list of roots: exit {got.returncode}, {got.stderr[:200]!r}, {len(got.stdout)} bytes, expected {len(want.stdout)}')
+        passed += 1
+
+    # The ways to give the number, and what is not one.
+    want = run_tool(candidate, ['-k', 'many'], top, env)
+    for args in (['-j2'], ['-j', '2'], ['--threads=2'], ['--threads', '2'], ['-kj3'], ['-j0'], ['-j', '999'], ['-j2', '-j', '1']):
+        got = run_tool(candidate, [*args, '-k', 'many'], top, env)
+        if (got.returncode, got.stdout, got.stderr) != (want.returncode, want.stdout, want.stderr):
+            raise AssertionError(f'{args}: not the same as without; {got.stderr!r}')
+        passed += 1
+    for args in (['-j', 'x', 'many'], ['-j', '', 'many'], ['-j-1', 'many'], ['-j2x', 'many'], ['--threads=', 'many'], ['-j'], ['--threads']):
+        got = run_tool(candidate, args, top, env)
+        if got.returncode != 1 or got.stdout or not got.stderr:
+            raise AssertionError(f'{args}: expected exit 1 and a message, got {got!r}')
+        passed += 1
+
+    return passed + run_mounts(candidate, gnu_du, top, env) + run_changing_tree(candidate, top, env)
+
+
+def run_mounts(candidate, gnu_du, top, env):
+    """Directories with a second name through a bind mount, which does not show what is mounted
+    below the first one. What a worker found by one name must not be counted for the other."""
+    if gnu_du is None or not sys.platform.startswith('linux'):
+        return 0
+    script = '''
+        mount -t tmpfs none "$1" && cd "$1" && mkdir other || exit 99
+        for i in $(seq 20); do
+            for n in 1 2 3; do
+                d=r/k$i/in/d$n x=r/k$i/in/x$n
+                mkdir -p $d/m $x && mount -t tmpfs none $d/m || exit 99
+                mkdir $d/m/in; head -c 20000 /dev/zero > $d/m/in/f
+                mount --bind $d $x || exit 99
+            done
+        done
+        status=0
+        for args in '-L r' 'r other' '-x -L r' '-a r/k9/in/d1 r' 'r'; do
+            "$3" -k $args > want
+            for n in 1 2 4 4 4 8; do
+                "$2" -j $n -k $args > got
+                cmp want got >&2 || { echo "$args with $n threads" >&2; status=1; }
+            done
+        done
+        exit $status'''
+    where = top / 'mounts'
+    where.mkdir()
+    got = run_tool('/usr/bin/env', ['unshare', '-m', 'sh', '-c', script, 'sh', str(where), candidate, gnu_du], top, env)
+    if got.returncode in (99, 1) and b'threads' not in got.stderr:
+        print('NOTE: mounting is not allowed here; skipped the cases with mounts.')
+        return 0
+    if got.returncode != 0:
+        raise AssertionError(f'directories with mounts below them: {got.stderr!r}')
+    return 30
+
+
+def run_changing_tree(candidate, top, env):
+    """Directories that come and go during the walk: any count is fine, but it has to end, and
+    with nothing worse than messages about what could not be found."""
+    message = re.compile(rb"fdu: cannot (access|read directory) 'moving(/[^']*)?': .*")
+    moving = top / 'moving'
+    moving.mkdir()
+    stop = threading.Event()
+
+    def change():
+        i = 0
+        while not stop.is_set():
+            branch = moving / f'm{i % 6}'
+            shutil.rmtree(branch, ignore_errors=True)
+            for a in range(8):
+                for b in range(8):
+                    (branch / f'x{a}' / f'y{b}').mkdir(parents=True)
+                    (branch / f'x{a}' / f'y{b}' / 'f').write_bytes(b'v' * 300)
+            i += 1
+
+    thread = threading.Thread(target=change)
+    thread.start()
+    passed = 0
+    try:
+        for _ in range(15):
+            for args in (['-j', '1', '-k'], ['-j', '4', '-k'], ['-j', '4', '-s', '-k'], ['-j', '8', '-k', '-a', '-L']):
+                got = run_tool(candidate, [*args, 'moving'], top, env)
+                lines = got.stdout.splitlines()
+                odd = [m for m in got.stderr.splitlines() if not message.fullmatch(m)]
+                if got.returncode != (1 if got.stderr else 0) or odd or not lines or not lines[-1].endswith(b'\tmoving'):
+                    raise AssertionError(f'{args} on a changing tree: exit {got.returncode}, {odd!r}, last line {lines[-1:]!r}')
+                passed += 1
+    finally:
+        stop.set()
+        thread.join()
+    return passed
+
 
 def verify_tab_lines(data, label):
     if not data:
@@ -203,6 +745,9 @@ def compare_outputs(cand_out, ref_out, sort_mode, label):
 
 
 def run_suite(candidate):
+    global LIMIT
+    if is_emulated(candidate):
+        LIMIT = 150
     ref_du = find_ref_du()
     gnu_du = find_gnu_du(ref_du)
     bsd_stock = is_bsd_stock_du(candidate)
@@ -243,6 +788,9 @@ def run_suite(candidate):
             ('broken symlink ok', ['-s', 'tree/broken_sym'], work, 'exact'),
         ]
 
+        if sys.platform.startswith('linux'):
+            posix_cases = [(label, args, cwd, 'exact') for label, args, cwd, _ in posix_cases]
+
         passed = 0
         for label, args, cwd, sort_mode in posix_cases:
             ref = run_tool(ref_du, args, cwd, env)
@@ -272,6 +820,7 @@ def run_suite(candidate):
                 raise AssertionError(f'{label}: expected empty stdout on error, got {cand.stdout!r}')
             passed += 1
 
+        # `-b` is GNU only.
         b_cases = [
             ('-b tree default walk', ['-b', 'tree'], work, 'sorted'),
             ('-b -s tree', ['-b', '-s', 'tree'], work, 'exact'),
@@ -289,10 +838,8 @@ def run_suite(candidate):
         oracle_ba = apparent_du_oracle(work, ['-b', '-s', 'hl_b', 'hl_a'])
         ab_map = {p: int(sz) for sz, p in (ln.split('\t') for ln in oracle_ab.decode().splitlines())}
         ba_map = {p: int(sz) for sz, p in (ln.split('\t') for ln in oracle_ba.decode().splitlines())}
-        assert ab_map['hl_a'] == 6000
-        assert ab_map['hl_b'] == 300
-        assert ba_map['hl_b'] == 6000 + 300
-        assert ba_map['hl_a'] == 0
+        assert ab_map == {'hl_a': 6000, 'hl_b': 300}
+        assert ba_map == {'hl_b': 6000 + 300, 'hl_a': 0}
         oracle_same = apparent_du_oracle(work, ['-b', '-s', 'hl_same'])
         assert oracle_same == b'7000\thl_same\n'
         oracle_sym = apparent_du_oracle(work, ['-b', '-s', 'tree/sym_dir'])
@@ -315,6 +862,14 @@ def run_suite(candidate):
                     raise AssertionError(f'{label}: expected rc=0, empty stderr; got rc={cand.returncode}, err={cand.stderr!r}')
                 compare_outputs(cand.stdout, expected_out, sort_mode, label)
                 passed += 1
+
+        if gnu_du is not None and not bsd_stock:
+            passed += run_gnu_cases(candidate, gnu_du, work, env)
+
+        if any(ref is not None and os.path.samefile(candidate, ref) for ref in (ref_du, gnu_du)):
+            print('NOTE: the reference du has no -j; skipped the thread cases.')
+        else:
+            passed += run_thread_cases(candidate, gnu_du, work, env)
 
     print(f'test_fdu: {passed}/{passed} checks passed for {candidate}')
 

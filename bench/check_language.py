@@ -41,7 +41,7 @@ WORDS = '''def fn partial theorem type where uses throws requires ensures by dec
 continue return throw try catch with lock true false self result _ true'''.split()
 SIGNS = '+ - * / % +% -% *% & | ^ << >> = == != < <= > >= && || ! -> := += -= *= /= %= .. [ ] { } ; : ,'.split()
 TYPES = '''u64 nat bool Bytes ByteBuf MutBytes MutByteBuf Buffer View Words MutWords Atomics AtomicWords Stat MutStat'''.split()
-SERVICES = 'Io Cli Clock Files.Read Disk.Read Disk.Write Disk.Test Lock Atomic Console.Write Console.Read'.split()
+SERVICES = 'Io Cli Dir Proc Clock Files.Read Disk.Read Disk.Write Disk.Test Lock Atomic Console.Write Console.Read'.split()
 # The functions of the compiler that take a message, as their last text or all of it.
 SAYS = 'aC pNeed qN bD faNam svPc maNee smGoal ZS parPre'.split()
 

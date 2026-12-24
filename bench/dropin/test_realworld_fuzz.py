@@ -100,7 +100,11 @@ def assert_eq(label, cand_res, ref_res, sorted_out=False, check_stderr=False, st
 
 
 def apparent_du_oracle(cwd, args):
-    """GNU `du -b` since coreutils 9.2: st_size of files and symlinks, nothing for directories, hard links once."""
+    """GNU `du -b` model (coreutils >= 9.2): st_size of regular files and symlinks, hardlink dedup.
+
+    Directories and other file types count 0. Before 9.2 GNU du also counted directory
+    st_size. `check_apparent_oracle` compares this model with the host du where it can.
+    """
     summarize = False
     emit_all = False
     total = False
@@ -143,7 +147,7 @@ def apparent_du_oracle(cwd, args):
                         lines.append(f'0\t{path_str}\n'.encode('utf-8', 'surrogateescape'))
                     return 0
                 seen.add(key)
-            size = st.st_size
+            size = st.st_size if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode) else 0
             if emit_root or (not summarize and emit_all and (max_depth is None or depth <= max_depth)):
                 lines.append(f'{size}\t{path_str}\n'.encode('utf-8', 'surrogateescape'))
             return size
@@ -161,6 +165,22 @@ def apparent_du_oracle(cwd, args):
     if total:
         lines.append(f'{grand}\ttotal\n'.encode('utf-8'))
     return lines
+
+
+def host_du_counts_like_oracle(du, work):
+    """True when the host du has `-b` with coreutils >= 9.2 semantics (empty directory = 0)."""
+    empty = work / 'du_b_probe'
+    empty.mkdir()
+    r = subprocess.run([str(du), '-b', '-s', 'du_b_probe'], cwd=work, capture_output=True)
+    return r.returncode == 0 and r.stdout == b'0\tdu_b_probe\n'
+
+
+def check_apparent_oracle(du, cwd, args, env):
+    """Fail if the Python `du -b` model disagrees with the host GNU du on a real tree."""
+    ref = run(du, args, cwd, env)
+    model = b''.join(sorted(apparent_du_oracle(cwd, args)))
+    if ref.returncode != 0 or ref.stdout != model:
+        raise AssertionError(f'du -b oracle disagrees with host du on {args}: host={ref.stdout!r} model={model!r}')
 
 
 def gen_json_value(rng, depth):
@@ -338,26 +358,21 @@ def test_fjq(tools_dir, rng, env, work, quick):
         check_stderr=True,
     )
     fuzz_cases += 1
-    # - Mid-stream NDJSON error: fjq is fail-fast (flushes preceding valid records, logs stderr, exits 5).
-    #   /usr/bin/jq logs stderr and continues past the failing record, exiting 0 if later records succeed.
+    # - An error in the middle of NDJSON or of one document: what came before it is
+    #   printed, and so are the results of the inputs after it.
     err_mid = b'{"x":"ok"}\n{"x":false}\n{"x":"tail"}\n'
-    cand_mid = run(fjq, ['-c', '{l: (.x | length)}'], work, env, err_mid)
-    if cand_mid.returncode != 5 or cand_mid.stdout != b'{"l":2}\n' or not cand_mid.stderr:
-        raise AssertionError(
-            f'fjq err-mid-ndjson: unexpected result rc={cand_mid.returncode} '
-            f'out={cand_mid.stdout!r} err={cand_mid.stderr!r}'
-        )
-    fuzz_cases += 1
-    # - Single-doc stream error: both jq and fjq exit 5 with stderr; fjq drops buffered stdout on error.
+    err_last = b'{"x":"ok"}\n{"x":false}\n'
     err_stream = b'{"items":[{"env":1,"name":{"a":"x"},"code":"a"},{"env":1,"name":true,"code":"a"}]}\n'
-    cand_st = run(fjq, ['.items[] | select(.env != 500) | .name[.code]'], work, env, err_stream)
-    ref_st = run(jq, ['.items[] | select(.env != 500) | .name[.code]'], work, env, err_stream)
-    if cand_st.returncode != 5 or ref_st.returncode != 5 or not cand_st.stderr or not ref_st.stderr:
-        raise AssertionError(
-            f'fjq err-stream: cand=({cand_st.returncode},{cand_st.stderr!r}) '
-            f'ref=({ref_st.returncode},{ref_st.stderr!r})'
-        )
-    fuzz_cases += 1
+    for fl, raw in (
+        (['-c', '{l: (.x | length)}'], err_mid),
+        (['-c', '{l: (.x | length)}'], err_last),
+        (['.items[] | select(.env != 500) | .name[.code]'], err_stream),
+    ):
+        cand, ref = run(fjq, fl, work, env, raw), run(jq, fl, work, env, raw)
+        assert_eq(f'fjq error {raw!r}', cand, ref, check_stderr=True)
+        if cand.stderr != ref.stderr:
+            raise AssertionError(f'fjq error {raw!r}: {cand.stderr!r} != {ref.stderr!r}')
+        fuzz_cases += 1
 
     # Malformed JSON must exit nonzero (matching jq).
     bad_inputs = [
@@ -376,15 +391,9 @@ def test_fjq(tools_dir, rng, env, work, quick):
             raise AssertionError(f'fjq bad#{i}: expected nonzero exit on {raw!r}, got stdout={cand.stdout!r}')
         fuzz_cases += 1
 
-    # Strict RFC 8259 rejections (jq accepts these non-standard extensions).
-    strict_rfc8259 = [b'01', b'-01', b'1.', b'.5', b'NaN', b'Infinity']
-    for i, raw in enumerate(strict_rfc8259):
-        cand = run(fjq, ['.'], work, env, raw)
-        if cand.returncode == 0 or cand.stdout or not cand.stderr:
-            raise AssertionError(
-                f'fjq rfc8259#{i}: expected strict rejection on {raw!r}, '
-                f'got rc={cand.returncode} out={cand.stdout!r} err={cand.stderr!r}'
-            )
+    # Numbers beyond RFC 8259 that jq reads, and some that it does not.
+    for raw in (b'01', b'-01', b'1.', b'.5', b'+1', b'NaN', b'Infinity', b'1e', b'0x1', b'--1', b'1.2.3', b'[-]', b'[007,1.50]'):
+        assert_eq(f'fjq number {raw!r}', run(fjq, ['-c', '.'], work, env, raw), run(jq, ['-c', '.'], work, env, raw), check_stderr=True)
         fuzz_cases += 1
 
     print(f'fjq  : PASS ({real_cases} real + {fuzz_cases} fuzz = {real_cases + fuzz_cases} cases, {time.monotonic() - t0:.2f}s)')
@@ -815,6 +824,9 @@ def test_fdu(tools_dir, rng, env, work, quick):
     du = find_bin('/usr/bin/du', ('du',))
     if not du:
         raise SystemExit('reference du not found')
+    host_b = host_du_counts_like_oracle(du, work)
+    if not host_b:
+        print('fdu  : note: host du has no `-b` with coreutils >= 9.2 semantics; -b checked against the Python model only')
     t0 = time.monotonic()
     real_cases = 0
     fuzz_cases = 0
@@ -835,7 +847,9 @@ def test_fdu(tools_dir, rng, env, work, quick):
                 sorted_out=True,
             )
             real_cases += 1
-        # Apparent bytes (-b -s) checked against exact GNU `du -b` oracle.
+        # Apparent bytes (-b -s) checked against the GNU `du -b` model.
+        if host_b:
+            check_apparent_oracle(du, REPO_ROOT, ['-b', '-s', d], env)
         cand = run(fdu, ['-b', '-s', d], REPO_ROOT, env)
         if cand.returncode != 0:
             raise AssertionError(f'fdu real -b -s {d}: exit {cand.returncode} stderr={cand.stderr!r}')
@@ -865,6 +879,8 @@ def test_fdu(tools_dir, rng, env, work, quick):
                 verify_hardlink_du_invariants(f'fdu fuzz#{i} {fl}', cand.stdout, sort_lines(ref.stdout, f'fdu fuzz#{i} {fl} ref'), tdir)
             fuzz_cases += 1
         # Hardlink-dedup apparent-byte oracle checks.
+        if host_b:
+            check_apparent_oracle(du, tdir, ['-b', '-s', '.'], env)
         for bfl in [['-b', '-s'], ['-b', '-a', '-c']]:
             cand = run(fdu, [*bfl, '.'], tdir, env)
             if cand.returncode != 0:
