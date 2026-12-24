@@ -107,5 +107,6 @@ jobs:
           python3 -B bench/check_stdin_example.py
           python3 -B bench/check_cookbook.py
           python3 -B bench/check_std.py
+          python3 -B bench/check_input_limit.py
           python3 -B bench/check_language.py
           python3 -B bench/check_numbers.py

@@ -85,7 +85,12 @@ def compile_(text, flags, work, name, arm):
         return None, 'nat needs the ARM64 build of GMP'
     cc = ['aarch64-linux-gnu-gcc', '-static'] if arm and not ARM else ['cc']
     more = {ROOT / 'runtime' / f'{n}.c' for symbol, names in MORE.items() if symbol in r.stdout for n in names}
-    subprocess.run([*cc, work / f'{name}.o', *RUNTIME, *sorted(more), *(['-lgmp'] if b'__gmpz' in r.stdout else []), '-lm', '-pthread', '-o', work / name], check=True)
+    if b'__gmpz' in r.stdout:
+        # As in bootstrap/link.sh: on macOS, GMP lies outside the paths of the linker.
+        place = platform.system() == 'Darwin' and subprocess.check_output(['pkg-config', '--variable=libdir', 'gmp'], text=True).strip()
+        more |= {f'-L{place}'} if place else set()
+    gmp = ['-lgmp'] if b'__gmpz' in r.stdout else []
+    subprocess.run([*cc, work / f'{name}.o', *RUNTIME, *sorted(map(str, more)), *gmp, '-lm', '-pthread', '-o', work / name], check=True)
     return ([] if ARM or not arm else ['qemu-aarch64']) + [str(work / name)], ''
 
 
