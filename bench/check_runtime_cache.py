@@ -21,7 +21,9 @@ PROGRAMS = {
     'scalar': 'partial def main() : u64 := 42\n',
     'heap': 'def f(x: u64) : u64 := Bit.mul(x, x)\n'
             'def main() : u64 := let b := parMapInPlace(buffer(5000), f); let c := get(b, 9); if c = 0 then 42 else 7\n',
-    'io': f'partial def main() : u64 uses [Io] := let b := byteBufPush(byteBuf(0), 65); let w := try Io.write(Io.stdout, byteBufBytes(b)) {IO}; 42\n',
+    'io': 'def f(x: u64) : u64 := Bit.mul(x, x)\n'
+          'partial def main() : u64 uses [Io] := let c := parMapInPlace(buffer(5000), f); let b := byteBufPush(byteBuf(0), 65); '
+          f'let w := try Io.write(Io.stdout, byteBufBytes(b)) {IO}; if get(c, 9) = 0 then 42 else 7\n',
     'float': 'partial def main() : u64 := if Float.cmp(Float.sqrt(Float.fromU64(1764)), Float.fromU64(42)) = 1 then 42 else 7\n',
 }
 
@@ -33,7 +35,7 @@ def main():
     failed = []
     with tempfile.TemporaryDirectory(prefix='fire-cache-') as tmp:
         tree, out, log = Path(tmp) / 'a tree', Path(tmp) / 'out', Path(tmp) / 'log'
-        for name in ('bootstrap', 'runtime'):
+        for name in ('bootstrap', 'runtime', 'std'):
             shutil.copytree(ROOT / name, tree / name)
         shutil.copy(ROOT / 'firec', tree / 'firec')
         shutil.copy(ROOT / 'VERSION', tree / 'VERSION')
