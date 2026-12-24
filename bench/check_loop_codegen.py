@@ -200,6 +200,22 @@ put(m, d, fadd(get(m, d), fmul(k, get(a, s)))); d += 8; s += 8; j++;'''),
   main(m, Bit.add(d, 8), Bit.add(s, 8), Bit.add(j, 1), k, p)''',
             ref='''if (j >= p || d > 504 || s > 504) return 7;
 put(m, d, fadd(get(m, d), fmul(k, get(m, s)))); d += 8; s += 8; j++;'''),
+        # Two limits on one offset: the vector passes must stop at the smaller one.
+        'axpy-two-limits': Program('d j k p', 'ma', doubles=True,
+            inputs='x[0] = rnd() % 30 * 8; x[1] = rnd() % 3; x[2] = dbl(1 << rnd() % 3); x[3] = rnd() % 60;',
+            source='''if j >= p then 7 else if d > 504 || d > 128 then 7 else
+  let w := byteSet64(m, d, Float.add(byteGet64(m, d), Float.mul(k, byteGet64(a, d))));
+  main(m, a, Bit.add(d, 8), Bit.add(j, 1), k, p)''',
+            ref='if (j >= p || d > 128) return 7; put(m, d, fadd(get(m, d), fmul(k, get(a, d)))); d += 8; j++;'),
+        # These run in vector passes. The offsets may be uneven, the limit low and the count close to 2^64.
+        'axpy-in-passes': Program('j k d s p z', 'ma', doubles=True,
+            inputs='x[0] = rnd() % 9 ? rnd() % 9 : ~0ull - rnd() % 20; x[1] = dbl(1 << rnd() % 3);'
+                   'x[2] = rnd() % 200; x[3] = rnd() % 200; x[4] = rnd() % 9 ? rnd() % 60 : ~0ull - rnd() % 3;',
+            source='''if j >= p then d else if s > 256 || d > 256 then d else
+  let u := byteGet64(m, d); let w := byteSet64(m, d, Float.add(Float.mul(byteGet64(a, s), k), u));
+  main(m, a, Bit.add(j, 1), k, Bit.add(d, 8), Bit.add(s, 8), p, z)''',
+            ref='''if (j >= p || d > 256 || s > 256) return d;
+put(m, d, fadd(get(m, d), fmul(k, get(a, s)))); d += 8; s += 8; j++;'''),
         # Parameter 8 stays on the stack: "no register" was pinned as if it were one, or its update was dropped.
         'stack-parameter-pin': Program('d s j k p q', 'ma', doubles=True,
             inputs='x[0] = rnd() % 30 * 8; x[1] = 256 + rnd() % 30 * 8; x[2] = rnd() % 9; x[3] = dbl(1); x[4] = 64; x[5] = dbl(2);',

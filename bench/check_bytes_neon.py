@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Differential verifier for compiler-emitted checked Bytes NEON kernels:
-verifies that bootstrap/neon_bytes.fire retains only the 4 generic libc-equivalent
+verifies that bootstrap/neon_bytes.fire retains only the generic libc-equivalent
 byte-slice vectorizers (byteFind, byteFind2, byteCopy, byteEqual), compiles the
 exact same Z3-checked Fire code with --lib (NEON) and --lib-reference (scalar),
 verifies identical results across edge cases and randomized fuzz inputs, and
@@ -40,13 +40,24 @@ REMOVED_EMITTERS = (
 )
 
 ALLOWED_NEON_BYTES_DEFS = {
-    'nbCondBr', 'nbCmpLt', 'nbCmpLen', 'nbGuardStop', 'nbFindParamByTy',
-    'nbFindStepReg', 'nbMatchGet', 'nbShrnFound', 'nbEmitHit64',
+    'nbCb', 'nbCmpLt', 'nbCmpLen', 'nbGuardStop', 'nbFt',
+    'nbFs', 'nbMg', 'nbShrnFound', 'nbEmitHit64',
     'nbFindLoop64', 'nbFindLoop16', 'nbEmitByteFind', 'nbByteFind',
-    'nbFind2Loop', 'nbEmitByteFind2', 'nbCmpRemDelta', 'nbFind2FindStop',
-    'nbFind2HasDelta', 'nbFind2GuardOk', 'nbByteFind2',
+    'nbFind2Loop', 'nbEmitByteFind2', 'nbCmpRemDelta', 'nbFS',
+    'nbHD', 'nbGO', 'nbFind2', 'xbOk', 'nbR',
     'nbFindStopOther', 'nbFindEitherLoop64', 'nbFindEitherLoop16',
     'nbEmitByteFindEither', 'nbByteFindEither',
+    'nbCopyLoops', 'nbEmitByteCopy', 'nbCA', 'nbLG', 'nbCopyG', 'nbByteCopy',
+    'nbCondBr', 'nbCmpLt', 'nbCmpLen', 'nbFindParamByTy',
+    'nbFindStepReg', 'nbMatchGet', 'nbShrnFound', 'nbEmitHit64',
+    # byteFind, byteFindEither and byteFind2 (also after a Bit.or) share the
+    # matchers xbFd and xbF3 in xbytes.fire, for both CPUs, and this one emitter.
+    'nbFindCmp', 'nbFindAdv', 'nbTo', 'nbFindCore', 'nbEmitFind',
+    # byteEqMask and byteLtMask for any slice, index and byte (ops 154 and 155).
+    'nbMask',
+    # byteCount for any slice, range and byte (op 156).
+    'nbCount',
+    'nbCmpRemDelta', 'nbFind2HasDelta', 'nbFind2GuardOk',
     'nbCopyLoops', 'nbEmitByteCopy', 'nbCopyArgsOk', 'nbLenGuard', 'nbCopyG', 'nbByteCopy',
     'nbEqualLoop', 'nbEmitByteEqual', 'nbByteEqual',
     'neonBytesTry',
@@ -79,6 +90,15 @@ partial def byteFind2(buf: Bytes, i: u64, stop: u64, delta: u64, b0: u64, b1: u6
 
 partial def main(buf: Bytes, i: u64, stop: u64, d: u64, b0: u64, b1: u64) : u64 :=
   byteFind2(buf, i, stop, d, b0, b1)
+''',
+    'find2_or': '''
+partial def byteFindFold(buf: Bytes, i: u64, stop: u64, delta: u64, b0: u64, b1: u64) : u64 :=
+  if i >= stop || i >= byteLen(buf) || delta >= byteLen(buf) - i then stop else
+  if Bit.or(byteGet(buf, i), 32) = b0 && Bit.or(byteGet(buf, i + delta), 32) = b1 then i else
+  byteFindFold(buf, i + 1, stop, delta, b0, b1)
+
+partial def main(buf: Bytes, i: u64, stop: u64, d: u64, b0: u64, b1: u64) : u64 :=
+  byteFindFold(buf, i, stop, d, b0, b1)
 ''',
     'find_either': '''
 partial def byteFindEither(buf: Bytes, i: u64, stop: u64, b0: u64, b1: u64) : u64 :=
@@ -137,6 +157,8 @@ extern FireResult neon_find3(const Bytes *buf, uint64_t i, uint64_t target);
 extern FireResult ref_find3(const Bytes *buf, uint64_t i, uint64_t target);
 extern FireResult neon_find2(const Bytes *buf, uint64_t i, uint64_t stop, uint64_t d, uint64_t b0, uint64_t b1);
 extern FireResult ref_find2(const Bytes *buf, uint64_t i, uint64_t stop, uint64_t d, uint64_t b0, uint64_t b1);
+extern FireResult neon_find2_or(const Bytes *buf, uint64_t i, uint64_t stop, uint64_t d, uint64_t b0, uint64_t b1);
+extern FireResult ref_find2_or(const Bytes *buf, uint64_t i, uint64_t stop, uint64_t d, uint64_t b0, uint64_t b1);
 extern FireResult neon_find_either(const Bytes *buf, uint64_t i, uint64_t stop, uint64_t b0, uint64_t b1);
 extern FireResult ref_find_either(const Bytes *buf, uint64_t i, uint64_t stop, uint64_t b0, uint64_t b1);
 extern FireResult neon_find_either4(const Bytes *buf, uint64_t i, uint64_t b0, uint64_t b1);
@@ -288,6 +310,12 @@ static void check_find2(void) {
         FireResult a = neon_find2(&b, i, stop, d, qb0, qb1);
         FireResult c = ref_find2(&b, i, stop, d, qb0, qb1);
         assert(a.ok == 1 && c.ok == 1 && a.value == c.value);
+        /* The same with the bit 32 set in both bytes, for wanted bytes with and without it */
+        for (uint64_t bit = 0; bit <= 32; bit += 32) {
+            FireResult af = neon_find2_or(&b, i, stop, d, qb0 | bit, qb1 | 32);
+            FireResult cf = ref_find2_or(&b, i, stop, d, qb0 | bit, qb1 | 32);
+            assert(af.ok == 1 && cf.ok == 1 && af.value == cf.value);
+        }
     }
 }
 
@@ -493,8 +521,8 @@ def verify_compiler_clean():
         assert not re.search(r'\bnbCgTry\b', txt), f'nbCgTry still referenced in {fire_file}'
 
 
-def compile_obj(work, name, src, sym, target=None, ref=False):
-    cmd = [str(FIREC)]
+def compile_obj(work, name, src, sym, target=None, ref=False, firec=FIREC):
+    cmd = [str(firec)]
     if target:
         cmd.append(f'--{target}')
     cmd += ['--lib-reference' if ref else '--lib', sym]
@@ -514,6 +542,7 @@ def main():
         'find': 'find',
         'find3': 'find3',
         'find2': 'find2',
+        'find2_or': 'find2_or',
         'find_either': 'find_either',
         'find_either4': 'find_either4',
         'copy': 'copy',
@@ -523,6 +552,7 @@ def main():
         'find': ('cmeq', 'umaxv', 'shrn'),
         'find3': ('cmeq', 'umaxv', 'shrn'),
         'find2': ('cmeq', 'umaxv', 'shrn'),
+        'find2_or': ('movi', 'orr', 'cmeq', 'umaxv', 'shrn'),
         'find_either': ('cmeq', 'orr', 'umaxv', 'shrn'),
         'find_either4': ('cmeq', 'orr', 'umaxv', 'shrn'),
         'copy': ('ldp\tq', 'stp\tq'),

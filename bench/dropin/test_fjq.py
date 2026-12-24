@@ -1,12 +1,18 @@
 """Strict differential conformance suite for fjq (drop-in replacement for jq)."""
 import argparse
+import array
+import fcntl
 import json
 import os
 import random
+import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+import termios
+import time
 
 
 def resolve_bin(arg):
@@ -83,6 +89,1032 @@ def build_ndjson_stream():
         rng.shuffle(obj)
         lines.append(json.dumps(dict(obj), separators=(',', ':')))
     return ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+def wide_object(count, distinct, value=lambda i: i):
+    """An object with `count` members but only `distinct` different keys, as raw text."""
+    return '{' + ','.join(f'"k\\u00e9{i % distinct}":{json.dumps(value(i))}' for i in range(count)) + '}'
+
+
+def scaling_cases():
+    """Values large enough to leave the paths meant for a few keys or a shallow stack."""
+    cases = []
+    for count, distinct in ((31, 7), (32, 32), (33, 7), (33, 33), (65, 64), (200, 7), (5000, 1700)):
+        doc = wide_object(count, distinct).encode() + b'\n'
+        cases += [
+            (f'{count} members, {distinct} keys', ['-c', '.'], doc, True),
+            (f'{count} members, {distinct} keys, length', ['-c', 'length, (keys | length), ."k\u00e93"'], doc, True),
+            (f'{count} members, {distinct} keys, merge', ['-c', '. + {"new": 1} + .'], doc, True),
+        ]
+    entries = json.dumps([{'key': f'k{i % 40}', 'value': i} for i in range(500)]).encode()
+    cases.append(('from_entries with repeated keys', ['-c', 'from_entries'], entries, True))
+    # Printing needs a stack frame per open container and an index per object key.
+    big = {f'k{i}': i for i in range(30000)}
+    cases += [
+        ('40000-key object', ['-c', '.'], wide_object(40000, 40000).encode(), True),
+        ('40000-key object sorted', ['-S', '.'], wide_object(40000, 40000).encode(), True),
+        ('large objects nested in both kinds', ['-c', '.'], json.dumps({'x': [big, {'y': big}], 'z': 1}).encode(), True),
+        ('nested tostring', ['-r', 'tostring'], json.dumps({'a': {'b': [1, {f'k{i}': [i] for i in range(60)}, 2]}, 'c': 3}).encode(), True),
+        ('nested join of tostring', ['-r', 'map(tostring) | join(";")'], json.dumps([[[i, {'a': [i]}]] for i in range(50)]).encode(), True),
+    ]
+    tree = json.dumps([1, [2, {'a': 3, 'b': [4, [5]]}], {}, [], 'six']).encode()
+    cases += [
+        ('.. on a flat array', ['-c', '..'], b'[1,2,3]\n', True),
+        ('.. visits children in order', ['-c', '..'], tree, True),
+        ('.. collected', ['-c', '[..] | length, .[5]'], tree, True),
+        ('.. below an iterator', ['-c', '[.[] | ..] | length'], tree, True),
+    ]
+    mixes = {
+        'strings': ['a', '', None, 'b\u00e9', 'c"\n'],
+        'arrays': [[1], [], None, [2, [3]], [4]],
+        'objects': [{'a': 1}, {}, None, {'b': 2, 'a': 3}, {'c': None}],
+        'numbers': [1, None, 2.5, -4],
+        'nulls': [None, None, None],
+    }
+    for name, items in mixes.items():
+        for count in (0, 1, 2, 3, len(items), 200):
+            doc = json.dumps([items[i % len(items)] for i in range(count)]).encode()
+            cases.append((f'add {count} {name}', ['-c', 'add'], doc, True))
+    return cases
+
+
+def check_add_memory(candidate, cwd, env):
+    """Joining n strings must not keep every partial result: that took 4 GB here."""
+    doc = json.dumps([f'string {i}' for i in range(40000)]).encode()
+    (cwd / 'strings.json').write_bytes(doc)
+    with open(os.devnull, 'wb') as null:
+        child = subprocess.Popen([str(candidate), 'add | length', 'strings.json'], cwd=cwd, env=env, stdout=null)
+        _, status, usage = os.wait4(child.pid, 0)
+    child.returncode = os.waitstatus_to_exitcode(status)
+    peak = usage.ru_maxrss * (1 if os.uname().sysname == 'Darwin' else 1024)
+    if child.returncode or peak > 256 << 20:
+        raise AssertionError(f'add over 40000 strings: rc {child.returncode}, peak memory {peak >> 20} MiB')
+# Programs by feature, each run with -c on the documents in the last column. The
+# candidate has to match jq in stdout, exit status and what it says on stderr.
+RECORD = b'{"id":7,"user":{"name":"Ann Lee","tags":["x","y"]},"n":-2.5,"ok":true,"none":null}'
+LIST = b'[{"k":"b","v":2},{"k":"a","v":1},{"k":"b","v":0},{"v":null}]'
+PROGRAMS = [
+    # paths, slices, optional access
+    (r'.user.name, .user["tags"][1], ."id", .none.deep, .user.tags[-1:], .user.tags[:1]', RECORD),
+    (r'.[1:], .[:-1], .[-2:], .[1:3][0], .[5:], .[1.7], .[null:2]', b'[0,1,2,3]'),
+    (r'.[2:4], .[-3:-1], .[1:]', '"añb😀c"'.encode()),
+    (r'.a?, .[0]?, (.a.b.c)?, [.[]?]', b'"text"'),
+    # any value as the index of any other
+    (r'(.[null], .[true], .["a"], .[0], .[1.5], .[[1]], .[{}], .[{"start": 0}], .[{"start": 0, "end": null}], .[{"start": 0, "end": "a"}])?', b'null true 1 "ab" [1] [] {} {"a":1}'),
+    (r'try .[null] catch ., try .[true] catch ., try .["a"] catch ., try .[0] catch ., try .[{}] catch .', b'null true 1 "ab" [1] [] {} {"a":1}'),
+    (r'try (.[{"start": 0}] = [9]) catch ., try del(.[{"end": 1}]) catch ., (.[{"start": 0, "end": null}] = [7])', b'null [1,2]'),
+    (r'.. | numbers', b'[1,[2,{"a":3}],"4"]'),
+    (r'[..]', b'{"a":[1,{"b":null}]}'),
+    (r'.a.b', b'{"a":5}'),
+    (r'.[0]', b'{"a":5}'),
+    (r'.[]', b'5'),
+    (r'keys', b'null'),
+    # operators
+    (r'.[0] + .[1], .[0] - .[1], .[0] * .[1], .[0] / .[1], .[0] % .[1]', b'[7,2]'),
+    (r'[.[] / 3], [.[] % 5], [.[] * 1.1]', b'[10,-7,0.5]'),
+    (r'5 % -2, -5 % 3, 5.9 % 2.1, (1 % 1e10)', b'null'),
+    (r'1 / .', b'0'),
+    (r'1 % .', b'0'),
+    (r'{} + {a: 1} + {a: 2, b: 3}, [1] + [2], "a" + "b", null + 1, 1 + null', b'null'),
+    (r'. - ["a", 2]', b'["a",1,2,"a",3]'),
+    (r'{a: {b: 1, c: 2}} * {a: {b: 5}, d: 1}, "ab" * 3, "ab" * 0', b'null'),
+    (r'. / ", "', b'"a, b,c, d"'),
+    (r'{} - 1', b'null'),
+    (r'[1, "a"] | .[0] + .[1]', b'null'),
+    (r'[.[] < 2], [.[] == null], (sort), (. < [])', b'[null,false,true,0,"a",[],{}]'),
+    (r'.a and .b, .a or .b, (.a | not), (.missing or false)', b'{"a":true,"b":null}'),
+    (r'(true, false) and (true, false)', b'null'),
+    (r'.a // "d", .b // "d", (.c, .a) // "d", (empty // 1), (.x[]? // 2)', b'{"a":false,"b":0}'),
+    (r'-.a, -(1, 2), 3 - -1', b'{"a":4}'),
+    # numbers keep their spelling until something is computed from them
+    (r'.', b'[1.0,1.10,100000000000000000000,1e2,1E-7,-0,0.00001,1e1000,123456789012345678901234567890]'),
+    (r'map(. + 0)', b'[1.0,1.10,100000000000000000000,1e2,1E-7,-0,0.00001,3.14159,0.1]'),
+    (r'.[0] == .[1], (unique | length)', b'[100000000000000000000,100000000000000000001]'),
+    (r'[.[] | floor, sqrt, round, ceil, fabs, trunc]', b'[2.5,16,0.49]'),
+    (r'pow(2; 10), log2, exp2, (. | exp10), (infinite | tostring), (nan | tostring), ([nan] | sort)', b'3'),
+    (r'[.[] | significand, logb, frexp, modf]', b'[1.5,10,-0.3]'),
+    (r'ldexp(1; 4), scalb(1; 3), nearbyint, fma(2; 3; 4), fmin(1; 2), fmax(1; 2), atan2(0; 1), hypot(3; 4)', b'2.5'),
+    (r'[isinfinite, isnan, isnormal], (infinite, -infinite | isinfinite)', b'1'),
+    # conditionals, alternatives, errors
+    (r'if . > 2 then "big" elif . > 1 then "mid" else "small" end', b'1 2 3'),
+    (r'if . then "y" end', b'null true'),
+    (r'if (true, false) then 1 else 2 end', b'null'),
+    (r'try error("x") catch ., try error({a: 1}) catch .a, (try error(null) catch .)', b'null'),
+    (r'[.[] | try (1 / .) catch "bad"], [.[] | (1 / .)?]', b'[1,0,4]'),
+    (r'try (.a | keys) catch ., (.b[]?), ([.[] | tonumber?])', b'{"a":1,"b":2,"c":"3"}'),
+    (r'error("custom \(.a)")', b'{"a":[1]}'),
+    (r'error', b'{"a":1}'),
+    (r'.a | error(null)', b'{"a":1}'),
+    # reduce, foreach, limit and the like
+    (r'reduce .[] as $x (0; . + $x), reduce empty as $x (3; .), reduce .[] as [$a, $b] (0; . + ($a // 0))', b'[1,2,3]'),
+    (r'[foreach .[] as $x (0; . + $x)], [foreach .[] as $x (0; . + $x; [$x, .])]', b'[1,2,3]'),
+    (r'[limit(2; .[])], [first(.[])], [limit(0; .[])], first, last, nth(1), [nth(1; .[])], [.[] | select(. > 1)]', b'[1,2,3]'),
+    (r'[range(4)], [range(1; 3)], [range(0; 10; 3)], [range(3; 0; -1)], [range(0; 1; 0.3)], [range(0, 1; 2)]', b'null'),
+    (r'[.[] | until(. > 100; . * 2)], [1 | while(. < 20; . * 3)], [1 | limit(5; repeat(. * 2))]', b'[1,7]'),
+    (r'isempty(empty), isempty(1, error("x")), ([label $f | .[] | if . == 2 then break $f else . end])', b'[1,2,3]'),
+    (r'any, all, any(. > 2), all(. > 0), any(.[]; . == 1), all(.[]; . == 1)', b'[1,2,3]'),
+    (r'[recurse(if . < 3 then . + 1 else empty end)], [recurse(. * .; . < 100)]', b'2'),
+    # functions and bindings
+    (r'def f: . + 1; def g(x): x | x; def h($a; $b): $a * $b + .; f, g(f), h(2; 3)', b'5'),
+    (r'def fac: if . < 2 then 1 else . * (. - 1 | fac) end; [range(6) | fac]', b'null'),
+    (r'def f(g): def h: g | g; h; f(. * 2), (def f: 9; f), f(. + 1)', b'3'),
+    (r'. as [$a, {b: $c, $d}] | [$a, $c, $d]', b'[1,{"b":2,"d":3}]'),
+    (r'. as {a: $x, "b": [$y], ("c", "d"): $z} | [$x, $y, $z]', b'{"a":1,"b":[2],"c":3,"d":4}'),
+    (r'.[] as [$a] ?// {$a} ?// $a | [$a]', b'[[1],{"a":2},3]'),
+    (r'. as $x | [$x.id, $x["ok"], ($x | length)], $__loc__, ({$x} | keys)', RECORD),
+    (r'. as $x | (1 // .)', b'{"a":1} null'),
+    # constructors and strings
+    (r'{id, name: .user.name, (.user.tags[]): 1, "a b": 2, "x\(.id)": 3, @base64 "k": 4, $__loc__}', RECORD),
+    (r'{a: (1, 2), b: (3, 4)}', b'null'),
+    (r'{(1): 2}', b'null'),
+    (r'"\(.id)-\(.user) \("in\("ner")")", @json "v=\(.user)", @sh "echo \(.user.name)"', RECORD),
+    (r'"\u00e9\ud83d\ude00\t\"\\", "\(1, 2)\(3, 4)"', b'null'),
+    (r'@base64, @uri, @html, @text, @json, @sh, (@base64 | @base64d)', '"<a href=\'x\'>é & \\"q\\"</a>"'.encode()),
+    (r'@csv, @tsv, @sh, @html, @text', b'[1,"a,b","q\\"x","t\\tb",null,true,1.50]'),
+    (r'@csv', b'[[1]]'),
+    (r'explode, (explode | implode), length, utf8bytelength, ascii_downcase, ascii_upcase, tojson', '"aÉ😀Z"'.encode()),
+    (r'split(", "), split(","; null), (split("") | length), join("-")?, ltrimstr("a"), rtrimstr("d"), startswith("a"), endswith("x")', b'"a, b,c, d"'),
+    (r'join(","), join(", "; .)?', b'["a",1,null,true,"b"]'),
+    (r'index("b"), rindex("b"), indices("b"), index("z"), indices(""), indices("bc")', b'"abcbcb"'),
+    (r'indices(1), indices([1, 2]), index(2)', b'[0,1,2,1,3,1,2]'),
+    (r'test("B"), test("B"; "i"), [match("(?<x>[a-c])(d)?"; "g") | [.offset, .length, .string, (.captures | map(.name, .string))]]', b'"abcd"'),
+    (r'capture("(?<y>\\d+)-(?<m>\\d+)"), [scan("\\d")], [scan("(\\d)(-)")], sub("(?<d>\\d)"; "<\(.d)>"), gsub("\\d"; "N"), gsub("(?<d>\\d)"; "\(.d)\(.d)"), [splits("-")]', b'"2024-05-06"'),
+    (r'gsub("^\\s+|\\s+$"; ""), gsub(""; "."), gsub("(?i)A"; "z"), test("\\bfoo\\b"), test("^\\p{L}")', b'"  aAfoo  "'),
+    (r'ascii_downcase', b'1'),
+    (r'test("a")', b'1'),
+    (r'ltrimstr("a"), rtrimstr(1)', b'[1]'),
+    (r'tostring, tonumber?, (tostring | tonumber?), type', b'1.50 "1.50" "0x1" [1] null "nan"'),
+    (r'tonumber', b'"abc"'),
+    (r'tojson, (tojson | fromjson), fromjson?', b'{"a":[1,"\\u00e9",null]}'),
+    (r'fromjson', b'"{a"'),
+    # collections
+    (r'length, add, sort, reverse, unique, min, max, first, flatten', b'[3,1,2,3]'),
+    (r'sort_by(.k), sort_by(.k, .v), group_by(.k), unique_by(.k), min_by(.v), max_by(.v), map(.v)', LIST),
+    (r'group_by(.k) | map({k: .[0].k, n: length, s: (map(.v) | add)})', LIST),
+    (r'to_entries, keys_unsorted, keys, length, with_entries(.value |= tostring), map_values(type), [.[]]', RECORD),
+    (r'from_entries', b'[{"key":"a","value":1},{"k":"b","v":2},{"name":"c","value":null}]'),
+    (r'[.[] | [.k, .v]] | transpose, flatten, flatten(1), (map(length) | add)', LIST),
+    (r'contains({user: {tags: ["x"]}}), contains({id: 8}), (.user.tags | inside(["x", "y", "z"])), has("id"), has("q")', RECORD),
+    (r'contains("b"), ("ab" | inside("cabd")), ([has(0, 5)])?', b'"abc"'),
+    (r'has("a")', b'[1]'),
+    (r'[combinations], (.[0] | combinations(2)), any(.[]; length > 1)', b'[[1,2],[3,4]]'),
+    (r'tostream', b'{"a":[1,{"b":2}],"c":[]}'),
+    (r'fromstream(tostream), [truncate_stream(1; tostream)]?', b'{"a":[1,{"b":2}],"c":[]}'),
+    (r'walk(if type == "number" then . + 1 elif type == "array" then sort else . end)', b'[3,1,{"a":[2,1]}]'),
+    (r'INDEX(.k), [IN(.[]; {"v": null}, 3)], (map(.v) | IN(1, null))', LIST),
+    (r'[splits("a")], ascii_downcase, @text, env.HOME == $ENV.HOME, input_line_number', b'"xaya"'),
+    (r'bsearch(3), bsearch(0), bsearch(9)', b'[1,3,5]'),
+    (r'[limit(3; .. )] | length, getpath(["user", "name"]), getpath(["x", "y"]), [paths], [paths(type == "number")]', RECORD),
+    (r'pick(.user.name), pick(.id, .zz)', RECORD),
+    (r'min_by(.v), (map(.v) | min, max), ([] | min, max, add, first?)', LIST),
+    # assignment
+    (r'.id = 1, .user.name |= ascii_upcase, .n += 1, .n -= 1, .n *= 2, .n /= 2, .id %= 4, .none //= "d", .new.deep = 1', RECORD),
+    (r'.user.tags[1] = "z", .user.tags[3] = 1, .user.tags[-1] |= "w", .user.tags += ["q"], .user.tags[0:1] = [1, 2, 3]', RECORD),
+    (r'.[] += 1, (.[0], .[2]) = 9, .[1:] |= map(. * 2), map(select(. > 1)), (.[] | select(. > 1)) |= empty', b'[1,2,3]'),
+    (r'del(.id), del(.user.tags[0], .n), del(.[]), delpaths([["id"], ["user", "name"]]), to_entries[0]', RECORD),
+    (r'del(.[0, 2]), del(.[1:]), del(.[-1]), del(.. | select(. == 2)?)', b'[1,2,3]'),
+    (r'[path(..)], path(.a[0].b?), [path(.a[]?)], (try path(1) catch .), setpath(["a", 1]; 2)', b'{"a":[{"b":1}]}'),
+    (r'.a[1:3] = ["x"], .a[1:] |= length?, (.a | .[-9] = 1)?', b'{"a":[1,2,3,4]}'),
+    (r'.[-9] = 1', b'[1]'),
+    (r'.a.b = 1', b'{"a":3}'),
+    (r'reduce (paths(scalars)) as $p (.; setpath($p; 0)), (.. |= .), (.a, .b) |= . + 1', b'{"a":1,"b":2}'),
+    # dates
+    (r'todate, (gmtime | mktime), (gmtime | todate), strftime("%A, %B %d, %Y %j %H:%M:%S %Z"), gmtime', b'1425599621'),
+    (r'fromdate, (strptime("%Y-%m-%dT%H:%M:%SZ") | ., mktime)', b'"2015-03-05T23:51:47Z"'),
+    (r'strptime("%d/%b/%Y:%H:%M:%S") | mktime | todate', b'"05/Mar/2015:23:51:47"'),
+    # input functions
+    (r'[., input]', b'1 [2] {"a":3} 4'),
+    (r'[inputs]', b'1 [2] {"a":3} 4'),
+    (r'[limit(2; inputs)], [(1, 2) | try input catch "none"]', b'1 [2] {"a":[3]} [4] 5'),
+    (r'reduce inputs as $r (.; . + $r), input_filename', b'{"a":1} {"b":[2]} {"a":{"c":3}}'),
+    # duplicate keys: the last value at the first key's place
+    (r'., .a, length, keys, to_entries, (.a = 0)', b'{"a":1,"b":2,"a":{"x":3}}'),
+    (r'., .b, ."\u00e9", length', '{"b":1,"é":2,"\\u00e9":3,"c":{"d":1,"\\u0064":2}}'.encode()),
+    (r'def f: reduce .[] as $x (0; . + $x); [.[] | f] | f, (. as [$h] | $h), ltrimstr("x"), splits("a")?', b'[[1,2],[3]]'),
+    (r'.[] | halt_error', b'["bye\\n"]'),
+    (r'halt_error(3)', b'{"a":1}'),
+    (r'"done", halt, 1', b'1 2'),
+    (r'nosuch', b'1'),
+    (r'nosuch(1; .)', b'1'),
+    (r'$nosuch', b'1'),
+]
+
+ARGUMENTS = [
+    ['-n', '-c', '--arg', 'a', '1', '--argjson', 'b', '{"x":[1]}', '[$a, $b, $named.a?]'],
+    ['-n', '-c', '--arg', 'a', '1', '--argjson', 'b', '{"x":[1]}', '[$a, $b, $ARGS.named]'],
+    ['-n', '-c', '$ARGS', '--args', 'x', 'y'],
+    ['-n', '-c', '[$ARGS.positional, $__prog_args?]', '--jsonargs', '1', '{"a":2}'],
+    ['-n', '-c', '$ARGS.positional', '--jsonargs', '1', '{"a":2}', 'null'],
+    ['-n', '-c', '--slurpfile', 'f', 'a.json', '--rawfile', 'r', 'b.txt', '$f, $r'],
+    ['-c', '-s', '.', 'a.json', 'b.json'],
+    ['-c', '[., input_filename]', 'a.json', 'b.json'],
+    ['-R', '.', 'b.txt'],
+    ['-R', '-s', '.', 'b.txt'],
+    ['-R', '-n', '-c', '[inputs]', 'b.txt'],
+    ['-r', '.s, .t', 'a.json'],
+    ['-j', '.s, .n', 'a.json'],
+    ['-a', '.', 'a.json'],
+    ['--tab', '.', 'a.json'],
+    ['--indent', '1', '.', 'a.json'],
+    ['--indent', '0', '.', 'a.json'],
+    ['--indent', '7', '-S', '.', 'a.json'],
+    ['-C', '-c', '.', 'a.json'],
+    ['-C', '.', 'a.json'],
+    ['--seq', '-c', '.', 'a.json'],
+    ['--stream', '-c', '.', 'a.json'],
+    ['--stream', '-n', '-c', 'fromstream(inputs)', 'a.json'],
+    ['--raw-output0', '.s', 'a.json'],
+    ['-f', 'prog.jq', '-c', 'a.json'],
+    ['-c', '-f', 'prog.jq', 'a.json', 'b.json'],
+    ['-e', '.none', 'a.json'],
+    ['-ce', '.n', 'a.json'],
+    ['-nr', '"a\\tb"'],
+    ['.', 'a.json', 'missing.json', 'b.json'],
+    ['--indent', '9', '.', 'a.json'],
+    ['--argjson', 'x', '{bad', '.', 'a.json'],
+    ['-rn', '--', '"x"'],
+]
+
+
+# Programs run with --slurp, where only the parts of a document that the program
+# looks at are kept.
+SLURPED = [
+    'length',
+    'map(.a) | length',
+    'map(.a.b) | length',
+    '.[] | .a',
+    '.[] | (.a?, .b?)',
+    'map(select(.a) | .b)',
+    'map(select(.a == null)) | length',
+    'map(select(.a == "x"))',
+    '.[0], .[-1].a',
+    '.[] | keys',
+    '.[] | .b? | length',
+    '.[] | .b? | type',
+    '.[] | .b[]? | .c?',
+    '.[] | try .a.b catch .',
+    '.[] | .["a long key of more than sixteen bytes"]',
+    '[.[] | {a, n: (.b? | length)}]',
+    '.[] | .a as $x | [$x, (.b? | type)]',
+    '"\\(.[1]) and \\(.[] | .a)"',
+    'reduce .[] as $d (0; . + ($d.b? | length))',
+    'def f: .a; .[] | f',
+    'first(.[] | .b)',
+    'map(has("a"))',
+    'map(.a) | input_line_number',
+    '.a',
+]
+SLURP_TEXT = [
+    b'',
+    b'{"a":1,"b":[{"c":[1,"x"]},{"c":{}}]}\n{"a":"x","b":{"c":"\\u0000"}}\n{"b":"","a":null}\n',
+    b'{"b":{"b":1},"a":[1],"b":"\xc3\xa9","\\u0061":{"b":[true,"",{}]}}{"a long key of more than sixteen bytes":[[],{"":""}]}',
+    b'{"a":"' + b'z\\n' * 60000 + b'","b":[1,{"c":2}]}\n' + b'{"a":{"b":[1.50,1e1000]},"b":[],"pad":"0123456789"}\n' * 5000,
+    b'{"a":1}\n{"a":[1,\n',
+    b'{"a":1}\n[1] nul\n',
+]
+
+# Values that do not fit the output buffer, reused after backtracking.
+LARGE = [
+    '[.a, .b]',
+    '{x: .a, y: .b}',
+    '[.a, .b, .b] | tojson | length',
+    '"\\(.b) \\(.b[])"',
+    '"\\([.b] | .[]) \\(1, 2) \\(.b)" | length',
+    '[.b[], .a, .c]',
+    '.',
+    '[.a, .c] | map(length)',
+    '.c, [.c]',
+]
+
+# Every value inside another, sorted keys, objects with constant keys, and values
+# that are printed or converted more than once.
+NESTED = [
+    '..',
+    '[..] | length',
+    '.. | .a?',
+    '[..?] | first',
+    '[limit(4; ..)]',
+    '[.. | numbers]',
+    '(.. | numbers) |= . + 1',
+    '[path(..)] | length',
+    '[.. | .. | .a?] | length',
+    'label $f | .. | if type == "number" then ., break $f else empty end',
+    '[.. , 1] | .[-1]',
+    'def recurse: 7; [..]',
+    'def recurse: 7; recurse',
+    '.. | tojson',
+    '(., .) | tojson',
+    '(., .) | [.] | tojson | fromjson',
+    '.. // 1 | tostring',
+    '[.. | keys?]',
+    'keys? | .[0]',
+    'keys? | join("-")',
+    'keys? | .[0] = "z"',
+    '[.. | .a?, .b?]',
+    '[.[]? | .a?]',
+    '{a: ., "b c": 1, "\\u007f": null, "é": "q\\"t"}',
+    '{a: (1, 2), b: (.a?, "\\u007f"), c: {d: [.]}}',
+    '{a: 1, a: 2, b: .}',
+    '{a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9}',
+    '{a: 1, b: .} | .a = 2 | .c = 3 | keys',
+    '{a: 1, b: .} | (.b, .a, .c)',
+]
+NESTED_TEXT = (
+    b'{"a":{"b":[1,{"a":2.50}],"":{}},"b":"\x7f"} [[],[{}],1e2] "x\x7f" null -0\n'
+    b'{"a":1,"b":{"a":1,"a":{"b":2}},"a":[3]}\n'
+    b'{"features2":1,"features":2,"\\u0061":3,"feature":{"a":"\\/"}}\n'
+    + b'{' + b','.join(b'"k%d":%s' % (i, v) for i, v in enumerate([b'1E-2', b'"\x7f"', b'{"a":[]}', b'"\\u0041"'] * 10)) + b'}'
+)
+
+
+def random_value(rng, depth):
+    """A JSON value that jq prints back, with keys and strings that need care."""
+    words = ['', 'a', 'b', 'c', 'd', 'name', 'x,y', 'é', 'a\nb', '"q"', '\u007f', '10', '2015-03-05T23:51:47Z']
+    if depth == 0 or rng.random() < 0.35:
+        return rng.choice(words + [0, 1, 2, -1, 1.5, 0.1, 100, 3.0, 1e17, 1e-7, True, False, None])
+    size = rng.choice([0, 1, 2, 3, 4])
+    if rng.random() < 0.5:
+        return [random_value(rng, depth - 1) for _ in range(size)]
+    return {rng.choice(['a', 'b', 'c', 'd', 'name', 'é', 'k 1']): random_value(rng, depth - 1) for _ in range(size)}
+
+
+def random_text(rng):
+    value = random_value(rng, 3)
+    style = rng.choice([{'separators': (',', ':')}, {}, {'indent': 2}])
+    text = json.dumps(value, ensure_ascii=rng.random() < 0.3, **style)
+    if isinstance(value, dict) and value and rng.random() < 0.2:
+        text = text.rstrip()[:-1] + ',' + json.dumps(rng.choice(list(value))) + ':[1]}'
+    return text.encode()
+
+
+# Programs that fail for some of their inputs, before or after a result.
+ERRORS = [
+    '.a | floor',
+    '.a, (.a | floor), 7',
+    'if .a == 1 then empty elif .a == "x" then 1, error("e") else null end',
+    'error({a: 1})',
+    'if .a == "x" then true, input, error(null) else .a end',
+    'if .a == "x" then "m" | halt_error(1) else error("e"), 1 end',
+    'if .a == 1 then halt else .a.b end',
+    '[limit(2; .[]?)] | .[0] | keys',
+    'input_line_number, (.[0] | floor)',
+    'try error("x") catch ., .a.b, .[0]',
+    'reduce inputs as $r (0; . + $r.a)',
+    '[., (try input catch .)]',
+    '., input, input',
+]
+ERROR_TEXT = [
+    b'{"a":1}\n{"a":"x"}\n{"a":2}\n',
+    b'{"a":1}\n\n\n{"a":"x"}',
+    b'{"a":"x"}\n{"a":null}\n\n{"a":[1]} [3]',
+]
+# After a parse error that the program has seen jq goes on with the next line.
+BROKEN_TEXT = [
+    b'{"a":"x"} {"a":"x"} {"a":false}\n[1,\n',
+    b'"x" 1 {"a":"x"}\n{"a":1}}\n{"a":3}\n',
+    b'1 [1,}\n2\n3\n',
+    b'0 [1,\n2,} 7\n3\n4 5\n',
+    b'1 tru 3\n4',
+    b'1 ]' + b' ' * 4090 + b'2 3 4\n5',
+    b'1 "' + b'x' * 9000 + b'\\q" ' + b'2 ' * 3000 + b'3\n5',
+]
+
+# Filters combined at random with | and applied to random documents.
+PIECES = [
+    '.a', '.b?', '.[0]', '.[]?', '.[1:]', '..', '.a.b?', '."k 1"', '(.a, .b)?', 'length', 'keys', 'type', 'tostring',
+    'tojson', 'add', 'sort', 'unique', 'reverse', 'min', 'max', 'to_entries', 'flatten', 'any', 'all', 'not', 'paths',
+    'tostream', 'explode', '@json', '@csv', '@html', '@uri', 'map(type)', 'map_values(type)', 'group_by(type)',
+    'sort_by(type)', 'first(.[]?)', '[limit(2; .[]?)]', 'del(.a)', 'del(.[0])', '(.a |= 1)?', '.[]? += 1', '.a //= 3',
+    'with_entries(.value |= type)', 'walk(.)', 'select(. != null)', 'has("a")', 'test("a")', r'gsub("[a-z]"; "<\(.)>")',
+    'split(",")', 'join(",")', '[.[]? | numbers]', 'reduce .[]? as $x (0; . + 1)', '[foreach .[]? as $x (0; . + 1; [$x, .])]',
+    'try error("x") catch .', '(.a)? // "d"', '{a: .a?, b: [.b?]}', r'"\(.)"', '. + .', '[., 1]', '. == .', '[paths(..)]',
+    'if . then 1 else 2 end', '. as [$a] | [$a]', '. as {$a} | [$a]', '[inputs]', 'recurse', 'tonumber', 'fromjson?',
+]
+
+
+# Number texts beyond RFC 8259, most of which jq reads: what it says decides. The
+# first ones are tried one process each.
+PLAIN_NUMBERS = """
+01 -01 00 -00 007 1. .5 -.5 +1 01e2 01.50 00000000000000000000000000001 1e1000 100000000000000000000 -0 1.50 1E-2
+NaN nan -nan Infinity infinity -Infinity 1e 1e+ 0x1 1.2.3 --1 - + . 1_0 01a nan1 nanx nul nulls True tru 1- .e5 snan0 inf
+""".split()
+NUMBERS = """
+0 -0 +0 00 -00 01 -01 +01 007 -007 00000000000000000000000000001 000 0000.000 10 100 1 -1 +1
+1. -1. +1. 01. 0. -0. .5 -.5 +.5 .0 -.0 .00000001 0.000001 0.0000001 0.000000 0.0000000 0.00000010 00.5 01.50 -01.50
+1.0 1.10 -1.50 12.340 0.10 0.05 123456789.123456789 0.1234567890123456789 1234567890123456789012345678901234567890
+1e2 1E2 1e+2 1E-2 01e2 1.e2 .5e1 0.e1 0e0 -0e5 0e-5 1.5e3 1.50e-3 1e02 1e0002 1e-07 100e-2 123e5 1e1000 -1e1000 1e-1000
+1e308 1.7976931348623157e308 1.7976931348623159e308 5e-324 2e-324 1e999999999 1e1000000000 -1e1000000000 1e-999999999
+1e-1000000000 1e-1147483646 1e-1147483647 1e2000000000 1e-2000000000 1e99999999999999999999 1e-99999999999999999999
+9007199254740991 9007199254740992 9007199254740993 100000000000000000000 100000000000000000001 -100000000000000000000
+123456789012345678.5 1234567890123456789.25 0.30000000000000004 0.1e1 3.141592653589793238462643383279502884
+nan NaN NAN nAn -nan +nan -NaN nan0 NaN00 snan sNaN -snan nan1 -nan1 nanx nan. snan1 snanx
+inf Inf INF infinity Infinity INFINITY -Infinity +Infinity -inf infin infinit infinityx infinity1 -infinite Infinite
+1e 1e+ 1e- 1E 1.2.3 1..2 ..5 . - + -. +. --1 ++1 +-1 -+1 1- 1+ 1+1 1-1 1e1.5 1e1e1 e5 .e5 -e5 e .5. 0x1 0x 1_0 01a 1a
+1f 1,5 1n 0-1 00x 0b1 1e5- 1ee5 1e+-5 nul nulls True False TRUE Null trues tru falsee t f x 1/2 1% 1#2 $1 1; (1) *1
+""".split() + ['1' * 40 + '.' + '0' * 40, '0' * 5000 + '7', '0.' + '0' * 5000 + '7', '1' * 5000, '9' * 400 + 'e-390', '1\0', '1\x002', '1\x7f', 'é']
+
+# Where a number can stand.
+PLACES = ['%s', '%s\n', ' %s ', '[%s]', '[ %s ]', '[%s,%s]', '{"a":%s}', '{"a":%s,"b":[[%s],{"c":%s}]}', '[[1,-2.5],%s\n]\n', '%s 1', '1 %s', '%s[]',
+          '%s"x"', '"x"%s', '[%s:1]', '{%s:1}', '[1%s]', '[-%s]', '["a",%s', '{"a":%s']
+
+# What a program can do with a number.
+NUMBER_USES = [
+    ['-c', '.'], ['-r', '.'], ['-S', '.'], ['-c', '.a'], ['-c', '[.a, .b]'], ['-c', '..'], ['-c', '.a + 1, .a - 1, -.a, .a * 2, .a / 3'],
+    ['-c', '.a | tostring, tojson, @text, @json, "\\(.)", type, isnan, isinfinite, floor'], ['-c', '.a == .b[0][0], .a < 1, .a > 0, [.a, 1] == [1, .a]'],
+    ['-c', '[.a, 1, 0, -1, "x", null] | sort, unique, min, max, index(1)'], ['-c', '.a as $x | {k: $x, ($x | tostring): [$x]}'],
+    ['-c', 'map_values(tojson), to_entries, tostream, (.a |= .), (.b[0][0] |= . + 0), del(.a)'], ['-sc', 'map(.a)'], ['-sc', 'map(.a) | sort, unique, add'],
+    ['--stream', '-c', '.'], ['-e', '.a'], ['--tab', '-a', '.'], ['-c', '.a | [limit(3; range(0; .; 1))], [limit(3; range(.; 3))]'],
+]
+
+
+def number_text(rng):
+    """Something like a number."""
+    style = rng.random()
+    if style < 0.1:
+        word = rng.choice(['nan', 'infinity', 'NaN', 'Infinity', 'inf', 'snan', 'null', 'true'])
+        return rng.choice(['', '', '-', '+', 's', '0']) + word + rng.choice(['', '', '', '0', '1', '00', '.', 'e', 'y'])
+    if style < 0.35:
+        return ''.join(rng.choice('0123456789+-.eE') for _ in range(rng.randint(1, 7)))
+    digits = lambda n: ''.join(rng.choice('00123456789') for _ in range(rng.randint(0, n)))
+    text = rng.choice(['', '', '', '-', '-', '+']) + rng.choice(['', '', '0', '00']) + digits(rng.choice([1, 3, 20]))
+    if rng.random() < 0.6:
+        text += '.' + rng.choice(['', '', '0', '00000', '000000']) + digits(rng.choice([1, 3, 20]))
+    if rng.random() < 0.3:
+        text += rng.choice('eE') + rng.choice(['', '+', '-']) + digits(rng.choice([1, 2, 3, 9, 10]))
+    return text or '0'
+
+
+# What programs do with the fields of many small records.
+RECORD_KEYS = ['', 'a', 'b', 'ab', 'abc', 'abcd', 'abcdefg', 'abcdefgh', 'abcdefgi', 'abcdefghi', 'abcdefghijklmno',
+               'abcdefghijklmnop', 'abcdefghijklmnoq', 'abcdefghijklmnopq', 'abcdefghijklmnopr', 'é', 'k 1']
+RECORD_USES = [
+    ['-c', '.'], ['.'], ['-r', '.a'], ['-r', '.abc, ."abcdefg"'], ['-c', '.abcdefgh'], ['-c', '.abcdefghi, .abcdefgi'], ['-c', '.abcdefghijklmnop, .abcdefghijklmnopq'],
+    ['-c', '.[""], ."é", ."k 1"'], ['-c', '.a.b'], ['-c', '.a?.b?, .b[0]?'], ['-c', '.a[0]?, (.b | .[true]?, .[null]?)'], ['-c', '.a[true]'], ['-c', '.missing, .a'], ['-c', 'select(.a >= 3) | {a, b, abc}'],
+    ['-c', 'select(.a < 40 and .b != null) | [.a, .b]'], ['-c', 'select(.a == "x" or .b == true or .ab == "abcdefgh")'], ['-c', '[.a == 7, .a != 7.5, .a <= 1, .a > -2, 5 < .a]'],
+    ['-c', '[.a == "x", .a != "abcdefghi", .a == null, .a == false, .a == "", .a == "é"]'], ['-c', '.a + 1, .a - 0.5'], ['-c', '.a * 3, .a / 4'], ['-c', '.a % 7, -.a'],
+    ['-c', '.a / 0'], ['-c', '.a == .b, .a < .b'], ['-c', '.a | not'], ['-c', 'if .a then .b else .ab end'], ['-c', '.a // "none"'], ['-c', '.[]'], ['-r', '.[]? | .a?'],
+    ['-c', '[.[] | numbers]'], ['-c', 'map_values(type)'], ['-c', 'keys_unsorted, length'], ['-c', 'to_entries'], ['-c', '.a |= 1 | .b = .a'], ['-c', 'del(.a)'], ['-c', 'has("a")'],
+    ['-S', '-c', '.'], ['-a', '-c', '.a, .'], ['-e', '.a'], ['-j', '.a'], ['-c', '.a as $x | [$x, $x]'], ['-c', '[.a, .a] | .[1]'], ['-c', '{(.abc? // "k" | tostring): .a}'],
+    ['-sc', 'map(.a)'], ['-sc', 'map(select(.a == 1)) | length'], ['-c', '.a | tojson, tostring, length?'], ['-c', '.a, input.b'],
+    # objects that are printed without being made, several fields read in one pass
+    ['-c', '{a, b, abc}'], ['-c', '{b, a, "k 1": .["k 1"], x: 1, "é": .["é"]}'], ['-c', '{a: [.a], b: {b, c: .a}, n: (.a | length?)}'], ['-c', '{a, a: 1}'],
+    ['-c', '{abcdefghijklmnop, abcdefghijklmnoq, abcdefgh}, {abcdefghijklmnopq, a}'], ['-c', '{a, b, ab, abc, abcd, abcdefg, abcdefgh, abcdefghi, x: .a}'],
+    ['-c', '{a, b} | {b, a}, .a'], ['-c', '{x: .a, "a\\nb": .b, "": .ab}'], ['-r', '{a, b}'], ['-S', '-c', '{b, a}'], ['-e', '-c', '{a, b}'], ['-j', '-c', '{a, b}'],
+    ['-e', '-c', 'select(.a) | .b'], ['-j', '.a, .b'], ['-ej', '.a, .ab'], ['-c', '[.a, .b, .ab, .a] | length, .[3]'], ['-c', 'select(.a != null and .b != .a) | {ab, a}'],
+    # changes
+    ['-c', '.a = 1'], ['-c', '.abcdefghij = .a'], ['-c', '.a |= length?'], ['-c', '.a += 1'], ['-c', '.b //= .a'], ['-c', 'del(.a, .b)'], ['-c', '. + {a: 1, z: .b}'], ['-c', 'map_values(select(. != null))'],
+    ['-c', '.[] |= tostring'], ['-c', 'with_entries(.key |= ascii_upcase)'], ['-c', 'keys, keys_unsorted'],
+]
+# Arrays of values that are not easy to put in order.
+SORT_NUMBERS = [
+    '0', '-0', '0.0', '1', '1.0', '1e0', '2', '-1', '-1.5', '3', '10', '1e100', '1e1000', '-1e1000', '100000000000000000000', '100000000000000000001', '0.1', '0.10',
+    '0.30000000000000004', '0.3', '0.30000000000000001', '9007199254740993', '9007199254740992', '9007199254740994', '1e-320', 'nan', '123456789.123', '4503599627370497',
+]
+SORTS = [
+    'sort', 'unique', 'group_by(.)', 'min, max', 'to_entries | sort_by(.value) | map(.key)', 'to_entries | group_by(.value) | map(map(.key))', 'to_entries | unique_by(.value) | map(.key)',
+    'to_entries | sort_by(.value, -.key) | map(.key)', 'to_entries | sort_by([.value]) | map(.key)', 'to_entries | sort_by((.key % 5), .value) | map(.key)',
+    'to_entries | group_by(.value, (.key % 3)) | map(map(.key))', 'to_entries | min_by(.value), max_by(.value) | .key', 'map(if type == "number" then . + 0 else . end) | sort',
+]
+UPDATE_STEPS = ['.a', '.b', '.c', '[]', '[0]', '[1]', '[-1]', '["k9"]', '[$k]', '[$i]', '[]?', '.a?', '[1:]', '["longer key name"]', '.b', '.a', '[]']
+UPDATE_VALUES = [
+    '1', 'null', '$v', '$v.a?', '"s"', '.', 'type', '. + 1', '[.]', '{z: .}', 'empty', '(., 1)', 'select(. != null)', 'length', 'error("e")', 'if type == "number" then . + 1 else . end',
+    '.a', '.a?', '$k', '(1, 2)', 'try .a catch "no"', '(.a // 2)', '. as $q | [$q, $q]', 'map(.)?', 'first(.[]?)', 'not', '$root', '$root.b', '(.b |= 3)?',
+    'if . == null then empty else 7 end', '[limit(2; .[]?)]',
+]
+
+
+def record_text(rng, depth=1):
+    """An object with short values of all kinds; the strings move what follows to every place in a block."""
+    def string(words):
+        text = rng.choice(words)
+        if '\\' not in text and rng.random() < 0.15:
+            text = ''.join(rng.choice([c, '\\u%04x' % ord(c)]) if c.isalnum() else c for c in text)
+        return '"' + text + '"'
+
+    def value(depth):
+        kind = rng.random()
+        if kind < 0.35:
+            return rng.choice(['0', '1', '3', '7', '7.0', '7.5', '40', '-2', '-0', '1e1', '12345678', '123456789', '1234567890123456789', '0.1', '-1.25', '1E-7',
+                               '%d' % rng.randrange(10 ** rng.randint(1, 9)), '%d.%d' % (rng.randrange(100), rng.randrange(1000))])
+        if kind < 0.65:
+            return string(['', 'x', 'é', 'abcdefgh', 'abcdefghi', '€uro', '😀', 'a\\n\\"b\\/', '\\ud83d\\ude00', '\x7f', 'y' * rng.randint(0, 130), 'é' * rng.randint(0, 40)])
+        if kind < 0.85 or depth == 0:
+            return rng.choice(['true', 'false', 'null'])
+        if kind < 0.93:
+            return '[' + ','.join(value(depth - 1) for _ in range(rng.randint(0, 3))) + ']'
+        return record_text(rng, depth - 1)
+
+    gap = (lambda: '') if rng.random() < 0.6 else lambda: rng.choice(['', ' ', '  ', '\t', '\r'])
+    members = [gap() + string(RECORD_KEYS[:6] if rng.random() < 0.6 else RECORD_KEYS) + gap() + ':' + gap() + value(depth) + gap() for _ in range(rng.choice([0, 1, 3, 5, 9]))]
+    return '{' + (','.join(members) or gap()) + '}'
+
+
+def sort_text(rng, kinds, depth=0):
+    kind = rng.choice(kinds)
+    if kind == 's':
+        base = rng.choice(['', 'a', 'ab', 'abcdefg', 'abcdefgh', 'abcdefgabcdefg', 'universe/python', 'x' * rng.choice([111, 112, 119, 120, 127, 250]), 'été', '😀', 'a\0', '\0', 'a"b', '\x7f'])
+        return json.dumps(base + rng.choice(['', '', '', 'b', '\0', 'zz', 'ÿ', 'q"', str(rng.randrange(4))]), ensure_ascii=rng.random() < 0.3)
+    if kind == 'n':
+        return rng.choice(SORT_NUMBERS) if rng.random() < 0.7 else str(rng.randrange(-50, 50))
+    if kind == 'c':
+        return rng.choice(['null', 'true', 'false'])
+    if kind == 'a':
+        return '[' + ','.join(sort_text(rng, kinds if depth < 3 else 'n', depth + 1) for _ in range(rng.choice([0, 1, 1, 2, 3]))) + ']'
+    if kind == 'o':
+        return '{' + ','.join('"%s":%s' % (rng.choice('abcd'), sort_text(rng, 'snc', depth + 1)) for _ in range(rng.randrange(4))) + '}'
+    return str(rng.randrange(20))
+
+
+def update_text(rng, depth=0):
+    kind = rng.random()
+    if depth > 3 or kind < 0.45:
+        return rng.choice(['1', '0', '-2', '3.5', '1e3', 'null', 'true', 'false', '"x"', '"a\\nb"', '""', '"b"', '[]', '{}', '10000000000000000001', '1.0'])
+    if kind < 0.75:
+        count = rng.randrange(5) if rng.random() < 0.9 else rng.randrange(9, 14)
+        keys = [rng.choice(['a', 'b', 'c', 'k9', 'longer key name', 'é']) if count < 9 else f'k{i}' for i in range(count)]
+        return '{' + ','.join(f'"{key}":{update_text(rng, depth + 1)}' for key in keys) + '}'
+    return '[' + ','.join(update_text(rng, depth + 1) for _ in range(rng.randrange(4) if rng.random() < 0.9 else rng.randrange(15, 20))) + ']'
+
+
+def update_path(rng):
+    path = rng.choice(['.', '.', '.', '.a', '.b', '.c'])
+    for _ in range(rng.choice([0, 0, 1, 1, 2, 3])):
+        step = rng.choice(UPDATE_STEPS)
+        path += step[1:] if path == '.' and step[0] == '.' else step
+    return path
+
+
+def update(rng):
+    """One to three changes, and what else happens to the value around them."""
+    def value():
+        return rng.choice(UPDATE_VALUES)
+
+    def change():
+        kind = rng.random()
+        if kind < 0.3:
+            return f'{update_path(rng)} |= ' + (value() if rng.random() < 0.8 else f'({update_path(rng)} |= {value()})')
+        if kind < 0.45:
+            return f'{update_path(rng)} = {value()}'
+        if kind < 0.7:
+            return f'{update_path(rng)} {rng.choice(["+=", "-=", "*=", "/=", "%=", "//="])} {value()}'
+        if kind < 0.88:
+            return f'del({", ".join(update_path(rng) for _ in range(rng.choice([1, 1, 2, 3])))})'
+        return f'map_values({value()})' if kind < 0.94 else f'({update_path(rng)}, {update_path(rng)}) |= {value()}'
+
+    changes = ' | '.join(f'({change()})' for _ in range(rng.choice([1, 1, 1, 2, 3])))
+    return rng.choice([changes] * 5 + [f'[.[]? | try ({changes}) catch .]', f'. as $w | [({changes}), $w]', f'reduce (1, 2, 3) as $v (.; try ({changes}) catch {{a: .}})',
+                                       f'[({changes}), .] | (.[0] |= {value()}), .'])
+
+
+def check_equal_strings(agree):
+    """Strings of 0 to 19 bytes against strings that differ in one byte, wherever it is, or in length."""
+    letters = 'abcdefghijklmnopqrs'
+    for n in range(len(letters) + 1):
+        text = letters[:n]
+        others = [text, text + 'x', text[:-1], *(text[:at] + 'x' + text[at + 1:] for at in range(n))]
+        records = ''.join(json.dumps({'a': other, 'b': n}) + '\n' for other in others).encode()
+        agree('equal strings', ['-c', f'[.a == "{text}", .a != "{text}"], (select(.a == "{text}") | .b)'], records)
+    return len(letters) + 1
+
+
+def check_changes(agree):
+    """Sorting and updating of random values."""
+    rng, passed = random.Random(8128), 0
+    for kinds in ['s', 'i', 'n', 'si', 'sn', 'snc', 'a', 'sinca', 'o', 'sincao', 'c'] * 12:
+        text = '[' + ','.join(sort_text(rng, kinds) for _ in range(rng.choice([0, 1, 2, 5, 11, 12, 13, 24, 40, 100, 300]))) + ']'
+        if sys.platform == 'darwin' and 'nan' in text:
+            # each nan is less than every other one for jq, so their order is that of the C library's qsort. fjq has the
+            # one of glibc everywhere, and only the first nan stays here.
+            at = text.index('nan') + 3
+            text = text[:at] + re.sub(r'\bnan\b', '0.7', text[at:])
+        agree('sorting', ['-c', rng.choice(SORTS)], text.encode())
+        passed += 1
+    for _ in range(300):
+        # an error is a result here, so that one run can hold many of them
+        changes = ', '.join(f'("{i}", ([limit(30; try ({update(rng)}) catch ["E", .])] | .[]))' for i in range(6))
+        args = ['--arg', 'k', rng.choice(['a', 'b', 'k9', 'zz']), '--argjson', 'i', rng.choice(['0', '1', '2', '-1']), '--argjson', 'v', update_text(rng, 2)]
+        agree('changes', ['-c', *args, '. as $root | ' + changes], '\n'.join(update_text(rng) for _ in range(8)).encode())
+        passed += 1
+    for program in ['.a |= empty', '.a[] |= empty', '.[0] |= empty', '.a.b |= select(. != null)', '.b[-1][1:] = "x"', '.a.b.c.d = 1 | del(.a.b.c.d)', 'reduce range(3000) as $i (.; .["k\\($i % 20)"] += $i)',
+                    '.[nan] = 1', '.[5000000000] = 1', '.a[1.7] |= [.]', '.a["b"] += {c: 1}', '.a[$ENV.x]? = 1', 'del(.a.b?)', 'del(.[-1])', 'del(.a[0].b, .c)']:
+        for text in [b'null', b'{}', b'[]', b'[1,[2]]', b'{"a":null,"b":[]}', b'{"a":[{"b":1},{"b":[2]},3]}', b'{"a":{"b":{"c":{}}}}', b'7', b'"s"']:
+            agree('change', ['-c', program], text)
+            passed += 1
+    values = ['-2', '-2.5', '-3', '-1e300', '-0', '0', '0.0', '2', '2.5', '3', '1e300', '-1e-320', '100000000000000000001', '-100000000000000000001', 'null', 'false', '"-2"', '[]', '{}']
+    for constant in values:
+        tests = ', '.join(f'. {test} {constant}, {constant} {test} .' for test in ['<', '<=', '>', '>=', '==', '!='])
+        agree('comparison', ['-c', f'[{tests}, . < nan, . > nan, nan < ., . == nan]'], '\n'.join(values).encode())
+        passed += 1
+    return passed
+
+
+def broken(rng, text):
+    """The same text with a byte or a few changed, most often no longer JSON."""
+    at = rng.randrange(len(text))
+    piece = rng.choice([b'', b'', b'"', b'\\', b',', b':', b'{', b'}', b'[', b']', b'\0', b'\x1f', b'\n', b'\x80', b'\xc3', b'\xe2\x82', b'\xf0\x9f', b'\xed\xa0\x80', b'\xc0\xaf',
+                        b'\xf4\x90\x80\x80', b'\\u', b'\\ud800', b'\\udc00', b'\\x', b'0', b'-', b'.', b'e', b'nul', b'tru', b' 1', b'//'])
+    return text[:at] + piece + text[at + rng.choice([0, 1, 1, 2]):]
+
+
+# Programs that use parts of the elements of an array. `element` is a filter for
+# one element, `whole` one for the array.
+ELEMENT = ['.a', '.b', '.c', '.a.b', '.a?', '.b.c?', '.a[0]?', '.', 'length?', 'type', '.a, .b', '.a // .b', '[.a, .b]', '{a, x: .b}', '.c | not', 'select(.a)', '.a == 1', '.d | length?', 'empty',
+           '(.a | objects | .b)', '.["k9"]', 'if .a then .b else .c end', '.a as $q | [$q, .b]', 'try error(.a) catch .', '.a | tostring', '(.a, .c)?', '.b | arrays | .[0]', '.a | .[1:]?', '[.a] | .[0] | .b?',
+           'first(.a, .b)', '.a[]?', '(.b | keys?)', '(.a | has("b"))?']
+WHOLE = ['map(E)', '[.[] | E]', 'length', '.[N] | E', '.[R] | W', 'sort_by(E) | W', 'group_by(E) | map(W)', 'group_by(E) | map(map(E))', 'group_by(E) | .[N] | W', 'unique_by(E) | W', 'min_by(E) | E', 'max_by(E) | E',
+         'map(select(E)) | W', 'map(E) | W', '.[] | E', 'first | E', 'last | E', '. as $x | $x[0] | E', '. as $x | [$x[1:][] | E], ($x | length)', 'reduce .[] as $x ([]; . + [$x | E])',
+         'reduce .[] as $x ([]; [., ($x | E)]) | W', 'reduce .[] as $x (0; . + 1)', '[foreach .[] as $x (0; . + 1; [., ($x | E)])] | W', '[limit(2; .[])] | W', '[., .] | .[1] | W', '[.] | .[0] | W',
+         'if length > 2 then map(E) else . end | W', '(map(E) // .) | W', 'any(.[]; E)', 'all(E)', 'keys', 'to_entries | length', 'map([., 1]) | map(.[0] | E)', '[.[] | [., E]] | sort_by(.[1]) | map(.[0] | E)',
+         '[.[0], .[1]] | W', '. as $x | [empty] | map(E), ($x | W)', 'label $o | .[] | E, break $o', '(.[0], .[1]) | E', '. as [$p, $q] | [$p, $q] | W', 'map(E) | add', 'map(E) | unique', '[.[] | E] | min, max',
+         'map(.a = N) | W', 'map(del(.a)) | W', '.[0].a |= N | W', 'def z: E; map(z) | W', 'def z(q): map(q); z(E) | W', '[range(length) as $i | .[$i] | E]', 'flatten | W', 'reverse | W', 'map([E]) | W', '.[R] | .[N] | E',
+         'sort_by(E) | .[N] | E', 'unique_by(E) | .[R] | .[N] | E', '.[N], .[N] | E']
+
+
+def part_program(rng, depth=0):
+    text = rng.choice(WHOLE)
+    if depth > 2:
+        text = text.replace('W', 'length')
+    pieces = {'E': lambda: rng.choice(ELEMENT), 'N': lambda: rng.choice(['0', '1', '-1', '-2', '7']), 'R': lambda: rng.choice(['1:', '0:2', '-2:', ':3', ':-1']), 'W': lambda: '(' + part_program(rng, depth + 1) + ')'}
+    return re.sub(r'(?<![\w$])[ENRW](?!\w)', lambda piece: pieces[piece.group()](), text)
+
+
+def check_parts(agree):
+    """Programs that use parts of long arrays, or of many documents read as one."""
+    rng, passed = random.Random(4104), 0
+    for _ in range(160):
+        programs = [part_program(rng) for _ in range(5)]
+        documents = ['{' + ','.join(f'"{key}":{update_text(rng, 1)}' for key in rng.sample(['a', 'b', 'c', 'd', 'k9'], rng.randrange(1, 6))) + '}' if rng.random() < 0.8 else update_text(rng)
+                     for _ in range(rng.choice([0, 1, 2, 3, 5, 8, 20]))]
+        for program in programs:
+            agree('parts of documents', ['-sc', program], '\n'.join(documents).encode())
+        agree('parts of documents', ['-sc', ', '.join(f'({program})' for program in programs[:2])], '\n'.join(documents).encode())
+        passed += 6
+
+    def gap():
+        return rng.choice(['', '', '', ' ', '\n', '\n  ', ' \t'])
+    for _ in range(40):
+        elements = [record_text(rng) if rng.random() < 0.8 else rng.choice(['1', 'null', '"x"', '[]', '[1,[2]]', '-1.50', '{}', '[' + record_text(rng, 0) + ']']) for _ in range(rng.choice([600, 1500, 4000]))]
+        if rng.random() < 0.15:
+            elements[rng.randrange(len(elements))] = '"' + 'y' * rng.choice([100000, 200000, 500000]) + '"'
+        text = (gap() + '[' + gap() + ''.join(element + gap() + (',' if i + 1 < len(elements) else '') + gap() for i, element in enumerate(elements)) + ']' + gap()).encode()
+        if rng.random() < 0.4:
+            at = rng.randrange(len(text))
+            text = text[:at] + rng.choice([b'', b'"', b'\\', b',', b':', b'{', b'}', b'[', b']', b'\0', b'\x80', b' 1', b'1', b',]', b'[[' * 200, b'{"a":' * 100, b'[1]']) + text[at + rng.choice([0, 1, 1, 2]):]
+        elif rng.random() < 0.2:
+            text = text[:rng.randrange(len(text))]
+        if rng.random() < 0.4:
+            text += rng.choice([b'\n{"a":1}', b'\n[1,{"a":2}]\n[3]', b' 7', text, b']', b',', b'x'])
+        for _ in range(4):
+            agree('long array', [rng.choice(['-c', '-c', '-r', '-ec']), part_program(rng)], text)
+            passed += 1
+        agree('long array', ['-c', rng.choice(['.[] | .a?', '[.[] | .a? | numbers] | add', 'map(type) | group_by(.) | map([.[0], length])', '.foo', '.[100:110] | length', 'input', '[., input] | length',
+                                               'input_line_number', '[paths(type == "number")] | length', '.a.b?'])], text)
+        passed += 1
+    # where jq is after the last value: a line end after it keeps the file open
+    for body in (b'[1,2]', b'7', b'[' + b','.join([b'{"a":1}'] * 9000) + b']', b'[\n' + b',\n'.join([b'{"a":1}'] * 20000) + b'\n]'):
+        for end in (b'', b'\n', b'\n\n', b' ', b'\n ', b' \n', b' \n \t', b'\n3', b' 3 ', b'\n[4]\n '):
+            for program in ('[., input] | length', '([inputs] | length), input_line_number, input_filename', 'input, error("x")', '[., input] | error("x")'):
+                agree('end of the input', ['-c', program], body + end)
+                passed += 1
+    for deep in (254, 255, 256, 257):
+        for nested in ('[' * deep + ']' * deep, '{"a":' * (deep // 2) + '[]' + '}' * (deep // 2)):
+            for before in (0, 3, 3000):
+                filler = '{"a":1,"bcd":[1,2,3,4,5,6]}'
+                agree('depth', ['-c', 'map(.a?) | length'], ('[' + ','.join([filler] * before + [nested] + [filler] * 5000) + ']').encode())
+                passed += 1
+    return passed
+
+
+def check_records(agree, work):
+    rng, passed = random.Random(6174), 0
+    for _ in range(3):
+        (work / 'records.ndjson').write_bytes(''.join(record_text(rng) + rng.choice(['\n', '\n', '\n', '\n\n', ' ', '']) for _ in range(700)).encode())
+        for args in RECORD_USES:
+            agree('records', [*args, 'records.ndjson'], None)
+            passed += 1
+    for _ in range(500):
+        texts = [record_text(rng).encode() for _ in range(rng.choice([1, 1, 2]))]
+        texts[-1] = broken(rng, texts[-1])
+        # what jq calls a lone n depends on the word before it
+        if re.search(rb'(?<![\w"\\.+-])n(?![\w.+-])', texts[-1]):
+            continue
+        agree('broken record', rng.choice([['-c', '.'], ['.a'], ['-c', '[.a, .b]'], ['-c', '.[]']]), b'\n'.join(texts) + rng.choice([b'', b'\n', b'\n{"a":1}\n']))
+        passed += 1
+    return passed
+
+
+def trickle(binary, args, cwd, env, pieces):
+    """Run a tool that gets its input one piece after the other: a piece is only
+    written after the tool has taken the one before it out of the pipe."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        tool = subprocess.Popen([str(binary), *args], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=out, stderr=err)
+        waiting = array.array('i', [0])
+        deadline = time.monotonic() + 60
+        try:
+            for piece in pieces:
+                os.write(tool.stdin.fileno(), piece)
+                while tool.poll() is None and time.monotonic() < deadline:
+                    fcntl.ioctl(tool.stdin.fileno(), termios.FIONREAD, waiting)
+                    if waiting[0] == 0:
+                        break
+            tool.stdin.close()
+        except BrokenPipeError:
+            pass
+        code = tool.wait(timeout=60)
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(args, code, out.read(), err.read())
+
+
+def takes_nan_digits(ref_jq, work, env):
+    """Whether a text has NaN with digits and this jq takes that: an error since the fix of CVE-2024-53427,
+    but not in Apple's jq 1.7.1. Such texts are not compared."""
+    taken = run_tool(ref_jq, ['.'], work, env, b'nan1').returncode == 0
+    if taken:
+        print('note: this jq takes nan1, so NaN with digits is not compared')
+    return lambda text: taken and re.search(rb'(?<![\w.])s?nan[0-9]', text, re.I) is not None
+
+
+def cuts_at_nul(ref_jq, work, env):
+    """Whether an input is one that this jq loses a part of: up to 1.7.1, as in Apple's, a NUL byte ends what fgets has
+    read when that has no newline. It is a part of the text since the fix of that. Such inputs are not compared."""
+    cuts = run_tool(ref_jq, ['-c', '.'], work, env, b'[1\0,2]').stdout != b'[1,2]\n'
+    if cuts:
+        print('note: this jq drops what follows a NUL byte in a line without a newline, so such lines are not compared')
+    return lambda data: cuts and data is not None and any(
+        b'\0' in line and (len(line) >= 4095 or at == 0) for at, line in enumerate(reversed(data.split(b'\n'))))
+
+
+def check_numbers(ref_jq, candidate, agree, work, env, unfit):
+    """Which texts are numbers, and how they are printed, in every place and use."""
+    passed = 0
+    rng = random.Random(30011)
+    plain = [text for text in PLAIN_NUMBERS if not unfit(text.encode())]
+    texts = [text.encode() for text in plain + NUMBERS if not unfit(text.encode())]
+    for text in plain:
+        for place in PLACES[:8]:
+            agree('number', ['-c', '.'], place.replace('%s', text).encode())
+            passed += 1
+        agree('number argument', ['-nc', '--argjson', 'x', text, '$x, [$x], $x + 1, ($x | tojson)'], None)
+        passed += 1
+
+    made = sorted({text.encode() for text in (number_text(rng) for _ in range(6000)) if not unfit(text.encode())})
+    rng.shuffle(made)
+    lines = [text for text in texts + made if b'\0' not in text]
+    for program in ('[(try fromjson catch .), (try tonumber catch .)]', 'try (fromjson | ., . + 1, tostring, -., [., 1] < [1, .]) catch "no"',
+                    '"[\\(.)]", "{\\"a\\":\\(.)}", "[1,\\(.),-2]", " \\(.) " | try fromjson catch .'):
+        agree('number strings', ['-Rc', program], b'\n'.join(lines))
+        passed += 1
+    placed = [json.dumps(place.replace('%s', text.decode())).encode() for text in texts if len(text) < 100 for place in PLACES]
+    agree('numbers in place', ['-c', 'try fromjson catch .'], b'\n'.join(placed))
+    passed += 1
+    # the forms that jq takes, as records
+    verdict = run_tool(ref_jq, ['-Rc', 'try (fromjson | if type == "number" then 1 else 0 end) catch 0'], work, env, b'\n'.join(lines))
+    good = [text for text, ok in zip(lines, verdict.stdout.split(), strict=True) if ok == b'1']
+    if not 1500 < len(good) < len(lines) - 1000:
+        raise AssertionError(f'{len(good)} of {len(lines)} made texts are numbers')
+    records = []
+    for i, text in enumerate(good):
+        other = text if i % 3 == 0 else good[rng.randrange(len(good))]
+        records.append(b'{"a":' + text + b',"b":[[' + other + b'],{"c":' + good[rng.randrange(len(good))] + b'}]}')
+    for args in NUMBER_USES:
+        for end in (b'\n', b''):
+            agree('number use', args, end.join(records))
+            passed += 1
+    bare = [b'\n'.join(good), b' '.join(good), b'[' + b','.join(good) + b']', b'[\n  ' + b',\n  '.join(good) + b'\n]\n']
+    for document in bare:
+        for args in (['-c', '.'], ['-r', '.'], ['-sc', '.'], ['--seq', '-c', '.'], ['-c', '..'], ['-c', 'if type == "array" then sort, unique, (map(-.) | sort), min, max else . + 1 end']):
+            agree('numbers', args, document)
+            passed += 1
+    pairs = b'\n'.join(b'[' + good[rng.randrange(len(good))] + b',' + good[rng.randrange(len(good))] + b']' for _ in range(3000))
+    agree('number order', ['-c', '[.[0] == .[1], .[0] < .[1], .[0] <= .[1], (sort | .[0]), (group_by(.) | length)]'], pairs)
+    passed += 1
+
+    # numbers cut by the end of what has been read so far: anywhere in a pipe,
+    # and where the first pieces of a file are likely to end
+    short = [text for text in texts if len(text) < 40]
+    for text in [text.encode() for text in plain] + [b'\n'.join(text for text in short if text in good)]:
+        for document in (text, b'[' + text.replace(b'\n', b',') + b',2]'):
+            want = run_tool(ref_jq, ['-c', '.'], work, env, document)
+            got = trickle(candidate, ['-c', '.'], work, env, [document[i:i + 1] for i in range(len(document))])
+            if (got.returncode, got.stdout, got.stderr) != (want.returncode, want.stdout, want.stderr):
+                raise AssertionError(f'trickled {document!r}\njq  ={want!r}\nhere={got!r}')
+            passed += 1
+    cuts = [(text, i) for text in short if text in good for i in range(len(text) + 1)]
+    for text, i in rng.sample(cuts, 120):
+        document = b''
+        for border in (65536, 131072, 262144):
+            document += b'[' + b' ' * (border - len(document) - 1 - i) + text + b']\n'
+        (work / 'cuts.json').write_bytes(document)
+        agree('number at a border', ['-c', '.', 'cuts.json'], None)
+        passed += 1
+    return passed
+
+
+# jq reads lines, or blocks of 4095 bytes of a longer one, however the bytes come in. After an
+# error it goes on with the next block, and an input's line number is that of its block.
+BLOCK_PROGRAMS = ['.', '[., (try input catch .)]', '[., input_line_number]', 'reduce inputs as $r (0; . + 1)',
+                  '[(try input catch .), input_line_number]', 'error("e")', '[inputs]', '[., input_filename, (try input catch .), input_filename, input_line_number]']
+BLOCK_FLAGS = [['-c'], ['-c'], ['-c'], ['-c'], ['-nc'], ['-sc'], ['-c', '--seq'], ['-Rc'], ['-Rnc'], ['-Rsc']]
+BLOCK_SHORT = [
+    b'1 "x\\q" 2 3\n4', b'"x\\nabc" [1,2.5,true]\n null', b'"a\\ud83d\\ude00" 1\n"\\ud83dx" 2\n3', b'\xef\xbb\xbf{"a":1}\n[1,]\n[2]', b'\xef\xbb1',
+    b'[1 2] 3\n nulx 4\n5', b'"\xc3\xa9\xe2\x82\xac" "\xe2\x82" 1.\n', b'"ab\x01c" 1\n2 "u', b'\x1e1\n\x1e[2\n\x1e"a" 3\n', b'{"a":"\\u00zz"} 1\n\n2 ,\n\n3 ]',
+    b'1 ,\n22 ,\n333 }\n4444 ,', b'12', b'\n\n', b'[[],{}',
+]
+
+
+def block_text(rng, broken):
+    """Values in lines about as long as jq's blocks."""
+    def value():
+        return rng.choice(['2', 'true', '"a"', '[1]', '{"a":1}', 'null', '1.5', '[]', '""', '1.', '[2,"' + 'x' * rng.randrange(3000) + '"]', '{"a":[1,\n2]}'])
+    text = b''
+    for _ in range(rng.randrange(1, 4)):
+        front = ' '.join(value() for _ in range(rng.randrange(4)))
+        fill = max(1, rng.choice([1, 1, 4095, 4095, 8190, 12285]) - len(front) - rng.randrange(12))
+        text += (front + ' ' * fill + ' '.join(value() for _ in range(rng.randrange(1, 6))) + rng.choice(['\n', '\n', ' \n', '\n\n', ' ', ''])).encode()
+    if rng.random() < 0.1:
+        text = b'\xef\xbb\xbf' + text
+    for _ in range(rng.choice([1, 1, 2]) if broken else 0):
+        at = rng.randrange(4, len(text) + 1)
+        text = text[:at] + rng.choice([b'x', b'"\\q"', b']', b',', b'"', b'{']) + text[at:]
+    return text
+
+
+def check_blocks(ref_jq, candidate, agree, work, env):
+    """Input that comes in parts, or from several files, with and without errors."""
+    rng, passed = random.Random(4095), 0
+
+    def cut_at(args, document, places):
+        want = run_tool(ref_jq, args, work, env, document)
+        for place in places:
+            pieces = [document[at:at + 1] for at in range(len(document))] if place is None else [document[:place], document[place:]]
+            got = trickle(candidate, args, work, env, pieces)
+            if (got.returncode, got.stdout, got.stderr) != (want.returncode, want.stdout, want.stderr):
+                raise AssertionError(f'input in parts\nargs={args!r}\ncut={place!r}\nstdin={document!r}\njq  ={want!r}\nhere={got!r}')
+        return len(places)
+
+    # A string with quotes in it between two objects.
+    agree('text like an object', ['-c', '.'], b'{"a":1}\n{"a":1}"\\":1}"\n{"b":2}\n')
+    passed += 1
+    for document in BLOCK_SHORT:
+        for flags in (['-c'], ['-nc'], ['-sc'], ['-c', '--seq'], ['-Rc']):
+            if flags == ['-c', '--seq'] and document.startswith(b'\xef\xbb1'):
+                continue
+            for program in rng.sample(BLOCK_PROGRAMS, 2):
+                passed += cut_at([*flags, program], document, [None, *rng.sample(range(1, len(document)), min(3, len(document) - 1))])
+    for size in (100, 4000, 4086, 4090, 8184, 9000, 65530, 70000):
+        # the string is not JSON, and the rest of its last block is passed over
+        for rest in (b'3\n5', b'2 ' * 2045 + b'3\n5', b'2 ' * 3000 + b'3\n5\n'):
+            document = b'1 "' + b'x' * size + b'\\q" ' + rest
+            end = size + 6
+            places = {1, 3, 4094, 4095, 4096, 8190, 8191, 65535, 65536, end - 3, end - 2, end - 1, end, end + 1, len(document) - 1}
+            for program in rng.sample(BLOCK_PROGRAMS, 3):
+                passed += cut_at(['-c', program], document, rng.sample([at for at in sorted(places) if at < len(document)], 5))
+    for count in (300, 3000, 40000):
+        document = b' '.join(b'%d' % rng.randrange(10 ** rng.randrange(1, 9)) for _ in range(count)) + rng.choice([b'', b'\n', b'\n7\n'])
+        for program in ('[., input_line_number]', '[., input, input_line_number]', 'error("e")'):
+            passed += cut_at(['-c', program], document, [rng.randrange(1, len(document)), min(len(document) - 1, 65536)])
+    # Whether jq has seen the end of the last file when a program asks for one more input than there is.
+    for size in (4093, 4094, 4095, 4096, 8190, 8191):
+        for end in ('1', '1 ', '1\n', '1\n ', ' ', '\n', '"a"', '[1]', '1 2', '1\n2', 'x', '"x', '[', '}'):
+            (work / 'end.json').write_text(' ' * (size - len(end)) + end)
+            for flags in (['-c'], ['-nc'], ['-Rc']):
+                for names in (['end.json'], ['end.json', 'end.json']):
+                    agree('end of the last file', [*flags, '(try input catch .), input_filename, (try input catch .), input_filename', *names], b'')
+                    passed += 1
+    for i in range(160):
+        flags, program = rng.choice(BLOCK_FLAGS), rng.choice(BLOCK_PROGRAMS)
+        if i % 2:
+            document = block_text(rng, i % 4 == 1)
+            passed += cut_at([*flags, program], document, [rng.randrange(1, len(document)), min(len(document) - 1, rng.choice([4094, 4095, 4096, 8190]))])
+        else:
+            names = [f'blocks{k}.json' for k in range(rng.randrange(1, 4))]
+            for name in names:
+                (work / name).write_bytes(block_text(rng, i % 4 == 0 and rng.random() < 0.5))
+            agree('several files', [*flags, program, *names], b'')
+            passed += 1
+    return passed
+
+
+CATEGORIES = 'L Lu Ll Lt LC Lm Lo M Mn Mc Me N Nd Nl No P Pc Pd Ps Pe Pi Pf Po S Sm Sc Sk So Z Zs Zl Zp C Cc Cf Co Cn'.split()
+CLASSES = 'word digit space upper lower alpha alnum punct cntrl graph print xdigit blank ascii'.split()
+CHARACTER_PATTERNS = [
+    r'\w+', r'\W+', r'\d+', r'\D+', r'\s+', r'\S+', r'\b', r'[\w]+', r'[^\w]+', r'[\W]+', r'[\d\s]+', r'[^\D]+', '.+', '[^a-z]+',
+    *[f'[[:{name}:]]+' for name in CLASSES], *[f'[[:^{name}:]]+' for name in ('word', 'alpha', 'punct', 'xdigit', 'ascii')],
+    *[rf'\p{{{name}}}+' for name in CATEGORIES + CLASSES], r'\P{Lu}+', r'\p{^M}+', r'[\p{Lu}\p{^L}]+', r'[^\p{P}\x{3000}-\x{ffff}]+',
+    *[f'(?i)[[:{name}:]]+' for name in ('upper', 'lower', 'ascii', 'alpha', 'xdigit', '^upper', '^lower', '^ascii')], '(?i)[^[:upper:]]+',
+    r'(?i)\w+', r'(?i)[\w]+', r'(?i)[a-z]+', r'(?i)[^k-s]+', r'(?i)[\x{100}-\x{2000}]+', r'(?i)[^\x{100}-\x{2000}]+', r'(?i)\p{Lu}+', r'(?i)[\p{Lu}]+',
+]
+# What a pattern means in places where it is easy to get wrong: pattern, flags, text
+PATTERNS = [
+    ('strasse', 'gi', 'Straße STRASSE STRAẞE ſtraſſe'), ('ß+', 'gi', 'ssSSßẞs'), ('[ß]', 'gi', 'ss ß s'), ('[^ß]', 'gi', 'ssßs'), ('s+', 'gi', 'ßs'), ('(s)s', 'gi', 'ßss'),
+    ('s(?:s)', 'gi', 'ßss'), ('(?i:s)(?i:s)', 'g', 'ßss'), ('s s', 'gix', 'ßss'), ('^sss$', 'i', 'sß'), ('^sss$', 'i', 'ßs'), ('^ffi$', 'i', 'ﬀi'), ('^ffi$', 'i', 'ﬃ'),
+    ('[^k]', 'gi', 'kKKs'), ('k', 'gi', 'kKK'), ('ſ', 'gi', 'sSſ'), ('[s]', 'gi', 'sSſß'), ('(é)\\1', 'gi', 'éÉ'), ('(ß)\\1', 'gi', 'ßẞßss'), ('(K)\\1', 'gi', 'KkKK'),
+    ('a {2}', 'gx', 'aaa'), ('a #x\n+', 'gx', 'aaa'), ('a(?#x)+', 'g', 'aaa'), ('(?=a) *', 'gx', 'a'), ('\\1(a)', 'g', 'aa'), ('(?:\\1b|(a))+', 'g', 'aab'), ('\\2(a)', 'g', 'aa'),
+    ('\\k<1>(a)', 'g', 'aa'), ('(a)\\k<-1>', 'g', 'aa'), ('\\k<-1>(a)', 'g', 'aa'), ('(a)\\k<+1>(b)', 'g', 'aab'), ('(?:^|a)+', 'g', 'aa'), ('(?:a|(?=b))?', 'g', 'aab'),
+    ('(?i:^|a)*', 'g', 'aa'), ('(^|a)*', 'g', 'aa'), ('(?:^a)*', 'g', 'aa'), ('[[:l:]]', '', 'l'), ('[[:ALPHA:]]', '', 'l'), ('[[:foo:]]', '', 'l'), ('\\p{Al_Pha}', '', 'l'),
+    ('\\p{foo}', '', 'l'), ('[[:alpha:]-z]', '', 'l'), ('[\\w-z]', '', 'l'), ('[[:alpha:]-]', 'g', 'l-'), ('\\b', 'g', '²a é'), ('\\B', 'g', '²a日éb é'), ('\\w', 'g', '²¼x'), ('[\\w]', 'g', '²¼x'),
+    ('(?<=a+)b', '', 'ab'), ('(?<=a|bc)d', 'g', 'adbcd'), ('(?<!(a))b', '', 'b'), ('(?<=(?=a))a', '', 'a'), ('(?<=(?>a))b', '', 'ab'), ('(?<=ß)', 'i', 'ss'), ('(?<=[ß])', 'i', 'ss'),
+    ('(?<=$)', '', 'a'), ('(?<=a{1,2}b)c', '', 'abc'), ('(?<=ab{2})c', '', 'abbc'), ('a|bb', 'gl', 'abb'), ('b?', 'gl', 'abb'), ('[a-c]', 'gl', 'xaéb'), ('', 'g', 'é日'),
+    ('ff+', 'gi', 'ffi ﬀ ﬀf ffff'), ('ss+?', 'gi', 'ß ßs ssss'), ('xs|sx', 'gi', 'xß ßx'),
+    ('[^é]*', 'g', 'éa'), ('[^é]?', 'g', 'béab'), ('([^é])?', 'g', 'béab'), ('[a-ÿ]?', 'g', '日é'), ('(?!\\W)', 'g', 'é²'), ('(?![\\W])', 'g', 'é²'),
+]
+PATTERN_LETTERS = 'sSsSßẞſfFfiIiﬀﬁﬃﬄlﬆﬅtTkKKéÉeʼnNŉİ\u0307ιΙᾳᾼΑα\u0342ᾶᾷjJǰ\u030caÅåÅǅǄǆσςΣжЖ²x1_ '
+
+
+def pattern(rng, depth=2):
+    """A random pattern whose letters have to do with each other when case does not count."""
+    def one_class():
+        letters, out = PATTERN_LETTERS.strip(), ''
+        for _ in range(rng.randrange(1, 4)):
+            some = rng.random()
+            first, last = sorted(rng.choices(letters, k=2))
+            out += first if some < 0.5 else f'{first}-{last}' if some < 0.7 else rng.choice(
+                ['[:alpha:]', '[:upper:]', '[:lower:]', '[:^lower:]', '[:punct:]', '[:ascii:]', r'\w', r'\W', r'\s', r'\p{Lu}', r'\P{Ll}'])
+        return rng.choice(['[', '[', '[', '[^']) + out + ']'
+
+    def atom():
+        some = rng.random()
+        if some < 0.62 or some >= 0.79 and not depth:
+            return rng.choice(PATTERN_LETTERS)
+        if some < 0.72:
+            return one_class()
+        if some < 0.79:
+            return rng.choice([r'\w', r'\W', '.', r'\b', r'\B', r'\s', r'\1', '^', '$'])
+        return rng.choice(['(', '(', '(?:', '(?:', '(?:', '(?i:', '(?-i:', '(?=', '(?!', '(?>', '(?<x>']) + pattern(rng, depth - 1) + ')'
+
+    def sequence():
+        return ''.join(atom() + rng.choice(['', '', '', '', '', '', rng.choice(['+', '*', '?', '{2}', '{1,2}', '+?', '??'])]) for _ in range(rng.randrange(1, 5)))
+    return '|'.join(sequence() for _ in range(rng.choice([1, 1, 1, 2])))
+
+
+def check_patterns(ref_jq, candidate, work, env):
+    """Regular expressions: every character in every class, letters that differ by case, and random patterns."""
+    def ask(binary, args, items):
+        text = '\n'.join(json.dumps(item, ensure_ascii=False) for item in items).encode()
+        # a minute and a half at most, but under an emulator on a busy machine it takes much longer
+        done = subprocess.run([str(binary), '-c', *args], cwd=work, env=env, input=text, capture_output=True, timeout=3600)
+        if done.returncode or done.stderr:
+            raise AssertionError(f'{binary} {args!r}: {done.returncode} {done.stderr!r}')
+        return done.stdout.splitlines()
+
+    def text_of(codes):
+        return ''.join(map(chr, codes))
+
+    def both(what, args, items, names):
+        items = list(items)
+        want, got = ask(ref_jq, args, items), ask(candidate, args, items)
+        if want != got:
+            i = next((i for i, (a, b) in enumerate(zip(want, got)) if a != b), min(len(want), len(got)))
+            raise AssertionError(f'{what} {names(i)}\njq  ={want[i:i + 1]!r}\nhere={got[i:i + 1]!r}')
+        return len(want)
+
+    def texts(codes):
+        """The characters in strings, short ones where neighbours differ, as jq needs long for many matches in a long one."""
+        out, i = [], 0
+        while i < len(codes):
+            out.append(codes[i:i + (256 if codes[i] < 0x20000 else 8192)])
+            i += len(out[-1])
+        return out
+
+    # The numbers of the tables are read as the script that made them wrote them.
+    root = Path(__file__).resolve().parents[2] / 'examples' / 'tools'
+    subprocess.run([sys.executable, '-B', str(root / 'unicode_tables.py'), '--reread', str(root / 'pure' / 'fjq.fire')], check=True, stdout=subprocess.DEVNULL)
+
+    every = [c for c in range(0x110000) if not 0xD800 <= c < 0xE000]
+    # A jq with the tables of another version of Unicode is compared on what both versions have, or both have not.
+    assigned, parts = [], texts(every)
+    for binary in (ref_jq, candidate):
+        lines = ask(binary, [r'[match("\\P{Cn}+"; "g") | [.offset, .length]]'], map(text_of, parts))
+        assigned.append({part[at + k] for part, line in zip(parts, lines) for at, n in json.loads(line) for k in range(n)})
+    other = assigned[0] ^ assigned[1]
+    if other:
+        print(f'note: this jq has another version of Unicode, so {len(other)} characters are not compared')
+        if not (assigned[0] < assigned[1] or assigned[1] < assigned[0]):
+            raise AssertionError(f'characters of no version of Unicode: {sorted(assigned[0] ^ assigned[1])[:20]}')
+        # these six differ by case only from 15.1 on
+        other |= {0x390, 0x3B0, 0x1FD3, 0x1FE3, 0xFB05, 0xFB06}
+    codes = [c for c in every if c not in other]
+    parts = texts(codes)
+    program = '. as $s | $ARGS.positional[] as $p | [$s | match($p; "g") | .offset, .length]'
+    passed = both('characters', [program, '--args', *CHARACTER_PATTERNS], map(text_of, parts),
+                  lambda i: f'{CHARACTER_PATTERNS[i % len(CHARACTER_PATTERNS)]} from U+{parts[i // len(CHARACTER_PATTERNS)][0]:04X} on')
+
+    changes = {c: {chr(c).lower(), chr(c).upper(), chr(c).title(), chr(c).casefold()} - {chr(c)} for c in codes}
+    letters = sorted({c for c, some in changes.items() if some} | {ord(x) for some in changes.values() for other_case in some for x in other_case} - other)
+    passed += both('letters that differ by case', ['--arg', 's', text_of(letters), '. as $p | [$s | match($p; "gi") | .offset, .length]'],
+                   [chr(c) for c in letters], lambda i: f'U+{letters[i]:04X}')
+    full = [(chr(c), chr(c).casefold()) for c in letters if len(chr(c).casefold()) > 1 and not other & set(map(ord, chr(c).casefold()))]
+    items = [item for one, some in full for item in ([one, some], [some, one], [some.upper(), one], [f'[{one}]', some], [f'[{one}]+', one + some], [some[:-1], one], [one + '+', some * 2])]
+    passed += both('letters that are several', ['. as [$p, $s] | [$s | match($p; "gi") | .offset, .length, .string]'], items, lambda i: items[i])
+
+    rng = random.Random(1789)
+    items = [list(item) for item in PATTERNS]
+    for _ in range(0 if other else 1500):
+        some = [PATTERN_LETTERS, 'sSsSßſfiﬀﬁﬃ']
+        items.append([pattern(rng), rng.choice(['i', 'gi', 'gi', 'g', 'gix']), ''.join(rng.choice(rng.choice(some)) for _ in range(rng.randrange(1, 10)))])
+    program = '. as [$p, $f, $s] | [try ($s | [match($p; $f) | [.offset, .length, .string, (.captures | map([.offset, .length, .string, .name]))]]) catch .]'
+    return passed + both('pattern', [program], items, lambda i: items[i])
 
 
 def run_suite(candidate):
@@ -168,7 +1200,7 @@ def run_suite(candidate):
 
             # File vs stdin equivalence
             ('pretty file input with -S', ['-S', '.nested', 'pretty.json'], None, True),
-        ]
+        ] + scaling_cases()
 
         passed = 0
         for label, args, stdin_data, _ in cases:
@@ -191,6 +1223,9 @@ def run_suite(candidate):
                 )
             passed += 1
 
+        check_add_memory(candidate, work, env)
+        passed += 1
+
         error_cases = [
             ('invalid JSON trailing comma', ['.'], b'{"a":1,}\n'),
             ('invalid JSON unclosed object', ['.'], b'{"a":1\n'),
@@ -209,6 +1244,110 @@ def run_suite(candidate):
                 raise AssertionError(f'{label}: expected non-empty stderr on error')
             if cand.stdout:
                 raise AssertionError(f'{label}: expected empty stdout on error, got {cand.stdout[:200]!r}')
+            passed += 1
+
+        cut = cuts_at_nul(ref_jq, work, env)
+
+        def agree(label, args, stdin_data):
+            ref = run_tool(ref_jq, args, work, env, stdin_data)
+            cand = run_tool(candidate, args, work, env, stdin_data)
+            if cut(stdin_data) and cand.returncode in (0, 5):
+                return
+            if ref.returncode < 0 <= cand.returncode:
+                print(f'note: this jq died of signal {-ref.returncode}: {label} {args!r}')
+                return
+            got, want = (cand.returncode, cand.stdout, cand.stderr), (ref.returncode, ref.stdout, ref.stderr)
+            # jq pads the program text in its message about a compile error
+            if got[0] == want[0] == 3 and got[2].split() == want[2].split():
+                return
+            # and names itself in a message about the command line
+            if got[0] == want[0] == 2 and got[1] == want[1] and got[2] and want[2]:
+                return
+            if got != want:
+                raise AssertionError(f'{label}\nargs={args!r}\nstdin={stdin_data!r}\njq  ={want!r}\nhere={got!r}')
+
+        for program, documents in PROGRAMS:
+            agree('program', ['-c', program], documents)
+            passed += 1
+
+        (work / 'a.json').write_bytes(
+            '{"s":"tab\\t é \\ud83d\\ude00","n":1.50,"none":null,"l":[1,{"z":1,"a":[]}]}\n'.encode()
+        )
+        (work / 'b.json').write_bytes(b'[1,\n 2]\n"last"\n')
+        (work / 'b.txt').write_bytes(b'one\ntwo "q"\n\nno newline')
+        (work / 'prog.jq').write_bytes(b'# comment\ndef f: .; # more\n[f | type,\n  "x"]\n')
+        for args in ARGUMENTS:
+            agree('arguments', args, b'')
+            passed += 1
+
+        for documents in SLURP_TEXT:
+            for program in SLURPED:
+                agree('slurp', ['-s', '-c', program], documents)
+                passed += 1
+
+        for unit in (b'x', b'q\\"', b'\x7f', b'\\u00e9'):
+            document = b'{"a":"' + unit * 50000 + b'","b":[1,{"c":"' + unit * 3000 + b'"}],"c":' + b'7' * 40 + b'}'
+            for program in LARGE:
+                for flags in (['-c'], ['--tab', '-S']):
+                    agree('large value', flags + [program], document)
+                    passed += 1
+
+        for program in NESTED:
+            for flags in (['-c'], ['-S'], ['-a', '-c']):
+                agree('nested', flags + [program], NESTED_TEXT)
+                passed += 1
+
+        unfit = takes_nan_digits(ref_jq, work, env)
+        passed += check_numbers(ref_jq, candidate, agree, work, env, unfit)
+
+        passed += check_blocks(ref_jq, candidate, agree, work, env)
+        passed += check_patterns(ref_jq, candidate, work, env)
+
+        # an error ends the work on one input, not on the ones after it
+        for documents in ERROR_TEXT + BROKEN_TEXT:
+            (work / 'errors.json').write_bytes(documents)
+            for program in ERRORS:
+                for flags in ([], ['-e'], ['-s'], ['-n'], ['--seq']):
+                    agree('errors', ['-c', *flags, program], documents)
+                    passed += 1
+                if documents in BROKEN_TEXT:
+                    # known differences: with --stream jq gives the events before the
+                    # error, and it counts the lines of a parse error over all files
+                    continue
+                # without the last newline jq has forgotten the file at the last event
+                agree('errors', ['-c', '--stream', '-e', program], documents + b'\n')
+                passed += 1
+                agree('errors', ['-c', program, 'errors.json', 'b.json', 'errors.json'], None)
+                agree('errors', ['-c', program, 'errors.json', 'missing.json', 'b.json'], None)
+                passed += 2
+        lines = b''.join(b'{"a":%d}\n' % i if i % 7 else b'{"a":"x%d"}\n\n' % i for i in range(30000))
+        (work / 'errors.json').write_bytes(lines)
+        agree('many errors', ['.a | floor', 'errors.json'], None)
+        agree('many errors', ['.a | floor'], lines)
+        agree('many errors', ['.a | floor, input_line_number', 'errors.json', 'errors.json'], None)
+        passed += 3
+
+        # --seq goes on behind the byte that was wrong
+        rng = random.Random(577)
+        for _ in range(150):
+            pieces = [rng.choice([b'1', b'"a"', b'[1,2]', b'{"a":1}', b'[1,,2]', b'{"a"}', b']', b'}', b',', b':', b'"', b'"\\u12', b'[', b'tru', b'01', b'nan', b' ', b'\n', b'\x1e', b'\x1e', b'\x1e'])
+                      for _ in range(rng.randint(1, 12))]
+            # at the end of the text without a last newline jq loses what follows two RS
+            text = rng.choice([b'\x1e', b'\x1e', b'']) + b''.join(pieces) + b'\n'
+            if not unfit(text):
+                agree('--seq', ['--seq', '-c', '.'], text)
+                passed += 1
+
+        passed += check_records(agree, work)
+        passed += check_changes(agree)
+        passed += check_equal_strings(agree)
+        passed += check_parts(agree)
+
+        rng = random.Random(4099)
+        for _ in range(400):
+            program = ' | '.join(rng.choice(PIECES) for _ in range(rng.choice([1, 2, 3])))
+            flags = rng.choice([[], [], [], ['-e'], ['-s'], ['-S'], ['-n']])
+            agree('random', ['-c', *flags, program], b'\n'.join(random_text(rng) for _ in range(rng.choice([1, 1, 2, 5]))))
             passed += 1
 
     print(f'test_fjq: {passed}/{passed} checks passed for {candidate}')
