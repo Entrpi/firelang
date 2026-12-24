@@ -345,3 +345,16 @@ def slide(d: u64, s: u64, n: u64): ByteBuf := {
 #eval is(slide(8, 8, 0), "abcdefgh")  -- = true
 def ends(b: ByteBuf): ByteBuf requires len(b) > 9 := byteBufCopy(b, len(b) - 3, b[1..5], 1, 3)
 #eval is(ends(append(byteBuf(0), "0123456789")), "0123456234")  -- = true
+
+-- An argument has its value before the function starts, also when the function then changes the byte that it came from.
+def putAfter(old: u64, b: ByteBuf) : ByteBuf
+  requires len(b) = 8
+:= let c := set(b, 0, 7);
+   if len(c) = 8 then set(c, 1, old) else c
+def firstMoves(first: u64) : u64
+  requires first < 256
+:= let b := byteBufSet64(byteBuf(8), 0, first);
+   let c := if len(b) = 8 then putAfter(b[0], b) else b;
+   if len(c) >= 2 then c[0] *% 1000 +% c[1] else 1
+#eval firstMoves(3) -- = 7003
+#eval firstMoves(200) -- = 7200

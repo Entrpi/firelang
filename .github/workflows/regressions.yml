@@ -41,7 +41,7 @@ jobs:
       - name: Install the references, qemu and the linkers
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gawk jq pkg-config qemu-user-static gcc-aarch64-linux-gnu gcc-mingw-w64-x86-64
+          sudo apt-get install -y --no-install-recommends gawk jq pkg-config qemu-user-static gcc-aarch64-linux-gnu libc6-dev-arm64-cross gcc-mingw-w64-x86-64
           cargo install fd-find --version 10.5.2 --locked --root "$RUNNER_TEMP/fd"
           echo "$RUNNER_TEMP/fd/bin" >> "$GITHUB_PATH"
           python -m pip install --only-binary=:all: ziglang==0.15.2

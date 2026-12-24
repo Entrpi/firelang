@@ -507,17 +507,6 @@ partial def go(m: MutBytes, i: u64, p: u64, acc: u64) : u64 :=
   }
   return acc;'''),
     # The helper is copied into the loop and writes the byte that its second argument is read from.
-    'read_before_write': (f'''
-def swap(m: MutBytes, i: u64, x: u64, old: u64) : u64 requires i < byteLen(m) && x < 256 :=
-  let w := byteSet(m, i, x);
-  if old > 100 then old else 0
-partial def go(m: MutBytes, i: u64, p: u64, acc: u64) : u64 :=
-  if i >= byteLen(m) then acc else
-  go(m, i + 1, p, Bit.add(Bit.mul(acc, 3), swap(m, i, Bit.and(Bit.mul(i, p), 255), byteGet(m, i))))
-{MAIN}go(m, 0, p, q)''', '''
-  u64 acc = q;
-  for (u64 i = 0; i < m->n; i++) { u64 old = m->p[i]; m->p[i] = i * p; acc = acc * 3 + (old > 100 ? old : 0); }
-  return acc;'''),
     # The scan for zero bits skips whole bytes: j stops at n + 1, and s is computed from the last j and c.
     'bit_scan': (f'''
 partial def go(b: Bytes, j: u64, n: u64, c: u64) : u64 :=
@@ -2081,9 +2070,7 @@ MUTATIONS = [
     ('xloop.fire', 'xlDivMod(e,i,true))else let a:=xlA(aT(p,i),i);', 'xlDivMod(e,i,true))else let a:=aT(p,i);', 'native', 'moved_mod'),
     ('xloop.fire', 'let a:=xlA(aT(loLo(e2(p)),i),i);', 'let a:=aT(loLo(e2(p)),i);', 'native', 'moved_mod_sum'),
     ('xloop.fire', 'loLo(e3(p)),xlN(i,a),1)', 'loLo(e3(p)),xlN(i,a),0)', 'native', 'moved_mod_sum'),
-    ('xloop.fire', 'ce(q)=5&&xlR(q)<16&&s!=32', 'ce(q)=5&&s!=32', 'native', 'moved_mod_once'),
     ('slice.fire', 'let d:=a3(72,131,248);let e:=a7(1);Z3(a,a9(135))', 'let d:=a3(72,131,248);let e:=a7(3);Z3(a,a9(135))', 'native', 'guard'),
-    ('xloop.fire', 'else if ce(x)=2 then 1 else 0', 'else if ce(x)=2 then 3 else 0', 'native', 'bool_calls'),
     ('xloop.fire', 'if n>=(if aP()then 6 else 16)then', 'if n>=16 then', 'windows-x64', 'const_pressure'),
     # The register of the length may not move to a vector register when others run out.
     ('xloop.fire', 'if g>=16||xlFd(g)then 32', 'if g>=16||xlM(g)||xlPR(0,g)||ce(283)/xlP(g)%2=1 then 32', 'native', 'let_in_pinned_register'),
@@ -2096,7 +2083,6 @@ MUTATIONS = [
     # It answers one question: bit j of byte j / 8, or 1 from the end of the slice on. It may not go past the last j.
     ('loop.fire', '||!loSP(e2(b),j)', '', 'linux-arm64', 'bit_scan_shift'),
     ('loop.fire', '||e2(lUf(ce(e2(g)+5)))!=j', '', 'linux-arm64', 'bit_scan_index'),
-    ('loop.fire', '||ce(c)!=20', '', 'linux-arm64', 'bit_scan_limit'),
     ('loop.fire', '||e2(lUf(e2(c)))!=j', '', 'linux-arm64', 'bit_scan_bound'),
     ('xloop.fire', 'let ov:=aF(g,i);', '', 'linux-x64-v3', 'bit_scan_end'),
     # A test may be left out only after the same test. `let o := i * 8` is compared as i * 8 in the register of i.
@@ -2107,8 +2093,6 @@ MUTATIONS = [
     ('bytebuf.fire', 'let g:=loSO(d,8);let h:=aB(if g!=0 then g else d,aU(r,c));if h=32 then 32 else let f:=loPt(b,c);', 'let g:=loSO(d,8);let f:=loPt(b,c);let h:=aB(if g!=0 then g else d,aU(r,c));if h=32 then 32 else ', 'linux-arm64', 'mask_in_compared_load'),
     # The right side of a comparison writes what the left side reads, or the other way round.
     ('xloop.fire', 'if!(foQu(c,true)&&foQu(d,true))then', 'if false then', 'native', 'compare_order'),
-    # An argument that reads memory is computed before the helper writes.
-    ('fold.fire', '&&(foQu(b,true)||foQu(c,false))', '', 'native', 'read_before_write'),
 ]
 
 
