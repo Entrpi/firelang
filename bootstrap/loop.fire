@@ -55,7 +55,7 @@ let w:=if ce(f)=13 then a5(e3(f))else 0;let sh:=if w=8 then 3 else if w=16 then 
 -- A conditional increment can select its unmodified alternative directly.
 -- No guarded load, call, or other effect can be speculated by this rule.
 def lIn(e):bool:=ce(e)=10&&ce(e2(e))=5&&a5(e3(e))=1&&e6(e)=1
-def loCh(yes,no,r,C):=if lIn(no)&&leA(yes)then(let a:=if a5(yes)=0 then 31 else aB(yes,r);let b:=lRf(e2(no));let c:=emit(2592080896+b*65536+C*4096+a*32+r);r)else if!leA(yes)||!leA(no)then 32 else let x:=a5(yes);let y:=a5(no);if x<=1&&y<=1&&x!=y then(let c:=arSe(r,if x=0 then b3(C)else C);r)else let a:=if x=0 then 31 else aB(yes,r);let b:=if y=0 then 31 else aB(no,aU(r,a));if a=32||b=32 then 32 else let c:=emit(2592079872+b*65536+C*4096+a*32+r);r
+def loCh(yes,no,r,C):=if lIn(no)&&leA(yes)then(let a:=if a5(yes)=0 then 31 else aB(yes,r);let b:=lRf(e2(no));let c:=emit(2592080896+b*65536+C*4096+a*32+r);r)else if!leA(yes)||!leA(no)then 32 else let x:=a5(yes);let y:=a5(no);if x<=1&&y<=1&&x!=y then(let c:=arSe(r,if x=0 then b3(C)else C);r)else let a:=if x=0 then 31 else aB(yes,if bC(yes)<32&&ce(no)=5&&lRf(no)=r then aZ(r)else r);let b:=if y=0 then 31 else aB(no,aU(r,a));if a=32||b=32 then 32 else let c:=emit(2592079872+b*65536+C*4096+a*32+r);r
 def lIc(kp:bool,s8,s9):=let k:=kp&&ce(188)=s8&&ce(189)=s9;let z:=lpI();if k then put(188,s8)+put(189,s9)else 0
 -- x16 and x17 hold products that later ones replace, and that `i + 1` moves on; cell(184) holds the
 -- 64-bit word last read or written. So no name and no argument may live there.
