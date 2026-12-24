@@ -44,6 +44,13 @@ partial def f(x: u64, y: u64) : u64 := if x = y then (if rd(x) = rd(y) then 1 el
 partial def f(x: u64) : u64 := let b := byteBufFill(1, x); let r := first(b); 255 - r
 #eval f(3)
 ''',
+    'stat_fields': '''def read(fd: u64, m: MutStat) : u64 uses [Io] :=
+  try Io.fstat(fd, m) catch Io.Invalid then 1 catch Io.Failure then 1
+def g(fd: u64) : u64 uses [Io] ensures result = 0 :=
+  let st := statNew(); let r := read(fd, mutStat(st));
+  let x := statSize(st); if x = statSize(st) && statMode(st) = statMode(st) then 0 else 1
+#eval 1
+''',
     'f32_same_argument': '''def g(x: u64, y: u64) : u64 := F32.add(F32.fromU64(x), y)
 theorem t(a: u64, b: u64) : a = b → g(a, 3) = g(b, 3) := by decide
 #eval g(1, 0)

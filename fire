@@ -182,9 +182,9 @@ def wasm_lib(declarations, checked, target, typescript):
 
 def read_source(path):
     with path.open(encoding='utf8') as handle:
-        source = handle.read(524289)
-    if len(source) > 524288:
-        raise RuntimeError('source exceeds 512 Ki characters')
+        source = handle.read(1048577)
+    if len(source) > 1048576:
+        raise RuntimeError('source exceeds 1 Mi characters')
     return source
 
 
@@ -287,12 +287,12 @@ def port_files(command, argv):
             label = str(path)
             source = read_source(path)
             input_size += len(source.encode('utf8'))
-            if input_size > 524288:
-                raise RuntimeError('combined input exceeds 512 KiB; split the input')
+            if input_size > 1048576:
+                raise RuntimeError('combined input exceeds 1 MiB; split the input')
             translated = port(source, maps, language=language)
             output_size += len(translated.encode('utf8')) + bool(parts)
-            if output_size > 524288:
-                raise RuntimeError('translated Fire exceeds 512 KiB; split the input')
+            if output_size > 1048576:
+                raise RuntimeError('translated Fire exceeds 1 MiB; split the input')
             parts.append(translated)
         source = '\n'.join(parts)
         label = ', '.join(map(str, args.files)) + ' (translated Fire)'

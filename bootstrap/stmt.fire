@@ -4,7 +4,7 @@
 -- Nodes: 24 a loop [condition, body, rest], E[8] the variable of a `for`, E[9] its first value, E[10] = 1 where the
 -- function returns. 25 the end of a block, 26 break, 27 continue, 28 return [value], 29 the value of a name in a
 -- branch that does not know it.
--- Cells: 344 the kind of the definition being read, 334 names behind it are outside of the value being read, 335 an `if` begins a statement, 345 the names outside of the block, 336 a loop is being
+-- Cells: 344 the kind of the definition being read, 3 also in requires and ensures: a := behind them begins the body, 334 names behind it are outside of the value being read, 335 an `if` begins a statement, 345 the names outside of the block, 336 a loop is being
 -- lowered by errors.fire, 337 the loop whose body has its types checked, 338 the loops that wait for that: [def, loop, next].
 def stL(k,t):=aI(k,t,0,0,0)
 def stR(t):=stL(5,t)
@@ -29,7 +29,7 @@ def stSp(i):=if src(i)=32 then stSp(i+1)else i
 def stTo(t):=let i:=pos(t);if a6(t,"f")&&src(i+1)=34 then fsEn(i+2,0)else i+e1(t)
 def fsEn(i,n):=let c:=src(i);if c<14 then i else if c=34&&n=0 then i+1 else if c=92||n=0&&src(i+1)=c&&(c=123||c=125)then fsEn(i+2,n)else if c=123||c=125&&n!=0 then fsEn(i+1,n+124-c)else if n!=0&&(c=34||c=39||c=102)then fsEn(stTo(leN(i)),n)else fsEn(i+1,n)
 -- N counts brackets, K the ifs outside of them whose else is still to come.
-def stSf(i,n,k):bool:=let t:=leN(i);let b:=stTo(t);let l:=n=0&&k>0&&a6(t,"else");n=0&&a6(t,";")||e2(t)!=0&&!(n=0&&!l&&(stEn(t)||a6(t,"}")))&&stSf(b,if a6(t,"(")||a6(t,"[")||a6(t,"{")then n+1 else if a6(t,")")||a6(t,"]")||a6(t,"}")then n-1 else n,if l then k-1 else if n=0&&a6(t,"if")then k+1 else k)
+def stSf(i,n,k):bool:=let t:=leN(i);let b:=stTo(t);let l:=n=0&&k>0&&a6(t,"else");n=0&&a6(t,";")||e2(t)!=0&&!(n=0&&!l&&(stEn(t)||a6(t,"}")||ce(344)=3&&a6(t,":=")))&&stSf(b,if a6(t,"(")||a6(t,"[")||a6(t,"{")then n+1 else if a6(t,")")||a6(t,"]")||a6(t,"}")then n-1 else n,if l then k-1 else if n=0&&a6(t,"if")then k+1 else k)
 -- 343: the functions whose first parameter and result are a ByteBuf. As a statement, f(b, x); is b := f(b, x);
 def stFinds(i):=let m:=ce(1);let a:=leN(i);let z:=e2(a)=0;let d:=if z then 0 else if a6(a,"def")||a6(a,"fn")then stFo(stTo(a))else stTo(a);let e:=stWe(m,ce(1))+put(1,m);if z then 0 else stFinds(d)
 def stFo(b):=let q:=leN(b);let r0:=leN(stTo(q));let n:=if a6(r0,".")then leN(pos(r0)+1)else q;let c:=stTk(stTo(n),4);if!a6(c,"ByteBuf")then stTo(c)else let d:=stCl(stTo(c));let r:=stTk(d,2);let l:=ce(343);let k:=(if l=0 then 8388608 else l)-5;let e:=if a6(r,"ByteBuf")&&k>8380000 then put(k,k+2)+put(k+1,l)+put(k+2,ce(n))+put(k+3,e1(n))+put(k+4,e2(n))+put(343,k)else 0;d

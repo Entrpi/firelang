@@ -203,3 +203,13 @@ partial def changedInArm(p: u64, s: Bytes) : u64 :=
   if p > 7 then changedInArm(p - 7, s) else n
 #eval changedInArm(3, "")  -- = 50510
 #eval changedInArm(8, "")  -- = 0
+-- In requires and ensures an equation behind a let is still a comparison: the := behind it begins the body.
+def afterLet(s: Bytes, x: u64) : u64
+  requires let n := 2; len(s) = n + 1
+  requires let y := x; y < 9
+  ensures let y := result; y = x + 3
+:= let a := len(s); let b := a + x; b
+#eval afterLet("abc", 4)  -- = 7
+def clauseThenBlock(x: u64) : u64 requires let n := 5; x = n ensures let r := result; r = 6 := { let y := x; y += 1; y }
+#eval clauseThenBlock(5)  -- = 6
+theorem letThenEquation(x: u64) : let y := x; y = x := by decide

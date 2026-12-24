@@ -17,7 +17,7 @@ the solver could not read the query for this definition; that is a mistake in Fi
 # Limits that need a huge program or huge memory use.
 out of memory
 compiler arena exhausted
-source exceeds 512 KiB
+source exceeds 1 MiB
 proof query too large
 # Needs a failing read of standard input, which the runner does not offer.
 cannot read input
