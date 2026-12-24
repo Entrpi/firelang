@@ -10,7 +10,17 @@ that these cases agree:
   where fgrep, as POSIX describes it, finds "abab".
 - In a UTF-8 locale: a range with an end that is not ASCII, like [а-я], goes by code point; GNU grep sorts by the
   locale or reports an invalid collation character. A UTF-8 locale that is not installed is UTF-8 all the same, not C.
-  U+1C80 to U+1C88 in a pattern outside of brackets stand for themselves only, also with -i.
+  U+1C80 to U+1C88, old forms of Cyrillic letters, stand for themselves only, also with -i. GNU grep does not select
+  a line for them either, but in a line that is selected -o prints them as a match for the letter.
+- An assertion in a repeated group: `printf 'b bsb\\n' | grep -o -E '(b+\\>.){2}'` prints "b bs" in a UTF-8 locale, but nothing
+  with the group written twice, or in the locale C.
+- In a UTF-8 locale GNU grep can find a match for a pattern with a back-reference in a line only because of the lines
+  before it: `printf 'b\\n-\\n' | grep -E '(x*).\\1\\>'` selects both lines, but `-` alone does not match.
+- Trailing context after a line that is not printed because a part of it is no character starts behind the last line
+  that was printed. Where GNU grep forgets that line, at the end of a buffer, it starts from there.
+- Numbers above U+10FFFF, which are no characters: GNU grep does not select a line for them where the pattern has a dot,
+  but prints them as a match for it once the line is selected. So does fgrep. The two differ about some of these
+  lines if there is a back-reference, or something like \\W next to the dot.
 """
 import argparse
 import os
@@ -1512,6 +1522,33 @@ CHARACTER_CASES = [
     ['-F', 'é'], ['-F', '-i', 'é'], ['-F', '-i', '-e', 'é', '-e', 'сир'], ['-F', '-i', '-o', '-e', 'ПРИ', '-e', 'мир'], ['-F', '-x', '-i', 'éé'],
     ['-o', '-b', 'é'], ['-o', '-b', '.b'], ['--color=always', 'é.'], ['--color=always', '-i', 'É'], ['-l', '-i', 'STRASSE'], ['-q', 'É'], ['-L', '日本'],
     ['-e', 'é', '-e', '日.', '-e', 'x', '-o'], ['-i', '-e', 'k', '-e', 'ПРИВЕТ', '-n'], ['-m', '2', 'é'], ['-z', '-c', 'é']]
+# The assertions about words and -w, with the characters on either side of a match.
+WORD_CASES = [
+    *(['-o', '-b', p] for p in ('\\bé', 'é\\b', '\\Bé', 'é\\B', '\\<.', '.\\>', '\\b.', '.\\B', '\\B.\\B', '\\<[[:alpha:]]*\\>', '\\<\\w', 'a\\b.', '.\\<é',
+                                      '\\bм', 'р\\b', '^\\B', '\\B$', '\\b..\\b', 'e\\>.')),
+    *(['-c', p] for p in ('\\b', '\\B', '\\<', '\\>', '^\\b', '\\b$', '\\<\\>', '\\w\\b\\W', 'é\\b', '\\bé')),
+    *(['-w', *flags, p] for p in ('y', 'é', 'a', 'éé', 'мир', '.', '..', 'a.', '[^a]', '\\W', '本', 'テ.*', 'sun', '123', '😀') for flags in ([], ['-o', '-b'])),
+    *(['-w', *flags, '-E', p] for p in ('a*', 'é*', '.{0,2}', ' {0,2}', '\\.*', '(é|)', 'a?é?', '.{1,3}', '(a|aé)', '(é|ééé)', '(.)\\1', '(a*)\\1', '\\w*', '\\W*',
+                                        '^.*', '.*$', '[[:lower:]]?', 'x*y?') for flags in ([], ['-o'], ['-c', '-v'])),
+    ['-w', '-i', 'É'], ['-w', '-i', 's'], ['-w', '-F', 'y'], ['-w', '-F', '-i', 'éé'], ['-w', '-F', '-e', 'a', '-e', 'é'], ['-w', '-x', '.*'],
+    ['-w', '-n', '-e', 'é', '-e', 'мир'], ['-w', '--color=always', 'é.*'], ['-w', '-m', '2', 'a'], ['-w', '-z', '-c', 'é'], ['-w', ''], ['-w', '-v', ''],
+    *([*flags, '-E', p] for p in ('(é)\\1', '(.)\\1\\b', '\\b(.).*\\1', '(k|\u212a).*\\1', '(s).*\\1', '(σ).*\\1', '(п).*\\1', '(ß)\\1', '(ǆ).*\\1', '([^a])\\1',
+                                  '(ⱥ) \\1', '(.)(.)\\2\\1') for flags in ([], ['-i'], ['-i', '-o'])),
+    *(['-c', *flags, p] for p in ('a\\b\\{1\\}', 'é\\b\\{1\\}', '\\ba', 'a\\b') for flags in ([], ['-v']))]
+# Lines with bytes that belong to no character, between others.
+TORN = CHARACTERS + (b'\xc3\naa\n\xe9\xc3\xa9\na\xc3\nx\xc3\xa9\xffy\n\xe4\xb8\n\xff\xfe\n\xe9 y\xaa y \xd7y\nk\xf4\x90\x80\x80k\n\xed\xa0\x80\n\xf0\x9f\x98 \xf0\x9f\x98\x80\n'
+                     b'\x80\x80\x80 a\nab\n\xc3\xa9\n\nword\xc3 word\naa b\naa\n\xc0\x80\n\xf8\x88\x80\x80\x80\nxay\n')
+TORN_CASES = [
+    *([*flags, p] for p in ('.', '^.$', 'a', '^a', '$', 'é', '[^a]', '^..$', '\\W', '\\w', '\\s', 'y', '\\by', '\\By', 'y\\>', '.y', 'k.k', 'word') for flags in (
+        [], ['-c'], ['-n'], ['-o'], ['-o', '-b'], ['-v'], ['-a'], ['-a', '-o', '-b'], ['-a', '-w'], ['-w'], ['-w', '-o'], ['-m', '3'], ['-l'], ['-I'],
+        ['-A', '1'], ['-B', '1', '-n'], ['-C', '1', '-n'], ['--color=always'], ['-a', '--color=always'], ['-x'])),
+    *([*flags, '-E', p] for p in ('.*', 'a*', '.{0,2}', '(.)\\1', '(a).*\\1', '.*y', '[[:alpha:]]+', '[^[:alpha:]]+') for flags in ([], ['-o'], ['-a', '-o'], ['-a', '-w'], ['-v'])),
+    ['-F', 'a'], ['-F', '-n', '-v', 'a'], ['-F', '-o', 'é'], ['-F', '-i', 'É'], ['-F', '-c', ''], ['-F', ''], ['-F', '-n', '-b', ''], ['-q', 'word'], ['-s', '-n', 'y'],
+    ['-z', 'word'], ['-z', '-c', '.'], ['-L', 'zz'], ['--binary-files=text', '.y'], ['--binary-files=without-match', 'y'], ['-F', '-x', 'aa'],
+    ['-n', '-A', '2', '-m', '2', 'word']]
+# Patterns with such bytes; they match nothing but themselves, and in brackets nothing.
+TORN_PATTERNS = [b'\xff', b'y\xaa', b'\xc3', b'[\xff]', b'[a\xc3]', b'\xffy', b'(\xff)', b'\xff*', b'\xe9', b'^\xc3$', b'\xc3\xa9\xff', b'[^\xff]', b'.\xff', b'\xff+y',
+                 b'\xff|ab', b'\\\xff']
 # What decides about the locale: the first of these names that is set and not empty.
 LOCALES = [{'LC_ALL': 'C.UTF-8'}, {'LC_ALL': 'C.utf8'}, {'LC_ALL': 'C.UTF8'}, {'LC_ALL': 'C.utf-8'}, {'LC_ALL': 'C'}, {'LC_ALL': 'POSIX'}, {},
            {'LANG': 'C.UTF-8'}, {'LC_CTYPE': 'C.UTF-8'}, {'LC_CTYPE': 'C.UTF-8', 'LANG': 'C'}, {'LC_CTYPE': 'C', 'LANG': 'C.UTF-8'},
@@ -1530,10 +1567,13 @@ def character_files():
     mixed = [rng.choice(plain) if rng.random() < .995 else rng.choice(other) for _ in range(24000)]
     for i in range(9000, 9400):  # all in one place, too
         mixed[i] = rng.choice(other)
+    # bytes that are no characters, first behind three parts of the file
+    torn = '\n'.join(rng.choice(plain) for _ in range(150000)).encode() + b'\nthis \xc3 string\n' + '\n'.join(
+        rng.choice(plain if rng.random() < .999 else other) for _ in range(30000)).encode() + b'\n\xe9string this\nkick\n'
     turns = [rng.choice(plain) for _ in range(5000)] + [rng.choice(other) for _ in range(150000)] + [rng.choice(plain) for _ in range(5000)]
     return {**{f'wide{n}': 'a' * n + '\n' + '\n'.join(''.join(rng.choice(wide) for _ in range(rng.choice([1, 2, 5, 40, 40, 3000])))
                                                     for _ in range(1500)) for n in range(4)},
-            'mixed': '\n'.join(mixed) + '\n', 'turns': '\n'.join(turns) + '\n', 'last': '\n'.join(plain * 60 + ['a \u017fTRing']), 'first': '\n'.join(['reéurn'] + plain * 60) + '\n'}
+            'mixed': '\n'.join(mixed) + '\n', 'torn': torn, 'turns': '\n'.join(turns) + '\n', 'last': '\n'.join(plain * 60 + ['a \u017fTRing']), 'first': '\n'.join(['reéurn'] + plain * 60) + '\n'}
 
 
 def check_characters(candidate, ref_grep, root, env):
@@ -1562,6 +1602,11 @@ def check_characters(candidate, ref_grep, root, env):
         return 0
     passed = sum(same([*args, 'f'], utf8) for args in CHARACTER_CASES)
     passed += sum(same(args, utf8, CHARACTERS) for args in CHARACTER_CASES[::7])
+    (work / 'torn-lines').write_bytes(TORN)
+    passed += sum(same([*args, name], place) for args in WORD_CASES + TORN_CASES for name in ('f', 'torn-lines') for place in (utf8, {**env, 'LC_ALL': 'C'}))
+    passed += sum(same(args, utf8, TORN) for args in TORN_CASES[::7])
+    passed += sum(same([*flags, '-e', pattern, 'torn-lines'], utf8) for pattern in TORN_PATTERNS for flags in (
+        ['-E'], ['-F'], ['-E', '-a'], ['-E', '-a', '-o'], ['-E', '-a', '-w'], ['-E', '-a', '-i'], ['-F', '-a', '-i'], ['-E', '-a', '-x'], ['-F', '-a', '-o'], ['-E', '-c', '-v']))
     # Whether a range may have ends that are not ASCII depends on the locale of the reference; here it goes by number.
     for ends, first, last in (('а-я', 0x430, 0x44f), ('à-ö', 0xe0, 0xf6), ('Z-é', 0x5a, 0xe9), ('😀-😂', 0x1f600, 0x1f602), ('\u2028-日', 0x2028, 0x65e5)):
         spelled = ''.join(chr(c) for c in range(first, last + 1) if chr(c) not in '[]\\^')
@@ -1575,13 +1620,14 @@ def check_characters(candidate, ref_grep, root, env):
     passed += sum(same([*args, '-f', 'patterns', 'f'], utf8) for args in ([], ['-i'], ['-F', '-i'], ['-o', '-i']))
     large, known = character_files(), {}
     for name, text in large.items():
-        (work / name).write_bytes(text.encode())
+        (work / name).write_bytes(text if name == 'torn' else text.encode())
         for args in ([['-c', '.'], ['-o', '-b', '日.'], ['-c', '-E', '^.{40}$'], ['-n', '-i', 'éж'], ['-E', '-o', '[^é ]{5}'], ['-c', '\\w\\W'], ['-v', '-c', '😀.*😀']]
                      if name.startswith('wide') else
                      [['-c', '-i', 'string'], ['-n', '-i', 'this'], ['-i', '-o', 'kick'], ['-n', 're.urn'], ['-E', '-n', '\\w+\\(\\w+\\)'], ['-E', '-o', '\\w+\\(\\w+\\)'],
                       ['-n', '-E', '[[:upper:]]{4,}'], ['-c', '-E', '^.{10}$'], ['-v', '-n', '-i', 'string'], ['-m', '3', 're.urn'], ['-i', '-A', '1', 'ſtring'],
                       ['-n', '\\sreturn\\s'], ['-l', '-i', 'string'], ['-c', '[^a-zA-Z0-9 ().]'], ['-c', '[[:punct:]]'],
                       ['-c', '-E', '[[:digit:][:cntrl:]]'], ['-b', '-i', '-e', 'string', '-e', 'kick'],
+                      ['-n', '-w', 'string'], ['-c', '-w', 'thi.'], ['-n', '-v', 'a'], ['-n', '-B', '1', 'kick'], ['-E', '-n', '-i', '(k)ic\\1'], ['-n', 'g\\b.*\\<if'],
                       ['-c', '-i', 'k'], ['-n', '-i', 'K'], ['-c', '-v', '-i', 's'], ['-c', '[é(]']]):
             for threads in ('1', '2', '4', '8'):
                 passed += same([*args, name], utf8, None, threads, None, known)

@@ -13,9 +13,12 @@ POSIX leaves room and where one of them has a fault. A difference is known, and 
 if
 
   1. another awk of the host, out of gawk, original-awk and mawk, exits with the same status as fawk and
-     prints the same bytes for this program and this input, or
+     prints the same bytes for this program and this input,
   2. the deciding awk prints a NUL byte although neither the program nor the input has one: GNU awk 5.2.1 shows
-     freed memory after some assignments to $0 inside an expression.
+     freed memory after some assignments to $0 inside an expression, or
+  3. the lines that differ are as long as those of fawk, which have a +inf, -inf, +nan or -nan, and begin with the
+     same bytes without that: GNU awk 5.2.1 leaves the text of a field out that became such a number when it puts
+     $0 together, but not its length, so that the line ends with bytes that are not defined.
 
 Everything else fails. So that these rules cannot hide a fault, the run fails too if more than 3 % of the cases
 are known differences. What the generators leave out on purpose, because the awks do not agree and more than one
@@ -572,6 +575,15 @@ WITH_OTHERS = [record, regexes, substitutions, splitting, appending, searches, k
 # Running and judging
 # ----------------------------------------------------------------------------------------------
 
+INFINITY = re.compile(rb'[+-](?:inf|nan)')
+
+
+def lost_infinity(want, got):
+    """The third rule above."""
+    lines, others = got.split(b'\n'), want.split(b'\n')
+    return len(lines) == len(others) and all(x == y or INFINITY.search(x) and len(x) == len(y) and y.startswith(INFINITY.sub(b'', x)) for x, y in zip(lines, others))
+
+
 class Host:
     def __init__(self, candidate, reference, env):
         self.candidate, self.env = candidate, env
@@ -611,6 +623,8 @@ class Host:
             if any((o := self.run(awk, case)) is not None and o[:2] == got[:2] for awk in self.others):
                 return 'known'
             if b'\0' in want[1] and '\0' not in case.data and '\\0' not in program(case):
+                return 'known'
+            if want[0] == got[0] and lost_infinity(want[1], got[1]):
                 return 'known'
         at = next((i for i, (a, b) in enumerate(zip(want[1], got[1])) if a != b), min(len(want[1]), len(got[1])))
         self.why = f'exit status {want[0]} and {got[0]}, stderr {got[2][:200]!r}, output differs at byte {at}:\n  expected {want[1][max(0, at - 40):at + 80]!r}\n  got      {got[1][max(0, at - 40):at + 80]!r}'
