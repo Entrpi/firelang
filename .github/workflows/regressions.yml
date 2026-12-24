@@ -80,6 +80,7 @@ jobs:
           python -B bench/check_general_code.py
           python -B bench/check_regloop_bugs.py
           python -B bench/check_frame_slots.py
+          python -B bench/check_print_word.py
           python -B bench/check_inline.py
           python -B bench/check_byte_masks.py
           python -B bench/check_cpu_level.py
