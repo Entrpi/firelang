@@ -39,10 +39,15 @@ BELOW = '''def below(a: u64, b: u64) : bool := a < b
 
 def pick(a: u64, b: u64) : u64 := if below(a, b) then a else b
 '''
-# Over the helper node budget (32), so the call must survive.
-LARGE = '''def halves(a: u64, b: u64) : u64 := a / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 + b / 2
+# Over the helper node budget (48), so the call must survive.
+LARGE = '''def rests(a: u64, b: u64) : u64 := a % 3 + a % 5 + a % 7 + a % 11 + a % 13 + a % 17 + a % 19 + a % 23 + b % 3 + b % 5 + b % 7 + b % 11 + b % 13 + b % 17 + b % 19 + b % 23
 
-def twice(a: u64, b: u64) : u64 := halves(a, b) / 2 + halves(b, a) / 2
+def twice(a: u64, b: u64) : u64 := rests(a, b) + rests(b, a) * 1000
+'''
+# The same with divisions that become a single one, so it is small after all.
+FOLDED = '''def halves(a: u64, b: u64) : u64 := a / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 / 2 + b / 2
+
+def both(a: u64, b: u64) : u64 := halves(a, b) / 2 + halves(b, a) / 2
 '''
 # A compound argument used once is substituted.
 COMPOUND = '''def bump(a: u64) : u64
@@ -214,6 +219,10 @@ def spin(k, n, i=0, acc=0):
     return acc
 
 
+def rests(a, b):
+    return sum(a % k + b % k for k in (3, 5, 7, 11, 13, 17, 19, 23))
+
+
 # name, source, calls copied, [(call text, expected value)]
 CASES = [
     ('ring', RING, 1, [(f'spin({k}, 0, {n}, 0)', spin(k, n))
@@ -223,7 +232,9 @@ CASES = [
         for i, n in [(M-2, M+3), (2**64-3, 2**64-1)]]),
     ('bool', BELOW, 1, [(f'pick({a}, {b})', min(a, b))
                         for a, b in [(0, 0), (1, 2), (2, 1), (18446744073709551615, 0), (7, 18446744073709551615)]]),
-    ('large', LARGE, 0, [(f'twice({a}, {b})',
+    ('large', LARGE, 0, [(f'twice({a}, {b})', rests(a, b) + rests(b, a) * 1000)
+                         for a, b in [(0, 0), (9, 5), (18446744073709551615, 18446744073709551614)]]),
+    ('folded', FOLDED, 2, [(f'both({a}, {b})',
                           ((a // (1 << 16) + b // 2) // 2 + (b // (1 << 16) + a // 2) // 2))
                          for a, b in [(0, 0), (9, 5), (18446744073709551615, 18446744073709551615)]]),
     ('compound', COMPOUND, 1, [(f'outer({a})', (a + a) * 3 + 1) for a in [0, 1, 499]]),
@@ -240,8 +251,13 @@ CASES = [
 
 
 def disassemble(obj):
-    tool = ['/usr/bin/otool', '-tv'] if platform.system() == 'Darwin' else ['llvm-objdump', '-d', '--no-show-raw-insn']
-    return sp.check_output([*tool, obj], text=True)
+    if platform.system() == 'Darwin':
+        return sp.check_output(['/usr/bin/otool', '-tv', obj], text=True)
+    if shutil.which('llvm-objdump'):
+        return sp.check_output(['llvm-objdump', '-d', '--no-show-raw-insn', obj], text=True)
+    text = sp.check_output(['objdump', '-d', '--no-show-raw-insn', obj], text=True)
+    text = re.sub(r'\t(call|ret|push|div)(?=\s|$)', r'\t\1q', re.sub(r'\t(\S+) +', r'\t\1\t', text), flags=re.M)
+    return re.sub(r'\tret(?=\n)', '\tretq', text)
 
 
 def calls(text):
@@ -272,8 +288,8 @@ def variants(x64):
     if platform.system() == 'Darwin':
         yield host, '--macos-' + host, ['cc', '-arch', 'x86_64' if host == 'x64' else host], []
         return
-    if not shutil.which('llvm-objdump'):
-        raise SystemExit('check_inline requires llvm-objdump')
+    if not shutil.which('llvm-objdump') and not shutil.which('objdump'):
+        raise SystemExit('check_inline requires llvm-objdump or objdump')
     yield host, '--linux-' + host, ['cc'], []
     cross, qemu = shutil.which('aarch64-linux-gnu-gcc'), shutil.which('qemu-aarch64-static')
     if host == 'x64' and cross and qemu:

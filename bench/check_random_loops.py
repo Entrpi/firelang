@@ -82,36 +82,36 @@ partial def fill(m: MutBytes, k: u64, x: u64) : u64 :=
 
 # The compiler without register loops: (file, text, text that never compiles one)
 NO_LOOPS = [
-    ('loop.fire', 'let e:=cell(d+6);if(cell(e)!=7&&cell(e)!=8)||cell(d+3)=3||', 'let e:=cell(d+6);if cell(e)<999||cell(d+3)=3||'),
-    ('xloop.fire', 'if cell(4)>1||cell(d)>2||', 'if cell(4)<99||cell(d)>2||'),
+    ('loop.fire', 'let e:=e6(d);!(ce(e)!=7&&ce(e)!=8)&&e3(d)!=3&&', 'let e:=e6(d);ce(e)=999&&e3(d)!=3&&'),
+    ('xloop.fire', 'ce(4)<=1&&ce(d)<=2&&', 'ce(4)>99&&ce(d)<=2&&'),
 ]
 
 # Register loops of x64 that save every register: emitted once, and always twice
-FRAMED = 'xlEmit(d,g,0)&&(let u:=xlCs(0);u=cell(231)||(let r:=xlRw(a,o)+put(231,u);xlEmit(d,g,0)&&xlCs(0)=u))'
+FRAMED = 'xlEmit(d,g,0)&&(let u:=xlCs(0);u=ce(231)||(let r:=xlRw(a,o)+put(231,u);xlEmit(d,g,0)&&xlCs(0)=u))'
 PROOFS = 'let j:=if a4()then 0 else proveAll(a);', 'let j:=0;'  # these two never run a program
 ONCE, TWICE = 'xlEmit(d,g,0)', 'xlEmit(d,g,0)&&(let r:=xlRw(a,o);xlEmit(d,g,0))'
 
 # (what went wrong, target, with loops, file, text, text with the fault)
 FAULTS = [
-    ('a store keeps the remembered word of its offset', 'arm64', True, 'loop.fire', 'let l:=if cell(185)=g+1 then put(185,0)else 0;let m', 'let l:=if(!c||w!=8)&&cell(185)=g+1 then put(185,0)else 0;let m'),
-    ('a length test of i * 8 tests i', 'arm64', True, 'loop.fire', 'else if q!=0&&cell(o+13)=qG(q)then', 'else if false then'),
-    ('the second pointer register is a temporary too', 'arm64', True, 'loop.fire', 'if r>=19&&r=cell(184)+1 then put(216,0)+put(268,1)else 0', '0'),
-    ('a loaded word moves on with the index', 'arm64', True, 'loop.fire', 'if cell(188)!=0&&cell(189)=b+1', 'if cell(189)=b+1'),
-    ('an index in a temporary passes for a product', 'arm64', True, 'loop.fire', 'let pk:=(h=16||h=17)&&cell(277)=1;', 'let pk:=h=16||h=17;'),
-    ('every round saves the callee-saved registers again', 'arm64', True, 'loop.fire', 'loopStateBody(e,d,8,pc(),0)', 'loopStateBody(e,d,8,b,0)'),
-    ('a jump list ends at a jump that is removed', 'linux-x64', True, 'xloop.fire', '||cell(269)=c+4 then 0', ' then 0'),
-    ('a ByteBuf store loses the handle', 'linux-x64', True, 'xloop.fire', 'let Q:=xlHold(o);let B', 'let Q:=cell(259);let B'),
+    ('a store keeps the remembered word of its offset', 'arm64', True, 'loop.fire', 'let l:=if ce(185)=g+1 then Cl(185)else 0;', 'let l:=if(!c||w!=8)&&ce(185)=g+1 then Cl(185)else 0;'),
+    ('a length test of i * 8 tests i', 'arm64', True, 'loop.fire', 'if b=32 then 32 else if q!=0&&eD(o)=qG(q)then', 'if b=32 then 32 else if false then'),
+    ('the second pointer register is a temporary too', 'arm64', True, 'loop.fire', 'if r>=19&&r=ce(184)+1 then Cl(216)+On(268)else 0', '0'),
+    ('a loaded word moves on with the index', 'arm64', True, 'loop.fire', 'if ce(188)!=0&&ce(189)=b+1', 'if ce(189)=b+1'),
+    ('an index in a temporary passes for a product', 'arm64', True, 'loop.fire', 'let pk:=(h=16||h=17)&&ce(277)=1;', 'let pk:=h=16||h=17;'),
+    ('every round saves the callee-saved registers again', 'arm64', True, 'loop.fire', 'lSb2(e,d,8,lTop(),0)', 'lSb2(e,d,8,b,0)'),
+    ('a jump list ends at a jump that is removed', 'linux-x64', True, 'xloop.fire', '||ce(269)=c+4 then 0', ' then 0'),
+    ('a ByteBuf store loses the handle', 'linux-x64', True, 'xloop.fire', 'let Q:=xlHold(o);let B', 'let Q:=ce(259);let B'),
     ('a call does not save r8', 'linux-x64', True, 'xloop.fire', '(if(r>2&&r<6)||!xlNd(r)then 0', '(if(r>2&&r<6)||r=8||!xlNd(r)then 0'),
     ('a call moves an argument over the source of another', 'linux-x64', True, 'xloop.fire', 'if x<2&&xlAs(h,d)then', 'if false then'),
-    ('the search for a call ends at the first name', 'linux-x64', True, 'xloop.fire', '(c<6||(c!=6||xl7(e)=0&&a4())&&xlNE(xl2(e))&&xlNE(xl3(e))&&xlNE(xl4(e)))&&xlNE(xl5(e))', 'c<6||(c!=6||xl7(e)=0&&a4())&&xlNE(xl2(e))&&xlNE(xl3(e))&&xlNE(xl4(e))&&xlNE(xl5(e))'),
+    ('the search for a call ends at the first name', 'linux-x64', True, 'xloop.fire', '(c<6||(c!=6||e7(e)=0&&a4())&&xlNE(e2(e))&&xlNE(e3(e))&&xlNE(e4(e)))&&xlNE(e5(e))', 'c<6||(c!=6||e7(e)=0&&a4())&&xlNE(e2(e))&&xlNE(e3(e))&&xlNE(e4(e))&&xlNE(e5(e))'),
     ('a loop over vectors rounds x + s * a once', 'linux-x64-v3', True, 'xloop.fire', 'xlVex(89,1,1,0,5)+xlVex(88,2,2,1,5)', 'a3(196,226,245)+bA(184,208)'),
-    ('a bound takes the register of another length', 'arm64', True, 'loop.fire', 'if cell(n)=v&&cell(n+4)=b then', 'if cell(n)=v then'),
-    ('a bound before the loop, of a slice that changes', 'arm64', True, 'loop.fire', '&&lPk(cell(d+6),d,c)&&lHo(', '&&lHo('),
+    ('a bound takes the register of another length', 'arm64', True, 'loop.fire', 'if ce(n)=v&&ce(n+4)=b then', 'if ce(n)=v then'),
+    ('a bound before the loop, of a slice that changes', 'arm64', True, 'loop.fire', '&&lPk(e6(d),d,c)&&lHo(', '&&lHo('),
     *[(f'{what} ({where})', where, True, 'fold.fire', *change) for where in ('arm64', 'linux-x64') for what, *change in (
         ('the opposite of > is <', 'o<17 then 31 else 37)', 'o<17 then 31 else 36)'),
         ('the opposite of a && b is !a && !b', '(if o>20 then 43 else', '(if o>20 then o+o else'),
         ('arms change places under half a condition', 'swI(c,false)&&swI(c,true)then put(e+3,b)+put(e+4,a)', 'swI(c,false)then put(e+3,b)+put(e+4,a)'))],
-    ('an argument overwrites a parameter that a later one reads scaled', 'arm64', False, 'frame.fire', '(b6(e)=h||cgReads(loopScaleOf(e,8),h))', 'b6(e)=h'),
+    ('an argument overwrites a parameter that a later one reads scaled', 'arm64', False, 'frame.fire', '(b6(e)=h||cgReads(loSO(e,8),h))', 'b6(e)=h'),
 ]
 
 # A wrong scale, in the generated code of linux-x64, for every address of the form [base + index * scale + offset]:

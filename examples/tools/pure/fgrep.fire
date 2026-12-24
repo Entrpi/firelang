@@ -680,7 +680,7 @@ def readNames(a: MutBytes, fd: u64, ents: MutByteBuf) : u64 uses [Dir]
 :=
   let c := byteSet64(a, W_COUNT(), 0);
   let e := byteSet64(a, F_ERR(), 0);
-  let n := try Dir.readnames(fd, ents) catch Io.Invalid then setErr(a, 11) catch Io.Failure then setErr(a, 12);
+  let n := try Dir.readnames(fd, ents) catch Io.Invalid then return setErr(a, 11) catch Io.Failure then return setErr(a, 12);
   byteSet64(a, W_COUNT(), n)
 
 -- ============================================================================

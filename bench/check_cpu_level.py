@@ -66,7 +66,7 @@ UNSAVED = {'no answer': b'\x31\xc0\x90', 'XMM only': b'\xb0\x03\x90', 'YMM only'
 
 # (what is broken, code, broken code)
 MUTATIONS = [
-    ('no test at all', '(if cell(9)=0 then 0 else xCpu())', '0'),
+    ('no test at all', '(if ce(9)=0 then 0 else xCpu())', '0'),
     ('MOVBE', 'xNeed(1,415236096)', 'xNeed(1,411041792)'),
     ('POPCNT', 'xNeed(1,415236096)', 'xNeed(1,406847488)'),
     ('AVX and OSXSAVE', 'xNeed(1,415236096)', 'xNeed(1,12582912)'),
@@ -87,17 +87,17 @@ MUTATIONS = [
 ]
 
 # VFMADD231SD g, y, z for x + y * z with y and z in registers
-FUSED = ('''let y:=xlEI(b,i,g,0);if y=32 then 32 else if k=4&&cell(j)=127&&cell(j+8)=6&&cell(xl2(j))=5&&xlXm(xlR(xl2(j)))&&cell(xl5(xl2(j)))=5&&xlXm(xlR(xl5(xl2(j))))then '''
-         '''(let fa:=xlR(xl2(j))-16;let fb:=xlR(xl5(xl2(j)))-16;let fc:=a3(196,66+(1-g/8)*128+(1-fb/8)*32,(15-fa)*8+129);let fd:=bA(185,192+g%8*8+fb%8);0)else if xlSR(b,j)''')
+FUSED = ('''let y:=xlEI(b,i,g,0);if y=32 then 32 else if k=4&&ce(j)=127&&e8(j)=6&&ce(e2(j))=5&&xlXm(xlR(e2(j)))&&ce(e5(e2(j)))=5&&xlXm(xlR(e5(e2(j))))then '''
+         '''(let fa:=xlR(e2(j))-16;let fb:=xlR(e5(e2(j)))-16;let fc:=a3(196,66+(1-g/8)*128+(1-fb/8)*32,(15-fa)*8+129);let fd:=bA(185,192+g%8*8+fb%8);0)else if xlSR(b,j)''')
 # An instruction of a wrong level or a wrong result: (what, target whose code shows it or None, file, code, broken code)
 WRONG_CODE = [
-    ('AVX for a Float operation', 'linux-x64', 'xloop.fire', 'if cell(9)=1 then xlVex(f,g,n,m,3)', 'if true then xlVex(f,g,n,m,3)'),
-    ('AVX2 wherever the system is Windows', 'windows-x64', 'xloop.fire', 'let E:=cell(9);', 'let E:=if aP()then 1 else 0;'),
+    ('AVX for a Float operation', 'linux-x64', 'xloop.fire', 'if ce(9)=1 then xlVex(f,g,n,m,3)', 'if true then xlVex(f,g,n,m,3)'),
+    ('AVX2 wherever the system is Windows', 'windows-x64', 'xloop.fire', 'let E:=ce(9);', 'let E:=if aP()then 1 else 0;'),
     ('FMA', 'linux-x64-v3', 'xloop.fire', 'xlVex(89,1,1,0,5)+xlVex(88,2,2,1,5)', 'a3(196,226,245)+bA(184,208)'),
-    ('ROUNDSD', 'macos-x64', 'bytebuf.fire', 'partial def xFlr():u64:=if cell(9)=1 then', 'partial def xFlr():u64:=if true then'),
-    ('POPCNT and TZCNT in a scan of bits', 'linux-x64', 'xloop.fire', 'if cell(9)=0||cell(c)!=19||', 'if cell(c)!=19||'),
-    ('TZCNT for ctz', 'windows-x64', 'xbytes.fire', 'if cell(9)=1 then a7(243)+aN(188,r,q)', 'if true then a7(243)+aN(188,r,q)'),
-    ('LSE outside macOS', 'linux-arm64', 'atomics.fire', 'else if targetMac()then atomLoopLse(b,a,c,j,e)', 'else if true then atomLoopLse(b,a,c,j,e)'),
+    ('ROUNDSD', 'macos-x64', 'bytebuf.fire', 'def xFlr():=if ce(9)=1 then', 'def xFlr():=if true then'),
+    ('POPCNT and TZCNT in a scan of bits', 'linux-x64', 'xloop.fire', 'ce(9)!=0&&ce(c)=19&&', 'ce(c)=19&&'),
+    ('TZCNT for ctz', 'windows-x64', 'xbytes.fire', 'if ce(9)=1 then a7(243)+aN(188,r,q)', 'if true then a7(243)+aN(188,r,q)'),
+    ('LSE outside macOS', 'linux-arm64', 'atomics.fire', 'else if taM()then atLL(b,a,c,j,e)', 'else if true then atLL(b,a,c,j,e)'),
     ('x + s * a in vectors is rounded once', None, 'xloop.fire', 'xlVex(89,1,1,0,5)+xlVex(88,2,2,1,5)', 'a3(196,226,245)+bA(184,208)'),
     ('x + y * z is rounded once', None, 'xloop.fire', 'let y:=xlEI(b,i,g,0);if y=32 then 32 else if xlSR(b,j)', FUSED),
     ('the second operand overwritten', None, 'xloop.fire', 'else xlMovapd(g,n)+xlSd(f,g,m)', 'else xlMovapd(g,m)+xlSd(f,g,n)'),

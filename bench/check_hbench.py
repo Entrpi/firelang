@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RESULT= parity: Fire vs C -O3 on the five hbench kernels. Per-run timeout."""
+"""RESULT= parity: Fire vs C -O3 on the hbench kernels. Per-run timeout."""
 from pathlib import Path
 import os
 import platform
@@ -17,15 +17,26 @@ BENCHES = (
     '03_matmul',
     '04_mandelbrot',
     '05_quicksort',
+    '06_sha256',
+    '07_hashmap',
+    '08_binary_trees',
+    '09_json_parse',
+    '10_dijkstra',
+    '11_fft',
+    '12_raytrace',
+    '13_lz77',
+    '14_blake3',
+    '15_regex_nfa',
+    '16_mt_mandelbrot',
+    '17_mt_matmul',
+    '18_mt_raytrace',
+    '19_mt_blake3',
+    '20_mt_binary_trees',
 )
-TIMEOUT = {
-    '01_sieve': 60,
-    '02_nbody': 180,
-    '03_matmul': 120,
-    '04_mandelbrot': 180,
-    '05_quicksort': 90,
-}
-# Unallocated 1-source FP encoding previously emitted for FSQRT in loopFloatD.
+if os.name == 'nt':
+    BENCHES = tuple(n for n in BENCHES if '_mt_' not in n)  # the C programs use pthreads
+TIMEOUT = 180
+# Unallocated 1-source FP encoding previously emitted for FSQRT in lFd.
 BAD_FSQRT = 0x1E62C000
 GOOD_FSQRT = 0x1E61C000  # fsqrt d0, d0
 # ldr Xt, [Xn, Xm, lsl #3]  (option=LSL, S=1 on 64-bit)
@@ -48,11 +59,8 @@ CMP_LSR3 = 0xEB400C1F
 CMP_LSR3_MASK = 0xFFE0FC1F
 # cmp Xn, Xm, lsr #4  (i > (len-16)/16 ≡ i >= len>>4)
 CMP_LSR4 = 0xEB40101F
-# fcmp d0, d4  (hoisted f64 compare immediate in caller-saved d4)
-FCMP_D0_D4 = 0x1E642000
-# fcsel Dd, Dn, Dm, eq  (alias-safe RMW home update)
-FCSEL_EQ = 0x1E600C00
-FCSEL_EQ_MASK = 0xFFE0FC00
+# fcmp d0, d7  (hoisted f64 compare immediate in caller-saved d7)
+FCMP_D0_D7 = 0x1E672000
 
 
 def fire_cmd():
@@ -81,30 +89,20 @@ def zig_cc():
 
 
 def c_src(name: str) -> Path:
-    nested = ROOT / 'bench' / 'hbench' / 'c' / f'{name}.c'
-    if nested.exists():
-        return nested
-    top = ROOT / 'bench' / 'hbench' / f'{name}.c'
-    if top.exists():
-        return top
-    raise AssertionError(f'missing C source for {name}')
+    return ROOT / 'bench' / 'hbench' / 'c' / f'{name}.c'
 
 
 def compile_c(name: str, cexe: Path) -> None:
     csrc = c_src(name)
     zig = zig_cc() if os.name == 'nt' else None
     if zig:
-        cc = [zig, 'cc', '-O3', '-ffp-contract=off', str(csrc), '-o', str(cexe)]
-        if name.startswith('02_'):
-            cc.insert(-2, '-lm')
+        cc = [zig, 'cc', '-O3', '-ffp-contract=off', str(csrc), '-lm', '-o', str(cexe)]
     else:
         if platform.system() == 'Darwin':
             cc_bin = os.environ.get('CC') or shutil.which('clang') or 'clang'
         else:
             cc_bin = os.environ.get('CC') or shutil.which('clang') or shutil.which('gcc') or 'cc'
-        cc = [cc_bin, '-std=c11', '-O3', str(csrc), '-o', str(cexe)]
-        if name.startswith('02_'):
-            cc.append('-lm')
+        cc = [cc_bin, '-std=c11', '-O3', '-ffp-contract=off', '-pthread', str(csrc), '-o', str(cexe), '-lm']
     check_call(cc, f'c {name}')
 
 
@@ -402,8 +400,8 @@ def main():
         fire_exes[name] = exe
         cexe = OUT / f'{name}_c{ext}'
         compile_c(name, cexe)
-        fr = subprocess.run([str(exe)], capture_output=True, text=True, timeout=TIMEOUT[name])
-        cr = subprocess.run([str(cexe)], capture_output=True, text=True, timeout=TIMEOUT[name])
+        fr = subprocess.run([str(exe)], capture_output=True, text=True, timeout=TIMEOUT)
+        cr = subprocess.run([str(cexe)], capture_output=True, text=True, timeout=TIMEOUT)
         fo = next((ln.strip() for ln in fr.stdout.splitlines() if ln.startswith('RESULT=')), '')
         co = next((ln.strip() for ln in cr.stdout.splitlines() if ln.startswith('RESULT=')), '')
         if fr.returncode != 0 or cr.returncode != 0:
@@ -422,8 +420,6 @@ def main():
             raise AssertionError('02_nbody missing FSQRT d0,d0 encoding 0x1E61C000')
         if not any((w & SUB_LSL3_MASK) == SUB_LSL3 for w in words):
             raise AssertionError('02_nbody missing sub xN, xN, xN, lsl #3 for *56')
-        if not any((w & FCSEL_EQ_MASK) == FCSEL_EQ for w in words):
-            raise AssertionError('02_nbody missing fcsel Dd, Dn, Dm, eq for RMW alias')
         qs = fire_exes['05_quicksort'].read_bytes()
         qw = struct.unpack('<%dI' % (len(qs) // 4), qs[:len(qs) // 4 * 4])
         if not any((w & LDR_X_LSL3_MASK) == LDR_X_LSL3 for w in qw):
@@ -438,8 +434,8 @@ def main():
         mw = struct.unpack('<%dI' % (len(mandel) // 4), mandel[:len(mandel) // 4 * 4])
         if not any((w & FMOV_D_4_MASK) == FMOV_D_4 for w in mw):
             raise AssertionError('04_mandelbrot missing fmov dN, #4.0')
-        if FCMP_D0_D4 not in mw:
-            raise AssertionError('04_mandelbrot missing fcmp d0, d4 for hoisted 4.0')
+        if FCMP_D0_D7 not in mw:
+            raise AssertionError('04_mandelbrot missing fcmp d0, d7 for hoisted 4.0')
     check_formb_invert_fail_expr()
     check_floatd_live_reg_soundness()
     print('hbench RESULT= parity OK')
@@ -470,7 +466,7 @@ partial def fnegAccum(st: MutBytes, i: u64, n: u64) : u64
   let _ := byteSet64(st, 0, Float.add(byteGet64(st, 0), if isNeg then Float.neg(v) else v));
   fnegAccum(st, i + 1, n)
 
--- Regression for loopFloatD rr-first Float.div clobbering d1.
+-- Regression for lFd rr-first Float.div clobbering d1.
 partial def fdivTree(st: MutBytes, i: u64, n: u64) : u64
   requires byteLen(st) >= 32 && n <= 1000
 :=

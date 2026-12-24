@@ -78,8 +78,8 @@ def run_tool(binary, args, cwd, env, stdin=b'', user=None):
 
 
 def apparent_du_oracle(cwd, args):
-    """GNU `du -b` where it is not installed: st_size of regular files and symlinks only (a
-    directory adds nothing of its own, as in coreutils 9.4), each hard-linked file once."""
+    """GNU `du -b` since coreutils 9.2: st_size of regular files and symlinks only (a
+    directory adds nothing of its own), each hard-linked file once."""
     summarize = False
     emit_all = False
     total = False

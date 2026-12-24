@@ -40,19 +40,12 @@ REMOVED_EMITTERS = (
 )
 
 ALLOWED_NEON_BYTES_DEFS = {
-    'nbCondBr', 'nbCmpLt', 'nbCmpLen', 'nbFindParamByTy',
-    'nbFindStepReg', 'nbMatchGet', 'nbShrnFound', 'nbEmitHit64',
-    # byteFind, byteFindEither and byteFind2 (also after a Bit.or) share the
-    # matchers xbFd and xbF3 in xbytes.fire, for both CPUs, and this one emitter.
-    'nbFindCmp', 'nbFindAdv', 'nbTo', 'nbFindCore', 'nbEmitFind',
-    # byteEqMask and byteLtMask for any slice, index and byte (ops 154 and 155).
-    'nbMask',
-    # byteCount for any slice, range and byte (op 156).
-    'nbCount',
-    'nbCmpRemDelta', 'nbFind2HasDelta', 'nbFind2GuardOk',
-    'nbCopyLoops', 'nbEmitByteCopy', 'nbCopyArgsOk', 'nbLenGuard', 'nbCopyG', 'nbByteCopy',
-    'nbEqualLoop', 'nbEmitByteEqual', 'nbByteEqual',
-    'neonBytesTry',
+    'nbByteCopy', 'nbByteEqual', 'nbCb', 'nbCmpLen', 'nbCmpLt',
+    'nbCmpRemDelta', 'nbCopyArgsOk', 'nbCopyG', 'nbCopyLoops', 'nbCount',
+    'nbEmitByteCopy', 'nbEmitByteEqual', 'nbEmitFind', 'nbEmitHit64',
+    'nbEqualLoop', 'nbFind2GuardOk', 'nbFind2HasDelta', 'nbFindAdv',
+    'nbFindCmp', 'nbFindCore', 'nbFindStepReg', 'nbFt', 'nbLenGuard',
+    'nbMask', 'nbMatchGet', 'nbShrnFound', 'nbTo', 'neonBytesTry',
 }
 
 KERNELS_FIRE = {
@@ -513,8 +506,8 @@ def verify_compiler_clean():
         assert not re.search(r'\bnbCgTry\b', txt), f'nbCgTry still referenced in {fire_file}'
 
 
-def compile_obj(work, name, src, sym, target=None, ref=False):
-    cmd = [str(FIREC)]
+def compile_obj(work, name, src, sym, target=None, ref=False, firec=FIREC):
+    cmd = [str(firec)]
     if target:
         cmd.append(f'--{target}')
     cmd += ['--lib-reference' if ref else '--lib', sym]

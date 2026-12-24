@@ -100,7 +100,7 @@ partial def many(k: u64, acc: u64) : u64 :=
 ''', ['1200000000']),
     ('a Buffer or an error from a function that throws', '''
 def make(n: u64) : Buffer throws [Empty] := if n = 0 then throw Empty else buffer(n)
-def size(n: u64) : u64 := let b := try make(n) catch Empty then 77; len(b)
+def size(n: u64) : u64 := let b := try make(n) catch Empty then return 77; len(b)
 #eval size(0)
 #eval size(3)
 ''', ['77', '3']),

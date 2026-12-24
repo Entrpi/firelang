@@ -11424,7 +11424,7 @@ partial def openInput(path: Bytes) : u64 uses [Io] :=
 -- 1 if there is a file of this name, else 0.
 partial def exists(path: Bytes) : u64 uses [Io] :=
   let st := statNew();
-  let rc := try Io.lstat(path, mutStat(st)) catch Io.Missing then 0 catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0;
+  let rc := try Io.lstat(path, mutStat(st)) catch Io.Missing then return 0 catch Io.Denied then return 0 catch Io.Invalid then return 0 catch Io.Failure then return 0;
   1
 
 -- Whether the kernel has /proc, which tells Linux from the BSDs and macOS.
