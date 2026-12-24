@@ -1169,7 +1169,7 @@ def check_large_files(candidate, ref_grep, root, env):
     files['long_end'] = text + b' end' * 200_000
     files['one_line'] = text.replace(b'\n', b' ')
     files['zeros'] = text.replace(b'\n', b'\0')
-    for name, places in {'nul_start': [70], 'nul_late': [40 * block + 5000], 'nul_inside': [29 * block + 90000], 'nul_border': [36 * block],
+    for name, places in {'nul_start': [70], 'nul_soon': [7 * block + 7], 'nul_early': [13 * block + 300], 'nul_late': [40 * block + 5000], 'nul_inside': [29 * block + 90000], 'nul_border': [36 * block],
                          'nul_before': [36 * block - 1], 'nul_block': [37 * block - 1], 'nul_two': [30 * block + 9, 50 * block + 9],
                          'nul_end': [len(text)]}.items():
         data = bytearray(text + b'\n')
@@ -1187,6 +1187,8 @@ def check_large_files(candidate, ref_grep, root, env):
     ]
     cases = [([*option, pattern], [name]) for option in options for pattern, name in (('needle', 'text'), ('foo 12$', 'open_end'))]
     cases += [([option, 'needle'], [name]) for name in files for option in ('-n', '-c', '-vb', '-oI', '-l')]
+    # little output, and so a thread takes several parts in a row
+    cases += [([option, 'Foo nil x nil', '-e', ' end'], [name]) for name in files for option in ('-b', '-oH', '-A1')]
     cases += [(['-n', pattern], ['text']) for pattern in ('^$', '', 'nothing like this', '^Foo', '\\(x\\) \\1', 'nil return nil return nil')]
     cases += [([option, 'needle', '-e', 'return nil'], ['small', 'text', 'nul_late', 'missing', 'second', 'small'])
               for option in ('-n', '-c', '-l', '-m2', '-A1', '-L')]

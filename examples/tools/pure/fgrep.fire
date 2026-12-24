@@ -271,6 +271,10 @@ def W_SPLIT() : u64 := 67304  -- after so many bytes, look whether the current f
 def W_LANES() : u64 := 67312  -- threads that the parts of a divided file can keep busy
 def W_LOW() : u64 := 67336  -- depth of the first directory that this thread has opened itself, or got with its node
 def W_ENDED() : u64 := 67352  -- this thread has printed the last output of a group
+def W_MINE() : u64 := 67360  -- part of a file that this thread searches next, for it goes on in the run of the last one
+def W_RUN() : u64 := 67368  -- parts to come in that run after W_MINE, and the node of what follows them
+def W_AFTER() : u64 := 67376
+def W_STEP() : u64 := 67384  -- parts in the next run, unless the end of the file is near
 def W_AGAIN() : u64 := 67344  -- the current entry could not be opened once, for want of descriptors
 def W_PART() : u64 := 67328  -- searching a part of a file ahead of its turn: nothing found is certain yet
 def F_SEEK() : u64 := 67320  -- read the current file by position: other threads use its descriptor, too
@@ -7741,7 +7745,7 @@ partial def closeNode(a: MutBytes, c: Atomics, n: u64, used: bool, err: u64, any
   let silent := mine && plain && !used && bg(c, n, B_WORDS()) = 0;
   let after := if silent then passSilent(a, c, n) else 0;
   -- go on with another node, unless there is something to print first
-  let more := if take && plain && after = 0 && silent = mine then takeWaiting(c) else 0;
+  let more := if take && plain && after = 0 && silent = mine && byteGet64(a, W_MINE()) = 0 then takeWaiting(c) else 0;
   let r := unlock(c);
   let g := giveBack(a, c);
   let w3 := byteSet64(a, W_NEXT(), more);
@@ -8643,6 +8647,46 @@ partial def leavePart(a: MutBytes, io: ByteBuf, c: Atomics, n: u64, lo: u64, hi:
   let r := unlock(c);
   if known then confirm(a, io, c, n) else io
 
+-- How many parts, beginning with the one at p, does this thread take at once? Neighbours read the page behind the
+-- end of a part at the same time, and at best that costs no more than a little: so rather few and long runs. But
+-- the output of a run waits for all runs in front of it, so they are short if there is much of it, or if others wait
+-- for the number of lines; and near the end they get shorter, so that all threads end together.
+partial def runLength(a: MutBytes, c: Atomics, p: u64, size: u64) : u64 uses [Atomic]
+  requires byteLen(a) >= AR() && len(c) >= 1024
+:=
+  if byteGet64(a, O_NUM()) != 0 || byteGet64(a, O_FIRST()) != 0 || byteGet64(a, O_MAX()) != NONE() || p >= size then 1 else
+  let lanes := atomicLoad(c, 43);
+  let share := if lanes = 0 || lanes > 4096 then 1 else (size - p) / PART() / (lanes * 2);
+  let step := byteGet64(a, W_STEP());
+  if share < 2 || step < 2 then 1 else least(least(share, step), 8)
+
+-- The node of what comes after the part [p .. stop) of node n, or 0. This thread goes on with W_MINE itself, and
+-- others with what comes after the run, which is there from its first part on.
+partial def goOn(a: MutBytes, c: Atomics, n: u64, elsewhere: bool, file: u64, stop: u64, size: u64, flags: u64) : u64 uses [Atomic]
+  requires byteLen(a) >= AR() && len(c) >= 1024
+:=
+  let mine := byteGet64(a, W_MINE()) = n;
+  let u := byteSet64(a, W_MINE(), 0);
+  let after := if mine then byteGet64(a, W_AFTER()) else 0;
+  if elsewhere then after else
+  let more := if mine then byteGet64(a, W_RUN()) else Bit.sub(runLength(a, c, stop, size), 1);
+  if more = 0 then (
+    let heir := if mine then after else newPart(a, c, file, stop, size, flags);
+    let v := if mine || heir = 0 then 0 else publish(a, c, heir, heir);
+    heir
+  ) else
+  let last := if mine then after else newPart(a, c, file, Bit.add(stop, Bit.mul(more, PART())), size, flags);
+  if last = 0 then 0 else
+  let next := newPart(a, c, file, stop, size, flags);
+  if next = 0 then (let v := if mine then 0 else publish(a, c, last, last); last) else
+  let v0 := bs(c, next, B_STATE(), 1);
+  let v1 := byteSet64(a, W_MINE(), next);
+  let v2 := byteSet64(a, W_AFTER(), last);
+  let v3 := byteSet64(a, W_RUN(), more - 1);
+  let v4 := if mine then 0 else (let x := bs(c, next, B_NEXT(), last); let y := bs(c, next, B_RIGHT(), last); bs(c, last, B_LEFT(), next));
+  let v5 := publish(a, c, next, if mine then next else last);
+  next
+
 -- Take node n, a part of a file: leave the next part to others and search this one.
 partial def runPart(a: MutBytes, io: ByteBuf, c: Atomics, n: u64) : ByteBuf uses [Atomic, Io]
   requires byteLen(a) >= AR() && len(c) >= 1024
@@ -8663,12 +8707,12 @@ partial def runPart(a: MutBytes, io: ByteBuf, c: Atomics, n: u64) : ByteBuf uses
   -- the end of the file is searched by a thread that has searched one of its parts
   let u7 := byteSet64(a, F_SIZE(), size);
   let stop := partEnd(p, size);
-  let heir := if bg(c, n, B_ENTRY()) = 2 then 0 else newPart(a, c, file, stop, size, Bit.and(place, 4294967296));
+  let elsewhere := bg(c, n, B_ENTRY()) = 2;
+  let heir := goOn(a, c, n, elsewhere, file, stop, size, Bit.and(place, 4294967296));
   let v0 := bs(c, n, B_HEIR(), heir);
-  let v1 := if heir = 0 then 0 else publish(a, c, heir, heir);
   let top := Bit.add(IO_LO(), Bit.sub(stop, p));
-  let i1 := if heir = 0 then io else readPart(a, io, dirFd(file), p, IO_LO(), Bit.add(top, OVER()));
-  let fill := if heir = 0 then 0 else byteGet64(a, F_FILL());
+  let i1 := if heir = 0 || elsewhere then io else readPart(a, io, dirFd(file), p, IO_LO(), Bit.add(top, OVER()));
+  let fill := if heir = 0 || elsewhere then 0 else byteGet64(a, F_FILL());
   let eol := byteGet64(a, O_EOL());
   let lo := if Bit.and(place, EXACT()) != 0 then IO_LO() else Bit.add(byteFind(byteBufBytes(i1), IO_LO(), top, eol), 1);
   let through := fill != 0 && lo > top;
@@ -8681,6 +8725,7 @@ partial def runPart(a: MutBytes, io: ByteBuf, c: Atomics, n: u64) : ByteBuf uses
   let i3 := flushOut(a, searchPart(a, i2, c, n, dirFd(file), p, lo, end0));
   let seen := byteGet64(a, F_UNSEEN());
   let clean := !halted(a) && byteGet64(a, F_BIN()) = 0 && (seen = 0 || byteFind(byteBufBytes(i3), seen, end0, 0) >= end0);
+  let w0 := byteSet64(a, W_STEP(), if byteGet64(a, W_HELD()) > 4096 then 1 else least(Bit.mul(Bit.or(byteGet64(a, W_STEP()), 1), 2), 8));
   let at := Bit.sub(p, IO_LO());
   leavePart(a, i3, c, n, Bit.add(at, lo), Bit.add(at, end0), if clean then byteGet64(a, F_HITS()) else NONE())
 
@@ -9618,7 +9663,10 @@ partial def runNode(a: MutBytes, io: ByteBuf, c: Atomics, log: Bytes, n: u64) : 
 partial def serve(a: MutBytes, io: ByteBuf, c: Atomics, log: Bytes) : ByteBuf uses [Atomic, Io, Dir]
   requires byteLen(a) >= AR() && len(c) >= 1024
 :=
-  let next := byteGet64(a, W_NEXT());
+  let mine := byteGet64(a, W_MINE());
+  -- the search may be over before the run is
+  if mine != 0 && atomicLoad(c, 16) = 0 then io else
+  let next := if mine != 0 then mine else byteGet64(a, W_NEXT());
   let n := if next != 0 then next else nextNode(c);
   if n = 0 then io else
   serve(a, if bg(c, n, B_KIND()) = 2 then runPart(a, io, c, n) else finishNode(a, runNode(a, io, c, log, n), c, n), c, log)
