@@ -93,5 +93,5 @@ def leAll(d,x):=if x=0 then 0 else let a:=if e1(x)=12&&leOnly(x,e6(d))&&leAr(x,e
 def ordDecl(d):=if ce(d+20)!=0 then 0 else let z:=ce(111);let a:=On(d+20)+put(111,d);let b:=orAr(e4(d),false)+orAr(e5(d),false)+(if ce(d)=4&&eD(d)!=0 then 0 else orE(e6(d)));let c:=alloc(2);let e:=put(c,d)+put(ce(296),c)+(if ce(d)<3&&eD(d)=0&&!a6(e1(d),"main")then leAll(d,e2(d))else 0)+put(111,z)+(if ce(d+20)=1 then put(d+20,4)else 0);put(296,c+1)
 -- Behind the mark #std (cell 330) stands the library. What the program does not use of it is left out.
 def orAl(d):=if d=0 then 0 else let a:=if ce(330)!=0&&ce(d)<3&&eP(d)>ce(330)&&maT(eP(d),4,"std.")then 0 else ordDecl(d);orAl(e7(d))
-def orLi(l):=if l=0 then 0 else let a:=orLi(e1(l));let b:=put(ce(l)+7,a);ce(l)
-def typeAll(a):=let b:=put(100,alloc(509));let d:=if a4()then tyIx(a)+a else(let c:=put(295,ce(100))+put(297,alloc(509))+orIn(a);let l:=alloc(1);let f:=put(296,l)+orAl(a)+(if ce(6)=0 then gvAl(ce(l))else 0);let g:=put(100,ce(297))+ordOpen(ce(359));orLi(ce(l)));let e:=alloc(1);let g:=put(e,d)+tyDe(e);ce(e)
+def orLi(l):=if l=0 then 0 else let a:=put(ce(l)+7,ce(e1(l)));orLi(e1(l))
+def typeAll(a):=let b:=put(100,alloc(509));let d:=if a4()then tyIx(a)+a else(let c:=put(295,ce(100))+put(297,alloc(509))+orIn(a);let l:=alloc(1);let f:=put(296,l)+orAl(a)+(if ce(6)=0 then gvAl(ce(l))else 0);let g:=put(100,ce(297))+ordOpen(ce(359))+orLi(ce(l));ce(ce(l)));let e:=alloc(1);let g:=put(e,d)+tyDe(e);ce(e)

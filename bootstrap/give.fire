@@ -5,15 +5,17 @@
 -- This runs once the functions are in order, callees first, and before their types are checked. P[7] of a parameter is 1
 -- if the function changes it but not its length, 2 if it may change its length too. D[21] is the number of the parameter
 -- that the function returns, or 0, and 64 more if contracts, theorems or parallel loops use it: it stays as it is.
-def gvAl(l):=let a:=gvKs(l)+gvFi(l)+gvLo(l);gvDefs(l)
+def gvAl(l):=let a:=gvKs(gvRe(l,0))+gvFi(l)+gvLo(l);gvDefs(l,0)
 -- Each parameter starts as one that comes back with its length. In a circle of functions a later one can end that for an earlier one.
-def gvLo(l):=if gvLp(l)=0||ce(359)=0 then 0 else gvLo(l)
-def gvLp(l):=if l=0 then 0 else let d:=ce(l);let n:=if ce(d)>2 then 0 else gvPa(d,e2(d));n+gvLp(e1(l))
+def gvLo(l):=if gvLp(l,0)=0||ce(359)=0 then 0 else gvLo(l)
+def gvLp(l,s):=if l=0 then s else let d:=ce(l);let n:=if ce(d)>2 then 0 else gvPa(d,e2(d));gvLp(e1(l),n+s)
 def gvIn(p,i,d):=if p=0 then 0 else(if e1(p)=12&&!gvTa(p,i,d,e6(d))then On(p+7)else 0)+gvIn(e2(p),i+1,d)
 -- Does D call itself at its end with another buffer than its parameter X in the place I? Then it takes X, or the call were no jump.
 def gvTa(x,i,d,e):bool:=let k:=ce(e);if k=7 then gvTa(x,i,d,e3(e))else if k=8||k=21||k=22||k=24 then gvTa(x,i,d,e3(e))||gvTa(x,i,d,e4(e))else if k=28 then gvTa(x,i,d,e2(e))else k=6&&gvDe(e)=d&&(let a:=gvAg(e2(e),i);a!=0&&(ce(a)!=5||!stN(ce(x),e1(a))))
 def gvBo(d):=if ce(d)=4&&eD(d)!=0 then 0 else e6(d)
-def gvKs(l):=if l=0 then 0 else let a:=gvKs(e1(l));let d:=ce(l);gvKe(e4(d),1)+gvKe(e5(d),1)+gvKe(gvBo(d),if ce(d)=3||ce(d+21)!=0 then 1 else 0)
+-- Callers first: what a contract uses is found through all the functions between them.
+def gvRe(l,r):=if l=0 then r else let c:=alloc(2);let a:=put(c,ce(l))+put(c+1,r);gvRe(e1(l),c)
+def gvKs(l):=if l=0 then 0 else let d:=ce(l);let a:=gvKe(e4(d),1)+gvKe(e5(d),1)+gvKe(gvBo(d),if ce(d)=3||ce(d+21)!=0 then 1 else 0);gvKs(e1(l))
 -- f is odd in a contract, and above 1 for the arguments of a parallel call: there a name can be a function.
 def gvKe(e,f):=let k:=ce(e);if e=0||k=126 then 0 else let g:=f%2;let d:=if k=5&&f>1||k=6&&g=1 then gvDe(e)else 0;let a:=if d=0 then 0 else put(d+21,64);(if k<6 then 0 else gvKe(e2(e),if k=6&&maT(pos(e1(e)),3,"par")then g+2 else g)+(if k=47 then gvKC(e3(e),g)else gvKe(e3(e),g))+gvKe(e4(e),g)+(if k=24 then gvKe(ce(e+9),g)else 0))+gvKe(e5(e),f)
 def gvKC(h,f):=if h=0 then 0 else gvKe(e2(h),f)+gvKC(e1(h),f)
@@ -49,7 +51,9 @@ def gvBu(x,v):bool:=let k:=ce(v);if k=5 then stN(ce(x),e1(v))else if k=6 then(le
 def gvSa(x,v):bool:=let k:=ce(v);if k=5 then stN(ce(x),e1(v))else if k=6 then ce(v+10)=0&&gvDe(v)=0&&(let o:=gvOp(v);o=89||o=122)&&gvSa(x,e2(v))else k=8&&gvSa(x,e3(v))&&gvSa(x,e4(v))
 -- A list O of buffers that come back: [name, number of the word, next, 1 if the length stays or 2 or 0 for one without a name,
 -- the name of the length]. B is the expression for their block. Then the definitions change, and last their parameters.
-def gvDefs(l):=if l=0 then 0 else let d:=ce(l);let a:=if ce(d)=3||eD(d)!=0 then 0 else gvDf(d);gvDefs(e1(l))+(if a=0 then 0 else put(gvLa(d+2),a)+put(d+8,e8(d)+1))
+def gvDefs(l,r):=if l=0 then gvEnd(r)else let d:=ce(l);let a:=if ce(d)=3||eD(d)!=0 then 0 else gvDf(d);gvDefs(e1(l),if a=0 then r else let c:=alloc(3);let b:=put(c,r)+put(c+1,d)+put(c+2,a);c)
+-- The new parameters follow at the end, because the calls above still count the old ones.
+def gvEnd(r):=if r=0 then 0 else let d:=e1(r);let a:=put(gvLa(d+2),e2(r))+put(d+8,e8(d)+1);gvEnd(ce(r))
 def gvDf(d):=let t:=e1(d);let z:=if gvR(e6(d),0)=0&&!gvAn(e2(d))then 0 else put(d+6,gvHt(e6(d)));let o:=gvOw(e2(d),0);if o=0&&gvR(e6(d),0)=0 then 0 else let b:=erT(t);let c:=put(364,b);let e:=put(d+6,gvBk(o,stR(b),if o=0 then e6(d)else stTa(e6(d))));let f:=gvR(e6(d),1);if o=0 then 0 else let p:=alloc(8);let a:=put(p,b)+put(p+1,15);p
 def gvLa(p):=if ce(p)=0 then p else gvLa(ce(p)+2)
 def gvEd(p):=if ce(p)=0 then p else gvEd(ce(p)+5)

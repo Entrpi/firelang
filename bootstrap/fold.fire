@@ -53,11 +53,12 @@ def Zb(e):=if e=0 then 0 else let n:=e2(e);let l:=if ce(e)=123&&ce(n)=5 then put
 -- The shape of a loop. The register allocators know one: the tests that leave come first, and the
 -- self-call is the last else arm. shTail swaps the arms around a self-call, writes a self-call behind
 -- && or || as an if, and lets a loop that answers true or false answer 1 or 0.
+-- The compiler itself (--system) needs this too: without it a && next(d) is a call for each declaration.
 def shNot(e):=let a:=ce(e);if a=9 then e2(e)else if a<15||a>22 then(let n:=nA(9,e1(e),e);let t:=put(n+6,2);n)else let b:=put(e,if a<17 then 31-a else if a<21 then 37-a else 43-a);let c:=if a<21 then 0 else put(e+2,shNot(e2(e)))+put(e+3,shNot(e3(e)));e
 def shSe(e,d):bool:=let a:=ce(e);e!=0&&((a=6&&e7(e)=d)||(a=8&&shSe(e4(e),d))||((a=7||a=8||a=21||a=22)&&shSe(e3(e),d)))
 def shWord(t,v):=let s:=erT(t);let u:=put(s+2,v);let n:=stL(1,s);let w:=On(n+6);n
 def shTail(e,d,b:bool):=let a:=ce(e);let t:=e1(e);let y:=e3(e);if(a=21||a=22)&&shSe(y,d)then(let k:=stL(24-a,t);let c:=put(k+6,2);let n:=aI(8,t,e2(e),if a=21 then y else k,if a=21 then k else y);let f:=put(n+6,2);shTail(n,d,b))else if a=7||a=8||(a=6&&e7(e)=d)then(let f:=if b then On(e+6)else 0;let s:=a=8&&shSe(y,d)&&!shSe(e4(e),d);let g:=if s then put(e+3,e4(e))+put(e+4,y)+put(e+2,shNot(e2(e)))else 0;let h:=if a=6 then 0 else put(e+3,shTail(e3(e),d,b));let i:=if a=8 then put(e+4,shTail(e4(e),d,b))else 0;e)else if!b then e else if a=2||a=3 then shWord(t,3-a)else let n:=aI(8,t,e,shWord(t,1),shWord(t,0));let f:=On(n+6);n
-def shLo(d):=if ce(d)!=2||eD(d)!=0||!shSe(e6(d),d)then 0 else let b:=e3(d)=2;let a:=put(d+6,shTail(e6(d),d,b));if b then On(d+3)else 0
+def shLo(d):=if ce(d)>2||eD(d)!=0||!shSe(e6(d),d)then 0 else let b:=e3(d)=2;let a:=put(d+6,shTail(e6(d),d,b));if b then On(d+3)else 0
 -- Two functions of the library are one instruction each: field 13 marks them, so that nobody inlines their body.
 -- The body in Fire is what they mean, for the proofs, for --reference and for ARM64, which cannot divide 128 bits.
 def stOs(d):=if d=0 then 0 else let a:=e1(d);let b:=if ce(330)=0||pos(a)<ce(330)then 0 else if a6(a,"std.mulHigh")then put(d+13,7)else if aO()&&a6(a,"std.divWide")then put(d+13,8)else 0;stOs(e7(d))
@@ -70,4 +71,5 @@ def ZX(e,d,l,k):bool:=d!=0&&ce(d)<=2&&e3(d)<=2&&eD(d)=0&&eF(d)=0&& let b:=e6(d);
 def Z4(e,n):=if e=0||n>=340 then n else let a:=ce(e);if a<=5 then Z4(e5(e),n+1)else let b:=Z4(e2(e),n+1);let c:=if a=7||(a>=8&&a<=23)||a=31 then Z4(e3(e),b)else b;let d:=if a=8 then Z4(e4(e),c)else c;Z4(e5(e),d)
 def Zd(e,c,b):=if e=0 then 0 else let d:=ce(e);let f:=if d>=6 then Zd(e2(e),c,b)else 0;let g:=if d=7||(d>=8&&d<=23)||d=31 then Zd(e3(e),c,b)else 0;let h:=if d=8 then Zd(e4(e),c,b)else 0;let a:=d=6&&e7(e)!=0&&ZX(e,e7(e),c,b);Zd(e5(e),c,b)
 def Zf(d,e):=if d=0 then 0 else let a:=if ce(d)<=2&&eD(d)=0&&eF(d)=0 then(let c:=Z4(e6(d),0);let b:=rtStore(e,if c<340 then 340-c else 0);Zd(e6(d),d,e))else 0;Zf(e7(d),e)
-def foSA(d):=let a:=rtRoot()+alloc(1)*8;let b:=Zf(d,a);Zf(d,a)
+def shAl(d):=if d=0 then 0 else let a:=shLo(d);shAl(e7(d))
+def foSA(d):=let a:=rtRoot()+alloc(1)*8;let b:=Zf(d,a);let c:=Zf(d,a);shAl(d)
