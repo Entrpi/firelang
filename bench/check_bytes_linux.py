@@ -42,14 +42,14 @@ static void check_find2_edge(void) {
 }
 int main(void) {
     check_find2_edge();'''
-# (name, code, broken code) in xbEF2 of bootstrap/xbytes.fire
+# (name, code, broken code) in xbCm, xbPo, xbCr and xbEF of bootstrap/xbytes.fire
 BROKEN = [
-    ('the distance does not shorten the search', 'let D:=aN(43,10,d);', 'let D:=aX(11,10,0);'),
-    ('the second byte is compared with the first', 'let P:=aG(116,3,1);', 'let P:=aG(116,3,0);'),
-    ('the second byte is taken from the wrong place', 'let O:=xbDq(false,3,11,d,0);', 'let O:=xbDq(false,3,11,d,1);'),
-    ('fewer than 16 bytes are left', 'let H:=aX(15,10,16);let k:=a9(130);', 'let H:=0;let k:=0;'),
-    ('the start is behind the end', 'let G:=aN(43,10,b);let j:=a9(130);', 'let G:=aN(43,10,b);let j:=0;'),
-    ('the search goes on behind the match', 'let W:=aN(3,11,0);', 'let W:=aX(10,0,1)+aN(3,11,0);'),
+    ('the distance does not shorten the search', 'if m=3 then(let x:=aN(43,10,l);', 'if m=3 then(let x:=aX(11,10,0);'),
+    ('the second byte is compared with the first', 'let d:=aG(116,4,1);', 'let d:=aG(116,4,0);'),
+    ('the second byte is taken from the wrong place', 'else xbDq(false,4,b,l,o))', 'else xbDq(false,4,b,l,o+1))'),
+    ('fewer than 16 bytes are left', 'let a:=aX(15,10,w);let i:=a9(130);', 'let a:=aX(15,10,1);let i:=a9(130);'),
+    ('the start is behind the end', 'aN(43,10,b);let y:=a9(134);', 'aN(43,10,b);let y:=0;'),
+    ('the search goes on behind the match', 'let T:=aN(3,11,0)+xbP3(', 'let T:=aX(10,11,1)+aN(3,11,0)+xbP3('),
 ]
 
 
@@ -96,7 +96,7 @@ def main() -> None:
             shapes(work, arm)
             if not arm:     # movdqu, pand and pmovmskb of the two-byte search
                 code = (work / 'neon-find2.o').read_bytes()
-                assert b'\x66\x0f\xdb\xd3' in code and b'\x66\x0f\xd7\xc2' in code, 'the two-byte search is not in vector instructions'
+                assert b'\x66\x0f\xdb\xd4' in code and b'\x66\x0f\xd7\xc2' in code, 'the two-byte search is not in vector instructions'
             print(f'{len(KERNELS_FIRE)} byte kernels do the same as the plain loops on Linux {"ARM64" if arm else "x86-64"}', flush=True)
         if ARM:
             return
