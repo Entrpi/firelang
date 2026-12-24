@@ -164,6 +164,7 @@ PROGRAMS = [
     (r'. as {a: $x, "b": [$y], ("c", "d"): $z} | [$x, $y, $z]', b'{"a":1,"b":[2],"c":3,"d":4}'),
     (r'.[] as [$a] ?// {$a} ?// $a | [$a]', b'[[1],{"a":2},3]'),
     (r'. as $x | [$x.id, $x["ok"], ($x | length)], $__loc__, ({$x} | keys)', RECORD),
+    (r'. as $x | (1 // .)', b'{"a":1} null'),
     # constructors and strings
     (r'{id, name: .user.name, (.user.tags[]): 1, "a b": 2, "x\(.id)": 3, @base64 "k": 4, $__loc__}', RECORD),
     (r'{a: (1, 2), b: (3, 4)}', b'null'),
@@ -894,6 +895,9 @@ def check_blocks(ref_jq, candidate, agree, work, env):
                 raise AssertionError(f'input in parts\nargs={args!r}\ncut={place!r}\nstdin={document!r}\njq  ={want!r}\nhere={got!r}')
         return len(places)
 
+    # A string with quotes in it between two objects.
+    agree('text like an object', ['-c', '.'], b'{"a":1}\n{"a":1}"\\":1}"\n{"b":2}\n')
+    passed += 1
     for document in BLOCK_SHORT:
         for flags in (['-c'], ['-nc'], ['-sc'], ['-c', '--seq'], ['-Rc']):
             if flags == ['-c', '--seq'] and document.startswith(b'\xef\xbb1'):
@@ -912,6 +916,14 @@ def check_blocks(ref_jq, candidate, agree, work, env):
         document = b' '.join(b'%d' % rng.randrange(10 ** rng.randrange(1, 9)) for _ in range(count)) + rng.choice([b'', b'\n', b'\n7\n'])
         for program in ('[., input_line_number]', '[., input, input_line_number]', 'error("e")'):
             passed += cut_at(['-c', program], document, [rng.randrange(1, len(document)), min(len(document) - 1, 65536)])
+    # Whether jq has seen the end of the last file when a program asks for one more input than there is.
+    for size in (4093, 4094, 4095, 4096, 8190, 8191):
+        for end in ('1', '1 ', '1\n', '1\n ', ' ', '\n', '"a"', '[1]', '1 2', '1\n2', 'x', '"x', '[', '}'):
+            (work / 'end.json').write_text(' ' * (size - len(end)) + end)
+            for flags in (['-c'], ['-nc'], ['-Rc']):
+                for names in (['end.json'], ['end.json', 'end.json']):
+                    agree('end of the last file', [*flags, '(try input catch .), input_filename, (try input catch .), input_filename', *names], b'')
+                    passed += 1
     for i in range(160):
         flags, program = rng.choice(BLOCK_FLAGS), rng.choice(BLOCK_PROGRAMS)
         if i % 2:
@@ -946,6 +958,7 @@ PATTERNS = [
     ('\\p{foo}', '', 'l'), ('[[:alpha:]-z]', '', 'l'), ('[\\w-z]', '', 'l'), ('[[:alpha:]-]', 'g', 'l-'), ('\\b', 'g', '²a é'), ('\\B', 'g', '²a日éb é'), ('\\w', 'g', '²¼x'), ('[\\w]', 'g', '²¼x'),
     ('(?<=a+)b', '', 'ab'), ('(?<=a|bc)d', 'g', 'adbcd'), ('(?<!(a))b', '', 'b'), ('(?<=(?=a))a', '', 'a'), ('(?<=(?>a))b', '', 'ab'), ('(?<=ß)', 'i', 'ss'), ('(?<=[ß])', 'i', 'ss'),
     ('(?<=$)', '', 'a'), ('(?<=a{1,2}b)c', '', 'abc'), ('(?<=ab{2})c', '', 'abbc'), ('a|bb', 'gl', 'abb'), ('b?', 'gl', 'abb'), ('[a-c]', 'gl', 'xaéb'), ('', 'g', 'é日'),
+    ('ff+', 'gi', 'ffi ﬀ ﬀf ffff'), ('ss+?', 'gi', 'ß ßs ssss'), ('xs|sx', 'gi', 'xß ßx'),
     ('[^é]*', 'g', 'éa'), ('[^é]?', 'g', 'béab'), ('([^é])?', 'g', 'béab'), ('[a-ÿ]?', 'g', '日é'), ('(?!\\W)', 'g', 'é²'), ('(?![\\W])', 'g', 'é²'),
 ]
 PATTERN_LETTERS = 'sSsSßẞſfFfiIiﬀﬁﬃﬄlﬆﬅtTkKKéÉeʼnNŉİ\u0307ιΙᾳᾼΑα\u0342ᾶᾷjJǰ\u030caÅåÅǅǄǆσςΣжЖ²x1_ '

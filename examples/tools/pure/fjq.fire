@@ -9888,6 +9888,18 @@ partial def columnOf(m: MutBytes, p: u64) : u64
 def counting(m: MutBytes) : bool
   requires byteLen(m) >= 65536 :=
   get(m, 720) != 0 || arrLen(m, get(m, 1072)) > 1 || hasOpt(m, OPT_SEQ())
+-- The byte in front of p, which is not in the window any more at its start, or 0 where
+-- reading starts anew after an error (1760 H_PLACE).
+-- 1976 H_BEFORE
+partial def byteBefore(m: MutBytes, p: u64) : u64
+  requires byteLen(m) >= 65536 :=
+  if p = get(m, 152) then get(m, 1976) else if p = get(m, 1760) then 0 else rb(m, sub(p, 1))
+-- Whether a number, true, false or null is in front of p in this line. For jq it ends
+-- when it sees the next character, or the end.
+partial def inWord(m: MutBytes, p: u64) : bool
+  requires byteLen(m) >= 65536 :=
+  let c := if linePart(m, p) = 0 then 32 else byteBefore(m, p);
+  c = 46 || c >= 48 && c <= 122 && c != 93
 -- jq takes in whole lines, or 4095 bytes of a longer one. Whether the one it is at
 -- goes on after the current position: 0 no, 1 yes, 2 its end is still to be read. The
 -- borders of these blocks count from the start of the line, wherever the window is and
@@ -9898,10 +9910,7 @@ partial def lineLeft(m: MutBytes) : u64
   let base := get(m, 152);
   let part := linePart(m, at);
   if sub(part, 1) >= 9223372036854775808 then 0 else
-  let c := rb(m, sub(at, 1));
-  -- a number, true, false or null ends for jq when it sees the next character
-  let word := c = 46 || c >= 48 && c <= 122 && c != 93;
-  let seen := if word && get(m, 1240) != 3 then part else sub(part, 1);
+  let seen := if inWord(m, at) && get(m, 1240) != 3 then part else sub(part, 1);
   let chunk := add(at, sub(add(sub(seen, seen % 4095), 4095), part));
   let stop := minu(chunk, get(m, 176));
   if findByte(m, at, stop, 10) < stop then 1 else
@@ -10080,7 +10089,9 @@ partial def parseMessage(m: MutBytes, o: u64) : u64
   requires byteLen(m) >= 65536 :=
   if get(m, 1240) = 2 then putLit(m, o, lit("Malformed BOM"), 0) else
   let p := get(m, 168);
-  putBadText(m, o, p, get(m, 176), add(add(linesTo(m, p), get(m, 1880)), 1), columnOf(m, p), get(m, 1680))
+  let text := putBadText(m, o, p, get(m, 176), add(add(linesTo(m, p), get(m, 1880)), 1), columnOf(m, p), get(m, 1680));
+  let end := set(m, 1984, if get(m, 1768) >= 128 then 1 else 0);
+  text
 
 -- Whether the error of the next text cannot be told yet: jq reports one in a string
 -- at its end, so that has to be read first.
@@ -10419,6 +10430,7 @@ partial def moveWindow(m: MutBytes, to: u64, cap: u64) : u64
   let off := add(get(m, 1024), sub(p, base));
   -- the lines passed in a regular file are only counted if a message needs them
   let lines := if get(m, 1032) != 0 && !counting(m) && off < 9223372036854775808 then 0 else linesTo(m, p);
+  let last := set(m, 1976, byteBefore(m, p));
   let part := set(m, 1232, linePart(m, p));
   let col := set(m, 1872, columnOf(m, p));
   let place := set(m, 1760, to);
@@ -12016,14 +12028,18 @@ partial def passOver(m: MutBytes, p: u64) : u64
   let b := set(m, 1600, sub(4095, used % 4095) % 4095);
   if used = 0 then 0 else set(m, 1240, 3)
 
--- At the end of the last file jq forgets where it was; if there is a line end after
--- the last value or the last block is a full one, only when it is asked for one more
--- input.
+-- At the end of the last file jq forgets where it was, unless it has not seen the end
+-- yet: then only when it is asked for one more input. It has if the last block that it
+-- needed is a short one, or if a value ended there: a number, a line of -R, an error (1984).
 -- 1608 H_ENDED
 partial def atEnd(m: MutBytes) : u64
   requires byteLen(m) >= 65536 :=
   let stop := get(m, 176);
-  let whole := linePart(m, stop) % 4095 = 0 || findByte(m, get(m, 168), stop, 10) < stop;
+  let p := get(m, 168);
+  let part := linePart(m, stop);
+  let word := inWord(m, p);
+  let whole := if part % 4095 = 0 then part = 0 || p < stop || !word && !hasOpt(m, OPT_LINES()) && get(m, 1984) = 0
+    else add(p, if word then 1 else 0) <= sub(stop, part % 4095);
   let a := set(m, 168, stop);
   if whole && get(m, 1608) = 0 && !hasOpt(m, OPT_SLURP()) then set(m, 1608, 1) else set(m, 400, 0)
 
