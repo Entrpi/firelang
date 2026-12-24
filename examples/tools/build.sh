@@ -1,6 +1,9 @@
 #!/bin/sh
 # Build the five standalone pure-Fire drop-in CLI utilities directly via
 # ./firec build --release, alongside fnav, on macOS arm64 or Linux (x64/arm64).
+# On Linux x64 the five also go to OUT/v3 for x86-64-v3: use those on a CPU with AVX2 and
+# BMI2 (2013 and later), they scan faster; the plain ones run on every x64 CPU.
+# FIRE_TOOLS_V3=0 leaves them out.
 set -eu
 cd "$(dirname "$0")/../.."
 [ -x .fire-build/firec ] || { echo 'Run ./bootstrap/build.sh first.' >&2; exit 1; }
@@ -36,24 +39,39 @@ link_tool() {
     mv -f "$work/$target_bin" "$out/$target_bin"
 }
 
+builds='fgrep ffd fdu fjq fawk'
+if [ "$host" = 'Linux x86_64' ] && [ "${FIRE_TOOLS_V3:-1}" != 0 ]; then
+    mkdir -p "$out/v3"
+    builds="$builds v3/fgrep v3/ffd v3/fdu v3/fjq v3/fawk"
+fi
+build_tool() {
+    case $1 in
+        v3/*) ./firec build --release --target linux-x64-v3 "examples/tools/pure/${1#v3/}.fire" -o "$out/$1" ;;
+        *) ./firec build --release "examples/tools/pure/$1.fire" -o "$out/$1" ;;
+    esac
+}
+
 # Pure-Fire drop-in CLIs (sequential in CI to avoid Z3 wall-clock contention on 3-vCPU runners)
 jobs=${FIRE_TOOLS_JOBS:-}
 if [ -z "$jobs" ]; then
     if [ -n "${CI:-}" ]; then jobs=1; else jobs=5; fi
 fi
 if [ "$jobs" -le 1 ]; then
-    for tool in fgrep ffd fdu fjq fawk; do
-        ./firec build --release "examples/tools/pure/$tool.fire" -o "$out/$tool"
+    for tool in $builds; do
+        build_tool "$tool"
     done
 else
-    set --
-    for tool in fgrep ffd fdu fjq fawk; do
-        ./firec build --release "examples/tools/pure/$tool.fire" -o "$out/$tool" &
-        set -- "$@" "$!"
-    done
     failed=0
-    for pid do
-        wait "$pid" || failed=1
+    for level in plain v3; do
+        set --
+        for tool in $builds; do
+            case $level:$tool in plain:v3/*) continue ;; v3:v3/*) ;; v3:*) continue ;; esac
+            build_tool "$tool" &
+            set -- "$@" "$!"
+        done
+        for pid do
+            wait "$pid" || failed=1
+        done
     done
     [ "$failed" = 0 ] || exit 1
 fi

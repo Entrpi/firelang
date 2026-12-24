@@ -9,7 +9,7 @@ This document specifies the implemented standalone pure-Fire CLI runtime, compil
 1. **Runtime linkage ([bootstrap/link.sh](../bootstrap/link.sh) and [firec](../firec))**:
    - When an object imports any `fire_os_*` (macOS `_fire_os_*`) symbol, `link.sh` (and `--target` cross-linking in `firec`) compiles and links [runtime/os.c](../runtime/os.c) (`-std=c11 -O2 -pthread` on Linux; `-std=c11 -O2` with `-lSystem` on macOS).
    - When an object imports any `fire_f64_*` (macOS `_fire_f64_*`) symbol, `link.sh` (and `firec`) compiles and links [runtime/float.c](../runtime/float.c) (`-std=c11 -O2 -lm` on Linux; `-std=c11 -O2` on macOS).
-   - `Io`/`Dir` pair-returning ops return `FireBuffer *` (`[value, error]`, unpacked via `get` and auto-dropped via `fire_heap_drop`), so existing `fire_heap_*` detection automatically links [runtime/heap.c](../runtime/heap.c). Neither `runtime/os.c` nor `runtime/float.c` depends on `heap.c` or each other at link time.
+   - `Io`/`Dir`/`Proc` pair-returning ops return `FireBuffer *` (`[value, error]`, unpacked inline). The pair is one thread-local record that the next `Io`, `Dir` or `Proc` call on the same thread overwrites, so nothing is allocated or freed. Neither `runtime/os.c` nor `runtime/float.c` depends on `heap.c` or each other at link time.
    - On Linux x86-64, a `program` whose undefined symbols are a libc-shaped subset (`write`, `read`, `exit`, `malloc`/`calloc`/`free`, `strlen`, `printf`, … — no `fire_*` / `__gmp`) is linked with `ld -nostdlib -static -e _start` against the syscall runtime assembled by [bootstrap/linux_rt.py](../bootstrap/linux_rt.py). `_start` reads `argc`/`argv` off the stack; allocation is a bump pointer over anonymous `mmap` with LIFO `free`. The image has no `PT_INTERP` and maps neither `libc.so.6` nor `ld-linux`. Programs that import `fire_os_*` / `fire_heap_*` / `fire_f64_*` still take the gcc + allowlisted shim path above.
 2. **Process entry & `argv` initialization (`bootstrap/generate.fire`, `bootstrap/xfunction.fire`)**:
    - Global slot `114` tracks whether `[Cli]` (or any `Cli.*` operation) is used in the program.
@@ -29,11 +29,12 @@ Capabilities in `D[15]` (`uses [...]`):
 | Bit | Capability | Scope |
 |---:|---|---|
 | `1`..`64` | `Console.Write`, `Disk.Read`, `Disk.Write`, `Disk.Test`, `Lock`, `Atomic`, `Files.Read` | Existing capabilities |
-| `128` | `Cli` | `Cli.argc`, `Cli.arg`, `Cli.argCopy`, `Cli.exit` |
-| `256` | `Io` | `Io.open`, `Io.openat`, `Io.close`, `Io.read`, `Io.pread`, `Io.write`, `Io.mapFile`, `Io.getcwd`, `Io.fstat`, `Io.lstat`, `Io.fstatat`, `Io.isatty` |
-| `512` | `Dir` | `Dir.opendir`, `Dir.fdopendir`, `Dir.dirfd`, `Dir.readdir`, `Dir.readbulk`, `Dir.closedir` |
+| `128` | `Cli` | `Cli.argc`, `Cli.arg`, `Cli.argCopy`, `Cli.environ`, `Cli.exit` |
+| `256` | `Io` | `Io.open`, `Io.openat`, `Io.close`, `Io.read`, `Io.pread`, `Io.write`, `Io.mapFile`, `Io.getcwd`, `Io.fstat`, `Io.lstat`, `Io.fstatat`, `Io.faccessat`, `Io.isatty`, `Io.cpus`, `Io.now` |
+| `512` | `Dir` | `Dir.opendir`, `Dir.fdopendir`, `Dir.dirfd`, `Dir.readdir`, `Dir.readbulk`, `Dir.readnames`, `Dir.closedir` |
+| `16384` | `Proc` | `Proc.popen`, `Proc.pclose`, `Proc.write`, `Proc.system` |
 
-The ambient `#eval` mask in `bootstrap/types.fire` is `16383` (covering `Console.Write` through `Dir` plus PR #28 services), and the proof query buffer is `8 MiB` (`bootstrap/proof.fire`). Pure `Io.*` constants, `ByteBuf` ops, `Stat` ops, `lit(...)`, `Bit.*`/`bit*`/`ctz`, and `Float.*` require no capability.
+The ambient `#eval` mask in `bootstrap/types.fire` is `16383` (covering `Console.Write` through `Dir` plus PR #28 services, not `Proc`: an `#eval` starts no command), and the proof query buffer is `8 MiB` (`bootstrap/proof.fire`). Pure `Io.*` constants, `ByteBuf` ops, `Stat` ops, `lit(...)`, `Bit.*`/`bit*`/`ctz`, and `Float.*` require no capability.
 
 ---
 
@@ -47,7 +48,7 @@ The ambient `#eval` mask in `bootstrap/types.fire` is `16383` (covering `Console
 | `12` | `Io.Failure` | `FIRE_OS_ERR_FAILURE` | `EIO`, `EMFILE`, `ENFILE`, `ENOSPC`, `EPIPE`, `ENOMEM`, `EEXIST`, `EAGAIN`, other `errno` |
 
 **Payload & Tail-Call Lowering**:
-- **Value-returning throwing ops (`errPayload = 1`)**: return `FireBuffer *` (`[value, errId]`). `errUnpack` reads `words[0]`, `errDispatch` checks `words[1]`, and ownership auto-drops the temporary pair via `fire_heap_drop`.
+- **Value-returning throwing ops (`errPayload = 1`)**: return `FireBuffer *` (`[value, errId]`). `errUnpack` reads `words[0]`, `errDispatch` checks `words[1]`. Generated code copies both words right after the call; the pair is thread-local runtime storage, so its drop emits nothing.
 - **Status-only throwing ops (`errPayload = 0`)**: return `uint64_t` directly (`0` = ok, `9..12` = error ID) with **zero** heap allocation.
 - In `partial def` (and any non-throwing `def`), `let x := try call(...) catch ...; body` drops the transient `[value, errId]` pair immediately at the end of the `try` expression before `body` executes, preserving zero-stack self-tail recursion (`readLoop`, `readdir` loops) without leaking memory.
 
@@ -64,11 +65,14 @@ Folded at type-checking time to literal `u64` (`op = 1`) nodes (usable in pure f
 - `Io.O_CREAT` = `4`, `Io.O_EXCL` = `8`, `Io.O_TRUNC` = `16`, `Io.O_APPEND` = `32`
 - `Io.O_DIRECTORY` = `64`, `Io.O_NOFOLLOW` = `128`, `Io.O_NONBLOCK` = `256`, `Io.O_CLOEXEC` = `512`
 - `Io.AT_SYMLINK_NOFOLLOW` = `1`
+- `Io.target` = the target this program is compiled for: `0` macos-arm64, `1` linux-x64, `2` windows-x64, `3` macos-x64, `4` linux-arm64, `5` windows-arm64. `linux-x64-v3` is `1` too. For defaults that differ per OS (`fdu`'s block size: 512 bytes on macOS, 1024 with GNU du), decided at build time instead of with a runtime `uname`.
 
-### 4.2 `Cli`, `Io`, and `Dir` Service Ops (`100..119`, `128..129`)
+### 4.2 `Cli`, `Io`, `Dir`, and `Proc` Service Ops (`100..119`, `128..129`, `148..161`)
 
 | Op ID | Exact Fire Spelling & Signature | Cap | Throws (`try ... catch ...`) | `errPayload` | C Symbol (`runtime/os.h`) |
 |---:|---|---|---|---|---|
+| `149` | `Cli.environ(dst: MutByteBuf) : u64` (appends the environment, each `NAME=value` followed by a NUL, and returns how many there are) | `Cli` | — | — | `fire_os_environ` |
+| `153` | `Io.now() : u64` (seconds since the epoch) | `Io` | — | — | `fire_os_now` |
 | `100` | `Cli.argc() : u64` | `Cli` | — | — | `fire_os_argc` |
 | `101` | `Cli.arg(i: u64) : ByteBuf` (req `i < Cli.argc()`) | `Cli` | — | — | `fire_os_arg_copy(i, NULL)` |
 | `102` | `Cli.argCopy(i: u64, dst: ByteBuf) : ByteBuf` (req `i < Cli.argc()`) | `Cli` | — | — | `fire_os_arg_copy(i, dst)` |
@@ -90,7 +94,16 @@ Folded at type-checking time to literal `u64` (`op = 1`) nodes (usable in pure f
 | `118` | `Dir.closedir(dir: u64) : u64` | `Dir` | `Io.Invalid, Io.Failure` | `0` | `fire_os_closedir` |
 | `119` | `Io.getcwd(dst: MutByteBuf) : u64` | `Io` | `Io.Invalid, Io.Failure` | `0` | `fire_os_getcwd` |
 | `128` | `Io.mapFile(fd: u64) : ByteBuf` (non-regular -> `Io.Invalid`; 0-byte -> empty heap; else `MAP_PRIVATE` COW mmap with `cap=0, error=size`) | `Io` | `Io.Denied, Io.Invalid, Io.Failure` | `12` | `fire_os_map_file` |
-| `129` | `Dir.readbulk(dir: u64, dst: MutByteBuf) : u64` (`0`=EOF, else entry count; 8-byte-aligned 64-byte headers `[kind,mode,nlink,dev,ino,size,blocks,nameLen]` + zero-padded name; macOS uses public `getattrlistbulk(2)` with `fstatat` for `VDIR`/unusual entries; Linux uses `readdir`+`fstatat`) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_dir_readbulk` |
+| `129` | `Dir.readbulk(fd: u64, dst: MutByteBuf) : u64` (takes an open directory descriptor, not a `Dir` handle, and replaces what `dst` holds by the next entries; `0`=EOF, else entry count; 8-byte-aligned 64-byte headers `[kind,mode,nlink,dev,ino,size,blocks,nameLen]` + zero-padded name; macOS uses public `getattrlistbulk(2)`, with `fstatat` for mount points, firmlinks and what is no file, link or directory; elsewhere it is `Dir.readnames` + `fstatat`; the `nlink` of a directory is `0`, and its `size` is the number of its entries plus 1, or `0` if the system does not say; `.` and `..` are left out) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_dir_readbulk` |
+| `148` | `Dir.readnames(fd: u64, dst: MutByteBuf) : u64` (takes an open directory descriptor, not a `Dir` handle, and appends all of its entries that have not been read yet to `dst`, whose length has to be a multiple of 8; returns their count; each entry is one word `d_type + 256 * nameLen` then the name, zero-padded to 8 bytes; `.` and `..` are left out; `d_type` is `0` where the filesystem does not report it; the descriptor stays open and at its end; on macOS a stream belongs to it from then on, which `Io.close` closes) | `Dir` | `Io.Invalid, Io.Failure` | `1` | `fire_os_dir_readnames` |
+| `157` | `Io.faccessat(dirfd: u64, path: Bytes, access: u64) : u64` (`access` is a sum of 4 to read, 2 to write and 1 to run or search; 0 if the effective user may do all of that with what `path` leads to, links followed; `Io.Denied` if not; on Windows it goes by the mode that `Io.fstatat` gives) | `Io` | `Io.Missing, Io.Denied, Io.Invalid, Io.Failure` | `0` | `fire_os_faccessat` |
+| `152` | `Io.cpus() : u64` (processors this process may run on: the affinity mask on Linux, the online count elsewhere; never 0) | `Io` | — | — | `fire_os_cpus` |
+| `158` | `Proc.popen(cmd: Bytes, write: u64) : u64` (starts a command and returns the handle of a pipe that gives its output if `write` is 0 and is its input if `write` is 1; anything else is `Io.Invalid`) | `Proc` | `Io.Invalid, Io.Failure` | `1` | `fire_os_popen` |
+| `159` | `Proc.pclose(pipe: u64) : u64` (closes the pipe, waits for the command and returns its status) | `Proc` | `Io.Invalid, Io.Failure` | `1` | `fire_os_pclose` |
+| `160` | `Proc.write(pipe: u64, src: Bytes) : u64` (`Io.write` to the pipe, except that a command which reads no more is `Io.Failure` instead of a `SIGPIPE` that ends this program) | `Proc` | `Io.Denied, Io.Invalid, Io.Failure` | `1` | `fire_os_pipe_write` |
+| `161` | `Proc.system(cmd: Bytes) : u64` (runs a command and returns its status) | `Proc` | `Io.Invalid, Io.Failure` | `1` | `fire_os_system` |
+
+**Commands.** `cmd` is the text up to its first NUL, which it has to hold (`lit("sort -n\0")`), else the call is `Io.Invalid`; `/bin/sh` runs it, `cmd.exe` on Windows. A status is that of `waitpid`: 256 times the exit code, or the number of the signal that ended the command, plus 128 if it left a core. The shell reports a command that it cannot find as exit code 127. A pipe handle is `generation << 32 | fd` like that of a directory: `Io.read(pipe % 4294967296, dst)` reads from it, a closed or invented handle is `Io.Invalid`, and so is `Io.close` of its descriptor. The descriptor is not passed on to other commands, so `Proc.pclose` waits for no command but its own. The runtime keeps no output back: what a program has buffered itself it has to write before it starts a command, if the order matters. Workers of `parFor` cannot use `Proc`.
 
 ### 4.3 Types (`12..15`), `ByteBuf`, `Stat`, and `lit("...")`
 
@@ -130,10 +143,13 @@ Exact `ByteBuf`, `Stat`, and `lit` operations:
 | `133` | `byteSet64(s: MutBytes, byteOff: u64, val: u64) : u64` | Req `byteLen(s) >= 8 && byteOff <= byteLen(s) - 8` | Inline unaligned 64-bit store (ARM64 `cgInto` + `loopExpr`, x64) |
 | `134` | `byteGet32(s: Bytes/MutBytes, byteOff: u64) : u64` | Req `byteLen(s) >= 4 && byteOff <= byteLen(s) - 4` | Inline unaligned 32-bit zero-ext load (ARM64 `cgInto` + `loopExpr`, x64) |
 | `135` | `byteSet32(s: MutBytes, byteOff: u64, val: u64) : u64` | Req `byteLen(s) >= 4 && byteOff <= byteLen(s) - 4` | Inline unaligned 32-bit store (ARM64 `cgInto` + `loopExpr`, x64) |
+| `154` | `byteEqMask(s: Bytes/MutBytes, i: u64, c: u64) : u64` | Bit `j` set iff `s[i + j] = c`; `c > 255` gives 0; req `byteLen(s) >= 64 && i <= byteLen(s) - 64`; not in contracts or theorems | Inline: x64 four `movdqu`/`pcmpeqb`/`pmovmskb`, shifts and ORs; ARM64 `ld4`, four `cmeq`, four `sri`, `shrn`, `fmov` (`xbMl`, `nbMask`) |
+| `155` | `byteLtMask(s: Bytes/MutBytes, i: u64, c: u64) : u64` | Bit `j` set iff `s[i + j] < c`, unsigned; `c > 255` gives all ones; same requirement | The same with `pminub`+`pcmpeqb` and a final `not` on x64, `cmhi` on ARM64 |
+| `156` | `byteCount(s: Bytes/MutBytes, i: u64, stop: u64, c: u64) : u64` | How many bytes of `s[i .. stop)` equal `c`; `c > 255` gives 0; req `i <= stop && stop <= byteLen(s)`; the prover knows `result <= stop - i`; not in contracts or theorems | A loop of its own: compare, subtract the masks from byte lanes, `psadbw` / `uaddlv` at least every 63 rounds of four vectors (`xbCt`, `nbCount`) |
 
 ### 4.4 Pure IEEE-754 `Float.*` Operations (`runtime/float.h`, `runtime/float.c`)
 
-All `Float.*` values are `u64` IEEE-754 binary64 bit patterns and require no capability. Hardware-inlined on ARM64 (both `bbEmit` and frame-free `loopExpr`: `fromI64`, `fromU64`, `toI64`, `add`, `sub`, `mul`, `div`, `neg`, `sqrt`, `floor`, `cmp`) and on x64 (`fromI64`, `fromU64`, `toI64`, `add`, `sub`, `mul`, `div`, `neg`, `sqrt`, `floor`, `cmp` via SSE2); remaining ops call `runtime/float.c`. Frame-free ARM64 `loopFloatD` keeps a `Float.*` tree in `d0`–`d7`, fuses `add(mul(a,b), c)` to `FMADD` (`0x1F400000`) and `sub` of a mul to `FMSUB`/`FNMSUB` (`0x1F408000` / `0x1F608000`), and emits 1-source `FNEG`/`FSQRT`/`FRINTM` as `0x1E614000` / `0x1E61C000` / `0x1E654000` (the `Rm` field must stay zero; `0x1E62C000` is unallocated and traps):
+All `Float.*` values are `u64` IEEE-754 binary64 bit patterns and require no capability. Hardware-inlined on ARM64 (both `bbEmit` and frame-free `loopExpr`: `fromI64`, `fromU64`, `toI64`, `add`, `sub`, `mul`, `div`, `neg`, `sqrt`, `floor`, `cmp`) and on x64 (`fromI64`, `fromU64`, `toI64`, `add`, `sub`, `mul`, `div`, `neg`, `sqrt`, `floor`, `cmp` via SSE2); remaining ops call `runtime/float.c`. On x64 each operation rounds its own result, in loops and in vectors too, so a program gives the same bits on `linux-x64`, `linux-x64-v3`, `macos-x64` and `windows-x64`. Frame-free ARM64 `loopFloatD` keeps a `Float.*` tree in `d0`–`d7`, fuses `add(mul(a,b), c)` to `FMADD` (`0x1F400000`) and `sub` of a mul to `FMSUB`/`FNMSUB` (`0x1F408000` / `0x1F608000`), and emits 1-source `FNEG`/`FSQRT`/`FRINTM` as `0x1E614000` / `0x1E61C000` / `0x1E654000` (the `Rm` field must stay zero; `0x1E62C000` is unallocated and traps):
 - `Float.fromI64(x: u64) : u64`, `Float.fromU64(x: u64) : u64`, `Float.toI64(bits: u64) : u64` (NaN -> `0`, saturates to `[INT64_MIN, INT64_MAX]`)
 - `Float.add(a: u64, b: u64) : u64`, `Float.sub(a, b)`, `Float.mul(a, b)`, `Float.div(a, b)`, `Float.mod(a, b)`, `Float.pow(a, b)`
 - `Float.neg(a: u64) : u64`, `Float.sqrt(a: u64) : u64`, `Float.floor(a: u64) : u64`
@@ -143,7 +159,7 @@ All `Float.*` values are `u64` IEEE-754 binary64 bit patterns and require no cap
 
 ### 4.5 Wrapping `Bit.*` (`bootstrap/slice.fire`, `bootstrap/loop.fire`)
 
-Checked `+`/`*` must prove they fit in `u64`. Ops `136`–`144` are wrapping/bitwise and require no capability: `Bit.and`/`or`/`xor`/`shl`/`shr`, `ctz`, `Bit.add`/`sub`/`mul`. ARM64 `loopBit`/`cgBitEmit` emit `AND`/`ORR`/`EOR`/`ADD`/`SUB`/`MUL`/`LSLV`/`LSRV`; x64 uses `and`/`or`/`xor`/`add`/`sub`/`imul`/`shl`/`shr`. Immediate shifts below 64 become UBFM. The x64 scalar `IMUL` path uses REX.B so the saved right-hand register is the RM operand.
+Checked `+`/`*` must prove they fit in `u64`. Ops `136`–`144` are wrapping/bitwise and require no capability: `Bit.and`/`or`/`xor`/`shl`/`shr`, `ctz`, `Bit.add`/`sub`/`mul`. ARM64 `loopBit` emits `AND`/`ORR`/`EOR`/`ADD`/`SUB`/`MUL`/`LSLV`/`LSRV`; x64 uses `and`/`or`/`xor`/`add`/`sub`/`imul`/`shl`/`shr`. Immediate shifts below 64 become UBFM. The x64 scalar `IMUL` path uses REX.B so the saved right-hand register is the RM operand.
 
 All nine ops are pure (usable in `def`, `partial def`, `requires`, `ensures`, and `theorem`):
 
@@ -163,14 +179,26 @@ When `cell(120) != 0` (`ctz` used), `smQuery` emits the `fire_ctz` prelude and r
 
 ### 4.6 `parFor` Worker Capabilities (`bootstrap/atomics.fire`)
 
-`atomWorker` and `atomFor` accept `(u64, Atomics) -> u64` workers declaring any subset of `[Atomic, Files.Read, Io, Dir]` (bitmask `864`) when the caller holds every capability bit used by the worker.
+`atomWorker` and `atomFor` accept `(u64, Atomics) -> u64` workers declaring any subset of `[Atomic, Files.Read, Cli, Io, Dir]` (bitmask `992`) when the caller holds every capability bit used by the worker. Inside a `partial def`, `parFor(owner, n, worker, threads)` also accepts a `partial def` worker. It lowers to `fire_heap_for_threads`, which runs exactly `min(threads, n)` lanes on ordinary threads with 8 MiB stacks (never on a dispatch pool, because lanes may block). `Cli.exit` in a worker ends the process without joining the other lanes. `fire_os_exit` waits for the `Io.write` calls that other lanes have begun, because the kernel may cut a write short when the process ends, and holds up later ones. So a lane that waits for a full pipe delays the end, as it would delay the join. Only the first caller gets through (C leaves concurrent calls of `exit` undefined), and its code is the exit status. The command line is read-only, so the other `Cli` operations are safe in workers.
+
+What a worker shares with the others:
+
+- **Words** only through atomic instructions. File descriptors and directory handles are plain `u64` values, so one worker may pass them to another through an atomic word. The runtime checks both at every use: a directory handle is `generation << 32 | fd`, and a closed or invented one is `Io.Invalid`. An `Io.close` on a descriptor that a directory stream owns is `Io.Invalid` too. Using a descriptor after another worker closed it is a logic error, not a memory error: the kernel answers for whatever file has that number now.
+- **No `ByteBuf`.** Workers cannot capture or share one. Each thread keeps up to eight freed buffers for reuse and releases them when it ends.
+- **No runtime lock** on the common path. `runtime/os.c` keeps one slot per descriptor, so opening, reading and closing different directories never contend. Closing a descriptor that no directory stream owns takes no lock and writes nothing that threads share.
+- **Standard output.** A single `Io.write` may be split or interleaved by the kernel. Take a lock word around it, as `examples/parallel_walk.fire` does.
 
 ### 4.7 Generic Frame-Free Loop & NEON Byte Idioms (`bootstrap/loop.fire`, `bootstrap/neon_bytes.fire`)
 
 These optimizations are completely general (zero benchmark-shape matchers):
 - **`loopStateBody` & `loopStateHoist`**: Multi-branch frame-free tail-recursive lowering on ARM64 where mutually exclusive `if` arms reuse scratch register `r`, dead-`let` reuse uses conservative `loopUsesRef`, leading non-nat literal `let`s hoist into `x8..x13` before `loopTop`, and loop-invariant read-only `Bytes` data pointers hoist into `r` using globals `213`/`214` (always cleared before returning).
 - **Loop instruction improvements**: Deferred non-nat literal self-call args (`loopStage`/`loopCommit`), immediate `bitAnd(x, 2^k - 1)` masks (`1 <= k <= 63`), and unsigned-offset folded `byteGet*`/`byteSet*(s, base + k)` loads/stores (`k % w = 0`, `k / w < 4096`).
-- **NEON byte kernels (`bootstrap/neon_bytes.fire`)**: Generic libc-equivalent vectorizers over checked `Bytes`/`MutBytes` tail loops: `nbByteFind` (`memchr`), `nbByteFind2` (two-byte anchor at fixed delta), `nbByteFindEither` (`memchr2`, guarding both `b0 <= 255` and `b1 <= 255` before advancing), `nbByteCopy` (`memcpy`), and `nbByteEqual` (`memcmp`). All leave callee-saved registers (`x18..x30`, `v8..v15`) intact and fall back to the Z3-proved scalar loop.
+- **NEON byte kernels (`bootstrap/neon_bytes.fire`)**: Generic libc-equivalent vectorizers over checked `Bytes`/`MutBytes` tail loops: `nbEmitFind` for `byteFind` (`memchr`), `byteFind2` (two bytes `delta` apart, also after a `Bit.or` of both with one literal) and `byteFindEither` (`memchr2`), with every wanted byte guarded by `<= 255`, `nbByteCopy` (`memcpy`), and `nbByteEqual` (`memcmp`). All leave callee-saved registers (`x18..x30`, `v8..v15`) intact and fall back to the Z3-proved scalar loop. On x64, `xbytes.fire` does the same with SSE2, also 64 bytes per step.
+- **`linux-x64-v3` (`cell(9)`)**: the same emitters write VEX instructions on 32-byte vectors while `cell(10)` is 1. A scan tests one vector at any address, moves on to a multiple of 32, tests 32 and then 128 bytes per step, and leaves at most 31 positions to the 16-byte code. Each stretch ends with `vzeroupper` (`xbVz`), which keeps the low halves, so values that register loops hold in `XMM0..XMM15` survive; no SSE instruction runs before it. `byteEqual`, `byteCopy` and the fills keep 16-byte vectors. `main` tests the CPU first (`xCpu`): two `CPUID`, one `XGETBV` and one `LZCNT`, then a message and `exit_group(127)` by system calls, which work before any runtime is set up.
+- **Byte masks (`byteEqMask`, `byteLtMask`)**: `loopMask` (ARM64) and `xlMask` (x64) keep a mask in the register loop. On x64 the vector with 16 copies of a literal byte is set once before the loop (`xlPF`) while one of `XMM0..XMM4` is free; ARM64 sets it with one `movi`. A byte in a register can be above 255, so three more instructions on x64 and two on ARM64 correct the result. `ctz` stays in the x64 loop too (`xlCtz`: `mov 64; bsf; cmovz`). ARM64 uses `x11` and five vector registers from `v16` up, above the homes of live floats: `d0..d7` can hold float temporaries and a kept compare constant.
+- **Byte count (`byteCount`)**: emitted in place by `xbCt` and `nbCount`. It is a loop of its own with six vector registers, so a self-tail loop that contains one is compiled with a frame.
+
+`--reference` and `--lib-reference` use the same mask instructions outside a loop, so `bench/check_byte_masks.py` compares every mode with C.
 
 ---
 
@@ -187,9 +215,9 @@ These optimizations are completely general (zero benchmark-shape matchers):
 - **In-place mutation tracking**: `mutBuf(b)`, `byteBufMut(b, ...)`, `byteBufMutBytes(b)`, and `mutStat(st)` advance the variable's SMT binding ID (joining across `if` / short-circuit branches) so Z3 never equates pre-mutation and post-mutation contents or lengths, while `byteBufMut` preserves `bblen` and `bbcap`.
 - **I/O & `Cli` post-facts**:
   - `Cli.argc()` maps to constant `fire_argc`; `Cli.arg`/`Cli.argCopy` check `(bvult i fire_argc)`.
-  - `Io.read`/`Io.pread` assert `(bvule (select ioN (_ bv0 64)) (wlen dst))`; `Io.write` asserts `(bvule (select ioN (_ bv0 64)) (wlen src))`.
+  - `Io.read`/`Io.pread` assert `(bvule (select ioN (_ bv0 64)) (wlen dst))`; `Io.write` and `Proc.write` assert `(bvule (select ioN (_ bv0 64)) (wlen src))`.
   - `Dir.readdir` asserts `(=> (and (= (select ioN (_ bv1 64)) (_ bv0 64)) (distinct (select ioN (_ bv0 64)) (_ bv0 64))) (bvugt (bblen nameNew) (_ bv0 64)))`.
-  - `Dir.readbulk` asserts `(=> (= (select ioN (_ bv1 64)) (_ bv0 64)) (bvule (select ioN (_ bv0 64)) (bvudiv (bblen dstNew) (_ bv64 64))))`.
+  - `Dir.readbulk` asserts `(=> (= (select ioN (_ bv1 64)) (_ bv0 64)) (bvule (select ioN (_ bv0 64)) (bvudiv (bblen dstNew) (_ bv64 64))))`. `Dir.readnames` asserts the same with a divisor of 8.
   - Pair-returning OS ops constrain `(select ioN (_ bv1 64))` to `{0} ∪ errCallCases`.
   - `lit("...")` declares `(declare-const litN Words)` with exact `(wlen litN) = <decoded_len>`.
 

@@ -1,10 +1,16 @@
 """Strict differential conformance suite for ffd (drop-in replacement for fd)."""
 import argparse
+import datetime
 import os
 from pathlib import Path
+import platform
+import random
+import re
+import resource
 import shutil
 import subprocess
 import tempfile
+import time
 
 
 def resolve_bin(arg):
@@ -92,14 +98,771 @@ def build_fixtures(root):
     os.symlink('missing_target', links / 'broken_link')
 
 
+def write(path, data='x\n'):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data if isinstance(data, bytes) else data.encode())
+
+
+def build_ignore_fixtures(root, home):
+    """Ignore files of every kind, above and inside the directory `root` the tools run in."""
+    up = root.parent
+    write(up / '.gitignore', f'/{root.name}/from_up.txt\n*.upper\n{root.name}/sub/deep_up.txt\n')
+    write(up / '.ignore', '*.igup\n!*.keepup\n')
+    write(up / '.fdignore', 'fdup*\n')
+    write(up / '.git/info/exclude', '*.excl\n')
+    for name in ('from_up.txt', 'sub/from_up.txt', 'a.upper', 'b.igup', 'c.keepup', 'fdup1', 'sub/deep_up.txt', 'sub/x/deep_up.txt', 'z.excl'):
+        write(root / name)
+    write(root / '.gitignore', '*.o\n!keep.o\nbuild/\n/anch.txt\nsrc/gen/*.go\n**/deepstar/x*\nfoo/**\nbar/**/baz\n\\!bang\n\\#hash\n# comment\n'
+          'trail   \ntrail2\\ \n*.py[cod]\n[ab]c?\n{p,q{r,s}}.alt\n.hid\n!.shown\n!.shown2/\n\n*~\nx[!y]z\nunclosed[ab\nonly/\n')
+    for name in ('m.o', 'keep.o', 'sub/m.o', 'sub/keep.o', 'build/x', 'sub/build/y', 'sub/build2', 'anch.txt', 'sub/anch.txt', 'src/gen/a.go',
+                 'src/gen/sub/b.go', 'src/gen/a.txt', 'deepstar/x1', 'q/deepstar/x2', 'q/deepstar/y', 'foo/a/b', 'sub/foo/a', 'bar/baz', 'bar/1/baz',
+                 'bar/1/2/baz', 'bar/bazz', '!bang', '#hash', 'trail', 'trail2 ', 'a.pyc', 'a.pyd', 'a.py', 'a.pyx', 'ac1', 'bc2', 'cc3', 'p.alt', 'qr.alt',
+                 'q.alt', '.hid', '.shown', '.shown2/a', '.other', 'back~', 'xaz', 'xyz', 'unclosed[ab', 'only/z', 'sub/only', 'UPPER.TXT', 'Mixed.Txt',
+                 'lower.txt', '-dash', '-dd/file', 'é.txt', '日本語.txt', 'sp ace.txt', 'new\nline.txt', 'dots/...', 'dots/..a', '.jj/x', 'g.gglob', 'f.fglob'):
+        write(root / name)
+    # A repository inside the repository, a worktree whose .git is a file, and rules at each level.
+    write(root / 'nested/.git/HEAD')
+    write(root / 'nested/.gitignore', 'inner.txt\n')
+    for name in ('nested/inner.txt', 'nested/outer.txt', 'nested/m.o', 'nested/sub/inner.txt', 'nested/a.igup'):
+        write(root / name)
+    write(root / 'sub/.gitignore', '!m.o\nlocal*\n')
+    write(root / 'sub/.ignore', 'igl*\n!local2\n')
+    write(root / 'sub/.fdignore', '!igl2\nfdl\n')
+    for name in ('sub/local1', 'sub/local2', 'sub/igl1', 'sub/igl2', 'sub/fdl', 'q/q1', 'q/sub/q1'):
+        write(root / name)
+    write(root / 'q/.fdignore', 'q1\n')
+    write(root / 'main_repo/.git/info/exclude', '*.wtx\n')
+    write(root / 'main_repo/.git/worktrees/wt/commondir', '../..\n')
+    write(root / 'wt/.git', f'gitdir: {root}/main_repo/.git/worktrees/wt\n')
+    write(root / 'wt/a.wtx')
+    write(root / 'wt/b.txt')
+    # A link that leads nowhere does not make a repository; one that leads to something does.
+    for name, link, target in (('lost_git', '.git', 'missing'), ('lost_jj', '.jj', 'missing'), ('own_git', '.git', 'x'), ('own_jj', '.jj', 'm.o'), ('wt_link', '.git', '../wt/.git')):
+        for file in ('m.o', 'x/m.o', 'x/a.wtx'):
+            write(root / name / file)
+        os.symlink(target, root / name / link)
+    write(home / 'git/ignore', '*.gglob\n')
+    write(home / 'fd/ignore', '*.fglob\n')
+    # Patterns with a class that takes a slash, with an escaped slash, and with nothing in them.
+    write(root / 'odd/.gitignore', 'a[!x]*\nb[.-0]c*\nd\\/e\n')
+    write(root / 'none/.ignore', '*\n!\n')
+    write(root / 'dirs/.ignore', '**//\n')
+    write(root / 'mores/.ignore', '**/**//\n')
+    write(root / 'mores/in/f')
+    write(root / 'mores/f')
+    write(root / 'tied/.fdignore', '/in\nf/x\n')
+    for name in ('in/a', 'f/x', 'f/in/x', 'g/f/x'):
+        write(root / 'tied' / name)
+    # `**/` as the first alternative of a group, after something else than a slash.
+    write(root / 'mids/.ignore', 'a{**/,x}c\n[bd]{**/b}\ne{**/**}/*\n')
+    write(root / 'stars/.ignore', '**\n!/{b,*}*\n!{x,**}/k**\n')
+    for name in ('odd/a/q', 'odd/ab/q', 'odd/ax/q', 'odd/b/c1', 'odd/b.c', 'odd/d/e', 'odd/d/f', 'odd/q/a/z', 'none/f', 'none/g/h',
+                 'dirs/f', 'dirs/g/h', 'stars/f', 'stars/bf', 'stars/a/f', 'stars/a/k', 'stars/a/b/k', 'stars/k',
+                 'mids/ac', 'mids/axc', 'mids/a/c', 'mids/a/b/c', 'mids/ab/x/c', 'mids/ab/x/d', 'mids/bb', 'mids/b/b', 'mids/d/x/b', 'mids/dx/b', 'mids/e/f', 'mids/ex/y/f'):
+        write(root / name)
+    for name in (',dir/f', '.-dir/f', '..dir/f'):
+        write(root / name)
+    write(root / 'extra.ign', 'ex1*\n/sub/x\n!g.gglob\nsub/keep.o\n')
+    write(root / 'extra2.ign', '!ex1a\n')
+    write(root / 'ex1')
+    write(root / 'sub/ex1a')
+
+
+def build_filter_fixtures(root):
+    """Entries that differ in size, time, mode and type."""
+    for name, size in (('s0', 0), ('s1', 999), ('s2', 1000), ('s3', 1024), ('s4', 5000), ('big', 3000000)):
+        write(root / 'sizes' / name, b'a' * size)
+    for name, when in (('t1', 1000000000), ('t2', 1577836800), ('t3', 1893456000), ('t4', 0)):
+        write(root / 'times' / name)
+        os.utime(root / 'times' / name, (0, when))
+    (root / 'emptydir').mkdir()
+    for name, mode in (('run', 0o755), ('run_o', 0o601), ('no', 0o644)):
+        write(root / 'exec' / name)
+        (root / 'exec' / name).chmod(mode)
+    os.mkfifo(root / 'fifo')
+    links = root / 'links'
+    links.mkdir()
+    for name, target in (('ld', '../sizes'), ('lf', '../sizes/s1'), ('lb', 'missing'), ('loop', '..'), ('.hb', 'missing'), ('lx', '../exec/run'), ('self', 'self'), ('thru', '../sizes/s1/..')):
+        os.symlink(target, links / name)
+    for name in ('exts/a.OBS', 'exts/a.keep', 'exts/a.masS', 'exts/a.mas\u00df', 'marked/CACHEDIR.TAG', 'marked/in', 'marked/s/in2', 'm2/.keep', 'm2/f', 'exts/.foo', 'exts/a.foo', 'exts/a.BAR', 'exts/a.tar.gz', 'exts/foo'):
+        write(root / name)
+    for name in ('a', 'a-b', 'a.b', 'a/b', 'a b'):
+        write(root / 'order' / name / 'f')
+    # 120 directories, one in the other. macOS allows no path of more than 1024 bytes.
+    level = 'level' if os.pathconf(root, 'PC_PATH_MAX') > 1024 else 'l'
+    deep = root / 'deep'
+    for i in range(120):
+        deep = deep / f'{level}{i}'
+    write(deep / 'bottom')
+    for i in range(1100):
+        write(root / 'many' / f'f{i:04d}')
+    for i in range(1001):
+        write(root / 'most' / f'g{i:04d}')
+    for name in ('\u2018q\u2019 \u2013 b', '\u2026', 'a\u20acb', '\u65e5a\u672c'):
+        write(root / 'marks' / name)
+    # Letters, digits, blanks and other characters of several scripts.
+    for name in ('说明：test', '用・途', '१२', '៣', '\U0001d7d7', '№ 1', '™', 'a\u3000b', '٪', '…', '״', '\u2104', '\u200d', '\xa0', 'ª', '²', '٣a', '：'):
+        write(root / 'scripts' / name)
+    for name in (b'caf\xe9.txt', b'stray/a\x84sa', b'stray/\xc3\xa9\x84sa', b'stray/-\x84sa', b'stray/a\x84\x84\x84\x84sa', b'stray/a\xff', b'stray/s\xaa.\xaa', b'stray/sa\xe2\x82'):
+        try:
+            write(Path(os.fsdecode(bytes(root) + b'/' + name)))
+        except OSError:
+            pass  # macOS only allows names in UTF-8
+
+
+# Options that select what ignore files count, each tried from several places.
+IGNORE_OPTIONS = [
+    [], ['-H'], ['-I'], ['-u'], ['--no-ignore-vcs'], ['--no-ignore-parent'], ['--no-require-git'], ['--no-ignore-parent', '--no-require-git'],
+    ['--no-global-ignore-file'], ['-H', '--no-hidden'], ['--no-ignore-vcs', '--ignore-vcs'], ['--no-ignore', '--no-ignore-vcs'],
+    ['--ignore-file', 'extra.ign'], ['--ignore-file', 'extra.ign', '--ignore-file', 'extra2.ign'], ['-I', '--ignore-file', 'extra.ign'],
+]
+IGNORE_PLACES = [
+    ('.', []), ('.', ['.', '.']), ('.', ['.', 'sub']), ('.', ['.', './sub/']), ('.', ['.', 'nested', 'wt', 'sub/x']), ('sub', []), ('sub', ['.', '..']),
+    ('.', ['.', 'links/ld', 'nested/../sub']), ('nested/sub', ['']), ('.', ['-L']), ('.', ['-a', '.', 'links/ld', 'sub/..']), ('.', ['-0']), ('..', []),
+]
+EXCLUDES = [
+    ['*.txt'], ['sub'], ['sub/'], ['/sub'], ['sub/*.txt'], ['/s*'], ['**/x'], ['x/'], ['{a,b}*'], ['{sub,order}/{**}/f'], ['{sub/**,order/**}/f'], ['{order,sub}/**{,/x}'], ['{*,}*.{o,txt}'], ['*.t[xy]t', '!keep*'], ['sizes/s?'], ['order/**'], ['a{**/,x}c1', 's{**/f,ub}'],
+    ['*[é-é].txt', '[日-本]*'], ['*[!é-é].txt'], ['c[à-é]*', '[+-é-a]c?'], ['*[^本-語]*.txt'], ['a{}'], ['m{,}.o', '{}ac1'], ['a{,{}}c1', 's{}{}2'], ['{{}}*.txt'], ['*{}*c?'], ['{}**.o'], ['sub{,}/x'], ['{}'], ['{,sub,{}}/x'],
+    ['**/**//'], ['/**/**/**//'], ['**/**/'], ['sub/**/**//'], ['!**/**//'],
+    [''], [' '], ['!'], ['#hash'], ['!bang'], ['-dash'], ['sub/x/deep_up.txt'], ['*[ab]'], ['a{b'], ['[ab'], ['*'], ['.git'],
+]
+REGEXES = [
+    'a', '^a', 'txt$', 'UPPER', 'upper', r'^[a-z]+\.txt$', '^.{4}$', '^.$', '[[:upper:]]', r'\d+', r'^\D+$', r'\w\.\w', r'\W', r'\bsp\b', 'é', '^é', '日',
+    r'^...\.txt$', '(foo|bar)', '^(a|b)*c', 'a{2}', 'x{0,1}z', '(?i)UPPER', '(?i:up)PER', '(?-i)a', r'^\.h', '[^a-z]', '^[^a-z]', '(?P<n>a)c',
+    '(?x) a c # hi', '(?s)new.line', 'new.line', '^', '', 'a|', '(|a)c', 'a??c', r'\S+ \S+', r'[\w]c', '[a-e&&b-z]c', '[a-c--b]c', '^[a-f~~c-z]', r'\<sp\>',
+    r'\Aa', r'c\z', '[]a]', r'[a\]]', r'[\d-]', 'a/b', r'\.pyc?$', '[à-ü]', '[^é]', '^[^é]+$', r'[^\x00-\x7F]', r'\x{e9}', '[[:^alpha:]]', '[^[:alpha:]]',
+    '(a|ab)(c|bcd)(d*)', '((((a))))', 'a{0}c', '(?U)a+', r'\d{1,2}', 'a$$', 'f0001$', '[^A]', 'a\nb', r'caf.\.txt',
+    r'\b', r'\B', r'^\B', r'\W\b', r'\>.', r'\<é', r'é\b', r'.\Bb', r'\b\W+\b', '(?m:$)', r'\b{start}a',
+    r'\btest', r'^\d+$', r'^[\d]$', r'^\w$', r'^\W$', r'^\D$', r'\w\W\w', r'^[\w\s]+$', r'^[^\w\s]$', r'^[^\d\s]+$', r'\d\b', r'^[\w.-]+$', r'\w[^\W\d]$',
+    r'[\d٪]$', r'^[\w--ª]$', r'^\w{2,30}$', r'^(\d|\W)+$', r'^\w\b\W', r'\D\B\W',
+    r'\bsa', r'\Bsa', r'\b$', r'\B$', r'a\b', 'a{ 1 }c', 'a{1, 2}c', 'a{0 ,}c1', '(?x)[ a ]c1', '(?x)^[ ^ a ]c', '(?x)[a - b # d\n]c', '(?x)[ ]a]c', '(?x)[[: alpha:]]c1',
+    '(?x)( ?:a)c', '(?x)a{ 1 , }c', '(?x)[a-z && [^ a ]]c', r'(?x)[\ ]a',
+]
+BAD_REGEXES = ['[a-', '(a', 'a)', '*a', 'a{3,1}', '\\', r'\q', '[z-a]', r'[\d-z]', '(?=a)', '(?<n', '(?', r'\1', '[a[b]', 'a{', '^\\.', 'a{1, }', 'a{1 1}', '(?x)[ ]', '(?x)[a#]']
+GLOBS = [
+    '*.txt', '*.{txt,o}', '?c?', '[ab]c*', '**/*.txt', 'sub/**', '**/sub/**', '*/x', '{,a}c1', '[!a]*', '[^a]c*', '*.TXT', '.h*', r'\*', '{a,{b,c}}*', '**',
+    '*', 's**4', '*[0-4]', 'keep.?', '[a-]*', '[]a]*', 'É*', '??.txt', '{sub,q}/**/*', '**/work/**/s1', 'a**/b', '{**/s1,s2}',
+    '{x,**}b', 'a{**/,x}c1', 's{**/**}f', '{x,**}?[!]]b', '**/', '{}', 'a{}', '{,}a', '{{},{,}}a', 'a{c1,,}', 'a{c1,{}}', 'a{{},c1}', 'a{,,,c1,,,}', '{a,{b,},{}}c?', 'a{}*', '*{}*c1',
+    '*[é-é].txt', '*[!é-é].txt', 'c[à-é]*', '?[a-é]*', '[+-é-a]*', '[日-日-z]*', '[é-日]*', '*[^本-語]*.txt',
+]
+BAD_GLOBS = ['[é-à]', '[é-a]', '[a-é-Z]', '[a', '{a', 'a}', 'a\\']
+SIZES = ['1k', '+1k', '-1k', '1ki', '+1ki', '-1kb', '+0b', '0b', '+1m', '+2MB', '-2mib', '999B', '+1g', '-1t']
+BAD_SIZES = ['+1', '1', 'k', '1x', '', '1kbb']
+TIMES = [
+    '2001-09-09', '@1000000000', '@999999999', '2001-09-09 01:46:40', '2001-09-09T01:46:40Z', '2001-09-09 03:46:41+02:00', '2001-09-08T23:46:39-02:00',
+    '2020-01-01', '2020-01-01T00:00:00.5', '1d', '2weeks', '1d 2h', '1h30m', '20y', '5y6mo', '400d', '2100-01-01', '10min', '3 weeks, 2 days',
+]
+# Values of TZ, and dates near which clocks change in some of them or do not exist.
+ZONES = [
+    None, '', 'UTC', 'UTC0', 'EST5', ':Europe/London', 'America/New_York', 'Asia/Kolkata', 'Australia/Lord_Howe', 'Europe/Dublin',
+    '/usr/share/zoneinfo/Asia/Tokyo', 'No/Such_Place', 'EST5EDT,M3.2.0,M11.1.0', '<-02>2<-01>,M3.5.0/-1,M10.5.0/0',
+]
+ZONE_DATES = [
+    '1971-01-01', '2007-03-11 02:30', '2019-07-01T12:00:00', '2024-03-10', '2024-03-10 02:30', '2024-03-31 01:30', '2024-10-27 01:30',
+    '2024-11-03 01:30', '2024-04-07 01:45', '2024-10-06 02:15', '2045-03-12 02:30', '2045-11-05 01:30', '2045-12-01',
+]
+BAD_TIMES = ['2020-13-01', '2020-02-30', 'bogus', '1', '', '@x', '1M']
+# One command line each.
+OTHERS = [
+    ['-u', '-t', 'x'], ['-u', '-t', 'e'], ['-u', '-t', 's'], ['-u', '-t', 'p'], ['-u', '-t', 'executable', '-t', 'l'], ['-u', '-t', 'empty', '-t', 'd'],
+    ['-u', '-L', '-t', 'l'], ['-u', '-L', '-t', 'f'], ['-u', '-L', '-t', 'x'], ['-u', '-L', '-t', 'e'], ['-tf', '-e', 'foo'], ['-u', '-e', '.foo'],
+    ['-u', '-e', 'tar.gz'], ['-u', '-e', 'bar'], ['-u', '-e', 'é'], ['-e', 'txt', '-E', 'm*'],
+    ['-u', '-e', 'ob\u017f'], ['-u', '-e', '\u212aeep'], ['-u', '-e', 'ma\u017f\u017f'], ['-u', '-e', 'mas\u1e9e'], ['-u', '-e', 'mass', '-e', '\u017f'],
+    ['-u', '-d', '1'], ['-u', '-d2'], ['-u', '--min-depth', '2'], ['-u', '--exact-depth', '2'], ['-u', '-d', '3', '--min-depth', '3'], ['-u', '--maxdepth=2'],
+    ['-u', '-d', '1', '--min-depth', '2'], ['-d', '1', '.', 'sub', 'nested'], ['-u', '--min-depth', '118', '.', 'deep'],
+    ['--prune'], ['--prune', 'sub'], ['--prune', '-td'], ['--prune', '-S', '1k'], ['--prune', '--min-depth', '2'],
+    ['--and', 'a', '--and', 'c', '1'], ['--and', r'\.', '--', 't'], ['-F', '--and', 'x', 't'], ['-F', '-i', 'uPPer'], ['-F', '-s', 'upper'],
+    ['-C', 'sub'], ['-C', 'sub', '.', 'x'], ['-C', 'sub', '-a'], ['-C', 'sub', '-p', 'sub/k'], ['--base-directory=q', '-I'],
+    ['--path-separator', '::'], ['--path-separator=|', '-0'], ['--search-path', 'sub'], ['--search-path', 'sub', '--search-path', 'q', 'x'],
+    ['--strip-cwd-prefix'], ['--strip-cwd-prefix=never'], ['--strip-cwd-prefix=always', '-0'], ['--strip-cwd-prefix', '.', 'sub'],
+    ['--one-file-system'], ['--xdev', '-u'], ['-u', '--ignore-contain', 'CACHEDIR.TAG'], ['-u', '--ignore-contain', '.keep', '--ignore-contain', 'in'],
+    ['-j', '2', 's1'], ['-j4'], ['-c', 'never', 's1'], ['--color=auto', 's1'], ['--hyperlink=never', 's1'], ['--no-follow', '-L'], ['-L', '--no-follow'],
+    ['-a', 's1'], ['--relative-path', '-a', 's1'], ['-a', '--relative-path', 's1'], ['--', '-dash'], ['.', './-dd'], ['--max-buffer-time', '10', 's1'],
+    ['-0', 's1'], ['-0', '.', 'sub'], ['-p', '^/'], ['-p', 'work/sub/x', '.', './sub'], ['-a', '-p', 'work/s'], ['--full-path', '-g', '**/sub/*.o'],
+    ['-u', '.', 'many'], ['-u', '.', 'most'], ['-u', '--max-results=1001', '.', 'most'], ['-0', '.', 'most'], ['.', 'many', 'sub'], ['.', 'sub', 'sub/x'], ['--unrestricted'], ['.', 'links/loop', '-d1'], ['-L', '.', 'links/loop', '-d', '2'],
+    ['-q'], ['-q', 'nothing_here'], ['-q', 's1', '-t', 'd'], ['--has-results', 's1'], ['--regex', '-g', '^s1$'], ['-g', '--regex', '^s1$'],
+    ['-u', '.', 'deep'], ['-1', '^s1$'], ['--max-results=1', '^s1$'], ['--max-results', '1', '-1', '^s1$'],
+    ['.', './.'], ['.', './/.//', 'sub'], ['.', './sub/.'], ['-a', '.', 'links/ld/..', '-d1'], ['-a', '.', 'links/loop/links/ld'], ['.', 'links/loop/./links/ld/../order/a/'], ['-a', '.', 'links/loop/sub'],
+    ['.', '././tied'], ['.', './/././tied/.'], ['.', './tied'], ['-E', '/x', '.', '././sub'], ['-E', 'sub/x', '.', './././/sub/', './order'], ['-p', '-F', '.', '././/./sub', '-tf'], ['-p', '^/.*/work/sub/x', '.', '././/sub/./x/'],
+    ['-d', '+2'], ['--min-depth=+3'], ['--max-results', '+3', '^s[0-2]$'], ['-j+2', 's1'], ['--changed-within', '+1d'], ['--changed-before', '+20y', '-u'],
+]
+BAD_COMMAND_LINES = [
+    ['-d', '+'], ['-d', '++2'], ['-d', 'x'], ['-d'], ['-j', '0'], ['--threads', 'x'], ['--color', 'x'], ['-C', 'nope'], ['--bogus'], ['-Z'], ['--and'], ['-E'], ['--hidden=x'],
+    ['--strip-cwd-prefix=x'], ['-t', 'q'], ['-d', '1', '--exact-depth', '1'], ['.', 'sizes/s1'], ['-dash'], ['--exact-depth', '2', '--min-depth', '1'],
+]
+# What fd does differently, or not at all, before 10.5.2.
+SINCE_10_5_2 = [
+    ['--exact', 's1'], ['--exact', 'S1'], ['--exact', '-i', 'S1'], ['--exact', 'a[1]'], ['-H', '--no-ignore-parent', '--ignore-parent'],
+    ['-u', '--ignore'], ['-u', '--no-hidden'], ['--min-depth', '2', '-L', '-t', 'l', '-u'], ['(?i)upper', '--and', 'txt'], ['.', '-'],
+]
+
+
+# How many threads: the lines, the messages and the exit code are the same for all of them.
+THREADS = [['-j1'], ['-j2'], ['-j3'], ['-j4'], ['-j8'], []]
+THREAD_CASES = [
+    [], ['-u'], ['-H'], ['-I'], ['-u', '-0'], ['-e', 'go'], ['-e', 'go', '-e', 'TXT', '-u'], ['-t', 'l'], ['-t', 'f', '-t', 'e', '-u'], ['-t', 'x', '-u'],
+    ['-t', 'd', '-d', '4'], ['^f[0-9]+$', '-u'], [r'\.(go|rs)$'], ['-g', '*.{go,rs}'], ['-p', 'a/b', '-u'], ['-p', '-g', '**/src/**', '-u'], ['-E', 'build', '-H'],
+    ['-E', 'src/**', '-E', '*.go', '-u'], ['--prune', '-t', 'd'], ['--min-depth', '3', '--max-depth', '6', '-u'], ['-S', '+1k', '-u'], ['-a', '-I'],
+    ['--one-file-system', '-u'], ['--no-require-git'], ['--no-ignore-vcs'], ['--no-ignore-parent', '.', 'a'], ['.', 'a', 'b', 'src', '-u'], ['.', './a/', '-u'],
+    ['--ignore-contain', 'log', '-u'], ['--strip-cwd-prefix=always', '-u'], ['-L'], ['-L', '-u'], ['-L', '-t', 'l', '-u'], ['-L', '-t', 'd', '--no-require-git'],
+    ['--changed-within', '1d', '-u'], ['nothing_has_this_name', '-u'], ['-q', '-u'], ['-q', 'nothing_has_this_name'],
+    ['-e', '\u00e9t\u00e9', '-u'], ['-e', 'k', '-u'], ['-e', 'ss', '-u'], ['-e', '\u017fs', '-u'], ['-e', '\u212a', '-u'],
+    [r'\bn\b', '-u'], [r'\W\b', '-u'], [r'\b\w+\.\w\b$', '-i', '-u'], ['-p', r'\Bt\u00e9\b', '-i', '-u'],
+]
+
+
+def case_suite(agree, work):
+    """Letters of all scripts in both cases. A wrong pair shows, as it is in different patterns."""
+    place = work / 'cases'
+    place.mkdir()
+    pairs = {}
+    for c in range(128, 0x2c00):
+        folded = chr(c).casefold()
+        if len(folded) == 1 and folded != chr(c) and not 0x1c80 <= c < 0x1cc0:
+            pairs[chr(c)] = folded
+    letters = sorted({*pairs, *pairs.values(), *'kKsS', '\u0130', '\u0131', '\u00df', '\u65e5'})
+    for c in letters:
+        write(place / f'{c}x')
+    # Numbered, as a file system may take two cases of a letter for the same name.
+    ends = work / 'case_ends'
+    ends.mkdir()
+    for i, c in enumerate(letters):
+        write(ends / f'{i}.{c}')
+        write(ends / f'{i}.{c}s')
+    passed = 0
+    for c in (*'kKsS', '.k', 'ss', *letters[::29]):
+        agree('case', 'case_ends', ['-u', '-e', c])
+        agree('case', 'case_ends', ['-u', '-e', f'{c}S', '-e', 'none'])
+        passed += 2
+    for part in (letters[i::23] for i in range(23)):
+        agree('case', 'cases', ['-u', '-i', f'^({"|".join(part)})x'])
+        agree('case', 'cases', ['-u', '-i', f'^[{"".join(part)}]x'])
+        agree('case', 'cases', ['-u', f'{part[7]}x'])
+        agree('case', 'cases', ['-u', '-F', f'{part[11]}x'])
+        agree('case', 'cases', ['-u', '-i', f'^[{part[3]}-{part[5]}]x'])
+        passed += 5
+    return passed
+
+
+def option_cases():
+    """(label, directory, arguments) for everything above that has to succeed."""
+    for options in IGNORE_OPTIONS:
+        for place, rest in IGNORE_PLACES:
+            files = [os.path.relpath(x, place) if x.endswith('.ign') else x for x in options]
+            yield 'ignore rules', place, [*files, *rest]
+    for globs in EXCLUDES:
+        chosen = [x for glob in globs for x in ('-E', glob)]
+        for more in ([], ['-u'], ['-H', '.', 'sub', 'order'], ['.', './sub']):
+            yield 'exclude', '.', [*chosen, *more]
+    for regex in REGEXES:
+        for more in ([], ['-s'], ['-i'], ['-F'], ['-p'], ['-H', '-e', 'txt'], ['--and', 'a']):
+            if '/' not in regex or '-p' in more:
+                yield 'regex', '.', [*more, '--', regex]
+    for glob in GLOBS:
+        for more in (['-g', '-p'], ['-g', '-i', '-p'], ['-g', '-s', '-u', '-p']) + (() if '/' in glob else (['-g'], ['-g', '-u'])):
+            yield 'glob', '.', [*more, glob]
+    for size in SIZES:
+        yield 'size', '.', ['-u', '-S', size]
+        yield 'size', '.', ['-u', f'--size={size}', '-L']
+        yield 'size', '.', ['-u', '-S', size, '-S', '-3ki']
+    for when in TIMES:
+        yield 'time', '.', ['-u', '--changed-within', when, '.', 'times']
+        yield 'time', '.', ['-u', f'--changed-before={when}', '.', 'times']
+        yield 'time', '.', ['-u', '--older', when, '--newer', '@5', '.', 'times']
+    for args in OTHERS:
+        yield 'options', '.', args
+
+
+def bad_cases():
+    yield from (['--', x] for x in BAD_REGEXES)
+    yield from (['-g', '--', x] for x in BAD_GLOBS)
+    yield from (['-S', x] for x in BAD_SIZES)
+    yield from (['--changed-within', x] for x in BAD_TIMES)
+    yield from BAD_COMMAND_LINES
+
+
+def zone_suite(agree, base):
+    """Dates are local time: compare where fd draws the line among files half an hour apart."""
+    place = base / 'zones'
+    place.mkdir()
+    marks = [place / f'{half:+}' for half in range(-32, 33)]
+    for mark in marks:
+        mark.touch()
+    passed = 0
+    for date in ZONE_DATES:
+        shown = datetime.datetime.fromisoformat(date).replace(tzinfo=datetime.timezone.utc).timestamp()
+        for half, mark in enumerate(marks, -32):
+            os.utime(mark, (shown + half * 1800 + 7,) * 2)
+        for zone in ZONES:
+            agree(f'TZ={zone}', place, ['--changed-within', date], {} if zone is None else {'TZ': zone})
+            passed += 1
+    # Whole days end at the same time of day as now, whether or not clocks have changed since.
+    now = time.time()
+    for days, span in ((30, '30 days'), (91, '13weeks'), (182, '26w'), (366, '366d')):
+        for half, mark in enumerate(marks, -32):
+            os.utime(mark, (now - days * 86400 + half * 1800 + 700,) * 2)
+        for zone in ZONES:
+            agree(f'TZ={zone}', place, ['--changed-within', span], {} if zone is None else {'TZ': zone})
+            passed += 1
+    return passed
+
+
+def version_of(ref_fd):
+    text = subprocess.run([str(ref_fd), '--version'], capture_output=True, text=True).stdout
+    return tuple(int(x) for x in re.findall(r'\d+', text)[:3])
+
+
+def run_option_suite(candidate, ref_fd, base):
+    """Compare stdout and exit status on a tree of awkward cases; returns how many agreed."""
+    work = base / 'up' / 'work'
+    home = base / 'config'
+    work.mkdir(parents=True)
+    build_ignore_fixtures(work, home)
+    build_filter_fixtures(work)
+    env = make_env(home)
+    passed = 0
+
+    def agree(label, place, args, more={}):
+        ref = run_tool(ref_fd, args, work / place, {**env, **more})
+        cand = run_tool(candidate, args, work / place, {**env, **more})
+        where = f'{label}: {args!r} in {place}'
+        if (cand.returncode, bool(cand.stderr)) != (ref.returncode, bool(ref.stderr)):
+            raise AssertionError(f'{where}: expected rc={ref.returncode}, err={ref.stderr!r}; got rc={cand.returncode}, err={cand.stderr!r}')
+        end = b'\0' if b'\0' in ref.stdout else b'\n'
+        if sorted(cand.stdout.split(end)) != sorted(ref.stdout.split(end)):
+            missing = set(ref.stdout.split(end)) - set(cand.stdout.split(end))
+            extra = set(cand.stdout.split(end)) - set(ref.stdout.split(end))
+            raise AssertionError(f'{where}: missing={sorted(missing)[:8]!r} extra={sorted(extra)[:8]!r}')
+        return ref
+
+    # Text that is not UTF-8 is an error, except in paths.
+    for args in (['a?'], ['-F', '?'], ['-g', '?a'], ['--and', '?', 'a'], ['-e', '?'], ['-ea?'], ['--extension=?'], ['-E', '?'], ['--exclude=?'],
+                 ['--ignore-contain', '?'], ['-e', '?', '--help'], ['-t', '?'], ['--changed-within', '?'], ['--path-separator', '?', 'a'],
+                 ['.', '?'], ['a', 'sub', '?'], ['--search-path', '?'], ['--base-directory', '?'], ['--ignore-file', '?'], ['-?'], ['--?'], ['--', '?'], ['-e', '\u65e5?']):
+        agree('not UTF-8', '.', [a.replace('?', '\udcff') for a in args])
+        passed += 1
+
+    for label, place, args in option_cases():
+        agree(label, place, args)
+        passed += 1
+    for args in bad_cases():
+        ref = agree('bad command line', '.', args)
+        if ref.returncode == 0:
+            raise RuntimeError(f'reference fd accepts {args!r}')
+        passed += 1
+    if version_of(ref_fd) >= (10, 5, 2):
+        for args in SINCE_10_5_2:
+            agree('fd 10.5.2', '.', args)
+            passed += 1
+    else:
+        print(f'test_ffd: skipped {len(SINCE_10_5_2)} checks of what fd 10.5.2 added; {ref_fd} is older')
+
+    # An ignore file that can only be read once.
+    ends = [subprocess.run([str(x), '-u', '--ignore-file', '/dev/stdin'], cwd=work, env=env, input=b'*.txt\nsub\n', capture_output=True, timeout=30) for x in (ref_fd, candidate)]
+    if (ends[0].returncode, sorted(ends[0].stdout.split(b'\n'))) != (ends[1].returncode, sorted(ends[1].stdout.split(b'\n'))):
+        raise AssertionError('--ignore-file /dev/stdin: another list than that of fd')
+    passed += 1
+
+    passed += zone_suite(agree, base)
+    passed += case_suite(agree, work)
+
+    # Output that cannot be written: a full disk is an error, a closed descriptor is not.
+    if os.path.exists('/dev/full'):
+        for args in ([], ['-1'], ['-u', '.', 'many'], ['-q'], ['nothing_here']):
+            for redirect in ('> /dev/full', '>&-'):
+                codes = [subprocess.run(['sh', '-c', f'exec "$0" "$@" {redirect}', str(tool), *args], cwd=work, env=env, stderr=subprocess.DEVNULL).returncode
+                         for tool in (ref_fd, candidate)]
+                if codes[0] != codes[1]:
+                    raise AssertionError(f'{args!r} {redirect}: expected rc={codes[0]}, got rc={codes[1]}')
+                passed += 1
+
+    # Search paths are looked at before patterns. The names of files in messages can be read.
+    odd = base / 'odd'
+    odd.mkdir()
+    for name in (b'tab\there', b'new\nline', b'\x01\x1b[1m\x7f', 'soft\u00adhy\u200bphen\ufeff'.encode(), 'caf\u00e9\u202e'.encode(), '\U000e0041'.encode(), b'not\xffutf\xe2\x82', b'plain'):
+        try:
+            os.symlink(name, os.path.join(os.fsencode(odd), name))
+        except OSError:
+            pass    # macOS only allows names in UTF-8
+    recent = version_of(ref_fd) >= (10, 5, 2)    # before that, some messages read differently
+    checks = [(work, ['^\\.', 'missing']), (work, ['^\\.', 'missing', 'sub']), (work, ['(', 'missing']), (work, ['a/b', 'missing'])]
+    newer = [(odd, ['-L', '-u']), (odd, ['-L', '-u', '.', str(odd)])] + [(work, ['--ignore-file', x, '-d1']) for x in ('missing', 'sizes', 'sizes/', 'links/self', 'sizes/s1/x')]
+    for place, args in checks + (newer if recent else []):
+        ends = [run_tool(x, [*args, '--show-errors'], place, env) for x in (ref_fd, candidate)]
+        ref, cand = [(x.returncode, x.stdout, sorted(x.stderr.splitlines()) if recent else x.stderr.count(b'[fd error]')) for x in ends]
+        if ref != cand:
+            raise AssertionError(f'messages of {args!r}: expected {ref!r}, got {cand!r}')
+        passed += 1
+
+    # Up to 1000 results come out sorted, in the same order, however long the search takes.
+    for args in ([], ['-u', '-E', 'm*', '-E', 'case*'], ['-a', '-E', 'm*', '-E', 'case*'], ['-u', '.', 'order', 'sizes'], ['-0', '-u', '.', 'order'], ['-u', '-d', '3', '-E', 'm*', '-E', 'case*', '--', '.', '..', './odd', '-dd', ',dir', '.-dir', '..dir', '../work/odd'],
+                 ['-u', '.', './././order', 'order/../sizes/.', './/..//work/./odd/', 'dirs/./', '././none', './stars//.'], ['-u', '.', '/etc/../bin/./', './order', '//bin/.//', '-d1', '-E', 'm*']):
+        wait = ['--max-buffer-time', '100000', *args]
+        ref = run_tool(ref_fd, wait, work, env)
+        cand = run_tool(candidate, wait, work, env)
+        if ref.stdout.count(b'\n') < 1000 and cand.stdout != ref.stdout:
+            raise AssertionError(f'order of {args!r}: expected={ref.stdout!r}\ngot     ={cand.stdout!r}')
+        passed += 1
+    return passed
+
+
+def build_thread_tree(top, seed, count):
+    """A tree of about `count` directories with ignore files, links, loops and odd names all over it."""
+    draw = random.Random(seed)
+    names = ['a', 'b', 'go', 'src', 'build', 'target', 'x.go', 'lib.rs', '.hid', 'node_modules', 'caf\u00e9', 'A b', '-dash', 't.TXT', 'log', 'z~', '.git', '.cfg',
+             'm.c', 'n1', 'n2', 'n3', 'deep', 'doc.md', 'n.\u00c9T\u00c9', 'n.\u00e9t\u00e9', 'k.K', 'k.\u212a', 's.SS', 's.\u017fs', 'long' * 40, 'end.']
+    rules = ['*.go', 'build', '/target', 'target/', '!lib.rs', 'src/', '**/log', 'a/b', '*.rs', '!*.go', 'log*', 'n[12]', '!n1', '/a', 'deep/**', '*~', '.hid', 'doc.md', '!build/']
+    left = [count]
+    longest = os.pathconf(top, 'PC_PATH_MAX') - 200    # of a path with room for a name in it
+
+    def some_rules():
+        return ''.join(draw.choice(rules) + '\n' for _ in range(draw.randint(1, 3)))
+
+    def fill(place, depth):
+        chosen = draw.sample(names, draw.randint(2, 14 if depth < 4 else 7)) + [f'f{draw.randint(0, 99)}' for _ in range(draw.randint(0, 5))]
+        for name in dict.fromkeys(chosen):
+            path = place / name
+            kind = draw.random()
+            if os.path.lexists(path):
+                continue    # where file names that only differ in case are the same
+            if name == '.git':
+                (path / 'info').mkdir(parents=True)
+                (path / 'info' / 'exclude').write_text(some_rules())
+            elif kind < .5 and left[0] > 0 and depth < 14 and len(os.fsencode(path)) < longest:
+                left[0] -= 1
+                path.mkdir()
+                fill(path, depth + 1)
+            elif kind < .57:
+                path.symlink_to(draw.choice(['..', '.', 'missing', '../..', 'a', 'log']))
+            else:
+                path.write_text('x' * draw.choice([0, 0, 1, 2000]))
+                if draw.random() < .1:
+                    path.chmod(0o755)
+        for name in ('.gitignore', '.ignore', '.fdignore'):
+            if draw.random() < .1:
+                (place / name).write_text(some_rules())
+
+    for number in range(10000):
+        if left[0] <= 0:
+            break
+        place = top / f'top{number}'
+        place.mkdir()
+        left[0] -= 1
+        fill(place, 1)
+
+
+# Where a search begins, for a user who may not look into y and w/shut, nor read the file `ignore`.
+ROOT_CASES = [
+    ['.', 'y'], ['.', 'y/'], ['.', './y//'], ['.', 'y/.'], ['.', 'ly/'], ['-a', '.', 'y/'], ['-C', 'y'], ['-C', 'y', '.', '.'], ['-C', 'y', '.', './', '../y/'],
+    ['-C', 'w/shut'], ['-C', 'nope'], ['-C', 'y/a'], ['-L'], ['-L', '.', '.'], ['-L', '.', 'w'], ['-L', '.', 'w/'], ['-L', '.', './w//'], ['-L', '-a', '.', 'w/'],
+    ['-L', '-C', 'w'], ['-L', '-C', 'w/', '.', '../w/'], ['--ignore-file', 'ignore'], ['--ignore-file', 'y'], ['--ignore-file', 'w/shut/x', '--ignore-file', 'nope'],
+]
+
+
+def thread_suite(candidate, ref_fd, base):
+    """Compare lines, messages and exit code of every thread count with fd -j1; returns how many agreed."""
+    home = base / 'nothing'
+    home.mkdir(parents=True)
+    env = make_env(home)
+    recent = version_of(ref_fd) >= (10, 5, 2)
+    passed = 0
+
+    def run(binary, args, place, **more):
+        done = subprocess.run([str(binary), *args], cwd=place, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, **more)
+        end = b'\0' if b'\0' in done.stdout else b'\n'
+        return done.returncode, done.stdout.split(end), sorted(done.stderr.splitlines())
+
+    def check(args, place, counts=THREADS, wants={}, **more):
+        nonlocal passed
+        wait = [*args, '--max-buffer-time', '100000', '--show-errors']
+        status, lines, messages = run(ref_fd, ['-j1', *wait], place, **wants)
+        few = len(lines) <= 1001
+        for count in counts:
+            got = run(candidate, [*count, *wait], place, **more)
+            where = f'threads: {count + args!r} in {place.name}'
+            if got[0] != status or got[2] != messages:
+                raise AssertionError(f'{where}: expected rc={status}, err={messages[:6]!r}; got rc={got[0]}, err={got[2][:6]!r}')
+            if sorted(got[1]) != sorted(lines):
+                raise AssertionError(f'{where}: missing={sorted(set(lines) - set(got[1]))[:8]!r} extra={sorted(set(got[1]) - set(lines))[:8]!r}')
+            # Up to 1000 results come out sorted. One thread finds things in the order of fd -j1.
+            if (few or recent and count == ['-j1']) and got[1] != lines:
+                raise AssertionError(f'{where}: another order')
+            passed += 1
+        return lines
+
+    # Links to `..` lead at most two directories up, which is still inside of `base`.
+    place = base / 'threads' / 'one' / 'work'
+    place.mkdir(parents=True)
+    build_thread_tree(place, 5, 700)
+    for name in ('a', 'b', 'src'):
+        (place / name).mkdir()
+        build_thread_tree(place / name, name, 40)
+    for args in THREAD_CASES:
+        check(args, place)
+
+    # Exactly as many results as were asked for, all of them different.
+    every = {x: set(run(ref_fd, x, place)[1]) for x in (('-u',), ('-e', 'go'))}
+    for args, found in every.items():
+        for most in (1, 2, 7, 999, 1000, 1001, 1500, 100000):
+            for count in THREADS:
+                status, lines, messages = run(candidate, [*count, *args, '--max-results', str(most)], place)
+                if status or messages or len(lines) != min(most + 1, len(found)) or len(set(lines)) != len(lines) or not set(lines) <= found:
+                    raise AssertionError(f'threads: {count + [*args]!r} --max-results {most}: rc={status}, {len(lines) - 1} lines of {len(found) - 1}, err={messages!r}')
+                passed += 1
+
+    # Names that end in what a pattern asks for, or in almost that, with and without ignore rules.
+    signs = ('a', 'b', 'B', '.', '_', '1', ' ', '\u00e9', '\u017f', 'k')
+    names = {x + y for x in ('', *signs) for y in signs} | {x + y for x in ('a.b', '.b1', 'ab_a', 'ba.a.b', 'k\u00e9.a', 'aaaaaaaa') for y in signs}
+    for place in (base / 'ends', base / 'ends-rules'):
+        for name in names - {'.', '..'}:
+            write(place / name)
+        for name in (b'a\xff', b'\xffb', b'a\xc3', b'ab\xa9'):
+            try:
+                open(os.path.join(os.fsencode(place), name), 'wb').close()
+            except OSError:
+                pass
+    (base / 'ends-rules' / '.git').mkdir()
+    (base / 'ends-rules' / '.gitignore').write_text('*_\n')
+    for args in (['a$'], ['^a$'], ['a.b$'], ['a\\.b$'], ['\\.(a|b1?)$'], ['(a|b)$'], ['a*$'], ['a+$'], ['^a+$'], ['a?b?$'], ['.$'], ['..$'], ['^.$'], ['^..$'], ['[^a]$'],
+                 ['[ab]$'], ['[^a-z]$'], ['\\w$'], ['\\W$'], ['\\d$'], ['\\ba$'], ['a\\b$'], ['\\Ba$'], ['a\\b'], ['\u00e9$'], ['(?i)\u00c9$'], ['(?i)s$'], ['(?i)K$'], ['a$|b'],
+                 ['a$|b$'], ['(a$)|(^b$)'], ['a(?m:$)'], ['(?m)a$'], ['a\\z'], ['(^|a)b$'], ['$'], ['^$'], ['a$b'], ['a$b*'], ['(a|b$)'], ['a{2}$'], ['(ab){0,2}$'], ['b.{3}$'], ['a[.]b.$'],
+                 ['-s', 'B$'], ['-i', 'b$'], ['a$', '--and', '^a'], ['-g', '*a'], ['-g', 'a'], ['-g', '?a'], ['-g', '*.b'], ['-g', '*.b?'], ['-g', '*[ab]'], ['-g', '*[!ab]'],
+                 ['-g', '*.{a,b}'], ['-g', '{a,*b}'], ['-g', '*'], ['-g', '**'], ['-g', 'a*'], ['-g', '*\u00e9'], ['--exact', 'ab'], ['-F', 'b'], ['.'], ['..'], ['b'], ['^b'], ['b.']):
+        for name in ('ends', 'ends-rules'):
+            check([*args, *(['-H'] if name == 'ends-rules' else ['-u'])], base / name, counts=(['-j1'], ['-j4']))
+
+    # More directories in one than are given away at a time, below rules that are read after threads
+    # were started, and some with rules of their own.
+    place = base / 'wide'
+    wide = place / 'first' / 'second' / 'wide'
+    wide.mkdir(parents=True)
+    (place / '.git').mkdir()
+    (wide / '.gitignore').write_text('*.log\nskip*\n')
+    for number in range(100):
+        (place / f'x{number}' / 'y').mkdir(parents=True)
+    for number in range(9000):
+        one = wide / f'directory{number}'
+        one.mkdir()
+        if number % 7 == 0:
+            (one / 'a.log').touch()
+        if number % 90 == 0:
+            (one / '.gitignore').write_text('b\n!a.log\n')
+            for name in ('b', 'skipped', 'kept'):
+                (one / name / 'in').mkdir(parents=True)
+    for args in ([], ['-u'], ['-L', '-e', 'log', '--no-require-git']):
+        check(args, place)
+
+    # No thread does most of the work when all the directories are in one.
+    place = base / 'flat'
+    place.mkdir()
+    for number in range(30000):
+        os.mkdir(place / f'a_directory_among_many_{number}')
+    log = base / 'calls'
+    follow = ['strace', '-f', '-qq', '-e', 'trace=openat', '-o', str(log), str(candidate), '-u']
+    if shutil.which('strace') and subprocess.run([*follow, '-j1', '-d1'], cwd=place, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        for _ in range(3):  # a thread that gets no processor for a while opens few of them, so look again
+            subprocess.run([*follow, '-j4'], cwd=place, env=env, stdout=subprocess.DEVNULL, check=True, timeout=120)
+            opened = {}
+            for line in log.read_text(errors='replace').splitlines():
+                if 'a_directory_among' in line:
+                    opened[line.split()[0]] = opened.get(line.split()[0], 0) + 1
+            if sum(opened.values()) != 30000 or max(opened.values()) <= 24000:
+                break
+        if sum(opened.values()) != 30000 or max(opened.values()) > 24000:
+            raise AssertionError(f'threads: 30000 directories in one, opened by each of 4 threads: {sorted(opened.values())}')
+        passed += 1
+
+        # Few directories are open at a time, however deep the tree is and however many have nothing to print.
+        for depth in range(60):
+            (base / 'deep' / '/'.join(['d'] * depth) / 'e' / 'in').mkdir(parents=True)
+            (base / 'many' / f'd{depth}' / 'in').mkdir(parents=True)
+        for place in ('deep', 'many'):
+            for args in (['-j1', '-u'], ['-j1', '-u', '-t', 'l'], ['-j1', 'n'], ['-j4', '-u', '-t', 'f']):
+                subprocess.run([*follow[:-1], *args], cwd=base / place, env=env, stdout=subprocess.DEVNULL, check=True, timeout=120)
+                highest = max(int(line.rsplit('= ', 1)[1]) for line in log.read_text(errors='replace').splitlines() if line[-1:].isdigit())
+                if highest > 40:
+                    raise AssertionError(f'open directories: {args} in {place} came to descriptor {highest}')
+                passed += 1
+
+        # A directory that can be opened but not read is not passed over in silence.
+        broken = ['strace', '-f', '-qq', '-e', 'trace=getdents64', '-o', str(log), '-e', 'inject=getdents64:error=EIO:when=3+4']
+        both = [subprocess.run([*broken, str(x), '-j1', '-u', '--show-errors'], cwd=base / 'threads' / 'one' / 'work', env=env, capture_output=True, timeout=120)
+                for x in (ref_fd, candidate)]
+        if not both[0].stderr or sorted(both[0].stderr.splitlines()) != sorted(both[1].stderr.splitlines()):
+            raise AssertionError(f'unreadable directories: expected {both[0].stderr[:300]!r}, got {both[1].stderr[:300]!r}')
+        many = subprocess.run([*broken, str(candidate), '-j4', '-u', '--show-errors'], cwd=base / 'threads' / 'one' / 'work', env=env, capture_output=True, timeout=120)
+        if many.returncode or b'Input/output error (os error 5)' not in many.stderr:
+            raise AssertionError(f'unreadable directories, 4 threads: rc={many.returncode}, err={many.stderr[:300]!r}')
+        passed += 2
+
+    # Threads take address space. A search that finds too little of it says so, like fd, and what
+    # says that it succeeded is complete.
+    place = base / 'threads' / 'one' / 'work'
+    if platform.system() == 'Linux':
+        want = run(ref_fd, ['-j1', '-u'], place)[1]
+        for megabytes in (20, 30, 40, 50, 60, 80, 100, 150, 400):
+            for count in THREADS:
+                limit = (megabytes << 20,) * 2
+                status, lines, messages = run(candidate, [*count, '-u'], place, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, limit))
+                if sorted(lines) != sorted(want) if status == 0 else not messages or megabytes == 400:
+                    raise AssertionError(f'threads: {count!r} in {megabytes} MB: rc={status}, {len(lines)} of {len(want)} lines, err={messages[:6]!r}')
+                passed += 1
+
+    # Few descriptors: deep down there are more directories open than that. To find out whether a
+    # directory is empty takes one more than to read the one it is in.
+    place = base / 'descriptors'
+    place.mkdir()
+    for branch in range(12):
+        os.makedirs(place / f'b{branch}' / 'x' / '/'.join(f'd{depth}' for depth in range(40)))
+        for depth in range(0, 40, 3):
+            for more in ('p', 'q'):
+                (place / f'b{branch}' / 'x' / '/'.join(f'd{k}' for k in range(depth)) / more).mkdir()
+    for limit in (4, 5, 6, 9, 16, 40):
+        for args in (['-u'], [], *([['-u', '-t', 'e']] if limit > 4 else [])):
+            check(args, place, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit)))
+
+    # Paths that are too long for the system, and messages that a pipe does not keep together.
+    place = base / 'long'
+    place.mkdir()
+    for branch in range(40):
+        (place / f'b{branch}').mkdir()
+        (place / f'b{branch}' / 'file').touch()
+    for chain in 'wxyz':
+        where = os.open(place, os.O_RDONLY)
+        for depth in range(24):
+            name = f'{chain}{depth:02}' + 'n' * 200
+            os.mkdir(name, dir_fd=where)
+            os.close(os.open(f'file{chain}', os.O_WRONLY | os.O_CREAT, dir_fd=where))
+            below = os.open(name, os.O_RDONLY, dir_fd=where)
+            os.close(where)
+            where = below
+            for link in range(6 if depth else 0):
+                os.symlink('..', f'up{link}', dir_fd=where)
+        os.close(where)
+    for args in (['-u'], ['file'], ['-u', '-t', 'e'], ['-a', '-u'], ['-L', '-u'], ['-L', '-a', '-t', 'd', '-u']):
+        check(args, place)
+
+    # Directories that cannot be read or searched. Nothing is closed to root, so be someone else.
+    place = base / 'closed'
+    place.mkdir()
+    build_thread_tree(place, 11, 300)
+    dirs = sorted(Path(x) for x, _, _ in os.walk(place) if Path(x) != place)
+    shut = [x for k, x in enumerate(dirs) if k % 9 == 4 and '.git' not in x.parts]
+    someone = {}
+    binaries = {}
+    if os.geteuid() == 0:
+        someone = {'user': 65534, 'group': 65534, 'extra_groups': []}
+        base.chmod(0o755)
+        base.parent.chmod(0o755)
+        for path in (place, *dirs):
+            shutil.chown(path, 65534, 65534)
+        for name, path in (('ref', ref_fd), ('cand', candidate)):
+            binaries[path] = shutil.copy(path, base / name)
+            os.chmod(binaries[path], 0o755)
+    try:
+        for k, path in reversed(list(enumerate(shut))):
+            path.chmod((0, 0o444, 0o111)[k % 3])
+        plain = run
+        run = lambda binary, args, where, **more: plain(binaries.get(binary, binary), args, where, **more)
+        for args in (['-u'], [], ['-L', '-u'], ['-t', 'e', '-u'], ['-S', '+1b', '-u'], ['--one-file-system', '-u'], ['-a', '-u'], ['.', 'top0', './top1', '-u']):
+            check(args, place, wants=someone, **someone)
+        # The same for the places a search begins in, which messages name as they were given.
+        place = base / 'roots'
+        for path in ('w/x/z', 'w/shut', 'y'):
+            (place / path).mkdir(parents=True)
+        for name, target in (('w/x/up', '..'), ('w/x/z/top', '../..'), ('w/x/z/out', '../../..'), ('ly', 'y')):
+            os.symlink(target, place / name)
+        for path in (place / 'y/a', place / 'ignore'):
+            write(path, 'w\n')
+        if someone:
+            for path in [Path(x) / name for x, below, files in os.walk(place) for name in below + files] + [place]:
+                os.chown(path, 65534, 65534, follow_symlinks=False)
+        shut += [place / 'w/shut', place / 'y', place / 'ignore']
+        for path, mode in zip(shut[-3:], (0o111, 0o311, 0)):
+            path.chmod(mode)
+        for args in ROOT_CASES if recent else ():
+            check(args, place, counts=(['-j1'], ['-j4']), wants=someone, **someone)
+        # Whether this user may run a file or search a directory: more bits than those of the mode decide.
+        place = base / 'access'
+        for number, mode in enumerate((0o100, 0o010, 0o001, 0o111, 0o500, 0o600, 0o644) * 2):
+            write(place / f'file{number}-{mode:o}', 'x' * (number % 3))
+            (place / f'dir{number}-{mode:o}').mkdir()
+            os.symlink(f'file{number}-{mode:o}', place / f'link{number}')
+            for path in (place / f'file{number}-{mode:o}', place / f'dir{number}-{mode:o}'):
+                if someone:
+                    os.chown(path, 65534 if number < 7 else 0, 65534)
+                path.chmod(mode)
+                shut.append(path)
+        os.symlink('missing', place / 'link')
+        for args in (['x'], ['x', 'd'], ['x', 'l'], ['x', 'e'], ['x', 'e', 'd', 'l'], ['x', '-S-1b'], ['x', '--changed-within=1d'], ['x', '-L'], ['x', 'd', 'l', '-L']):
+            check(['-u', *(f'-t{x}' if len(x) == 1 else x for x in args)], place, counts=(['-j1'], ['-j4']), wants=someone, **someone)
+    finally:
+        for path in shut:
+            path.chmod(0o755)
+    run = plain
+
+    # A current directory that was deleted in the meantime.
+    for args in ([], ['.', '.'], ['.', './', str(base / 'roots/y')], ['-a'], ['-C', '.'], ['-C', 'x/..'], ['-C', str(base / 'roots/w')], ['.', '../roots/w']) if recent else ():
+        gone = base / 'gone'
+        ends = []
+        for binary in (ref_fd, candidate):
+            gone.mkdir()
+            ends.append(run(binary, args, gone, preexec_fn=lambda: os.rmdir(gone)))
+        if ends[0] != ends[1]:
+            raise AssertionError(f'deleted directory: {args!r}: expected={ends[0]!r} got={ends[1]!r}')
+        passed += 1
+
+    # Output that cannot be written, or that nobody wants. In the second place there is enough of it
+    # for a message, but not from each thread.
+    place = base / 'threads' / 'one' / 'work'
+    small = base / 'small'
+    for number in range(300):
+        write(small / f'a{number % 30}' / f'dir{number}' / 'file')
+        for more in range(3):
+            write(small / f'a{number % 30}' / f'dir{number}' / f'file{more}')
+    # A reader that is slow to begin: the threads end while one of them is still writing.
+    lines = run(ref_fd, ['-u'], small)[1]
+    for count in THREADS * 6:
+        reader, writer = os.pipe()
+        os.set_blocking(writer, False)
+        filler = 0
+        try:
+            while True:
+                filler += os.write(writer, b'x' * 4096)
+        except BlockingIOError:
+            os.set_blocking(writer, True)
+        proc = subprocess.Popen([str(candidate), *count, '-u'], cwd=small, env=env, stdin=subprocess.DEVNULL, stdout=writer)
+        os.close(writer)
+        time.sleep(0.05)
+        with os.fdopen(reader, 'rb') as pipe:
+            got = pipe.read()[filler:].split(b'\n')
+        if proc.wait(timeout=60) != 0 or sorted(got) != sorted(lines):
+            raise AssertionError(f'threads: {count!r} with a slow reader: rc={proc.returncode}, {len(got)} of {len(lines)} lines')
+        passed += 1
+    if os.path.exists('/dev/full'):
+        # No file is in the first directories, so all of them are found by threads.
+        for count, where in [(x, place) for x in THREADS] + [(x, small) for x in THREADS * 6] + [([*x, 'file'], small) for x in THREADS * 3]:
+            with open('/dev/full', 'wb') as full:
+                done = subprocess.run([str(candidate), *count, '-u'], cwd=where, env=env, stdin=subprocess.DEVNULL, stdout=full, stderr=subprocess.PIPE, timeout=60)
+            if done.returncode != 1 or done.stderr.count(b'\n') != 1 or not done.stderr.startswith(b'[fd error]: Could not write to output'):
+                raise AssertionError(f'threads: {count!r} to /dev/full in {where.name}: rc={done.returncode}, err={done.stderr!r}')
+            passed += 1
+    for count in THREADS:
+        ends = [subprocess.run([str(x), *count, '-u'], cwd=place, env=env, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60, preexec_fn=lambda: os.close(1))
+                for x in (ref_fd, candidate)]
+        if (ends[0].returncode, ends[0].stderr) != (ends[1].returncode, ends[1].stderr):
+            raise AssertionError(f'threads: {count!r} without stdout: rc={ends[1].returncode}, err={ends[1].stderr!r}')
+        passed += 1
+    return passed
+
+
 def sorted_lines(data, label):
     if data and not data.endswith(b'\n'):
         raise AssertionError(f'{label}: stdout missing trailing newline: {data[-64:]!r}')
     return sorted(data.splitlines(keepends=True))
 
 
-def run_suite(candidate):
-    ref_fd = find_ref_fd()
+def run_suite(candidate, ref_fd):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         work = root / 'work'
@@ -177,14 +940,21 @@ def run_suite(candidate):
                 raise AssertionError(f'{label}: expected empty stdout on error, got {cand.stdout!r}')
             passed += 1
 
+    with tempfile.TemporaryDirectory() as tmp:
+        passed += run_option_suite(candidate, ref_fd, Path(tmp).resolve())
+
+    with tempfile.TemporaryDirectory() as tmp:
+        passed += thread_suite(candidate, ref_fd, Path(tmp).resolve() / 'base')
+
     print(f'test_ffd: {passed}/{passed} checks passed for {candidate}')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate', help='Path or name of candidate fd/ffd binary')
+    parser.add_argument('--reference', help="fd to compare with instead of the host's")
     args = parser.parse_args()
-    run_suite(resolve_bin(args.candidate))
+    run_suite(resolve_bin(args.candidate), resolve_bin(args.reference) if args.reference else find_ref_fd())
 
 
 if __name__ == '__main__':

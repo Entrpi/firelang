@@ -12,6 +12,8 @@ import Lean.Util.CollectAxioms
 --     simultaneous self-tail swap)
 --   * bootstrap/loop.fire (pinned-slice base-add CSE preservation across value-if
 --     when cell(189) - 1 < r)
+--   * both passes (a register is reused only when no later read lives in it, and
+--     the saturating decrement of xloop.fire)
 --
 -- Scope: model-level proofs of the mathematical invariants and failure
 -- counterexamples. They do NOT prove end-to-end machine-code refinement of
@@ -658,6 +660,68 @@ theorem baseAddCse_hGeR_stale_unsound :
   refine ⟨by decide, by simp [CseValid, writeReg], by decide, by decide, ?_⟩
   simp [CseValid, runSteps, writeReg]
 
+/-! ## 5. A Home Is Reused by Register, Not by Name (`aQ` in both passes) -/
+
+/-- Where each variable lives. `let y := x` and a coalesced `if` give two
+    variables the same register. -/
+abbrev Homes := Var → Reg
+
+def readVars (homes : Homes) (rf : RegFile) (vars : List Var) : List Nat :=
+  vars.map fun v => rf (homes v)
+
+/-- Soundness 5: register `r` may be overwritten when no variable that is read
+    later lives in it. Every later read then sees the value it saw before. -/
+theorem overwriteHome_sound (homes : Homes) (rf : RegFile) (r : Reg) (value : Nat)
+    (later : List Var) (h : ∀ v, v ∈ later → homes v ≠ r) :
+    readVars homes (writeReg rf r value) later = readVars homes rf later := by
+  unfold readVars
+  apply List.map_congr_left
+  intro v hv
+  exact writeReg_ne rf r (homes v) value (h v hv)
+
+/-- Negative Counterexample 5: variable 0 is not read again, but its copy,
+    variable 1, is. Asking about the name lets the write destroy the copy. -/
+theorem overwriteHome_liveCopy_unsound :
+    let homes : Homes := fun _ => 8
+    let rf := writeReg (fun _ => 0) 8 10
+    let later : List Var := [1]
+    0 ∉ later ∧ homes 1 = homes 0 ∧
+      readVars homes rf later = [10] ∧
+      readVars homes (writeReg rf (homes 0) 11) later = [11] := by
+  decide
+
+/-! ## 6. `if x = 0 then 0 else x - 1` Without a Branch (`xlSatDec`) -/
+
+/-- `sub $1, r` followed by `adc $0, r`: the borrow of the subtraction, which is
+    set exactly for `x = 0`, is added back. -/
+def subAdc (x : BitVec 64) : BitVec 64 :=
+  (x - 1) + (if x.toNat < 1 then 1 else 0)
+
+/-- Soundness 6: the pair computes the saturating decrement for every word. -/
+theorem satDec_subAdc_sound (x : BitVec 64) :
+    subAdc x = if x = 0 then 0 else x - 1 := by
+  unfold subAdc
+  by_cases h : x = 0
+  · subst h; decide
+  · have hn : ¬ x.toNat < 1 := by
+      intro hlt
+      exact h (BitVec.eq_of_toNat_eq (by simpa using Nat.lt_one_iff.mp hlt))
+    split
+    · contradiction
+    · exact BitVec.add_zero _
+
+/-- `test x, x; sub $1, r; cmove x, r` with `r = x`: the move is meant to keep
+    `x = 0`, but it sees the flags of the subtraction, not those of the test. -/
+def testSubCmove (x : BitVec 64) : BitVec 64 :=
+  if x - 1 = 0 then x else x - 1
+
+/-- Negative Counterexample 6: with the flags of the subtraction, 0 becomes
+    2^64 - 1 and 1 stays 1. Both must give 0. -/
+theorem satDec_testSubCmove_unsound :
+    testSubCmove 0 = BitVec.ofNat 64 (2 ^ 64 - 1) ∧ testSubCmove 1 = 1 ∧
+      subAdc 0 = 0 ∧ subAdc 1 = 0 := by
+  decide
+
 /-! ## Axiom Audit -/
 
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
@@ -688,7 +752,11 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``aliasedHome_clobber_unsound,
     ``baseAddCse_preserve_across_if_sound,
     ``baseAddCse_invalidate_on_write_sound,
-    ``baseAddCse_hGeR_stale_unsound
+    ``baseAddCse_hGeR_stale_unsound,
+    ``overwriteHome_sound,
+    ``overwriteHome_liveCopy_unsound,
+    ``satDec_subAdc_sound,
+    ``satDec_testSubCmove_unsound
   ]
   for name in thms do
     let some (.thmInfo _) := (← Lean.getEnv).find? name | throwError "missing theorem {name}"

@@ -8,7 +8,7 @@ Each script takes a candidate binary path (or command name on `PATH`) on `argv[1
 
 | Script | Reference Tool | Key Covered Semantics |
 |---|---|---|
-| `test_fdu.py` | `/usr/bin/du` (and `gdu` or Python GNU `-b` oracle) | `-s`, `-k`, `-a`, `-c`, `-d N`, `-b` apparent bytes (with dir `st_size`), multi-path args, `<size>\t<path>\n`, hardlink inode dedup, symlinks not followed, missing path exit `> 0` |
+| `test_fdu.py` | `/usr/bin/du` (and `gdu` or Python GNU `-b` oracle) | `-s`, `-k`, `-a`, `-c`, `-d N`, `-b` apparent bytes (regular files and symlinks only, as GNU coreutils >= 9.2), multi-path args, `<size>\t<path>\n`, hardlink inode dedup, symlinks not followed, missing path exit `> 0` |
 | `test_ffd.py` | `fd` | `-H`/`--hidden`, `-I`/`--no-ignore`, `-t f\|d\|l`, `-e ext` (excluding `foo.jpg.bak`), `-F`, `-g`, `-i`/`-s`/smart-case, `-d N`, `-p`, `.gitignore` + negation, regex, exit codes |
 | `test_fgrep.py` | `/usr/bin/grep` | `-F` (1B/3B/12B/32B needles + >64 KiB lines), regex (`-E`/default), `-i`, `-v`, `-w`, `-x`, `-c`, `-l`, `-n`, `-o`, `-q`, `-m N`, `-A/-B/-C`, `-r`, `-e`, `--`, multi-file prefixing, stdin `-`, exit codes `0`/`1`/`2` |
 | `test_fjq.py` | `/usr/bin/jq` | `-r`, `-c`, `-e`, `-s`, `-n`, `-S`, `null` on missing keys / out-of-range array indices (not exit 2), >2.5 MiB pretty mixed-key JSON, NDJSON streams, `\|`, `,`, `select`, `map`, `length`, `keys`, `type`, `has`, `{}`/`[]`, escapes & Unicode surrogates |
@@ -25,6 +25,7 @@ python3 -B bench/dropin/test_fawk.py /usr/bin/awk
 ```
 
 Notes:
+- **Emulators**: `test_fawk.py` gives a program that runs in an emulator more time, and `test_fgrep.py` leaves out one limit of its memory. They see an emulated program by the processor that it is for. Set `FIRE_EMULATED=1` where that does not show it, as for x64 programs that `qemu-x86_64 -cpu qemu64` runs on an x64 host.
 - **macOS `du -b`**: Stock `/usr/bin/du` lacks GNU `-b`. When `candidate` is `/usr/bin/du` itself and `gdu` is absent, `test_fdu.py` logs and skips `-b` cases while enforcing the strict Python GNU-`du -b` oracle (file/symlink/directory `st_size` + `(st_dev, st_ino)` hardlink dedup) for `fdu` and all other candidates.
 - **`fgrep` vs `rg`**: `fgrep` targets POSIX/GNU `grep` semantics (`/usr/bin/grep`). If `/opt/homebrew/bin/rg` is passed to `test_fgrep.py`, grep-only colliding flags (`-E` encoding vs ERE, `-r` replace vs recursive, zero-count `-c`, multi-file `<stdin>` prefix) are explicitly skipped and logged; `fdu`/`fgrep` candidates run 100% of cases with zero skips.
 
@@ -39,11 +40,41 @@ python3 -B bench/dropin/test_realworld_fuzz.py --tools-dir .fire-build/tools --q
 ```
 
 Results on `.fire-build/tools` (0 failures across every run; `2,037` cases/seed in `~17s`, `739` quick in `~7s`):
-- `fjq`: `137 real + 728 fuzz = 865` cases/seed (exact match vs `/usr/bin/jq` on all tracked repo JSON and valid fuzz docs; explicitly checks `fjq`'s strict RFC 8259 rejections on `01`/`-01`/`1.`/`.5`/`NaN`/`Infinity` and fail-fast exit `5` on mid-stream NDJSON/single-doc runtime filter errors, whereas `/usr/bin/jq` accepts those extensions and continues past mid-stream NDJSON errors).
+- `fjq`: `298 real + 736 fuzz = 1034` cases/seed (exact match vs `/usr/bin/jq` on all tracked repo JSON and valid fuzz docs; numbers beyond RFC 8259 such as `01`, `1.`, `.5`, `NaN` and `Infinity` match as well, and after a runtime error both go on with the next input).
 - `fawk`: `31 real + 481 fuzz = 512` cases/seed (exact match vs `/usr/bin/awk`).
 - `fgrep`: `50 real + 100 fuzz = 150` cases/seed (exact match vs `/usr/bin/grep`).
 - `ffd`: `64 real + 180 fuzz = 244` cases/seed (exact match vs `fd -j 1`).
 - `fdu`: `56 real + 210 fuzz = 266` cases/seed (exact match vs `/usr/bin/du` and GNU `du -b` oracle; on cross-directory hardlink trees, non-summary modes assert exact `<size>\t<path>\n` format, directory set, non-hardlink file sizes, single-count hardlink inode dedup, and root `.`/`total` because `readdir` and `fts_read` order differ on which sibling link is credited first).
+
+### Random Searches Against GNU grep (`fuzz_fgrep.py`)
+
+`fuzz_fgrep.py` compares `fgrep` with `/usr/bin/grep` on random expressions and options in short lines, on what `-o` prints, on back-references with loops around them, on hits and line ends around the borders of 64-byte blocks and of reads, on words that stand in most lines among others that are almost the same, on expressions and lines with characters of one to four bytes, some of them broken, in the locale `C.UTF-8`, in which four in ten of the other all-ASCII cases run too, on directory trees, and on files of several megabytes that 1, 2, 4 or 8 threads divide among themselves. Standard output, the exit code and whether there is a message must agree. Case `i` of a seed is always the same. The five differences from GNU grep 3.11 that are known are proved for each case by the rules in the file's docstring, never passed over by the look of a case. A case that fails is made smaller and printed as an entry for `FOUND` in `test_fgrep.py`, which the conformance suite then repeats.
+
+```sh
+python3 -B bench/dropin/fuzz_fgrep.py .fire-build/tools/fgrep                        # 1200 cases of seed 1, about a minute
+python3 -B bench/dropin/fuzz_fgrep.py .fire-build/tools/fgrep --cases 20000 --seed 7
+python3 -B bench/dropin/fuzz_fgrep.py .fire-build/tools/fgrep --kind large --seed 3
+```
+
+### Random Trees for `ffd` and `fdu` (`fuzz_walk.py`)
+
+`fuzz_walk.py` builds random trees (hidden and odd names, links, hard links, ignore files, closed directories) and compares `ffd` with `fd` and `fdu` with GNU `du` on random flags, with one and with several threads and sometimes with few open files allowed. With `-j 1` both sides must print the same bytes; the lines of `fd` with several threads are sorted, since it has no order then. A tree and its commands follow from the seed and the number of the tree. A failing case is made smaller and printed as shell commands.
+
+```sh
+python3 -B bench/dropin/fuzz_walk.py .fire-build/tools/ffd .fire-build/tools/fdu
+python3 -B bench/dropin/fuzz_walk.py .fire-build/tools/ffd --trees 2000 --seed 7 --threads 1,4,8
+```
+
+### Random Programs for `fawk` (`fuzz_fawk.py`)
+
+`fuzz_fawk.py` writes random awk programs with an input for each and compares `fawk` with an awk of the host: `gawk` decides, else `original-awk` (the BSD awk), else `/usr/bin/awk`; the first line of the output says which. Case `I` of seed `S` is always the same one. The docstring has the exact rule for differences that are known between the awks, among them that GNU awk 5.2.1 leaves an infinite field out of `$0` and ends the record with undefined bytes instead (`printf 'a 1e999 b\n' | gawk '{ $2 += 1; print }'`); more than 3 % of these fail the run too. A failing case is made smaller and printed as an entry for `cases` in `test_fawk.py`: when the fault is fixed, put it there.
+
+```sh
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk                         # 4,000 cases, about a minute
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk --cases 50000 --seed 7
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk --kind keys --cases 500 # one kind of programs only
+python3 -B bench/dropin/fuzz_fawk.py .fire-build/tools/fawk --seed 7 --case 4711    # one case again
+```
 
 ## Normalized Benchmark Runner
 
@@ -54,6 +85,8 @@ Results on `.fire-build/tools` (0 failures across every run; `2,037` cases/seed 
 - **Nested tree (`fd` & `du`)**: `.git` + nested `.gitignore` negations, hidden entries, symlinks (file/dir/broken), cross-directory hardlinks, and varied file sizes.
 
 Concurrency defaults to `--threads 1` (single-threaded parity: `rg -j 1`, `fd -j 1`, 1v1 `awk`/`jq`/`du`), and `rg` is always passed `--no-config`.
+
+With several threads, name the size of the tree: an explicit `-j 4` costs `ffd` more time than `-j 1` between about 35 and 200 directories (x64 container under load, `ffd .`, median of 41 rounds, `-j 1` and `-j 4` in ms: 30 directories 1.01 and 1.12, 60: 1.19 and 2.06, 120: 1.49 and 1.90, 240: 2.28 and 2.20, 480: 2.77 and 2.60; `bfd` 0.1.5 for the same trees: 2.04 and 2.46, 2.23 and 2.57, 2.94 and 2.87, 4.19 and 3.22, 4.70 and 3.30); without `-j`, a tree of up to about 200 directories starts no threads.
 
 ```sh
 # Reference baseline smoke check (no candidate binaries required)
@@ -68,7 +101,24 @@ python3 -B bench/dropin/bench_normalized.py --candidate-dir .fire-build/tools --
 
 Passing `--blood-dir DIR` adds `bdu -j N`, `bfd -j N`, `bgrep --no-config -j N` (without `-E`, since ERE is default in `bgrep`/`rg`), `bjq`, and `bawk` with rotated 3-way round ordering; omitting `--blood-dir` preserves the original 2-way Fire vs reference mode. In addition to `du-posix-summary-k`, `du-posix-depth-c`, and `du-apparent-bytes`, the suite includes `du-posix-depth-k-c` (`-k -d 2 -c`) for exact 3-way 1K-block parity across `fdu`, `bdu -j 1`, and `/usr/bin/du`.
 
+`bench/dropin/bench_corpora.py` covers public corpora at real sizes, in two splits that share no file: tune on `--split dev`, publish from `--split held` (`AGENTS.md` Rule 6). The held-out queries are packed in `bench/dropin/held_out.py`, which nobody who tunes the tools may open; one that was seen must be replaced by someone who does no tuning.
+
+Every tool runs with `LC_ALL=C` unless `--locale C.UTF-8` is given, and so do the suites and the random searches above, except for the cases of `test_fgrep.py`, `fuzz_fgrep.py`, `test_fawk.py` and `fuzz_fawk.py` about characters. `fawk` has the output of GNU awk in both. `ffd` and `fjq` work on characters in every locale. `fgrep` works on characters if the name of the locale says UTF-8 (`en_US.UTF-8`, `C.utf8`), whether that locale is installed or not, and on bytes otherwise, also with a locale for Latin-1; GNU grep falls back to `C` if a locale is not installed. Its tables are those of Unicode 15.1, as in glibc 2.39. Bytes that are no character match nothing, and a line that has some is not printed without `-a`; the message that the file is binary takes its place, as with GNU grep. A range like `[а-я]` goes by code point, where GNU grep, depending on the locale, sorts otherwise or reports an invalid collation character. What else is known to differ stands at the top of `test_fgrep.py`.
+
+### Blood's own benchmark
+
+`--split blood` asks what Blood's `blood-dev bench-cli-suite` asks of the five tools that Fire has a counterpart for: 12 workloads on the files of its corpus `cli-suite-corpus-v3`, generated here and checked against the SHA-256s that Blood's tests pin (`bench/dropin/blood_suite.py`).
+
+```sh
+python3 -B bench/dropin/bench_corpora.py fetch --root DIR --splits blood
+python3 -B bench/dropin/bench_corpora.py run --root DIR --split blood --fire-dir DIR --blood-dir DIR
+```
+
+Two differences from Blood's runner: every tool gets the same `-j`, and `rg` and `bgrep` get `--include-zero` in `tree_count`, because `grep -c` names every file it reads. The files are synthetic and uniform, so by `AGENTS.md` Rule 6 they are neither for tuning nor for a headline. Name the split wherever a number from it appears.
+
 ## Held-Out 3-Way Results (Apple Silicon, `--threads 1`, `--seed 20261231`)
+
+> **Historical.** These rows compare the 2026-12-19 tools with Blood releases that have been replaced since (`bgrep 0.1.9`, `bfd 0.1.5`, `bdu 0.1.3`, `bjq 0.1.2` and `bawk 0.1.3` are newer and faster), on generated files so small that much of each time is process start. Do not quote them for the current tools. Results against the current releases come from `bench_corpora.py`, and get published here from one run of its held-out split.
 
 Generated **once** from `.fire-build/tools` (built from frozen `d05db42`, `v0.0.3.7` + Wave 3, after `sh bootstrap/build.sh --seed` produced byte-identical stage 2/3 compiler objects) with **zero tuning or re-runs on `--seed 20261231`** (`AGENTS.md` Rule 6). Raw samples, unrounded medians/mins/maxes, Blood binary metadata, and SHA-256 digests live verbatim in [`results_macos_arm64.json`](results_macos_arm64.json).
 
@@ -119,11 +169,11 @@ Cells show `median (min)` in milliseconds (rounded with Python `:.3f`; ratios `:
 
 `*` Known `bdu 0.1.1` semantic differences recorded verbatim (`eq_blood: false`, zero stdout rewriting):
 - `du-posix-depth-c`: `bdu -j 1 -d 2 -c` defaults to 1K blocks (`blood_stdout_sha256: 0583564ccfb5…`, matching `du-posix-depth-k-c`'s `expected_sha256`) instead of POSIX 512-byte blocks (`dfc9b759fb15…`).
-- `du-apparent-bytes`: `bdu -j 1 -b -s` omits directory `st_size` (`062189df7f54…`) unlike GNU `du -b` / the Python oracle (`b555d41bc6ca…`; `gdu` is absent on this host).
+- `du-apparent-bytes`: **correction.** This row was recorded as a `bdu` difference, but the error was ours. GNU `du -b` has counted only regular files and symlinks since coreutils 9.2 (2023-03-20). `bdu` (`062189df7f54…`) follows that; the Python oracle and `fdu` (`b555d41bc6ca…`) added directory `st_size`, the pre-9.2 behaviour. No GNU `du` was present on this host to catch it. The oracle is fixed, and `test_realworld_fuzz.py` now checks it against the host `du` where that is GNU >= 9.2.
 
 ### Candid Assessment
 
-- **Parity**: Pure Fire matches reference/oracle SHA-256 on **17/17** workloads (`eq_ref: true` on all 16 timed host-reference workloads; oracle-verified on `du-apparent-bytes`) with zero output-rewriting normalizers (only unordered `for(k in c)`, `fd`, and `du -d` directory traversal lines are sorted). Blood matches on all **15/15** exact 3-way workloads (`du-posix-depth-k-c` gives exact 3-way 1K-block parity for `du -d 2 -c`).
+- **Parity**: Pure Fire matches the host reference SHA-256 on all **16/16** timed host-reference workloads (`eq_ref: true`); on `du-apparent-bytes` it matched only an outdated oracle and did not match current GNU `du -b` (see the correction above). No output was rewritten (only unordered `for(k in c)`, `fd`, and `du -d` directory traversal lines are sorted). Blood matches on all **15/15** exact 3-way workloads (`du-posix-depth-k-c` gives exact 3-way 1K-block parity for `du -d 2 -c`).
 - **Vs Host Reference (`--threads 1`)**: Pure Fire beats **16/16** timed host references (`1.08x`–`24.40x`): `fawk` `17.20x`–`24.40x` vs `/usr/bin/awk`, `fjq` `4.54x`–`7.01x` vs `/usr/bin/jq`, `ffd` `1.70x`–`4.59x` vs `fd -j 1`, `fgrep` `1.17x`–`1.48x` vs `rg -j 1`, and `fdu` `1.08x`–`1.17x` vs `/usr/bin/du`.
-- **Vs Blood (`--threads 1`)**: On the 15 exact-parity 3-way workloads, pure Fire beats Blood on **12/15** (`1.01x`–`1.58x`, led by `jq-ndjson-construct` `1.58x`, `awk-access-coerce-regex` `1.37x`, `jq-pretty-sort-keys` `1.24x`, and `grep-short-literal-1t` `1.20x`), virtually ties on `awk-access-filter-sum` (`9.401` vs `9.387 ms`, unrounded `0.9986x`, displayed `1.00x`), and slightly trails (`0.97x`) on `grep-long-literal-1t` (`4.237` vs `4.095 ms`, `+0.142 ms`) and `fd-noignore-glob` (`4.887` vs `4.743 ms`, `+0.144 ms`). Pure Fire is also faster on both `diff*` `bdu` workloads (`1.10x` and `1.08x`).
+- **Vs Blood (`--threads 1`)**: On the 15 exact-parity 3-way workloads, pure Fire beats Blood on **12/15** (`1.01x`–`1.58x`, led by `jq-ndjson-construct` `1.58x`, `awk-access-coerce-regex` `1.37x`, `jq-pretty-sort-keys` `1.24x`, and `grep-short-literal-1t` `1.20x`), virtually ties on `awk-access-filter-sum` (`9.401` vs `9.387 ms`, unrounded `0.9986x`, displayed `1.00x`), and slightly trails (`0.97x`) on `grep-long-literal-1t` (`4.237` vs `4.095 ms`, `+0.142 ms`) and `fd-noignore-glob` (`4.887` vs `4.743 ms`, `+0.144 ms`). Pure Fire is also faster on `du-posix-depth-c` (`1.10x`), where the default block sizes differ. The `1.08x` on `du-apparent-bytes` does not count, because `fdu` gave the wrong total there.
 - **Verification Gate (`d05db42`)**: Stripped `bootstrap/*.fire` `457,068` B (`< 524,288` B); `sh bootstrap/build.sh --seed` byte-identical stage 2 == stage 3; `runtime/os.c` `403` lines (`os.h` `134`, `float.c` `152`, `float.h` `24`, `heap.c` `220`); `./examples/tools/build.sh` plus `linux-arm64` and `linux-x64` cross-builds (`examples/tools/build_linux.sh`) succeeded for all 5 CLIs; conformance suites `192/192` passed (`fdu` 36, `ffd` 36, `fgrep` 51, `fjq` 42, `fawk` 27); `./firec code --demo-tools` and staged native `tools/portable/smoke.py` passed.
