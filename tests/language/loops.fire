@@ -592,11 +592,11 @@ partial def halves(i: u64, n: u64, one: u64, s: u64) : u64 :=
 #eval Float.toI64(Float.mul(halves(0, 4, Float.fromU64(1), Float.fromU64(8)), Float.fromU64(2))) -- = 7
 
 -- The other value may still be in the register that the result goes to.
-def pick(x: u64, y: u64, first: bool) : u64 := if first then x else y
+def pick(x: u64, y: u64, k: u64) : u64 := if k = 3 then y else x
 partial def mixed(m: MutBytes, n: u64, a: u64, s: u64) : u64 :=
   if byteLen(m) < 64 then s
   else if n > 99 then 0
-  else Float.add(pick(a, byteGet64(m, 32), n = 3), s)
+  else Float.add(pick(byteGet64(m, 32), a, n), s)
 def mix(n: u64) : u64 := {
   let v := byteBuf(64);
   Float.toI64(mixed(byteBufMutBytes(v), n, Float.fromU64(1), Float.fromU64(2)))
