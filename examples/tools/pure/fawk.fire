@@ -10998,6 +10998,9 @@ partial def complain(mem: ByteBuf, text: Bytes, name: u64) : ByteBuf uses [Io] :
 
 def noFd() : u64 := 18446744073709551614 -- what openPath returns when there may be no descriptor left
 
+-- In `let x := try f() catch E then v; rest` the handler takes the place of `rest` too: after E the function returns v,
+-- and only without an error x is what f returned and `rest` is evaluated. So v below is always a result of the function.
+
 -- Descriptor of a file, or never() or noFd(). Files never get the numbers of the standard streams, not
 -- even if those are closed; the runtime does not close such a descriptor, so it stays open.
 partial def openPath(path: Bytes, flags: u64) : u64 uses [Io] :=
@@ -11036,8 +11039,8 @@ partial def closeFd(fd: u64) : u64 uses [Io] :=
 -- File type of a descriptor, 4 for a directory; 0 if it has none.
 partial def fileType(fd: u64) : u64 uses [Io] :=
   let st := statNew();
-  let rc := try Io.fstat(fd, mutStat(st)) catch Io.Invalid then 1 catch Io.Failure then 1;
-  if rc != 0 then 0 else statKind(st)
+  let rc := try Io.fstat(fd, mutStat(st)) catch Io.Invalid then 0 catch Io.Failure then 0;
+  statKind(st)
 
 -- The selected input cannot be read. For getline that is a result, each time; a directory among the
 -- operands is skipped, and anything else ends the program.
@@ -11418,10 +11421,11 @@ partial def openInput(path: Bytes) : u64 uses [Io] :=
   let known := standard(path);
   if known != never() then known else openPath(path, Io.O_RDONLY)
 
+-- 1 if there is a file of this name, else 0.
 partial def exists(path: Bytes) : u64 uses [Io] :=
   let st := statNew();
-  let rc := try Io.lstat(path, mutStat(st)) catch Io.Missing then 1 catch Io.Denied then 1 catch Io.Invalid then 1 catch Io.Failure then 1;
-  if rc = 0 then 1 else 0
+  let rc := try Io.lstat(path, mutStat(st)) catch Io.Missing then 0 catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0;
+  1
 
 -- Whether the kernel has /proc, which tells Linux from the BSDs and macOS.
 partial def hasProc() : bool uses [Io] := exists(lit("/proc/self/stat")) = 1
