@@ -318,18 +318,25 @@ def test_cli_adversarial(work: Path, tools_dir: Path):
     assert r2.returncode == 0 and r2.stdout.strip() == b'admin', f'fjq dup key mismatch: rc={r2.returncode} out={r2.stdout!r}'
     print('[PASS] fjq deep nesting exits 5 cleanly; 40-key duplicate key returns last value')
 
-    # 3. fgrep: nested {1,255}^3 exits 2 (never silent rc=1); (a+)+b finishes fast
+    # 3. fgrep: nested {1,255}^3 is matched or refused (never a silent rc=1); (a+)+b finishes fast
     r3 = subprocess.run([str(tools_dir / 'fgrep'), '-E', '((a{1,255}){1,255}){1,255}Z'], input=b'aZ\n', capture_output=True, timeout=5)
-    assert r3.returncode == 2 and r3.stderr, f'fgrep nested quantifier silent truncation: rc={r3.returncode} err={r3.stderr!r}'
+    matched = r3.returncode == 0 and r3.stdout == b'aZ\n' and not r3.stderr
+    refused = r3.returncode == 2 and not r3.stdout and r3.stderr
+    assert matched or refused, f'fgrep nested quantifier: rc={r3.returncode} out={r3.stdout!r} err={r3.stderr!r}'
     t0 = time.monotonic()
     r4 = subprocess.run([str(tools_dir / 'fgrep'), '-E', '(a+)+b'], input=(b'a' * 30) + b'c\n', capture_output=True, timeout=3)
     dt = time.monotonic() - t0
     assert r4.returncode == 1 and dt < 1.0, f'fgrep ReDoS check failed: rc={r4.returncode} dt={dt:.3f}s'
-    print('[PASS] fgrep nested {1,255}^3 rejected (rc=2) & ReDoS pattern linear-time')
+    print('[PASS] fgrep nested {1,255}^3 matched or refused & ReDoS pattern linear-time')
 
-    # 4. fawk: $$$... (400x) exits 2 cleanly; $100000000 read prints empty line (rc=0)
+    # 4. fawk: $$$... (400x) without a record prints an empty line, as awk does; so does reading $100000000
     r5 = subprocess.run([str(tools_dir / 'fawk'), 'BEGIN { print ' + ('$' * 400) + '1 }'], input=b'', capture_output=True, timeout=5)
-    assert r5.returncode == 2 and b'nested too deeply' in r5.stderr, f'fawk $ chain: rc={r5.returncode} err={r5.stderr!r}'
+    assert r5.returncode == 0 and r5.stdout == b'\n' and not r5.stderr, f'fawk $ chain: rc={r5.returncode} out={r5.stdout!r} err={r5.stderr!r}'
+    # 100000 of them are more than a program may have, or any number that fits the stack: a message and status 2
+    long = work / 'dollars.awk'
+    long.write_text('BEGIN { print ' + '$' * 100000 + '1 }')
+    r5b = subprocess.run([str(tools_dir / 'fawk'), '-f', str(long)], input=b'', capture_output=True, timeout=20)
+    assert r5b.returncode == 2 and not r5b.stdout and b'too large' in r5b.stderr, f'fawk long $ chain: rc={r5b.returncode} out={r5b.stdout!r} err={r5b.stderr!r}'
     r6 = subprocess.run([str(tools_dir / 'fawk'), '{ print $100000000 }'], input=b'hello world\n', capture_output=True, timeout=5)
     assert r6.returncode == 0 and r6.stdout == b'\n', f'fawk huge field read: rc={r6.returncode} out={r6.stdout!r} err={r6.stderr!r}'
 
@@ -348,7 +355,7 @@ def test_cli_adversarial(work: Path, tools_dir: Path):
         expected = sorted(f'{k} 15' for k in keys)
     got = sorted(r_fawk.stdout.splitlines())
     assert got == expected, f'fawk hist mismatch:\n  expected={expected}\n  got={got}'
-    print('[PASS] fawk $-chain capped (rc=2); huge field read returns empty string (rc=0); mapped-file hist matches awk')
+    print('[PASS] fawk 400-deep $-chain and huge field read return an empty string (rc=0); mapped-file hist matches awk')
 
     # 5. ffd & fdu: symlink-to-parent inside non-follow tree is not followed
     tree = work / 'symtree'

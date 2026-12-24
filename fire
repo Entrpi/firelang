@@ -32,7 +32,7 @@ sys.dont_write_bytecode = True
 import darwin
 from backend import emit, uses_gmp
 from check import Checker
-from lint import Finding, RULES, lint
+from lint import Finding, RULES, lint, mutants
 from syntax import Def, Eval, FireError, parse
 from zig_bindings import bindings, exportable, slice_bindings, uses_slices
 from zig_port import port
@@ -182,13 +182,13 @@ def wasm_lib(declarations, checked, target, typescript):
 
 def read_source(path):
     with path.open(encoding='utf8') as handle:
-        source = handle.read(524289)
-    if len(source) > 524288:
-        raise RuntimeError('source exceeds 512 Ki characters')
+        source = handle.read(1048577)
+    if len(source) > 1048576:
+        raise RuntimeError('source exceeds 1 Mi characters')
     return source
 
 
-def lint_files(paths, strict, as_json):
+def lint_files(paths, strict, as_json, with_mutants=False):
     project = not paths
     if project:
         manifest = Path('fire.toml')
@@ -214,6 +214,9 @@ def lint_files(paths, strict, as_json):
             declarations = parse(prefix + source)
             checked = Checker().check(declarations)
             findings = lint([d for d in declarations if d.pos >= len(prefix)], checked)
+            if with_mutants:
+                findings = sorted(findings + mutants(declarations, len(prefix)),
+                                  key=lambda item: (item.pos, item.code))
         except FireError as exc:
             severity = 'error'
             findings = [Finding(exc.pos, 'E001', str(exc))]
@@ -284,12 +287,12 @@ def port_files(command, argv):
             label = str(path)
             source = read_source(path)
             input_size += len(source.encode('utf8'))
-            if input_size > 524288:
-                raise RuntimeError('combined input exceeds 512 KiB; split the input')
+            if input_size > 1048576:
+                raise RuntimeError('combined input exceeds 1 MiB; split the input')
             translated = port(source, maps, language=language)
             output_size += len(translated.encode('utf8')) + bool(parts)
-            if output_size > 524288:
-                raise RuntimeError('translated Fire exceeds 512 KiB; split the input')
+            if output_size > 1048576:
+                raise RuntimeError('translated Fire exceeds 1 MiB; split the input')
             parts.append(translated)
         source = '\n'.join(parts)
         label = ', '.join(map(str, args.files)) + ' (translated Fire)'
@@ -358,8 +361,9 @@ def main():
         cli.add_argument('files', type=Path, nargs='*', metavar='FILE')
         cli.add_argument('--strict', action='store_true', help='fail on warnings')
         cli.add_argument('--json', action='store_true', help='print a JSON array of diagnostics')
+        cli.add_argument('--mutants', action='store_true', help='also warn when a wrong body passes every proof (F401)')
         args = cli.parse_intermixed_args(sys.argv[2:])
-        return lint_files(args.files, args.strict, args.json)
+        return lint_files(args.files, args.strict, args.json, args.mutants)
     cli = argparse.ArgumentParser(prog='fire', allow_abbrev=False,
         description='Check proofs, build programs or translate scalar Zig and Rust (fire port --help).')
     cli.add_argument('action', choices=['check', 'verify', 'lint', 'rules', 'run', 'build', 'emit-c', 'port', 'transpile', 'zig-lib', 'wasm'])

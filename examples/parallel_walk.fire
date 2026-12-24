@@ -1,0 +1,222 @@
+-- List every path below a directory on several threads, like `find DIR`:
+--
+--   ./fire build examples/parallel_walk.fire -o pwalk
+--   ./pwalk 4 src | sort        (four threads; the order of lines varies)
+--
+-- parFor starts one worker per index and lends them all the same words. Each
+-- worker keeps its own stack of directories that it still has to read. When the
+-- shared stack is empty, a busy worker moves its spare directories there, and a
+-- worker with nothing left takes one from there or sleeps until there is one.
+--
+-- Shared words:
+--   0  lock for words 2 and 3 and the shared stack
+--   1  news: goes up whenever a sleeping worker should look again
+--   2  busy: workers that hold directories and so may still share some
+--   3  used: words in use on the shared stack
+--   4  lock for standard output, so that the lines of one write stay together
+--   5  failed: 1 after an error, for the exit code
+--   8  the shared stack
+-- A record on either stack is a path padded to 8-byte words, then its byte length.
+
+-- === Locks on a shared word: 0 free, 1 held, 2 held while others sleep ===
+
+partial def lockSlow(c: Atomics, w: u64) : u64 uses [Atomic] requires w < len(c) :=
+  if atomicSwap(c, w, 2) = 0 then 0 else
+  let changed := atomicWait(c, w, 2);
+  lockSlow(c, w)
+
+partial def lock(c: Atomics, w: u64) : u64 uses [Atomic] requires w < len(c) :=
+  if atomicCas(c, w, 0, 1) = 0 then 0 else lockSlow(c, w)
+
+def unlock(c: Atomics, w: u64) : u64 uses [Atomic] requires w < len(c) :=
+  if atomicSwap(c, w, 0) = 2 then atomicWake(c, w) else 0
+
+-- Wake the workers that found nothing to do.
+def tellNews(c: Atomics) : u64 uses [Atomic] requires len(c) > 8 :=
+  let n := atomicAdd(c, 1, 1);
+  atomicWake(c, 1)
+
+-- === System calls: a worker must handle every error itself ===
+
+def openDir(path: Bytes) : u64 uses [Dir] :=
+  try Dir.opendir(path)
+  catch Io.Missing then 0 catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+def nextEntry(d: u64, name: MutByteBuf) : u64 uses [Dir] :=
+  try Dir.readdir(d, name) catch Io.Invalid then 0 catch Io.Failure then 0
+
+def closeDir(d: u64) : u64 uses [Dir] :=
+  try Dir.closedir(d) catch Io.Invalid then 1 catch Io.Failure then 1
+
+def kindOf(path: Bytes, st: MutStat) : bool uses [Io] :=
+  let r := try Io.lstat(path, st)
+           catch Io.Missing then return false catch Io.Denied then return false
+           catch Io.Invalid then return false catch Io.Failure then return false;
+  r = 0
+
+def writeSome(fd: u64, s: Bytes) : u64 uses [Io] :=
+  try Io.write(fd, s) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+-- Returns 0 once everything is written.
+partial def writeAll(fd: u64, b: ByteBuf, at: u64) : u64 uses [Io] :=
+  if at >= byteBufLen(b) then (let d := byteBufDrop(b); 0) else
+  let n := writeSome(fd, byteBufSlice(b, at, byteBufLen(b)));
+  if n = 0 || n > byteBufLen(b) - at then (let d := byteBufDrop(b); 1) else
+  writeAll(fd, b, at + n)
+
+-- === Records ===
+
+def append(b: ByteBuf, s: Bytes) : ByteBuf :=
+  if byteLen(s) <= 1_048_576 && byteBufLen(b) <= 1_099_511_627_776 then byteBufAppend(b, s) else b
+
+partial def pad(b: ByteBuf) : ByteBuf :=
+  if byteBufLen(b) % 8 = 0 || byteBufLen(b) >= 1_099_511_627_776 then b else pad(byteBufPush(b, 0))
+
+partial def pushRecord(b: ByteBuf, path: Bytes) : ByteBuf :=
+  let c := pad(append(b, path));
+  if byteBufLen(c) <= 1_099_511_627_776 then byteBufPush64(c, byteLen(path)) else c
+
+-- Bytes from the start of the last record of the stack to its end; 0 if there is none.
+def lastRecord(b: Bytes) : u64 ensures result <= byteLen(b) :=
+  if byteLen(b) < 8 then 0 else
+  let n := byteGet64(b, byteLen(b) - 8);
+  if n <= byteLen(b) - 8 && (n + 7) / 8 * 8 <= byteLen(b) - 8 then (n + 7) / 8 * 8 + 8 else 0
+
+-- === The shared stack ===
+
+-- Copy own words i, i + 1, … onto the shared stack. The caller holds the lock.
+partial def shareWords(c: Atomics, at: u64, own: Bytes, i: u64) : u64 uses [Atomic] :=
+  if byteLen(own) < 8 || i > byteLen(own) - 8 || at >= len(c) then 0 else
+  let w := atomicStore(c, at, byteGet64(own, i));
+  shareWords(c, at + 1, own, i + 8)
+
+-- Move all of own to the shared stack if nobody else has done so meanwhile.
+partial def share(c: Atomics, own: ByteBuf) : ByteBuf uses [Atomic] requires len(c) > 8 :=
+  let l := lock(c, 0);
+  let n := byteBufLen(own) / 8;
+  if atomicLoad(c, 3) = 0 && n <= len(c) - 8 then
+    let w := shareWords(c, 8, byteBufBytes(own), 0);
+    let s := atomicStore(c, 3, n);
+    let u := unlock(c, 0);
+    let t := tellNews(c);
+    byteBufTrunc(own, 0)
+  else
+    let u := unlock(c, 0);
+    own
+
+partial def takeWords(c: Atomics, at: u64, end: u64, own: ByteBuf) : ByteBuf uses [Atomic] :=
+  if at >= end || at >= len(c) || byteBufLen(own) >= 1_099_511_627_776 then own else
+  takeWords(c, at + 1, end, byteBufPush64(own, atomicLoad(c, at)))
+
+-- Refill own with one shared record. Returns it empty when the walk is over.
+-- held is 1 if this worker was busy until now.
+partial def take(c: Atomics, own: ByteBuf, held: u64) : ByteBuf uses [Atomic] requires len(c) > 8 :=
+  let l := lock(c, 0);
+  let busy := Bit.sub(atomicSub(c, 2, held), held);
+  let used := atomicLoad(c, 3);
+  if used > 0 && used <= len(c) - 8 then
+    let n := atomicLoad(c, used + 7);
+    let words := if n / 8 < used - 1 then (n / 8) + (if n % 8 = 0 then 1 else 2) else used;
+    let start := if words <= used then used - words else 0;
+    let got := takeWords(c, 8 + start, 8 + used, own);
+    let s := atomicStore(c, 3, start);
+    let b := atomicAdd(c, 2, 1);
+    let u := unlock(c, 0);
+    got
+  else
+    let news := atomicLoad(c, 1);
+    let u := unlock(c, 0);
+    if busy = 0 then (let t := tellNews(c); own) else
+    let changed := atomicWait(c, 1, news);
+    take(c, own, 0)
+
+-- === Workers ===
+
+partial def flush(c: Atomics, out: ByteBuf) : u64 uses [Atomic, Io] requires len(c) > 8 :=
+  let l := lock(c, 4);
+  let r := writeAll(Io.stdout, out, 0);
+  let f := if r = 0 then 0 else atomicStore(c, 5, 1);
+  unlock(c, 4)
+
+def isDots(name: Bytes) : bool :=
+  if byteLen(name) = 1 then byteGet(name, 0) = 46
+  else byteLen(name) = 2 && byteGet(name, 0) = 46 && byteGet(name, 1) = 46
+
+def isDirectory(path: Bytes) : bool uses [Io] :=
+  let st := statNew();
+  let ok := kindOf(path, mutStat(st));
+  ok && statKind(st) = 4
+
+-- Print every entry of an open directory and push its subdirectories on own.
+-- path ends with a slash and is reused for each entry; base is its length.
+partial def entries(d: u64, base: u64, path: ByteBuf, name: ByteBuf, own: ByteBuf, out: ByteBuf, c: Atomics) : ByteBuf
+  uses [Atomic, Io, Dir] requires len(c) > 8 :=
+  let tag := nextEntry(d, mutBuf(name));
+  if tag = 0 then
+    let x := byteBufDrop(path); let y := byteBufDrop(name);
+    let z := flush(c, out);
+    own
+  else if isDots(byteBufBytes(name)) then entries(d, base, path, name, own, out, c) else
+  let short := if base <= byteBufLen(path) then byteBufTrunc(path, base) else path;
+  let full := append(short, byteBufBytes(name));
+  let line := append(append(out, byteBufBytes(full)), lit("\n"));
+  let isDir := tag = 5 || tag = 1 && isDirectory(byteBufBytes(full));
+  let next := if isDir then pushRecord(own, byteBufBytes(full)) else own;
+  if byteBufLen(line) < 65536 then entries(d, base, full, name, next, line, c) else
+  let z := flush(c, line);
+  entries(d, base, full, name, next, byteBuf(0), c)
+
+partial def readDirectory(c: Atomics, path: ByteBuf, own: ByteBuf) : ByteBuf uses [Atomic, Io, Dir] requires len(c) > 8 :=
+  let d := openDir(byteBufBytes(path));
+  if d = 0 then (let f := atomicStore(c, 5, 1); let x := byteBufDrop(path); own) else
+  let n := byteBufLen(path);
+  let slash := n > 0 && byteBufGet(path, n - 1) = 47;
+  let base := if slash then path else append(path, lit("/"));
+  let next := entries(d, byteBufLen(base), base, byteBuf(0), own, byteBuf(0), c);
+  let e := closeDir(d);
+  next
+
+partial def work(c: Atomics, own: ByteBuf, held: u64) : u64 uses [Atomic, Io, Dir] requires len(c) > 8 :=
+  if byteBufLen(own) = 0 && held = 1 then work(c, take(c, own, held), 2) else
+  let n := lastRecord(byteBufBytes(own));
+  if n < 8 then byteBufDrop(own) else
+  let start := byteBufLen(own) - n;
+  let size := byteBufGet64(own, byteBufLen(own) / 8 - 1);
+  let path := append(byteBuf(0), byteBufSlice(own, start, if size <= n - 8 then start + size else start));
+  let rest := byteBufTrunc(own, start);
+  let kept := if start > 0 && atomicLoad(c, 3) = 0 then share(c, rest) else rest;
+  work(c, readDirectory(c, path, kept), 1)
+
+partial def worker(i: u64, c: Atomics) : u64 uses [Atomic, Io, Dir] requires len(c) = 8_388_608 :=
+  work(c, take(c, byteBuf(0), 0), 2)
+
+-- === Start ===
+
+partial def number(s: Bytes, i: u64, n: u64) : u64 :=
+  if i >= byteLen(s) then n else
+  let d := byteGet(s, i);
+  if d < 48 || d > 57 || n > 1000 then 0 else number(s, i + 1, n * 10 + (d - 48))
+
+partial def seed(b: Buffer, record: Bytes, i: u64) : Buffer :=
+  if byteLen(record) < 8 || i > byteLen(record) - 8 || i / 8 + 8 >= len(b) then b else
+  seed(set(b, i / 8 + 8, byteGet64(record, i)), record, i + 8)
+
+partial def walk(root: Bytes, threads: u64) : u64 uses [Atomic, Io, Dir] :=
+  let first := pushRecord(byteBuf(0), root);
+  let used := byteBufLen(first) / 8;
+  let words := seed(set(buffer(8_388_608), 3, used), byteBufBytes(first), 0);
+  if len(words) != 8_388_608 then (let x := drop(words); 2) else
+  let done := parFor(words, threads, worker, threads);
+  if 5 < len(done) then get(done, 5) else 2
+
+partial def main() : u64 uses [Cli, Atomic, Io, Dir] :=
+  if Cli.argc() != 3 then
+    let w := writeAll(Io.stderr, append(byteBuf(0), lit("usage: parallel_walk THREADS DIR\n")), 0);
+    2
+  else
+  let count := Cli.arg(1);
+  let threads := number(byteBufBytes(count), 0, 0);
+  let root := Cli.arg(2);
+  let r := writeAll(Io.stdout, append(append(byteBuf(0), byteBufBytes(root)), lit("\n")), 0);
+  if threads = 0 then 2 else
+  if isDirectory(byteBufBytes(root)) then walk(byteBufBytes(root), threads) else 1

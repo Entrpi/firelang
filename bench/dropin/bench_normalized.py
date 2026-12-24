@@ -74,6 +74,8 @@ def find_ref_tools():
             if found:
                 refs[key] = str(Path(found).resolve())
                 break
+    if platform.system() == 'Linux':                # GNU, so it has -b
+        refs.setdefault('gdu', refs['du'])
     for req in ('du', 'fd', 'rg', 'grep', 'jq', 'awk'):
         if req not in refs:
             raise SystemExit(f'missing required host reference tool: {req}')
@@ -81,14 +83,17 @@ def find_ref_tools():
 
 
 def apparent_du_b_oracle(cwd, paths):
-    """Exact GNU `du -b -s` oracle for macOS when gdu is absent."""
+    """GNU `du -b -s` model (coreutils >= 9.2) for hosts without gdu.
+
+    Counts st_size of regular files and symlinks only; directories count 0.
+    """
     seen = set()
     lines = []
 
     def walk(fs_path):
         st = os.lstat(fs_path)
         if stat.S_ISDIR(st.st_mode):
-            total = st.st_size
+            total = 0
             with os.scandir(fs_path) as it:
                 for entry in sorted(it, key=lambda e: e.name):
                     total += walk(Path(entry.path))
@@ -97,7 +102,7 @@ def apparent_du_b_oracle(cwd, paths):
         if inode in seen:
             return 0
         seen.add(inode)
-        return st.st_size
+        return st.st_size if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode) else 0
 
     for raw in paths:
         total = walk(cwd / raw)
@@ -374,7 +379,7 @@ def build_workloads(refs, cand_dir, blood_dir, threads, corpus_files):
         ['fdu', '-d', '2', '-c', 'repo_a'],
         ['bdu', '-j', str(threads), '-d', '2', '-c', 'repo_a'],
         '.', norm='sorted-then-total', note=f'POSIX -d 2 -c (512B default){bdu_suffix}',
-        blood_note='bdu defaults to 1K blocks instead of POSIX 512-byte blocks when -k is omitted')
+        blood_note='' if platform.system() == 'Linux' else 'bdu defaults to 1K blocks instead of POSIX 512-byte blocks when -k is omitted')
     add('du', 'du-posix-depth-k-c',
         [refs['du'], '-k', '-d', '2', '-c', 'repo_a'],
         ['fdu', '-k', '-d', '2', '-c', 'repo_a'],
@@ -385,15 +390,13 @@ def build_workloads(refs, cand_dir, blood_dir, threads, corpus_files):
             [refs['gdu'], '-b', '-s', 'repo_a', 'repo_b'],
             ['fdu', '-b', '-s', 'repo_a', 'repo_b'],
             ['bdu', '-j', str(threads), '-b', '-s', 'repo_a', 'repo_b'],
-            '.', note=f'gdu -b -s apparent bytes{bdu_suffix}',
-            blood_note='bdu -b -s omits directory st_size unlike GNU du -b')
+            '.', note=f'gdu -b -s apparent bytes{bdu_suffix}')
     else:
         add('du', 'du-apparent-bytes',
             None,
             ['fdu', '-b', '-s', 'repo_a', 'repo_b'],
             ['bdu', '-j', str(threads), '-b', '-s', 'repo_a', 'repo_b'],
-            '.', note=f'Python GNU du -b oracle (gdu absent){bdu_suffix}', oracle='du-b',
-            blood_note='bdu -b -s omits directory st_size unlike GNU du -b')
+            '.', note=f'Python GNU du -b oracle (gdu absent){bdu_suffix}', oracle='du-b')
 
     return cases
 

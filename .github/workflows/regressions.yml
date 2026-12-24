@@ -1,0 +1,111 @@
+name: Regression tests
+
+# The compiler, the runtime and the five command line tools on x64 Linux, with qemu also ARM64 Linux.
+# downloads.yml has the checks that need macOS; it runs for releases only.
+on:
+  pull_request:
+    paths:
+      - 'bootstrap/**'
+      - 'runtime/**'
+      - 'examples/tools/pure/**'
+      - 'bench/check_*'
+      - 'bench/dropin/**'
+      - 'bench/languages/**'
+      - '.github/workflows/regressions.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'bootstrap/**'
+      - 'runtime/**'
+      - 'examples/tools/pure/**'
+      - 'bench/check_*'
+      - 'bench/dropin/**'
+      - 'bench/languages/**'
+      - '.github/workflows/regressions.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install the references, qemu and the linkers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gawk jq pkg-config llvm qemu-user-static gcc-aarch64-linux-gnu libc6-dev-arm64-cross gcc-mingw-w64-x86-64
+          cargo install fd-find --version 10.5.2 --locked --root "$RUNNER_TEMP/fd"
+          echo "$RUNNER_TEMP/fd/bin" >> "$GITHUB_PATH"
+          python -m pip install --only-binary=:all: ziglang==0.15.2
+          python -c 'import ziglang; print(next(iter(ziglang.__path__)))' >> "$GITHUB_PATH"
+      - name: Install the pinned Z3
+        run: |
+          python - <<'EOF'
+          import hashlib, pathlib, subprocess, sys, zipfile
+          sys.path.insert(0, 'tools')
+          from release_solvers import ARCHIVES
+          platform, digest = ARCHIVES['linux-x64']
+          name = 'z3-4.15.4-' + platform
+          url = f'https://github.com/Z3Prover/z3/releases/download/z3-4.15.4/{name}.zip'
+          archive = pathlib.Path('.fire-build/z3.zip'); archive.parent.mkdir(exist_ok=True)
+          subprocess.run(['curl', '--proto', '=https', '--retry', '3', '-fsSL', url, '-o', archive], check=True)
+          assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest, 'Z3 archive has another digest'
+          zipfile.ZipFile(archive).extractall('.fire-build')
+          (pathlib.Path('.fire-build') / name).rename('.fire-build/z3-host')
+          EOF
+          z3="$PWD/.fire-build/z3-host"
+          mkdir -p "$z3/lib/pkgconfig"
+          mv "$z3/bin/libz3.so" "$z3/lib/"
+          chmod 755 "$z3/bin/z3"
+          printf 'Name: z3\nDescription: Pinned Z3 4.15.4 release solver\nVersion: 4.15.4\nLibs: -L%s/lib -lz3\nCflags: -I%s/include\n' "$z3" "$z3" > "$z3/lib/pkgconfig/z3.pc"
+          {
+            echo "PKG_CONFIG_PATH=$z3/lib/pkgconfig"
+            echo "LIBRARY_PATH=$z3/lib"
+            echo "LD_LIBRARY_PATH=$z3/lib"
+          } >> "$GITHUB_ENV"
+          echo "$z3/bin" >> "$GITHUB_PATH"
+      - run: sh bootstrap/build.sh --seed
+      - name: Compiler
+        run: |
+          python -B bench/check_random_loops.py
+          python -B bench/check_loop_registers.py
+          python -B bench/check_general_code.py
+          python -B bench/check_regloop_bugs.py
+          python -B bench/check_frame_slots.py
+          python -B bench/check_inline.py
+          python -B bench/check_byte_masks.py
+          python -B bench/check_cpu_level.py
+          python -B bench/check_hbench.py
+          python -B bench/check_languages.py
+          python -B bench/check_source_limit.py
+      - name: Runtime
+        run: |
+          python -B bench/check_os_fire.py
+          python -B bench/check_atomics.py
+          python -B bench/check_partial_heap.py
+          python -B bench/check_parallel_walk.py
+      - name: Build the five tools
+        run: |
+          mkdir -p .fire-build/regressions
+          for tool in fdu ffd fgrep fjq fawk; do
+            ./firec build --release --target linux-x64 "examples/tools/pure/$tool.fire" -o ".fire-build/regressions/$tool"
+          done
+      - name: The five tools against their references
+        run: |
+          python -B bench/check_fdu_limits.py
+          for tool in fdu ffd fgrep fjq fawk; do
+            python -B "bench/dropin/test_$tool.py" ".fire-build/regressions/$tool"
+          done
+      - name: The five tools on random input
+        run: |
+          python -B bench/dropin/fuzz_walk.py .fire-build/regressions/ffd .fire-build/regressions/fdu
+          python -B bench/dropin/fuzz_fgrep.py .fire-build/regressions/fgrep
+          python -B bench/dropin/fuzz_fawk.py .fire-build/regressions/fawk

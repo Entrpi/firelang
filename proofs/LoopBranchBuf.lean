@@ -391,6 +391,25 @@ theorem deadLet_reclaim_live_unsound :
     freeIn x body = true ∧ spec = 30 ∧ bad = 40 ∧ bad ≠ spec := by
   decide
 
+/-- Negative Counterexample 3b: a dead `x` does not free its register when a live
+    `z` is another name for it. For `let x := 10; let z := x; let y := 20; z + y`
+    the premise `r < rx` of `deadLet_reclaim_sound` fails for `z`, and reusing
+    register 8 for `y` yields `40` instead of `30`. -/
+theorem deadLet_reclaim_shared_unsound :
+    let x : Nat := 1
+    let y : Nat := 2
+    let z : Nat := 3
+    let r8 : RegIdx := 8
+    let rest : LetExpr := .letIn y (.lit 20) (.add (.var z) (.var y))
+    let env : List (Nat × RegIdx) := [(z, r8), (x, r8)]
+    let rbInit : RegBank := setReg (fun _ => 0) r8 10
+    let rbClobbered : RegBank := setReg rbInit r8 20
+    let spec : Nat := evalLet (fun _ => 0) (.letIn x (.lit 10) (.letIn z (.var x) rest))
+    let bad : Nat := rbClobbered r8 + rbClobbered r8
+    freeIn x rest = false ∧ lookupEnv env z = lookupEnv env x ∧
+      spec = 30 ∧ bad = 40 := by
+  decide
+
 /-- Models a conditional arm that is either a pure atom or performs a store. -/
 inductive CondArm where
   | atom (v : Nat)
@@ -741,6 +760,7 @@ def auditAll : Lean.Elab.Command.CommandElabM Unit := do
     ``unboxSlice_readLen_unsound,
     ``deadLet_reclaim_sound,
     ``deadLet_reclaim_live_unsound,
+    ``deadLet_reclaim_shared_unsound,
     ``cmov_atom_sound,
     ``cmov_eager_store_unsound,
     ``poolAllocZero_clean,

@@ -1,0 +1,153 @@
+-- loops of github.com/bddicken/languages: 10,000 sums of j % u for j < 10,000 in an array of
+-- 32-bit numbers, a random number r added to each, and the r-th of them as the result.
+-- Usage: loops RUN_MS WARMUP_MS U
+-- Prints mean_ms,std-dev-ms,min_ms,max_ms,times,result.
+
+def item(a: Bytes, i: u64) : u64
+  requires i < 10000 && byteLen(a) >= 40000
+:= byteGet32(a, i * 4)
+
+partial def inner(a: MutBytes, i: u64, j: u64, u: u64) : u64
+  requires i < 10000 && u > 0 && byteLen(a) >= 40000
+:=
+  if j >= 10000 then 0 else
+  let w := byteSet32(a, i * 4, Bit.add(byteGet32(a, i * 4), j % u));
+  inner(a, i, j + 1, u)
+
+partial def outer(a: MutBytes, i: u64, u: u64, r: u64) : u64
+  requires u > 0 && byteLen(a) >= 40000
+:=
+  if i >= 10000 then 0 else
+  let sums := inner(a, i, 0, u);
+  let w := byteSet32(a, i * 4, Bit.add(byteGet32(a, i * 4), r));
+  outer(a, i + 1, u, r)
+
+-- The timed function: the array is new and zero in every call, as in the C program.
+partial def loops(u: u64, r: u64) : u64
+  requires u > 0 && r < 10000
+:=
+  let a := byteBuf(40000);
+  if byteBufLen(a) < 40000 then 0 else
+  let done := outer(byteBufMutBytes(a), 0, u, r);
+  if byteBufLen(a) < 40000 then 0 else item(byteBufBytes(a), r)
+
+partial def read(fd: u64, dst: MutBytes) : u64 uses [Io] :=
+  try Io.read(fd, dst) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+-- A new random number for each call, read outside the timed part.
+partial def random(fd: u64) : u64 uses [Io] :=
+  let b := byteBuf(8);
+  let n := read(fd, byteBufMutBytes(b));
+  if n < 8 || byteBufLen(b) < 8 then 0 else byteBufGet64(b, 0) % 10000
+
+-- Calls loops(u, r) until its times add up to `limit` nanoseconds.
+partial def measure(out: ByteBuf, u: u64, fd: u64, limit: u64, spent: u64) : ByteBuf uses [Clock, Io]
+  requires u > 0
+:=
+  if spent >= limit || byteBufLen(out) < 8 || byteBufLen(out) > 1099511627776 then out else
+  let r := random(fd);
+  if r >= 10000 then out else
+  let start := Clock.ns();
+  let v := loops(u, r);
+  let stop := Clock.ns();
+  let took := Bit.sub(stop, start);
+  let a := byteBufSet64(out, 0, v);
+  measure(byteBufPush64(a, took), u, fd, limit, Bit.add(spent, took))
+
+-- From here to `main` all three timed programs are the same: arguments, statistics, output.
+
+-- The number in s, or 2^64 - 1 if s is no decimal number below 10^13.
+partial def decimal(s: Bytes, i: u64, n: u64) : u64 :=
+  if i >= byteLen(s) then (if i = 0 then 18446744073709551615 else n) else
+  let c := byteGet(s, i);
+  if c < 48 || c > 57 || n >= 1000000000000 then 18446744073709551615 else
+  decimal(s, i + 1, n * 10 + (c - 48))
+
+partial def argument(i: u64) : u64 uses [Cli] :=
+  if i >= Cli.argc() then 18446744073709551615 else
+  let a := Cli.arg(i);
+  decimal(byteBufBytes(a), 0, 0)
+
+-- Words 1 .. n - 1 of `out` are the times in nanoseconds, word 0 is the result.
+partial def total(out: Bytes, i: u64, sum: u64) : u64
+  requires byteLen(out) <= 17592186044416
+:=
+  if byteLen(out) < 8 || i > byteLen(out) / 8 - 1 then sum else
+  total(out, i + 1, Bit.add(sum, byteGet64(out, i * 8)))
+
+partial def shortest(out: Bytes, i: u64, best: u64) : u64
+  requires byteLen(out) <= 17592186044416
+:=
+  if byteLen(out) < 8 || i > byteLen(out) / 8 - 1 then best else
+  let t := byteGet64(out, i * 8);
+  shortest(out, i + 1, if t < best then t else best)
+
+partial def longest(out: Bytes, i: u64, best: u64) : u64
+  requires byteLen(out) <= 17592186044416
+:=
+  if byteLen(out) < 8 || i > byteLen(out) / 8 - 1 then best else
+  let t := byteGet64(out, i * 8);
+  longest(out, i + 1, if t > best then t else best)
+
+-- The sum of the squared distances from the mean, as a float.
+partial def spread(out: Bytes, i: u64, mean: u64, sum: u64) : u64
+  requires byteLen(out) <= 17592186044416
+:=
+  if byteLen(out) < 8 || i > byteLen(out) / 8 - 1 then sum else
+  let d := Float.sub(Float.fromU64(byteGet64(out, i * 8)), mean);
+  spread(out, i + 1, mean, Float.add(sum, Float.mul(d, d)))
+
+partial def push(b: ByteBuf, c: u64) : ByteBuf :=
+  if byteBufLen(b) < 1048576 then byteBufPush(b, c) else b
+
+partial def number(b: ByteBuf, n: u64) : ByteBuf :=
+  let head := if n >= 10 then number(b, n / 10) else b;
+  push(head, 48 + n % 10)
+
+partial def fraction(b: ByteBuf, n: u64, unit: u64) : ByteBuf :=
+  if unit = 0 then b else
+  fraction(push(b, 48 + n / unit % 10), n, unit / 10)
+
+-- Nanoseconds as milliseconds with six decimals, and a comma.
+partial def millis(b: ByteBuf, ns: u64) : ByteBuf :=
+  let whole := push(number(b, ns / 1000000), 46);
+  push(fraction(whole, ns % 1000000, 100000), 44)
+
+partial def print(s: Bytes) : u64 uses [Io] :=
+  try Io.write(Io.stdout, s) catch Io.Denied then 0 catch Io.Invalid then 0 catch Io.Failure then 0
+
+partial def report(out: Bytes) : u64 uses [Io]
+  requires byteLen(out) >= 16 && byteLen(out) <= 17592186044416
+:=
+  let runs := byteLen(out) / 8 - 1;
+  let sum := total(out, 1, 0);
+  let mean := Float.div(Float.fromU64(sum), Float.fromU64(runs));
+  let deviation := Float.sqrt(Float.div(spread(out, 1, mean, 0), Float.fromU64(runs)));
+  let a := millis(byteBuf(0), sum / runs);
+  let b := millis(a, Float.toI64(deviation));
+  let c := millis(b, shortest(out, 1, 18446744073709551615));
+  let d := millis(c, longest(out, 1, 0));
+  let e := push(number(d, runs), 44);
+  let line := push(number(e, byteGet64(out, 0)), 10);
+  let n := print(byteBufBytes(line));
+  if n = byteBufLen(line) then 0 else 1
+
+partial def open(path: Bytes) : u64 uses [Io] :=
+  try Io.open(path, Io.O_RDONLY, 0)
+  catch Io.Missing then 18446744073709551615 catch Io.Denied then 18446744073709551615
+  catch Io.Invalid then 18446744073709551615 catch Io.Failure then 18446744073709551615
+
+partial def main() : u64 uses [Cli, Clock, Io] :=
+  let runMs := argument(1);
+  let warmupMs := argument(2);
+  let u := argument(3);
+  if runMs = 0 || runMs > 1000000000 || warmupMs > 1000000000 || u = 0 || u > 4294967295 then
+    let usage := print(lit("usage: loops RUN_MS WARMUP_MS U\n"));
+    2
+  else
+  let fd := open(lit("/dev/urandom"));
+  if fd > 4294967295 then 1 else
+  let warm := measure(byteBuf(8), u, fd, warmupMs * 1000000, 0);
+  let out := measure(byteBuf(8), u, fd, runMs * 1000000, 0);
+  if byteBufLen(out) < 16 || byteBufLen(out) > 17592186044416 then 1 else
+  report(byteBufBytes(out))

@@ -5,9 +5,11 @@ import Lean.Util.CollectAxioms
 -- Model-level Lean 4 soundness theorems and negative counterexamples for
 -- Round 4 loop, addressing, inlining, and SIMD fill invariants:
 --   * bootstrap/xloop.fire (x86-64 SIB scale-8 for Bit.shl(idx, 3) / idx * 8,
---     and zero-frame inline leaf-loop lowering xlInlineLoop)
+--     constant offsets folded once, and zero-frame inline leaf-loop lowering
+--     xlInlineLoop)
 --   * bootstrap/loop.fire (zero-frame inline leaf-loop lowering loopInlineCall,
---     and short-circuit compound || / && guard rotation in loopEmit)
+--     short-circuit compound || / && guard rotation in loopEmit, and lets of
+--     i * 8 that stay in the register of i, lRB)
 --   * bootstrap/xbytes.fire (32-byte unrolled SSE2 fill64 with 16B and 8B tails)
 --
 -- Scope: model-level proofs of the mathematical invariants and failure
@@ -43,6 +45,179 @@ theorem sib_scale8_trunc32_unsound :
     spec = 0x8_0000_0000#64 ∧
     bad ≠ spec := by
   decide
+
+/-! ## 1a. A word of a `Buffer` in a register loop (`xlHeap` in `xloop.fire`)
+
+The handle is the address of the allocation: the length, a second word, then the words themselves. The proof of `get` and
+`set` gives `i < len`. The address is `[handle + i * 8 + 16]`, and the length is read at `[handle]`. -/
+
+/-- The address of word `i` as the instruction computes it, with a SIB scale of `2 ^ k`. -/
+def bufferWord (k : Nat) (handle i : BitVec 64) : BitVec 64 := handle + i <<< k + 16#64
+
+/-- The word lies in the allocation of `16 + 8 * len` bytes and behind the two header words. -/
+theorem bufferWord_sound (handle i : BitVec 64) (len : Nat) (fits : handle.toNat + (16 + 8 * len) ≤ 2 ^ 64)
+    (inBounds : i.toNat < len) :
+    (bufferWord 3 handle i).toNat = handle.toNat + 16 + 8 * i.toNat ∧
+    handle.toNat + 16 ≤ (bufferWord 3 handle i).toNat ∧
+    (bufferWord 3 handle i).toNat + 8 ≤ handle.toNat + (16 + 8 * len) := by
+  have e : (bufferWord 3 handle i).toNat = handle.toNat + 16 + 8 * i.toNat := by
+    simp only [bufferWord, BitVec.toNat_add, BitVec.toNat_shiftLeft, BitVec.toNat_ofNat, Nat.shiftLeft_eq]
+    omega
+  omega
+
+/-- With a scale of 4, word 1 begins in the middle of word 0. -/
+theorem bufferWord_scale4_unsound :
+    (bufferWord 2 0x1000#64 1#64).toNat < (bufferWord 2 0x1000#64 0#64).toNat + 8 := by
+  decide
+
+/-! ## 1b. A constant offset is applied once (`xlDO`/`xlDB` in `xloop.fire`)
+
+An index `i = x + k` may reach an access in two ways: as the parts `x` and `k`, when `k` becomes the
+displacement of the address, or as a register that already holds `x + k`, when a let bound it. `xlDO`
+and `xlDB` look through the let and still report `k`, so each user must ask which of the two it has. -/
+
+/-- What the index register holds: the part `x`, or the whole index `x + k`. -/
+inductive Held
+  | part
+  | whole
+
+def Held.register (h : Held) (x k : BitVec 64) : BitVec 64 :=
+  match h with
+  | .part => x
+  | .whole => x + k
+
+/-- The invariant: the displacement is `k` for a part and 0 for a whole index. -/
+def Held.displacement (h : Held) (k : BitVec 64) : BitVec 64 :=
+  match h with
+  | .part => k
+  | .whole => 0#64
+
+/-- Soundness 1b: with that displacement the address is `base + (x + k) * scale`, for each scale and for
+    offsets that wrap. A scaled index has its displacement scaled as well (`(x - 1) * 8` gives -8). -/
+theorem offset_once_sound (h : Held) (base x k scale : BitVec 64) :
+    base + h.register x k * scale + h.displacement k * scale = base + (x + k) * scale := by
+  cases h with
+  | part => simp only [Held.register, Held.displacement, BitVec.add_mul]; ac_rfl
+  | whole => simp [Held.register, Held.displacement]
+
+/-- Folding `k` although the register holds the whole index gives the right address only for `k = 0`. -/
+theorem offset_twice_iff (base x k : BitVec 64) :
+    base + Held.whole.register x k + k = base + (x + k) ↔ k = 0#64 := by
+  simp [Held.register]
+
+/-- Negative Counterexample 1b: for `x = 7`, `k = 8` in a slice of 19 bytes the guard tests offset 15
+    and passes, and the load of 4 bytes then uses offset 23, outside the slice. -/
+theorem offset_twice_unsound :
+    let x := 7#64
+    let k := 8#64
+    let len := 19#64
+    Held.whole.register x k ≤ len - 4#64 ∧ ¬ Held.whole.register x k + k ≤ len - 4#64 := by
+  decide
+
+/-! ## 1c. A let `off := i * 8` stays in the register of `i` (`lRB`, `lRr` in `loop.fire`)
+
+The register may stand for `i * 8` only while every reader of the let scales what it finds there: an
+access through `[base, i, lsl #3]`, and the length test through `cmp len8, i, lsl #3`. Any other reader
+would take it for `i`, so `lRr` then gives the let a register of its own. A let that already has its
+own register (a hoisted one) must not be scaled again. No test is left out because of an earlier one:
+that one may be about another slice. -/
+
+/-- How an instruction uses the register of a let. -/
+inductive Reader
+  | scaled
+  | plain
+  deriving DecidableEq
+
+def Reader.sees (r : Reader) (reg : BitVec 64) : BitVec 64 :=
+  match r with
+  | .scaled => reg <<< 3#64
+  | .plain => reg
+
+/-- Soundness 1c: a reader finds the value of the let in the register of `i` for every `i`, those whose
+    product wraps included, if and only if it scales. -/
+theorem kept_index_iff (r : Reader) : (∀ i : BitVec 64, r.sees i = i * 8#64) ↔ r = .scaled := by
+  cases r with
+  | scaled =>
+    simp only [iff_true]
+    intro i
+    have h := sib_scale8_shl_eq_mul 0#64 i 0#64
+    rwa [BitVec.zero_add, BitVec.zero_add, BitVec.add_zero, BitVec.add_zero] at h
+  | plain =>
+    simp only [reduceCtorEq, iff_false]
+    intro h
+    exact absurd (h 1#64) (by decide)
+
+/-- The length test `len - 8 < off` on the register of `i` is the test on `i * 8`. -/
+theorem kept_index_test_sound (i len8 : BitVec 64) :
+    len8 < Reader.scaled.sees i ↔ len8 < i * 8#64 := by
+  rw [(kept_index_iff .scaled).mpr rfl i]
+
+/-- Negative Counterexample 1c: with `i = 8` and 64 bytes the unscaled test passes offset 64. -/
+theorem kept_index_plain_test_unsound :
+    let i := 8#64
+    let len := 64#64
+    ¬ len - 8#64 < Reader.plain.sees i ∧ len - 8#64 < i * 8#64 ∧ ¬ i * 8#64 < len := by
+  decide
+
+/-- Negative Counterexample 1d: a register that holds `i * 8` itself and is scaled once more. -/
+theorem kept_index_own_register_unsound :
+    let i := 1#64
+    Reader.scaled.sees (i * 8#64) ≠ i * 8#64 := by
+  decide
+
+/-- Negative Counterexample 1e: `i <= (lenA - 8) / 8` for a slice of 64 bytes does not make the test
+    `i * 8 > lenB - 8` redundant for another one of 16. -/
+theorem kept_index_other_slice_unsound :
+    let i := 7#64
+    let lenA := 64#64
+    let lenB := 16#64
+    i ≤ (lenA - 8#64) / 8#64 ∧ i * 8#64 ≤ lenA - 8#64 ∧ lenB - 8#64 < i * 8#64 := by
+  decide
+
+/-! ## 1d. An offset as one signed byte (`xlDO` in `xloop.fire`, `xSib` in `x64.fire`)
+
+`x * 2^s + k` with `k < 128` and `x * 2^s - k` with `k <= 128` are addresses of a single load or store of
+1, 4 or 8 bytes. All arithmetic is modulo 2^64, as in the index that the checker proved in bounds. -/
+
+/-- `[base + idx * 2^s + disp8]`: the processor extends the sign of the byte. -/
+def sibAddr (base idx : BitVec 64) (s : Nat) (disp : BitVec 8) : BitVec 64 :=
+  base + (idx <<< s) + disp.signExtend 64
+
+/-- Soundness 1f: for `k < 128` the lowest byte of `k` gives `base + (x * 2^s + k)`. -/
+theorem disp8_plus_sound (base x : BitVec 64) (s : Nat) (k : BitVec 64) (hk : k < 128#64) :
+    sibAddr base x s (k.setWidth 8) = base + ((x <<< s) + k) := by
+  have h : (k.setWidth 8).signExtend 64 = k := by
+    have hn : k.toNat < 128 := by simpa [BitVec.lt_def] using hk
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_signExtend, BitVec.toNat_setWidth, BitVec.toNat_setWidth, BitVec.msb_eq_decide, BitVec.toNat_setWidth]
+    have hm : k.toNat % 2 ^ 8 = k.toNat := Nat.mod_eq_of_lt (by omega)
+    simp only [hm]
+    have : ¬ 2 ^ (8 - 1) ≤ k.toNat := by omega
+    simp only [this, decide_false, Bool.false_eq_true, ite_false]
+    omega
+  rw [sibAddr, h, BitVec.add_assoc]
+
+/-- For `0 < k <= 128` the lowest byte of `-k` gives `base + (x * 2^s - k)`. -/
+theorem disp8_minus_sound (base x : BitVec 64) (s : Nat) (k : BitVec 64) (h0 : 0#64 < k) (hk : k ≤ 128#64) :
+    sibAddr base x s ((0#64 - k).setWidth 8) = base + ((x <<< s) - k) := by
+  have h : ((0#64 - k).setWidth 8).signExtend 64 = 0#64 - k := by
+    have h1 : 0 < k.toNat := by simpa [BitVec.lt_def] using h0
+    have h2 : k.toNat ≤ 128 := by simpa [BitVec.le_def] using hk
+    have hz : (0#64 - k).toNat = 2 ^ 64 - k.toNat := by
+      rw [BitVec.toNat_sub, BitVec.toNat_ofNat]; omega
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_signExtend, BitVec.toNat_setWidth, BitVec.toNat_setWidth, BitVec.msb_eq_decide, BitVec.toNat_setWidth, hz]
+    have hb : (2 ^ 64 - k.toNat) % 2 ^ 8 = 256 - k.toNat := by omega
+    simp only [hb]
+    have : 2 ^ (8 - 1) ≤ 256 - k.toNat := by omega
+    simp only [this, decide_true, ite_true]
+    omega
+  rw [sibAddr, h, BitVec.add_assoc, BitVec.sub_eq_add_neg (x := x <<< s), BitVec.zero_sub]
+
+/-- Negative Counterexample 1f: both limits are exact. 128 and -129 are read as -128 and 127. -/
+theorem disp8_plus_128_unsound : sibAddr 4096#64 0#64 2 ((128#64).setWidth 8) ≠ 4096#64 + ((0#64 <<< 2) + 128#64) := by decide
+theorem disp8_minus_129_unsound :
+    sibAddr 4096#64 0#64 2 ((0#64 - 129#64).setWidth 8) ≠ 4096#64 + ((0#64 <<< 2) - 129#64) := by decide
 
 /-! ## 2. Zero-Frame Inline Leaf-Loop Lowering (`loop.fire` & `xloop.fire`) -/
 
@@ -640,13 +815,85 @@ theorem eagerOr_reads_oob_unsound :
     evalOrEager b1 b2 ≠ evalOrSC b1 b2 := by
   decide
 
+/-! ## A loop that is written in place of its call calls nothing (`xlNE`, `xlAS`)
+
+An expression is a node with an operation, up to three operands and the next expression of an
+argument list. Operations below 6 are names and literals: they have no operands. 6 is a call. -/
+
+inductive Expr
+  | none
+  | node (op : Nat) (a b c next : Expr)
+
+/-- There is a call in the expression or in one behind it. -/
+def Calls : Expr → Prop
+  | .none => False
+  | .node op a b c next => op = 6 ∨ (6 < op ∧ (Calls a ∨ Calls b ∨ Calls c)) ∨ Calls next
+
+/-- `xlNE`. -/
+def noCall : Expr → Bool
+  | .none => true
+  | .node op a b c next => (decide (op < 6) || (decide (op ≠ 6) && noCall a && noCall b && noCall c)) && noCall next
+
+theorem noCall_iff (e : Expr) : noCall e = true ↔ ¬Calls e := by
+  induction e with
+  | none => simp [noCall, Calls]
+  | node op a b c next ha hb hc hn =>
+    simp only [noCall, Calls, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, ha, hb, hc, hn, not_or, not_and]
+    constructor
+    · rintro ⟨h | ⟨⟨⟨h, x⟩, y⟩, z⟩, n⟩
+      · exact ⟨by omega, fun g => by omega, n⟩
+      · exact ⟨h, fun _ => ⟨x, y, z⟩, n⟩
+    · rintro ⟨h, k, n⟩
+      refine ⟨?_, n⟩
+      by_cases g : op < 6
+      · exact Or.inl g
+      · obtain ⟨x, y, z⟩ := k (by omega)
+        exact Or.inr ⟨⟨⟨h, x⟩, y⟩, z⟩
+
+/-- The walk that ended at a name or a literal. -/
+def noCallUntilName : Expr → Bool
+  | .none => true
+  | .node op a b c next => decide (op < 6) ||
+      (decide (op ≠ 6) && noCallUntilName a && noCallUntilName b && noCallUntilName c && noCallUntilName next)
+
+/-- Negative Counterexample: the arguments `x, g()`. -/
+theorem noCallUntilName_unsound : ∃ e, noCallUntilName e = true ∧ Calls e :=
+  ⟨.node 5 .none .none .none (.node 6 .none .none .none .none), by decide, by simp [Calls]⟩
+
+/-- What a call in the loop leaves: it keeps the registers that it saves, here those that the
+    statement of the loop reads, and any other one may change. -/
+def afterCall (saved : Nat → Bool) (callee before : Nat → BitVec 64) : Nat → BitVec 64 :=
+  fun r => if saved r then before r else callee r
+
+/-- Negative Counterexample: register 1 holds a parameter that is read only behind the loop. -/
+theorem call_in_inlined_loop_unsound : ∃ (inLoop behind : Nat → Bool) (callee before : Nat → BitVec 64),
+    ∃ r, behind r = true ∧ afterCall inLoop callee before r ≠ before r :=
+  ⟨fun r => r = 0, fun r => r = 1, fun _ => 9, fun _ => 0, 1, by decide, by decide⟩
+
 def auditAll : Lean.Elab.Command.CommandElabM Unit := do
   let thms := [
     ``sib_scale8_shl_eq_mul,
     ``sib_scale8_trunc32_unsound,
+    ``bufferWord_sound,
+    ``bufferWord_scale4_unsound,
+    ``offset_once_sound,
+    ``offset_twice_iff,
+    ``offset_twice_unsound,
+    ``kept_index_iff,
+    ``kept_index_test_sound,
+    ``kept_index_plain_test_unsound,
+    ``kept_index_own_register_unsound,
+    ``kept_index_other_slice_unsound,
+    ``disp8_plus_sound,
+    ``disp8_minus_sound,
+    ``disp8_plus_128_unsound,
+    ``disp8_minus_129_unsound,
     ``inlineLeafLoop_sound,
     ``inlineLeafLoop_alias_mut_clobbers_outer_unsound,
     ``inlineLeafLoop_early_ret_exits_outer_unsound,
+    ``noCall_iff,
+    ``noCallUntilName_unsound,
+    ``call_in_inlined_loop_unsound,
     ``fill64_unrolled32_sound,
     ``fill64_unroll32_guard24_overwrites_unsound,
     ``shortCircuit_or_rotated_sound,

@@ -51,6 +51,8 @@ static const char runtime[] =
     "#define f_sys_Z3_get_version(a,b,c,d) (Z3_get_version((unsigned*)a,(unsigned*)b,(unsigned*)c,(unsigned*)d),0)\n"
     "extern void Z3_del_config(void*), Z3_del_context(void*);\n"
     "extern const char *Z3_eval_smtlib2_string(void*,const char*);\n"
+    "extern void Z3_set_error_handler(void*,void*);\n"
+    "#define f_sys_Z3_set_error_handler(c,h) (Z3_set_error_handler((void*)c,(void*)h),0)\n"
     "#define f_sys_Z3_mk_config() (W)Z3_mk_config()\n"
     "#define f_sys_Z3_mk_context(p) (W)Z3_mk_context((void*)p)\n"
     "#define f_sys_Z3_del_config(p) (Z3_del_config((void*)p),0)\n"
@@ -62,7 +64,7 @@ static const char entry[] =
     "#ifdef _WIN32\n_setmode(0,_O_BINARY); _setmode(1,_O_BINARY);\n#endif\n"
     "return (int)f_main(argc,(W)argv);\n}\n";
 
-enum { LIMIT = 524288, ARGS = 8 }; /* Same bounds as trusted system mode. */
+enum { LIMIT = 1048576, ARGS = 8 }; /* Same bounds as trusted system mode. */
 static char source[LIMIT + 2], spelling[2 * LIMIT + 1];
 static char *cursor, *free_text, *token;
 static FILE *out;
@@ -284,9 +286,9 @@ static void emit(Expr *e, int dst) {
     }
 }
 
+/* No type means u64. */
 static void type(void) {
-    need(":");
-    if (!eat("u64")) need("bool");
+    if (eat(":") && !eat("u64")) need("bool");
 }
 
 static void definition(int prototypes) {
@@ -329,7 +331,7 @@ int main(int argc, char **argv) {
     size_t n = fread(source, 1, LIMIT + 1, in);
     if (ferror(in) || fclose(in)) { perror(argv[1]); return 1; }
     if (n > LIMIT || memchr(source, 0, n)) {
-        fputs("seed: expected compiler source up to 512 KiB\n", stderr);
+        fputs("seed: expected compiler source up to 1 MiB\n", stderr);
         return 1;
     }
     out = fopen(argv[2], "wb");
