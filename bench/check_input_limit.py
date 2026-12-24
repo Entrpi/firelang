@@ -44,7 +44,8 @@ def expect(result, name, error=None, output=None):
 
 def copies():
     """The wrapper copies a source, and caches a build, only in some cases. Compare those numbers here."""
-    for name, text in ('firec', f'head -c {LIMIT + 1} '), ('bootstrap/build-cache.sh', f'-le {LIMIT} ]'):
+    whole = LIMIT + (64 << 10)  # with the standard library, which the wrapper has put behind the source
+    for name, text in ('firec', f'head -c {whole + 1} '), ('bootstrap/build-cache.sh', f'-le {whole} ]'):
         if text not in (ROOT / name).read_text():
             raise SystemExit(f'FAIL: {name} does not contain {text!r}')
 
@@ -85,6 +86,8 @@ def main():
     if platform.system() not in ('Darwin', 'Linux'):
         raise SystemExit('check_input_limit requires macOS or Linux')
     copies()
+    if (ROOT / 'std/std.fire').stat().st_size > 60000:
+        raise SystemExit('FAIL: std/std.fire no longer fits into the 64 KiB behind a source')
     compiler()
     with tempfile.TemporaryDirectory(prefix='input-limit-') as folder:
         drivers(Path(folder))

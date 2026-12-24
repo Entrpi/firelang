@@ -49,7 +49,7 @@ def eP(e):=pos(e1(e))
 def neSo(d):=let a:=sys_Z3_mk_config();let b:=sys_Z3_mk_context(a);let c:=sys_Z3_del_config(a)+sys_Z3_set_error_handler(b,0);put(d,b)
 def solve(b):=let c:=if ce(154)=0 then neSo(154)else ce(154);let a:=sys_Z3_eval_smtlib2_string(c,b);if sys_strncmp(a,"unsat",5)=0&&byte(a,5)=10&&byte(a,6)=0 then 1 else if sys_strncmp(a,"sat",3)=0&&byte(a,3)=10&&byte(a,4)=0 then 2 else if sys_strncmp(a,"(error",6)=0 then aC(ce(153),"the solver could not read the query for this definition; that is a mistake in Fire, not in your program")else 0
 -- The largest source in every mode. firec, fire, seed.c, build-cache.sh and
--- proofcache.c repeat the number. The standard library, which the drivers put behind the mark #std (cell 330 is
+-- proofcache.c repeat the number, some with the library. The standard library, which the drivers put behind the mark #std (cell 330 is
 -- the end of that line), does not count: it has 64 KiB of its own. The buffer has another 64 KiB, for names that
 -- the parser makes up: at most 10,000 of 6 bytes for loops, and a few words.
 def inLi():=1048576

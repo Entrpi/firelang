@@ -95,6 +95,7 @@ jobs:
       - run: python -B bench/check_bit_wrap.py
       - run: python -B bench/check_hbench.py
       - run: python -B bench/check_audit_policy.py --skip-gates
+      - run: python -B bench/check_build_cache.py
       - run: FIRE_Z3_DIR=.fire-build/solvers /bin/sh tools/package_native.sh dist/native
       - run: /bin/sh tools/package_executables.sh dist/agent
       - name: Cross-build all six utility kits from checked Fire

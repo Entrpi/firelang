@@ -133,14 +133,18 @@ locate() {
     said=${said%%" (line "[0-9]*}
     LC_ALL=C at=$at said=$said command -p awk -f "$root/std/help.awk" "$root/std/help.txt" "$root/std/builtins.txt" "$1" >&2 || :
 }
+# report TEXT STATUS DIAGNOSTICS: also say so if the compiler died without a word.
+report() {
+    if [ "$2" = 0 ]; then locate "$1" "$3"
+    else locate "$1" "${3:-"the compiler ended with status $2 and no message; this is a bug in Fire"}"; fi
+}
 # compile TEXT COMMAND [ARG ...]: run the compiler or the proof-cache helper on
 # TEXT. Its stdout stays ours; fd 3 is left for the helper's cache stats.
 compile() {
     compiled=$1; shift
     proved=0
     { located=$("$@" < "$compiled" 2>&1 >&4); } 4>&1 || proved=$?
-    [ "$proved" = 0 ] || located=${located:-"the compiler ended with status $proved and no message; this is a bug in Fire"}
-    locate "$compiled" "$located"
+    report "$compiled" "$proved" "$located"
     return "$proved"
 }
 load_project() {
@@ -189,7 +193,7 @@ native_program() {
         proved=0
         wait "$proof_pid" || proved=$?
         trap 'exit 1' INT TERM HUP
-        locate "$1" "$(cat "$work/diagnostics")"
+        report "$1" "$proved" "$(cat "$work/diagnostics")"
         [ "$proved" = 0 ] || exit "$proved"
     else
         compile "$1" "$compiler" > "$work/main.o"
@@ -565,7 +569,7 @@ esac
 cache=
 # shellcheck disable=SC3028
 case ${lib_sym:+lib}:$action:$target:${OSTYPE:-} in
-    build::darwin*)
+    :build::darwin*)
         if [ -f "$input" ] && [ -r "$root/bootstrap/build-cache.sh" ]; then
             # shellcheck source=bootstrap/build-cache.sh
             . "$root/bootstrap/build-cache.sh"
@@ -580,8 +584,9 @@ esac
 new_work "$dir"
 if [ "$use_driver_link" != no ]; then
     # Hash exactly what was proved, even if the source changes mid-build.
-    # One byte past the source limit lets the compiler reject oversized files.
-    /usr/bin/head -c 1048577 < "$input" > "$work/source.fire"
+    # One byte past the source limit and the 64 KiB for the library behind it
+    # lets the compiler reject oversized files.
+    /usr/bin/head -c 1114113 < "$input" > "$work/source.fire"
     input=$work/source.fire
 fi
 if [ -n "$lib_sym" ]; then
