@@ -8558,6 +8558,15 @@ partial def dropOutput(a: MutBytes, c: Atomics, n: u64) : u64 uses [Atomic]
   let f := keepBlocks(a, c, more);
   giveBack(a, c)
 
+-- What the parts behind that of node n would find does not count: the one that nobody has yet is not searched, and
+-- so there is no other after it. Word of that from part to part would never overtake the threads that take them.
+-- All of them get entry 2, so none is the one that goes on with the file, see `confirm`. The caller holds the lock.
+partial def callOff(c: Atomics, n: u64) : u64 uses [Atomic] :=
+  let heir := bg(c, n, B_HEIR());
+  if heir = 0 then 0 else
+  let u := if bg(c, heir, B_STATE()) = 0 then bs(c, heir, B_HI(), 0) else 0;
+  callOff(c, heir)
+
 -- Tell part n what comes before it, see B_ENTRY. True if its own search is over, so that the caller has to confirm it.
 partial def passOn(c: Atomics, n: u64, entry: u64, from: u64, hits: u64) : bool uses [Atomic]
   requires len(c) >= 1024
@@ -8567,6 +8576,7 @@ partial def passOn(c: Atomics, n: u64, entry: u64, from: u64, hits: u64) : bool 
   let u0 := bs(c, n, B_FROM(), from);
   let u1 := bs(c, n, B_HITS(), hits);
   let u2 := bs(c, n, B_ENTRY(), entry);
+  let u3 := if entry = 2 then callOff(c, n) else 0;
   let ready := bg(c, n, B_READY()) != 0;
   let r := unlock(c);
   let e := if atomicLoad(c, 10) != 0 then tellEvent(c) else 0;
@@ -8668,23 +8678,26 @@ partial def goOn(a: MutBytes, c: Atomics, n: u64, elsewhere: bool, file: u64, st
   let mine := byteGet64(a, W_MINE()) = n;
   let u := byteSet64(a, W_MINE(), 0);
   let after := if mine then byteGet64(a, W_AFTER()) else 0;
-  if elsewhere then after else
+  if elsewhere then 0 else
   let more := if mine then byteGet64(a, W_RUN()) else Bit.sub(runLength(a, c, stop, size), 1);
   if more = 0 then (
     let heir := if mine then after else newPart(a, c, file, stop, size, flags);
-    let v := if mine || heir = 0 then 0 else publish(a, c, heir, heir);
+    let v0 := bs(c, n, B_HEIR(), heir);
+    let v1 := if mine || heir = 0 then 0 else publish(a, c, heir, heir);
     heir
   ) else
   let last := if mine then after else newPart(a, c, file, Bit.add(stop, Bit.mul(more, PART())), size, flags);
   if last = 0 then 0 else
   let next := newPart(a, c, file, stop, size, flags);
-  if next = 0 then (let v := if mine then 0 else publish(a, c, last, last); last) else
+  if next = 0 then (let v0 := bs(c, n, B_HEIR(), last); let v1 := if mine then 0 else publish(a, c, last, last); last) else
   let v0 := bs(c, next, B_STATE(), 1);
   let v1 := byteSet64(a, W_MINE(), next);
   let v2 := byteSet64(a, W_AFTER(), last);
   let v3 := byteSet64(a, W_RUN(), more - 1);
   let v4 := if mine then 0 else (let x := bs(c, next, B_NEXT(), last); let y := bs(c, next, B_RIGHT(), last); bs(c, last, B_LEFT(), next));
-  let v5 := publish(a, c, next, if mine then next else last);
+  let v5 := bs(c, next, B_HEIR(), last);
+  let v6 := bs(c, n, B_HEIR(), next);
+  let v7 := publish(a, c, next, if mine then next else last);
   next
 
 -- Take node n, a part of a file: leave the next part to others and search this one.
@@ -8707,9 +8720,8 @@ partial def runPart(a: MutBytes, io: ByteBuf, c: Atomics, n: u64) : ByteBuf uses
   -- the end of the file is searched by a thread that has searched one of its parts
   let u7 := byteSet64(a, F_SIZE(), size);
   let stop := partEnd(p, size);
-  let elsewhere := bg(c, n, B_ENTRY()) = 2;
+  let elsewhere := size = 0 || bg(c, n, B_ENTRY()) = 2;
   let heir := goOn(a, c, n, elsewhere, file, stop, size, Bit.and(place, 4294967296));
-  let v0 := bs(c, n, B_HEIR(), heir);
   let top := Bit.add(IO_LO(), Bit.sub(stop, p));
   let i1 := if heir = 0 || elsewhere then io else readPart(a, io, dirFd(file), p, IO_LO(), Bit.add(top, OVER()));
   let fill := if heir = 0 || elsewhere then 0 else byteGet64(a, F_FILL());
