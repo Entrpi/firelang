@@ -6728,9 +6728,23 @@ partial def lineRun(a: MutBytes, b: Bytes, pos: u64, stop: u64, o: u64, n: u64) 
   let o1 := lineOut(a, b, ls, le, o);
   if o1 < 131072 then endRun(a, pos, o, n, m) else lineRun(a, b, le + 1, stop, o1, n + 1)
 
--- The same for the lines between matches, which are selected with -v: whole gaps, or line by line if `each` line has
--- a prefix. The gap after the last match is left over.
-partial def gapRun(a: MutBytes, b: Bytes, pos: u64, stop: u64, o: u64, each: bool) : u64
+-- Stage the lines of b[pos .. ls), which are selected with -v. Returns the new end of the output. If there is no room
+-- for all of them, the run ends before the match at p, and this is BIG() plus the end of the last line that is staged.
+partial def gapOut(a: MutBytes, b: Bytes, pos: u64, ls: u64, o: u64, p: u64) : u64
+  requires byteLen(a) >= AR() && ls <= 17592186044416 && ls + 80 <= byteLen(b) && pos <= ls && ls - pos <= 4096 && o >= 131072 && o <= 188416
+:=
+  if hasPrefix(a) then (
+    let q := linesRun(a, b, pos, ls, o, 0);
+    let o1 := OUT_LO() + least(byteGet64(a, G_OUT()), OUT_CAP());
+    if q < ls then Bit.add(BIG(), endRun(a, q, o1, 0, p)) else o1
+  ) else
+  if held(a, b, pos, ls) then Bit.add(BIG(), endRun(a, pos, o, 0, p)) else
+  let c := byteCopy(b, pos, a, o, ls - pos);
+  o + (ls - pos)
+
+-- The same for the lines between matches, which are selected with -v. The gap after the last match
+-- is left over.
+partial def gapRun(a: MutBytes, b: Bytes, pos: u64, stop: u64, o: u64) : u64
   requires byteLen(a) >= AR() && stop <= 17592186044416 && stop + 80 <= byteLen(b) && o >= 131072
 :=
   let m := nextMatch(a, b, pos, stop);
@@ -6742,15 +6756,8 @@ partial def gapRun(a: MutBytes, b: Bytes, pos: u64, stop: u64, o: u64, each: boo
   let ls := if ends != 0 && Bit.and(ends, Bit.sub(here, 1)) = 0 then pos else lineStart(b, pos, m, eol);
   let le := if after != 0 then Bit.add(pos, ctz(after)) else byteFind(b, m, stop, eol);
   if le >= stop || ls > le || ls < pos || ls - pos > 4096 || o > 188416 || byteGet64(a, G_HALT()) != 0 then endRun(a, pos, o, 0, m) else
-  if ls = pos then gapRun(a, b, le + 1, stop, o, each) else
-  if each then (
-    let q := linesRun(a, b, pos, ls, o, 0);
-    let o1 := OUT_LO() + least(byteGet64(a, G_OUT()), OUT_CAP());
-    if q < ls then endRun(a, q, o1, 0, m) else gapRun(a, b, le + 1, stop, o1, each)
-  ) else
-  if held(a, b, pos, ls) then endRun(a, pos, o, 0, m) else
-  let c := byteCopy(b, pos, a, o, ls - pos);
-  gapRun(a, b, le + 1, stop, o + (ls - pos), each)
+  let o1 := if ls = pos then o else gapOut(a, b, pos, ls, o, m);
+  if o1 >= BIG() then o1 - BIG() else if o1 < 131072 then endRun(a, pos, o, 0, m) else gapRun(a, b, le + 1, stop, o1)
 
 -- The number of bits up to the highest one of m, which is not all ones.
 def upTo(m: u64) : u64 :=
@@ -6762,6 +6769,15 @@ def upTo(m: u64) : u64 :=
   let m6 := Bit.or(m5, Bit.shr(m5, 32));
   ctz(Bit.add(m6, 1))
 
+-- The start of the line in which the lowest bit of m lies. m and l have a bit for each byte of the block at `block`, l
+-- those of the line ends. The first line of b that counts begins at `from`. This is a function of its own to keep the
+-- arithmetic with bits out of what the solver has to look at for the lines of its callers.
+partial def startOf(b: Bytes, from: u64, block: u64, m: u64, l: u64) : u64
+  requires block <= byteLen(b)
+:=
+  let below := Bit.and(l, Bit.sub(Bit.and(m, Bit.sub(0, m)), 1));
+  if below = 0 then lineStart(b, from, block, 10) else Bit.add(block, upTo(below))
+
 -- What lineRun and gapRun do, in the blocks of pairNext. `from` is the start of the first line not dealt with.
 partial def pairRun(a: MutBytes, b: Bytes, i0: u64, stop: u64, from: u64, o: u64, m0: u64, l0: u64) : u64
   requires byteLen(a) >= AR() && stop <= 17592186044416 && i0 <= stop + 64 && stop + 80 <= byteLen(b) && o >= 131072
@@ -6772,26 +6788,14 @@ partial def pairRun(a: MutBytes, b: Bytes, i0: u64, stop: u64, from: u64, o: u64
   let l := byteGet64(a, L_ENDS());
   let block := i - 64;
   let p := Bit.add(block, ctz(m));
-  let here := Bit.and(m, Bit.sub(0, m));
-  let after := Bit.and(l, Bit.sub(0, here));
-  let below := Bit.and(l, Bit.sub(here, 1));
-  let ls := if below = 0 then lineStart(b, from, block, 10) else Bit.add(block, upTo(below));
+  let after := Bit.and(l, Bit.sub(0, Bit.and(m, Bit.sub(0, m))));
+  let ls := startOf(b, from, block, m, l);
   let le := if after = 0 then byteFind(b, i, stop, 10) else Bit.add(block, ctz(after));
   if le >= stop || ls > le || ls < from || le - ls > 4000 || ls - from > 4096 || o > 188416 then endRun(a, from, o, 0, p) else
   let i1 := if after = 0 then le + 1 else i;
   let m1 := if after = 0 then 0 else Bit.and(m, Bit.xor(after, Bit.sub(0, after)));
-  if byteGet64(a, O_INVERT()) != 0 then (
-    if ls = from then pairRun(a, b, i1, stop, le + 1, o, m1, l) else
-    if hasPrefix(a) then (
-      let q := linesRun(a, b, from, ls, o, 0);
-      let o1 := OUT_LO() + least(byteGet64(a, G_OUT()), OUT_CAP());
-      if q < ls then endRun(a, q, o1, 0, p) else pairRun(a, b, i1, stop, le + 1, o1, m1, l)
-    ) else
-    if held(a, b, from, ls) then endRun(a, from, o, 0, p) else
-    let c := byteCopy(b, from, a, o, ls - from);
-    pairRun(a, b, i1, stop, le + 1, o + (ls - from), m1, l)
-  ) else
-  let o1 := lineOut(a, b, ls, le, o);
+  let o1 := if byteGet64(a, O_INVERT()) = 0 then lineOut(a, b, ls, le, o) else if ls = from then o else gapOut(a, b, from, ls, o, p);
+  if o1 >= BIG() then o1 - BIG() else
   if o1 < 131072 then endRun(a, from, o, 0, p) else pairRun(a, b, i1, stop, le + 1, o1, m1, l)
 
 -- What maskRun leaves: the end o of the staged output, and up to where the lines from `from` on are selected.
@@ -6811,8 +6815,7 @@ partial def maskRun(a: MutBytes, b: Bytes, i: u64, stop: u64, from: u64, o: u64,
 :=
   if gone != 0 then (
     let block := i - 64;
-    let below := Bit.and(byteEqMask(b, block, 10), Bit.sub(Bit.and(gone, Bit.sub(0, gone)), 1));
-    let ls := if below = 0 then lineStart(b, from, block, 10) else Bit.add(block, upTo(below));
+    let ls := startOf(b, from, block, gone, byteEqMask(b, block, 10));
     if ls < from || ls - from > 4096 || o > 188416 || held(a, b, from, ls) then maskEnd(a, from, ls, o) else
     let c := if ls = from then 0 else byteCopy(b, from, a, o, ls - from);
     maskRun(a, b, i, stop, block + ctz(gone) + 1, o + (ls - from), hit, Bit.and(gone, Bit.sub(gone, 1)))
@@ -6870,7 +6873,7 @@ partial def printPlain(a: MutBytes, io: ByteBuf, pos0: u64, stop: u64) : ByteBuf
   ) else
   let kind := if first = 3 then (if byteGet64(a, O_INVERT()) != 0 then 2 else 1) else first;
   let pos := if kind = 1 then lineRun(a, byteBufBytes(io), pos0, stop, OUT_LO() + staged, 0)
-             else if kind = 2 then gapRun(a, byteBufBytes(io), pos0, stop, OUT_LO() + staged, hasPrefix(a))
+             else if kind = 2 then gapRun(a, byteBufBytes(io), pos0, stop, OUT_LO() + staged)
              else if kind = 4 then pairRun(a, byteBufBytes(io), pos0, stop, pos0, OUT_LO() + staged, 0, 0)
              else pos0;
   let u0 := if (kind = 2 || kind = 4) && byteGet64(a, G_OUT()) != staged then byteSet64(a, F_HITS(), Bit.add(byteGet64(a, F_HITS()), 1)) else 0;
