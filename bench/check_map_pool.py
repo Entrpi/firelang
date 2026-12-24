@@ -248,7 +248,7 @@ def build_and_run(work: Path, name: str, source: str, sanitize: bool = False, li
     if sanitize and POOL:
         command = ['setarch', '-R', *command]  # Older sanitizers reject some address layouts.
     try:
-        r = subprocess.run(command, capture_output=True, text=True, timeout=limit)
+        r = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=limit)
     except subprocess.TimeoutExpired:
         return 124, 'timed out'
     return r.returncode, (r.stdout + r.stderr).strip()

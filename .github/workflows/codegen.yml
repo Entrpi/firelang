@@ -28,7 +28,7 @@ jobs:
       - name: Install Z3 4.15.4 and GMP
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy libgmp-dev pkg-config
+          sudo apt-get install -qy libgmp-dev pkg-config llvm
           python3 -m venv "$RUNNER_TEMP/z3"
           "$RUNNER_TEMP/z3/bin/pip" install --only-binary=:all: z3-solver==4.15.4.0
           z3=$(echo "$RUNNER_TEMP"/z3/lib/python3*/site-packages/z3)
