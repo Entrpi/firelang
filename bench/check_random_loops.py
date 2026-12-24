@@ -14,6 +14,9 @@ first values, guards, steps and results. Most words of the outer loop are read o
 random_buffers(seed) makes functions that take a ByteBuf and return it, with up to eight arguments. Any call may move the
 bytes to another address.
 
+random_guards(seed) makes a loop with one to three states, in which every access to a slice lies behind a test of its
+index, in any form and order, and the arm for an index behind the end mostly goes on with the loop.
+
 random_states(seed) makes a function whose value depends on bools and on nested conditions: a loop with one to four
 states, or a function without a loop. An arm may only go to another state, or only return a parameter, so a jump of its
 condition ends at another jump. Some loops change a ByteBuf that a value-if chooses.
@@ -35,6 +38,7 @@ A ByteBuf and a Buffer end before one.
 Targets: native, linux-x64-v3, linux-arm64 under qemu and windows-x64 with ms_abi when the host can run them.
 
   --programs N --seed S   the programs S .. S+N-1 of each kind, for a long run
+  --kinds K               only of these kinds, like random_guards,random_calls
   --faults                puts each fault of FAULTS back into the compiler; one of the same programs must then fail
 The first three programs that fail on a target are printed whole, all others with their seed.
 
@@ -101,6 +105,12 @@ FAULTS = [
     ('a call moves an argument over the source of another', 'linux-x64', True, 'xloop.fire', 'if x<2&&xlAs(h,d)then', 'if false then'),
     ('the search for a call ends at the first name', 'linux-x64', True, 'xloop.fire', '(c<6||(c!=6||xl7(e)=0&&a4())&&xlNE(xl2(e))&&xlNE(xl3(e))&&xlNE(xl4(e)))&&xlNE(xl5(e))', 'c<6||(c!=6||xl7(e)=0&&a4())&&xlNE(xl2(e))&&xlNE(xl3(e))&&xlNE(xl4(e))&&xlNE(xl5(e))'),
     ('a loop over vectors rounds x + s * a once', 'linux-x64-v3', True, 'xloop.fire', 'xlVex(89,1,1,0,5)+xlVex(88,2,2,1,5)', 'a3(196,226,245)+bA(184,208)'),
+    ('a bound takes the register of another length', 'arm64', True, 'loop.fire', 'if cell(n)=v&&cell(n+4)=b then', 'if cell(n)=v then'),
+    ('a bound before the loop, of a slice that changes', 'arm64', True, 'loop.fire', '&&lPk(cell(d+6),d,c)&&lHo(', '&&lHo('),
+    *[(f'{what} ({where})', where, True, 'fold.fire', *change) for where in ('arm64', 'linux-x64') for what, *change in (
+        ('the opposite of > is <', 'o<17 then 31 else 37)', 'o<17 then 31 else 36)'),
+        ('the opposite of a && b is !a && !b', '(if o>20 then 43 else', '(if o>20 then o+o else'),
+        ('arms change places under half a condition', 'swI(c,false)&&swI(c,true)then put(e+3,b)+put(e+4,a)', 'swI(c,false)then put(e+3,b)+put(e+4,a)'))],
     ('an argument overwrites a parameter that a later one reads scaled', 'arm64', False, 'frame.fire', '(b6(e)=h||cgReads(loopScaleOf(e,8),h))', 'b6(e)=h'),
 ]
 
@@ -520,6 +530,100 @@ def random_buffers(seed, loops=True):
     given = {'b': 'byteBuf(64)', 'k': 'Bit.add(Bit.and(n, 1), 1)'}
     return (SAME.replace('x: u64', 'x: ByteBuf').replace(') : u64', ') : ByteBuf') * (not loops) + SWAP + SUM + APPEND + text + '\n' + shapes.MAIN.replace(' :=', f'{effect} :=')
             + f'let c := two({", ".join(given.get(p) or next(first) for p in made[1][1])});\n  let r := sum(byteBufBytes(c), 0, n);\n  let z := byteBufDrop(c);\n  r')
+
+
+def random_guards(seed, loops=True):
+    """A loop with one to three states that walks over one to three slices. Each access lies behind a test of its index,
+    written in any of the forms that say so: x >= L, L <= x, x < L, with other tests before or behind it, and with the arms
+    either way round. Both arms mostly go on with the loop: the one for an index behind the end only changes the state,
+    starts again at 0, moves on or computes. The bounds byteLen(s) - k have few different k, and some rounds exchange two
+    slices, which ends what a register held about their lengths."""
+    odds = random.Random(f'guards {seed}').random
+
+    def some(seq):
+        return seq[int(odds() * len(seq))]
+
+    states = some([1, 2, 2, 3])
+    slices = some([['a'], ['b'], ['m'], ['a', 'b'], ['a', 'b'], ['b', 'm'], ['a', 'b', 'm']])
+    widths, turns, calls, flag = [some([1, 8, 32, 64]) for _ in range(some([1, 2]))] + [1], 'a' in slices and 'b' in slices and odds() < .3, odds() < .2, odds() < .3
+    words = ['i', 'j', 'acc', 'w'][:some([3, 4])]
+    if len(slices) + (states > 1) + len(words) + 1 + flag > 8:
+        words, flag = words[:7 - len(slices) - (states > 1)], False
+    params = slices + ['st'] * (states > 1) + words + ['n'] + ['t'] * flag
+    if odds() < .5:
+        params.sort(key=lambda _: odds())
+    serial = itertools.count()
+
+    def value(depth, seen):
+        x = odds()
+        if depth == 0 or x < .5:
+            return some(seen) if odds() < .85 else str(some([1, 7, 255, 64]))
+        return f'Bit.{some(["add", "xor", "mul", "and"])}({value(depth - 1, seen)}, {value(depth - 1, seen)})'
+
+    def test(seen):
+        if flag and odds() < .3:
+            return some(['t', '!t'])
+        return f'{some(seen)} {some(["=", "!=", "<", "<=", ">", ">="])} {value(1, seen)}' if odds() < .5 else f'Bit.and({some(seen)}, {some([1, 3])}) {some(["=", "!="])} 0'
+
+    def guard(s, x, k):
+        """(says that k bytes at x are not all in s, says that they are)"""
+        size = f'byteLen({s})'
+        if k == 1 and odds() < .8:
+            return some([f'{x} >= {size}', f'{size} <= {x}', f'!({x} < {size})']), some([f'{x} < {size}', f'{size} > {x}', f'!({x} >= {size})'])
+        return (f'{size} < {k} || ' + some([f'{x} > {size} - {k}', f'{size} - {k} < {x}']),
+                some([f'{size} >= {k}', f'{k} <= {size}']) + ' && ' + some([f'{x} <= {size} - {k}', f'{size} - {k} >= {x}']))
+
+    def step(state, seen, only=False):
+        """only: nothing but the state changes, and a later one follows"""
+        to = state + 1 + int(odds() * (states - state - 1)) if only else int(odds() * states)
+        still = only or to > state and odds() < .3
+        new = {'st': str(to), 'n': 'n' if still else 'n - 1', 't': some(['t', 'true', 'false']) if only or odds() < .5 else test(seen)}
+        for w in words:
+            x = odds()
+            new[w] = (w if x < .8 else some(['0', '1'])) if only else some([f'Bit.add({w}, 1)', f'Bit.add({w}, {some(widths)})', w, '0']) if w in 'ij' and x < .7 else w if x < .2 else f'Bit.and({value(2, seen)}, 127)' if w in 'ij' and x < .95 else value(2, seen)
+        if not only and odds() < .8:
+            new['acc'] = f'Bit.add(Bit.mul(acc, 31), {value(1, seen)})'
+        if turns and not only and odds() < .4:
+            new |= {'a': 'b', 'b': 'a'}
+        call = f'go({", ".join(new.get(p, p) for p in params)})'
+        return call if loops else f'same({call}, 1)'
+
+    def access(s, x, k, seen):
+        name = f'v{next(serial)}'
+        read = {1: f'byteGet({s}, {x})', 8: f'byteGet64({s}, {x})', 32: f'byteGet64({s}, Bit.add({x}, {some([0, 8, 24])}))', 64: f'byte{some(["Eq", "Lt"])}Mask({s}, {x}, {some([96, 97])})'}[k]
+        if s == 'm' and k < 64 and odds() < .5:
+            read = f'byteSet({s}, {x}, Bit.and({some(seen)}, 255))' if k == 1 else f'byteSet64({s}, {x}, {some(seen)})'
+        if k == 32 and 'Bit.add' in read and odds() < .5:
+            read = f'byteGet64({s}, {x})'
+        return f'let {name} := {read};\n    ', seen + [name]
+
+    def body(state, depth, seen):
+        x = odds()
+        if depth == 0 or x < .1:
+            return step(state, seen) if odds() < .93 else value(2, seen)
+        if x < .3:
+            first = step(state, seen, True) if state < states - 1 and odds() < .5 else body(state, depth - 1, seen)
+            return f'if {test(seen)} then ({first})\n    else ({body(state, depth - 1, seen)})'
+        s, at, k = some(slices), some('ij'), some(widths)
+        out, inside = guard(s, at, k)
+        if odds() < .3:
+            more = test(seen)
+            out, inside = some([(f'{out} || {more}', f'{inside} && {more}'), (f'{more} || {out}', f'{more} && {inside}')])
+        text, known = access(s, at, k, seen)
+        if calls and 'm' in slices and odds() < .4:
+            name = f'v{next(serial)}'
+            text, known = text + f'let {name} := poke(m, {at}, {some(known)});\n    ', known + [name]
+        behind = step(state, seen, True) if state < states - 1 and odds() < .6 else step(state, seen) if odds() < .7 else body(state, depth - 1, seen)
+        here = text + body(state, depth - 1, known)
+        return f'if {out} then ({behind})\n    else ({here})' if odds() < .75 else f'if {inside} then ({here})\n    else ({behind})'
+
+    text = f'({body(states - 1, some([1, 2, 3]), words)})'
+    for k in reversed(range(states - 1)):
+        text = f'if st = {k} then ({body(k, some([1, 2, 2]), words)})\n  else {text}'
+    kinds, out = {'a': 'Bytes', 'b': 'Bytes', 'm': 'MutBytes', 't': 'bool'}, 'Bit.xor(acc, Bit.add(Bit.mul(i, 5), j))'
+    first = {'st': '0', 'i': some(['0', 'Bit.and(p, 127)']), 'j': some(['0', 'Bit.and(q, 63)', 'q']), 'acc': 'p', 'w': 'q', 't': 'p < q'}
+    return (SAME * (not loops) + shapes.POKE * (calls and 'm' in slices) + f'\npartial def go({", ".join(f"{p}: {kinds.get(p, "u64")}" for p in params)}) : u64 :=\n  if n = 0 then {out} else\n  {text}\n'
+            + shapes.MAIN + f'go({", ".join(first.get(p, p) for p in params)})')
 
 
 def random_states(seed, loops=True):
@@ -971,7 +1075,7 @@ def differences(cmd, want):
 
 def emitted_twice(once, twice, work, pool):
     """The programs and tools whose x64 objects are not the same when every function is emitted a second time."""
-    sources = [(f'{make.__name__}({k})', ['--lib', 'k'], make(k)) for make in (random_loop, random_calls, random_inlined, random_buffers, word_loop, random_states) for k in range(1, 61)]
+    sources = [(f'{make.__name__}({k})', ['--lib', 'k'], make(k)) for make in KINDS if make is not system_loop for k in range(1, 61)]
     sources += [(name, ['--lib', 'k'], program[0]) for name, program in shapes.PROGRAMS.items()]
     sources += [(path.stem, [], path.read_text()) for path in sorted((ROOT / 'examples/tools/pure').glob('*.fire'))]
     todo = [(target, *source) for target in ('linux-x64', 'linux-x64-v3', 'macos-x64', 'windows-x64') for source in sources]
@@ -984,12 +1088,16 @@ def emitted_twice(once, twice, work, pool):
     return len(todo), [f'{case[1]} on {case[0]}' for case, bad in zip(todo, pool.map(differs, todo)) if bad]
 
 
+KINDS = random_loop, random_calls, random_inlined, random_buffers, random_guards, word_loop, system_loop, random_states
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--firec', type=Path, default=masks.DEFAULT_FIREC)
     parser.add_argument('--programs', type=int, default=120)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--targets', help='comma separated, instead of all that can run here')
+    parser.add_argument('--kinds', help='comma separated names of the functions that make the programs, instead of all')
     parser.add_argument('--faults', action='store_true')
     parser.add_argument('--jobs', type=int, default=len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count())
     args = parser.parse_args()
@@ -999,7 +1107,7 @@ def main() -> int:
     todo = [v for v in todo if v[2] == '--lib' and (not args.targets or v[1] in args.targets.split(','))]
     assert todo, 'none of these targets can run here'
     loops = reference[1].endswith('x64')
-    seeds = [(make, k) for make in (random_loop, random_calls, random_inlined, random_buffers, word_loop, system_loop, random_states) for k in range(args.seed, args.seed + args.programs)]
+    seeds = [(make, k) for make in KINDS if not args.kinds or make.__name__ in args.kinds.split(',') for k in range(args.seed, args.seed + args.programs)]
     files = {p.name: p.read_text() for p in sorted((ROOT / 'bootstrap').glob('*.fire'))}
     plain = dict(files)
     for file, old, new in NO_LOOPS:

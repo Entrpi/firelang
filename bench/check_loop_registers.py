@@ -157,6 +157,76 @@ partial def go(n: u64, x: u64, y: u64, v0: u64) : u64 :=
   return v;'''
 
 
+def to_c(text):
+    """A condition or value of `turned` and `bounds` in C."""
+    text = re.sub(r'byteLen\((\w)\)', r'\1->n', re.sub(r'byteGet\((\w), (\w)\)', r'\1->p[\2]', text))
+    return re.sub(r'byteGet64\((\w), (\w)\)', r'load(\1, \2)', re.sub(r'(?<![<>!])=', '==', text))
+
+
+def turned():
+    """name -> (Fire, C): loops whose `if` the compiler turns round, and `name by hand`: turned round in the source."""
+    # The condition that is written, its opposite, what the arm behind the test may read, and the arm for the rest: does it
+    # only change the state?
+    index = [('i >= byteLen(a)', 'i < byteLen(a)', 'byteGet(a, i)'), ('byteLen(a) <= i', 'byteLen(a) > i', 'byteGet(a, i)'),
+             ('byteLen(b) < 8 || i > byteLen(b) - 8', 'byteLen(b) >= 8 && i <= byteLen(b) - 8', 'byteGet64(b, i)'),
+             ('byteLen(b) < 8 || byteLen(b) - 8 < i', 'byteLen(b) >= 8 && byteLen(b) - 8 >= i', 'byteGet64(b, i)'),
+             ('byteLen(b) < 64 || i > byteLen(b) - 64 || Bit.and(x, 7) = 3', 'byteLen(b) >= 64 && i <= byteLen(b) - 64 && Bit.and(x, 7) != 3', 'byteGet64(b, i)'),
+             ('x < 5 && y != 1 || i >= byteLen(a) || byteGet(a, i) = 97', '(x >= 5 || y = 1) && i < byteLen(a) && byteGet(a, i) != 97', 'byteGet(a, i)'),
+             ('(i >= byteLen(a) || i >= byteLen(b)) || byteGet(a, i) <= byteGet(b, i)', '(i < byteLen(a) && i < byteLen(b)) && byteGet(a, i) > byteGet(b, i)', 'byteGet(b, i)')]
+    state = [('x > y', 'x <= y', 'y'), ('Bit.and(x, 1) = 0', 'Bit.and(x, 1) != 0', '3'), ('Bit.and(y, 6) != 0 && x >= y', 'Bit.and(y, 6) = 0 || x < y', 'x')]
+    res = {}
+    for k, (test, other, read) in enumerate(index + state):
+        # State 0 tests and goes on; state 1 comes behind it. The first arm of (0) computes, that of (1) only changes the state.
+        for w in (0, 1) if k < len(index) else (1,):
+            seldom = ('go(a, b, m, 1, i, n, x, y)', 'st = 1;') if w else ('go(a, b, m, 0, Bit.and(x, 15), n - 1, Bit.add(x, 1), y)', 'i = x & 15; x++; n--;')
+            often = f'go(a, b, m, 0, Bit.add(i, 1), n - 1, y, Bit.add(Bit.mul(x, 31), {read}))'
+            fire, c = ('', '') if w == 0 else (f'if st = 1 then go(a, b, m, 0, 0, n - 1, Bit.xor(x, 5), i) else\n  ', 'if (st == 1) { st = 0; n--; y = i; i = 0; x ^= 5; continue; }')
+            for name, cond, first, second in ((f'turned_{k}{w}', test, seldom[0], often), (f'turned_{k}{w} by hand', other, often, seldom[0])):
+                res[name] = f'''
+partial def go(a: Bytes, b: Bytes, m: MutBytes, st: u64, i: u64, n: u64, x: u64, y: u64) : u64 :=
+  if n = 0 then Bit.xor(x, Bit.add(Bit.mul(y, 3), i)) else
+  {fire}if {cond} then {first} else {second}
+{MAIN}go(a, b, m, 0, Bit.and(p, 7), n, p, q)''', f'''
+  u64 st = 0, i = p & 7, x = p, y = q, z;
+  while (n) {{
+    {c}
+    if ({to_c(test).replace("Bit.and(x, 7)", "(x & 7)").replace("Bit.and(x, 1)", "(x & 1)").replace("Bit.and(y, 6)", "(y & 6)")}) {{ {seldom[1]} }}
+    else {{ z = x * 31 + {to_c(read)}; x = y; y = z; i++; n--; }}
+  }}
+  return x ^ (y * 3 + i) ^ st * 0;'''
+    return res
+
+
+def bounds():
+    """name -> (Fire, C): byteLen(s) - k, tested in every round, for slices that stay, for some that change places, and
+    with every register in use. A length may be smaller than k: then the test before says so. ARM64 keeps lengths in
+    registers only in a loop that saves some, so all of these call in an arm."""
+    uses = {'registers': 'a8 b8 a8 b8', 'widths': 'a8 a64 m64 a64 m8 a8 m8 m64', 'moves': 'a8 b8 m8 a8 b8 m8', 'pressure': 'a8 b8 a8 b8 a64 b64 a64 b64 m8 m8'}
+    res = {}
+    for name, use in uses.items():
+        lets = ''.join(f"  let t{k} := if byteLen({u[0]}) < {u[1:]} || {'Bit.add(i, 5)' if k % 2 else 'i'} > byteLen({u[0]}) - {u[1:]} then {k} else byteGet64({u[0]}, {'Bit.add(i, 5)' if k % 2 else 'i'});\n" for k, u in enumerate(use.split()))
+        c = ''.join(f"    u64 t{k} = {u[0]}->n < {u[1:]} || i + {k % 2 * 5} > {u[0]}->n - {u[1:]} ? {k} : load({u[0]}, i + {k % 2 * 5});\n" for k, u in enumerate(use.split()))
+        count = len(use.split())
+        words = [f't{k}' for k in range(count)]
+        fire_sum, c_sum = 'x', 'x'
+        for t in words + words[::-1] * (name == 'pressure'):  # all are read behind the last test
+            fire_sum, c_sum = f'Bit.add(Bit.mul({fire_sum}, 31), {t})', f'({c_sum} * 31 + {t})'
+        slices = 'b, a, m' if name == 'moves' else 'a, b, m'
+        res[f'bound_{name}'] = (f'''{FAR}
+partial def go(a: Bytes, b: Bytes, m: MutBytes, i: u64, n: u64, x: u64) : u64 :=
+  if n = 0 then Bit.xor(x, i) else
+{lets}  if Bit.and(t0, 3) = 1 then go(a, b, m, Bit.add(i, 2), n - 1, far(x, t3, i)) else
+  go({slices}, Bit.add(i, 5), n - 1, {fire_sum})
+{MAIN}go(a, b, m, Bit.and(p, 31), n, q)''', f'''
+  u64 i = p & 31, x = q;
+  for (; n; n--) {{
+{c}    if ((t0 & 3) == 1) {{ x = far(x, t3, i); i += 2; continue; }}
+    x = {c_sum}; i += 5; {"const Slice *s = a; a = b; b = s;" * (name == "moves")}
+  }}
+  return x ^ i;''')
+    return res
+
+
 # name -> (Fire, statements of the C function, which returns a word)
 PROGRAMS = {
     # d4 holds the constant 2.0 of both comparisons while the mask runs.
@@ -1604,6 +1674,8 @@ partial def look(x: u64, y: u64, z: u64, w: u64) : u64 :=
   return p * 3 * q + (n ^ 35) + (q * 3 * n + (11 ^ p * 5)) * 9;'''),
 }
 
+PROGRAMS |= turned() | bounds()
+
 # Three slices, two counters and two words, with a let that can lose its register.
 SHAPE = '''partial def go(a: Bytes, b: Bytes, m: MutBytes, i: u64, n: u64, x: u64, y: u64) : u64 :=
   if n = 0 || byteLen(a) < 80 || i > byteLen(a) - 80 || byteLen(b) < 128 || i > byteLen(b) - 128 || byteLen(m) < 80 || i > byteLen(m) - 80 then Bit.xor(x, Bit.mul(y, 3)) else
@@ -1953,10 +2025,27 @@ def check_frames(objs, windows):
     return bad, calls
 
 
+def passes(firec, work, variant, names):
+    """Whether the compiler did what makes these programs fast."""
+    if variant[2] != '--lib':
+        return None
+    form = [f'--{variant[1]}', '--lib', 'k']
+    for name in names:
+        if f'{name} by hand' in names:
+            a, b = (masks.compile_obj(firec, work, 'pair', PROGRAMS[n][0], form).read_bytes() for n in (name, f'{name} by hand'))
+            if a != b:
+                return f'{name}: the arms are not turned round'
+    if 'bound_registers' in names and variant[1] == 'linux-arm64':
+        code = masks.compile_obj(firec, work, 'bounds', PROGRAMS['bound_registers'][0], form).read_bytes()
+        found = sum(int.from_bytes(code[k:k + 4], 'little') & 0xFFFFFC00 == 0xD1002000 for k in range(0, len(code) - 3, 4))
+        return f'bound_registers: {found} times SUB of 8' if found else None
+    return None
+
+
 def trouble(firec, work, variant, sources, want, names, limit=None):
     """What is wrong with the programs when they are compiled for this variant, or None."""
     cmd = build(firec, work, variant, sources)
-    bad = difference(cmd, want, names, limit)
+    bad = difference(cmd, want, names, limit) or passes(firec, work, variant, names)
     if bad or sys.platform != 'linux' or not variant[1].startswith(('linux-x64', 'windows-x64')) or variant[2] != '--lib' or not shutil.which('objdump'):
         return bad
     frames, calls = check_frames([work / f'{variant[0].split()[0]}{variant[1]}-{k}.o' for k in range(len(names))], variant[1] == 'windows-x64')
@@ -2087,6 +2176,16 @@ MUTATIONS = [
     ('loop.fire', '+lKz(cell(286)))', ')', 'linux-arm64', 'const_registers'),
     ('loop.fire', 'let a:=put(b+3,r+1);lKy(r+1)', 'let a:=put(b+3,r);lKy(r+1)', 'linux-arm64', 'const_pressure'),
     ('loop.fire', '10+(t-17)/2)&&', '10+(h-17)/2)&&', 'linux-arm64', 'const_call'),
+    # Bounds: each length has its own, SUB comes before the loop, and only for a slice that stays.
+    ('loop.fire', 'if cell(n)=v&&cell(n+4)=b then', 'if cell(n)=v then', 'linux-arm64', 'bound_registers'),
+    ('loop.fire', 'if r=0||cell(n+4)=0 then 0 else emit(', 'if true then 0 else emit(', 'linux-arm64', 'bound_widths'),
+    ('loop.fire', '&&lPk(cell(d+6),d,c)&&lHo(', '&&lHo(', 'linux-arm64', 'bound_moves'),
+    ('loop.fire', 'cell(288)=0||(b=0&&(maskImm', 'cell(288)=0||b!=0||(b=0&&(maskImm', 'linux-arm64', 'bound_registers'),
+    # Arms that change places: opposites of comparisons, && for ||, whole conditions only, both architectures.
+    *[('fold.fire', old, new, where, 'turned_') for where in ('native', 'linux-arm64') for old, new in (
+        ('o<17 then 31 else 37)', 'o<17 then 31 else 36)'), ('o<17 then 31 else 37)', 'o<17 then 32 else 37)'), ('(if o>20 then 43 else', '(if o>20 then o+o else'),
+        ('swI(c,false)&&swI(c,true)then put(e+3,b)+put(e+4,a)', 'swI(c,false)then put(e+3,b)+put(e+4,a)'), ('then put(e+3,b)+put(e+4,a)else 0', 'then 0 else 0'),
+        ('(swG(c)||(swM(a,d)', '(false||(swM(a,d)'), ('(swG(c)||(swM(a,d)', '(swG(c)||(false'))],
     # Two instructions as one: conditions after a compare with zero, fields, and amounts modulo 64.
     ('arm.fire', '(if c%16=1||c%16=8 then', '(if c%16=1 then', 'linux-arm64', 'fuse_branches'),
     ('arm.fire', 'c<1409286160&&c%8<2&&', 'c<1409286160&&', 'linux-arm64', 'fuse_branches'),
