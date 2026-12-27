@@ -66,8 +66,7 @@ def check(folder):
     cached = run('check', verify=False)
     assert cached.returncode == 0, cached
     print('With verification off, the deliberately broken helper accepts its cached answer', flush=True)
-    for action, args in [('check', ('--json',)), ('build', ('-o', output)),
-                         ('test', ()), ('run', ())]:
+    for action, args in [('check', ('--json',)), ('build', ('-o', output)), ('test', ())]:
         verified = run(action, *args)
         diagnostic = json.loads(verified.stdout)['diagnostic'] if action == 'check' and verified.returncode else verified.stderr
         assert verified.returncode == 1 and VERDICT in diagnostic, verified
@@ -86,12 +85,13 @@ def check(folder):
         assert verified.returncode == 1 and OBJECT + str(offset) in verified.stderr, verified
         assert library.read_bytes() == expected
 
-    shutil.copy2(clean / proof.name, proof)
-    source.write_text(GOOD)
-    executed = run('run')
-    assert executed.returncode == 0 and 'clamp(3) = 3' in executed.stdout, executed
-    assert run('run', verify=False).returncode == 2
-    print('PASS: check, build, test and run verify verdicts, and an object mismatch preserves the old output')
+    # A helper that says something of its own, and one that refuses a right program
+    for command, status, expected in [('echo stray', 0, OBJECT + '0'), ('echo "the reason" >&2; false', 1, 'the reason')]:
+        proof.write_text(f'#!/bin/sh\ncat > /dev/null\n{command}\n')
+        verified = run('check')
+        assert verified.returncode == 1 and expected in verified.stderr and 'stray' not in verified.stdout, verified
+        assert status == 0 or VERDICT in verified.stderr, verified
+    print('PASS: check, build and test verify verdicts, and an object mismatch preserves the old output')
 
 
 if __name__ == '__main__':

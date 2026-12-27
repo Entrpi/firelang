@@ -203,33 +203,35 @@ EOF
 # Keep both objects private until both compilers give the same result.
 verify_incremental() {
     proved=0 fresh=0
-    object=yes
     if [ "${1-}" = --check ]; then
-        object=no
-        located=$("$proof_helper" "$root/.fire-build" < "$compiled" 2>&1 > "$work/cache.o") || proved=$?
+        located=$("$proof_helper" "$root/.fire-build" < "$compiled" 2>&1 > "$work/cache.o") || proved=1
     else
-        located=$("$proof_helper" "$root/.fire-build" --emit "$@" < "$compiled" 2>&1 > "$work/cache.o") || proved=$?
+        located=$("$proof_helper" "$root/.fire-build" --emit "$@" < "$compiled" 2>&1 > "$work/cache.o") || proved=1
     fi
-    "$compiler" "$@" < "$compiled" > "$work/fresh.o" 2> "$work/fresh.diagnostics" 3>&- || fresh=$?
+    "$compiler" "$@" < "$compiled" > "$work/fresh.o" 2> "$work/fresh.diagnostics" 3>&- || fresh=1
     if [ "$proved" != "$fresh" ]; then
+        # One of the two is empty, unless a compiler was stopped.
+        [ -z "$located" ] || printf '%s\n' "$located" >&2
         cat "$work/fresh.diagnostics" >&2
         echo 'fire: cache verification failed, compiler verdicts differ' >&2
         return 1
     fi
-    if [ "$proved" = 0 ] && [ "$object" = yes ] && ! cmp -s "$work/cache.o" "$work/fresh.o"; then
-        # shellcheck disable=SC2016 # $1 is the byte number from cmp.
-        byte=$(LC_ALL=C cmp -l "$work/cache.o" "$work/fresh.o" 2>/dev/null |
-            command -p awk 'NR == 1 { print $1 - 1; exit }')
-        if [ -z "$byte" ]; then
-            # One object is a prefix of the other.
-            short=$(wc -c < "$work/cache.o") long=$(wc -c < "$work/fresh.o")
-            if [ "$short" -gt "$long" ]; then short=$long; fi
-            byte=$((short))
+    if [ "$proved" = 0 ]; then
+        if ! cmp -s "$work/cache.o" "$work/fresh.o"; then
+            # shellcheck disable=SC2016 # $1 is the byte number from cmp.
+            byte=$(LC_ALL=C cmp -l "$work/cache.o" "$work/fresh.o" 2>/dev/null |
+                command -p awk 'NR == 1 { print $1 - 1; exit }')
+            if [ -z "$byte" ]; then
+                # One object is a prefix of the other.
+                short=$(wc -c < "$work/cache.o") long=$(wc -c < "$work/fresh.o")
+                if [ "$short" -gt "$long" ]; then short=$long; fi
+                byte=$((short))
+            fi
+            printf 'fire: cache verification failed, object differs at byte %s\n' "$byte" >&2
+            return 1
         fi
-        printf 'fire: cache verification failed, object differs at byte %s\n' "$byte" >&2
-        return 1
+        cat "$work/cache.o"
     fi
-    cat "$work/cache.o"
     report "$compiled" "$proved" "$located"
     return "$proved"
 }
@@ -488,11 +490,7 @@ while [ $# -gt 0 ]; do
             [ "$sys_mode" = no ] || usage
             sys_mode=yes ;;
         --incremental)
-            case $action:$incremental in
-                check:no|test:no|build:no) ;;
-                run:no) [ "${FIRE_CACHE_VERIFY-}" = 1 ] || usage ;;
-                *) usage ;;
-            esac
+            case $action:$incremental in check:no|test:no|build:no) ;; *) usage ;; esac
             [ -f "$root/bootstrap/proofcache.c" ] || fail '--incremental requires a Fire source checkout'
             incremental=yes ;;
         --resident|--watch)
