@@ -370,6 +370,7 @@ def concurrent_store(folder, compiler):
                 db.commit()
             out, error = process.communicate(timeout=10)
             assert process.returncode == 0 and re.search(r'hits=0 misses=[1-9]', error), (out, error)
+            assert 'disabled' not in error, error
 
         db.execute('BEGIN EXCLUSIVE')
         try:
@@ -380,6 +381,13 @@ def concurrent_store(folder, compiler):
             db.commit()
         result, counts = verdict(command, PROGRAM, 1)
         assert result == (0, '') and counts and counts[0] > 0 and counts[1] == 0, (result, counts)
+        # A check that only reads its answers does not wait for one that writes.
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            result, counts = verdict(command, PROGRAM, 1)
+            assert result == (0, '') and counts and counts[0] > 0 and counts[1] == 0, (result, counts)
+        finally:
+            db.commit()
     finally:
         db.close()
 
