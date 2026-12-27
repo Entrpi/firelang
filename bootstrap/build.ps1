@@ -40,6 +40,7 @@ try {
     }
     $fingerprint = (Get-FileHash -LiteralPath $source).Hash + (Get-FileHash -LiteralPath $previous).Hash
     [IO.File]::WriteAllText("$work/firec.sources", $fingerprint)
+    [IO.File]::SetLastWriteTimeUtc("$work/firec.sources", [IO.File]::GetLastWriteTimeUtc($source))
     Move-Item -LiteralPath "$work/firec.sources" -Destination "$installed.sources" -Force
     Move-Item -LiteralPath $previous -Destination $installed -Force
     Write-Output 'fixed point: stage 2 and stage 3 compiler objects match'

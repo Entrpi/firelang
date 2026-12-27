@@ -5,9 +5,14 @@ $root = Split-Path $PSScriptRoot
 function Initialize-FireCompiler {
     $binary = "$root/.fire-build/firec.exe"
     if (![IO.File]::Exists($binary)) { & "$PSScriptRoot/build.ps1" -Seed | Out-Null; return }
-    if ([Console]::IsErrorRedirected -or $env:CI -or
-        ![IO.File]::Exists("$PSScriptRoot/core.fire") -or [IO.File]::Exists("$root/THIRD_PARTY_NOTICES.txt")) { return }
+    # Leave captured diagnostics alone. A release kit has nothing to build.
+    if ([Console]::IsErrorRedirected -or $env:CI -or ![IO.File]::Exists("$PSScriptRoot/build.ps1")) { return }
     try {
+        $record = if ([IO.File]::Exists("$binary.sources")) { "$binary.sources" } else { $binary }
+        $built = [IO.File]::GetLastWriteTimeUtc($record)
+        $newer = [IO.Directory]::GetFiles($PSScriptRoot, '*.fire') | Where-Object { [IO.File]::GetLastWriteTimeUtc($_) -gt $built }
+        if (!$newer) { return }
+        # A newer time can have the old text again, after a switch of branches and back.
         $sha = [Security.Cryptography.SHA256]::Create()
         try {
             $source = [Text.Encoding]::UTF8.GetBytes((Get-FireCompilerSource $PSScriptRoot))

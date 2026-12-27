@@ -52,10 +52,10 @@ awk -f bootstrap/try/shake.awk bootstrap/try/*.fire bootstrap/*.fire > "$work/tr
 "$work/3/firec" --system < "$work/try.fire" > "$work/try.o"
 /bin/sh bootstrap/link.sh compiler "$work/try.o" "$work/firetry"
 mv -f "$work/firetry" .fire-build/firetry
-# Bind the source snapshot to this binary, including when two builds overlap.
-# The digest is only for the interactive driver warning.
+# For the driver's warning: which sources made this binary, and when they were read.
 . ./bootstrap/build-cache.sh
 if cat "$work/3/firec" "$work/compiler.fire" | library_digest > "$work/firec.sources" 2>/dev/null; then
+    touch -r "$work/compiler.fire" "$work/firec.sources"
     mv -f "$work/firec.sources" .fire-build/firec.sources
 fi
 mv -f "$work/3/firec" .fire-build/firec
