@@ -43,8 +43,8 @@ turns off link and runtime reuse while leaving explicit proof and function
 reuse enabled.
 A failed proof or an incomplete helper exchange leaves the previous output in place.
 
-Only `--incremental`, `--watch` and `--resident` read this proof store. Runs,
-package admission, the editor, `--system` builds and `explain` never use it.
+Only `--incremental`, `--watch` and `--resident` read this proof store.
+Package admission, the editor, `--system` builds and `explain` never use it.
 
 ## Keeping the compiler open
 
@@ -92,14 +92,18 @@ Only a verified improvement can replace the local setting. The profile
 applies to future resident and watch sessions in this checkout.
 An explicit `FIRE_JOBS` takes precedence over the saved worker count.
 
-### Auditing a resident session
+### Auditing cached compilation
 
-Set `FIRE_CACHE_VERIFY=1` with `--resident` or `--watch` to run the same
-snapshot through the clean compiler as well. The driver compares acceptance
-and, for successful builds, every object byte before linking or publishing.
-A mismatch stops the session and preserves the previous output. This
-diagnostic mode adds a clean compilation to every request. Leave it off
-when measuring speed. The idea follows [FTLC's code cache verification](https://github.com/rysana-os/ftlc/blob/7e83658721a3a8f8b9e15603f3093cfc84bf8e0a/src/arch/x64/codegen.cpp#L8512-L8536).
+Set `FIRE_CACHE_VERIFY=1` with `--incremental`, `--resident` or `--watch` to
+run the same source through the clean compiler as well.
+
+The driver compares the two verdicts. If both compilers emit an object, the
+driver compares every byte before it links, runs, or replaces the output.
+If the verdict or object differs, Fire exits with status 1 and preserves the
+previous output. On macOS and Linux, this setting also enables
+`fire run --incremental`. This mode adds a clean compilation to every request.
+
+If you measure speed, leave this mode off. The idea follows [FTLC's code cache verification](https://github.com/rysana-os/ftlc/blob/7e83658721a3a8f8b9e15603f3093cfc84bf8e0a/src/arch/x64/codegen.cpp#L8512-L8536).
 
 ### What the front end reuses
 
