@@ -79,9 +79,12 @@ def fetch_held(tmp):
     shutil.copyfile(tmp / 'held/manifest.json', OUT / 'manifest.json')
 
 
-def build_blood(tmp, ref):
+def build_blood(tmp, ref, *, jobs=1):
     blood = tmp / 'blood'
-    subprocess.run([*PYTHON, 'bench/dropin/build_blood_dev.py', blood, '--ref', ref], check=True)
+    cmd = [*PYTHON, 'bench/dropin/build_blood_dev.py', blood, '--ref', ref]
+    if jobs != 1:
+        cmd.extend(['--jobs', str(jobs)])
+    subprocess.run(cmd, check=True)
     shutil.copyfile(blood / 'provenance.json', OUT / 'blood.json')
 
 
@@ -111,7 +114,9 @@ def sample_primary(tmp):
 def primary(tmp):
     fetch_held(tmp)
     for attempt in (1, 2, 3):
-        build_blood(tmp, 'dev')
+        # Shorten the interval from checkout to freshness check. Every build
+        # has finished before we start checking CPU activity.
+        build_blood(tmp, 'dev', jobs=2)
         rc = session('primary', [__file__, 'sample-primary', tmp], first=True, attempt=attempt)
         if rc != STALE_BEFORE_LAUNCH or attempt == 3:
             return rc

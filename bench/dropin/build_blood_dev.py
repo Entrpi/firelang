@@ -5,6 +5,7 @@ This executes upstream code. Use a disposable host without credentials. Requires
 jq and the upstream release toolchain. Only child processes use the temporary seed.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -80,7 +81,9 @@ def verify_dev(out, only=None):
     print(f'{datetime.now(timezone.utc).isoformat()} Blood dev {commit} verified: {", ".join(names)}')
 
 
-def build(out, ref='dev', only=None):
+def build(out, ref='dev', only=None, jobs=1):
+    if not 1 <= jobs <= len(TOOLS):
+        raise SystemExit(f'expected 1 to {len(TOOLS)} build jobs')
     if ref != 'dev' and not re.fullmatch('[0-9a-f]{40}', ref):
         raise SystemExit('expected dev or a full lowercase Git commit SHA')
     if os.path.lexists(out):
@@ -104,8 +107,8 @@ def build(out, ref='dev', only=None):
         if os_name == 'linux':
             env.update(BLOOD_CALLS='off', BLOOD_STD_STORE='0')
 
-        def run(*args, capture=False):
-            result = subprocess.run(args, cwd=src, env=env, check=True, text=True,
+        def run(*args, capture=False, environ=None):
+            result = subprocess.run(args, cwd=src, env=env if environ is None else environ, check=True, text=True,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if capture else None)
             if capture:
                 return result.stdout.strip()
@@ -130,13 +133,24 @@ def build(out, ref='dev', only=None):
         metadata['seed'] = dict(tag=pin['tag'], platform=seed_target, archive_sha256=archive_hash, sha256=digest(compiler),
                                 version=run(compiler, '--version', capture=True))
         env['PATH'] = f"{seed}:{env['PATH']}"
-        for tool in (only,) if only else TOOLS:
-            if shutil.which('blood', path=env['PATH']) != str(compiler):
+        names = (only,) if only else TOOLS
+        workers = min(jobs, len(names))
+
+        def build_tool(tool):
+            # Upstream builds in RUNNER_TEMP/workspace. Give each tool a
+            # private workspace, home and temporary directory, even when
+            # multiple release scripts use the same checkout and seed.
+            base = root / 'workers' / tool
+            home, tmp = base / 'home', base / 'tmp'
+            home.mkdir(parents=True)
+            tmp.mkdir()
+            local = dict(env, HOME=str(home), TMPDIR=str(tmp) + '/', RUNNER_TEMP=str(tmp / tool))
+            if shutil.which('blood', path=local['PATH']) != str(compiler):
                 raise SystemExit('pinned seed compiler missing from build environment')
-            env['RUNNER_TEMP'] = str(root / 'tmp' / tool)
-            version = run('bash', '-c', '. .github/release/lib.sh; version_of "$1"', 'bash', tool, capture=True)
+            version = run('bash', '-c', '. .github/release/lib.sh; version_of "$1"', 'bash', tool,
+                          capture=True, environ=local)
             dist = root / 'dist' / tool
-            run('.github/release/build.sh', os_name, tool, version, dist, 'dev')
+            run('.github/release/build.sh', os_name, tool, version, dist, 'dev', environ=local)
             archive = dist / f'{tool}-{version}-{target}.tar.gz'
             binary = stage / tool
             with tarfile.open(archive) as tar:
@@ -144,10 +158,18 @@ def build(out, ref='dev', only=None):
                     raise SystemExit(f'{tool}: expected a regular file in {archive}')
                 binary.write_bytes(tar.extractfile(tool).read())
             binary.chmod(0o755)
-            if run(binary, '--version', capture=True) != f'{tool} {version}':
+            if run(binary, '--version', capture=True, environ=local) != f'{tool} {version}':
                 raise SystemExit(f'{tool}: unexpected binary version')
-            metadata['tools'][tool] = dict(version=version, sha256=digest(binary), archive_sha256=digest(archive))
+            return tool, dict(version=version, sha256=digest(binary), archive_sha256=digest(archive))
 
+        if workers == 1:
+            metadata['tools'] = dict(map(build_tool, names))
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                metadata['tools'] = dict(pool.map(build_tool, names))
+        metadata['build_jobs'] = workers
+        if not compiler.is_file() or digest(compiler) != metadata['seed']['sha256']:
+            raise SystemExit('pinned seed compiler changed during build')
         run('git', 'diff', '--exit-code', 'HEAD')
         (stage / 'provenance.json').write_text(json.dumps(metadata, indent=2) + '\n')
         stage.rename(out)
@@ -157,11 +179,15 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path, help='directory for binaries and provenance.json')
     parser.add_argument('--only', choices=TOOLS, help='build or check only the named CLI')
+    parser.add_argument('--jobs', choices=range(1, len(TOOLS) + 1), type=int,
+                        help='concurrent upstream builds (default 1). Does not change benchmark workers.')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--ref', default='dev', help='dev (default) or a full Git commit SHA')
     mode.add_argument('--verify-dev', action='store_true', help='verify an existing build against the live dev tip')
     args = parser.parse_args()
     if args.verify_dev:
+        if args.jobs is not None:
+            parser.error('--jobs applies only to builds')
         verify_dev(args.directory, args.only)
     else:
-        build(args.directory, args.ref, args.only)
+        build(args.directory, args.ref, args.only, jobs=args.jobs or 1)

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 
@@ -45,9 +46,13 @@ case "$1" in
   *) exit 1 ;;
 esac
 test "$(command -v blood)" = "$BLOOD_SEED_DIR/blood"
+test -z "${GH_TOKEN-}${GITHUB_TOKEN-}${BLOOD_RELEASE_REPO-}"
+test "$HOME" = "${BLOOD_SEED_DIR%/*}/workers/$2/home"
+test "$TMPDIR" = "${HOME%/*}/tmp/"
 test "$RUNNER_TEMP" = "$TMPDIR$2"
 mkdir -p "$4" "$RUNNER_TEMP"
-cd "$RUNNER_TEMP"
+mkdir "$HOME/private" "${TMPDIR}private" "$RUNNER_TEMP/workspace"
+cd "$RUNNER_TEMP/workspace"
 printf '#!/bin/sh\\necho %s %s\\n' "$2" "$3" > "$2"
 tar czf "$4/$2-$3-$target.tar.gz" "$2"
 """)
@@ -70,12 +75,12 @@ tar czf "$4/$2-$3-$target.tar.gz" "$2"
         path.write_text('#!/bin/sh\nset -eu\n' + body)
         path.chmod(0o755)
 
-    def build(self, ref='dev', host=('Darwin', 'arm64'), only=None):
+    def build(self, ref='dev', host=('Darwin', 'arm64'), only=None, jobs=1):
         with patch.object(dev, 'REPO', str(self.repo)), patch.object(dev.platform, 'system', return_value=host[0]), \
                 patch.object(dev.platform, 'machine', return_value=host[1]), \
                 patch.dict(os.environ, GH_TOKEN='dummy', GITHUB_TOKEN='dummy', BLOOD_RELEASE_REPO='wrong'):
             before = os.environ['PATH']
-            dev.build(self.out, ref, only)
+            dev.build(self.out, ref, only, jobs=jobs)
             self.assertEqual(os.environ['PATH'], before)
 
     def verify(self, only=None, host=('Darwin', 'arm64')):
@@ -154,6 +159,59 @@ tar czf "$4/$2-$3-$target.tar.gz" "$2"
             self.build()
         self.assertFalse(self.out.exists())
 
+    def test_parallel_matches_serial(self):
+        self.build()
+        serial = json.loads((self.out / 'provenance.json').read_text())
+        self.out = self.out.parent / 'parallel tools'
+        run = subprocess.run
+        pair = Barrier(2, timeout=10)
+
+        def together(cmd, **kwargs):
+            if cmd[0] == '.github/release/build.sh' and cmd[2] in ('bfd', 'bdu'):
+                pair.wait()  # A serial build cannot advance to the second tool.
+            return run(cmd, **kwargs)
+
+        with patch.object(subprocess, 'run', together):
+            self.build(jobs=2)
+        self.verify()
+        parallel = json.loads((self.out / 'provenance.json').read_text())
+        self.assertEqual((serial['build_jobs'], parallel['build_jobs']), (1, 2))
+        self.assertEqual(serial['commit'], parallel['commit'])
+        self.assertEqual(serial['seed'], parallel['seed'])
+        for tool in dev.TOOLS:
+            self.assertEqual(serial['tools'][tool]['sha256'], parallel['tools'][tool]['sha256'])
+
+    def test_parallel_seed_lost_or_replaced(self):
+        run = subprocess.run
+        for replacement in (None, b'#!/bin/sh\necho blood 1.0.0\n# replaced\n'):
+            with self.subTest(replacement=replacement):
+                # Wait for all five archives so no worker can mask the final seed check.
+                finished = Barrier(len(dev.TOOLS), timeout=10)
+
+                def change_seed(cmd, **kwargs):
+                    result = run(cmd, **kwargs)
+                    if cmd[0] == '.github/release/build.sh' and finished.wait() == 0:
+                        compiler = Path(kwargs['env']['BLOOD_SEED_DIR']) / 'blood'
+                        if replacement is None:
+                            compiler.unlink()
+                        else:
+                            compiler.write_bytes(replacement)
+                    return result
+
+                with patch.object(subprocess, 'run', change_seed), \
+                        self.assertRaisesRegex(SystemExit, 'pinned seed compiler changed during build'):
+                    self.build(jobs=len(dev.TOOLS))
+                self.assertFalse(self.out.exists())
+
+    def test_job_limits(self):
+        for jobs in (0, 6):
+            with self.assertRaisesRegex(SystemExit, 'expected 1 to 5 build jobs'):
+                self.build(jobs=jobs)
+        self.build(only='bfd', jobs=5)
+        info = json.loads((self.out / 'provenance.json').read_text())
+        self.assertEqual(info['build_jobs'], 1)
+        self.assertEqual(set(info['tools']), {'bfd'})
+
     def test_bad_seed_no_output(self):
         (self.release / 'seed.json').write_text(json.dumps({'tag': 'v1.0.0', 'sha256': {'macos-arm64': '0' * 64}}))
         self.snapshot()
@@ -166,9 +224,10 @@ tar czf "$4/$2-$3-$target.tar.gz" "$2"
         corrupt = 'if [ "$2" = bawk ]; then echo "echo wrong" >> "$2"; fi\n'
         path.write_text(path.read_text().replace('tar czf', corrupt + 'tar czf'))
         self.snapshot()
-        with self.assertRaisesRegex(SystemExit, 'binary version'):
-            self.build()
-        self.assertFalse(self.out.exists())
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs), self.assertRaisesRegex(SystemExit, 'binary version'):
+                self.build(jobs=jobs)
+            self.assertFalse(self.out.exists())
 
     def test_invalid_ref_or_existing_directory(self):
         with self.assertRaisesRegex(SystemExit, 'full lowercase'):

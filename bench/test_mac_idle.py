@@ -93,7 +93,7 @@ class ToolSessionTest(unittest.TestCase):
         fetch, build, idle = calls[-3:]
         self.assertIn('bench/dropin/bench_corpora.py', fetch.args[0])
         self.assertEqual(build.args[0], [*measure.PYTHON, 'bench/dropin/build_blood_dev.py',
-                                         measure.Path('tmp/blood'), '--ref', 'dev'])
+                                         measure.Path('tmp/blood'), '--ref', 'dev', '--jobs', '2'])
         self.assertEqual(set(idle.kwargs['env']), {'PATH', 'HOME', 'TMPDIR'})
         self.assertEqual(idle.args[0], [*measure.PYTHON, 'bench/mac_idle.py', '--log',
                                          measure.OUT / 'primary.idle.jsonl', '--min-idle', '90',
@@ -120,8 +120,8 @@ class ToolSessionTest(unittest.TestCase):
                 out.mkdir()
                 attempts = []
 
-                def build(work, ref):
-                    self.assertEqual(ref, 'dev')
+                def build(work, ref, *, jobs):
+                    self.assertEqual((ref, jobs), ('dev', 2))
                     (work / 'blood').mkdir()
                     (out / 'blood.json').write_text(str(len(attempts) + 1))
 

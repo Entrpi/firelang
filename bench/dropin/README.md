@@ -169,6 +169,8 @@ python3 -B bench/dropin/build_blood_dev.py .fire-build/blood-dev
 
 The script fetches `anomalyco/blood` at the tip of `dev` once. It verifies the seed compiler pinned by that commit, then runs Blood’s release build for each app. The five tools share one revision. Pass `--only bawk` to build just awk. The compiler stays in a temporary directory. Check `provenance.json` for the commit, seed, versions and SHA-256 hashes. To repeat a run, pass `--ref` followed by the recorded 40-character commit ID and choose another new directory.
 
+By default the script builds one tool at a time. Pass `--jobs 2` to build two at once. Each tool gets a separate home, temporary directory and workspace. All builds use the same checkout and verified seed. The `build_jobs` field records the build concurrency. Benchmark worker counts are set separately.
+
 After the differential suites pass, check freshness immediately before comparing with the latest `dev` build.
 
 ```sh
@@ -212,7 +214,7 @@ Use new paths for each session. Keep the entire JSONL log with the report, inclu
 
 The [manual Apple Silicon workflow](../../.github/workflows/measure-macos.yml) runs on `main`. It builds the checked tools, runs the differential suites, and compares against a pinned Blood source build by default. Select `blood_dev` to fetch the tip of Blood’s `dev` branch once for all five tools. The artifact’s `blood.json` records the resolved commit, compiler seed and binary hashes. Both worker counts share one newly downloaded public split. Compare the archived input hashes before comparing sessions. Changing registry indexes can give different results.
 
-Select `primary_only` for a single comparison of the five tools on one hosted Mac. This option always builds Blood from `dev`. Once the Mac is quiet, it checks the five binary hashes and the live commit again. The two reports share `primary.idle.jsonl` and the same held-out inputs.
+Select `primary_only` for a single comparison of the five tools on one hosted Mac. It builds Blood from `dev` with `--jobs 2` to shorten the time between checkout and launch. All builds finish before the first CPU check. Once the Mac is quiet, it checks the five binary hashes and the live commit again. The two reports share `primary.idle.jsonl` and the same held-out inputs.
 
 If the five binaries are intact but the branch moved before launch, the runner archives the receipt and idle log in `stale-1/` or `stale-2/`. It rebuilds from the new tip and waits for another quiet window. The third stale build ends the job. A broken build, a failed freshness query or an unsuccessful idle check also stops the job. Once timing starts, there is no retry.
 
