@@ -177,6 +177,23 @@ def clip(text, n=2500):
     return text[:n] + '\n… [truncated]'
 
 
+def python_failure(result):
+    # Tracebacks end with the exception. Keep both streams' tails even if
+    # the other stream contains thousands of progress messages.
+    def excerpt(text, limit):
+        if len(text) <= limit:
+            return text
+        marker = '\n… [truncated]\n'
+        head = limit // 4
+        return text[:head] + marker + text[-(limit - head - len(marker)):]
+
+    err = (result.stderr or '').replace('\r\n', '\n').strip()
+    out = (result.stdout or '').replace('\r\n', '\n').strip()
+    # Reserve a newline and give either stream unused space from the other.
+    err = excerpt(err, max(1250, 2499 - len(out)))
+    return (err + '\n' + excerpt(out, 2499 - len(err))).strip()
+
+
 def check_agents_md(rep):
     text = (ROOT / 'AGENTS.md').read_text(encoding='utf-8')
     missing = [s for s in AGENTS_REQUIRED if s not in text]
@@ -516,7 +533,7 @@ def run_python_gate(rep, script, args=None, timeout=600, skip_unless=None):
         tail = clip((r.stdout or '').strip().splitlines()[-1] if r.stdout else '', 200)
         rep.add(script, 'PASS', tail)
     else:
-        rep.add(script, 'FAIL', clip((r.stderr or '') + '\n' + (r.stdout or '')))
+        rep.add(script, 'FAIL', python_failure(r))
 
 
 def dropin_ref(tool):
@@ -555,7 +572,7 @@ def check_dropin(rep, jobs):
         if r.returncode == 0:
             tail = clip((r.stdout or '').strip().splitlines()[-1] if r.stdout else 'ok', 200)
             return 'PASS', tail
-        return 'FAIL', clip((r.stderr or '') + '\n' + (r.stdout or ''))
+        return 'FAIL', python_failure(r)
 
     # Each correctness suite uses its own temporary directory. Report in tool order.
     with ThreadPoolExecutor(max_workers=jobs) as pool:
