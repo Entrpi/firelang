@@ -183,7 +183,7 @@ def statAt(dir: u64, path: Bytes, out: MutStat, follow: bool) : u64 uses [Io] :=
 
 def currentDir(dst: MutByteBuf) : u64 uses [Io] :=
   try Io.getcwd(dst)
-  catch Io.Invalid then 1
+  catch Io.Invalid then 11
   catch Io.Failure then 1
 
 def openDir(at: u64, path: Bytes, follow: bool) : u64 uses [Io] :=
@@ -6407,7 +6407,13 @@ partial def unnamed(s: Bytes, end: u64) : bool :=
 partial def deleted(path: Bytes) : bool uses [Io] :=
   if byteAt(path, 0) = 47 || !unnamed(path, byteLen(path)) then false else
   let cwd := byteBuf(0);
-  currentDir(mutBuf(cwd)) != 0 || (isMac() && byteBufLen(cwd) >= 1023)
+  let e := currentDir(mutBuf(cwd));
+  -- Linux getcwd can fail with ENAMETOOLONG under musl. A relative
+  -- lookup still works if the current directory remains linked.
+  if (Io.target = 1 || Io.target = 4) && e = 11 then
+    let st := statNew();
+    statAt(Io.cwd, lit("."), mutStat(st), true) != 0 || statNlink(st) = 0
+  else e != 0 || (isMac() && byteBufLen(cwd) >= 1023)
 
 -- Collect the prefixes of the roots that are directories, each followed by a NUL.
 partial def rootPrefixes(all: ByteBuf, cfg: Bytes, n: u64) : ByteBuf uses [Io, Dir] :=
