@@ -1,0 +1,306 @@
+{
+  "scores": {
+    "awk": {
+      "cases": 22,
+      "fire": 22,
+      "blood": 16,
+      "valid": 16,
+      "ratio": 1.2098376420347792,
+      "wins": 10,
+      "leave_one_out": [
+        1.2020667294432577,
+        1.2134473608633893,
+        1.2003682383250416,
+        1.2174356017108094,
+        1.2073901632203243,
+        1.217219674379424
+      ],
+      "low": 1.2003682383250416,
+      "high": 1.2174356017108094
+    },
+    "jq": {
+      "cases": 22,
+      "fire": 22,
+      "blood": 22,
+      "valid": 22,
+      "ratio": 1.8249495872962667,
+      "wins": 20,
+      "leave_one_out": [
+        1.8230634883351284,
+        1.8208606244780479,
+        1.8249372413378337,
+        1.8168431209651914,
+        1.836461130812283,
+        1.8265301822059081
+      ],
+      "low": 1.8168431209651914,
+      "high": 1.836461130812283
+    },
+    "grep": {
+      "cases": 24,
+      "fire": 24,
+      "blood": 24,
+      "valid": 24,
+      "ratio": 1.1571093563481538,
+      "wins": 21,
+      "leave_one_out": [
+        1.1562098166584291,
+        1.155033911689076,
+        1.1579998989597016,
+        1.1579928982672762,
+        1.1628749133893421,
+        1.1528119471980036
+      ],
+      "low": 1.1528119471980036,
+      "high": 1.1628749133893421
+    },
+    "du": {
+      "cases": 12,
+      "fire": 12,
+      "blood": 10,
+      "valid": 10,
+      "ratio": 1.030207123786166,
+      "wins": 8,
+      "leave_one_out": [
+        1.0060970620003968,
+        1.0328335638432897,
+        1.0004608197477278,
+        1.0603825235247426,
+        1.078447989885091,
+        1.0149710150514208
+      ],
+      "low": 1.0004608197477278,
+      "high": 1.078447989885091
+    },
+    "fd": {
+      "cases": 56,
+      "fire": 56,
+      "blood": 56,
+      "valid": 56,
+      "ratio": 0.982835483077811,
+      "wins": 22,
+      "leave_one_out": [
+        0.9779028256502555,
+        0.9872701527332782,
+        0.9754446378941088,
+        0.9790735383096782,
+        0.9767393415353866,
+        0.9944504609853552
+      ],
+      "low": 0.9754446378941088,
+      "high": 0.9944504609853552
+    },
+    "fd_forward": {
+      "cases": 28,
+      "fire": 28,
+      "blood": 28,
+      "valid": 28,
+      "ratio": 0.994993134035266,
+      "wins": 12,
+      "leave_one_out": [
+        0.9996428110842778,
+        1.003422682214756,
+        0.9847506897744501,
+        0.984866503173681,
+        0.9801367034331435,
+        1.007578454823814
+      ],
+      "low": 0.9801367034331435,
+      "high": 1.007578454823814
+    },
+    "fd_reverse": {
+      "cases": 28,
+      "fire": 28,
+      "blood": 28,
+      "valid": 28,
+      "ratio": 0.970826384378404,
+      "wins": 10,
+      "leave_one_out": [
+        0.9566356360603396,
+        0.9713776375142588,
+        0.9662265296958578,
+        0.9733146475479091,
+        0.9733537556152294,
+        0.9814935150900095
+      ],
+      "low": 0.9566356360603396,
+      "high": 0.9814935150900095
+    }
+  },
+  "exclusions": [
+    {
+      "case": "all-original-1 awk-csv-group",
+      "reason": {
+        "blood": "preflight: exit or stdout differs from reference"
+      }
+    },
+    {
+      "case": "all-original-1 awk-count-key",
+      "reason": {
+        "blood": "preflight: exit or stdout differs from reference"
+      }
+    },
+    {
+      "case": "all-original-1 awk-log-stats",
+      "reason": {
+        "blood": "preflight: exit or stdout differs from reference"
+      }
+    },
+    {
+      "case": "all-original-1 awk-loop",
+      "reason": "fileless"
+    },
+    {
+      "case": "all-replica-1 awk-csv-group",
+      "reason": {
+        "blood": "preflight: exit or stdout differs from reference"
+      }
+    },
+    {
+      "case": "all-replica-1 awk-count-key",
+      "reason": {
+        "blood": "preflight: exit or stdout differs from reference"
+      }
+    },
+    {
+      "case": "all-replica-1 awk-log-stats",
+      "reason": {
+        "blood": "preflight: exit or stdout differs from reference"
+      }
+    },
+    {
+      "case": "all-replica-1 awk-loop",
+      "reason": "fileless"
+    },
+    {
+      "case": "all-replica-1 du-directories",
+      "reason": {
+        "blood": "preflight: exit or stdout differs from reference"
+      }
+    },
+    {
+      "case": "all-replica-1 du-depth",
+      "reason": {
+        "blood": "preflight: exit or stdout differs from reference"
+      }
+    }
+  ],
+  "errors": [],
+  "eligible": true,
+  "all_five_faster": false,
+  "provisional": true,
+  "tier": "diagnostic",
+  "quiet_before_and_after": false,
+  "qualifying": false,
+  "batches": [
+    {
+      "batch": "fd-original-4",
+      "utc": "2026-12-27T01:05:28.936616+00:00",
+      "workers": 4,
+      "report_sha256": "9211902847725eb0a5022b2095b686d80e87d0d200023f785d3fa15e5e326227",
+      "questions": 7,
+      "failures": 0
+    },
+    {
+      "batch": "fd-replica-4",
+      "utc": "2026-12-27T01:07:03.057297+00:00",
+      "workers": 4,
+      "report_sha256": "aa7c1dbd8d1cf592d9781559f1855c0c483ff12bdf75181993215e6ea16fa030",
+      "questions": 7,
+      "failures": 0
+    },
+    {
+      "batch": "fd-rust-4",
+      "utc": "2026-12-27T01:07:28.612407+00:00",
+      "workers": 4,
+      "report_sha256": "f66bdf3d37d8b2f7e5c3b2d1ad093891d35711490c8a057f280f33e3001c0e9c",
+      "questions": 7,
+      "failures": 0
+    },
+    {
+      "batch": "fd-netbeans-4",
+      "utc": "2026-12-27T01:09:38.357153+00:00",
+      "workers": 4,
+      "report_sha256": "b3916adc1b1ab1bdda297c467b6ffe1305452834965e0d7e34bf9a399d39d9f6",
+      "questions": 7,
+      "failures": 0
+    },
+    {
+      "batch": "confirm-netbeans-4",
+      "utc": "2026-12-27T01:11:37.489381+00:00",
+      "workers": 4,
+      "report_sha256": "79391cc3903f578b1b5821613905ed6fb07186541565e466d7c4c255ad77f954",
+      "questions": 7,
+      "failures": 0
+    },
+    {
+      "batch": "confirm-rust-4",
+      "utc": "2026-12-27T01:11:52.907374+00:00",
+      "workers": 4,
+      "report_sha256": "eab39e1db0f09322c83abe839d88253ef96de1b17124a49513ad73d42081fbae",
+      "questions": 7,
+      "failures": 0
+    },
+    {
+      "batch": "confirm-replica-4",
+      "utc": "2026-12-27T01:12:47.244343+00:00",
+      "workers": 4,
+      "report_sha256": "7d368f9975721ec2b94cdba49c3a649140b06aab3ca0e0666ddf5837ef983cbb",
+      "questions": 7,
+      "failures": 0
+    },
+    {
+      "batch": "confirm-original-4",
+      "utc": "2026-12-27T01:13:40.254941+00:00",
+      "workers": 4,
+      "report_sha256": "060dabd02b7fbe35932f2e29b6f929d33182162cfb24093eb6244fd5f0e2989e",
+      "questions": 7,
+      "failures": 0
+    },
+    {
+      "batch": "all-original-1",
+      "utc": "2026-12-27T01:35:47.285743+00:00",
+      "workers": 1,
+      "report_sha256": "fbc26eb81e29deeeebbe428ac223ab34876122f1b75efa2d0da99bb016235351",
+      "questions": 38,
+      "failures": 3
+    },
+    {
+      "batch": "all-replica-1",
+      "utc": "2026-12-27T01:40:47.884319+00:00",
+      "workers": 1,
+      "report_sha256": "38bd5b83fe37d215ef348be2cbba8bd38d3b40b6c2b01308ed56d033f20f96d1",
+      "questions": 38,
+      "failures": 5
+    },
+    {
+      "batch": "all-rust-1",
+      "utc": "2026-12-27T01:41:07.712095+00:00",
+      "workers": 1,
+      "report_sha256": "84289b0f66498e941e42e0cbd99a0e20e1fdffd36397f0b7f7055191138a1642",
+      "questions": 3,
+      "failures": 0
+    },
+    {
+      "batch": "all-netbeans-1",
+      "utc": "2026-12-27T01:42:34.715422+00:00",
+      "workers": 1,
+      "report_sha256": "40835d41e12184d8bb2d54cff0a85879d88be6ed43bae20ecf8e500c62aed1b0",
+      "questions": 3,
+      "failures": 0
+    }
+  ],
+  "locale": "C",
+  "split": "held",
+  "warmups": 2,
+  "rounds": 6,
+  "scope": "136 file-based cases. Two fileless awk-loop controls are recorded separately in the sample table.",
+  "timing": "Fresh processes in rotating order. Discard timings for all participants on any parity failure.",
+  "scoring": "Geometric mean of per-question median Blood / median Fire. Above one favors Fire. Leave-one-out entries omit rounds 1 through 6.",
+  "parity": "Compare stdout SHA-256 and exit status to reference. Only four-worker fd uses sorted lines. Each row records the last checked output or failure.",
+  "sampling": "Every retained timing is in samples.tsv in round order. Blank lists mark excluded comparisons. Six measured rounds follow two warmups.",
+  "trust": "Fire proofs assume the foreign runtime shims. Rebuilding the checked release reproduced the candidate executable hashes.",
+  "inputs": "Pinned manifests and flat files checked before and after. No separate hash of unpacked tree contents.",
+  "results_manifest_sha256": "62440c3bda0ffb26ebbd797a9707c03692519d184b6c04d2ab36918efe4e433a",
+  "plan_sha256": "6c3585ab4966f32ec789e7b678474c2da0f28989e382906e4364dd130ff62eef"
+}

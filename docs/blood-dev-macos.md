@@ -2,6 +2,34 @@
 
 The main comparisons use an M3 Ultra with 28 logical CPUs and macOS 27.0. A [second Mac](#hosted-mac-with-blood-dev-at-632b1b66) ran a smaller comparison on macOS 26. Each run identifies its exact Fire and Blood builds. Results can change with either project or the load on the Mac.
 
+## Fire 4322d3c3 and Blood dev at b062f7f6
+
+**Busy Mac diagnostic.** Fire led in four of the five comparisons. At four workers, `ffd` took 1.7% longer than `bfd`. Median CPU idle time was 2% before timing and 26.5% afterward. The release threshold is 95% in both windows, with every sample at least 90%.
+
+The seed-built compiler reproduced all five [Fire executables](https://github.com/justrach/firelang/commit/4322d3c3db79717ba09efa91afc4917f7cc60970) byte for byte. We built all five [Blood tools](https://github.com/anomalyco/blood/commit/b062f7f64d466be2595c005b2fc983bea82c476f) from source with their pinned seed and verified the live `dev` tip at launch on December 27, 2026 at 01:04 UTC. The branch had reached `d9cafe10` by the end of the session. A [later source build](evidence/blood-dev-b062f7f6/follow-up.json) at `5a95c7d8` changed all five executable hashes. We recorded no timings for that build.
+
+### What changed
+
+- Like [Blood’s walker](https://github.com/anomalyco/blood/blob/b062f7f64d466be2595c005b2fc983bea82c476f/apps/bfd/par_walk.blood#L1339-L1424), [`ffd`](https://github.com/justrach/firelang/commit/fa4eafeb) opens the final directory component without an extra slash. On macOS, a worker taking over a 1,023-byte path could miss every match under it. POSIX searches now enter `--base-directory` once before starting workers, so its length does not count against each relative path.
+- The [Linux fix](https://github.com/justrach/firelang/commit/4322d3c3) checks whether the current directory still has a link when musl cannot return its full path. The new tests cover both named roots and `.` at the path limit. In total, `ffd` passed 5,975 host checks on macOS and 6,132 under musl on Linux ARM64.
+- [Hosted builds](https://github.com/justrach/firelang/commit/f4f47df7) now compile two Blood tools at once in separate workspaces. At `ffa154ff`, all five executable hashes matched a serial build. In the [hosted run](https://github.com/justrach/firelang/actions/runs/52032695063) at Fire `f4f47df7`, Blood moved before launch on all three attempts. That Mac recorded no timings.
+
+### Results at b062f7f6
+
+Fire matched all 136 file cases. Blood matched 128. On both the original and replica inputs, `bawk` differed on `awk-csv-group`, `awk-count-key` and `awk-log-stats`. On the replica, `bdu` differed on `du-directories` and `du-depth`. We excluded those eight comparisons from both sides and recorded the two fileless awk controls separately. Both search tools matched all seven queries on four trees in forward and reverse order. Only parallel file listings allow sorting.
+
+Each case used two warmups and six timed processes per tool in rotating order. The ratio is the geometric mean of median Blood time divided by median Fire time. Above one favors Fire. The last column gives the range after omitting each timing round in turn.
+
+| Tools | Workers each | Comparable | Fire wins | Blood time ÷ Fire time | Omit one round |
+|---|---:|---:|---:|---:|---:|
+| ffd / bfd | 4 | 56/56 | 22/56 | 0.9828× | 0.9754–0.9945× |
+| fdu / bdu | 1 | 10/12 | 8/10 | 1.0302× | 1.0005–1.0784× |
+| fgrep / bgrep | 1 | 24/24 | 21/24 | 1.1571× | 1.1528–1.1629× |
+| fjq / bjq | 1 | 22/22 | 20/22 | 1.8249× | 1.8168–1.8365× |
+| fawk / bawk | 1 | 16/22 | 10/16 | 1.2098× | 1.2004–1.2174× |
+
+[Samples](evidence/blood-dev-b062f7f6/samples.tsv) · [Scores and exclusions](evidence/blood-dev-b062f7f6/summary.json) · [Builds](evidence/blood-dev-b062f7f6/builds.json) · [CPU activity](evidence/blood-dev-b062f7f6/activity.tsv) · [Inputs](evidence/blood-dev-b062f7f6/inputs.json) · [Proof and linked symbols](evidence/blood-dev-b062f7f6/symbols.txt) · [Checksums](evidence/blood-dev-b062f7f6/SHA256SUMS)
+
 ## Fire 7601ff2c and Blood dev at 464feb4c
 
 **Four tools led on comparable cases. Four-worker file search took 1.4% longer than Blood.** The M3 Ultra missed both idle windows, so this diagnostic run cannot qualify a release.

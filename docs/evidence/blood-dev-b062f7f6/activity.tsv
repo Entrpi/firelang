@@ -1,0 +1,34 @@
+tier	utc	event	idle_pct	detail
+strict	2026-12-27T01:02:48.384061+00:00	policy		{"source": "iostat", "interval": 5, "samples": 6, "attempts": 2, "min_idle": 90, "median_idle": 95}
+strict	2026-12-27T01:02:53.394958+00:00	before	0	{}
+strict	2026-12-27T01:02:58.412442+00:00	before	2	{}
+strict	2026-12-27T01:03:03.432925+00:00	before	3	{}
+strict	2026-12-27T01:03:08.454342+00:00	before	2	{}
+strict	2026-12-27T01:03:13.467733+00:00	before	0	{}
+strict	2026-12-27T01:03:18.484843+00:00	before	0	{}
+strict	2026-12-27T01:03:18.484976+00:00	window		{"phase": "before", "minimum": 0, "median": 1.0, "passed": false}
+strict	2026-12-27T01:03:23.505831+00:00	before	0	{}
+strict	2026-12-27T01:03:28.515478+00:00	before	1	{}
+strict	2026-12-27T01:03:33.530935+00:00	before	8	{}
+strict	2026-12-27T01:03:38.545837+00:00	before	2	{}
+strict	2026-12-27T01:03:43.560832+00:00	before	1	{}
+strict	2026-12-27T01:03:48.579317+00:00	before	1	{}
+strict	2026-12-27T01:03:48.579460+00:00	window		{"phase": "before", "minimum": 0, "median": 1.0, "passed": false}
+strict	2026-12-27T01:03:48.579510+00:00	skipped		{"reason": "preflight idle threshold"}
+diagnostic	2026-12-27T01:03:49.189783+00:00	policy		{"source": "iostat", "interval": 5, "samples": 6, "attempts": 1, "min_idle": 90, "median_idle": 95, "qualifying": false}
+diagnostic	2026-12-27T01:03:54.211057+00:00	before	1	{}
+diagnostic	2026-12-27T01:03:59.229948+00:00	before	10	{}
+diagnostic	2026-12-27T01:04:04.246153+00:00	before	4	{}
+diagnostic	2026-12-27T01:04:09.262414+00:00	before	3	{}
+diagnostic	2026-12-27T01:04:14.278941+00:00	before	1	{}
+diagnostic	2026-12-27T01:04:19.295766+00:00	before	1	{}
+diagnostic	2026-12-27T01:04:19.295880+00:00	window		{"phase": "before", "minimum": 1, "median": 2.0, "passed": false}
+diagnostic	2026-12-27T01:04:19.295957+00:00	start		{"purpose": "busy Mac diagnostics only, excluded from release"}
+diagnostic	2026-12-27T01:42:39.742173+00:00	after	31	{}
+diagnostic	2026-12-27T01:42:44.754089+00:00	after	20	{}
+diagnostic	2026-12-27T01:42:49.767782+00:00	after	26	{}
+diagnostic	2026-12-27T01:42:54.778386+00:00	after	40	{}
+diagnostic	2026-12-27T01:42:59.788698+00:00	after	18	{}
+diagnostic	2026-12-27T01:43:04.799805+00:00	after	27	{}
+diagnostic	2026-12-27T01:43:04.799924+00:00	window		{"phase": "after", "minimum": 18, "median": 26.5, "passed": false}
+diagnostic	2026-12-27T01:43:04.800027+00:00	summary		{"exit": 0, "quiet_before_and_after": false, "qualifying": false}
