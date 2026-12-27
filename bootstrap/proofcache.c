@@ -133,7 +133,11 @@ static int safe(const char *name, int directory, mode_t forbidden) {
 }
 
 static void disable(void) {
-    fprintf(stderr, "fire: proof cache disabled: unsafe store or SQLite unavailable\n");
+    int code = db ? sqlite3_errcode(db) & 255 : SQLITE_OK;
+    if (code == SQLITE_BUSY || code == SQLITE_LOCKED)
+        fputs("fire: proof cache disabled for this run: SQLite store is busy or locked\n", stderr);
+    else
+        fputs("fire: proof cache disabled: unsafe store or SQLite unavailable\n", stderr);
     sqlite3_finalize(lookup);
     lookup = NULL;
     sqlite3_close_v2(db);
@@ -387,15 +391,22 @@ static int make_key(const Digest prefix, uint64_t mode, const unsigned char *p, 
 }
 
 static void open_store(int trusted) {
-    struct stat st;
     umask(077);
     if (!trusted || (mkdir(STORE, 0700) && errno != EEXIST) || !safe(STORE, 1, 077) || !safe(DB, 0, 077) ||
-        sqlite3_open(DB, &db) != SQLITE_OK || sqlite3_busy_timeout(db, 100) != SQLITE_OK ||
-        // Nothing marks an answer as out of date. Start over when there are too many.
-        (!stat(DB, &st) && st.st_size > STORE_LIMIT && !sql("DROP TABLE IF EXISTS answers; DROP TABLE IF EXISTS functions; VACUUM")) ||
-        !sql("PRAGMA trusted_schema=OFF; DROP TABLE IF EXISTS proofs; CREATE TABLE IF NOT EXISTS answers "
+        sqlite3_open(DB, &db) != SQLITE_OK || sqlite3_busy_timeout(db, 3000) != SQLITE_OK ||
+        !sql("PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE")) {
+        disable();
+        return;
+    }
+    // Serialize schema changes, including resetting an oversized cache.
+    struct stat st;
+    int oversized = !stat(DB, &st) && st.st_size > STORE_LIMIT;
+    if ((oversized && !sql("DROP TABLE IF EXISTS answers; DROP TABLE IF EXISTS functions")) ||
+        !sql("DROP TABLE IF EXISTS proofs; CREATE TABLE IF NOT EXISTS answers "
              "(digest BLOB PRIMARY KEY, receipt BLOB NOT NULL) WITHOUT ROWID;"
-             "CREATE TABLE IF NOT EXISTS functions (digest BLOB PRIMARY KEY, receipt BLOB NOT NULL) WITHOUT ROWID") ||
+             "CREATE TABLE IF NOT EXISTS functions (digest BLOB PRIMARY KEY, receipt BLOB NOT NULL) WITHOUT ROWID;"
+             "COMMIT") ||
+        (oversized && !sql("VACUUM")) ||
         sqlite3_prepare_v2(db, "SELECT receipt FROM answers WHERE digest=?", -1, &lookup, NULL) != SQLITE_OK)
         disable();
 }
