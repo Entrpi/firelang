@@ -724,6 +724,59 @@ def check_nested_rules(candidate, ref_fd, base, env):
     return passed
 
 
+def check_child_path_limit(candidate, ref_fd, base, env):
+    """The walker may add a slash for display, but the lookup must still fit."""
+    cwd = base / 'child-path-limit'
+    cwd.mkdir()
+    # Each child path, counted from cwd, occupies PATH_MAX - 1 bytes.
+    # Create it one component at a time so the temporary path doesn't count.
+    limit = os.pathconf(cwd, 'PC_PATH_MAX')
+    count = (limit + 199) // 200
+    span, extra = divmod(limit - 1 - len('top/tree/a'), count)
+    chain = ['top', 'tree', *('n' * (span - 1 + (i < extra)) for i in range(count))]
+    parent = os.open(cwd, os.O_RDONLY)
+    try:
+        for name in chain:
+            os.mkdir(name, dir_fd=parent)
+            child = os.open(name, os.O_RDONLY, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        for name in 'abcd':
+            os.mkdir(name, dir_fd=parent)
+            os.close(os.open(name + '/match', os.O_WRONLY | os.O_CREAT, dir_fd=parent))
+    finally:
+        os.close(parent)
+
+    # Four waiting siblings trigger worker startup. A full-path open must
+    # omit the generated slash. A base directory must not consume space in
+    # paths relative to it, and can itself reach the same limit.
+    root = '/'.join(chain + ['a'])
+    passed = 0
+    for workers in ('-j1', '-j4'):
+        for start, paths, count in ((cwd, ['.', 'top/tree'], 4), (cwd, ['.', root], 1),
+                                    (cwd, ['--base-directory', 'top', '.', 'tree'], 4),
+                                    (base, ['--base-directory', cwd.name, '.', 'top/tree'], 4),
+                                    (base, ['--base-directory', cwd.name, '.', root], 1),
+                                    (cwd, ['--base-directory', root, '.', '../a'], 1)):
+            args = [workers, '--max-buffer-time', '100000', '--show-errors', '-0', '-I', '-t', 'f', *paths]
+            ref, cand = (run_tool(tool, args, start, env) for tool in (ref_fd, candidate))
+            if (ref.returncode or ref.stderr or ref.stdout.count(b'/match\0') != count or
+                    (cand.returncode, cand.stdout, cand.stderr) != (ref.returncode, ref.stdout, ref.stderr)):
+                raise AssertionError(f'child path limit {workers} {paths[0]} {paths[-1][-20:]}: '
+                                     f'fd rc={ref.returncode} {len(ref.stdout)} bytes {ref.stderr[-100:]!r}, '
+                                     f'ffd rc={cand.returncode} {len(cand.stdout)} bytes {cand.stderr[-100:]!r}')
+            passed += 1
+        # Darwin cannot resolve "." when the absolute path of the new
+        # current directory exceeds PATH_MAX. A named root above still works.
+        args = [workers, '--base-directory', root, '-I', '-0', '.', '.']
+        ref, cand = (run_tool(tool, args, cwd, env) for tool in (ref_fd, candidate))
+        if ((ref.returncode, ref.stdout, ref.stderr) != (cand.returncode, cand.stdout, cand.stderr)
+                or ref.returncode != int(platform.system() == 'Darwin')):
+            raise AssertionError(f'base path limit {workers}: expected {ref!r}, got {cand!r}')
+        passed += 1
+    return passed
+
+
 def check_rule_roots(candidate, ref_fd, base):
     """Check raw output on small result sets, including threaded searches."""
     home = base / 'rule-home'
@@ -736,6 +789,7 @@ def check_rule_roots(candidate, ref_fd, base):
     passed += check_rule_transitions(candidate, ref_fd, base, env)
     passed += check_git_excludes(candidate, ref_fd, base)
     passed += check_nested_rules(candidate, ref_fd, base, env)
+    passed += check_child_path_limit(candidate, ref_fd, base, env)
 
     def compare(args):
         nonlocal passed

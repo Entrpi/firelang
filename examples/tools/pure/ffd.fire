@@ -4306,13 +4306,15 @@ partial def openRecord(a: ByteBuf, cfg: Bytes, q: u64, bits: u64) : ByteBuf uses
   let follow := Bit.and(bits, bFollow()) != 0 || byteBufGet64(a, q + qDepth()) = 1;
   if n > 0 && tooLong(Bit.sub(n, 1), bits) then opened(a, cfg, q, noFd() + 13, bits)
   else if dir = Io.cwd || Bit.and(bits, bShallow()) != 0 || from >= end || end > byteBufLen(a) then
-    -- A donated directory has lost its parent's descriptor. If the
-    -- prefix already is the whole path, borrow it including its slash.
+    -- Records end in a slash for joining child names. Leave it off for
+    -- openat, just as for a relative open. It can exceed PATH_MAX or
+    -- change which component O_NOFOLLOW checks. Keep the slash in "/".
+    let size := if n > 1 && Io.target != 2 && Io.target != 5 then n - 1 else n;
     if n > 0 && n <= byteBufLen(a) - start && (at(cfg, cWhere()) = 0 || byteBufGet(a, start) = 47) then
-      let fd := openDir(Io.cwd, byteBufSlice(a, start, start + n), follow);
+      let fd := openDir(Io.cwd, byteBufSlice(a, start, start + size), follow);
       opened(a, cfg, q, fd, bits)
     else
-    let prefix := prefixOf(byteBufBytes(a), q);
+    let prefix := appendRange(byteBuf(0), byteBufBytes(a), start, size);
     let path := pathTo(cfg, byteBufBytes(prefix), lit(""));
     opened(a, cfg, q, openDir(Io.cwd, byteBufBytes(path), follow), bits)
   else
@@ -6399,11 +6401,13 @@ partial def unnamed(s: Bytes, end: u64) : bool :=
   if n = 0 || (n = 1 && byteAt(s, from) = 46) then unnamed(s, if n > from then 0 else end - 1)
   else n = 2 && byteAt(s, from) = 46 && byteAt(s, Bit.add(from, 1)) = 46
 
--- Whether `path` leads nowhere because the current directory was deleted. It can still be looked at then.
+-- An unnamed relative path needs a resolvable current directory. On
+-- macOS realpath(".") needs room for a slash and NUL even when getcwd
+-- can return a longer path.
 partial def deleted(path: Bytes) : bool uses [Io] :=
   if byteAt(path, 0) = 47 || !unnamed(path, byteLen(path)) then false else
   let cwd := byteBuf(0);
-  currentDir(mutBuf(cwd)) != 0
+  currentDir(mutBuf(cwd)) != 0 || (isMac() && byteBufLen(cwd) >= 1023)
 
 -- Collect the prefixes of the roots that are directories, each followed by a NUL.
 partial def rootPrefixes(all: ByteBuf, cfg: Bytes, n: u64) : ByteBuf uses [Io, Dir] :=
@@ -6929,6 +6933,17 @@ partial def settleLook(cfg: ByteBuf, where: Bytes) : ByteBuf uses [Cli, Io, Dir,
 def changeDir(path: Bytes) : u64 uses [Io] :=
   try Io.chdir(path) catch Io.Missing then 1 catch Io.Denied then 1 catch Io.Invalid then 1 catch Io.Failure then 1
 
+-- On POSIX, enter the base once before starting any workers. A path
+-- relative to it can fit even if prepending the base would exceed PATH_MAX.
+-- Use the original argument without the join slash added by lastString.
+partial def enterBase(cfg: ByteBuf) : ByteBuf uses [Cli, Io] :=
+  if at(byteBufBytes(cfg), cWhere()) = 0 then cfg else
+  let where := pathTo(byteBufBytes(cfg), lit(""), lit(""));
+  let n := byteBufLen(where);
+  if Io.target != 2 && Io.target != 5 && n > 1 && !deleted(byteBufBytes(where)) && changeDir(byteBufSlice(where, 0, n - 1)) = 0 then put(cfg, cWhere(), 0) else
+  let e := checkBase(byteBufBytes(where));
+  cfg
+
 -- The command that -l stands for. On macOS fd takes the ls of GNU, which has another name there, if it can.
 partial def listCommand(color: bool) : ByteBuf uses [Io, Proc] :=
   let out := byteBuf(0);
@@ -6945,7 +6960,7 @@ partial def settleCommands(cfg: ByteBuf, where: Bytes) : ByteBuf uses [Cli, Io, 
   let s := at(byteBufBytes(cfg), cSeen());
   let action := if has(s, sEach()) then actEach() else if has(s, sBatch()) || has(s, sList()) then actBatch() else 0;
   if action = 0 then cfg else
-  let e := if byteLen(where) = 0 then 0 else changeDir(where);
+  let e := if at(byteBufBytes(cfg), cWhere()) = 0 then 0 else changeDir(where);
   let from := byteBufLen(cfg);
   let c1 := put(put(put(cfg, cAction(), action), cCommands(), from), cWhere(), 0);
   if !has(s, sList()) then addCommands(c1, 0) else
@@ -6966,9 +6981,8 @@ partial def settle(cfg: ByteBuf) : ByteBuf uses [Cli, Io, Dir, Proc] :=
   let ends := wordCount(byteBufBytes(c1));
   let c1b := addExtensions(put(c1, cEndAt(), ends), 0);
   let c2 := addTime(addTime(c1b, 119, cAfter(), 1), 98, cBefore(), 2);
-  let c3 := lastString(lastString(c2, 67, cWhere(), true), 121, cSeparator(), false);
+  let c3 := enterBase(lastString(lastString(c2, 67, cWhere(), true), 121, cSeparator(), false));
   let where := pathTo(byteBufBytes(c3), lit(""), lit(""));
-  let e1 := if at(byteBufBytes(c3), cWhere()) = 0 then 0 else checkBase(byteBufBytes(where));
   let bits := at(byteBufBytes(c3), cBits());
   let cwd := if has(bits, bFullPath()) then realPath(byteBufBytes(where)) else byteBuf(0);
   let from := byteBufLen(c3);
