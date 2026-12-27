@@ -111,8 +111,11 @@ async function check(state, configured, documents) {
   if (base + bytes.length > limit || bytes.includes(0) || prefix.includes('\0')) {
     throw new Error('Fire expects at most 1 MiB of source, including dependencies, with no NUL bytes.');
   }
+  const std = await fs.promises.readFile(path.resolve(path.dirname(binary), '../std/std.fire'), { encoding: 'utf8', signal });
   signal.throwIfAborted();
-  const { failed, stderr, stdout } = await run(binary, '--editor', prefix + state.text, path.dirname(binary), signal);
+  // Like the launcher, keep the standard library after the user's source.
+  const { failed, stderr, stdout } = await run(binary, '--editor', prefix + state.text + '\n#std\n' + std,
+    path.dirname(binary), signal);
   if (failed) {
     const error = /^firec: byte (\d+): ([^\r\n]+)/m.exec(stderr);
     if (!error) throw new Error(stderr.replace(/^fire-proof .*$/gm, '').trim() || 'Fire check failed.');
