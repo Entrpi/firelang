@@ -3764,8 +3764,8 @@ partial def matches(d: Bytes, cfg: Bytes, s: Bytes, from: u64, end: u64, k: u64)
   let r := run(d, s, from, end, at(d, Bit.add(dStarts(), k)));
   if r != toMatch() || Bit.add(k, 1) >= at(cfg, cPatterns()) then r else matches(d, cfg, s, from, end, Bit.add(k, 1))
 
--- The absolute path of the entry at names[i..], for --full-path.
-partial def fullPath(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64) : ByteBuf :=
+-- The absolute directory prefix, including its last slash.
+partial def fullPrefix(cfg: Bytes, a: Bytes, q: u64) : ByteBuf :=
   let prefix := Bit.shl(Bit.add(q, qPrefix()), 3);
   let n := at(a, Bit.add(q, qLength()));
   let cwd := at(cfg, cCwd());
@@ -3775,7 +3775,19 @@ partial def fullPath(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64) : ByteB
   let name := Bit.sub(nextName(a, Bit.add(prefix, 1)), prefix);
   let skip := if !dot then 0 else if name < n then name else n;
   let p := if absolute then byteBuf(0) else appendRange(byteBuf(0), cfg, cwd, Bit.sub(nulFrom(cfg, cwd), cwd));
-  appendRange(appendRange(p, a, Bit.add(prefix, skip), Bit.sub(n, skip)), names, nameAt(i), nameLen(names, i))
+  appendRange(p, a, Bit.add(prefix, skip), Bit.sub(n, skip))
+
+-- The absolute path of the entry at names[i..], for --full-path.
+partial def fullPath(cfg: Bytes, a: Bytes, q: u64, names: Bytes, i: u64) : ByteBuf :=
+  appendRange(fullPrefix(cfg, a, q), names, nameAt(i), nameLen(names, i))
+
+-- Stop before the filename. Only the end of the complete path gets
+-- the DFA's EOF transition. A zero edge sends us back to fullPath so
+-- teach can learn it from the original text and its byte offsets.
+partial def runPrefix(d: Bytes, prefix: Bytes, i: u64, s: u64) : u64 :=
+  if s <= toFailure() || i >= byteLen(prefix) then s
+  else if byteLen(d) < 2056 || s > byteLen(d) - 2056 then 0
+  else runPrefix(d, prefix, i + 1, byteGet64(d, s + byteGet(prefix, i) * 8))
 
 -- Whether `c` is in one of the `n` ranges that begin at word `i` of cfg.
 partial def inRanges(cfg: Bytes, i: u64, n: u64, c: u64) : bool :=
@@ -4089,14 +4101,18 @@ partial def matchNames(names: MutBytes, i: u64, k: u64, end: u64, s: u64, d: Byt
   let f := if to = 2 then byteSet64(names, i, Bit.or(w, noLine())) else 0;
   matchNames(names, Bit.add(i, Bit.and(Bit.add(n, 15), 131064)), 0, 0, 0, d, start)
 
+-- A missing transition leaves the entry offset plus one for teach.
+partial def fitBatch(names: ByteBuf, d: Bytes, first: u64, start: u64) : ByteBuf requires byteLen(d) >= 2056 :=
+  let stop := matchNames(byteBufMutBytes(names), first, 0, 0, 0, d, start);
+  if byteBufLen(names) < 24 || stop > byteBufLen(names) - 16 then names else byteBufSet64(names, nAnswer(), Bit.add(stop, 1))
+
 -- The answer is where the entry is that needs a transition the DFA has yet to learn, plus 1.
 partial def fitNames(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i: u64, bits: u64) : ByteBuf :=
   let start := at(d, dStarts());
   if Bit.and(bits, bFullPath() + bMarks()) = 0 && at(cfg, cPatterns()) = 1 && byteLen(d) >= 2056 && start != 0 then
     let tail := at(cfg, cTailBits());
     let first := if tail != 0 then dropByEnd(byteBufMutBytes(names), i, tail, at(cfg, cTailText()), none()) else i;
-    let stop := matchNames(byteBufMutBytes(names), first, 0, 0, 0, d, start);
-    if byteBufLen(names) < 24 || stop > byteBufLen(names) - 16 then names else byteBufSet64(names, nAnswer(), Bit.add(stop, 1))
+    fitBatch(names, d, first, start)
   else
   let next := skipOthers(byteBufBytes(names), i);
   let k := Bit.shr(next, 3);
@@ -4128,9 +4144,18 @@ def forAll(cfg: Bytes, a: Bytes, q: u64, bits: u64, down: u64) : u64 :=
 partial def decidePlain(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, i: u64, bits: u64, all: u64) : ByteBuf :=
   if byteBufLen(names) < 48 then names else
   let back := byteBufGet64(names, nBack());
-  let start := if Bit.and(bits, bMatch() + bFullPath() + bMarks()) = bMatch() && at(cfg, cPatterns()) = 1 then at(d, dStarts()) else 0;
+  -- Siblings share the same prefix state for a single raw pattern.
+  -- Recompute it on resume because teach may have reset the table.
+  let single := Bit.and(bits, bMatch() + bMarks()) = bMatch() && at(cfg, cPatterns()) = 1;
+  let path := single && has(bits, bFullPath());
+  let start := if !single then 0 else if !path then at(d, dStarts())
+               else (let prefix := fullPrefix(cfg, a, q); runPrefix(d, byteBufBytes(prefix), 0, at(d, dStarts())));
+  -- An already rejected prefix can suppress output, never descent.
+  let flags := Bit.and(all, leaf() + noLine());
+  let hide := if Bit.and(all, bHidden() + bListed()) != 0 then 0 else 255;
   let next := if Bit.and(i, 1) != 0 then byteBufLen(names)
-              else decideTypes(byteBufMutBytes(names), i, back, Bit.xor(Bit.shr(bits, typeShift()), none()), if Bit.and(all, bHidden() + bListed()) != 0 then 0 else 255, Bit.and(all, leaf() + noLine()), 0, d, start);
+              else decideTypes(byteBufMutBytes(names), i, back, Bit.xor(Bit.shr(bits, typeShift()), none()),
+                               hide, if start = toFailure() then Bit.or(flags, noLine()) else flags, 0, d, start);
   if next < byteBufLen(names) then byteBufSet64(names, nAnswer(), 0) else
   let last := byteBufGet64(names, nBack());
   let end := byteBufLen(names);
@@ -4142,8 +4167,8 @@ partial def decidePlain(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, 
   let answer := Bit.add(decided(), Bit.sub(first, 8));
   let status := byteBufGet64(names, nLines());
   let lines := i != first || Bit.and(status, noLine()) != 0;
-  -- A resume can start after unresolved names. It always runs the matcher.
-  let test := Bit.and(bits, bMatch()) != 0 && (i != first || Bit.and(status, 1) != 0);
+  -- On resume, check the remaining names unless the prefix itself matched.
+  let test := Bit.and(bits, bMatch()) != 0 && start != toMatch() && (i != first || Bit.and(status, 1) != 0);
   if leafy && !lines then byteBufSet64(byteBufSet64(names, nDirs(), 0), nAnswer(), answer) else
   let e := noteDecided(byteBufMutBytes(names), end, Bit.and(last, 65535), Bit.shr(last, 32));
   if !lines || (!test && Bit.and(bits, bExtensions()) = 0) then names else
@@ -4151,7 +4176,9 @@ partial def decidePlain(names: ByteBuf, cfg: Bytes, a: Bytes, q: u64, d: Bytes, 
   let from := if !test then first else skipOthers(byteBufBytes(n1), first);
   -- Most often all names are ASCII, and there is nothing to mark in them.
   let plain := Bit.and(bits, bFullPath() + bMarks()) = bMarks() && skipAscii(byteBufBytes(n1), from, end) >= end;
-  let n2 := if from >= end || !test then n1 else fitNames(n1, cfg, a, q, d, from, if plain then Bit.sub(bits, bMarks()) else bits);
+  let n2 := if from >= end || !test then n1
+            else if path && start > toFailure() && byteLen(d) >= 2056 then fitBatch(n1, d, from, start)
+            else fitNames(n1, cfg, a, q, d, from, if plain then Bit.sub(bits, bMarks()) else bits);
   if leafy && at(byteBufBytes(n2), nAnswer()) >= decided() && skipOthers(byteBufBytes(n2), from) >= end then put(n2, nAnswer(), answer) else n2
 
 -- Skip names whose two buckets are both empty. Leave hidden names for

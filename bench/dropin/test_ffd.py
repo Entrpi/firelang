@@ -616,6 +616,41 @@ def check_initial_transitions(candidate, ref_fd, base, env):
     return passed
 
 
+def check_full_path_prefixes(candidate, ref_fd, base, env):
+    """A directory prefix includes its slash but never an end-of-input marker."""
+    cwd = base / 'full-prefix'
+    roots = ('././ash', './birch', 'elm', 'oak')
+    for root in roots:
+        write(cwd / root / '.ignore', 'ignored.rs\n!.one.rs\n')
+        for folder in ('live', 'accept', 'Ω'):
+            for name in ('one.rs', 'two.rs', 'ones.rs', 'one.go', '.one.rs', 'ignored.rs', 'βeta.rs'):
+                write(cwd / root / folder / name)
+
+    start = '^' + re.escape(str(cwd.resolve()))
+    cases = (
+        # The absolute subject must lose ././ while the displayed path keeps it.
+        ('-j1', '-p', start + r'/ash/live/(one|two)\.rs$'),
+        # Ending the prefix early would accept every file under live.
+        ('-j4', '--full-path', r'/live/($|one\.rs$)'),
+        # One prefix accepts, the others fail. Hidden, ignored and extension checks still apply.
+        ('-j4', '-p', '-H', '-e', 'rs', start + '/elm/accept/'),
+        # Negation can restore a hidden entry despite the default dotfile filter.
+        ('-j1', '-p', start + '/elm/accept/'),
+        ('-j4', '-p', start + '/elm/accept/'),
+        ('-j1', '-p', '--and', '/live/', r'/one\.rs$'),
+        ('-j4', '-p', '-a', r'/Ω/\bβ\w+\.rs$'),
+        ('-j1', '--full-path', r'/Ω/βeta\.rs$'),
+    )
+    for case in cases:
+        args = ['-0', '--max-buffer-time', '100000', *case, *roots]
+        ref, cand = (run_tool(tool, args, cwd, env) for tool in (ref_fd, candidate))
+        if ref.returncode or ref.stderr or not ref.stdout:
+            raise AssertionError(f'invalid full-path reference for {args!r}: {ref!r}')
+        if (cand.returncode, cand.stdout, cand.stderr) != (ref.returncode, ref.stdout, ref.stderr):
+            raise AssertionError(f'full-path mismatch for {args!r}: expected {ref!r}, got {cand!r}')
+    return len(cases)
+
+
 def check_extension_lists(candidate, ref_fd, base, env):
     """A final byte can rule out an extension, but can never establish a match."""
     tree = base / 'extension-lists'
@@ -786,6 +821,7 @@ def check_rule_roots(candidate, ref_fd, base):
     passed += check_extension_lists(candidate, ref_fd, base, env)
     passed += check_worker_lines(candidate, ref_fd, base, env)
     passed += check_initial_transitions(candidate, ref_fd, base, env)
+    passed += check_full_path_prefixes(candidate, ref_fd, base, env)
     passed += check_rule_transitions(candidate, ref_fd, base, env)
     passed += check_git_excludes(candidate, ref_fd, base)
     passed += check_nested_rules(candidate, ref_fd, base, env)
