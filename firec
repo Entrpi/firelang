@@ -106,7 +106,28 @@ Source tools: tune evolve climb verify wasm emit-c zig-lib
 }
 usage() { help "$action" >&2; exit 2; }
 fail() { printf 'fire: %s\n' "$1" >&2; exit 2; }
-ensure_compiler() { [ -x "$compiler" ] || /bin/sh "$root/bootstrap/build.sh" --seed >&2; }
+ensure_compiler() {
+    if [ ! -x "$compiler" ]; then /bin/sh "$root/bootstrap/build.sh" --seed >&2; return; fi
+    [ "${compiler_checked:-no}" = no ] || return 0
+    compiler_checked=yes
+    # Leave captured diagnostics alone, and release kits have no source to compare.
+    [ -t 2 ] && [ -z "${CI-}" ] && [ -r "$root/bootstrap/core.fire" ] &&
+        [ ! -f "$root/THIRD_PARTY_NOTICES.txt" ] || return 0
+    if current=$(
+        {
+            # shellcheck source=bootstrap/build-cache.sh
+            . "$root/bootstrap/build-cache.sh"
+            cd "$root" || exit 1
+            export LC_ALL=C
+            { cat "$compiler" && sed '/^[[:blank:]]*--/d' bootstrap/*.fire; } | library_digest
+        } 2>/dev/null
+    ); then
+        recorded=
+        if [ -r "$compiler.sources" ]; then IFS= read -r recorded < "$compiler.sources" || :; fi
+        [ "$current" = "$recorded" ] ||
+            printf '%s\n' 'fire: the compiler may be out of date; run sh bootstrap/build.sh --seed' >&2
+    fi
+}
 # locate TEXT DIAGNOSTICS: repeat the compiler's diagnostics, then report its
 # first byte offset into TEXT as the portable CLI does: FILE:LINE:COLUMN, the
 # source line and a caret. A composed package build has no single file to name.
