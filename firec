@@ -111,15 +111,17 @@ ensure_compiler() {
     # Leave captured diagnostics alone. A release kit has nothing to build.
     [ "${compiler_checked:-no}" = no ] && [ -t 2 ] && [ -z "${CI-}" ] && [ -f "$root/bootstrap/build.sh" ] || return 0
     compiler_checked=yes
+    # The folder shows that a file is gone.
     built=$compiler.sources
-    [ -f "$built" ] || built=$compiler
-    for part in "$root"/bootstrap/*.fire; do
-        [ "$part" -nt "$built" ] || continue
+    if [ -f "$built" ]; then set -- "$root/bootstrap"; else built=$compiler; set --; fi
+    for part in "$@" "$root"/bootstrap/*.fire; do
+        # Some shells and disks know only whole seconds, so look at equal times too.
+        [ ! "$built" -nt "$part" ] || continue
         # A newer time can have the old text again, after a switch of branches and back.
         # shellcheck source=bootstrap/build-cache.sh
         . "$root/bootstrap/build-cache.sh"
         # shellcheck disable=SC2016 # $1 belongs to the inner shell. Only a new one sorts the names as the build did.
-        current=$(LC_ALL=C /bin/sh -c 'cd "$1" && cat .fire-build/firec && sed "/^[[:blank:]]*--/d" bootstrap/*.fire' sh "$root" | library_digest) || return 0
+        current=$(LC_ALL=C /bin/sh -c 'cd "$1" && cat .fire-build/firec && sed "/^[[:blank:]]*--/d" bootstrap/*.fire' sh "$root" 2>/dev/null | library_digest) || return 0
         recorded=
         if [ "$built" != "$compiler" ]; then IFS= read -r recorded < "$built" || :; fi
         [ "$current" = "$recorded" ] ||

@@ -45,6 +45,8 @@ def main():
     if os.name != 'posix':
         print('SKIP: freshness check uses a Unix pseudo-terminal')
         return
+    built = ROOT / '.fire-build/firec.sources'
+    assert built.exists(), 'build the compiler first: sh bootstrap/build.sh --seed'
     with tempfile.TemporaryDirectory(prefix='fire-freshness-') as folder:
         kit = Path(folder)
         for name in ('fire', 'firec'):
@@ -52,42 +54,58 @@ def main():
         for name in ('bootstrap', 'std'):
             shutil.copytree(ROOT / name, kit / name)
         (kit / '.fire-build').mkdir()
-        for name in ('firec', 'firec.sources'):
-            p = ROOT / '.fire-build' / name
-            if p.exists():
-                shutil.copy2(p, kit / '.fire-build' / name)
-        built = (ROOT / '.fire-build/firec').stat().st_mtime + 100
-        for p in kit.glob('bootstrap/*.fire'):
-            p.chmod(0o644)
-            os.utime(p, (built, built))
+        compiler, record = kit / '.fire-build/firec', kit / '.fire-build/firec.sources'
+        shutil.copy2(ROOT / '.fire-build/firec', compiler)
+        shutil.copy2(built, record)
         source = kit / 'test.fire'
         source.write_text('theorem t() : 1 + 1 = 2 := by decide\n')
+        edited, original = kit / 'bootstrap/core.fire', (ROOT / 'bootstrap/core.fire').read_bytes()
+        changed = original.replace(b'1048576', b'1048575', 1)
+        assert changed != original
+        now = int(record.stat().st_mtime)
+
+        def times(built, folder, files):
+            """Seconds after the build for the compiler and its record, the folder and the sources"""
+            for paths, at in [((compiler, record), built), (kit.glob('bootstrap/*.fire'), files), ((kit / 'bootstrap',), folder)]:
+                for p in paths:
+                    if p.exists():
+                        os.utime(p, (now + at, now + at))
+
+        edited.chmod(0o644)
+        times(0, -9, -9)
         assert check(kit, source) == []
-        edited = kit / 'bootstrap/core.fire'
-        original = edited.read_bytes()
-        edited.write_bytes(original.replace(b'1048576', b'1048575', 1))
-        assert edited.read_bytes() != original
-        os.utime(edited, (built, built))
+        # The same text with newer times, as after a switch of branches and back
+        times(0, 9, 9)
+        assert check(kit, source) == []
+        edited.write_bytes(changed)
+        times(0, 9, 9)
         actual = check(kit, source)
         assert actual == [WARNING], actual
         assert check(kit, source, terminal=False) == []
         assert check(kit, source, ci=True) == []
-        # A compiler from before the record: the times decide.
-        record = kit / '.fire-build/firec.sources'
-        saved = record.read_bytes() if record.exists() else b''
-        record.unlink(missing_ok=True)
+        # An edit in the second of the build, where some shells and disks see equal times
+        times(.9, -9, .1)
+        assert os.stat(edited).st_mtime < now + .9
+        if subprocess.run(['/bin/sh', '-c', '[ "$1" -nt "$2" ]', 'sh', record, edited]).returncode:
+            assert check(kit, source) == [WARNING]
+        times(0, -9, 0)
         assert check(kit, source) == [WARNING]
-        os.utime(kit / '.fire-build/firec', (built + 100, built + 100))
-        assert check(kit, source) == []
-        record.write_bytes(saved)
-        os.utime(record, (built - 100, built - 100))
-        assert check(kit, source) == [WARNING]
-        # The old text again, with a new time
         edited.write_bytes(original)
-        os.utime(edited, (built, built))
+        # A source that is gone leaves only a newer folder.
+        extra = kit / 'bootstrap/extra.fire'
+        extra.touch()
+        extra.unlink()
+        times(0, 9, -9)
         assert check(kit, source) == []
-        edited.write_bytes(original + b'\ndef changed() := 1\n')
-        os.utime(edited, (built, built))
+        edited.unlink()
+        times(0, 9, -9)
+        assert check(kit, source) == [WARNING]
+        # A compiler from before the record: the times of the sources decide.
+        edited.write_bytes(original)
+        record.unlink()
+        times(0, 9, -9)
+        assert check(kit, source) == []
+        times(0, 9, 9)
         assert check(kit, source) == [WARNING]
         (kit / 'bootstrap/build.sh').unlink()
         assert check(kit, source) == []

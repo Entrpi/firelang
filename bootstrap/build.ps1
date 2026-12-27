@@ -17,6 +17,7 @@ $z3 = (Get-Item -LiteralPath "$libDir/libz3.dll").FullName
 $work = [IO.Directory]::CreateDirectory("$build/bootstrap.$([guid]::NewGuid())").FullName
 try {
     $source = "$work/compiler.fire"
+    $begun = [DateTime]::UtcNow
     [IO.File]::WriteAllText($source, (Get-FireCompilerSource $PSScriptRoot), [Text.UTF8Encoding]::new($false))
     $previous = "$work/1.exe"
     if ($Seed -or ![IO.File]::Exists($installed)) {
@@ -40,7 +41,7 @@ try {
     }
     $fingerprint = (Get-FileHash -LiteralPath $source).Hash + (Get-FileHash -LiteralPath $previous).Hash
     [IO.File]::WriteAllText("$work/firec.sources", $fingerprint)
-    [IO.File]::SetLastWriteTimeUtc("$work/firec.sources", [IO.File]::GetLastWriteTimeUtc($source))
+    [IO.File]::SetLastWriteTimeUtc("$work/firec.sources", $begun)
     Move-Item -LiteralPath "$work/firec.sources" -Destination "$installed.sources" -Force
     Move-Item -LiteralPath $previous -Destination $installed -Force
     Write-Output 'fixed point: stage 2 and stage 3 compiler objects match'

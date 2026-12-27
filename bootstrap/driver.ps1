@@ -8,10 +8,12 @@ function Initialize-FireCompiler {
     # Leave captured diagnostics alone. A release kit has nothing to build.
     if ([Console]::IsErrorRedirected -or $env:CI -or ![IO.File]::Exists("$PSScriptRoot/build.ps1")) { return }
     try {
-        $record = if ([IO.File]::Exists("$binary.sources")) { "$binary.sources" } else { $binary }
+        # The folder shows that a file is gone.
+        $record = "$binary.sources"
+        $parts = @([IO.Directory]::GetFiles($PSScriptRoot, '*.fire'))
+        if ([IO.File]::Exists($record)) { $parts += $PSScriptRoot } else { $record = $binary }
         $built = [IO.File]::GetLastWriteTimeUtc($record)
-        $newer = [IO.Directory]::GetFiles($PSScriptRoot, '*.fire') | Where-Object { [IO.File]::GetLastWriteTimeUtc($_) -gt $built }
-        if (!$newer) { return }
+        if (!($parts | Where-Object { [IO.File]::GetLastWriteTimeUtc($_) -ge $built })) { return }
         # A newer time can have the old text again, after a switch of branches and back.
         $sha = [Security.Cryptography.SHA256]::Create()
         try {
