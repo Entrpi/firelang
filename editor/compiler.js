@@ -122,9 +122,9 @@ async function check(state, configured, documents) {
     if (error[2].startsWith('expected --check,')) throw new Error('Update firec: this version lacks --editor support.');
     const at = Number(error[1]);
     if (at < base) throw new Error(`${at < lockBytes ? 'fire.lock' : 'src/main.fire'}: ${error[2]}`);
-    // Behind the buffer the compiler quotes the library, which nobody has open here.
+    // Behind the buffer the compiler quotes the mark of the library. Say what the launcher says.
     const message = at < base + bytes.length ? error[2]
-      : `${error[2].replace(/ \(line \d+, column \d+\): .*/, '')}, ${at > base + bytes.length + 1 ? 'in the standard library' : 'at the end of the file'}`;
+      : error[2].replace(/ \(line \d+, column \d+\): .*/, '') + ', at the end of the file';
     return { prefix, error: { offset: bytes.toString('utf8', 0, at - base).length, message } };
   }
   if (stdout) throw new Error('Unexpected compiler output. Check fire.compilerPath.');

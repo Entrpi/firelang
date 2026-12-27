@@ -191,7 +191,5 @@ test('an initialized project can use the standard library', async t => {
   const { open } = await start(t);
   assert.deepEqual(await open(main, starter), []);
   const [unfinished] = await open('untitled:unfinished.fire', 'def f() : u64 := 1 +');
-  assert.match(unfinished.message, /^expected [^(]*, at the end of the file$/);
-  const [taken] = await open('untitled:taken.fire', 'def std.min(a: u64, b: u64) : u64 := a\n');
-  assert.match(taken.message, /^duplicate declaration[^(]*, in the standard library$/);
+  assert.equal(unfinished.message, 'expected an expression, at the end of the file');
 });
