@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check locations in composed projects and the package proof deadline."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -53,6 +54,7 @@ def timeout(folder):
         shutil.copy2(ROOT / name, kit / name)
     shutil.copy2(ROOT / '.fire-build/firepkg', build / 'firepkg')
     shutil.copy2(ROOT / '.fire-build/firec', build / 'real')
+    shutil.copytree(ROOT / 'std', kit / 'std')
     slow = build / 'firec'
     slow.write_text('#!/bin/sh\nif [ "$1" = --check ]; then exec sleep 60; fi\nexec "${0%/*}/real" "$@"\n')
     slow.chmod(0o755)
@@ -63,6 +65,9 @@ def timeout(folder):
 
 
 def main():
+    if os.name != 'posix':
+        print('SKIP: project diagnostics use a shell script as a slow compiler')
+        return
     if not shutil.which('go') and not (ROOT / '.fire-build/firepkg').exists():
         print('SKIP: project diagnostics need Go or a built firepkg')
         return
