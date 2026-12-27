@@ -112,19 +112,30 @@ def sample_primary(tmp):
 
 
 def primary(tmp):
-    fetch_held(tmp)
     for attempt in (1, 2, 3):
         # Shorten the interval from checkout to freshness check. Every build
         # has finished before we start checking CPU activity.
         build_blood(tmp, 'dev', jobs=2)
-        rc = session('primary', [__file__, 'sample-primary', tmp], first=True, attempt=attempt)
+        # Avoid waiting for a quiet Mac if the build is already stale.
+        # sample_primary still verifies the live tip immediately before timing.
+        try:
+            build_blood_dev.verify_dev(tmp / 'blood')
+        except build_blood_dev.DevMoved as moved:
+            record = 'before-idle.txt'
+            print(f'Skipping idle check for build {attempt}: {moved}', file=sys.stderr)
+            with (OUT / record).open('x') as log:
+                print(moved, file=log)
+            rc = STALE_BEFORE_LAUNCH
+        else:
+            record = 'primary.idle.jsonl'
+            rc = session('primary', [__file__, 'sample-primary', tmp], first=True, attempt=attempt)
         if rc != STALE_BEFORE_LAUNCH or attempt == 3:
             return rc
         # A slow build or the wait for a quiet host can outlast a dev tip.
         # Keep all receipts. Reuse the same inputs and require a new idle window.
         archive = OUT / f'stale-{attempt}'
         archive.mkdir()
-        for name in ('blood.json', 'primary.idle.jsonl'):
+        for name in ('blood.json', record):
             (OUT / name).rename(archive / name)
         (tmp / 'blood').rename(tmp / f'stale-{attempt}')
 
@@ -133,6 +144,10 @@ def tools(tmp, only=None):
     fire = FIRE_TOOLS
     fire.mkdir(exist_ok=True)
     for tool in audit.PURE_CLIS:
+        # Let the host settle after extraction during the longer suites.
+        # Keep the fd tests with buffering deadlines ahead of that activity.
+        if only == 'primary' and tool == 'fgrep':
+            fetch_held(tmp)
         source = Path(f'examples/tools/pure/{tool}.fire')
         subprocess.run(['./firec', 'build', '--release', source, '-o', fire / tool], check=True)
         disclose(source, fire / tool)
