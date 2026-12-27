@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Check package admission with the standard library and in isolation."""
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+FIRE = ROOT / ('fire.cmd' if os.name == 'nt' else 'fire')
 
 
 def check(fire, root):
@@ -50,10 +52,11 @@ def check(fire, root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--fire', type=Path, default=ROOT / 'fire')
+    parser.add_argument('--fire', type=Path, default=FIRE)
     args = parser.parse_args()
     fire = args.fire.resolve()
-    if fire == ROOT / 'fire' and not shutil.which('go') and not (ROOT / '.fire-build/firepkg').exists():
+    helper = ROOT / '.fire-build' / ('firepkg.exe' if os.name == 'nt' else 'firepkg')
+    if fire == FIRE and not shutil.which('go') and not helper.exists():
         print('SKIP: package checks need Go or a built firepkg')
         return
     with tempfile.TemporaryDirectory(prefix='fire-packages-') as folder:
